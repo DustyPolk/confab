@@ -1,0 +1,111 @@
+# Team Chat
+
+The domain language for this self-hosted team-chat application.
+
+## Language
+
+### Workspace and access
+
+**Workspace**:
+The top-level container for a team's conversations and membership.
+_Avoid_: Team, organization, tenant
+
+**User**:
+An authenticated account that can sign in to the Workspace.
+_Avoid_: Account, login
+
+**Membership**:
+A User's relationship to the Workspace, carrying a role and an active or deactivated status.
+_Avoid_: Account, seat
+
+**Admin**:
+A Member with Workspace-management, invitation, Membership, and public-channel moderation authority.
+_Avoid_: Owner, superuser
+
+**Member**:
+A User with an active Membership in the Workspace. Every Member is either an Admin or an ordinary Member.
+_Avoid_: Account, seat
+
+**Handle**:
+A User's unique lowercase identifier, used for `@mentions`.
+_Avoid_: Username, nickname
+
+**Display name**:
+A non-unique human-readable name shown for a User.
+_Avoid_: Full name, nickname
+
+**Avatar**:
+A generated initials image for a User, colored from their handle.
+_Avoid_: Profile picture, photo
+
+**Invite**:
+A single-use, expiring link bound to an email that lets the invitee create a User and active Membership.
+_Avoid_: Invitation, signup link
+
+**Deactivation**:
+The act of disabling a Membership without deleting its User or Messages.
+_Avoid_: Ban, removal
+
+### Conversations and messages
+
+**Conversation**:
+A container for Messages within the Workspace: either a Channel or a DM.
+_Avoid_: Room, chat
+
+**Channel**:
+A named Conversation in the Workspace. Public channels are discoverable and self-joinable; private channels are visible only to their members.
+_Avoid_: Room, group, server
+
+**Channel member**:
+A User with access to a Channel; channel membership grants posting and full retained history.
+_Avoid_: Subscriber, follower
+
+**DM**:
+A direct, unnamed Conversation between exactly two Users, created when its first Message is sent.
+_Avoid_: Direct message, private chat
+
+**DM participant**:
+One of the two Users in a DM.
+_Avoid_: DM member, recipient
+
+**Message**:
+A single post in a Conversation.
+_Avoid_: Post
+
+**Thread**:
+A root Message together with its one-level Replies; any Message can root a Thread.
+_Avoid_: Reply chain, comment thread
+
+**Thread participant**:
+A Member who authored a Thread's root or a Reply, or was mentioned in the Thread.
+_Avoid_: Follower, subscriber
+
+**Reply**:
+A Message attached to a thread root.
+_Avoid_: Comment, response
+
+**Mention**:
+A structured reference to a User by handle inside a Message.
+_Avoid_: Tag, ping
+
+**Reaction**:
+An emoji response from a Member to a Message.
+_Avoid_: Like, emoji
+
+**Attachment**:
+A file shared as part of a Message.
+_Avoid_: File, upload
+
+**Tombstone**:
+The placeholder left in a Conversation when a Message is deleted, preserving ordering and any Thread.
+_Avoid_: Deleted message
+
+### Reading
+
+**Read position**:
+A Membership's marker for the newest Message it has read in a Conversation or Thread.
+_Avoid_: Read receipt, cursor
+
+**Unread**:
+A Message after a Member's read position in a Conversation, or in a Thread the Member participates in, that the Member did not author.
+_Avoid_: New message
