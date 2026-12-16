@@ -23,9 +23,9 @@ export function dmConversationPath(conversationId: string): string {
 }
 
 /**
- * Parses a DM pathname. Returns null for non-DM paths, nested paths (such as
- * future Thread routes), malformed percent-encoding, and the reserved `new`
- * segment encoded as an ID.
+ * Parses a DM pathname. Returns null for non-DM paths, nested paths (Threads
+ * are an inline panel, not an SPA route), malformed percent-encoding, and the
+ * reserved `new` segment encoded as an ID.
  */
 export function parseDirectMessagePath(pathname: string): DirectMessageRoute | null {
   if (pathname === DIRECT_MESSAGE_NEW_PATH) {

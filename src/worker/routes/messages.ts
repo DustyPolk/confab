@@ -94,6 +94,7 @@ export async function handleConversationMessages(
         const body: MessageListResponse = {
           messages: result.messages,
           nextCursor: result.nextCursor,
+          latestSequence: result.latestSequence,
         };
         return jsonResponse(body);
       }

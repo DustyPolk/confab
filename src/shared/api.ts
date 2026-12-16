@@ -108,11 +108,25 @@ export interface MessageAuthor {
 }
 
 /**
- * Canonical root Message DTO. `rootMessageId`, `editedAt`, and `deletedAt` are
- * part of the stable shape for Threads (ticket 11), edits, and Tombstones
- * (ticket 12); they are null for the root Messages sent in tickets 08 and 09.
- * Later tickets extend this DTO with reply, mention, Reaction, and Attachment
- * data.
+ * Derived Thread metadata carried by a root Message. `replyCount` counts the
+ * Thread's Replies; `lastReplyAt` and `lastReplyAuthor` identify the Reply with
+ * the highest Conversation sequence (both null while there are no Replies).
+ * Replies themselves are normal Messages with `rootMessageId` set and
+ * `thread: null`.
+ */
+export interface ThreadSummary {
+  replyCount: number;
+  lastReplyAt: string | null;
+  lastReplyAuthor: MessageAuthor | null;
+}
+
+/**
+ * Canonical Message DTO, used for root Messages and Replies. Root Messages
+ * (`rootMessageId: null`) carry their derived `thread` metadata; Replies carry
+ * `rootMessageId` pointing at the root in the same Conversation and
+ * `thread: null`. `editedAt` and `deletedAt` are part of the stable shape for
+ * edits and Tombstones (ticket 12) and are null until then. Later tickets
+ * extend this DTO with Mention, Reaction, and Attachment data.
  */
 export interface Message {
   id: string;
@@ -122,6 +136,8 @@ export interface Message {
   body: string;
   clientMessageId: string;
   rootMessageId: string | null;
+  /** Derived Thread metadata for root Messages; null for Replies. */
+  thread: ThreadSummary | null;
   createdAt: string;
   editedAt: string | null;
   deletedAt: string | null;
@@ -130,16 +146,45 @@ export interface Message {
 /**
  * Response of GET /api/conversations/:conversationId/messages: root Messages
  * newest-first, with `nextCursor` to pass as `?before=` for the next older page
- * (null when the oldest Message has been reached).
+ * (null when the oldest Message has been reached). `latestSequence` is the
+ * Conversation's per-Conversation sequence counter at the time of the
+ * response; because Replies consume that sequence, clients use it to detect
+ * missed events without assuming root sequences are contiguous.
  */
 export interface MessageListResponse {
   messages: Message[];
   nextCursor: string | null;
+  latestSequence: number;
 }
 
 /** Response of POST /api/conversations/:conversationId/messages: the canonical Message. */
 export interface SendMessageResponse {
   message: Message;
+}
+
+/**
+ * Response of GET /api/conversations/:conversationId/threads/:rootMessageId:
+ * the root Message (with its derived Thread metadata), one page of its Replies
+ * newest-first by Conversation sequence (the UI reverses pages for
+ * chronological display), `nextCursor` for older Replies (or null), the total
+ * `replyCount`, and the Conversation's `latestSequence` snapshot.
+ */
+export interface ThreadResponse {
+  root: Message;
+  replies: Message[];
+  nextCursor: string | null;
+  replyCount: number;
+  latestSequence: number;
+}
+
+/**
+ * Response of POST /api/conversations/:conversationId/threads/:rootMessageId/replies:
+ * the canonical Reply and the root's current Thread summary. A new Reply is
+ * `201`; a compatible idempotent retry returns the original Reply with `200`.
+ */
+export interface SendReplyResponse {
+  message: Message;
+  thread: ThreadSummary;
 }
 
 /**

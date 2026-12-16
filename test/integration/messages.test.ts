@@ -45,10 +45,12 @@ const MESSAGE_KEYS = [
   "id",
   "rootMessageId",
   "sequence",
+  "thread",
 ];
 
 const AUTHOR_KEYS = ["avatar", "displayName", "handle", "id"];
 const AVATAR_KEYS = ["color", "initials"];
+const EMPTY_THREAD = { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null } as const;
 
 async function withApp<T>(
   fn: (app: RunningApp) => Promise<T>,
@@ -121,6 +123,7 @@ function assertCanonicalMessageShape(message: MessageBody): void {
   expect(message.sequence).toBeGreaterThanOrEqual(1);
   expect(Number.isNaN(Date.parse(message.createdAt))).toBe(false);
   expect(message.rootMessageId).toBeNull();
+  expect(message.thread).toEqual(EMPTY_THREAD);
   expect(message.editedAt).toBeNull();
   expect(message.deletedAt).toBeNull();
 }
@@ -161,6 +164,7 @@ describe("Sending and reading root Messages in a Channel", () => {
         body,
         clientMessageId,
         rootMessageId: null,
+        thread: EMPTY_THREAD,
         createdAt: message.createdAt,
         editedAt: null,
         deletedAt: null,
@@ -171,9 +175,10 @@ describe("Sending and reading root Messages in a Channel", () => {
       // The sender reads the canonical Message back with the same shape and order.
       const aliceRead = await listMessages(alice.client, room.channel.id);
       expect(aliceRead.status).toBe(200);
-      expect(Object.keys(aliceRead.body)).toEqual(["messages", "nextCursor"]);
+      expect(Object.keys(aliceRead.body)).toEqual(["messages", "nextCursor", "latestSequence"]);
       expect(aliceRead.body.messages).toEqual([message]);
       expect(aliceRead.body.nextCursor).toBeNull();
+      expect(aliceRead.body.latestSequence).toBe(1);
       expectEmailFree(aliceRead.bodyText, [ADMIN_INPUT.email, alice.email]);
 
       // The Admin has no implicit read or write authority in a public Channel.
@@ -465,7 +470,11 @@ describe("Message validation and bounds", () => {
       }
       const beforeNewest = await listMessages(alice.client, channelId, "?before=1");
       expect(beforeNewest.status).toBe(200);
-      expect(beforeNewest.body).toEqual({ messages: [], nextCursor: null });
+      expect(beforeNewest.body).toEqual({
+        messages: [],
+        nextCursor: null,
+        latestSequence: 3,
+      });
       const ignoredQuery = await listMessages(alice.client, channelId, "?unknown=value");
       expect(ignoredQuery.status).toBe(200);
       expect(ignoredQuery.body.messages.map((entry) => entry.sequence)).toEqual([3, 2, 1]);
@@ -711,6 +720,7 @@ describe("Message pagination", () => {
       expect((await listMessages(admin.client, room.channel.id, "?before=1")).body).toEqual({
         messages: [],
         nextCursor: null,
+        latestSequence: 6,
       });
       const aboveNewest = await listMessages(admin.client, room.channel.id, "?before=999");
       expect(aboveNewest.body.messages.map((entry) => entry.body)).toEqual([

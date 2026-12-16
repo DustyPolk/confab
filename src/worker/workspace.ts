@@ -96,6 +96,14 @@ import {
   type SendDirectMessageResult,
 } from "./domain/dms";
 import {
+  getThread as getThreadInTransaction,
+  sendReply as sendReplyInTransaction,
+  type GetThreadInput,
+  type GetThreadResult,
+  type SendReplyInput,
+  type SendReplyResult,
+} from "./domain/threads";
+import {
   listAdminMembers as listAdminMembersInTransaction,
   listDirectoryMembers as listDirectoryMembersInTransaction,
   updateMember as updateMemberInTransaction,
@@ -512,6 +520,17 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
+   * Reads one Thread page (root Message with Thread metadata plus Replies) for
+   * a Conversation member. Access and root validity are re-checked inside the
+   * transaction.
+   */
+  async getThread(input: GetThreadInput): Promise<GetThreadResult> {
+    return this.ctx.storage.transactionSync(() =>
+      getThreadInTransaction(this.ctx.storage.sql, input),
+    );
+  }
+
+  /**
    * Atomically assigns the next per-Conversation sequence and stores a root
    * Message, or returns the original Message for an idempotent retry. Message
    * bodies and client keys are never logged or echoed in errors.
@@ -521,7 +540,25 @@ export class Workspace extends DurableObject<Env> {
       sendMessageInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
     if (result.status === "created") {
-      fanoutMessageCreated(this.ctx, result.message);
+      fanoutMessageCreated(this.ctx, result.message, null);
+    }
+    return result;
+  }
+
+  /**
+   * Atomically validates the Thread root, assigns the next per-Conversation
+   * sequence, stores a Reply, and returns the canonical Reply plus the root's
+   * updated Thread summary. A compatible retry returns the original Reply
+   * (`replayed`) without consuming a sequence or emitting another event.
+   */
+  async sendReply(input: SendReplyInput): Promise<SendReplyResult> {
+    const result = this.ctx.storage.transactionSync(() =>
+      sendReplyInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+    if (result.status === "created") {
+      // Reply events carry the root's updated Thread metadata so every
+      // Conversation socket can update root reply counts monotonically.
+      fanoutMessageCreated(this.ctx, result.message, result.thread);
     }
     return result;
   }
@@ -545,7 +582,7 @@ export class Workspace extends DurableObject<Env> {
           input.recipientUserId,
         ]);
       }
-      fanoutMessageCreated(this.ctx, result.message);
+      fanoutMessageCreated(this.ctx, result.message, null);
     }
     return result;
   }

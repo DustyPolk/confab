@@ -212,7 +212,8 @@ export function AppShell({
         return;
       }
       if (event.type === "message.created") {
-        // Replies do not change sidebar last activity (ticket 11 adds Thread metadata).
+        // Replies never change sidebar last activity; root Thread metadata and
+        // Thread panels are updated by the active timeline/Thread panel instead.
         if (event.payload.rootMessageId !== null) {
           return;
         }

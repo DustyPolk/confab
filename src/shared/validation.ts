@@ -864,9 +864,10 @@ export type SendMessageValidationResult =
 
 /**
  * Validates a root Message send: canonical body text plus the sender's
- * idempotency key. Replies and Attachments are later tickets; supplying their
- * fields is rejected explicitly rather than silently creating a root or
- * dropping content. Error messages never echo submitted values.
+ * idempotency key. Replies are sent through the Thread replies endpoint and
+ * Attachments arrive in a later ticket; supplying their fields here is
+ * rejected explicitly rather than silently creating a root or dropping
+ * content. Error messages never echo submitted values.
  */
 export function validateSendMessageInput(
   raw: Record<string, unknown> | SendMessageFormValues,
@@ -875,7 +876,51 @@ export function validateSendMessageInput(
   const fields: SendMessageFieldErrors = {};
 
   if (record.rootMessageId !== undefined) {
-    fields.rootMessageId = "Thread replies are not available yet.";
+    fields.rootMessageId = "Thread replies are sent through the Thread replies endpoint.";
+  }
+  if (record.attachmentIds !== undefined) {
+    fields.attachmentIds = "Attachments are not available yet.";
+  }
+
+  const body = validateMessageBody(record.body);
+  if (!body.ok) {
+    fields.body = body.message;
+  }
+  const clientMessageId = validateClientMessageId(record.clientMessageId);
+  if (!clientMessageId.ok) {
+    fields.clientMessageId = clientMessageId.message;
+  }
+
+  if (!body.ok || !clientMessageId.ok || Object.keys(fields).length > 0) {
+    return { ok: false, fields };
+  }
+  return {
+    ok: true,
+    values: { body: body.value, clientMessageId: clientMessageId.value },
+  };
+}
+
+export type SendReplyField = SendMessageField;
+export type SendReplyFieldErrors = Partial<Record<SendReplyField, string>>;
+export type SendReplyValidationResult =
+  | { ok: true; values: SendMessageFormValues }
+  | { ok: false; fields: SendReplyFieldErrors };
+
+/**
+ * Validates a Reply send: the same canonical body text (non-empty, at most
+ * 10,000 code points) and client idempotency key rules as a root Message.
+ * The Thread root is addressed by the route, so supplying `rootMessageId` in
+ * the body is rejected explicitly, as are Attachments until ticket 13. Error
+ * messages never echo submitted values.
+ */
+export function validateSendReplyInput(
+  raw: Record<string, unknown> | SendMessageFormValues,
+): SendReplyValidationResult {
+  const record = raw as Record<string, unknown>;
+  const fields: SendReplyFieldErrors = {};
+
+  if (record.rootMessageId !== undefined) {
+    fields.rootMessageId = "The thread root is set by the replies route and cannot be changed in the body.";
   }
   if (record.attachmentIds !== undefined) {
     fields.attachmentIds = "Attachments are not available yet.";

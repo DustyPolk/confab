@@ -192,6 +192,12 @@ export interface MessageAuthorBody {
   avatar: AvatarBody;
 }
 
+export interface ThreadSummaryBody {
+  replyCount: number;
+  lastReplyAt: string | null;
+  lastReplyAuthor: MessageAuthorBody | null;
+}
+
 export interface MessageBody {
   id: string;
   conversationId: string;
@@ -200,6 +206,7 @@ export interface MessageBody {
   body: string;
   clientMessageId: string;
   rootMessageId: string | null;
+  thread: ThreadSummaryBody | null;
   createdAt: string;
   editedAt: string | null;
   deletedAt: string | null;
@@ -208,10 +215,24 @@ export interface MessageBody {
 export interface MessageListBody {
   messages: MessageBody[];
   nextCursor: string | null;
+  latestSequence: number;
 }
 
 export interface SendMessageBody {
   message: MessageBody;
+}
+
+export interface ThreadBody {
+  root: MessageBody;
+  replies: MessageBody[];
+  nextCursor: string | null;
+  replyCount: number;
+  latestSequence: number;
+}
+
+export interface SendReplyBody {
+  message: MessageBody;
+  thread: ThreadSummaryBody;
 }
 
 export interface PasswordResetSummaryBody {

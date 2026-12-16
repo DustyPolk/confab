@@ -27,6 +27,10 @@ import { handleConversationMessages } from "./routes/messages";
 import { handlePasswordResetAccept, handlePasswordResetInspect } from "./routes/password-resets";
 import { handleRealtime } from "./routes/realtime";
 import { handleSetup } from "./routes/setup";
+import {
+  handleConversationThread,
+  handleConversationThreadReplies,
+} from "./routes/threads";
 import { handleMembers, handleWorkspace } from "./routes/workspace";
 import { handleStaticAsset } from "./static-assets";
 
@@ -176,6 +180,22 @@ async function handleApi(
         return errorResponse(404, "not_found", "Not found");
       }
       return handleConversationMessages(request, env, ctx, conversationId);
+    }
+    if (segments.length === 3 && segments[1] === "threads") {
+      const conversationId = decodePathSegment(segments[0]);
+      const rootMessageId = decodePathSegment(segments[2]);
+      if (conversationId === null || rootMessageId === null) {
+        return errorResponse(404, "not_found", "Not found");
+      }
+      return handleConversationThread(request, env, ctx, conversationId, rootMessageId);
+    }
+    if (segments.length === 4 && segments[1] === "threads" && segments[3] === "replies") {
+      const conversationId = decodePathSegment(segments[0]);
+      const rootMessageId = decodePathSegment(segments[2]);
+      if (conversationId === null || rootMessageId === null) {
+        return errorResponse(404, "not_found", "Not found");
+      }
+      return handleConversationThreadReplies(request, env, ctx, conversationId, rootMessageId);
     }
     return errorResponse(404, "not_found", "Not found");
   }

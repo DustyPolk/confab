@@ -5,17 +5,23 @@ import type {
   ConversationSummary,
   MemberDirectoryEntry,
   Message,
+  ThreadSummary,
 } from "../shared/api";
 import { createClientMessageId } from "../shared/messages";
+import { mergeThreadSummaries } from "../shared/threads";
 import { validateMessageBody } from "../shared/validation";
 import { ApiRequestError, fetchMessages, sendDirectMessage, sendMessage } from "./api";
+import { MessageItem } from "./MessageItem";
+import { ThreadPanel } from "./ThreadPanel";
 import { useRealtime } from "./realtime";
 import {
+  applyRootThreadUpdate,
   isNewerSequenceGap,
   mergeFetchedNewestPage,
   normalizeEntries,
   patchLocal,
   reconcileMessage,
+  trackObservedSequence,
   type LocalEntry,
   type TimelineEntry,
 } from "./timeline-state";
@@ -55,32 +61,16 @@ export interface ConversationTimelineProps {
   ) => void | Promise<void>;
 }
 
-function formatMessageTimestamp(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) {
-    return "";
-  }
-  return date.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
-}
-
-function stateLabel(state: "sent" | "pending" | "failed"): string {
-  switch (state) {
-    case "sent":
-      return "Sent";
-    case "pending":
-      return "Sending…";
-    case "failed":
-      return "Failed to send";
-  }
+interface ReloadNewestOptions {
+  /** Live sequence gap detected: replace the loaded window with the newest page. */
+  resync?: boolean;
+  /** Whether a stale partial fetch may trigger one automatic follow-up fetch. */
+  allowRefetch?: boolean;
 }
 
 /**
- * Shared Message timeline and composer for Channels and DMs.
+ * Shared Message timeline and composer for Channels and DMs, plus the inline
+ * Thread panel opened from a root Message.
  *
  * History loads oldest-first for display from newest-first API pages; older
  * Messages page in by sequence cursor. Sends are optimistic: a pending Message
@@ -90,13 +80,20 @@ function stateLabel(state: "sent" | "pending" | "failed"): string {
  * key. A new-DM target starts with an empty composer and creates nothing until
  * the first send succeeds.
  *
- * Live updates: a matching `message.created` event reconciles/appends the
- * canonical Message without duplicating optimistic or fetched Messages. A
- * detected sequence gap or a reconnect re-fetches the newest page and merges it
- * without dropping optimistic/pending entries or resetting pagination. A
- * `conversation.updated` removal for this Conversation reports access loss to
- * the parent, which moves the view to its access-lost/denied state. Replies
- * (later tickets) have a non-null `rootMessageId` and are ignored here.
+ * Live updates: roots and Replies share the Conversation sequence, so root
+ * sequences are not contiguous once Replies exist. Gap detection therefore
+ * compares an event's sequence against the Conversation sequence frontier
+ * (`latestSequence` from the newest-page response plus every observed event,
+ * roots and Replies alike) instead of assuming `newestRoot + 1`. A missing
+ * event triggers a resync newest-page fetch. Matching root events reconcile
+ * into the main timeline; Reply events update the corresponding root's Thread
+ * metadata live (monotonic merge) and never enter the main timeline. A
+ * `conversation.updated` removal reports access loss to the parent.
+ *
+ * Opening a root's Reply affordance or reply count shows the Thread panel
+ * beside the timeline; the panel fetches the root and Replies, paginates older
+ * Replies, sends optimistic Replies, receives live Replies, and re-fetches on
+ * reconnect. Closing the panel returns to the Conversation.
  */
 export function ConversationTimeline({
   target,
@@ -122,6 +119,8 @@ export function ConversationTimeline({
   const entriesRef = useRef<TimelineEntry[] | null>(conversationId === null ? [] : null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const nextCursorRef = useRef<string | null>(null);
+  /** Highest Conversation sequence observed from the newest page and live events. */
+  const observedSequenceRef = useRef<number | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -129,6 +128,13 @@ export function ConversationTimeline({
   const [draft, setDraft] = useState("");
   const [bodyError, setBodyError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [selectedRootId, setSelectedRootId] = useState<string | null>(null);
+  /**
+   * Authoritative Thread metadata learned from live Reply events or the Thread
+   * panel before/while its root is loaded. Applying it after every page merge
+   * prevents a stale fetch snapshot from hiding a live Reply count.
+   */
+  const pendingRootThreadsRef = useRef<Map<string, ThreadSummary>>(new Map());
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const newestReloadSeq = useRef(0);
   const seenReconnectCount = useRef(reconnectCount);
@@ -143,52 +149,118 @@ export function ConversationTimeline({
     setNextCursor(next);
   }, []);
 
-  /**
-   * Re-fetches the newest page and reconciles it into the current timeline.
-   * Used after a reconnect and when a root `message.created` sequence gap is
-   * detected; failures leave the current entries intact and are retried on the
-   * next event or reconnect.
-   */
-  const reloadNewest = useCallback(async (): Promise<void> => {
-    if (conversationId === null) {
-      return;
+  const handleOpenThread = useCallback((rootMessageId: string): void => {
+    setSelectedRootId(rootMessageId);
+  }, []);
+
+  const handleCloseThread = useCallback((): void => {
+    setSelectedRootId(null);
+  }, []);
+
+  const recordRootThread = useCallback((rootMessageId: string, summary: ThreadSummary): void => {
+    const existing = pendingRootThreadsRef.current.get(rootMessageId) ?? null;
+    const merged = mergeThreadSummaries(existing, summary);
+    if (merged !== null) {
+      pendingRootThreadsRef.current.set(rootMessageId, merged);
     }
-    const targetConversationId = conversationId;
-    const seq = ++newestReloadSeq.current;
-    try {
-      const result = await fetchMessages(targetConversationId);
-      if (seq !== newestReloadSeq.current) {
+  }, []);
+
+  const applyPendingRootThreads = useCallback((current: TimelineEntry[]): TimelineEntry[] => {
+    let next = current;
+    for (const [rootMessageId, summary] of pendingRootThreadsRef.current) {
+      next = applyRootThreadUpdate(next, rootMessageId, summary).entries;
+    }
+    return next;
+  }, []);
+
+  /**
+   * Reconciles authoritative root Thread metadata learned by the Thread panel
+   * into a root already loaded in the main timeline. Merging is monotonic and
+   * idempotent, so the same Reply event or response may arrive in any order.
+   */
+  const handleRootUpdated = useCallback(
+    (rootMessageId: string, summary: ThreadSummary): void => {
+      recordRootThread(rootMessageId, summary);
+      const current = entriesRef.current;
+      if (current === null) {
         return;
       }
-      const merged = mergeFetchedNewestPage(
-        entriesRef.current ?? [],
-        nextCursorRef.current,
-        result,
-        userId,
-      );
-      commitEntries(merged.entries);
-      commitNextCursor(merged.nextCursor);
-      setLoadError(null);
-    } catch (error) {
-      if (seq !== newestReloadSeq.current) {
+      const updated = applyRootThreadUpdate(current, rootMessageId, summary);
+      if (updated.matched) {
+        commitEntries(updated.entries);
+      }
+    },
+    [commitEntries, recordRootThread],
+  );
+
+  /**
+   * Re-fetches the newest root page and reconciles it into the current
+   * timeline. Used after a reconnect and when a live event's Conversation
+   * sequence gap is detected; failures leave the current entries intact and are
+   * retried on the next event or reconnect. `resync` replaces a stale loaded
+   * window with the fetched newest page (retaining optimistic entries) so a
+   * detected gap never leaves a hole.
+   */
+  const reloadNewest = useCallback(
+    async (options: ReloadNewestOptions = {}): Promise<void> => {
+      if (conversationId === null) {
         return;
       }
-      if (error instanceof ApiRequestError) {
-        if (error.status === 401) {
-          onSignedOut();
+      const targetConversationId = conversationId;
+      const seq = ++newestReloadSeq.current;
+      try {
+        const result = await fetchMessages(targetConversationId);
+        if (seq !== newestReloadSeq.current) {
           return;
         }
-        if (error.status === 403 || error.status === 404) {
-          await onAccessLost();
+        observedSequenceRef.current = trackObservedSequence(
+          observedSequenceRef.current,
+          result.latestSequence,
+        );
+        const merged = mergeFetchedNewestPage(
+          entriesRef.current ?? [],
+          nextCursorRef.current,
+          result,
+          userId,
+          { resync: options.resync === true },
+        );
+        commitEntries(applyPendingRootThreads(merged.entries));
+        commitNextCursor(merged.nextCursor);
+        setLoadError(null);
+        if (merged.needsRefetch && options.allowRefetch !== false) {
+          void reloadNewest({ allowRefetch: false });
+        }
+      } catch (error) {
+        if (seq !== newestReloadSeq.current) {
+          return;
+        }
+        if (error instanceof ApiRequestError) {
+          if (error.status === 401) {
+            onSignedOut();
+            return;
+          }
+          if (error.status === 403 || error.status === 404) {
+            await onAccessLost();
+          }
         }
       }
-    }
-  }, [conversationId, userId, commitEntries, commitNextCursor, onAccessLost, onSignedOut]);
+    },
+    [
+      conversationId,
+      userId,
+      applyPendingRootThreads,
+      commitEntries,
+      commitNextCursor,
+      onAccessLost,
+      onSignedOut,
+    ],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
     // Invalidate any background newest-page reload started for a previous target.
     newestReloadSeq.current += 1;
+    observedSequenceRef.current = null;
     entriesRef.current = conversationId === null ? [] : null;
     setEntries(conversationId === null ? [] : null);
     nextCursorRef.current = null;
@@ -215,15 +287,22 @@ export function ConversationTimeline({
         }
         // Merging rather than replacing preserves a live Message that arrived
         // while this initial fetch was in flight.
+        observedSequenceRef.current = trackObservedSequence(
+          observedSequenceRef.current,
+          result.latestSequence,
+        );
         const merged = mergeFetchedNewestPage(
           entriesRef.current ?? [],
           nextCursorRef.current,
           result,
           userId,
         );
-        commitEntries(merged.entries);
+        commitEntries(applyPendingRootThreads(merged.entries));
         commitNextCursor(merged.nextCursor);
         setLoadError(null);
+        if (merged.needsRefetch) {
+          void reloadNewest({ allowRefetch: false });
+        }
       } catch (error) {
         if (controller.signal.aborted) {
           return;
@@ -254,13 +333,23 @@ export function ConversationTimeline({
     onAccessLost,
     onSignedOut,
     userId,
+    applyPendingRootThreads,
     commitEntries,
     commitNextCursor,
+    reloadNewest,
   ]);
 
-  // Live server-push updates for the active Conversation. The subscription only
-  // handles the currently displayed Conversation; the sidebar/shell handles the
-  // rest. Events for unknown Conversations and duplicates are ignored.
+  // Opening a different Conversation closes any open Thread panel.
+  useEffect(() => {
+    setSelectedRootId(null);
+    pendingRootThreadsRef.current = new Map();
+  }, [conversationId]);
+
+  // Live server-push updates for the active Conversation. Root events reconcile
+  // into the main timeline; Reply events update the matching root's Thread
+  // metadata (and stay out of the main timeline). The Thread panel has its own
+  // subscription for Replies and optimistic state. Sequence gaps trigger a
+  // resync newest-page fetch; duplicate events are idempotent by Message ID.
   useEffect(() => {
     if (conversationId === null) {
       return;
@@ -270,16 +359,26 @@ export function ConversationTimeline({
         if (event.payload.conversationId !== conversationId) {
           return;
         }
-        const message = event.payload.message;
-        if (message.rootMessageId !== null) {
-          // Replies are delivered to Thread panels (ticket 11), not the main timeline.
-          return;
+        const { message, rootThread, rootMessageId, sequence } = event.payload;
+        const gap = isNewerSequenceGap(observedSequenceRef.current, sequence);
+        observedSequenceRef.current = trackObservedSequence(
+          observedSequenceRef.current,
+          sequence,
+        );
+        if (rootMessageId === null) {
+          commitEntries(
+            applyPendingRootThreads(reconcileMessage(entriesRef.current ?? [], message, userId)),
+          );
+        } else if (rootThread !== null) {
+          recordRootThread(rootMessageId, rootThread);
+          const current = entriesRef.current ?? [];
+          const updated = applyRootThreadUpdate(current, rootMessageId, rootThread);
+          if (updated.matched) {
+            commitEntries(updated.entries);
+          }
         }
-        const current = entriesRef.current;
-        const gap = isNewerSequenceGap(current ?? [], message.sequence);
-        commitEntries(reconcileMessage(current ?? [], message, userId));
         if (gap) {
-          void reloadNewest();
+          void reloadNewest({ resync: true });
         }
         return;
       }
@@ -289,7 +388,16 @@ export function ConversationTimeline({
         }
       }
     });
-  }, [conversationId, subscribe, userId, commitEntries, reloadNewest, onAccessLost]);
+  }, [
+    conversationId,
+    subscribe,
+    userId,
+    applyPendingRootThreads,
+    commitEntries,
+    recordRootThread,
+    reloadNewest,
+    onAccessLost,
+  ]);
 
   // After a reconnect, re-fetch the active Conversation's history so Messages
   // missed while disconnected are recovered (setup: pending/failed sends survive).
@@ -314,7 +422,15 @@ export function ConversationTimeline({
             body: entry.body,
             clientMessageId: entry.clientMessageId,
           });
-          commitEntries(reconcileMessage(entriesRef.current ?? [], result.message, userId));
+          observedSequenceRef.current = trackObservedSequence(
+            observedSequenceRef.current,
+            result.message.sequence,
+          );
+          commitEntries(
+            applyPendingRootThreads(
+              reconcileMessage(entriesRef.current ?? [], result.message, userId),
+            ),
+          );
           setBodyError(null);
           await onRefreshConversations();
         } else if (targetKind === "new_dm" && recipientId !== null) {
@@ -322,7 +438,11 @@ export function ConversationTimeline({
             body: entry.body,
             clientMessageId: entry.clientMessageId,
           });
-          commitEntries(reconcileMessage(entriesRef.current ?? [], result.message, userId));
+          commitEntries(
+            applyPendingRootThreads(
+              reconcileMessage(entriesRef.current ?? [], result.message, userId),
+            ),
+          );
           setBodyError(null);
           await onRefreshConversations();
           if (onDirectMessageSent !== undefined) {
@@ -361,6 +481,7 @@ export function ConversationTimeline({
       recipientId,
       targetKind,
       userId,
+      applyPendingRootThreads,
       commitEntries,
       onAccessLost,
       onDirectMessageSent,
@@ -424,7 +545,7 @@ export function ConversationTimeline({
       for (const message of result.messages) {
         nextEntries = reconcileMessage(nextEntries, message, userId);
       }
-      commitEntries(nextEntries);
+      commitEntries(applyPendingRootThreads(nextEntries));
       commitNextCursor(result.nextCursor);
     } catch (error) {
       if (error instanceof ApiRequestError) {
@@ -453,186 +574,151 @@ export function ConversationTimeline({
   }
 
   const composerDisabled = sending || entries === null;
+  const threadOpen = conversationId !== null && selectedRootId !== null;
 
   return (
-    <section className="channel-timeline" aria-label={regionLabel}>
-      {loadError !== null ? (
-        <div className="channel-list-state">
-          <div className="alert alert--error" role="alert">
-            {loadError}
+    <div
+      className={`conversation-workspace${threadOpen ? " conversation-workspace--thread-open" : ""}`}
+    >
+      <section className="channel-timeline" aria-label={regionLabel}>
+        {loadError !== null ? (
+          <div className="channel-list-state">
+            <div className="alert alert--error" role="alert">
+              {loadError}
+            </div>
+            <button
+              className="button button--ghost"
+              type="button"
+              onClick={() => setLoadAttempt((attempt) => attempt + 1)}
+            >
+              Try again
+            </button>
           </div>
-          <button
-            className="button button--ghost"
-            type="button"
-            onClick={() => setLoadAttempt((attempt) => attempt + 1)}
-          >
-            Try again
-          </button>
-        </div>
-      ) : entries === null ? (
-        <p className="muted" role="status">
-          Loading messages…
-        </p>
-      ) : (
-        <>
-          {nextCursor !== null || loadingOlder || olderError !== null ? (
-            <div className="timeline-older">
-              {olderError !== null ? (
-                <>
-                  <div className="alert alert--error" role="alert">
-                    {olderError}
-                  </div>
+        ) : entries === null ? (
+          <p className="muted" role="status">
+            Loading messages…
+          </p>
+        ) : (
+          <>
+            {nextCursor !== null || loadingOlder || olderError !== null ? (
+              <div className="timeline-older">
+                {olderError !== null ? (
+                  <>
+                    <div className="alert alert--error" role="alert">
+                      {olderError}
+                    </div>
+                    <button
+                      className="button button--ghost"
+                      type="button"
+                      disabled={loadingOlder}
+                      onClick={() => {
+                        void handleLoadOlder();
+                      }}
+                    >
+                      {loadingOlder ? "Loading older messages…" : "Try again"}
+                    </button>
+                  </>
+                ) : loadingOlder ? (
+                  <p className="muted" role="status">
+                    Loading older messages…
+                  </p>
+                ) : (
                   <button
                     className="button button--ghost"
                     type="button"
-                    disabled={loadingOlder}
                     onClick={() => {
                       void handleLoadOlder();
                     }}
                   >
-                    {loadingOlder ? "Loading older messages…" : "Try again"}
+                    Load older messages
                   </button>
-                </>
-              ) : loadingOlder ? (
-                <p className="muted" role="status">
-                  Loading older messages…
-                </p>
-              ) : (
-                <button
-                  className="button button--ghost"
-                  type="button"
-                  onClick={() => {
-                    void handleLoadOlder();
-                  }}
-                >
-                  Load older messages
-                </button>
-              )}
-            </div>
+                )}
+              </div>
+            ) : null}
+
+            {entries.length === 0 ? (
+              <div className="conversation-empty">
+                <p className="empty-title">{emptyTitle}</p>
+                <p className="muted">{emptyDescription}</p>
+              </div>
+            ) : (
+              <ol className="message-list" aria-label="Messages">
+                {entries.map((entry) => (
+                  <MessageItem
+                    key={entry.kind === "sent" ? entry.message.id : `local:${entry.clientMessageId}`}
+                    entry={entry}
+                    onOpenThread={conversationId !== null ? handleOpenThread : undefined}
+                    onRetry={(failed) => {
+                      void handleRetry(failed);
+                    }}
+                    retryDisabled={sending}
+                  />
+                ))}
+              </ol>
+            )}
+          </>
+        )}
+
+        <form
+          className="message-composer"
+          noValidate
+          aria-busy={sending}
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleSend();
+          }}
+        >
+          {bodyError !== null ? (
+            <p className="field-error" id="message-body-error" role="alert">
+              {bodyError}
+            </p>
           ) : null}
-
-          {entries.length === 0 ? (
-            <div className="conversation-empty">
-              <p className="empty-title">{emptyTitle}</p>
-              <p className="muted">{emptyDescription}</p>
-            </div>
-          ) : (
-            <ol className="message-list" aria-label="Messages">
-              {entries.map((entry) => {
-                const view =
-                  entry.kind === "sent"
-                    ? {
-                        key: entry.message.id,
-                        author: entry.message.author,
-                        body: entry.message.body,
-                        createdAt: entry.message.createdAt,
-                        state: "sent" as const,
-                      }
-                    : {
-                        key: `local:${entry.clientMessageId}`,
-                        author: entry.author,
-                        body: entry.body,
-                        createdAt: entry.createdAt,
-                        state: entry.state,
-                      };
-                return (
-                  <li
-                    key={view.key}
-                    className={`message-item message-item--${view.state}`}
-                    data-message-state={view.state}
-                  >
-                    <span
-                      className="avatar message-avatar"
-                      data-testid="message-author-avatar"
-                      style={{ backgroundColor: view.author.avatar.color }}
-                      aria-hidden="true"
-                    >
-                      {view.author.avatar.initials}
-                    </span>
-                    <div className="message-main">
-                      <div className="message-head">
-                        <span className="message-author">{view.author.displayName}</span>
-                        <span className="message-handle">@{view.author.handle}</span>
-                        <time className="message-time" dateTime={view.createdAt}>
-                          {formatMessageTimestamp(view.createdAt)}
-                        </time>
-                        <span className={`message-state message-state--${view.state}`}>
-                          {stateLabel(view.state)}
-                        </span>
-                      </div>
-                      <p className="message-body">{view.body}</p>
-                      {entry.kind === "local" && entry.state === "failed" ? (
-                        <div className="message-failure">
-                          <p className="message-error" role="alert">
-                            {entry.error ?? "Could not send the message. Please try again."}
-                          </p>
-                          <button
-                            className="button button--ghost"
-                            type="button"
-                            disabled={sending}
-                            onClick={() => {
-                              void handleRetry(entry);
-                            }}
-                          >
-                            Retry
-                          </button>
-                        </div>
-                      ) : null}
-                    </div>
-                  </li>
-                );
-              })}
-            </ol>
-          )}
-        </>
-      )}
-
-      <form
-        className="message-composer"
-        noValidate
-        aria-busy={sending}
-        onSubmit={(event) => {
-          event.preventDefault();
-          void handleSend();
-        }}
-      >
-        {bodyError !== null ? (
-          <p className="field-error" id="message-body-error" role="alert">
-            {bodyError}
-          </p>
-        ) : null}
-        <div className="message-composer-row">
-          <textarea
-            ref={textareaRef}
-            id="message-composer-input"
-            name="body"
-            aria-label="Message text"
-            placeholder={placeholder}
-            value={draft}
-            rows={2}
-            onChange={(event) => {
-              setDraft(event.target.value);
-              if (bodyError !== null) {
-                setBodyError(null);
+          <div className="message-composer-row">
+            <textarea
+              ref={textareaRef}
+              id="message-composer-input"
+              name="body"
+              aria-label="Message text"
+              placeholder={placeholder}
+              value={draft}
+              rows={2}
+              onChange={(event) => {
+                setDraft(event.target.value);
+                if (bodyError !== null) {
+                  setBodyError(null);
+                }
+              }}
+              onKeyDown={handleKeyDown}
+              disabled={composerDisabled}
+              aria-invalid={bodyError !== null ? true : undefined}
+              aria-describedby={
+                bodyError !== null
+                  ? "message-body-error message-composer-hint"
+                  : "message-composer-hint"
               }
-            }}
-            onKeyDown={handleKeyDown}
-            disabled={composerDisabled}
-            aria-invalid={bodyError !== null ? true : undefined}
-            aria-describedby={
-              bodyError !== null
-                ? "message-body-error message-composer-hint"
-                : "message-composer-hint"
-            }
-          />
-          <button className="button button--primary" type="submit" disabled={composerDisabled}>
-            {sending ? "Sending…" : "Send"}
-          </button>
-        </div>
-        <p className="field-hint" id="message-composer-hint">
-          Plain text up to 10,000 characters. Enter sends; Shift+Enter adds a new line.
-        </p>
-      </form>
-    </section>
+            />
+            <button className="button button--primary" type="submit" disabled={composerDisabled}>
+              {sending ? "Sending…" : "Send"}
+            </button>
+          </div>
+          <p className="field-hint" id="message-composer-hint">
+            Plain text up to 10,000 characters. Enter sends; Shift+Enter adds a new line.
+          </p>
+        </form>
+      </section>
+
+      {threadOpen && conversationId !== null && selectedRootId !== null ? (
+        <ThreadPanel
+          key={`${conversationId}:${selectedRootId}`}
+          conversationId={conversationId}
+          rootMessageId={selectedRootId}
+          session={session}
+          onClose={handleCloseThread}
+          onSignedOut={onSignedOut}
+          onAccessLost={onAccessLost}
+          onRootUpdated={handleRootUpdated}
+        />
+      ) : null}
+    </div>
   );
 }

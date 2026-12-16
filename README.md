@@ -5,7 +5,7 @@ A self-hosted, single-Workspace, Slack-style team chat for a small team, built o
 React + Vite single-page app. There is no Postgres, MinIO, S3, SMTP, or external CDN; the whole
 application is one Worker, one Durable Object, and static assets served by workerd.
 
-> **Current state: tickets 01–10.** The containerized development stack, pinned workerd runtime with
+> **Current state: tickets 01–11.** The containerized development stack, pinned workerd runtime with
 > the Workspace Durable Object and versioned schema migrations, `/api/health`, built SPA serving with
 > fallback, black-box test harness, multi-stage production image, hardened production Compose stack
 > with Caddy TLS ingress, and safe JSON application logging come from tickets 01–02. Ticket 03 adds
@@ -52,8 +52,16 @@ application is one Worker, one Durable Object, and static assets served by worke
 > Membership deactivation; one WebSocket per tab with bounded exponential-backoff and jitter
 > reconnect, auth/session/Conversations/active-history re-fetch, prompt sign-out on revocation, and
 > live sidebar/timeline updates that reconcile with optimistic sends; plus unit, running-app, and
-> Chromium coverage and an authenticated WebSocket check through Caddy. Threads, edits/deletes,
-> Reactions, Attachments, read state, Mentions, and formatting arrive in later tickets.
+> Chromium coverage and an authenticated WebSocket check through Caddy. Ticket 11 adds single-level
+> Threads and Replies in Channels and DMs: `GET /api/conversations/:conversationId/threads/:rootMessageId`
+> and `POST …/threads/:rootMessageId/replies` over the existing `messages.root_message_id` schema,
+> derived root Thread metadata (`replyCount`, `lastReplyAt`, `lastReplyAuthor`) on main-timeline
+> roots and Thread roots, reply/page metadata and Conversation `latestSequence` for gap detection,
+> `rootThread` metadata on live `message.created` Reply events, an inline Thread panel with root +
+> chronological Replies, older-Reply pagination, optimistic Replies with same-key Retry, loading/
+> empty/error states, live updates in both the main timeline and panel, reconnect re-fetch, and
+> unit, running-app, and Chromium coverage. Edits/deletes and Tombstones, Reactions, Attachments,
+> read state/unread counts, Mentions, and formatting arrive in later tickets.
 
 ## Pinned toolchain
 
@@ -175,7 +183,11 @@ Conversation access outcomes (`403 channel_member_required` for a public Channel
 byte-identical `404 channel_not_found` for unknown Conversations, private Channels to non-members,
 and DMs to non-participants including Admins) and add `409 client_message_id_conflict` (reusing an
 idempotency key for a different target or content); Message bodies over 10,000 code points and
-empty text are `422 validation_failed`. DM sends additionally reject a self-DM, a body
+empty text are `422 validation_failed`. Thread reads and Reply sends reuse the same Conversation
+access outcomes and add `404 thread_not_found`, returned identically when the root ID is unknown, is
+a Reply rather than a root, or belongs to another Conversation (the root is addressed by the route,
+so supplying `rootMessageId` in a Reply body is a `422 validation_failed` field error); Reply
+validation and `client_message_id_conflict` reuse the root Message rules. DM sends additionally reject a self-DM, a body
 `recipientUserId`, and group-DM request fields with `422 validation_failed`
 (`fields.recipientUserId` or the offending group field), an unknown recipient with
 `404 member_not_found`, and a deactivated recipient with `409 member_not_active`. No CORS headers
@@ -208,10 +220,12 @@ are ever sent.
 | `GET /api/channels/:channelId/members` | Channel member | Lists the Channel's active Members as `{ "members": [{ "id", "handle", "displayName", "avatar" }] }` (never emails). Non-members of a public Channel get `403 channel_member_required`; non-members of a private Channel get `404 channel_not_found`. |
 | `POST /api/channels/:channelId/members` | Channel member | Requires a same-origin `Origin`; accepts `{ "userId" }` for an active Member, is idempotent, refuses `#general`, and returns `{ "member": { … } }`. Deactivated targets are `409 member_not_active`; unknown targets are `404 member_not_found`. |
 | `DELETE /api/channels/:channelId/members/:userId` | Channel member | Requires a same-origin `Origin`; removes a Member (including self) immediately and idempotently, refuses `#general`, and returns `{ "removed": boolean }`. Unknown target Users are `404 member_not_found`. |
-| `GET /api/conversations/:conversationId/messages` | Conversation member (Channel member or DM participant) | Returns main-timeline root Messages newest-first by sequence cursor: `{ "messages": [Message], "nextCursor": "<sequence>" | null }`. `limit` defaults to 50 and is capped at 100; `before=<nextCursor>` pages older Messages. Each Message includes author (`id`, `handle`, `displayName`, derived `avatar`), `body`, `sequence`, `clientMessageId`, `rootMessageId`, `editedAt`, and `deletedAt`. Never includes emails; no Admin override. DMs are readable only by their two fixed participants; non-participants (including Admins) receive the byte-identical `404 channel_not_found` response as an unknown Conversation. |
-| `POST /api/conversations/:conversationId/messages` | Conversation member (Channel member or DM participant) | Requires a same-origin `Origin`; accepts `{ "body", "clientMessageId" }`; validates non-empty text up to 10,000 Unicode code points and a 1–128 character idempotency key; assigns the next per-Conversation sequence in one Workspace DO transaction and returns `201 { "message": Message }`. A matching retry returns the original Message with `200` without consuming a sequence; reusing a key for a different Conversation/body returns `409 client_message_id_conflict`; replies and Attachments are rejected until their tickets. For DMs, only the two participants may post; non-participants receive the same byte-identical `404 channel_not_found` as an unknown Conversation. |
-| `POST /api/dm/:recipientUserId/messages` | Active session | Requires a same-origin `Origin`; sends to the 1:1 DM with an active recipient using the same `{ "body", "clientMessageId" }` body, limits, and idempotency rules as a root Message send (replies, Attachments, and group-DM fields are rejected with `422`). If no DM exists for the pair, atomically creates the fixed two-participant DM Conversation and its sequence-1 first Message; otherwise sends through the same Conversation rules. Returns `201 { "conversation", "message" }` for a new Message or a first Message that creates the DM and `200` for a matching idempotent retry; reusing a key for a different target/content returns `409 client_message_id_conflict`. Self-DMs are `422 validation_failed` (`fields.recipientUserId`); unknown recipients are `404 member_not_found`; deactivated recipients are `409 member_not_active`. |
-| `GET /api/conversations` | Active session | Returns sidebar summaries for joined Channels (including `#general` and joined private Channels) followed by existing DMs newest-activity-first: `{ "conversations": [{ "id", "kind", "channel", "dm", "lastActivityAt", "unreadCount", "unreadMentionCount" }] }`. Channel entries keep `#general` first then slugs A–Z and carry `dm: null`; DM entries carry `channel: null` and `dm: { "counterpart": { "id", "handle", "displayName", "avatar" } }` (email-free, from the acting Member's perspective). DMs appear only after their first Message. `lastActivityAt` is the newest root Message timestamp (or `null`); unread counts remain `0` until tickets 15/17. |
+| `GET /api/conversations/:conversationId/messages` | Conversation member (Channel member or DM participant) | Returns main-timeline root Messages only, newest-first by sequence cursor: `{ "messages": [Message], "nextCursor": "<sequence>" | null, "latestSequence": number }`. `limit` defaults to 50 and is capped at 100; `before=<nextCursor>` pages older roots. Each root Message includes author (`id`, `handle`, `displayName`, derived `avatar`), `body`, `sequence`, `clientMessageId`, `rootMessageId: null`, derived `thread` metadata (`replyCount`, `lastReplyAt`, `lastReplyAuthor`; empty when no Replies), `editedAt`, and `deletedAt`. Replies never appear and never affect root ordering. `latestSequence` is the Conversation sequence counter at snapshot time (Replies share it) for client gap detection. Never includes emails; no Admin override. DMs are readable only by their two fixed participants; non-participants (including Admins) receive the byte-identical `404 channel_not_found` response as an unknown Conversation. |
+| `POST /api/conversations/:conversationId/messages` | Conversation member (Channel member or DM participant) | Requires a same-origin `Origin`; accepts `{ "body", "clientMessageId" }`; validates non-empty text up to 10,000 Unicode code points and a 1–128 character idempotency key; assigns the next per-Conversation sequence in one Workspace DO transaction and returns `201 { "message": Message }` (root carrying current, initially empty `thread` metadata). A matching retry returns the original Message with `200` and its current Thread metadata without consuming a sequence; reusing a key for a different Conversation/body/root returns `409 client_message_id_conflict`; `rootMessageId` in the body is rejected (`422`) because Replies use the Thread replies route, and Attachments are rejected until ticket 13. For DMs, only the two participants may post; non-participants receive the same byte-identical `404 channel_not_found` as an unknown Conversation. |
+| `GET /api/conversations/:conversationId/threads/:rootMessageId` | Conversation member (Channel member or DM participant) | Returns the Thread root and one newest-first page of its Replies by Conversation sequence: `{ "root": Message, "replies": [Message], "nextCursor": "<sequence>" | null, "replyCount": number, "latestSequence": number }`. `root` is a root Message with current `thread` metadata; each Reply is a normal Message with `rootMessageId` set and `thread: null`. `limit` defaults to 50 and is capped at 100; `before=<nextCursor>` pages older Replies with no gaps or duplicates even though Reply sequences are non-contiguous. The root must be a root Message in this Conversation; an unknown root, a Reply ID, or a root from another Conversation all return the same `404 thread_not_found`. Conversation access follows Message rules (`403 channel_member_required`, byte-identical `404 channel_not_found`, no Admin override); never includes emails. |
+| `POST /api/conversations/:conversationId/threads/:rootMessageId/replies` | Conversation member (Channel member or DM participant) | Requires a same-origin `Origin`; accepts `{ "body", "clientMessageId" }` with the same non-empty/10,000-code-point body and 1–128 character key rules as root Messages; a body `rootMessageId` or `attachmentIds` is rejected (`422`). The root must be a root Message in this Conversation (`404 thread_not_found` for an unknown root, a Reply, or a root from another Conversation). Assigns the next shared per-Conversation sequence and returns `201 { "message": Reply, "thread": ThreadSummary }`, where `message` is the canonical Reply (`rootMessageId` set, `thread: null`) and `thread` is the root's current metadata. A compatible retry returns the original Reply plus current root metadata with `200`; reusing a key for another Conversation, body, or root (including a root key reused for a Reply or vice versa) returns `409 client_message_id_conflict`. Conversation access outcomes match Message sends; bodies and client keys are never logged or echoed in errors. |
+| `POST /api/dm/:recipientUserId/messages` | Active session | Requires a same-origin `Origin`; sends to the 1:1 DM with an active recipient using the same `{ "body", "clientMessageId" }` body, limits, and idempotency rules as a root Message send (`rootMessageId`, Attachments, and group-DM fields are rejected with `422`; Replies use the Conversation Thread route). If no DM exists for the pair, atomically creates the fixed two-participant DM Conversation and its sequence-1 first Message; otherwise sends through the same Conversation rules. Returns `201 { "conversation", "message" }` for a new Message or a first Message that creates the DM and `200` for a matching idempotent retry; reusing a key for a different target/content returns `409 client_message_id_conflict`. Self-DMs are `422 validation_failed` (`fields.recipientUserId`); unknown recipients are `404 member_not_found`; deactivated recipients are `409 member_not_active`. |
+| `GET /api/conversations` | Active session | Returns sidebar summaries for joined Channels (including `#general` and joined private Channels) followed by existing DMs newest-activity-first: `{ "conversations": [{ "id", "kind", "channel", "dm", "lastActivityAt", "unreadCount", "unreadMentionCount" }] }`. Channel entries keep `#general` first then slugs A–Z and carry `dm: null`; DM entries carry `channel: null` and `dm: { "counterpart": { "id", "handle", "displayName", "avatar" } }` (email-free, from the acting Member's perspective). DMs appear only after their first Message. `lastActivityAt` is the newest root Message timestamp (or `null`); Replies do not change it or reorder DMs. Unread counts remain `0` until tickets 15/17. |
 | `POST /api/password-resets/inspect` | Public | Requires a same-origin `Origin` and is throttled per deployment; accepts `token` only in the JSON body and returns `{ "valid": true, "email", "workspaceName", "expiresAt" }` for a valid pending link, or the generic `404 password_reset_unavailable` for every other state. |
 | `POST /api/password-resets/accept` | Public | Requires a same-origin `Origin` and is throttled per deployment; accepts `token` and `password` in the body (rejecting `email`, `handle`, or `displayName`), validates the password policy, installs a new salted hash, consumes the link, revokes every session for the User, and returns `{ "passwordReset": true }`. Starts no session; a stale cookie belonging to the reset User is cleared. |
 | `GET /api/health` | Public | Lightweight liveness check of Worker, Workspace DO, and SQLite storage; no sensitive details. |
@@ -506,9 +520,10 @@ of `#general` membership), so ticket 07 adds **no schema migration**; ticket 08 
 
 Channel Messages are root Messages in a Channel Conversation. Ticket 08 covers text-only root
 Messages; the same Message rules, DTO, idempotency, pagination, and shared timeline/composer apply
-to DMs delivered in ticket 09 (see [Direct messages](#direct-messages)); live delivery for both is
-described in [Realtime WebSocket events and reconnect](#realtime-websocket-events-and-reconnect).
-Threads, edits/deletes, Reactions, Attachments, Mentions, and read state are later tickets.
+to DMs delivered in ticket 09 (see [Direct messages](#direct-messages)) and to Threads and Replies
+delivered in ticket 11 (see [Threads and Replies](#threads-and-replies)); live delivery for all of
+them is described in [Realtime WebSocket events and reconnect](#realtime-websocket-events-and-reconnect).
+Edits/deletes and Tombstones, Reactions, Attachments, Mentions, and read state are later tickets.
 Migration 5 appends
 `messages` (see **Migrations** under
 [Runtime configuration and routing](#runtime-configuration-and-routing)):
@@ -519,8 +534,9 @@ Migration 5 appends
 edit, and Tombstone shapes without rewriting this migration; triggers keep Message identity and
 ordering fields immutable, forbid hard deletion, enforce that a root reference is a root in the same
 Conversation, and keep `conversations.last_sequence` monotonic. Ticket 09 supplies migration 6 for
-DM participants; ticket 10 adds realtime sockets without new persistence or a migration, so the
-next migration number remains **7**.
+DM participants; ticket 10 adds realtime sockets and ticket 11 adds Threads/Replies using the
+existing `root_message_id` column, indexes, and triggers, so neither adds a migration and the next
+migration number remains **7**.
 
 - **Sending (`POST /api/conversations/:conversationId/messages`):** requires an active session, a
   same-origin `Origin`, and Conversation membership (Channel membership; `#general` for active
@@ -530,17 +546,20 @@ next migration number remains **7**.
   points, counted with `Array.from` to match SQLite `length()`; leading/trailing whitespace and
   newlines are preserved as canonical source text. `clientMessageId` is an opaque client-generated
   key of 1–128 characters from `[A-Za-z0-9._:-]`. Supplying `rootMessageId` or `attachmentIds` is
-  rejected explicitly (`422`) rather than silently creating a root or dropping content. The Workspace
+  rejected explicitly (`422`) rather than silently creating a root or dropping content; Replies are
+  sent through the Thread replies route below. The Workspace
   DO transaction re-checks active Membership and Conversation access, assigns the next
   `conversations.last_sequence`, inserts the Message with its author, and returns `201 { "message":
-  Message }`. Message bodies and client keys are never logged or echoed in errors. The JSON body
+  Message }` with empty derived `thread` metadata. Message bodies and client keys are never logged
+  or echoed in errors. The JSON body
   limit for this endpoint is 128 KiB so even a fully `\uXXXX`-escaped 10,000-code-point body parses;
   larger payloads are `413 payload_too_large`.
 - **Idempotency:** `(author_id, client_message_id)` is unique across Conversations for an author.
   Retrying the same key with the same Conversation, body, and root (null here) returns the original
-  canonical Message with `200` and consumes no new sequence; a retry after other Messages have been
-  sent still returns the original Message. Reusing a key for a different body, target Conversation,
-  or thread root returns `409 client_message_id_conflict` with no content echoed and no sequence
+  canonical Message with `200` and consumes no new sequence; a retry after other Messages or Replies
+  have been sent still returns the original Message, carrying its current derived `thread` metadata.
+  Reusing a key for a different body, target Conversation, or thread root returns
+  `409 client_message_id_conflict` with no content echoed and no sequence
   consumed. Another Member may independently use the same key; keys are per author. Concurrent
   sends serialize in one DO transaction, so racing identical retries create exactly one Message
   (one `201`, the rest `200`), and racing conflicting payloads yield one `201` and one `409`.
@@ -550,16 +569,21 @@ next migration number remains **7**.
   Channels or DMs to non-participants (including Admins) return the byte-identical
   `404 channel_not_found` response; Admins have no override. Responses return root Messages
   **newest-first** by `sequence` as `{ "messages":
-  [Message], "nextCursor": "<sequence>" | null }`; the UI reverses them for chronological display.
+  [Message], "nextCursor": "<sequence>" | null, "latestSequence": number }`; the UI reverses them
+  for chronological display. Because Replies consume the shared Conversation sequence, root
+  sequences are not contiguous; `latestSequence` is the Conversation sequence counter at snapshot
+  time and lets clients detect missed events without assuming `newestRoot + 1`.
   `limit` defaults to 50 and values above 100 are capped at 100; `before=<cursor>` returns root
   Messages with `sequence` strictly less than the cursor, so stable sequence pagination never skips
   or duplicates even if new Messages arrive between pages. The cursor is the oldest returned
   Message's sequence and is `null` when no older Messages exist; malformed/non-positive `before` or
   `limit` values return `422 validation_failed`. Each Message carries `id`, `conversationId`,
   `sequence`, `author` (`id`, `handle`, `displayName`, and derived `avatar`; never email), `body`,
-  `clientMessageId`, `rootMessageId: null`, `createdAt`, `editedAt: null`, and `deletedAt: null`.
-  Later tickets extend this DTO with Reply, Mention, Reaction, and Attachment data. Timestamps are
-  informative; ordering is always by sequence.
+  `clientMessageId`, `rootMessageId: null`, `thread` (`replyCount`, `lastReplyAt`, and
+  `lastReplyAuthor` derived from the highest-sequence Reply; all zero/null when there are none),
+  `createdAt`, `editedAt: null`, and `deletedAt: null`. Replies never appear in this list and never
+  affect root ordering. Later tickets extend this DTO with Mention, Reaction, and Attachment data.
+  Timestamps are informative; ordering is always by sequence.
 - **Preservation and attribution:** leaving or being removed from a Channel drops access immediately
   (public non-member `403 channel_member_required`; private non-member `404 channel_not_found`) but
   never deletes Messages: remaining Members keep the full history with the author's ID, Handle,
@@ -574,6 +598,9 @@ next migration number remains **7**.
   `unreadCount`/`unreadMentionCount` at `0` until tickets 15/17. Successful sends refresh the
   sidebar so the new activity appears; live `message.created` events also advance the sidebar's
   last-activity time (see [Realtime WebSocket events and reconnect](#realtime-websocket-events-and-reconnect)).
+  **Replies do not change `lastActivityAt` and never reorder DMs or Channels**: sidebar activity
+  stays root-Message activity, while Thread activity is surfaced on roots through their Thread
+  metadata (and later ticket 15/17 unread indicators).
 - **Timeline and composer UI:** `src/web/ConversationTimeline.tsx` provides the shared Channel and
   DM timeline and composer; `src/web/ChannelTimeline.tsx` adapts a Channel to it. Initial history
   loads in chronological order; `Load older messages` pages older
@@ -587,20 +614,102 @@ next migration number remains **7**.
   refreshes Conversation summaries; failure keeps the failed item with `Retry`, which resends the
   same key and body. `401` triggers the existing sign-out flow; `403`/`404` refresh Conversations and
   move the view to its join affordance or generic unavailable state. Enter sends and Shift+Enter
-  inserts a newline. Empty Channels keep the `No messages yet` state. Live `message.created` events
-  reconcile into the timeline by Message ID and client idempotency key, sequence gaps and reconnects
-  re-fetch the newest page, and a `conversation.updated` removal moves the view to its access-lost
-  state; see [Realtime WebSocket events and reconnect](#realtime-websocket-events-and-reconnect).
-  There is no Thread panel, edit/delete control, Reaction, Attachment, Mention picker, read/unread
-  marker, or formatting yet, and the plain text area is not a Markdown editor. DMs use the same
-  timeline states, same-key Retry, pagination, and empty/error handling; see
-  [Direct messages](#direct-messages).
+  inserts a newline. Empty Channels keep the `No messages yet` state. Each root shows a `Reply`
+  affordance; when Replies exist it also shows a `1 reply`/`N replies` button and `Last reply by
+  <name> (@handle)` metadata, both of which open the Thread panel. Live `message.created` events
+  reconcile roots into the timeline by Message ID and client idempotency key; Reply events update
+  the matching root's Thread metadata monotonically and never enter the main timeline. Gap
+  detection compares an event's Conversation sequence with the observed frontier (`latestSequence`
+  from the newest page plus every observed event, roots and Replies alike), so non-contiguous root
+  sequences never look like gaps; a real gap, a stale partial page, or a reconnect re-fetches the
+  newest page (replacing a stale loaded window on a detected gap), and a `conversation.updated`
+  removal moves the view to its access-lost state; see
+  [Realtime WebSocket events and reconnect](#realtime-websocket-events-and-reconnect).
+  There is no edit/delete control, Reaction, Attachment, Mention picker, read/unread marker, or
+  formatting yet, and the plain text area is not a Markdown editor. DMs use the same timeline
+  states, same-key Retry, pagination, empty/error handling, and Thread panel; see
+  [Direct messages](#direct-messages) and [Threads and Replies](#threads-and-replies).
+
+### Threads and Replies
+
+Any root Message in a Channel or DM can root a single-level Thread. Replies are normal Messages
+with `rootMessageId` set to that root; Replies cannot themselves be replied to, and a Reply ID or a
+root from another Conversation is rejected identically to an unknown root. Threads reuse migration
+5's `messages.root_message_id`, `messages_timeline_idx`, same-Conversation root-reference trigger,
+and immutable identity/ordering triggers; ticket 11 adds no migration, so the next migration number
+remains **7**. Root and Reply sequences are shared per Conversation, so root and Reply sequences are
+not contiguous; ordering is always by Conversation sequence and timestamps are informative.
+
+- **Reading a Thread (`GET /api/conversations/:conversationId/threads/:rootMessageId`):** requires an
+  active Conversation member (Channel membership or DM participant). Access outcomes match Message
+  reads: public Channel non-members get `403 channel_member_required`; unknown Conversations,
+  private Channels to non-members, and DMs to non-participants (including non-member Admins) get the
+  byte-identical `404 channel_not_found`; Admin has no override. The root must exist in the addressed
+  Conversation and be a root (`root_message_id IS NULL`); an unknown ID, a Reply ID, and a root from
+  another Conversation all return the same `404 thread_not_found` with no content echoed. The
+  response is `{ "root": Message, "replies": [Message], "nextCursor": "<sequence>" | null,
+  "replyCount": number, "latestSequence": number }`: `root` carries current `thread` metadata,
+  `replies` is a newest-first page (the UI reverses pages for chronological display), each Reply has
+  `rootMessageId` set and `thread: null`, `limit` defaults to 50 and caps at 100, and
+  `before=<nextCursor>` pages older Replies by stable sequence with no gaps or duplicates even when
+  Reply sequences skip (roots and other Replies consume sequences). `replyCount` is the total Reply
+  count; `latestSequence` is the Conversation sequence frontier at snapshot time. Responses never
+  include emails.
+- **Sending a Reply (`POST /api/conversations/:conversationId/threads/:rootMessageId/replies`):**
+  requires a same-origin `Origin` and Conversation membership. The JSON body is exactly `{ "body",
+  "clientMessageId" }` with root-Message rules: non-empty text of at most 10,000 Unicode code points
+  (whitespace-only rejected until Attachments exist; raw source preserved) and a 1–128 character
+  key from `[A-Za-z0-9._:-]`; a body `rootMessageId` or `attachmentIds` is rejected per-field
+  (`422`). The root must be a root Message in this Conversation, otherwise `404 thread_not_found`.
+  One Workspace DO transaction re-checks access and root validity, assigns the next shared
+  per-Conversation sequence, and inserts the Reply; a new Reply returns `201 { "message": Reply,
+  "thread": ThreadSummary }` where `thread` is the root's updated summary (`replyCount`,
+  `lastReplyAt`, `lastReplyAuthor`). A matching retry (same author, key, Conversation, body, and
+  root) returns the original Reply with `200` and the root's current Thread summary without
+  consuming a sequence; reusing a key for another Conversation, body, or root — including a key
+  first used for a root or a Reply to another root — returns `409 client_message_id_conflict`.
+  Concurrent Replies serialize in the DO with distinct monotonic sequences, racing identical
+  retries create exactly one Reply, and racing conflicting payloads yield one `201` and one `409`.
+  Reply bodies and client keys are never logged or echoed in errors.
+- **Root Thread metadata:** root Messages everywhere (main timeline, Thread root, root send
+  responses, DM responses, and realtime events) carry a derived `thread` object: `replyCount`,
+  `lastReplyAt`, and `lastReplyAuthor` (`{ id, handle, displayName, avatar }`, never email). The
+  "last" Reply is the one with the highest Conversation sequence; when there are no Replies the
+  summary is `{ "replyCount": 0, "lastReplyAt": null, "lastReplyAuthor": null }`. Replies carry
+  `thread: null`. `replyCount` currently counts every stored Reply; ticket 12's Tombstones may
+  refine tombstoned-Reply counting, while a Tombstoned root keeps its Thread and Replies.
+- **Live delivery and resync:** `message.created` carries `rootThread` alongside `rootMessageId`;
+  a Reply event delivers the canonical Reply plus the root's updated Thread summary so every
+  Conversation member's main timeline and open Thread panel update reply counts/last-reply
+  metadata monotonically, even if an event or HTTP response arrives out of order. Idempotent
+  replay sends no second event; non-members, non-participants, Admins without access, removed or
+  deactivated Members, and revoked sessions receive nothing. Reconnect re-fetches the active
+  Thread's newest page (root + newest Replies) and the main timeline's newest root page; a
+  detected Conversation sequence gap triggers a resync newest-page fetch, and Thread panels never
+  assume Reply sequences are contiguous. See
+  [Realtime WebSocket events and reconnect](#realtime-websocket-events-and-reconnect).
+- **Thread panel UI:** clicking a root's `Reply` action or reply-count button opens an inline
+  `Thread` region beside the Conversation in both Channel and DM views. The panel shows the root
+  (author Avatar/display name/Handle/timestamp/body), the live reply count, Replies in
+  chronological order (Avatar/display name/Handle/timestamp/body/state), `Load older replies` with
+  cursor pagination and loading/error/retry handling, empty (`No replies yet`) and initial
+  loading/error states, and a Reply composer labeled `Reply text` with `Send reply`. Replies are
+  optimistic (`Sending…` → `Sent`, or `Failed to send` with same-key `Retry`), reconcile by
+  Message ID and client idempotency key without duplicating, and validate non-empty/10,000-
+  character rules inline. Panel roots and Replies have no `Reply` action, so Replies cannot be
+  replied to; `Close thread` returns to the Conversation. The panel reports authoritative root
+  metadata back to the main timeline; `401` returns to sign-in and `403`/`404` refresh
+  Conversations toward the join/denied or unavailable state. There is no Threads inbox, follow, or
+  unread indicator yet (tickets 15/17).
 
 ### Direct messages
 
 A DM is a direct, unnamed Conversation between exactly two Users, created only when its first
 Message is sent. DMs have no self-DM, group DM, leave, hide, or close in v1; the participant pair is
-fixed and retained. Migration 6 adds `dm_conversations` (see **Migrations** under
+fixed and retained. DMs support single-level Threads and Replies with the same Thread routes,
+metadata, idempotency, pagination, and live delivery rules as Channels (see
+[Threads and Replies](#threads-and-replies)); only the two fixed participants can open a DM Thread
+or reply in it. Migration 6 adds `dm_conversations` (see **Migrations** under
 [Runtime configuration and routing](#runtime-configuration-and-routing)): one row per DM
 Conversation with `conversation_id` primary key, `user_low_id`/`user_high_id` (with
 `CHECK (user_low_id < user_high_id)` and `UNIQUE (user_low_id, user_high_id)`, so the unordered
@@ -653,7 +762,8 @@ and sequence owner.
   `channel: null`, `dm: { "counterpart": { "id", "handle", "displayName", "avatar" } }`,
   `lastActivityAt` from the newest root Message, and `unreadCount`/`unreadMentionCount` `0` until
   tickets 15/17. A DM appears only after its first Message; opening `/dm/new` or selecting a
-  recipient creates nothing.
+  recipient creates nothing. Replies in a DM Thread do not change `lastActivityAt` or DM order;
+  the root's Thread metadata updates live instead.
 - **Client flow:** the sidebar adds a `Direct messages` section listing existing DMs with the
   counterpart's Avatar, display name, Handle, and last-activity time, plus a `New message` link to
   `/dm/new`. `/dm/new` renders the reusable `MemberPicker` (`To`, active Members only, excluding
@@ -661,7 +771,8 @@ and sequence owner.
   the DM, refreshes Conversations, and navigates to `/dm/:conversationId`. `/dm/:conversationId`
   shows the counterpart Avatar/display name/Handle header and the shared `ConversationTimeline`
   (optimistic pending/sent/failed states, same-key Retry, older-Message pagination, empty/error
-  states, access-loss handling, and sidebar refresh); DMs have no Members panel or leave control.
+  states, access-loss handling, sidebar refresh, and the inline Thread panel opened from a root);
+  DMs have no Members panel or leave control.
   The other participant's sidebar gains the DM live from `conversation.updated` and
   `message.created` events (their open `/dm/:conversationId` route also resolves once the event
   arrives), with the next Conversations refresh or reload authoritative if an event is missed; see
@@ -697,10 +808,14 @@ replay log and mutations remain HTTP-only.
   Events are best-effort after commit, have no replay log, and may arrive before or after the HTTP
   response for the same mutation. Clients reconcile by Message ID, client idempotency key, and
   sequence, and ignore stale, duplicate, or unknown-Conversation events.
-- **`message.created`:** emitted when a root Message is created in a Channel or DM through either
-  `POST /api/conversations/:conversationId/messages` or `POST /api/dm/:recipientUserId/messages`
-  (including a DM's first Message; `rootMessageId` reserves the Reply shape for ticket 11). The
-  payload carries the canonical Message plus top-level routing and reconciliation fields:
+- **`message.created`:** emitted when a root Message or Reply is created in a Channel or DM through
+  `POST /api/conversations/:conversationId/messages`, `POST /api/dm/:recipientUserId/messages`
+  (including a DM's first Message), or `POST /api/conversations/:conversationId/threads/:rootMessageId/replies`.
+  The payload carries the canonical Message plus top-level routing and reconciliation fields,
+  including `rootThread`. For a root Message, `rootMessageId` and `rootThread` are `null` and the
+  root's own `thread` metadata is on `message.thread`; for a Reply, `rootMessageId` names the root,
+  `message.thread` is `null`, `message.rootMessageId` is set, and `rootThread` carries the root's
+  updated Thread summary (`replyCount`, `lastReplyAt`, `lastReplyAuthor`):
 
   ```json
   {
@@ -710,7 +825,25 @@ replay log and mutations remain HTTP-only.
       "sequence": 4,
       "clientMessageId": "…",
       "rootMessageId": null,
-      "message": { "id": "msg_…", "conversationId": "cnv_…", "sequence": 4, "author": { "id": "usr_…", "handle": "ada", "displayName": "Ada", "avatar": { "initials": "AL", "color": "#0369a1" } }, "body": "…", "clientMessageId": "…", "rootMessageId": null, "createdAt": "…", "editedAt": null, "deletedAt": null }
+      "message": { "id": "msg_…", "conversationId": "cnv_…", "sequence": 4, "author": { "id": "usr_…", "handle": "ada", "displayName": "Ada", "avatar": { "initials": "AL", "color": "#0369a1" } }, "body": "…", "clientMessageId": "…", "rootMessageId": null, "thread": { "replyCount": 0, "lastReplyAt": null, "lastReplyAuthor": null }, "createdAt": "…", "editedAt": null, "deletedAt": null },
+      "rootThread": null
+    }
+  }
+  ```
+
+  A Reply event has `"rootMessageId": "msg_root…"`, `"message.rootMessageId": "msg_root…"`,
+  `"message.thread": null`, and a `rootThread` such as:
+
+  ```json
+  {
+    "type": "message.created",
+    "payload": {
+      "conversationId": "cnv_…",
+      "sequence": 5,
+      "clientMessageId": "…",
+      "rootMessageId": "msg_root…",
+      "message": { "id": "msg_reply…", "conversationId": "cnv_…", "sequence": 5, "author": { "id": "usr_…", "handle": "bob", "displayName": "Bob", "avatar": { "initials": "BO", "color": "#0f766e" } }, "body": "…", "clientMessageId": "…", "rootMessageId": "msg_root…", "thread": null, "createdAt": "…", "editedAt": null, "deletedAt": null },
+      "rootThread": { "replyCount": 1, "lastReplyAt": "…", "lastReplyAuthor": { "id": "usr_…", "handle": "bob", "displayName": "Bob", "avatar": { "initials": "BO", "color": "#0f766e" } } }
     }
   }
   ```
@@ -721,7 +854,12 @@ replay log and mutations remain HTTP-only.
   sockets receive it too so every tab reconciles; non-members, non-participants, Admins without
   access, removed Members, deactivated Members, and revoked sessions receive nothing (stale or
   unauthorized sockets are closed instead). An idempotent replay returns the original Message over
-  HTTP and does not emit a second `message.created`.
+  HTTP and does not emit a second `message.created`. Reply events go to all sockets of current
+  Conversation members (the same access re-check as root Messages); non-members, DM
+  non-participants, and non-member Admins receive nothing. No new event type is needed for Threads:
+  the existing `message.created` variant carries the Reply and `rootThread`; later `message.updated`,
+  `message.deleted`, and `reaction.updated` variants can reuse the same `rootThread` pattern when
+  Thread metadata changes.
 - **`conversation.updated`:** carries each affected Member's own `ConversationSummary` (the same
   shape returned by `GET /api/conversations`, including per-participant `dm.counterpart`,
   `lastActivityAt`, and neutral unread fields) with an explicit removal indication:
@@ -768,8 +906,8 @@ replay log and mutations remain HTTP-only.
   returns the tab to `/signin`, while a transient failure keeps retrying. On every successful
   reconnect the provider re-fetches auth state (which also rolls the 30-day session cookie), updates
   the session, and increments `reconnectCount`; the shell then re-fetches Conversation summaries and
-  the active timeline re-fetches its newest history page (later Threads/Mentions views subscribe to
-  the same signal).
+  the active timeline re-fetches its newest root page, and an open Thread panel re-fetches its
+  newest Thread page (root + newest Replies); later Mentions views subscribe to the same signal.
 - **Live UI integration:** the shell applies `conversation.updated` directly to the sidebar
   (add/replace/reorder/remove using the per-User summary and the same ordering as
   `GET /api/conversations`), updates `lastActivityAt` and DM ordering from `message.created`, and
@@ -779,13 +917,23 @@ replay log and mutations remain HTTP-only.
   state. `ConversationTimeline` subscribes for the active Conversation: a matching
   root `message.created` reconciles with optimistic pending/failed entries and fetched pages by
   Message ID and client idempotency key (never duplicating an HTTP response plus WS event), a
-  detected sequence gap or reconnect re-fetches the newest page, and a `conversation.updated`
-  removal reports access loss so Channel views move to their join affordance or generic denied
-  state. Optimistic sends, same-key Retry, pagination, loading/empty/error states, and scroll
-  behavior are preserved; Replies (non-null `rootMessageId`) are ignored by the main timeline and
-  belong to ticket 11's Thread panel. Multiple tabs share the session, stay consistent through
-  events and re-fetching, and return to sign-in together when one tab signs out or the Membership is
-  deactivated.
+  Reply `message.created` updates the matching root's `thread` metadata monotonically from
+  `rootThread` (never adding the Reply to the main timeline), a detected Conversation sequence gap
+  or reconnect re-fetches the newest root page, and a `conversation.updated` removal reports access
+  loss so Channel views move to their join affordance or generic denied state. Because Replies
+  consume the shared Conversation sequence, root sequences are not contiguous; gap detection uses
+  the observed Conversation frontier (`latestSequence` from the newest page plus every observed
+  event, roots and Replies alike) instead of `newestRoot + 1`. A detected gap resyncs the loaded
+  window to the newest page so no hole is displayed while optimistic entries survive; a stale
+  partial page older than newer live entries asks for a follow-up newest-page fetch.
+  `ThreadPanel` subscribes to the same stream for its root's Replies: matching Reply events
+  reconcile by Message ID and client idempotency key (optimistic replies included), `rootThread`
+  updates its count and the main timeline's root metadata, and a reconnect or sequence gap re-fetches
+  the newest Thread page. Root metadata learned by the panel is merged monotonically into the main
+  timeline (including roots loaded after the event). Optimistic sends, same-key Retry, pagination,
+  loading/empty/error states, and scroll behavior are preserved. Multiple tabs share the session,
+  stay consistent through events and re-fetching, and return to sign-in together when one tab signs
+  out or the Membership is deactivated.
 
 ### Password-reset links and flow
 
@@ -909,6 +1057,15 @@ email, SMTP, or self-service signup.
   replays without consuming a sequence and incompatible key reuse into `409
   client_message_id_conflict`. Message bodies and client keys never appear in errors or logs, and
   removing/leaving/deactivating an author never deletes their Messages.
+- **Thread access and root validation:** `GET`/`POST` Thread routes re-check the same Conversation
+  access inside the DO transaction via `src/worker/domain/conversation-access.ts`, so public
+  non-members get `403 channel_member_required`, unknown/private/DM non-participant resources get
+  byte-identical `404 channel_not_found`, Admins get no override, and deactivated Members receive
+  `401`. The Thread root is validated as an existing root Message (`root_message_id IS NULL`) in the
+  addressed Conversation; an unknown root, a Reply ID, and a root from another Conversation all
+  return the same `404 thread_not_found`. Reply input uses the root Message body/client-key rules
+  (with a body `rootMessageId` rejected), and key reuse across body, root, or Conversation is
+  `409 client_message_id_conflict`. Reply bodies and client keys never appear in errors or logs.
 - **DM creation and access:** DMs are fixed two-participant Conversations created only with their
   first Message. `POST /api/dm/:recipientUserId/messages` re-checks active Membership and the
   recipient's active status inside the Workspace DO transaction, rejects self-DMs, group-DM
@@ -1154,7 +1311,7 @@ verification through Caddy; backups, restore, and upgrades with ticket 18.
     characters), nullable `root_message_id` (Threads), `created_at`, nullable `edited_at` and
     `deleted_at` (edits and Tombstones), with `UNIQUE (conversation_id, sequence)` and
     `UNIQUE (author_id, client_message_id)` for idempotency. `messages_timeline_idx` covers
-    `(conversation_id, root_message_id, sequence)` for main-timeline and future Thread pages.
+    `(conversation_id, root_message_id, sequence)` for main-timeline and Thread pages.
     Triggers keep Message identity/ordering fields immutable, forbid hard deletion, require a
     `root_message_id` to reference a root Message in the same Conversation (one-level Threads), and
     keep `conversations.last_sequence` monotonic. Ticket 03's `conversations` table already owned
@@ -1174,9 +1331,10 @@ verification through Caddy; backups, restore, and upgrades with ticket 18.
 
   Later tickets append migrations 7+ to `MIGRATIONS`; the `schema_migrations` runner, downgrade
   refusal, and health storage-version check stay unchanged. Ticket 07 added no migration; ticket
-  08's migration is **5** and ticket 09's is **6**; ticket 10 adds realtime sockets without new
-  persistence and therefore no migration, so the next migration number remains **7**. workerd never
-  migrates stored state itself.
+  08's migration is **5** and ticket 09's is **6**; ticket 10 adds realtime sockets and ticket 11
+  adds Threads/Replies over migration 5's `root_message_id` column, index, and triggers without new
+  persistence, so neither adds a migration and the next migration number remains **7**. workerd
+  never migrates stored state itself.
 - **Self-contained SPA:** React, styles, and the SVG favicon are bundled or served from the same
   origin. There are no third-party fonts, scripts, CDNs, analytics, or runtime external requests.
   The setup page, real sign-in page, public `/invite` acceptance page, public `/reset` page,
@@ -1206,8 +1364,11 @@ verification through Caddy; backups, restore, and upgrades with ticket 18.
   `Leave Channel` (except `#general`), the Message timeline and composer (chronological history,
   older-Message cursor pagination with loading/error/retry states, author Avatar/display
   name/Handle/timestamp, plain-text bodies, optimistic `Sending…`/`Sent`/`Failed to send` states,
-  same-key `Retry`, and inline empty/over-limit validation; see
-  [Channel Messages](#channel-messages)), and a Members section (`#general` read-only; other
+  same-key `Retry`, inline empty/over-limit validation, per-root `Reply` and reply-count buttons
+  with last-reply metadata, and an inline `Thread` panel with root, chronological Replies with
+  older-Reply pagination, loading/empty/error states, optimistic Reply send/Retry, and live
+  updates; see [Channel Messages](#channel-messages) and
+  [Threads and Replies](#threads-and-replies)), and a Members section (`#general` read-only; other
   Channels add active Members through the reusable `MemberPicker` and remove Members including
   self), while public Channels the Member has not joined show a join
   affordance and inaccessible or unknown Channels show one generic "Channel unavailable" state.
@@ -1218,7 +1379,8 @@ verification through Caddy; backups, restore, and upgrades with ticket 18.
   reload. `/dm/new` is the new-DM picker and empty compose
   view (the reusable `MemberPicker` excludes the acting Member and shows active Members only;
   nothing is created until the first Message is sent); `/dm/:conversationId` is the DM view with
-  the counterpart header and the shared timeline/composer, with no Members panel or leave control.
+  the counterpart header and the shared timeline/composer and Thread panel, with no Members panel
+  or leave control.
   Non-participants, Admins who are not participants, and unknown DM routes get one generic
   "Direct message unavailable" state without existence or member leakage.
 - **Data directory:** workerd stores the Workspace DO's SQLite database under
@@ -1296,7 +1458,9 @@ Only two seams are tested:
    later suites; `postMessage`/`sendMessage` and `uniqueClientMessageId` drive the real Message API
    for fixtures, seeding, and negative retry/conflict cases. DM helpers (`dmMessagePath`,
    `postDirectMessage`, `sendDirectMessage`) drive the real DM send API for fixtures, replays, and
-   negative cases. Realtime helpers (`connectRealtime`, `waitForRealtimeEvent`,
+   negative cases. Thread helpers (`threadPath`, `repliesPath`, `threadQuery`, `postReply`,
+   `sendReply`, `parseReplyResponse`, `fetchThread`) drive the real Thread/Reply APIs for fixtures,
+   pagination, replay/conflict, and negative cases. Realtime helpers (`connectRealtime`, `waitForRealtimeEvent`,
    `realtimeEventsOfType`, `realtimeEvents`, `waitForSessionRevoked`) open authenticated `/ws`
    sockets and wait for typed events without fixed sleeps; `startApp({ port, dataDir })` restarts
    workerd on the same origin for reconnect coverage. `test/browser/support.ts` provides the shared
@@ -1308,8 +1472,10 @@ Only two seams are tested:
 2. **Narrow pure functions.** `test/unit/` covers deterministic, dependency-free helpers: validation
    rules (including sign-in, profile-update, password-change, invite create/accept, Workspace
    rename, member role/status update, Channel slug/create/add-member, Message body/client-key/send,
-   DM pair/routes/group-field/body validation, and reset token/accept validation), Message
-   pagination-cursor/limit parsing and sequence pagination, idempotent-replay compatibility
+   Reply body/client-key/unsupported-field validation, DM pair/routes/group-field/body validation,
+   and reset token/accept validation), Message
+   pagination-cursor/limit parsing and sequence pagination, Thread summary formatting/validation and
+   monotonic merging, idempotent-replay compatibility
    helpers, Channel and DM SPA path helpers, DM participant-pair helpers, Avatar derivation,
    capabilities, config resolution
    (including setup, sign-in, password-change, invite,
@@ -1321,7 +1487,8 @@ Only two seams are tested:
    `src/worker/logging.ts`, and realtime helpers: event builders/parser and close codes,
    bounded exponential-backoff/jitter reconnect delays with injected randomness, same-origin
    WebSocket URL derivation and upgrade detection, hibernatable socket tag encoding/parsing,
-   timeline merge/reconcile state, and sidebar Conversation ordering/event application.
+   timeline merge/reconcile state (including frontier-based gap detection and non-contiguous
+   root/Reply sequences), and sidebar Conversation ordering/event application.
 
 `test/harness/*.test.ts` also self-tests the harness against local test servers and processes (cookie
 jar round-trips, WebSocket headers/messages, log capture, polling, isolation and cleanup).
@@ -1347,9 +1514,14 @@ Coverage in these tickets:
   non-positive cursor and limit rejection, safe-integer bounds), sequence-cursor format/parse,
   newest-first slicing with lookahead cursor and exact/empty bounds, idempotent target/body/root
   compatibility, and generated client-idempotency-key format.
+- `test/unit/threads.test.ts` — Thread summary construction, singular/plural reply-count labels,
+  monotonic summary merging (higher count wins, later last-reply on ties, null handling), strict
+  root summary shape validation, Thread reply cursor pagination across non-contiguous sequences
+  with no gaps/duplicates, and Reply send validation (shared non-empty/10,000-code-point body and
+  client-key rules, unsupported body `rootMessageId`/`attachmentIds` rejection, no value echo).
 - `test/unit/channel-routes.test.ts` — `/channels` and `/channels/:slug` SPA path building and
-  parsing (only one valid slug segment; nested future Thread paths and malformed values return
-  null).
+  parsing (only one valid slug segment; nested paths and malformed values return null; Threads are
+  an inline panel, not an SPA route).
 - `test/unit/dm.test.ts` — canonical unordered DM participant pairs (order-independent, self-DM
   rejected, participant/counterpart derivation), `/dm/new` and `/dm/:conversationId` SPA path
   building/parsing (malformed, nested, encoded `new`, and non-DM paths return null), DM send
@@ -1379,15 +1551,20 @@ Coverage in these tickets:
   message exclusion, status-to-level mapping, and safe handling of handler/log-sink failures.
 - `test/unit/realtime.test.ts` — `message.created`, `conversation.updated` (summary + removal), and
   `session.revoked` builders and strict parser round-trips/rejections (contradictory routing
-  fields, malformed summaries, unknown reasons, unknown/future event types, malformed JSON),
+  fields, malformed Conversation summaries, root `thread`/`rootThread` shape and consistency for
+  root vs Reply events, unknown reasons, unknown/future event types, malformed JSON),
   application close codes/reasons, bounded exponential reconnect delay math (growth, ±25% jitter,
   cap, invalid inputs), `ws:`/`wss:` origin URL derivation, WebSocket upgrade-header detection,
   and hibernatable socket tag round-trips/malformed-tag rejection.
 - `test/unit/timeline-state.test.ts` — timeline normalization/deduplication, local optimistic
-  patch/replace by client idempotency key, duplicate-safe reconciliation by Message ID, no removal
-  of another author's colliding key, sequence-gap detection, and newest-page merge/replacement rules
-  (initial load, contiguous reconnect merge, live-before-load cursor adoption, gap replacement with
-  locals preserved, lost-response reconciliation, empty pages, overlap handling).
+  patch/replace by client idempotency key, duplicate-safe reconciliation by Message ID (root and
+  Reply), no removal of another author's colliding key, monotonic root Thread metadata merging on
+  reconciliation and `applyRootThreadUpdate`, Conversation-frontier gap detection (Replies included,
+  non-contiguous roots never false-positive), and newest-page merge/replacement rules for
+  non-contiguous root and Reply sequences (initial load, reconnect overlap/cursor adoption,
+  live-before-load race, stale partial `needsRefetch`, resync replacing a suspected gap while
+  retaining newer live entries and locals, lost-response reconciliation, empty pages, complete-page
+  handling).
 - `test/unit/conversation-state.test.ts` — sidebar ordering matching `GET /api/conversations`
   (`#general` first, slugs, DM newest-activity with Handle/ID tie-breaks), direct application of
   `conversation.updated` summaries/removals, and `message.created` last-activity/DM reordering
@@ -1470,7 +1647,27 @@ Coverage in these tickets:
   Messages, `lastActivityAt` summaries preserving shape/order/privacy, Message preservation after
   leave/removal/Admin removal and author deactivation with attribution, `#general` access, restart
   persistence of Messages/sequences/idempotency/last activity, and logs that never contain Message
-  bodies or client keys.
+  bodies or client keys. Root Message shapes now include derived empty `thread` metadata and
+  list responses include `latestSequence`.
+- `test/integration/threads.test.ts` — full Thread/Reply coverage at the running-app seam: root
+  Thread metadata on roots/Thread roots (empty, single, multiple Replies, last reply by highest
+  sequence, excluded from main timeline, root ordering unaffected, current metadata on root replay);
+  `POST …/replies` canonical Reply + updated root summary, shared Conversation sequences, DM Thread
+  support for both participants, and byte-identical non-participant/Admin `404 channel_not_found`;
+  complete access matrix for Thread read/send (unauthenticated 401, Origin/401 ordering, public
+  non-member 403, unknown/private/DM non-participant byte-identical 404, Admin no override,
+  deactivated 401, rejoin/join access); root validation (unknown root, Reply ID, and root from
+  another Conversation all `404 thread_not_found`, no writes/sequences consumed); method/path/JSON
+  bounds; Reply validation (empty/whitespace, 10,000-code-point ASCII/emoji boundaries, 10,001
+  rejection, preserved source, client-key rules, unsupported body `rootMessageId`/`attachmentIds`,
+  Origin checks, oversized JSON); idempotent retries returning the original Reply with current
+  Thread metadata, key conflicts across body/root/Conversation/root-vs-Reply, per-author keys,
+  concurrent Replies and racing retries/conflicts; cursor pagination across non-contiguous Reply
+  sequences (default 50, cap 100, 105 Replies, stable cursor under new Replies, boundary cursors,
+  isolation between Threads, main-timeline root-only pagination); Replies not updating
+  `lastActivityAt` or DM ordering while new roots do; restart persistence of Threads/Replies/
+  metadata/idempotency; and Thread/Reply request logs without bodies, client keys, session tokens,
+  or emails.
 - `test/integration/dms.test.ts` — 1:1 DM creation atomically with the first Message and immediate
   sidebar visibility for both participants only (no empty DM, no emails, canonical Message and
   Conversation-summary shape); self-DM, group-DM field, unknown-recipient, and deactivated-
@@ -1490,7 +1687,10 @@ Coverage in these tickets:
 - `test/integration/realtime.test.ts` — `/ws` auth/Origin/upgrade contract (missing and invalid
   cookies, cross-origin, opaque and missing Origin, non-GET and non-upgrade JSON rejections,
   authenticated upgrade and clean close); `message.created` delivery and shape for Channel Messages
-  (sender's tabs included) and DM first/Conversation-route Messages, isolation for non-members,
+  (sender's tabs included) and DM first/Conversation-route Messages, Reply event fanout (canonical
+  Reply plus authoritative `rootThread` metadata, sequence/root routing, member-only delivery,
+  idempotent retry and rejected Reply-to-Reply emitting nothing, DM Reply isolation for a
+  non-participant Admin), isolation for non-members,
   non-participants and non-member Admins, removal mid-session, idempotent replay emitting once,
   server-push-only behavior (client frames ignored, no echo/mutation), and no event replay after
   reconnect; per-User `conversation.updated` summaries on DM creation for both participants only,
@@ -1610,6 +1810,19 @@ Coverage in these tickets:
   tab returns both to sign-in); and deactivation returning an open tab to sign-in live, rejecting
   sign-in until reactivation, then allowing a fresh sign-in and realtime connection. All with no
   third-party requests, failed requests, or unexpected console errors where applicable.
+- `test/browser/threads.spec.ts` — Chromium Thread coverage: opening a Channel root's Thread panel
+  with observable loading state, root + chronological Replies with Avatar/author/Handle/timestamp,
+  Reply composer inline validation, optimistic `Sending…` → controlled `500` failure → same-key
+  `Retry` without duplicates, live root reply count and `Last reply by …` metadata in both the
+  panel and main timeline, and `Close thread` returning to the Conversation; live Replies exchanged
+  between two browser contexts without reload (deduplicated optimistic/HTTP/WS reconciliation, both
+  panels and root metadata updating, no `Reply` action on panel root or Replies); older-Reply
+  pagination with loading/error/`Try again` states and chronological prepend without duplicates,
+  plus initial Thread loading/error/empty states; and a DM Thread opened and replied to from the
+  sidebar/DM view that re-fetches its Thread page after a forced reconnect (workerd stopped and
+  restarted while offline) to recover a Reply missed while offline, keeps DM header/root metadata
+  consistent, and continues receiving live Replies with no duplicates. All applicable runs assert
+  no third-party requests, failed requests, or unexpected console errors.
 - `scripts/smoke-production.mjs` — production image, Compose/container hardening, Caddy TLS/ingress,
   compression, `/ws` rejection and authenticated realtime delivery through Caddy, JSON logs and
   header stripping, active health checks and failover, and data persistence (run with
@@ -1620,13 +1833,14 @@ Coverage in these tickets:
 ```
 src/
   shared/                    pure helpers shared by worker, web, and tests
-    validation.ts            field rules; setup, sign-in, profile, password-change, invite, Workspace, member, Channel, Message, DM, and reset validation
+    validation.ts            field rules; setup, sign-in, profile, password-change, invite, Workspace, member, Channel, Message, Reply, DM, and reset validation
     messages.ts              Message pagination cursor/limit parsing, sequence slicing, idempotency compatibility, client key generation
+    threads.ts               Thread summary helpers (empty summary, strict shape validation, monotonic merge, reply-count formatting)
     realtime.ts              realtime event envelope/parsers/builders, close codes/reasons, reconnect backoff, WebSocket URL/upgrade helpers
     dm.ts                    canonical unordered DM participant pairs, participation/counterpart helpers
     dm-routes.ts             /dm/new + /dm/:conversationId SPA paths and parser
     avatar.ts                deterministic initials + handle-derived color
-    api.ts                   API response types, invite/reset/member/Workspace/Channel/Conversation/DM/Message responses, capabilities
+    api.ts                   API response types, invite/reset/member/Workspace/Channel/Conversation/DM/Message/Thread responses, capabilities
     invite-link.ts           /invite + /admin/invites paths and URL-fragment token helpers
     reset-link.ts            /reset path and URL-fragment reset-token helpers
     admin-routes.ts          /admin/members + /admin/workspace SPA paths
@@ -1645,6 +1859,7 @@ src/
     routes/channels.ts       Channel directory/create, join/leave, and member list/add/remove
     routes/conversations.ts  GET /api/conversations sidebar summaries
     routes/messages.ts       GET/POST /api/conversations/:conversationId/messages
+    routes/threads.ts        GET Thread page and POST Thread Reply endpoints
     routes/dms.ts            POST /api/dm/:recipientUserId/messages
     routes/realtime.ts       GET /ws authentication/Origin gate and DO upgrade forwarding
     realtime/hub.ts          hibernatable socket accept, access-checked fanout, revocation closes
@@ -1668,13 +1883,14 @@ src/
     domain/members.ts        Admin member list/update (last-Admin guard, deactivation/reactivation), picker directory
     domain/channels.ts       Channel directory/create, join/leave, member list/add/remove, `#general` rules
     domain/conversation-access.ts Channel membership and DM participant access resolution reused by Conversation endpoints
-    domain/messages.ts       root Message list/send transactions, idempotency, sequences, last-activity lookup
+    domain/messages.ts       root Message list/send transactions, derived Thread metadata, idempotency, sequences, last-activity lookup
+    domain/threads.ts        Thread page reads, root validation, Reply send/idempotency/sequence transactions
     domain/dms.ts            1:1 DM first-Message creation/send transactions, fixed pair lookup, idempotency
     domain/conversations.ts  sidebar Conversation summaries for joined Channels and existing DMs (unread counts filled by tickets 15/17)
     domain/workspace.ts      Workspace read/rename transactions
     domain/rate-limit.ts     persisted fixed-window buckets for every throttled endpoint
     static-assets.ts         /assets/*: immutable caching, 404 for missing hashed assets
-    workspace.ts             Workspace DO: single writer, SQLite, migrations, setup/auth/invite/member/reset/Channel/Conversation/Message/DM RPCs, hibernatable WebSocket handlers and post-commit fanout/revocation closes
+    workspace.ts             Workspace DO: single writer, SQLite, migrations, setup/auth/invite/member/reset/Channel/Conversation/Message/Thread/DM RPCs, hibernatable WebSocket handlers and post-commit fanout/revocation closes
     migrations.ts            versioned migration definitions + pure migration planner
     http.ts                  structured JSON responses/errors, bounded JSON body parsing
     env.ts                   Env bindings + Workspace instance name
@@ -1686,14 +1902,16 @@ src/
     ChannelTimeline.tsx (Channel adapter), ConversationTimeline.tsx (shared Channel/DM timeline and
     composer), DirectMessagePage.tsx, NewDirectMessagePage.tsx, ChannelMembersPanel.tsx,
     MemberPicker.tsx, AppShell.tsx, ProfileDialog.tsx, realtime.tsx (one WebSocket per tab,
-    reconnect/auth re-validation, event subscription), timeline-state.ts (pure timeline
-    merge/reconcile helpers), conversation-state.ts (pure sidebar ordering/event application),
+    reconnect/auth re-validation, event subscription), MessageItem.tsx (shared Message/Thread
+    metadata rendering), ThreadPanel.tsx (root + Replies, older-Reply paging, optimistic Reply
+    composer, live Replies), timeline-state.ts (pure timeline merge/reconcile helpers and
+    frontier-based gap detection), conversation-state.ts (pure sidebar ordering/event application),
     styles.css, public/favicon.svg
 test/
-  harness/                   black-box app harness (app lifecycle incl. fixed-port restart, HTTP, WS, realtime event helpers, logs, polling, IDs, setup, invites, members/resets, channels, messages, dms)
+  harness/                   black-box app harness (app lifecycle incl. fixed-port restart, HTTP, WS, realtime event helpers, logs, polling, IDs, setup, invites, members/resets, channels, messages, threads, dms)
   unit/                      pure-function unit tests
   integration/               running-app boundary tests (+ api-types, data-dir scan helpers)
-  browser/                   Playwright Chromium smoke, setup/shell, sign-in/profile, invites, members/reset, channels, messages, dms, realtime tests
+  browser/                   Playwright Chromium smoke, setup/shell, sign-in/profile, invites, members/reset, channels, messages, dms, realtime, threads tests
   global-setup.ts            builds the app before Vitest runs
 scripts/
   build.mjs                  Vite SPA build + esbuild Worker bundle
@@ -1713,7 +1931,7 @@ docs/deployment.md           production deployment, TLS, hardening, logging, and
 
 ## Development status and next tickets
 
-In scope for tickets 01–10 and done here: containerized Vite HMR + workerd watch development stack,
+In scope for tickets 01–11 and done here: containerized Vite HMR + workerd watch development stack,
 pinned workerd with fixed Worker name and SQLite Workspace DO, migration runner foundation, built
 SPA served by workerd with SPA fallback, `/api/health`, black-box test harness, Vitest and Playwright
 configuration with unit/integration/browser tests, multi-stage production image, hardened production
@@ -1790,18 +2008,36 @@ Conversation summaries, and active history, returns to sign-in on revocation, ap
 updates, and reconciles incoming Messages with optimistic sends and pagination. Dev-stack checks
 and the production smoke verify `/ws` proxying, and the smoke completes setup and receives a live
 `message.created` event over an authenticated WebSocket through Caddy. Unit, running-app, and
-Chromium coverage is included.
+Chromium coverage is included. Ticket 11 adds single-level Threads and Replies in Channels and DMs
+without a migration (reusing migration 5's `root_message_id`, index, and triggers): pure Thread
+summary/validation helpers, `GET /api/conversations/:conversationId/threads/:rootMessageId` and
+`POST …/threads/:rootMessageId/replies` with shared Conversation access, strict root validation
+(unknown/Reply/foreign roots all `404 thread_not_found`), shared per-Conversation sequences,
+idempotent replay/conflict rules across root-vs-Reply targets, cursor pagination across
+non-contiguous Reply sequences, derived root Thread metadata (`replyCount`, `lastReplyAt`,
+`lastReplyAuthor`) on main-timeline roots, Thread roots, root send/DM responses, and realtime
+events, `latestSequence` on root/Thread list responses, and `rootThread` metadata on live Reply
+`message.created` events (no new event type). Replies never appear in main timelines, never change
+root ordering, and never update Conversation `lastActivityAt` or DM order. The SPA adds a Reply
+affordance and reply-count/last-reply metadata on roots, an inline `Thread` panel with root +
+chronological Replies, older-Reply pagination, optimistic Reply send with same-key Retry,
+loading/empty/error states, live Replies updating both the panel and root counts, and reconnect
+re-fetch; `isNewerSequenceGap`/`mergeFetchedNewestPage` were reworked around the observed
+Conversation frontier and non-contiguous root/Reply sequences. Unit, running-app, and Chromium
+coverage is included.
 
 Deliberately not implemented yet:
 
-- Ticket 11+: Threads and Replies, edits/deletes and Tombstones, Attachments, Reactions, Mentions,
-  read state and unread counts, and formatting. Channel and DM timelines cover text-only root
-  Messages with live push, no Thread panel, edit/delete controls, formatting, Attachments,
-  Reactions, or read/unread indicators. `conversations` fills `lastActivityAt` from the newest root
-  Message for Channels and DMs while `unreadCount` and `unreadMentionCount` remain `0` for later
-  tickets; the realtime envelope is ready for `message.updated`, `message.deleted`,
-  `reaction.updated`, and `read-state.updated`, and later views can re-fetch on
-  `reconnectCount`/events. DMs have no group, self, hide, leave, or close behavior; Channels have no
+- Ticket 12+: edits/deletes and Tombstones, Attachments, Reactions, Mentions,
+  read state and unread counts, formatting, and a Threads inbox/follow. Channel and DM timelines
+  and Thread panels cover text-only root Messages and Replies with live push, no edit/delete
+  controls, formatting, Attachments, Reactions, Mentions, or read/unread indicators. `replyCount`
+  currently counts every stored Reply and Thread metadata is monotonic; ticket 12 extends
+  Tombstone inertness/rejection and can refine tombstoned-Reply counting. `conversations` fills
+  `lastActivityAt` from the newest root Message for Channels and DMs while `unreadCount` and
+  `unreadMentionCount` remain `0` for later tickets; the realtime envelope is ready for
+  `message.updated`, `message.deleted`, `reaction.updated`, and `read-state.updated`, and later
+  views can re-fetch on `reconnectCount`/events. DMs have no group, self, hide, leave, or close behavior; Channels have no
   rename, archive, delete, topic, description, owner, or Channel-role controls, and there is no
   private-Channel discovery. There is no self-signup, no email delivery/SMTP, no hard User deletion,
   and no browsable member directory or rich profiles; the Admin surfaces are Members, Invitations,

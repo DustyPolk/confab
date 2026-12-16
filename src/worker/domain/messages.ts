@@ -1,25 +1,29 @@
 /**
- * Root Message reads, ordering, and idempotent sends against the Workspace DO
- * database. Callers run these functions inside one DO `transactionSync`, so
- * per-Conversation sequence assignment, idempotency lookups, and inserts are
- * atomic and concurrent sends serialize.
+ * Message reads, Thread metadata, ordering, and idempotent root sends against
+ * the Workspace DO database. Callers run these functions inside one DO
+ * `transactionSync`, so per-Conversation sequence assignment, idempotency
+ * lookups, and inserts are atomic and concurrent sends serialize.
  *
  * Message rules enforced here:
  * - access is re-checked via the shared Conversation access helper;
- * - each new Message receives the next per-Conversation sequence;
+ * - each new Message (root or Reply) receives the next per-Conversation
+ *   sequence; Replies consume that shared sequence and are written by the
+ *   Thread domain module;
  * - `(author_id, client_message_id)` is unique: a matching retry returns the
  *   original Message without consuming a sequence, while reusing a key for a
- *   different Conversation, body, or thread root is a conflict.
+ *   different Conversation, body, or thread root is a conflict;
+ * - root Message DTOs carry derived Thread metadata (`replyCount`,
+ *   `lastReplyAt`, `lastReplyAuthor`); Replies carry `thread: null`.
  */
 import { deriveAvatar } from "../../shared/avatar";
-import type { Message } from "../../shared/api";
+import type { Message, MessageAuthor, ThreadSummary } from "../../shared/api";
 import {
   isCompatibleMessageReplay,
   paginateBySequence,
 } from "../../shared/messages";
 import { checkConversationAccess } from "./conversation-access";
 
-type MessageRow = {
+export type MessageRow = {
   id: string;
   conversation_id: string;
   author_id: string;
@@ -34,7 +38,7 @@ type MessageRow = {
   author_display_name: string;
 };
 
-const MESSAGE_SELECT = `SELECT
+export const MESSAGE_SELECT = `SELECT
     m.id,
     m.conversation_id,
     m.author_id,
@@ -50,24 +54,130 @@ const MESSAGE_SELECT = `SELECT
   FROM messages m
   JOIN users u ON u.id = m.author_id`;
 
-function toMessage(row: MessageRow): Message {
+type AuthorColumns = {
+  author_id: string;
+  author_handle: string;
+  author_display_name: string;
+};
+
+/** Builds the email-free author reference attached to a Message or Thread summary. */
+function toMessageAuthor(row: AuthorColumns): MessageAuthor {
+  return {
+    id: row.author_id,
+    handle: row.author_handle,
+    displayName: row.author_display_name,
+    avatar: deriveAvatar(row.author_handle, row.author_display_name),
+  };
+}
+
+type ReplyCountRow = { reply_count: number };
+
+type LatestReplyRow = {
+  created_at: string;
+  author_id: string;
+  author_handle: string;
+  author_display_name: string;
+};
+
+/**
+ * Reads the derived Thread summary for one root Message inside `conversationId`.
+ * `replyCount` counts every stored Reply (Tombstoned Replies included once
+ * ticket 12 adds them); the last Reply is the one with the highest Conversation
+ * sequence, since ordering is always by sequence. Timestamps are informative.
+ */
+export function readThreadSummary(
+  sql: SqlStorage,
+  conversationId: string,
+  rootMessageId: string,
+): ThreadSummary {
+  const countRow = sql
+    .exec<ReplyCountRow>(
+      `SELECT COUNT(*) AS reply_count
+         FROM messages
+        WHERE conversation_id = ? AND root_message_id = ?`,
+      conversationId,
+      rootMessageId,
+    )
+    .toArray()[0];
+  const replyCount = Number(countRow?.reply_count ?? 0);
+  if (replyCount === 0) {
+    return { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null };
+  }
+  const latest = sql
+    .exec<LatestReplyRow>(
+      `SELECT
+         m.created_at,
+         m.author_id,
+         u.handle AS author_handle,
+         u.display_name AS author_display_name
+       FROM messages m
+       JOIN users u ON u.id = m.author_id
+      WHERE m.conversation_id = ? AND m.root_message_id = ?
+      ORDER BY m.sequence DESC
+      LIMIT 1`,
+      conversationId,
+      rootMessageId,
+    )
+    .toArray()[0];
+  if (latest === undefined) {
+    throw new Error("Thread reply count without a newest Reply.");
+  }
+  return {
+    replyCount,
+    lastReplyAt: latest.created_at,
+    lastReplyAuthor: toMessageAuthor(latest),
+  };
+}
+
+/** Maps a selected Message row to its canonical DTO, attaching Thread metadata for roots. */
+export function toMessage(sql: SqlStorage, row: MessageRow): Message {
   return {
     id: row.id,
     conversationId: row.conversation_id,
     sequence: Number(row.sequence),
-    author: {
-      id: row.author_id,
-      handle: row.author_handle,
-      displayName: row.author_display_name,
-      avatar: deriveAvatar(row.author_handle, row.author_display_name),
-    },
+    author: toMessageAuthor(row),
     body: row.body,
     clientMessageId: row.client_message_id,
     rootMessageId: row.root_message_id,
+    thread:
+      row.root_message_id === null
+        ? readThreadSummary(sql, row.conversation_id, row.id)
+        : null,
     createdAt: row.created_at,
     editedAt: row.edited_at,
     deletedAt: row.deleted_at,
   };
+}
+
+/** Reads one canonical Message by its opaque ID, or null when it does not exist. */
+export function findMessageById(sql: SqlStorage, messageId: string): Message | null {
+  const row = sql
+    .exec<MessageRow>(`${MESSAGE_SELECT} WHERE m.id = ?`, messageId)
+    .toArray()[0];
+  return row === undefined ? null : toMessage(sql, row);
+}
+
+/**
+ * Assigns and persists the next per-Conversation sequence inside the caller's
+ * transaction. Returns null when the Conversation row does not exist.
+ */
+export function assignNextSequence(sql: SqlStorage, conversationId: string): number | null {
+  const conversation = sql
+    .exec<{ last_sequence: number }>(
+      "SELECT last_sequence FROM conversations WHERE id = ?",
+      conversationId,
+    )
+    .toArray()[0];
+  if (conversation === undefined) {
+    return null;
+  }
+  const sequence = Number(conversation.last_sequence) + 1;
+  sql.exec(
+    "UPDATE conversations SET last_sequence = ? WHERE id = ?",
+    sequence,
+    conversationId,
+  );
+  return sequence;
 }
 
 export interface ListMessagesInput {
@@ -80,7 +190,13 @@ export interface ListMessagesInput {
 }
 
 export type ListMessagesResult =
-  | { status: "ok"; messages: Message[]; nextCursor: string | null }
+  | {
+      status: "ok";
+      messages: Message[];
+      nextCursor: string | null;
+      /** Conversation sequence counter at snapshot time (includes Replies). */
+      latestSequence: number;
+    }
   | { status: "forbidden" }
   | { status: "not_found" }
   | { status: "member_required" };
@@ -88,8 +204,10 @@ export type ListMessagesResult =
 /**
  * Lists main-timeline root Messages for a Conversation member, newest-first by
  * sequence. One lookahead row determines whether older Messages exist; the
- * returned cursor is the oldest sequence on the page so the next page begins
- * strictly before it with no gaps or duplicates.
+ * returned cursor is the oldest root sequence on the page so the next page
+ * begins strictly before it with no gaps or duplicates. Replies consume
+ * Conversation sequences, so root sequences are not contiguous; `latestSequence`
+ * exposes the Conversation frontier for client gap detection.
  */
 export function listMessages(sql: SqlStorage, input: ListMessagesInput): ListMessagesResult {
   const access = checkConversationAccess(sql, input.conversationId, input.actingUserId);
@@ -121,8 +239,26 @@ export function listMessages(sql: SqlStorage, input: ListMessagesInput): ListMes
           )
           .toArray();
 
-  const page = paginateBySequence(rows.map(toMessage), input.limit);
-  return { status: "ok", messages: page.items, nextCursor: page.nextCursor };
+  const conversation = sql
+    .exec<{ last_sequence: number }>(
+      "SELECT last_sequence FROM conversations WHERE id = ?",
+      input.conversationId,
+    )
+    .toArray()[0];
+  if (conversation === undefined) {
+    return { status: "not_found" };
+  }
+
+  const page = paginateBySequence(
+    rows.map((row) => toMessage(sql, row)),
+    input.limit,
+  );
+  return {
+    status: "ok",
+    messages: page.items,
+    nextCursor: page.nextCursor,
+    latestSequence: Number(conversation.last_sequence),
+  };
 }
 
 export interface SendMessageInput {
@@ -144,9 +280,10 @@ export type SendMessageResult =
 
 /**
  * Returns the stored Message for an author's client idempotency key, across
- * all Conversations, or null when the key is unused. The DM send path checks
- * this before creating a DM Conversation so reusing a key for another target
- * is a conflict rather than an empty DM.
+ * all Conversations, or null when the key is unused. The DM and Reply send
+ * paths check this before writing so reusing a key for another target is a
+ * conflict rather than a duplicate. Root Messages carry their current derived
+ * Thread metadata; Replies carry `thread: null`.
  */
 export function findMessageByClientKey(
   sql: SqlStorage,
@@ -162,13 +299,15 @@ export function findMessageByClientKey(
       clientMessageId,
     )
     .toArray()[0];
-  return row === undefined ? null : toMessage(row);
+  return row === undefined ? null : toMessage(sql, row);
 }
 
 /**
  * Sends one root Message as the acting Member. In one transaction: re-check
  * access, resolve an existing Message for `(author, client key)` as an
  * idempotent replay or conflict, then assign the next sequence and insert.
+ * The returned DTO carries the root's derived Thread metadata, which is empty
+ * for a new root and current for an idempotent replay.
  */
 export function sendMessage(
   sql: SqlStorage,
@@ -201,23 +340,11 @@ export function sendMessage(
     return { status: "conflict" };
   }
 
-  const conversation = sql
-    .exec<{ last_sequence: number }>(
-      "SELECT last_sequence FROM conversations WHERE id = ?",
-      input.conversationId,
-    )
-    .toArray()[0];
-  if (conversation === undefined) {
+  const sequence = assignNextSequence(sql, input.conversationId);
+  if (sequence === null) {
     return { status: "not_found" };
   }
-
-  const sequence = Number(conversation.last_sequence) + 1;
   const createdAt = new Date(nowMs).toISOString();
-  sql.exec(
-    "UPDATE conversations SET last_sequence = ? WHERE id = ?",
-    sequence,
-    input.conversationId,
-  );
   sql.exec(
     `INSERT INTO messages (
        id, conversation_id, author_id, sequence, body, client_message_id,
@@ -238,14 +365,15 @@ export function sendMessage(
   if (insertedRow === undefined) {
     throw new Error("Message insert did not produce a readable row.");
   }
-  return { status: "created", message: toMessage(insertedRow) };
+  return { status: "created", message: toMessage(sql, insertedRow) };
 }
 
 /**
  * Timestamp of the newest root Message in a Conversation, used for sidebar
- * `lastActivityAt`; null while the Conversation has no Messages. Thread
- * Replies (ticket 11) and Tombstones (ticket 12) can refine this definition
- * without changing the summary shape.
+ * `lastActivityAt`; null while the Conversation has no root Messages. Replies
+ * do not change `lastActivityAt`, so Thread activity never reorders sidebars
+ * or counts as Conversation activity; ticket 15/17 add root/thread unread
+ * indicators instead.
  */
 export function latestRootMessageCreatedAt(sql: SqlStorage, conversationId: string): string | null {
   const row = sql

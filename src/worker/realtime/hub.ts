@@ -10,7 +10,7 @@
  * best-effort after commit with no replay log; reconnecting clients re-fetch
  * authoritative state over HTTP.
  */
-import type { Message } from "../../shared/api";
+import type { Message, ThreadSummary } from "../../shared/api";
 import {
   REALTIME_CLOSE_CODES,
   REALTIME_CLOSE_REASONS,
@@ -212,9 +212,14 @@ function sendDeliveries(plan: DeliveryPlan): void {
  * Members, and revoked sessions never receive the event. Sockets of revoked or
  * deactivated identities are closed instead. Best-effort after commit: no
  * replay log exists, and failures never affect the already-committed Message.
+ * `rootThread` is the root's Thread metadata after a Reply (null for a root).
  */
-export function fanoutMessageCreated(state: DurableObjectState, message: Message): void {
-  const payload = JSON.stringify(buildMessageCreatedEvent(message));
+export function fanoutMessageCreated(
+  state: DurableObjectState,
+  message: Message,
+  rootThread: ThreadSummary | null = null,
+): void {
+  const payload = JSON.stringify(buildMessageCreatedEvent(message, rootThread));
   const plan = state.storage.transactionSync((): DeliveryPlan => {
     const sql = state.storage.sql;
     const now = Date.now();
