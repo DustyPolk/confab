@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  CHANNEL_SLUG_MAX_LENGTH,
   DISPLAY_NAME_MAX_LENGTH,
   HANDLE_MAX_LENGTH,
   HANDLE_MIN_LENGTH,
@@ -8,6 +9,9 @@ import {
   PASSWORD_MIN_LENGTH,
   WORKSPACE_NAME_MAX_LENGTH,
   normalizeEmail,
+  validateAddChannelMemberInput,
+  validateChannelSlug,
+  validateCreateChannelInput,
   validateCreateInviteInput,
   validateDisplayName,
   validateEmail,
@@ -710,5 +714,150 @@ describe("validatePasswordResetAcceptInput", () => {
     expect(
       validatePasswordResetAcceptInput({ token: 42, password: null }).ok,
     ).toBe(false);
+  });
+});
+
+describe("Channel slug validation", () => {
+  it("accepts 1 to 50 lowercase letters, digits, or hyphens and normalizes case and whitespace", () => {
+    expect(validateChannelSlug("project-updates")).toEqual({
+      ok: true,
+      value: "project-updates",
+    });
+    expect(validateChannelSlug("  Project-Updates  ")).toEqual({
+      ok: true,
+      value: "project-updates",
+    });
+    expect(validateChannelSlug("a")).toEqual({ ok: true, value: "a" });
+    expect(validateChannelSlug("123")).toEqual({ ok: true, value: "123" });
+    expect(validateChannelSlug("x".repeat(CHANNEL_SLUG_MAX_LENGTH))).toEqual({
+      ok: true,
+      value: "x".repeat(CHANNEL_SLUG_MAX_LENGTH),
+    });
+    // `general` is reserved, but names that merely contain it are not.
+    expect(validateChannelSlug("general-2").ok).toBe(true);
+    expect(validateChannelSlug("general-announcements").ok).toBe(true);
+  });
+
+  it("rejects empty, overlong, reserved, and malformed slugs", () => {
+    expect(validateChannelSlug("").ok).toBe(false);
+    expect(validateChannelSlug("   ").ok).toBe(false);
+    expect(validateChannelSlug("x".repeat(CHANNEL_SLUG_MAX_LENGTH + 1)).ok).toBe(false);
+    expect(validateChannelSlug("general").ok).toBe(false);
+    expect(validateChannelSlug("  GENERAL  ").ok).toBe(false);
+    for (const malformed of [
+      "has space",
+      "under_score",
+      "dot.name",
+      "slash/name",
+      "hash#name",
+      "emoji-🙂",
+      "café",
+      "line\nbreak",
+      "tab\tname",
+    ]) {
+      expect(validateChannelSlug(malformed).ok, JSON.stringify(malformed)).toBe(false);
+    }
+    expect(errorMessage(validateChannelSlug(""))).toMatch(/required/i);
+    expect(errorMessage(validateChannelSlug("x".repeat(51)))).toMatch(/50/);
+    expect(errorMessage(validateChannelSlug("general"))).toMatch(/reserved/i);
+    expect(errorMessage(validateChannelSlug("Bad Slug"))).toMatch(/lowercase letters, digits, or hyphens/i);
+  });
+});
+
+describe("validateCreateChannelInput", () => {
+  it("returns normalized slug and visibility", () => {
+    expect(validateCreateChannelInput({ slug: "  Project-News  ", visibility: "public" })).toEqual({
+      ok: true,
+      values: { slug: "project-news", visibility: "public" },
+    });
+    expect(validateCreateChannelInput({ slug: "leadership", visibility: "private" })).toEqual({
+      ok: true,
+      values: { slug: "leadership", visibility: "private" },
+    });
+  });
+
+  it("requires a valid slug and a public or private visibility", () => {
+    const missing = validateCreateChannelInput({});
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) {
+      expect(Object.keys(missing.fields).sort()).toEqual(["slug", "visibility"]);
+      expect(missing.fields.slug).toMatch(/required/i);
+      expect(missing.fields.visibility).toMatch(/public or private/i);
+    }
+    for (const visibility of [undefined, "", "secret", "PUBLIC", 42, null]) {
+      const result = validateCreateChannelInput({ slug: "valid-slug", visibility });
+      expect(result.ok, String(visibility)).toBe(false);
+      if (!result.ok) {
+        expect(Object.keys(result.fields)).toEqual(["visibility"]);
+      }
+    }
+    const reserved = validateCreateChannelInput({ slug: "General", visibility: "public" });
+    expect(reserved.ok).toBe(false);
+    if (!reserved.ok) {
+      expect(Object.keys(reserved.fields)).toEqual(["slug"]);
+      expect(reserved.fields.slug).toMatch(/reserved/i);
+    }
+  });
+
+  it("rejects attempts to set unsupported Channel fields without echoing values", () => {
+    const result = validateCreateChannelInput({
+      slug: "valid-slug",
+      visibility: "public",
+      name: "Secret Display Name",
+      isGeneral: true,
+      topic: "Secret Topic",
+      description: "Secret Description",
+      ownerId: "usr_attacker",
+      archived: true,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      return;
+    }
+    expect(Object.keys(result.fields).sort()).toEqual([
+      "archived",
+      "description",
+      "isGeneral",
+      "name",
+      "ownerId",
+      "topic",
+    ]);
+    for (const message of Object.values(result.fields)) {
+      expect(message).toBeDefined();
+    }
+    const serialized = JSON.stringify(result.fields);
+    expect(serialized).not.toContain("Secret Display Name");
+    expect(serialized).not.toContain("Secret Topic");
+    expect(serialized).not.toContain("Secret Description");
+    expect(serialized).not.toContain("usr_attacker");
+  });
+});
+
+describe("validateAddChannelMemberInput", () => {
+  it("returns a trimmed userId", () => {
+    expect(validateAddChannelMemberInput({ userId: "  usr_abc123  " })).toEqual({
+      ok: true,
+      values: { userId: "usr_abc123" },
+    });
+  });
+
+  it("requires a non-empty string userId and rejects Channel-role fields", () => {
+    for (const userId of ["", "   ", undefined, null, 42, ["usr_abc"]]) {
+      const result = validateAddChannelMemberInput({ userId });
+      expect(result.ok, String(userId)).toBe(false);
+      if (!result.ok) {
+        expect(Object.keys(result.fields)).toEqual(["userId"]);
+        expect(result.fields.userId).toMatch(/choose a member/i);
+      }
+    }
+    const withRole = validateAddChannelMemberInput({
+      userId: "usr_abc123",
+      role: "owner",
+    });
+    expect(withRole.ok).toBe(false);
+    if (!withRole.ok) {
+      expect(Object.keys(withRole.fields)).toEqual(["role"]);
+      expect(withRole.fields.role).toMatch(/no per-Channel roles/i);
+    }
   });
 });

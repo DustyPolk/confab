@@ -28,6 +28,12 @@ import {
   uniqueWorkspaceName,
 } from "./ids";
 import {
+  createChannel,
+  type CreateChannelOptions,
+  type CreateChannelResult,
+  type CreatedChannelSummary,
+} from "./channels";
+import {
   acceptInvite,
   createInvite,
   extractInviteToken,
@@ -72,6 +78,7 @@ export {
   completeFirstRunSetup,
   connectWebSocket,
   CookieJar,
+  createChannel,
   createInvite,
   createPasswordReset,
   ensureBuilt,
@@ -107,8 +114,11 @@ export type {
   AcceptInviteInput,
   AppLogs,
   CompletedSetup,
+  CreateChannelOptions,
+  CreateChannelResult,
   CreateInviteResult,
   CreatePasswordResetResult,
+  CreatedChannelSummary,
   HttpClientOptions,
   JoinedMember,
   JoinViaInviteOptions,
