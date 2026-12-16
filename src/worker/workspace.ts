@@ -91,6 +91,11 @@ import {
   type SendMessageResult,
 } from "./domain/messages";
 import {
+  sendDirectMessage as sendDirectMessageInTransaction,
+  type SendDirectMessageInput,
+  type SendDirectMessageResult,
+} from "./domain/dms";
+import {
   listAdminMembers as listAdminMembersInTransaction,
   listDirectoryMembers as listDirectoryMembersInTransaction,
   updateMember as updateMemberInTransaction,
@@ -437,6 +442,18 @@ export class Workspace extends DurableObject<Env> {
   async sendMessage(input: SendMessageInput): Promise<SendMessageResult> {
     return this.ctx.storage.transactionSync(() =>
       sendMessageInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /**
+   * Atomically sends a 1:1 DM Message, creating the fixed two-participant DM
+   * Conversation with its sequence-1 first Message when the pair has no DM
+   * yet, or returning the original result for an idempotent retry. Message
+   * bodies and client keys are never logged or echoed in errors.
+   */
+  async sendDirectMessage(input: SendDirectMessageInput): Promise<SendDirectMessageResult> {
+    return this.ctx.storage.transactionSync(() =>
+      sendDirectMessageInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
   }
 

@@ -20,6 +20,7 @@ import {
   handleChannels,
 } from "./routes/channels";
 import { handleConversations } from "./routes/conversations";
+import { handleDirectMessageSend } from "./routes/dms";
 import { handleHealth } from "./routes/health";
 import { handleInviteAccept, handleInviteInspect } from "./routes/invites";
 import { handleConversationMessages } from "./routes/messages";
@@ -115,6 +116,19 @@ async function handleApi(
 
   if (pathname === "/api/channels") {
     return handleChannels(request, env, ctx);
+  }
+
+  if (pathname.startsWith("/api/dm/")) {
+    const rest = pathname.slice("/api/dm/".length);
+    const segments = rest.split("/");
+    if (segments.length === 2 && segments[1] === "messages") {
+      const recipientUserId = decodePathSegment(segments[0]);
+      if (recipientUserId === null) {
+        return errorResponse(404, "not_found", "Not found");
+      }
+      return handleDirectMessageSend(request, env, ctx, recipientUserId);
+    }
+    return errorResponse(404, "not_found", "Not found");
   }
 
   if (pathname.startsWith("/api/channels/")) {

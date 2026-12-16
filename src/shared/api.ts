@@ -64,10 +64,19 @@ export interface LeaveChannelResponse {
 export type ConversationKind = "channel" | "dm";
 
 /**
+ * Email-free display data for the other participant in a 1:1 DM, from the
+ * acting Member's perspective. The acting Member is never included.
+ */
+export interface DirectMessageSummary {
+  counterpart: MemberDirectoryEntry;
+}
+
+/**
  * Sidebar entry for one Conversation the acting Member can access. Channel
- * entries carry their Channel summary; DM fields arrive in ticket 09. The
+ * entries carry their Channel summary and `dm: null`; DM entries carry
+ * `channel: null` and their counterpart's email-free display data. The
  * last-activity, unread, and mention fields are part of the stable summary
- * shape and are filled by later tickets (0/null until then).
+ * shape; unread counts are filled by later tickets (0 until then).
  */
 export interface ConversationSummary {
   /** Conversation ID; equal to the Channel ID for Channel conversations. */
@@ -75,6 +84,8 @@ export interface ConversationSummary {
   kind: ConversationKind;
   /** Channel metadata for Channel conversations; null for DMs. */
   channel: ChannelSummary | null;
+  /** Counterpart display data for DM conversations; null for Channels. */
+  dm: DirectMessageSummary | null;
   /** Newest root Message timestamp; null while the Conversation has no Messages. */
   lastActivityAt: string | null;
   /** Unread root Message count for the acting Member (ticket 15; 0 until then). */
@@ -127,6 +138,18 @@ export interface MessageListResponse {
 
 /** Response of POST /api/conversations/:conversationId/messages: the canonical Message. */
 export interface SendMessageResponse {
+  message: Message;
+}
+
+/**
+ * Response of POST /api/dm/:recipientUserId/messages: the DM's Conversation
+ * summary (from the acting Member's perspective) and the canonical Message.
+ * A first send creates the fixed two-participant DM and its first Message
+ * atomically; a retry with a compatible key and payload returns the original
+ * Message and Conversation.
+ */
+export interface SendDirectMessageResponse {
+  conversation: ConversationSummary;
   message: Message;
 }
 

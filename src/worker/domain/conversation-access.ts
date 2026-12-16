@@ -1,15 +1,18 @@
 /**
- * Conversation access checks shared by Message reads and sends (and extended
- * by ticket 09 for DMs and later content surfaces).
+ * Conversation access checks shared by Message reads and sends (and later
+ * Thread, Reaction, Attachment, read-state, and realtime surfaces).
  *
- * Channel membership is the access boundary. An unknown Conversation and a
- * private Channel the caller does not belong to are indistinguishable
- * (`not_found`); a public Channel the caller has not joined returns
- * `member_required`. Admins receive no override. Deactivated Members receive
- * `forbidden` when a request reaches the DO directly, and callers run this
- * inside the Workspace DO transaction so access is always current.
+ * Channel membership is the access boundary for Channels; fixed DM
+ * participants are the access boundary for DMs. An unknown Conversation, a
+ * private Channel the caller does not belong to, and a DM the caller does not
+ * participate in are indistinguishable (`not_found`); a public Channel the
+ * caller has not joined returns `member_required`. Admins receive no override.
+ * Deactivated Members receive `forbidden` when a request reaches the DO
+ * directly, and callers run this inside the Workspace DO transaction so access
+ * is always current.
  */
 import type { ChannelVisibility } from "../../shared/api";
+import { isDirectMessageParticipant } from "../../shared/dm";
 import { isActiveMember } from "./auth";
 
 export type ConversationAccess =
@@ -31,8 +34,10 @@ type ConversationLookupRow = {
 
 /**
  * Resolves whether `actingUserId` may read and post in a Conversation.
- * Channels require an active Channel membership row; `#general` is kept in
- * sync for active Members. DM participant access is added in ticket 09.
+ * Channels require an active Channel membership row (`#general` is kept in
+ * sync for active Members). DMs require the acting Member to be one of the
+ * fixed two participants stored for the DM Conversation; deactivated
+ * participants lose access while the other participant keeps access.
  */
 export function checkConversationAccess(
   sql: SqlStorage,
@@ -78,6 +83,22 @@ export function checkConversationAccess(
     return row.visibility === "private" ? { status: "not_found" } : { status: "member_required" };
   }
 
-  // DM participant access is implemented in ticket 09 through this same helper.
+  if (row.kind === "dm") {
+    const dm = sql
+      .exec<{ user_low_id: string; user_high_id: string }>(
+        "SELECT user_low_id, user_high_id FROM dm_conversations WHERE conversation_id = ?",
+        conversationId,
+      )
+      .toArray()[0];
+    if (dm === undefined) {
+      return { status: "not_found" };
+    }
+    const pair = { userLowId: dm.user_low_id, userHighId: dm.user_high_id };
+    if (!isDirectMessageParticipant(pair, actingUserId)) {
+      return { status: "not_found" };
+    }
+    return { status: "allowed", conversationId: row.id, kind: "dm", visibility: null };
+  }
+
   return { status: "not_found" };
 }

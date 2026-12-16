@@ -372,6 +372,56 @@ export const MIGRATIONS: readonly Migration[] = [
       END`,
     ],
   },
+  {
+    version: 6,
+    name: "direct_messages",
+    statements: [
+      // Fixed 1:1 DM participants. A DM Conversation has exactly two distinct
+      // Users, stored canonically as the lower and higher User ID so an
+      // unordered pair has one representation and one unique DM Conversation.
+      // `conversations.kind = 'dm'` is the shared Conversation identity; this
+      // row is the DM's access boundary. Participants are fixed and retained:
+      // there is no update, no delete, no leave, and no group DM.
+      `CREATE TABLE dm_conversations (
+        conversation_id TEXT PRIMARY KEY REFERENCES conversations(id),
+        user_low_id TEXT NOT NULL REFERENCES users(id),
+        user_high_id TEXT NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL,
+        CHECK (user_low_id < user_high_id),
+        UNIQUE (user_low_id, user_high_id)
+      )`,
+      `CREATE INDEX dm_conversations_user_low_idx ON dm_conversations(user_low_id)`,
+      `CREATE INDEX dm_conversations_user_high_idx ON dm_conversations(user_high_id)`,
+      // A DM participant row requires a DM Conversation and two existing Users.
+      `CREATE TRIGGER dm_conversations_requires_dm_conversation
+      BEFORE INSERT ON dm_conversations
+      WHEN NOT EXISTS (
+        SELECT 1 FROM conversations WHERE id = NEW.conversation_id AND kind = 'dm'
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'dm_conversations requires a dm Conversation');
+      END`,
+      `CREATE TRIGGER dm_conversations_requires_users
+      BEFORE INSERT ON dm_conversations
+      WHEN NOT EXISTS (SELECT 1 FROM users WHERE id = NEW.user_low_id)
+        OR NOT EXISTS (SELECT 1 FROM users WHERE id = NEW.user_high_id)
+      BEGIN
+        SELECT RAISE(ABORT, 'dm_conversations requires two existing Users');
+      END`,
+      // The participant pair is fixed at creation and retained forever; DMs
+      // cannot be left, hidden, or closed in v1.
+      `CREATE TRIGGER dm_conversations_immutable
+      BEFORE UPDATE ON dm_conversations
+      BEGIN
+        SELECT RAISE(ABORT, 'dm_conversations cannot be modified after creation');
+      END`,
+      `CREATE TRIGGER dm_conversations_no_delete
+      BEFORE DELETE ON dm_conversations
+      BEGIN
+        SELECT RAISE(ABORT, 'dm_conversations cannot be deleted');
+      END`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
