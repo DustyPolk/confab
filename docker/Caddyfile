@@ -1,0 +1,70 @@
+# Production Caddy ingress for Team Chat.
+#
+# Caddy terminates TLS on ports 80/443 and proxies everything to workerd over
+# the private Compose network. Caddy never serves the SPA itself: workerd serves
+# the built SPA, the HTTP API, and (from ticket 10) WebSocket upgrades.
+#
+# Configuration comes from the env file loaded by Compose:
+#   TEAM_CHAT_DOMAIN      site address / public DNS name; automatic HTTPS via
+#                         ACME for public names. Use `localhost` to exercise
+#                         Caddy's internal CA locally, or `http://localhost`
+#                         for plain HTTP.
+#   TEAM_CHAT_ACME_EMAIL  ACME account email (required by the global options).
+#
+# Logs:
+#   - access logs: JSON lines on stdout (captured by Docker)
+#   - Caddy runtime/error logs: JSON lines on stderr
+# Request and response headers are stripped from both logs so session cookies,
+# Authorization headers, and future Set-Cookie values never reach the logs.
+# Invite/reset tokens are carried in URL fragments and request bodies, never in
+# query strings, so they do not appear in access-log URIs.
+{
+	admin off
+	skip_install_trust
+	email {$TEAM_CHAT_ACME_EMAIL}
+
+	log default {
+		output stderr
+		format filter {
+			wrap json
+			fields {
+				request>headers delete
+				resp_headers delete
+			}
+		}
+	}
+}
+
+{$TEAM_CHAT_DOMAIN} {
+	# Caddy provides compression for static assets and API responses; workerd's
+	# static assets and local R2 do not compress on their own.
+	encode zstd gzip
+
+	# One Attachment upload is capped at 25 MB; leave headroom for protocol
+	# overhead while bounding request bodies at the edge.
+	request_body {
+		max_size 30MB
+	}
+
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>headers delete
+				resp_headers delete
+			}
+		}
+	}
+
+	reverse_proxy workerd:8787 {
+		# Active health probe of the application health endpoint. workerd is
+		# distroless, so there is no in-container Docker healthcheck.
+		health_uri /api/health
+		health_interval 5s
+		health_timeout 2s
+		health_status 200
+		# HTTP/1.1 WebSocket upgrades are proxied automatically by Caddy's
+		# reverse_proxy; live WebSocket traffic is verified when ticket 10 lands.
+	}
+}

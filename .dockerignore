@@ -7,15 +7,20 @@ test-results
 playwright-report
 blob-report
 .playwright
-scripts
 .scratch
 docs
 GLOSSARY.md
 AGENTS.md
 README.md
 compose.dev.yaml
+compose.yaml
 playwright.config.ts
 vitest.config.ts
 .dockerignore
 .data
 *.log
+# Local deployment configuration and secrets never enter the build context.
+.env
+.env.*
+env/production.env
+env/*.local
