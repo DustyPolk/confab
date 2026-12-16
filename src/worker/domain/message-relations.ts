@@ -38,14 +38,23 @@ export interface MessageRelationContext {
  *
  * Attachments are removed here together with the Message write; their R2 object
  * keys are queued for deletion in the same transaction so the DO can delete the
- * bytes after commit and retry failures through the alarm. Mention and Reaction
- * cleanup is added by tickets 14 and 16 inside this hook.
+ * bytes after commit and retry failures through the alarm. Reactions are
+ * cleared here in the same transaction that sets `deleted_at` (before/alongside
+ * the Tombstone), so a deleted Message never exposes stale Reactions and
+ * `reaction.updated` never targets a Tombstone; the Reaction route also rejects
+ * adds/removes for Tombstoned Messages (`409 message_deleted`). Mentions
+ * (ticket 16) add their cleanup here as well.
  */
 export function removeMessageRelations(
   sql: SqlStorage,
   context: MessageRelationContext,
 ): void {
   removeMessageAttachments(sql, { messageId: context.messageId, at: context.at });
+  // Reaction rows are keyed by Message; deleting them here leaves the
+  // Tombstone content-free and inert for Reactions. `messages.reactions_version`
+  // is intentionally left at its last value: a Tombstone is terminal and
+  // exposes `reactions: []`.
+  sql.exec("DELETE FROM message_reactions WHERE message_id = ?", context.messageId);
 }
 
 /**

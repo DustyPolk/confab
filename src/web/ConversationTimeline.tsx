@@ -12,9 +12,11 @@ import { mergeThreadSummaries } from "../shared/threads";
 import { validateMessageComposition } from "../shared/validation";
 import {
   ApiRequestError,
+  addReaction as addReactionRequest,
   deleteMessage as deleteMessageRequest,
   editMessage as editMessageRequest,
   fetchMessages,
+  removeReaction as removeReactionRequest,
   sendDirectMessage,
   sendMessage,
 } from "./api";
@@ -117,6 +119,16 @@ interface ReloadNewestOptions {
  * beside the timeline; the panel fetches the root and Replies, paginates older
  * Replies, sends optimistic Replies, receives live Replies, and re-fetches on
  * reconnect. Closing the panel returns to the Conversation.
+ *
+ * Reactions: live roots render `ReactionBar` controls (counts, who-reacted,
+ * own toggle, built-in Unicode picker). The acting Member's own add/remove is
+ * reconciled from the canonical response; `reaction.updated` events update the
+ * matching loaded root in place with viewer-specific summaries (Replies are
+ * rendered only in the Thread panel, which has its own subscription). Reaction
+ * events never enter the main timeline as new Messages, no-op requests emit no
+ * event, a `409 message_deleted` response triggers a newest-page refresh so the
+ * Tombstone replaces the Message and its controls disappear, and reconnect
+ * re-fetches history including Reactions.
  */
 export function ConversationTimeline({
   target,
@@ -366,6 +378,51 @@ export function ConversationTimeline({
     ],
   );
 
+  /**
+   * Applies one Reaction add/remove for a Message in the main timeline. The
+   * canonical response carries the acting Member's updated summary and is
+   * reconciled in place; access/session failures follow the edit/delete
+   * handling, and a `message_deleted` conflict re-fetches so the Tombstone
+   * replaces the stale Message (removing its Reaction controls).
+   */
+  const handleReaction = useCallback(
+    async (messageId: string, emoji: string, action: "add" | "remove"): Promise<void> => {
+      try {
+        const result =
+          action === "add"
+            ? await addReactionRequest(messageId, emoji)
+            : await removeReactionRequest(messageId, emoji);
+        const next = reconcileMessage(entriesRef.current ?? [], result.message, userId);
+        commitEntries(applyPendingRootThreads(next));
+      } catch (error) {
+        if (error instanceof ApiRequestError && error.code === "message_deleted") {
+          // Tombstoned elsewhere: refresh so the Message is replaced in place.
+          void reloadNewest();
+        }
+        await handleMessageMutationError(error);
+      }
+    },
+    [
+      applyPendingRootThreads,
+      commitEntries,
+      handleMessageMutationError,
+      reloadNewest,
+      userId,
+    ],
+  );
+
+  const handleAddReaction = useCallback(
+    (messageId: string, emoji: string): Promise<void> =>
+      handleReaction(messageId, emoji, "add"),
+    [handleReaction],
+  );
+
+  const handleRemoveReaction = useCallback(
+    (messageId: string, emoji: string): Promise<void> =>
+      handleReaction(messageId, emoji, "remove"),
+    [handleReaction],
+  );
+
   useEffect(() => {
     const controller = new AbortController();
     // Invalidate any background newest-page reload started for a previous target.
@@ -531,6 +588,35 @@ export function ConversationTimeline({
       if (event.type === "conversation.updated") {
         if (event.payload.conversationId === conversationId && event.payload.removed) {
           void onAccessLost();
+        }
+        return;
+      }
+      if (event.type === "reaction.updated") {
+        if (event.payload.conversationId !== conversationId) {
+          return;
+        }
+        const { message, rootMessageId, sequence } = event.payload;
+        const previousFrontier = observedSequenceRef.current;
+        const gap = isNewerSequenceGap(previousFrontier, sequence);
+        observedSequenceRef.current = trackObservedSequence(previousFrontier, sequence);
+        // Replies never enter the main timeline; the Thread panel owns them.
+        if (rootMessageId === null) {
+          const currentEntries = entriesRef.current ?? [];
+          const known = currentEntries.some(
+            (entry) => entry.kind === "sent" && entry.message.id === message.id,
+          );
+          if (known) {
+            commitEntries(
+              applyPendingRootThreads(reconcileMessage(currentEntries, message, userId)),
+            );
+          } else if (previousFrontier === null || sequence > previousFrontier) {
+            // A Reaction for a root newer than anything loaded means its
+            // `message.created` was missed; re-fetch rather than drop it.
+            void reloadNewest();
+          }
+        }
+        if (gap) {
+          void reloadNewest({ resync: true });
         }
       }
     });
@@ -816,6 +902,8 @@ export function ConversationTimeline({
                     retryDisabled={sending}
                     onEditMessage={handleEditMessage}
                     onDeleteMessage={handleDeleteMessage}
+                    onAddReaction={handleAddReaction}
+                    onRemoveReaction={handleRemoveReaction}
                   />
                 ))}
               </ol>

@@ -4,12 +4,13 @@
  * helpers the web client uses to derive WebSocket URLs and reconnect delays.
  *
  * Events are JSON envelopes of `{ type, payload }`. The envelope is
- * deliberately open for later tickets (`reaction.updated`,
- * `read-state.updated`): clients ignore event types they do not know, and every
- * event is self-contained so no replay log is needed. Reconnecting clients
- * re-fetch authoritative state over HTTP.
+ * deliberately open for later tickets (`read-state.updated`, mention
+ * variants): clients ignore event types they do not know, and every event is
+ * self-contained so no replay log is needed. Reconnecting clients re-fetch
+ * authoritative state over HTTP.
  */
 import type { ConversationSummary, Message, ThreadSummary } from "./api";
+import { isReactionSummaryList } from "./reactions";
 import { isThreadSummary } from "./threads";
 
 /** Same-origin WebSocket endpoint served by the Worker and proxied in dev/production. */
@@ -106,6 +107,26 @@ export interface MessageDeletedPayload {
 }
 
 /**
+ * `reaction.updated` carries one canonical Message whose Reaction summary was
+ * just changed by an add or remove, with its Conversation and ordering/routing
+ * fields mirrored at the top level (`conversationId`, `messageId`, `sequence`,
+ * `rootMessageId`). The payload is viewer-specific: `message` — including the
+ * `reactedByMe` flags on its `reactions` — is computed for the receiving
+ * socket's Member, so fanout builds one payload per authorized User and never
+ * sends another Member's perspective. Reactions never change a Message's
+ * sequence, content, author, or Thread metadata, and an idempotent add/remove
+ * no-op emits no event. A deleted Message clears its Reactions and emits only
+ * `message.deleted`; a `reaction.updated` payload is never a Tombstone.
+ */
+export interface ReactionUpdatedPayload {
+  conversationId: string;
+  messageId: string;
+  sequence: number;
+  rootMessageId: string | null;
+  message: Message;
+}
+
+/**
  * `conversation.updated` carries the acting Member's own Conversation summary
  * so sidebars can appear/update, and an explicit removal indication when the
  * Member lost access. `conversation` is null exactly when `removed` is true.
@@ -119,6 +140,10 @@ export interface ConversationUpdatedPayload {
 export type MessageCreatedEvent = RealtimeEventEnvelope<"message.created", MessageCreatedPayload>;
 export type MessageUpdatedEvent = RealtimeEventEnvelope<"message.updated", MessageUpdatedPayload>;
 export type MessageDeletedEvent = RealtimeEventEnvelope<"message.deleted", MessageDeletedPayload>;
+export type ReactionUpdatedEvent = RealtimeEventEnvelope<
+  "reaction.updated",
+  ReactionUpdatedPayload
+>;
 export type ConversationUpdatedEvent = RealtimeEventEnvelope<
   "conversation.updated",
   ConversationUpdatedPayload
@@ -130,6 +155,7 @@ export type RealtimeEvent =
   | MessageCreatedEvent
   | MessageUpdatedEvent
   | MessageDeletedEvent
+  | ReactionUpdatedEvent
   | ConversationUpdatedEvent
   | SessionRevokedEvent;
 export type RealtimeEventType = RealtimeEvent["type"];
@@ -190,6 +216,24 @@ export function buildMessageDeletedEvent(
       rootMessageId: message.rootMessageId,
       message,
       rootThread,
+    },
+  };
+}
+
+/**
+ * Builds the `reaction.updated` envelope for one canonical Message whose
+ * Reaction summary changed. `message` must already be computed for the
+ * receiving Member so `reactedByMe` is correct for that socket.
+ */
+export function buildReactionUpdatedEvent(message: Message): ReactionUpdatedEvent {
+  return {
+    type: "reaction.updated",
+    payload: {
+      conversationId: message.conversationId,
+      messageId: message.id,
+      sequence: message.sequence,
+      rootMessageId: message.rootMessageId,
+      message,
     },
   };
 }
@@ -261,6 +305,20 @@ function isMessage(value: unknown): value is Message {
   }
   const threadValid =
     rootMessageId === null ? isThreadSummary(value.thread) : value.thread === null;
+  if (!isReactionSummaryList(value.reactions)) {
+    return false;
+  }
+  if (
+    typeof value.reactionsVersion !== "number" ||
+    !Number.isInteger(value.reactionsVersion) ||
+    value.reactionsVersion < 0
+  ) {
+    return false;
+  }
+  // A Tombstone always exposes an empty Reaction summary.
+  if (typeof value.deletedAt === "string" && value.reactions.length > 0) {
+    return false;
+  }
   const attachmentsValid =
     Array.isArray(value.attachments) && value.attachments.every(isAttachmentSummary);
   // A Tombstone never exposes Attachments; a live Message carries a valid list.
@@ -410,6 +468,30 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
       return null;
     }
     return { type: "message.deleted", payload: payload as unknown as MessageDeletedPayload };
+  }
+
+  if (raw.type === "reaction.updated") {
+    if (
+      typeof payload.conversationId !== "string" ||
+      typeof payload.messageId !== "string" ||
+      typeof payload.sequence !== "number" ||
+      (payload.rootMessageId !== null && typeof payload.rootMessageId !== "string") ||
+      !isMessage(payload.message)
+    ) {
+      return null;
+    }
+    // The routing fields must agree with the canonical Message, and a
+    // `reaction.updated` event never carries a Tombstone.
+    if (
+      payload.message.id !== payload.messageId ||
+      payload.message.conversationId !== payload.conversationId ||
+      payload.message.sequence !== payload.sequence ||
+      payload.message.rootMessageId !== payload.rootMessageId ||
+      payload.message.deletedAt !== null
+    ) {
+      return null;
+    }
+    return { type: "reaction.updated", payload: payload as unknown as ReactionUpdatedPayload };
   }
 
   if (raw.type === "conversation.updated") {

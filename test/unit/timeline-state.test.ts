@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import type { Message, MessageAuthor, ThreadSummary } from "../../src/shared/api";
+import type {
+  Message,
+  MessageAuthor,
+  ReactionSummary,
+  ThreadSummary,
+} from "../../src/shared/api";
 import {
   applyRootThreadUpdate,
   isNewerSequenceGap,
@@ -48,6 +53,14 @@ function threadSummary(
   return { replyCount, lastReplyAt, lastReplyAuthor, version };
 }
 
+function reactionSummary(
+  emoji: string,
+  reactors: MessageAuthor[],
+  reactedByMe = false,
+): ReactionSummary {
+  return { emoji, count: reactors.length, reactors, reactedByMe };
+}
+
 function message(
   id: string,
   sequence: number,
@@ -63,6 +76,8 @@ function message(
     clientMessageId: `client-${id}`,
     rootMessageId: null,
     thread: EMPTY_THREAD,
+    reactions: [],
+    reactionsVersion: 0,
     createdAt: `2026-12-16T12:00:${String(sequence).padStart(2, "0")}.000Z`,
     editedAt: null,
     deletedAt: null,
@@ -350,6 +365,155 @@ describe("reconcileMessage", () => {
     const reconciled = reconcileMessage(entries, incoming, CURRENT_USER_ID);
     expect(sentIds(reconciled)).toEqual(["msg_1", "msg_2", "msg_3"]);
     expect(localKeys(reconciled)).toEqual(["key-pending"]);
+  });
+});
+
+describe("Reaction summary reconciliation", () => {
+  it("applies a newer reactionsVersion in place and never regresses to an older one", () => {
+    const base = message("msg_1", 1);
+    const v1 = message("msg_1", 1, {
+      reactions: [reactionSummary("😀", [OTHER])],
+      reactionsVersion: 1,
+    });
+    const v2 = message("msg_1", 1, {
+      reactions: [reactionSummary("😀", [OTHER, ME], true)],
+      reactionsVersion: 2,
+    });
+    expect(reconcileMessage([sentEntry(base)], v1, CURRENT_USER_ID)).toEqual([sentEntry(v1)]);
+    expect(reconcileMessage([sentEntry(v1)], v2, CURRENT_USER_ID)).toEqual([sentEntry(v2)]);
+    // A late/duplicate v1 event or a stale fetch cannot remove the v2 summary.
+    expect(reconcileMessage([sentEntry(v2)], v1, CURRENT_USER_ID)).toEqual([sentEntry(v2)]);
+    expect(reconcileMessage([sentEntry(v2)], base, CURRENT_USER_ID)).toEqual([sentEntry(v2)]);
+    // Equal revisions: the incoming snapshot wins idempotently.
+    const v2Replay = message("msg_1", 1, {
+      reactions: [reactionSummary("😀", [OTHER, ME], true)],
+      reactionsVersion: 2,
+    });
+    expect(reconcileMessage([sentEntry(v2)], v2Replay, CURRENT_USER_ID)).toEqual([
+      sentEntry(v2Replay),
+    ]);
+  });
+
+  it("clears Reactions when the last one is removed without letting a stale snapshot resurrect them", () => {
+    const v2 = message("msg_1", 1, {
+      reactions: [reactionSummary("😀", [OTHER])],
+      reactionsVersion: 2,
+    });
+    const v3Empty = message("msg_1", 1, { reactions: [], reactionsVersion: 3 });
+    expect(reconcileMessage([sentEntry(v2)], v3Empty, CURRENT_USER_ID)).toEqual([sentEntry(v3Empty)]);
+    expect(reconcileMessage([sentEntry(v3Empty)], v2, CURRENT_USER_ID)).toEqual([sentEntry(v3Empty)]);
+  });
+
+  it("composes content freshness and Reaction freshness from different snapshots", () => {
+    const editedAt = "2026-12-16T12:03:00.000Z";
+    const editedOldReactions = message("msg_1", 1, {
+      body: "Edited body",
+      editedAt,
+      reactions: [reactionSummary("😀", [OTHER])],
+      reactionsVersion: 1,
+    });
+    const staleBodyNewReactions = message("msg_1", 1, {
+      body: "Old body",
+      reactions: [reactionSummary("🔥", [OTHER, ME], true)],
+      reactionsVersion: 2,
+    });
+    const expected = {
+      ...editedOldReactions,
+      reactions: staleBodyNewReactions.reactions,
+      reactionsVersion: 2,
+    };
+    // The newer edit keeps its body while newer Reactions win from the other snapshot.
+    expect(
+      reconcileMessage([sentEntry(editedOldReactions)], staleBodyNewReactions, CURRENT_USER_ID),
+    ).toEqual([sentEntry(expected)]);
+    // The reverse order produces the same composed snapshot.
+    expect(
+      reconcileMessage([sentEntry(staleBodyNewReactions)], editedOldReactions, CURRENT_USER_ID),
+    ).toEqual([sentEntry(expected)]);
+  });
+
+  it("keeps a Tombstone terminal and clears Reactions on deletion and resurrection attempts", () => {
+    const live = message("msg_1", 1, {
+      reactions: [reactionSummary("😀", [OTHER, ME], true)],
+      reactionsVersion: 2,
+    });
+    const tombstone = message("msg_1", 1, {
+      body: "",
+      deletedAt: "2026-12-16T12:05:00.000Z",
+      reactions: [],
+      reactionsVersion: 2,
+    });
+    expect(reconcileMessage([sentEntry(live)], tombstone, CURRENT_USER_ID)).toEqual([
+      sentEntry(tombstone),
+    ]);
+    // Even a live snapshot with a higher Reaction revision cannot resurrect a Tombstone.
+    const resurrectionAttempt = message("msg_1", 1, {
+      reactions: [reactionSummary("🔥", [OTHER])],
+      reactionsVersion: 9,
+    });
+    expect(reconcileMessage([sentEntry(tombstone)], resurrectionAttempt, CURRENT_USER_ID)).toEqual([
+      sentEntry(tombstone),
+    ]);
+    // A Tombstone snapshot that erroneously carries Reactions is normalized to [].
+    const dirtyTombstone = message("msg_1", 1, {
+      body: "",
+      deletedAt: "2026-12-16T12:05:00.000Z",
+      reactions: [reactionSummary("😀", [OTHER])],
+      reactionsVersion: 2,
+    });
+    expect(reconcileMessage([sentEntry(live)], dirtyTombstone, CURRENT_USER_ID)).toEqual([
+      sentEntry({ ...dirtyTombstone, reactions: [] }),
+    ]);
+  });
+
+  it("reconciles Reaction summaries through the Thread-panel root snapshot helper", () => {
+    const v1 = message("msg_root", 1, {
+      reactions: [reactionSummary("😀", [OTHER])],
+      reactionsVersion: 1,
+    });
+    const v2 = message("msg_root", 1, {
+      reactions: [reactionSummary("😀", [OTHER, ME], true)],
+      reactionsVersion: 2,
+    });
+    expect(reconcileMessageSnapshot(v1, v2, CURRENT_USER_ID)).toEqual(v2);
+    expect(reconcileMessageSnapshot(v2, v1, CURRENT_USER_ID)).toEqual(v2);
+  });
+
+  it("does not let a stale fetched newest page regress live Reactions", () => {
+    const live = message("msg_1", 1, {
+      reactions: [reactionSummary("😀", [OTHER, ME], true)],
+      reactionsVersion: 2,
+    });
+    const stalePage = {
+      messages: [
+        message("msg_1", 1, {
+          reactions: [reactionSummary("😀", [OTHER])],
+          reactionsVersion: 1,
+        }),
+      ],
+      nextCursor: null,
+    };
+    expect(mergeFetchedNewestPage([sentEntry(live)], null, stalePage, CURRENT_USER_ID).entries).toEqual(
+      [sentEntry(live)],
+    );
+    const freshPage = {
+      messages: [message("msg_1", 1, { reactions: [], reactionsVersion: 3 })],
+      nextCursor: null,
+    };
+    expect(
+      mergeFetchedNewestPage([sentEntry(live)], null, freshPage, CURRENT_USER_ID).entries,
+    ).toEqual([sentEntry(message("msg_1", 1, { reactions: [], reactionsVersion: 3 }))]);
+  });
+
+  it("preserves Reaction summaries when applying root Thread metadata", () => {
+    const root = message("msg_root", 1, {
+      reactions: [reactionSummary("😀", [OTHER, ME], true)],
+      reactionsVersion: 2,
+    });
+    const thread = threadSummary(1, "2026-12-16T12:00:02.000Z", OTHER, 1);
+    const updated = applyRootThreadUpdate([sentEntry(root)], "msg_root", thread);
+    expect(updated.matched).toBe(true);
+    expect(updated.entries).toEqual([sentEntry({ ...root, thread })]);
   });
 });
 

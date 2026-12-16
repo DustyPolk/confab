@@ -21,6 +21,7 @@ import type {
   PasswordChangeResponse,
   PasswordResetAcceptResponse,
   PasswordResetInspectResponse,
+  ReactionMutationResponse,
   RemoveChannelMemberResponse,
   RevokeInviteResponse,
   Role,
@@ -446,6 +447,36 @@ export function editMessage(messageId: string, body: string): Promise<MessageMut
 export function deleteMessage(messageId: string): Promise<MessageMutationResponse> {
   return requestJson<MessageMutationResponse>(
     `/api/messages/${encodeURIComponent(messageId)}`,
+    { method: "DELETE" },
+  );
+}
+
+/**
+ * POST /api/messages/:messageId/reactions — adds the acting Member's Reaction
+ * for one Unicode emoji. Idempotent; returns the canonical Message carrying the
+ * acting Member's updated Reaction summary.
+ */
+export function addReaction(
+  messageId: string,
+  emoji: string,
+): Promise<ReactionMutationResponse> {
+  return requestJson<ReactionMutationResponse>(
+    `/api/messages/${encodeURIComponent(messageId)}/reactions`,
+    { method: "POST", body: JSON.stringify({ emoji }) },
+  );
+}
+
+/**
+ * DELETE /api/messages/:messageId/reactions/:emoji — removes only the acting
+ * Member's own Reaction tuple for the URL-encoded Unicode emoji. Idempotent;
+ * returns the canonical Message carrying the updated Reaction summary.
+ */
+export function removeReaction(
+  messageId: string,
+  emoji: string,
+): Promise<ReactionMutationResponse> {
+  return requestJson<ReactionMutationResponse>(
+    `/api/messages/${encodeURIComponent(messageId)}/reactions/${encodeURIComponent(emoji)}`,
     { method: "DELETE" },
   );
 }

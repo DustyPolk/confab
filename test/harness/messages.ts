@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { isReactionSummaryList } from "../../src/shared/reactions";
 import { isThreadSummary } from "../../src/shared/threads";
 import type { HttpClient, HttpResponse } from "./http";
 
@@ -30,6 +31,13 @@ export interface AttachmentSummary {
   byteSize: number;
 }
 
+export interface ReactionSummaryShape {
+  emoji: string;
+  count: number;
+  reactors: MessageAuthorSummary[];
+  reactedByMe: boolean;
+}
+
 export interface MessageSummary {
   id: string;
   conversationId: string;
@@ -40,6 +48,8 @@ export interface MessageSummary {
   clientMessageId: string;
   rootMessageId: string | null;
   thread: ThreadSummaryShape | null;
+  reactions: ReactionSummaryShape[];
+  reactionsVersion: number;
   createdAt: string;
   editedAt: string | null;
   deletedAt: string | null;
@@ -93,6 +103,10 @@ export function assertMessageSummary(
     typeof message.createdAt !== "string" ||
     message.rootMessageId === undefined ||
     message.thread === undefined ||
+    !isReactionSummaryList(message.reactions) ||
+    typeof message.reactionsVersion !== "number" ||
+    !Number.isInteger(message.reactionsVersion) ||
+    message.reactionsVersion < 0 ||
     message.editedAt === undefined ||
     message.deletedAt === undefined
   ) {
@@ -264,6 +278,100 @@ export async function sendMessage(
   if (response.status !== 201) {
     throw new Error(
       `Message send to ${conversationId} failed with HTTP ${response.status}: ${response.bodyText}`,
+    );
+  }
+  const body = response.json<{ message?: Partial<MessageSummary> }>();
+  return { response, message: assertMessageSummary(response, body.message) };
+}
+
+/** Builds the API path for one Message's Reaction collection. */
+export function messageReactionsPath(messageId: string): string {
+  return `${messageItemPath(messageId)}/reactions`;
+}
+
+/** Builds the URL-encoded API path for one `(Message, emoji)` own-Reaction removal. */
+export function messageReactionPath(messageId: string, emoji: string): string {
+  return `${messageReactionsPath(messageId)}/${encodeURIComponent(emoji)}`;
+}
+
+export interface PostReactionOptions {
+  /** Raw emoji value; may be a non-emoji value in negative validation tests. */
+  emoji: unknown;
+  /** Overrides the Origin header; null omits it even for POST. */
+  origin?: string | null;
+  /** Extra body fields for negative tests. */
+  extraFields?: Record<string, unknown>;
+}
+
+/** Posts one add-Reaction request through the real API; returns the raw response for negative tests. */
+export function postReaction(
+  client: HttpClient,
+  messageId: string,
+  options: PostReactionOptions,
+): Promise<HttpResponse> {
+  const { extraFields, ...rest } = options;
+  return client.post(messageReactionsPath(messageId), {
+    json: { ...extraFields, emoji: rest.emoji },
+    ...(rest.origin !== undefined ? { origin: rest.origin } : {}),
+  });
+}
+
+export interface DeleteReactionOptions {
+  /** Overrides the Origin header; null omits it even for DELETE. */
+  origin?: string | null;
+}
+
+/** Sends one remove-Reaction request through the real API; returns the raw response for negative tests. */
+export function requestDeleteReaction(
+  client: HttpClient,
+  messageId: string,
+  emoji: string,
+  options: DeleteReactionOptions = {},
+): Promise<HttpResponse> {
+  return client.delete(messageReactionPath(messageId, emoji), {
+    ...(options.origin !== undefined ? { origin: options.origin } : {}),
+  });
+}
+
+export interface ReactionMutationResult {
+  response: HttpResponse;
+  message: MessageSummary;
+}
+
+/**
+ * Adds one Reaction as a fixture and returns the canonical Message carrying the
+ * updated summary. Fails loudly unless the server answers 200; negative cases
+ * use `postReaction` directly.
+ */
+export async function addReaction(
+  client: HttpClient,
+  messageId: string,
+  emoji: string,
+): Promise<ReactionMutationResult> {
+  const response = await postReaction(client, messageId, { emoji });
+  if (response.status !== 200) {
+    throw new Error(
+      `Reaction add of ${emoji} on ${messageId} failed with HTTP ${response.status}: ${response.bodyText}`,
+    );
+  }
+  const body = response.json<{ message?: Partial<MessageSummary> }>();
+  return { response, message: assertMessageSummary(response, body.message) };
+}
+
+/**
+ * Removes one of the caller's own Reactions as a fixture and returns the
+ * canonical Message carrying the updated summary. Fails loudly unless the
+ * server answers 200; negative cases use `requestDeleteReaction` directly.
+ */
+export async function removeReaction(
+  client: HttpClient,
+  messageId: string,
+  emoji: string,
+): Promise<ReactionMutationResult> {
+  const response = await requestDeleteReaction(client, messageId, emoji);
+  if (response.status !== 200) {
+    throw new Error(
+      `Reaction remove of ${emoji} on ${messageId} failed with HTTP ${response.status}: ${response.bodyText}`,
     );
   }
   const body = response.json<{ message?: Partial<MessageSummary> }>();

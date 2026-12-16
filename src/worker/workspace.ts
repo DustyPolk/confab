@@ -117,6 +117,14 @@ import {
   type SendMessageResult,
 } from "./domain/messages";
 import {
+  addReaction as addReactionInTransaction,
+  removeReaction as removeReactionInTransaction,
+  type AddReactionInput,
+  type AddReactionResult,
+  type RemoveReactionInput,
+  type RemoveReactionResult,
+} from "./domain/reactions";
+import {
   sendDirectMessage as sendDirectMessageInTransaction,
   type SendDirectMessageInput,
   type SendDirectMessageResult,
@@ -167,6 +175,7 @@ import {
   fanoutMessageCreated,
   fanoutMessageDeleted,
   fanoutMessageUpdated,
+  fanoutReactionUpdated,
 } from "./realtime/hub";
 import { generateSetupToken, hashSetupToken } from "./security/tokens";
 import { attachmentMaintenanceAt } from "../shared/attachments";
@@ -704,6 +713,48 @@ export class Workspace extends DurableObject<Env> {
       // retrying via the alarm if any delete fails.
       await this.runAttachmentMaintenance();
       fanoutMessageDeleted(this.ctx, result.message, result.rootThread);
+    }
+    return result;
+  }
+
+  /**
+   * Atomically adds the acting Member's Reaction for one Unicode emoji on a
+   * non-Tombstone Message, re-checking Conversation access and rejecting
+   * Tombstones, then fans `reaction.updated` out to currently authorized
+   * Conversation sockets only when the tuple actually changed. Idempotent
+   * no-ops emit no event.
+   */
+  async addReaction(input: AddReactionInput): Promise<AddReactionResult> {
+    const result = this.ctx.storage.transactionSync(() =>
+      addReactionInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+    if (result.status === "ok" && result.changed) {
+      fanoutReactionUpdated(
+        this.ctx,
+        result.message.conversationId,
+        result.message.id,
+      );
+    }
+    return result;
+  }
+
+  /**
+   * Atomically removes only the acting Member's own Reaction tuple for one
+   * emoji on a non-Tombstone Message, then fans `reaction.updated` out to
+   * currently authorized Conversation sockets only when a row was removed.
+   * Removing an absent own Reaction is an idempotent no-op with no event, and
+   * Admins cannot remove other Members' Reactions.
+   */
+  async removeReaction(input: RemoveReactionInput): Promise<RemoveReactionResult> {
+    const result = this.ctx.storage.transactionSync(() =>
+      removeReactionInTransaction(this.ctx.storage.sql, input),
+    );
+    if (result.status === "ok" && result.changed) {
+      fanoutReactionUpdated(
+        this.ctx,
+        result.message.conversationId,
+        result.message.id,
+      );
     }
     return result;
   }

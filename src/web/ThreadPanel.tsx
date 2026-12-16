@@ -6,9 +6,11 @@ import { formatThreadReplyCount, mergeThreadSummaries } from "../shared/threads"
 import { validateMessageComposition } from "../shared/validation";
 import {
   ApiRequestError,
+  addReaction as addReactionRequest,
   deleteMessage as deleteMessageRequest,
   editMessage as editMessageRequest,
   fetchThread,
+  removeReaction as removeReactionRequest,
   sendReply,
 } from "./api";
 import { AttachmentComposer } from "./AttachmentComposer";
@@ -81,6 +83,14 @@ interface LoadNewestOptions {
  * never offered because only the root is rendered with Thread context; the
  * server also rejects a Reply ID as a root. Closing the panel returns to the
  * Conversation.
+ *
+ * Reactions: the panel's root and Replies render the same `ReactionBar` as the
+ * main timeline (counts, who-reacted, own toggle, built-in Unicode picker).
+ * Add/remove responses reconcile the affected Message in place (and report a
+ * changed root back to the main timeline); live `reaction.updated` events
+ * update the matching root or Reply with the viewer-specific summary without
+ * changing Thread metadata, and a `409 message_deleted` conflict re-fetches the
+ * Thread so a deleted Message becomes an inert Tombstone with no controls.
  */
 export function ThreadPanel({
   conversationId,
@@ -270,6 +280,54 @@ export function ThreadPanel({
   );
 
   /**
+   * Applies one Reaction add/remove for the panel's root or a Reply. A root
+   * change goes through `applyRootSnapshot` so the main timeline updates too;
+   * a Reply change reconciles in place. Access/session failures follow the
+   * edit/delete handling, and a `message_deleted` conflict re-fetches the
+   * Thread so the Tombstone replaces the Message and its controls disappear.
+   */
+  const handleReaction = useCallback(
+    async (messageId: string, emoji: string, action: "add" | "remove"): Promise<void> => {
+      try {
+        const result =
+          action === "add"
+            ? await addReactionRequest(messageId, emoji)
+            : await removeReactionRequest(messageId, emoji);
+        if (result.message.id === rootMessageId) {
+          applyRootSnapshot(result.message);
+        } else {
+          commitEntries(reconcileMessage(entriesRef.current, result.message, userId));
+        }
+      } catch (error) {
+        if (error instanceof ApiRequestError && error.code === "message_deleted") {
+          // Tombstoned elsewhere: refresh the Thread so the Message turns inert.
+          void loadNewestPageRef.current();
+        }
+        await handleMessageMutationError(error);
+      }
+    },
+    [
+      applyRootSnapshot,
+      commitEntries,
+      handleMessageMutationError,
+      rootMessageId,
+      userId,
+    ],
+  );
+
+  const handleAddReaction = useCallback(
+    (messageId: string, emoji: string): Promise<void> =>
+      handleReaction(messageId, emoji, "add"),
+    [handleReaction],
+  );
+
+  const handleRemoveReaction = useCallback(
+    (messageId: string, emoji: string): Promise<void> =>
+      handleReaction(messageId, emoji, "remove"),
+    [handleReaction],
+  );
+
+  /**
    * Fetches the newest Thread page (root + newest-first Replies) and merges it
    * into current state, preserving optimistic entries. Used for initial load,
    * reconnect, and gap resync; `resync` replaces a stale loaded Reply window
@@ -436,6 +494,32 @@ export function ThreadPanel({
       if (event.type === "conversation.updated") {
         if (event.payload.conversationId === conversationId && event.payload.removed) {
           void onAccessLost();
+        }
+        return;
+      }
+      if (event.type === "reaction.updated") {
+        if (event.payload.conversationId !== conversationId) {
+          return;
+        }
+        const { message, rootMessageId: eventRootId, sequence } = event.payload;
+        const previousFrontier = observedSequenceRef.current;
+        const gap = isNewerSequenceGap(previousFrontier, sequence);
+        observedSequenceRef.current = trackObservedSequence(previousFrontier, sequence);
+        if (eventRootId === null) {
+          if (message.id === rootMessageId) {
+            applyRootSnapshot(message);
+          }
+        } else if (eventRootId === rootMessageId) {
+          const known = entriesRef.current.some(
+            (entry) => entry.kind === "sent" && entry.message.id === message.id,
+          );
+          const unseenNewer = previousFrontier === null || sequence > previousFrontier;
+          if (known || unseenNewer) {
+            commitEntries(reconcileMessage(entriesRef.current, message, userId));
+          }
+        }
+        if (gap && !loadingRef.current) {
+          void loadNewestPage({ resync: true });
         }
       }
     });
@@ -669,6 +753,8 @@ export function ThreadPanel({
               canModeratePublicChannel={canModeratePublicChannel}
               onEditMessage={handleEditMessage}
               onDeleteMessage={handleDeleteMessage}
+              onAddReaction={handleAddReaction}
+              onRemoveReaction={handleRemoveReaction}
             />
           </ol>
 
@@ -731,6 +817,8 @@ export function ThreadPanel({
                   retryDisabled={sending}
                   onEditMessage={handleEditMessage}
                   onDeleteMessage={handleDeleteMessage}
+                  onAddReaction={handleAddReaction}
+                  onRemoveReaction={handleRemoveReaction}
                 />
               ))}
             </ol>
