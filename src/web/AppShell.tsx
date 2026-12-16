@@ -7,15 +7,20 @@ import { AdminWorkspacePage } from "./AdminWorkspacePage";
 import { ApiRequestError, fetchConversations, signOut } from "./api";
 import { ChannelDirectoryPage } from "./ChannelDirectoryPage";
 import { ChannelPage } from "./ChannelPage";
+import { DirectMessagePage } from "./DirectMessagePage";
+import { NewDirectMessagePage } from "./NewDirectMessagePage";
 import { ProfileDialog } from "./ProfileDialog";
 import {
   ADMIN_INVITES_PATH,
   ADMIN_MEMBERS_PATH,
   ADMIN_WORKSPACE_PATH,
   CHANNEL_DIRECTORY_PATH,
+  DIRECT_MESSAGE_NEW_PATH,
   HOME_PATH,
   channelPath,
+  dmConversationPath,
   parseChannelPath,
+  parseDirectMessagePath,
 } from "./router";
 
 interface AppShellProps {
@@ -58,11 +63,12 @@ function formatLastActivityTitle(iso: string): string {
  * Authenticated application shell: Workspace header, signed-in identity with
  * derived Avatar, and the sidebar containing the Member's joined Channels
  * (from `GET /api/conversations`, `#general` first), a link to the public
- * Channel directory, and (for Admins only) the Administration links to
- * Members, Invites, and Workspace settings. Each Admin route is capability-gated
- * here and in App.tsx; the API remains the authority. Sidebar Channel entries
- * show last-activity metadata from `GET /api/conversations` and are refreshed
- * by the Channel timeline after a successful send.
+ * Channel directory, the Member's existing DMs with a New message affordance,
+ * and (for Admins only) the Administration links to Members, Invites, and
+ * Workspace settings. Each Admin route is capability-gated here and in
+ * App.tsx; the API remains the authority. Sidebar Channel and DM entries show
+ * last-activity metadata from `GET /api/conversations` and are refreshed by
+ * the shared Conversation timeline after a successful send.
  */
 export function AppShell({
   session,
@@ -78,9 +84,12 @@ export function AppShell({
   const isWorkspaceView =
     pathname === ADMIN_WORKSPACE_PATH && session.capabilities.manageWorkspace;
   const isAdminView = isMembersView || isInvitesView || isWorkspaceView;
+  const dmRoute = parseDirectMessagePath(pathname);
+  const dmConversationId = dmRoute?.kind === "conversation" ? dmRoute.conversationId : null;
+  const isNewDmView = dmRoute?.kind === "new";
   const channelSlug = pathname === HOME_PATH ? generalChannel.slug : parseChannelPath(pathname);
   const isDirectoryView = pathname === CHANNEL_DIRECTORY_PATH;
-  const activeChannelSlug = isAdminView ? null : channelSlug;
+  const activeChannelSlug = isAdminView || dmRoute !== null ? null : channelSlug;
 
   const [conversations, setConversations] = useState<ConversationSummary[] | null>(null);
   const [conversationsError, setConversationsError] = useState<string | null>(null);
@@ -141,6 +150,16 @@ export function AppShell({
       title = `Workspace · ${workspace.name} · Team Chat`;
     } else if (isDirectoryView) {
       title = `Channels · ${workspace.name} · Team Chat`;
+    } else if (isNewDmView) {
+      title = `New message · ${workspace.name} · Team Chat`;
+    } else if (dmConversationId !== null) {
+      const counterpart =
+        conversations?.find((entry) => entry.kind === "dm" && entry.id === dmConversationId)?.dm
+          ?.counterpart ?? null;
+      title =
+        counterpart !== null
+          ? `Direct message with ${counterpart.displayName} · ${workspace.name} · Team Chat`
+          : `Direct message · ${workspace.name} · Team Chat`;
     } else if (channelSlug !== null && pathname !== HOME_PATH) {
       title = `#${channelSlug} · ${workspace.name} · Team Chat`;
     }
@@ -151,6 +170,9 @@ export function AppShell({
     isInvitesView,
     isWorkspaceView,
     isDirectoryView,
+    isNewDmView,
+    dmConversationId,
+    conversations,
     channelSlug,
     pathname,
   ]);
@@ -211,6 +233,17 @@ export function AppShell({
       : generalChannel.joined
         ? [generalChannel]
         : [];
+  const directMessages = (conversations ?? []).flatMap((conversation) =>
+    conversation.kind === "dm" && conversation.dm !== null
+      ? [
+          {
+            id: conversation.id,
+            lastActivityAt: conversation.lastActivityAt,
+            counterpart: conversation.dm.counterpart,
+          },
+        ]
+      : [],
+  );
 
   function handleNavClick(event: React.MouseEvent<HTMLAnchorElement>, path: string): void {
     if (
@@ -348,6 +381,58 @@ export function AppShell({
               Browse channels
             </a>
           </nav>
+          <nav className="sidebar-section" aria-label="Direct messages">
+            <h2 className="sidebar-heading">Direct messages</h2>
+            {directMessages.length > 0 ? (
+              <ul className="channel-list dm-list">
+                {directMessages.map((entry) => {
+                  const href = dmConversationPath(entry.id);
+                  const current = dmConversationId === entry.id;
+                  return (
+                    <li className="dm-item" key={entry.id}>
+                      <a
+                        className="channel-link dm-link"
+                        href={href}
+                        aria-current={current ? "page" : undefined}
+                        onClick={(event) => handleNavClick(event, href)}
+                      >
+                        <span
+                          className="avatar dm-link-avatar"
+                          style={{ backgroundColor: entry.counterpart.avatar.color }}
+                          aria-hidden="true"
+                        >
+                          {entry.counterpart.avatar.initials}
+                        </span>
+                        <span className="dm-link-copy">
+                          <span className="dm-link-name">{entry.counterpart.displayName}</span>
+                          <span className="dm-link-handle">@{entry.counterpart.handle}</span>
+                        </span>
+                        {entry.lastActivityAt !== null ? (
+                          <time
+                            className="channel-activity dm-link-activity"
+                            dateTime={entry.lastActivityAt}
+                            title={`Last activity: ${formatLastActivityTitle(entry.lastActivityAt)}`}
+                          >
+                            {formatLastActivityLabel(entry.lastActivityAt)}
+                          </time>
+                        ) : null}
+                      </a>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : conversations !== null ? (
+              <p className="sidebar-empty muted">No direct messages yet.</p>
+            ) : null}
+            <a
+              className="sidebar-browse-link"
+              href={DIRECT_MESSAGE_NEW_PATH}
+              aria-current={isNewDmView ? "page" : undefined}
+              onClick={(event) => handleNavClick(event, DIRECT_MESSAGE_NEW_PATH)}
+            >
+              New message
+            </a>
+          </nav>
           {adminLinks.length > 0 ? (
             <nav className="sidebar-section" aria-label="Administration">
               <h2 className="sidebar-heading">Administration</h2>
@@ -388,6 +473,24 @@ export function AppShell({
           ) : isDirectoryView ? (
             <ChannelDirectoryPage
               session={session}
+              onRefreshConversations={refreshConversations}
+              onNavigate={onNavigate}
+              onSignedOut={onSignedOut}
+            />
+          ) : isNewDmView ? (
+            <NewDirectMessagePage
+              session={session}
+              onRefreshConversations={refreshConversations}
+              onNavigate={onNavigate}
+              onSignedOut={onSignedOut}
+            />
+          ) : dmConversationId !== null ? (
+            <DirectMessagePage
+              key={dmConversationId}
+              session={session}
+              conversationId={dmConversationId}
+              conversations={conversations}
+              conversationsError={conversationsError}
               onRefreshConversations={refreshConversations}
               onNavigate={onNavigate}
               onSignedOut={onSignedOut}

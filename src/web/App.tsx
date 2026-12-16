@@ -15,6 +15,7 @@ import {
   SETUP_PATH,
   SIGN_IN_PATH,
   parseChannelPath,
+  parseDirectMessagePath,
   useAppRouter,
 } from "./router";
 import { SetupPage } from "./SetupPage";
@@ -69,8 +70,8 @@ function ErrorScreen({ message, onRetry }: { message: string; onRetry: () => voi
  * available to signed-in visitors so they can complete a reset (all sessions
  * are revoked on success and the User is sent to sign-in). Admin screens are
  * allowlisted only when the matching capability is present. Signed-in Members
- * may open the Channel directory and Channel routes; `/setup` still comes
- * first on an unconfigured deployment.
+ * may open the Channel directory, Channel routes, and DM routes; `/setup` still
+ * comes first on an unconfigured deployment.
  */
 export function App(): React.JSX.Element {
   const { pathname, navigate } = useAppRouter();
@@ -163,6 +164,7 @@ export function App(): React.JSX.Element {
     state.phase === "authenticated" && state.session.capabilities.manageWorkspace;
   const isChannelRoute =
     pathname === CHANNEL_DIRECTORY_PATH || parseChannelPath(pathname) !== null;
+  const isDirectMessageRoute = parseDirectMessagePath(pathname) !== null;
 
   useEffect(() => {
     if (state.phase === "setup") {
@@ -181,6 +183,7 @@ export function App(): React.JSX.Element {
         pathname !== HOME_PATH &&
         pathname !== RESET_PATH &&
         !isChannelRoute &&
+        !isDirectMessageRoute &&
         !canViewAdminInvites &&
         !canViewAdminMembers &&
         !canViewAdminWorkspace
@@ -194,6 +197,7 @@ export function App(): React.JSX.Element {
     canManageMembers,
     canManageWorkspace,
     isChannelRoute,
+    isDirectMessageRoute,
     pathname,
     navigate,
   ]);
@@ -226,7 +230,12 @@ export function App(): React.JSX.Element {
     (pathname === ADMIN_INVITES_PATH && state.session.capabilities.manageInvites) ||
     (pathname === ADMIN_MEMBERS_PATH && state.session.capabilities.manageMembers) ||
     (pathname === ADMIN_WORKSPACE_PATH && state.session.capabilities.manageWorkspace);
-  if (pathname !== HOME_PATH && !isChannelRoute && !canViewAdminRoute) {
+  if (
+    pathname !== HOME_PATH &&
+    !isChannelRoute &&
+    !isDirectMessageRoute &&
+    !canViewAdminRoute
+  ) {
     return <LoadingScreen />;
   }
   return (

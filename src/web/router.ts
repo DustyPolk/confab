@@ -2,6 +2,11 @@ import { useCallback, useEffect, useState } from "react";
 
 import { ADMIN_MEMBERS_PATH, ADMIN_WORKSPACE_PATH } from "../shared/admin-routes";
 import { CHANNEL_DIRECTORY_PATH, channelPath, parseChannelPath } from "../shared/channel-routes";
+import {
+  DIRECT_MESSAGE_NEW_PATH,
+  dmConversationPath,
+  parseDirectMessagePath,
+} from "../shared/dm-routes";
 import { ADMIN_INVITES_PATH, INVITE_PATH } from "../shared/invite-link";
 import { RESET_PATH } from "../shared/reset-link";
 
@@ -10,10 +15,13 @@ export {
   ADMIN_MEMBERS_PATH,
   ADMIN_WORKSPACE_PATH,
   CHANNEL_DIRECTORY_PATH,
+  DIRECT_MESSAGE_NEW_PATH,
   INVITE_PATH,
   RESET_PATH,
   channelPath,
+  dmConversationPath,
   parseChannelPath,
+  parseDirectMessagePath,
 };
 export const HOME_PATH = "/";
 export const SETUP_PATH = "/setup";
