@@ -5,11 +5,13 @@ A self-hosted, single-Workspace, Slack-style team chat for a small team, built o
 React + Vite single-page app. There is no Postgres, MinIO, S3, SMTP, or external CDN; the whole
 application is one Worker, one Durable Object, and static assets served by workerd.
 
-> **Current state: ticket 01, walking skeleton.** The containerized development stack, pinned
-> workerd runtime with the Workspace Durable Object and schema migration foundation, `/api/health`,
-> built SPA serving with fallback, and the black-box test harness are in place. First-run setup,
-> accounts, Channels, Messages, and realtime WebSockets arrive in later tickets. Until then `/ws`
-> returns a structured `501 not_implemented` JSON response, and the SPA is a status page.
+> **Current state: ticket 02, self-hosted production stack and ingress.** The containerized
+> development stack, pinned workerd runtime with the Workspace Durable Object and schema migration
+> foundation, `/api/health`, built SPA serving with fallback, black-box test harness, multi-stage
+> production image, hardened production Compose stack with Caddy TLS ingress, and safe JSON
+> application logging are in place. First-run setup, accounts, Channels, Messages, and realtime
+> WebSockets arrive in later tickets. Until then `/ws` returns a structured `501 not_implemented`
+> JSON response, and the SPA is a status page.
 
 ## Pinned toolchain
 
@@ -59,14 +61,36 @@ Things to know:
 - **Development data** lives in the `dev-data` Docker volume. Reset it with
   `docker compose -f compose.dev.yaml down -v`.
 - **Stop** the stack with `docker compose -f compose.dev.yaml down` (SIGTERM, graceful workerd exit).
-- The development image is not the hardened production image; the multi-stage production build,
-  Caddy ingress, and production Compose belong to ticket 02.
+- The development image is not the hardened production image; see
+  [Production deployment](#production-deployment-self-hosted) for the multi-stage production image,
+  Caddy ingress, and production Compose.
 - Host scripts `pnpm dev:worker` and `pnpm dev:web` exist for running both processes directly on a
   host with Node 26+ and `pnpm install` done, but Docker is the normal workflow.
 
 `scripts/check-dev-stack.mjs` verifies the running stack end-to-end through the Vite port: health
 (reaching the Workspace DO), the Vite SPA shell with its HMR client, Worker-first JSON routing for
 unknown `/api` paths, and that `/ws` upgrades are proxied to workerd.
+
+## Production deployment (self-hosted)
+
+The production stack is one Compose command (`compose.yaml`) on a single Linux host: Caddy `2.11.9`
+publishes 80/443, manages TLS through automatic HTTPS, compresses responses, writes JSON access
+logs, health-checks `/api/health`, and proxies HTTP and WebSocket traffic to a hardened, pinned
+`cloudflare/workerd:1.20261214.1` container on a private internal network. workerd serves the
+prebundled Worker and built SPA, runs as UID/GID `65532` with a read-only root filesystem, dropped
+capabilities, a named `/data` volume, and a read-only env file; there is no external database,
+object store, SMTP, CDN, or managed service. Caddy does not serve the SPA.
+
+```sh
+cp env/production.env.example env/production.env   # edit APP_URL, TEAM_CHAT_DOMAIN, TEAM_CHAT_ACME_EMAIL
+docker compose up -d --build
+pnpm smoke:production                             # optional production-like verification
+```
+
+See [docs/deployment.md](docs/deployment.md) for deployment configuration, required environment
+variables, TLS/DNS/port requirements, local Caddy internal-CA and plain-HTTP equivalents,
+hardening, logging, health checks, and operations. Live WebSocket verification through Caddy lands
+with ticket 10; backups, restore, and upgrades with ticket 18.
 
 ## Build and tests
 
@@ -85,10 +109,17 @@ pnpm test           # Vitest: pure units, harness self-tests, and running-app in
 pnpm test:unit      # narrow pure-function unit tests only (no build needed)
 pnpm test:e2e       # Playwright Chromium smoke against the built SPA served by workerd
 pnpm test:all       # Vitest + Playwright
+pnpm smoke:production  # Docker production stack smoke (needs Docker + free loopback 80/443)
 ```
 
 Vitest and Playwright build the app in their global setup before running; set
 `TEAM_CHAT_SKIP_BUILD=1` to reuse an existing `dist/` (useful when iterating on tests).
+
+`pnpm smoke:production` builds the real multi-stage production image, runs workerd + Caddy locally
+with Caddy's internal CA for `localhost`, verifies image/container hardening, TLS, HTTP→HTTPS
+redirect, SPA and asset compression, Worker-first routing, WebSocket upgrade proxying, Caddy and
+application JSON logs, active health checks with 503 failover/recovery, and `/data` persistence
+across a graceful restart, then removes all containers, volumes, networks, and temporary files.
 
 ### Test seams and the black-box harness
 
@@ -104,7 +135,8 @@ Only two seams are tested:
    Durable Object, SQLite, or R2 state assertions.
 2. **Narrow pure functions.** `test/unit/` covers deterministic, dependency-free helpers. Today that
    is the migration planner (`planMigrations`), which validates the migration sequence, selects
-   pending migrations, and refuses to run an older app against newer data.
+   pending migrations, and refuses to run an older app against newer data, and the safe logging
+   event builders/sanitizers in `src/worker/logging.ts`.
 
 `test/harness/*.test.ts` also self-tests the harness against local test servers and processes (cookie
 jar round-trips, WebSocket headers/messages, log capture, polling, isolation and cleanup).
@@ -112,10 +144,18 @@ jar round-trips, WebSocket headers/messages, log capture, polling, isolation and
 Coverage in this ticket:
 
 - `test/unit/migrations.test.ts` — migration planning and definitions.
+- `test/unit/logging.test.ts` — JSON log event shapes, path/query/method sanitization, error
+  message exclusion, status-to-level mapping, and safe handling of handler/log-sink failures.
 - `test/integration/health-and-spa.test.ts` — `/api/health` liveness through the real Workspace DO and
   SQLite, no sensitive details in responses, fixed Worker name / SQLite state under the fresh data
   directory, SPA index + fallback, hashed-asset immutable caching and missing-asset 404, Worker-first
   `/api` and `/ws` routing, method handling.
+- `test/integration/logging.test.ts` — application JSON request logs on stdout with workerd runtime
+  logs remaining plain text on stderr, and no query strings, cookies, Authorization headers, or
+  request bodies (canary values) in any log stream.
+- `scripts/smoke-production.mjs` — production image, Compose/container hardening, Caddy TLS/ingress,
+  compression, JSON logs and header stripping, active health checks and failover, and data
+  persistence (run with `pnpm smoke:production`).
 - `test/harness/app.test.ts` — startup on a random port with a fresh data directory, log capture,
   graceful stop and cleanup, concurrent isolation, caller-provided data directory across restarts,
   WebSocket upgrade rejection through real workerd.
@@ -138,6 +178,7 @@ src/
     migrations.ts            migration definitions + pure migration planner
     http.ts                  structured JSON responses/errors
     env.ts                   Env bindings + Workspace instance name
+    logging.ts               safe JSON application logging + request/error wiring
   web/                       React + Vite SPA (root for Vite)
     index.html, main.tsx, App.tsx, health.ts, styles.css, public/favicon.svg
 test/
@@ -149,11 +190,17 @@ test/
 scripts/
   build.mjs                  Vite SPA build + esbuild Worker bundle
   check-dev-stack.mjs        verifies a running Compose dev stack through the Vite port
+  smoke-production.mjs       production image/Compose/TLS/logs/health smoke
 docker/dev.Dockerfile        development image (Node 26 + pnpm + pinned workerd + esbuild)
+docker/production.Dockerfile multi-stage production image (Node 26 build + pinned workerd runtime)
+docker/Caddyfile             production TLS ingress, compression, JSON logs, active health checks
 compose.dev.yaml             containerized development stack (workerd watch + Vite HMR)
+compose.yaml                 production stack (hardened workerd + Caddy on private networks)
 wrangler.jsonc               production-style workerd config (built assets, no_bundle)
 wrangler.dev.jsonc           development workerd config (TypeScript main, watch-mode bundling)
 env/development.env          development bindings passed to workerd with --env-file
+env/production.env.example   production configuration template (copy to gitignored env/production.env)
+docs/deployment.md           production deployment, TLS, hardening, logging, and operations
 ```
 
 ## Runtime configuration and routing
@@ -183,17 +230,30 @@ env/development.env          development bindings passed to workerd with --env-f
 - **Data directory:** workerd stores the Workspace DO's SQLite database under
   `<data-dir>/team-chat-Workspace/` and local R2 objects under `<data-dir>/r2/` once attachments
   land. Backups and restores copy the whole data directory while workerd is stopped.
+- **Production configuration and hardening:** `compose.yaml` passes `env/production.env` read-only
+  to workerd and Caddy, runs workerd non-root (UID/GID `65532`) with a read-only root filesystem,
+  `cap_drop: ALL`, no published ports, a named `/data` volume, and a 30s stop grace period on an
+  internal backend network. Caddy terminates TLS, proxies HTTP and WebSockets, compresses responses,
+  writes JSON access logs, and actively probes `/api/health`. Details, required variables, TLS
+  requirements, local internal-CA/HTTP verification, and operations are in
+  [docs/deployment.md](docs/deployment.md).
+- **Logging:** application logs are JSON lines on stdout (request events, safe error events) written
+  by `src/worker/logging.ts`; they never include query strings, headers, cookies, request bodies,
+  error messages, or Message/Attachment content. workerd runtime logs stay plain text on stderr;
+  Caddy access/runtime logs are JSON with request and response headers stripped.
 
 ## Development status and next tickets
 
-In scope for ticket 01 and done here: containerized Vite HMR + workerd watch development stack,
+In scope for tickets 01–02 and done here: containerized Vite HMR + workerd watch development stack,
 pinned workerd with fixed Worker name and SQLite Workspace DO, migration runner foundation, built
 SPA served by workerd with SPA fallback, `/api/health`, black-box test harness, Vitest and Playwright
-configuration with unit/integration/browser smoke tests.
+configuration with unit/integration/browser smoke tests, multi-stage production image, hardened
+production Compose stack with Caddy TLS ingress and active health checks, safe JSON application
+logging, and a production-like Docker smoke.
 
 Deliberately not implemented yet:
 
-- Ticket 02: multi-stage production image, Caddy/TLS ingress, production Compose, JSON application
-  logging, backup/restore.
 - Ticket 03+: setup, sessions, `#general`, invites, Channels, Messages, DMs, Attachments, realtime
   WebSocket events. `/ws` stays Worker-first and returns `501 not_implemented` until ticket 10.
+- Ticket 10: live WebSocket verification through Caddy.
+- Ticket 18: backup/restore script, timer, restore drill, and upgrade procedure.

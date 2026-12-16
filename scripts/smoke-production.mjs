@@ -1,0 +1,1036 @@
+#!/usr/bin/env node
+// Production-like smoke for the self-hosted Team Chat stack (compose.yaml).
+//
+// Builds the multi-stage production image, starts workerd + Caddy on loopback
+// with Caddy's internal CA for `localhost` (no public DNS or ACME needed), and
+// verifies:
+//   - production image content and runtime hardening (no shell/build tools)
+//   - Compose/container hardening: non-root 65532, read-only rootfs, dropped
+//     capabilities, private backend network, read-only env file, named /data
+//     volume, 30s stop grace period, no published workerd port
+//   - HTTPS ingress through Caddy: internal-CA certificate, HTTP->HTTPS
+//     redirect, SPA + fallback, hashed assets, gzip/zstd compression, Worker-
+//     first API routing, WebSocket upgrade proxying (live WS lands in ticket 10)
+//   - Caddy JSON access logs with request/response headers stripped
+//   - application JSON logs on workerd stdout, plain-text workerd runtime logs,
+//     and no canary secrets (cookies, Authorization, request bodies) in logs
+//   - Caddy active health checks against /api/health and 503 failover/recovery
+//   - graceful workerd stop, /data volume ownership, and data persistence
+//     across a workerd restart (backups/restores are verified in ticket 18)
+//
+// Everything runs on loopback ports 80/443 and is torn down (containers,
+// volumes, networks, temp files) before the script exits.
+//
+// Usage: pnpm smoke:production
+//        SMOKE_KEEP=1 pnpm smoke:production   # leave stack running for debugging
+import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { checkServerIdentity } from "node:tls";
+import { fileURLToPath } from "node:url";
+import { gunzipSync, zstdDecompressSync } from "node:zlib";
+
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const COMPOSE_FILE = path.join(PROJECT_ROOT, "compose.yaml");
+const IMAGE = "team-chat:production";
+const WORKERD_IMAGE = "cloudflare/workerd:1.20261214.1";
+const CADDY_IMAGE = "caddy:2.11.9";
+const NODE_IMAGE = "node:26.12.1-trixie-slim";
+const LOCAL_HOST = "localhost";
+const CANARIES = {
+  cookie: "SMOKE_COOKIE_CANARY_7f1c2a",
+  authorization: "SMOKE_AUTH_CANARY_9d2b4e",
+  body: "SMOKE_BODY_CANARY_3e8a6c",
+};
+
+const projectName = process.env.SMOKE_PROJECT ?? `team-chat-smoke-${Date.now().toString(36)}-${process.pid}`;
+const keepStack = process.env.SMOKE_KEEP === "1";
+const tmpDir = mkdtempSync(path.join(tmpdir(), "team-chat-production-smoke-"));
+const localEnvFile = path.join(tmpDir, "production.env");
+const rootCaFile = path.join(tmpDir, "caddy-root-ca.crt");
+
+const composeEnv = {
+  ...process.env,
+  TEAM_CHAT_ENV_FILE: localEnvFile,
+  TEAM_CHAT_HTTP_BIND: "127.0.0.1",
+  TEAM_CHAT_HTTPS_BIND: "127.0.0.1",
+};
+
+function assert(condition, message) {
+  if (!condition) {
+    throw new Error(message);
+  }
+}
+
+function run(command, args, options = {}) {
+  const result = spawnSync(command, args, {
+    cwd: PROJECT_ROOT,
+    env: { ...composeEnv, ...options.env },
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: options.timeoutMs ?? 300_000,
+  });
+  if (result.error) {
+    throw new Error(`Failed to run ${command} ${args.join(" ")}: ${result.error.message}`);
+  }
+  if (result.status !== 0 && options.allowFailure !== true) {
+    throw new Error(
+      `Command failed (exit ${String(result.status)}): ${command} ${args.join(" ")}\n--- stdout ---\n${result.stdout}\n--- stderr ---\n${result.stderr}`,
+    );
+  }
+  return result;
+}
+
+function compose(...args) {
+  return run("docker", ["compose", "-p", projectName, "-f", COMPOSE_FILE, ...args]);
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function poll(check, description, timeoutMs = 30_000, intervalMs = 250) {
+  const deadline = Date.now() + timeoutMs;
+  let lastError;
+  for (;;) {
+    try {
+      const result = await check();
+      if (result) {
+        return result;
+      }
+      lastError = undefined;
+    } catch (error) {
+      lastError = error;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Timed out after ${timeoutMs}ms waiting for ${description}${lastError ? `: ${lastError.message}` : ""}`,
+      );
+    }
+    await sleep(intervalMs);
+  }
+}
+
+function containerId(service) {
+  const id = compose("ps", "-aq", service).stdout.trim();
+  assert(id.length > 0, `No running container for service ${service}`);
+  return id.split(/\r?\n/)[0];
+}
+
+function inspectContainer(id) {
+  return JSON.parse(run("docker", ["inspect", id]).stdout)[0];
+}
+
+function serviceLogStreams(service) {
+  const id = containerId(service);
+  // `docker logs` keeps the container streams separate: stdout (application
+  // JSON logs / Caddy access logs) stays on stdout, stderr (workerd plain-text
+  // runtime logs / Caddy runtime logs) stays on stderr.
+  const result = run("docker", ["logs", id]);
+  return { stdout: result.stdout, stderr: result.stderr, combined: `${result.stdout}\n${result.stderr}` };
+}
+
+function parseJsonLines(text) {
+  return text
+    .split(/\r?\n/)
+    .filter((line) => line.trim().length > 0)
+    .map((line) => {
+      try {
+        return { json: JSON.parse(line), line };
+      } catch {
+        return { json: null, line };
+      }
+    });
+}
+
+function isRequestEvent(event) {
+  return (
+    event !== null &&
+    typeof event === "object" &&
+    event.event === "request" &&
+    typeof event.method === "string" &&
+    typeof event.path === "string" &&
+    typeof event.status === "number"
+  );
+}
+
+function request({
+  scheme = "https",
+  port,
+  path: requestPath = "/",
+  method = "GET",
+  headers = {},
+  body,
+  ca,
+  timeoutMs = 15_000,
+}) {
+  assert(Number.isInteger(port) && port > 0 && port <= 65_535, `Unexpected port ${port}`);
+  return new Promise((resolve, reject) => {
+    const transport = scheme === "https" ? https : http;
+    const requestHeaders = { Host: LOCAL_HOST, ...headers };
+    if (body !== undefined && requestHeaders["Content-Length"] === undefined && requestHeaders["content-length"] === undefined) {
+      requestHeaders["Content-Length"] = String(Buffer.byteLength(body));
+    }
+    const options = {
+      host: "127.0.0.1",
+      port,
+      path: requestPath,
+      method,
+      headers: requestHeaders,
+      timeout: timeoutMs,
+    };
+    if (scheme === "https") {
+      options.ca = ca;
+      options.servername = LOCAL_HOST;
+      options.rejectUnauthorized = true;
+      options.checkServerIdentity = (_hostname, cert) => checkServerIdentity(LOCAL_HOST, cert);
+    }
+
+    const req = transport.request(options, (res) => {
+      const chunks = [];
+      let tls = null;
+      if (scheme === "https") {
+        const socket = res.socket;
+        const cert = socket.getPeerCertificate?.();
+        tls = {
+          authorized: socket.authorized === true,
+          authorizationError: socket.authorizationError ?? null,
+          protocol: socket.getProtocol?.() ?? null,
+          cert: cert
+            ? {
+                subject: cert.subject,
+                issuer: cert.issuer,
+                validTo: cert.valid_to,
+              }
+            : null,
+        };
+      }
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () => {
+        const rawBody = Buffer.concat(chunks);
+        resolve({
+          status: res.statusCode ?? 0,
+          headers: res.headers,
+          rawBody,
+          text: rawBody.toString("utf8"),
+          tls,
+        });
+      });
+    });
+    req.on("timeout", () => req.destroy(new Error(`Timed out after ${timeoutMs}ms: ${method} ${requestPath}`)));
+    req.on("error", reject);
+    if (body !== undefined) {
+      req.write(body);
+    }
+    req.end();
+  });
+}
+
+function decodeBody(response) {
+  const encoding = String(response.headers["content-encoding"] ?? "").toLowerCase();
+  if (encoding === "") {
+    return response.rawBody;
+  }
+  if (encoding === "gzip") {
+    return gunzipSync(response.rawBody);
+  }
+  if (encoding === "zstd") {
+    return zstdDecompressSync(response.rawBody);
+  }
+  throw new Error(`Unsupported Content-Encoding: ${encoding}`);
+}
+
+function collectFiles(dir, prefix = "") {
+  const entries = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const relative = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) {
+      entries.push(`${relative}/`);
+      entries.push(...collectFiles(path.join(dir, entry.name), relative));
+    } else {
+      entries.push(relative);
+    }
+  }
+  return entries.sort();
+}
+
+function hasCapability(capabilities, expected) {
+  return (capabilities ?? []).some(
+    (capability) => String(capability).replace(/^CAP_/i, "").toUpperCase() === expected,
+  );
+}
+
+function getRootCa() {
+  const caddyId = containerId("caddy");
+  const result = run(
+    "docker",
+    ["cp", `${caddyId}:/data/caddy/pki/authorities/local/root.crt`, rootCaFile],
+    { allowFailure: true },
+  );
+  if (result.status !== 0 || !existsSync(rootCaFile)) {
+    return undefined;
+  }
+  const pem = readFileSync(rootCaFile, "utf8");
+  return pem.includes("BEGIN CERTIFICATE") ? pem : undefined;
+}
+
+async function waitForStackReady() {
+  const ca = await poll(
+    async () => {
+      const candidate = getRootCa();
+      if (candidate === undefined) {
+        return undefined;
+      }
+      try {
+        const response = await request({ port: 443, path: "/api/health", ca: candidate, timeoutMs: 3_000 });
+        return response.status === 200 ? candidate : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    "HTTPS /api/health through Caddy with Caddy's internal CA",
+    90_000,
+    500,
+  );
+  return ca;
+}
+
+// ---------------------------------------------------------------------------
+// Checks
+// ---------------------------------------------------------------------------
+
+async function checkProductionImage() {
+  const image = JSON.parse(run("docker", ["image", "inspect", IMAGE]).stdout)[0];
+  assert(
+    image.Config.User === "65532:65532" || image.Config.User === "65532",
+    `runtime image user was ${JSON.stringify(image.Config.User)}`,
+  );
+  const entrypoint = image.Config.Entrypoint ?? [];
+  const cmd = image.Config.Cmd ?? [];
+  assert(
+    entrypoint[0] === "/usr/local/bin/workerd" || cmd[0] === "/usr/local/bin/workerd",
+    `runtime image does not launch workerd: entrypoint=${JSON.stringify(entrypoint)} cmd=${JSON.stringify(cmd)}`,
+  );
+  const args = [...entrypoint, ...cmd];
+  for (const flag of ["serve", "/app/wrangler.jsonc", "--experimental", "--data-dir=/data", "--env-file=/etc/team-chat/production.env"]) {
+    assert(args.includes(flag), `runtime image command is missing ${flag}: ${JSON.stringify(args)}`);
+  }
+  assert(
+    image.Config.Labels?.["org.team-chat.workerd-version"] === "1.20261214.1",
+    "runtime image label org.team-chat.workerd-version is not 1.20261214.1",
+  );
+
+  const version = run("docker", ["run", "--rm", "--entrypoint", "/usr/local/bin/workerd", IMAGE, "--version"]);
+  assert(
+    version.stdout.includes("2026-12-14") || version.stdout.includes("1.20261214.1"),
+    `workerd --version did not report the pinned 1.20261214.1 build: ${version.stdout.trim()}`,
+  );
+
+  // The runtime stage is distroless: no shell and no Node/build toolchain.
+  const shell = run("docker", ["run", "--rm", "--entrypoint", "/bin/sh", IMAGE, "-c", "true"], {
+    allowFailure: true,
+  });
+  assert(shell.status !== 0, "runtime image unexpectedly contains /bin/sh");
+  const node = run("docker", ["run", "--rm", "--entrypoint", "/usr/local/bin/node", IMAGE, "--version"], {
+    allowFailure: true,
+  });
+  assert(node.status !== 0, "runtime image unexpectedly contains Node");
+  const pnpm = run("docker", ["run", "--rm", "--entrypoint", "/usr/local/bin/pnpm", IMAGE, "--version"], {
+    allowFailure: true,
+  });
+  assert(pnpm.status !== 0, "runtime image unexpectedly contains pnpm");
+
+  return `image ${IMAGE} runs pinned workerd (${version.stdout.trim().split("\n")[0]}), no shell/Node/pnpm; base ${WORKERD_IMAGE}`;
+}
+
+async function checkComposeConfiguration() {
+  const config = JSON.parse(compose("config", "--format", "json").stdout);
+  const services = Object.keys(config.services ?? {}).sort();
+  assert(
+    services.join(",") === "caddy,workerd",
+    `production stack must contain only workerd and caddy; found ${services.join(",")}`,
+  );
+
+  const workerd = config.services.workerd;
+  assert(workerd.user === "65532:65532", `workerd user was ${JSON.stringify(workerd.user)}`);
+  assert(workerd.read_only === true, "workerd root filesystem is not read-only");
+  assert(
+    Array.isArray(workerd.cap_drop) && workerd.cap_drop.includes("ALL"),
+    `workerd cap_drop was ${JSON.stringify(workerd.cap_drop)}`,
+  );
+  assert(!workerd.cap_add || workerd.cap_add.length === 0, `workerd cap_add was ${JSON.stringify(workerd.cap_add)}`);
+  assert(
+    (workerd.security_opt ?? []).some((option) => option.includes("no-new-privileges")),
+    "workerd is missing no-new-privileges",
+  );
+  const stopGrace = String(workerd.stop_grace_period ?? "");
+  assert(stopGrace === "30s", `workerd stop_grace_period was ${JSON.stringify(workerd.stop_grace_period)}`);
+  assert(!workerd.ports || workerd.ports.length === 0, "workerd must not publish any host ports");
+
+  const envMount = (workerd.volumes ?? []).find((mount) => mount.target === "/etc/team-chat/production.env");
+  assert(envMount !== undefined, "workerd has no env file mount");
+  assert(envMount.type === "bind" && envMount.read_only === true, "workerd env file mount is not a read-only bind");
+  assert(
+    path.resolve(String(envMount.source)) === path.resolve(localEnvFile),
+    `workerd env file source was ${envMount.source}`,
+  );
+  const dataMount = (workerd.volumes ?? []).find((mount) => mount.target === "/data");
+  assert(dataMount !== undefined, "workerd has no /data mount");
+  assert(dataMount.type === "volume", "workerd /data mount is not a named volume");
+
+  const caddy = config.services.caddy;
+  assert(caddy.image === CADDY_IMAGE, `caddy image was ${JSON.stringify(caddy.image)}`);
+  assert(caddy.read_only === true, "caddy root filesystem is not read-only");
+  assert(
+    Array.isArray(caddy.cap_drop) && caddy.cap_drop.includes("ALL"),
+    `caddy cap_drop was ${JSON.stringify(caddy.cap_drop)}`,
+  );
+  assert(
+    Array.isArray(caddy.cap_add) && caddy.cap_add.includes("NET_BIND_SERVICE"),
+    `caddy cap_add was ${JSON.stringify(caddy.cap_add)}`,
+  );
+  const caddyPorts = caddy.ports ?? [];
+  for (const [target, protocol] of [
+    [80, "tcp"],
+    [443, "tcp"],
+    [443, "udp"],
+  ]) {
+    const port = caddyPorts.find((entry) => entry.target === target && entry.protocol === protocol);
+    assert(port !== undefined, `caddy does not publish ${target}/${protocol}: ${JSON.stringify(caddyPorts)}`);
+    assert(port.host_ip === "127.0.0.1", `caddy ${target}/${protocol} bound to ${JSON.stringify(port.host_ip)}`);
+    assert(String(port.published) === String(target), `caddy ${target}/${protocol} published as ${JSON.stringify(port.published)}`);
+  }
+
+  const backend = config.networks?.backend;
+  assert(backend?.internal === true, "backend network is not internal/private");
+  const workerdNetworkKeys = Object.keys(workerd.networks ?? {});
+  assert(
+    workerdNetworkKeys.length === 1 && workerdNetworkKeys[0] === "backend",
+    `workerd must be attached only to the private backend network: ${JSON.stringify(workerdNetworkKeys)}`,
+  );
+  const caddyNetworkKeys = Object.keys(caddy.networks ?? {});
+  assert(
+    caddyNetworkKeys.includes("backend") && caddyNetworkKeys.includes("edge"),
+    `caddy networks were ${JSON.stringify(caddyNetworkKeys)}`,
+  );
+
+  return `services=${services.join(",")}; workerd read_only/non-root/cap_drop ALL/no ports/30s grace/private backend; caddy ${CADDY_IMAGE} ports 80+443`;
+}
+
+async function checkContainerHardening() {
+  const workerdId = containerId("workerd");
+  const caddyId = containerId("caddy");
+  const workerd = inspectContainer(workerdId);
+  const caddy = inspectContainer(caddyId);
+  const backendNetworkName = `${projectName}_backend`;
+  const edgeNetworkName = `${projectName}_edge`;
+
+  assert(workerd.State.Status === "running", `workerd status is ${workerd.State.Status}`);
+  assert(workerd.Config.User === "65532:65532", `workerd container user was ${JSON.stringify(workerd.Config.User)}`);
+  assert(workerd.HostConfig.ReadonlyRootfs === true, "workerd container rootfs is not read-only");
+  assert(hasCapability(workerd.HostConfig.CapDrop, "ALL"), `workerd CapDrop was ${JSON.stringify(workerd.HostConfig.CapDrop)}`);
+  assert(!workerd.HostConfig.CapAdd || workerd.HostConfig.CapAdd.length === 0, "workerd has added capabilities");
+  assert(
+    (workerd.HostConfig.SecurityOpt ?? []).some((option) => option.includes("no-new-privileges")),
+    "workerd container is missing no-new-privileges",
+  );
+  assert(
+    Object.keys(workerd.HostConfig.PortBindings ?? {}).length === 0,
+    `workerd publishes host ports: ${JSON.stringify(workerd.HostConfig.PortBindings)}`,
+  );
+  const workerdNetworks = Object.keys(workerd.NetworkSettings.Networks ?? {});
+  assert(
+    workerdNetworks.length === 1 && workerdNetworks[0] === backendNetworkName,
+    `workerd containers networks were ${JSON.stringify(workerdNetworks)}`,
+  );
+
+  const backend = JSON.parse(run("docker", ["network", "inspect", backendNetworkName]).stdout)[0];
+  assert(backend.Internal === true, "docker backend network is not internal");
+
+  const dataMount = (workerd.Mounts ?? []).find((mount) => mount.Destination === "/data");
+  assert(dataMount !== undefined && dataMount.Type === "volume", "workerd /data is not a named volume mount");
+  assert(dataMount.RW === true, "workerd /data volume mount is not writable");
+  const envMount = (workerd.Mounts ?? []).find((mount) => mount.Destination === "/etc/team-chat/production.env");
+  assert(envMount !== undefined, "workerd env file mount is missing");
+  assert(envMount.RW === false && envMount.Type === "bind", "workerd env file mount is not read-only");
+
+  assert(caddy.State.Status === "running", `caddy status is ${caddy.State.Status}`);
+  assert(caddy.Config.Image === CADDY_IMAGE || caddy.Image.includes("caddy"), `caddy image was ${caddy.Config.Image}`);
+  assert(caddy.HostConfig.ReadonlyRootfs === true, "caddy container rootfs is not read-only");
+  assert(hasCapability(caddy.HostConfig.CapDrop, "ALL"), "caddy CapDrop is not ALL");
+  assert(
+    hasCapability(caddy.HostConfig.CapAdd, "NET_BIND_SERVICE"),
+    `caddy CapAdd was ${JSON.stringify(caddy.HostConfig.CapAdd)}`,
+  );
+  const caddyBindings = caddy.HostConfig.PortBindings ?? {};
+  for (const port of ["80/tcp", "443/tcp", "443/udp"]) {
+    const bindings = caddyBindings[port];
+    assert(Array.isArray(bindings) && bindings.length > 0, `caddy is not publishing ${port}`);
+    for (const binding of bindings) {
+      assert(binding.HostIp === "127.0.0.1", `caddy ${port} bound to ${JSON.stringify(binding.HostIp)} instead of loopback`);
+    }
+  }
+  const caddyNetworks = Object.keys(caddy.NetworkSettings.Networks ?? {}).sort();
+  assert(
+    caddyNetworks.includes(backendNetworkName) && caddyNetworks.includes(edgeNetworkName),
+    `caddy networks were ${JSON.stringify(caddyNetworks)}`,
+  );
+  const caddyfileMount = (caddy.Mounts ?? []).find((mount) => mount.Destination === "/etc/caddy/Caddyfile");
+  assert(caddyfileMount !== undefined && caddyfileMount.RW === false, "Caddyfile is not mounted read-only");
+  assert(
+    path.resolve(String(caddyfileMount.Source)) === path.resolve(PROJECT_ROOT, "docker", "Caddyfile"),
+    `Caddyfile source was ${caddyfileMount.Source}`,
+  );
+  assert(
+    (caddy.Mounts ?? []).some((mount) => mount.Destination === "/data" && mount.Type === "volume"),
+    "Caddy data volume (TLS certificates) is missing",
+  );
+
+  // The data volume must be owned by 65532 so restores/backups keep working.
+  const stat = run("docker", [
+    "run",
+    "--rm",
+    "-v",
+    `${dataMount.Name}:/data:ro`,
+    "--entrypoint",
+    "/usr/local/bin/node",
+    NODE_IMAGE,
+    "-e",
+    'const fs=require("node:fs");for(const p of ["/data","/data/team-chat-Workspace"]){const s=fs.statSync(p);console.log(s.uid+":"+s.gid+" "+p)}',
+  ]);
+  assert(
+    stat.stdout.includes("65532:65532 /data"),
+    `data volume ownership was ${JSON.stringify(stat.stdout.trim())}`,
+  );
+  assert(
+    stat.stdout.includes("65532:65532 /data/team-chat-Workspace"),
+    `Workspace state ownership was ${JSON.stringify(stat.stdout.trim())}`,
+  );
+
+  return `workerd uid 65532, read-only rootfs, cap_drop ALL, no host ports, only ${backendNetworkName}; caddy read-only, cap_drop ALL + NET_BIND_SERVICE, loopback 80/443; volume ${dataMount.Name} owned by 65532`;
+}
+
+async function checkTlsAndIngress(ca) {
+  // TLS with Caddy's internal CA for localhost.
+  const health = await request({
+    port: 443,
+    path: "/api/health",
+    ca,
+    headers: { "Accept": "application/json" },
+  });
+  assert(health.status === 200, `HTTPS /api/health returned ${health.status}`);
+  assert(health.tls?.authorized === true, "TLS certificate was not authorized by the extracted Caddy root CA");
+  assert(
+    typeof health.tls.protocol === "string" && health.tls.protocol.startsWith("TLSv1."),
+    `unexpected TLS protocol ${JSON.stringify(health.tls?.protocol)}`,
+  );
+  const issuer = health.tls.cert?.issuer?.CN ?? "";
+  assert(/caddy/i.test(issuer), `TLS certificate issuer was not Caddy's internal CA: ${JSON.stringify(issuer)}`);
+  const healthBody = JSON.parse(health.text);
+  assert(
+    healthBody.status === "ok" &&
+      healthBody.checks?.worker === "ok" &&
+      healthBody.checks?.workspace === "ok" &&
+      healthBody.checks?.storage === "ok",
+    `unexpected health body: ${health.text}`,
+  );
+
+  // Caddy's automatic HTTP -> HTTPS redirect.
+  const redirect = await request({ scheme: "http", port: 80, path: "/api/health" });
+  assert(redirect.status === 308, `HTTP /api/health returned ${redirect.status} instead of 308 redirect`);
+  assert(
+    String(redirect.headers.location ?? "") === `https://${LOCAL_HOST}/api/health`,
+    `HTTP redirect location was ${JSON.stringify(redirect.headers.location)}`,
+  );
+
+  // SPA at the root and SPA fallback through Caddy (Caddy never serves the SPA).
+  const index = await request({ port: 443, path: "/", ca });
+  assert(index.status === 200, `HTTPS / returned ${index.status}`);
+  assert(String(index.headers["content-type"] ?? "").includes("text/html"), "GET / was not HTML");
+  assert(index.text.includes('<div id="root">'), "SPA shell is missing #root");
+  assert(index.text.includes("/assets/"), "SPA shell does not reference built assets");
+  assert(!index.text.includes("/@vite/client"), "SPA shell references the Vite dev client");
+  assert(
+    index.headers["cache-control"] === "public, max-age=0, must-revalidate",
+    `SPA cache-control was ${JSON.stringify(index.headers["cache-control"])}`,
+  );
+  const fallback = await request({ port: 443, path: "/channels/general/threads/42", ca });
+  assert(fallback.status === 200 && fallback.text === index.text, "SPA fallback did not return index.html");
+
+  // Hashed assets: immutable caching and compression through Caddy.
+  const scriptPath = /<script[^>]+src="([^"]+\.js)"/.exec(index.text)?.[1];
+  assert(scriptPath !== undefined && /^\/assets\/.+\.js$/.test(scriptPath), `could not find hashed SPA script in index: ${index.text}`);
+  const identity = await request({ port: 443, path: scriptPath, ca });
+  assert(identity.status === 200, `hashed asset ${scriptPath} returned ${identity.status}`);
+  assert(String(identity.headers["content-type"] ?? "").includes("javascript"), "hashed asset is not JavaScript");
+  assert(
+    identity.headers["cache-control"] === "public, max-age=31536000, immutable",
+    `hashed asset cache-control was ${JSON.stringify(identity.headers["cache-control"])}`,
+  );
+  assert(identity.rawBody.length > 1_000, "hashed asset body is unexpectedly small");
+  assert(identity.headers["content-encoding"] === undefined, "identity request unexpectedly compressed");
+
+  const gzip = await request({
+    port: 443,
+    path: scriptPath,
+    ca,
+    headers: { "Accept-Encoding": "gzip" },
+  });
+  assert(gzip.status === 200, `gzip asset request returned ${gzip.status}`);
+  assert(gzip.headers["content-encoding"] === "gzip", `gzip response had content-encoding ${JSON.stringify(gzip.headers["content-encoding"])}`);
+  assert(String(gzip.headers.vary ?? "").toLowerCase().includes("accept-encoding"), "compressed response is missing Vary: Accept-Encoding");
+  assert(decodeBody(gzip).equals(identity.rawBody), "gzip-decoded asset does not match the identity response");
+  assert(gzip.rawBody.length < identity.rawBody.length, "gzip response was not smaller than identity");
+
+  const zstd = await request({
+    port: 443,
+    path: scriptPath,
+    ca,
+    headers: { "Accept-Encoding": "zstd, gzip" },
+  });
+  assert(zstd.status === 200, `zstd asset request returned ${zstd.status}`);
+  assert(zstd.headers["content-encoding"] === "zstd", `zstd response had content-encoding ${JSON.stringify(zstd.headers["content-encoding"])}`);
+  assert(decodeBody(zstd).equals(identity.rawBody), "zstd-decoded asset does not match the identity response");
+
+  // Worker-first API (never SPA HTML) and missing hashed asset 404 through Caddy.
+  const notFound = await request({ port: 443, path: "/api/does-not-exist", ca });
+  assert(notFound.status === 404, `GET /api/does-not-exist returned ${notFound.status}`);
+  assert(String(notFound.headers["content-type"] ?? "").includes("application/json"), "unknown API route did not return JSON");
+  assert(
+    JSON.stringify(JSON.parse(notFound.text)) === JSON.stringify({ error: { code: "not_found", message: "Not found" } }),
+    `unexpected API 404 body: ${notFound.text}`,
+  );
+  const missingAsset = await request({ port: 443, path: "/assets/missing-00000000.js", ca });
+  assert(missingAsset.status === 404, `missing hashed asset returned ${missingAsset.status}`);
+  assert(!String(missingAsset.headers["content-type"] ?? "").includes("text/html"), "missing asset fell through to SPA HTML");
+
+  // WebSocket upgrades are proxied to workerd. Real WS traffic lands in ticket 10,
+  // so the app's structured 501 response proves the upgrade path is forwarded.
+  const wsKey = crypto.randomBytes(16).toString("base64");
+  const ws = await request({
+    port: 443,
+    path: "/ws",
+    ca,
+    headers: {
+      Connection: "Upgrade",
+      Upgrade: "websocket",
+      "Sec-WebSocket-Version": "13",
+      "Sec-WebSocket-Key": wsKey,
+      Origin: `https://${LOCAL_HOST}`,
+    },
+  });
+  assert(ws.status === 501, `/ws upgrade through Caddy returned ${ws.status}`);
+  assert(String(ws.headers["content-type"] ?? "").includes("application/json"), "/ws through Caddy did not return JSON");
+  assert(JSON.parse(ws.text).error?.code === "not_implemented", `unexpected /ws body through Caddy: ${ws.text}`);
+
+  // Sensitive values that must never reach logs (headers/body).
+  const canaryGet = await request({
+    port: 443,
+    path: "/api/health",
+    ca,
+    headers: {
+      Cookie: `session=${CANARIES.cookie}`,
+      Authorization: `Bearer ${CANARIES.authorization}`,
+    },
+  });
+  assert(canaryGet.status === 200, `canary GET /api/health returned ${canaryGet.status}`);
+  const canaryPost = await request({
+    port: 443,
+    path: "/api/health",
+    method: "POST",
+    ca,
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: `session=${CANARIES.cookie}`,
+      Authorization: `Bearer ${CANARIES.authorization}`,
+    },
+    body: JSON.stringify({
+      password: CANARIES.body,
+      token: CANARIES.body,
+      message: CANARIES.body,
+      attachment: CANARIES.body,
+    }),
+  });
+  assert(canaryPost.status === 405, `canary POST /api/health returned ${canaryPost.status}`);
+
+  return `TLS internal CA (${health.tls.protocol}, issuer "${issuer}"), HTTP 308->HTTPS, SPA + fallback, gzip+zstd assets, Worker-first API 404, /ws upgrade proxied (501 until ticket 10), canaries sent`;
+}
+
+async function checkCaddyAccessLogs() {
+  const streams = await poll(
+    async () => {
+      const candidate = serviceLogStreams("caddy");
+      if (!candidate.stdout.includes("http.log.access")) {
+        return undefined;
+      }
+      return candidate;
+    },
+    "Caddy HTTP access log entries",
+    15_000,
+    250,
+  );
+
+  const parsed = parseJsonLines(streams.stdout);
+  for (const { json, line } of parsed) {
+    assert(json !== null, `Caddy emitted a non-JSON log line: ${line.slice(0, 200)}`);
+  }
+  // Caddy runtime/error logs go to stderr and are JSON as well. They must not
+  // carry request headers or response headers (which can contain cookies).
+  const runtimeLogs = parseJsonLines(streams.stderr);
+  for (const { json, line } of runtimeLogs) {
+    assert(json !== null, `Caddy emitted a non-JSON runtime log line: ${line.slice(0, 200)}`);
+    if (json.request !== undefined) {
+      assert(json.request.headers === undefined, "Caddy runtime log leaked request headers");
+    }
+    assert(json.resp_headers === undefined, "Caddy runtime log leaked response headers");
+  }
+  const accessLogs = parsed.map(({ json }) => json).filter((entry) => String(entry.logger ?? "").startsWith("http.log.access"));
+  assert(accessLogs.length > 0, "Caddy did not emit any http.log.access JSON entries");
+
+  const findAccess = (method, uri, status) =>
+    accessLogs.find(
+      (entry) =>
+        entry.request?.method === method &&
+        entry.request?.uri === uri &&
+        entry.status === status,
+    );
+
+  const healthEntry = findAccess("GET", "/api/health", 200);
+  assert(healthEntry !== undefined, "Caddy access log has no GET /api/health 200 entry");
+  assert(typeof healthEntry.request?.tls === "object" && healthEntry.request.tls !== null, "Caddy access log entry has no TLS metadata");
+  assert(typeof healthEntry.duration === "number", "Caddy access log entry has no duration");
+  assert(findAccess("GET", "/", 200) !== undefined, "Caddy access log has no GET / 200 entry");
+  assert(
+    accessLogs.some((entry) => entry.request?.method === "GET" && String(entry.request?.uri ?? "").startsWith("/assets/") && entry.status === 200),
+    "Caddy access log has no hashed asset 200 entry",
+  );
+  assert(findAccess("GET", "/api/does-not-exist", 404) !== undefined, "Caddy access log has no API 404 entry");
+  assert(findAccess("POST", "/api/health", 405) !== undefined, "Caddy access log has no POST /api/health 405 entry");
+  assert(findAccess("GET", "/ws", 501) !== undefined, "Caddy access log has no /ws 501 entry");
+
+  for (const entry of accessLogs) {
+    assert(entry.request?.headers === undefined, "Caddy access log leaked request headers");
+    assert(entry.resp_headers === undefined, "Caddy access log leaked response headers");
+  }
+  for (const canary of Object.values(CANARIES)) {
+    assert(!streams.combined.includes(canary), `Caddy logs leaked canary ${canary}`);
+  }
+  assert(!streams.combined.includes("Set-Cookie"), "Caddy logs mention Set-Cookie");
+
+  return `${accessLogs.length} JSON access entries on stdout + ${runtimeLogs.length} JSON runtime entries on stderr; TLS metadata, statuses, duration present; request/response headers stripped; no canaries`;
+}
+
+async function checkAppLogsAndActiveHealthChecks() {
+  const streams = await poll(
+    async () => {
+      const candidate = serviceLogStreams("workerd");
+      return candidate.stdout.includes('"event":"request"') ? candidate : undefined;
+    },
+    "workerd application JSON logs",
+    15_000,
+    250,
+  );
+
+  // Application logs are JSON lines on stdout.
+  const parsed = parseJsonLines(streams.stdout);
+  for (const { json, line } of parsed) {
+    assert(
+      json !== null && typeof json === "object" && typeof json.event === "string" && typeof json.ts === "string",
+      `workerd stdout carried a non-application log line: ${line.slice(0, 200)}`,
+    );
+  }
+  const appEvents = [];
+  for (const entry of parsed) {
+    appEvents.push(entry.json);
+  }
+  // workerd's own runtime logs remain plain text on stderr.
+  const plainLines = streams.stderr.split(/\r?\n/).filter((line) => line.trim().length > 0);
+  assert(
+    plainLines.some((line) => line.startsWith("Listening on ")),
+    `workerd plain-text runtime logs not found on stderr: ${JSON.stringify(plainLines.slice(0, 5))}`,
+  );
+  assert(
+    !streams.stderr.includes('"event":"request"'),
+    "application request logs were written to stderr instead of stdout",
+  );
+  assert(appEvents.length > 0, "no JSON application log events found in workerd logs");
+  for (const event of appEvents) {
+    assert(!Number.isNaN(Date.parse(event.ts)), `application log has invalid ts: ${JSON.stringify(event.ts)}`);
+    assert(["info", "warn", "error"].includes(event.level), `application log has invalid level: ${JSON.stringify(event.level)}`);
+  }
+
+  const health = appEvents.find((event) => isRequestEvent(event) && event.method === "GET" && event.path === "/api/health" && event.status === 200);
+  assert(health !== undefined, "no JSON request log for GET /api/health 200");
+  assert(health.level === "info" && health.msg === "request completed" && typeof health.durationMs === "number", `unexpected health log event: ${JSON.stringify(health)}`);
+  const notFound = appEvents.find((event) => isRequestEvent(event) && event.path === "/api/does-not-exist");
+  assert(notFound !== undefined && notFound.status === 404 && notFound.level === "warn", `unexpected 404 log event: ${JSON.stringify(notFound)}`);
+  const post = appEvents.find((event) => isRequestEvent(event) && event.method === "POST" && event.path === "/api/health");
+  assert(post !== undefined && post.status === 405 && post.level === "warn", `unexpected POST log event: ${JSON.stringify(post)}`);
+  assert(
+    appEvents.some((event) => isRequestEvent(event) && event.path === "/ws" && event.status === 501),
+    "no JSON request log for /ws 501",
+  );
+  assert(
+    appEvents.some((event) => isRequestEvent(event) && event.path.startsWith("/assets/") && event.status === 200),
+    "no JSON request log for hashed asset 200",
+  );
+  for (const event of appEvents) {
+    if (typeof event.path === "string") {
+      assert(!event.path.includes("?"), `application log path contains a query string: ${event.path}`);
+    }
+  }
+  for (const canary of Object.values(CANARIES)) {
+    assert(!streams.combined.includes(canary), `workerd logs leaked canary ${canary}`);
+  }
+
+  // Caddy's active health checker hits /api/health on its interval without any
+  // client traffic. Take a fresh baseline, wait for two new health events, and
+  // check that the interval matches the configured 5s.
+  const baseline = parseJsonLines(serviceLogStreams("workerd").stdout);
+  const baselineHealthEvents = baseline
+    .map(({ json }) => json)
+    .filter((event) => isRequestEvent(event) && event.method === "GET" && event.path === "/api/health" && event.status === 200);
+  const baselineCount = baselineHealthEvents.length;
+  const newHealthEvents = await poll(
+    async () => {
+      const current = parseJsonLines(serviceLogStreams("workerd").stdout);
+      const events = current
+        .map(({ json }) => json)
+        .filter((event) => isRequestEvent(event) && event.method === "GET" && event.path === "/api/health" && event.status === 200);
+      if (events.length >= baselineCount + 2) {
+        return events.slice(baselineCount, baselineCount + 2);
+      }
+      return undefined;
+    },
+    "two Caddy active health checks against /api/health without client traffic",
+    16_000,
+    500,
+  );
+  const gapMs = Date.parse(newHealthEvents[1].ts) - Date.parse(newHealthEvents[0].ts);
+  assert(
+    gapMs >= 2_500 && gapMs <= 9_000,
+    `Caddy active health check interval was ${gapMs}ms (expected about 5s)`,
+  );
+
+  return `JSON request events on stdout (health, 404 warn, 405 warn, assets, /ws), plain-text workerd "Listening on" on stderr, no canaries; Caddy active health checks observed with ${gapMs}ms spacing`;
+}
+
+async function copyDataDir(destination) {
+  const id = containerId("workerd");
+  mkdirSync(destination, { recursive: true });
+  run("docker", ["cp", `${id}:/data/.`, destination]);
+  return collectFiles(destination);
+}
+
+async function checkHealthFailoverAndDataPersistence() {
+  const beforeFiles = await copyDataDir(path.join(tmpDir, "data-before"));
+  const beforeSqlite = beforeFiles.filter((file) => file.includes("team-chat-Workspace/") && file.endsWith(".sqlite"));
+  assert(beforeSqlite.length > 0, `no Workspace SQLite files found in /data before restart: ${JSON.stringify(beforeFiles)}`);
+
+  const workerdId = containerId("workerd");
+  const stopStartedAt = Date.now();
+  compose("stop", "workerd");
+  const stopElapsedMs = Date.now() - stopStartedAt;
+  const stopped = inspectContainer(workerdId);
+  assert(stopped.State.Status === "exited", `workerd did not stop cleanly: ${stopped.State.Status}`);
+  assert(stopped.State.ExitCode === 0, `workerd exited with code ${String(stopped.State.ExitCode)} after SIGTERM`);
+  assert(stopElapsedMs < 30_000, `workerd graceful stop took ${stopElapsedMs}ms`);
+
+  // Once Caddy's active health check fails, it stops routing to workerd.
+  const unavailable = await poll(
+    async () => {
+      const response = await request({ port: 443, path: "/api/health", ca: readFileSync(rootCaFile, "utf8") });
+      return response.status === 503 ? response : undefined;
+    },
+    "Caddy to return 503 after its active health check marks workerd unhealthy",
+    15_000,
+    500,
+  );
+  assert(unavailable.status === 503, "Caddy did not fail closed while workerd was stopped");
+
+  const caddyAccessEntries = (text) =>
+    parseJsonLines(text)
+      .map(({ json }) => json)
+      .filter((entry) => entry !== null && String(entry.logger ?? "").startsWith("http.log.access"));
+  await poll(
+    async () =>
+      caddyAccessEntries(serviceLogStreams("caddy").stdout).some(
+        (entry) => entry.request?.uri === "/api/health" && entry.status === 503,
+      ),
+    "Caddy access logs to record the 503 during the outage",
+    5_000,
+    100,
+  );
+
+  // Restart workerd on the same container/data volume; health checks recover.
+  compose("start", "workerd");
+  await poll(
+    async () => {
+      const response = await request({ port: 443, path: "/api/health", ca: readFileSync(rootCaFile, "utf8") });
+      return response.status === 200;
+    },
+    "Caddy health checks and HTTPS /api/health to recover after workerd restart",
+    15_000,
+    500,
+  );
+
+  const afterFiles = await copyDataDir(path.join(tmpDir, "data-after"));
+  const afterSqlite = afterFiles.filter((file) => file.includes("team-chat-Workspace/") && file.endsWith(".sqlite"));
+  for (const file of beforeSqlite) {
+    assert(afterFiles.includes(file), `Workspace file ${file} did not survive the restart (after: ${JSON.stringify(afterSqlite)})`);
+  }
+
+  await poll(
+    async () => {
+      const entries = caddyAccessEntries(serviceLogStreams("caddy").stdout);
+      const downIndex = entries.findIndex(
+        (entry) => entry.request?.uri === "/api/health" && entry.status === 503,
+      );
+      return entries.some(
+        (entry, index) =>
+          index > downIndex && entry.request?.uri === "/api/health" && entry.status === 200,
+      );
+    },
+    "Caddy access logs to show a 200 recovery after the 503 outage",
+    5_000,
+    100,
+  );
+  // Error/runtime logs produced during the outage must stay JSON and must not
+  // leak request headers (the Caddyfile filter applies to both log streams).
+  const caddyAfter = serviceLogStreams("caddy");
+  for (const { json, line } of parseJsonLines(caddyAfter.stderr)) {
+    assert(json !== null, `Caddy emitted a non-JSON runtime log line during failover: ${line.slice(0, 200)}`);
+    if (json.request !== undefined) {
+      assert(json.request.headers === undefined, "Caddy outage logs leaked request headers");
+    }
+    assert(json.resp_headers === undefined, "Caddy outage logs leaked response headers");
+  }
+  for (const canary of Object.values(CANARIES)) {
+    assert(!caddyAfter.combined.includes(canary), `Caddy logs leaked canary ${canary} during failover`);
+  }
+
+  return `graceful SIGTERM exit 0 in ${stopElapsedMs}ms; Caddy returned 503 while down and recovered to 200; ${afterSqlite.length} Workspace SQLite files persisted in /data volume across restart`;
+}
+
+// ---------------------------------------------------------------------------
+// Runner
+// ---------------------------------------------------------------------------
+
+async function captureLogsOnFailure() {
+  for (const service of ["workerd", "caddy"]) {
+    try {
+      const logs = serviceLogStreams(service).combined;
+      console.error(`\n--- ${service} logs (tail) ---\n${logs.slice(-8000)}`);
+    } catch {
+      // Container may not exist yet.
+    }
+  }
+}
+
+async function cleanup() {
+  if (keepStack) {
+    console.log(`SMOKE_KEEP=1: leaving stack project ${projectName} running.`);
+    console.log(`  env file: ${localEnvFile}`);
+    console.log(`  Caddy root CA: ${rootCaFile}`);
+    console.log(`  Tear down with: TEAM_CHAT_ENV_FILE=${localEnvFile} docker compose -p ${projectName} -f ${COMPOSE_FILE} down -v`);
+    return;
+  }
+  try {
+    compose("down", "-v", "--remove-orphans", "--timeout", "30");
+  } catch (error) {
+    console.error(`Warning: cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const containers = run(
+    "docker",
+    ["ps", "-aq", "--filter", `label=com.docker.compose.project=${projectName}`],
+    { allowFailure: true },
+  ).stdout.trim();
+  const volumes = run(
+    "docker",
+    ["volume", "ls", "-q", "--filter", `label=com.docker.compose.project=${projectName}`],
+    { allowFailure: true },
+  ).stdout.trim();
+  const networks = run(
+    "docker",
+    ["network", "ls", "-q", "--filter", `label=com.docker.compose.project=${projectName}`],
+    { allowFailure: true },
+  ).stdout.trim();
+  rmSync(tmpDir, { recursive: true, force: true });
+  if (containers !== "" || volumes !== "" || networks !== "") {
+    throw new Error(
+      `Smoke cleanup left resources behind: containers=${containers} volumes=${volumes} networks=${networks}`,
+    );
+  }
+}
+
+async function main() {
+  writeFileSync(
+    localEnvFile,
+    [
+      "# Generated by scripts/smoke-production.mjs for a local Caddy internal-CA run.",
+      "APP_URL=https://localhost",
+      "ENVIRONMENT=production",
+      "TEAM_CHAT_DOMAIN=localhost",
+      "TEAM_CHAT_ACME_EMAIL=ops@localhost.test",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  // workerd runs as UID 65532 and must be able to read the mounted env file.
+  chmodSync(localEnvFile, 0o644);
+
+  console.log(`Production stack smoke (project ${projectName})`);
+  const checks = [];
+  try {
+    console.log("Building production image...");
+    compose("build");
+    console.log("Starting workerd and Caddy on loopback ports 80/443 with Caddy's internal CA...");
+    compose("up", "-d", "--no-build", "--remove-orphans");
+    console.log("Waiting for HTTPS health through Caddy...");
+    const ca = await waitForStackReady();
+
+    checks.push(["production image", () => checkProductionImage()]);
+    checks.push(["compose configuration", () => checkComposeConfiguration()]);
+    checks.push(["container hardening", () => checkContainerHardening()]);
+    checks.push(["TLS and ingress", () => checkTlsAndIngress(ca)]);
+    checks.push(["Caddy JSON access logs", () => checkCaddyAccessLogs()]);
+    checks.push(["application logs and active health checks", () => checkAppLogsAndActiveHealthChecks()]);
+    checks.push(["health failover, recovery, data persistence", () => checkHealthFailoverAndDataPersistence()]);
+
+    const results = [];
+    for (const [name, runCheck] of checks) {
+      const detail = await runCheck();
+      results.push(`  ok  ${name}: ${detail}`);
+      console.log(`  ok  ${name}: ${detail}`);
+    }
+    console.log("Production stack smoke passed.");
+    return results;
+  } catch (error) {
+    console.error(`\nProduction stack smoke failed: ${error instanceof Error ? error.message : String(error)}`);
+    await captureLogsOnFailure();
+    process.exitCode = 1;
+    return [];
+  } finally {
+    try {
+      await cleanup();
+    } catch (cleanupError) {
+      console.error(cleanupError instanceof Error ? cleanupError.message : String(cleanupError));
+      process.exitCode = 1;
+    }
+  }
+}
+
+await main();
