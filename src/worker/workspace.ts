@@ -103,6 +103,14 @@ import {
   type ListConversationsResult,
 } from "./domain/conversations";
 import {
+  markConversationRead as markConversationReadInTransaction,
+  markThreadRead as markThreadReadInTransaction,
+  type MarkConversationReadInput,
+  type MarkConversationReadResult,
+  type MarkThreadReadInput,
+  type MarkThreadReadResult,
+} from "./domain/read-state";
+import {
   deleteMessage as deleteMessageInTransaction,
   editMessage as editMessageInTransaction,
   listMessages as listMessagesInTransaction,
@@ -171,11 +179,14 @@ import {
   acceptRealtimeUpgrade,
   closeSocketsForSession,
   closeSocketsForUser,
+  fanoutConversationReadState,
   fanoutConversationUpdated,
   fanoutMessageCreated,
   fanoutMessageDeleted,
   fanoutMessageUpdated,
   fanoutReactionUpdated,
+  fanoutReadStateToUser,
+  fanoutThreadReadState,
 } from "./realtime/hub";
 import { generateSetupToken, hashSetupToken } from "./security/tokens";
 import { attachmentMaintenanceAt } from "../shared/attachments";
@@ -646,6 +657,49 @@ export class Workspace extends DurableObject<Env> {
     );
   }
 
+  /**
+   * Atomically advances the acting Member's Conversation read position
+   * monotonically, capped at the newest Message, and returns the updated
+   * Conversation read state. An older or equal submission is a safe no-op that
+   * still reports the current state. Only the requesting Member's position can
+   * change.
+   */
+  async markConversationRead(input: MarkConversationReadInput): Promise<MarkConversationReadResult> {
+    const result = this.ctx.storage.transactionSync(() =>
+      markConversationReadInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+    if (result.status === "ok") {
+      // Every tab of the requesting Member stays in sync, including safe no-op
+      // submissions; no other User's sockets receive this event.
+      fanoutReadStateToUser(this.ctx, input.actingUserId, {
+        conversationReadState: result.readState,
+        threadReadState: null,
+      });
+    }
+    return result;
+  }
+
+  /**
+   * Atomically advances the acting Member's Thread read position monotonically,
+   * capped at the Thread's newest Message. Non-participants receive the
+   * read-only non-participant state without a write. Only the requesting
+   * Member's position can change.
+   */
+  async markThreadRead(input: MarkThreadReadInput): Promise<MarkThreadReadResult> {
+    const result = this.ctx.storage.transactionSync(() =>
+      markThreadReadInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+    if (result.status === "ok" && result.threadState.participant) {
+      // Participant tabs (including the requester's other tabs) receive the
+      // updated Thread read state; a non-participant no-op emits nothing.
+      fanoutReadStateToUser(this.ctx, input.actingUserId, {
+        conversationReadState: null,
+        threadReadState: result.threadState,
+      });
+    }
+    return result;
+  }
+
   /** Lists main-timeline root Messages newest-first for a Conversation member. */
   async listMessages(input: ListMessagesInput): Promise<ListMessagesResult> {
     return this.ctx.storage.transactionSync(() =>
@@ -675,6 +729,10 @@ export class Workspace extends DurableObject<Env> {
     );
     if (result.status === "created") {
       fanoutMessageCreated(this.ctx, result.message, null);
+      // Root creation changes Conversation unread for other current members.
+      fanoutConversationReadState(this.ctx, result.message.conversationId, {
+        excludeUserIds: [result.message.author.id],
+      });
     }
     return result;
   }
@@ -713,6 +771,20 @@ export class Workspace extends DurableObject<Env> {
       // retrying via the alarm if any delete fails.
       await this.runAttachmentMaintenance();
       fanoutMessageDeleted(this.ctx, result.message, result.rootThread);
+      if (result.message.rootMessageId === null) {
+        // A root Tombstone stops counting toward other members' Conversation unread.
+        fanoutConversationReadState(this.ctx, result.message.conversationId, {
+          excludeUserIds: [result.message.author.id],
+        });
+      } else {
+        // A Reply Tombstone stops counting toward other participants' Thread unread.
+        fanoutThreadReadState(
+          this.ctx,
+          result.message.conversationId,
+          result.message.rootMessageId,
+          { excludeUserIds: [result.message.author.id] },
+        );
+      }
     }
     return result;
   }
@@ -773,6 +845,16 @@ export class Workspace extends DurableObject<Env> {
       // Reply events carry the root's updated Thread metadata so every
       // Conversation socket can update root reply counts monotonically.
       fanoutMessageCreated(this.ctx, result.message, result.thread);
+      if (result.message.rootMessageId !== null) {
+        // Reply creation changes Thread unread for other participants only;
+        // Conversation unread never counts Replies.
+        fanoutThreadReadState(
+          this.ctx,
+          result.message.conversationId,
+          result.message.rootMessageId,
+          { excludeUserIds: [result.message.author.id] },
+        );
+      }
     }
     return result;
   }
@@ -797,6 +879,9 @@ export class Workspace extends DurableObject<Env> {
         ]);
       }
       fanoutMessageCreated(this.ctx, result.message, null);
+      fanoutConversationReadState(this.ctx, result.conversation.id, {
+        excludeUserIds: [input.actingUserId],
+      });
     }
     return result;
   }

@@ -15,6 +15,7 @@ import {
 } from "../auth/invite";
 import { computeSessionExpiry } from "../auth/session";
 import { isActiveAdmin, readUserIdentity, type SessionIdentity } from "./auth";
+import { ensureConversationReadPosition } from "./read-state";
 import {
   adminInviteRateLimitBucket,
   consumeRateLimit,
@@ -498,6 +499,9 @@ export function completeInviteAccept(
     input.userId,
     now,
   );
+  // A newly invited Member auto-joins #general at its newest sequence so prior
+  // Channel history is visible but not Unread.
+  ensureConversationReadPosition(sql, general.id, input.userId, nowMs);
   sql.exec(
     `INSERT INTO sessions (id, user_id, token_hash, created_at, last_used_at, expires_at, revoked_at)
      VALUES (?, ?, ?, ?, ?, ?, NULL)`,

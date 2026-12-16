@@ -101,11 +101,14 @@ async function drainOversizedBody(request: Request, declaredLength: number): Pro
 
 /**
  * Reads a bounded JSON object body. Rejects oversized payloads with 413 and
- * malformed or non-object JSON with 400 before any endpoint logic runs.
+ * malformed or non-object JSON with 400 before any endpoint logic runs. With
+ * `allowEmpty`, an empty body (for example a read-position POST that advances
+ * to the newest Message without naming a sequence) is treated as `{}`.
  */
 export async function readJsonObject(
   request: Request,
   maxBytes: number = MAX_JSON_BODY_BYTES,
+  options: { allowEmpty?: boolean } = {},
 ): Promise<JsonObjectResult> {
   const contentLength = request.headers.get("content-length");
   if (contentLength !== null) {
@@ -134,6 +137,10 @@ export async function readJsonObject(
       ok: false,
       response: errorResponse(413, "payload_too_large", "Request body is too large."),
     };
+  }
+
+  if (options.allowEmpty === true && text.trim().length === 0) {
+    return { ok: true, value: {} };
   }
 
   let parsed: unknown;

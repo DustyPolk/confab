@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import type { LocalEntry, TimelineEntry } from "./timeline-state";
+import { formatUnreadReplyCount } from "../shared/read-state";
 import { formatThreadReplyCount } from "../shared/threads";
 import { validateMessageComposition } from "../shared/validation";
 import { ApiRequestError } from "./api";
@@ -64,6 +65,12 @@ export interface MessageItemProps {
    * and last-reply metadata. Replies and Thread-panel roots do not pass this.
    */
   onOpenThread?: (rootMessageId: string) => void;
+  /**
+   * Viewer-specific Thread indicator for a root Message in the main timeline
+   * (from the timeline's read-state overlay). When omitted, the Message's own
+   * server-computed `threadParticipant`/`unreadReplyCount` fields are used.
+   */
+  viewerThreadState?: { threadParticipant: boolean; unreadReplyCount: number } | null;
   /** Retry handler for a failed optimistic entry. */
   onRetry?: (entry: LocalEntry) => void;
   retryDisabled?: boolean;
@@ -97,6 +104,7 @@ export function MessageItem({
   currentUserId,
   canModeratePublicChannel = false,
   onOpenThread,
+  viewerThreadState = null,
   onRetry,
   retryDisabled = false,
   onEditMessage,
@@ -170,6 +178,18 @@ export function MessageItem({
   const replyCount = rootThread?.replyCount ?? 0;
   const lastReplyAuthor = rootThread?.lastReplyAuthor ?? null;
   const lastReplyAt = rootThread?.lastReplyAt ?? null;
+  // Viewer-specific unread Reply indicator: only participants with unread
+  // Replies by others see it; non-participants never do. Tombstoned roots keep
+  // their indicator because existing Replies remain readable.
+  const rootThreadParticipant =
+    canOpenThread && entry.kind === "sent"
+      ? (viewerThreadState?.threadParticipant ?? entry.message.threadParticipant)
+      : false;
+  const unreadReplyCount =
+    canOpenThread && entry.kind === "sent"
+      ? (viewerThreadState?.unreadReplyCount ?? entry.message.unreadReplyCount)
+      : 0;
+  const showUnreadReplies = rootThreadParticipant && unreadReplyCount > 0;
 
   const isAuthor = sentMessage !== null && sentMessage.author.id === currentUserId;
   const canEdit =
@@ -485,6 +505,17 @@ export function MessageItem({
 
         {canOpenThread ? (
           <div className="message-thread-meta">
+            {showUnreadReplies ? (
+              <button
+                className="thread-unread-indicator"
+                type="button"
+                data-testid="thread-unread-indicator"
+                title={`Open thread (${formatUnreadReplyCount(unreadReplyCount)})`}
+                onClick={openThread}
+              >
+                {formatUnreadReplyCount(unreadReplyCount)}
+              </button>
+            ) : null}
             {!isTombstone ? (
               <button
                 className="thread-action"

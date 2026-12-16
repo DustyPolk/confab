@@ -585,6 +585,38 @@ code {
   white-space: nowrap;
 }
 
+.channel-item--unread .channel-link,
+.dm-item--unread .dm-link-name {
+  font-weight: 750;
+}
+
+.unread-badge,
+.mention-badge {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.15rem;
+  height: 1.15rem;
+  padding: 0 0.3rem;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.unread-badge {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.mention-badge {
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border));
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+
 .channel-link {
   display: block;
   padding: 0.42rem 0.55rem;
@@ -1999,6 +2031,31 @@ code {
   color: var(--accent);
 }
 
+.thread-unread-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.16rem 0.55rem;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 700;
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+.thread-unread-indicator:hover {
+  background: color-mix(in srgb, var(--accent) 84%, var(--text));
+}
+
+.thread-unread-indicator:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .thread-last-reply {
   color: var(--text-muted);
   font-size: 0.78rem;
@@ -2202,12 +2259,16 @@ code {
 }
 
 .dm-item {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
   min-width: 0;
   max-width: 100%;
 }
 
 .dm-link {
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
   gap: 0.5rem;
   min-width: 0;

@@ -60,6 +60,8 @@ const MESSAGE_KEYS = [
   "rootMessageId",
   "sequence",
   "thread",
+  "threadParticipant",
+  "unreadReplyCount",
 ];
 
 const EMPTY_THREAD = {
@@ -192,11 +194,13 @@ describe("editing Messages", () => {
       expect(editedRootBody.rootThread).toBeNull();
       expect(editedRoot.rootThread).toBeNull();
       expectCanonicalMessageShape(editedRoot.message);
+      // Bob rooted the Thread at sequence 1; Alice's Reply (3) is Unread for him.
       expect(editedRoot.message).toEqual({
         ...root.message,
         body: "Edited root body",
         editedAt: editedRoot.message.editedAt,
         thread: reply.thread,
+        unreadReplyCount: 1,
       });
       expect(editedRoot.message.editedAt).not.toBeNull();
       expect(Date.parse(editedRoot.message.editedAt ?? "")).toBeGreaterThanOrEqual(
@@ -218,7 +222,11 @@ describe("editing Messages", () => {
         otherRoot.message.sequence,
         root.message.sequence,
       ]);
-      expect(timelineAfterRootEdit.body.messages[1]).toEqual(editedRoot.message);
+      // Alice is a participant through her own Reply (3), so she has no Unread Replies.
+      expect(timelineAfterRootEdit.body.messages[1]).toEqual({
+        ...editedRoot.message,
+        unreadReplyCount: 0,
+      });
       expect(timelineAfterRootEdit.body.latestSequence).toBe(3);
       expect(timelineAfterRootEdit.bodyText).not.toContain("Original root body");
 
@@ -500,14 +508,21 @@ describe("deleting Messages and Tombstones", () => {
         root.message.sequence,
       ]);
       expect(timeline.body.messages[0]).toEqual(otherRoot.message);
-      expect(timeline.body.messages[1]).toEqual(deleted.message);
+      // Bob participates through his own Reply (4), so the root Tombstone shows no Unread Replies for him.
+      expect(timeline.body.messages[1]).toEqual({
+        ...deleted.message,
+        unreadReplyCount: 0,
+      });
       expect(timeline.body.messages[1]?.body).toBe("");
       expect(timeline.body.latestSequence).toBe(4);
       expect(timeline.bodyText).not.toContain("Root content to delete");
 
       // The Thread remains readable: the root is a Tombstone and both Replies are untouched.
       const thread = await fetchThread(bob.client, room.channel.id, root.message.id);
-      expect(thread.root).toEqual(deleted.message);
+      expect(thread.root).toEqual({
+        ...deleted.message,
+        unreadReplyCount: 0,
+      });
       expect(thread.replies).toEqual([replyTwo.message, replyOne.message]);
       expect(thread.replyCount).toBe(2);
       expect(thread.latestSequence).toBe(4);
@@ -530,7 +545,10 @@ describe("deleting Messages and Tombstones", () => {
 
       // Rejected actions consumed no sequence and left the Tombstone and Replies unchanged.
       const afterRejections = await fetchThread(bob.client, room.channel.id, root.message.id);
-      expect(afterRejections.root).toEqual(deleted.message);
+      expect(afterRejections.root).toEqual({
+        ...deleted.message,
+        unreadReplyCount: 0,
+      });
       expect(afterRejections.replies).toEqual([replyTwo.message, replyOne.message]);
       expect(afterRejections.latestSequence).toBe(4);
       expect(

@@ -35,6 +35,7 @@ import {
   validatePassword,
   validatePasswordResetAcceptInput,
   validateProfileUpdateInput,
+  validateReadPositionInput,
   validateResetTokenInput,
   validateSendMessageInput,
   validateSignInInput,
@@ -1256,5 +1257,55 @@ describe("validateEditMessageInput", () => {
     // Missing or non-object input never leaks an unexpected field silently.
     expect(validateEditMessageInput({}).ok).toBe(false);
     expect(validateEditMessageInput({ editedAt: null }).ok).toBe(false);
+  });
+});
+
+describe("validateReadPositionInput", () => {
+  it("accepts an omitted sequence (advance to the newest Message) and non-negative integer sequences", () => {
+    expect(validateReadPositionInput({})).toEqual({ ok: true, values: { sequence: null } });
+    expect(validateReadPositionInput({ sequence: undefined })).toEqual({
+      ok: true,
+      values: { sequence: null },
+    });
+    expect(validateReadPositionInput({ sequence: null })).toEqual({
+      ok: true,
+      values: { sequence: null },
+    });
+    expect(validateReadPositionInput({ sequence: 0 })).toEqual({
+      ok: true,
+      values: { sequence: 0 },
+    });
+    expect(validateReadPositionInput({ sequence: 42 })).toEqual({
+      ok: true,
+      values: { sequence: 42 },
+    });
+  });
+
+  it("rejects negative, fractional, non-numeric, and unsafe sequences without echoing values", () => {
+    for (const sequence of [-1, 1.5, "3", true, {}, [], Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
+      const result = validateReadPositionInput({ sequence });
+      expect(result.ok, JSON.stringify(sequence)).toBe(false);
+      if (!result.ok) {
+        expect(Object.keys(result.fields)).toEqual(["sequence"]);
+        expect(result.fields.sequence).toMatch(/sequence/i);
+      }
+    }
+  });
+
+  it("rejects every field other than sequence so read positions cannot be changed for others", () => {
+    const result = validateReadPositionInput({
+      sequence: 5,
+      userId: "usr_other",
+      conversationId: "cnv_other",
+      readSequence: 99,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(Object.keys(result.fields).sort()).toEqual([
+        "conversationId",
+        "readSequence",
+        "userId",
+      ]);
+    }
   });
 });

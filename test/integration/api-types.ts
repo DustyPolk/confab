@@ -231,6 +231,10 @@ export interface MessageBody {
   thread: ThreadSummaryBody | null;
   reactions: ReactionSummaryBody[];
   reactionsVersion: number;
+  /** Viewer-specific Thread participation flag on root Messages; false for Replies. */
+  threadParticipant: boolean;
+  /** Viewer-specific unread Reply count for participants; 0 for non-participants and Replies. */
+  unreadReplyCount: number;
   createdAt: string;
   editedAt: string | null;
   deletedAt: string | null;
@@ -263,6 +267,37 @@ export interface ThreadBody {
   nextCursor: string | null;
   replyCount: number;
   latestSequence: number;
+  threadState: ThreadReadStateBody;
+}
+
+/** Viewer-specific Conversation read state returned by read endpoints and realtime events. */
+export interface ConversationReadStateBody {
+  conversationId: string;
+  readSequence: number;
+  latestSequence: number;
+  unreadCount: number;
+  unreadMentionCount: number;
+}
+
+/** Viewer-specific Thread read state returned by Thread reads and read endpoints. */
+export interface ThreadReadStateBody {
+  conversationId: string;
+  rootMessageId: string;
+  participant: boolean;
+  readSequence: number | null;
+  latestSequence: number;
+  unreadReplyCount: number;
+  unreadMentionCount: number;
+}
+
+/** Response of POST /api/conversations/:conversationId/read. */
+export interface ConversationReadBody {
+  readState: ConversationReadStateBody;
+}
+
+/** Response of POST /api/conversations/:conversationId/threads/:rootMessageId/read. */
+export interface ThreadReadBody {
+  threadState: ThreadReadStateBody;
 }
 
 export interface SendReplyBody {

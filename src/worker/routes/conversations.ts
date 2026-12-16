@@ -8,8 +8,10 @@ const ALLOWED_CONVERSATION_METHODS = "GET";
 /**
  * GET /api/conversations — sidebar summaries for the acting Member's joined
  * Channels (including `#general` and private Channels they belong to) followed
- * by existing DMs, with last-activity metadata. Unread counts are filled by
- * later tickets without changing this route or the summary envelope.
+ * by existing DMs, with last-activity metadata and the derived `unreadCount`
+ * (root Messages after the Member's Conversation read position, excluding own
+ * Messages and Tombstones; Replies never contribute). `unreadMentionCount`
+ * stays 0 until structured Mentions arrive in ticket 17.
  */
 export async function handleConversations(
   request: Request,

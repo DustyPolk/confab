@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { AuthSessionResponse, ChannelSummary, ConversationSummary } from "../shared/api";
+import type {
+  AuthSessionResponse,
+  ChannelSummary,
+  ConversationReadState,
+  ConversationSummary,
+} from "../shared/api";
 import type { RealtimeEvent } from "../shared/realtime";
+import { formatUnreadBadgeCount, formatUnreadMessageCount } from "../shared/read-state";
 import { AdminInvitesPage } from "./AdminInvitesPage";
 import { AdminMembersPage } from "./AdminMembersPage";
 import { AdminWorkspacePage } from "./AdminWorkspacePage";
@@ -9,6 +15,7 @@ import { ApiRequestError, fetchConversations, signOut } from "./api";
 import { ChannelDirectoryPage } from "./ChannelDirectoryPage";
 import { ChannelPage } from "./ChannelPage";
 import {
+  applyConversationReadStateToSummaries,
   applyMessageActivity,
   applySidebarEvent,
   replaySidebarEvents,
@@ -192,6 +199,29 @@ export function AppShell({
     }, 20);
   }, [refreshConversations]);
 
+  /**
+   * Applies the acting Member's updated Conversation read state to the sidebar.
+   * Used both by read responses from the active timeline (immediate badge clear
+   * even while the realtime socket is still connecting) and by
+   * `read-state.updated` events from this or another tab. An unmatched
+   * Conversation falls back to a Conversations refresh.
+   */
+  const handleConversationReadState = useCallback(
+    (state: ConversationReadState): void => {
+      const current = conversationsRef.current;
+      if (current === null) {
+        scheduleConversationsRefresh();
+        return;
+      }
+      const update = applyConversationReadStateToSummaries(current, state);
+      commitConversations(update.conversations);
+      if (!update.matched) {
+        scheduleConversationsRefresh();
+      }
+    },
+    [commitConversations, scheduleConversationsRefresh],
+  );
+
   // Live updates apply the server's per-User Conversation summary directly:
   // conversation.updated adds new DMs, adds Channels the Member joined or was
   // added to, and drops removed Conversations; message.created advances
@@ -232,6 +262,25 @@ export function AppShell({
         }
         recordSidebarEvent(event);
         commitConversations(update.conversations);
+        return;
+      }
+      if (event.type === "read-state.updated") {
+        const readState = event.payload.conversationReadState;
+        if (readState === null) {
+          // Thread-only read state is owned by the timeline/Thread panel.
+          return;
+        }
+        const current = conversationsRef.current;
+        if (current === null) {
+          scheduleConversationsRefresh();
+          return;
+        }
+        recordSidebarEvent(event);
+        const update = applyConversationReadStateToSummaries(current, readState);
+        commitConversations(update.conversations);
+        if (!update.matched) {
+          scheduleConversationsRefresh();
+        }
         return;
       }
       if (event.type === "message.updated" || event.type === "message.deleted") {
@@ -369,6 +418,8 @@ export function AppShell({
             id: conversation.id,
             lastActivityAt: conversation.lastActivityAt,
             counterpart: conversation.dm.counterpart,
+            unreadCount: conversation.unreadCount,
+            unreadMentionCount: conversation.unreadMentionCount,
           },
         ]
       : [],
@@ -462,9 +513,16 @@ export function AppShell({
               {joinedChannels.map((channel) => {
                 const href = channel.isGeneral ? HOME_PATH : channelPath(channel.slug);
                 const current = activeChannelSlug === channel.slug;
-                const lastActivityAt = conversationByChannelId.get(channel.id)?.lastActivityAt ?? null;
+                const summary = conversationByChannelId.get(channel.id) ?? null;
+                const lastActivityAt = summary?.lastActivityAt ?? null;
+                const unreadCount = summary?.unreadCount ?? 0;
+                const unreadMentionCount = summary?.unreadMentionCount ?? 0;
                 return (
-                  <li className="channel-item" key={channel.id}>
+                  <li
+                    className={`channel-item${unreadCount > 0 ? " channel-item--unread" : ""}`}
+                    key={channel.id}
+                    data-conversation-id={channel.id}
+                  >
                     <a
                       className="channel-link"
                       href={href}
@@ -473,6 +531,27 @@ export function AppShell({
                     >
                       #{channel.slug}
                     </a>
+                    {unreadCount > 0 ? (
+                      <span
+                        className="unread-badge"
+                        data-testid="conversation-unread-badge"
+                        data-unread-count={unreadCount}
+                        aria-label={formatUnreadMessageCount(unreadCount)}
+                      >
+                        {formatUnreadBadgeCount(unreadCount)}
+                      </span>
+                    ) : null}
+                    {unreadMentionCount > 0 ? (
+                      <span
+                        className="mention-badge"
+                        data-testid="conversation-mention-badge"
+                        data-unread-mention-count={unreadMentionCount}
+                        aria-label={`${unreadMentionCount} unread mentions`}
+                        title={`${unreadMentionCount} unread mentions`}
+                      >
+                        @
+                      </span>
+                    ) : null}
                     {lastActivityAt !== null ? (
                       <time
                         className="channel-activity"
@@ -523,7 +602,11 @@ export function AppShell({
                   const href = dmConversationPath(entry.id);
                   const current = dmConversationId === entry.id;
                   return (
-                    <li className="dm-item" key={entry.id}>
+                    <li
+                      className={`dm-item${entry.unreadCount > 0 ? " dm-item--unread" : ""}`}
+                      key={entry.id}
+                      data-conversation-id={entry.id}
+                    >
                       <a
                         className="channel-link dm-link"
                         href={href}
@@ -551,6 +634,27 @@ export function AppShell({
                           </time>
                         ) : null}
                       </a>
+                      {entry.unreadCount > 0 ? (
+                        <span
+                          className="unread-badge"
+                          data-testid="conversation-unread-badge"
+                          data-unread-count={entry.unreadCount}
+                          aria-label={formatUnreadMessageCount(entry.unreadCount)}
+                        >
+                          {formatUnreadBadgeCount(entry.unreadCount)}
+                        </span>
+                      ) : null}
+                      {entry.unreadMentionCount > 0 ? (
+                        <span
+                          className="mention-badge"
+                          data-testid="conversation-mention-badge"
+                          data-unread-mention-count={entry.unreadMentionCount}
+                          aria-label={`${entry.unreadMentionCount} unread mentions`}
+                          title={`${entry.unreadMentionCount} unread mentions`}
+                        >
+                          @
+                        </span>
+                      ) : null}
                     </li>
                   );
                 })}
@@ -626,6 +730,7 @@ export function AppShell({
               conversations={conversations}
               conversationsError={conversationsError}
               onRefreshConversations={refreshConversations}
+              onConversationReadState={handleConversationReadState}
               onNavigate={onNavigate}
               onSignedOut={onSignedOut}
             />
@@ -637,6 +742,7 @@ export function AppShell({
               conversations={conversations}
               conversationsError={conversationsError}
               onRefreshConversations={refreshConversations}
+              onConversationReadState={handleConversationReadState}
               onNavigate={onNavigate}
               onSignedOut={onSignedOut}
             />

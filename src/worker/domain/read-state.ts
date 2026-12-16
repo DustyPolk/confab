@@ -1,0 +1,568 @@
+/**
+ * Conversation read positions, Thread participation, and derived unread state
+ * against the Workspace DO database.
+ *
+ * Unread state is never stored as mutable counters: it is always derived from
+ * Message sequences, authorship, Tombstone state, and the Member's read
+ * position. Callers run every mutation inside one DO `transactionSync`, so
+ * read-position advances and membership initialization are atomic with the
+ * membership and Message writes they accompany.
+ *
+ * Rules enforced here:
+ * - Conversation read positions are per User per Conversation, monotonic, and
+ *   capped at the Conversation's newest Message (`conversations.last_sequence`,
+ *   which includes Replies). An older or equal submission is a safe no-op.
+ * - Conversation unread counts root Messages after the read position that the
+ *   Member did not author and that are not Tombstones; Replies never count.
+ * - Joining or being added to a Channel (and Channel creation auto-join,
+ *   `#general` auto-join, invite acceptance, and DM creation's creator)
+ *   initializes the position at the newest sequence so prior history is
+ *   visible but not Unread. A newly created DM leaves the recipient unread.
+ * - Thread participants are root authors and Reply authors for this ticket;
+ *   ticket 17 adds Members mentioned in a Thread. Root authors start at the
+ *   root sequence; Reply authors start at their own Reply sequence; existing
+ *   participants keep their position (never move backward). Ticket 17 can call
+ *   `registerThreadParticipant` with `source: "mention"` and the shared
+ *   `mentionParticipantReadSequence` helper to start a mentioned Member
+ *   immediately before the mentioning Message.
+ * - Thread unread counts Replies of one root after the participant's Thread
+ *   read position that they did not author and that are not Tombstones.
+ *   Non-participants can read Threads but have no Thread read state or unread
+ *   count, and marking their Thread read is a no-op.
+ */
+import type { ConversationReadState, ThreadReadState } from "../../shared/api";
+import { resolveReadAdvance } from "../../shared/read-state";
+import { checkConversationAccess } from "./conversation-access";
+
+type CountRow = { count: number };
+type SequenceRow = { last_sequence: number };
+type ReadPositionRow = { read_sequence: number };
+type ParticipantRow = { read_sequence: number };
+type RootRow = { id: string };
+type ThreadLatestRow = { latest_sequence: number | null };
+
+const BATCH_SIZE = 50;
+
+/** Reads the Conversation's newest Message sequence, or null when it is unknown. */
+export function readConversationLatestSequence(
+  sql: SqlStorage,
+  conversationId: string,
+): number | null {
+  const row = sql
+    .exec<SequenceRow>("SELECT last_sequence FROM conversations WHERE id = ?", conversationId)
+    .toArray()[0];
+  return row === undefined ? null : Number(row.last_sequence);
+}
+
+/** Reads a Member's stored Conversation read position, or 0 when none exists. */
+export function readConversationReadSequence(
+  sql: SqlStorage,
+  conversationId: string,
+  userId: string,
+): number {
+  const row = sql
+    .exec<ReadPositionRow>(
+      `SELECT read_sequence
+         FROM conversation_read_positions
+        WHERE conversation_id = ? AND user_id = ?`,
+      conversationId,
+      userId,
+    )
+    .toArray()[0];
+  return row === undefined ? 0 : Number(row.read_sequence);
+}
+
+/** Counts unread root Messages after `readSequence`, excluding own Messages and Tombstones. */
+export function countUnreadConversationMessages(
+  sql: SqlStorage,
+  conversationId: string,
+  viewerUserId: string,
+  readSequence: number,
+): number {
+  const row = sql
+    .exec<CountRow>(
+      `SELECT COUNT(*) AS count
+         FROM messages m
+        WHERE m.conversation_id = ?
+          AND m.root_message_id IS NULL
+          AND m.deleted_at IS NULL
+          AND m.author_id != ?
+          AND m.sequence > ?`,
+      conversationId,
+      viewerUserId,
+      readSequence,
+    )
+    .toArray()[0];
+  return Number(row?.count ?? 0);
+}
+
+/**
+ * Reads one Member's derived Conversation read state. `latestSequence` is the
+ * Conversation's sequence counter (including Replies); `unreadCount` counts
+ * root Messages after `readSequence` excluding the Member's own Messages and
+ * Tombstones. Mention counts are 0 until ticket 17.
+ */
+export function readConversationReadState(
+  sql: SqlStorage,
+  conversationId: string,
+  viewerUserId: string,
+): ConversationReadState {
+  const latestSequence = readConversationLatestSequence(sql, conversationId) ?? 0;
+  const readSequence = readConversationReadSequence(sql, conversationId, viewerUserId);
+  return {
+    conversationId,
+    readSequence,
+    latestSequence,
+    unreadCount: countUnreadConversationMessages(
+      sql,
+      conversationId,
+      viewerUserId,
+      readSequence,
+    ),
+    unreadMentionCount: 0,
+  };
+}
+
+/**
+ * Reads the newest Message sequence in one Thread (the root sequence when there
+ * are no Replies, including Tombstoned Replies for ordering/capping), or 0 when
+ * the root does not exist in the Conversation.
+ */
+export function readThreadLatestSequence(
+  sql: SqlStorage,
+  conversationId: string,
+  rootMessageId: string,
+): number {
+  const row = sql
+    .exec<ThreadLatestRow>(
+      `SELECT MAX(m.sequence) AS latest_sequence
+         FROM messages m
+        WHERE m.conversation_id = ?
+          AND (m.id = ? OR m.root_message_id = ?)`,
+      conversationId,
+      rootMessageId,
+      rootMessageId,
+    )
+    .toArray()[0];
+  return Number(row?.latest_sequence ?? 0);
+}
+
+/** Reads a Member's Thread read position, or null when they are not a participant. */
+export function readThreadParticipantReadSequence(
+  sql: SqlStorage,
+  rootMessageId: string,
+  userId: string,
+): number | null {
+  const row = sql
+    .exec<ParticipantRow>(
+      `SELECT read_sequence
+         FROM thread_participants
+        WHERE root_message_id = ? AND user_id = ?`,
+      rootMessageId,
+      userId,
+    )
+    .toArray()[0];
+  return row === undefined ? null : Number(row.read_sequence);
+}
+
+/** Counts unread Replies for a participant after `readSequence`. */
+export function countUnreadThreadReplies(
+  sql: SqlStorage,
+  conversationId: string,
+  rootMessageId: string,
+  viewerUserId: string,
+  readSequence: number,
+): number {
+  const row = sql
+    .exec<CountRow>(
+      `SELECT COUNT(*) AS count
+         FROM messages m
+        WHERE m.conversation_id = ?
+          AND m.root_message_id = ?
+          AND m.deleted_at IS NULL
+          AND m.author_id != ?
+          AND m.sequence > ?`,
+      conversationId,
+      rootMessageId,
+      viewerUserId,
+      readSequence,
+    )
+    .toArray()[0];
+  return Number(row?.count ?? 0);
+}
+
+/**
+ * Reads one Member's viewer-specific Thread read state for a root Message.
+ * Non-participants get `participant: false`, `readSequence: null`, and
+ * `unreadReplyCount: 0`; participants get their stored position and derived
+ * unread Reply count. Mention counts are 0 until ticket 17.
+ */
+export function readThreadReadState(
+  sql: SqlStorage,
+  conversationId: string,
+  rootMessageId: string,
+  viewerUserId: string,
+): ThreadReadState {
+  const latestSequence = readThreadLatestSequence(sql, conversationId, rootMessageId);
+  const readSequence = readThreadParticipantReadSequence(sql, rootMessageId, viewerUserId);
+  if (readSequence === null) {
+    return {
+      conversationId,
+      rootMessageId,
+      participant: false,
+      readSequence: null,
+      latestSequence,
+      unreadReplyCount: 0,
+      unreadMentionCount: 0,
+    };
+  }
+  return {
+    conversationId,
+    rootMessageId,
+    participant: true,
+    readSequence,
+    latestSequence,
+    unreadReplyCount: countUnreadThreadReplies(
+      sql,
+      conversationId,
+      rootMessageId,
+      viewerUserId,
+      readSequence,
+    ),
+    unreadMentionCount: 0,
+  };
+}
+
+export interface ThreadViewerState {
+  threadParticipant: boolean;
+  unreadReplyCount: number;
+}
+
+/**
+ * Reads viewer-specific Thread participation and unread Reply counts for a page
+ * of root Messages in one Conversation, batched to avoid one query per root.
+ * Roots with no participant row for the viewer (or no row in the input) get
+ * `threadParticipant: false, unreadReplyCount: 0`.
+ */
+export function readThreadViewerStates(
+  sql: SqlStorage,
+  conversationId: string,
+  rootMessageIds: readonly string[],
+  viewerUserId: string,
+): Map<string, ThreadViewerState> {
+  const states = new Map<string, ThreadViewerState>();
+  const uniqueIds = [...new Set(rootMessageIds)];
+  for (const id of uniqueIds) {
+    states.set(id, { threadParticipant: false, unreadReplyCount: 0 });
+  }
+  if (uniqueIds.length === 0) {
+    return states;
+  }
+
+  const participantReads = new Map<string, number>();
+  for (let start = 0; start < uniqueIds.length; start += BATCH_SIZE) {
+    const batch = uniqueIds.slice(start, start + BATCH_SIZE);
+    const placeholders = batch.map(() => "?").join(", ");
+    const rows = sql
+      .exec<{ root_message_id: string; read_sequence: number }>(
+        `SELECT root_message_id, read_sequence
+           FROM thread_participants
+          WHERE user_id = ? AND root_message_id IN (${placeholders})`,
+        viewerUserId,
+        ...batch,
+      )
+      .toArray();
+    for (const row of rows) {
+      participantReads.set(row.root_message_id, Number(row.read_sequence));
+    }
+  }
+  if (participantReads.size === 0) {
+    return states;
+  }
+
+  const unreadByRoot = new Map<string, number>();
+  for (let start = 0; start < uniqueIds.length; start += BATCH_SIZE) {
+    const batch = uniqueIds.slice(start, start + BATCH_SIZE);
+    const placeholders = batch.map(() => "?").join(", ");
+    const rows = sql
+      .exec<{ root_message_id: string; unread_count: number }>(
+        `SELECT m.root_message_id AS root_message_id, COUNT(*) AS unread_count
+           FROM messages m
+           JOIN thread_participants tp
+             ON tp.root_message_id = m.root_message_id
+            AND tp.user_id = ?
+          WHERE m.conversation_id = ?
+            AND m.root_message_id IN (${placeholders})
+            AND m.deleted_at IS NULL
+            AND m.author_id != ?
+            AND m.sequence > tp.read_sequence
+          GROUP BY m.root_message_id`,
+        viewerUserId,
+        conversationId,
+        ...batch,
+        viewerUserId,
+      )
+      .toArray();
+    for (const row of rows) {
+      unreadByRoot.set(row.root_message_id, Number(row.unread_count));
+    }
+  }
+
+  for (const [rootMessageId, readSequence] of participantReads) {
+    states.set(rootMessageId, {
+      threadParticipant: true,
+      unreadReplyCount: unreadByRoot.get(rootMessageId) ?? 0,
+    });
+  }
+  return states;
+}
+
+export interface MarkConversationReadInput {
+  actingUserId: string;
+  conversationId: string;
+  /** Submitted sequence, or null to advance to the newest Message. */
+  requestedSequence: number | null;
+}
+
+export type MarkConversationReadResult =
+  | { status: "ok"; readState: ConversationReadState; changed: boolean }
+  | { status: "forbidden" }
+  | { status: "not_found" }
+  | { status: "member_required" };
+
+/**
+ * Advances the acting Member's Conversation read position monotonically, capped
+ * at the newest Message. An older or already-read submission changes nothing
+ * and returns the current state. The caller runs this inside one DO
+ * transaction, so the position advance and its derived unread count are atomic.
+ */
+export function markConversationRead(
+  sql: SqlStorage,
+  input: MarkConversationReadInput,
+  nowMs: number = Date.now(),
+): MarkConversationReadResult {
+  const access = checkConversationAccess(sql, input.conversationId, input.actingUserId);
+  if (access.status !== "allowed") {
+    return access;
+  }
+  const latest = readConversationLatestSequence(sql, input.conversationId);
+  if (latest === null) {
+    return { status: "not_found" };
+  }
+  const current = readConversationReadSequence(sql, input.conversationId, input.actingUserId);
+  const advance = resolveReadAdvance({
+    current,
+    requested: input.requestedSequence,
+    latest,
+  });
+  if (advance.changed) {
+    const now = new Date(nowMs).toISOString();
+    sql.exec(
+      `INSERT INTO conversation_read_positions (conversation_id, user_id, read_sequence, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(conversation_id, user_id) DO UPDATE SET
+         read_sequence = excluded.read_sequence,
+         updated_at = excluded.updated_at`,
+      input.conversationId,
+      input.actingUserId,
+      advance.sequence,
+      now,
+    );
+  }
+  return {
+    status: "ok",
+    readState: readConversationReadState(sql, input.conversationId, input.actingUserId),
+    changed: advance.changed,
+  };
+}
+
+export interface MarkThreadReadInput {
+  actingUserId: string;
+  conversationId: string;
+  rootMessageId: string;
+  /** Submitted sequence, or null to advance to the Thread's newest Message. */
+  requestedSequence: number | null;
+}
+
+export type MarkThreadReadResult =
+  | { status: "ok"; threadState: ThreadReadState; changed: boolean }
+  | { status: "forbidden" }
+  | { status: "not_found" }
+  | { status: "member_required" }
+  | { status: "thread_not_found" };
+
+/**
+ * Advances the acting Member's Thread read position monotonically, capped at
+ * the Thread's newest Message. Non-participants receive the read-only
+ * non-participant state with no write (`participant: false`, `readSequence:
+ * null`, `unreadReplyCount: 0`). Unknown roots, Reply IDs, and roots from other
+ * Conversations are all `thread_not_found`, matching Thread reads.
+ */
+export function markThreadRead(
+  sql: SqlStorage,
+  input: MarkThreadReadInput,
+  nowMs: number = Date.now(),
+): MarkThreadReadResult {
+  const access = checkConversationAccess(sql, input.conversationId, input.actingUserId);
+  if (access.status !== "allowed") {
+    return access;
+  }
+  const root = sql
+    .exec<RootRow>(
+      `SELECT id
+         FROM messages
+        WHERE id = ? AND conversation_id = ? AND root_message_id IS NULL`,
+      input.rootMessageId,
+      input.conversationId,
+    )
+    .toArray()[0];
+  if (root === undefined) {
+    return { status: "thread_not_found" };
+  }
+  const latestSequence = readThreadLatestSequence(sql, input.conversationId, input.rootMessageId);
+  const current = readThreadParticipantReadSequence(sql, input.rootMessageId, input.actingUserId);
+  if (current === null) {
+    return {
+      status: "ok",
+      threadState: readThreadReadState(
+        sql,
+        input.conversationId,
+        input.rootMessageId,
+        input.actingUserId,
+      ),
+      changed: false,
+    };
+  }
+  const advance = resolveReadAdvance({
+    current,
+    requested: input.requestedSequence,
+    latest: latestSequence,
+  });
+  if (advance.changed) {
+    sql.exec(
+      `UPDATE thread_participants
+          SET read_sequence = ?, updated_at = ?
+        WHERE root_message_id = ? AND user_id = ?`,
+      advance.sequence,
+      new Date(nowMs).toISOString(),
+      input.rootMessageId,
+      input.actingUserId,
+    );
+  }
+  return {
+    status: "ok",
+    threadState: readThreadReadState(
+      sql,
+      input.conversationId,
+      input.rootMessageId,
+      input.actingUserId,
+    ),
+    changed: advance.changed,
+  };
+}
+
+/**
+ * Initializes a Conversation read position at the newest sequence, replacing
+ * any existing position (which is always at or below the newest sequence, so
+ * the write stays monotonic). Used when a Member joins or is added to a
+ * Channel, when a Channel is created, and when a Member rejoins a Channel they
+ * previously left. The caller must have already written the membership row.
+ */
+export function initializeConversationReadPosition(
+  sql: SqlStorage,
+  conversationId: string,
+  userId: string,
+  nowMs: number = Date.now(),
+): void {
+  const latest = readConversationLatestSequence(sql, conversationId);
+  if (latest === null) {
+    return;
+  }
+  sql.exec(
+    `INSERT INTO conversation_read_positions (conversation_id, user_id, read_sequence, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(conversation_id, user_id) DO UPDATE SET
+       read_sequence = excluded.read_sequence,
+       updated_at = excluded.updated_at`,
+    conversationId,
+    userId,
+    latest,
+    new Date(nowMs).toISOString(),
+  );
+}
+
+/**
+ * Ensures a Conversation read position exists at the newest sequence without
+ * moving an existing position. Used when `#general` membership is ensured on
+ * setup, invite acceptance, and Membership reactivation: existing positions
+ * (including those preserved across deactivation) stay intact, while a
+ * membership created without a position starts at newest so prior history is
+ * visible but not Unread.
+ */
+export function ensureConversationReadPosition(
+  sql: SqlStorage,
+  conversationId: string,
+  userId: string,
+  nowMs: number = Date.now(),
+): void {
+  const latest = readConversationLatestSequence(sql, conversationId);
+  if (latest === null) {
+    return;
+  }
+  sql.exec(
+    `INSERT INTO conversation_read_positions (conversation_id, user_id, read_sequence, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(conversation_id, user_id) DO NOTHING`,
+    conversationId,
+    userId,
+    latest,
+    new Date(nowMs).toISOString(),
+  );
+}
+
+export interface RegisterThreadParticipantInput {
+  rootMessageId: string;
+  conversationId: string;
+  userId: string;
+  source: "root_author" | "reply_author" | "mention";
+  /**
+   * Initial Thread read position. Root authors pass the root sequence, Reply
+   * authors their own Reply sequence, and ticket 17 mention-created
+   * participants the sequence immediately before the mentioning Message
+   * (`mentionParticipantReadSequence`).
+   */
+  readSequence: number;
+  nowMs?: number;
+}
+
+/**
+ * Registers one Thread participant at an initial read position and returns
+ * whether a new row was written. An existing participant is never moved
+ * backward or re-initialized: root authors keep the root position even after
+ * they Reply, Reply authors keep their first Reply position, and an advanced
+ * Thread read position survives later Replies. Callers run this in the same DO
+ * transaction as the Message write.
+ */
+export function registerThreadParticipant(
+  sql: SqlStorage,
+  input: RegisterThreadParticipantInput,
+): boolean {
+  const existing = readThreadParticipantReadSequence(sql, input.rootMessageId, input.userId);
+  if (existing !== null) {
+    return false;
+  }
+  const now = new Date(input.nowMs ?? Date.now()).toISOString();
+  sql.exec(
+    `INSERT INTO thread_participants (
+       root_message_id, conversation_id, user_id, source, read_sequence, joined_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    input.rootMessageId,
+    input.conversationId,
+    input.userId,
+    input.source,
+    input.readSequence,
+    now,
+    now,
+  );
+  return true;
+}

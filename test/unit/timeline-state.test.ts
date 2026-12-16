@@ -78,6 +78,8 @@ function message(
     thread: EMPTY_THREAD,
     reactions: [],
     reactionsVersion: 0,
+    threadParticipant: true,
+    unreadReplyCount: 0,
     createdAt: `2026-12-16T12:00:${String(sequence).padStart(2, "0")}.000Z`,
     editedAt: null,
     deletedAt: null,

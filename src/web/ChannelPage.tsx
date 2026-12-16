@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 
-import type { AuthSessionResponse, ChannelSummary, ConversationSummary } from "../shared/api";
+import type {
+  AuthSessionResponse,
+  ChannelSummary,
+  ConversationReadState,
+  ConversationSummary,
+} from "../shared/api";
 import { ApiRequestError, fetchChannels, joinChannel, leaveChannel } from "./api";
 import { ChannelMembersPanel } from "./ChannelMembersPanel";
 import { ChannelTimeline } from "./ChannelTimeline";
@@ -14,6 +19,8 @@ interface ChannelPageProps {
   conversations: ConversationSummary[] | null;
   conversationsError: string | null;
   onRefreshConversations: () => Promise<ConversationSummary[] | null>;
+  /** Reports updated Conversation read state so the sidebar badge clears. */
+  onConversationReadState?: (state: ConversationReadState) => void;
   onNavigate: (path: string) => void;
   onSignedOut: () => void;
 }
@@ -47,6 +54,7 @@ export function ChannelPage({
   conversations,
   conversationsError,
   onRefreshConversations,
+  onConversationReadState,
   onNavigate,
   onSignedOut,
 }: ChannelPageProps): React.JSX.Element {
@@ -234,6 +242,7 @@ export function ChannelPage({
           onSignedOut={onSignedOut}
           onRefreshConversations={onRefreshConversations}
           onAccessLost={handleAccessLost}
+          onConversationReadState={onConversationReadState}
         />
 
         <ChannelMembersPanel

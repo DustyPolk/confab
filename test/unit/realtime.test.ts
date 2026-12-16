@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import type {
+  ConversationReadState,
   ConversationSummary,
   Message,
   ReactionSummary,
+  ThreadReadState,
   ThreadSummary,
 } from "../../src/shared/api";
 import {
@@ -13,6 +15,7 @@ import {
   REALTIME_CLOSE_CODES,
   REALTIME_CLOSE_REASONS,
   REALTIME_PATH,
+  buildConversationReadStateUpdatedEvent,
   buildConversationRemovedEvent,
   buildConversationUpdatedEvent,
   buildMessageCreatedEvent,
@@ -21,6 +24,7 @@ import {
   buildReactionUpdatedEvent,
   buildRealtimeUrl,
   buildSessionRevokedEvent,
+  buildThreadReadStateUpdatedEvent,
   computeReconnectDelay,
   isWebSocketUpgradeRequest,
   parseRealtimeEvent,
@@ -58,6 +62,8 @@ function sampleMessage(overrides: Partial<Message> = {}): Message {
     thread: EMPTY_THREAD,
     reactions: [],
     reactionsVersion: 0,
+    threadParticipant: true,
+    unreadReplyCount: 0,
     createdAt: "2026-12-16T12:00:00.000Z",
     editedAt: null,
     deletedAt: null,
@@ -78,6 +84,8 @@ function sampleReply(overrides: Partial<Message> = {}): Message {
     rootMessageId: "msg_root",
     thread: null,
     sequence: 5,
+    threadParticipant: false,
+    unreadReplyCount: 0,
     ...overrides,
   });
 }
@@ -315,6 +323,8 @@ describe("realtime event builders", () => {
       rootMessageId: "msg_root",
       thread: null,
       sequence: 5,
+      threadParticipant: false,
+      unreadReplyCount: 0,
       reactions: [
         sampleReaction({
           emoji: "🔥",
@@ -357,6 +367,8 @@ describe("parseRealtimeEvent", () => {
         rootMessageId: "msg_root",
         thread: null,
         sequence: 5,
+        threadParticipant: false,
+        unreadReplyCount: 0,
         reactionsVersion: 2,
       }),
     );
@@ -678,6 +690,8 @@ describe("parseRealtimeEvent", () => {
       rootMessageId: "msg_root",
       thread: null,
       sequence: 5,
+      threadParticipant: false,
+      unreadReplyCount: 0,
       reactionsVersion: 2,
     });
     const replyEvent = buildReactionUpdatedEvent(reply);
@@ -759,6 +773,200 @@ describe("parseRealtimeEvent", () => {
     expect(parseRealtimeEvent(deleted)).toBeNull();
     const cleanDeleted = buildMessageDeletedEvent(tombstoneMessage());
     expect(parseRealtimeEvent(cleanDeleted)).toEqual(cleanDeleted);
+  });
+});
+
+describe("read-state.updated events", () => {
+  const conversationReadState: ConversationReadState = {
+    conversationId: "cnv_room",
+    readSequence: 3,
+    latestSequence: 5,
+    unreadCount: 2,
+    unreadMentionCount: 0,
+  };
+
+  const threadReadState: ThreadReadState = {
+    conversationId: "cnv_room",
+    rootMessageId: "msg_root",
+    participant: true,
+    readSequence: 4,
+    latestSequence: 6,
+    unreadReplyCount: 2,
+    unreadMentionCount: 0,
+  };
+
+  it("round-trips Conversation and Thread read states through the strict parser", () => {
+    const conversationEvent = buildConversationReadStateUpdatedEvent(conversationReadState);
+    expect(conversationEvent).toEqual({
+      type: "read-state.updated",
+      payload: {
+        conversationId: "cnv_room",
+        conversationReadState,
+        threadReadState: null,
+      },
+    });
+    expect(parseRealtimeEvent(JSON.parse(JSON.stringify(conversationEvent)))).toEqual(
+      conversationEvent,
+    );
+
+    const threadEvent = buildThreadReadStateUpdatedEvent(threadReadState);
+    expect(threadEvent).toEqual({
+      type: "read-state.updated",
+      payload: {
+        conversationId: "cnv_room",
+        conversationReadState: null,
+        threadReadState,
+      },
+    });
+    expect(parseRealtimeEvent(JSON.parse(JSON.stringify(threadEvent)))).toEqual(threadEvent);
+  });
+
+  it("accepts a non-participant Thread state with no read position or unread Replies", () => {
+    const nonParticipant: ThreadReadState = {
+      conversationId: "cnv_room",
+      rootMessageId: "msg_root",
+      participant: false,
+      readSequence: null,
+      latestSequence: 6,
+      unreadReplyCount: 0,
+      unreadMentionCount: 0,
+    };
+    const event = buildThreadReadStateUpdatedEvent(nonParticipant);
+    expect(parseRealtimeEvent(JSON.parse(JSON.stringify(event)))).toEqual(event);
+  });
+
+  it("accepts an event carrying both Conversation and Thread read state", () => {
+    const event = {
+      type: "read-state.updated",
+      payload: {
+        conversationId: "cnv_room",
+        conversationReadState,
+        threadReadState,
+      },
+    };
+    expect(parseRealtimeEvent(JSON.parse(JSON.stringify(event)))).toEqual(event);
+  });
+
+  it("rejects malformed read-state.updated payloads", () => {
+    const base = buildConversationReadStateUpdatedEvent(conversationReadState);
+    const badPayloads: Array<Record<string, unknown>> = [
+      { ...base.payload, conversationReadState: null, threadReadState: null },
+      { ...base.payload, conversationId: "" },
+      { ...base.payload, conversationId: 42 },
+      {
+        ...base.payload,
+        conversationReadState: { ...conversationReadState, conversationId: "cnv_other" },
+      },
+      {
+        ...base.payload,
+        conversationReadState: { ...conversationReadState, readSequence: -1 },
+      },
+      {
+        ...base.payload,
+        conversationReadState: { ...conversationReadState, readSequence: 1.5 },
+      },
+      {
+        ...base.payload,
+        conversationReadState: { ...conversationReadState, readSequence: 6, latestSequence: 5 },
+      },
+      {
+        ...base.payload,
+        conversationReadState: { ...conversationReadState, unreadCount: -1 },
+      },
+      {
+        ...base.payload,
+        conversationReadState: { ...conversationReadState, unreadMentionCount: "0" },
+      },
+      {
+        ...base.payload,
+        conversationReadState: { ...conversationReadState, latestSequence: undefined },
+      },
+    ];
+    for (const payload of badPayloads) {
+      expect(parseRealtimeEvent({ type: "read-state.updated", payload }), JSON.stringify(payload)).toBeNull();
+    }
+
+    const threadBase = buildThreadReadStateUpdatedEvent(threadReadState);
+    const badThreadPayloads: Array<Record<string, unknown>> = [
+      { ...threadBase.payload, threadReadState: { ...threadReadState, participant: "yes" } },
+      { ...threadBase.payload, threadReadState: { ...threadReadState, readSequence: null } },
+      {
+        ...threadBase.payload,
+        threadReadState: { ...threadReadState, readSequence: 7, latestSequence: 6 },
+      },
+      {
+        ...threadBase.payload,
+        threadReadState: { ...threadReadState, unreadReplyCount: -1 },
+      },
+      {
+        ...threadBase.payload,
+        threadReadState: {
+          ...threadReadState,
+          participant: false,
+          readSequence: 4,
+          unreadReplyCount: 0,
+        },
+      },
+      {
+        ...threadBase.payload,
+        threadReadState: {
+          ...threadReadState,
+          participant: false,
+          readSequence: null,
+          unreadReplyCount: 1,
+        },
+      },
+      {
+        ...threadBase.payload,
+        threadReadState: { ...threadReadState, rootMessageId: "" },
+      },
+      {
+        ...threadBase.payload,
+        threadReadState: { ...threadReadState, conversationId: "cnv_other" },
+      },
+      {
+        ...threadBase.payload,
+        threadReadState: { ...threadReadState, unreadMentionCount: -2 },
+      },
+    ];
+    for (const payload of badThreadPayloads) {
+      expect(parseRealtimeEvent({ type: "read-state.updated", payload }), JSON.stringify(payload)).toBeNull();
+    }
+  });
+
+  it("rejects Message payloads with malformed viewer-specific Thread fields", () => {
+    const root = sampleMessage({ unreadReplyCount: 1 });
+    const created = buildMessageCreatedEvent(root);
+    const invalidRoots: unknown[] = [
+      { ...created.payload.message, threadParticipant: "true" },
+      { ...created.payload.message, unreadReplyCount: -1 },
+      { ...created.payload.message, unreadReplyCount: "1" },
+      { ...created.payload.message, unreadReplyCount: 1.5 },
+      { ...created.payload.message, threadParticipant: false, unreadReplyCount: 1 },
+      { ...created.payload.message, threadParticipant: undefined },
+    ];
+    for (const invalidRoot of invalidRoots) {
+      expect(
+        parseRealtimeEvent({
+          ...created,
+          payload: { ...created.payload, message: invalidRoot },
+        }),
+      ).toBeNull();
+    }
+
+    const reply = sampleReply();
+    const replyCreated = buildMessageCreatedEvent(reply, sampleRootThread());
+    for (const invalidReply of [
+      { ...reply, threadParticipant: true },
+      { ...reply, unreadReplyCount: 1 },
+    ]) {
+      expect(
+        parseRealtimeEvent({
+          ...replyCreated,
+          payload: { ...replyCreated.payload, message: invalidReply },
+        }),
+      ).toBeNull();
+    }
   });
 });
 

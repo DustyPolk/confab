@@ -52,6 +52,8 @@ const MESSAGE_KEYS = [
   "rootMessageId",
   "sequence",
   "thread",
+  "threadParticipant",
+  "unreadReplyCount",
 ];
 const EMPTY_THREAD = {
   replyCount: 0,
@@ -148,6 +150,9 @@ function assertCanonicalMessageShape(message: MessageBody): void {
   expect(Number.isNaN(Date.parse(message.createdAt))).toBe(false);
   expect(message.rootMessageId).toBeNull();
   expect(message.thread).toEqual(EMPTY_THREAD);
+  // The sender is the root author, so the viewer-specific Thread fields reflect participation.
+  expect(message.threadParticipant).toBe(true);
+  expect(message.unreadReplyCount).toBe(0);
   expect(message.editedAt).toBeNull();
   expect(message.deletedAt).toBeNull();
 }
@@ -278,6 +283,8 @@ describe("1:1 DM creation with the first Message", () => {
         thread: EMPTY_THREAD,
         reactions: [],
         reactionsVersion: 0,
+        threadParticipant: true,
+        unreadReplyCount: 0,
         createdAt: message.createdAt,
         editedAt: null,
         deletedAt: null,
@@ -315,13 +322,15 @@ describe("1:1 DM creation with the first Message", () => {
         unreadCount: 0,
         unreadMentionCount: 0,
       });
+      // A newly created DM starts with the creator at the first Message and the
+      // recipient Unread, so Bob's summary reports one unread root Message.
       expect(bobAfter.conversations[1]).toEqual({
         id: conversation.id,
         kind: "dm",
         channel: null,
         dm: { counterpart: publicMember(aliceSession.user) },
         lastActivityAt: message.createdAt,
-        unreadCount: 0,
+        unreadCount: 1,
         unreadMentionCount: 0,
       });
       assertDmSummaryShape(bobAfter.conversations[1]!);
@@ -364,8 +373,9 @@ describe("1:1 DM creation with the first Message", () => {
       ]);
       const bobRead = await listMessages(bob.client, conversation.id);
       expect(bobRead.status).toBe(200);
+      // Bob is the recipient, not the root author, so Alice's root is not his Thread participation.
       expect(bobRead.body).toEqual({
-        messages: [message],
+        messages: [{ ...message, threadParticipant: false }],
         nextCursor: null,
         latestSequence: 1,
       });
@@ -1088,10 +1098,16 @@ describe("DM participant-only access and deactivation", () => {
       const timelineAfter = await listMessages(alice.client, dmId);
       expect(timelineAfter.body.messages).toEqual(timelineBefore.body.messages);
       expect(timelineAfter.body.messages[1]).toEqual(dm.message);
-      expect(timelineAfter.body.messages[0]).toEqual(bobReply.message);
-      expect((await listMessages(bob.client, dmId)).body.messages).toEqual(
-        timelineBefore.body.messages,
-      );
+      // Alice views Bob's root as a non-participant; Bob views it as its root author.
+      expect(timelineAfter.body.messages[0]).toEqual({
+        ...bobReply.message,
+        threadParticipant: false,
+      });
+      const expectedBobView = timelineBefore.body.messages.map((entry) => ({
+        ...entry,
+        threadParticipant: entry.author.id === bobSession.user.id,
+      }));
+      expect((await listMessages(bob.client, dmId)).body.messages).toEqual(expectedBobView);
 
       // A non-participant can start a separate DM with a participant, but never joins the existing pair.
       const carolToAlice = await sendDirectMessage(carol.client, aliceSession.user.id, {
@@ -1106,9 +1122,7 @@ describe("DM participant-only access and deactivation", () => {
         [dmId, carolToAlice.conversation.id].sort(),
       );
       expect(await dmEntries(bob.client)).toHaveLength(1);
-      expect((await listMessages(bob.client, dmId)).body.messages).toEqual(
-        timelineBefore.body.messages,
-      );
+      expect((await listMessages(bob.client, dmId)).body.messages).toEqual(expectedBobView);
       expect(await dmEntries(admin.client)).toEqual([]);
     });
   });
@@ -1144,7 +1158,11 @@ describe("DM participant-only access and deactivation", () => {
       });
       const before = await listMessages(alice.client, dmId);
       expect(before.body.messages.map((entry) => entry.sequence)).toEqual([2, 1]);
-      expect(before.body.messages[0]).toEqual(bobReply.message);
+      // Alice views Bob's root as a non-participant; Bob's own root is not in this list's viewer.
+      expect(before.body.messages[0]).toEqual({
+        ...bobReply.message,
+        threadParticipant: false,
+      });
       expect(before.body.messages[1]).toEqual(dm.message);
 
       // Deactivate Bob: his session and sign-in stop working immediately.

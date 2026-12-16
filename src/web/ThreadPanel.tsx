@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { AuthSessionResponse, Message, ThreadSummary } from "../shared/api";
+import type {
+  AuthSessionResponse,
+  Message,
+  ThreadReadState,
+  ThreadSummary,
+} from "../shared/api";
 import { createClientMessageId } from "../shared/messages";
 import { formatThreadReplyCount, mergeThreadSummaries } from "../shared/threads";
 import { validateMessageComposition } from "../shared/validation";
@@ -10,6 +15,7 @@ import {
   deleteMessage as deleteMessageRequest,
   editMessage as editMessageRequest,
   fetchThread,
+  markThreadRead as markThreadReadRequest,
   removeReaction as removeReactionRequest,
   sendReply,
 } from "./api";
@@ -19,6 +25,7 @@ import { useRealtime } from "./realtime";
 import {
   isNewerSequenceGap,
   mergeFetchedNewestPage,
+  newestSentSequence,
   normalizeEntries,
   patchLocal,
   reconcileMessage,
@@ -29,6 +36,7 @@ import {
   type TimelineEntry,
 } from "./timeline-state";
 import { useAttachmentDrafts } from "./use-attachment-drafts";
+import { useReadMarker } from "./use-read-marker";
 
 export interface ThreadPanelProps {
   conversationId: string;
@@ -53,6 +61,13 @@ export interface ThreadPanelProps {
    * the main timeline updates in place without waiting for a realtime event.
    */
   onRootMessageChanged: (message: Message) => void;
+  /**
+   * Reports the acting Member's authoritative Thread read state (from the
+   * Thread fetch, a read response, or a `read-state.updated` event) so the
+   * main timeline's root unread indicator stays in sync without waiting for the
+   * realtime event.
+   */
+  onThreadReadState?: (state: ThreadReadState) => void;
 }
 
 interface LoadNewestOptions {
@@ -102,6 +117,7 @@ export function ThreadPanel({
   onAccessLost,
   onRootUpdated,
   onRootMessageChanged,
+  onThreadReadState,
 }: ThreadPanelProps): React.JSX.Element {
   const userId = session.user.id;
   const { subscribe, reconnectCount } = useRealtime();
@@ -131,6 +147,13 @@ export function ThreadPanel({
   const seenReconnectCount = useRef(reconnectCount);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const loadNewestPageRef = useRef<(options?: LoadNewestOptions) => Promise<void>>(async () => {});
+  const [knownReadSequence, setKnownReadSequence] = useState<number | null>(null);
+  const onThreadReadStateRef = useRef(onThreadReadState);
+  onThreadReadStateRef.current = onThreadReadState;
+  const onSignedOutRef = useRef(onSignedOut);
+  onSignedOutRef.current = onSignedOut;
+  const onAccessLostRef = useRef(onAccessLost);
+  onAccessLostRef.current = onAccessLost;
 
   const commitEntries = useCallback((next: TimelineEntry[]): void => {
     entriesRef.current = next;
@@ -140,6 +163,22 @@ export function ThreadPanel({
   const commitNextCursor = useCallback((next: string | null): void => {
     nextCursorRef.current = next;
     setNextCursor(next);
+  }, []);
+
+  /**
+   * Applies an authoritative Thread read state: advances the local known read
+   * baseline (so auto-marking never re-submits an older position) and reports
+   * the state to the main timeline's root indicator. For a non-participant the
+   * newest Thread sequence counts as handled so opening a Thread does not spam
+   * no-op reads; a later Reply (or ticket 17 mention participation) raises the
+   * newest sequence again and triggers a real read.
+   */
+  const applyThreadState = useCallback((state: ThreadReadState): void => {
+    const handledSequence = state.participant
+      ? (state.readSequence ?? 0)
+      : state.latestSequence;
+    setKnownReadSequence((previous) => Math.max(previous ?? 0, handledSequence));
+    onThreadReadStateRef.current?.(state);
   }, []);
 
   /**
@@ -344,6 +383,7 @@ export function ThreadPanel({
           return;
         }
         applyRootSnapshot(result.root);
+        applyThreadState(result.threadState);
         observedSequenceRef.current = trackObservedSequence(
           observedSequenceRef.current,
           result.latestSequence,
@@ -396,6 +436,7 @@ export function ThreadPanel({
       rootMessageId,
       userId,
       applyRootSnapshot,
+      applyThreadState,
       commitEntries,
       commitNextCursor,
       onAccessLost,
@@ -415,6 +456,7 @@ export function ThreadPanel({
     setEntries([]);
     nextCursorRef.current = null;
     setNextCursor(null);
+    setKnownReadSequence(null);
     loadingRef.current = true;
     setLoading(true);
     setLoadError(null);
@@ -521,6 +563,16 @@ export function ThreadPanel({
         if (gap && !loadingRef.current) {
           void loadNewestPage({ resync: true });
         }
+        return;
+      }
+      if (event.type === "read-state.updated") {
+        if (event.payload.conversationId !== conversationId) {
+          return;
+        }
+        const state = event.payload.threadReadState;
+        if (state !== null && state.rootMessageId === rootMessageId) {
+          applyThreadState(state);
+        }
       }
     });
   }, [
@@ -530,6 +582,7 @@ export function ThreadPanel({
     userId,
     applyRootSnapshot,
     applyThreadMetadata,
+    applyThreadState,
     commitEntries,
     loadNewestPage,
     onAccessLost,
@@ -664,6 +717,7 @@ export function ThreadPanel({
       const result = await fetchThread(conversationId, rootMessageId, { before: nextCursor });
       // The older page's root carries current Thread metadata; merge by version.
       applyRootSnapshot(result.root);
+      applyThreadState(result.threadState);
       let nextEntries = entriesRef.current;
       for (const reply of result.replies) {
         nextEntries = reconcileMessage(nextEntries, reply, userId);
@@ -695,6 +749,45 @@ export function ThreadPanel({
     event.preventDefault();
     void handleSend();
   }
+
+  // While the Thread panel is open and the page is visible, advance the
+  // participant's Thread read position to the newest loaded Reply (or root).
+  // Opening a Thread thus clears its unread Replies and root indicator; new
+  // Replies while visible are marked read as they arrive. Non-participants'
+  // requests are server-side no-ops.
+  const newestLoadedThreadSequence =
+    root === null ? null : Math.max(root.sequence, newestSentSequence(entries) ?? 0);
+  const advanceThreadRead = useCallback(
+    async (sequence: number): Promise<number | null> => {
+      try {
+        const result = await markThreadReadRequest(conversationId, rootMessageId, { sequence });
+        applyThreadState(result.threadState);
+        return result.threadState.participant
+          ? (result.threadState.readSequence ?? sequence)
+          : sequence;
+      } catch (error) {
+        if (error instanceof ApiRequestError) {
+          if (error.status === 401) {
+            onSignedOutRef.current();
+          } else if (error.status === 403 || error.status === 404) {
+            void onAccessLostRef.current();
+          }
+        }
+        return null;
+      }
+    },
+    [conversationId, rootMessageId, applyThreadState],
+  );
+  const handleThreadReadAdvanced = useCallback((sequence: number): void => {
+    setKnownReadSequence((previous) => Math.max(previous ?? 0, sequence));
+  }, []);
+  useReadMarker({
+    enabled: root !== null,
+    newestSequence: newestLoadedThreadSequence,
+    knownReadSequence,
+    advance: advanceThreadRead,
+    onAdvanced: handleThreadReadAdvanced,
+  });
 
   const replyCount = root?.thread?.replyCount ?? 0;
 

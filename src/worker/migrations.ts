@@ -621,6 +621,196 @@ export const MIGRATIONS: readonly Migration[] = [
       END`,
     ],
   },
+  {
+    version: 10,
+    name: "read_state_and_thread_participants",
+    statements: [
+      // Per-User, per-Conversation read position: the highest Conversation
+      // sequence the Member has marked read. Unread state is always derived
+      // from this position, Message authorship, and Tombstone state; no
+      // mutable unread counters are stored. A missing row means position 0.
+      `CREATE TABLE conversation_read_positions (
+        conversation_id TEXT NOT NULL REFERENCES conversations(id),
+        user_id TEXT NOT NULL REFERENCES users(id),
+        read_sequence INTEGER NOT NULL DEFAULT 0 CHECK (read_sequence >= 0),
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (conversation_id, user_id)
+      )`,
+      `CREATE INDEX conversation_read_positions_user_id_idx ON conversation_read_positions(user_id)`,
+      // Positions are monotonic: an older submission can never move a read
+      // position backward, even if a caller bypasses the application logic.
+      `CREATE TRIGGER conversation_read_positions_monotonic
+      BEFORE UPDATE OF read_sequence ON conversation_read_positions
+      WHEN NEW.read_sequence < OLD.read_sequence
+      BEGIN
+        SELECT RAISE(ABORT, 'conversation read position cannot move backward');
+      END`,
+      // Positions are capped at the Conversation's newest Message sequence.
+      `CREATE TRIGGER conversation_read_positions_capped_insert
+      BEFORE INSERT ON conversation_read_positions
+      WHEN NEW.read_sequence > (
+        SELECT last_sequence FROM conversations WHERE id = NEW.conversation_id
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'conversation read position cannot exceed the newest Message');
+      END`,
+      `CREATE TRIGGER conversation_read_positions_capped_update
+      BEFORE UPDATE OF read_sequence ON conversation_read_positions
+      WHEN NEW.read_sequence > (
+        SELECT last_sequence FROM conversations WHERE id = NEW.conversation_id
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'conversation read position cannot exceed the newest Message');
+      END`,
+
+      // Per-Thread participation and Thread read position. A Participant is a
+      // root author, a Reply author, or (from ticket 17) a Member mentioned in
+      // the Thread; non-participants can read a Thread but have no row, no
+      // unread Reply count, and no indicator. `source` records how the Member
+      // became a participant so ticket 17 can add mention-created participants
+      // initialized immediately before the mentioning Message. `read_sequence`
+      // starts at the root sequence for root authors, at the author's own Reply
+      // sequence for Reply authors, and is advanced only monotonically and
+      // capped at the Thread's newest Message.
+      `CREATE TABLE thread_participants (
+        root_message_id TEXT NOT NULL REFERENCES messages(id),
+        conversation_id TEXT NOT NULL REFERENCES conversations(id),
+        user_id TEXT NOT NULL REFERENCES users(id),
+        source TEXT NOT NULL CHECK (source IN ('root_author', 'reply_author', 'mention')),
+        read_sequence INTEGER NOT NULL CHECK (read_sequence >= 0),
+        joined_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (root_message_id, user_id)
+      )`,
+      `CREATE INDEX thread_participants_user_id_idx ON thread_participants(user_id)`,
+      `CREATE INDEX thread_participants_conversation_idx ON thread_participants(conversation_id, root_message_id)`,
+      // A participant row must target a root Message in the same Conversation
+      // (never a Reply, a Message from another Conversation, or a missing row).
+      `CREATE TRIGGER thread_participants_root_valid
+      BEFORE INSERT ON thread_participants
+      WHEN NOT EXISTS (
+        SELECT 1
+          FROM messages m
+         WHERE m.id = NEW.root_message_id
+           AND m.conversation_id = NEW.conversation_id
+           AND m.root_message_id IS NULL
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'thread_participants.root_message_id must reference a root Message in the same conversation');
+      END`,
+      // Participation identity is fixed at creation; only the read position and
+      // updated timestamp may change as the participant reads the Thread.
+      `CREATE TRIGGER thread_participants_identity_immutable
+      BEFORE UPDATE OF root_message_id, conversation_id, user_id, joined_at ON thread_participants
+      WHEN NEW.root_message_id != OLD.root_message_id
+        OR NEW.conversation_id != OLD.conversation_id
+        OR NEW.user_id != OLD.user_id
+        OR NEW.joined_at != OLD.joined_at
+      BEGIN
+        SELECT RAISE(ABORT, 'thread_participants identity fields are immutable');
+      END`,
+      // Thread read positions never move backward.
+      `CREATE TRIGGER thread_participants_read_sequence_monotonic
+      BEFORE UPDATE OF read_sequence ON thread_participants
+      WHEN NEW.read_sequence < OLD.read_sequence
+      BEGIN
+        SELECT RAISE(ABORT, 'thread read position cannot move backward');
+      END`,
+      // Thread read positions are capped at the Thread's newest Message (the
+      // newest Reply, or the root when there are no Replies; Tombstoned
+      // Replies remain Messages for ordering and capping).
+      `CREATE TRIGGER thread_participants_read_capped_insert
+      BEFORE INSERT ON thread_participants
+      WHEN NEW.read_sequence > (
+        SELECT MAX(m.sequence)
+          FROM messages m
+         WHERE m.conversation_id = NEW.conversation_id
+           AND (m.id = NEW.root_message_id OR m.root_message_id = NEW.root_message_id)
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'thread read position cannot exceed the newest Message in the Thread');
+      END`,
+      `CREATE TRIGGER thread_participants_read_capped_update
+      BEFORE UPDATE OF read_sequence ON thread_participants
+      WHEN NEW.read_sequence > (
+        SELECT MAX(m.sequence)
+          FROM messages m
+         WHERE m.conversation_id = NEW.conversation_id
+           AND (m.id = NEW.root_message_id OR m.root_message_id = NEW.root_message_id)
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'thread read position cannot exceed the newest Message in the Thread');
+      END`,
+
+      // Backfill: existing Channel memberships start at the newest sequence so
+      // prior history is visible but not Unread after upgrading.
+      `INSERT INTO conversation_read_positions (conversation_id, user_id, read_sequence, updated_at)
+      SELECT
+        cm.conversation_id,
+        cm.user_id,
+        c.last_sequence,
+        strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      FROM channel_members cm
+      JOIN conversations c ON c.id = cm.conversation_id`,
+      // Backfill: existing DM participants (both sides of the fixed pair) start
+      // at the newest sequence so pre-feature DM history is not Unread. DMs
+      // created after this migration follow the creator-at-first-Message and
+      // recipient-unread rule instead.
+      `INSERT INTO conversation_read_positions (conversation_id, user_id, read_sequence, updated_at)
+      SELECT
+        p.conversation_id,
+        p.user_id,
+        c.last_sequence,
+        strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      FROM (
+        SELECT conversation_id, user_low_id AS user_id FROM dm_conversations
+        UNION
+        SELECT conversation_id, user_high_id AS user_id FROM dm_conversations
+      ) p
+      JOIN conversations c ON c.id = p.conversation_id`,
+      // Backfill Thread participants: every existing root author starts at the
+      // root sequence (including Tombstoned roots and roots with no Replies).
+      `INSERT INTO thread_participants (
+        root_message_id, conversation_id, user_id, source, read_sequence, joined_at, updated_at
+      )
+      SELECT
+        m.id,
+        m.conversation_id,
+        m.author_id,
+        'root_author',
+        m.sequence,
+        m.created_at,
+        strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      FROM messages m
+      WHERE m.root_message_id IS NULL`,
+      // Backfill Thread participants: every existing Reply author starts at
+      // their earliest own Reply sequence (earlier Replies are not newly
+      // Unread; later Replies are). Root authors are already participants and
+      // keep the earlier root position; a Member who replied multiple times
+      // keeps the first Reply position so replies that arrived between their
+      // own Replies remain Unread.
+      `INSERT INTO thread_participants (
+        root_message_id, conversation_id, user_id, source, read_sequence, joined_at, updated_at
+      )
+      SELECT
+        m.root_message_id,
+        m.conversation_id,
+        m.author_id,
+        'reply_author',
+        MIN(m.sequence),
+        MIN(m.created_at),
+        strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      FROM messages m
+      WHERE m.root_message_id IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1
+            FROM thread_participants tp
+           WHERE tp.root_message_id = m.root_message_id
+             AND tp.user_id = m.author_id
+        )
+      GROUP BY m.root_message_id, m.conversation_id, m.author_id`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
