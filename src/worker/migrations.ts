@@ -295,6 +295,83 @@ export const MIGRATIONS: readonly Migration[] = [
       END`,
     ],
   },
+  {
+    version: 5,
+    name: "messages",
+    statements: [
+      // Root Messages and (from ticket 11) Replies. Every Message belongs to one
+      // Conversation and one author, has a monotonic per-Conversation sequence
+      // assigned inside the Workspace DO transaction, and carries the sender's
+      // client idempotency key. `root_message_id`, `edited_at`, and `deleted_at`
+      // reserve the stable shape for Threads, edits, and Tombstones without
+      // rewriting this migration; they stay null until those tickets land.
+      // Body length uses SQLite's code-point count, matching the shared 10,000
+      // character limit; empty bodies remain representable for Attachment-only
+      // Messages in ticket 13 while ticket 08 enforces non-empty text in the API.
+      `CREATE TABLE messages (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id),
+        author_id TEXT NOT NULL REFERENCES users(id),
+        sequence INTEGER NOT NULL CHECK (sequence >= 1),
+        body TEXT NOT NULL CHECK (length(body) <= 10000),
+        client_message_id TEXT NOT NULL CHECK (length(client_message_id) BETWEEN 1 AND 128),
+        root_message_id TEXT REFERENCES messages(id),
+        created_at TEXT NOT NULL,
+        edited_at TEXT,
+        deleted_at TEXT,
+        UNIQUE (conversation_id, sequence),
+        UNIQUE (author_id, client_message_id),
+        CHECK (root_message_id IS NULL OR root_message_id != id)
+      )`,
+      // Main-timeline pages filter to roots in one Conversation and order by
+      // sequence; the same index serves Thread Reply pages once ticket 11 lands.
+      `CREATE INDEX messages_timeline_idx ON messages(conversation_id, root_message_id, sequence)`,
+      // Conversation identity and ordering fields are immutable. Only content,
+      // edit metadata, and deletion metadata may change in later tickets.
+      `CREATE TRIGGER messages_identity_immutable
+      BEFORE UPDATE OF id, conversation_id, author_id, sequence, client_message_id, root_message_id, created_at ON messages
+      WHEN NEW.id != OLD.id
+        OR NEW.conversation_id != OLD.conversation_id
+        OR NEW.author_id != OLD.author_id
+        OR NEW.sequence != OLD.sequence
+        OR NEW.client_message_id != OLD.client_message_id
+        OR NEW.root_message_id IS NOT OLD.root_message_id
+        OR NEW.created_at != OLD.created_at
+      BEGIN
+        SELECT RAISE(ABORT, 'messages identity fields are immutable');
+      END`,
+      // A Reply must reference an existing root Message in the same Conversation;
+      // this also enforces the single-level Thread rule at the storage layer.
+      `CREATE TRIGGER messages_root_reference_valid
+      BEFORE INSERT ON messages
+      WHEN NEW.root_message_id IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1
+            FROM messages
+           WHERE id = NEW.root_message_id
+             AND conversation_id = NEW.conversation_id
+             AND root_message_id IS NULL
+        )
+      BEGIN
+        SELECT RAISE(ABORT, 'messages.root_message_id must reference a root Message in the same conversation');
+      END`,
+      // Messages are retained indefinitely: edits and deletions change content
+      // and Tombstone metadata in place rather than removing rows.
+      `CREATE TRIGGER messages_no_delete
+      BEFORE DELETE ON messages
+      BEGIN
+        SELECT RAISE(ABORT, 'messages cannot be deleted');
+      END`,
+      // The per-Conversation sequence counter is monotonic; sequence assignment
+      // and Message insertion happen in one Workspace DO transaction.
+      `CREATE TRIGGER conversations_last_sequence_monotonic
+      BEFORE UPDATE OF last_sequence ON conversations
+      WHEN NEW.last_sequence < OLD.last_sequence
+      BEGIN
+        SELECT RAISE(ABORT, 'conversations.last_sequence cannot decrease');
+      END`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

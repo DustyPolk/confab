@@ -2,15 +2,18 @@ import { describe, expect, it } from "vitest";
 
 import {
   CHANNEL_SLUG_MAX_LENGTH,
+  CLIENT_MESSAGE_ID_MAX_LENGTH,
   DISPLAY_NAME_MAX_LENGTH,
   HANDLE_MAX_LENGTH,
   HANDLE_MIN_LENGTH,
+  MESSAGE_BODY_MAX_LENGTH,
   PASSWORD_MAX_LENGTH,
   PASSWORD_MIN_LENGTH,
   WORKSPACE_NAME_MAX_LENGTH,
   normalizeEmail,
   validateAddChannelMemberInput,
   validateChannelSlug,
+  validateClientMessageId,
   validateCreateChannelInput,
   validateCreateInviteInput,
   validateDisplayName,
@@ -19,11 +22,13 @@ import {
   validateInviteAcceptInput,
   validateInviteTokenInput,
   validateMemberUpdateInput,
+  validateMessageBody,
   validatePasswordChangeInput,
   validatePassword,
   validatePasswordResetAcceptInput,
   validateProfileUpdateInput,
   validateResetTokenInput,
+  validateSendMessageInput,
   validateSignInInput,
   validateSetupInput,
   validateWorkspaceName,
@@ -858,6 +863,141 @@ describe("validateAddChannelMemberInput", () => {
     if (!withRole.ok) {
       expect(Object.keys(withRole.fields)).toEqual(["role"]);
       expect(withRole.fields.role).toMatch(/no per-Channel roles/i);
+    }
+  });
+});
+
+describe("message body validation", () => {
+  it("accepts non-empty text and counts the 10,000-character limit in Unicode code points", () => {
+    expect(validateMessageBody("Hello team")).toEqual({ ok: true, value: "Hello team" });
+    // Surrounding spaces and newlines are preserved in canonical source text.
+    expect(validateMessageBody("  line one\nline two  ")).toEqual({
+      ok: true,
+      value: "  line one\nline two  ",
+    });
+    expect(validateMessageBody("x".repeat(MESSAGE_BODY_MAX_LENGTH))).toEqual({
+      ok: true,
+      value: "x".repeat(MESSAGE_BODY_MAX_LENGTH),
+    });
+    // Astral emoji count as one code point each even though they are two UTF-16 units.
+    expect(validateMessageBody("🙂".repeat(MESSAGE_BODY_MAX_LENGTH))).toEqual({
+      ok: true,
+      value: "🙂".repeat(MESSAGE_BODY_MAX_LENGTH),
+    });
+  });
+
+  it("rejects empty, whitespace-only, overlong, and non-string bodies without echoing content", () => {
+    for (const body of ["", "   ", " \n\t ", "\u00a0\u00a0"]) {
+      const result = validateMessageBody(body);
+      expect(result.ok, JSON.stringify(body)).toBe(false);
+      if (!result.ok) {
+        expect(result.message).toMatch(/enter a message/i);
+      }
+    }
+
+    const overlong = "SECRET_MESSAGE_VALUE " + "x".repeat(MESSAGE_BODY_MAX_LENGTH - 20);
+    const tooLong = validateMessageBody(overlong);
+    expect(tooLong.ok).toBe(false);
+    if (!tooLong.ok) {
+      expect(tooLong.message).toMatch(/10,000/);
+      expect(tooLong.message).not.toContain("SECRET_MESSAGE_VALUE");
+    }
+    expect(validateMessageBody("🙂".repeat(MESSAGE_BODY_MAX_LENGTH + 1)).ok).toBe(false);
+    expect(validateMessageBody(42 as unknown as string).ok).toBe(false);
+  });
+});
+
+describe("client message ID validation", () => {
+  it("accepts opaque client-generated keys within the length and character limits", () => {
+    for (const clientMessageId of [
+      "550e8400-e29b-41d4-a716-446655440000",
+      "client:key_1.2-3",
+      "A".repeat(CLIENT_MESSAGE_ID_MAX_LENGTH),
+    ]) {
+      expect(validateClientMessageId(clientMessageId), clientMessageId).toEqual({
+        ok: true,
+        value: clientMessageId,
+      });
+    }
+  });
+
+  it("rejects missing, malformed, whitespace, and overlong keys", () => {
+    for (const clientMessageId of [
+      "",
+      "   ",
+      "has space",
+      "bad/slash",
+      "bad+plus",
+      "line\nbreak",
+      "x".repeat(CLIENT_MESSAGE_ID_MAX_LENGTH + 1),
+      undefined,
+      42,
+    ]) {
+      expect(validateClientMessageId(clientMessageId as unknown as string).ok, String(clientMessageId)).toBe(
+        false,
+      );
+    }
+  });
+});
+
+describe("validateSendMessageInput", () => {
+  it("returns the canonical body and client message ID", () => {
+    expect(
+      validateSendMessageInput({
+        body: "  Hello\nworld  ",
+        clientMessageId: "550e8400-e29b-41d4-a716-446655440000",
+      }),
+    ).toEqual({
+      ok: true,
+      values: {
+        body: "  Hello\nworld  ",
+        clientMessageId: "550e8400-e29b-41d4-a716-446655440000",
+      },
+    });
+  });
+
+  it("reports body and client message ID field errors without echoing submitted values", () => {
+    const result = validateSendMessageInput({
+      body: "SECRET_BODY",
+      clientMessageId: "bad key",
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(Object.keys(result.fields).sort()).toEqual(["clientMessageId"]);
+      expect(result.fields.clientMessageId).toMatch(/only letters, digits/i);
+      expect(JSON.stringify(result.fields)).not.toContain("SECRET_BODY");
+    }
+
+    const missing = validateSendMessageInput({});
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) {
+      expect(Object.keys(missing.fields).sort()).toEqual(["body", "clientMessageId"]);
+      expect(missing.fields.body).toMatch(/enter a message/i);
+      expect(missing.fields.clientMessageId).toMatch(/required/i);
+    }
+  });
+
+  it("rejects standalone whitespace and replies or Attachments that are not supported yet", () => {
+    const whitespace = validateSendMessageInput({
+      body: "  \n ",
+      clientMessageId: "key-1",
+    });
+    expect(whitespace.ok).toBe(false);
+    if (!whitespace.ok) {
+      expect(Object.keys(whitespace.fields)).toEqual(["body"]);
+    }
+
+    const unsupported = validateSendMessageInput({
+      body: "Hello",
+      clientMessageId: "key-1",
+      rootMessageId: "msg_parent",
+      attachmentIds: ["att_1"],
+    });
+    expect(unsupported.ok).toBe(false);
+    if (!unsupported.ok) {
+      expect(Object.keys(unsupported.fields).sort()).toEqual(["attachmentIds", "rootMessageId"]);
+      expect(unsupported.fields.rootMessageId).toMatch(/replies/i);
+      expect(unsupported.fields.attachmentIds).toMatch(/attachments/i);
     }
   });
 });

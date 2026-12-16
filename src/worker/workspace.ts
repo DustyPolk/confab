@@ -83,6 +83,14 @@ import {
   type ListConversationsResult,
 } from "./domain/conversations";
 import {
+  listMessages as listMessagesInTransaction,
+  sendMessage as sendMessageInTransaction,
+  type ListMessagesInput,
+  type ListMessagesResult,
+  type SendMessageInput,
+  type SendMessageResult,
+} from "./domain/messages";
+import {
   listAdminMembers as listAdminMembersInTransaction,
   listDirectoryMembers as listDirectoryMembersInTransaction,
   updateMember as updateMemberInTransaction,
@@ -411,6 +419,24 @@ export class Workspace extends DurableObject<Env> {
   async listConversations(input: ListConversationsInput): Promise<ListConversationsResult> {
     return this.ctx.storage.transactionSync(() =>
       listConversationsInTransaction(this.ctx.storage.sql, input),
+    );
+  }
+
+  /** Lists main-timeline root Messages newest-first for a Conversation member. */
+  async listMessages(input: ListMessagesInput): Promise<ListMessagesResult> {
+    return this.ctx.storage.transactionSync(() =>
+      listMessagesInTransaction(this.ctx.storage.sql, input),
+    );
+  }
+
+  /**
+   * Atomically assigns the next per-Conversation sequence and stores a root
+   * Message, or returns the original Message for an idempotent retry. Message
+   * bodies and client keys are never logged or echoed in errors.
+   */
+  async sendMessage(input: SendMessageInput): Promise<SendMessageResult> {
+    return this.ctx.storage.transactionSync(() =>
+      sendMessageInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
   }
 

@@ -75,7 +75,7 @@ export interface ConversationSummary {
   kind: ConversationKind;
   /** Channel metadata for Channel conversations; null for DMs. */
   channel: ChannelSummary | null;
-  /** Newest Message timestamp; null while the Conversation has no Messages (ticket 08). */
+  /** Newest root Message timestamp; null while the Conversation has no Messages. */
   lastActivityAt: string | null;
   /** Unread root Message count for the acting Member (ticket 15; 0 until then). */
   unreadCount: number;
@@ -86,6 +86,48 @@ export interface ConversationSummary {
 /** Response of GET /api/conversations: the acting Member's sidebar summaries. */
 export interface ConversationListResponse {
   conversations: ConversationSummary[];
+}
+
+/** Email-free author reference attached to a Message. */
+export interface MessageAuthor {
+  id: string;
+  handle: string;
+  displayName: string;
+  avatar: Avatar;
+}
+
+/**
+ * Canonical root Message DTO. `rootMessageId`, `editedAt`, and `deletedAt` are
+ * part of the stable shape for Threads (ticket 11), edits, and Tombstones
+ * (ticket 12); they are null for the root Messages sent in ticket 08. Later
+ * tickets extend this DTO with reply, mention, Reaction, and Attachment data.
+ */
+export interface Message {
+  id: string;
+  conversationId: string;
+  sequence: number;
+  author: MessageAuthor;
+  body: string;
+  clientMessageId: string;
+  rootMessageId: string | null;
+  createdAt: string;
+  editedAt: string | null;
+  deletedAt: string | null;
+}
+
+/**
+ * Response of GET /api/conversations/:conversationId/messages: root Messages
+ * newest-first, with `nextCursor` to pass as `?before=` for the next older page
+ * (null when the oldest Message has been reached).
+ */
+export interface MessageListResponse {
+  messages: Message[];
+  nextCursor: string | null;
+}
+
+/** Response of POST /api/conversations/:conversationId/messages: the canonical Message. */
+export interface SendMessageResponse {
+  message: Message;
 }
 
 export interface Capabilities {

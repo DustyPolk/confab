@@ -19,6 +19,10 @@ export const RESERVED_CHANNEL_SLUG = "general";
 export const PASSWORD_MIN_LENGTH = 12;
 export const PASSWORD_MAX_LENGTH = 256;
 export const EMAIL_MAX_LENGTH = 254;
+export const MESSAGE_BODY_MAX_LENGTH = 10_000;
+export const CLIENT_MESSAGE_ID_MAX_LENGTH = 128;
+/** Client-generated idempotency keys are opaque, URL-safe, and bounded. */
+export const CLIENT_MESSAGE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 
 const EMAIL_LOCAL_PATTERN = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/;
 const EMAIL_DOMAIN_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -796,4 +800,101 @@ export function validatePasswordResetAcceptInput(
     return { ok: true, values: { token, password: password.value } };
   }
   return { ok: false, fields };
+}
+
+/**
+ * Message body: non-empty text of at most 10,000 Unicode code points. Raw
+ * source text is preserved as typed (surrounding spaces and newlines are
+ * meaningful for code and formatting). Empty/whitespace-only Messages are
+ * rejected for now because Attachments do not exist until ticket 13; the
+ * validation seam keeps that rule in one place for that ticket to relax.
+ */
+export function validateMessageBody(raw: unknown): ValidationResult<string> {
+  if (raw === undefined || raw === null) {
+    return invalid("Enter a message.");
+  }
+  if (typeof raw !== "string") {
+    return invalid("Message must be text.");
+  }
+  if (raw.trim().length === 0) {
+    return invalid("Enter a message.");
+  }
+  if (characterLength(raw) > MESSAGE_BODY_MAX_LENGTH) {
+    return invalid(`Message must be ${MESSAGE_BODY_MAX_LENGTH.toLocaleString("en-US")} characters or fewer.`);
+  }
+  return { ok: true, value: raw };
+}
+
+/**
+ * Client-generated idempotency key: required, 1-128 opaque URL-safe
+ * characters. Keys are never trimmed or normalized so retries match exactly.
+ */
+export function validateClientMessageId(raw: unknown): ValidationResult<string> {
+  if (typeof raw !== "string" || raw.length === 0) {
+    return invalid("A client message ID is required.");
+  }
+  if (characterLength(raw) > CLIENT_MESSAGE_ID_MAX_LENGTH) {
+    return invalid(
+      `Client message ID must be ${CLIENT_MESSAGE_ID_MAX_LENGTH} characters or fewer.`,
+    );
+  }
+  if (!CLIENT_MESSAGE_ID_PATTERN.test(raw)) {
+    return invalid(
+      "Client message ID may contain only letters, digits, dots, underscores, colons, and hyphens.",
+    );
+  }
+  return { ok: true, value: raw };
+}
+
+export interface SendMessageFormValues {
+  body: string;
+  clientMessageId: string;
+}
+
+export type SendMessageField =
+  | keyof SendMessageFormValues
+  | "rootMessageId"
+  | "attachmentIds";
+
+export type SendMessageFieldErrors = Partial<Record<SendMessageField, string>>;
+
+export type SendMessageValidationResult =
+  | { ok: true; values: SendMessageFormValues }
+  | { ok: false; fields: SendMessageFieldErrors };
+
+/**
+ * Validates a root Message send: canonical body text plus the sender's
+ * idempotency key. Replies and Attachments are later tickets; supplying their
+ * fields is rejected explicitly rather than silently creating a root or
+ * dropping content. Error messages never echo submitted values.
+ */
+export function validateSendMessageInput(
+  raw: Record<string, unknown> | SendMessageFormValues,
+): SendMessageValidationResult {
+  const record = raw as Record<string, unknown>;
+  const fields: SendMessageFieldErrors = {};
+
+  if (record.rootMessageId !== undefined) {
+    fields.rootMessageId = "Thread replies are not available yet.";
+  }
+  if (record.attachmentIds !== undefined) {
+    fields.attachmentIds = "Attachments are not available yet.";
+  }
+
+  const body = validateMessageBody(record.body);
+  if (!body.ok) {
+    fields.body = body.message;
+  }
+  const clientMessageId = validateClientMessageId(record.clientMessageId);
+  if (!clientMessageId.ok) {
+    fields.clientMessageId = clientMessageId.message;
+  }
+
+  if (!body.ok || !clientMessageId.ok || Object.keys(fields).length > 0) {
+    return { ok: false, fields };
+  }
+  return {
+    ok: true,
+    values: { body: body.value, clientMessageId: clientMessageId.value },
+  };
 }
