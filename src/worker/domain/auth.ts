@@ -45,6 +45,21 @@ export interface AuthenticatedSession {
   sessionId: string;
 }
 
+/**
+ * Whether a User currently holds an active Admin Membership. Used by the
+ * Workspace DO to re-check Admin authority inside Admin-only transactions.
+ */
+export function isActiveAdmin(sql: SqlStorage, userId: string): boolean {
+  const rows = sql
+    .exec<{ role: string; status: string }>(
+      "SELECT role, status FROM memberships WHERE user_id = ?",
+      userId,
+    )
+    .toArray();
+  const row = rows[0];
+  return row !== undefined && row.role === "admin" && row.status === "active";
+}
+
 type IdentityRow = {
   user_id: string;
   email: string;

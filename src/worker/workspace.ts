@@ -34,6 +34,26 @@ import {
   type SetupAttemptResult,
   type SetupStatus,
 } from "./domain/setup";
+import {
+  beginInviteAccept as beginInviteAcceptInTransaction,
+  completeInviteAccept as completeInviteAcceptInTransaction,
+  createInvite as createInviteInTransaction,
+  inspectInvite as inspectInviteInTransaction,
+  listInvites as listInvitesInTransaction,
+  revokeInvite as revokeInviteInTransaction,
+  type BeginInviteAcceptInput,
+  type BeginInviteAcceptResult,
+  type CompleteInviteAcceptInput,
+  type CompleteInviteAcceptResult,
+  type CreateInviteInput,
+  type CreateInviteResult,
+  type InspectInviteInput,
+  type InspectInviteResult,
+  type ListInvitesInput,
+  type ListInvitesResult,
+  type RevokeInviteInput,
+  type RevokeInviteResult,
+} from "./domain/invites";
 import type { Env } from "./env";
 import { LATEST_SCHEMA_VERSION, MIGRATIONS, planMigrations } from "./migrations";
 import { generateSetupToken, hashSetupToken } from "./security/tokens";
@@ -243,6 +263,62 @@ export class Workspace extends DurableObject<Env> {
   ): Promise<CompletePasswordChangeResult> {
     return this.ctx.storage.transactionSync(() =>
       completePasswordChangeInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /**
+   * Atomically re-checks Admin authority and the Admin's throttle, rejects
+   * emails already owned by a User, and stores a new hashed invite.
+   */
+  async createInvite(input: CreateInviteInput): Promise<CreateInviteResult> {
+    return this.ctx.storage.transactionSync(() =>
+      createInviteInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /** Lists invite metadata and derived statuses for an active Admin. */
+  async listInvites(input: ListInvitesInput): Promise<ListInvitesResult> {
+    return this.ctx.storage.transactionSync(() =>
+      listInvitesInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /** Revokes a pending invite for an active Admin. */
+  async revokeInvite(input: RevokeInviteInput): Promise<RevokeInviteResult> {
+    return this.ctx.storage.transactionSync(() =>
+      revokeInviteInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /**
+   * Atomically consumes an inspection throttle attempt and returns bound
+   * invite details only when the token hash matches a valid pending invite.
+   */
+  async inspectInvite(input: InspectInviteInput): Promise<InspectInviteResult> {
+    return this.ctx.storage.transactionSync(() =>
+      inspectInviteInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /**
+   * Atomically consumes an acceptance attempt and checks the pending invite,
+   * bound email, and Handle availability before the Worker spends KDF work.
+   */
+  async beginInviteAccept(input: BeginInviteAcceptInput): Promise<BeginInviteAcceptResult> {
+    return this.ctx.storage.transactionSync(() =>
+      beginInviteAcceptInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /**
+   * Atomically creates the invitee's User, Member Membership, #general
+   * membership, and session, consumes the invite, and clears the throttle.
+   */
+  async completeInviteAccept(
+    input: CompleteInviteAcceptInput,
+  ): Promise<CompleteInviteAcceptResult> {
+    return this.ctx.storage.transactionSync(() =>
+      completeInviteAcceptInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
   }
 

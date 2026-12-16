@@ -337,3 +337,126 @@ export function validatePasswordChangeInput(
   }
   return { ok: false, fields };
 }
+
+export interface CreateInviteFormValues {
+  email: string;
+}
+
+export type CreateInviteFieldErrors = Partial<Record<keyof CreateInviteFormValues, string>>;
+
+export type CreateInviteValidationResult =
+  | { ok: true; values: CreateInviteFormValues }
+  | { ok: false; fields: CreateInviteFieldErrors };
+
+/**
+ * Validates an Admin invite-creation form. The bound email is normalized like
+ * every other account email; error messages never echo the submitted value.
+ */
+export function validateCreateInviteInput(
+  raw: Record<string, unknown> | CreateInviteFormValues,
+): CreateInviteValidationResult {
+  const record = raw as Record<string, unknown>;
+  const email = validateEmail(readStringField(record, "email"));
+  if (!email.ok) {
+    return { ok: false, fields: { email: email.message } };
+  }
+  return { ok: true, values: { email: email.value } };
+}
+
+export interface InviteTokenFormValues {
+  token: string;
+}
+
+export type InviteTokenFieldErrors = Partial<Record<keyof InviteTokenFormValues, string>>;
+
+export type InviteTokenValidationResult =
+  | { ok: true; values: InviteTokenFormValues }
+  | { ok: false; fields: InviteTokenFieldErrors };
+
+/**
+ * Validates a raw invite token submitted in a POST body. Any non-empty token
+ * is accepted here and checked against stored hashes by the server, so
+ * malformed guesses get the same generic failure as unknown tokens.
+ */
+export function validateInviteTokenInput(
+  raw: Record<string, unknown> | InviteTokenFormValues,
+): InviteTokenValidationResult {
+  const record = raw as Record<string, unknown>;
+  const token = readStringField(record, "token").trim();
+  if (token.length === 0) {
+    return { ok: false, fields: { token: "Invite token is required." } };
+  }
+  return { ok: true, values: { token } };
+}
+
+export interface InviteAcceptFormValues {
+  token: string;
+  handle: string;
+  displayName: string;
+  password: string;
+}
+
+export type InviteAcceptField = keyof InviteAcceptFormValues | "email";
+
+export type InviteAcceptFieldErrors = Partial<Record<InviteAcceptField, string>>;
+
+export type InviteAcceptValidationResult =
+  | { ok: true; values: InviteAcceptFormValues }
+  | { ok: false; fields: InviteAcceptFieldErrors };
+
+/**
+ * Validates an invite-acceptance form: the raw token, the chosen Handle,
+ * display name, and password. The email is bound by the invite and is never
+ * accepted from the invitee; submitting one is rejected explicitly rather than
+ * silently ignored. Error messages never echo submitted secrets.
+ */
+export function validateInviteAcceptInput(
+  raw: Record<string, unknown> | InviteAcceptFormValues,
+): InviteAcceptValidationResult {
+  const record = raw as Record<string, unknown>;
+  const fields: InviteAcceptFieldErrors = {};
+
+  if (record.email !== undefined) {
+    fields.email = "Email is set by the invite and cannot be changed.";
+  }
+
+  const token = readStringField(record, "token").trim();
+  if (token.length === 0) {
+    fields.token = "Invite token is required.";
+  }
+
+  const handle = validateHandle(readStringField(record, "handle"));
+  if (!handle.ok) {
+    fields.handle = handle.message;
+  }
+
+  const displayName = validateDisplayName(readStringField(record, "displayName"));
+  if (!displayName.ok) {
+    fields.displayName = displayName.message;
+  }
+
+  const password = validatePassword(readStringField(record, "password"));
+  if (!password.ok) {
+    fields.password = password.message;
+  }
+
+  if (
+    token.length > 0 &&
+    handle.ok &&
+    displayName.ok &&
+    password.ok &&
+    Object.keys(fields).length === 0
+  ) {
+    return {
+      ok: true,
+      values: {
+        token,
+        handle: handle.value,
+        displayName: displayName.value,
+        password: password.value,
+      },
+    };
+  }
+
+  return { ok: false, fields };
+}

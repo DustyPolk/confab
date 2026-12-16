@@ -65,3 +65,43 @@ export interface PasswordChangeBody {
 export interface SetupStatusBody {
   setupRequired: boolean;
 }
+
+export type InviteStatus = "pending" | "used" | "revoked" | "expired";
+
+export interface InviteActorBody {
+  id: string;
+  handle: string;
+  displayName: string;
+}
+
+export interface InviteSummaryBody {
+  id: string;
+  email: string;
+  status: InviteStatus;
+  createdBy: InviteActorBody;
+  createdAt: string;
+  expiresAt: string;
+  usedAt: string | null;
+  usedBy: InviteActorBody | null;
+  revokedAt: string | null;
+}
+
+export interface InviteListBody {
+  invites: InviteSummaryBody[];
+}
+
+export interface CreateInviteBody {
+  invite: InviteSummaryBody;
+  inviteUrl: string;
+}
+
+export interface RevokeInviteBody {
+  invite: InviteSummaryBody;
+}
+
+export interface InviteInspectBody {
+  valid: true;
+  email: string;
+  workspaceName: string;
+  expiresAt: string;
+}

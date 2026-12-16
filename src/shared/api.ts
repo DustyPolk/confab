@@ -9,6 +9,7 @@ export type { Avatar };
 export type Role = "admin" | "member";
 export type MembershipStatus = "active" | "deactivated";
 export type ChannelVisibility = "public" | "private";
+export type InviteStatus = "pending" | "used" | "revoked" | "expired";
 
 export interface PublicUser {
   id: string;
@@ -69,6 +70,53 @@ export interface LogoutResponse {
 
 export interface PasswordChangeResponse {
   passwordChanged: true;
+}
+
+/** Admin-visible actor reference attached to invite metadata. */
+export interface InviteActor {
+  id: string;
+  handle: string;
+  displayName: string;
+}
+
+/**
+ * Invite metadata returned to Admins. Never includes raw invite tokens or
+ * token hashes; the one-time invite URL is only returned by creation.
+ */
+export interface InviteSummary {
+  id: string;
+  email: string;
+  status: InviteStatus;
+  createdBy: InviteActor;
+  createdAt: string;
+  expiresAt: string;
+  usedAt: string | null;
+  usedBy: InviteActor | null;
+  revokedAt: string | null;
+}
+
+/** Response of GET /api/admin/invites. */
+export interface InviteListResponse {
+  invites: InviteSummary[];
+}
+
+/** Response of POST /api/admin/invites; the only response that carries a raw invite token. */
+export interface CreateInviteResponse {
+  invite: InviteSummary;
+  inviteUrl: string;
+}
+
+/** Response of DELETE /api/admin/invites/:inviteId. */
+export interface RevokeInviteResponse {
+  invite: InviteSummary;
+}
+
+/** Response of POST /api/invites/inspect for a valid pending invite. */
+export interface InviteInspectResponse {
+  valid: true;
+  email: string;
+  workspaceName: string;
+  expiresAt: string;
 }
 
 export interface ApiErrorBody {

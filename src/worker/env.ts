@@ -23,6 +23,18 @@ export interface Env {
   PASSWORD_CHANGE_RATE_LIMIT_MAX?: string;
   /** Password-change throttling: window length in seconds (positive integer). */
   PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Invite inspection throttling: maximum attempts per window, per deployment (positive integer). */
+  INVITE_INSPECT_RATE_LIMIT_MAX?: string;
+  /** Invite inspection throttling: window length in seconds (positive integer). */
+  INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Invite acceptance throttling: maximum attempts per window, per deployment (positive integer). */
+  INVITE_ACCEPT_RATE_LIMIT_MAX?: string;
+  /** Invite acceptance throttling: window length in seconds (positive integer). */
+  INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Admin invite mutation throttling: maximum attempts per window, per Admin (positive integer). */
+  ADMIN_INVITE_RATE_LIMIT_MAX?: string;
+  /** Admin invite mutation throttling: window length in seconds (positive integer). */
+  ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS?: string;
   ASSETS?: Fetcher;
 }
 

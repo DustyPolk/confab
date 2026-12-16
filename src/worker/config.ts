@@ -2,6 +2,7 @@
  * Deployment configuration defaults. These are ordinary deployment settings
  * read from the workerd env file, not test-only switches.
  */
+import { INVITE_PATH, inviteLinkFragment } from "../shared/invite-link";
 
 /** Maximum setup attempts allowed per rate-limit window (deployment default). */
 export const DEFAULT_SETUP_RATE_LIMIT_MAX = 10;
@@ -20,6 +21,24 @@ export const DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_MAX = 10;
 
 /** Length of the password-change rate-limit window in seconds (deployment default). */
 export const DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS = 900;
+
+/** Maximum invite-inspection attempts allowed per rate-limit window (deployment default). */
+export const DEFAULT_INVITE_INSPECT_RATE_LIMIT_MAX = 10;
+
+/** Length of the invite-inspection rate-limit window in seconds (deployment default). */
+export const DEFAULT_INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS = 900;
+
+/** Maximum invite-acceptance attempts allowed per rate-limit window (deployment default). */
+export const DEFAULT_INVITE_ACCEPT_RATE_LIMIT_MAX = 10;
+
+/** Length of the invite-acceptance rate-limit window in seconds (deployment default). */
+export const DEFAULT_INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS = 900;
+
+/** Maximum Admin invite mutations allowed per Admin per rate-limit window (deployment default). */
+export const DEFAULT_ADMIN_INVITE_RATE_LIMIT_MAX = 10;
+
+/** Length of the Admin invite rate-limit window in seconds (deployment default). */
+export const DEFAULT_ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS = 900;
 
 export interface RateLimitConfig {
   readonly maxAttempts: number;
@@ -43,6 +62,12 @@ export interface ConfigEnv {
   SIGN_IN_RATE_LIMIT_WINDOW_SECONDS?: string;
   PASSWORD_CHANGE_RATE_LIMIT_MAX?: string;
   PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  INVITE_INSPECT_RATE_LIMIT_MAX?: string;
+  INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS?: string;
+  INVITE_ACCEPT_RATE_LIMIT_MAX?: string;
+  INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS?: string;
+  ADMIN_INVITE_RATE_LIMIT_MAX?: string;
+  ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS?: string;
 }
 
 /**
@@ -78,6 +103,16 @@ export function resolveAppOrigin(env: ConfigEnv): string | null {
 export function resolveSetupUrl(env: ConfigEnv): string | null {
   const origin = resolveAppOrigin(env);
   return origin === null ? null : `${origin}/setup`;
+}
+
+/**
+ * Builds the one-time invite URL from APP_URL, or null when APP_URL is
+ * unusable. The raw invite token is placed in the URL fragment so it never
+ * appears in server access logs or request paths.
+ */
+export function resolveInviteUrl(env: ConfigEnv, rawToken: string): string | null {
+  const origin = resolveAppOrigin(env);
+  return origin === null ? null : `${origin}${INVITE_PATH}${inviteLinkFragment(rawToken)}`;
 }
 
 /**
@@ -171,6 +206,48 @@ export function resolvePasswordChangeRateLimit(env: ConfigEnv): RateLimitConfig 
     windowSeconds: positiveInteger(
       env.PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS,
       DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS,
+    ),
+  };
+}
+
+/** Reads invite-inspection throttling limits from deployment configuration. */
+export function resolveInviteInspectRateLimit(env: ConfigEnv): RateLimitConfig {
+  return {
+    maxAttempts: positiveInteger(
+      env.INVITE_INSPECT_RATE_LIMIT_MAX,
+      DEFAULT_INVITE_INSPECT_RATE_LIMIT_MAX,
+    ),
+    windowSeconds: positiveInteger(
+      env.INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
+      DEFAULT_INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
+    ),
+  };
+}
+
+/** Reads invite-acceptance throttling limits from deployment configuration. */
+export function resolveInviteAcceptRateLimit(env: ConfigEnv): RateLimitConfig {
+  return {
+    maxAttempts: positiveInteger(
+      env.INVITE_ACCEPT_RATE_LIMIT_MAX,
+      DEFAULT_INVITE_ACCEPT_RATE_LIMIT_MAX,
+    ),
+    windowSeconds: positiveInteger(
+      env.INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
+      DEFAULT_INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
+    ),
+  };
+}
+
+/** Reads Admin invite-mutation throttling limits from deployment configuration. */
+export function resolveAdminInviteRateLimit(env: ConfigEnv): RateLimitConfig {
+  return {
+    maxAttempts: positiveInteger(
+      env.ADMIN_INVITE_RATE_LIMIT_MAX,
+      DEFAULT_ADMIN_INVITE_RATE_LIMIT_MAX,
+    ),
+    windowSeconds: positiveInteger(
+      env.ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS,
+      DEFAULT_ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS,
     ),
   };
 }

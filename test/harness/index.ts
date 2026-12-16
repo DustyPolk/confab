@@ -27,6 +27,16 @@ import {
   uniquePassword,
   uniqueWorkspaceName,
 } from "./ids";
+import {
+  acceptInvite,
+  createInvite,
+  extractInviteToken,
+  joinViaInvite,
+  type AcceptInviteInput,
+  type CreateInviteResult,
+  type JoinedMember,
+  type JoinViaInviteOptions,
+} from "./invites";
 import { LogCapture, LogTimeoutError, type WaitForLogOptions } from "./logs";
 import { PROJECT_ROOT } from "./paths";
 import { PollTimeoutError, pollUntil, type PollOptions } from "./poll";
@@ -47,17 +57,21 @@ import {
 } from "./ws";
 
 export {
+  acceptInvite,
   AppStartupError,
   AppWebSocket,
   buildApp,
   completeFirstRunSetup,
   connectWebSocket,
   CookieJar,
+  createInvite,
   ensureBuilt,
+  extractInviteToken,
   HttpClient,
   HttpResponse,
   isBuilt,
   isCookieExpired,
+  joinViaInvite,
   LogCapture,
   LogTimeoutError,
   parseSetCookie,
@@ -79,9 +93,13 @@ export {
 };
 
 export type {
+  AcceptInviteInput,
   AppLogs,
   CompletedSetup,
+  CreateInviteResult,
   HttpClientOptions,
+  JoinedMember,
+  JoinViaInviteOptions,
   LogStreamName,
   ParsedSetCookie,
   PollOptions,

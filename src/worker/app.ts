@@ -1,5 +1,6 @@
 import type { Env } from "./env";
 import { errorResponse } from "./http";
+import { handleAdminInviteItem, handleAdminInvites } from "./routes/admin-invites";
 import {
   handleAuthLogin,
   handleAuthLogout,
@@ -7,6 +8,7 @@ import {
   handleChangePassword,
 } from "./routes/auth";
 import { handleHealth } from "./routes/health";
+import { handleInviteAccept, handleInviteInspect } from "./routes/invites";
 import { handleSetup } from "./routes/setup";
 import { handleStaticAsset } from "./static-assets";
 
@@ -45,6 +47,35 @@ async function handleApi(
 
   if (pathname === "/api/auth/logout") {
     return handleAuthLogout(request, env, ctx);
+  }
+
+  if (pathname === "/api/invites/inspect") {
+    return handleInviteInspect(request, env, ctx);
+  }
+
+  if (pathname === "/api/invites/accept") {
+    return handleInviteAccept(request, env, ctx);
+  }
+
+  if (pathname === "/api/admin/invites") {
+    return handleAdminInvites(request, env, ctx);
+  }
+
+  if (pathname.startsWith("/api/admin/invites/")) {
+    const encodedInviteId = pathname.slice("/api/admin/invites/".length);
+    if (encodedInviteId.length === 0 || encodedInviteId.includes("/")) {
+      return errorResponse(404, "not_found", "Not found");
+    }
+    let inviteId: string;
+    try {
+      inviteId = decodeURIComponent(encodedInviteId);
+    } catch {
+      return errorResponse(404, "not_found", "Not found");
+    }
+    if (inviteId.length === 0 || inviteId.includes("/")) {
+      return errorResponse(404, "not_found", "Not found");
+    }
+    return handleAdminInviteItem(request, env, ctx, inviteId);
   }
 
   return errorResponse(404, "not_found", "Not found");
