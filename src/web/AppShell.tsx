@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { AuthSessionResponse } from "../shared/api";
 import { ApiRequestError, signOut } from "./api";
+import { ProfileDialog } from "./ProfileDialog";
 
 interface AppShellProps {
   session: AuthSessionResponse;
+  onSessionChange: (session: AuthSessionResponse) => void;
   onSignedOut: () => void;
 }
 
@@ -13,11 +15,17 @@ interface AppShellProps {
  * with derived Avatar, and the Channels sidebar containing the fixed #general
  * Channel. Conversation and messaging surfaces arrive in later tickets.
  */
-export function AppShell({ session, onSignedOut }: AppShellProps): React.JSX.Element {
+export function AppShell({
+  session,
+  onSessionChange,
+  onSignedOut,
+}: AppShellProps): React.JSX.Element {
   const { user, membership, workspace, generalChannel } = session;
   const roleLabel = membership.role === "admin" ? "Admin" : "Member";
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const profileButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     document.title = `${workspace.name} · Team Chat`;
@@ -46,6 +54,11 @@ export function AppShell({ session, onSignedOut }: AppShellProps): React.JSX.Ele
     }
   }
 
+  const closeProfile = useCallback((): void => {
+    setProfileOpen(false);
+    profileButtonRef.current?.focus();
+  }, []);
+
   return (
     <div className="shell">
       <header className="shell-header" role="banner">
@@ -65,7 +78,15 @@ export function AppShell({ session, onSignedOut }: AppShellProps): React.JSX.Ele
         </div>
 
         <div className="shell-actions">
-          <div className="user-chip" aria-label={`Signed in as ${user.displayName} (@${user.handle})`}>
+          <button
+            ref={profileButtonRef}
+            type="button"
+            className="user-chip user-chip--button"
+            onClick={() => setProfileOpen(true)}
+            aria-haspopup="dialog"
+            aria-expanded={profileOpen}
+            aria-label={`Open profile for ${user.displayName} (@${user.handle})`}
+          >
             <span
               className="avatar"
               data-testid="avatar-initials"
@@ -79,7 +100,7 @@ export function AppShell({ session, onSignedOut }: AppShellProps): React.JSX.Ele
               <span className="user-chip-handle">@{user.handle}</span>
             </span>
             <span className="role-badge">{roleLabel}</span>
-          </div>
+          </button>
           <button
             className="button button--ghost"
             type="button"
@@ -124,6 +145,15 @@ export function AppShell({ session, onSignedOut }: AppShellProps): React.JSX.Ele
           </div>
         </main>
       </div>
+
+      {profileOpen ? (
+        <ProfileDialog
+          session={session}
+          onSessionChange={onSessionChange}
+          onSignedOut={onSignedOut}
+          onClose={closeProfile}
+        />
+      ) : null}
     </div>
   );
 }

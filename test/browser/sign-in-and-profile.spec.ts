@@ -170,3 +170,164 @@ test("signs in with email and password, keeps the session across reload, and sig
     expect(monitor.consoleErrors, "no console errors during sign-in").toEqual([]);
   });
 });
+
+test("edits display name and password from the profile surface and signs in with the new password", async ({
+  page,
+}) => {
+  await withApp(async (app) => {
+    const email = "browser-profile@example.test";
+    const handle = "browser-profile";
+    const initialName = "Profile Person";
+    const updatedName = "Ada Byron";
+    const oldPassword = uniquePassword("browser-profile-old");
+    const newPassword = uniquePassword("browser-profile-new");
+    const workspaceName = "Profile Workspace";
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName,
+      email,
+      handle,
+      displayName: initialName,
+      password: oldPassword,
+    });
+    expect(setup.response.status).toBe(201);
+
+    // The initial session probe (401), the wrong current password (403), and
+    // the rejected old-password sign-in (401) are expected HTTP errors.
+    const monitor = monitorPage(page, app, [401, 403]);
+
+    await page.goto(`${app.baseUrl}/signin`);
+    await page.getByLabel("Email").fill(email);
+    await page.getByLabel("Password").fill(oldPassword);
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page).toHaveURL(`${app.baseUrl}/`);
+    await expect(page.getByText(initialName)).toBeVisible();
+
+    // Open the profile surface from the shell header.
+    await page.getByRole("button", { name: /open profile/i }).click();
+    const dialog = page.getByRole("dialog", { name: "Your profile" });
+    await expect(dialog).toBeVisible();
+
+    // Handle and email are shown read-only; only display name and passwords are editable.
+    await expect(dialog.getByText(`@${handle}`)).toBeVisible();
+    await expect(dialog.getByText(email)).toBeVisible();
+    await expect(dialog.getByRole("textbox", { name: "Handle" })).toHaveCount(0);
+    await expect(dialog.getByRole("textbox", { name: "Email" })).toHaveCount(0);
+    await expect(dialog.getByRole("textbox", { name: "Display name" })).toBeVisible();
+    await expect(dialog.getByLabel("Current password")).toBeVisible();
+    await expect(dialog.getByLabel("New password")).toBeVisible();
+
+    // Invalid display names show inline errors without changing the shell.
+    const displayNameInput = dialog.getByLabel("Display name");
+    await displayNameInput.fill("");
+    await dialog.getByRole("button", { name: "Save display name" }).click();
+    await expect(dialog.getByText("Display name is required.")).toBeVisible();
+    await displayNameInput.fill("x".repeat(81));
+    await dialog.getByRole("button", { name: "Save display name" }).click();
+    await expect(dialog.getByText(/80 characters or fewer/i)).toBeVisible();
+    await expect(page.getByText(initialName)).toBeVisible();
+    await expect(dialog.getByRole("textbox", { name: "Display name" })).toHaveValue("x".repeat(81));
+
+    // A valid display name updates the shell immediately (and the derived Avatar).
+    await displayNameInput.fill(updatedName);
+    await dialog.getByRole("button", { name: "Save display name" }).click();
+    await expect(dialog.getByText("Display name updated.")).toBeVisible();
+    await expect(page.getByText(updatedName)).toBeVisible();
+    await expect(page.getByTestId("avatar-initials")).toHaveText("AB");
+    await expect(dialog.getByText(`@${handle}`)).toBeVisible();
+    await expect(dialog.getByText(email)).toBeVisible();
+
+    // A wrong current password shows a field error and changes nothing.
+    await dialog.getByLabel("Current password").fill(uniquePassword("wrong-current"));
+    await dialog.getByLabel("New password").fill(newPassword);
+    await dialog.getByRole("button", { name: "Change password" }).click();
+    await expect(dialog.getByText("Current password is incorrect.")).toBeVisible();
+
+    // A short new password is caught before any request.
+    await dialog.getByLabel("Current password").fill(oldPassword);
+    await dialog.getByLabel("New password").fill("short");
+    await dialog.getByRole("button", { name: "Change password" }).click();
+    await expect(dialog.getByText("Password must be at least 12 characters.")).toBeVisible();
+
+    // A valid password change succeeds, clears the fields, and keeps the session.
+    await dialog.getByLabel("New password").fill(newPassword);
+    await dialog.getByRole("button", { name: "Change password" }).click();
+    await expect(dialog.getByText(/password changed/i)).toBeVisible();
+    await expect(dialog.getByLabel("Current password")).toHaveValue("");
+    await expect(dialog.getByLabel("New password")).toHaveValue("");
+
+    // Closing and reloading keeps the updated display name and signed-in session.
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(dialog).toHaveCount(0);
+    await page.reload();
+    await expect(page).toHaveURL(`${app.baseUrl}/`);
+    await expect(page.getByText(updatedName)).toBeVisible();
+    await expect(page.getByTestId("avatar-initials")).toHaveText("AB");
+
+    // Sign out; the old password fails and the new password signs in.
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await expect(page).toHaveURL(`${app.baseUrl}/signin`);
+    await page.getByLabel("Email").fill(email);
+    await page.getByLabel("Password").fill(oldPassword);
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page.getByRole("alert")).toContainText(/email or password is incorrect/i);
+    await expect(page).toHaveURL(`${app.baseUrl}/signin`);
+    await page.getByLabel("Password").fill(newPassword);
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page).toHaveURL(`${app.baseUrl}/`);
+    await expect(page.getByText(updatedName)).toBeVisible();
+    await expect(page.getByText(`@${handle}`)).toBeVisible();
+
+    expect(monitor.externalRequests, "SPA must make no third-party requests").toEqual([]);
+    expect(monitor.failedRequests, "no requests should fail during profile editing").toEqual([]);
+    expect(monitor.consoleErrors, "no console errors during profile editing").toEqual([]);
+  });
+});
+
+test("renders sign-in and the profile surface without horizontal overflow at mobile width", async ({
+  page,
+}) => {
+  await withApp(async (app) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    const email = "mobile-profile@example.test";
+    const password = uniquePassword("mobile-profile");
+    const workspaceName = "Mobile Profile Workspace";
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName,
+      email,
+      handle: "mobile-profile",
+      displayName: "Mobile Person",
+      password,
+    });
+    expect(setup.response.status).toBe(201);
+    const monitor = monitorPage(page, app, [401]);
+    const horizontalOverflow = (): Promise<number> =>
+      page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+
+    await page.goto(`${app.baseUrl}/signin`);
+    await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
+    await expect(page.getByLabel("Email")).toBeVisible();
+    expect(await horizontalOverflow()).toBeLessThanOrEqual(0);
+
+    await page.getByLabel("Email").fill(email);
+    await page.getByLabel("Password").fill(password);
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page).toHaveURL(`${app.baseUrl}/`);
+    await expect(page.getByRole("heading", { level: 1, name: workspaceName })).toBeVisible();
+    await expect(page.getByText("Mobile Person")).toBeVisible();
+    expect(await horizontalOverflow()).toBeLessThanOrEqual(0);
+
+    await page.getByRole("button", { name: /open profile/i }).click();
+    const dialog = page.getByRole("dialog", { name: "Your profile" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("textbox", { name: "Display name" })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Change password" })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Close" })).toBeVisible();
+    expect(await horizontalOverflow()).toBeLessThanOrEqual(0);
+
+    expect(monitor.externalRequests).toEqual([]);
+    expect(monitor.failedRequests).toEqual([]);
+    expect(monitor.consoleErrors).toEqual([]);
+  });
+});

@@ -105,6 +105,10 @@ export function App(): React.JSX.Element {
     navigate(SIGN_IN_PATH, { replace: true });
   }, [navigate]);
 
+  const handleSessionChange = useCallback((session: AuthSessionResponse): void => {
+    setState({ phase: "authenticated", session });
+  }, []);
+
   const recheckSetup = useCallback((): void => {
     setBootAttempt((attempt) => attempt + 1);
   }, []);
@@ -147,5 +151,11 @@ export function App(): React.JSX.Element {
   if (pathname !== HOME_PATH) {
     return <LoadingScreen />;
   }
-  return <AppShell session={state.session} onSignedOut={handleSignedOut} />;
+  return (
+    <AppShell
+      session={state.session}
+      onSessionChange={handleSessionChange}
+      onSignedOut={handleSignedOut}
+    />
+  );
 }
