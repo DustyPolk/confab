@@ -182,6 +182,18 @@ describe("DM send input validation", () => {
         expect(JSON.stringify(result.fields), field).not.toContain("Hello");
       }
     }
+
+    const bodyRecipient = validateSendDirectMessageInput({
+      body: "Hello",
+      clientMessageId: "client-key-1",
+      recipientUserId: "usr_someone_else",
+    });
+    expect(bodyRecipient.ok).toBe(false);
+    if (!bodyRecipient.ok) {
+      expect(Object.keys(bodyRecipient.fields)).toEqual(["recipientUserId"]);
+      expect(bodyRecipient.fields.recipientUserId).toMatch(/route/i);
+      expect(JSON.stringify(bodyRecipient.fields)).not.toContain("usr_someone_else");
+    }
   });
 });
 

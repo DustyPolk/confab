@@ -453,6 +453,18 @@ describe("DM send validation and rejections", () => {
       ]);
       expect(unsupported.bodyText).not.toContain("DM_UNSUPPORTED_SECRET");
 
+      // The recipient is addressed by the route; a body override is rejected explicitly.
+      const bodyRecipient = await postDirectMessage(alice.client, bobId, {
+        body: "DM_BODY_RECIPIENT_SECRET",
+        extraFields: { recipientUserId: aliceSession.user.id },
+      });
+      expect(bodyRecipient.status).toBe(422);
+      expect(Object.keys(bodyRecipient.json<ApiErrorBody>().error.fields ?? {})).toEqual([
+        "recipientUserId",
+      ]);
+      expect(bodyRecipient.json<ApiErrorBody>().error.fields?.recipientUserId).toMatch(/route/i);
+      expect(bodyRecipient.bodyText).not.toContain("DM_BODY_RECIPIENT_SECRET");
+
       // Group-DM request fields are rejected explicitly; the route itself takes one recipient.
       for (const [field, value] of [
         ["recipientUserIds", [bobId, aliceSession.user.id]],
