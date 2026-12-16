@@ -1,0 +1,38 @@
+import { useCallback, useEffect, useState } from "react";
+
+export const HOME_PATH = "/";
+export const SETUP_PATH = "/setup";
+export const SIGN_IN_PATH = "/signin";
+
+export interface AppRouter {
+  pathname: string;
+  navigate: (path: string, options?: { replace?: boolean }) => void;
+}
+
+/** Minimal History API router: no dependency, no server involvement beyond SPA fallback. */
+export function useAppRouter(): AppRouter {
+  const [pathname, setPathname] = useState<string>(() => window.location.pathname);
+
+  useEffect(() => {
+    const onPopState = (): void => {
+      setPathname(window.location.pathname);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+    };
+  }, []);
+
+  const navigate = useCallback((path: string, options?: { replace?: boolean }): void => {
+    if (window.location.pathname !== path) {
+      if (options?.replace === true) {
+        window.history.replaceState(null, "", path);
+      } else {
+        window.history.pushState(null, "", path);
+      }
+    }
+    setPathname(path);
+  }, []);
+
+  return { pathname, navigate };
+}

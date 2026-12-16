@@ -70,10 +70,13 @@ automatically.
 
 | Variable | Required | Consumed by | Meaning |
 | --- | --- | --- | --- |
-| `APP_URL` | yes | workerd app | Public origin used for absolute links (and `Secure` cookies from ticket 04). Must be the exact origin users visit and must match `TEAM_CHAT_DOMAIN`. The request `Host` header is never used to build links. |
+| `APP_URL` | yes | workerd app | Public origin used for absolute links (the first-run setup URL) and for the allowed `Origin` of state-changing requests. Must be the exact origin users visit and must match `TEAM_CHAT_DOMAIN`. The request `Host` header is never used to build links or authorize requests. |
 | `TEAM_CHAT_DOMAIN` | yes | Caddy site address | Public DNS name for automatic HTTPS. For local HTTPS testing use `localhost` (Caddy internal CA); for plain HTTP use `http://localhost`. |
 | `TEAM_CHAT_ACME_EMAIL` | yes | Caddy global `email` | ACME account email. Use a real operations mailbox in production; any syntactically valid address is accepted for local testing. |
-| `ENVIRONMENT` | yes | workerd app | `production` in production. |
+| `ENVIRONMENT` | yes | workerd app | `production` in production; marks session cookies `Secure` by default. |
+| `SESSION_COOKIE_SECURE` | no | derived | Optional `true`/`false` override for the session cookie `Secure` attribute. Defaults to `Secure` when `ENVIRONMENT=production` or `APP_URL` is `https://`; set `false` only for local HTTP production-like runs. |
+| `SETUP_RATE_LIMIT_MAX` | no | `10` | Optional first-run setup throttling: attempts allowed per window (positive integer). |
+| `SETUP_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional first-run setup throttling window length in seconds (positive integer). |
 
 Compose-level variables (set in the shell or `.env`, not inside `env/production.env`):
 
@@ -87,6 +90,16 @@ The bind-mounted `env/production.env` and `docker/Caddyfile` must be readable by
 (mode `0644` is sufficient; workerd runs as UID/GID `65532` and Caddy runs root with all
 capabilities dropped except `NET_BIND_SERVICE`). A `permission denied` startup error means the file
 mode is too restrictive.
+
+### First-run setup in production
+
+On a fresh `/data` volume, workerd logs a `first-run setup required` JSON event to stdout with
+`setupUrl` (built from `APP_URL`) and the one-time `setupToken`; the token hash is stored in SQLite
+and the raw token is logged only while setup is still required. Open `APP_URL/setup`, paste the
+token, and create the Workspace and first Admin there. Restarting workerd before setup completes
+rotates the token and invalidates the previous one; once the Workspace exists, setup closes and no
+token is logged. Complete setup before exposing a fresh deployment publicly, and prefer reading the
+token from the host's `docker compose logs workerd` output rather than sharing logs.
 
 ## TLS requirements
 
@@ -198,8 +211,8 @@ Safe logging is enforced by construction, not only by convention:
   content. Paths are reduced to a bounded pathname; query strings and fragments are dropped; error
   messages never reach the log. Passwords, session tokens, invite/reset token bodies, and Message
   bodies therefore cannot be logged by application request/error logging.
-- The sole intentional secret exception, landing with ticket 03, is the first-run setup URL and
-  token printed to startup logs while setup is still required.
+- The sole intentional secret exception is the first-run setup URL and token printed to startup
+  logs while setup is still required; once setup completes it is never logged again.
 - Invite and password-reset tokens are carried in the URL **fragment** and sent only in POST bodies,
   never in query strings or paths, so they do not appear in Caddy access-log URIs.
 - Caddy's log filters delete `request>headers` and `resp_headers` from both access and runtime
@@ -222,8 +235,8 @@ you need to distinguish container stdout from stderr.
   health-checked requests until recovery. Take a quiesced backup first; the ticket 18 backup script,
   restore procedure, 7 nightly/4 weekly retention, and upgrade rollback steps build on this stack
   (`team-chat_data`, graceful SIGTERM with 30s grace, `caddy-data` as reissuable).
-- The setup token, when ticket 03 lands, rotates on restart until the first Admin completes setup;
-  complete first-run setup before exposing a fresh deployment publicly.
+- The setup token rotates on restart until the first Admin completes setup; complete first-run
+  setup before exposing a fresh deployment publicly.
 
 ## Verification
 
@@ -300,8 +313,9 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 
 ## Deferred to later tickets
 
-- Ticket 03+: first-run setup token logging, authentication, sessions, Channels, Messages, DMs,
-  Attachments, and realtime features.
+- Ticket 04+: sign-in, logout, and profile; invitations; Admin member management; Channels beyond
+  `#general`; Messages, Threads, DMs, Reactions, Mentions, read state, Attachments, and realtime
+  features.
 - Ticket 10: live WebSocket upgrade and event delivery verification through Caddy.
 - Ticket 13: end-to-end 25 MB Attachment upload/download through Caddy (body limit and streaming
   configured here).

@@ -1,134 +1,146 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
-import { fetchHealth, type HealthChecks, type HealthResponse } from "./health";
+import { fetchSession, fetchSetupStatus } from "./api";
+import { AppShell } from "./AppShell";
+import { HOME_PATH, SETUP_PATH, SIGN_IN_PATH, useAppRouter } from "./router";
+import { SetupPage } from "./SetupPage";
+import { SignInPage } from "./SignInPage";
+import type { AuthSessionResponse } from "../shared/api";
 
-type LoadState =
+type AppState =
   | { phase: "loading" }
-  | { phase: "ready"; health: HealthResponse }
-  | { phase: "error"; message: string };
+  | { phase: "error"; message: string }
+  | { phase: "setup" }
+  | { phase: "unauthenticated" }
+  | { phase: "authenticated"; session: AuthSessionResponse };
 
-const CHECK_LABELS: ReadonlyArray<{ key: keyof HealthChecks; label: string }> = [
-  { key: "worker", label: "Worker" },
-  { key: "workspace", label: "Workspace" },
-  { key: "storage", label: "Storage" },
-];
+function LoadingScreen(): React.JSX.Element {
+  return (
+    <div className="auth-layout">
+      <main className="auth-card auth-card--narrow">
+        <p className="eyebrow">Team Chat</p>
+        <h1>Loading…</h1>
+        <p className="auth-intro" role="status">
+          Checking the deployment state.
+        </p>
+      </main>
+    </div>
+  );
+}
 
-function ServiceStatus(): React.JSX.Element {
-  const [state, setState] = useState<LoadState>({ phase: "loading" });
-  const [attempt, setAttempt] = useState(0);
+function ErrorScreen({ message, onRetry }: { message: string; onRetry: () => void }): React.JSX.Element {
+  return (
+    <div className="auth-layout">
+      <main className="auth-card auth-card--narrow">
+        <p className="eyebrow">Team Chat</p>
+        <h1>Team Chat is unavailable</h1>
+        <div className="alert alert--error" role="alert">
+          {message}
+        </div>
+        <button className="button button--primary" type="button" onClick={onRetry}>
+          Try again
+        </button>
+      </main>
+    </div>
+  );
+}
+
+/**
+ * Top-level SPA flow: resolves setup state, then the session, and routes to
+ * setup, the authenticated shell, or the sign-in placeholder. No protected
+ * screen renders without an active session.
+ */
+export function App(): React.JSX.Element {
+  const { pathname, navigate } = useAppRouter();
+  const [state, setState] = useState<AppState>({ phase: "loading" });
+  const [bootAttempt, setBootAttempt] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
     setState({ phase: "loading" });
 
-    fetchHealth(controller.signal)
-      .then((health) => {
-        if (!controller.signal.aborted) {
-          setState({ phase: "ready", health });
+    async function boot(): Promise<void> {
+      try {
+        const status = await fetchSetupStatus(controller.signal);
+        if (controller.signal.aborted) {
+          return;
         }
-      })
-      .catch((error: unknown) => {
+        if (status.setupRequired) {
+          setState({ phase: "setup" });
+          return;
+        }
+        const session = await fetchSession(controller.signal);
+        if (controller.signal.aborted) {
+          return;
+        }
+        setState(session === null ? { phase: "unauthenticated" } : { phase: "authenticated", session });
+      } catch (error) {
         if (controller.signal.aborted) {
           return;
         }
         setState({
           phase: "error",
-          message: error instanceof Error ? error.message : "The health check failed.",
+          message:
+            error instanceof Error ? error.message : "Could not load Team Chat. Please try again.",
         });
-      });
+      }
+    }
 
+    void boot();
     return () => {
       controller.abort();
     };
-  }, [attempt]);
+  }, [bootAttempt]);
 
-  const statusText =
-    state.phase === "loading"
-      ? "Checking service status…"
-      : state.phase === "ready"
-        ? "All systems operational"
-        : "Service unavailable";
-
-  return (
-    <section className="card status-card" aria-labelledby="status-heading">
-      <div className="card-heading">
-        <h2 id="status-heading">Service status</h2>
-        <span className={`status-pill status-pill--${state.phase}`}>
-          <span className="status-dot" aria-hidden="true" />
-          {state.phase === "loading" ? "Checking" : state.phase === "ready" ? "Online" : "Offline"}
-        </span>
-      </div>
-
-      <p className="status-text" role="status" aria-live="polite" data-testid="health-status">
-        {statusText}
-      </p>
-
-      {state.phase === "ready" ? (
-        <ul className="checks" aria-label="Service checks" data-testid="health-checks">
-          {CHECK_LABELS.map(({ key, label }) => {
-            const status = state.health.checks[key];
-            return (
-              <li className="check" key={key}>
-                <span className="check-label">{label}</span>
-                <span className={`check-value check-value--${status}`}>
-                  {status === "ok" ? "Operational" : "Unavailable"}
-                </span>
-              </li>
-            );
-          })}
-        </ul>
-      ) : null}
-
-      {state.phase === "error" ? (
-        <div className="status-error">
-          <p className="error-detail">{state.message}</p>
-          <button className="button" type="button" onClick={() => setAttempt((value) => value + 1)}>
-            Try again
-          </button>
-        </div>
-      ) : null}
-    </section>
+  const revealSetup = useCallback(
+    (session: AuthSessionResponse): void => {
+      setState({ phase: "authenticated", session });
+      navigate(HOME_PATH, { replace: true });
+    },
+    [navigate],
   );
-}
 
-export function App(): React.JSX.Element {
-  return (
-    <div className="app-shell">
-      <header className="app-header">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 32 32" role="presentation" focusable="false">
-              <path
-                d="M6 8.5A3.5 3.5 0 0 1 9.5 5h13A3.5 3.5 0 0 1 26 8.5v9a3.5 3.5 0 0 1-3.5 3.5H15l-6.2 4.7a.75.75 0 0 1-1.2-.6V21.2A3.5 3.5 0 0 1 6 17.5v-9Z"
-                fill="currentColor"
-              />
-            </svg>
-          </span>
-          <div className="brand-copy">
-            <h1>Team Chat</h1>
-            <p className="tagline">Self-hosted team chat for your team.</p>
-          </div>
-        </div>
-      </header>
+  const recheckSetup = useCallback((): void => {
+    setBootAttempt((attempt) => attempt + 1);
+  }, []);
 
-      <main className="app-main">
-        <ServiceStatus />
+  const retry = useCallback((): void => {
+    setBootAttempt((attempt) => attempt + 1);
+  }, []);
 
-        <section className="card about-card" aria-labelledby="about-heading">
-          <h2 id="about-heading">Walkthrough</h2>
-          <p>
-            This deployment is running its walking skeleton: workerd serves this single-page app and the
-            API, and the Workspace Durable Object owns workspace state in SQLite.
-          </p>
-          <p className="muted">
-            First-run setup, sign-in, Channels, and Messages arrive in the next milestones.
-          </p>
-        </section>
-      </main>
+  // Non-membership routing: an unconfigured deployment shows setup, a
+  // configured deployment without a session shows sign-in, and an
+  // authenticated session is taken to the application shell.
+  useEffect(() => {
+    if (state.phase === "setup") {
+      if (pathname !== SETUP_PATH) {
+        navigate(SETUP_PATH, { replace: true });
+      }
+    } else if (state.phase === "unauthenticated") {
+      if (pathname !== SIGN_IN_PATH) {
+        navigate(SIGN_IN_PATH, { replace: true });
+      }
+    } else if (state.phase === "authenticated") {
+      if (pathname !== HOME_PATH) {
+        navigate(HOME_PATH, { replace: true });
+      }
+    }
+  }, [state.phase, pathname, navigate]);
 
-      <footer className="app-footer">
-        <p>Team Chat · Self-hosted on workerd</p>
-      </footer>
-    </div>
-  );
+  if (state.phase === "loading") {
+    return <LoadingScreen />;
+  }
+  if (state.phase === "error") {
+    return <ErrorScreen message={state.message} onRetry={retry} />;
+  }
+  if (state.phase === "setup") {
+    return <SetupPage onAuthenticated={revealSetup} onSetupClosed={recheckSetup} />;
+  }
+  if (state.phase === "unauthenticated") {
+    return <SignInPage />;
+  }
+  if (pathname !== HOME_PATH) {
+    return <LoadingScreen />;
+  }
+  return <AppShell session={state.session} />;
 }

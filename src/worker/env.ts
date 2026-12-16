@@ -5,8 +5,16 @@
  * SPA in development.
  */
 export interface Env {
+  /** Public application URL; sole source of absolute links and the allowed Origin. */
   APP_URL?: string;
+  /** Deployment environment name; "production" enables Secure session cookies. */
   ENVIRONMENT?: string;
+  /** Optional explicit override for the session cookie Secure attribute ("true" | "false"). */
+  SESSION_COOKIE_SECURE?: string;
+  /** Setup throttling: maximum attempts per window (positive integer). */
+  SETUP_RATE_LIMIT_MAX?: string;
+  /** Setup throttling: window length in seconds (positive integer). */
+  SETUP_RATE_LIMIT_WINDOW_SECONDS?: string;
   ASSETS?: Fetcher;
 }
 

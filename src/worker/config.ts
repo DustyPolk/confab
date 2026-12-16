@@ -1,0 +1,132 @@
+/**
+ * Deployment configuration defaults. These are ordinary deployment settings
+ * read from the workerd env file, not test-only switches.
+ */
+
+/** Maximum setup attempts allowed per rate-limit window (deployment default). */
+export const DEFAULT_SETUP_RATE_LIMIT_MAX = 10;
+
+/** Length of the setup rate-limit window in seconds (deployment default). */
+export const DEFAULT_SETUP_RATE_LIMIT_WINDOW_SECONDS = 900;
+
+export interface SetupRateLimitConfig {
+  readonly maxAttempts: number;
+  readonly windowSeconds: number;
+}
+
+/**
+ * Deployment configuration fields this module reads. Kept structural so the
+ * pure config helpers do not depend on Workers runtime globals.
+ */
+export interface ConfigEnv {
+  APP_URL?: string;
+  ENVIRONMENT?: string;
+  SESSION_COOKIE_SECURE?: string;
+  SETUP_RATE_LIMIT_MAX?: string;
+  SETUP_RATE_LIMIT_WINDOW_SECONDS?: string;
+}
+
+/**
+ * Resolves the configured public application origin from APP_URL. The request
+ * Host header is never used for links, origin checks, or Workspace selection.
+ * Returns null when APP_URL is missing or not a plain http(s) origin.
+ */
+export function resolveAppOrigin(env: ConfigEnv): string | null {
+  const raw = env.APP_URL;
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    return null;
+  }
+  if (url.username !== "" || url.password !== "") {
+    return null;
+  }
+  return url.origin;
+}
+
+/** Builds the first-run setup URL from APP_URL, or null when APP_URL is unusable. */
+export function resolveSetupUrl(env: ConfigEnv): string | null {
+  const origin = resolveAppOrigin(env);
+  return origin === null ? null : `${origin}/setup`;
+}
+
+/**
+ * Same-origin check for state-changing requests: the Origin header must
+ * serialize exactly the configured APP_URL origin. Missing, opaque ("null"),
+ * malformed, or cross-origin values are rejected.
+ */
+export function isOriginAllowed(originHeader: string | null, env: ConfigEnv): boolean {
+  const allowed = resolveAppOrigin(env);
+  if (allowed === null || originHeader === null) {
+    return false;
+  }
+  let origin: URL;
+  try {
+    origin = new URL(originHeader);
+  } catch {
+    return false;
+  }
+  if (origin.username !== "" || origin.password !== "") {
+    return false;
+  }
+  if (origin.pathname !== "/" || origin.search !== "" || origin.hash !== "") {
+    return false;
+  }
+  return origin.origin === allowed;
+}
+
+/**
+ * Whether the session cookie carries the Secure attribute. Production and
+ * HTTPS APP_URLs default to Secure; SESSION_COOKIE_SECURE=true|false overrides
+ * this explicitly for local HTTPS-less production-like setups and tests.
+ */
+export function resolveCookieSecure(env: ConfigEnv): boolean {
+  const override = env.SESSION_COOKIE_SECURE?.trim().toLowerCase();
+  if (override === "true") {
+    return true;
+  }
+  if (override === "false") {
+    return false;
+  }
+  if (env.ENVIRONMENT?.trim().toLowerCase() === "production") {
+    return true;
+  }
+  return resolveAppOrigin(env)?.startsWith("https://") ?? false;
+}
+
+function positiveInteger(raw: string | undefined, fallback: number): number {
+  if (typeof raw !== "string") {
+    return fallback;
+  }
+  const trimmed = raw.trim();
+  if (!/^[0-9]+$/.test(trimmed)) {
+    return fallback;
+  }
+  const value = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(value) || value < 1) {
+    return fallback;
+  }
+  return value;
+}
+
+/** Reads setup throttling limits from deployment configuration. */
+export function resolveSetupRateLimit(env: ConfigEnv): SetupRateLimitConfig {
+  return {
+    maxAttempts: positiveInteger(env.SETUP_RATE_LIMIT_MAX, DEFAULT_SETUP_RATE_LIMIT_MAX),
+    windowSeconds: positiveInteger(
+      env.SETUP_RATE_LIMIT_WINDOW_SECONDS,
+      DEFAULT_SETUP_RATE_LIMIT_WINDOW_SECONDS,
+    ),
+  };
+}
