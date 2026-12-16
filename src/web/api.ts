@@ -16,12 +16,14 @@ import type {
   LogoutResponse,
   MemberDirectoryResponse,
   MembershipStatus,
+  MessageListResponse,
   PasswordChangeResponse,
   PasswordResetAcceptResponse,
   PasswordResetInspectResponse,
   RemoveChannelMemberResponse,
   RevokeInviteResponse,
   Role,
+  SendMessageResponse,
   SetupStatusResponse,
   UpdateMemberResponse,
   UpdateWorkspaceResponse,
@@ -283,6 +285,45 @@ export function removeChannelMember(
 /** GET /api/conversations — sidebar summaries for the acting Member. */
 export function fetchConversations(signal?: AbortSignal): Promise<ConversationListResponse> {
   return requestJson<ConversationListResponse>("/api/conversations", { method: "GET", signal });
+}
+
+/**
+ * GET /api/conversations/:conversationId/messages — main-timeline root
+ * Messages newest-first. Pass `before` (the previous `nextCursor`) to load an
+ * older page.
+ */
+export function fetchMessages(
+  conversationId: string,
+  options: { before?: string | null; signal?: AbortSignal } = {},
+): Promise<MessageListResponse> {
+  const query = new URLSearchParams();
+  if (options.before !== undefined && options.before !== null) {
+    query.set("before", options.before);
+  }
+  const queryString = query.toString();
+  const suffix = queryString.length > 0 ? `?${queryString}` : "";
+  return requestJson<MessageListResponse>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/messages${suffix}`,
+    { method: "GET", signal: options.signal },
+  );
+}
+
+/**
+ * POST /api/conversations/:conversationId/messages — sends a root Message
+ * with the caller's idempotency key. Retries of the same send must reuse the
+ * same `clientMessageId`; the server returns the canonical Message.
+ */
+export function sendMessage(
+  conversationId: string,
+  input: { body: string; clientMessageId: string },
+): Promise<SendMessageResponse> {
+  return requestJson<SendMessageResponse>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/messages`,
+    {
+      method: "POST",
+      body: JSON.stringify({ body: input.body, clientMessageId: input.clientMessageId }),
+    },
+  );
 }
 
 /** GET /api/admin/members — Admin member list with emails, roles, status, and reset metadata. */

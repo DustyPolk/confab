@@ -5,7 +5,7 @@ A self-hosted, single-Workspace, Slack-style team chat for a small team, built o
 React + Vite single-page app. There is no Postgres, MinIO, S3, SMTP, or external CDN; the whole
 application is one Worker, one Durable Object, and static assets served by workerd.
 
-> **Current state: tickets 01–07.** The containerized development stack, pinned workerd runtime with
+> **Current state: tickets 01–08.** The containerized development stack, pinned workerd runtime with
 > the Workspace Durable Object and versioned schema migrations, `/api/health`, built SPA serving with
 > fallback, black-box test harness, multi-stage production image, hardened production Compose stack
 > with Caddy TLS ingress, and safe JSON application logging come from tickets 01–02. Ticket 03 adds
@@ -31,10 +31,15 @@ application is one Worker, one Durable Object, and static assets served by worke
 > through the reusable MemberPicker, private Channel hiding and not-found responses for non-members
 > (including Admins), fixed `#general` membership, `GET /api/conversations` sidebar summaries, the
 > `/channels` directory and `/channels/:slug` Channel views, and sidebar navigation that updates
-> after create, join, leave, and removal. Messages, Threads, DMs, Attachments, read state, Mentions,
-> and realtime WebSockets arrive in later tickets: `/ws` returns a structured `501 not_implemented`
-> JSON response, the Channel timeline is an intentional empty-message placeholder, and the shell has
-> no composer yet.
+> after create, join, leave, and removal. Ticket 08 adds Channel messaging: migration 5 (`messages`
+> with per-Conversation sequences, idempotency keys, and future-proof Thread/edit/delete columns),
+> `GET`/`POST /api/conversations/:conversationId/messages` with newest-first sequence-cursor
+> pagination, idempotent retries, conflict detection, 10,000-code-point validation, and the full
+> Channel access boundary, `lastActivityAt` in Conversation summaries, and the Channel timeline and
+> composer with optimistic pending/sent/failed states, same-key Retry, older-Message pagination,
+> and sidebar last-activity updates. Threads, DMs, edits/deletes, Reactions, Attachments, read
+> state, Mentions, and realtime WebSockets arrive in later tickets: `/ws` still returns a structured
+> `501 not_implemented` JSON response, and the timeline has no live push yet.
 
 ## Pinned toolchain
 
@@ -150,7 +155,12 @@ bodies are `413`. Channel operations add `404 channel_not_found` (unknown Channe
 Channel to a non-member), `403 channel_member_required` (a public Channel the caller has not
 joined), `403 general_channel_fixed` (`#general` membership is automatic), `409 slug_taken`
 (duplicate Channel slug), and `409 member_not_active` (adding a deactivated Member to a Channel);
-unknown Member targets remain `404 member_not_found`. No CORS headers are ever sent.
+unknown Member targets remain `404 member_not_found`. Message operations reuse the same Channel
+access outcomes (`403 channel_member_required` for a public Channel non-member; byte-identical
+`404 channel_not_found` for unknown and private non-member resources) and add
+`409 client_message_id_conflict` (reusing an idempotency key for a different target or content);
+Message bodies over 10,000 code points and empty text are `422 validation_failed`. No CORS headers
+are ever sent.
 
 | Method and path | Access | Behavior |
 | --- | --- | --- |
@@ -179,7 +189,9 @@ unknown Member targets remain `404 member_not_found`. No CORS headers are ever s
 | `GET /api/channels/:channelId/members` | Channel member | Lists the Channel's active Members as `{ "members": [{ "id", "handle", "displayName", "avatar" }] }` (never emails). Non-members of a public Channel get `403 channel_member_required`; non-members of a private Channel get `404 channel_not_found`. |
 | `POST /api/channels/:channelId/members` | Channel member | Requires a same-origin `Origin`; accepts `{ "userId" }` for an active Member, is idempotent, refuses `#general`, and returns `{ "member": { … } }`. Deactivated targets are `409 member_not_active`; unknown targets are `404 member_not_found`. |
 | `DELETE /api/channels/:channelId/members/:userId` | Channel member | Requires a same-origin `Origin`; removes a Member (including self) immediately and idempotently, refuses `#general`, and returns `{ "removed": boolean }`. Unknown target Users are `404 member_not_found`. |
-| `GET /api/conversations` | Active session | Returns sidebar summaries for joined Channels (including `#general` and joined private Channels): `{ "conversations": [{ "id", "kind", "channel", "lastActivityAt", "unreadCount", "unreadMentionCount" }] }`. |
+| `GET /api/conversations/:conversationId/messages` | Conversation member | Returns main-timeline root Messages newest-first by sequence cursor: `{ "messages": [Message], "nextCursor": "<sequence>" | null }`. `limit` defaults to 50 and is capped at 100; `before=<nextCursor>` pages older Messages. Each Message includes author (`id`, `handle`, `displayName`, derived `avatar`), `body`, `sequence`, `clientMessageId`, `rootMessageId`, `editedAt`, and `deletedAt`. Never includes emails; no Admin override. |
+| `POST /api/conversations/:conversationId/messages` | Conversation member | Requires a same-origin `Origin`; accepts `{ "body", "clientMessageId" }`; validates non-empty text up to 10,000 Unicode code points and a 1–128 character idempotency key; assigns the next per-Conversation sequence in one Workspace DO transaction and returns `201 { "message": Message }`. A matching retry returns the original Message with `200` without consuming a sequence; reusing a key for a different Conversation/body returns `409 client_message_id_conflict`; replies and Attachments are rejected until their tickets. |
+| `GET /api/conversations` | Active session | Returns sidebar summaries for joined Channels (including `#general` and joined private Channels): `{ "conversations": [{ "id", "kind", "channel", "lastActivityAt", "unreadCount", "unreadMentionCount" }] }`, `#general` first then slugs A–Z. `lastActivityAt` is the newest root Message timestamp (or `null`); unread counts remain `0` until tickets 15/17. |
 | `POST /api/password-resets/inspect` | Public | Requires a same-origin `Origin` and is throttled per deployment; accepts `token` only in the JSON body and returns `{ "valid": true, "email", "workspaceName", "expiresAt" }` for a valid pending link, or the generic `404 password_reset_unavailable` for every other state. |
 | `POST /api/password-resets/accept` | Public | Requires a same-origin `Origin` and is throttled per deployment; accepts `token` and `password` in the body (rejecting `email`, `handle`, or `displayName`), validates the password policy, installs a new salted hash, consumes the link, revokes every session for the User, and returns `{ "passwordReset": true }`. Starts no session; a stale cookie belonging to the reset User is cleared. |
 | `GET /api/health` | Public | Lightweight liveness check of Worker, Workspace DO, and SQLite storage; no sensitive details. |
@@ -380,8 +392,9 @@ is no rename, archive, delete, topic, description, owner, or Channel-role contro
 fixed, public, automatically shared by every active Member, and cannot be joined or left through
 membership actions. Migration 2 already provided `conversations`, `channels` (unique `general`
 singleton, immutable and no-delete triggers), and `channel_members` (with a trigger blocking deletion
-of `#general` membership), so ticket 07 adds **no schema migration**; the next migration number is
-5. Channel Message content, read positions, and DMs arrive in tickets 08, 15, and 09.
+of `#general` membership), so ticket 07 adds **no schema migration**; ticket 08 supplies migration
+5 for Channel Messages (see [Channel Messages](#channel-messages)); read positions and DMs arrive
+in tickets 15 and 09.
 
 - **Public directory:** `GET /api/channels` is available to any active Member and returns
   `{ "channels": [{ "id", "slug", "visibility", "isGeneral", "joined" }] }`, ordered `#general`
@@ -407,8 +420,9 @@ of `#general` membership), so ticket 07 adds **no schema migration**; the next m
   the caller's membership and returns the summary with `joined: false`; leaving is idempotent for
   public Channels (a caller who never joined or already left receives the same 200 response with no
   write), while non-members of a private Channel receive `404 channel_not_found`. Leaving removes
-  access immediately and never deletes Messages (Messages arrive in ticket 08). `#general` join and
-  leave always return `403 general_channel_fixed`. Admins join public Channels like any Member and
+  access immediately and never deletes Messages, which remain readable by the Members who stay and
+  by the Member if they rejoin. `#general` join and leave always return
+  `403 general_channel_fixed`. Admins join public Channels like any Member and
   receive no private-Channel override. Joining writes only `channel_members`; read-position
   initialization at the newest Message arrives with read state in ticket 15.
 - **Channel members:** `GET /api/channels/:channelId/members` is readable only by Channel members
@@ -424,44 +438,125 @@ of `#general` membership), so ticket 07 adds **no schema migration**; the next m
   `DELETE /api/channels/:channelId/members/:userId` removes a Member, including the acting Member
   themselves, for any Channel member; it returns `{ "removed": boolean }` (`false` when the existing
   User was already not a member), rejects unknown Users with `404 member_not_found`, and takes
-  effect immediately. Removal leaves the User, Membership, and future Messages intact. Both
+  effect immediately. Removal leaves the User, Membership, and authored Messages intact. Both
   mutations require a same-origin `Origin`. `#general` membership changes always return
   `403 general_channel_fixed`; its member list is read-only and managed automatically.
 - **Privacy and Admin boundary:** Channel membership is the access boundary. Private Channel
-  metadata, membership, member lists, and (from ticket 08) Messages are invisible and inaccessible
-  to non-members, including Admins; non-members receive `404 channel_not_found` for member, join,
-  leave, and future content endpoints, matching an unknown Channel id byte-for-byte. Admins have no
-  membership override: an Admin must be added to a private Channel or join a public Channel like any
-  other Member, and loses access immediately when removed. A deactivated Member's existing session
-  receives `401` on all Channel endpoints; their `channel_members` rows are retained, so
-  reactivation restores Channel access while deactivated Members remain absent from member lists.
+  metadata, membership, member lists, and Messages are invisible and inaccessible to non-members,
+  including Admins; non-members receive `404 channel_not_found` for member, join, leave, and Message
+  endpoints, matching an unknown Channel id byte-for-byte. Admins have no membership override: an
+  Admin must be added to a private Channel or join a public Channel like any other Member, and
+  loses access immediately when removed. A deactivated Member's existing session receives `401` on
+  all Channel endpoints; their `channel_members` rows are retained, so reactivation restores
+  Channel access while deactivated Members remain absent from member lists.
 - **Sidebar Conversations:** `GET /api/conversations` returns `{ "conversations": [{ "id", "kind":
   "channel", "channel": { … }, "lastActivityAt", "unreadCount", "unreadMentionCount" }] }` for the
   acting Member's joined Channels, including `#general` and private Channels they belong to, in
   `#general`-first then slug order. Channels the Member is not in are absent and no emails appear.
-  `lastActivityAt` is `null` until Messages exist (ticket 08 fills it), `unreadCount` is `0` until
-  read positions land (ticket 15), and `unreadMentionCount` is `0` until structured Mentions land
-  (ticket 17); ticket 09 appends DMs (with `channel: null`) to the same list. Keeping these fields
-  in the summary now means the shell and later tickets share one stable contract.
+  `lastActivityAt` is the newest root Message's `createdAt`, or `null` while a Channel has no
+  Messages; ordering stays `#general` first then slugs A–Z (activity does not reorder the
+  sidebar). `unreadCount` is `0` until read positions land (ticket 15), and `unreadMentionCount` is
+  `0` until structured Mentions land (ticket 17); ticket 09 appends DMs (with `channel: null`) to
+  the same list. Keeping these fields in the summary now means the shell and later tickets share
+  one stable contract.
 - **Client flow:** the sidebar shows the Member's joined Channels from `GET /api/conversations`
-  (`#general` first), a `Browse channels` link, and the separate Administration navigation;
-  `#general` opens at `/` and other Channels at `/channels/:slug`. `/channels` is the public
-  directory: it lists public Channels with joined state, `Open` links for joined Channels and
-  `Join #slug` buttons for others, and a create form (Channel name/slug plus Public/Private
-  visibility) with inline validation, reserved/duplicate errors, and a clear conflict message on
-  `409`. Joined Channel views show the Channel name, visibility badge, a `Leave Channel` control
-  (except `#general`), an intentional empty-message placeholder for the ticket 08 timeline and
+  (`#general` first) with each active Channel's last-activity time, a `Browse channels` link, and
+  the separate Administration navigation; `#general` opens at `/` and other Channels at
+  `/channels/:slug`. `/channels` is the public directory: it lists public Channels with joined
+  state, `Open` links for joined Channels and `Join #slug` buttons for others, and a create form
+  (Channel name/slug plus Public/Private visibility) with inline validation, reserved/duplicate
+  errors, and a clear conflict message on `409`. Joined Channel views show the Channel name,
+  visibility badge, a `Leave Channel` control (except `#general`), the Message timeline and
   composer, and a Members section. `#general` lists active Members read-only with no add or remove
   controls; other Channels let any member add an active Member through the reusable `MemberPicker`
   (which excludes current members) and remove Members, including themselves through the same row
   control. Public Channels the Member has not joined show a join affordance instead of Members or
   content; unknown and inaccessible private Channel routes show one generic “Channel unavailable”
   state without echoing the slug, member names, or contents. The sidebar updates immediately after
-  create, join, leave, and self-removal actions; when another Member removes a user, that user's
-  open page refreshes on its next fetch or reload, and live sidebar updates follow with the ticket
-  10 WebSocket events. Channel views use only active-Member ID/Handle/display name/Avatar data and
-  never show emails. No rename, archive, delete, topic, description, owner, or Channel-role UI
-  exists, and private Channels are never discoverable from the directory.
+  create, join, leave, self-removal, and successful Message sends (which refresh Conversation
+  summaries); when another Member removes a user, that user's open page refreshes on its next fetch
+  or reload (including after a denied Message send), and live sidebar updates follow with the
+  ticket 10 WebSocket events. Channel views use only active-Member ID/Handle/display name/Avatar
+  data and never show emails. No rename, archive, delete, topic, description, owner, or
+  Channel-role UI exists, and private Channels are never discoverable from the directory.
+
+### Channel Messages
+
+Channel Messages are root Messages in a Channel Conversation. Ticket 08 covers text-only root
+Messages; Threads, edits/deletes, Reactions, Attachments, Mentions, read state, and live push are
+later tickets. Migration 5 appends `messages` (see **Migrations** under
+[Runtime configuration and routing](#runtime-configuration-and-routing)):
+`id`, `conversation_id`, `author_id`, `sequence`, `body`, `client_message_id`,
+`root_message_id` (null for roots), `created_at`, `edited_at`, and `deleted_at`, with
+`UNIQUE (conversation_id, sequence)` and `UNIQUE (author_id, client_message_id)`. Nullable
+`root_message_id`/`edited_at`/`deleted_at` columns, indexes, and triggers reserve the Thread,
+edit, and Tombstone shapes without rewriting this migration; triggers keep Message identity and
+ordering fields immutable, forbid hard deletion, enforce that a root reference is a root in the same
+Conversation, and keep `conversations.last_sequence` monotonic. The next migration number is **6**.
+
+- **Sending (`POST /api/conversations/:conversationId/messages`):** requires an active session, a
+  same-origin `Origin`, and Conversation membership (Channel membership; `#general` for active
+  Members). The JSON body is exactly `{ "body", "clientMessageId" }`. `body` must be non-empty text
+  (whitespace-only is rejected while Attachments do not exist) of at most 10,000 Unicode code
+  points, counted with `Array.from` to match SQLite `length()`; leading/trailing whitespace and
+  newlines are preserved as canonical source text. `clientMessageId` is an opaque client-generated
+  key of 1–128 characters from `[A-Za-z0-9._:-]`. Supplying `rootMessageId` or `attachmentIds` is
+  rejected explicitly (`422`) rather than silently creating a root or dropping content. The Workspace
+  DO transaction re-checks active Membership and Conversation access, assigns the next
+  `conversations.last_sequence`, inserts the Message with its author, and returns `201 { "message":
+  Message }`. Message bodies and client keys are never logged or echoed in errors. The JSON body
+  limit for this endpoint is 128 KiB so even a fully `\uXXXX`-escaped 10,000-code-point body parses;
+  larger payloads are `413 payload_too_large`.
+- **Idempotency:** `(author_id, client_message_id)` is unique across Conversations for an author.
+  Retrying the same key with the same Conversation, body, and root (null here) returns the original
+  canonical Message with `200` and consumes no new sequence; a retry after other Messages have been
+  sent still returns the original Message. Reusing a key for a different body, target Conversation,
+  or thread root returns `409 client_message_id_conflict` with no content echoed and no sequence
+  consumed. Another Member may independently use the same key; keys are per author. Concurrent
+  sends serialize in one DO transaction, so racing identical retries create exactly one Message
+  (one `201`, the rest `200`), and racing conflicting payloads yield one `201` and one `409`.
+  `msg_…` IDs are 96-bit random values generated by the Worker and are not derived from client keys.
+- **Listing (`GET /api/conversations/:conversationId/messages`):** only Conversation members may
+  read; public non-members get `403 channel_member_required`, while unknown Conversations and private
+  Channels to non-members return the byte-identical `404 channel_not_found` response (Admins have no
+  override). Responses return root Messages **newest-first** by `sequence` as `{ "messages":
+  [Message], "nextCursor": "<sequence>" | null }`; the UI reverses them for chronological display.
+  `limit` defaults to 50 and values above 100 are capped at 100; `before=<cursor>` returns root
+  Messages with `sequence` strictly less than the cursor, so stable sequence pagination never skips
+  or duplicates even if new Messages arrive between pages. The cursor is the oldest returned
+  Message's sequence and is `null` when no older Messages exist; malformed/non-positive `before` or
+  `limit` values return `422 validation_failed`. Each Message carries `id`, `conversationId`,
+  `sequence`, `author` (`id`, `handle`, `displayName`, and derived `avatar`; never email), `body`,
+  `clientMessageId`, `rootMessageId: null`, `createdAt`, `editedAt: null`, and `deletedAt: null`.
+  Later tickets extend this DTO with Reply, Mention, Reaction, and Attachment data. Timestamps are
+  informative; ordering is always by sequence.
+- **Preservation and attribution:** leaving or being removed from a Channel drops access immediately
+  (public non-member `403 channel_member_required`; private non-member `404 channel_not_found`) but
+  never deletes Messages: remaining Members keep the full history with the author's ID, Handle,
+  display name, and Avatar, and a Member who rejoins sees the retained history. Removing an Admin
+  from a private Channel has the same effect; Admins gain no private-Channel access. Deactivating a
+  Membership revokes sessions and blocks posting (`401`), while that author's Messages remain
+  readable with attribution and are never hard-deleted; reactivation restores access and posting.
+  `#general` Messages are readable and writable by every active Member.
+- **Conversation summaries:** `GET /api/conversations` fills `lastActivityAt` from the newest root
+  Message's `createdAt` for each joined Channel (null while empty), keeps the established summary
+  shape and `#general`-first then slug ordering, and keeps `unreadCount`/`unreadMentionCount` at
+  `0` until tickets 15/17. Successful sends refresh the sidebar so the new activity appears.
+- **Timeline and composer UI:** `src/web/ChannelTimeline.tsx` replaces the Channel view's empty
+  placeholder. Initial history loads in chronological order; `Load older messages` pages older
+  Messages by `nextCursor` with a visible loading state, and initial/older load failures show an
+  error with `Try again`. Each Message shows the author's Avatar, display name, `@handle`, a
+  timestamp, plain-text body (React-escaped; Markdown arrives in ticket 16), and a state label
+  (`Sending…`, `Sent`, or `Failed to send`). The composer validates non-empty text and the
+  10,000-code-point limit inline and creates optimistic pending Messages with a generated
+  idempotency key while disabling the composer during the request. Success reconciles the pending
+  item to the canonical Message by idempotency key and Message ID (never duplicating it) and
+  refreshes Conversation summaries; failure keeps the failed item with `Retry`, which resends the
+  same key and body. `401` triggers the existing sign-out flow; `403`/`404` refresh Conversations and
+  move the view to its join affordance or generic unavailable state. Enter sends and Shift+Enter
+  inserts a newline. Empty Channels keep the `No messages yet` state. There is no live WebSocket
+  update, Thread panel, edit/delete control, Reaction, Attachment, Mention picker, read/unread
+  marker, or formatting yet, and the plain text area is not a Markdown editor.
 
 ### Password-reset links and flow
 
@@ -564,14 +659,27 @@ email, SMTP, or self-service signup.
   membership is automatic and cannot be changed through join/leave/add/remove; the
   `channel_members` trigger also forbids deleting `#general` membership at the storage layer.
   Private Channels never appear in the public directory or in non-members' Conversations, and every
-  non-member request against a private Channel (join, leave, member list, member add/remove, and
-  later content) returns the same `404 channel_not_found` as an unknown Channel id. Admins have no
+  non-member request against a private Channel (join, leave, member list, member add/remove,
+  Message reads, and Message sends) returns the same `404 channel_not_found` as an unknown Channel
+  id. Admins have no
   override: they can join public Channels as ordinary Members, must be members to read or manage a
   private Channel, and lose access immediately when removed. Channel member lists are
   active-Member-only and use the email-free picker shape. Channel creation, join/leave, and member
   add/remove require a same-origin `Origin`; Channel endpoints are not throttled in v1 (the spec
   defines no Channel rate limits). Deactivated Members receive `401` on Channel endpoints, and
   their retained `channel_members` rows restore access on reactivation.
+- **Message access, validation, and idempotency:** Message reads and sends re-check active
+  Membership and Conversation access inside the Workspace DO transaction via
+  `src/worker/domain/conversation-access.ts`; public non-members receive
+  `403 channel_member_required` and private/unknown Conversations receive byte-identical
+  `404 channel_not_found`. Message bodies are validated as non-empty text of at most 10,000 Unicode
+  code points; empty/whitespace-only bodies and unsupported `rootMessageId`/`attachmentIds` fields
+  are rejected before any write. Sends require a same-origin `Origin` and a 1–128 character
+  `clientMessageId`. The DO transaction assigns the next sequence and inserts the Message
+  atomically; `(author_id, client_message_id)` uniqueness turns matching retries into `200`
+  replays without consuming a sequence and incompatible key reuse into `409
+  client_message_id_conflict`. Message bodies and client keys never appear in errors or logs, and
+  removing/leaving/deactivating an author never deletes their Messages.
 - **Password resets:** reset links are bound to one User, single-use, and expire after 7 days; only
   the SHA-256 hash of the raw `rst_…` token is stored. Creating a new link revokes any older pending
   link for that Member, and deactivating a Member revokes pending links. Inspection and acceptance
@@ -591,7 +699,8 @@ email, SMTP, or self-service signup.
   password change, invite inspection/acceptance, Admin invite create/revoke, password-reset
   inspection/acceptance, Admin member reset-link creation, member updates, and Workspace rename)
   requires an `Origin` header exactly matching the `APP_URL` origin; Channel creation, join/leave,
-  and member add/remove do too. Missing, `null`, malformed, or cross-origin values are rejected
+  member add/remove, and Message sends do too. Missing, `null`, malformed, or cross-origin values
+  are rejected
   with `403 origin_not_allowed` before any authentication, throttling, or state change. No CORS is
   enabled and `Host` is never trusted.
 - **Setup throttling:** fixed-window attempts stored in SQLite (`rate_limit_buckets`), keyed per
@@ -636,7 +745,9 @@ email, SMTP, or self-service signup.
   `ADMIN_WORKSPACE_RATE_LIMIT_MAX`/`ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS` (default `10` per
   `900` seconds); every accepted rename counts against the window and the window is not cleared on
   success, so rapid repeated renames are bounded.
-- **Request bounds:** JSON API bodies are capped at 16 KiB (`413 payload_too_large`).
+- **Request bounds:** JSON API bodies are capped at 16 KiB (`413 payload_too_large`), except
+  Message sends, which accept up to 128 KiB so a fully escaped 10,000-code-point body can be
+  parsed and validated; larger payloads are `413 payload_too_large` and overlong bodies are `422`.
 - **Secrets in responses:** responses never include password hashes, token hashes, raw setup or
   session tokens (except the one-time startup setup log), or another User's email. The sole raw
   invite token is the one-time `inviteUrl` fragment returned by `POST /api/admin/invites`; Admin
@@ -650,16 +761,19 @@ email, SMTP, or self-service signup.
   reset links each share one generic failure that leaks no bound email or Workspace, and acceptance
   attempts that supply an email or Handle are rejected without revealing whether they exist.
   Channel member lists and Conversations never include emails, and non-members of private Channels
-  receive the same `404 channel_not_found` response as an unknown Channel id.
+  receive the same `404 channel_not_found` response as an unknown Channel id. Message author
+  references are email-free (`id`, `handle`, `displayName`, `avatar`), and Message list/send
+  responses never contain emails.
 - **Avatars:** derived deterministically from Handle (color palette) and display name (initials);
   no image is uploaded or stored. Avatars appear on sessions, the Admin member list, Member picker
-  results, and the user chip.
+  results, Message authors, and the user chip.
 - **Logs:** application logs are JSON lines on stdout with `ts`, `level`, `event`, `msg`, and
   allowlisted context. Passwords, session tokens, request bodies, and raw error messages are never
   logged; sign-in, sign-out, profile, password-change, invite, Admin invite, password-reset,
-  Admin member, Workspace, and Channel requests appear only as safe request events (method,
-  pathname, status, duration) without emails, passwords, tokens, or hashes. Channel API paths
-  include only opaque Conversation/User IDs and Channel member payloads are never logged; the SPA
+  Admin member, Workspace, Channel, and Message requests appear only as safe request events
+  (method, pathname, status, duration) without emails, passwords, tokens, hashes, Message bodies,
+  or client idempotency keys. Channel and Message API paths include only opaque Conversation/User
+  IDs and request payloads are never logged; the SPA
   Channel routes use immutable slugs, which are not secrets from members. Raw invite and reset
   tokens are carried in URL fragments and POST bodies, never in paths or query strings, so they
   never reach the logger or Caddy access-log URIs. Reset creation/acceptance paths include only
@@ -786,11 +900,22 @@ with ticket 10; backups, restore, and upgrades with ticket 18.
     Indexes cover `user_id`, expiry, and creation. As with invites, status is derived from
     timestamps rather than stored.
 
-  Later tickets append migrations 5+ to `MIGRATIONS`; the `schema_migrations` runner, downgrade
-  refusal, and health storage-version check stay unchanged. Ticket 07 adds no migration (migration
-  2 already covers `conversations`, `channels`, and `channel_members`, and its triggers enforce
-  slug/visibility/`#general` immutability), so the next migration number remains **5**. workerd
-  never migrates stored state itself.
+  Migration 5 adds Messages:
+  - `messages` — `id`, `conversation_id`, `author_id`, monotonic per-Conversation `sequence`
+    (`>= 1`), `body` (`length(body) <= 10000` code points), `client_message_id` (1–128
+    characters), nullable `root_message_id` (Threads), `created_at`, nullable `edited_at` and
+    `deleted_at` (edits and Tombstones), with `UNIQUE (conversation_id, sequence)` and
+    `UNIQUE (author_id, client_message_id)` for idempotency. `messages_timeline_idx` covers
+    `(conversation_id, root_message_id, sequence)` for main-timeline and future Thread pages.
+    Triggers keep Message identity/ordering fields immutable, forbid hard deletion, require a
+    `root_message_id` to reference a root Message in the same Conversation (one-level Threads), and
+    keep `conversations.last_sequence` monotonic. Ticket 03's `conversations` table already owned
+    the sequence counter; ticket 08 updates it in the same transaction as each Message insert.
+
+  Later tickets append migrations 6+ to `MIGRATIONS`; the `schema_migrations` runner, downgrade
+  refusal, and health storage-version check stay unchanged. Ticket 07 added no migration; ticket
+  08's migration is **5**, so the next migration number is **6**. workerd never migrates stored
+  state itself.
 - **Self-contained SPA:** React, styles, and the SVG favicon are bundled or served from the same
   origin. There are no third-party fonts, scripts, CDNs, analytics, or runtime external requests.
   The setup page, real sign-in page, public `/invite` acceptance page, public `/reset` page,
@@ -809,18 +934,24 @@ with ticket 10; backups, restore, and upgrades with ticket 18.
   email and Workspace, validates the new password, handles unavailable links generically, and sends
   the User to sign-in on success. The signed-in header shows the User's Avatar, display name,
   Handle, role, a profile button, and a sign-out control; the sidebar shows the Member's joined
-  Channels from `GET /api/conversations` (`#general` first), a `Browse channels` link, and, for
-  Admins only, the Administration links to Members, Invites, and Workspace; the profile surface
+  Channels from `GET /api/conversations` (`#general` first) with each active Channel's
+  last-activity time, a `Browse channels` link, and, for Admins only, the Administration links to
+  Members, Invites, and Workspace; the profile surface
   shows Handle/email read-only and edits display name and password. `/channels` is the public
   Channel directory with a create form (Channel name/slug and Public/Private visibility), public
   Channel rows with joined state and `Open`/`Join` actions, and inline validation and conflict
   errors. `/channels/:slug` is the Channel view: joined Channels show the name, visibility badge,
-  `Leave Channel` (except `#general`), an empty-message timeline placeholder, and a Members section
-  (`#general` read-only; other Channels add active Members through the reusable `MemberPicker` and
-  remove Members including self), while public Channels the Member has not joined show only a join
+  `Leave Channel` (except `#general`), the Message timeline and composer (chronological history,
+  older-Message cursor pagination with loading/error/retry states, author Avatar/display
+  name/Handle/timestamp, plain-text bodies, optimistic `Sending…`/`Sent`/`Failed to send` states,
+  same-key `Retry`, and inline empty/over-limit validation; see
+  [Channel Messages](#channel-messages)), and a Members section (`#general` read-only; other
+  Channels add active Members through the reusable `MemberPicker` and remove Members including
+  self), while public Channels the Member has not joined show a join
   affordance and inaccessible or unknown Channels show one generic "Channel unavailable" state.
-  `#general` remains at `/`. The sidebar updates after create, join, leave, and self-removal
-  actions; a user removed by another Member refreshes on reload or next fetch, with live
+  `#general` remains at `/`. The sidebar updates after create, join, leave, self-removal, and
+  successful Message sends (which refresh Conversation summaries and `lastActivityAt`); a user
+  removed by another Member refreshes on reload, next fetch, or a denied Message send, with live
   Conversation updates arriving in ticket 10.
 - **Data directory:** workerd stores the Workspace DO's SQLite database under
   `<data-dir>/team-chat-Workspace/` and local R2 objects under `<data-dir>/r2/` once attachments
@@ -840,7 +971,8 @@ with ticket 10; backups, restore, and upgrades with ticket 18.
   API only in POST bodies and the SPA only in URL fragments, so they never appear in request paths,
   Caddy access-log URIs, or application logs. Admin member, password-reset, and Workspace requests
   log only safe method/path/status/duration request events (paths include opaque IDs, never tokens
-  or emails); Channel API requests log the same safe request event shape. workerd runtime logs stay
+  or emails); Channel and Message API requests log the same safe request event shape, and Message
+  bodies and client idempotency keys are never logged. workerd runtime logs stay
   plain text on stderr; Caddy access/runtime logs are JSON with request and response headers
   stripped.
 
@@ -888,15 +1020,18 @@ Only two seams are tested:
    helpers (`createPasswordReset`, `inspectPasswordReset`, `acceptPasswordReset`,
    `extractResetToken`) drive the real Admin and public APIs and read raw tokens only from the
    returned URL fragments. `createChannel` creates Channels through the real API for fixtures and
-   later suites. `test/browser/support.ts` provides the shared Playwright
+   later suites; `postMessage`/`sendMessage` and `uniqueClientMessageId` drive the real Message API
+   for fixtures, seeding, and negative retry/conflict cases. `test/browser/support.ts` provides the shared Playwright
    `monitorPage`/`withApp`/`horizontalOverflow`/`signInThroughUi` helpers. Tests interact only
    through HTTP, WebSocket upgrades, the browser, startup logs, and process/data-directory
    lifecycle. There are no storage or network mocks and no direct Durable Object, SQLite, or R2
    state access.
 2. **Narrow pure functions.** `test/unit/` covers deterministic, dependency-free helpers: validation
    rules (including sign-in, profile-update, password-change, invite create/accept, Workspace
-   rename, member role/status update, Channel slug/create/add-member, and reset token/accept
-   validation), Channel SPA path helpers, Avatar derivation, capabilities, config resolution
+   rename, member role/status update, Channel slug/create/add-member, Message body/client-key/send,
+   and reset token/accept validation), Message pagination-cursor/limit parsing and sequence
+   pagination, idempotent-replay compatibility helpers, Channel SPA path helpers, Avatar derivation,
+   capabilities, config resolution
    (including setup, sign-in, password-change, invite,
    password-reset, Admin member, and Admin Workspace throttling plus invite/reset URL fragment
    links), token/ID/encoding helpers, invite and password-reset expiry/status helpers and
@@ -921,8 +1056,14 @@ Coverage in these tickets:
   password boundaries, email/Handle/display-name override rejection), Channel slug rules
   (normalization, 1–50 `[a-z0-9-]` boundaries, reserved `general`), Channel creation validation
   (public/private visibility, explicit rejection of name/isGeneral/topic/description/owner/archive
-  controls), and Channel member-add validation (userId required, `role` rejection), all without
-  echoing submitted secrets.
+  controls), Channel member-add validation (userId required, `role` rejection), and Message
+  validation (empty/whitespace-only rejection, 10,000-code-point ASCII and astral-emoji
+  boundaries, preserved raw source text, client-key format/length bounds, explicit
+  `rootMessageId`/`attachmentIds` rejection, no value echo), all without echoing submitted secrets.
+- `test/unit/messages.test.ts` — Message pagination query parsing (default 50, cap 100, malformed/
+  non-positive cursor and limit rejection, safe-integer bounds), sequence-cursor format/parse,
+  newest-first slicing with lookahead cursor and exact/empty bounds, idempotent target/body/root
+  compatibility, and generated client-idempotency-key format.
 - `test/unit/channel-routes.test.ts` — `/channels` and `/channels/:slug` SPA path building and
   parsing (only one valid slug segment; nested future Thread paths and malformed values return
   null).
@@ -1011,6 +1152,22 @@ Coverage in these tickets:
   deactivated target and deactivated member behavior, reactivation retaining membership, `#general`
   read-only membership, validation/JSON/Origin/auth/path/method bounds); and restart persistence
   with concurrent duplicate-create resolution.
+- `test/integration/messages.test.ts` — send/read canonical Message shape and email-free author
+  data (ID, Handle, display name, Avatar; no emails), Admin must join a public Channel, and
+  unauthenticated/public-non-member/private/unknown/deactivated access checks including
+  byte-identical private/unknown 404s; Message validation (empty/whitespace rejection, 10,000-
+  code-point ASCII and astral-emoji boundaries, 10,001 rejection with no echo, preserved source
+  text, client-key format/length, unsupported fields, Origin before auth, malformed/non-object/
+  oversized JSON, invalid pagination parameters, path/method bounds); idempotent retries returning
+  the original Message with `200` and no extra sequence, conflicting key reuse within and across
+  Conversations (`409 client_message_id_conflict`), per-author key independence, concurrent sends
+  from two Authors with contiguous sequences, racing identical retries creating one Message, and
+  racing conflicting payloads yielding one `201`/one `409`; cursor pagination with no gaps or
+  duplicates, cursor stability when newer Messages arrive, 50-default/100-cap traversal of 105
+  Messages, `lastActivityAt` summaries preserving shape/order/privacy, Message preservation after
+  leave/removal/Admin removal and author deactivation with attribution, `#general` access, restart
+  persistence of Messages/sequences/idempotency/last activity, and logs that never contain Message
+  bodies or client keys.
 - `test/integration/password-resets.test.ts` — Admin reset-link creation (one-time fragment link,
   7-day expiry, `pwr_`/`rst_` formats, metadata-only Admin list, superseding prior pending links,
   deactivated/unknown targets, Origin/Admin/method/path bounds); public inspect (bound email +
@@ -1079,7 +1236,18 @@ Coverage in these tickets:
   absence and generic “Channel unavailable” denial without member or slug leakage, Member removal
   dropping the removed Member's sidebar and direct access on reload, and self-removal updating the
   sidebar and directing to the directory; all browser runs assert no third-party requests, failed
-  requests, or unexpected console errors.
+  requests, or unexpected console errors. The Channel empty state (`No messages yet`) remains
+  asserted now that the real timeline and composer render around it.
+- `test/browser/messages.spec.ts` — Chromium coverage for composing with client-side empty and
+  over-10,000 validation; optimistic pending state with disabled composer, reconciliation to
+  `Sent`, chronological order, sidebar `lastActivityAt` refresh, controlled `500` failure with
+  `Failed to send` plus same-key `Retry` and no duplicate, and reload persistence; reading
+  52 seeded Messages with 50-per-page initial history, loading older Messages by cursor with a
+  visible loading state and no duplicates, initial timeline error + `Try again` + empty state,
+  non-member join affordance before joining, author Avatar/display name/Handle/timestamp; access
+  loss on a removed Member's send refreshing the view to the join affordance and dropping the
+  sidebar entry; and revoked-session `401` returning the tab to sign-in; all with no third-party
+  requests, failed requests, or unexpected console errors.
 - `scripts/smoke-production.mjs` — production image, Compose/container hardening, Caddy TLS/ingress,
   compression, JSON logs and header stripping, active health checks and failover, and data
   persistence (run with `pnpm smoke:production`).
@@ -1089,9 +1257,10 @@ Coverage in these tickets:
 ```
 src/
   shared/                    pure helpers shared by worker, web, and tests
-    validation.ts            field rules; setup, sign-in, profile, password-change, invite, Workspace, member, Channel, and reset validation
+    validation.ts            field rules; setup, sign-in, profile, password-change, invite, Workspace, member, Channel, Message, and reset validation
+    messages.ts              Message pagination cursor/limit parsing, sequence slicing, idempotency compatibility, client key generation
     avatar.ts                deterministic initials + handle-derived color
-    api.ts                   API response types, invite/reset/member/Workspace/Channel/Conversation responses, capabilities
+    api.ts                   API response types, invite/reset/member/Workspace/Channel/Conversation/Message responses, capabilities
     invite-link.ts           /invite + /admin/invites paths and URL-fragment token helpers
     reset-link.ts            /reset path and URL-fragment reset-token helpers
     admin-routes.ts          /admin/members + /admin/workspace SPA paths
@@ -1109,6 +1278,7 @@ src/
     routes/admin-members.ts  Admin member list/update and reset-link creation
     routes/channels.ts       Channel directory/create, join/leave, and member list/add/remove
     routes/conversations.ts  GET /api/conversations sidebar summaries
+    routes/messages.ts       GET/POST /api/conversations/:conversationId/messages
     config.ts                APP_URL origin/links (setup/invite/reset), cookie Secure, all throttling config
     rate-limit.ts            pure fixed-window rate-limit arithmetic
     security/tokens.ts       opaque tokens/IDs, base64url, SHA-256 hashing, constant-time compare
@@ -1126,11 +1296,13 @@ src/
     domain/password-resets.ts reset create/inspect/accept transactions, revocation, session cleanup
     domain/members.ts        Admin member list/update (last-Admin guard, deactivation/reactivation), picker directory
     domain/channels.ts       Channel directory/create, join/leave, member list/add/remove, `#general` rules
-    domain/conversations.ts  sidebar Conversation summaries (extended by tickets 08/09/15/17)
+    domain/conversation-access.ts Conversation membership/access resolution reused by Message endpoints
+    domain/messages.ts       root Message list/send transactions, idempotency, sequences, last-activity lookup
+    domain/conversations.ts  sidebar Conversation summaries (lastActivityAt filled by ticket 08; extended by tickets 09/15/17)
     domain/workspace.ts      Workspace read/rename transactions
     domain/rate-limit.ts     persisted fixed-window buckets for every throttled endpoint
     static-assets.ts         /assets/*: immutable caching, 404 for missing hashed assets
-    workspace.ts             Workspace DO: single writer, SQLite, migrations, setup/auth/invite/member/reset/Channel/Conversation RPCs
+    workspace.ts             Workspace DO: single writer, SQLite, migrations, setup/auth/invite/member/reset/Channel/Conversation/Message RPCs
     migrations.ts            versioned migration definitions + pure migration planner
     http.ts                  structured JSON responses/errors, bounded JSON body parsing
     env.ts                   Env bindings + Workspace instance name
@@ -1139,13 +1311,13 @@ src/
     index.html, main.tsx, App.tsx, router.ts, api.ts
     SetupPage.tsx, SignInPage.tsx, InvitePage.tsx, ResetPage.tsx, AdminInvitesPage.tsx,
     AdminMembersPage.tsx, AdminWorkspacePage.tsx, ChannelDirectoryPage.tsx, ChannelPage.tsx,
-    ChannelMembersPanel.tsx, MemberPicker.tsx, AppShell.tsx, ProfileDialog.tsx, styles.css,
+    ChannelTimeline.tsx, ChannelMembersPanel.tsx, MemberPicker.tsx, AppShell.tsx, ProfileDialog.tsx, styles.css,
     public/favicon.svg
 test/
-  harness/                   black-box app harness (app lifecycle, HTTP, WS, logs, polling, IDs, setup, invites, members/resets, channels)
+  harness/                   black-box app harness (app lifecycle, HTTP, WS, logs, polling, IDs, setup, invites, members/resets, channels, messages)
   unit/                      pure-function unit tests
   integration/               running-app boundary tests (+ api-types, data-dir scan helpers)
-  browser/                   Playwright Chromium smoke, setup/shell, sign-in/profile, invites, members/reset, channels tests
+  browser/                   Playwright Chromium smoke, setup/shell, sign-in/profile, invites, members/reset, channels, messages tests
   global-setup.ts            builds the app before Vitest runs
 scripts/
   build.mjs                  Vite SPA build + esbuild Worker bundle
@@ -1165,7 +1337,7 @@ docs/deployment.md           production deployment, TLS, hardening, logging, and
 
 ## Development status and next tickets
 
-In scope for tickets 01–07 and done here: containerized Vite HMR + workerd watch development stack,
+In scope for tickets 01–08 and done here: containerized Vite HMR + workerd watch development stack,
 pinned workerd with fixed Worker name and SQLite Workspace DO, migration runner foundation, built
 SPA served by workerd with SPA fallback, `/api/health`, black-box test harness, Vitest and Playwright
 configuration with unit/integration/browser tests, multi-stage production image, hardened production
@@ -1199,7 +1371,7 @@ and `/admin/workspace` Admin screens, the public `/reset` page (also usable by s
 deployment-configurable reset/Admin-member/Admin-Workspace throttling, and the corresponding unit,
 black-box integration, and Chromium browser coverage. Ticket 07 adds public and private Channels
 without a schema change (migration 2 already provides `conversations`, `channels`, and
-`channel_members`; next migration is 5): the public Channel directory with joined state, Channel
+`channel_members`): the public Channel directory with joined state, Channel
 creation with normalized unique lowercase slugs, reserved `general`, immutable visibility, and
 unsupported-control rejection, atomic Conversation/Channel/creator membership with auto-join,
 idempotent public join and leave, `#general` join/leave/member-change refusals, Channel member
@@ -1209,15 +1381,27 @@ on removal, private Channel hiding with byte-identical not-found responses for n
 future-proof last-activity/unread fields, the `/channels` directory and `/channels/:slug` Channel
 views with the reusable MemberPicker, read-only `#general` members, join affordances for public
 non-members, generic inaccessible-Channel denial, sidebar updates, and the corresponding unit,
-running-app, and Chromium browser coverage.
+running-app, and Chromium browser coverage. Ticket 08 adds migration 5 (`messages` with
+per-Conversation sequences, per-author idempotency keys, future-proof Thread/edit/delete columns,
+indexes, and immutability/no-delete/root-reference/monotonic-sequence triggers), Conversation
+access resolution shared with future DM/Thread surfaces, `GET`/`POST
+/api/conversations/:conversationId/messages` with newest-first sequence-cursor pagination
+(default 50, cap 100), `201` creation, `200` idempotent replays, `409` key-reuse conflicts,
+concurrent-send serialization, 10,000-code-point body validation, `lastActivityAt` in Conversation
+summaries, the `ChannelTimeline` component and composer with optimistic sending, same-key retry,
+older-Message pagination, loading/empty/error/retry states, access-loss and revoked-session
+handling, sidebar last-activity display and refresh, Message body/client-key-free logging, and the
+corresponding unit, running-app, and Chromium browser coverage (including controlled failure/retry
+and a 52-Message pagination flow).
 
 Deliberately not implemented yet:
 
-- Ticket 08+: Messages and the Channel timeline/composer, Threads, DMs, Reactions, Mentions, read
-  state and unread counts, Attachments, and realtime WebSocket events. The Channel timeline is an
-  intentional empty-message placeholder; `/ws` stays Worker-first and returns `501
-  not_implemented` until ticket 10; `conversations` already returns `lastActivityAt: null`,
-  `unreadCount: 0`, and `unreadMentionCount: 0` for later tickets to fill. Channels have no rename,
+- Ticket 09+: DMs, Threads and Replies, edits/deletes and Tombstones, Attachments, Reactions,
+  Mentions, read state and unread counts, and realtime WebSocket events. The Channel timeline
+  covers text-only root Messages with no live push, Thread panel, edit/delete controls, formatting,
+  Attachments, Reactions, or read/unread indicators; `/ws` stays Worker-first and returns `501
+  not_implemented` until ticket 10; `conversations` fills `lastActivityAt` from the newest root
+  Message while `unreadCount` and `unreadMentionCount` remain `0` for later tickets. Channels have no rename,
   archive, delete, topic, description, owner, or Channel-role controls, and there is no
   private-Channel discovery. There is no self-signup, no email delivery/SMTP, no hard User
   deletion, and no browsable member directory or rich profiles; the Admin surfaces are Members,

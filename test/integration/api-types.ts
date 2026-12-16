@@ -175,6 +175,35 @@ export interface ConversationListBody {
   conversations: ConversationSummaryBody[];
 }
 
+export interface MessageAuthorBody {
+  id: string;
+  handle: string;
+  displayName: string;
+  avatar: AvatarBody;
+}
+
+export interface MessageBody {
+  id: string;
+  conversationId: string;
+  sequence: number;
+  author: MessageAuthorBody;
+  body: string;
+  clientMessageId: string;
+  rootMessageId: string | null;
+  createdAt: string;
+  editedAt: string | null;
+  deletedAt: string | null;
+}
+
+export interface MessageListBody {
+  messages: MessageBody[];
+  nextCursor: string | null;
+}
+
+export interface SendMessageBody {
+  message: MessageBody;
+}
+
 export interface PasswordResetSummaryBody {
   id: string;
   userId: string;

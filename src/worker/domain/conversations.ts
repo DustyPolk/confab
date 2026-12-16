@@ -3,15 +3,17 @@
  *
  * Ticket 07 serves joined Channels (including `#general` and private Channels
  * the Member belongs to). Later tickets extend this module rather than the
- * shell contract: ticket 08 fills last-activity metadata and Message-related
- * ordering, ticket 09 adds DMs from the same `conversations` table, and
- * tickets 15/17 fill unread and unread-mention counts. Every field in
+ * shell contract: ticket 08 fills `lastActivityAt` from the newest root
+ * Message while keeping Channel ordering (`#general` first, then slugs A-Z),
+ * ticket 09 adds DMs from the same `conversations` table, and tickets 15/17
+ * fill unread and unread-mention counts. Every field in
  * `ConversationSummary` is already present with a neutral value so clients can
  * rely on the shape now.
  */
 import type { ConversationSummary } from "../../shared/api";
 import { isActiveMember } from "./auth";
 import { listJoinedChannels } from "./channels";
+import { latestRootMessageCreatedAt } from "./messages";
 
 export interface ListConversationsInput {
   actingUserId: string;
@@ -40,8 +42,8 @@ export function listConversations(
       id: channel.id,
       kind: "channel",
       channel,
-      // Filled by ticket 08 from the newest Message; null while a Channel has no Messages.
-      lastActivityAt: null,
+      // Newest root Message timestamp; null while the Channel has no Messages.
+      lastActivityAt: latestRootMessageCreatedAt(sql, channel.id),
       // Filled by ticket 15; always 0 until read positions exist.
       unreadCount: 0,
       // Filled by ticket 17; always 0 until structured Mentions exist.

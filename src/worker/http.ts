@@ -8,8 +8,17 @@ export interface JsonResponseOptions {
   cacheControl?: string;
 }
 
-/** Maximum accepted JSON request body size for API endpoints (16 KiB). */
+/** Maximum accepted JSON request body size for JSON API endpoints other than Message sends (16 KiB). */
 export const MAX_JSON_BODY_BYTES = 16 * 1024;
+
+/**
+ * Maximum accepted JSON body for Message sends. A valid 10,000-code-point
+ * body can be up to 120,000 bytes when every code point is written as a
+ * `\uXXXX` escape (for example a surrogate pair); 128 KiB bounds that while
+ * keeping the endpoint's body small. Oversized Message bodies are rejected by
+ * validation after parsing rather than by truncation.
+ */
+export const MAX_MESSAGE_JSON_BODY_BYTES = 128 * 1024;
 
 /** JSON response for API endpoints; API responses are never cached by default. */
 export function jsonResponse(body: unknown, options: JsonResponseOptions = {}): Response {
@@ -55,11 +64,14 @@ export type JsonObjectResult =
  * Reads a bounded JSON object body. Rejects oversized payloads with 413 and
  * malformed or non-object JSON with 400 before any endpoint logic runs.
  */
-export async function readJsonObject(request: Request): Promise<JsonObjectResult> {
+export async function readJsonObject(
+  request: Request,
+  maxBytes: number = MAX_JSON_BODY_BYTES,
+): Promise<JsonObjectResult> {
   const contentLength = request.headers.get("content-length");
   if (contentLength !== null) {
     const declaredLength = Number(contentLength);
-    if (Number.isFinite(declaredLength) && declaredLength > MAX_JSON_BODY_BYTES) {
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
       return {
         ok: false,
         response: errorResponse(413, "payload_too_large", "Request body is too large."),
@@ -77,7 +89,7 @@ export async function readJsonObject(request: Request): Promise<JsonObjectResult
     };
   }
 
-  if (new TextEncoder().encode(text).length > MAX_JSON_BODY_BYTES) {
+  if (new TextEncoder().encode(text).length > maxBytes) {
     return {
       ok: false,
       response: errorResponse(413, "payload_too_large", "Request body is too large."),
