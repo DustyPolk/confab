@@ -176,6 +176,67 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    version: 3,
+    name: "invitations",
+    statements: [
+      // Email-bound, single-use invites created by an Admin with a 7-day
+      // expiry. Only the SHA-256 hash of the raw invite token is stored; the
+      // raw token is shown once in the invite URL fragment and never persisted
+      // or listed. Status (pending/used/revoked/expired) is derived from the
+      // timestamps, so there is no mutable status column that can drift.
+      `CREATE TABLE invites (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL CHECK (email = lower(email) AND length(email) BETWEEN 3 AND 254),
+        token_hash TEXT NOT NULL UNIQUE,
+        created_by TEXT NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        used_at TEXT,
+        used_by TEXT REFERENCES users(id),
+        revoked_at TEXT,
+        revoked_by TEXT REFERENCES users(id),
+        CHECK (
+          (used_at IS NULL AND used_by IS NULL)
+          OR (used_at IS NOT NULL AND used_by IS NOT NULL)
+        ),
+        CHECK (
+          (revoked_at IS NULL AND revoked_by IS NULL)
+          OR (revoked_at IS NOT NULL AND revoked_by IS NOT NULL)
+        ),
+        CHECK (used_at IS NULL OR revoked_at IS NULL)
+      )`,
+      `CREATE INDEX invites_email_idx ON invites(email)`,
+      `CREATE INDEX invites_expires_at_idx ON invites(expires_at)`,
+      `CREATE INDEX invites_created_at_idx ON invites(created_at)`,
+      // Identity of an invite is fixed at creation; only consumption and
+      // revocation metadata may ever be written.
+      `CREATE TRIGGER invites_identity_immutable
+      BEFORE UPDATE OF id, email, token_hash, created_by, created_at, expires_at ON invites
+      WHEN NEW.id != OLD.id
+        OR NEW.email != OLD.email
+        OR NEW.token_hash != OLD.token_hash
+        OR NEW.created_by != OLD.created_by
+        OR NEW.created_at != OLD.created_at
+        OR NEW.expires_at != OLD.expires_at
+      BEGIN
+        SELECT RAISE(ABORT, 'invites identity fields are immutable');
+      END`,
+      // A used or revoked invite is terminal and cannot be consumed or revoked
+      // again, enforcing single use at the storage layer as well.
+      `CREATE TRIGGER invites_terminal_state
+      BEFORE UPDATE OF used_at, used_by, revoked_at, revoked_by ON invites
+      WHEN OLD.used_at IS NOT NULL OR OLD.revoked_at IS NOT NULL
+      BEGIN
+        SELECT RAISE(ABORT, 'used or revoked invites cannot be modified');
+      END`,
+      `CREATE TRIGGER invites_no_delete
+      BEFORE DELETE ON invites
+      BEGIN
+        SELECT RAISE(ABORT, 'invites cannot be deleted');
+      END`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

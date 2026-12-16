@@ -15,8 +15,10 @@ const BASE64URL_VALUES: ReadonlyMap<string, number> = new Map(
 
 export const SETUP_TOKEN_PREFIX = "setup_";
 export const SESSION_TOKEN_PREFIX = "sess_";
+export const INVITE_TOKEN_PREFIX = "inv_";
 export const SETUP_TOKEN_BYTES = 32;
 export const SESSION_TOKEN_BYTES = 32;
+export const INVITE_TOKEN_BYTES = 32;
 export const ID_BYTES = 12;
 
 /** Encodes bytes as unpadded base64url. */
@@ -90,6 +92,14 @@ export function generateSessionToken(): string {
   return `${SESSION_TOKEN_PREFIX}${base64UrlEncode(randomBytes(SESSION_TOKEN_BYTES))}`;
 }
 
+/**
+ * Generates a 256-bit invite token. The raw value is shown once in the invite
+ * URL fragment and is never stored; only its SHA-256 hash is persisted.
+ */
+export function generateInviteToken(): string {
+  return `${INVITE_TOKEN_PREFIX}${base64UrlEncode(randomBytes(INVITE_TOKEN_BYTES))}`;
+}
+
 /** Generates an opaque entity ID such as `usr_...` or `cnv_...`. */
 export function generateId(prefix: string): string {
   if (!/^[a-z][a-z0-9]*$/.test(prefix)) {
@@ -119,6 +129,11 @@ export function hashSetupToken(token: string): Promise<string> {
 
 /** Hashes a session token for at-rest storage; the raw token is never stored. */
 export function hashSessionToken(token: string): Promise<string> {
+  return sha256Hex(token);
+}
+
+/** Hashes an invite token for at-rest storage; the raw token is never stored. */
+export function hashInviteToken(token: string): Promise<string> {
   return sha256Hex(token);
 }
 

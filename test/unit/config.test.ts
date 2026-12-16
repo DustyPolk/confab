@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  DEFAULT_ADMIN_INVITE_RATE_LIMIT_MAX,
+  DEFAULT_ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS,
+  DEFAULT_INVITE_ACCEPT_RATE_LIMIT_MAX,
+  DEFAULT_INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
+  DEFAULT_INVITE_INSPECT_RATE_LIMIT_MAX,
+  DEFAULT_INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
   DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_MAX,
   DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS,
   DEFAULT_SETUP_RATE_LIMIT_MAX,
@@ -8,8 +14,12 @@ import {
   DEFAULT_SIGN_IN_RATE_LIMIT_MAX,
   DEFAULT_SIGN_IN_RATE_LIMIT_WINDOW_SECONDS,
   isOriginAllowed,
+  resolveAdminInviteRateLimit,
   resolveAppOrigin,
   resolveCookieSecure,
+  resolveInviteAcceptRateLimit,
+  resolveInviteInspectRateLimit,
+  resolveInviteUrl,
   resolvePasswordChangeRateLimit,
   resolveSetupRateLimit,
   resolveSetupUrl,
@@ -46,6 +56,33 @@ describe("resolveSetupUrl", () => {
   it("returns null when APP_URL is unusable", () => {
     expect(resolveSetupUrl({})).toBeNull();
     expect(resolveSetupUrl({ APP_URL: "nonsense" })).toBeNull();
+  });
+});
+
+describe("resolveInviteUrl", () => {
+  it("builds an /invite link with the raw token in the URL fragment from APP_URL", () => {
+    expect(resolveInviteUrl({ APP_URL: "http://localhost:5173" }, "inv_abc")).toBe(
+      "http://localhost:5173/invite#inv_abc",
+    );
+    expect(resolveInviteUrl({ APP_URL: "https://chat.example.test/" }, "inv_abc")).toBe(
+      "https://chat.example.test/invite#inv_abc",
+    );
+  });
+
+  it("keeps the token out of the path, query, and origin", () => {
+    const inviteUrl = resolveInviteUrl({ APP_URL: "https://chat.example.test" }, "inv_secret");
+    expect(inviteUrl).not.toBeNull();
+    const parsed = new URL(inviteUrl ?? "");
+    expect(parsed.origin).toBe("https://chat.example.test");
+    expect(parsed.pathname).toBe("/invite");
+    expect(parsed.search).toBe("");
+    expect(parsed.hash).toBe("#inv_secret");
+  });
+
+  it("returns null when APP_URL is unusable", () => {
+    expect(resolveInviteUrl({}, "inv_abc")).toBeNull();
+    expect(resolveInviteUrl({ APP_URL: "nonsense" }, "inv_abc")).toBeNull();
+    expect(resolveInviteUrl({ APP_URL: "ftp://chat.example.test" }, "inv_abc")).toBeNull();
   });
 });
 
@@ -233,6 +270,126 @@ describe("resolvePasswordChangeRateLimit", () => {
       ).toEqual({
         maxAttempts: DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_MAX,
         windowSeconds: DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS,
+      });
+    }
+  });
+});
+
+describe("resolveInviteInspectRateLimit", () => {
+  it("uses documented deployment defaults", () => {
+    expect(resolveInviteInspectRateLimit({})).toEqual({
+      maxAttempts: DEFAULT_INVITE_INSPECT_RATE_LIMIT_MAX,
+      windowSeconds: DEFAULT_INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
+    });
+    expect(DEFAULT_INVITE_INSPECT_RATE_LIMIT_MAX).toBe(10);
+    expect(DEFAULT_INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS).toBe(900);
+  });
+
+  it("reads positive integer overrides from environment configuration", () => {
+    expect(
+      resolveInviteInspectRateLimit({
+        INVITE_INSPECT_RATE_LIMIT_MAX: "3",
+        INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS: "60",
+      }),
+    ).toEqual({ maxAttempts: 3, windowSeconds: 60 });
+  });
+
+  it("falls back to defaults for missing, zero, negative, or non-integer values", () => {
+    for (const value of ["", "0", "-5", "1.5", "abc", " "]) {
+      expect(resolveInviteInspectRateLimit({ INVITE_INSPECT_RATE_LIMIT_MAX: value })).toEqual({
+        maxAttempts: DEFAULT_INVITE_INSPECT_RATE_LIMIT_MAX,
+        windowSeconds: DEFAULT_INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
+      });
+      expect(
+        resolveInviteInspectRateLimit({ INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS: value }),
+      ).toEqual({
+        maxAttempts: DEFAULT_INVITE_INSPECT_RATE_LIMIT_MAX,
+        windowSeconds: DEFAULT_INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
+      });
+    }
+  });
+});
+
+describe("resolveInviteAcceptRateLimit", () => {
+  it("uses documented deployment defaults", () => {
+    expect(resolveInviteAcceptRateLimit({})).toEqual({
+      maxAttempts: DEFAULT_INVITE_ACCEPT_RATE_LIMIT_MAX,
+      windowSeconds: DEFAULT_INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
+    });
+    expect(DEFAULT_INVITE_ACCEPT_RATE_LIMIT_MAX).toBe(10);
+    expect(DEFAULT_INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS).toBe(900);
+  });
+
+  it("reads positive integer overrides from environment configuration", () => {
+    expect(
+      resolveInviteAcceptRateLimit({
+        INVITE_ACCEPT_RATE_LIMIT_MAX: "4",
+        INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS: "120",
+      }),
+    ).toEqual({ maxAttempts: 4, windowSeconds: 120 });
+  });
+
+  it("is independent of invite inspection and admin invite throttling", () => {
+    expect(
+      resolveInviteAcceptRateLimit({
+        INVITE_INSPECT_RATE_LIMIT_MAX: "1",
+        INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS: "1",
+        ADMIN_INVITE_RATE_LIMIT_MAX: "1",
+        ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS: "1",
+      }),
+    ).toEqual({
+      maxAttempts: DEFAULT_INVITE_ACCEPT_RATE_LIMIT_MAX,
+      windowSeconds: DEFAULT_INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
+    });
+  });
+
+  it("falls back to defaults for invalid values", () => {
+    for (const value of ["", "0", "-5", "1.5", "abc", " "]) {
+      expect(resolveInviteAcceptRateLimit({ INVITE_ACCEPT_RATE_LIMIT_MAX: value })).toEqual({
+        maxAttempts: DEFAULT_INVITE_ACCEPT_RATE_LIMIT_MAX,
+        windowSeconds: DEFAULT_INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
+      });
+      expect(
+        resolveInviteAcceptRateLimit({ INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS: value }),
+      ).toEqual({
+        maxAttempts: DEFAULT_INVITE_ACCEPT_RATE_LIMIT_MAX,
+        windowSeconds: DEFAULT_INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
+      });
+    }
+  });
+});
+
+describe("resolveAdminInviteRateLimit", () => {
+  it("uses documented deployment defaults", () => {
+    expect(resolveAdminInviteRateLimit({})).toEqual({
+      maxAttempts: DEFAULT_ADMIN_INVITE_RATE_LIMIT_MAX,
+      windowSeconds: DEFAULT_ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS,
+    });
+    expect(DEFAULT_ADMIN_INVITE_RATE_LIMIT_MAX).toBe(10);
+    expect(DEFAULT_ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS).toBe(900);
+  });
+
+  it("reads positive integer overrides and ignores unrelated throttle settings", () => {
+    expect(
+      resolveAdminInviteRateLimit({
+        ADMIN_INVITE_RATE_LIMIT_MAX: "5",
+        ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS: "300",
+        INVITE_ACCEPT_RATE_LIMIT_MAX: "99",
+      }),
+    ).toEqual({ maxAttempts: 5, windowSeconds: 300 });
+  });
+
+  it("falls back to defaults for invalid values", () => {
+    for (const value of ["", "0", "-5", "1.5", "abc", " "]) {
+      expect(resolveAdminInviteRateLimit({ ADMIN_INVITE_RATE_LIMIT_MAX: value })).toEqual({
+        maxAttempts: DEFAULT_ADMIN_INVITE_RATE_LIMIT_MAX,
+        windowSeconds: DEFAULT_ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS,
+      });
+      expect(
+        resolveAdminInviteRateLimit({ ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS: value }),
+      ).toEqual({
+        maxAttempts: DEFAULT_ADMIN_INVITE_RATE_LIMIT_MAX,
+        windowSeconds: DEFAULT_ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS,
       });
     }
   });

@@ -2,7 +2,15 @@ import { useCallback, useEffect, useState } from "react";
 
 import { fetchSession, fetchSetupStatus } from "./api";
 import { AppShell } from "./AppShell";
-import { HOME_PATH, SETUP_PATH, SIGN_IN_PATH, useAppRouter } from "./router";
+import { InvitePage } from "./InvitePage";
+import {
+  ADMIN_INVITES_PATH,
+  HOME_PATH,
+  INVITE_PATH,
+  SETUP_PATH,
+  SIGN_IN_PATH,
+  useAppRouter,
+} from "./router";
 import { SetupPage } from "./SetupPage";
 import { SignInPage } from "./SignInPage";
 import type { AuthSessionResponse } from "../shared/api";
@@ -117,24 +125,30 @@ export function App(): React.JSX.Element {
     setBootAttempt((attempt) => attempt + 1);
   }, []);
 
-  // Non-membership routing: an unconfigured deployment shows setup, a
-  // configured deployment without a session shows sign-in, and an
-  // authenticated session is taken to the application shell.
+  // Routing: an unconfigured deployment always shows setup first. A configured
+  // deployment lets unauthenticated visitors see the public invite page and
+  // routes everything else to sign-in. An authenticated visitor is taken to
+  // the application shell; only the shell and the Admin invitations screen are
+  // valid authenticated routes, and the Admin screen requires the capability.
+  const canManageInvites =
+    state.phase === "authenticated" && state.session.capabilities.manageInvites;
   useEffect(() => {
     if (state.phase === "setup") {
       if (pathname !== SETUP_PATH) {
         navigate(SETUP_PATH, { replace: true });
       }
     } else if (state.phase === "unauthenticated") {
-      if (pathname !== SIGN_IN_PATH) {
+      if (pathname !== SIGN_IN_PATH && pathname !== INVITE_PATH) {
         navigate(SIGN_IN_PATH, { replace: true });
       }
     } else if (state.phase === "authenticated") {
-      if (pathname !== HOME_PATH) {
+      const canViewAdminInvites =
+        pathname === ADMIN_INVITES_PATH && canManageInvites;
+      if (pathname !== HOME_PATH && !canViewAdminInvites) {
         navigate(HOME_PATH, { replace: true });
       }
     }
-  }, [state.phase, pathname, navigate]);
+  }, [state.phase, canManageInvites, pathname, navigate]);
 
   if (state.phase === "loading") {
     return <LoadingScreen />;
@@ -146,14 +160,21 @@ export function App(): React.JSX.Element {
     return <SetupPage onAuthenticated={handleAuthenticated} onSetupClosed={recheckSetup} />;
   }
   if (state.phase === "unauthenticated") {
+    if (pathname === INVITE_PATH) {
+      return <InvitePage onAuthenticated={handleAuthenticated} />;
+    }
     return <SignInPage onAuthenticated={handleAuthenticated} />;
   }
-  if (pathname !== HOME_PATH) {
+  const canViewAdminInvites =
+    pathname === ADMIN_INVITES_PATH && state.session.capabilities.manageInvites;
+  if (pathname !== HOME_PATH && !canViewAdminInvites) {
     return <LoadingScreen />;
   }
   return (
     <AppShell
       session={state.session}
+      pathname={pathname}
+      onNavigate={navigate}
       onSessionChange={handleSessionChange}
       onSignedOut={handleSignedOut}
     />

@@ -3,6 +3,8 @@ import { evaluateRateLimit } from "../rate-limit";
 /** Fixed-window bucket names used by throttled endpoints. */
 export const SETUP_RATE_LIMIT_BUCKET = "setup";
 export const SIGN_IN_RATE_LIMIT_BUCKET = "sign_in";
+export const INVITE_INSPECT_RATE_LIMIT_BUCKET = "invite_inspect";
+export const INVITE_ACCEPT_RATE_LIMIT_BUCKET = "invite_accept";
 
 /**
  * Password-change attempts are throttled per User so one Member's failed
@@ -10,6 +12,14 @@ export const SIGN_IN_RATE_LIMIT_BUCKET = "sign_in";
  */
 export function passwordChangeRateLimitBucket(userId: string): string {
   return `password_change:${userId}`;
+}
+
+/**
+ * Admin invite creation and revocation are throttled per Admin so one Admin's
+ * failed attempts cannot lock another Admin out of managing invitations.
+ */
+export function adminInviteRateLimitBucket(userId: string): string {
+  return `admin_invite:${userId}`;
 }
 
 export interface RateLimitOptions {

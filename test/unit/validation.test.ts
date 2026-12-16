@@ -8,9 +8,12 @@ import {
   PASSWORD_MIN_LENGTH,
   WORKSPACE_NAME_MAX_LENGTH,
   normalizeEmail,
+  validateCreateInviteInput,
   validateDisplayName,
   validateEmail,
   validateHandle,
+  validateInviteAcceptInput,
+  validateInviteTokenInput,
   validatePasswordChangeInput,
   validatePassword,
   validateProfileUpdateInput,
@@ -397,5 +400,142 @@ describe("validatePasswordChangeInput", () => {
     }
     expect(Object.keys(result.fields).sort()).toEqual(["currentPassword", "newPassword"]);
     expect(JSON.stringify(result.fields)).not.toContain("tiny");
+  });
+});
+
+describe("validateCreateInviteInput", () => {
+  it("normalizes the bound email", () => {
+    expect(validateCreateInviteInput({ email: "  Invitee@Example.Test  " })).toEqual({
+      ok: true,
+      values: { email: "invitee@example.test" },
+    });
+  });
+
+  it("rejects missing, non-string, and malformed emails without echoing them", () => {
+    for (const email of ["", "   ", "not-an-email", "invitee@", "@example.test", undefined, null, 42]) {
+      const result = validateCreateInviteInput({ email });
+      expect(result.ok, String(email)).toBe(false);
+      if (!result.ok) {
+        expect(Object.keys(result.fields)).toEqual(["email"]);
+        expect(result.fields.email).toMatch(/email/i);
+        if (typeof email === "string" && email.trim().length > 0) {
+          expect(JSON.stringify(result.fields)).not.toContain(email.trim());
+        }
+      }
+    }
+  });
+});
+
+describe("validateInviteTokenInput", () => {
+  it("trims a submitted token", () => {
+    expect(validateInviteTokenInput({ token: "  inv_abc  " })).toEqual({
+      ok: true,
+      values: { token: "inv_abc" },
+    });
+  });
+
+  it("requires a non-empty string token", () => {
+    for (const token of ["", "   ", undefined, null, 42, ["inv_abc"]]) {
+      const result = validateInviteTokenInput({ token });
+      expect(result.ok, String(token)).toBe(false);
+      if (!result.ok) {
+        expect(Object.keys(result.fields)).toEqual(["token"]);
+        expect(result.fields.token).toMatch(/required/i);
+      }
+    }
+  });
+});
+
+describe("validateInviteAcceptInput", () => {
+  const valid = {
+    token: "  inv_token  ",
+    handle: "  new-member  ",
+    displayName: "  New Member  ",
+    password: "  correct horse battery  ",
+  };
+
+  it("returns normalized values without trimming the password", () => {
+    expect(validateInviteAcceptInput(valid)).toEqual({
+      ok: true,
+      values: {
+        token: "inv_token",
+        handle: "new-member",
+        displayName: "New Member",
+        password: "  correct horse battery  ",
+      },
+    });
+  });
+
+  it("rejects attempts to supply or change the bound email", () => {
+    const result = validateInviteAcceptInput({
+      ...valid,
+      email: "attacker@example.test",
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      return;
+    }
+    expect(Object.keys(result.fields)).toEqual(["email"]);
+    expect(result.fields.email).toMatch(/invite|cannot be changed/i);
+    expect(JSON.stringify(result.fields)).not.toContain("attacker@example.test");
+
+    // Even a null/empty email field signals an attempt to override the binding.
+    for (const email of ["", null]) {
+      const attempt = validateInviteAcceptInput({ ...valid, email });
+      expect(attempt.ok, String(email)).toBe(false);
+      if (!attempt.ok) {
+        expect(Object.keys(attempt.fields)).toEqual(["email"]);
+      }
+    }
+  });
+
+  it("validates token, Handle, display name, and password rules without echoing values", () => {
+    const result = validateInviteAcceptInput({
+      token: "",
+      handle: "Bad Handle",
+      displayName: "x".repeat(DISPLAY_NAME_MAX_LENGTH + 1),
+      password: "short-pw",
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      return;
+    }
+    expect(Object.keys(result.fields).sort()).toEqual(["displayName", "handle", "password", "token"]);
+    expect(result.fields.token).toMatch(/required/i);
+    expect(result.fields.handle).toMatch(/2-32/);
+    expect(result.fields.displayName).toMatch(/80/);
+    expect(result.fields.password).toMatch(/at least 12/);
+    const serialized = JSON.stringify(result.fields);
+    expect(serialized).not.toContain("Bad Handle");
+    expect(serialized).not.toContain("short-pw");
+  });
+
+  it("treats missing or non-string fields as missing", () => {
+    const result = validateInviteAcceptInput({
+      token: 42,
+      handle: null,
+      displayName: undefined,
+      password: {},
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      return;
+    }
+    expect(Object.keys(result.fields).sort()).toEqual(["displayName", "handle", "password", "token"]);
+  });
+
+  it("enforces Handle and password boundaries", () => {
+    const minHandle = validateInviteAcceptInput({ ...valid, handle: "ab" });
+    expect(minHandle.ok).toBe(true);
+    const maxHandle = validateInviteAcceptInput({ ...valid, handle: "a".repeat(HANDLE_MAX_LENGTH) });
+    expect(maxHandle.ok).toBe(true);
+    const shortHandle = validateInviteAcceptInput({ ...valid, handle: "a" });
+    expect(shortHandle.ok).toBe(false);
+    const minPassword = validateInviteAcceptInput({ ...valid, password: "p".repeat(PASSWORD_MIN_LENGTH) });
+    expect(minPassword.ok).toBe(true);
+    const tooShort = validateInviteAcceptInput({ ...valid, password: "p".repeat(PASSWORD_MIN_LENGTH - 1) });
+    expect(tooShort.ok).toBe(false);
+    const tooLong = validateInviteAcceptInput({ ...valid, password: "p".repeat(PASSWORD_MAX_LENGTH + 1) });
+    expect(tooLong.ok).toBe(false);
   });
 });
