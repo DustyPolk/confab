@@ -1,7 +1,26 @@
 import { DurableObject } from "cloudflare:workers";
 
+import { resolveSetupUrl } from "./config";
+import {
+  authenticateSession as readAuthenticatedSession,
+  type SessionIdentity,
+} from "./domain/auth";
+import {
+  beginSetupAttempt as evaluateSetupAttempt,
+  clearSetupTokenIfPresent,
+  completeSetup as completeSetupInTransaction,
+  getSetupStatus as readSetupStatus,
+  storeSetupToken,
+  workspaceExists,
+  type CompleteSetupInput,
+  type CompleteSetupResult,
+  type SetupAttemptInput,
+  type SetupAttemptResult,
+  type SetupStatus,
+} from "./domain/setup";
 import type { Env } from "./env";
 import { LATEST_SCHEMA_VERSION, MIGRATIONS, planMigrations } from "./migrations";
+import { generateSetupToken, hashSetupToken } from "./security/tokens";
 
 export interface WorkspaceHealth {
   /** The Workspace DO answered an RPC call. */
@@ -23,7 +42,24 @@ const CREATE_SCHEMA_MIGRATIONS_TABLE = `CREATE TABLE IF NOT EXISTS schema_migrat
 export class Workspace extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.migrate();
+    // Run migrations and first-run setup state initialization before any RPC
+    // is delivered, so a fresh deployment always has a current setup token (and
+    // logs it) before the first request is answered.
+    ctx.blockConcurrencyWhile(async () => {
+      try {
+        this.migrate();
+        await this.initializeSetupState();
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            level: "error",
+            msg: "workspace startup failed",
+            error: error instanceof Error ? error.message : "unknown error",
+          }),
+        );
+        throw error;
+      }
+    });
   }
 
   /**
@@ -53,6 +89,88 @@ export class Workspace extends DurableObject<Env> {
         );
       }
     });
+  }
+
+  /**
+   * While no Workspace exists, generates a fresh setup token, stores only its
+   * hash, and logs the setup URL and token to stdout. Restarting the DO before
+   * setup therefore rotates the token and invalidates the previous one. Once a
+   * Workspace exists, any stale token hash is cleared and nothing is logged.
+   */
+  private async initializeSetupState(): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const now = new Date().toISOString();
+
+    if (workspaceExists(sql)) {
+      this.ctx.storage.transactionSync(() => clearSetupTokenIfPresent(sql, now));
+      return;
+    }
+
+    const setupToken = generateSetupToken();
+    const tokenHash = await hashSetupToken(setupToken);
+    this.ctx.storage.transactionSync(() => storeSetupToken(sql, tokenHash, now));
+
+    const setupUrl = resolveSetupUrl(this.env);
+    if (setupUrl === null) {
+      console.error(
+        JSON.stringify({
+          level: "error",
+          msg: "APP_URL is not configured; the first-run setup URL cannot be generated",
+          event: "setup_url_unavailable",
+        }),
+      );
+    }
+    console.log(
+      JSON.stringify({
+        level: "info",
+        msg: "first-run setup required",
+        setupUrl,
+        setupToken,
+      }),
+    );
+  }
+
+  /** Reports whether first-run setup is still required. */
+  async getSetupStatus(): Promise<SetupStatus> {
+    return readSetupStatus(this.ctx.storage.sql);
+  }
+
+  /** Atomically checks setup state, applies throttling, and verifies the setup token hash. */
+  async beginSetupAttempt(input: SetupAttemptInput): Promise<SetupAttemptResult> {
+    return this.ctx.storage.transactionSync(() =>
+      evaluateSetupAttempt(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /**
+   * Atomically creates the Workspace, first Admin, session, and #general
+   * Channel, consumes the setup token, and closes setup.
+   */
+  async completeSetup(input: CompleteSetupInput): Promise<CompleteSetupResult> {
+    const result = this.ctx.storage.transactionSync(() =>
+      completeSetupInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+    if (result.status === "created") {
+      console.log(
+        JSON.stringify({
+          level: "info",
+          msg: "workspace setup completed",
+          workspaceId: input.workspaceId,
+          adminUserId: input.userId,
+        }),
+      );
+    }
+    return result;
+  }
+
+  /**
+   * Validates a session token hash, rolls the 30-day expiry forward, and
+   * returns the acting identity, or null when the session is not usable.
+   */
+  async authenticateSession(input: { tokenHash: string }): Promise<SessionIdentity | null> {
+    return this.ctx.storage.transactionSync(() =>
+      readAuthenticatedSession(this.ctx.storage.sql, input.tokenHash, Date.now()),
+    );
   }
 
   /** Health RPC used by GET /api/health; never returns sensitive details. */

@@ -1,11 +1,18 @@
 import type { Env } from "./env";
 import { errorResponse } from "./http";
+import { handleAuthMe } from "./routes/auth";
 import { handleHealth } from "./routes/health";
+import { handleSetup } from "./routes/setup";
 import { handleStaticAsset } from "./static-assets";
 
 const ALLOWED_HEALTH_METHODS = "GET";
 
-async function handleApi(request: Request, ctx: ExecutionContext, pathname: string): Promise<Response> {
+async function handleApi(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  pathname: string,
+): Promise<Response> {
   if (pathname === "/api/health") {
     if (request.method !== "GET") {
       return errorResponse(405, "method_not_allowed", "Method not allowed", {
@@ -13,6 +20,14 @@ async function handleApi(request: Request, ctx: ExecutionContext, pathname: stri
       });
     }
     return handleHealth(ctx);
+  }
+
+  if (pathname === "/api/setup") {
+    return handleSetup(request, env, ctx);
+  }
+
+  if (pathname === "/api/auth/me") {
+    return handleAuthMe(request, env, ctx);
   }
 
   return errorResponse(404, "not_found", "Not found");
@@ -27,7 +42,7 @@ export async function handleRequest(request: Request, env: Env, ctx: ExecutionCo
   const { pathname } = new URL(request.url);
 
   if (pathname === "/api" || pathname.startsWith("/api/")) {
-    return handleApi(request, ctx, pathname);
+    return handleApi(request, env, ctx, pathname);
   }
 
   if (pathname === "/ws") {

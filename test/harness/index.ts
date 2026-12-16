@@ -31,6 +31,13 @@ import { LogCapture, LogTimeoutError, type WaitForLogOptions } from "./logs";
 import { PROJECT_ROOT } from "./paths";
 import { PollTimeoutError, pollUntil, type PollOptions } from "./poll";
 import {
+  completeFirstRunSetup,
+  waitForSetupInfo,
+  type CompletedSetup,
+  type SetupInfo,
+  type SetupInput,
+} from "./setup";
+import {
   AppWebSocket,
   WebSocketUpgradeError,
   connectWebSocket,
@@ -43,6 +50,7 @@ export {
   AppStartupError,
   AppWebSocket,
   buildApp,
+  completeFirstRunSetup,
   connectWebSocket,
   CookieJar,
   ensureBuilt,
@@ -66,17 +74,21 @@ export {
   uniqueId,
   uniquePassword,
   uniqueWorkspaceName,
+  waitForSetupInfo,
   WebSocketUpgradeError,
 };
 
 export type {
   AppLogs,
+  CompletedSetup,
   HttpClientOptions,
   LogStreamName,
   ParsedSetCookie,
   PollOptions,
   RequestOptions,
   RunningApp,
+  SetupInfo,
+  SetupInput,
   StartAppOptions,
   WaitForLogOptions,
   WaitForMessageOptions,

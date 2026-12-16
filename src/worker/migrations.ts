@@ -30,6 +30,152 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    version: 2,
+    name: "identity_sessions_and_general_channel",
+    statements: [
+      // Deployment setup state: the hash of the current one-time setup token
+      // (never the raw token) and when setup was completed. Whether a Workspace
+      // exists is derived from the singleton workspace row.
+      `CREATE TABLE setup_state (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        token_hash TEXT,
+        token_issued_at TEXT,
+        completed_at TEXT,
+        updated_at TEXT NOT NULL
+      )`,
+
+      // Singleton Workspace. The row is the source of truth for "setup complete".
+      `CREATE TABLE workspace (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        id TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 80),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+
+      // Users are never hard-deleted, and email/handle are immutable because
+      // they are stable identity and @mention targets. Both are stored lowercase.
+      `CREATE TABLE users (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE CHECK (email = lower(email) AND length(email) BETWEEN 3 AND 254),
+        handle TEXT NOT NULL UNIQUE CHECK (
+          handle = lower(handle)
+          AND length(handle) BETWEEN 2 AND 32
+          AND handle NOT GLOB '*[^a-z0-9_-]*'
+        ),
+        display_name TEXT NOT NULL CHECK (length(display_name) BETWEEN 1 AND 80),
+        password_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+      `CREATE TRIGGER users_identity_immutable
+      BEFORE UPDATE OF email, handle ON users
+      WHEN NEW.email != OLD.email OR NEW.handle != OLD.handle
+      BEGIN
+        SELECT RAISE(ABORT, 'users.email and users.handle are immutable');
+      END`,
+      `CREATE TRIGGER users_no_delete
+      BEFORE DELETE ON users
+      BEGIN
+        SELECT RAISE(ABORT, 'users cannot be deleted');
+      END`,
+
+      // A User's single relationship to the Workspace. Exactly one active Admin
+      // must remain; that invariant is enforced in application transactions.
+      `CREATE TABLE memberships (
+        user_id TEXT PRIMARY KEY REFERENCES users(id),
+        workspace_id TEXT NOT NULL REFERENCES workspace(id),
+        role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+        status TEXT NOT NULL CHECK (status IN ('active', 'deactivated')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+
+      // Server-side sessions. Only the SHA-256 hash of the opaque session token
+      // is stored; the raw token exists only in the client's HttpOnly cookie.
+      `CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        token_hash TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL,
+        last_used_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        revoked_at TEXT
+      )`,
+      `CREATE INDEX sessions_user_id_idx ON sessions(user_id)`,
+      `CREATE INDEX sessions_expires_at_idx ON sessions(expires_at)`,
+
+      // A Conversation is the shared identity for a Channel or DM and owns the
+      // monotonic per-Conversation Message sequence counter.
+      `CREATE TABLE conversations (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('channel', 'dm')),
+        last_sequence INTEGER NOT NULL DEFAULT 0 CHECK (last_sequence >= 0),
+        created_at TEXT NOT NULL
+      )`,
+      `CREATE TRIGGER conversations_kind_immutable
+      BEFORE UPDATE OF id, kind ON conversations
+      WHEN NEW.id != OLD.id OR NEW.kind != OLD.kind
+      BEGIN
+        SELECT RAISE(ABORT, 'conversation id and kind are immutable');
+      END`,
+
+      // Channels never change name or visibility and are never archived or
+      // deleted. `general` is reserved and can only exist as the single public
+      // #general Channel.
+      `CREATE TABLE channels (
+        conversation_id TEXT PRIMARY KEY REFERENCES conversations(id),
+        slug TEXT NOT NULL UNIQUE CHECK (
+          slug = lower(slug)
+          AND length(slug) BETWEEN 1 AND 50
+          AND slug NOT GLOB '*[^a-z0-9-]*'
+        ),
+        visibility TEXT NOT NULL CHECK (visibility IN ('public', 'private')),
+        is_general INTEGER NOT NULL DEFAULT 0 CHECK (is_general IN (0, 1)),
+        created_at TEXT NOT NULL,
+        CHECK (
+          (is_general = 1 AND slug = 'general' AND visibility = 'public')
+          OR (is_general = 0 AND slug != 'general')
+        )
+      )`,
+      `CREATE UNIQUE INDEX channels_general_singleton_idx ON channels(is_general) WHERE is_general = 1`,
+      `CREATE TRIGGER channels_immutable
+      BEFORE UPDATE ON channels
+      BEGIN
+        SELECT RAISE(ABORT, 'channels cannot be modified after creation');
+      END`,
+      `CREATE TRIGGER channels_no_delete
+      BEFORE DELETE ON channels
+      BEGIN
+        SELECT RAISE(ABORT, 'channels cannot be deleted');
+      END`,
+
+      // Channel membership is the access boundary for Channel content. #general
+      // membership is auto-maintained and cannot be removed.
+      `CREATE TABLE channel_members (
+        conversation_id TEXT NOT NULL REFERENCES conversations(id),
+        user_id TEXT NOT NULL REFERENCES users(id),
+        joined_at TEXT NOT NULL,
+        PRIMARY KEY (conversation_id, user_id)
+      )`,
+      `CREATE INDEX channel_members_user_id_idx ON channel_members(user_id)`,
+      `CREATE TRIGGER channel_members_general_no_delete
+      BEFORE DELETE ON channel_members
+      WHEN (SELECT is_general FROM channels WHERE conversation_id = OLD.conversation_id) = 1
+      BEGIN
+        SELECT RAISE(ABORT, '#general membership cannot be removed');
+      END`,
+
+      // Fixed-window throttling state for credential and token endpoints.
+      `CREATE TABLE rate_limit_buckets (
+        bucket TEXT PRIMARY KEY,
+        window_started_at TEXT NOT NULL,
+        attempts INTEGER NOT NULL CHECK (attempts >= 0),
+        updated_at TEXT NOT NULL
+      )`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
