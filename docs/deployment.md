@@ -8,9 +8,9 @@ R2 Attachment bytes) under one `/data` volume.
 
 This document covers the production image, Compose stack, configuration, TLS, hardening, logging,
 health checks, and local verification, including the ticket 06 Admin Members, Workspace settings,
-and password-reset workflows, ticket 07 Channels, and ticket 08 Channel Messages. Backups, restore,
-and upgrade drills are ticket 18; live WebSocket traffic through Caddy is verified when ticket 10
-lands.
+and password-reset workflows, ticket 07 Channels, ticket 08 Channel Messages, and ticket 09 1:1
+DMs. Backups, restore, and upgrade drills are ticket 18; live WebSocket traffic through Caddy is
+verified when ticket 10 lands.
 
 ## Quick start
 
@@ -280,23 +280,29 @@ Channel-role controls. Messages and the timeline/composer are described in
   private Channels) from `GET /api/conversations`, updated immediately after create, join, leave,
   self-removal, and successful Message sends. The Conversations response carries `lastActivityAt`
   from the newest root Message (or `null` while empty); `unreadCount` and `unreadMentionCount`
-  remain neutral values until tickets 15/17 fill them, and DMs join the same response in ticket 09.
+  remain neutral values until tickets 15/17 fill them. The same response lists the Member's
+  existing DMs after joined Channels, newest-activity-first, with email-free counterpart display
+  data (`dm.counterpart`); see [Direct messages in production](#direct-messages-in-production).
   Channel ordering stays `#general` first then slugs A–Z. When another Member removes a user, that
   user's open page refreshes on reload, its next fetch, or a denied Message send; live sidebar
   updates arrive with the ticket 10 realtime events.
 - **Routing and protection:** `/channels` and `/channels/:slug` are client-side SPA paths served by
-  workerd's single-page-application fallback; `#general` remains at `/`. Worker-first routing is
-  unchanged. Channel creation, join/leave, and member add/remove require an `Origin` exactly
-  matching `APP_URL`; Message sends require it too. Unauthenticated and deactivated callers receive
-  `401`. Channel and Message endpoints are not throttled in v1 (the spec defines no Channel or
-  Message rate limits).
+  workerd's single-page-application fallback; `#general` remains at `/`. The DM routes `/dm/new` and
+  `/dm/:conversationId` use the same fallback and Worker-first boundaries. Channel creation,
+  join/leave, and member add/remove require an `Origin` exactly matching `APP_URL`; Message and DM
+  sends require it too. Unauthenticated and deactivated callers receive `401`. Channel, Message,
+  and DM endpoints are not throttled in v1 (the spec defines no Channel, Message, or DM rate
+  limits).
 
 ### Messages and the Channel timeline in production
 
 Every active Channel member can send root Messages and read retained history from the Channel view;
-Threads, edits/deletes, Attachments, Reactions, Mentions, read state, DMs, and live push arrive in
-later tickets. Migration 5 adds the `messages` table and triggers when the Workspace DO starts;
-upgrades run it automatically and it is safe on an existing data directory.
+Threads, edits/deletes, Attachments, Reactions, Mentions, read state, and live push arrive in
+later tickets. The same Message rules, DTO, pagination, idempotency, and shared timeline/composer
+apply to DMs delivered in ticket 09 (see
+[Direct messages in production](#direct-messages-in-production)). Migration 5 adds the `messages`
+table and triggers when the Workspace DO starts; upgrades run it automatically and it is safe on an
+existing data directory.
 
 - **Sending and idempotency:** `POST /api/conversations/:conversationId/messages` requires an active
   session, a same-origin `Origin`, and Channel membership, and accepts `{ "body", "clientMessageId" }`
@@ -316,7 +322,8 @@ upgrades run it automatically and it is safe on an existing data directory.
   shape, and each Message includes `rootMessageId`, `editedAt`, and `deletedAt` (all null here) for
   later Thread/edit/Tombstone compatibility. Public non-members receive
   `403 channel_member_required`; unknown Conversations and private Channels to non-members return
-  byte-identical `404 channel_not_found`; Admins have no override. Leaving or being removed drops
+  byte-identical `404 channel_not_found`; DMs to non-participants return that same response and
+  Admins have no override. Leaving or being removed drops
   access immediately while Messages remain for remaining Members and for a rejoin; deactivating an
   author blocks their session and sends (`401`) while their Messages stay readable with attribution.
   `#general` is readable and writable by every active Member.
@@ -330,6 +337,47 @@ upgrades run it automatically and it is safe on an existing data directory.
   `401` returns to sign-in and `403`/`404` refreshes Conversations toward the join affordance or
   generic unavailable state. There is no WebSocket push, Thread panel, edit/delete, Attachment,
   Reaction, Mention, formatting, or read/unread UI yet.
+
+### Direct messages in production
+
+Every active Member can start a 1:1 DM with any other active Member. A DM is fixed to exactly two
+participants, has no self-DM, group DM, leave, hide, or close, and is created only when its first
+Message is sent. Migration 6 adds the `dm_conversations` table and triggers when the Workspace DO
+starts; upgrades run it automatically and it is safe on an existing data directory. The next
+migration number is 7.
+
+- **Creation and sending:** `POST /api/dm/:recipientUserId/messages` requires an active session, a
+  same-origin `Origin`, and an active recipient. The body is `{ "body", "clientMessageId" }` with
+  the same validation and idempotency rules as Channel Messages; replies, Attachments, a body
+  `recipientUserId`, and group-DM fields are rejected with `422`. In one Workspace DO transaction it either creates the
+  fixed participant pair and DM Conversation with the sequence-1 first Message, or sends into the
+  existing DM through the shared Conversation rules. A matching retry returns the original Message
+  and Conversation (`200`); reusing the key for another target or content is `409
+  client_message_id_conflict`. Concurrent first Messages between the same two Members resolve to
+  one unique pair/DM. Self-DMs are `422`; unknown recipients are `404 member_not_found`;
+  deactivated recipients are `409 member_not_active`. The response is
+  `{ "conversation": ConversationSummary, "message": Message }`; no emails are included.
+- **Participant-only access:** DM history and sends use the shared Conversation access boundary.
+  Only the two fixed participants may read or post; non-participants, including Admins, receive the
+  byte-identical `404 channel_not_found` response as an unknown Conversation. DMs never appear in a
+  non-participant's sidebar or directory, and `/dm/:conversationId` shows one generic "Direct
+  message unavailable" state for non-participants, Admins, and unknown IDs.
+- **Deactivation:** a deactivated participant loses sign-in and existing-session access (`401`) and
+  cannot be messaged through the DM route (`409 member_not_active`). The active participant keeps
+  readability, history, and the sidebar DM entry, and can continue posting through the Conversation
+  route. Reactivation restores the same DM pair and retained history; nothing is deleted.
+- **Sidebar and UI:** the sidebar shows a `Direct messages` section with existing DMs (counterpart
+  Avatar, display name, Handle, and last activity) and a `New message` link. `/dm/new` uses the
+  reusable MemberPicker (active Members only, excluding the acting Member) and creates nothing
+  until the first Message is sent; sending creates the DM, refreshes Conversations, and navigates
+  to `/dm/:conversationId`. The DM view shows the counterpart header and the shared
+  `ConversationTimeline` (optimistic sending, same-key Retry, pagination, empty/error states,
+  access-loss handling) with no Members panel or leave control. The other participant sees the new
+  DM after their next Conversations refresh or reload; live push and DM Conversation events arrive
+  in ticket 10.
+- **Logging and privacy:** DM request logs carry only method, opaque path, status, and duration;
+  Message bodies, client keys, and emails never appear in logs or errors. No new environment
+  bindings are required.
 
 ### Password resets in production
 
@@ -528,8 +576,9 @@ you need to distinguish container stdout from stderr.
 - The Worker name is fixed as `team-chat` in `wrangler.jsonc`; Durable Object storage keys include
   it, so changing the Worker name or workerd's state layout invalidates existing data.
 - workerd never migrates stored state. The application owns versioned SQLite migrations, executed
-  when the Workspace DO starts; running an older app against newer data is refused. Migration 5
-  (`messages`) runs automatically on upgrade of an existing data directory and is idempotent.
+  when the Workspace DO starts; running an older app against newer data is refused. Migrations 5
+  (`messages`) and 6 (`dm_conversations`) run automatically on upgrade of an existing data
+  directory and are idempotent; the next migration number is 7.
 - There is no zero-downtime upgrade: a restart briefly stops workerd and Caddy returns `503` for
   health-checked requests until recovery. Take a quiesced backup first; the ticket 18 backup script,
   restore procedure, 7 nightly/4 weekly retention, and upgrade rollback steps build on this stack
@@ -600,7 +649,12 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
   Chromium browser seams (send/list authorization, idempotent retries and key conflicts,
   ordering/concurrency, sequence-cursor pagination, the 10,000-code-point boundary, Message
   preservation and attribution, sidebar last activity, optimistic pending/failed/retry states, and
-  reload persistence).
+  reload persistence), plus ticket 09 DM coverage at the same seams (first-Message creation,
+  unique pair under concurrent first sends, self/group/unknown/deactivated recipient rejections,
+  existing-DM sends, participant-only reads/sends with byte-identical non-participant and Admin
+  not-found responses, participant deactivation and reactivation, DM pagination/10,000-code-point
+  rules/sidebar metadata/restart persistence, the New message picker and empty-compose no-op,
+  second-context refresh visibility, and non-participant direct-route denial).
 - `pnpm dev:check` and `compose.dev.yaml` remain the containerized development stack.
 
 ## Troubleshooting
@@ -626,6 +680,9 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 | “Membership of #general is automatic and cannot be changed.” | `#general` is shared by every active Member and cannot be joined, left, or edited through membership actions; this is expected. |
 | A Channel slug is rejected as already in use | Slugs are globally unique case-insensitively across public and private Channels and are immutable once created. Choose another slug; a private Channel's slug is still reserved even though the Channel is not listed. |
 | A removed Member's sidebar still shows the Channel until reload | Live Conversation updates arrive with ticket 10. Removal already drops access immediately at the API; reloading, navigating, or a denied Message send fetches fresh Conversations and removes the Channel. |
+| A new DM does not appear in the other participant's sidebar until reload | Live DM and Conversation updates arrive with ticket 10. The DM exists immediately at the API; the other participant sees it on their next Conversations refresh or reload. |
+| “Direct message unavailable” on `/dm/:conversationId` | The DM does not exist, or the signed-in Member is not one of its two participants (Admins have no override). The same generic state appears for unknown and inaccessible IDs. Start a new DM from `New message`; an existing DM appears in the sidebar for its participants. |
+| A DM send to a Member fails with “Deactivated Members cannot be messaged” | The recipient’s Membership is deactivated and the DM route requires an active recipient. Reactivate the Member from `/admin/members`; an active participant can still read and post in an already-existing DM through its Conversation view. |
 | A Message shows “Failed to send” | The send request failed (for example a network drop or an expected server error). The Message is still local to the tab; click `Retry` to resend it with the same idempotency key. Retrying after a lost response returns the original Message instead of duplicating it. |
 | A Message is rejected as empty or over 10,000 characters | Text-only Messages must be non-empty; Attachments do not exist until ticket 13. Message bodies are limited to 10,000 Unicode code points; shorten the text. |
 | A send returns `409 client_message_id_conflict` | The client reused an idempotency key for a different Conversation or body. The app generates a fresh key per send; retries reuse their original key. Reload and compose a new Message if a stale client caused the conflict. |
@@ -633,13 +690,18 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 
 ## Deferred to later tickets
 
-- Ticket 09+: DMs, Threads and Replies, edits/deletes and Tombstones, Attachments, Reactions,
-  Mentions, read state and unread counts, and realtime features. Channel Messages and the
-  timeline/composer are delivered in ticket 08; the Conversations response fills `lastActivityAt`
-  from the newest root Message, while `unreadCount` and `unreadMentionCount` remain neutral for
-  later tickets. The Member picker, Channels, Conversation access helper, and Message schema/DTO
-  are in place for these tickets.
-- Ticket 10: live WebSocket upgrade and event delivery verification through Caddy.
+- Ticket 10+: Threads and Replies, edits/deletes and Tombstones, Attachments, Reactions, Mentions,
+  read state and unread counts, and realtime features. Channel Messages and the timeline/composer
+  are delivered in ticket 08 and 1:1 DMs (creation with the first Message, participant-only
+  access, sidebar entries, and the shared timeline/composer) in ticket 09; the Conversations
+  response fills `lastActivityAt` from the newest root Message for Channels and DMs, while
+  `unreadCount` and `unreadMentionCount` remain neutral for later tickets. Live push for new DMs
+  and Messages is ticket 10, so the other DM participant sees a new DM after their next
+  Conversations refresh or reload. DMs have no group, self, hide, leave, or close behavior. The
+  Member picker, Channels, DM Conversation access helper, and Message schema/DTO are in place for
+  these tickets.
+- Ticket 10: live WebSocket upgrade, DM/Conversation event delivery, and verification through
+  Caddy.
 - Ticket 13: end-to-end 25 MB Attachment upload/download through Caddy (body limit and streaming
   configured here).
 - Ticket 18: host-side nightly backup script/timer, restore drill, retention pruning, and upgrade

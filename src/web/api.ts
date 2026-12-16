@@ -24,6 +24,7 @@ import type {
   RevokeInviteResponse,
   Role,
   SendMessageResponse,
+  SendDirectMessageResponse,
   SetupStatusResponse,
   UpdateMemberResponse,
   UpdateWorkspaceResponse,
@@ -319,6 +320,25 @@ export function sendMessage(
 ): Promise<SendMessageResponse> {
   return requestJson<SendMessageResponse>(
     `/api/conversations/${encodeURIComponent(conversationId)}/messages`,
+    {
+      method: "POST",
+      body: JSON.stringify({ body: input.body, clientMessageId: input.clientMessageId }),
+    },
+  );
+}
+
+/**
+ * POST /api/dm/:recipientUserId/messages — sends a 1:1 DM Message, creating
+ * the DM Conversation with its first Message. Retries of the same send must
+ * reuse the same `clientMessageId`; the server returns the canonical Message
+ * and the Conversation summary.
+ */
+export function sendDirectMessage(
+  recipientUserId: string,
+  input: { body: string; clientMessageId: string },
+): Promise<SendDirectMessageResponse> {
+  return requestJson<SendDirectMessageResponse>(
+    `/api/dm/${encodeURIComponent(recipientUserId)}/messages`,
     {
       method: "POST",
       body: JSON.stringify({ body: input.body, clientMessageId: input.clientMessageId }),

@@ -143,6 +143,29 @@ export type SendMessageResult =
   | { status: "member_required" };
 
 /**
+ * Returns the stored Message for an author's client idempotency key, across
+ * all Conversations, or null when the key is unused. The DM send path checks
+ * this before creating a DM Conversation so reusing a key for another target
+ * is a conflict rather than an empty DM.
+ */
+export function findMessageByClientKey(
+  sql: SqlStorage,
+  authorId: string,
+  clientMessageId: string,
+): Message | null {
+  const row = sql
+    .exec<MessageRow>(
+      `${MESSAGE_SELECT}
+        WHERE m.author_id = ? AND m.client_message_id = ?
+        LIMIT 1`,
+      authorId,
+      clientMessageId,
+    )
+    .toArray()[0];
+  return row === undefined ? null : toMessage(row);
+}
+
+/**
  * Sends one root Message as the acting Member. In one transaction: re-check
  * access, resolve an existing Message for `(author, client key)` as an
  * idempotent replay or conflict, then assign the next sequence and insert.
@@ -157,17 +180,8 @@ export function sendMessage(
     return access;
   }
 
-  const existingRow = sql
-    .exec<MessageRow>(
-      `${MESSAGE_SELECT}
-        WHERE m.author_id = ? AND m.client_message_id = ?
-        LIMIT 1`,
-      input.actingUserId,
-      input.clientMessageId,
-    )
-    .toArray()[0];
-  if (existingRow !== undefined) {
-    const existing = toMessage(existingRow);
+  const existing = findMessageByClientKey(sql, input.actingUserId, input.clientMessageId);
+  if (existing !== null) {
     if (
       isCompatibleMessageReplay(
         {

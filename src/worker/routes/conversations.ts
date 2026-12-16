@@ -7,9 +7,9 @@ const ALLOWED_CONVERSATION_METHODS = "GET";
 
 /**
  * GET /api/conversations — sidebar summaries for the acting Member's joined
- * Channels (including `#general` and private Channels they belong to). Later
- * tickets append DMs and fill last-activity and unread metadata without
- * changing this route or the summary envelope.
+ * Channels (including `#general` and private Channels they belong to) followed
+ * by existing DMs, with last-activity metadata. Unread counts are filled by
+ * later tickets without changing this route or the summary envelope.
  */
 export async function handleConversations(
   request: Request,

@@ -46,13 +46,16 @@ function clientMessageIdConflictResponse(): Response {
  * /api/conversations/:conversationId/messages
  *
  * GET lists main-timeline root Messages newest-first by sequence cursor for a
- * Conversation member: `?limit=` defaults to 50 and is capped at 100;
+ * Conversation member (Channel member or DM participant): `?limit=` defaults
+ * to 50 and is capped at 100;
  * `?before=<nextCursor>` pages older Messages. Inaccessible private and
- * unknown Conversations return byte-identical not-found responses; public
- * non-members receive `403 channel_member_required`. No Admin override exists.
+ * unknown Conversations and DMs to non-participants return byte-identical
+ * not-found responses; public non-members receive `403 channel_member_required`.
+ * No Admin override exists.
  *
  * POST sends a root Message with `{ body, clientMessageId }` for a Conversation
- * member and requires a same-origin `Origin`. A new Message returns `201`; an
+ * member (Channel member or DM participant) and requires a same-origin `Origin`.
+ * A new Message returns `201`; an
  * idempotent retry with the same author, key, target, and body returns the
  * original Message with `200`; reusing the key for a different target/content
  * returns `409 client_message_id_conflict`. Message bodies and client keys are

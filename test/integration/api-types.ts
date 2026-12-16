@@ -162,13 +162,23 @@ export interface RemoveChannelMemberBody {
   removed: boolean;
 }
 
+export interface DirectMessageSummaryBody {
+  counterpart: MemberDirectoryEntryBody;
+}
+
 export interface ConversationSummaryBody {
   id: string;
   kind: "channel" | "dm";
   channel: ChannelSummaryBody | null;
+  dm: DirectMessageSummaryBody | null;
   lastActivityAt: string | null;
   unreadCount: number;
   unreadMentionCount: number;
+}
+
+export interface SendDirectMessageBody {
+  conversation: ConversationSummaryBody;
+  message: MessageBody;
 }
 
 export interface ConversationListBody {
