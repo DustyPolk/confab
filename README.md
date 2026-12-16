@@ -1461,6 +1461,9 @@ email, SMTP, or self-service signup.
 - **Request bounds:** JSON API bodies are capped at 16 KiB (`413 payload_too_large`), except
   Message sends (including DM sends), which accept up to 128 KiB so a fully escaped 10,000-code-point body can be
   parsed and validated; larger payloads are `413 payload_too_large` and overlong bodies are `422`.
+  Moderately oversized declared JSON bodies (up to a 1 MiB drain cap) are read and discarded before
+  the `413` is returned so a well-behaved client sees the structured error instead of a reset
+  connection; much larger declared bodies are rejected without reading.
 - **Secrets in responses:** responses never include password hashes, token hashes, raw setup or
   session tokens (except the one-time startup setup log), or another User's email. The sole raw
   invite token is the one-time `inviteUrl` fragment returned by `POST /api/admin/invites`; Admin

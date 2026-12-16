@@ -218,106 +218,6 @@ describe("Attachment upload, pending ownership, and streaming download", () => {
 });
 
 describe("Attachment upload limits, malformed uploads, and protocol enforcement", () => {
-  it("accepts exactly 25 MB, rejects 25 MB + 1 with 413, and rejects empty and malformed uploads", async () => {
-    await withApp(async (app) => {
-      const admin = await setupAdmin(app);
-      const room = await createRoom(admin.client, "limits-room");
-
-      // Exactly 25 MB is accepted, claimed, and downloadable byte-for-byte.
-      const boundaryBytes = attachmentBytes(ATTACHMENT_MAX_BYTES, 7);
-      const boundary = await uploadPendingAttachment(admin.client, {
-        filename: "exact-25mb.bin",
-        contentType: "application/octet-stream",
-        bytes: boundaryBytes,
-      });
-      expect(boundary.attachment.byteSize).toBe(ATTACHMENT_MAX_BYTES);
-      const sentBoundary = await sendMessage(admin.client, room, {
-        body: "Boundary",
-        attachmentIds: [boundary.attachment.id],
-      });
-      expect(sentBoundary.message.attachments).toEqual([boundary.attachment]);
-      const downloadedBoundary = await downloadAttachment(admin.client, boundary.attachment.id);
-      expect(downloadedBoundary.status).toBe(200);
-      expect(downloadedBoundary.body.length).toBe(ATTACHMENT_MAX_BYTES);
-      expect(downloadedBoundary.headers.get("content-length")).toBe(String(ATTACHMENT_MAX_BYTES));
-      expect(downloadedBoundary.body[0]).toBe(boundaryBytes[0]);
-      expect(downloadedBoundary.body[ATTACHMENT_MAX_BYTES - 1]).toBe(
-        boundaryBytes[ATTACHMENT_MAX_BYTES - 1],
-      );
-
-      // 25 MB + 1 is rejected before any bytes are stored.
-      const tooLarge = await uploadAttachment(admin.client, {
-        filename: "one-byte-over.bin",
-        bytes: attachmentBytes(ATTACHMENT_MAX_BYTES + 1, 9),
-      });
-      expectError(tooLarge, 413, "attachment_too_large");
-      expect(tooLarge.json<ApiErrorBody>().error.message).toBe(ATTACHMENT_SIZE_ERROR);
-
-      // Empty uploads are rejected.
-      const empty = await uploadAttachment(admin.client, {
-        filename: "empty.bin",
-        bytes: new Uint8Array(0),
-      });
-      expectError(empty, 400, "empty_attachment");
-
-      // A chunked upload without Content-Length is malformed: R2 writes need a
-      // declared length so the stream can be bounded before it is read.
-      const chunked = await uploadAttachment(admin.client, {
-        filename: "chunked.bin",
-        bytes: testBytes(32),
-        streamed: true,
-      });
-      expectError(chunked, 400, "invalid_upload");
-
-      // Missing, malformed, and path-like filenames are rejected without echo.
-      const missingFilename = await uploadAttachment(admin.client, {
-        filename: "ignored.txt",
-        bytes: testBytes(10),
-        omitFilename: true,
-      });
-      expectError(missingFilename, 400, "invalid_filename");
-
-      const malformedFilename = await uploadAttachment(admin.client, {
-        filename: "ignored.txt",
-        bytes: testBytes(10),
-        headers: { "x-team-chat-filename": "SECRET_BAD_HEADER%ZZ" },
-      });
-      expectError(malformedFilename, 400, "invalid_filename");
-      expect(malformedFilename.bodyText).not.toContain("SECRET_BAD_HEADER");
-
-      const pathFilename = await uploadAttachment(admin.client, {
-        filename: "ignored.txt",
-        bytes: testBytes(10),
-        headers: { "x-team-chat-filename": "..%2FSECRET_PATH.txt" },
-      });
-      expectError(pathFilename, 400, "invalid_filename");
-      expect(pathFilename.bodyText).not.toContain("SECRET_PATH");
-
-      // Malformed Content-Type is rejected; omitted Content-Type defaults safely.
-      const malformedType = await uploadAttachment(admin.client, {
-        filename: "bad-type.bin",
-        contentType: "not a media type",
-        bytes: testBytes(10),
-      });
-      expectError(malformedType, 400, "invalid_content_type");
-
-      const defaultType = await uploadPendingAttachment(admin.client, {
-        filename: "default-type.bin",
-        contentType: undefined,
-        bytes: testBytes(12),
-      });
-      expect(defaultType.attachment.contentType).toBe("application/octet-stream");
-      const defaultSent = await sendMessage(admin.client, room, {
-        body: "Default type",
-        attachmentIds: [defaultType.attachment.id],
-      });
-      expect(defaultSent.message.attachments).toEqual([defaultType.attachment]);
-      const defaultDownloaded = await downloadAttachment(admin.client, defaultType.attachment.id);
-      expect(defaultDownloaded.headers.get("content-type")).toBe("application/octet-stream");
-      expect(defaultDownloaded.headers.get("content-disposition")).toMatch(/^attachment; /);
-    });
-  });
-
   it("rejects unauthenticated, cross-origin, and wrong-method Attachment requests", async () => {
     await withApp(async (app) => {
       const admin = await setupAdmin(app);
@@ -700,3 +600,105 @@ describe("Pending Attachment expiry and scheduled cleanup", () => {
     );
   }, 25_000);
 });
+describe("Attachment 25 MB boundary", () => {
+  it("accepts exactly 25 MB, rejects 25 MB + 1 with 413, and rejects empty and malformed uploads", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const room = await createRoom(admin.client, "limits-room");
+
+      // Exactly 25 MB is accepted, claimed, and downloadable byte-for-byte.
+      const boundaryBytes = attachmentBytes(ATTACHMENT_MAX_BYTES, 7);
+      const boundary = await uploadPendingAttachment(admin.client, {
+        filename: "exact-25mb.bin",
+        contentType: "application/octet-stream",
+        bytes: boundaryBytes,
+      });
+      expect(boundary.attachment.byteSize).toBe(ATTACHMENT_MAX_BYTES);
+      const sentBoundary = await sendMessage(admin.client, room, {
+        body: "Boundary",
+        attachmentIds: [boundary.attachment.id],
+      });
+      expect(sentBoundary.message.attachments).toEqual([boundary.attachment]);
+      const downloadedBoundary = await downloadAttachment(admin.client, boundary.attachment.id);
+      expect(downloadedBoundary.status).toBe(200);
+      expect(downloadedBoundary.body.length).toBe(ATTACHMENT_MAX_BYTES);
+      expect(downloadedBoundary.headers.get("content-length")).toBe(String(ATTACHMENT_MAX_BYTES));
+      expect(downloadedBoundary.body[0]).toBe(boundaryBytes[0]);
+      expect(downloadedBoundary.body[ATTACHMENT_MAX_BYTES - 1]).toBe(
+        boundaryBytes[ATTACHMENT_MAX_BYTES - 1],
+      );
+
+      // 25 MB + 1 is rejected before any bytes are stored.
+      const tooLarge = await uploadAttachment(admin.client, {
+        filename: "one-byte-over.bin",
+        bytes: attachmentBytes(ATTACHMENT_MAX_BYTES + 1, 9),
+      });
+      expectError(tooLarge, 413, "attachment_too_large");
+      expect(tooLarge.json<ApiErrorBody>().error.message).toBe(ATTACHMENT_SIZE_ERROR);
+
+      // Empty uploads are rejected.
+      const empty = await uploadAttachment(admin.client, {
+        filename: "empty.bin",
+        bytes: new Uint8Array(0),
+      });
+      expectError(empty, 400, "empty_attachment");
+
+      // A chunked upload without Content-Length is malformed: R2 writes need a
+      // declared length so the stream can be bounded before it is read.
+      const chunked = await uploadAttachment(admin.client, {
+        filename: "chunked.bin",
+        bytes: testBytes(32),
+        streamed: true,
+      });
+      expectError(chunked, 400, "invalid_upload");
+
+      // Missing, malformed, and path-like filenames are rejected without echo.
+      const missingFilename = await uploadAttachment(admin.client, {
+        filename: "ignored.txt",
+        bytes: testBytes(10),
+        omitFilename: true,
+      });
+      expectError(missingFilename, 400, "invalid_filename");
+
+      const malformedFilename = await uploadAttachment(admin.client, {
+        filename: "ignored.txt",
+        bytes: testBytes(10),
+        headers: { "x-team-chat-filename": "SECRET_BAD_HEADER%ZZ" },
+      });
+      expectError(malformedFilename, 400, "invalid_filename");
+      expect(malformedFilename.bodyText).not.toContain("SECRET_BAD_HEADER");
+
+      const pathFilename = await uploadAttachment(admin.client, {
+        filename: "ignored.txt",
+        bytes: testBytes(10),
+        headers: { "x-team-chat-filename": "..%2FSECRET_PATH.txt" },
+      });
+      expectError(pathFilename, 400, "invalid_filename");
+      expect(pathFilename.bodyText).not.toContain("SECRET_PATH");
+
+      // Malformed Content-Type is rejected; omitted Content-Type defaults safely.
+      const malformedType = await uploadAttachment(admin.client, {
+        filename: "bad-type.bin",
+        contentType: "not a media type",
+        bytes: testBytes(10),
+      });
+      expectError(malformedType, 400, "invalid_content_type");
+
+      const defaultType = await uploadPendingAttachment(admin.client, {
+        filename: "default-type.bin",
+        contentType: undefined,
+        bytes: testBytes(12),
+      });
+      expect(defaultType.attachment.contentType).toBe("application/octet-stream");
+      const defaultSent = await sendMessage(admin.client, room, {
+        body: "Default type",
+        attachmentIds: [defaultType.attachment.id],
+      });
+      expect(defaultSent.message.attachments).toEqual([defaultType.attachment]);
+      const defaultDownloaded = await downloadAttachment(admin.client, defaultType.attachment.id);
+      expect(defaultDownloaded.headers.get("content-type")).toBe("application/octet-stream");
+      expect(defaultDownloaded.headers.get("content-disposition")).toMatch(/^attachment; /);
+    });
+  });
+});
+
