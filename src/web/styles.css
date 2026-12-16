@@ -344,6 +344,20 @@ code {
   width: 100%;
 }
 
+.button--ghost {
+  padding: 0.5rem 0.85rem;
+  border-color: var(--border);
+  background: var(--surface-muted);
+  color: var(--text);
+  font-size: 0.88rem;
+}
+
+.button--ghost:hover:not(:disabled) {
+  filter: none;
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: var(--accent-soft);
+}
+
 /* Authenticated application shell */
 
 .shell {
@@ -392,6 +406,20 @@ code {
   line-height: 1.2;
   letter-spacing: -0.015em;
   overflow-wrap: anywhere;
+}
+
+.shell-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.shell-alert {
+  margin: 0.75rem clamp(0.9rem, 3vw, 1.5rem) 0;
 }
 
 .user-chip {

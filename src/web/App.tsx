@@ -92,13 +92,18 @@ export function App(): React.JSX.Element {
     };
   }, [bootAttempt]);
 
-  const revealSetup = useCallback(
+  const handleAuthenticated = useCallback(
     (session: AuthSessionResponse): void => {
       setState({ phase: "authenticated", session });
       navigate(HOME_PATH, { replace: true });
     },
     [navigate],
   );
+
+  const handleSignedOut = useCallback((): void => {
+    setState({ phase: "unauthenticated" });
+    navigate(SIGN_IN_PATH, { replace: true });
+  }, [navigate]);
 
   const recheckSetup = useCallback((): void => {
     setBootAttempt((attempt) => attempt + 1);
@@ -134,13 +139,13 @@ export function App(): React.JSX.Element {
     return <ErrorScreen message={state.message} onRetry={retry} />;
   }
   if (state.phase === "setup") {
-    return <SetupPage onAuthenticated={revealSetup} onSetupClosed={recheckSetup} />;
+    return <SetupPage onAuthenticated={handleAuthenticated} onSetupClosed={recheckSetup} />;
   }
   if (state.phase === "unauthenticated") {
-    return <SignInPage />;
+    return <SignInPage onAuthenticated={handleAuthenticated} />;
   }
   if (pathname !== HOME_PATH) {
     return <LoadingScreen />;
   }
-  return <AppShell session={state.session} />;
+  return <AppShell session={state.session} onSignedOut={handleSignedOut} />;
 }
