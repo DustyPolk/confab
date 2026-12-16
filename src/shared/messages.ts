@@ -115,22 +115,33 @@ export interface MessageReplayPayload {
   conversationId: string;
   body: string;
   rootMessageId: string | null;
+  /**
+   * Ordered Attachment IDs claimed by the send. Attachment order is part of
+   * the Message's displayed payload, so a retry must reference the exact same
+   * ordered list to count as a compatible replay.
+   */
+  attachmentIds: readonly string[];
 }
 
 /**
  * Whether a retried send with the same author and client key is compatible
  * with the Message already stored for that key. A different Conversation,
- * body, or thread root is a conflicting reuse rather than a replay.
+ * body, thread root, or Attachment list is a conflicting reuse rather than a
+ * replay.
  */
 export function isCompatibleMessageReplay(
   existing: MessageReplayPayload,
   request: MessageReplayPayload,
 ): boolean {
-  return (
-    existing.conversationId === request.conversationId &&
-    existing.body === request.body &&
-    existing.rootMessageId === request.rootMessageId
-  );
+  if (
+    existing.conversationId !== request.conversationId ||
+    existing.body !== request.body ||
+    existing.rootMessageId !== request.rootMessageId ||
+    existing.attachmentIds.length !== request.attachmentIds.length
+  ) {
+    return false;
+  }
+  return existing.attachmentIds.every((id, index) => id === request.attachmentIds[index]);
 }
 
 /**

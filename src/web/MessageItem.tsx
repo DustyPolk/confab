@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from "react";
 
 import type { LocalEntry, TimelineEntry } from "./timeline-state";
 import { formatThreadReplyCount } from "../shared/threads";
-import { validateMessageBody } from "../shared/validation";
+import { validateMessageComposition } from "../shared/validation";
 import { ApiRequestError } from "./api";
+import { MessageAttachments } from "./MessageAttachments";
 
 /** Formats a Message timestamp for compact display (local time zone). */
 export function formatMessageTimestamp(iso: string): string {
@@ -93,6 +94,14 @@ export function MessageItem({
 }: MessageItemProps): React.JSX.Element {
   const sentMessage = entry.kind === "sent" ? entry.message : null;
   const isTombstone = sentMessage !== null && sentMessage.deletedAt !== null;
+  const attachments =
+    entry.kind === "sent"
+      ? isTombstone
+        ? []
+        : entry.message.attachments
+      : entry.attachments;
+  const optimisticAttachmentStatus =
+    entry.kind === "local" ? (entry.state === "failed" ? "failed" : "pending") : null;
 
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState("");
@@ -194,7 +203,9 @@ export function MessageItem({
     if (sentMessage === null || savingEdit || onEditMessage === undefined) {
       return;
     }
-    const validation = validateMessageBody(editDraft);
+    // A Message with at least one Attachment may be edited to an empty body;
+    // text-only Messages still require non-empty text.
+    const validation = validateMessageComposition(editDraft, sentMessage.attachments.length);
     if (!validation.ok) {
       setEditError(validation.message);
       editTextareaRef.current?.focus();
@@ -361,9 +372,16 @@ export function MessageItem({
           >
             This message was deleted.
           </p>
-        ) : (
+        ) : view.body.length > 0 || attachments.length === 0 ? (
           <p className="message-body">{view.body}</p>
-        )}
+        ) : null}
+
+        {!isTombstone && attachments.length > 0 ? (
+          <MessageAttachments
+            attachments={attachments}
+            optimisticStatus={optimisticAttachmentStatus}
+          />
+        ) : null}
 
         {entry.kind === "local" && entry.state === "failed" ? (
           <div className="message-failure">

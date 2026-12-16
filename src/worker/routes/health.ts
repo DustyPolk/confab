@@ -13,9 +13,12 @@ export interface HealthResponseBody {
 
 /**
  * Public liveness endpoint. Reports whether the Worker is executing, the
- * Workspace DO answers, and its SQLite store is readable and migrated. Binding
- * checks (for example R2) are added here as bindings are introduced. The
- * response never includes error details, configuration, or paths.
+ * Workspace DO answers, and its SQLite store is readable and migrated. The
+ * established health contract intentionally stays Worker/DO/SQLite-only:
+ * Attachment R2 availability is surfaced by upload/download responses and by
+ * the Workspace DO's retried maintenance alarm rather than a health probe, so
+ * Caddy health checks do not depend on object storage latency. The response
+ * never includes error details, configuration, or paths.
  */
 export async function handleHealth(ctx: ExecutionContext): Promise<Response> {
   const checks: HealthResponseBody["checks"] = {

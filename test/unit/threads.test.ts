@@ -174,11 +174,11 @@ describe("Reply send validation", () => {
   it("accepts canonical text plus a client idempotency key", () => {
     expect(validateSendReplyInput({ body: "Hello thread", clientMessageId: "reply-key-1" })).toEqual({
       ok: true,
-      values: { body: "Hello thread", clientMessageId: "reply-key-1" },
+      values: { body: "Hello thread", clientMessageId: "reply-key-1", attachmentIds: [] },
     });
     expect(validateSendReplyInput({ body: "  padded\n", clientMessageId: "a.b:c-d_e" })).toEqual({
       ok: true,
-      values: { body: "  padded\n", clientMessageId: "a.b:c-d_e" },
+      values: { body: "  padded\n", clientMessageId: "a.b:c-d_e", attachmentIds: [] },
     });
   });
 
@@ -201,7 +201,7 @@ describe("Reply send validation", () => {
     const asciiLimit = "a".repeat(10_000);
     expect(validateSendReplyInput({ body: asciiLimit, clientMessageId: "key" })).toEqual({
       ok: true,
-      values: { body: asciiLimit, clientMessageId: "key" },
+      values: { body: asciiLimit, clientMessageId: "key", attachmentIds: [] },
     });
     const emojiLimit = "🙂".repeat(10_000);
     expect(validateSendReplyInput({ body: emojiLimit, clientMessageId: "key" }).ok).toBe(true);
@@ -229,16 +229,52 @@ describe("Reply send validation", () => {
     }
   });
 
-  it("rejects a body root reference and Attachments explicitly without echoing values", () => {
+  it("accepts Attachment IDs and Attachment-only Replies like any root send", () => {
+    expect(
+      validateSendReplyInput({
+        body: "Reply with file",
+        clientMessageId: "key",
+        attachmentIds: ["att_one", "att_two"],
+      }),
+    ).toEqual({
+      ok: true,
+      values: {
+        body: "Reply with file",
+        clientMessageId: "key",
+        attachmentIds: ["att_one", "att_two"],
+      },
+    });
+    expect(
+      validateSendReplyInput({
+        body: "  ",
+        clientMessageId: "key",
+        attachmentIds: ["att_one"],
+      }),
+    ).toEqual({
+      ok: true,
+      values: { body: "", clientMessageId: "key", attachmentIds: ["att_one"] },
+    });
+    const invalid = validateSendReplyInput({
+      body: "Hello",
+      clientMessageId: "key",
+      attachmentIds: ["bad/id"],
+    });
+    expect(invalid.ok).toBe(false);
+    if (!invalid.ok) {
+      expect(Object.keys(invalid.fields)).toEqual(["attachmentIds"]);
+      expect(JSON.stringify(invalid.fields)).not.toContain("bad/id");
+    }
+  });
+
+  it("rejects a body root reference explicitly without echoing values", () => {
     const unsupported = validateSendReplyInput({
       body: "SECRET_BODY_CANARY",
       clientMessageId: "key",
       rootMessageId: "msg_other_root",
-      attachmentIds: ["att_1"],
     });
     expect(unsupported.ok).toBe(false);
     if (!unsupported.ok) {
-      expect(Object.keys(unsupported.fields).sort()).toEqual(["attachmentIds", "rootMessageId"]);
+      expect(Object.keys(unsupported.fields).sort()).toEqual(["rootMessageId"]);
       expect(JSON.stringify(unsupported.fields)).not.toContain("SECRET_BODY_CANARY");
       expect(JSON.stringify(unsupported.fields)).not.toContain("msg_other_root");
     }

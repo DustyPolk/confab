@@ -20,6 +20,16 @@ export const MAX_JSON_BODY_BYTES = 16 * 1024;
  */
 export const MAX_MESSAGE_JSON_BODY_BYTES = 128 * 1024;
 
+/**
+ * Largest declared oversized body that is drained before returning 413. A
+ * client that declares a moderately oversized body (for example a 200 KB
+ * Message payload) finishes writing its request before the structured 413 is
+ * returned, so it receives the JSON error instead of a reset connection. Much
+ * larger bodies are rejected immediately without reading to keep the rejection
+ * cheap against abusive payloads.
+ */
+const MAX_DRAINED_OVERSIZED_BODY_BYTES = 1024 * 1024;
+
 /** JSON response for API endpoints; API responses are never cached by default. */
 export function jsonResponse(body: unknown, options: JsonResponseOptions = {}): Response {
   const headers = new Headers(options.headers);
@@ -61,6 +71,35 @@ export type JsonObjectResult =
   | { ok: false; response: Response };
 
 /**
+ * Reads and discards a bounded oversized body so the client can finish its
+ * upload and observe the structured 413 response. The drain is capped so an
+ * attacker cannot force unbounded reads; failures are ignored because the 413
+ * response is still correct.
+ */
+async function drainOversizedBody(request: Request, declaredLength: number): Promise<void> {
+  if (declaredLength > MAX_DRAINED_OVERSIZED_BODY_BYTES || request.body === null) {
+    return;
+  }
+  try {
+    const reader = request.body.getReader();
+    let drained = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        return;
+      }
+      drained += value.byteLength;
+      if (drained > MAX_DRAINED_OVERSIZED_BODY_BYTES) {
+        await reader.cancel();
+        return;
+      }
+    }
+  } catch {
+    // The connection may already be gone; the 413 response remains valid.
+  }
+}
+
+/**
  * Reads a bounded JSON object body. Rejects oversized payloads with 413 and
  * malformed or non-object JSON with 400 before any endpoint logic runs.
  */
@@ -72,6 +111,7 @@ export async function readJsonObject(
   if (contentLength !== null) {
     const declaredLength = Number(contentLength);
     if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      await drainOversizedBody(request, declaredLength);
       return {
         ok: false,
         response: errorResponse(413, "payload_too_large", "Request body is too large."),

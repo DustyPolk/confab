@@ -103,7 +103,7 @@ describe("DM send input validation", () => {
     });
     expect(valid).toEqual({
       ok: true,
-      values: { body: "Hello Bob", clientMessageId: "client-key-1" },
+      values: { body: "Hello Bob", clientMessageId: "client-key-1", attachmentIds: [] },
     });
   });
 
@@ -148,16 +148,53 @@ describe("DM send input validation", () => {
     }
   });
 
-  it("rejects replies, Attachments, and group DM fields explicitly without echoing values", () => {
+  it("accepts Attachment IDs and Attachment-only DM Messages like any root send", () => {
+    expect(
+      validateSendDirectMessageInput({
+        body: "See attached",
+        clientMessageId: "client-key-1",
+        attachmentIds: ["att_one", "att_two"],
+      }),
+    ).toEqual({
+      ok: true,
+      values: {
+        body: "See attached",
+        clientMessageId: "client-key-1",
+        attachmentIds: ["att_one", "att_two"],
+      },
+    });
+    expect(
+      validateSendDirectMessageInput({
+        body: "",
+        clientMessageId: "client-key-1",
+        attachmentIds: ["att_one"],
+      }),
+    ).toEqual({
+      ok: true,
+      values: { body: "", clientMessageId: "client-key-1", attachmentIds: ["att_one"] },
+    });
+
+    const malformedAttachments = validateSendDirectMessageInput({
+      body: "Hello",
+      clientMessageId: "client-key-1",
+      attachmentIds: "SECRET_ATTACHMENT_VALUE",
+    });
+    expect(malformedAttachments.ok).toBe(false);
+    if (!malformedAttachments.ok) {
+      expect(Object.keys(malformedAttachments.fields)).toEqual(["attachmentIds"]);
+      expect(JSON.stringify(malformedAttachments.fields)).not.toContain("SECRET_ATTACHMENT_VALUE");
+    }
+  });
+
+  it("rejects replies and group DM fields explicitly without echoing values", () => {
     const unsupported = validateSendDirectMessageInput({
       body: "SECRET_BODY",
       clientMessageId: "client-key-1",
       rootMessageId: "msg_parent",
-      attachmentIds: ["att_1"],
     });
     expect(unsupported.ok).toBe(false);
     if (!unsupported.ok) {
-      expect(Object.keys(unsupported.fields).sort()).toEqual(["attachmentIds", "rootMessageId"]);
+      expect(Object.keys(unsupported.fields).sort()).toEqual(["rootMessageId"]);
       expect(JSON.stringify(unsupported.fields)).not.toContain("SECRET_BODY");
     }
 
@@ -203,6 +240,7 @@ describe("DM send idempotency compatibility", () => {
       conversationId: "cnv_dm_one",
       body: "Hello Bob",
       rootMessageId: null,
+      attachmentIds: [] as string[],
     };
     expect(isCompatibleMessageReplay(existing, { ...existing })).toBe(true);
     expect(
@@ -210,6 +248,7 @@ describe("DM send idempotency compatibility", () => {
         conversationId: "cnv_dm_one",
         body: "Hello Bob",
         rootMessageId: null,
+        attachmentIds: [],
       }),
     ).toBe(true);
     // A retry aimed at another DM or Channel, or with a different body, is a conflict.
@@ -217,5 +256,8 @@ describe("DM send idempotency compatibility", () => {
       isCompatibleMessageReplay(existing, { ...existing, conversationId: "cnv_dm_two" }),
     ).toBe(false);
     expect(isCompatibleMessageReplay(existing, { ...existing, body: "Hello Bob " })).toBe(false);
+    expect(
+      isCompatibleMessageReplay(existing, { ...existing, attachmentIds: ["att_one"] }),
+    ).toBe(false);
   });
 });

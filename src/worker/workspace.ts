@@ -1,6 +1,26 @@
 import { DurableObject } from "cloudflare:workers";
 
-import { resolveSetupUrl } from "./config";
+import {
+  resolveAttachmentCleanupSweepSeconds,
+  resolveAttachmentPendingTtlSeconds,
+  resolveSetupUrl,
+} from "./config";
+import {
+  createPendingAttachment as createPendingAttachmentInTransaction,
+  discardPendingAttachment as discardPendingAttachmentInTransaction,
+  expirePendingAttachments as expirePendingAttachmentsInTransaction,
+  hasAttachmentMaintenanceWork as hasAttachmentMaintenanceWorkInTransaction,
+  listAttachmentCleanupRows as listAttachmentCleanupRowsInTransaction,
+  removeAttachmentCleanupRows as removeAttachmentCleanupRowsInTransaction,
+  resolveAttachmentDownload as resolveAttachmentDownloadInTransaction,
+  type CreatePendingAttachmentInput,
+  type CreatePendingAttachmentResult,
+  type DiscardPendingAttachmentInput,
+  type DiscardPendingAttachmentResult,
+  type ResolveAttachmentDownloadInput,
+  type ResolveAttachmentDownloadResult,
+} from "./domain/attachments";
+import { deleteQueuedAttachmentObjects } from "./domain/attachment-cleanup";
 import {
   authenticateSession as readAuthenticatedSession,
   beginSignIn as evaluateSignInAttempt,
@@ -149,6 +169,7 @@ import {
   fanoutMessageUpdated,
 } from "./realtime/hub";
 import { generateSetupToken, hashSetupToken } from "./security/tokens";
+import { attachmentMaintenanceAt } from "../shared/attachments";
 import {
   REALTIME_CLOSE_CODES,
   REALTIME_CLOSE_REASONS,
@@ -201,6 +222,7 @@ export class Workspace extends DurableObject<Env> {
       try {
         this.migrate();
         await this.initializeSetupState();
+        await this.ensureAttachmentMaintenanceAlarm();
       } catch (error) {
         writeAppLog("error", "error", "workspace startup failed", {
           errorName: safeErrorName(error),
@@ -246,6 +268,101 @@ export class Workspace extends DurableObject<Env> {
   }
 
   override async webSocketError(_webSocket: WebSocket, _error: unknown): Promise<void> {
+  }
+
+  /**
+   * Durable Object alarm for Attachment maintenance: sweeps expired pending
+   * Attachments and retries queued R2 object deletions (including failed ones
+   * from Message deletion), then reschedules if work remains. A failed R2
+   * cleanup is retried on the next sweep instead of waiting for the pending TTL.
+   */
+  override async alarm(): Promise<void> {
+    await this.runAttachmentMaintenance();
+  }
+
+  /**
+   * Ensures an alarm is scheduled while pending expiry or queued R2 cleanup
+   * work exists. Uses the configured sweep cadence and never moves an earlier
+   * existing alarm later.
+   */
+  private async ensureAttachmentMaintenanceAlarm(): Promise<void> {
+    const hasWork = this.ctx.storage.transactionSync(() =>
+      hasAttachmentMaintenanceWorkInTransaction(this.ctx.storage.sql),
+    );
+    if (!hasWork) {
+      return;
+    }
+    const nextAt = attachmentMaintenanceAt(
+      Date.now(),
+      resolveAttachmentCleanupSweepSeconds(this.env),
+    );
+    const existing = await this.ctx.storage.getAlarm();
+    if (existing === null || existing > nextAt) {
+      await this.ctx.storage.setAlarm(nextAt);
+    }
+  }
+
+  /**
+   * Runs one Attachment maintenance pass: removes expired pending metadata and
+   * attempts queued R2 object deletions. Successfully deleted queue rows are
+   * removed; failed keys remain queued and an alarm is scheduled for the next
+   * sweep. Runs on DO alarm and immediately after Message deletion so deleted
+   * bytes are removed without waiting for an alarm when R2 is healthy.
+   */
+  private async runAttachmentMaintenance(): Promise<void> {
+    try {
+      const nowMs = Date.now();
+      this.ctx.storage.transactionSync(() =>
+        expirePendingAttachmentsInTransaction(this.ctx.storage.sql, nowMs),
+      );
+      const queuedRows = this.ctx.storage.transactionSync(() =>
+        listAttachmentCleanupRowsInTransaction(this.ctx.storage.sql),
+      );
+      if (queuedRows.length > 0) {
+        const outcome = await deleteQueuedAttachmentObjects(queuedRows, {
+          deleteObject: (objectKey) => this.env.FILES.delete(objectKey),
+        });
+        if (outcome.deletedKeys.length > 0) {
+          this.ctx.storage.transactionSync(() =>
+            removeAttachmentCleanupRowsInTransaction(
+              this.ctx.storage.sql,
+              outcome.deletedKeys,
+            ),
+          );
+        }
+        if (outcome.failedKeys.length > 0) {
+          // No filenames, keys, or bytes in logs: only that a retry is pending.
+          writeAppLog("error", "error", "attachment cleanup retry scheduled", {
+            errorName: "AttachmentCleanupError",
+          });
+        }
+      }
+      const hasWork = this.ctx.storage.transactionSync(() =>
+        hasAttachmentMaintenanceWorkInTransaction(this.ctx.storage.sql),
+      );
+      if (hasWork) {
+        await this.ctx.storage.setAlarm(
+          attachmentMaintenanceAt(
+            Date.now(),
+            resolveAttachmentCleanupSweepSeconds(this.env),
+          ),
+        );
+      }
+    } catch (error) {
+      writeAppLog("error", "error", "attachment maintenance failed", {
+        errorName: safeErrorName(error),
+      });
+      try {
+        await this.ctx.storage.setAlarm(
+          attachmentMaintenanceAt(
+            Date.now(),
+            resolveAttachmentCleanupSweepSeconds(this.env),
+          ),
+        );
+      } catch {
+        // The next Attachment mutation or DO restart schedules maintenance again.
+      }
+    }
   }
 
   /**
@@ -582,6 +699,10 @@ export class Workspace extends DurableObject<Env> {
       deleteMessageInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
     if (result.status === "deleted") {
+      // Metadata was removed and R2 object keys were queued in the Tombstone
+      // transaction; remove the bytes immediately when R2 is healthy, and keep
+      // retrying via the alarm if any delete fails.
+      await this.runAttachmentMaintenance();
       fanoutMessageDeleted(this.ctx, result.message, result.rootThread);
     }
     return result;
@@ -787,5 +908,58 @@ export class Workspace extends DurableObject<Env> {
       workspace: true,
       storage: Number(probe.ok) === 1 && Number(versionRow.version) === LATEST_SCHEMA_VERSION,
     };
+  }
+
+  /**
+   * Creates uploader-owned pending Attachment metadata with a pending expiry.
+   * The Worker creates this before streaming bytes to R2 so an interrupted
+   * upload is still tracked by expiry cleanup, and schedules the maintenance
+   * alarm for the sweep cadence.
+   */
+  async createPendingAttachment(
+    input: CreatePendingAttachmentInput,
+  ): Promise<CreatePendingAttachmentResult> {
+    const result = this.ctx.storage.transactionSync(() =>
+      createPendingAttachmentInTransaction(
+        this.ctx.storage.sql,
+        input,
+        resolveAttachmentPendingTtlSeconds(this.env),
+        Date.now(),
+      ),
+    );
+    if (result.status === "created") {
+      await this.ensureAttachmentMaintenanceAlarm();
+    }
+    return result;
+  }
+
+  /**
+   * Discards an unclaimed pending Attachment after a failed upload: removes
+   * metadata, queues the R2 key for deletion, and runs immediate cleanup with
+   * alarm retry on failure.
+   */
+  async discardPendingAttachment(
+    input: DiscardPendingAttachmentInput,
+  ): Promise<DiscardPendingAttachmentResult> {
+    const result = this.ctx.storage.transactionSync(() =>
+      discardPendingAttachmentInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+    if (result.status === "discarded") {
+      await this.runAttachmentMaintenance();
+    }
+    return result;
+  }
+
+  /**
+   * Authorizes an Attachment download against current Conversation access and
+   * live Message state. Every unavailable case (pending, expired, deleted,
+   * unknown, inaccessible) returns `not_found` without leaking existence.
+   */
+  async resolveAttachmentDownload(
+    input: ResolveAttachmentDownloadInput,
+  ): Promise<ResolveAttachmentDownloadResult> {
+    return this.ctx.storage.transactionSync(() =>
+      resolveAttachmentDownloadInTransaction(this.ctx.storage.sql, input),
+    );
   }
 }

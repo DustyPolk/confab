@@ -55,6 +55,8 @@ export function dmMessagePath(recipientUserId: string): string {
 export interface PostDirectMessageOptions {
   body: string;
   clientMessageId?: string;
+  /** Pending Attachment IDs to claim with this DM Message, in display order. */
+  attachmentIds?: string[];
   /** Overrides the Origin header; null omits it even for POST. */
   origin?: string | null;
   /** Extra body fields for negative tests (for example a group-DM field). */
@@ -73,6 +75,7 @@ export function postDirectMessage(
       ...extraFields,
       body: rest.body,
       clientMessageId: rest.clientMessageId ?? uniqueClientMessageId(),
+      ...(rest.attachmentIds !== undefined ? { attachmentIds: rest.attachmentIds } : {}),
     },
     ...(rest.origin !== undefined ? { origin: rest.origin } : {}),
   });

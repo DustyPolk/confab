@@ -12,6 +12,15 @@
       "storage": "sqlite"
     }
   },
+  // Attachment bytes live in workerd's local R2 under the data directory
+  // (`<data-dir>/r2/`), alongside Workspace SQLite state. Object keys are
+  // opaque random IDs; metadata is owned by the Workspace DO.
+  "r2_buckets": [
+    {
+      "binding": "FILES",
+      "bucket_name": "team-chat-attachments"
+    }
+  ],
   "assets": {
     "directory": "./dist/web",
     "binding": "ASSETS",

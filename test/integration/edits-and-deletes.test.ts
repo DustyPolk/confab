@@ -46,6 +46,7 @@ const ADMIN_INPUT = {
 } as const;
 
 const MESSAGE_KEYS = [
+  "attachments",
   "author",
   "body",
   "clientMessageId",

@@ -11,5 +11,13 @@
       "type": "durable-object",
       "storage": "sqlite"
     }
-  }
+  },
+  // Attachment bytes live in workerd's local R2 under the development
+  // --data-dir (`/data/r2/`); keep this binding in sync with wrangler.jsonc.
+  "r2_buckets": [
+    {
+      "binding": "FILES",
+      "bucket_name": "team-chat-attachments"
+    }
+  ]
 }

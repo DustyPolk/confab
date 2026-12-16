@@ -65,6 +65,21 @@ export const DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_MAX = 10;
 /** Length of the Admin Workspace rate-limit window in seconds (deployment default). */
 export const DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS = 900;
 
+/**
+ * Pending Attachment lifetime in seconds (deployment default: 24 hours).
+ * Unclaimed uploads older than this are rejected on claim/download and removed
+ * by the Workspace DO's attachment maintenance sweep.
+ */
+export const DEFAULT_ATTACHMENT_PENDING_TTL_SECONDS = 24 * 60 * 60;
+
+/**
+ * Attachment maintenance cadence in seconds (deployment default: 60). The DO
+ * alarm sweeps expired pending Attachments and retries failed R2 cleanup on
+ * this cadence, so a failed object delete is retried within a minute rather
+ * than waiting for the 24-hour pending expiry.
+ */
+export const DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS = 60;
+
 export interface RateLimitConfig {
   readonly maxAttempts: number;
   readonly windowSeconds: number;
@@ -101,6 +116,8 @@ export interface ConfigEnv {
   ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS?: string;
   ADMIN_WORKSPACE_RATE_LIMIT_MAX?: string;
   ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  ATTACHMENT_PENDING_TTL_SECONDS?: string;
+  ATTACHMENT_CLEANUP_SWEEP_SECONDS?: string;
 }
 
 /**
@@ -349,4 +366,28 @@ export function resolveAdminWorkspaceRateLimit(env: ConfigEnv): RateLimitConfig 
       DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS,
     ),
   };
+}
+
+/**
+ * Reads the pending Attachment TTL in seconds from deployment configuration.
+ * Production defaults to 24 hours; tests may configure a short lifetime to
+ * exercise expiry and cleanup through the real alarm path.
+ */
+export function resolveAttachmentPendingTtlSeconds(env: ConfigEnv): number {
+  return positiveInteger(
+    env.ATTACHMENT_PENDING_TTL_SECONDS,
+    DEFAULT_ATTACHMENT_PENDING_TTL_SECONDS,
+  );
+}
+
+/**
+ * Reads the Attachment maintenance sweep cadence in seconds from deployment
+ * configuration. The same cadence bounds how quickly failed R2 object cleanup
+ * is retried through the DO alarm.
+ */
+export function resolveAttachmentCleanupSweepSeconds(env: ConfigEnv): number {
+  return positiveInteger(
+    env.ATTACHMENT_CLEANUP_SWEEP_SECONDS,
+    DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS,
+  );
 }

@@ -12,6 +12,7 @@ import { generateId } from "../security/tokens";
 import { validateSendReplyInput } from "../../shared/validation";
 import { parseMessagePageQuery } from "../../shared/messages";
 import type { SendReplyResponse, ThreadResponse } from "../../shared/api";
+import { attachmentClaimErrorResponse } from "./attachments";
 
 const ALLOWED_THREAD_METHODS = "GET";
 const ALLOWED_REPLY_METHODS = "POST";
@@ -183,6 +184,7 @@ export async function handleConversationThreadReplies(
     rootMessageId,
     messageId: generateId("msg"),
     body: validation.values.body,
+    attachmentIds: validation.values.attachmentIds,
     clientMessageId: validation.values.clientMessageId,
   });
   switch (result.status) {
@@ -194,6 +196,8 @@ export async function handleConversationThreadReplies(
       const responseBody: SendReplyResponse = { message: result.message, thread: result.thread };
       return jsonResponse(responseBody);
     }
+    case "invalid_attachments":
+      return attachmentClaimErrorResponse(result.reason);
     case "conflict":
       return clientMessageIdConflictResponse();
     case "forbidden":

@@ -72,4 +72,17 @@ describe("application migrations", () => {
   it("report the latest schema version", () => {
     expect(LATEST_SCHEMA_VERSION).toBe(MIGRATIONS[MIGRATIONS.length - 1]?.version);
   });
+
+  it("include the Attachment metadata and pending-cleanup schema at version 8", () => {
+    // Ticket 13 adds the Attachment tables additively after ticket 12's
+    // migration 7; later tickets append higher versions without rewriting it.
+    const attachmentsMigration = MIGRATIONS.find((migration) => migration.version === 8);
+    expect(attachmentsMigration?.name).toBe("attachments");
+    const sql = attachmentsMigration?.statements.join("\n") ?? "";
+    expect(sql).toContain("CREATE TABLE attachments");
+    expect(sql).toContain("CREATE TABLE attachment_cleanup");
+    expect(sql).toContain("attachments_pending_expiry_idx");
+    expect(sql).toContain("attachment_cleanup_queued_at_idx");
+    expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(8);
+  });
 });

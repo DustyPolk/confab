@@ -57,7 +57,14 @@ const CANARIES = {
   cookie: "SMOKE_COOKIE_CANARY_7f1c2a",
   authorization: "SMOKE_AUTH_CANARY_9d2b4e",
   body: "SMOKE_BODY_CANARY_3e8a6c",
+  attachmentFilename: "SMOKE_ATTACHMENT_FILENAME_CANARY_5a7d",
+  attachmentBody: "SMOKE_ATTACHMENT_BODY_CANARY_2f9c",
 };
+
+// State captured by earlier checks and re-verified after the workerd restart.
+let smokeSessionCookie;
+let smokeGeneralChannelId;
+let smokeAttachment;
 
 const projectName = process.env.SMOKE_PROJECT ?? `team-chat-smoke-${Date.now().toString(36)}-${process.pid}`;
 const keepStack = process.env.SMOKE_KEEP === "1";
@@ -805,6 +812,9 @@ async function checkRealtimeThroughCaddy(ca) {
   const session = JSON.parse(setup.text);
   const generalChannelId = session.generalChannel?.id;
   assert(typeof generalChannelId === "string", `setup response is missing generalChannel.id: ${setup.text.slice(0, 300)}`);
+  // Later checks (Attachments, post-restart persistence) reuse this session.
+  smokeSessionCookie = cookie;
+  smokeGeneralChannelId = generalChannelId;
 
   // Open an authenticated WebSocket through Caddy with the session cookie.
   const realtime = await openCaddyWebSocket(ca, cookie);
@@ -878,6 +888,145 @@ async function checkRealtimeThroughCaddy(ca) {
   return `setup + authenticated WebSocket through Caddy (101, session cookie, Origin), live message.created event received; /ws 101 recorded in Caddy access logs`;
 }
 
+async function checkAttachmentsThroughCaddy(ca) {
+  assert(
+    typeof smokeSessionCookie === "string" && typeof smokeGeneralChannelId === "string",
+    "Attachment smoke requires the earlier setup session",
+  );
+  const origin = `https://${LOCAL_HOST}`;
+  const pngBytes = Buffer.from("smoke-png-attachment-bytes");
+  const htmlBytes = Buffer.from(`<!doctype html><p>${CANARIES.attachmentBody}</p>`);
+  const filenameCanary = `${CANARIES.attachmentFilename}.html`;
+
+  // Stream two raw files through Caddy: a safe raster image and an HTML download.
+  const uploads = [];
+  for (const file of [
+    { headerFilename: "smoke%20image.png", expectedFilename: "smoke image.png", bytes: pngBytes, contentType: "image/png" },
+    { headerFilename: encodeURIComponent(filenameCanary), expectedFilename: filenameCanary, bytes: htmlBytes, contentType: "text/html" },
+  ]) {
+    const response = await request({
+      port: 443,
+      path: "/api/attachments",
+      method: "POST",
+      ca,
+      headers: {
+        "Content-Type": file.contentType,
+        "X-Team-Chat-Filename": file.headerFilename,
+        Origin: origin,
+        Cookie: smokeSessionCookie,
+      },
+      body: file.bytes,
+    });
+    assert(
+      response.status === 201,
+      `POST /api/attachments through Caddy returned ${response.status}: ${response.text.slice(0, 300)}`,
+    );
+    const body = JSON.parse(response.text);
+    assert(
+      typeof body?.attachment?.id === "string" && body.attachment.id.startsWith("att_"),
+      `upload response is missing an opaque Attachment ID: ${response.text.slice(0, 200)}`,
+    );
+    assert(typeof body.expiresAt === "string", "upload response is missing expiresAt");
+    assert(
+      body.attachment.filename === file.expectedFilename,
+      `uploaded filename was ${JSON.stringify(body.attachment.filename)}`,
+    );
+    assert(
+      body.attachment.byteSize === file.bytes.length,
+      `uploaded byteSize ${String(body.attachment.byteSize)} did not match the streamed length ${file.bytes.length}`,
+    );
+    uploads.push({ ...body.attachment, expectedBytes: file.bytes });
+  }
+
+  // Claim both Attachments on one Message.
+  const sent = await request({
+    port: 443,
+    path: `/api/conversations/${smokeGeneralChannelId}/messages`,
+    method: "POST",
+    ca,
+    headers: {
+      "Content-Type": "application/json",
+      Origin: origin,
+      Cookie: smokeSessionCookie,
+    },
+    body: JSON.stringify({
+      body: "Attachment smoke message",
+      clientMessageId: "smoke-attachment-message-1",
+      attachmentIds: uploads.map((upload) => upload.id),
+    }),
+  });
+  assert(
+    sent.status === 201,
+    `Attachment Message send through Caddy returned ${sent.status}: ${sent.text.slice(0, 300)}`,
+  );
+  const message = JSON.parse(sent.text).message;
+  assert(
+    Array.isArray(message?.attachments) && message.attachments.length === 2,
+    `Message response is missing Attachment metadata: ${sent.text.slice(0, 300)}`,
+  );
+  assert(
+    message.attachments[0].id === uploads[0].id && message.attachments[1].id === uploads[1].id,
+    "Message Attachment order or IDs differ from the claimed uploads",
+  );
+
+  // Safe raster images stream inline; HTML downloads with attachment disposition and nosniff.
+  const pngDownload = await request({
+    port: 443,
+    path: `/api/attachments/${uploads[0].id}`,
+    ca,
+    headers: { Cookie: smokeSessionCookie },
+  });
+  assert(pngDownload.status === 200, `PNG Attachment download returned ${pngDownload.status}`);
+  assert(
+    pngDownload.rawBody.equals(pngBytes),
+    "PNG Attachment bytes did not round-trip through Caddy and local R2",
+  );
+  assert(String(pngDownload.headers["content-type"] ?? "") === "image/png", `PNG content-type was ${JSON.stringify(pngDownload.headers["content-type"])}`);
+  assert(String(pngDownload.headers["content-disposition"] ?? "").startsWith("inline; "), `PNG disposition was ${JSON.stringify(pngDownload.headers["content-disposition"])}`);
+  assert(String(pngDownload.headers["x-content-type-options"] ?? "") === "nosniff", "PNG download is missing nosniff");
+
+  const htmlDownload = await request({
+    port: 443,
+    path: `/api/attachments/${uploads[1].id}`,
+    ca,
+    headers: { Cookie: smokeSessionCookie },
+  });
+  assert(htmlDownload.status === 200, `HTML Attachment download returned ${htmlDownload.status}`);
+  assert(
+    htmlDownload.rawBody.equals(htmlBytes),
+    "HTML Attachment bytes did not round-trip through Caddy and local R2",
+  );
+  assert(String(htmlDownload.headers["content-type"] ?? "") === "text/html", `HTML content-type was ${JSON.stringify(htmlDownload.headers["content-type"])}`);
+  assert(String(htmlDownload.headers["content-disposition"] ?? "").startsWith("attachment; "), `HTML disposition was ${JSON.stringify(htmlDownload.headers["content-disposition"])}`);
+  assert(String(htmlDownload.headers["x-content-type-options"] ?? "") === "nosniff", "HTML download is missing nosniff");
+
+  // Unauthenticated downloads are rejected; cross-origin uploads are rejected.
+  const anonymousDownload = await request({
+    port: 443,
+    path: `/api/attachments/${uploads[0].id}`,
+    ca,
+  });
+  assert(anonymousDownload.status === 401, `unauthenticated Attachment download returned ${anonymousDownload.status}`);
+  const crossOriginUpload = await request({
+    port: 443,
+    path: "/api/attachments",
+    method: "POST",
+    ca,
+    headers: {
+      "Content-Type": "text/plain",
+      "X-Team-Chat-Filename": "cross-origin.txt",
+      Origin: "https://evil.example",
+      Cookie: smokeSessionCookie,
+    },
+    body: Buffer.from("blocked"),
+  });
+  assert(crossOriginUpload.status === 403, `cross-origin Attachment upload returned ${crossOriginUpload.status}`);
+  assert(JSON.parse(crossOriginUpload.text).error?.code === "origin_not_allowed", `unexpected cross-origin upload body: ${crossOriginUpload.text}`);
+
+  smokeAttachment = { id: uploads[0].id, filename: uploads[0].filename, bytes: pngBytes };
+  return `2 streamed uploads + Attachment Message + inline PNG and attachment HTML downloads through Caddy; bytes round-tripped through local R2; unauthenticated 401 and cross-origin upload 403`;
+}
+
 async function checkCaddyAccessLogs() {
   const streams = await poll(
     async () => {
@@ -931,6 +1080,19 @@ async function checkCaddyAccessLogs() {
   assert(findAccess("GET", "/ws", 401) !== undefined, "Caddy access log has no /ws 401 entry");
   assert(findAccess("GET", "/ws", 403) !== undefined, "Caddy access log has no /ws 403 entry");
   assert(findAccess("GET", "/ws", 101) !== undefined, "Caddy access log has no /ws 101 entry");
+  assert(
+    findAccess("POST", "/api/attachments", 201) !== undefined,
+    "Caddy access log has no POST /api/attachments 201 entry",
+  );
+  assert(
+    accessLogs.some(
+      (entry) =>
+        entry.request?.method === "GET" &&
+        String(entry.request?.uri ?? "").startsWith("/api/attachments/att_") &&
+        entry.status === 200,
+    ),
+    "Caddy access log has no Attachment download 200 entry",
+  );
 
   for (const entry of accessLogs) {
     assert(entry.request?.headers === undefined, "Caddy access log leaked request headers");
@@ -1006,6 +1168,22 @@ async function checkAppLogsAndActiveHealthChecks() {
     appEvents.some((event) => isRequestEvent(event) && event.path.startsWith("/assets/") && event.status === 200),
     "no JSON request log for hashed asset 200",
   );
+  assert(
+    appEvents.some(
+      (event) => isRequestEvent(event) && event.method === "POST" && event.path === "/api/attachments" && event.status === 201,
+    ),
+    "no JSON request log for Attachment upload 201",
+  );
+  assert(
+    appEvents.some(
+      (event) =>
+        isRequestEvent(event) &&
+        event.method === "GET" &&
+        String(event.path ?? "").startsWith("/api/attachments/att_") &&
+        event.status === 200,
+    ),
+    "no JSON request log for Attachment download 200",
+  );
   for (const event of appEvents) {
     if (typeof event.path === "string") {
       assert(!event.path.includes("?"), `application log path contains a query string: ${event.path}`);
@@ -1058,6 +1236,8 @@ async function checkHealthFailoverAndDataPersistence() {
   const beforeFiles = await copyDataDir(path.join(tmpDir, "data-before"));
   const beforeSqlite = beforeFiles.filter((file) => file.includes("team-chat-Workspace/") && file.endsWith(".sqlite"));
   assert(beforeSqlite.length > 0, `no Workspace SQLite files found in /data before restart: ${JSON.stringify(beforeFiles)}`);
+  const beforeR2 = beforeFiles.filter((file) => file.startsWith("r2/") && !file.endsWith("/"));
+  assert(beforeR2.length > 0, `no local R2 Attachment objects found in /data before restart: ${JSON.stringify(beforeFiles)}`);
 
   const workerdId = containerId("workerd");
   const stopStartedAt = Date.now();
@@ -1111,6 +1291,28 @@ async function checkHealthFailoverAndDataPersistence() {
   for (const file of beforeSqlite) {
     assert(afterFiles.includes(file), `Workspace file ${file} did not survive the restart (after: ${JSON.stringify(afterSqlite)})`);
   }
+  const afterR2 = afterFiles.filter((file) => file.startsWith("r2/") && !file.endsWith("/"));
+  for (const file of beforeR2) {
+    assert(afterFiles.includes(file), `local R2 Attachment file ${file} did not survive the restart`);
+  }
+
+  // The Attachment uploaded before the restart still streams from local R2 with
+  // its SQLite metadata intact after workerd recovers.
+  assert(smokeAttachment !== undefined, "Attachment smoke state is missing before the restart check");
+  const attachmentAfterRestart = await request({
+    port: 443,
+    path: `/api/attachments/${smokeAttachment.id}`,
+    ca: readFileSync(rootCaFile, "utf8"),
+    headers: { Cookie: smokeSessionCookie },
+  });
+  assert(
+    attachmentAfterRestart.status === 200,
+    `Attachment download after workerd restart returned ${attachmentAfterRestart.status}`,
+  );
+  assert(
+    attachmentAfterRestart.rawBody.equals(smokeAttachment.bytes),
+    "Attachment bytes changed or were lost across a workerd restart",
+  );
 
   await poll(
     async () => {
@@ -1141,7 +1343,7 @@ async function checkHealthFailoverAndDataPersistence() {
     assert(!caddyAfter.combined.includes(canary), `Caddy logs leaked canary ${canary} during failover`);
   }
 
-  return `graceful SIGTERM exit 0 in ${stopElapsedMs}ms; Caddy returned 503 while down and recovered to 200; ${afterSqlite.length} Workspace SQLite files persisted in /data volume across restart`;
+  return `graceful SIGTERM exit 0 in ${stopElapsedMs}ms; Caddy returned 503 while down and recovered to 200; ${afterSqlite.length} Workspace SQLite files and ${afterR2.length} local R2 files persisted in /data volume across restart; seeded Attachment still streamed after restart`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1226,6 +1428,7 @@ async function main() {
     checks.push(["container hardening", () => checkContainerHardening()]);
     checks.push(["TLS and ingress", () => checkTlsAndIngress(ca)]);
     checks.push(["authenticated realtime through Caddy", () => checkRealtimeThroughCaddy(ca)]);
+    checks.push(["Attachment upload/download through Caddy", () => checkAttachmentsThroughCaddy(ca)]);
     checks.push(["Caddy JSON access logs", () => checkCaddyAccessLogs()]);
     checks.push(["application logs and active health checks", () => checkAppLogsAndActiveHealthChecks()]);
     checks.push(["health failover, recovery, data persistence", () => checkHealthFailoverAndDataPersistence()]);
