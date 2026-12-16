@@ -1,35 +1,48 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { AuthSessionResponse } from "../shared/api";
+import { AdminInvitesPage } from "./AdminInvitesPage";
 import { ApiRequestError, signOut } from "./api";
 import { ProfileDialog } from "./ProfileDialog";
+import { ADMIN_INVITES_PATH, HOME_PATH } from "./router";
 
 interface AppShellProps {
   session: AuthSessionResponse;
+  /** Current SPA pathname; selects the main surface without a full reload. */
+  pathname: string;
+  /** Client-side navigation used by shell links. */
+  onNavigate: (path: string) => void;
   onSessionChange: (session: AuthSessionResponse) => void;
   onSignedOut: () => void;
 }
 
 /**
  * Authenticated application shell: Workspace header, signed-in Admin identity
- * with derived Avatar, and the Channels sidebar containing the fixed #general
- * Channel. Conversation and messaging surfaces arrive in later tickets.
+ * with derived Avatar, and the sidebar containing the fixed #general Channel
+ * plus (for Admins only) the Administration link to the invitations screen.
+ * Conversation and messaging surfaces arrive in later tickets.
  */
 export function AppShell({
   session,
+  pathname,
+  onNavigate,
   onSessionChange,
   onSignedOut,
 }: AppShellProps): React.JSX.Element {
   const { user, membership, workspace, generalChannel } = session;
   const roleLabel = membership.role === "admin" ? "Admin" : "Member";
+  const isAdmin = session.capabilities.manageInvites;
+  const isAdminView = pathname === ADMIN_INVITES_PATH && isAdmin;
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
   const profileButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    document.title = `${workspace.name} · Team Chat`;
-  }, [workspace.name]);
+    document.title = isAdminView
+      ? `Invitations · ${workspace.name} · Team Chat`
+      : `${workspace.name} · Team Chat`;
+  }, [workspace.name, isAdminView]);
 
   async function handleSignOut(): Promise<void> {
     if (signingOut) {
@@ -121,28 +134,84 @@ export function AppShell({
       ) : null}
 
       <div className="shell-body">
-        <nav className="sidebar" aria-label="Channels">
-          <h2 className="sidebar-heading">Channels</h2>
-          <ul className="channel-list">
-            <li>
-              <a className="channel-link" href="/" aria-current="page">
-                #{generalChannel.slug}
-              </a>
-            </li>
-          </ul>
-        </nav>
+        <aside className="sidebar">
+          <nav className="sidebar-section" aria-label="Channels">
+            <h2 className="sidebar-heading">Channels</h2>
+            <ul className="channel-list">
+              <li>
+                <a
+                  className="channel-link"
+                  href={HOME_PATH}
+                  aria-current={isAdminView ? undefined : "page"}
+                  onClick={(event) => {
+                    if (
+                      event.metaKey ||
+                      event.ctrlKey ||
+                      event.shiftKey ||
+                      event.altKey ||
+                      event.button !== 0
+                    ) {
+                      return;
+                    }
+                    event.preventDefault();
+                    onNavigate(HOME_PATH);
+                  }}
+                >
+                  #{generalChannel.slug}
+                </a>
+              </li>
+            </ul>
+          </nav>
+          {isAdmin ? (
+            <nav className="sidebar-section" aria-label="Administration">
+              <h2 className="sidebar-heading">Administration</h2>
+              <ul className="channel-list">
+                <li>
+                  <a
+                    className="channel-link"
+                    href={ADMIN_INVITES_PATH}
+                    aria-current={isAdminView ? "page" : undefined}
+                    onClick={(event) => {
+                      if (
+                        event.metaKey ||
+                        event.ctrlKey ||
+                        event.shiftKey ||
+                        event.altKey ||
+                        event.button !== 0
+                      ) {
+                        return;
+                      }
+                      event.preventDefault();
+                      onNavigate(ADMIN_INVITES_PATH);
+                    }}
+                  >
+                    Invites
+                  </a>
+                </li>
+              </ul>
+            </nav>
+          ) : null}
+        </aside>
 
         <main className="shell-main">
-          <div className="conversation-header">
-            <h2>#{generalChannel.slug}</h2>
-            <p className="conversation-subtitle">
-              The shared Channel for everyone in {workspace.name}.
-            </p>
-          </div>
-          <div className="conversation-empty">
-            <p className="empty-title">No messages yet</p>
-            <p className="muted">Messages posted in #{generalChannel.slug} will appear here.</p>
-          </div>
+          {isAdminView ? (
+            <AdminInvitesPage session={session} onSignedOut={onSignedOut} />
+          ) : (
+            <>
+              <div className="conversation-header">
+                <h2>#{generalChannel.slug}</h2>
+                <p className="conversation-subtitle">
+                  The shared Channel for everyone in {workspace.name}.
+                </p>
+              </div>
+              <div className="conversation-empty">
+                <p className="empty-title">No messages yet</p>
+                <p className="muted">
+                  Messages posted in #{generalChannel.slug} will appear here.
+                </p>
+              </div>
+            </>
+          )}
         </main>
       </div>
 

@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 
+import { ADMIN_INVITES_PATH, INVITE_PATH } from "../shared/invite-link";
+
+export { ADMIN_INVITES_PATH, INVITE_PATH };
 export const HOME_PATH = "/";
 export const SETUP_PATH = "/setup";
 export const SIGN_IN_PATH = "/signin";

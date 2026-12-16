@@ -1,11 +1,17 @@
 import type {
   ApiErrorBody,
   AuthSessionResponse,
+  CreateInviteResponse,
+  InviteInspectResponse,
+  InviteListResponse,
   LogoutResponse,
   PasswordChangeResponse,
+  RevokeInviteResponse,
   SetupStatusResponse,
 } from "../shared/api";
 import type {
+  CreateInviteFormValues,
+  InviteAcceptFormValues,
   PasswordChangeFormValues,
   SetupFormValues,
   SignInFormValues,
@@ -131,4 +137,45 @@ export async function fetchSession(signal?: AbortSignal): Promise<AuthSessionRes
     }
     throw error;
   }
+}
+
+/** POST /api/invites/inspect — checks an invite token submitted in the request body. */
+export function inspectInvite(token: string, signal?: AbortSignal): Promise<InviteInspectResponse> {
+  return requestJson<InviteInspectResponse>("/api/invites/inspect", {
+    method: "POST",
+    body: JSON.stringify({ token }),
+    signal,
+  });
+}
+
+/** POST /api/invites/accept — creates the invited User and starts a Member session. */
+export function acceptInvite(values: InviteAcceptFormValues): Promise<AuthSessionResponse> {
+  return requestJson<AuthSessionResponse>("/api/invites/accept", {
+    method: "POST",
+    body: JSON.stringify(values),
+  });
+}
+
+/** GET /api/admin/invites — Admin invite metadata and derived statuses. */
+export function fetchInvites(signal?: AbortSignal): Promise<InviteListResponse> {
+  return requestJson<InviteListResponse>("/api/admin/invites", {
+    method: "GET",
+    signal,
+  });
+}
+
+/** POST /api/admin/invites — creates a new invite and returns its one-time link. */
+export function createInvite(email: CreateInviteFormValues["email"]): Promise<CreateInviteResponse> {
+  return requestJson<CreateInviteResponse>("/api/admin/invites", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+  });
+}
+
+/** DELETE /api/admin/invites/:inviteId — revokes a pending invite. */
+export function revokeInvite(inviteId: string): Promise<RevokeInviteResponse> {
+  return requestJson<RevokeInviteResponse>(
+    `/api/admin/invites/${encodeURIComponent(inviteId)}`,
+    { method: "DELETE" },
+  );
 }
