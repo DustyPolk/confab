@@ -10,9 +10,10 @@ This document covers the production image, Compose stack, configuration, TLS, ha
 health checks, and local verification, including the ticket 06 Admin Members, Workspace settings,
 and password-reset workflows, ticket 07 Channels, ticket 08 Channel Messages, ticket 09 1:1 DMs,
 and ticket 10 realtime WebSocket delivery and reconnect, ticket 11 Threads and Replies in Channels
-and DMs, ticket 12 Message edits, deletes/Tombstones, and public-Channel Admin moderation, and
-ticket 14 Unicode emoji Reactions on Messages and Replies (including authenticated WebSocket
-verification through Caddy in the production smoke).
+and DMs, ticket 12 Message edits, deletes/Tombstones, and public-Channel Admin moderation,
+ticket 13 Attachments with local R2 storage, streamed uploads/downloads, and pending cleanup, and
+ticket 14 Unicode emoji Reactions on Messages and Replies (including authenticated WebSocket and
+Attachment verification through Caddy in the production smoke).
 Backups, restore, and upgrade drills are ticket 18.
 
 ## Quick start
@@ -100,6 +101,8 @@ automatically.
 | `ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional Admin member-mutation throttling window length in seconds (positive integer). |
 | `ADMIN_WORKSPACE_RATE_LIMIT_MAX` | no | `10` | Optional per-Admin Workspace rename throttling: attempts allowed per window (positive integer). Every accepted rename counts; the window is not cleared on success. |
 | `ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional Admin Workspace rename throttling window length in seconds (positive integer). |
+| `ATTACHMENT_PENDING_TTL_SECONDS` | no | `86400` | Optional pending Attachment lifetime in seconds. Unclaimed uploads expire after this period (24 hours by default); expired uploads are rejected on claim/download and removed with their local R2 objects by the Workspace DO maintenance alarm. Keep the default in production. |
+| `ATTACHMENT_CLEANUP_SWEEP_SECONDS` | no | `60` | Optional Attachment maintenance sweep cadence in seconds. The DO alarm sweeps expired pending uploads and retries failed R2 object deletions on this cadence (so cleanup retries happen within a minute, not after the pending TTL). Keep the default in production. |
 
 Compose-level variables (set in the shell or `.env`, not inside `env/production.env`):
 
@@ -306,14 +309,17 @@ Messages deliver live over the authenticated `/ws` stream described in
 [Realtime WebSocket delivery in production](#realtime-websocket-delivery-in-production). Threads
 and Replies are delivered in ticket 11 (see [Threads and Replies in production](#threads-and-replies-in-production));
 edits, deletes/Tombstones, and public-Channel Admin moderation are delivered in ticket 12; Unicode
-emoji Reactions on roots and Replies are delivered in ticket 14. Attachments, Mentions, and read
-state arrive in later tickets.
+emoji Reactions on roots and Replies are delivered in ticket 14, and Attachments on root Messages,
+Replies, and DMs are delivered in ticket 13 (see
+[Attachments and local R2 in production](#attachments-and-local-r2-in-production)). Mentions and
+read state arrive in later tickets.
 The same Message rules, DTO, pagination, idempotency, and shared timeline/composer
 apply to DMs delivered in ticket 09 (see
 [Direct messages in production](#direct-messages-in-production)). Migration 5 adds the `messages`
-table and triggers, migration 7 adds `messages.thread_version`, and migration 8 adds
-`messages.reactions_version` and the `message_reactions` table; all run automatically when the
-Workspace DO starts on upgrade and are safe on an existing data directory.
+table and triggers, migration 7 adds `messages.thread_version`, migration 8 adds Attachment
+metadata and pending cleanup, and migration 9 adds `messages.reactions_version` and the
+`message_reactions` table; all run automatically when the Workspace DO starts on upgrade and are
+safe on an existing data directory.
 
 - **Sending and idempotency:** `POST /api/conversations/:conversationId/messages` requires an active
   session, a same-origin `Origin`, and Channel membership, and accepts `{ "body", "clientMessageId" }`
@@ -383,9 +389,13 @@ Workspace DO starts on upgrade and are safe on an existing data directory.
   Channel Messages, never `Edit`) support client validation, Save/Cancel, edited markers with
   timestamp/title, inline delete confirmation, and content-free inert Tombstones. A Tombstoned
   root keeps its Thread reachable (`View thread` when no live Replies remain) but offers no
-  Reply/Edit/Delete/Reaction actions. Live Messages also render a Reaction bar with
-  emoji-grouped counts, accessible who-reacted names, an own-Reaction toggle, and a built-in
-  Unicode emoji picker; see [Reactions in production](#reactions-in-production). Attachments,
+  Reply/Edit/Delete/Reaction actions. The shared composer adds `Attach files` with per-file upload
+  progress, Retry/Remove, and client-side 10-file/25 MB/empty validation, and Messages render
+  inline safe-raster previews and download cards (see
+  [Attachments and local R2 in production](#attachments-and-local-r2-in-production)); live
+  Messages also render a Reaction bar with emoji-grouped counts, accessible who-reacted names, an
+  own-Reaction toggle, and a built-in Unicode emoji picker (see
+  [Reactions in production](#reactions-in-production)).
   Mentions, formatting, and read/unread UI arrive in later tickets.
 
 ### Threads and Replies in production
@@ -395,9 +405,11 @@ Any root Message in a Channel or DM can root a single-level Thread. Replies are 
 Conversation is rejected like an unknown root. Ticket 11 reuses migration 5's
 `messages.root_message_id` column, `messages_timeline_idx` index, and root-reference/immutable
 triggers, so it adds no migration, env binding, or persistence; ticket 12 adds migration 7
-(`messages.thread_version`) for versioned Thread metadata; ticket 14 adds migration 8
+(`messages.thread_version`) for versioned Thread metadata, ticket 13 adds migration 8
+(`attachments` and `attachment_cleanup`) for Attachments, and ticket 14 adds migration 9
 (`messages.reactions_version` and `message_reactions`) for Reactions, so the next migration number
-is 9.
+is 10. Replies claim 0–10 pending Attachments atomically with the Reply and may be Attachment-only,
+with the same ownership, limit, idempotency, and Tombstone rules as root Messages.
 Roots and Replies share the per-Conversation sequence, so sequences are not contiguous; ordering
 is always by sequence.
 
@@ -416,15 +428,19 @@ is always by sequence.
   placeholders in sequence order, and a Tombstoned root stays readable with its Replies.
 - **Sending a Reply:** `POST /api/conversations/:conversationId/threads/:rootMessageId/replies`
   requires a same-origin `Origin` and Conversation membership and accepts `{ "body",
-  "clientMessageId" }` with root-Message rules (non-empty, at most 10,000 Unicode code points,
-  1–128 character key; a body `rootMessageId` or `attachmentIds` is `422`). The root must be a root
+  "clientMessageId", "attachmentIds" }` with root-Message rules (text of at most 10,000 Unicode
+  code points and empty/whitespace only with at least one Attachment, 1–128 character key, ordered
+  0–10 pending Attachment IDs; a body `rootMessageId` is `422`). The root must be a root
   Message in this Conversation (`404 thread_not_found` otherwise). A Tombstoned root rejects new
   Replies with `409 message_deleted`; a compatible retry of a Reply that already exists still
-  returns that Reply. The DO transaction assigns the next shared sequence, stores the Reply, and
+  returns that Reply. Attachment claim failures return the same `422 validation_failed`
+  `fields.attachmentIds` errors as root sends and commit nothing. The DO transaction validates and
+  claims Attachments with the Reply, assigns the next shared sequence, stores the Reply, and
   advances the root's `thread.version` atomically, returning `201 { "message": Reply,
-  "thread": ThreadSummary }`; a compatible retry returns the original Reply with `200` and the
-  root's current Thread summary; reusing a key for another Conversation, body, or root returns
-  `409 client_message_id_conflict`. Reply bodies and client keys are never logged or echoed.
+  "thread": ThreadSummary }`; a compatible retry (including the ordered Attachment list) returns
+  the original Reply with `200` and the root's current Thread summary; reusing a key for another
+  Conversation, body, root, or Attachment list returns `409 client_message_id_conflict`. Reply
+  bodies and client keys are never logged or echoed.
 - **Root metadata and activity:** every root Message (main timeline, Thread root, root/DM send
   responses, DM responses, edit/delete responses, and realtime events) carries `thread: {
   replyCount, lastReplyAt, lastReplyAuthor, version }` derived from non-Tombstone Replies
@@ -449,8 +465,10 @@ is always by sequence.
   region beside the Conversation in both Channel and DM views. It shows the root, the live reply
   count, chronological Replies with Avatar/author/Handle/timestamp/body or Tombstone
   placeholder/state, `Load older replies` cursor pagination with loading/error/retry states,
-  empty/initial-loading/error states, and a `Reply text` composer with `Send reply`. Replies are
-  optimistic with same-key `Retry` and reconcile by Message ID/client key; authors can edit or
+  empty/initial-loading/error states, and a `Reply text` composer with `Send reply` and the same
+  Attachment picker, progress, Retry/Remove, inline previews, and download cards as the main
+  composer. Replies are optimistic with same-key `Retry` and reconcile by Message ID/client key;
+  authors can edit or
   delete their own Replies (public-Channel Admins may delete any Reply), and a deleted Reply
   stays as a content-free placeholder while root counts/last-reply metadata update from the
   versioned summary. Deleting the root keeps Replies readable and replaces the Reply composer
@@ -464,7 +482,7 @@ is always by sequence.
 ### Reactions in production
 
 Ticket 14 adds Unicode emoji Reactions to non-Tombstone Messages, including Replies, in Channels and
-DMs. Migration 8 adds `messages.reactions_version` and the `message_reactions` table (keyed by
+DMs. Migration 9 adds `messages.reactions_version` and the `message_reactions` table (keyed by
 `(message_id, user_id, emoji)` with Conversation/Message/User references, indexes, live-Message and
 immutable-row triggers); it runs automatically when the Workspace DO starts and is safe on an
 existing data directory. No env bindings are added.
@@ -526,19 +544,24 @@ Every active Member can start a 1:1 DM with any other active Member. A DM is fix
 participants, has no self-DM, group DM, leave, hide, or close, and is created only when its first
 Message is sent. Migration 6 adds the `dm_conversations` table and triggers when the Workspace DO
 starts; upgrades run it automatically and it is safe on an existing data directory. DMs support
-single-level Threads and Replies, Unicode emoji Reactions, and author-only edits/deletes/Tombstones
-with the same routes, metadata, and live delivery as Channels; only the two fixed participants can
-open or reply in a DM Thread or react to its Messages, and only an author may edit or delete a DM
-Message. Ticket 11 adds no migration, ticket 12 adds migration 7 (`messages.thread_version`), and
-ticket 14 adds migration 8 (`messages.reactions_version` and `message_reactions`), so the next
-migration number is 9.
+single-level Threads and Replies, Unicode emoji Reactions, Attachments on roots and Replies
+(including Attachment-only first Messages), and author-only edits/deletes/Tombstones with the same
+routes, metadata, and live delivery as Channels; only the two fixed participants can open or reply
+in a DM Thread or react to its Messages, and only an author may edit or delete a DM Message.
+Ticket 11 adds no migration, ticket 12 adds migration 7 (`messages.thread_version`), ticket 13
+adds migration 8 for Attachments, and ticket 14 adds migration 9 (`messages.reactions_version`
+and `message_reactions`), so the next migration number is 10.
 
 - **Creation and sending:** `POST /api/dm/:recipientUserId/messages` requires an active session, a
-  same-origin `Origin`, and an active recipient. The body is `{ "body", "clientMessageId" }` with
-  the same validation and idempotency rules as Channel Messages; `rootMessageId`, Attachments, a body
-  `recipientUserId`, and group-DM fields are rejected with `422`. In one Workspace DO transaction it either creates the
-  fixed participant pair and DM Conversation with the sequence-1 first Message, or sends into the
-  existing DM through the shared Conversation rules. A matching retry returns the original Message
+  same-origin `Origin`, and an active recipient. The body is `{ "body", "clientMessageId",
+  "attachmentIds" }` with the same validation, Attachment-claim, and idempotency rules as Channel
+  Messages, including Attachment-only first Messages; a body `rootMessageId`, `recipientUserId`,
+  and group-DM fields are rejected with `422`. Attachment ownership/state/expiry are validated
+  before a new DM Conversation is created, so a rejected claim never leaves an empty DM. In one
+  Workspace DO transaction it either creates the fixed participant pair and DM Conversation with
+  the sequence-1 first Message (claiming its Attachments atomically), or sends into the existing
+  DM through the shared Conversation rules. A matching retry (including the ordered Attachment
+  list) returns the original Message
   and Conversation (`200`); reusing the key for another target or content is `409
   client_message_id_conflict`. Concurrent first Messages between the same two Members resolve to
   one unique pair/DM. Self-DMs are `422`; unknown recipients are `404 member_not_found`;
@@ -574,6 +597,77 @@ migration number is 9.
   Message bodies, client keys, and emails never appear in logs or errors. No new environment
   bindings are required.
 
+### Attachments and local R2 in production
+
+Attachments store file bytes in workerd's local R2 through the `FILES` binding (declared in both
+`wrangler.jsonc` and `wrangler.dev.jsonc` as `r2_buckets: [{ "binding": "FILES", "bucket_name":
+"team-chat-attachments" }]`). No S3, MinIO, Cloudflare account, or sidecar service is involved.
+Bytes live under `<data-dir>/r2/` in the `/data` volume; Attachment metadata lives in the Workspace
+DO's SQLite database. Migration 8 adds the `attachments` and `attachment_cleanup` tables, and
+migration 9 adds Reaction storage; both run automatically on upgrade and the next migration number
+is 10.
+
+- **Uploads:** `POST /api/attachments` accepts one raw file stream for an active Member with a
+  same-origin `Origin`, a required `Content-Length`, a UTF-8 percent-encoded
+  `X-Team-Chat-Filename`, and a `Content-Type` (missing/blank defaults to
+  `application/octet-stream`; malformed values `400`). The declared length is bounded at 25 MB
+  before reading (`413 attachment_too_large`); the body is piped through a counting
+  `TransformStream` into a `FixedLengthStream` and `R2.put` without buffering the whole file. Empty
+  (`400 empty_attachment`), unknown-length/incomplete (`400 invalid_upload`), and malformed or
+  path-like filename (`400 invalid_filename`) uploads are rejected; Caddy's `request_body` limit
+  is 30 MB so 25 MB files plus headers pass through the proxy. Pending metadata is created before
+  streaming so interrupted uploads are tracked by expiry cleanup; failed uploads discard metadata
+  and queue the R2 key for deletion. The response is `201 { "attachment": { "id", "filename",
+  "contentType", "byteSize" }, "expiresAt" }`.
+- **Downloads:** `GET /api/attachments/:attachmentId` streams from R2 only for an active Member
+  with current access to the Attachment's Conversation (Channel membership or DM participation;
+  no Admin override). Pending, expired, deleted, unknown, malformed, and inaccessible Attachments
+  all return the same `404 attachment_not_found`. Responses include the stored `Content-Type`,
+  original filename (`Content-Disposition` with ASCII fallback and RFC 5987 `filename*`),
+  `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, and
+  `Content-Security-Policy: default-src 'none'; sandbox`. PNG/JPEG/GIF/WebP preview inline; every
+  other type, including SVG and HTML, is an `attachment` download. No public or presigned URLs
+  exist, and Caddy proxy logs strip request/response headers so filenames and cookies do not
+  appear in access logs. Body/size limits and timeouts are Caddy defaults plus the `request_body`
+  cap; no extra proxy tuning is required for 25 MB uploads.
+- **Claims, edits, deletes:** root, Reply, and DM sends accept an ordered list of 0–10 pending
+  Attachment IDs owned by the sender; validation and claim happen atomically with Message
+  creation (and failed claims create no Message or empty DM). Attachment-only Messages store
+  `body: ""`. Message DTOs everywhere (including realtime events) carry `attachments`; Tombstones
+  expose `[]`. Edits cannot change Attachments; an empty/whitespace edit is allowed only when the
+  Message already has at least one Attachment. Deleting a Message removes its Attachment metadata
+  in the same transaction, queues R2 object keys, attempts object deletion immediately, and retries
+  failures via the maintenance alarm. Deleting a Message therefore denies downloads immediately
+  even if R2 cleanup has to retry.
+- **Pending expiry and cleanup alarms:** pending Attachments expire after 24 hours
+  (`ATTACHMENT_PENDING_TTL_SECONDS`, default `86400`) and are rejected on claim/download at expiry
+  even before metadata removal. The Workspace DO schedules a Durable Object alarm on the
+  `ATTACHMENT_CLEANUP_SWEEP_SECONDS` cadence (default `60`) whenever pending or cleanup work
+  exists, removes expired metadata and queues object keys in one SQL transaction, deletes queued
+  R2 objects, removes queue rows only for successful deletes, and reschedules while work remains.
+  Failed R2 deletes are retried on the next sweep (within a minute, never after the 24-hour TTL);
+  the same path covers failed-upload cleanup and Message-deletion cleanup. Attached files never
+  expire and are untouched by sweeps. A sweep failure logs a safe error event and schedules a
+  retry; no filenames, keys, or bytes are logged. The DO also ensures an alarm exists on startup
+  for persisted work.
+- **UI and realtime:** the Channel/DM and Thread composers show per-file upload progress, Retry,
+  Remove, and client-side 10-file/25 MB/empty-file errors; Attachment-only drafts are sendable.
+  Sent Messages show inline previews for safe raster images (with loading/error fallback) and
+  download cards with filename/content type/size for everything else. No new realtime event type
+  is added: Message events carry the same `attachments` metadata, delivered only to sockets with
+  current Conversation access. Clients reconnect and re-fetch history as before, recovering
+  Attachment metadata with the Messages.
+- **Health, logging, and backup implications:** `/api/health` keeps its established
+  Worker/DO/SQLite contract; Attachment storage failures surface through upload/download responses
+  and retried cleanup rather than health probes. Application logs never include Attachment
+  filenames, bytes, request headers, or bodies; request events show only `/api/attachments` and
+  `/api/attachments/<opaque id>`. `/data` now contains both `team-chat-Workspace/` (SQLite) and
+  `r2/` (Attachment bytes): backups must copy the whole data directory while workerd is stopped;
+  restoring only SQLite loses Attachment bytes and restoring only R2 loses Messages/metadata.
+  Keep the Worker name, pinned workerd version, R2 binding name, and state layout stable across
+  upgrades and restores. The production smoke uploads/downloads Attachments through Caddy,
+  verifies R2 files in `/data`, and re-downloads an Attachment after a workerd restart.
+
 ### Realtime WebSocket delivery in production
 
 Connected browser tabs receive live Message and Conversation updates over one authenticated
@@ -591,9 +685,11 @@ keeps no replay log. Quick reference:
 - **Mechanism:** the Workspace DO accepts the socket with the hibernatable WebSocket API
   (`ctx.acceptWebSocket`) and tags it with its User and session id. There is no in-memory socket
   registry and no new env binding; ticket 10's sockets, ticket 11's Threads, ticket 12's
-  edit/delete fanout, and ticket 14's Reactions need no persistence beyond migrations 7
-  (`thread_version`) and 8 (`messages.reactions_version` and `message_reactions`; the next
-  migration number is **9**).
+  edit/delete fanout, ticket 13's Attachments, and ticket 14's Reactions need no persistence beyond
+  migrations 7 (`thread_version`), 8 (`attachments` and `attachment_cleanup`), and 9
+  (`messages.reactions_version` and `message_reactions`; the next migration number is **10**).
+  Ticket 13 carries `attachments` on every Message event without adding an event type; ticket 14
+  adds `reaction.updated` (see below).
   Sockets survive DO hibernation/eviction; fanout and revocation read identity from the tags, and
   client frames are ignored. Events are best-effort after commit and may arrive before or after the
   HTTP response; clients reconcile by Message ID, client idempotency key, and sequence.
@@ -869,15 +965,19 @@ you need to distinguish container stdout from stderr.
 ## Data, persistence, and operations
 
 - `/data` contains `team-chat-Workspace/` (SQLite state for the single Workspace Durable Object)
-  and `r2/` (local R2 Attachment bytes once Attachments land). The named volume is created from the
-  image and is owned by `65532:65532`; with the default project name it is `team-chat_data`.
+  and `r2/` (local R2 Attachment bytes). The named volume is created from the image and is owned
+  by `65532:65532`; with the default project name it is `team-chat_data`. Attachment metadata is
+  in SQLite while the bytes are in `r2/`; the two are one state unit and must be backed up and
+  restored together. The Workerd R2 binding name (`FILES`) is part of this directory's layout;
+  changing it or the Worker name invalidates existing Attachment bytes.
 - The Worker name is fixed as `team-chat` in `wrangler.jsonc`; Durable Object storage keys include
   it, so changing the Worker name or workerd's state layout invalidates existing data.
 - workerd never migrates stored state. The application owns versioned SQLite migrations, executed
   when the Workspace DO starts; running an older app against newer data is refused. Migrations 5
-  (`messages`), 6 (`dm_conversations`), 7 (`messages.thread_version`), and 8
-  (`messages.reactions_version` and `message_reactions`) run automatically on upgrade of an
-  existing data directory and are idempotent; the next migration number is 9.
+  (`messages`), 6 (`dm_conversations`), 7 (`messages.thread_version`), 8 (`attachments` and
+  `attachment_cleanup`), and 9 (`messages.reactions_version` and `message_reactions`) run
+  automatically on upgrade of an existing data directory and are idempotent; the next migration
+  number is 10.
   Ticket 10's realtime sockets use
   the hibernatable WebSocket API owned by the existing Workspace DO and add no persistence,
   migration, or env binding. Ticket 11's Threads and Replies reuse migration 5's
@@ -885,11 +985,13 @@ you need to distinguish container stdout from stderr.
   env binding. Ticket 12 adds only migration 7's `messages.thread_version` column (existing rows
   default to 0); edit/delete/Tombstone state uses migration 5's existing `edited_at`/`deleted_at`
   columns and triggers, and realtime `message.updated`/`message.deleted` fanout adds no
-  persistence. Ticket 14 adds migration 8's `messages.reactions_version` column (existing rows
-  default to 0) and `message_reactions` table with its composite primary key, references,
-  indexes, and live-Message/Conversation-match/immutable-row triggers; existing data directories
-  upgrade in place, and Reaction deletion inside the Tombstone transaction uses the same SQLite
-  database with no additional persistence or env binding.
+  persistence. Ticket 13 adds migration 8's Attachment metadata and cleanup queue (plus local R2
+  bytes under `r2/`); Attachment rows are metadata-only and never store file bytes in SQLite.
+  Ticket 14 adds migration 9's `messages.reactions_version` column (existing rows default to 0)
+  and `message_reactions` table with its composite primary key, references, indexes, and
+  live-Message/Conversation-match/immutable-row triggers; existing data directories upgrade in
+  place, and Reaction deletion inside the Tombstone transaction uses the same SQLite database with
+  no additional persistence or env binding.
 - There is no zero-downtime upgrade: a restart briefly stops workerd and Caddy returns `503` for
   health-checked requests until recovery. Take a quiesced backup first; the ticket 18 backup script,
   restore procedure, 7 nightly/4 weekly retention, and upgrade rollback steps build on this stack
@@ -924,15 +1026,21 @@ with `TEAM_CHAT_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and 
    and `Origin`, posts a Message to `#general`, and asserts the pushed `message.created` event
    (conversation, sequence, client idempotency key, Message body/author, no email), then confirms
    Caddy's access logs record the closed `/ws` upgrade as `101`.
-5. Caddy JSON access/runtime logs: JSON-only, TLS metadata, statuses/duration, no request/response
-   headers, and no canary cookies, `Authorization` headers, or bodies in any log.
-6. Application logs: JSON request events on stdout with expected levels and fields (including
-   `/ws` `401`/`403`/`101`), plain-text workerd runtime line on stderr, no canary secrets, and
-   periodic Caddy active health-check requests observed at the configured ~5s interval with no
-   client traffic.
-7. Failover and persistence: graceful `docker compose stop workerd` (SIGTERM, exit 0), Caddy
+5. Attachments through Caddy: uploads a PNG and an HTML file as streamed `POST /api/attachments`
+   requests, claims both on a Message, verifies inline PNG and `attachment`-disposition HTML
+   downloads with `nosniff`, exact byte round-trips through local R2, unauthenticated download
+   `401`, foreign-Origin upload `403`, and no Attachment filename/body canaries in logs.
+6. Caddy JSON access/runtime logs: JSON-only, TLS metadata, statuses/duration, no request/response
+   headers, and no canary cookies, `Authorization` headers, or bodies in any log, including
+   Attachment upload/download entries.
+7. Application logs: JSON request events on stdout with expected levels and fields (including
+   `/ws` `401`/`403`/`101` and Attachment upload/download), plain-text workerd runtime line on
+   stderr, no canary secrets or Attachment filenames/bytes, and periodic Caddy active health-check
+   requests observed at the configured ~5s interval with no client traffic.
+8. Failover and persistence: graceful `docker compose stop workerd` (SIGTERM, exit 0), Caddy
    returning `503` after its health check fails and recording it, workerd restart with health
-   recovering to `200`, and Workspace SQLite files persisting in `/data` across the restart.
+   recovering to `200`, Workspace SQLite files and local R2 Attachment files persisting in `/data`
+   across the restart, and the seeded Attachment still streaming successfully after the restart.
 
 The smoke tears down its containers, volumes, networks, and temporary files before exiting and
 verifies no labeled resources remain. Set `SMOKE_KEEP=1` to leave the stack running for debugging
@@ -982,13 +1090,20 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
   author-only rules, edit validation/10,000-code-point bounds, Tombstone inertness and preserved
   Replies/Thread metadata, versioned reply-count/last-reply updates, `message.updated`/
   `message.deleted` fanout and reconnect persistence, no body logging, and Chromium edit/delete/
-  Tombstone/Thread-panel flows), plus ticket 14 Reaction coverage at the same seams (emoji
+  Tombstone/Thread-panel flows), plus ticket 13 Attachment coverage at the same seams (streamed
+  upload/download, 25 MB and 10-file boundaries, malformed/empty/over-length uploads, arbitrary
+  types and MIME/disposition/nosniff behavior, pending ownership and short-TTL alarm expiry/cleanup,
+  atomic claims, concurrency, replay/conflicts, Attachment-only roots/Replies/DMs, empty-edit
+  rules, Tombstone and Admin-moderation deletion cleanup, Conversation/Admin/deactivation access
+  matrix, realtime Attachment metadata and non-member isolation, log hygiene, and Chromium upload
+  progress/retry/remove, inline preview, download card, size/count errors, Thread/DM Attachments,
+  deletion, and access flows), plus ticket 14 Reaction coverage at the same seams (emoji
   validation for astral/multi-codepoint and rejected values, root and Reply Reactions in Channels
   and DMs, idempotency/multiplicity/own-only removal and no Admin removal, the full access matrix
   with byte-identical not-found responses, Tombstone rejection and clearing on delete, duplicate
   and deterministic summaries, `reaction.updated` per-viewer fanout/isolation/no-op suppression
   and reconnect refetch, viewer-specific `message.updated`, logging privacy, and Chromium picker/
-  toggle/counts/who-reacted/Tombstone/non-member/Admin/retry flows).
+  toggle/counts/who-reacted/Tombstone/non-member/Admin/retry/reconnect flows).
 - `pnpm dev:check` and `compose.dev.yaml` remain the containerized development stack.
 
 ## Troubleshooting
@@ -1020,8 +1135,13 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 | “Direct message unavailable” on `/dm/:conversationId` | The DM does not exist, or the signed-in Member is not one of its two participants (Admins have no override). The same generic state appears for unknown and inaccessible IDs. Start a new DM from `New message`; an existing DM appears in the sidebar for its participants. |
 | A DM send to a Member fails with “Deactivated Members cannot be messaged” | The recipient’s Membership is deactivated and the DM route requires an active recipient. Reactivate the Member from `/admin/members`; an active participant can still read and post in an already-existing DM through its Conversation view. |
 | A Message shows “Failed to send” | The send request failed (for example a network drop or an expected server error). The Message is still local to the tab; click `Retry` to resend it with the same idempotency key. Retrying after a lost response returns the original Message instead of duplicating it. |
-| A Message is rejected as empty or over 10,000 characters | Text-only Messages must be non-empty; Attachments do not exist until ticket 13. Message bodies are limited to 10,000 Unicode code points; shorten the text. |
-| A send returns `409 client_message_id_conflict` | The client reused an idempotency key for a different Conversation or body. The app generates a fresh key per send; retries reuse their original key. Reload and compose a new Message if a stale client caused the conflict. |
+| A Message is rejected as empty or over 10,000 characters | Text-only Messages must be non-empty; empty/whitespace bodies are valid only when at least one Attachment is included. Message bodies are limited to 10,000 Unicode code points; shorten the text or attach a file. |
+| A send returns `409 client_message_id_conflict` | The client reused an idempotency key for a different Conversation, body, root, or ordered Attachment list. The app generates a fresh key per send; retries reuse their original key and Attachment IDs/order. Reload and compose a new Message if a stale client caused the conflict. |
+| An Attachment upload is rejected | Common causes: file larger than 25 MB (`413 attachment_too_large`), empty file (`400 empty_attachment`), missing/unknown length (`400 invalid_upload`, the upload must send `Content-Length`), or a missing/malformed `X-Team-Chat-Filename`/`Content-Type` (`400 invalid_filename`/`invalid_content_type`). The composer validates count (10), size, and empty files before uploading and shows the server message otherwise. |
+| An Attachment shows “expired” or “unavailable” when sending | Pending uploads expire after 24 hours (`ATTACHMENT_PENDING_TTL_SECONDS`) or were already claimed by another Message; expired metadata is removed by the maintenance alarm (`ATTACHMENT_CLEANUP_SWEEP_SECONDS`). Remove the failed Attachment and upload the file again. |
+| An Attachment download returns `404 attachment_not_found` | The Attachment is pending, expired, deleted with its Message, unknown, or belongs to a Conversation the signed-in Member cannot currently access (private Channels and DMs are outside Admin reach; leaving/removal/deactivation revokes access immediately). One generic not-found is returned for every case so existence never leaks. |
+| Attachment bytes are missing after a restore or data move | Attachment metadata is in Workspace SQLite and bytes are in `<data-dir>/r2/`; restore the entire `/data` directory (both `team-chat-Workspace/` and `r2/`) with matching ownership and the same pinned workerd version, Worker name, and `FILES` binding. Restoring only SQLite or only R2 loses one half. |
+| A Message shows a pending/failed Attachment preview or card | Pending Attachments are not downloadable before the Message is sent, so optimistic local Messages render non-clickable cards; after the send reconciles, safe raster images preview inline and other files become download cards. A preview failure falls back to a download card. |
 | Edits or deletes return `403 not_message_author` | Only the Message author may edit, and only the author (except an Admin moderating a public Channel) may delete. Admins never get edit access to others' Messages and have no delete override in private Channels or DMs. Ask the author to edit/delete, or use Workspace-level administration for abuse. |
 | Edit, delete, or a new Reply returns `409 message_deleted` | The target Message is already a Tombstone. Tombstones are inert: they cannot be edited, deleted again, or replied to, and the UI hides those actions. `View thread` on a Tombstoned root still lets you read existing Replies. |
 | An edit or delete in a private Channel or DM returns `404 channel_not_found` | The caller is not a member/participant of that Conversation. Private Channels and DMs are outside Admin reach; a non-member Admin gets the same byte-identical not-found response as an unknown Conversation. |
@@ -1037,35 +1157,33 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 
 ## Deferred to later tickets
 
-- Tickets 13 and 15–17: Attachments, structured Mentions/formatting, read state and unread
-  counts, and the Mentions view; a standalone Threads inbox/follow remains out of v1. Ticket 14
-  has delivered Unicode emoji Reactions on non-Tombstone Messages and Replies (migration 8:
-  `messages.reactions_version` and `message_reactions`; add/remove endpoints; viewer-aware
-  deterministic summaries on every Message surface; `reaction.updated` per-viewer fanout;
-  Reaction clearing in the Tombstone transaction; the built-in Unicode picker and Reaction bar in
-  the main timeline and Thread panel), so the remaining deferred product work is Attachments
-  (ticket 13), structured Mentions/formatting and the Mentions view (tickets 16–17), and read
-  state/unread counts (ticket 15). Channel
-  Messages and the timeline/composer are delivered in ticket 08, 1:1 DMs (creation with the first
-  Message, participant-only access, sidebar entries, and the shared timeline/composer) in ticket
-  09, realtime WebSocket delivery/reconnect in ticket 10, Threads and Replies in Channels and DMs
-  in ticket 11, and edits/deletes/Tombstones and public-Channel Admin moderation in ticket 12; the
-  Conversations response fills `lastActivityAt` from the newest root Message row for Channels and
-  DMs (Replies, edits, and deletes do not change it), while `unreadCount` and `unreadMentionCount`
-  remain neutral for later tickets. Thread metadata (`replyCount`, `lastReplyAt`,
-  `lastReplyAuthor`, `version`) is derived from non-Tombstone Replies with a monotonic
-  `messages.thread_version` (migration 7), so deleting a Reply updates counts/last-reply metadata
-  and clients merge by version. Tombstones are already inert for edits, second deletes, and new
-  Replies and Reactions, and `src/worker/domain/message-relations.ts` is the single hook where
-  tickets 13/14/16 remove Attachment, Reaction, and Mention rows inside the Tombstone transaction
-  (ticket 14 clears Reactions; ticket 13 adds R2 cleanup via the pending-cleanup/alarm pattern and
-  relaxes the empty-body rule for Attachment-only Messages; ticket 15 excludes Tombstones from
-  Unread). The realtime envelope is ready for `read-state.updated` and later mention variants; the
-  next migration number is **9**. DMs have
-  no group, self, hide, leave, or close behavior. The Member picker, Channels, DM Conversation
-  access helper, and Message schema/DTO are in place for these tickets.
-- Ticket 13: end-to-end 25 MB Attachment upload/download through Caddy (body limit and streaming
-  configured here).
+- Tickets 15–17: structured Mentions/formatting, read state and unread counts, and the Mentions
+  view; a standalone Threads inbox/follow remains out of v1. Channel Messages and the
+  timeline/composer are delivered in tickets 08–14, including Attachments (local R2 binding,
+  streamed upload/download, pending expiry/cleanup alarms, atomic claim, Attachment-only Messages,
+  previews/download cards, and deletion cleanup) and Unicode emoji Reactions on non-Tombstone
+  Messages and Replies (migration 9: `messages.reactions_version` and `message_reactions`;
+  add/remove endpoints; viewer-aware deterministic summaries on every Message surface;
+  `reaction.updated` per-viewer fanout; Reaction clearing in the Tombstone transaction; the
+  built-in Unicode picker and Reaction bar in the main timeline and Thread panel); 1:1 DMs
+  (creation with the first Message, participant-only access, sidebar entries, and the shared
+  timeline/composer) were delivered in ticket 09, realtime WebSocket delivery/reconnect in ticket
+  10, Threads and Replies in Channels and DMs in ticket 11, and edits/deletes/Tombstones and
+  public-Channel Admin moderation in ticket 12. The Conversations response fills `lastActivityAt`
+  from the newest root Message row for Channels and DMs (Replies, edits, and deletes do not change
+  it), while `unreadCount` and `unreadMentionCount` remain neutral for later tickets. Thread
+  metadata (`replyCount`, `lastReplyAt`, `lastReplyAuthor`, `version`) is derived from
+  non-Tombstone Replies with a monotonic `messages.thread_version` (migration 7), so deleting a
+  Reply updates counts/last-reply metadata and clients merge by version. Tombstones are inert for
+  edits, second deletes, new Replies, Attachment claims, and Reactions, and
+  `src/worker/domain/message-relations.ts` is the single hook where tickets 13/14/16 remove
+  Attachment, Reaction, and Mention rows inside the Tombstone transaction (ticket 14 clears
+  Reactions; ticket 13 queues R2 cleanup via the pending-cleanup/alarm pattern; ticket 15 excludes
+  Tombstones from Unread). The realtime envelope is ready for `read-state.updated` and later
+  mention variants; the next migration number is **10**. DMs have no group, self, hide, leave, or
+  close behavior. The Member picker, Channels, DM Conversation access helper, and
+  Message/Attachment schema/DTO are in place for these tickets.
 - Ticket 18: host-side nightly backup script/timer, restore drill, retention pruning, and upgrade
-  rollback procedure.
+  rollback procedure; it must copy the whole `/data` directory so SQLite state and local R2
+  Attachment bytes stay together, and the restore drill must verify an Attachment download.
 - Ticket 19: full cross-feature Playwright smoke and release verification.

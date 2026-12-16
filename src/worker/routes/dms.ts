@@ -11,6 +11,7 @@ import {
 import { generateId } from "../security/tokens";
 import { validateSendDirectMessageInput } from "../../shared/validation";
 import type { SendDirectMessageResponse } from "../../shared/api";
+import { attachmentClaimErrorResponse } from "./attachments";
 
 const ALLOWED_DIRECT_MESSAGE_METHODS = "POST";
 
@@ -95,6 +96,7 @@ export async function handleDirectMessageSend(
     conversationId: generateId("cnv"),
     messageId: generateId("msg"),
     body: validation.values.body,
+    attachmentIds: validation.values.attachmentIds,
     clientMessageId: validation.values.clientMessageId,
   });
 
@@ -113,6 +115,8 @@ export async function handleDirectMessageSend(
       };
       return jsonResponse(responseBody);
     }
+    case "invalid_attachments":
+      return attachmentClaimErrorResponse(result.reason);
     case "conflict":
       return clientMessageIdConflictResponse();
     case "forbidden":

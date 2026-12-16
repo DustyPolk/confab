@@ -12,6 +12,7 @@ import {
   handleAuthMe,
   handleChangePassword,
 } from "./routes/auth";
+import { handleAttachmentItem, handleAttachmentsCollection } from "./routes/attachments";
 import {
   handleChannelJoin,
   handleChannelLeave,
@@ -122,6 +123,22 @@ async function handleApi(
 
   if (pathname === "/api/channels") {
     return handleChannels(request, env, ctx);
+  }
+
+  if (pathname === "/api/attachments") {
+    return handleAttachmentsCollection(request, env, ctx);
+  }
+
+  if (pathname.startsWith("/api/attachments/")) {
+    const encodedAttachmentId = pathname.slice("/api/attachments/".length);
+    if (encodedAttachmentId.length === 0 || encodedAttachmentId.includes("/")) {
+      return errorResponse(404, "not_found", "Not found");
+    }
+    const attachmentId = decodePathSegment(encodedAttachmentId);
+    if (attachmentId === null) {
+      return errorResponse(404, "not_found", "Not found");
+    }
+    return handleAttachmentItem(request, env, ctx, attachmentId);
   }
 
   if (pathname.startsWith("/api/dm/")) {

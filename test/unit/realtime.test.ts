@@ -52,6 +52,7 @@ function sampleMessage(overrides: Partial<Message> = {}): Message {
       avatar: { initials: "AL", color: "#0369a1" },
     },
     body: "Hello world",
+    attachments: [],
     clientMessageId: "client-key-1",
     rootMessageId: null,
     thread: EMPTY_THREAD,
@@ -406,6 +407,58 @@ describe("parseRealtimeEvent", () => {
     const replyTombstone = tombstoneReply();
     const deletedReplyEvent = buildMessageDeletedEvent(replyTombstone, sampleRootThread());
     expect(parseRealtimeEvent(deletedReplyEvent)).toEqual(deletedReplyEvent);
+  });
+
+  it("carries Attachment metadata on Message events and rejects malformed or Tombstone attachment lists", () => {
+    const attachment = {
+      id: "att_photo",
+      filename: "photo.png",
+      contentType: "image/png",
+      byteSize: 68,
+    };
+    const attachmentOnlyRoot = sampleMessage({ body: "", attachments: [attachment] });
+    const created = buildMessageCreatedEvent(attachmentOnlyRoot);
+    expect(parseRealtimeEvent(JSON.parse(JSON.stringify(created)))).toEqual(created);
+
+    const edited = sampleMessage({
+      body: "Caption",
+      attachments: [attachment],
+      editedAt: "2026-12-16T12:03:00.000Z",
+    });
+    const updated = buildMessageUpdatedEvent(edited);
+    expect(parseRealtimeEvent(JSON.parse(JSON.stringify(updated)))).toEqual(updated);
+
+    const attachmentReply = sampleReply({ body: "", attachments: [attachment] });
+    const replyEvent = buildMessageCreatedEvent(attachmentReply, sampleRootThread());
+    expect(parseRealtimeEvent(JSON.parse(JSON.stringify(replyEvent)))).toEqual(replyEvent);
+
+    // Malformed or missing Attachment lists fail the Message guard.
+    for (const badAttachments of [
+      undefined,
+      null,
+      "list",
+      [{}],
+      [{ ...attachment, id: "" }],
+      [{ ...attachment, filename: 42 }],
+      [{ ...attachment, contentType: "" }],
+      [{ ...attachment, byteSize: 0 }],
+      [{ ...attachment, byteSize: "68" }],
+    ] as unknown[]) {
+      expect(
+        parseRealtimeEvent({
+          ...created,
+          payload: {
+            ...created.payload,
+            message: { ...attachmentOnlyRoot, attachments: badAttachments },
+          },
+        }),
+        JSON.stringify(badAttachments),
+      ).toBeNull();
+    }
+
+    // A Tombstone must never expose Attachments.
+    const tombstoneWithAttachments = tombstoneMessage({ attachments: [attachment] });
+    expect(parseRealtimeEvent(buildMessageDeletedEvent(tombstoneWithAttachments))).toBeNull();
   });
 
   it("ignores malformed frames, unknown event types, and future event types", () => {

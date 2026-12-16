@@ -51,6 +51,21 @@ export interface Env {
   ADMIN_WORKSPACE_RATE_LIMIT_MAX?: string;
   /** Admin Workspace throttling: window length in seconds (positive integer). */
   ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /**
+   * Pending Attachment lifetime in seconds (positive integer; default 86400).
+   * Unclaimed uploads are rejected after this and swept by the DO alarm.
+   */
+  ATTACHMENT_PENDING_TTL_SECONDS?: string;
+  /**
+   * Attachment maintenance sweep cadence in seconds (positive integer; default
+   * 60). Bounds how quickly expired uploads and failed R2 cleanup retries run.
+   */
+  ATTACHMENT_CLEANUP_SWEEP_SECONDS?: string;
+  /**
+   * Local R2 bucket binding for Attachment bytes. Object keys are opaque random
+   * IDs, never filenames; metadata lives in the Workspace DO's SQLite database.
+   */
+  FILES: R2Bucket;
   ASSETS?: Fetcher;
 }
 

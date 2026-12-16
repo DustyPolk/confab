@@ -35,6 +35,7 @@ const ADMIN_INPUT = {
 } as const;
 
 const MESSAGE_KEYS = [
+  "attachments",
   "author",
   "body",
   "clientMessageId",
@@ -169,6 +170,7 @@ describe("Sending and reading root Messages in a Channel", () => {
           avatar: aliceSession.user.avatar,
         },
         body,
+        attachments: [],
         clientMessageId,
         rootMessageId: null,
         thread: EMPTY_THREAD,
@@ -395,7 +397,8 @@ describe("Message validation and bounds", () => {
       expect(nonStringBody.status).toBe(422);
       expect(Object.keys(nonStringBody.json<ApiErrorBody>().error.fields ?? {})).toEqual(["body"]);
 
-      // Replies and Attachments are rejected explicitly rather than silently downgraded.
+      // A root reference in the body is rejected explicitly rather than silently
+      // creating a root; Attachment IDs are validated and claimed separately.
       const unsupported = await alice.client.post(messagePath(channelId), {
         json: {
           body: "Hello",
@@ -405,8 +408,7 @@ describe("Message validation and bounds", () => {
         },
       });
       expect(unsupported.status).toBe(422);
-      expect(Object.keys(unsupported.json<ApiErrorBody>().error.fields ?? {}).sort()).toEqual([
-        "attachmentIds",
+      expect(Object.keys(unsupported.json<ApiErrorBody>().error.fields ?? {})).toEqual([
         "rootMessageId",
       ]);
 

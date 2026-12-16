@@ -451,6 +451,117 @@ export const MIGRATIONS: readonly Migration[] = [
   },
   {
     version: 8,
+    name: "attachments",
+    statements: [
+      // Attachment metadata. Bytes live only in local R2 under an opaque random
+      // object key (`object_key`), never in SQLite and never derived from the
+      // original filename. A row starts `pending` (owned by its uploader, no
+      // Conversation or Message link) and is claimed atomically into an
+      // `attached` row with a Conversation, Message, and 0-9 display position
+      // when its uploader sends a Message. Pending rows expire after 24 hours
+      // (configurable deployment TTL) and are removed by the DO maintenance
+      // alarm. Attached rows are removed when their Message is Tombstoned.
+      `CREATE TABLE attachments (
+        id TEXT PRIMARY KEY,
+        uploader_id TEXT NOT NULL REFERENCES users(id),
+        object_key TEXT NOT NULL UNIQUE,
+        filename TEXT NOT NULL CHECK (length(filename) BETWEEN 1 AND 255),
+        content_type TEXT NOT NULL CHECK (length(content_type) BETWEEN 1 AND 200),
+        byte_size INTEGER NOT NULL CHECK (byte_size > 0 AND byte_size <= 26214400),
+        status TEXT NOT NULL CHECK (status IN ('pending', 'attached')),
+        conversation_id TEXT REFERENCES conversations(id),
+        message_id TEXT REFERENCES messages(id),
+        position INTEGER CHECK (position IS NULL OR (position BETWEEN 0 AND 9)),
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        attached_at TEXT,
+        CHECK (
+          (status = 'pending'
+            AND conversation_id IS NULL
+            AND message_id IS NULL
+            AND position IS NULL
+            AND attached_at IS NULL)
+          OR
+          (status = 'attached'
+            AND conversation_id IS NOT NULL
+            AND message_id IS NOT NULL
+            AND position IS NOT NULL
+            AND attached_at IS NOT NULL)
+        )
+      )`,
+      // Pending expiry sweeps select pending rows by expiry; Message reads and
+      // Tombstone cleanup select attached rows by Message and position.
+      `CREATE INDEX attachments_pending_expiry_idx ON attachments(status, expires_at)`,
+      `CREATE INDEX attachments_message_position_idx ON attachments(message_id, position)`,
+      `CREATE INDEX attachments_uploader_idx ON attachments(uploader_id)`,
+      `CREATE UNIQUE INDEX attachments_message_position_unique_idx
+        ON attachments(message_id, position)
+        WHERE message_id IS NOT NULL`,
+      // Identity and byte-storage fields are fixed at upload; only the pending
+      // -> attached claim transition may change link and state columns.
+      `CREATE TRIGGER attachments_identity_immutable
+      BEFORE UPDATE OF id, uploader_id, object_key, filename, content_type, byte_size, created_at, expires_at ON attachments
+      WHEN NEW.id != OLD.id
+        OR NEW.uploader_id != OLD.uploader_id
+        OR NEW.object_key != OLD.object_key
+        OR NEW.filename != OLD.filename
+        OR NEW.content_type != OLD.content_type
+        OR NEW.byte_size != OLD.byte_size
+        OR NEW.created_at != OLD.created_at
+        OR NEW.expires_at != OLD.expires_at
+      BEGIN
+        SELECT RAISE(ABORT, 'attachments identity fields are immutable');
+      END`,
+      // Once claimed, an Attachment is immutable: later edits cannot change its
+      // Message, Conversation, position, or metadata. Deleting the row (on
+      // Message Tombstone or pending expiry) is the only way it leaves.
+      `CREATE TRIGGER attachments_attached_immutable
+      BEFORE UPDATE ON attachments
+      WHEN OLD.status = 'attached'
+      BEGIN
+        SELECT RAISE(ABORT, 'attached attachments cannot be modified');
+      END`,
+      // A claim must target a live Message in the same Conversation; a
+      // Tombstoned or cross-Conversation target is rejected at the storage layer.
+      `CREATE TRIGGER attachments_claim_target_valid
+      BEFORE UPDATE OF status ON attachments
+      WHEN NEW.status = 'attached'
+        AND NOT EXISTS (
+          SELECT 1
+            FROM messages m
+           WHERE m.id = NEW.message_id
+             AND m.conversation_id = NEW.conversation_id
+             AND m.deleted_at IS NULL
+        )
+      BEGIN
+        SELECT RAISE(ABORT, 'attachments must attach to a live Message in the same conversation');
+      END`,
+      // At most 10 Attachments per Message, enforced independently of the API
+      // limit. The UPDATE being checked is for a pending row not yet counted.
+      `CREATE TRIGGER attachments_message_limit
+      BEFORE UPDATE OF status, message_id ON attachments
+      WHEN NEW.status = 'attached'
+        AND (SELECT COUNT(*) FROM attachments WHERE message_id = NEW.message_id) >= 10
+      BEGIN
+        SELECT RAISE(ABORT, 'a Message can have at most 10 Attachments');
+      END`,
+      // Pending-cleanup queue for R2 objects whose metadata has been removed
+      // (pending expiry, Message Tombstone, or an abandoned upload). R2 cannot
+      // join the SQLite transaction, so the object key is recorded in the same
+      // transaction that removes metadata; the Workspace DO then deletes the
+      // object and removes the queue row on success, retrying failed deletes on
+      // its alarm (at the maintenance sweep cadence, never waiting 24 hours).
+      `CREATE TABLE attachment_cleanup (
+        object_key TEXT PRIMARY KEY,
+        attachment_id TEXT NOT NULL,
+        reason TEXT NOT NULL CHECK (reason IN ('expired', 'message_deleted', 'abandoned')),
+        queued_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX attachment_cleanup_queued_at_idx ON attachment_cleanup(queued_at)`,
+    ],
+  },
+  {
+    version: 9,
     name: "message_reactions",
     statements: [
       // Monotonic revision for each Message's derived Reaction summary, mirroring

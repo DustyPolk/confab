@@ -276,6 +276,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isAttachmentSummary(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    value.id.length > 0 &&
+    typeof value.filename === "string" &&
+    value.filename.length > 0 &&
+    typeof value.contentType === "string" &&
+    value.contentType.length > 0 &&
+    typeof value.byteSize === "number" &&
+    Number.isFinite(value.byteSize) &&
+    value.byteSize > 0
+  );
+}
+
 function isMessage(value: unknown): value is Message {
   if (!isRecord(value)) {
     return false;
@@ -304,11 +319,18 @@ function isMessage(value: unknown): value is Message {
   if (typeof value.deletedAt === "string" && value.reactions.length > 0) {
     return false;
   }
+  const attachmentsValid =
+    Array.isArray(value.attachments) && value.attachments.every(isAttachmentSummary);
+  // A Tombstone never exposes Attachments; a live Message carries a valid list.
+  const attachmentsConsistent =
+    attachmentsValid &&
+    (value.deletedAt === null || (value.attachments as unknown[]).length === 0);
   return (
     typeof value.id === "string" &&
     typeof value.conversationId === "string" &&
     typeof value.sequence === "number" &&
     typeof value.body === "string" &&
+    attachmentsConsistent &&
     typeof value.clientMessageId === "string" &&
     threadValid &&
     typeof value.createdAt === "string" &&
@@ -437,8 +459,12 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
     if (parsed === null) {
       return null;
     }
-    // A deletion always produces a content-free Tombstone.
-    if (parsed.message.deletedAt === null || parsed.message.body !== "") {
+    // A deletion always produces a content-free Tombstone with no Attachments.
+    if (
+      parsed.message.deletedAt === null ||
+      parsed.message.body !== "" ||
+      parsed.message.attachments.length !== 0
+    ) {
       return null;
     }
     return { type: "message.deleted", payload: payload as unknown as MessageDeletedPayload };

@@ -38,6 +38,7 @@ const ADMIN_INPUT = {
 } as const;
 
 const MESSAGE_KEYS = [
+  "attachments",
   "author",
   "body",
   "clientMessageId",
@@ -271,6 +272,7 @@ describe("1:1 DM creation with the first Message", () => {
         sequence: 1,
         author: publicMember(aliceSession.user),
         body,
+        attachments: [],
         clientMessageId,
         rootMessageId: null,
         thread: EMPTY_THREAD,
@@ -462,14 +464,14 @@ describe("DM send validation and rejections", () => {
       expect(nonStringBody.status).toBe(422);
       expect(Object.keys(nonStringBody.json<ApiErrorBody>().error.fields ?? {})).toEqual(["body"]);
 
-      // Replies and Attachments are rejected explicitly, exactly like root sends.
+      // A root reference in the body is rejected explicitly, exactly like root
+      // sends; Attachment IDs are validated and claimed separately.
       const unsupported = await postDirectMessage(alice.client, bobId, {
         body: "DM_UNSUPPORTED_SECRET",
         extraFields: { rootMessageId: "msg_parent", attachmentIds: ["att_1"] },
       });
       expect(unsupported.status).toBe(422);
-      expect(Object.keys(unsupported.json<ApiErrorBody>().error.fields ?? {}).sort()).toEqual([
-        "attachmentIds",
+      expect(Object.keys(unsupported.json<ApiErrorBody>().error.fields ?? {})).toEqual([
         "rootMessageId",
       ]);
       expect(unsupported.bodyText).not.toContain("DM_UNSUPPORTED_SECRET");

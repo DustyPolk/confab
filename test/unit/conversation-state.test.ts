@@ -190,6 +190,7 @@ describe("applyMessageActivity", () => {
         sequence: 1,
         author,
         body: "Hello",
+        attachments: [],
         clientMessageId: "client-key",
         rootMessageId,
         thread:
@@ -294,6 +295,7 @@ describe("applySidebarEvent and replaySidebarEvents", () => {
           sequence: 3,
           author,
           body: "Hello",
+          attachments: [],
           clientMessageId: "client-key",
           rootMessageId,
           thread:

@@ -33,7 +33,13 @@ import type {
   UpdateMemberResponse,
   UpdateWorkspaceResponse,
   WorkspaceResponse,
+  UploadAttachmentResponse,
 } from "../shared/api";
+import {
+  ATTACHMENT_FILENAME_HEADER,
+  ATTACHMENT_UPLOAD_PATH,
+  encodeAttachmentFilenameHeader,
+} from "../shared/attachments";
 import type {
   ChannelCreateFormValues,
   CreateInviteFormValues,
@@ -57,6 +63,30 @@ export class ApiRequestError extends Error {
     this.code = code;
     this.fields = fields;
   }
+}
+
+/** Builds a structured API error from a non-2xx response body. */
+function errorFromResponseText(status: number, text: string): ApiRequestError {
+  let payload: unknown;
+  if (text.length > 0) {
+    try {
+      payload = JSON.parse(text) as unknown;
+    } catch {
+      payload = undefined;
+    }
+  }
+  const errorBody = payload as ApiErrorBody | undefined;
+  const code =
+    typeof errorBody?.error?.code === "string" ? errorBody.error.code : "unexpected_error";
+  const message =
+    typeof errorBody?.error?.message === "string"
+      ? errorBody.error.message
+      : `The server returned HTTP ${status}.`;
+  const fields =
+    errorBody?.error?.fields !== undefined && typeof errorBody.error.fields === "object"
+      ? errorBody.error.fields
+      : undefined;
+  return new ApiRequestError(status, code, message, fields);
 }
 
 async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -88,18 +118,7 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
   }
 
   if (!response.ok) {
-    const errorBody = payload as ApiErrorBody | undefined;
-    const code =
-      typeof errorBody?.error?.code === "string" ? errorBody.error.code : "unexpected_error";
-    const message =
-      typeof errorBody?.error?.message === "string"
-        ? errorBody.error.message
-        : `The server returned HTTP ${response.status}.`;
-    const fields =
-      errorBody?.error?.fields !== undefined && typeof errorBody.error.fields === "object"
-        ? errorBody.error.fields
-        : undefined;
-    throw new ApiRequestError(response.status, code, message, fields);
+    throw errorFromResponseText(response.status, text);
   }
 
   if (payload === undefined) {
@@ -320,13 +339,17 @@ export function fetchMessages(
  */
 export function sendMessage(
   conversationId: string,
-  input: { body: string; clientMessageId: string },
+  input: { body: string; clientMessageId: string; attachmentIds?: string[] },
 ): Promise<SendMessageResponse> {
   return requestJson<SendMessageResponse>(
     `/api/conversations/${encodeURIComponent(conversationId)}/messages`,
     {
       method: "POST",
-      body: JSON.stringify({ body: input.body, clientMessageId: input.clientMessageId }),
+      body: JSON.stringify({
+        body: input.body,
+        clientMessageId: input.clientMessageId,
+        ...(input.attachmentIds !== undefined ? { attachmentIds: input.attachmentIds } : {}),
+      }),
     },
   );
 }
@@ -362,13 +385,17 @@ export function fetchThread(
 export function sendReply(
   conversationId: string,
   rootMessageId: string,
-  input: { body: string; clientMessageId: string },
+  input: { body: string; clientMessageId: string; attachmentIds?: string[] },
 ): Promise<SendReplyResponse> {
   return requestJson<SendReplyResponse>(
     `/api/conversations/${encodeURIComponent(conversationId)}/threads/${encodeURIComponent(rootMessageId)}/replies`,
     {
       method: "POST",
-      body: JSON.stringify({ body: input.body, clientMessageId: input.clientMessageId }),
+      body: JSON.stringify({
+        body: input.body,
+        clientMessageId: input.clientMessageId,
+        ...(input.attachmentIds !== undefined ? { attachmentIds: input.attachmentIds } : {}),
+      }),
     },
   );
 }
@@ -381,13 +408,17 @@ export function sendReply(
  */
 export function sendDirectMessage(
   recipientUserId: string,
-  input: { body: string; clientMessageId: string },
+  input: { body: string; clientMessageId: string; attachmentIds?: string[] },
 ): Promise<SendDirectMessageResponse> {
   return requestJson<SendDirectMessageResponse>(
     `/api/dm/${encodeURIComponent(recipientUserId)}/messages`,
     {
       method: "POST",
-      body: JSON.stringify({ body: input.body, clientMessageId: input.clientMessageId }),
+      body: JSON.stringify({
+        body: input.body,
+        clientMessageId: input.clientMessageId,
+        ...(input.attachmentIds !== undefined ? { attachmentIds: input.attachmentIds } : {}),
+      }),
     },
   );
 }
@@ -493,5 +524,109 @@ export function acceptPasswordReset(
   return requestJson<PasswordResetAcceptResponse>("/api/password-resets/accept", {
     method: "POST",
     body: JSON.stringify(values),
+  });
+}
+
+export interface UploadAttachmentOptions {
+  /** Selected File; its name and media type become the stored metadata. */
+  file: File;
+  /** Upload progress percentage from 0 to 100 while bytes are sent. */
+  onProgress?: (percent: number) => void;
+  /** Aborting removes the in-flight upload from the composer draft. */
+  signal?: AbortSignal;
+}
+
+/**
+ * Uploads one file as a pending Attachment through `POST /api/attachments`
+ * using XMLHttpRequest so the composer can show real upload progress. Raw file
+ * bytes are the request body, `Content-Type` is the file media type, and
+ * `X-Team-Chat-Filename` carries the percent-encoded original filename.
+ */
+export function uploadAttachment(options: UploadAttachmentOptions): Promise<UploadAttachmentResponse> {
+  const { file, onProgress, signal } = options;
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted === true) {
+      reject(new ApiRequestError(0, "upload_aborted", "Upload cancelled."));
+      return;
+    }
+
+    const xhr = new XMLHttpRequest();
+    let settled = false;
+    const onAbortSignal = (): void => {
+      xhr.abort();
+    };
+    const finish = (callback: () => void): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      signal?.removeEventListener("abort", onAbortSignal);
+      callback();
+    };
+
+    xhr.open("POST", ATTACHMENT_UPLOAD_PATH);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("Accept", "application/json");
+    xhr.setRequestHeader(
+      "Content-Type",
+      file.type.length > 0 ? file.type : "application/octet-stream",
+    );
+    xhr.setRequestHeader(ATTACHMENT_FILENAME_HEADER, encodeAttachmentFilenameHeader(file.name));
+
+    xhr.upload.onprogress = (event) => {
+      if (onProgress !== undefined && event.lengthComputable && event.total > 0) {
+        onProgress(Math.max(0, Math.min(100, Math.round((event.loaded / event.total) * 100))));
+      }
+    };
+    xhr.onload = () => {
+      finish(() => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          let payload: unknown;
+          try {
+            payload = JSON.parse(xhr.responseText) as unknown;
+          } catch {
+            payload = undefined;
+          }
+          const body = payload as Partial<UploadAttachmentResponse> | undefined;
+          if (body?.attachment === undefined || typeof body.expiresAt !== "string") {
+            reject(
+              new ApiRequestError(
+                xhr.status,
+                "invalid_response",
+                "The server returned an unexpected response.",
+              ),
+            );
+            return;
+          }
+          onProgress?.(100);
+          resolve(body as UploadAttachmentResponse);
+          return;
+        }
+        reject(errorFromResponseText(xhr.status, xhr.responseText));
+      });
+    };
+    xhr.onerror = () => {
+      finish(() =>
+        reject(
+          new ApiRequestError(
+            0,
+            "network_error",
+            "Could not reach the server. Check your connection and try again.",
+          ),
+        ),
+      );
+    };
+    xhr.onabort = () => {
+      finish(() => reject(new ApiRequestError(0, "upload_aborted", "Upload cancelled.")));
+    };
+    xhr.ontimeout = () => {
+      finish(() =>
+        reject(
+          new ApiRequestError(0, "network_error", "The upload timed out. Please try again."),
+        ),
+      );
+    };
+    signal?.addEventListener("abort", onAbortSignal, { once: true });
+    xhr.send(file);
   });
 }

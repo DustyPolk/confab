@@ -23,6 +23,14 @@ export interface ThreadSummaryShape {
   version: number;
 }
 
+/** Attachment metadata as returned in Message DTOs and upload responses. */
+export interface AttachmentSummary {
+  id: string;
+  filename: string;
+  contentType: string;
+  byteSize: number;
+}
+
 export interface ReactionSummaryShape {
   emoji: string;
   count: number;
@@ -36,6 +44,7 @@ export interface MessageSummary {
   sequence: number;
   author: MessageAuthorSummary;
   body: string;
+  attachments: AttachmentSummary[];
   clientMessageId: string;
   rootMessageId: string | null;
   thread: ThreadSummaryShape | null;
@@ -44,6 +53,28 @@ export interface MessageSummary {
   createdAt: string;
   editedAt: string | null;
   deletedAt: string | null;
+}
+
+/** Validates one Attachment metadata object, failing loudly on missing fields. */
+export function assertAttachmentSummary(
+  response: HttpResponse,
+  attachment: Partial<AttachmentSummary> | undefined,
+): AttachmentSummary {
+  if (
+    attachment === undefined ||
+    typeof attachment.id !== "string" ||
+    attachment.id.length === 0 ||
+    typeof attachment.filename !== "string" ||
+    attachment.filename.length === 0 ||
+    typeof attachment.contentType !== "string" ||
+    attachment.contentType.length === 0 ||
+    typeof attachment.byteSize !== "number" ||
+    !Number.isInteger(attachment.byteSize) ||
+    attachment.byteSize <= 0
+  ) {
+    throw new Error(`Response is missing valid Attachment metadata: ${response.bodyText}`);
+  }
+  return attachment as AttachmentSummary;
 }
 
 /**
@@ -67,6 +98,7 @@ export function assertMessageSummary(
     typeof message.author.avatar?.initials !== "string" ||
     typeof message.author.avatar?.color !== "string" ||
     typeof message.body !== "string" ||
+    !Array.isArray(message.attachments) ||
     typeof message.clientMessageId !== "string" ||
     typeof message.createdAt !== "string" ||
     message.rootMessageId === undefined ||
@@ -80,12 +112,17 @@ export function assertMessageSummary(
   ) {
     throw new Error(`Response is missing a canonical Message: ${response.bodyText}`);
   }
+  message.attachments.forEach((attachment) => {
+    assertAttachmentSummary(response, attachment);
+  });
   return message as MessageSummary;
 }
 
 export interface PostMessageOptions {
   body: string;
   clientMessageId?: string;
+  /** Pending Attachment IDs to claim with this Message, in display order. */
+  attachmentIds?: string[];
   /** Overrides the Origin header; null omits it even for POST. */
   origin?: string | null;
 }
@@ -100,6 +137,7 @@ export function postMessage(
     json: {
       body: options.body,
       clientMessageId: options.clientMessageId ?? uniqueClientMessageId(),
+      ...(options.attachmentIds !== undefined ? { attachmentIds: options.attachmentIds } : {}),
     },
     ...(options.origin !== undefined ? { origin: options.origin } : {}),
   });

@@ -47,6 +47,7 @@ const ADMIN_INPUT = {
 } as const;
 
 const MESSAGE_KEYS = [
+  "attachments",
   "author",
   "body",
   "clientMessageId",
@@ -699,14 +700,14 @@ describe("Reply validation and bounds", () => {
       expect(nonStringBody.status).toBe(422);
       expect(Object.keys(nonStringBody.json<ApiErrorBody>().error.fields ?? {})).toEqual(["body"]);
 
-      // A body root reference and Attachments are rejected explicitly, never silently ignored.
+      // A body root reference is rejected explicitly, never silently ignored;
+      // Attachment IDs are validated and claimed separately.
       const unsupported = await postReply(admin.client, channelId, root.message.id, {
         body: "Unsupported fields",
         extraFields: { rootMessageId: "msg_other_root", attachmentIds: ["att_1"] },
       });
       expect(unsupported.status).toBe(422);
-      expect(Object.keys(unsupported.json<ApiErrorBody>().error.fields ?? {}).sort()).toEqual([
-        "attachmentIds",
+      expect(Object.keys(unsupported.json<ApiErrorBody>().error.fields ?? {})).toEqual([
         "rootMessageId",
       ]);
       expect(unsupported.bodyText).not.toContain("msg_other_root");

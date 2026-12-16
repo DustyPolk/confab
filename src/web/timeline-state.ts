@@ -16,7 +16,7 @@
  * that frontier by more than one means an event was missed, which triggers a
  * resync fetch.
  */
-import type { Message, MessageAuthor, ThreadSummary } from "../shared/api";
+import type { Attachment, Message, MessageAuthor, ThreadSummary } from "../shared/api";
 import { mergeThreadSummaries } from "../shared/threads";
 
 export type SentEntry = { kind: "sent"; message: Message };
@@ -25,6 +25,8 @@ export type LocalEntry = {
   kind: "local";
   clientMessageId: string;
   body: string;
+  /** Attachments claimed by this optimistic send (empty for text-only Messages). */
+  attachments: Attachment[];
   author: MessageAuthor;
   createdAt: string;
   state: "pending" | "failed";

@@ -142,6 +142,34 @@ export interface ThreadSummary {
 }
 
 /**
+ * Metadata for one Attachment linked to a Message. Bytes are never inlined in
+ * API JSON: clients fetch them from `/api/attachments/:id`, which streams from
+ * the Worker and enforces the Attachment's Conversation access. The DTO never
+ * exposes the R2 object key, uploader, or any public/presigned URL.
+ */
+export interface Attachment {
+  /** Opaque Attachment ID; the download path is built from it, never from the filename. */
+  id: string;
+  /** Original filename captured at upload (sanitized metadata, not a path). */
+  filename: string;
+  /** Stored media type; safe raster images (PNG/JPEG/GIF/WebP) preview inline. */
+  contentType: string;
+  /** Exact byte size of the stored file. */
+  byteSize: number;
+}
+
+/**
+ * Response of POST /api/attachments: the pending Attachment owned by the
+ * uploader plus the instant after which it expires (24 hours by default) if it
+ * is not claimed by a Message. Pending Attachments are invisible to others and
+ * cannot be downloaded until claimed.
+ */
+export interface UploadAttachmentResponse {
+  attachment: Attachment;
+  expiresAt: string;
+}
+
+/**
  * Canonical Message DTO, used for root Messages and Replies. Root Messages
  * (`rootMessageId: null`) carry their derived `thread` metadata; Replies carry
  * `rootMessageId` pointing at the root in the same Conversation and
@@ -150,7 +178,9 @@ export interface ThreadSummary {
  * `sequence`, `author`, and the Thread relation unchanged). `deletedAt` is set
  * on a Tombstone: the Message stays in place with its identity, sequence, and
  * Thread relation, but its `body` is cleared to the empty string and it is
- * inert for edits, Replies, Reactions, and (from ticket 13) Attachments.
+ * inert for edits, Replies, Reactions, and Attachments.
+ * A Message may be Attachment-only (`body: ""` with `attachments.length >= 1`).
+ * Tombstones expose `attachments: []` and `reactions: []`.
  *
  * `reactions` is the Message's derived Reaction summary for the requesting
  * Member: groups ordered by count descending then Unicode code-point order,
@@ -161,7 +191,7 @@ export interface ThreadSummary {
  * unchanged when a Message becomes a Tombstone); clients use it to order
  * Reaction snapshots and realtime events so a stale fetch or late event can
  * never regress a newer Reaction summary. Later tickets extend this DTO with
- * Mention and Attachment data.
+ * Mention data.
  */
 export interface Message {
   id: string;
@@ -169,6 +199,8 @@ export interface Message {
   sequence: number;
   author: MessageAuthor;
   body: string;
+  /** Attached files in display order; empty for text-only Messages and Tombstones. */
+  attachments: Attachment[];
   clientMessageId: string;
   rootMessageId: string | null;
   /** Derived Thread metadata for root Messages; null for Replies. */
