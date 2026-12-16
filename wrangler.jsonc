@@ -1,0 +1,24 @@
+// Production-style workerd configuration used by the production image and by
+// the black-box test harness. The Worker is prebundled (dist/worker/index.js)
+// with esbuild before workerd starts, so `no_bundle` is required.
+{
+  "name": "team-chat",
+  "main": "./dist/worker/index.js",
+  "compatibility_date": "2026-12-01",
+  "no_bundle": true,
+  "exports": {
+    "Workspace": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  },
+  "assets": {
+    "directory": "./dist/web",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    // Worker-first routes never fall through to the SPA. /assets/* goes
+    // through the Worker so hashed assets get immutable cache headers and
+    // missing assets return 404 instead of index.html.
+    "run_worker_first": ["/api", "/api/*", "/ws", "/ws/*", "/assets/*"]
+  }
+}

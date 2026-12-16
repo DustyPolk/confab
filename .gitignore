@@ -1,0 +1,22 @@
+# Dependencies and build output
+node_modules/
+dist/
+
+# Local runtime state and logs
+.data/
+*.log
+
+# Local environment files (committed templates live under env/)
+.env
+.env.*
+env/*.local
+env/production.env
+
+# Test artifacts
+test-results/
+playwright-report/
+blob-report/
+.playwright/
+
+# Editor and OS noise
+.DS_Store
