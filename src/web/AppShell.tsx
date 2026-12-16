@@ -34,14 +34,35 @@ interface AdminNavLink {
   current: boolean;
 }
 
+function formatLastActivityLabel(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  return sameDay
+    ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+    : date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function formatLastActivityTitle(iso: string): string {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+}
+
 /**
  * Authenticated application shell: Workspace header, signed-in identity with
  * derived Avatar, and the sidebar containing the Member's joined Channels
  * (from `GET /api/conversations`, `#general` first), a link to the public
  * Channel directory, and (for Admins only) the Administration links to
  * Members, Invites, and Workspace settings. Each Admin route is capability-gated
- * here and in App.tsx; the API remains the authority. The Channel timeline and
- * composer arrive in ticket 08.
+ * here and in App.tsx; the API remains the authority. Sidebar Channel entries
+ * show last-activity metadata from `GET /api/conversations` and are refreshed
+ * by the Channel timeline after a successful send.
  */
 export function AppShell({
   session,
@@ -175,6 +196,11 @@ export function AppShell({
 
   // Show #general immediately from the session while joined Channels load, then
   // replace the list with the authoritative Conversation summaries.
+  const conversationByChannelId = new Map(
+    (conversations ?? []).flatMap((conversation) =>
+      conversation.kind === "channel" ? [[conversation.id, conversation] as const] : [],
+    ),
+  );
   const joinedChannels: ChannelSummary[] =
     conversations !== null
       ? conversations.flatMap((conversation) =>
@@ -269,8 +295,9 @@ export function AppShell({
               {joinedChannels.map((channel) => {
                 const href = channel.isGeneral ? HOME_PATH : channelPath(channel.slug);
                 const current = activeChannelSlug === channel.slug;
+                const lastActivityAt = conversationByChannelId.get(channel.id)?.lastActivityAt ?? null;
                 return (
-                  <li key={channel.id}>
+                  <li className="channel-item" key={channel.id}>
                     <a
                       className="channel-link"
                       href={href}
@@ -279,6 +306,15 @@ export function AppShell({
                     >
                       #{channel.slug}
                     </a>
+                    {lastActivityAt !== null ? (
+                      <time
+                        className="channel-activity"
+                        dateTime={lastActivityAt}
+                        title={`Last activity: ${formatLastActivityTitle(lastActivityAt)}`}
+                      >
+                        {formatLastActivityLabel(lastActivityAt)}
+                      </time>
+                    ) : null}
                   </li>
                 );
               })}

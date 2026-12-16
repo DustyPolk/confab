@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { AuthSessionResponse, ChannelSummary, ConversationSummary } from "../shared/api";
 import { ApiRequestError, fetchChannels, joinChannel, leaveChannel } from "./api";
 import { ChannelMembersPanel } from "./ChannelMembersPanel";
+import { ChannelTimeline } from "./ChannelTimeline";
 import { CHANNEL_DIRECTORY_PATH } from "./router";
 
 interface ChannelPageProps {
@@ -34,12 +35,11 @@ function channelSubtitle(channel: ChannelSummary, workspaceName: string): string
 }
 
 /**
- * One Channel view. Joined Channels show their name, read-only or manageable
- * Members, and (from ticket 08) the Message timeline and composer; today the
- * timeline area is an intentional empty-message placeholder. Public Channels
- * the Member has not joined show a join affordance instead of contents, and
- * inaccessible or unknown Channels show one generic denied state. Private
- * Channel existence, membership, and contents are never revealed.
+ * One Channel view. Joined Channels show their name, Message timeline and
+ * composer, and manageable Members. Public Channels the Member has not joined
+ * show a join affordance instead of contents, and inaccessible or unknown
+ * Channels show one generic denied state. Private Channel existence,
+ * membership, and contents are never revealed.
  */
 export function ChannelPage({
   session,
@@ -228,13 +228,13 @@ export function ChannelPage({
           ) : null}
         </header>
 
-        {/* Ticket 08 replaces this empty state with the Message timeline and composer. */}
-        <section className="channel-timeline" aria-label={`#${joinedChannel.slug} Messages`}>
-          <div className="conversation-empty">
-            <p className="empty-title">No messages yet</p>
-            <p className="muted">Messages posted in #{joinedChannel.slug} will appear here.</p>
-          </div>
-        </section>
+        <ChannelTimeline
+          channel={joinedChannel}
+          session={session}
+          onSignedOut={onSignedOut}
+          onRefreshConversations={onRefreshConversations}
+          onAccessLost={handleAccessLost}
+        />
 
         <ChannelMembersPanel
           channel={joinedChannel}
