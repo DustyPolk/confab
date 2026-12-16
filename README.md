@@ -171,7 +171,7 @@ session response shape:
 }
 ```
 
-Notes for later tickets:
+Behavior and session-response notes:
 
 - Role values are lowercase JSON enums `"admin"` and `"member"`; Membership status is `"active"` or
   `"deactivated"`. Channel visibility is `"public"` or `"private"`. Timestamps are UTC ISO 8601.

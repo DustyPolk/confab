@@ -123,8 +123,10 @@ exists only in the cookie, and only its SHA-256 hash is stored.
 - **Protection:** sign-in, sign-out, profile updates, and password changes are same-origin only and
   require an `Origin` exactly matching `APP_URL` (missing or cross-origin requests receive
   `403 origin_not_allowed`, and no CORS headers are ever sent). Sign-in and password-change endpoints
-  are throttled with the fixed-window settings above; wrong sign-in credentials (including unknown
-  emails) and wrong current passwords receive generic errors without revealing which part failed.
+  are throttled with the fixed-window settings above. Wrong passwords, unknown emails, and
+  deactivated Memberships all share one generic sign-in error without revealing which part failed,
+  and unknown emails perform the same password-derivation work; a wrong current password is
+  rejected without changing credentials or revoking sessions.
 - **Sessions on deactivation/reset:** the same server-side session records are revoked when a
   Membership is deactivated or a password reset is accepted (tickets 06+, delivered out of band by
   an Admin). Deactivated Members cannot sign in or use existing sessions.

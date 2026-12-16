@@ -15,9 +15,12 @@ import {
   issueSessionToken,
   readSessionToken,
 } from "../auth/session";
-import { hashSessionToken, generateId } from "../security/tokens";
-import { performDummyPasswordVerification, verifyPassword } from "../security/password";
-import { hashPassword } from "../security/password";
+import { generateId, hashSessionToken } from "../security/tokens";
+import {
+  hashPassword,
+  performDummyPasswordVerification,
+  verifyPassword,
+} from "../security/password";
 import {
   validatePasswordChangeInput,
   validateProfileUpdateInput,
@@ -126,9 +129,10 @@ export async function handleAuthLogin(request: Request, env: Env, ctx: Execution
 }
 
 /**
- * GET /api/auth/me — returns the signed-in User, Membership, Workspace, the
+ * /api/auth/me — GET returns the signed-in User, Membership, Workspace, the
  * joined #general Channel, and effective capabilities, and re-issues the
- * rolling 30-day session cookie. Requires an active session cookie.
+ * rolling 30-day session cookie. PATCH updates the display name (see
+ * handleAuthMePatch). Both require an active session cookie.
  */
 export async function handleAuthMe(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   if (request.method === "PATCH") {
