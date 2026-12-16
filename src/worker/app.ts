@@ -1,6 +1,6 @@
 import type { Env } from "./env";
 import { errorResponse } from "./http";
-import { handleAuthMe } from "./routes/auth";
+import { handleAuthLogin, handleAuthMe } from "./routes/auth";
 import { handleHealth } from "./routes/health";
 import { handleSetup } from "./routes/setup";
 import { handleStaticAsset } from "./static-assets";
@@ -28,6 +28,10 @@ async function handleApi(
 
   if (pathname === "/api/auth/me") {
     return handleAuthMe(request, env, ctx);
+  }
+
+  if (pathname === "/api/auth/login") {
+    return handleAuthLogin(request, env, ctx);
   }
 
   return errorResponse(404, "not_found", "Not found");

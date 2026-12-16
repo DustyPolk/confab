@@ -52,6 +52,8 @@ export interface SessionBody {
   capabilities: SessionCapabilities;
 }
 
+export type LoginBody = SessionBody;
+
 export interface SetupStatusBody {
   setupRequired: boolean;
 }

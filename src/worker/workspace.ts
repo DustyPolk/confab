@@ -3,7 +3,13 @@ import { DurableObject } from "cloudflare:workers";
 import { resolveSetupUrl } from "./config";
 import {
   authenticateSession as readAuthenticatedSession,
-  type SessionIdentity,
+  beginSignIn as evaluateSignInAttempt,
+  completeSignIn as completeSignInInTransaction,
+  type AuthenticatedSession,
+  type BeginSignInInput,
+  type BeginSignInResult,
+  type CompleteSignInInput,
+  type CompleteSignInResult,
 } from "./domain/auth";
 import {
   beginSetupAttempt as evaluateSetupAttempt,
@@ -165,11 +171,32 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * Validates a session token hash, rolls the 30-day expiry forward, and
-   * returns the acting identity, or null when the session is not usable.
+   * returns the acting identity and session id, or null when the session is
+   * not usable.
    */
-  async authenticateSession(input: { tokenHash: string }): Promise<SessionIdentity | null> {
+  async authenticateSession(input: { tokenHash: string }): Promise<AuthenticatedSession | null> {
     return this.ctx.storage.transactionSync(() =>
       readAuthenticatedSession(this.ctx.storage.sql, input.tokenHash, Date.now()),
+    );
+  }
+
+  /**
+   * Atomically consumes a sign-in throttling attempt and reads the candidate
+   * User's stored password hash and Membership status by normalized email.
+   */
+  async beginSignIn(input: BeginSignInInput): Promise<BeginSignInResult> {
+    return this.ctx.storage.transactionSync(() =>
+      evaluateSignInAttempt(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /**
+   * Atomically creates a fresh session after the Worker verified the password
+   * hash, rotating out any session presented on the sign-in request.
+   */
+  async completeSignIn(input: CompleteSignInInput): Promise<CompleteSignInResult> {
+    return this.ctx.storage.transactionSync(() =>
+      completeSignInInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
   }
 
