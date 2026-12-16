@@ -154,16 +154,3 @@ export async function sendDirectMessage(
     message: assertCanonicalMessage(response, body.message),
   };
 }
-
-/** Reads the acting Member's sidebar Conversation summaries. */
-export async function readConversations(client: HttpClient): Promise<ConversationSummaryEntry[]> {
-  const response = await client.get("/api/conversations");
-  if (response.status !== 200) {
-    throw new Error(`Conversation list failed with HTTP ${response.status}: ${response.bodyText}`);
-  }
-  const body = response.json<{ conversations?: ConversationSummaryEntry[] }>();
-  if (!Array.isArray(body.conversations)) {
-    throw new Error(`Conversation list response is missing conversations: ${response.bodyText}`);
-  }
-  return body.conversations;
-}

@@ -420,6 +420,17 @@ export const MIGRATIONS: readonly Migration[] = [
       BEGIN
         SELECT RAISE(ABORT, 'dm_conversations cannot be deleted');
       END`,
+      // A DM Conversation can only contain Messages once its fixed participant
+      // pair exists, so no DM content can exist without exactly two participants.
+      `CREATE TRIGGER messages_dm_requires_participants
+      BEFORE INSERT ON messages
+      WHEN (SELECT kind FROM conversations WHERE id = NEW.conversation_id) = 'dm'
+        AND NOT EXISTS (
+          SELECT 1 FROM dm_conversations WHERE conversation_id = NEW.conversation_id
+        )
+      BEGIN
+        SELECT RAISE(ABORT, 'messages in a dm Conversation require DM participants');
+      END`,
     ],
   },
 ];

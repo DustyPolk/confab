@@ -44,7 +44,6 @@ import {
 import {
   dmMessagePath,
   postDirectMessage,
-  readConversations,
   sendDirectMessage,
   type ConversationSummaryEntry,
   type DmConversationSummary,
@@ -118,7 +117,6 @@ export {
   PollTimeoutError,
   pollUntil,
   PROJECT_ROOT,
-  readConversations,
   resolveWebSocketUrl,
   resolveWorkerdBinary,
   sendDirectMessage,

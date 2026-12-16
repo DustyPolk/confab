@@ -590,9 +590,10 @@ fixed and retained. Migration 6 adds `dm_conversations` (see **Migrations** unde
 Conversation with `conversation_id` primary key, `user_low_id`/`user_high_id` (with
 `CHECK (user_low_id < user_high_id)` and `UNIQUE (user_low_id, user_high_id)`, so the unordered
 pair is unique and exactly two distinct participants exist), indexes for each participant column,
-insert triggers requiring a `kind = 'dm'` Conversation and both existing Users, and immutable/
-no-delete triggers. `conversations.kind = 'dm'` remains the shared Conversation identity and
-sequence owner.
+insert triggers requiring a `kind = 'dm'` Conversation and both existing Users, immutable/no-delete
+triggers, and a `messages` insert trigger requiring the participant pair to exist before any
+Message is stored in the DM. `conversations.kind = 'dm'` remains the shared Conversation identity
+and sequence owner.
 
 - **Creation and send (`POST /api/dm/:recipientUserId/messages`):** requires an active session, a
   same-origin `Origin`, and an active recipient. The JSON body is exactly `{ "body",
@@ -1027,7 +1028,9 @@ with ticket 10; backups, restore, and upgrades with ticket 18.
     structurally has exactly two distinct participants. Indexes cover each participant column.
     Insert triggers require the Conversation to have `kind = 'dm'` and both Users to exist;
     update and delete triggers make the participant pair immutable and permanent (DMs cannot be
-    left, hidden, or closed). `conversations.kind = 'dm'` continues to own the Message sequence.
+    left, hidden, or closed); a `messages` insert trigger requires the pair to exist before any
+    Message is stored in a `kind = 'dm'` Conversation. `conversations.kind = 'dm'` continues to own
+    the Message sequence.
 
   Later tickets append migrations 7+ to `MIGRATIONS`; the `schema_migrations` runner, downgrade
   refusal, and health storage-version check stay unchanged. Ticket 07 added no migration; ticket
@@ -1145,8 +1148,8 @@ Only two seams are tested:
    returned URL fragments. `createChannel` creates Channels through the real API for fixtures and
    later suites; `postMessage`/`sendMessage` and `uniqueClientMessageId` drive the real Message API
    for fixtures, seeding, and negative retry/conflict cases. DM helpers (`dmMessagePath`,
-   `postDirectMessage`, `sendDirectMessage`, `readConversations`) drive the real DM send and
-   Conversation-summary APIs for fixtures, replays, and negative cases. `test/browser/support.ts` provides the shared Playwright
+   `postDirectMessage`, `sendDirectMessage`) drive the real DM send API for fixtures, replays, and
+   negative cases. `test/browser/support.ts` provides the shared Playwright
    `monitorPage`/`withApp`/`horizontalOverflow`/`signInThroughUi` helpers. Tests interact only
    through HTTP, WebSocket upgrades, the browser, startup logs, and process/data-directory
    lifecycle. There are no storage or network mocks and no direct Durable Object, SQLite, or R2
