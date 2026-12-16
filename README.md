@@ -5,7 +5,7 @@ A self-hosted, single-Workspace, Slack-style team chat for a small team, built o
 React + Vite single-page app. There is no Postgres, MinIO, S3, SMTP, or external CDN; the whole
 application is one Worker, one Durable Object, and static assets served by workerd.
 
-> **Current state: tickets 01–13.** The containerized development stack, pinned workerd runtime with
+> **Current state: tickets 01–13 and 18.** The containerized development stack, pinned workerd runtime with
 > the Workspace Durable Object and versioned schema migrations, `/api/health`, built SPA serving with
 > fallback, black-box test harness, multi-stage production image, hardened production Compose stack
 > with Caddy TLS ingress, and safe JSON application logging come from tickets 01–02. Ticket 03 adds
@@ -73,12 +73,16 @@ application is one Worker, one Durable Object, and static assets served by worke
 > DMs), Attachment removal on edit/delete/Tombstone, composer upload progress/retry/remove UI,
 > timeline previews/download cards, and unit, running-app, Chromium, and production-smoke
 > coverage. Reactions, read state/unread counts, Mentions, and formatting arrive in later tickets.
+> Ticket 18 adds host-side quiesced backups with 7 nightly + 4 weekly retention, a tested restore
+> procedure with rollback, the pinned-version upgrade runbook, and an operational backup/restore
+> test (`pnpm test:backup-restore`).
 
 ## Pinned toolchain
 
 | Piece | Version |
 | --- | --- |
 | workerd | `1.20261214.1` (npm binary for tests, `cloudflare/workerd` image in production) |
+| Caddy | `2.11.9` (production ingress image; certificate/ACME state is reissuable and excluded from backups) |
 | Node | `26.12.1` Debian trixie slim in containers; host Node 26+ for build/tests |
 | pnpm | `12.29.0` (`packageManager` field; `allowBuilds` in `pnpm-workspace.yaml`) |
 | React / Vite | `19.3.1` / `8.4.4` |
@@ -1521,7 +1525,74 @@ pnpm smoke:production                             # optional production-like ver
 See [docs/deployment.md](docs/deployment.md) for deployment configuration, required environment
 variables, TLS/DNS/port requirements, local Caddy internal-CA and plain-HTTP equivalents,
 hardening, logging, health checks, and operations, including authenticated realtime WebSocket
-verification through Caddy; backups, restore, and upgrades with ticket 18.
+verification through Caddy, and the full backup, restore, and upgrade runbooks.
+
+## Backups, restore, and upgrades
+
+Backups are host-side and **quiesced**: `scripts/backup.mjs` gracefully stops the Compose `workerd`
+service (`SIGTERM`, 30s grace), copies the entire `/data` directory (Workspace SQLite and local R2
+Attachment bytes together), captures deployment configuration and pinned image metadata, restarts
+workerd in every path, and prunes snapshots to **7 nightly + 4 weekly**. There is no hot copy,
+filesystem snapshot, or built-in remote backup service. Caddy certificate volumes are reissuable
+and excluded from snapshots. The expected maintenance window is the stop + copy + restart time
+(typically well under a few seconds for a small deployment); schedule backups off-hours (default
+03:00 host time).
+
+The operations scripts are plain Node.js ESM using only Node built-ins plus `docker`/`docker
+compose`; they require Node.js 26 LTS and host Docker access on the operations host, but no
+`pnpm install`:
+
+```sh
+sudo TEAM_CHAT_BACKUP_DIR=/var/backups/team-chat node scripts/backup.mjs   # quiesced backup
+sudo env TEAM_CHAT_BACKUP_DIR=/var/backups/team-chat node scripts/restore.mjs --list
+sudo env TEAM_CHAT_BACKUP_DIR=/var/backups/team-chat \
+  TEAM_CHAT_HEALTH_URL=https://chat.example.com/api/health \
+  node scripts/restore.mjs --snapshot nightly-2026-12-13                  # restore + verify
+```
+
+- **Destination:** `TEAM_CHAT_BACKUP_DIR` (default `/var/backups/team-chat`) must be separate from
+  the live `/data` volume; the script refuses a destination inside or containing it, creates the
+  directory `0700`, and stores snapshots as
+  `<backup-dir>/nightly/nightly-YYYY-MM-DD/` and `<backup-dir>/weekly/weekly-YYYY-Www/`, each with
+  `manifest.json` (data/config SHA-256 hashes, Worker layout, image IDs/workerd and Caddy versions,
+  excluded Caddy volumes), `data/`, and `config/`.
+- **Promotion and retention:** a nightly whose backup date is the promotion weekday (Sunday by
+  default, `TEAM_CHAT_WEEKLY_PROMOTION_WEEKDAY`) is also promoted to an independent weekly snapshot
+  for that ISO week (hard-linked when supported). Retention keeps the newest 7 nightly and 4
+  weekly snapshots and never prunes when a backup fails; unrecognized/invalid snapshot directories
+  are warned about and never deleted automatically. `TEAM_CHAT_BACKUP_DATE` (or `--date`) injects a
+  backup date for deterministic tests/runs.
+- **Scheduling:** [`deploy/systemd/team-chat-backup.service`](deploy/systemd/team-chat-backup.service)
+  and [`deploy/systemd/team-chat-backup.timer`](deploy/systemd/team-chat-backup.timer) run daily at
+  03:00 host time with `Persistent=true`; copy
+  [`env/backup.env.example`](env/backup.env.example) to `/etc/team-chat/backup.env` and edit paths,
+  backup destination, and `TEAM_CHAT_HEALTH_URL`. A cron equivalent is documented in
+  [docs/deployment.md](docs/deployment.md#scheduling). Failures exit non-zero and are visible in
+  systemd/journal or the cron log.
+- **Restore:** `scripts/restore.mjs` verifies the snapshot's manifest and every data/config
+  checksum, restores deployment configuration and the whole `/data` directory with
+  `65532:65532` ownership (using a short-lived root helper on the pinned Caddy image), starts the
+  same pinned image (current image ID must match the snapshot; `--allow-image-mismatch` only for a
+  rebuilt image with the same pinned workerd version), waits for health when
+  `TEAM_CHAT_HEALTH_URL` is set, and verifies `/data` ownership. On failure after data replacement
+  it rolls back data, configuration, and the previous stack; corrupt snapshots and image mismatches
+  are rejected before any live change. Failed/partial restore cases and manual recovery are
+  documented in [docs/deployment.md](docs/deployment.md#restore).
+- **Verification:** the operational test (`pnpm test:backup-restore`, Docker + free loopback
+  80/443) drives the real backup and restore scripts against the production stack: setup,
+  Messages, a Thread Reply, and an Attachment through the public boundary; retention across
+  injected dates to exactly 7 nightly + 4 weekly; an already-stopped-workerd backup; injected copy
+  failure; destination and image validation; full restore after `docker compose down -v`;
+  failed-restore rollback; corrupt snapshot and image-mismatch rejection; then full cleanup.
+- **Upgrades:** record the pinned workerd (`1.20261214.1`), Caddy (`2.11.9`), Node build image
+  (`node:26.12.1-trixie-slim`), and exact image ID; preserve/tag the old image; take and verify a
+  quiesced pre-upgrade backup; rebuild, redeploy, and let the application's versioned SQLite
+  migrations run at Workspace DO startup; verify health, sign-in, history, Attachments, and
+  WebSockets; then take a post-upgrade backup. Roll back by restoring the pre-upgrade snapshot
+  (data, configuration, and pinned image) — workerd does not migrate state backward.
+  [docs/deployment.md](docs/deployment.md#upgrade-procedure) covers the full procedure, Worker
+  name/state-layout stability, schema migrations, the release verification checklist, and optional
+  offsite-copy guidance (no built-in remote backup dependency).
 
 ## Runtime configuration and routing
 
@@ -1745,11 +1816,13 @@ verification through Caddy; backups, restore, and upgrades with ticket 18.
 - **Data directory:** workerd stores the Workspace DO's SQLite database under
   `<data-dir>/team-chat-Workspace/` and local R2 Attachment bytes under `<data-dir>/r2/` (objects
   plus content blobs). SQLite holds Attachment metadata only; the two halves are one state unit.
-  Backups and restores copy the whole data directory while workerd is stopped; restoring only
-  SQLite loses Attachment bytes and restoring only R2 loses Messages and metadata, and the Worker
-  name, pinned workerd version, R2 binding name, and state layout must stay stable. The production
-  smoke uploads an Attachment, restarts workerd, and verifies both the R2 files and a post-restart
-  download.
+  Backups and restores copy the whole data directory while workerd is stopped
+  (`scripts/backup.mjs`/`scripts/restore.mjs`, quiesced with `65532:65532` ownership on restore);
+  restoring only SQLite loses Attachment bytes and restoring only R2 loses Messages and metadata,
+  and the Worker name, pinned workerd version, R2 binding name, and state layout must stay stable.
+  The production smoke uploads an Attachment, restarts workerd, and verifies both the R2 files and
+  a post-restart download; `pnpm test:backup-restore` wipes and restores the whole `/data` volume
+  and verifies Attachment bytes through the public boundary.
 - **Production configuration and hardening:** `compose.yaml` passes `env/production.env` read-only
   to workerd and Caddy, runs workerd non-root (UID/GID `65532`) with a read-only root filesystem,
   `cap_drop: ALL`, no published ports, a named `/data` volume, and a 30s stop grace period on an
@@ -1794,10 +1867,15 @@ pnpm test:unit      # narrow pure-function unit tests only (no build needed)
 pnpm test:e2e       # Playwright Chromium smoke against the built SPA served by workerd
 pnpm test:all       # Vitest + Playwright
 pnpm smoke:production  # Docker production stack smoke (needs Docker + free loopback 80/443)
+pnpm test:backup-restore  # real backup/restore/retention/failure drill (Docker + free loopback 80/443)
 ```
 
 Vitest and Playwright build the app in their global setup before running; set
 `TEAM_CHAT_SKIP_BUILD=1` to reuse an existing `dist/` (useful when iterating on tests).
+The host-side operations scripts (`scripts/backup.mjs`, `scripts/restore.mjs`, and their helper
+modules) import only Node built-ins and need Node.js 26 LTS plus `docker`/`docker compose`; they do
+not need `pnpm install`. `pnpm backup`, `pnpm restore`, and `pnpm test:backup-restore` are
+convenience wrappers.
 
 `pnpm smoke:production` builds the real multi-stage production image, runs workerd + Caddy locally
 with Caddy's internal CA for `localhost`, verifies image/container hardening, TLS, HTTP→HTTPS
@@ -1810,6 +1888,22 @@ and an Attachment-bearing Message plus inline-image and attachment-download chec
 and cross-origin upload `403`), active health checks with 503 failover/recovery, and `/data`
 persistence across a graceful restart (SQLite, local R2 files, and a post-restart Attachment
 download), then removes all containers, volumes, networks, and temporary files.
+
+`pnpm test:backup-restore` builds the same production image, runs workerd + Caddy on loopback plain
+HTTP at `http://127.0.0.1` with a unique Compose project, seeds Workspace/Messages/Thread
+Reply/Attachment through the public API, and then drives the real host-side scripts: a backup
+destination inside the live data volume is refused; an already-stopped `workerd` backup succeeds
+and leaves the service stopped; an injected `docker cp` failure exits non-zero while restarting
+workerd and preserving prior snapshots; 12 injected-date backups (an already-stopped day plus five
+Sundays and six other days) prune to exactly 7 nightly + 4 weekly snapshots (including a weekly
+snapshot that survives pruning of its source nightly) with every retained snapshot checksum-verified;
+the live stack and volume are wiped with `docker compose down -v` and restored from the latest nightly,
+verifying restored configuration, `65532:65532` ownership, the same pinned image ID, and health,
+fresh sign-in, history, Thread Reply, and Attachment bytes through Caddy; a deliberately failing
+restore is rolled back (data, configuration, and stack); and corrupt-snapshot and pinned-image
+mismatch preflights are rejected before touching live state. It cleans up all containers, volumes,
+networks, and temporary files (set `BACKUP_TEST_KEEP=1` to keep the stack for debugging; set
+`BACKUP_TEST_SKIP_BUILD=1` to reuse an existing image).
 
 ### Test seams and the black-box harness
 
@@ -1980,6 +2074,13 @@ Coverage in these tickets:
   deletion, a failed key retained and retried on the next sweep while other keys succeed, repeated
   failures across sweeps, non-Error rejection handling, and empty queues. This is the unit seam for
   failed-R2-cleanup retry because R2 state is not asserted directly at the running-app boundary.
+- `test/unit/backup.test.ts` — backup date/ISO-week/weekday math (including year boundaries and
+  week 53), snapshot naming/parsing (`nightly-YYYY-MM-DD`, `weekly-YYYY-Www`), weekly promotion
+  planning and weekday parsing, retention planning to 7 nightly + 4 weekly (ordering, protection,
+  custom limits, invalid inputs), snapshot path safety and SHA-256 checks, JSONC parsing for
+  `wrangler.jsonc`, Worker state-layout extraction (`team-chat`/`Workspace`/sqlite/`FILES`/`r2/`),
+  manifest validation (schema, identity, quiescence, data/R2/SQLite presence, config scopes/modes,
+  image/pinned metadata, excluded Caddy volumes), and weekly promotion manifest generation.
 - `test/integration/setup.test.ts` — fresh-start setup token logging, token rotation and stale-token
   rejection across restarts, hash-only storage (data-directory scan), Origin/CORS rejection,
   throttle defaults/config/recovery, missing/invalid/oversized bodies, field validation, atomic
@@ -2319,6 +2420,11 @@ Coverage in these tickets:
   canaries, active health checks and failover, and `/data` persistence across a graceful restart
   including local R2 files and a post-restart Attachment download (run with
   `pnpm smoke:production`).
+- `scripts/backup.mjs`, `scripts/restore.mjs`, `scripts/lib/backup.mjs`, `scripts/lib/ops.mjs`, and
+  `scripts/test-backup-restore.mjs` — host-side quiesced backup, restore with rollback, pure
+  backup/retention/manifest helpers, and the operational backup/restore test (run with
+  `pnpm test:backup-restore`; see [Backups, restore, and upgrades](#backups-restore-and-upgrades)
+  and [docs/deployment.md](docs/deployment.md#backups)).
 
 ## Project layout
 
@@ -2420,6 +2526,12 @@ scripts/
   build.mjs                  Vite SPA build + esbuild Worker bundle
   check-dev-stack.mjs        verifies a running Compose dev stack through the Vite port
   smoke-production.mjs       production image/Compose/TLS/logs/health smoke
+  backup.mjs                 host-side quiesced backup: stop workerd, copy /data + config + image metadata, restart, promote weekly, retain 7 nightly + 4 weekly
+  restore.mjs                host-side restore: verify snapshot, restore config + /data (65532:65532), start pinned image, verify health, roll back on failure
+  test-backup-restore.mjs    operational backup/restore/retention/failure drill against the real production stack
+  lib/backup.mjs             pure backup date/ISO-week/naming/promotion/retention/manifest/JSONC/Worker-layout helpers
+  lib/backup.d.mts           type declarations for scripts/lib/backup.mjs used by the unit tests
+  lib/ops.mjs                host operations helpers (Docker/Compose, config capture, snapshot verification, restore helper, health)
 docker/dev.Dockerfile        development image (Node 26 + pnpm + pinned workerd + esbuild)
 docker/production.Dockerfile multi-stage production image (Node 26 build + pinned workerd runtime)
 docker/Caddyfile             production TLS ingress, compression, JSON logs, active health checks
@@ -2429,12 +2541,14 @@ wrangler.jsonc               production-style workerd config (built assets, no_b
 wrangler.dev.jsonc           development workerd config (TypeScript main, watch-mode bundling)
 env/development.env          development bindings passed to workerd with --env-file
 env/production.env.example   production configuration template (copy to gitignored env/production.env)
-docs/deployment.md           production deployment, TLS, hardening, logging, and operations
+env/backup.env.example       host-side backup/restore settings template (copy to /etc/team-chat/backup.env)
+deploy/systemd/              team-chat-backup.service + team-chat-backup.timer templates (daily 03:00 host time)
+docs/deployment.md           production deployment, TLS, hardening, logging, backups, restore, and upgrades
 ```
 
 ## Development status and next tickets
 
-In scope for tickets 01–13 and done here: containerized Vite HMR + workerd watch development stack,
+In scope for tickets 01–13 and 18 and done here: containerized Vite HMR + workerd watch development stack,
 pinned workerd with fixed Worker name and SQLite Workspace DO, migration runner foundation, built
 SPA served by workerd with SPA fallback, `/api/health`, black-box test harness, Vitest and Playwright
 configuration with unit/integration/browser tests, multi-stage production image, hardened production
@@ -2562,6 +2676,38 @@ single hook where tickets 14/16 add Reaction and Mention cleanup inside the Tomb
 `test/unit/attachment-cleanup.test.ts` covers failed-R2-cleanup retry deterministically because R2
 object state is not asserted directly at the running-app boundary.
 
+Ticket 18 adds host-side operations for the production stack: `scripts/backup.mjs` performs a
+quiesced off-hours backup (graceful `workerd` stop with 30s grace, full `/data` copy including
+Workspace SQLite and local R2, deployment configuration and rendered Compose capture, pinned image
+ID/workerd/Caddy/Node metadata, git commit, quiescence checks, immediate restart in every path, and
+cleanup) with snapshot naming (`nightly/nightly-YYYY-MM-DD`, `weekly/weekly-YYYY-Www`), a
+SHA-256-verified manifest, Sunday-to-weekly promotion (hard-linked when supported), injected-date
+support (`TEAM_CHAT_BACKUP_DATE`/`--date`), and retention to 7 nightly + 4 weekly snapshots.
+Failures exit non-zero, restart `workerd`, preserve prior snapshots, and never prune; a destination
+inside or containing the live data volume is refused; Caddy certificate volumes are recorded as
+excluded/reissuable. `scripts/restore.mjs` lists snapshots, verifies the selected snapshot
+completely before touching live state, checks the recorded pinned image (and Caddy/helper images),
+restores env/Compose and other configuration to the recorded paths, replaces the whole `/data`
+volume with `65532:65532` ownership via a short-lived root helper on the pinned Caddy image (with
+transactional rollback of the previous data), starts the same pinned version, waits for health,
+verifies ownership and image ID, and rolls back data/configuration/stack on post-replacement
+failure; corrupted/partial snapshots and image mismatches are rejected during preflight.
+`deploy/systemd/team-chat-backup.{service,timer}` and `env/backup.env.example` provide the daily
+03:00 host-time schedule and settings template (a cron equivalent is documented); the upgrade
+runbook records pinned versions, requires a verified prior backup and preserved previous image,
+covers application-owned SQLite migrations, verification, rollback by restoring the pre-upgrade
+snapshot and pinned image, Worker name/state-layout stability, the brief maintenance window, and
+optional offsite-copy guidance without a built-in remote backup dependency. `pnpm test:backup-restore`
+drives the real scripts against the production stack: seeded Messages, Thread Reply, and
+Attachment; destination refusal; an already-stopped-workerd backup that leaves the service stopped;
+injected `docker cp` failure; 12 injected-date backups pruning to exactly 7 nightly + 4 weekly (with
+a weekly surviving its pruned source nightly) and all retained
+snapshots checksum-verified; `docker compose down -v` followed by a full restore verified through
+Caddy for health, sign-in, history, Thread Reply, Attachment bytes, config, ownership, and pinned
+image; failed-restore rollback with a post-restore live Message; corrupt-snapshot and pinned-image
+mismatch rejection; and complete cleanup. `test/unit/backup.test.ts` covers the pure date/ISO-week/
+naming/promotion/retention/manifest/JSONC/Worker-layout logic.
+
 Deliberately not implemented yet:
 
 - Tickets 14–17: Reactions, structured Mentions/formatting, read state and unread counts, and the
@@ -2582,5 +2728,4 @@ Deliberately not implemented yet:
   and Workspace settings, and the profile surface covers only the signed-in User's display name and
   password. The MemberPicker is reused by Channel member adds and DM start and remains ready for
   Mention flows.
-- Ticket 18: backup/restore script, timer, restore drill, and upgrade procedure.
 - Ticket 19: full cross-feature Playwright smoke and release verification.
