@@ -16,8 +16,9 @@ ticket 14 Unicode emoji Reactions on Messages and Replies (including authenticat
 Attachment verification through Caddy in the production smoke), and ticket 16 safe Markdown
 formatting and structured direct Mentions (migration 10, renderer safety, Mention
 resolution/reconciliation, realtime data, and composer Handle autocomplete; see
-[Formatting and mentions in production](#formatting-and-mentions-in-production)).
-Backups, restore, and upgrade drills are ticket 18.
+[Formatting and mentions in production](#formatting-and-mentions-in-production)), and ticket 18
+host-side quiesced backups, 7 nightly + 4 weekly retention, restore with rollback, and the upgrade
+procedure.
 
 ## Quick start
 
@@ -49,6 +50,10 @@ artifacts and workerd.
 To stop without losing data, run `docker compose down`. `docker compose down -v` also deletes the
 data volume and is destructive.
 
+Before relying on the deployment, set up and test off-hours backups as described in
+[Backups](#backups) and [Restore](#restore); the production smoke and operational backup/restore
+test exercise the stack and the recovery path locally.
+
 ## Architecture and files
 
 | File | Purpose |
@@ -57,6 +62,13 @@ data volume and is destructive.
 | `compose.yaml` | Production stack: hardened workerd + Caddy on private networks |
 | `docker/Caddyfile` | TLS, HTTP/WebSocket proxy, compression, JSON access logs, active health checks |
 | `env/production.env.example` | Required configuration template (copy to gitignored `env/production.env`) |
+| `env/backup.env.example` | Host-side backup/restore settings template (copy to `/etc/team-chat/backup.env`) |
+| `scripts/backup.mjs` | Host-side quiesced backup: stop workerd, copy `/data` + config + image metadata, restart, commit, promote weekly, prune 7 nightly + 4 weekly |
+| `scripts/restore.mjs` | Host-side restore: verify snapshot, restore config + `/data` with UID/GID 65532, start pinned image, verify health, roll back on failure |
+| `scripts/test-backup-restore.mjs` | Operational backup/restore test against the real production stack (retention with injected dates, failure/rollback paths) |
+| `scripts/lib/backup.mjs` | Pure backup naming, promotion, retention, manifest, JSONC, and Worker state-layout helpers |
+| `scripts/lib/ops.mjs` | Shared host operations helpers (Docker/Compose, snapshots, config capture, restore helper, health polling) |
+| `deploy/systemd/team-chat-backup.{service,timer}` | Off-hours systemd timer/service templates for nightly backups |
 | `scripts/smoke-production.mjs` | Production-like smoke covering image, stack, TLS, ingress, logs, health, persistence |
 
 Topology:
@@ -555,7 +567,7 @@ existing data directory. No env bindings are added.
   horizontal overflow. Pending requests disable controls and show `Saving…`; failures show an
   inline alert with `Retry`; Tombstones and optimistic local Messages render no Reaction controls;
   `409 message_deleted` re-fetches so the Tombstone replaces the Message. Non-members never see the
-  timeline or Reaction UI. See [Reactions](#reactions) in the README for the full contract.
+  timeline or Reaction UI. See [Reactions](../README.md#reactions) in the README for the full contract.
 
 ### Formatting and mentions in production
 
@@ -934,7 +946,11 @@ status (`Pending`, `Used`, `Revoked`, `Expired`) and never raw tokens, hashes, o
     configuration but no certificate is obtained.
 - **Certificates are reissuable and excluded from application backups.** `caddy-data` and
   `caddy-config` hold only Caddy's certificate/ACME state; `data` is the authoritative application
-  state. Backing up only `data` is sufficient for data recovery.
+  state. Backing up only `data` is sufficient for data recovery. `scripts/backup.mjs` captures no
+  Caddy volume contents and records the Caddy volumes under `config.excludedVolumes` in the
+  snapshot manifest; `scripts/restore.mjs` starts Caddy with fresh/reused certificate volumes and
+  Caddy reissues certificates (subject to ACME rate limits; a local internal-CA root changes and
+  must be re-trusted). See [Backups](#backups) and [Restore](#restore).
 - **Caddy configuration reloads are not part of v1.** The admin API is disabled (`admin off`), and
   a Caddy config change or upgrade restarts the container; existing WebSocket connections close and
   clients reconnect.
@@ -1095,11 +1111,599 @@ you need to distinguish container stdout from stderr.
   additional persistence, backfill, or env binding, and Mention rows are inserted on send,
   replaced on edit, and deleted on Tombstone inside the existing Message transactions.
 - There is no zero-downtime upgrade: a restart briefly stops workerd and Caddy returns `503` for
-  health-checked requests until recovery. Take a quiesced backup first; the ticket 18 backup script,
-  restore procedure, 7 nightly/4 weekly retention, and upgrade rollback steps build on this stack
-  (`team-chat_data`, graceful SIGTERM with 30s grace, `caddy-data` as reissuable).
+  health-checked requests until recovery. Take a quiesced backup first: `scripts/backup.mjs` stops
+  workerd gracefully (30s Compose grace period), copies the whole `/data` directory once SQLite has
+  checkpointed, captures deployment configuration and pinned image metadata, restarts workerd in
+  every path, and retains 7 nightly + 4 weekly snapshots. `scripts/restore.mjs` restores the data,
+  configuration, and pinned image with `65532:65532` ownership and rolls back on failure. See
+  [Backups](#backups), [Restore](#restore), and [Upgrade procedure](#upgrade-procedure).
+  `team-chat_data` is the authoritative state; `caddy-data`/`caddy-config` are reissuable and
+  excluded.
 - The setup token rotates on restart until the first Admin completes setup; complete first-run
   setup before exposing a fresh deployment publicly.
+
+## Backups
+
+Team Chat backups are a host-side, **quiesced** copy of the entire state directory plus deployment
+configuration and pinned image metadata. There is no hot copy, database hot backup, filesystem
+snapshot, or built-in remote backup service in v1: `scripts/backup.mjs` briefly stops `workerd`,
+copies the whole `/data` directory (Workspace SQLite and local R2 Attachment bytes together), and
+restarts `workerd` before returning.
+
+The host-side operations scripts are plain Node.js ESM files that use only Node built-ins plus the
+host's `docker` and `docker compose` CLIs:
+
+```sh
+node scripts/backup.mjs
+node scripts/restore.mjs --list
+```
+
+Host prerequisites for `scripts/backup.mjs` and `scripts/restore.mjs`:
+
+- Docker Engine with Compose, and permissions to use the Docker socket (run as root, or as an
+  operator in the `docker` group). The scripts stop/start the Compose `workerd` service, copy
+  `/data` with `docker cp`, and use a short-lived root helper container on the pinned Caddy image to
+  restore `/data` ownership.
+- Node.js 26 LTS on the host (the repository's pinned minimum). No `pnpm install` is required for
+  the operations scripts because they import only `node:*` built-ins and sibling `.mjs` files;
+  `pnpm backup`, `pnpm restore`, and `pnpm test:backup-restore` are convenience wrappers.
+- A repository checkout containing `compose.yaml`, the env file (`TEAM_CHAT_ENV_FILE`, default
+  `env/production.env`), `docker/Caddyfile`, `docker/production.Dockerfile`, `wrangler.jsonc`, and
+  `package.json`/`pnpm-lock.yaml`/`scripts/build.mjs` for rebuild reproducibility.
+- A backup destination path on the host (`TEAM_CHAT_BACKUP_DIR`, default `/var/backups/team-chat`)
+  separate from the live data volume; see [Destination and permissions](#destination-and-permissions).
+
+### What a backup captures
+
+`scripts/backup.mjs` runs these steps:
+
+1. **Preflight** (no service disruption): verifies the Compose/env/wrangler configuration, renders
+   Compose, resolves the Compose project and `workerd` container, inspects the live `/data` mount,
+   refuses a backup destination inside or containing the live data volume, captures image metadata
+   and deployment configuration, and validates the Worker state layout.
+2. **Graceful stop:** `docker compose stop workerd` (SIGTERM, using the Compose
+   `stop_grace_period` of 30s) stops the service and the script verifies the container exited with
+   code `0`. A non-zero exit (for example `137`
+   after `SIGKILL`) aborts the backup: the data directory is not considered quiesced and prior
+   snapshots are untouched. If `workerd` was already stopped before the run, the script copies the
+   quiescent data and leaves the service stopped; a previous non-zero exit code (unclean shutdown)
+   makes the backup refuse until the service has been started and stopped gracefully.
+3. **Full data copy:** `docker cp <workerd>:/data/.` copies the entire `/data` directory, including
+   `team-chat-Workspace/` (SQLite metadata and Workspace DO database), `r2/` (local R2 objects,
+   blobs, and lock files), and `cache/`.
+4. **Immediate restart in every path:** `workerd` is started again immediately after the copy
+   attempt, whether the copy succeeded or failed, before the snapshot is validated or committed.
+   When `TEAM_CHAT_HEALTH_URL` is set, the script waits for `/api/health` to return `200`; otherwise
+   it verifies the container is running. A stop/copy/validation/commit failure, or an interrupt
+   (`SIGINT`/`SIGTERM`), restarts `workerd`, removes partial staging, and exits non-zero. The
+   maintenance window is therefore the stop + copy + restart time; see
+   [Maintenance window](#maintenance-window-and-failure-behavior).
+5. **Quiescence checks:** the copied data must contain no `*.sqlite-wal` or `*.sqlite-shm` files,
+   must contain at least one SQLite database under `team-chat-Workspace/`, and must contain local R2
+   files under `r2/`. The manifest records SQLite/R2 counts and the graceful stop exit code.
+6. **Manifest and atomic commit:** every data and configuration file is hashed (SHA-256) into
+   `manifest.json`. The snapshot is built in a hidden `.staging-*` directory and renamed into place
+   atomically; replacing an existing same-date snapshot only happens after the new snapshot is
+   complete (the prior snapshot is displaced only during the atomic swap).
+7. **Weekly promotion and retention:** a Sunday backup is also promoted to an independent weekly
+   snapshot, then the backup directory is pruned to 7 nightly + 4 weekly snapshots. Pruning runs only
+   after the new nightly and any weekly promotion are complete.
+
+In addition to `/data`, the snapshot records:
+
+| Captured item | Details |
+| --- | --- |
+| Deployment configuration files | `compose.yaml`, the env file (`TEAM_CHAT_ENV_FILE`), `docker/Caddyfile`, `docker/production.Dockerfile`, `wrangler.jsonc`, `package.json`, `pnpm-lock.yaml`, and `scripts/build.mjs` (when present). Repo-relative files are stored under `config/files/<repo path>`; an env/compose file outside the repo is stored under `config/files/<name>` and its absolute path is recorded. File modes are recorded and restored. |
+| Rendered Compose | `config/compose.rendered.json` from `docker compose config --format json`, recording the resolved services, images, mounts, ports, project name, and excluded volumes. Metadata only; it is not restored as a source file. |
+| Pinned image metadata | The production image ref and exact image ID (`image.app`), pinned `workerd` version and base image ref/ID (`image.pinned.workerd`, `image.workerdBase`), Caddy version and image ref/ID (`image.pinned.caddy`, `image.caddy`), Node build image tag, the Git commit/branch/dirty state when available, and `package.json` version. |
+| Worker state layout | Worker name `team-chat`, Durable Object class `Workspace` with `sqlite` storage, SQLite directory `team-chat-Workspace/`, local R2 binding `FILES`, bucket `team-chat-attachments`, and R2 directory `r2/`. Restore verifies these against both the manifest and the restored `wrangler.jsonc`. |
+| Quiescence and timing | Whether `workerd` was running, graceful stop exit code/duration, maintenance window duration, and WAL/SHM counts. |
+| Deployment metadata | Compose project name, original compose/env paths, services, `/data` mount type/volume or bind source, Compose-level environment variables that affect paths (`TEAM_CHAT_ENV_FILE`, `TEAM_CHAT_HTTP_BIND`, `TEAM_CHAT_HTTPS_BIND`), and the excluded Caddy volumes. |
+
+**Explicitly excluded and reissuable:** the Caddy certificate/ACME/autosave volumes (`caddy-data`,
+`caddy-config`) are **not** backed up. Their names are recorded in `config.excludedVolumes` and
+`deployment.excludedVolumes` so the exclusion is auditable. Caddy reissues certificates after a
+restore or on a new host (subject to ACME rate limits); when using Caddy's internal CA locally the
+root certificate changes and clients must re-trust it. Docker container images themselves are not
+copied into snapshots; the exact image ID is recorded and restore requires that pinned image to be
+available locally (or rebuilt from the recorded commit with the same pinned `workerd` version).
+
+### Snapshot layout and naming
+
+```text
+<TEAM_CHAT_BACKUP_DIR>/
+  nightly/
+    nightly-YYYY-MM-DD/
+      manifest.json
+      data/                       # complete /data copy (SQLite + local R2 + cache)
+      config/
+        compose.rendered.json
+        files/...                 # deployment configuration capture
+  weekly/
+    weekly-YYYY-Www/
+      manifest.json
+      data/                       # complete data copy (hard-linked or copied)
+      config/...
+```
+
+`TEAM_CHAT_BACKUP_DIR` defaults to `/var/backups/team-chat`. The backup directory is created with
+mode `0700`; it contains private chat data and deployment configuration. A warning is logged if an
+existing destination is accessible to group or other users.
+
+- **Nightly id:** `nightly-YYYY-MM-DD`, where the backup date is the host-local calendar date at run
+  time. Use `TEAM_CHAT_BACKUP_DATE=YYYY-MM-DD` (or `scripts/backup.mjs --date YYYY-MM-DD`) to inject
+  a deterministic date for tests or manual runs. Dates are validated as real calendar dates.
+- **Weekly id:** `weekly-YYYY-Www`, where `YYYY-Www` is the ISO-8601 week of the promoted nightly's
+  backup date. The weekly directory sits under `weekly/`.
+- **Manifest:** `manifest.json` has `schemaVersion: 1`, `complete: true`, `kind`, `id`, `backupDate`,
+  `weekday` (ISO Monday=1..Sunday=7), `week`, `createdAt`, `promotedFrom`/`promotedAt`, `tool`,
+  `deployment`, `worker`, `image`, `quiescence`, `data` (top-level entries, file count/total bytes,
+  per-file `path`/`size`/`sha256`), `config` (per-file `name`/`originalPath`/`scope`/`storage`/
+  `size`/`sha256`/`mode`, rendered Compose, excluded volumes), and `retention`. Invalid or
+  unrecognized directories under `nightly/` or `weekly/` are never counted for retention and are
+  never pruned automatically; the script logs a warning so an operator can inspect them.
+
+### Weekly promotion rules
+
+- **Promotion day:** Sunday by default (ISO weekday 7). Change it with
+  `TEAM_CHAT_WEEKLY_PROMOTION_WEEKDAY` (ISO number `1`-`7` or a name such as `sunday`, `mon`).
+- After a nightly snapshot commits, if its backup date falls on the promotion weekday, the script
+  creates `weekly/weekly-YYYY-Www` for that date's ISO week. The weekly snapshot is a complete,
+  independently restorable snapshot: its manifest has `kind: "weekly"`, `id`, `promotedFrom:
+  "nightly-YYYY-MM-DD"`, `promotedAt`, `createdAt` (promotion time), and the same data/config/image/
+  Worker metadata.
+- Data and configuration files in the weekly snapshot are hard-linked to the promoted nightly's
+  files when the backup filesystem supports hard links (no extra data bytes), falling back to full
+  copies otherwise. Deleting the source nightly during retention never affects the weekly snapshot.
+- If no backup runs successfully on the promotion weekday (or weekly promotion fails), no weekly
+  snapshot is created for that week and prior weekly snapshots remain untouched. Choose a promotion
+  weekday that matches your schedule; a failed weekly promotion exits non-zero after committing the
+  nightly, and retention pruning is skipped for that run.
+
+### Retention pruning
+
+After each successful backup and any weekly promotion, the script discovers complete snapshots from
+their manifests and applies:
+
+- **Nightly:** keep the newest **7** snapshots by backup date; prune older ones oldest-first.
+- **Weekly:** keep the newest **4** snapshots by ISO week; prune older ones oldest-first.
+- `TEAM_CHAT_RETENTION_NIGHTLY` / `TEAM_CHAT_RETENTION_WEEKLY` override the counts (defaults
+  `7`/`4`). The new nightly (and its weekly promotion) is always protected from pruning.
+
+A Sunday snapshot normally counts as both a nightly and that week's weekly, so the retained set is
+generally 7 nightly directories plus 3-4 older weekly directories. Weekly snapshots promote from a
+nightly, so a weekly whose source nightly has been pruned remains restorable (this is verified by
+`pnpm test:backup-restore`: `weekly-2026-W47` remains after `nightly-2026-11-22` is pruned).
+
+Retention is conservative on failure:
+
+- A failed backup (stop, copy, quiescence, manifest, commit, promotion, or prune) exits non-zero;
+  no pruning happens before the new snapshot is fully committed, so prior good snapshots are never
+  deleted by a failed run.
+- Unrecognized or invalid snapshot directories are excluded from retention counts and never deleted
+  automatically; their presence is reported as a warning.
+- Stale `.staging-*` and `.replaced-*` directories from an interrupted run are removed after the
+  operation lock is acquired. An exclusive `.backup.lock` in the backup directory prevents
+  concurrent backup/restore runs; a stale lock after a crash must be removed by an operator after
+  confirming no backup/restore is running.
+
+### Destination and permissions
+
+- **Separate from live data:** `TEAM_CHAT_BACKUP_DIR` must not be the live `/data` volume or a path
+  inside it, and must not contain the live data volume; the script refuses both cases before
+  stopping `workerd`. Prefer a different filesystem, disk, or host for host-loss protection. The
+  script warns if the destination is inside Docker's storage (`/var/lib/docker`).
+- **Size:** the backup destination needs space for up to 7 nightly and 4 weekly snapshots. Hard
+  links keep weekly snapshots close to the size of one data directory where supported; if hard
+  links are unavailable, budget roughly 11 copies of `/data`. `/data` size is dominated by
+  Attachment bytes.
+- **Permissions:** snapshots contain all Workspace data (including private Channels and DMs) and
+  deployment configuration. Keep `TEAM_CHAT_BACKUP_DIR` mode `0700` owned by the backup/restore
+  operator (root for the systemd unit). `TEAM_CHAT_ENV_FILE` must remain readable by `workerd`
+  (UID `65532`) when restored; `0644` is the documented mode.
+- **No repository storage:** never point the backup directory at the repository checkout or Docker
+  build context.
+
+### Scheduling
+
+Run the backup daily at **03:00 host time** by default, off-hours for your team. A systemd service
+and timer are provided under `deploy/systemd/`:
+
+```sh
+sudo install -d -m 0700 -o root -g root /var/backups/team-chat
+sudo install -d -m 0755 /etc/team-chat
+sudo install -m 0600 env/backup.env.example /etc/team-chat/backup.env
+sudo editor /etc/team-chat/backup.env        # set TEAM_CHAT_BACKUP_DIR, TEAM_CHAT_HEALTH_URL, etc.
+sudo install -m 0644 deploy/systemd/team-chat-backup.service /etc/systemd/system/
+sudo install -m 0644 deploy/systemd/team-chat-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now team-chat-backup.timer
+sudo systemctl start team-chat-backup.service    # run once now to verify
+journalctl -u team-chat-backup.service -n 100
+```
+
+Edit the unit paths (`/opt/team-chat`, `/usr/bin/node`) if the checkout or Node 26 binary live
+elsewhere. `OnCalendar=*-*-* 03:00:00` with `Persistent=true` runs a missed backup after host
+downtime. Backups still run when Docker is up; if `docker` is unavailable the service fails
+visibly and no snapshots are pruned.
+
+Equivalent cron entry (if you prefer cron, e.g. `/etc/cron.d/team-chat-backup`, mode `0644`):
+
+```cron
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+0 3 * * * root cd /opt/team-chat && sh -c '. /etc/team-chat/backup.env; exec /usr/bin/node scripts/backup.mjs' >>/var/log/team-chat-backup.log 2>&1
+```
+
+`/etc/team-chat/backup.env` is shell-compatible `KEY=value`; see `env/backup.env.example`. Ensure
+the cron log is rotated (or use systemd/journald, which captures the same stdout/stderr). The
+backup date is the host-local date at run time, so the 03:00 schedule determines both the snapshot
+name and which day is promoted to weekly. For a manual run:
+
+```sh
+sudo sh -c '. /etc/team-chat/backup.env; exec node scripts/backup.mjs'
+# or from the repository with a minimal environment:
+sudo TEAM_CHAT_BACKUP_DIR=/var/backups/team-chat \
+  TEAM_CHAT_HEALTH_URL=https://chat.example.com/api/health \
+  node scripts/backup.mjs
+```
+
+`TEAM_CHAT_HEALTH_URL` is optional; set it to the public `/api/health` URL so the script verifies
+the app came back after the restart. For local Caddy internal-CA deployments, also set
+`TEAM_CHAT_HEALTH_CA` to Caddy's root certificate.
+
+### Maintenance window and failure behavior
+
+The backup is quiesced by design, not hot: `workerd` is stopped for the duration of the stop, copy,
+and restart. The outage is typically well under a few seconds for a small deployment, and grows
+with `/data` size and disk speed (Attachments dominate). During that window Caddy's active health
+check marks the upstream down and returns `503`; WebSocket clients reconnect after recovery.
+Schedule backups off-hours and expect this brief maintenance window. The copy is a plain filesystem
+copy while stopped, so no filesystem-specific snapshot support is required.
+
+Failures are visible: the script logs to stdout/stderr, exits non-zero, and systemd/cron records the
+failure. On any failure:
+
+- `workerd` is restarted if this run stopped it (including copy failures and interrupts).
+- Partial staging directories are removed and the operation lock is released.
+- Prior snapshots are never pruned or deleted.
+- If the nightly committed and a later weekly promotion or prune failed, the new nightly remains
+  complete and the error is reported; the next successful run retries promotion/pruning.
+
+If the backup process or host is killed abruptly (`SIGKILL`, power loss) while `workerd` is
+stopped, the script cannot run its cleanup/restart path: `workerd` may remain stopped, and a stale
+`.backup.lock` and `.staging-*` directory may remain. Start the stack (`docker compose up -d`),
+confirm `/api/health`, remove the stale lock once you have confirmed no backup is running, and
+rerun; stale staging is cleaned automatically. Prior snapshots are still intact.
+
+### Offsite copies (optional)
+
+V1 has no built-in remote backup service, credentials, or network dependency. To protect against
+host or disk loss, copy snapshots offsite with your own tooling after a successful backup, for
+example:
+
+```sh
+# Example only; choose your own tool, schedule, retention, and encryption.
+rsync -aH --delete /var/backups/team-chat/ backup-host:/srv/backups/team-chat/
+```
+
+Copy `manifest.json`, `data/`, and `config/` together so the snapshot remains verifiable and
+restorable. Preserve hard links (`rsync -H`) to keep weekly snapshots small, or accept duplicate
+bytes. Set an independent offsite retention (for example keep the 4 weekly snapshots) and practice
+restoring from the offsite copy. See [Restore on a new host](#restore-on-a-new-host) for recovery
+steps; the same restore script consumes a copied snapshot directory.
+
+## Restore
+
+`scripts/restore.mjs` restores a selected snapshot's **whole** data directory, deployment
+configuration, and pinned image version, sets `/data` ownership to `65532:65532`, starts the stack
+with the same pinned version, and verifies health when a health URL is configured. It can also
+list snapshots and rolls back on failure. It is exercised end-to-end by
+`pnpm test:backup-restore`.
+
+### Prerequisites
+
+- Docker + Compose access and Node.js 26 LTS on the host (same as backups). The scripts need no
+  `pnpm install`.
+- The snapshot's recorded **pinned app image** available locally under the image ref in the
+  snapshot (normally `team-chat:production`), matching the recorded image ID (`manifest.json` →
+  `image.app.id`). If an upgrade overwrote the tag, retag the recorded image
+  (`docker tag <recorded-image-id> team-chat:production`) or load a saved image; the manifest also
+  records the Git commit and pinned `workerd` version for rebuilding.
+- The pinned Caddy image (`caddy:2.11.9` by default) present locally. It is also used as the
+  short-lived restore helper container (`TEAM_CHAT_HELPER_IMAGE` overrides the helper image for a
+  custom stack).
+- Write access to the configuration targets: the env file and Compose file (`TEAM_CHAT_ENV_FILE`,
+  `TEAM_CHAT_COMPOSE_FILE`), plus the recorded repository paths (`docker/Caddyfile`,
+  `docker/production.Dockerfile`, `wrangler.jsonc`, `package.json`, `pnpm-lock.yaml`,
+  `scripts/build.mjs`). On a new host, run restore from a checkout at the recorded commit so the
+  recorded paths exist.
+- The Compose project name. By default restore uses the project name recorded in the manifest
+  (`team-chat`); set `TEAM_CHAT_PROJECT=<name>` when the stack runs under another project or when
+  intentionally restoring under a new project name on a new host. Compose-level binds
+  (`TEAM_CHAT_HTTP_BIND`, `TEAM_CHAT_HTTPS_BIND`) come from the current environment as usual.
+- Optional: `TEAM_CHAT_HEALTH_URL` (and `TEAM_CHAT_HEALTH_CA` for a local internal CA) to wait for
+  `/api/health` and fail/roll back when it never returns `200`.
+
+### Listing snapshots
+
+```sh
+sudo env TEAM_CHAT_BACKUP_DIR=/var/backups/team-chat node scripts/restore.mjs --list
+```
+
+The listing prints kind, snapshot id, backup date, ISO week, file count/bytes, pinned workerd
+version, creation time, and weekly promotion source. Corrupt/unrecognized snapshot directories are
+reported as warnings and excluded. Choose the `nightly-YYYY-MM-DD` or `weekly-YYYY-Www` id to
+restore.
+
+### Restore procedure
+
+In-place restore on the running host:
+
+```sh
+sudo env TEAM_CHAT_BACKUP_DIR=/var/backups/team-chat \
+  TEAM_CHAT_HEALTH_URL=https://chat.example.com/api/health \
+  node scripts/restore.mjs --snapshot nightly-2026-12-13
+```
+
+`TEAM_CHAT_RESTORE_SNAPSHOT=<id>` can replace `--snapshot`; a positional id is also accepted.
+`--allow-image-mismatch` (or `TEAM_CHAT_ALLOW_IMAGE_MISMATCH=1`) accepts a locally rebuilt image
+whose ID differs from the recorded image **only if** its `org.team-chat.workerd-version` label
+matches the snapshot's pinned `workerd` version; it is intended for new-host recovery after
+rebuilding the recorded commit, not for rolling back an upgrade. Use the exact recorded image when
+available.
+
+`scripts/restore.mjs` then performs:
+
+1. **Full preflight verification (no live changes):** validates the manifest, verifies the exact
+   set and SHA-256 of every data file, configuration file, and rendered Compose file, checks the
+   snapshot's `wrangler.jsonc` against the manifest Worker state layout, and confirms the snapshot
+   data contains `team-chat-Workspace/` and `r2/`. It checks that the recorded pinned app image ID
+   and Caddy image are present locally and that the helper image exists. Any failure exits non-zero
+   without stopping `workerd` or touching `/data`.
+2. **Configuration restore:** saves the current configuration files in memory, then restores the
+   snapshot's env file and Compose file to `TEAM_CHAT_ENV_FILE` / `TEAM_CHAT_COMPOSE_FILE`, and the
+   remaining configuration files (Caddyfile, Dockerfile, `wrangler.jsonc`, build inputs) to their
+   recorded repository-relative or absolute paths, preserving recorded modes. Restored Compose is
+   rendered and validated (`workerd`/Caddy image refs match the snapshot, restored `wrangler.jsonc`
+   layout matches). The env file is expected to be readable by UID `65532` (`0644`); a warning is
+   logged otherwise.
+3. **Data mount check:** if a `workerd` container exists, the restored Compose `/data` mount must
+   match it; a changed volume mapping is refused. If no container exists (for example after
+   `docker compose down -v`, or on a new host), `docker compose create workerd` provisions the
+   Compose network, data volume, and a stopped container using the restored configuration.
+4. **Graceful stop:** an existing running `workerd` is stopped with `SIGTERM` and Compose's grace
+   period; exit code `0` is required before `/data` is touched.
+5. **Whole data replacement with ownership:** a short-lived root helper container
+   (`--network none`, mounting the data volume and the snapshot read-only) moves the current
+   `/data` entries to the hidden `.team-chat-restore-old` safety directory inside the volume, copies
+   the entire snapshot `data/` directory in, and runs `chown -R 65532:65532 /data` plus
+   `chmod -R u+rwX /data`. If the copy or chown fails, the helper rolls the previous data back
+   before returning non-zero. A pre-existing safety directory aborts the restore instead of being
+   overwritten (see [Interrupted or partial restore](#interrupted-or-partial-restore)).
+6. **Start the same pinned version:** `docker compose up -d --force-recreate --remove-orphans`
+   recreates the stack from the restored configuration and image (Caddy certificate volumes are
+   reused if present or created fresh). The running `workerd` container's image ID must equal the
+   snapshot's recorded image ID.
+7. **Health verification and cleanup:** when `TEAM_CHAT_HEALTH_URL` is set, the script waits for
+   `200`; without it, it verifies the container is running and stays running briefly. The helper
+   removes `.team-chat-restore-old`, then the script inspects `/data` and verifies the root and all
+   entries are owned by `65532:65532`, the safety directory is gone, and the Worker state
+   directories are present.
+
+Restoring only SQLite loses Attachment bytes, and restoring only `r2/` loses Messages and metadata:
+the data directory is one state unit and is always restored in full. Sessions created after the
+snapshot are not present after restore; Users sign in again with the restored credentials.
+
+### Verify the restore
+
+After a successful restore (and whenever verifying a drill), confirm through the public boundary:
+
+1. **Health:** `curl -fsS "$APP_URL/api/health"` returns `200` with
+   `{"status":"ok","checks":{"worker":"ok","workspace":"ok","storage":"ok"}}`. Caddy's active
+   health check recovers to `200`.
+2. **Sign-in:** open `$APP_URL/signin` (or `POST /api/auth/login`) with a restored account and
+   confirm the Workspace name, sidebar, and role. `GET /api/auth/me` returns the account.
+3. **History:** open `#general` and other Channels/DMs; older Messages page in, Threads and Replies
+   open, and edits/Tombstones are as expected.
+4. **Attachment:** download an Attachment from before the backup and confirm the original filename,
+   content type, and bytes (for example compare `sha256sum` with the original file).
+5. **Realtime:** reload the SPA; the header clears `Reconnecting…` and live Messages arrive over
+   `/ws`.
+6. **Configuration and image:** `docker compose ps` shows the pinned `workerd` image ID recorded in
+   the snapshot manifest and Caddy `2.11.9`; the env file matches the snapshot.
+
+`pnpm test:backup-restore` automates health, sign-in, history, Thread Reply, Attachment bytes,
+ownership, configuration, and pinned-image checks against the real stack.
+
+### Restore on a new host
+
+1. Prepare the host: Docker + Compose, Node.js 26 LTS, the repository checkout at the snapshot's
+   recorded Git commit (or compatible code; see `image.git.commit` in `manifest.json`), and the
+   snapshot copy containing `manifest.json`, `data/`, and `config/` together.
+2. Make the pinned images available: either transfer the recorded image (`docker save` /
+   `docker load`, preserving its image ID), or build the recorded commit with
+   `docker compose build workerd` and compare the image's `org.team-chat.workerd-version` label and
+   commit; pull the pinned Caddy image (`docker pull caddy:2.11.9`).
+3. Place the snapshot under the new host's `TEAM_CHAT_BACKUP_DIR` (`nightly/nightly-YYYY-MM-DD/`
+   or `weekly/weekly-YYYY-Www/`).
+4. Run restore with the desired Compose project name and, if the env file lives somewhere other
+   than the default, `TEAM_CHAT_ENV_FILE`/`TEAM_CHAT_COMPOSE_FILE`. Restore writes the snapshot's
+   env file and Compose file to those targets, creates the project's network/volume, restores
+   `/data` with `65532:65532` ownership, and starts the stack. If the rebuilt image ID differs from
+   the recorded ID and the pinned `workerd` version label matches, use `--allow-image-mismatch` or
+   `TEAM_CHAT_ALLOW_IMAGE_MISMATCH=1`.
+5. Point DNS/ports at the host, let Caddy issue certificates fresh (Caddy volumes were excluded),
+   and complete the verification steps above.
+
+### Failed and partial restore cases
+
+| Case | Behavior and recovery |
+| --- | --- |
+| Snapshot missing, corrupted, partial, or manifest inconsistent | Rejected during preflight checksum/layout verification before any live change; exit non-zero. Choose another nightly/weekly snapshot; never hand-edit a snapshot to "fix" a checksum. |
+| Recorded pinned image absent or ID mismatch | Rejected before any live change. Retag the recorded image (`docker tag <recorded-id> team-chat:production`), load the saved image, or rebuild the recorded commit and use `--allow-image-mismatch` only when the `workerd` version label matches. |
+| Pinned Caddy image or helper image absent | Rejected before any live change; pull the pinned image (`docker pull caddy:2.11.9`) or set `TEAM_CHAT_HELPER_IMAGE`. |
+| Restored Compose mounts a different `/data` volume than the existing container | Rejected before stopping `workerd`; previous config is restored. Use the original Compose project/volume mapping or remove the old container. |
+| `workerd` fails to stop gracefully | Aborts before data replacement, restores previous configuration, restarts the previous container, exits non-zero. Check `docker compose logs workerd`; a SIGKILL exit (`137`) means the data was not quiesced. |
+| Copy or `chown` failure inside the restore helper | Helper rolls the previous data back from `.team-chat-restore-old`; the script restores previous configuration and the previous stack; exits non-zero. Check disk space and volume permissions. |
+| Start or health check fails after data replacement | Full rollback: the restored stack is stopped, the previous data is moved back from `.team-chat-restore-old`, previous configuration is restored, and the previous stack is started again; exit non-zero. The snapshot remains intact for another attempt. |
+| Failure on a new host with no previous container | The helper rolls `/data` back to its prior (empty) contents, the restored containers are removed, and the snapshot remains intact; restored configuration files with no previous version are left in place for inspection. Fix the cause and rerun restore. |
+| Interrupted restore (process killed, host crash) | The previous data may still be in `/data/.team-chat-restore-old`; configuration may be the snapshot's version. A re-run refuses while the safety directory exists. Recover manually (below) or remove the safety directory and rerun restore; the snapshot is intact. |
+| Restored env file unreadable by `workerd` | Restore warns when the env file is not world-readable; set mode `0644` (UID `65532` must read it) and restart workerd. |
+| Caddy certificates missing after restore | Expected: `caddy-data`/`caddy-config` are excluded. Caddy reissues certificates; internal-CA roots change and clients must re-trust. ACME rate limits still apply. |
+| Wrong or incomplete manual data copy | Restoring only SQLite or only `r2/` loses Messages/metadata or Attachment bytes. Re-run the restore script against the full snapshot; ownership must be `65532:65532` and the Worker name/state layout must be unchanged. |
+
+#### Interrupted or partial restore
+
+The restore helper moves the previous `/data` contents into `/data/.team-chat-restore-old` before
+copying, and removes that directory only after health verification succeeds. If the process or host
+is interrupted mid-restore:
+
+```sh
+# Inspect the data volume without starting workerd (adjust project name).
+PROJECT=team-chat
+docker run --rm --user 0:0 --network none \
+  --mount "type=volume,source=${PROJECT}_data,target=/data,volume-nocopy" \
+  --entrypoint /bin/sh caddy:2.11.9 -c 'ls -la /data; ls -la /data/.team-chat-restore-old 2>/dev/null || true'
+```
+
+Then either:
+
+- **Retry the restore:** stop `workerd`, remove `/data/.team-chat-restore-old` (the safety copy of
+  the previous state), and rerun `scripts/restore.mjs --snapshot <id>`. The snapshot is intact.
+- **Roll back manually:** stop `workerd`, move the safety entries back into `/data`, chown to
+  `65532:65532`, restore the previous configuration files (which may mean rerunning a restore of
+  an older snapshot or restoring your own copies), and start the stack. The helper commands used
+  internally are `cp -a`, `mv`, `chown -R 65532:65532 /data`, and `chmod -R u+rwX /data` on the
+  mounted volume.
+
+## Upgrade procedure
+
+Upgrades are deliberate. This is a single-node, single-Durable-Object deployment with no
+zero-downtime rolling upgrade or automatic rollback: a restart briefly stops `workerd` (Caddy
+returns `503` and WebSockets reconnect), and the application owns all schema migrations.
+
+### Pinned versions and stability requirements
+
+| Component | Pinned value | Recorded in |
+| --- | --- | --- |
+| workerd runtime | `cloudflare/workerd:1.20261214.1` (image label `org.team-chat.workerd-version=1.20261214.1`) | `docker/production.Dockerfile`, `wrangler.jsonc`/`package.json`, image label, snapshot `image.pinned.workerd` |
+| Caddy ingress | `caddy:2.11.9` | `compose.yaml`, snapshot `image.pinned.caddy` |
+| Build stage Node | `node:26.12.1-trixie-slim` | `docker/production.Dockerfile`, snapshot `image.pinned.nodeBuildImage` |
+| Application image | `team-chat:production` with an exact image ID per build | snapshot `image.app.id` and `image.app.ref` |
+| Worker name / state layout | Worker `team-chat`; Durable Object `Workspace` (`storage: sqlite`) in `team-chat-Workspace/`; local R2 binding `FILES` in `r2/` | `wrangler.jsonc`, snapshot `worker` |
+| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. Tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 16 adds migration 10 (`message_mentions`); later tickets append migrations 11+, listed in the README and `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, README |
+
+Keep the Worker name, `Workspace` Durable Object class, SQLite storage layout, local R2 binding
+(`FILES`), and `/data` path stable across upgrades and restores. workerd does not migrate stored
+state, and Durable Object storage keys include the Worker name; changing any of these invalidates
+existing data. `--experimental` is required for static assets and local R2 in the pinned workerd
+version; re-test both when considering a workerd upgrade.
+
+### Before upgrading
+
+1. **Record the current version and image:** note the current Git commit
+   (`git rev-parse HEAD`), pinned `workerd`/Caddy versions, and the exact production image ID
+   (`docker image inspect team-chat:production --format '{{.Id}}'`). **Preserve the old image**
+   before rebuilding: tag it (`docker tag team-chat:production team-chat:previous`) and/or save it
+   (`docker save team-chat:production | gzip > team-chat-previous.tar.gz`). Rebuilding overwrites
+   `team-chat:production`; the snapshot records the old image ID for rollback, but the old image
+   bytes must still exist locally (or be rebuilt/loaded) to roll back.
+2. **Take a quiesced pre-upgrade backup and verify it:** run `scripts/backup.mjs` (or start the
+   `team-chat-backup.service`), confirm exit `0`, health `200`, and a complete `nightly` snapshot
+   with a valid manifest for today. Copy it offsite if you have an offsite process. Record the
+   snapshot id (for example `nightly-2026-12-13`) as the rollback target.
+3. **Review the new release:** inspect the diff of `docker/production.Dockerfile`,
+   `docker/Caddyfile`, `compose.yaml`, `env/production.env.example`, and `src/worker/migrations.ts`
+   for new environment variables, pinned image changes, and schema migrations. Schedule a short
+   off-hours maintenance window and tell Members.
+
+Do not upgrade without a recent verified backup and a preserved previous image.
+
+### Upgrade steps
+
+1. **Update the checkout** to the new commit (and update `env/production.env` for any new required
+   settings; never commit it).
+2. **Rebuild the production image:** `docker compose build workerd` (or `docker compose up -d
+   --build`). The build stage installs the locked dependencies and prebundles the Worker/SPA; the
+   runtime image remains pinned workerd.
+3. **Deploy and run migrations:** `docker compose up -d --build` recreates `workerd` with the new
+   image and configuration. On Workspace DO startup, the application's versioned SQLite migrations
+   run automatically inside the DO transaction; there is no separate migration command, and no
+   automatic workerd state migration. Migrations are idempotent and refuse to run against a schema
+   newer than the code ("downgrade refusal").
+4. **Wait for health:** `curl -fsS "$APP_URL/api/health"` returns `200`. Check
+   `docker compose logs workerd caddy` for migration and startup errors.
+5. **Verify the application:** sign in, confirm Workspace and Member data, Channel/DM history,
+   Threads/Replies, rendered Markdown and mention chips (including autocomplete), Attachments
+   (download an old one and upload a new one), realtime WebSocket updates, TLS, and JSON logs. If Caddy or workerd changed, re-check static asset caching,
+   compression, `/ws` proxying, and active health checks.
+6. **Take a post-upgrade backup** after verification so the new state/config/image are captured,
+   and confirm the retention set includes the pre-upgrade snapshot.
+
+### Schema migrations
+
+- Migrations are application-owned, ordered, and idempotent SQL executed in a single transaction
+  when the Workspace DO starts; the `schema_migrations` table records applied versions. Every schema
+  change ships with a migration and test plan.
+- workerd never migrates stored state itself. The pinned workerd version and state layout must stay
+  compatible with the data directory; the application refuses a data directory whose schema version
+  is newer than the running code.
+- Migration 8 is the attachment migration delivered by tickets 01–13, migration 9 (ticket 14)
+  adds Reactions, and migration 10 (ticket 16) adds structured Message Mentions
+  (`message_mentions`); later tickets append migrations 11+. Confirm the new commit's migration
+  numbers and tests before deploying.
+- Back up before upgrading: an upgrade runs migrations in place and there are no down migrations.
+  Rollback therefore restores the pre-upgrade data directory and the previous pinned image, not
+  merely the old image against migrated data.
+
+### Rollback
+
+Rollback restores the pre-upgrade snapshot (data directory, deployment configuration, and pinned
+image) and starts the previous version:
+
+1. **Ensure the previous image is available:** if `team-chat:production` now points at the new
+   image, retag the recorded old image ID (`docker tag <recorded-old-image-id> team-chat:production`)
+   or load the saved image (`docker load < team-chat-previous.tar.gz`). Restore refuses to start
+   when the image ID does not match the snapshot.
+2. **Restore the pre-upgrade snapshot:**
+
+   ```sh
+   sudo env TEAM_CHAT_BACKUP_DIR=/var/backups/team-chat \
+     TEAM_CHAT_HEALTH_URL=https://chat.example.com/api/health \
+     node scripts/restore.mjs --snapshot <pre-upgrade-snapshot-id>
+   ```
+
+   Restore verifies the snapshot, restores the old configuration and whole `/data` directory with
+   `65532:65532` ownership, starts the previous pinned image, and verifies health. Do not restore
+   only the image or only the config: old code must run against the old schema and state directory.
+3. **Verify the rollback:** repeat health, sign-in, history, Attachment, and WebSocket checks. Take
+   a backup of the rolled-back state if desired.
+4. **Data written after the pre-upgrade backup is lost** when rolling back to it. If the failed
+   upgrade produced important data, take a separate backup of that state first (`scripts/backup.mjs`
+   captures it under its own date; or copy the failed volume) before restoring the older snapshot.
+   Restore's rollback-on-failure preserves the pre-restore data automatically, but a *successful*
+   restore removes the previous `/data` after health verification.
+
+If the restore script cannot run, the manual equivalent is: stop `workerd`, copy the snapshot's
+`data/` into the `/data` volume and `chown -R 65532:65532 /data`, copy the snapshot's configuration
+files back, retag the old pinned image as `team-chat:production`, and `docker compose up -d` — but
+prefer `scripts/restore.mjs`, which verifies checksums, ownership, configuration, and health and
+rolls back on failure.
+
+### Release verification checklist
+
+Before deploying a new commit, run the local checks on a test host:
+
+```sh
+pnpm typecheck
+pnpm test
+pnpm test:e2e                # Chromium smoke, where Playwright Chromium is installed
+pnpm smoke:production        # real production image + Caddy stack smoke (free loopback 80/443)
+pnpm test:backup-restore     # real backup/restore/retention/failure drill (free loopback 80/443)
+```
+
+See [Verification](#verification) for details, including the operational backup/restore test.
 
 ## Verification
 
@@ -1147,6 +1751,58 @@ with `TEAM_CHAT_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and 
 The smoke tears down its containers, volumes, networks, and temporary files before exiting and
 verifies no labeled resources remain. Set `SMOKE_KEEP=1` to leave the stack running for debugging
 and print its env file, CA path, and teardown command.
+
+### Operational backup/restore test
+
+```sh
+pnpm test:backup-restore
+```
+
+The operational test (`scripts/test-backup-restore.mjs`) drives the real `scripts/backup.mjs` and
+`scripts/restore.mjs` against a real production-like stack. Like the production smoke it requires
+Docker + Compose and free loopback ports 80/443, uses a unique Compose project
+`team-chat-backup-test-*`, builds the pinned production image (set `BACKUP_TEST_SKIP_BUILD=1` to
+reuse an existing `team-chat:production`), and runs the stack with Caddy on plain HTTP at
+`http://127.0.0.1` (no public DNS or TLS needed). It verifies:
+
+1. **Seeded state through the public boundary:** first-run setup, two root Messages in `#general`
+   (the second claiming an uploaded Attachment), and a Thread Reply.
+2. **Destination separation:** a backup destination inside the live `/data` volume is refused
+   before `workerd` is stopped; health and the service are untouched.
+3. **Already-stopped workerd:** after a clean `docker compose stop workerd`, a backup for
+   `2026-11-14` copies the quiescent data, records `workerdWasRunning: false`, leaves `workerd`
+   stopped (no unsolicited restart), and commits a valid snapshot; the test then restarts the
+   stack and returns to health `200`.
+4. **Copy-failure safety:** a `docker cp` failure injected through a PATH wrapper makes the backup
+   exit non-zero and report the error; `workerd` is restarted, health returns to `200`, partial
+   staging/lock artifacts are removed, no snapshot is created for that date, and prior snapshots
+   are neither modified nor pruned. The failure date is then retried successfully.
+5. **Retention with injected backup dates:** 12 successful backups with `TEAM_CHAT_BACKUP_DATE`
+   (the already-stopped `2026-11-14` snapshot plus five Sundays and six other days,
+   `2026-11-15` through `2026-12-13`) end with exactly 7 nightly snapshots
+   (`2026-12-07`..`2026-12-13`) and 4 weekly snapshots (`W47`..`W50`); `nightly-2026-11-14/15/22/29`,
+   `nightly-2026-12-06`, and `weekly-2026-W46` are pruned, while `weekly-2026-W47` remains
+   restorable after its source `nightly-2026-11-22` is pruned. Every retained snapshot passes full
+   manifest/data/config SHA-256 verification and records the pinned image ID, Worker layout, and
+   excluded Caddy volumes.
+6. **Restore after wiping live data:** the env file is drifted and the entire stack/volume is
+   removed with `docker compose down -v`; `scripts/restore.mjs` restores `nightly-2026-12-13` from
+   the snapshot, replaces the drifted env file, leaves repository configuration byte-identical,
+   reports `/data` entries owned `65532:65532`, starts the same recorded image ID, and passes
+   health, fresh sign-in, Workspace identity, `#general` history, Thread Reply, and Attachment
+   byte/header checks through Caddy.
+7. **Failed-restore rollback:** a new live Message and a drifted env file are created, then a
+   restore with an unreachable health URL fails after data replacement. The script exits non-zero
+   and rolls back: the pre-restore data (including the live Message and Attachment), the drifted
+   env file, and the previous stack are restored; health and ownership are verified.
+8. **Preflight rejection:** a snapshot copy with a corrupted data byte is rejected on checksum
+   verification, and a snapshot copy recording a different pinned image ID is rejected on image
+   mismatch; both exit non-zero without changing live state, health, or history.
+
+The test tears down its containers, volumes, networks, and temporary directories before exiting
+and verifies no labeled Compose resources remain. Set `BACKUP_TEST_KEEP=1` to leave the stack,
+env file, and backup directory for debugging, and print the teardown command. With a cached image
+the run takes roughly 25-45 seconds; the first production image build adds build time.
 
 ### Local HTTPS verification by hand
 
@@ -1217,6 +1873,12 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
   mention-chip-versus-plain-Handle, inline/live-edit reconciliation, Tombstone, and Channel/DM/
   Thread Reply autocomplete insertion flows).
 - `pnpm dev:check` and `compose.dev.yaml` remain the containerized development stack.
+- Ticket 18's backup/restore coverage: `test/unit/backup.test.ts` covers pure backup-date/ISO-week
+  math, snapshot ids, weekly promotion planning, 7/4 retention pruning, path safety, JSONC
+  parsing, Worker state-layout extraction, manifest validation, and weekly manifest promotion;
+  `pnpm test:backup-restore` covers the real quiesced backup, retention with injected dates,
+  copy-failure safety, destination separation, full restore after wiping live data, pinned-image
+  enforcement, corrupt-snapshot rejection, and failed-restore rollback described above.
 
 ## Troubleshooting
 
@@ -1226,9 +1888,25 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 | workerd exits immediately with an env-file error | `env/production.env` missing, unreadable by UID `65532`, or `TEAM_CHAT_*` missing. Copy the template and `chmod 644 env/production.env`. |
 | Caddy does not get a certificate | Domain does not resolve to the host, ports 80/443 are blocked, or `TEAM_CHAT_DOMAIN` does not match `APP_URL`. Check `docker compose logs caddy` and DNS. |
 | Caddy returns `503` | Its active health check against `/api/health` is failing; workerd logs show application errors. During startup or a workerd restart a brief 503 window is expected. |
-| Ports 80/443 already in use | Stop the conflicting service, or use `TEAM_CHAT_HTTP_BIND`/`TEAM_CHAT_HTTPS_BIND` for a loopback/local run. The smoke requires free loopback 80/443. |
+| Ports 80/443 already in use | Stop the conflicting service, or use `TEAM_CHAT_HTTP_BIND`/`TEAM_CHAT_HTTPS_BIND` for a loopback/local run. `pnpm smoke:production` and `pnpm test:backup-restore` require free loopback 80/443. |
 | Caddy/browser warns about the certificate locally | Caddy's internal CA root is not trusted on the client. Extract `root.crt` from `caddy-data` or use the `--cacert`/`SSL_CERT_FILE` mechanism. |
 | State looks reset | Ensure the `data` volume is still mounted at `/data` and the Worker name/config is unchanged; `docker compose down -v` deletes the volume. |
+| Backup exits with “Another backup or restore operation appears to be running” | The exclusive `.backup.lock` in `TEAM_CHAT_BACKUP_DIR` is held by a running backup/restore or was left by a crash. Wait for the running operation; if you have confirmed no operation is active, remove the stale lock file and rerun. |
+| Backup host crashed or was killed while `workerd` was stopped | Start the stack (`docker compose up -d`), confirm `/api/health`, remove the stale `.backup.lock` after confirming no backup is running, and rerun. Stale `.staging-*` artifacts are cleaned on the next run; prior snapshots remain intact. |
+| Backup says workerd is not running and its previous exit code was non-zero | The service is already stopped from an unclean shutdown (for example SIGKILL), so the data directory cannot be assumed quiescent. Start the stack, confirm health, and rerun the backup so it can stop workerd gracefully; prior snapshots are untouched. |
+| Backup fails with “Backup destination … is inside the live data volume” | `TEAM_CHAT_BACKUP_DIR` is inside (or contains) the `/data` volume mount. Point it at a separate host path such as `/var/backups/team-chat`; the backup refuses before stopping workerd. |
+| Backup fails with “workerd did not stop gracefully” or SQLite WAL/SHM remaining | The container exited non-zero or did not checkpoint cleanly (for example a SIGKILL after the 30s grace period). The backup stops before committing; prior snapshots are untouched and workerd was restarted. Check `docker compose logs workerd`, then rerun. |
+| Backup fails with “Failed to copy /data” | `docker cp` failed (for example destination disk full or permission error). Workerd was restarted and prior snapshots were not pruned; free space/fix permissions and rerun. Stale staging is cleaned on the next run. |
+| Weekly snapshot missing for a week | The nightly for the promotion weekday did not run successfully, or weekly promotion failed (reported non-zero after committing that night's nightly). Prior weeklies remain; check the backup log and run a manual backup. Choose a promotion weekday your schedule reliably hits (`TEAM_CHAT_WEEKLY_PROMOTION_WEEKDAY`). |
+| Backup directory contains unrecognized/invalid snapshot directories | They are warned about, excluded from retention counts, and never deleted automatically. Inspect the manifest/paths (for example a partial manual copy) before removing them; valid snapshots are unaffected. |
+| Restore fails with “Snapshot … failed integrity verification” | The snapshot is corrupt or partial (missing/extra file, size or SHA-256 mismatch, or manifest inconsistency). Nothing live was changed. Pick another nightly/weekly snapshot; do not edit snapshots to bypass checksums. |
+| Restore fails with “does not match the snapshot's recorded pinned image” | `team-chat:production` no longer points at the image ID recorded in the snapshot (for example an upgrade rebuilt it). Retag the recorded image (`docker tag <recorded-id> team-chat:production`) or load the saved image; rebuild from the recorded commit and use `--allow-image-mismatch` only when the pinned `workerd` version label matches. |
+| Restore fails with “Could not render the Compose configuration” or a mount mismatch | The restored Compose/env files are inconsistent with the existing stack, or `TEAM_CHAT_ENV_FILE`/`TEAM_CHAT_COMPOSE_FILE` point at the wrong place. Restore previous configuration was attempted; check those paths and the Compose project name (`TEAM_CHAT_PROJECT`), then retry. |
+| Restore fails with “A previous restore safety directory exists” | A previous restore was interrupted; `/data/.team-chat-restore-old` contains the prior data. Follow [Interrupted or partial restore](#interrupted-or-partial-restore): recover or remove the safety directory, then rerun restore. |
+| Restore health check times out and rolls back | The restored service did not become healthy in `TEAM_CHAT_HEALTH_TIMEOUT_SECONDS` (for example APP_URL/Origin misconfiguration, migration error, or unreadable env file). The script restores the previous data/config/stack when there was one. Check `docker compose logs workerd` and the restore output, fix the cause, and retry; the snapshot is intact. |
+| Restore reports `/data` entries not owned by `65532:65532` | A manual copy or helper image problem left wrong ownership; workerd can fail to read/write state. Rerun restore (it chowns recursively) or run the same helper `chown -R 65532:65532 /data` against the volume. |
+| Caddy issues new certificates or serves an untrusted certificate after restore | Expected: `caddy-data`/`caddy-config` are excluded from backups and reissuable. Public ACME certificates are reissued (mind ACME rate limits); local internal-CA roots change, so re-extract/trust `caddy-data`'s `root.crt`. |
+| Restore/backup script fails with a Docker permission error | The operations host user lacks Docker socket access. Run as root, add the user to the `docker` group, or use `sudo`; the scripts require host Docker access. |
 | An invite link shows “Invite unavailable” | The link is malformed, was already used, was revoked, or is older than 7 days. Create a new invite from `/admin/invites` and deliver it out of band. |
 | A Member cannot see the Invites, Members, or Workspace screens | `/admin/invites`, `/admin/members`, and `/admin/workspace` (and their APIs) are Admin-only; the server rejects non-Admins with `403 forbidden` and the SPA redirects them to `/`. Promote the Membership from `/admin/members`. |
 | An Admin invite link is not shown after reload | The raw token and one-time link are returned only by the creation response and are never stored or listed again; create a new invite if the link was lost. |
@@ -1307,7 +1985,6 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
   `read-state.updated`; the next migration number is **11**. DMs have no group, self, hide, leave,
   or close behavior. The Member picker/autocomplete, Channels, DM Conversation access helper, and
   Message/Attachment/Mention schema and DTO are in place for these tickets.
-- Ticket 18: host-side nightly backup script/timer, restore drill, retention pruning, and upgrade
-  rollback procedure; it must copy the whole `/data` directory so SQLite state and local R2
-  Attachment bytes stay together, and the restore drill must verify an Attachment download.
-- Ticket 19: full cross-feature Playwright smoke and release verification.
+- Ticket 19: full cross-feature Playwright smoke and release verification. Ticket 18's operational
+  backup/restore drill (`pnpm test:backup-restore`) and the release verification checklist under
+  [Upgrade procedure](#upgrade-procedure) are available for the release pass.

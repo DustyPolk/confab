@@ -1,0 +1,2062 @@
+// Host-side operations helpers shared by scripts/backup.mjs,
+// scripts/restore.mjs, and scripts/test-backup-restore.mjs.
+//
+// Everything here uses only Node.js built-ins plus the host's `docker` and
+// `docker compose` CLIs. The production image is distroless and has no shell,
+// so data copying uses `docker cp` from the stopped workerd container and
+// restore ownership/chown uses a short-lived root helper container based on
+// the already-pinned Caddy image (Alpine, with /bin/sh, cp, chown, stat).
+import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import path from "node:path";
+
+import {
+  BACKUP_LOCK_FILE,
+  CONFIG_DIR_NAME,
+  DATA_DIR_NAME,
+  DEFAULT_BACKUP_DIR,
+  DEFAULT_RETENTION,
+  MANIFEST_FILE_NAME,
+  RENDERED_COMPOSE_STORAGE,
+  RESTORE_SAFETY_DIR_NAME,
+  SNAPSHOT_KINDS,
+  STAGING_PREFIX,
+  WORKERD_VERSION_LABEL,
+  extractWorkerStateLayout,
+  isSafeSnapshotRelativePath,
+  parseJsonc,
+  parseSnapshotId,
+  validateManifest,
+} from "./backup.mjs";
+
+const DEFAULT_COMMAND_TIMEOUT_MS = 300_000;
+const COPY_TIMEOUT_MS = 3_600_000;
+const MAX_ERROR_OUTPUT = 4_000;
+const TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
+const FALSE_VALUES = new Set(["0", "false", "no", "off", ""]);
+
+// ---------------------------------------------------------------------------
+// Logging and errors
+// ---------------------------------------------------------------------------
+
+/** Creates a prefixed line logger; warnings and errors go to stderr. */
+export function createLogger(scope) {
+  const prefix = `[${scope}]`;
+  const write = (stream, text) => {
+    stream.write(`${prefix} ${text}\n`);
+  };
+  return {
+    info(message) {
+      write(process.stdout, message);
+    },
+    warn(message) {
+      write(process.stderr, `warning: ${message}`);
+    },
+    error(message) {
+      write(process.stderr, `error: ${message}`);
+    },
+  };
+}
+
+/** Formats an error for operator-facing output without leaking stack noise. */
+export function formatError(error) {
+  if (error instanceof Error) {
+    return error.message;
+  }
+  return String(error);
+}
+
+function trimOutput(text) {
+  const value = typeof text === "string" ? text.trim() : "";
+  if (value.length <= MAX_ERROR_OUTPUT) {
+    return value;
+  }
+  return `…${value.slice(-MAX_ERROR_OUTPUT)}`;
+}
+
+function commandFailure(command, args, result) {
+  const parts = [`Command failed (exit ${String(result.status)}): ${command} ${args.join(" ")}`];
+  if (result.error instanceof Error) {
+    parts.push(`spawn error: ${result.error.message}`);
+  }
+  if (result.stdout && result.stdout.trim() !== "") {
+    parts.push(`--- stdout ---\n${trimOutput(result.stdout)}`);
+  }
+  if (result.stderr && result.stderr.trim() !== "") {
+    parts.push(`--- stderr ---\n${trimOutput(result.stderr)}`);
+  }
+  return new Error(parts.join("\n"));
+}
+
+// ---------------------------------------------------------------------------
+// Process helpers
+// ---------------------------------------------------------------------------
+
+/** Runs a command synchronously, throwing on failure unless allowFailure is set. */
+export function run(command, args, options = {}) {
+  const result = spawnSync(command, args, {
+    cwd: options.cwd,
+    env: { ...process.env, ...(options.env ?? {}) },
+    encoding: "utf8",
+    input: options.input,
+    maxBuffer: 256 * 1024 * 1024,
+    timeout: options.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS,
+  });
+  if (result.error && options.allowFailure !== true) {
+    throw commandFailure(command, args, result);
+  }
+  if (result.status !== 0 && options.allowFailure !== true) {
+    throw commandFailure(command, args, result);
+  }
+  return {
+    status: result.status ?? (result.error ? 1 : 0),
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+    error: result.error,
+  };
+}
+
+/** Runs a docker CLI command. */
+export function docker(args, options = {}) {
+  return run("docker", args, options);
+}
+
+/** Promise-based sleep used by polling helpers. */
+export function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function parseBooleanEnv(value, fallback = false) {
+  if (value === undefined || value === null) {
+    return fallback;
+  }
+  const normalized = String(value).trim().toLowerCase();
+  if (TRUE_VALUES.has(normalized)) {
+    return true;
+  }
+  if (FALSE_VALUES.has(normalized)) {
+    return false;
+  }
+  throw new Error(`Invalid boolean value ${JSON.stringify(value)}.`);
+}
+
+function parsePositiveNumber(value, fallback, name) {
+  if (value === undefined || value === null || String(value).trim() === "") {
+    return fallback;
+  }
+  const numeric = Number(String(value).trim());
+  if (!Number.isFinite(numeric) || numeric <= 0) {
+    throw new Error(`${name} must be a positive number; got ${JSON.stringify(value)}.`);
+  }
+  return numeric;
+}
+
+function parsePositiveInteger(value, fallback, name) {
+  if (value === undefined || value === null || String(value).trim() === "") {
+    return fallback;
+  }
+  const numeric = Number(String(value).trim());
+  if (!Number.isInteger(numeric) || numeric < 1) {
+    throw new Error(`${name} must be a positive integer; got ${JSON.stringify(value)}.`);
+  }
+  return numeric;
+}
+
+// ---------------------------------------------------------------------------
+// Filesystem helpers
+// ---------------------------------------------------------------------------
+
+export function pathExists(target) {
+  return fs.existsSync(target);
+}
+
+export function requireFile(target, label) {
+  let stats;
+  try {
+    stats = fs.statSync(target);
+  } catch {
+    throw new Error(`${label} not found at ${target}.`);
+  }
+  if (!stats.isFile()) {
+    throw new Error(`${label} at ${target} is not a regular file.`);
+  }
+  return stats;
+}
+
+export function requireDirectory(target, label) {
+  let stats;
+  try {
+    stats = fs.statSync(target);
+  } catch {
+    throw new Error(`${label} not found at ${target}.`);
+  }
+  if (!stats.isDirectory()) {
+    throw new Error(`${label} at ${target} is not a directory.`);
+  }
+  return stats;
+}
+
+export function ensureDirectory(dirPath, mode = 0o755) {
+  fs.mkdirSync(dirPath, { recursive: true, mode });
+}
+
+export function readJsonFile(filePath, label = filePath) {
+  let text;
+  try {
+    text = fs.readFileSync(filePath, "utf8");
+  } catch (error) {
+    throw new Error(`Could not read ${label}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw new Error(`Could not parse ${label} as JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+export function writeJsonFile(filePath, value, mode = 0o600) {
+  writeFileAtomic(filePath, `${JSON.stringify(value, null, 2)}\n`, mode);
+}
+
+export function writeFileAtomic(filePath, data, mode = 0o644) {
+  const dir = path.dirname(filePath);
+  ensureDirectory(dir);
+  const tempPath = path.join(
+    dir,
+    `.${path.basename(filePath)}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`,
+  );
+  try {
+    fs.writeFileSync(tempPath, data, { mode });
+    fs.chmodSync(tempPath, mode);
+    fs.renameSync(tempPath, filePath);
+  } catch (error) {
+    try {
+      fs.rmSync(tempPath, { force: true });
+    } catch {
+      // Best-effort cleanup of a failed atomic write.
+    }
+    throw error;
+  }
+}
+
+export function sha256Buffer(buffer) {
+  return crypto.createHash("sha256").update(buffer).digest("hex");
+}
+
+export function sha256Text(text) {
+  return sha256Buffer(Buffer.from(text, "utf8"));
+}
+
+export function sha256File(filePath) {
+  return sha256Buffer(fs.readFileSync(filePath));
+}
+
+/** Recursively lists regular files under `rootDir` as POSIX relative paths. */
+export function listFilesRecursive(rootDir) {
+  const files = [];
+  const visit = (currentDir, relativeDir) => {
+    for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
+      const absolute = path.join(currentDir, entry.name);
+      const relative = relativeDir === "" ? entry.name : `${relativeDir}/${entry.name}`;
+      if (entry.isSymbolicLink()) {
+        throw new Error(`Unexpected symbolic link in data/snapshot directory: ${absolute}`);
+      }
+      if (entry.isDirectory()) {
+        visit(absolute, relative);
+      } else if (entry.isFile()) {
+        files.push(relative);
+      } else {
+        throw new Error(`Unexpected filesystem entry in data/snapshot directory: ${absolute}`);
+      }
+    }
+  };
+  visit(rootDir, "");
+  files.sort();
+  return files;
+}
+
+export function listTopLevelEntries(rootDir) {
+  return fs
+    .readdirSync(rootDir, { withFileTypes: true })
+    .map((entry) => entry.name)
+    .sort();
+}
+
+/** Resolves a path to its real location when it exists, else its absolute form. */
+export function realOrResolved(target) {
+  const absolute = path.resolve(target);
+  try {
+    return fs.realpathSync(absolute);
+  } catch {
+    return absolute;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Configuration resolution
+// ---------------------------------------------------------------------------
+
+/**
+ * Resolves host-side backup/restore configuration from environment variables.
+ * `TEAM_CHAT_BACKUP_DIR` defaults to /var/backups/team-chat. Relative paths in
+ * explicit environment values resolve against the current working directory;
+ * built-in defaults resolve against the repository root.
+ */
+export function resolveOpsConfig({ env = process.env, defaultRepoRoot } = {}) {
+  if (typeof defaultRepoRoot !== "string" || defaultRepoRoot.length === 0) {
+    throw new Error("resolveOpsConfig requires defaultRepoRoot.");
+  }
+  const repoRoot = path.resolve(env.TEAM_CHAT_REPO_ROOT || defaultRepoRoot);
+  const composeFile = env.TEAM_CHAT_COMPOSE_FILE
+    ? path.resolve(env.TEAM_CHAT_COMPOSE_FILE)
+    : path.join(repoRoot, "compose.yaml");
+  const envFile = env.TEAM_CHAT_ENV_FILE
+    ? path.resolve(env.TEAM_CHAT_ENV_FILE)
+    : path.join(repoRoot, "env", "production.env");
+  const backupDir = env.TEAM_CHAT_BACKUP_DIR
+    ? path.resolve(env.TEAM_CHAT_BACKUP_DIR)
+    : DEFAULT_BACKUP_DIR;
+  return {
+    repoRoot,
+    composeFile,
+    envFile,
+    backupDir,
+    projectOverride: typeof env.TEAM_CHAT_PROJECT === "string" && env.TEAM_CHAT_PROJECT.trim() !== "" ? env.TEAM_CHAT_PROJECT.trim() : null,
+    allowImageMismatch: parseBooleanEnv(env.TEAM_CHAT_ALLOW_IMAGE_MISMATCH, false),
+    healthUrl: typeof env.TEAM_CHAT_HEALTH_URL === "string" && env.TEAM_CHAT_HEALTH_URL.trim() !== "" ? env.TEAM_CHAT_HEALTH_URL.trim() : null,
+    healthCaPath: env.TEAM_CHAT_HEALTH_CA ? path.resolve(env.TEAM_CHAT_HEALTH_CA) : null,
+    healthTimeoutMs: parsePositiveNumber(
+      env.TEAM_CHAT_HEALTH_TIMEOUT_SECONDS,
+      60,
+      "TEAM_CHAT_HEALTH_TIMEOUT_SECONDS",
+    ) * 1000,
+    backupDateOverride:
+      typeof env.TEAM_CHAT_BACKUP_DATE === "string" && env.TEAM_CHAT_BACKUP_DATE.trim() !== ""
+        ? env.TEAM_CHAT_BACKUP_DATE.trim()
+        : null,
+    promotionWeekdayRaw: env.TEAM_CHAT_WEEKLY_PROMOTION_WEEKDAY,
+    keepNightly: parsePositiveInteger(
+      env.TEAM_CHAT_RETENTION_NIGHTLY,
+      DEFAULT_RETENTION.nightly,
+      "TEAM_CHAT_RETENTION_NIGHTLY",
+    ),
+    keepWeekly: parsePositiveInteger(
+      env.TEAM_CHAT_RETENTION_WEEKLY,
+      DEFAULT_RETENTION.weekly,
+      "TEAM_CHAT_RETENTION_WEEKLY",
+    ),
+    restoreSnapshotOverride:
+      typeof env.TEAM_CHAT_RESTORE_SNAPSHOT === "string" && env.TEAM_CHAT_RESTORE_SNAPSHOT.trim() !== ""
+        ? env.TEAM_CHAT_RESTORE_SNAPSHOT.trim()
+        : null,
+    helperImageOverride:
+      typeof env.TEAM_CHAT_HELPER_IMAGE === "string" && env.TEAM_CHAT_HELPER_IMAGE.trim() !== ""
+        ? env.TEAM_CHAT_HELPER_IMAGE.trim()
+        : null,
+    copyTimeoutMs: parsePositiveNumber(
+      env.TEAM_CHAT_COPY_TIMEOUT_SECONDS,
+      COPY_TIMEOUT_MS / 1000,
+      "TEAM_CHAT_COPY_TIMEOUT_SECONDS",
+    ) * 1000,
+  };
+}
+
+const COMPOSE_ENV_KEYS = ["TEAM_CHAT_ENV_FILE", "TEAM_CHAT_HTTP_BIND", "TEAM_CHAT_HTTPS_BIND"];
+
+/** Environment passed to Compose so its interpolation matches resolved paths. */
+export function composeEnvFor(config, extra = {}) {
+  return {
+    ...extra,
+    TEAM_CHAT_ENV_FILE: config.envFile,
+  };
+}
+
+export function composeArgs(config, projectName, args) {
+  const full = ["compose"];
+  if (projectName) {
+    full.push("-p", projectName);
+  }
+  full.push("-f", config.composeFile, ...args);
+  return full;
+}
+
+export function runCompose(config, projectName, args, options = {}) {
+  return docker(composeArgs(config, projectName, args), {
+    ...options,
+    env: composeEnvFor(config, options.env),
+  });
+}
+
+/**
+ * Renders the Compose configuration as JSON. Returns the parsed config, the
+ * resolved project name, and the raw JSON text. Uses `TEAM_CHAT_ENV_FILE`
+ * pointing at the resolved env file so binds match what backup/restore sees.
+ */
+export function renderCompose(config, { projectName = config.projectOverride } = {}) {
+  const result = runCompose(config, projectName, ["config", "--format", "json"], {
+    allowFailure: true,
+  });
+  if (result.status !== 0) {
+    throw new Error(
+      `Could not render the Compose configuration (${config.composeFile}): ${trimOutput(result.stderr) || "docker compose config failed"}`,
+    );
+  }
+  let rendered;
+  try {
+    rendered = JSON.parse(result.stdout);
+  } catch (error) {
+    throw new Error(
+      `docker compose config returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const resolvedProject =
+    typeof rendered.name === "string" && rendered.name.length > 0
+      ? rendered.name
+      : projectName;
+  if (typeof resolvedProject !== "string" || resolvedProject.length === 0) {
+    throw new Error("Could not determine the Compose project name.");
+  }
+  return { rendered, projectName: resolvedProject, rawText: result.stdout };
+}
+
+/** Records the Compose-level environment that affects backup/restore paths. */
+export function collectComposeEnv(env = process.env) {
+  const values = {};
+  for (const key of COMPOSE_ENV_KEYS) {
+    if (typeof env[key] === "string" && env[key].trim() !== "") {
+      values[key] = env[key].trim();
+    }
+  }
+  return values;
+}
+
+/** True when `child` is `parent` or inside it (resolved real paths). */
+export function pathInside(parent, child) {
+  const resolvedParent = realOrResolved(parent);
+  const resolvedChild = realOrResolved(child);
+  return resolvedChild === resolvedParent || resolvedChild.startsWith(`${resolvedParent}${path.sep}`);
+}
+
+// ---------------------------------------------------------------------------
+// Docker container and image helpers
+// ---------------------------------------------------------------------------
+
+export function assertDockerAvailable() {
+  const result = docker(["version", "--format", "{{.Server.Version}}"], { allowFailure: true });
+  if (result.status !== 0) {
+    throw new Error(
+      `Docker is not available: ${trimOutput(result.stderr) || "docker version failed"}. The host-side backup/restore scripts require Docker access.`,
+    );
+  }
+  const compose = docker(["compose", "version"], { allowFailure: true });
+  if (compose.status !== 0) {
+    throw new Error(
+      `Docker Compose is not available: ${trimOutput(compose.stderr) || "docker compose version failed"}.`,
+    );
+  }
+  return result.stdout.trim();
+}
+
+/** Inspects a local Docker image by reference; returns null when absent. */
+export function inspectImage(ref) {
+  const result = docker(["image", "inspect", ref], { allowFailure: true });
+  if (result.status !== 0) {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(result.stdout);
+  } catch {
+    return null;
+  }
+  return Array.isArray(parsed) && parsed.length > 0 ? parsed[0] : null;
+}
+
+export function imageInfo(ref) {
+  const inspected = inspectImage(ref);
+  if (inspected === null) {
+    return null;
+  }
+  return {
+    ref,
+    id: typeof inspected.Id === "string" ? inspected.Id : null,
+    created: typeof inspected.Created === "string" ? inspected.Created : null,
+    labels: inspected.Config?.Labels ?? {},
+    repoDigests: Array.isArray(inspected.RepoDigests) ? inspected.RepoDigests : [],
+    os: inspected.Os ?? null,
+    architecture: inspected.Architecture ?? null,
+  };
+}
+
+export function listComposeContainers(projectName, service) {
+  const args = ["ps", "-aq", "--filter", `label=com.docker.compose.project=${projectName}`];
+  if (service !== undefined) {
+    args.push("--filter", `label=com.docker.compose.service=${service}`);
+  }
+  const result = docker(args);
+  return result.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+export function inspectContainer(containerId) {
+  const result = docker(["inspect", containerId], { allowFailure: true });
+  if (result.status !== 0) {
+    throw new Error(`Could not inspect container ${containerId}: ${trimOutput(result.stderr)}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(result.stdout);
+  } catch (error) {
+    throw new Error(
+      `docker inspect returned invalid JSON for ${containerId}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  return Array.isArray(parsed) && parsed.length > 0 ? parsed[0] : null;
+}
+
+/** Finds the single workerd container for a Compose project, or null. */
+export function findServiceContainer(projectName, service = "workerd") {
+  const ids = listComposeContainers(projectName, service);
+  if (ids.length === 0) {
+    return null;
+  }
+  if (ids.length > 1) {
+    throw new Error(
+      `Expected at most one ${service} container for Compose project ${JSON.stringify(projectName)}; found ${ids.length}: ${ids.join(", ")}`,
+    );
+  }
+  const id = ids[0];
+  const info = inspectContainer(id);
+  const state = info?.State ?? {};
+  return {
+    id,
+    info,
+    state: {
+      status: state.Status ?? "unknown",
+      running: state.Running === true,
+      exitCode: typeof state.ExitCode === "number" ? state.ExitCode : null,
+      imageId: typeof info?.Image === "string" ? info.Image : null,
+    },
+  };
+}
+
+export function findMountByTarget(containerInfo, target) {
+  const mounts = Array.isArray(containerInfo?.Mounts) ? containerInfo.Mounts : [];
+  const mount = mounts.find((candidate) => candidate.Destination === target);
+  if (mount === undefined) {
+    throw new Error(`Container ${containerInfo?.Id ?? "(unknown)"} has no mount at ${target}.`);
+  }
+  return mount;
+}
+
+/** Normalizes a Docker mount into the manifest dataMount shape plus host path. */
+export function describeDataMount(mount) {
+  if (mount.Type === "volume") {
+    if (typeof mount.Name !== "string" || mount.Name.length === 0) {
+      throw new Error("Docker volume mount is missing its volume name.");
+    }
+    return {
+      type: "volume",
+      name: mount.Name,
+      source: mount.Name,
+      target: mount.Destination,
+      hostPath: mount.Source,
+    };
+  }
+  if (mount.Type === "bind") {
+    return {
+      type: "bind",
+      name: null,
+      source: mount.Source,
+      target: mount.Destination,
+      hostPath: mount.Source,
+    };
+  }
+  throw new Error(`Unsupported /data mount type ${JSON.stringify(mount.Type)}; expected volume or bind.`);
+}
+
+export function workerdDataMount(containerInfo) {
+  return describeDataMount(findMountByTarget(containerInfo, "/data"));
+}
+
+/** Expected /data mount implied by the rendered Compose config. */
+export function expectedDataMount(rendered, projectName) {
+  const volumes = rendered?.services?.workerd?.volumes;
+  if (!Array.isArray(volumes)) {
+    throw new Error("Rendered Compose configuration does not declare workerd volumes.");
+  }
+  const mount = volumes.find((entry) => entry && entry.target === "/data");
+  if (mount === undefined) {
+    throw new Error("Rendered Compose configuration has no /data mount for the workerd service.");
+  }
+  if (mount.type === "volume") {
+    const declared = rendered.volumes?.[mount.source];
+    const volumeName =
+      typeof declared?.name === "string" && declared.name.length > 0
+        ? declared.name
+        : `${projectName}_${mount.source}`;
+    return { type: "volume", name: volumeName, source: volumeName };
+  }
+  if (mount.type === "bind") {
+    const source = path.isAbsolute(mount.source)
+      ? mount.source
+      : path.resolve(mount.source);
+    return { type: "bind", name: null, source };
+  }
+  throw new Error(`Unsupported /data mount type ${JSON.stringify(mount.type)} in Compose config.`);
+}
+
+/** Returns the data mount for a running/stopped container (only /data inspected). */
+export function containerDataMount(containerInfo) {
+  return workerdDataMount(containerInfo);
+}
+
+export function graceSecondsFromRendered(rendered, service = "workerd", fallback = 30) {
+  const raw = rendered?.services?.[service]?.stop_grace_period;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return Math.ceil(raw);
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (/^\d+$/.test(trimmed)) {
+      return Number(trimmed);
+    }
+    let total = 0;
+    let matched = false;
+    for (const match of trimmed.matchAll(/(\d+)(h|m|s)/g)) {
+      matched = true;
+      const amount = Number(match[1]);
+      if (match[2] === "h") total += amount * 3600;
+      if (match[2] === "m") total += amount * 60;
+      if (match[2] === "s") total += amount;
+    }
+    if (matched && total > 0) {
+      return total;
+    }
+  }
+  return fallback;
+}
+
+/**
+ * Stops the workerd Compose service gracefully (SIGTERM with the Compose grace
+ * period) and verifies the container exited with status 0. Prefers
+ * `docker compose stop workerd` when Compose context is supplied, falling back
+ * to a direct graceful container stop otherwise. Throws when the stop was not
+ * clean; a non-zero exit (for example 137 from SIGKILL) must never be treated
+ * as a quiesced data directory.
+ */
+export function stopContainerGracefully({
+  containerId,
+  graceSeconds,
+  config,
+  projectName,
+  logger,
+}) {
+  const startedAt = Date.now();
+  let via = "docker stop";
+  let result;
+  if (config !== undefined && projectName !== undefined) {
+    via = "docker compose stop workerd";
+    result = runCompose(config, projectName, ["stop", "-t", String(graceSeconds), "workerd"], {
+      allowFailure: true,
+      timeoutMs: (graceSeconds + 30) * 1000,
+    });
+  } else {
+    result = docker(["stop", "-t", String(graceSeconds), containerId], {
+      allowFailure: true,
+      timeoutMs: (graceSeconds + 30) * 1000,
+    });
+  }
+  const durationMs = Date.now() - startedAt;
+  const info = inspectContainer(containerId);
+  const state = info?.State ?? {};
+  if (result.status !== 0) {
+    throw new Error(
+      `${via} failed for container ${containerId}: ${trimOutput(result.stderr) || `exit ${String(result.status)}`}`,
+    );
+  }
+  if (state.Status !== "exited" || state.ExitCode !== 0) {
+    throw new Error(
+      `workerd did not stop gracefully (status ${String(state.Status)}, exit code ${String(state.ExitCode)}); the data directory cannot be treated as quiesced.`,
+    );
+  }
+  if (logger !== undefined) {
+    logger.info(
+      `workerd stopped gracefully via ${via} in ${durationMs}ms (exit 0, grace ${graceSeconds}s)`,
+    );
+  }
+  return { exitCode: 0, durationMs, graceSeconds };
+}
+
+/**
+ * Starts the existing workerd container again after a graceful stop. Prefers
+ * `docker compose start workerd` when Compose context is supplied, falling back
+ * to a direct container start.
+ */
+export function startWorkerdContainer({ projectName, containerId, config, logger }) {
+  const before = inspectContainer(containerId);
+  if (before?.State?.Running === true) {
+    return;
+  }
+  let via = "docker start";
+  let result;
+  if (config !== undefined && projectName !== undefined) {
+    via = "docker compose start workerd";
+    result = runCompose(config, projectName, ["start", "workerd"], { allowFailure: true });
+    if (result.status !== 0) {
+      via = "docker start";
+      result = docker(["start", containerId], { allowFailure: true });
+    }
+  } else {
+    result = docker(["start", containerId], { allowFailure: true });
+  }
+  const after = inspectContainer(containerId);
+  if (after?.State?.Running !== true) {
+    throw new Error(
+      `workerd failed to restart (status ${String(after?.State?.Status)}, exit code ${String(after?.State?.ExitCode)}): ${trimOutput(result.stderr) || "docker start failed"}`,
+    );
+  }
+  if (logger !== undefined) {
+    logger.info(`workerd restarted via ${via}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// HTTP health probing
+// ---------------------------------------------------------------------------
+
+/** Performs one HTTP(S) GET request; supports a custom CA for local Caddy runs. */
+export function fetchUrl(urlString, { caPath = null, timeoutMs = 5_000, headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try {
+      parsed = new URL(urlString);
+    } catch {
+      reject(new Error(`Invalid health URL ${JSON.stringify(urlString)}.`));
+      return;
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      reject(new Error(`Unsupported health URL protocol ${parsed.protocol}.`));
+      return;
+    }
+    const transport = parsed.protocol === "https:" ? https : http;
+    const requestHeaders = { Host: parsed.host, ...headers };
+    const options = {
+      protocol: parsed.protocol,
+      hostname: parsed.hostname,
+      port: parsed.port === "" ? undefined : Number(parsed.port),
+      path: `${parsed.pathname}${parsed.search}`,
+      method: "GET",
+      headers: requestHeaders,
+      timeout: timeoutMs,
+    };
+    if (parsed.protocol === "https:") {
+      options.rejectUnauthorized = true;
+      if (caPath !== null) {
+        options.ca = fs.readFileSync(caPath);
+      }
+    }
+    const request = transport.request(options, (response) => {
+      const chunks = [];
+      response.on("data", (chunk) => chunks.push(chunk));
+      response.on("end", () => {
+        resolve({
+          status: response.statusCode ?? 0,
+          headers: response.headers,
+          body: Buffer.concat(chunks).toString("utf8"),
+        });
+      });
+    });
+    request.on("timeout", () => {
+      request.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
+    });
+    request.on("error", reject);
+    request.end();
+  });
+}
+
+/**
+ * Polls a health URL until it returns `expectedStatus` (200) or the timeout
+ * expires. Retries connection failures and 503s while workerd/Caddy come up.
+ */
+export async function waitForHealth({ url, caPath = null, timeoutMs = 60_000, logger, intervalMs = 250 }) {
+  const deadline = Date.now() + timeoutMs;
+  let attempts = 0;
+  let last = "no response";
+  while (Date.now() < deadline) {
+    attempts += 1;
+    const remaining = Math.max(500, deadline - Date.now());
+    try {
+      const response = await fetchUrl(url, {
+        caPath,
+        timeoutMs: Math.min(5_000, remaining),
+      });
+      last = `HTTP ${response.status}`;
+      if (response.status === 200) {
+        if (logger !== undefined) {
+          logger.info(`Health check passed: ${url} returned 200 after ${attempts} attempt(s)`);
+        }
+        return { attempts, status: response.status, body: response.body };
+      }
+    } catch (error) {
+      last = error instanceof Error ? error.message : String(error);
+    }
+    if (Date.now() < deadline) {
+      await sleep(intervalMs);
+    }
+  }
+  throw new Error(
+    `Timed out after ${timeoutMs}ms waiting for ${url} to return HTTP 200 (last result: ${last}).`,
+  );
+}
+
+/** Waits for a container to be running and stay running briefly. */
+export async function waitForContainerRunning({ containerId, timeoutMs = 10_000, logger, settleMs = 500 }) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const info = inspectContainer(containerId);
+    const state = info?.State ?? {};
+    if (state.Running === true) {
+      if (settleMs > 0) {
+        await sleep(settleMs);
+        const rechecked = inspectContainer(containerId)?.State ?? {};
+        if (rechecked.Running === true) {
+          return;
+        }
+        throw new Error(
+          `workerd container ${containerId} exited shortly after starting (status ${String(rechecked.Status)}, exit code ${String(rechecked.ExitCode)}).`,
+        );
+      }
+      return;
+    }
+    if (state.Status === "exited" || state.Status === "dead") {
+      throw new Error(
+        `workerd container ${containerId} is not running (status ${String(state.Status)}, exit code ${String(state.ExitCode)}).`,
+      );
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Timed out waiting for workerd container ${containerId} to be running (status ${String(state.Status)}).`,
+      );
+    }
+    await sleep(100);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Configuration capture and restore
+// ---------------------------------------------------------------------------
+
+/** Resolves a path inside the repo to a POSIX relative path, or null if outside. */
+export function relativeInsideRepo(repoRoot, target) {
+  const absolute = path.resolve(target);
+  const relative = path.relative(path.resolve(repoRoot), absolute);
+  if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
+    return null;
+  }
+  const posix = relative.split(path.sep).join("/");
+  return isSafeSnapshotRelativePath(posix) ? posix : null;
+}
+
+function resolveMountSource(composeFile, source) {
+  return path.isAbsolute(source) ? source : path.resolve(path.dirname(composeFile), source);
+}
+
+function findServiceMount(rendered, service, target) {
+  const volumes = rendered?.services?.[service]?.volumes;
+  if (!Array.isArray(volumes)) {
+    return null;
+  }
+  for (const entry of volumes) {
+    if (typeof entry === "string") {
+      // Short syntax: [source:]target[:mode].
+      const parts = entry.split(":");
+      if (parts.length >= 2 && parts[1] === target) {
+        return { type: "bind", source: parts[0], target };
+      }
+      continue;
+    }
+    if (entry && entry.target === target) {
+      return entry;
+    }
+  }
+  return null;
+}
+
+/**
+ * Builds the list of deployment configuration files to capture in a backup.
+ * Includes Compose, the env file, Caddyfile, Dockerfile, wrangler config, and
+ * the build inputs needed to rebuild the pinned image. Caddy certificate
+ * volumes are excluded and documented as reissuable.
+ */
+export function buildConfigCapturePlan({ config, rendered }) {
+  const entries = [];
+  const add = ({ name, absolutePath, required = true, externalStorageName }) => {
+    if (absolutePath === null || absolutePath === undefined) {
+      if (required) {
+        throw new Error(`Could not locate the ${name} deployment configuration file.`);
+      }
+      return;
+    }
+    const repoRelative = relativeInsideRepo(config.repoRoot, absolutePath);
+    const originalPath = repoRelative ?? path.resolve(absolutePath);
+    const scope = repoRelative !== null ? "repo" : "external";
+    const storage =
+      repoRelative !== null
+        ? `${CONFIG_DIR_NAME}/files/${repoRelative}`
+        : `${CONFIG_DIR_NAME}/files/${externalStorageName ?? name}`;
+    if (!isSafeSnapshotRelativePath(storage)) {
+      throw new Error(`Configuration storage path for ${name} is not safe: ${storage}`);
+    }
+    if (required) {
+      requireFile(absolutePath, `${name} configuration file`);
+    } else if (!fs.existsSync(absolutePath)) {
+      return;
+    }
+    entries.push({ name, absolutePath: path.resolve(absolutePath), originalPath, scope, storage });
+  };
+
+  add({ name: "compose", absolutePath: config.composeFile, externalStorageName: "compose.yaml" });
+  add({ name: "env", absolutePath: config.envFile, externalStorageName: "env" });
+
+  const caddyfileMount = findServiceMount(rendered, "caddy", "/etc/caddy/Caddyfile");
+  add({
+    name: "caddyfile",
+    absolutePath:
+      caddyfileMount?.type === "bind" || caddyfileMount?.source?.startsWith("/")
+        ? resolveMountSource(config.composeFile, caddyfileMount.source)
+        : null,
+    externalStorageName: "Caddyfile",
+    required: false,
+  });
+
+  const build = rendered?.services?.workerd?.build;
+  let dockerfilePath = null;
+  if (build && typeof build === "object" && typeof build.dockerfile === "string") {
+    const context = typeof build.context === "string" ? resolveMountSource(config.composeFile, build.context) : path.dirname(config.composeFile);
+    dockerfilePath = path.resolve(context, build.dockerfile);
+  }
+  add({
+    name: "dockerfile",
+    absolutePath: dockerfilePath,
+    externalStorageName: "production.Dockerfile",
+    required: false,
+  });
+
+  const wranglerPath = path.join(config.repoRoot, "wrangler.jsonc");
+  add({ name: "wrangler", absolutePath: wranglerPath, externalStorageName: "wrangler.jsonc" });
+  add({
+    name: "package",
+    absolutePath: path.join(config.repoRoot, "package.json"),
+    externalStorageName: "package.json",
+    required: false,
+  });
+  add({
+    name: "lockfile",
+    absolutePath: path.join(config.repoRoot, "pnpm-lock.yaml"),
+    externalStorageName: "pnpm-lock.yaml",
+    required: false,
+  });
+  add({
+    name: "buildScript",
+    absolutePath: path.join(config.repoRoot, "scripts", "build.mjs"),
+    externalStorageName: "build.mjs",
+    required: false,
+  });
+
+  const seenStorage = new Map();
+  for (const entry of entries) {
+    if (seenStorage.has(entry.storage)) {
+      throw new Error(
+        `Deployment configuration files ${seenStorage.get(entry.storage)} and ${entry.name} would share snapshot storage ${entry.storage}.`,
+      );
+    }
+    seenStorage.set(entry.storage, entry.name);
+  }
+  return entries;
+}
+
+/** Copies deployment configuration files and rendered Compose into staging. */
+export function writeConfigSnapshot({ stagingDir, entries, rendered }) {
+  const files = [];
+  for (const entry of entries) {
+    const stats = fs.statSync(entry.absolutePath);
+    const bytes = fs.readFileSync(entry.absolutePath);
+    const mode = (stats.mode & 0o7777).toString(8).padStart(4, "0");
+    const destination = path.join(stagingDir, entry.storage);
+    ensureDirectory(path.dirname(destination), 0o700);
+    fs.writeFileSync(destination, bytes, { mode: 0o600 });
+    files.push({
+      name: entry.name,
+      originalPath: entry.originalPath,
+      scope: entry.scope,
+      storage: entry.storage,
+      size: bytes.length,
+      sha256: sha256Buffer(bytes),
+      mode,
+    });
+  }
+  const renderedText = `${JSON.stringify(rendered, null, 2)}\n`;
+  const renderedDestination = path.join(stagingDir, RENDERED_COMPOSE_STORAGE);
+  ensureDirectory(path.dirname(renderedDestination), 0o700);
+  fs.writeFileSync(renderedDestination, renderedText, { mode: 0o600 });
+  return {
+    files,
+    renderedCompose: {
+      storage: RENDERED_COMPOSE_STORAGE,
+      size: Buffer.byteLength(renderedText),
+      sha256: sha256Text(renderedText),
+    },
+  };
+}
+
+/**
+ * Resolves where a snapshot config file should be restored. The env and
+ * Compose files go to the configured `TEAM_CHAT_ENV_FILE` and
+ * `TEAM_CHAT_COMPOSE_FILE` locations (so a new host can place them anywhere);
+ * every other file returns to its recorded repository-relative or absolute
+ * location.
+ */
+export function resolveConfigRestoreTarget(entry, config) {
+  if (entry.name === "env") {
+    return config.envFile;
+  }
+  if (entry.name === "compose") {
+    return config.composeFile;
+  }
+  if (entry.scope === "repo") {
+    if (!isSafeSnapshotRelativePath(entry.originalPath)) {
+      throw new Error(`Config file ${entry.name} has an unsafe repository path: ${entry.originalPath}`);
+    }
+    const target = path.resolve(config.repoRoot, ...entry.originalPath.split("/"));
+    if (!pathInside(config.repoRoot, target)) {
+      throw new Error(`Config file ${entry.name} would restore outside the repository: ${target}`);
+    }
+    return target;
+  }
+  if (!path.isAbsolute(entry.originalPath)) {
+    throw new Error(`Config file ${entry.name} has an unsafe absolute path: ${entry.originalPath}`);
+  }
+  return entry.originalPath;
+}
+
+/** Lists Caddy/other excluded volumes and data mount from rendered Compose. */
+export function deploymentVolumesInfo({ rendered, dataMount, projectName }) {
+  const caddyServiceVolumes = Array.isArray(rendered?.services?.caddy?.volumes)
+    ? rendered.services.caddy.volumes
+    : [];
+  const excluded = [];
+  for (const entry of caddyServiceVolumes) {
+    if (entry && entry.type === "volume") {
+      const declared = rendered.volumes?.[entry.source];
+      const volumeName =
+        typeof declared?.name === "string"
+          ? declared.name
+          : typeof entry.source === "string"
+            ? `${projectName}_${entry.source}`
+            : null;
+      if (volumeName !== null && volumeName !== dataMount?.name) {
+        excluded.push({
+          name: volumeName,
+          target: entry.target,
+          reason:
+            "Caddy certificate, ACME account, and autosave state are reissuable and excluded from application backups.",
+        });
+      }
+    }
+  }
+  return {
+    dataMount: {
+      type: dataMount.type,
+      ...(dataMount.type === "volume" ? { name: dataMount.name } : {}),
+      source: dataMount.source,
+      target: "/data",
+    },
+    excludedVolumes: excluded,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Worker config and image metadata capture
+// ---------------------------------------------------------------------------
+
+/** Reads and validates the repository wrangler config for its state layout. */
+export function readWorkerConfig(wranglerPath) {
+  const text = fs.readFileSync(wranglerPath, "utf8");
+  return extractWorkerStateLayout(parseJsonc(text));
+}
+
+function parseImageTag(ref) {
+  if (typeof ref !== "string") {
+    return null;
+  }
+  if (ref.includes("@")) {
+    return null;
+  }
+  const slash = ref.lastIndexOf("/");
+  const colon = ref.lastIndexOf(":");
+  if (colon > slash) {
+    return ref.slice(colon + 1);
+  }
+  return null;
+}
+
+function readOptionalPackageJson(repoRoot) {
+  const file = path.join(repoRoot, "package.json");
+  if (!fs.existsSync(file)) {
+    return null;
+  }
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function readDockerfileInfo(repoRoot) {
+  const file = path.join(repoRoot, "docker", "production.Dockerfile");
+  if (!fs.existsSync(file)) {
+    return { workerdImage: null, nodeBuildImage: null };
+  }
+  const text = fs.readFileSync(file, "utf8");
+  const workerdMatch = /^\s*FROM\s+(cloudflare\/workerd:[^\s]+)/im.exec(text);
+  const nodeMatch = /^\s*FROM\s+(node:[^\s]+)/im.exec(text);
+  return {
+    workerdImage: workerdMatch?.[1] ?? null,
+    nodeBuildImage: nodeMatch?.[1] ?? null,
+  };
+}
+
+function readGitInfo(repoRoot) {
+  const commitResult = run("git", ["-C", repoRoot, "rev-parse", "HEAD"], { allowFailure: true });
+  if (commitResult.status !== 0) {
+    return null;
+  }
+  const commit = commitResult.stdout.trim();
+  if (commit === "") {
+    return null;
+  }
+  const statusResult = run("git", ["-C", repoRoot, "status", "--porcelain"], { allowFailure: true });
+  const branchResult = run("git", ["-C", repoRoot, "rev-parse", "--abbrev-ref", "HEAD"], {
+    allowFailure: true,
+  });
+  return {
+    commit,
+    dirty: statusResult.status === 0 ? statusResult.stdout.trim() !== "" : null,
+    branch: branchResult.status === 0 ? branchResult.stdout.trim() || null : null,
+  };
+}
+
+/**
+ * Captures pinned image metadata (app image id, workerd and Caddy pinned
+ * versions, base image IDs, git commit) for the manifest.
+ */
+export function collectImageMetadata({ config, rendered, logger }) {
+  const workerdService = rendered?.services?.workerd;
+  const appRef = typeof workerdService?.image === "string" ? workerdService.image : null;
+  if (appRef === null || appRef === "") {
+    throw new Error("Rendered Compose configuration has no image reference for the workerd service.");
+  }
+  const appInfo = imageInfo(appRef);
+  if (appInfo === null || appInfo.id === null) {
+    throw new Error(
+      `Production image ${JSON.stringify(appRef)} was not found locally. Build it first (docker compose build workerd) and start the stack before running a backup.`,
+    );
+  }
+  const labels = appInfo.labels ?? {};
+  const packageJson = readOptionalPackageJson(config.repoRoot);
+  const dockerfileInfo = readDockerfileInfo(config.repoRoot);
+  const workerdVersion =
+    (typeof labels[WORKERD_VERSION_LABEL] === "string" && labels[WORKERD_VERSION_LABEL].length > 0
+      ? labels[WORKERD_VERSION_LABEL]
+      : null) ??
+    (typeof packageJson?.devDependencies?.workerd === "string" ? packageJson.devDependencies.workerd : null) ??
+    (typeof packageJson?.dependencies?.workerd === "string" ? packageJson.dependencies.workerd : null);
+  if (workerdVersion === null) {
+    throw new Error(
+      `Could not determine the pinned workerd version from image label ${WORKERD_VERSION_LABEL}, package.json, or the Dockerfile.`,
+    );
+  }
+  const workerdImageRef = dockerfileInfo.workerdImage ?? `cloudflare/workerd:${workerdVersion}`;
+
+  const caddyRef = typeof rendered?.services?.caddy?.image === "string" ? rendered.services.caddy.image : null;
+  const caddyVersion = caddyRef === null ? "not-configured" : parseImageTag(caddyRef);
+  if (caddyVersion === null) {
+    throw new Error(`Could not parse the pinned Caddy version from image reference ${JSON.stringify(caddyRef)}.`);
+  }
+  const caddyInfo = caddyRef === null ? null : imageInfo(caddyRef);
+
+  const workerdBaseInfo = imageInfo(workerdImageRef);
+  if (workerdBaseInfo === null && logger !== undefined) {
+    logger.warn(`Pinned workerd base image ${workerdImageRef} is not present locally; recording its reference only.`);
+  }
+
+  return {
+    app: {
+      ref: appRef,
+      id: appInfo.id,
+      created: appInfo.created,
+      labels: { [WORKERD_VERSION_LABEL]: workerdVersion },
+    },
+    pinned: {
+      workerd: workerdVersion,
+      workerdImage: workerdImageRef,
+      caddy: caddyVersion,
+      caddyImage: caddyRef,
+      nodeBuildImage: dockerfileInfo.nodeBuildImage,
+    },
+    workerdBase:
+      workerdBaseInfo === null
+        ? null
+        : {
+            ref: workerdBaseInfo.ref,
+            id: workerdBaseInfo.id,
+            repoDigests: workerdBaseInfo.repoDigests,
+          },
+    caddy:
+      caddyInfo === null
+        ? null
+        : { ref: caddyInfo.ref, id: caddyInfo.id, repoDigests: caddyInfo.repoDigests },
+    git: readGitInfo(config.repoRoot),
+    packageVersion: typeof packageJson?.version === "string" ? packageJson.version : null,
+  };
+}
+
+/**
+ * Checks that the locally available app image matches the snapshot's recorded
+ * pinned image. Exact image ID match is required by default; with
+ * allowImageMismatch the pinned workerd version label must still match.
+ */
+export function checkImageCompatibility({ manifest, imageRef, allowMismatch, logger }) {
+  const recorded = manifest?.image?.app ?? {};
+  const pinnedWorkerd = manifest?.image?.pinned?.workerd ?? null;
+  const info = imageInfo(imageRef);
+  if (info === null || info.id === null) {
+    throw new Error(
+      `Required image ${JSON.stringify(imageRef)} (recorded ID ${recorded.id}) is not present locally. ` +
+        `Build or pull the pinned image, or tag the recorded image ID as ${imageRef}: docker tag <image-id> ${imageRef}.`,
+    );
+  }
+  if (info.id === recorded.id) {
+    return { image: info, exact: true };
+  }
+  const labelVersion = info.labels?.[WORKERD_VERSION_LABEL] ?? null;
+  const gitCommit = manifest?.image?.git?.commit ?? null;
+  const recordedWorkerd = pinnedWorkerd ?? "unknown";
+  if (!allowMismatch) {
+    throw new Error(
+      `Image ${JSON.stringify(imageRef)} does not match the snapshot's recorded pinned image. ` +
+        `Snapshot image: ${recorded.id} (workerd ${recordedWorkerd}${gitCommit ? `, commit ${gitCommit}` : ""}); local image: ${info.id} (workerd ${labelVersion ?? "unknown"}). ` +
+        `Restore requires the same pinned version. Tag the recorded image (docker tag ${recorded.id} ${imageRef}), rebuild from the recorded commit, ` +
+        `or rerun with TEAM_CHAT_ALLOW_IMAGE_MISMATCH=1 to accept a rebuilt image with the same pinned workerd version.`,
+    );
+  }
+  if (labelVersion !== null && labelVersion !== recordedWorkerd) {
+    throw new Error(
+      `Image ${JSON.stringify(imageRef)} reports workerd ${labelVersion}, but the snapshot was taken with workerd ${recordedWorkerd}. ` +
+        `Even with TEAM_CHAT_ALLOW_IMAGE_MISMATCH=1 the pinned workerd version must match.`,
+    );
+  }
+  if (logger !== undefined) {
+    logger.warn(
+      `Image ${JSON.stringify(imageRef)} ID ${info.id} differs from the snapshot's recorded ID ${recorded.id}; continuing because TEAM_CHAT_ALLOW_IMAGE_MISMATCH is set (workerd ${labelVersion ?? "label unavailable"}).`,
+    );
+  }
+  return { image: info, exact: false };
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot discovery, integrity verification, commit, and pruning
+// ---------------------------------------------------------------------------
+
+function snapshotPaths(backupDir, kind, id) {
+  const dir = path.join(backupDir, kind, id);
+  return {
+    dir,
+    manifestPath: path.join(dir, MANIFEST_FILE_NAME),
+    dataDir: path.join(dir, DATA_DIR_NAME),
+    configDir: path.join(dir, CONFIG_DIR_NAME),
+  };
+}
+
+export { snapshotPaths };
+
+/**
+ * Lists valid snapshots (newest first per kind) and invalid/unrecognized
+ * snapshot directories. Invalid entries are never counted for retention and
+ * never pruned automatically.
+ */
+export function discoverSnapshots({ backupDir, logger }) {
+  const snapshots = [];
+  const invalid = [];
+  for (const kind of SNAPSHOT_KINDS) {
+    const kindDir = path.join(backupDir, kind);
+    if (!fs.existsSync(kindDir)) {
+      continue;
+    }
+    let entries;
+    try {
+      entries = fs.readdirSync(kindDir, { withFileTypes: true });
+    } catch (error) {
+      throw new Error(`Could not list ${kindDir}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) {
+        if (logger !== undefined) {
+          logger.warn(`Ignoring unexpected file in ${kind} snapshot directory: ${path.join(kindDir, entry.name)}`);
+        }
+        continue;
+      }
+      const dir = path.join(kindDir, entry.name);
+      const parsed = parseSnapshotId(entry.name);
+      if (parsed === null || parsed.kind !== kind) {
+        invalid.push({
+          kind,
+          id: entry.name,
+          dir,
+          problems: ["directory name does not follow the nightly-YYYY-MM-DD / weekly-YYYY-Www snapshot naming rule."],
+        });
+        continue;
+      }
+      const manifestPath = path.join(dir, MANIFEST_FILE_NAME);
+      if (!fs.existsSync(manifestPath)) {
+        invalid.push({ kind, id: entry.name, dir, problems: ["manifest.json is missing."] });
+        continue;
+      }
+      let manifest;
+      try {
+        manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      } catch (error) {
+        invalid.push({
+          kind,
+          id: entry.name,
+          dir,
+          problems: [`manifest.json is not valid JSON: ${error instanceof Error ? error.message : String(error)}`],
+        });
+        continue;
+      }
+      const validation = validateManifest(manifest, { kind, id: entry.name });
+      if (!validation.ok) {
+        invalid.push({ kind, id: entry.name, dir, problems: validation.problems });
+        continue;
+      }
+      snapshots.push({
+        kind,
+        id: entry.name,
+        dir,
+        manifest,
+        ...snapshotPaths(backupDir, kind, entry.name),
+      });
+    }
+  }
+  snapshots.sort((left, right) => {
+    if (left.kind !== right.kind) {
+      return left.kind === "nightly" ? -1 : 1;
+    }
+    const leftKey = left.kind === "nightly" ? left.manifest.backupDate : left.manifest.week;
+    const rightKey = right.kind === "nightly" ? right.manifest.backupDate : right.manifest.week;
+    return rightKey.localeCompare(leftKey);
+  });
+  return { snapshots, invalid };
+}
+
+/**
+ * Fully verifies a snapshot before restore: manifest consistency, exact file
+ * sets under data/ and config/, and every recorded size and SHA-256 hash.
+ * Returns every problem found rather than throwing so operators see all issues.
+ */
+export function verifySnapshotIntegrity({ snapshot }) {
+  const problems = [];
+  const { dir, manifest } = snapshot;
+  const validation = validateManifest(manifest, { kind: snapshot.kind, id: snapshot.id });
+  if (!validation.ok) {
+    return { ok: false, problems: validation.problems.map((problem) => `manifest: ${problem}`) };
+  }
+  // Root layout: only manifest.json, data/, and config/ are expected.
+  const rootEntries = listTopLevelEntries(dir);
+  const expectedRoot = new Set([MANIFEST_FILE_NAME, DATA_DIR_NAME, CONFIG_DIR_NAME]);
+  for (const entry of rootEntries) {
+    if (!expectedRoot.has(entry)) {
+      problems.push(`unexpected entry at snapshot root: ${entry}`);
+    }
+  }
+  for (const required of [DATA_DIR_NAME, CONFIG_DIR_NAME]) {
+    if (!rootEntries.includes(required) || !fs.statSync(path.join(dir, required)).isDirectory()) {
+      problems.push(`snapshot is missing the ${required}/ directory`);
+    }
+  }
+  if (problems.length > 0 && (!fs.existsSync(snapshot.dataDir) || !fs.existsSync(snapshot.configDir))) {
+    return { ok: false, problems };
+  }
+
+  // Data files: exact set + sizes + hashes.
+  let actualDataFiles = [];
+  try {
+    actualDataFiles = listFilesRecursive(snapshot.dataDir);
+  } catch (error) {
+    problems.push(`could not list data/: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const recordedData = new Map(manifest.data.files.map((file) => [file.path, file]));
+  const actualDataSet = new Set(actualDataFiles);
+  for (const [filePath, file] of recordedData) {
+    if (!actualDataSet.has(filePath)) {
+      problems.push(`data file missing: ${filePath}`);
+      continue;
+    }
+    const absolute = path.join(snapshot.dataDir, ...filePath.split("/"));
+    const stats = fs.statSync(absolute);
+    if (stats.size !== file.size) {
+      problems.push(`data file size mismatch: ${filePath} (recorded ${file.size}, actual ${stats.size})`);
+    }
+    const digest = sha256File(absolute);
+    if (digest !== file.sha256) {
+      problems.push(`data file checksum mismatch: ${filePath}`);
+    }
+  }
+  for (const filePath of actualDataFiles) {
+    if (!recordedData.has(filePath)) {
+      problems.push(`unexpected data file not listed in manifest: ${filePath}`);
+    }
+  }
+
+  // Config files: exact set + sizes + hashes.
+  let actualConfigFiles = [];
+  try {
+    actualConfigFiles = listFilesRecursive(snapshot.configDir).map((relative) => `${CONFIG_DIR_NAME}/${relative}`);
+  } catch (error) {
+    problems.push(`could not list config/: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const recordedConfig = new Map();
+  for (const file of manifest.config.files) {
+    recordedConfig.set(file.storage, file);
+  }
+  recordedConfig.set(manifest.config.renderedCompose.storage, manifest.config.renderedCompose);
+  const actualConfigSet = new Set(actualConfigFiles);
+  for (const [storage, file] of recordedConfig) {
+    if (!actualConfigSet.has(storage)) {
+      problems.push(`config file missing: ${storage}`);
+      continue;
+    }
+    const absolute = path.join(dir, ...storage.split("/"));
+    const stats = fs.statSync(absolute);
+    if (stats.size !== file.size) {
+      problems.push(`config file size mismatch: ${storage} (recorded ${file.size}, actual ${stats.size})`);
+    }
+    const digest = sha256File(absolute);
+    if (digest !== file.sha256) {
+      problems.push(`config file checksum mismatch: ${storage}`);
+    }
+  }
+  for (const storage of actualConfigFiles) {
+    if (!recordedConfig.has(storage)) {
+      problems.push(`unexpected config file not listed in manifest: ${storage}`);
+    }
+  }
+  return { ok: problems.length === 0, problems };
+}
+
+/** Creates a hidden staging directory inside the backup root. */
+export function createStagingDir(backupDir, label) {
+  ensureDirectory(backupDir, 0o700);
+  const safeLabel = String(label).replace(/[^A-Za-z0-9._-]/g, "-");
+  const stagingDir = path.join(
+    backupDir,
+    `${STAGING_PREFIX}${safeLabel}-${process.pid}-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
+  );
+  fs.mkdirSync(stagingDir, { mode: 0o700 });
+  return stagingDir;
+}
+
+/**
+ * Removes stale staging/replaced directories left by an interrupted run. Only
+ * called after the operation lock is held, so no other backup/restore is using
+ * them.
+ */
+export function cleanupStaleArtifacts({ backupDir, logger }) {
+  // `.replaced-<kind-id>-<pid>-<suffix>` is the displaced previous snapshot
+  // created during an atomic same-date replacement. If a crash happened
+  // between displacing the old snapshot and committing the new one, recover
+  // the previous snapshot instead of deleting it; only remove a displaced
+  // copy when the final snapshot exists.
+  const displacedPattern =
+    /^\.replaced-((?:nightly-\d{4}-\d{2}-\d{2})|(?:weekly-\d{4}-W\d{2}))-\d+-[0-9a-f]+$/;
+  for (const entry of fs.readdirSync(backupDir, { withFileTypes: true })) {
+    if (entry.name.startsWith(STAGING_PREFIX)) {
+      const target = path.join(backupDir, entry.name);
+      try {
+        fs.rmSync(target, { recursive: true, force: true });
+        if (logger !== undefined) {
+          logger.info(`Removed stale partial artifact from an interrupted run: ${entry.name}`);
+        }
+      } catch (error) {
+        if (logger !== undefined) {
+          logger.warn(`Could not remove stale partial artifact ${target}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      continue;
+    }
+    if (entry.name.startsWith(".replaced-")) {
+      const target = path.join(backupDir, entry.name);
+      const match = displacedPattern.exec(entry.name);
+      if (match === null) {
+        if (logger !== undefined) {
+          logger.warn(`Ignoring unrecognized displaced-snapshot directory ${target}; inspect and remove it manually.`);
+        }
+        continue;
+      }
+      const id = match[1];
+      const kind = id.startsWith("nightly-") ? "nightly" : "weekly";
+      const finalDir = path.join(backupDir, kind, id);
+      try {
+        if (!fs.existsSync(finalDir)) {
+          ensureDirectory(path.dirname(finalDir), 0o700);
+          fs.renameSync(target, finalDir);
+          if (logger !== undefined) {
+            logger.warn(`Recovered displaced snapshot ${kind}/${id} from an interrupted replacement.`);
+          }
+        } else {
+          fs.rmSync(target, { recursive: true, force: true });
+          if (logger !== undefined) {
+            logger.info(`Removed stale displaced snapshot copy ${entry.name} (final snapshot exists).`);
+          }
+        }
+      } catch (error) {
+        if (logger !== undefined) {
+          logger.warn(`Could not clean up displaced snapshot directory ${target}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Atomically commits a completed staging snapshot, replacing an existing
+ * snapshot with the same id only after the new snapshot is complete. If the
+ * swap fails, the previous snapshot is restored.
+ */
+export function commitSnapshotDirectory({ stagingDir, finalDir, backupDir, logger }) {
+  const parent = path.dirname(finalDir);
+  ensureDirectory(parent, 0o700);
+  let displaced = null;
+  if (fs.existsSync(finalDir)) {
+    displaced = path.join(
+      backupDir ?? path.dirname(parent),
+      `.replaced-${path.basename(finalDir)}-${process.pid}-${crypto.randomBytes(3).toString("hex")}`,
+    );
+    fs.renameSync(finalDir, displaced);
+  }
+  try {
+    fs.renameSync(stagingDir, finalDir);
+  } catch (error) {
+    if (displaced !== null && !fs.existsSync(finalDir)) {
+      try {
+        fs.renameSync(displaced, finalDir);
+      } catch {
+        // Report the original failure; the displaced snapshot remains on disk.
+      }
+    }
+    throw new Error(
+      `Could not commit snapshot ${finalDir}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (displaced !== null) {
+    try {
+      fs.rmSync(displaced, { recursive: true, force: true });
+    } catch (error) {
+      if (logger !== undefined) {
+        logger.warn(`Could not remove displaced previous snapshot ${displaced}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+}
+
+/**
+ * Clones a directory tree for weekly promotion: directories are created and
+ * regular files are hard-linked when possible (same filesystem, no extra disk
+ * usage), falling back to a full copy. `skip` names root-relative files to
+ * leave out (the nightly manifest is rewritten for the weekly snapshot).
+ */
+export function cloneSnapshotTree(sourceDir, destinationDir, { skip = new Set() } = {}) {
+  let linked = 0;
+  let copied = 0;
+  const visit = (source, destination, relativeDir) => {
+    fs.mkdirSync(destination, { recursive: true, mode: 0o700 });
+    for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
+      const relative = relativeDir === "" ? entry.name : `${relativeDir}/${entry.name}`;
+      if (relativeDir === "" && skip.has(entry.name)) {
+        continue;
+      }
+      const sourcePath = path.join(source, entry.name);
+      const destinationPath = path.join(destination, entry.name);
+      if (entry.isDirectory()) {
+        visit(sourcePath, destinationPath, relative);
+      } else if (entry.isFile()) {
+        try {
+          fs.linkSync(sourcePath, destinationPath);
+          linked += 1;
+        } catch {
+          fs.copyFileSync(sourcePath, destinationPath);
+          fs.chmodSync(destinationPath, fs.statSync(sourcePath).mode & 0o7777);
+          copied += 1;
+        }
+      } else {
+        throw new Error(`Cannot clone unexpected filesystem entry ${sourcePath}`);
+      }
+    }
+  };
+  visit(sourceDir, destinationDir, "");
+  return { linked, copied };
+}
+
+/**
+ * Deletes snapshots selected by a retention plan. Never called when the backup
+ * or promotion failed. Throws after attempting all deletions if any failed, so
+ * failures are visible while already-deleted snapshots remain reported.
+ */
+export function pruneSnapshots({ backupDir, plan, logger }) {
+  const removed = [];
+  const failures = [];
+  const targets = [
+    ...plan.pruneNightly.map((id) => ({ kind: "nightly", id })),
+    ...plan.pruneWeekly.map((id) => ({ kind: "weekly", id })),
+  ];
+  for (const { kind, id } of targets) {
+    const target = path.join(backupDir, kind, id);
+    try {
+      fs.rmSync(target, { recursive: true, force: true });
+      removed.push(`${kind}/${id}`);
+      if (logger !== undefined) {
+        logger.info(`Pruned old snapshot ${kind}/${id}`);
+      }
+    } catch (error) {
+      failures.push(`${kind}/${id}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (failures.length > 0) {
+    throw new Error(`Retention pruning failed for: ${failures.join("; ")}`);
+  }
+  return removed;
+}
+
+/** Creates the exclusive operation lock inside the backup directory. */
+export function acquireLock({ backupDir, purpose, logger }) {
+  ensureDirectory(backupDir, 0o700);
+  const lockPath = path.join(backupDir, BACKUP_LOCK_FILE);
+  let fd;
+  try {
+    fd = fs.openSync(lockPath, "wx", 0o600);
+  } catch (error) {
+    if (error && error.code === "EEXIST") {
+      let existing = "";
+      try {
+        existing = fs.readFileSync(lockPath, "utf8").trim();
+      } catch {
+        // Lock content is advisory.
+      }
+      throw new Error(
+        `Another backup or restore operation appears to be running (lock ${lockPath}${existing ? `: ${existing}` : ""}). ` +
+          `Wait for it to finish, or remove the lock file if you are certain no operation is running.`,
+      );
+    }
+    throw error;
+  }
+  const payload = JSON.stringify({ purpose, pid: process.pid, startedAt: new Date().toISOString() });
+  fs.writeFileSync(fd, `${payload}\n`);
+  fs.closeSync(fd);
+  if (logger !== undefined) {
+    logger.info(`Acquired operation lock ${lockPath}`);
+  }
+  let released = false;
+  return {
+    path: lockPath,
+    release() {
+      if (released) {
+        return;
+      }
+      released = true;
+      try {
+        fs.rmSync(lockPath, { force: true });
+      } catch {
+        // Lock cleanup is best-effort; a stale lock is reported on the next run.
+      }
+    },
+  };
+}
+
+export function warnIfBackupDirPermissive(backupDir, logger) {
+  try {
+    const mode = fs.statSync(backupDir).mode & 0o777;
+    if ((mode & 0o077) !== 0) {
+      logger.warn(
+        `Backup directory ${backupDir} is accessible to group/other users (mode ${mode.toString(8)}). It contains private chat data and deployment configuration; chmod 700 is recommended.`,
+      );
+    }
+  } catch {
+    // Directory existence is handled by the caller.
+  }
+}
+
+/**
+ * Checks that the backup destination is separate from the live data volume
+ * (neither inside it nor containing it on the host filesystem).
+ */
+export function assertBackupDestinationSeparate({ backupDir, dataMount, logger }) {
+  const backupResolved = realOrResolved(backupDir);
+  const dataResolved = realOrResolved(dataMount.hostPath);
+  if (pathInside(dataResolved, backupResolved)) {
+    throw new Error(
+      `Backup destination ${backupDir} is inside the live data volume (${dataMount.hostPath}). Choose a separate host directory such as /var/backups/team-chat; a backup must not live inside the data it protects.`,
+    );
+  }
+  if (pathInside(backupResolved, dataResolved)) {
+    throw new Error(
+      `Backup destination ${backupDir} contains the live data volume (${dataMount.hostPath}). Choose a separate host directory such as /var/backups/team-chat.`,
+    );
+  }
+  if (backupResolved.startsWith("/var/lib/docker/")) {
+    logger.warn(
+      `Backup destination ${backupDir} is inside Docker's own storage (/var/lib/docker). Prefer different storage from the data volume for host-loss protection.`,
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Data directory capture and validation
+// ---------------------------------------------------------------------------
+
+/** Copies the entire /data directory out of a stopped workerd container. */
+export function copyDataFromContainer({ containerId, destination, timeoutMs }) {
+  ensureDirectory(destination, 0o700);
+  const result = docker(["cp", `${containerId}:/data/.`, destination], {
+    allowFailure: true,
+    timeoutMs: timeoutMs ?? COPY_TIMEOUT_MS,
+  });
+  if (result.status !== 0) {
+    throw new Error(
+      `Failed to copy /data from stopped workerd container ${containerId}: ${trimOutput(result.stderr) || `docker cp exited ${String(result.status)}`}`,
+    );
+  }
+  return { destination };
+}
+
+/** Hashes and records every file in a copied data directory. */
+export function collectDataManifest(dataDir) {
+  requireDirectory(dataDir, "Copied data directory");
+  const topLevel = listTopLevelEntries(dataDir);
+  const relativeFiles = listFilesRecursive(dataDir);
+  const files = [];
+  let totalBytes = 0;
+  let walFiles = 0;
+  let shmFiles = 0;
+  for (const relative of relativeFiles) {
+    const absolute = path.join(dataDir, ...relative.split("/"));
+    const stats = fs.statSync(absolute);
+    if (!stats.isFile()) {
+      throw new Error(`Unexpected non-regular file in copied data: ${relative}`);
+    }
+    const digest = sha256File(absolute);
+    files.push({ path: relative, size: stats.size, sha256: digest });
+    totalBytes += stats.size;
+    if (/\.sqlite-wal$/.test(relative)) {
+      walFiles += 1;
+    }
+    if (/\.sqlite-shm$/.test(relative)) {
+      shmFiles += 1;
+    }
+  }
+  return {
+    topLevel,
+    files,
+    fileCount: files.length,
+    totalBytes,
+    walFiles,
+    shmFiles,
+  };
+}
+
+/**
+ * Verifies that copied data looks like a quiesced Team Chat data directory for
+ * the expected Worker name and state layout: both SQLite and local R2 present,
+ * no remaining SQLite WAL/SHM files.
+ */
+export function assertDataSnapshotValid({ dataManifest, workerLayout }) {
+  const problems = [];
+  if (dataManifest.walFiles > 0 || dataManifest.shmFiles > 0) {
+    problems.push(
+      `${dataManifest.walFiles} SQLite WAL and ${dataManifest.shmFiles} SHM file(s) remain in the copied data; workerd may not have checkpointed cleanly.`,
+    );
+  }
+  if (!dataManifest.topLevel.includes(workerLayout.sqliteDir)) {
+    problems.push(`copied data is missing ${workerLayout.sqliteDir}/ (Worker ${workerLayout.name} / DO ${workerLayout.durableObjectClass}).`);
+  }
+  if (!dataManifest.topLevel.includes(workerLayout.r2Dir)) {
+    problems.push(`copied data is missing ${workerLayout.r2Dir}/ (local R2 binding ${workerLayout.r2Binding}).`);
+  }
+  const sqliteFiles = dataManifest.files.filter(
+    (file) => file.path.startsWith(`${workerLayout.sqliteDir}/`) && file.path.endsWith(".sqlite"),
+  );
+  if (sqliteFiles.length === 0) {
+    problems.push(`copied data contains no SQLite database under ${workerLayout.sqliteDir}/.`);
+  }
+  const r2Files = dataManifest.files.filter((file) => file.path.startsWith(`${workerLayout.r2Dir}/`));
+  if (r2Files.length === 0) {
+    problems.push(`copied data contains no local R2 files under ${workerLayout.r2Dir}/.`);
+  }
+  if (problems.length > 0) {
+    throw new Error(`Copied data directory is not a valid quiesced snapshot:\n- ${problems.join("\n- ")}`);
+  }
+  return { sqliteFiles: sqliteFiles.length, r2Files: r2Files.length };
+}
+
+// ---------------------------------------------------------------------------
+// Restore data helper (short-lived root container on the pinned Caddy image)
+// ---------------------------------------------------------------------------
+
+const RESTORE_DATA_SCRIPT = `
+set -eu
+SAFETY=/data/${RESTORE_SAFETY_DIR_NAME}
+if [ -e "$SAFETY" ]; then
+  echo "A previous restore safety directory exists at $SAFETY inside the data volume. Recover or remove it before restoring again." >&2
+  exit 3
+fi
+rollback() {
+  for entry in /data/* /data/.[!.]* /data/..?*; do
+    [ -e "$entry" ] || continue
+    [ "$entry" = "$SAFETY" ] && continue
+    rm -rf "$entry"
+  done
+  for entry in "$SAFETY"/* "$SAFETY"/.[!.]* "$SAFETY"/..?*; do
+    [ -e "$entry" ] || continue
+    mv "$entry" /data/
+  done
+  rmdir "$SAFETY" 2>/dev/null || true
+}
+mkdir -p "$SAFETY"
+move_failed=0
+for entry in /data/* /data/.[!.]* /data/..?*; do
+  [ -e "$entry" ] || continue
+  [ "$entry" = "$SAFETY" ] && continue
+  mv "$entry" "$SAFETY"/ || { move_failed=1; break; }
+done
+if [ "$move_failed" -ne 0 ]; then
+  echo "Moving the previous data directory aside failed; rolling back." >&2
+  rollback
+  exit 1
+fi
+if ! cp -a /restore/${DATA_DIR_NAME}/. /data/; then
+  echo "Copying snapshot data failed; rolling back the previous data directory." >&2
+  rollback
+  exit 1
+fi
+if ! chown -R 65532:65532 /data || ! chmod -R u+rwX /data; then
+  echo "Setting restored ownership (65532:65532) failed; rolling back the previous data directory." >&2
+  rollback
+  exit 1
+fi
+echo "restore-data-ok"
+`;
+
+const ROLLBACK_DATA_SCRIPT = `
+set -eu
+SAFETY=/data/${RESTORE_SAFETY_DIR_NAME}
+if [ ! -d "$SAFETY" ]; then
+  echo "rollback-data-ok"
+  exit 0
+fi
+for entry in /data/* /data/.[!.]* /data/..?*; do
+  [ -e "$entry" ] || continue
+  [ "$entry" = "$SAFETY" ] && continue
+  rm -rf "$entry"
+done
+for entry in "$SAFETY"/* "$SAFETY"/.[!.]* "$SAFETY"/..?*; do
+  [ -e "$entry" ] || continue
+  mv "$entry" /data/
+done
+rmdir "$SAFETY"
+chown -R 65532:65532 /data
+chmod -R u+rwX /data
+echo "rollback-data-ok"
+`;
+
+const FINALIZE_DATA_SCRIPT = `
+set -eu
+SAFETY=/data/${RESTORE_SAFETY_DIR_NAME}
+rm -rf "$SAFETY"
+if [ -e "$SAFETY" ]; then
+  echo "Could not remove $SAFETY." >&2
+  exit 1
+fi
+echo "finalize-data-ok"
+`;
+
+const INSPECT_DATA_SCRIPT = `
+set -eu
+printf 'ROOT %s\\n' "$(stat -c '%u:%g' /data)"
+ls -A /data | while IFS= read -r entry; do printf 'TOP %s\\n' "$entry"; done
+find /data -mindepth 1 -exec stat -c 'OWN %u:%g %n' {} +
+`;
+
+function dataMountArgs(dataMount, extraMounts = []) {
+  const args = [];
+  if (dataMount.type === "volume") {
+    args.push("--mount", `type=volume,source=${dataMount.name},target=/data,volume-nocopy`);
+  } else if (dataMount.type === "bind") {
+    if (!path.isAbsolute(dataMount.hostPath)) {
+      throw new Error(`Bind data mount source must be an absolute path: ${String(dataMount.hostPath)}`);
+    }
+    args.push("-v", `${dataMount.hostPath}:/data`);
+  } else {
+    throw new Error(`Unsupported data mount type ${JSON.stringify(dataMount.type)}.`);
+  }
+  for (const extra of extraMounts) {
+    args.push(extra);
+  }
+  return args;
+}
+
+/** Runs a short-lived root shell helper container (no network) against /data. */
+export function runDataHelper({ dataMount, helperImage, extraMounts = [], script, timeoutMs = 300_000 }) {
+  const args = [
+    "run",
+    "--rm",
+    "--network",
+    "none",
+    "--user",
+    "0:0",
+    ...dataMountArgs(dataMount, extraMounts),
+    "--entrypoint",
+    "/bin/sh",
+    helperImage,
+    "-c",
+    script,
+  ];
+  const result = docker(args, { allowFailure: true, timeoutMs });
+  return result;
+}
+
+/**
+ * Replaces /data contents with the snapshot data inside a transactional helper:
+ * the previous contents move to a hidden safety directory, the snapshot is
+ * copied in, and ownership becomes 65532:65532. Any failure rolls back to the
+ * previous data before returning non-zero.
+ */
+export function restoreDataTransaction({ dataMount, helperImage, snapshotDir, logger }) {
+  requireDirectory(snapshotDir, "Snapshot directory");
+  const result = runDataHelper({
+    dataMount,
+    helperImage,
+    extraMounts: ["-v", `${snapshotDir}:/restore:ro`],
+    script: RESTORE_DATA_SCRIPT,
+  });
+  if (result.status !== 0 || !result.stdout.includes("restore-data-ok")) {
+    throw new Error(
+      `Restoring data into /data failed; the previous data directory was left in place.\n${trimOutput(result.stderr) || trimOutput(result.stdout) || `helper exited ${String(result.status)}`}`,
+    );
+  }
+  if (logger !== undefined) {
+    logger.info("Restored snapshot data into /data with ownership 65532:65532 (previous data staged for rollback)");
+  }
+}
+
+/** Rolls /data back to the content preserved in the restore safety directory. */
+export function rollbackDataRestore({ dataMount, helperImage, logger }) {
+  const result = runDataHelper({ dataMount, helperImage, script: ROLLBACK_DATA_SCRIPT });
+  if (result.status !== 0 || !result.stdout.includes("rollback-data-ok")) {
+    throw new Error(
+      `Could not roll back /data from the restore safety directory.\n${trimOutput(result.stderr) || trimOutput(result.stdout)}`,
+    );
+  }
+  if (logger !== undefined) {
+    logger.info("Rolled the data directory back to its pre-restore contents");
+  }
+}
+
+/** Removes the restore safety directory after a healthy restore. */
+export function finalizeDataRestore({ dataMount, helperImage, logger }) {
+  const result = runDataHelper({ dataMount, helperImage, script: FINALIZE_DATA_SCRIPT });
+  if (result.status !== 0 || !result.stdout.includes("finalize-data-ok")) {
+    throw new Error(
+      `Restored data is healthy, but the temporary pre-restore data directory could not be removed.\n${trimOutput(result.stderr) || trimOutput(result.stdout)}`,
+    );
+  }
+  if (logger !== undefined) {
+    logger.info("Removed the temporary pre-restore data safety directory");
+  }
+}
+
+/**
+ * Inspects /data ownership and layout through the helper container. Returns
+ * top-level entries, any entries not owned by 65532:65532, and whether the
+ * restore safety directory remains.
+ */
+export function inspectDataOwnership({ dataMount, helperImage }) {
+  const result = runDataHelper({ dataMount, helperImage, script: INSPECT_DATA_SCRIPT });
+  if (result.status !== 0) {
+    throw new Error(
+      `Could not inspect /data ownership: ${trimOutput(result.stderr) || trimOutput(result.stdout)}`,
+    );
+  }
+  const topLevel = [];
+  const offenders = [];
+  let checked = 0;
+  let rootOwner = null;
+  for (const line of result.stdout.split(/\r?\n/)) {
+    if (line.startsWith("ROOT ")) {
+      rootOwner = line.slice(5);
+    } else if (line.startsWith("TOP ")) {
+      topLevel.push(line.slice(4));
+    } else if (line.startsWith("OWN ")) {
+      const rest = line.slice(4);
+      const space = rest.indexOf(" ");
+      if (space === -1) {
+        continue;
+      }
+      const owner = rest.slice(0, space);
+      const filePath = rest.slice(space + 1);
+      checked += 1;
+      if (owner !== "65532:65532") {
+        offenders.push({ path: filePath, owner });
+      }
+    }
+  }
+  topLevel.sort();
+  if (rootOwner !== "65532:65532") {
+    offenders.unshift({ path: "/data", owner: rootOwner ?? "unknown" });
+  }
+  return {
+    topLevel,
+    checked,
+    offenders,
+    rootOwner,
+    safetyDirPresent: topLevel.includes(RESTORE_SAFETY_DIR_NAME),
+    ok: offenders.length === 0 && !topLevel.includes(RESTORE_SAFETY_DIR_NAME),
+  };
+}
+
+/** Returns a short tail of a container's logs for operator diagnostics. */
+export function containerLogTail(containerId, { tail = 20, maxLength = 2_000 } = {}) {
+  const result = docker(["logs", "--tail", String(tail), containerId], { allowFailure: true });
+  const combined = `${result.stdout ?? ""}\n${result.stderr ?? ""}`.trim();
+  return combined.length > maxLength ? `…${combined.slice(-maxLength)}` : combined;
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot selection helper for --list / restore
+// ---------------------------------------------------------------------------
+
+/** Compares two snapshot entries for display ordering (newest nightly first). */
+export function sortSnapshotsForDisplay(snapshots) {
+  return [...snapshots].sort((left, right) => {
+    if (left.kind !== right.kind) {
+      return left.kind === "nightly" ? -1 : 1;
+    }
+    const leftKey = left.kind === "nightly" ? left.manifest.backupDate : left.manifest.week;
+    const rightKey = right.kind === "nightly" ? right.manifest.backupDate : right.manifest.week;
+    return rightKey.localeCompare(leftKey);
+  });
+}

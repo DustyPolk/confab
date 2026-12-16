@@ -1,0 +1,1380 @@
+#!/usr/bin/env node
+// Operational backup/restore test for the self-hosted Team Chat production stack.
+//
+// This drives the real host-side scripts against a real production-like stack
+// on loopback (Caddy on plain HTTP at http://127.0.0.1):
+//   1. Builds the pinned production image and starts compose.yaml on loopback
+//      with Caddy in front of workerd (same image, stack, and boundary).
+//   2. Completes first-run setup, sends root Messages, a Thread Reply, and an
+//      Attachment through the public HTTP API.
+//   3. Runs the real backup script for 11 injected backup dates (5 Sundays and
+//      6 other days), verifying 7 nightly + 4 weekly retention, weekly
+//      promotion independence, and integrity of every retained snapshot. It
+//      also injects a docker-cp failure to verify the backup exits non-zero,
+//      restarts workerd, cleans up partial artifacts, and preserves prior good
+//      snapshots without pruning.
+//   4. Drifts the env file, wipes the live containers/volume (`compose down -v`),
+//      and runs the real restore script from the latest nightly snapshot. It
+//      verifies restored configuration, 65532:65532 /data ownership, the same
+//      pinned image ID, and health, sign-in, Message history, Thread Reply, and
+//      Attachment bytes through the public boundary.
+//   5. Sends a post-restore live Message, drifts the env file, and runs a
+//      deliberately failing restore (unreachable health URL) to verify rollback
+//      restores the pre-restore data, configuration, and stack; the live Message
+//      and Attachment survive and health recovers.
+//   6. Copies a snapshot, corrupts a data byte, and verifies restore rejects it
+//      before touching live state.
+//   7. Removes all containers, volumes, networks, and temporary files.
+//
+// Requirements: Docker + Compose, the pinned images already buildable locally
+// (the test builds team-chat:production from docker/production.Dockerfile), and
+// free loopback TCP ports 80 and 443 (same prerequisite as pnpm smoke:production).
+//
+// Usage: pnpm test:backup-restore
+//        BACKUP_TEST_KEEP=1 pnpm test:backup-restore   # leave stack for debugging
+//        BACKUP_TEST_SKIP_BUILD=1 pnpm test:backup-restore  # reuse team-chat:production
+import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  DEFAULT_RETENTION,
+  MANIFEST_FILE_NAME,
+  RESTORE_SAFETY_DIR_NAME,
+  snapshotRelativePath,
+} from "./lib/backup.mjs";
+import * as ops from "./lib/ops.mjs";
+
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const COMPOSE_FILE = path.join(PROJECT_ROOT, "compose.yaml");
+const IMAGE = "team-chat:production";
+const WORKERD_IMAGE = "cloudflare/workerd:1.20261214.1";
+const CADDY_IMAGE = "caddy:2.11.9";
+const LOCAL_HOST = "127.0.0.1";
+const HEALTH_URL = `http://${LOCAL_HOST}/api/health`;
+const KEEP = process.env.BACKUP_TEST_KEEP === "1";
+const SKIP_BUILD = process.env.BACKUP_TEST_SKIP_BUILD === "1";
+
+// Injected backup dates: five Sundays (weekly promotion) plus six other days.
+// Final retention is expected to keep 2026-12-07..13 nightly and W47..W50
+// weekly, pruning nightly 2026-11-15/22/29 and 2026-12-06 and weekly W46.
+const BACKUP_DATES = [
+  "2026-11-15",
+  "2026-11-22",
+  "2026-11-29",
+  "2026-12-06",
+  "2026-12-07",
+  "2026-12-08",
+  "2026-12-09",
+  "2026-12-10",
+  "2026-12-11",
+  "2026-12-12",
+  "2026-12-13",
+];
+const FAILED_BACKUP_DATE = "2026-11-23";
+const RESTORE_SNAPSHOT_ID = "nightly-2026-12-13";
+const CORRUPT_SNAPSHOT_ID = "nightly-2026-12-14";
+const IMAGE_MISMATCH_SNAPSHOT_ID = "nightly-2026-12-15";
+const EXPECTED_KEPT_NIGHTLY = [
+  "nightly-2026-12-13",
+  "nightly-2026-12-12",
+  "nightly-2026-12-11",
+  "nightly-2026-12-10",
+  "nightly-2026-12-09",
+  "nightly-2026-12-08",
+  "nightly-2026-12-07",
+];
+const EXPECTED_KEPT_WEEKLY = [
+  "weekly-2026-W50",
+  "weekly-2026-W49",
+  "weekly-2026-W48",
+  "weekly-2026-W47",
+];
+const EXPECTED_PRUNED = [
+  "nightly/nightly-2026-11-14",
+  "nightly/nightly-2026-11-15",
+  "nightly/nightly-2026-11-22",
+  "nightly/nightly-2026-11-29",
+  "nightly/nightly-2026-12-06",
+  "weekly/weekly-2026-W46",
+];
+const REPO_CONFIG_PATHS = [
+  "compose.yaml",
+  "docker/Caddyfile",
+  "docker/production.Dockerfile",
+  "wrangler.jsonc",
+  "package.json",
+  "pnpm-lock.yaml",
+  "scripts/build.mjs",
+];
+
+const suffix = `${Date.now().toString(36)}${crypto.randomBytes(2).toString("hex")}`;
+const projectName = `team-chat-backup-test-${suffix}`;
+const tmpDir = fs.mkdtempSync(path.join(tmpdir(), "team-chat-backup-restore-"));
+const envFile = path.join(tmpDir, "production.env");
+const backupDir = path.join(tmpDir, "backups");
+const failBinDir = path.join(tmpDir, "fail-bin");
+
+const composeEnv = {
+  ...process.env,
+  TEAM_CHAT_ENV_FILE: envFile,
+  TEAM_CHAT_HTTP_BIND: LOCAL_HOST,
+  TEAM_CHAT_HTTPS_BIND: LOCAL_HOST,
+};
+
+let currentStep = "startup";
+let seeded = null;
+let originalEnvContent = null;
+let repoHashesBefore = null;
+const checkSummaries = [];
+
+// ---------------------------------------------------------------------------
+// Small utilities
+// ---------------------------------------------------------------------------
+
+function assert(condition, message) {
+  if (!condition) {
+    throw new Error(message);
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function poll(check, description, timeoutMs = 30_000, intervalMs = 200) {
+  const deadline = Date.now() + timeoutMs;
+  let lastError;
+  for (;;) {
+    try {
+      const value = await check();
+      if (value !== undefined && value !== false && value !== null) {
+        return value;
+      }
+      lastError = undefined;
+    } catch (error) {
+      lastError = error;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Timed out after ${timeoutMs}ms waiting for ${description}${lastError ? `: ${ops.formatError(lastError)}` : ""}`,
+      );
+    }
+    await sleep(intervalMs);
+  }
+}
+
+function step(title) {
+  currentStep = title;
+  process.stdout.write(`\n=== ${title} ===\n`);
+}
+
+function note(message) {
+  process.stdout.write(`  ${message}\n`);
+}
+
+function runDocker(args, options = {}) {
+  return ops.run("docker", args, { cwd: PROJECT_ROOT, ...options });
+}
+
+function compose(args, options = {}) {
+  return runDocker(
+    ["compose", "-p", projectName, "-f", COMPOSE_FILE, ...args],
+    { env: composeEnv, ...options },
+  );
+}
+
+function scriptEnv(extra = {}) {
+  return {
+    ...composeEnv,
+    TEAM_CHAT_PROJECT: projectName,
+    TEAM_CHAT_COMPOSE_FILE: COMPOSE_FILE,
+    TEAM_CHAT_BACKUP_DIR: backupDir,
+    TEAM_CHAT_HEALTH_URL: HEALTH_URL,
+    TEAM_CHAT_HEALTH_TIMEOUT_SECONDS: "30",
+    ...extra,
+  };
+}
+
+function runNodeScript(scriptName, args = [], extraEnv = {}, options = {}) {
+  const result = spawnSync(
+    process.execPath,
+    [path.join(PROJECT_ROOT, "scripts", scriptName), ...args],
+    {
+      cwd: PROJECT_ROOT,
+      env: { ...process.env, ...scriptEnv(extraEnv) },
+      encoding: "utf8",
+      maxBuffer: 128 * 1024 * 1024,
+      timeout: options.timeoutMs ?? 300_000,
+    },
+  );
+  if (result.error) {
+    throw new Error(`Could not run ${scriptName}: ${result.error.message}`);
+  }
+  return {
+    status: result.status ?? 1,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+  };
+}
+
+function combinedOutput(result) {
+  return `${result.stdout}\n${result.stderr}`;
+}
+
+function truncate(text, max = 6_000) {
+  return text.length <= max ? text : `…${text.slice(-max)}`;
+}
+
+async function fetchHealth() {
+  const response = await ops.fetchUrl(HEALTH_URL, { timeoutMs: 3_000 });
+  let body = null;
+  try {
+    body = JSON.parse(response.body);
+  } catch {
+    body = null;
+  }
+  return { status: response.status, body, raw: response.body };
+}
+
+async function waitForPublicHealth(timeoutMs = 30_000) {
+  return poll(
+    async () => {
+      const health = await fetchHealth();
+      return health.status === 200 && health.body?.status === "ok" ? health : undefined;
+    },
+    "public /api/health through Caddy to return 200",
+    timeoutMs,
+    250,
+  );
+}
+
+function workerdContainer() {
+  return ops.findServiceContainer(projectName, "workerd");
+}
+
+function repoConfigHashes() {
+  const hashes = {};
+  for (const relative of REPO_CONFIG_PATHS) {
+    hashes[relative] = ops.sha256File(path.join(PROJECT_ROOT, relative));
+  }
+  return hashes;
+}
+
+function backupRootEntries() {
+  if (!fs.existsSync(backupDir)) {
+    return [];
+  }
+  return fs.readdirSync(backupDir).sort();
+}
+
+function assertCleanBackupRoot(label) {
+  const entries = backupRootEntries();
+  const allowed = new Set(["nightly", "weekly"]);
+  assert(
+    entries.every((entry) => allowed.has(entry)),
+    `${label}: expected only nightly/ and weekly/ in ${backupDir}, found ${JSON.stringify(entries)}`,
+  );
+}
+
+function snapshotDir(kind, id) {
+  return path.join(backupDir, snapshotRelativePath(kind, id));
+}
+
+function readSnapshotManifest(kind, id) {
+  return JSON.parse(fs.readFileSync(path.join(snapshotDir(kind, id), MANIFEST_FILE_NAME), "utf8"));
+}
+
+function snapshotIdsFromDiscovery(discovery) {
+  return {
+    nightly: discovery.snapshots.filter((snapshot) => snapshot.kind === "nightly").map((snapshot) => snapshot.id),
+    weekly: discovery.snapshots.filter((snapshot) => snapshot.kind === "weekly").map((snapshot) => snapshot.id),
+  };
+}
+
+function verifyAllSnapshots(label) {
+  const discovery = ops.discoverSnapshots({ backupDir });
+  assert(
+    discovery.invalid.length === 0,
+    `${label}: invalid snapshot directories: ${discovery.invalid.map((entry) => `${entry.dir} (${entry.problems.join("; ")})`).join(" | ")}`,
+  );
+  for (const snapshot of discovery.snapshots) {
+    const integrity = ops.verifySnapshotIntegrity({ snapshot });
+    assert(
+      integrity.ok,
+      `${label}: snapshot ${snapshot.id} failed integrity: ${integrity.problems.join("; ")}`,
+    );
+  }
+  return discovery;
+}
+
+function isPortListening(port) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: LOCAL_HOST, port });
+    const finish = (value) => {
+      socket.destroy();
+      resolve(value);
+    };
+    socket.setTimeout(400, () => finish(false));
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
+  });
+}
+
+async function assertLoopbackPortsFree() {
+  for (const port of [80, 443]) {
+    if (await isPortListening(port)) {
+      throw new Error(
+        `Loopback port ${port} is already in use. Like pnpm smoke:production, this test needs free loopback TCP ports 80 and 443. Stop the conflicting service and retry.`,
+      );
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Minimal HTTP client for the public boundary (plain HTTP through Caddy)
+// ---------------------------------------------------------------------------
+
+class TestResponse {
+  constructor(status, headers, body) {
+    this.status = status;
+    this.headers = headers;
+    this.body = body;
+  }
+
+  get text() {
+    return this.body.toString("utf8");
+  }
+
+  json() {
+    try {
+      return JSON.parse(this.text);
+    } catch (error) {
+      throw new Error(
+        `Response (status ${this.status}) is not valid JSON: ${this.text.slice(0, 500)}`,
+        { cause: error },
+      );
+    }
+  }
+}
+
+class TestClient {
+  constructor() {
+    this.cookies = new Map();
+  }
+
+  cookieHeader() {
+    return [...this.cookies.entries()].map(([name, value]) => `${name}=${value}`).join("; ");
+  }
+
+  request(method, requestPath, { json, body, headers = {}, timeoutMs = 20_000 } = {}) {
+    return new Promise((resolve, reject) => {
+      const payload =
+        json !== undefined
+          ? Buffer.from(JSON.stringify(json), "utf8")
+          : body !== undefined
+            ? Buffer.from(body)
+            : null;
+      const requestHeaders = { Host: LOCAL_HOST, ...headers };
+      if (json !== undefined && !Object.keys(requestHeaders).some((name) => name.toLowerCase() === "content-type")) {
+        requestHeaders["Content-Type"] = "application/json";
+      }
+      if (payload !== null && !Object.keys(requestHeaders).some((name) => name.toLowerCase() === "content-length")) {
+        requestHeaders["Content-Length"] = String(payload.length);
+      }
+      if (!Object.keys(requestHeaders).some((name) => name.toLowerCase() === "cookie") && this.cookies.size > 0) {
+        requestHeaders.Cookie = this.cookieHeader();
+      }
+      if (!["GET", "HEAD", "OPTIONS"].includes(method) && !Object.keys(requestHeaders).some((name) => name.toLowerCase() === "origin")) {
+        requestHeaders.Origin = `http://${LOCAL_HOST}`;
+      }
+      const request = http.request(
+        {
+          host: LOCAL_HOST,
+          port: 80,
+          path: requestPath,
+          method,
+          headers: requestHeaders,
+          timeout: timeoutMs,
+        },
+        (response) => {
+          const chunks = [];
+          response.on("data", (chunk) => chunks.push(chunk));
+          response.on("end", () => {
+            for (const header of response.headers["set-cookie"] ?? []) {
+              const pair = header.split(";")[0] ?? "";
+              const equals = pair.indexOf("=");
+              if (equals > 0) {
+                this.cookies.set(pair.slice(0, equals).trim(), pair.slice(equals + 1).trim());
+              }
+            }
+            resolve(new TestResponse(response.statusCode ?? 0, response.headers, Buffer.concat(chunks)));
+          });
+        },
+      );
+      request.on("timeout", () => request.destroy(new Error(`HTTP ${method} ${requestPath} timed out after ${timeoutMs}ms`)));
+      request.on("error", reject);
+      if (payload !== null) {
+        request.write(payload);
+      }
+      request.end();
+    });
+  }
+
+  get(requestPath, options) {
+    return this.request("GET", requestPath, options);
+  }
+
+  post(requestPath, options) {
+    return this.request("POST", requestPath, options);
+  }
+}
+
+function assertStatus(response, expected, label) {
+  assert(
+    response.status === expected,
+    `${label}: expected HTTP ${expected}, got ${response.status}: ${response.text.slice(0, 600)}`,
+  );
+  return response;
+}
+
+// ---------------------------------------------------------------------------
+// Stack startup, setup, and seeding
+// ---------------------------------------------------------------------------
+
+async function waitForSetupToken() {
+  return poll(
+    async () => {
+      const container = workerdContainer();
+      if (container === null) {
+        return undefined;
+      }
+      const logs = runDocker(["logs", container.id], { allowFailure: true });
+      const match = /"setupToken":"(setup_[A-Za-z0-9_-]{43})"/.exec(`${logs.stdout}\n${logs.stderr}`);
+      return match ? match[1] : undefined;
+    },
+    "first-run setup token in workerd logs",
+    20_000,
+    200,
+  );
+}
+
+async function seedState() {
+  const client = new TestClient();
+  const setupToken = await waitForSetupToken();
+  const state = {
+    workspaceName: "Backup Restore Test Workspace",
+    email: `admin-${suffix}@example.test`,
+    handle: `admin-${suffix}`,
+    displayName: "Backup Restore Admin",
+    password: `backup-restore-${suffix}-password`,
+    conversationId: null,
+    messages: {},
+    reply: null,
+    attachment: null,
+    attachmentBytes: null,
+    attachmentFilename: `restore-canary-${suffix}.bin`,
+    attachmentContentType: "application/octet-stream",
+  };
+  state.message1Text = `Pre-backup history canary one ${suffix}`;
+  state.message2Text = `Pre-backup attachment canary two ${suffix}`;
+  state.replyText = `Pre-backup thread reply canary ${suffix}`;
+  state.clientMessageId1 = crypto.randomUUID();
+  state.clientMessageId2 = crypto.randomUUID();
+  state.replyClientMessageId = crypto.randomUUID();
+
+  const setupResponse = assertStatus(
+    await client.post("/api/setup", {
+      json: {
+        setupToken,
+        workspaceName: state.workspaceName,
+        email: state.email,
+        handle: state.handle,
+        displayName: state.displayName,
+        password: state.password,
+      },
+    }),
+    201,
+    "first-run setup",
+  );
+  assert(client.cookies.has("team_chat_session"), "setup did not issue a session cookie");
+
+  const meResponse = assertStatus(await client.get("/api/auth/me"), 200, "GET /api/auth/me after setup");
+  const me = meResponse.json();
+  assert(me.workspace?.name === state.workspaceName, `unexpected Workspace name after setup: ${JSON.stringify(me.workspace)}`);
+  assert(me.user?.email === state.email, `unexpected setup user: ${JSON.stringify(me.user)}`);
+  note(`setup complete for ${state.email} in Workspace "${state.workspaceName}"`);
+
+  const channelsResponse = assertStatus(await client.get("/api/channels"), 200, "GET /api/channels");
+  const general = channelsResponse.json().channels?.find((channel) => channel.isGeneral === true);
+  assert(general !== undefined && typeof general.id === "string", "no #general Channel in directory");
+  state.conversationId = general.id;
+  note(`#general conversation id: ${state.conversationId}`);
+
+  // Root Message 1.
+  const message1Response = assertStatus(
+    await client.post(`/api/conversations/${state.conversationId}/messages`, {
+      json: { body: state.message1Text, clientMessageId: state.clientMessageId1 },
+    }),
+    201,
+    "send root Message 1",
+  );
+  state.messages.message1 = message1Response.json().message;
+  assert(state.messages.message1?.id, `Message 1 response has no id: ${message1Response.text}`);
+
+  // Upload one Attachment (binary bytes) and claim it on root Message 2.
+  state.attachmentBytes = Buffer.concat([
+    Buffer.from(`TEAM_CHAT_BACKUP_RESTORE_ATTACHMENT_CANARY_${suffix}:`, "utf8"),
+    Buffer.from(Array.from({ length: 4096 }, (_, index) => (index * 37 + 11) & 0xff)),
+  ]);
+  const uploadResponse = assertStatus(
+    await client.post("/api/attachments", {
+      body: state.attachmentBytes,
+      headers: {
+        "Content-Type": state.attachmentContentType,
+        "X-Team-Chat-Filename": encodeURIComponent(state.attachmentFilename),
+      },
+    }),
+    201,
+    "upload Attachment",
+  );
+  const uploadBody = uploadResponse.json();
+  state.attachment = uploadBody.attachment;
+  assert(
+    state.attachment?.id &&
+      state.attachment.filename === state.attachmentFilename &&
+      state.attachment.contentType === state.attachmentContentType &&
+      state.attachment.byteSize === state.attachmentBytes.length,
+    `unexpected upload response: ${uploadResponse.text}`,
+  );
+  note(`uploaded Attachment ${state.attachment.id} (${state.attachment.byteSize} bytes, ${state.attachmentFilename})`);
+
+  const message2Response = assertStatus(
+    await client.post(`/api/conversations/${state.conversationId}/messages`, {
+      json: {
+        body: state.message2Text,
+        clientMessageId: state.clientMessageId2,
+        attachmentIds: [state.attachment.id],
+      },
+    }),
+    201,
+    "send root Message 2 with Attachment",
+  );
+  state.messages.message2 = message2Response.json().message;
+  const attached = state.messages.message2?.attachments?.find((entry) => entry.id === state.attachment.id);
+  assert(attached !== undefined, `Message 2 did not carry the Attachment: ${message2Response.text}`);
+
+  // One Thread Reply on root Message 1.
+  const replyResponse = assertStatus(
+    await client.post(
+      `/api/conversations/${state.conversationId}/threads/${state.messages.message1.id}/replies`,
+      { json: { body: state.replyText, clientMessageId: state.replyClientMessageId } },
+    ),
+    201,
+    "send Thread Reply",
+  );
+  state.reply = replyResponse.json().message;
+  assert(state.reply?.id && state.reply.rootMessageId === state.messages.message1.id, `unexpected Reply response: ${replyResponse.text}`);
+
+  note(
+    `seeded Messages: root1 seq ${state.messages.message1.sequence}, root2 seq ${state.messages.message2.sequence}, reply seq ${state.reply.sequence}`,
+  );
+  return state;
+}
+
+/**
+ * Verifies seeded Workspace state through the public boundary: health, fresh
+ * sign-in, Workspace identity, #general history, Thread Reply, and Attachment
+ * bytes. Optionally requires extra live Message bodies (e.g. rollback canary).
+ */
+async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodies = [] } = {}) {
+  const health = await waitForPublicHealth(30_000);
+  assert(health.body?.checks?.workspace === "ok" && health.body?.checks?.storage === "ok", `${label}: unexpected health body ${health.raw}`);
+
+  const client = new TestClient();
+  const loginResponse = assertStatus(
+    await client.post("/api/auth/login", {
+      json: { email: seeded.email, password: seeded.password },
+    }),
+    200,
+    `${label}: sign-in with restored credentials`,
+  );
+  assert(client.cookies.has("team_chat_session"), `${label}: sign-in did not set a session cookie`);
+
+  const me = assertStatus(await client.get("/api/auth/me"), 200, `${label}: GET /api/auth/me`).json();
+  assert(me.user?.email === seeded.email, `${label}: wrong signed-in user: ${JSON.stringify(me.user)}`);
+  assert(me.workspace?.name === seeded.workspaceName, `${label}: wrong Workspace name: ${JSON.stringify(me.workspace)}`);
+
+  const setupStatus = assertStatus(await client.get("/api/setup"), 200, `${label}: GET /api/setup`).json();
+  assert(setupStatus.setupRequired === false, `${label}: setup unexpectedly re-opened after restore`);
+
+  const conversations = assertStatus(await client.get("/api/conversations"), 200, `${label}: GET /api/conversations`).json();
+  const general = conversations.conversations?.find((conversation) => conversation.id === seeded.conversationId);
+  assert(general !== undefined, `${label}: restored #general Conversation missing from sidebar`);
+
+  const messagesResponse = assertStatus(
+    await client.get(`/api/conversations/${seeded.conversationId}/messages?limit=50`),
+    200,
+    `${label}: GET #general messages`,
+  );
+  const timeline = messagesResponse.json();
+  assert(Array.isArray(timeline.messages), `${label}: Message list response has no messages array`);
+  const byId = new Map(timeline.messages.map((message) => [message.id, message]));
+
+  const root1 = byId.get(seeded.messages.message1.id);
+  const root2 = byId.get(seeded.messages.message2.id);
+  assert(root1 !== undefined, `${label}: root Message 1 is missing from restored history`);
+  assert(root2 !== undefined, `${label}: root Message 2 is missing from restored history`);
+  assert(root1.body === seeded.message1Text, `${label}: root Message 1 body changed`);
+  assert(root2.body === seeded.message2Text, `${label}: root Message 2 body changed`);
+  assert(
+    root1.sequence < root2.sequence,
+    `${label}: restored ordering is wrong (root1 seq ${root1.sequence}, root2 seq ${root2.sequence})`,
+  );
+  assert(
+    timeline.messages.every((message) => message.id !== seeded.reply.id),
+    `${label}: Thread Reply leaked into the main timeline`,
+  );
+  assert(root1.thread?.replyCount === 1, `${label}: root Message 1 reply count is ${String(root1.thread?.replyCount)}`);
+  const attachmentMeta = root2.attachments?.find((entry) => entry.id === seeded.attachment.id);
+  assert(attachmentMeta !== undefined, `${label}: restored Message 2 is missing Attachment metadata`);
+  assert(
+    attachmentMeta.filename === seeded.attachmentFilename &&
+      attachmentMeta.contentType === seeded.attachmentContentType &&
+      attachmentMeta.byteSize === seeded.attachmentBytes.length,
+    `${label}: restored Attachment metadata changed: ${JSON.stringify(attachmentMeta)}`,
+  );
+
+  const threadResponse = assertStatus(
+    await client.get(
+      `/api/conversations/${seeded.conversationId}/threads/${seeded.messages.message1.id}`,
+    ),
+    200,
+    `${label}: GET Thread`,
+  );
+  const thread = threadResponse.json();
+  assert(thread.root?.id === seeded.messages.message1.id, `${label}: Thread root mismatch`);
+  assert(thread.replyCount === 1, `${label}: Thread replyCount is ${String(thread.replyCount)}`);
+  const restoredReply = thread.replies?.find((reply) => reply.id === seeded.reply.id);
+  assert(restoredReply !== undefined, `${label}: Thread Reply missing from restored Thread`);
+  assert(restoredReply.body === seeded.replyText, `${label}: restored Thread Reply body changed`);
+
+  for (const extraBody of extraMessageBodies) {
+    assert(
+      timeline.messages.some((message) => message.body === extraBody),
+      `${label}: expected live Message ${JSON.stringify(extraBody)} is missing from restored history`,
+    );
+  }
+
+  const downloadResponse = assertStatus(
+    await client.get(`/api/attachments/${seeded.attachment.id}`),
+    200,
+    `${label}: download restored Attachment`,
+  );
+  assert(
+    downloadResponse.body.equals(seeded.attachmentBytes),
+    `${label}: restored Attachment bytes differ from the original upload`,
+  );
+  assert(
+    downloadResponse.headers["content-type"] === seeded.attachmentContentType,
+    `${label}: restored Attachment content-type is ${JSON.stringify(downloadResponse.headers["content-type"])}`,
+  );
+  assert(
+    String(downloadResponse.headers["content-disposition"] ?? "").startsWith("attachment") &&
+      String(downloadResponse.headers["content-disposition"] ?? "").includes(seeded.attachmentFilename),
+    `${label}: restored Attachment content-disposition is ${JSON.stringify(downloadResponse.headers["content-disposition"])}`,
+  );
+  assert(
+    downloadResponse.headers["x-content-type-options"] === "nosniff",
+    `${label}: restored Attachment is missing nosniff`,
+  );
+
+  note(
+    `${label}: health 200, sign-in ok, history (2 roots + 1 Reply) ok, Attachment ${seeded.attachmentBytes.length} bytes round-tripped`,
+  );
+  return { client, timeline, thread, downloadResponse };
+}
+
+async function verifyRestoredDataVolume(label, expectedImageId) {
+  const container = workerdContainer();
+  assert(container !== null, `${label}: workerd container is missing`);
+  assert(container.state.running, `${label}: workerd container is not running (status ${container.state.status})`);
+  assert(
+    container.state.imageId === expectedImageId,
+    `${label}: running workerd image ${String(container.state.imageId)} differs from pinned snapshot image ${expectedImageId}`,
+  );
+  const dataMount = ops.containerDataMount(container.info);
+  const ownership = ops.inspectDataOwnership({ dataMount, helperImage: CADDY_IMAGE });
+  assert(
+    ownership.offenders.length === 0,
+    `${label}: /data entries not owned by 65532:65532: ${ownership.offenders.map((entry) => `${entry.path}=${entry.owner}`).join(", ")}`,
+  );
+  assert(ownership.rootOwner === "65532:65532", `${label}: /data root owner is ${String(ownership.rootOwner)}`);
+  assert(!ownership.safetyDirPresent, `${label}: ${RESTORE_SAFETY_DIR_NAME} is still present in /data`);
+  assert(ownership.topLevel.includes("team-chat-Workspace"), `${label}: /data lacks team-chat-Workspace/`);
+  assert(ownership.topLevel.includes("r2"), `${label}: /data lacks r2/`);
+  assert(ownership.checked > 0, `${label}: no entries inspected in /data`);
+  note(
+    `${label}: workerd running image ${container.state.imageId}, ${ownership.checked} /data entries owned by 65532:65532, top-level ${ownership.topLevel.join(", ")}`,
+  );
+  return ownership;
+}
+
+async function assertNoProjectResources(label) {
+  const containers = ops.listComposeContainers(projectName);
+  const volumes = runDocker(
+    ["volume", "ls", "-q", "--filter", `label=com.docker.compose.project=${projectName}`],
+    { allowFailure: true },
+  ).stdout
+    .split(/\r?\n/)
+    .filter((line) => line.trim() !== "");
+  const networks = runDocker(
+    ["network", "ls", "-q", "--filter", `label=com.docker.compose.project=${projectName}`],
+    { allowFailure: true },
+  ).stdout
+    .split(/\r?\n/)
+    .filter((line) => line.trim() !== "");
+  assert(
+    containers.length === 0 && volumes.length === 0 && networks.length === 0,
+    `${label}: leftover Compose resources: containers=${JSON.stringify(containers)} volumes=${JSON.stringify(volumes)} networks=${JSON.stringify(networks)}`,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Backup / retention phase
+// ---------------------------------------------------------------------------
+
+function writeDockerFailureShim() {
+  const which = spawnSync("which", ["docker"], { encoding: "utf8" });
+  const realDocker = which.status === 0 ? which.stdout.trim() : "/usr/bin/docker";
+  assert(realDocker !== "", "Could not locate the docker CLI to build the failure-injection wrapper");
+  fs.mkdirSync(failBinDir, { recursive: true });
+  const shim = path.join(failBinDir, "docker");
+  const quoted = `'${realDocker.replace(/'/g, `'\\''`)}'`;
+  fs.writeFileSync(
+    shim,
+    `#!/bin/sh\nif [ "$1" = "cp" ]; then\n  echo "injected docker cp failure for backup failure test" >&2\n  exit 1\nfi\nexec ${quoted} "$@"\n`,
+    { mode: 0o755 },
+  );
+  return failBinDir;
+}
+
+function runBackupForDate(date, extraEnv = {}) {
+  return runNodeScript("backup.mjs", [], {
+    TEAM_CHAT_BACKUP_DATE: date,
+    ...extraEnv,
+  });
+}
+
+async function assertWorkerdHealthyAfterBackup(label) {
+  await waitForPublicHealth(20_000);
+  const container = workerdContainer();
+  assert(container !== null && container.state.running, `${label}: workerd is not running after backup`);
+  return container;
+}
+
+async function runRetentionPhase() {
+  let failureInjected = false;
+
+  // A destination inside the live data volume must be refused before any
+  // service disruption or snapshot directory creation.
+  const volumeMount = runDocker([
+    "volume",
+    "inspect",
+    `${projectName}_data`,
+    "--format",
+    "{{.Mountpoint}}",
+  ]).stdout.trim();
+  assert(volumeMount.startsWith("/"), `unexpected data volume mountpoint: ${JSON.stringify(volumeMount)}`);
+  const destinationInsideVolume = path.join(volumeMount, "backups");
+  const insideResult = runNodeScript("backup.mjs", [], {
+    TEAM_CHAT_BACKUP_DATE: BACKUP_DATES[0],
+    TEAM_CHAT_BACKUP_DIR: destinationInsideVolume,
+  });
+  assert(
+    insideResult.status !== 0,
+    `backup with a destination inside the live data volume should be refused:\n${combinedOutput(insideResult)}`,
+  );
+  assert(
+    /inside the live data volume/i.test(combinedOutput(insideResult)),
+    `backup destination separation error is missing:\n${combinedOutput(insideResult)}`,
+  );
+  await assertWorkerdHealthyAfterBackup("after rejected in-volume backup destination");
+  assert(
+    !fs.existsSync(backupDir),
+    "a refused backup destination must not create a snapshot directory",
+  );
+  note(
+    `backup destination inside the live data volume (${destinationInsideVolume}) refused before stopping workerd; service untouched`,
+  );
+  checkSummaries.push("backup destination inside live data volume refused before any service disruption");
+
+  // A pre-stopped workerd: the data is already quiescent, so the backup copies
+  // it and leaves the service as it found it (stopped). The 2026-11-14
+  // snapshot is older than the rest and is pruned by the final retention pass.
+  compose(["stop", "--timeout", "30", "workerd"], { timeoutMs: 60_000 });
+  const stoppedContainer = workerdContainer();
+  assert(
+    stoppedContainer !== null &&
+      !stoppedContainer.state.running &&
+      stoppedContainer.state.exitCode === 0,
+    `workerd should be stopped cleanly before the pre-stopped backup check (state ${stoppedContainer?.state.status}, exit ${String(stoppedContainer?.state.exitCode)})`,
+  );
+  const stoppedBackup = runBackupForDate("2026-11-14");
+  assert(
+    stoppedBackup.status === 0,
+    `backup with workerd already stopped failed (exit ${stoppedBackup.status}):\n${truncate(combinedOutput(stoppedBackup))}`,
+  );
+  assert(
+    /already stopped/i.test(combinedOutput(stoppedBackup)),
+    `already-stopped backup should say it left workerd stopped:\n${truncate(combinedOutput(stoppedBackup))}`,
+  );
+  const stillStopped = workerdContainer();
+  assert(
+    stillStopped !== null && !stillStopped.state.running,
+    "backup must leave an already-stopped workerd stopped",
+  );
+  const stoppedManifest = readSnapshotManifest("nightly", "nightly-2026-11-14");
+  assert(
+    stoppedManifest.quiescence.workerdWasRunning === false,
+    "already-stopped backup manifest should record workerdWasRunning=false",
+  );
+  assertCleanBackupRoot("after already-stopped backup");
+  compose(["start", "workerd"], { timeoutMs: 60_000 });
+  await waitForPublicHealth(30_000);
+  note(
+    "backup with workerd already stopped: copied quiescent data, left workerd stopped (workerdWasRunning=false), then restarted the stack and verified health",
+  );
+  checkSummaries.push("already-stopped workerd: quiescent backup succeeds and leaves the service stopped without restarting it");
+
+  for (const date of BACKUP_DATES) {
+    if (!failureInjected && date === "2026-11-29") {
+      // Inject a real docker-cp failure via a PATH wrapper after two good
+      // snapshots exist, proving failures are visible, workerd restarts, and
+      // prior snapshots are neither pruned nor deleted.
+      const before = verifyAllSnapshots("before injected backup failure");
+      const beforeIds = snapshotIdsFromDiscovery(before);
+      const beforeManifests = new Map(
+        before.snapshots.map((snapshot) => [snapshot.id, JSON.stringify(snapshot.manifest)]),
+      );
+      const failBin = writeDockerFailureShim();
+      const failed = runBackupForDate(FAILED_BACKUP_DATE, {
+        PATH: `${failBin}:${process.env.PATH ?? ""}`,
+      });
+      assert(
+        failed.status !== 0,
+        `injected docker cp failure should make backup exit non-zero; got exit 0:\n${combinedOutput(failed)}`,
+      );
+      assert(
+        /injected docker cp failure/i.test(combinedOutput(failed)),
+        `backup failure output should surface the injected docker cp error:\n${combinedOutput(failed)}`,
+      );
+      assert(
+        /workerd (?:was )?restarted/i.test(combinedOutput(failed)),
+        `backup failure output should report that workerd was restarted:\n${combinedOutput(failed)}`,
+      );
+      await assertWorkerdHealthyAfterBackup("after injected backup failure");
+      assert(
+        !fs.existsSync(snapshotDir("nightly", `nightly-${FAILED_BACKUP_DATE}`)),
+        `failed backup unexpectedly left a snapshot for ${FAILED_BACKUP_DATE}`,
+      );
+      assertCleanBackupRoot("after injected backup failure");
+      const afterFailed = verifyAllSnapshots("after injected backup failure");
+      assert(
+        JSON.stringify(snapshotIdsFromDiscovery(afterFailed)) === JSON.stringify(beforeIds),
+        `failed backup changed existing snapshots: before ${JSON.stringify(beforeIds)}, after ${JSON.stringify(snapshotIdsFromDiscovery(afterFailed))}`,
+      );
+      for (const snapshot of afterFailed.snapshots) {
+        assert(
+          beforeManifests.get(snapshot.id) === JSON.stringify(snapshot.manifest),
+          `failed backup modified manifest of prior snapshot ${snapshot.id}`,
+        );
+      }
+      note(
+        `injected docker cp failure: backup exited ${failed.status}, workerd restarted, health 200, no partial snapshot, prior ${beforeIds.nightly.length} nightly + ${beforeIds.weekly.length} weekly preserved`,
+      );
+      checkSummaries.push("backup copy-failure path: non-zero exit, workerd restarted, prior snapshots preserved and unpruned");
+      failureInjected = true;
+    }
+
+    const result = runBackupForDate(date);
+    assert(
+      result.status === 0,
+      `backup for ${date} failed (exit ${result.status}):\n${truncate(combinedOutput(result))}`,
+    );
+    assert(
+      combinedOutput(result).includes(`nightly-${date}`),
+      `backup output for ${date} does not mention nightly-${date}:\n${truncate(combinedOutput(result))}`,
+    );
+    const container = await assertWorkerdHealthyAfterBackup(`backup ${date}`);
+    assertCleanBackupRoot(`after backup ${date}`);
+    const manifest = readSnapshotManifest("nightly", `nightly-${date}`);
+    assert(manifest.backupDate === date, `nightly-${date} manifest backupDate is ${manifest.backupDate}`);
+    assert(manifest.image.app.id === container.state.imageId, `nightly-${date} manifest image id differs from running image`);
+    const weekly = manifest.weekday === 7 ? `weekly-${manifest.week}` : null;
+    if (weekly !== null) {
+      assert(
+        fs.existsSync(snapshotDir("weekly", weekly)),
+        `Sunday backup ${date} was not promoted to ${weekly}`,
+      );
+    }
+    note(
+      `backup ${date}: nightly-${date}${weekly === null ? "" : ` + ${weekly}`} committed, workerd healthy (outage ${manifest.quiescence.maintenanceWindowMs}ms)`,
+    );
+  }
+
+  assert(failureInjected, "backup failure injection did not run");
+  const discovery = verifyAllSnapshots("final retention");
+  const ids = snapshotIdsFromDiscovery(discovery);
+  assert(
+    JSON.stringify(ids.nightly) === JSON.stringify(EXPECTED_KEPT_NIGHTLY),
+    `nightly retention mismatch:\n  expected ${JSON.stringify(EXPECTED_KEPT_NIGHTLY)}\n  actual   ${JSON.stringify(ids.nightly)}`,
+  );
+  assert(
+    JSON.stringify(ids.weekly) === JSON.stringify(EXPECTED_KEPT_WEEKLY),
+    `weekly retention mismatch:\n  expected ${JSON.stringify(EXPECTED_KEPT_WEEKLY)}\n  actual   ${JSON.stringify(ids.weekly)}`,
+  );
+  for (const pruned of EXPECTED_PRUNED) {
+    assert(!fs.existsSync(path.join(backupDir, ...pruned.split("/"))), `expected pruned snapshot to be gone: ${pruned}`);
+  }
+  assert(
+    fs.existsSync(snapshotDir("weekly", "weekly-2026-W47")),
+    "weekly-2026-W47 (promoted from pruned nightly-2026-11-22) did not survive nightly pruning",
+  );
+  assert(
+    !fs.existsSync(snapshotDir("nightly", "nightly-2026-11-22")),
+    "nightly-2026-11-22 should have been pruned while its weekly promotion remains",
+  );
+
+  // Retained snapshot manifests must record consistent image, Worker layout,
+  // config metadata, and Caddy-volume exclusions.
+  const container = workerdContainer();
+  for (const snapshot of discovery.snapshots) {
+    const manifest = snapshot.manifest;
+    assert(manifest.image.app.id === container.state.imageId, `${snapshot.id}: image id mismatch`);
+    assert(manifest.image.pinned.workerd === "1.20261214.1", `${snapshot.id}: unexpected workerd ${manifest.image.pinned.workerd}`);
+    assert(manifest.image.pinned.caddy === "2.11.9", `${snapshot.id}: unexpected caddy ${manifest.image.pinned.caddy}`);
+    assert(manifest.worker.name === "team-chat" && manifest.worker.sqliteDir === "team-chat-Workspace", `${snapshot.id}: wrong Worker layout`);
+    assert(manifest.config.files.some((file) => file.name === "compose"), `${snapshot.id}: compose config missing`);
+    assert(manifest.config.files.some((file) => file.name === "env"), `${snapshot.id}: env config missing`);
+    assert(manifest.config.files.some((file) => file.name === "wrangler"), `${snapshot.id}: wrangler config missing`);
+    assert(
+      manifest.config.excludedVolumes.includes(`${projectName}_caddy-data`) &&
+        manifest.config.excludedVolumes.includes(`${projectName}_caddy-config`),
+      `${snapshot.id}: Caddy certificate volumes were not recorded as excluded: ${JSON.stringify(manifest.config.excludedVolumes)}`,
+    );
+    assert(
+      !manifest.config.files.some((file) => /caddy-(?:data|config)/.test(file.storage)),
+      `${snapshot.id}: Caddy certificate volumes must not be captured as config files`,
+    );
+  }
+  const weeklyW47 = readSnapshotManifest("weekly", "weekly-2026-W47");
+  assert(weeklyW47.promotedFrom === "nightly-2026-11-22", "weekly-2026-W47 promotion source mismatch");
+  assert(weeklyW47.kind === "weekly" && weeklyW47.week === "2026-W47", "weekly-2026-W47 identity mismatch");
+  assert(weeklyW47.data.files.length > 0 && weeklyW47.data.totalBytes > 0, "weekly-2026-W47 has empty data");
+
+  assert(discovery.snapshots.length === DEFAULT_RETENTION.nightly + DEFAULT_RETENTION.weekly, `expected 11 retained snapshots, found ${discovery.snapshots.length}`);
+  note(
+    `retention verified: ${ids.nightly.length} nightly (${ids.nightly.join(", ")}) + ${ids.weekly.length} weekly (${ids.weekly.join(", ")}); pruned ${EXPECTED_PRUNED.join(", ")}; all 11 retained snapshots pass full manifest/data/config checksum verification`,
+  );
+  checkSummaries.push(`retention: 7 nightly + 4 weekly kept, 5 pruned, weekly-2026-W47 survives pruned source nightly; all retained snapshots checksum-valid`);
+  return { ids, totalBytes: discovery.snapshots.reduce((sum, snapshot) => sum + snapshot.manifest.data.totalBytes, 0) };
+}
+
+// ---------------------------------------------------------------------------
+// Restore phases
+// ---------------------------------------------------------------------------
+
+async function runRestoreSuccessPhase() {
+  const driftedEnv = Buffer.concat([
+    originalEnvContent,
+    Buffer.from(`# drifted configuration before restore ${suffix}\n`),
+  ]);
+  fs.writeFileSync(envFile, driftedEnv);
+  note("drifted the env file and removed all containers, networks, and the live data volume (compose down -v)");
+  compose(["down", "-v", "--remove-orphans", "--timeout", "30"], { timeoutMs: 120_000 });
+  await assertNoProjectResources("after wiping live data");
+  assert(fs.existsSync(backupDir), "backup directory disappeared when live data was wiped");
+
+  const result = runNodeScript("restore.mjs", ["--snapshot", RESTORE_SNAPSHOT_ID], {
+    TEAM_CHAT_HEALTH_TIMEOUT_SECONDS: "30",
+  });
+  assert(
+    result.status === 0,
+    `restore of ${RESTORE_SNAPSHOT_ID} failed (exit ${result.status}):\n${truncate(combinedOutput(result))}`,
+  );
+  assert(
+    combinedOutput(result).includes("Restore complete"),
+    `restore output is missing completion summary:\n${truncate(combinedOutput(result))}`,
+  );
+  assert(
+    combinedOutput(result).includes("owned by 65532:65532"),
+    `restore output does not confirm 65532:65532 ownership:\n${truncate(combinedOutput(result))}`,
+  );
+
+  assert(
+    fs.readFileSync(envFile).equals(originalEnvContent),
+    "restore did not restore the snapshot's env file contents",
+  );
+  const repoHashesAfter = repoConfigHashes();
+  for (const relative of REPO_CONFIG_PATHS) {
+    assert(
+      repoHashesAfter[relative] === repoHashesBefore[relative],
+      `restore changed repository deployment config ${relative}`,
+    );
+  }
+  note("restored deployment configuration matches the snapshot; drifted env file replaced; repository config unchanged");
+
+  const manifest = readSnapshotManifest("nightly", RESTORE_SNAPSHOT_ID);
+  const ownership = await verifyRestoredDataVolume("post-restore", manifest.image.app.id);
+  const boundary = await verifySeededStateThroughPublicBoundary("post-restore");
+  checkSummaries.push(
+    `restore after wiping live data: config restored, /data ${ownership.checked} entries owned 65532:65532, pinned image ${manifest.image.app.id}, health/sign-in/history/Reply/Attachment verified`,
+  );
+  return { boundary, manifest, ownership };
+}
+
+async function runRollbackFailurePhase(restored) {
+  const markerText = `post-restore live marker ${suffix}`;
+  const markerResponse = assertStatus(
+    await restored.boundary.client.post(`/api/conversations/${seeded.conversationId}/messages`, {
+      json: { body: markerText, clientMessageId: crypto.randomUUID() },
+    }),
+    201,
+    "send post-restore live marker Message",
+  );
+  const marker = markerResponse.json().message;
+  assert(marker?.id, "marker Message response is missing an id");
+  note(`created live marker Message ${marker.id} not present in the snapshot`);
+
+  const envWithCanary = Buffer.concat([
+    originalEnvContent,
+    Buffer.from(`# rollback canary before failed restore ${suffix}\n`),
+  ]);
+  fs.writeFileSync(envFile, envWithCanary);
+  const failingHealthUrl = `http://${LOCAL_HOST}/api/health-unavailable`;
+  const failure = runNodeScript("restore.mjs", ["--snapshot", RESTORE_SNAPSHOT_ID], {
+    TEAM_CHAT_HEALTH_URL: failingHealthUrl,
+    TEAM_CHAT_HEALTH_TIMEOUT_SECONDS: "3",
+  });
+  assert(
+    failure.status !== 0,
+    `restore with a failing health URL unexpectedly exited 0:\n${truncate(combinedOutput(failure))}`,
+  );
+  assert(
+    /rollback/i.test(combinedOutput(failure)),
+    `failed restore output does not report a rollback:\n${truncate(combinedOutput(failure))}`,
+  );
+  await waitForPublicHealth(30_000);
+  const container = workerdContainer();
+  assert(container !== null && container.state.running, "workerd is not running after restore rollback");
+  assert(
+    container.state.imageId === restored.manifest.image.app.id,
+    "workerd image changed after restore rollback",
+  );
+
+  assert(
+    fs.readFileSync(envFile).equals(envWithCanary),
+    "failed restore did not roll back the env file configuration",
+  );
+  const afterRollback = await verifySeededStateThroughPublicBoundary("post-rollback", {
+    extraMessageBodies: [markerText],
+  });
+  const markerStillPresent = afterRollback.timeline.messages.some((message) => message.id === marker.id && message.body === markerText);
+  assert(markerStillPresent, "rollback lost the pre-restore live marker Message");
+  await verifyRestoredDataVolume("post-rollback", restored.manifest.image.app.id);
+  note(
+    `failed restore exited ${failure.status}; rolled back data, configuration, and stack; health 200, pre-restore live Message ${marker.id} and Attachment still intact`,
+  );
+  checkSummaries.push(
+    "failed restore rollback: non-zero exit, pre-restore data (live marker Message + Attachment), env configuration, and prior stack restored",
+  );
+}
+
+async function runCorruptSnapshotPreflightPhase(restored) {
+  const source = snapshotDir("nightly", RESTORE_SNAPSHOT_ID);
+  const target = snapshotDir("nightly", CORRUPT_SNAPSHOT_ID);
+  assert(!fs.existsSync(target), `corrupt snapshot target already exists: ${target}`);
+  fs.cpSync(source, target, { recursive: true });
+  // Make the copy a valid-looking nightly for 2026-12-14 (Monday), then corrupt
+  // one data byte so only the checksum verification can catch it.
+  const manifestPath = path.join(target, MANIFEST_FILE_NAME);
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  manifest.id = CORRUPT_SNAPSHOT_ID;
+  manifest.backupDate = "2026-12-14";
+  manifest.weekday = 1;
+  manifest.week = "2026-W51";
+  manifest.createdAt = new Date().toISOString();
+  fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  const victimRelative = manifest.data.files.find((file) => file.path.startsWith("r2/"))?.path ?? manifest.data.files[0].path;
+  const victimPath = path.join(target, "data", ...victimRelative.split("/"));
+  const bytes = fs.readFileSync(victimPath);
+  bytes[0] = bytes[0] ^ 0xff;
+  fs.writeFileSync(victimPath, bytes);
+
+  try {
+    const failure = runNodeScript("restore.mjs", ["--snapshot", CORRUPT_SNAPSHOT_ID], {
+      TEAM_CHAT_HEALTH_TIMEOUT_SECONDS: "5",
+    });
+    assert(
+      failure.status !== 0,
+      `restore of corrupted snapshot unexpectedly exited 0:\n${truncate(combinedOutput(failure))}`,
+    );
+    assert(
+      /integrity verification|checksum mismatch/i.test(combinedOutput(failure)),
+      `corrupt snapshot rejection did not mention integrity/checksum:\n${truncate(combinedOutput(failure))}`,
+    );
+    assert(
+      /no live state was changed/i.test(combinedOutput(failure)),
+      `corrupt snapshot rejection should state that live state was untouched:\n${truncate(combinedOutput(failure))}`,
+    );
+    assertCleanBackupRoot("after corrupt snapshot rejection");
+    await verifySeededStateThroughPublicBoundary("post-corrupt-rejection");
+    await verifyRestoredDataVolume("post-corrupt-rejection", restored.manifest.image.app.id);
+    note(`corrupt snapshot ${CORRUPT_SNAPSHOT_ID} rejected before touching live state; prior live state and health intact`);
+    checkSummaries.push("corrupt snapshot preflight: rejected on checksum mismatch with no live-state changes");
+  } finally {
+    fs.rmSync(target, { recursive: true, force: true });
+  }
+}
+
+async function runImageMismatchPreflightPhase(restored) {
+  const source = snapshotDir("nightly", RESTORE_SNAPSHOT_ID);
+  const target = snapshotDir("nightly", IMAGE_MISMATCH_SNAPSHOT_ID);
+  assert(!fs.existsSync(target), `image-mismatch snapshot target already exists: ${target}`);
+  fs.cpSync(source, target, { recursive: true });
+  // Make the copy a valid-looking nightly for 2026-12-15 (Tuesday) but record
+  // a different pinned app image ID, so only the pinned-image preflight can
+  // reject it.
+  const manifestPath = path.join(target, MANIFEST_FILE_NAME);
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  manifest.id = IMAGE_MISMATCH_SNAPSHOT_ID;
+  manifest.backupDate = "2026-12-15";
+  manifest.weekday = 2;
+  manifest.week = "2026-W51";
+  manifest.createdAt = new Date().toISOString();
+  manifest.image.app.id = `sha256:${"0".repeat(64)}`;
+  fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+
+  try {
+    const failure = runNodeScript("restore.mjs", ["--snapshot", IMAGE_MISMATCH_SNAPSHOT_ID], {
+      TEAM_CHAT_HEALTH_TIMEOUT_SECONDS: "5",
+    });
+    assert(
+      failure.status !== 0,
+      `restore with a mismatched pinned image unexpectedly exited 0:\n${truncate(combinedOutput(failure))}`,
+    );
+    assert(
+      /does not match the snapshot's recorded pinned image/i.test(combinedOutput(failure)),
+      `pinned-image rejection message is missing:\n${truncate(combinedOutput(failure))}`,
+    );
+    assert(
+      /Restore requires the same pinned version/i.test(combinedOutput(failure)),
+      `pinned-image rejection should require the same pinned version:\n${truncate(combinedOutput(failure))}`,
+    );
+    assertCleanBackupRoot("after image-mismatch rejection");
+    await verifySeededStateThroughPublicBoundary("post-image-mismatch-rejection");
+    await verifyRestoredDataVolume("post-image-mismatch-rejection", restored.manifest.image.app.id);
+    note(
+      `snapshot ${IMAGE_MISMATCH_SNAPSHOT_ID} with a different recorded pinned image ID rejected before touching live state`,
+    );
+    checkSummaries.push("pinned image mismatch preflight: rejected before stopping workerd; live state unchanged");
+  } finally {
+    fs.rmSync(target, { recursive: true, force: true });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Failure capture and cleanup
+// ---------------------------------------------------------------------------
+
+function captureFailureLogs() {
+  try {
+    const container = workerdContainer();
+    if (container !== null) {
+      process.stderr.write(`\n--- workerd logs (tail) ---\n${truncate(ops.containerLogTail(container.id, { tail: 40, maxLength: 6_000 }), 6_000)}\n`);
+    }
+  } catch {
+    // Container may not exist.
+  }
+  try {
+    const logs = compose(["logs", "--no-color", "--tail", "30"], { allowFailure: true, timeoutMs: 30_000 });
+    const text = `${logs.stdout}\n${logs.stderr}`.trim();
+    if (text !== "") {
+      process.stderr.write(`\n--- compose logs (tail) ---\n${truncate(text)}\n`);
+    }
+  } catch {
+    // Logs are best-effort diagnostics.
+  }
+}
+
+function forceRemoveProjectResources() {
+  const containers = ops.listComposeContainers(projectName);
+  if (containers.length > 0) {
+    runDocker(["rm", "-f", ...containers], { allowFailure: true });
+  }
+  const volumeIds = runDocker(
+    ["volume", "ls", "-q", "--filter", `label=com.docker.compose.project=${projectName}`],
+    { allowFailure: true },
+  ).stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+  if (volumeIds.length > 0) {
+    runDocker(["volume", "rm", "-f", ...volumeIds], { allowFailure: true });
+  }
+  const networkIds = runDocker(
+    ["network", "ls", "-q", "--filter", `label=com.docker.compose.project=${projectName}`],
+    { allowFailure: true },
+  ).stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+  if (networkIds.length > 0) {
+    runDocker(["network", "rm", ...networkIds], { allowFailure: true });
+  }
+}
+
+async function cleanup() {
+  if (KEEP) {
+    process.stdout.write(`\nBACKUP_TEST_KEEP=1: leaving project ${projectName} running.\n`);
+    process.stdout.write(`  env file: ${envFile}\n`);
+    process.stdout.write(`  backup dir: ${backupDir}\n`);
+    process.stdout.write(
+      `  Tear down with: TEAM_CHAT_ENV_FILE=${envFile} TEAM_CHAT_HTTP_BIND=${LOCAL_HOST} TEAM_CHAT_HTTPS_BIND=${LOCAL_HOST} docker compose -p ${projectName} -f ${COMPOSE_FILE} down -v\n`,
+    );
+    return;
+  }
+  try {
+    compose(["down", "-v", "--remove-orphans", "--timeout", "30"], { allowFailure: true, timeoutMs: 120_000 });
+  } catch (error) {
+    process.stderr.write(`Warning: compose down during cleanup failed: ${ops.formatError(error)}\n`);
+  }
+  let leftover = "";
+  try {
+    await assertNoProjectResources("cleanup");
+  } catch (error) {
+    forceRemoveProjectResources();
+    try {
+      await assertNoProjectResources("cleanup after force removal");
+    } catch (errorAfter) {
+      leftover = ops.formatError(errorAfter);
+    }
+  }
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  if (leftover !== "") {
+    throw new Error(`Test cleanup left Compose resources behind: ${leftover}`);
+  }
+  if (fs.existsSync(tmpDir)) {
+    throw new Error(`Test cleanup could not remove temporary directory ${tmpDir}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Main
+// ---------------------------------------------------------------------------
+
+async function run() {
+  step("Preparing isolated test project and configuration");
+  originalEnvContent = Buffer.from(
+    [
+      `APP_URL=http://${LOCAL_HOST}`,
+      `TEAM_CHAT_DOMAIN=http://${LOCAL_HOST}`,
+      "TEAM_CHAT_ACME_EMAIL=ops@localhost.test",
+      "ENVIRONMENT=production",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  fs.writeFileSync(envFile, originalEnvContent, { mode: 0o644 });
+  repoHashesBefore = repoConfigHashes();
+  await assertLoopbackPortsFree();
+  ops.assertDockerAvailable();
+  note(`Compose project: ${projectName}`);
+  note(`Backup destination: ${backupDir}`);
+  note(`Env file: ${envFile}`);
+
+  step("Building pinned production image and starting the production stack");
+  if (SKIP_BUILD) {
+    assert(ops.imageInfo(IMAGE) !== null, `BACKUP_TEST_SKIP_BUILD=1 but ${IMAGE} does not exist locally`);
+    note(`reusing existing ${IMAGE} (BACKUP_TEST_SKIP_BUILD=1)`);
+  } else {
+    note(`building ${IMAGE} from docker/production.Dockerfile (use BACKUP_TEST_SKIP_BUILD=1 to reuse)`);
+    const build = runDocker(["build", "-f", "docker/production.Dockerfile", "-t", IMAGE, "."], {
+      timeoutMs: 900_000,
+      allowFailure: true,
+    });
+    assert(
+      build.status === 0,
+      `production image build failed:\n${truncate(`${build.stdout}\n${build.stderr}`)}`,
+    );
+  }
+  const image = ops.imageInfo(IMAGE);
+  assert(image !== null && image.id !== null, `production image ${IMAGE} not found locally`);
+  assert(
+    image.labels?.["org.team-chat.workerd-version"] === "1.20261214.1",
+    `production image workerd label is ${JSON.stringify(image.labels?.["org.team-chat.workerd-version"])}; expected 1.20261214.1`,
+  );
+  note(`pinned image ${IMAGE} = ${image.id} (workerd 1.20261214.1)`);
+  assert(ops.imageInfo(WORKERD_IMAGE) !== null, `pinned base image ${WORKERD_IMAGE} is not present locally`);
+  assert(ops.imageInfo(CADDY_IMAGE) !== null, `pinned image ${CADDY_IMAGE} is not present locally`);
+
+  const up = compose(["up", "-d", "--no-build"], { allowFailure: true, timeoutMs: 180_000 });
+  assert(up.status === 0, `docker compose up failed:\n${truncate(`${up.stdout}\n${up.stderr}`)}`);
+  await waitForPublicHealth(30_000);
+  const initialContainer = workerdContainer();
+  assert(initialContainer !== null && initialContainer.state.running, "workerd is not running after stack start");
+  assert(initialContainer.state.imageId === image.id, "running workerd container does not use the built image");
+  note(`production stack healthy through Caddy at http://${LOCAL_HOST}/api/health`);
+
+  step("Seeding Workspace, Messages, Thread Reply, and Attachment through the public boundary");
+  seeded = await seedState();
+
+  step("Running injected-date backups: 7 nightly / 4 weekly retention + copy-failure injection");
+  const retention = await runRetentionPhase();
+
+  step("Wiping live data and restoring from the latest nightly snapshot");
+  const restored = await runRestoreSuccessPhase();
+
+  step("Verifying failed restore rolls back data, configuration, and stack");
+  await runRollbackFailurePhase(restored);
+
+  step("Verifying corrupt snapshot is rejected before touching live state");
+  await runCorruptSnapshotPreflightPhase(restored);
+
+  step("Verifying pinned image mismatch is rejected before touching live state");
+  await runImageMismatchPreflightPhase(restored);
+
+  step("Operational backup/restore test passed");
+  note(`retained snapshot data total: ${retention.totalBytes} bytes across ${EXPECTED_KEPT_NIGHTLY.length + EXPECTED_KEPT_WEEKLY.length} snapshots`);
+  for (const summary of checkSummaries) {
+    note(`✓ ${summary}`);
+  }
+}
+
+let exitCode = 0;
+const startedAt = Date.now();
+try {
+  await run();
+  process.stdout.write(`\nPASS: operational backup/restore test completed in ${((Date.now() - startedAt) / 1000).toFixed(1)}s\n`);
+} catch (error) {
+  exitCode = 1;
+  process.stderr.write(`\nFAIL during "${currentStep}": ${ops.formatError(error)}\n`);
+  if (process.env.BACKUP_TEST_DEBUG === "1" && error instanceof Error && error.stack) {
+    process.stderr.write(`${error.stack}\n`);
+  }
+  captureFailureLogs();
+} finally {
+  try {
+    await cleanup();
+  } catch (cleanupError) {
+    exitCode = 1;
+    process.stderr.write(`FAIL: cleanup failed: ${ops.formatError(cleanupError)}\n`);
+  }
+}
+process.exitCode = exitCode;
