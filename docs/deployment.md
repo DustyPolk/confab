@@ -1267,6 +1267,12 @@ failure. On any failure:
 - If the nightly committed and a later weekly promotion or prune failed, the new nightly remains
   complete and the error is reported; the next successful run retries promotion/pruning.
 
+If the backup process or host is killed abruptly (`SIGKILL`, power loss) while `workerd` is
+stopped, the script cannot run its cleanup/restart path: `workerd` may remain stopped, and a stale
+`.backup.lock` and `.staging-*` directory may remain. Start the stack (`docker compose up -d`),
+confirm `/api/health`, remove the stale lock once you have confirmed no backup is running, and
+rerun; stale staging is cleaned automatically. Prior snapshots are still intact.
+
 ### Offsite copies (optional)
 
 V1 has no built-in remote backup service, credentials, or network dependency. To protect against
@@ -1772,6 +1778,7 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 | Caddy/browser warns about the certificate locally | Caddy's internal CA root is not trusted on the client. Extract `root.crt` from `caddy-data` or use the `--cacert`/`SSL_CERT_FILE` mechanism. |
 | State looks reset | Ensure the `data` volume is still mounted at `/data` and the Worker name/config is unchanged; `docker compose down -v` deletes the volume. |
 | Backup exits with “Another backup or restore operation appears to be running” | The exclusive `.backup.lock` in `TEAM_CHAT_BACKUP_DIR` is held by a running backup/restore or was left by a crash. Wait for the running operation; if you have confirmed no operation is active, remove the stale lock file and rerun. |
+| Backup host crashed or was killed while `workerd` was stopped | Start the stack (`docker compose up -d`), confirm `/api/health`, remove the stale `.backup.lock` after confirming no backup is running, and rerun. Stale `.staging-*` artifacts are cleaned on the next run; prior snapshots remain intact. |
 | Backup says workerd is not running and its previous exit code was non-zero | The service is already stopped from an unclean shutdown (for example SIGKILL), so the data directory cannot be assumed quiescent. Start the stack, confirm health, and rerun the backup so it can stop workerd gracefully; prior snapshots are untouched. |
 | Backup fails with “Backup destination … is inside the live data volume” | `TEAM_CHAT_BACKUP_DIR` is inside (or contains) the `/data` volume mount. Point it at a separate host path such as `/var/backups/team-chat`; the backup refuses before stopping workerd. |
 | Backup fails with “workerd did not stop gracefully” or SQLite WAL/SHM remaining | The container exited non-zero or did not checkpoint cleanly (for example a SIGKILL after the 30s grace period). The backup stops before committing; prior snapshots are untouched and workerd was restarted. Check `docker compose logs workerd`, then rerun. |
