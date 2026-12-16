@@ -1,0 +1,1254 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  acceptPasswordReset,
+  completeFirstRunSetup,
+  connectRealtime,
+  connectWebSocket,
+  createChannel,
+  createPasswordReset,
+  joinViaInvite,
+  pollUntil,
+  postMessage,
+  realtimeEvents,
+  realtimeEventsOfType,
+  sendDirectMessage,
+  sendMessage,
+  startApp,
+  uniqueClientMessageId,
+  waitForRealtimeEvent,
+  waitForSessionRevoked,
+  WebSocketUpgradeError,
+  type AppWebSocket,
+  type HttpClient,
+  type RunningApp,
+} from "../harness";
+import type {
+  ApiErrorBody,
+  ConversationListBody,
+  ConversationSummaryBody,
+  MessageBody,
+  SessionBody,
+} from "./api-types";
+
+const ADMIN_INPUT = {
+  workspaceName: "Realtime Workspace",
+  email: "admin-realtime@example.test",
+  handle: "admin-realtime",
+  displayName: "Admin Realtime",
+  password: "correct-horse-battery",
+} as const;
+
+async function withApp<T>(fn: (app: RunningApp) => Promise<T>): Promise<T> {
+  const app = await startApp();
+  try {
+    return await fn(app);
+  } finally {
+    await app.stop();
+  }
+}
+
+interface AdminSession {
+  client: HttpClient;
+  session: SessionBody;
+}
+
+async function setupAdmin(app: RunningApp): Promise<AdminSession> {
+  const setup = await completeFirstRunSetup(app, ADMIN_INPUT);
+  expect(setup.response.status).toBe(201);
+  return { client: setup.client, session: setup.response.json<SessionBody>() };
+}
+
+async function rejection(promise: Promise<unknown>): Promise<WebSocketUpgradeError> {
+  const caught = await promise.then(
+    () => null,
+    (error: unknown) => error,
+  );
+  expect(caught).toBeInstanceOf(WebSocketUpgradeError);
+  return caught as WebSocketUpgradeError;
+}
+
+async function closeAll(sockets: readonly AppWebSocket[]): Promise<void> {
+  await Promise.all(sockets.map((socket) => socket.close()));
+}
+
+async function readConversationEntry(
+  client: HttpClient,
+  conversationId: string,
+): Promise<ConversationSummaryBody> {
+  const response = await client.get("/api/conversations");
+  expect(response.status).toBe(200);
+  const entry = response.json<ConversationListBody>().conversations.find(
+    (candidate) => candidate.id === conversationId,
+  );
+  if (entry === undefined) {
+    throw new Error(`Conversation ${conversationId} was not in the sidebar response.`);
+  }
+  return entry;
+}
+
+function expectErrorBody(error: WebSocketUpgradeError, status: number, code: string): void {
+  expect(error.status).toBe(status);
+  expect(error.headers.get("content-type")).toContain("application/json");
+  expect(error.headers.get("cache-control")).toBe("no-store");
+  const body = JSON.parse(error.body) as ApiErrorBody;
+  expect(body.error.code).toBe(code);
+}
+
+describe("realtime WebSocket authentication and Origin checks", () => {
+  it("rejects missing and invalid session cookies before upgrading", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const missing = await rejection(connectWebSocket(app.baseUrl, "/ws"));
+      expectErrorBody(missing, 401, "unauthenticated");
+
+      const invalid = await rejection(
+        connectWebSocket(app.baseUrl, "/ws", {
+          headers: { cookie: "team_chat_session=sess_not-a-real-session" },
+        }),
+      );
+      expectErrorBody(invalid, 401, "unauthenticated");
+
+      // A rejected upgrade never disturbs the running app or the admin session.
+      expect((await admin.client.get("/api/auth/me")).status).toBe(200);
+    });
+  });
+
+  it("rejects disallowed or missing Origins before upgrading", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const crossOrigin = await rejection(
+        connectWebSocket(app.baseUrl, "/ws", {
+          jar: admin.client.jar,
+          origin: "https://evil.example",
+        }),
+      );
+      expectErrorBody(crossOrigin, 403, "origin_not_allowed");
+
+      const opaqueOrigin = await rejection(
+        connectWebSocket(app.baseUrl, "/ws", {
+          jar: admin.client.jar,
+          origin: "null",
+        }),
+      );
+      expectErrorBody(opaqueOrigin, 403, "origin_not_allowed");
+
+      const noOrigin = await rejection(
+        connectWebSocket(app.baseUrl, "/ws", {
+          jar: admin.client.jar,
+          origin: null,
+        }),
+      );
+      expectErrorBody(noOrigin, 403, "origin_not_allowed");
+
+      // The same session still works for HTTP after the rejected upgrades.
+      expect((await admin.client.get("/api/auth/me")).status).toBe(200);
+    });
+  });
+
+  it("accepts an authenticated same-origin upgrade and closes cleanly", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const socket = await connectWebSocket(app.baseUrl, "/ws", { jar: admin.client.jar });
+      expect(socket.messages).toEqual([]);
+
+      await socket.close();
+      expect(socket.closeCode).toBe(1000);
+    });
+  });
+
+  it("closes every socket for revoked sessions and deactivated Members, while retaining the current password-change session", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-revoke@example.test",
+        handle: "bob-revoke",
+        displayName: "Bob Revoke",
+      });
+      const carol = await joinViaInvite(app, admin.client, {
+        email: "carol-revoke@example.test",
+        handle: "carol-revoke",
+        displayName: "Carol Revoke",
+      });
+      const dave = await joinViaInvite(app, admin.client, {
+        email: "dave-revoke@example.test",
+        handle: "dave-revoke",
+        displayName: "Dave Revoke",
+      });
+      const erin = await joinViaInvite(app, admin.client, {
+        email: "erin-revoke@example.test",
+        handle: "erin-revoke",
+        displayName: "Erin Revoke",
+      });
+      const frank = await joinViaInvite(app, admin.client, {
+        email: "frank-revoke@example.test",
+        handle: "frank-revoke",
+        displayName: "Frank Revoke",
+      });
+      const grace = await joinViaInvite(app, admin.client, {
+        email: "grace-revoke@example.test",
+        handle: "grace-revoke",
+        displayName: "Grace Revoke",
+      });
+      const daveId = dave.response.json<SessionBody>().user.id;
+      const erinId = erin.response.json<SessionBody>().user.id;
+
+      // Carol has a second device signed in with a different session.
+      const carolOther = app.client();
+      expect(
+        (
+          await carolOther.post("/api/auth/login", {
+            json: { email: carol.email, password: carol.password },
+          })
+        ).status,
+      ).toBe(200);
+
+      const bobToken = bob.client.jar.get("team_chat_session");
+      const carolOtherToken = carolOther.jar.get("team_chat_session");
+      const daveToken = dave.client.jar.get("team_chat_session");
+      const erinToken = erin.client.jar.get("team_chat_session");
+      const frankOldToken = frank.client.jar.get("team_chat_session");
+      for (const token of [bobToken, carolOtherToken, daveToken, erinToken, frankOldToken]) {
+        expect(typeof token).toBe("string");
+      }
+
+      const bobTabA = await connectRealtime(app, bob.client);
+      const bobTabB = await connectRealtime(app, bob.client);
+      const carolCurrentSocket = await connectRealtime(app, carol.client);
+      const carolOtherSocket = await connectRealtime(app, carolOther);
+      const daveSocket = await connectRealtime(app, dave.client);
+      const erinSocket = await connectRealtime(app, erin.client);
+      const frankOldSocket = await connectWebSocket(app.baseUrl, "/ws", {
+        headers: { cookie: `team_chat_session=${frankOldToken}` },
+      });
+      const graceSocket = await connectRealtime(app, grace.client);
+      const revokedSockets = [
+        bobTabA,
+        bobTabB,
+        carolOtherSocket,
+        daveSocket,
+        erinSocket,
+        frankOldSocket,
+      ];
+      const retainedSockets = [carolCurrentSocket, graceSocket];
+
+      // 1. Logout revokes the current session on every tab.
+      expect((await bob.client.post("/api/auth/logout")).status).toBe(200);
+      // 2. Password change revokes other sessions but retains the changing session.
+      const newCarolPassword = "carol-new-password-123";
+      expect(
+        (
+          await carol.client.post("/api/auth/me/password", {
+            json: { currentPassword: carol.password, newPassword: newCarolPassword },
+          })
+        ).status,
+      ).toBe(200);
+      // 3. Password reset revokes every session for the Member.
+      const reset = await createPasswordReset(admin.client, daveId);
+      const newDavePassword = "dave-new-password-123";
+      expect((await acceptPasswordReset(app.client(), reset.token, newDavePassword)).status).toBe(200);
+      // 4. Deactivation revokes every session and blocks the Membership.
+      expect(
+        (
+          await admin.client.patch(`/api/admin/members/${erinId}`, {
+            json: { status: "deactivated" },
+          })
+        ).status,
+      ).toBe(200);
+      // 5. Signing in while presenting an existing session rotates that session out.
+      expect(
+        (
+          await frank.client.post("/api/auth/login", {
+            json: { email: frank.email, password: frank.password },
+          })
+        ).status,
+      ).toBe(200);
+      const frankNewToken = frank.client.jar.get("team_chat_session");
+      expect(frankNewToken).toBeTruthy();
+      expect(frankNewToken).not.toBe(frankOldToken);
+
+      // Every revoked socket receives a prompt best-effort notice containing no secrets.
+      const expectationList: Array<{
+        socket: AppWebSocket;
+        reason: "session_revoked" | "membership_deactivated";
+      }> = [
+        { socket: bobTabA, reason: "session_revoked" },
+        { socket: bobTabB, reason: "session_revoked" },
+        { socket: carolOtherSocket, reason: "session_revoked" },
+        { socket: daveSocket, reason: "session_revoked" },
+        { socket: erinSocket, reason: "membership_deactivated" },
+        { socket: frankOldSocket, reason: "session_revoked" },
+      ];
+      for (const { socket, reason } of expectationList) {
+        const notice = await waitForSessionRevoked(socket, reason);
+        expect(notice).toEqual({ type: "session.revoked", payload: { reason } });
+        expect(JSON.stringify(notice)).not.toContain("@example.test");
+      }
+      expect(realtimeEventsOfType(carolCurrentSocket, "session.revoked")).toEqual([]);
+      expect(realtimeEventsOfType(graceSocket, "session.revoked")).toEqual([]);
+
+      // Retained sessions keep receiving events; revoked sockets receive nothing further.
+      const fence = await sendMessage(admin.client, admin.session.generalChannel.id, {
+        body: "Fence after revocations",
+      });
+      for (const socket of retainedSockets) {
+        await waitForRealtimeEvent(
+          socket,
+          "message.created",
+          (event) => event.payload.message.id === fence.message.id,
+        );
+      }
+      for (const socket of revokedSockets) {
+        expect(
+          realtimeEventsOfType(socket, "message.created").filter(
+            (event) => event.payload.message.id === fence.message.id,
+          ),
+        ).toEqual([]);
+      }
+
+      // Revoked cookies can never upgrade again; retained and rotated-in sessions can.
+      for (const token of [bobToken, carolOtherToken, daveToken, erinToken, frankOldToken]) {
+        const reconnect = await rejection(
+          connectWebSocket(app.baseUrl, "/ws", {
+            headers: { cookie: `team_chat_session=${token}` },
+          }),
+        );
+        expectErrorBody(reconnect, 401, "unauthenticated");
+      }
+      expect((await carol.client.get("/api/auth/me")).status).toBe(200);
+      expect((await grace.client.get("/api/auth/me")).status).toBe(200);
+      expect((await frank.client.get("/api/auth/me")).status).toBe(200);
+      const frankNewSocket = await connectRealtime(app, frank.client);
+      await closeAll([frankNewSocket]);
+
+      // Deactivated Members cannot sign in; changed/reset passwords do not revive old sessions.
+      expect(
+        (
+          await app.client().post("/api/auth/login", {
+            json: { email: erin.email, password: erin.password },
+          })
+        ).status,
+      ).toBe(401);
+      expect(
+        (
+          await app.client().post("/api/auth/login", {
+            json: { email: dave.email, password: dave.password },
+          })
+        ).status,
+      ).toBe(401);
+      const daveNewClient = app.client();
+      expect(
+        (
+          await daveNewClient.post("/api/auth/login", {
+            json: { email: dave.email, password: newDavePassword },
+          })
+        ).status,
+      ).toBe(200);
+      const daveNewSocket = await connectRealtime(app, daveNewClient);
+      expect(
+        (
+          await app.client().post("/api/auth/login", {
+            json: { email: carol.email, password: carol.password },
+          })
+        ).status,
+      ).toBe(401);
+      expect(
+        (
+          await app.client().post("/api/auth/login", {
+            json: { email: carol.email, password: newCarolPassword },
+          })
+        ).status,
+      ).toBe(200);
+      await closeAll([daveNewSocket]);
+
+      // Reactivating a Member allows a fresh sign-in and a fresh realtime connection.
+      expect(
+        (
+          await admin.client.patch(`/api/admin/members/${erinId}`, {
+            json: { status: "active" },
+          })
+        ).status,
+      ).toBe(200);
+      const erinNewClient = app.client();
+      expect(
+        (
+          await erinNewClient.post("/api/auth/login", {
+            json: { email: erin.email, password: erin.password },
+          })
+        ).status,
+      ).toBe(200);
+      const erinNewSocket = await connectRealtime(app, erinNewClient);
+      await closeAll([erinNewSocket]);
+
+      // The server closes every revoked socket with the matching application code and reason.
+      const closed = await Promise.all(revokedSockets.map((socket) => socket.closed));
+      expect(closed.map((entry) => [entry.code, entry.reason])).toEqual([
+        [4001, "session_revoked"],
+        [4001, "session_revoked"],
+        [4001, "session_revoked"],
+        [4001, "session_revoked"],
+        [4002, "membership_deactivated"],
+        [4001, "session_revoked"],
+      ]);
+      await closeAll(retainedSockets);
+    });
+  });
+});
+
+describe("realtime delivery semantics", () => {
+  it("has no event replay log: a reconnected socket only sees new events, and HTTP re-fetch returns history", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-no-replay@example.test",
+        handle: "bob-no-replay",
+        displayName: "Bob No Replay",
+      });
+      const room = await createChannel(admin.client, { slug: "realtime-no-replay", visibility: "public" });
+      expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+
+      const firstSocket = await connectRealtime(app, bob.client);
+      const old = await sendMessage(admin.client, room.channel.id, { body: "Before reconnect" });
+      await waitForRealtimeEvent(
+        firstSocket,
+        "message.created",
+        (event) => event.payload.message.id === old.message.id,
+      );
+      await firstSocket.close();
+
+      const secondSocket = await connectRealtime(app, bob.client);
+      try {
+        // Nothing is replayed on connect: the first frame is the next committed Message.
+        const fresh = await sendMessage(admin.client, room.channel.id, { body: "After reconnect" });
+        const event = await waitForRealtimeEvent(secondSocket, "message.created");
+        expect(event.payload.message.id).toBe(fresh.message.id);
+        expect(
+          realtimeEventsOfType(secondSocket, "message.created").map(
+            (candidate) => candidate.payload.message.id,
+          ),
+        ).toEqual([fresh.message.id]);
+
+        // Re-fetching history over HTTP recovers both Messages, which is how clients resync.
+        const history = await bob.client.get(`/api/conversations/${room.channel.id}/messages`);
+        expect(history.status).toBe(200);
+        expect(
+          history.json<{ messages: MessageBody[] }>().messages.map((message) => message.id),
+        ).toEqual([fresh.message.id, old.message.id]);
+      } finally {
+        await secondSocket.close();
+      }
+    });
+  });
+
+  it("logs WebSocket upgrades and requests without Message bodies, emails, or session tokens", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const room = await createChannel(admin.client, { slug: "realtime-logging", visibility: "public" });
+      const bodyCanary = "REALTIME_LOG_BODY_CANARY_7f3a";
+      const token = admin.client.jar.get("team_chat_session");
+      expect(token).toBeTruthy();
+      const socket = await connectRealtime(app, admin.client);
+      const sent = await sendMessage(admin.client, room.channel.id, { body: bodyCanary });
+      await waitForRealtimeEvent(
+        socket,
+        "message.created",
+        (event) => event.payload.message.id === sent.message.id,
+      );
+      await socket.close();
+      // With no sockets left, logout revokes the session without a revocation close.
+      expect((await admin.client.post("/api/auth/logout")).status).toBe(200);
+
+      await pollUntil(() => app.logs.stdout.text.includes('"path":"/ws"'), {
+        description: "the /ws request log lines on stdout",
+      });
+      const combined = app.logs.combined.text;
+      expect(combined).toContain('"path":"/ws"');
+      expect(combined).toContain('"status":101');
+      expect(combined).not.toContain(bodyCanary);
+      expect(combined).not.toContain(ADMIN_INPUT.email);
+      expect(combined).not.toContain(token as string);
+      expect(combined).not.toContain("session_revoked");
+
+      // Application logs on stdout remain JSON lines with safe metadata only.
+      const appLines = app.logs.stdout.text.split(/\r?\n/).filter((line) => line.trim().length > 0);
+      for (const line of appLines) {
+        const parsed = JSON.parse(line) as { event?: unknown; ts?: unknown; level?: unknown };
+        expect(typeof parsed.event).toBe("string");
+        expect(typeof parsed.ts).toBe("string");
+        expect(["info", "warn", "error"]).toContain(parsed.level);
+      }
+    });
+  });
+});
+
+describe("message.created fanout", () => {
+  it("delivers Channel Message events only to current Channel members, including the sender's other tabs", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-channel@example.test",
+        handle: "bob-channel",
+        displayName: "Bob Channel",
+      });
+      const carol = await joinViaInvite(app, admin.client, {
+        email: "carol-channel@example.test",
+        handle: "carol-channel",
+        displayName: "Carol Channel",
+      });
+      const dave = await joinViaInvite(app, admin.client, {
+        email: "dave-channel@example.test",
+        handle: "dave-channel",
+        displayName: "Dave Channel",
+      });
+      const daveId = dave.response.json<SessionBody>().user.id;
+      const promote = await admin.client.patch(`/api/admin/members/${daveId}`, {
+        json: { role: "admin" },
+      });
+      expect(promote.status).toBe(200);
+
+      const room = await createChannel(admin.client, { slug: "realtime-room", visibility: "public" });
+      expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+
+      const adminTabA = await connectRealtime(app, admin.client);
+      const adminTabB = await connectRealtime(app, admin.client);
+      const bobSocket = await connectRealtime(app, bob.client);
+      const carolSocket = await connectRealtime(app, carol.client);
+      const daveSocket = await connectRealtime(app, dave.client);
+      const sockets = [adminTabA, adminTabB, bobSocket, carolSocket, daveSocket];
+      try {
+        const clientMessageId = uniqueClientMessageId();
+        const sent = await sendMessage(admin.client, room.channel.id, {
+          body: "Hello live Channel",
+          clientMessageId,
+        });
+
+        for (const socket of [adminTabA, adminTabB, bobSocket]) {
+          const event = await waitForRealtimeEvent(socket, "message.created");
+          expect(event).toEqual({
+            type: "message.created",
+            payload: {
+              conversationId: room.channel.id,
+              sequence: sent.message.sequence,
+              clientMessageId,
+              rootMessageId: null,
+              message: sent.message,
+            },
+          });
+          expect(Object.keys(event).sort()).toEqual(["payload", "type"]);
+          expect(Object.keys(event.payload).sort()).toEqual([
+            "clientMessageId",
+            "conversationId",
+            "message",
+            "rootMessageId",
+            "sequence",
+          ]);
+        }
+
+        // #general is visible to every active Member, so a Message there proves
+        // the non-members' sockets are live and that the Channel event was not sent.
+        const fence = await sendMessage(admin.client, admin.session.generalChannel.id, {
+          body: "Fence in general",
+        });
+        for (const socket of [carolSocket, daveSocket]) {
+          const event = await waitForRealtimeEvent(socket, "message.created");
+          expect(event.payload.conversationId).toBe(admin.session.generalChannel.id);
+          expect(event.payload.message.id).toBe(fence.message.id);
+          const events = realtimeEventsOfType(socket, "message.created");
+          expect(
+            events.filter((candidate) => candidate.payload.conversationId === room.channel.id),
+          ).toEqual([]);
+          expect(JSON.stringify(events)).not.toContain("@example.test");
+        }
+
+        // Members receive both events in commit order; no Message bodies appear in error/log paths.
+        for (const socket of [adminTabA, adminTabB, bobSocket]) {
+          await waitForRealtimeEvent(
+            socket,
+            "message.created",
+            (event) => event.payload.message.id === fence.message.id,
+          );
+          expect(
+            realtimeEventsOfType(socket, "message.created").map(
+              (event) => event.payload.conversationId,
+            ),
+          ).toEqual([room.channel.id, admin.session.generalChannel.id]);
+        }
+      } finally {
+        await closeAll(sockets);
+      }
+    });
+  });
+
+  it("delivers DM Message events to both participants and never to non-participants, including Admins", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-dm-rt@example.test",
+        handle: "bob-dm-rt",
+        displayName: "Bob DM",
+      });
+      const carol = await joinViaInvite(app, admin.client, {
+        email: "carol-dm-rt@example.test",
+        handle: "carol-dm-rt",
+        displayName: "Carol DM",
+      });
+      const bobId = bob.response.json<SessionBody>().user.id;
+      const carolId = carol.response.json<SessionBody>().user.id;
+      expect(
+        (
+          await admin.client.patch(`/api/admin/members/${carolId}`, {
+            json: { role: "admin" },
+          })
+        ).status,
+      ).toBe(200);
+
+      const adminSocket = await connectRealtime(app, admin.client);
+      const bobSocket = await connectRealtime(app, bob.client);
+      const carolSocket = await connectRealtime(app, carol.client);
+      const sockets = [adminSocket, bobSocket, carolSocket];
+      try {
+        const firstClientMessageId = uniqueClientMessageId();
+        const first = await sendDirectMessage(admin.client, bobId, {
+          body: "First DM live",
+          clientMessageId: firstClientMessageId,
+        });
+
+        for (const socket of [adminSocket, bobSocket]) {
+          const event = await waitForRealtimeEvent(
+            socket,
+            "message.created",
+            (candidate) => candidate.payload.clientMessageId === firstClientMessageId,
+          );
+          expect(event.payload).toEqual({
+            conversationId: first.conversation.id,
+            sequence: first.message.sequence,
+            clientMessageId: firstClientMessageId,
+            rootMessageId: null,
+            message: first.message,
+          });
+        }
+
+        // A Message through the Conversation route reaches both participants too.
+        const second = await sendMessage(bob.client, first.conversation.id, {
+          body: "Second DM live",
+        });
+        for (const socket of [adminSocket, bobSocket]) {
+          const event = await waitForRealtimeEvent(
+            socket,
+            "message.created",
+            (candidate) => candidate.payload.message.id === second.message.id,
+          );
+          expect(event.payload.conversationId).toBe(first.conversation.id);
+          expect(event.payload.sequence).toBe(2);
+        }
+
+        // Fence in #general for the non-participant Admin: never receives DM events.
+        const fence = await sendMessage(admin.client, admin.session.generalChannel.id, {
+          body: "Fence after DM",
+        });
+        const carolFence = await waitForRealtimeEvent(carolSocket, "message.created");
+        expect(carolFence.payload.message.id).toBe(fence.message.id);
+        const carolEvents = realtimeEventsOfType(carolSocket, "message.created");
+        expect(
+          carolEvents.filter((event) => event.payload.conversationId === first.conversation.id),
+        ).toEqual([]);
+        expect(JSON.stringify(carolEvents)).not.toContain("First DM live");
+        expect((await carol.client.get(`/api/conversations/${first.conversation.id}/messages`)).status).toBe(404);
+      } finally {
+        await closeAll(sockets);
+      }
+    });
+  });
+
+  it("stops Channel Message events after a Member is removed mid-session", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-removed@example.test",
+        handle: "bob-removed",
+        displayName: "Bob Removed",
+      });
+      const bobId = bob.response.json<SessionBody>().user.id;
+      const room = await createChannel(admin.client, { slug: "realtime-remove", visibility: "public" });
+      expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+
+      const adminSocket = await connectRealtime(app, admin.client);
+      const bobSocket = await connectRealtime(app, bob.client);
+      const sockets = [adminSocket, bobSocket];
+      try {
+        const first = await sendMessage(admin.client, room.channel.id, { body: "Before removal" });
+        await waitForRealtimeEvent(
+          bobSocket,
+          "message.created",
+          (event) => event.payload.message.id === first.message.id,
+        );
+
+        expect((await admin.client.delete(`/api/channels/${room.channel.id}/members/${bobId}`)).status).toBe(200);
+        const removal = await waitForRealtimeEvent(
+          bobSocket,
+          "conversation.updated",
+          (event) => event.payload.conversationId === room.channel.id && event.payload.removed,
+        );
+        expect(removal.payload).toEqual({
+          conversationId: room.channel.id,
+          conversation: null,
+          removed: true,
+        });
+        const second = await sendMessage(admin.client, room.channel.id, { body: "After removal" });
+        await waitForRealtimeEvent(
+          adminSocket,
+          "message.created",
+          (event) => event.payload.message.id === second.message.id,
+        );
+
+        // Bob still belongs to #general, so a fence there proves his socket is
+        // live and that the removed Channel's second event never arrived.
+        const fence = await sendMessage(admin.client, admin.session.generalChannel.id, {
+          body: "Fence after removal",
+        });
+        const bobFence = await waitForRealtimeEvent(
+          bobSocket,
+          "message.created",
+          (event) => event.payload.message.id === fence.message.id,
+        );
+        expect(bobFence.payload.conversationId).toBe(admin.session.generalChannel.id);
+        const bobChannelEvents = realtimeEventsOfType(bobSocket, "message.created").filter(
+          (event) => event.payload.conversationId === room.channel.id,
+        );
+        expect(bobChannelEvents.map((event) => event.payload.message.id)).toEqual([first.message.id]);
+      } finally {
+        await closeAll(sockets);
+      }
+    });
+  });
+
+  it("emits message.created once for a new Message and not again for an idempotent replay", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-replay@example.test",
+        handle: "bob-replay",
+        displayName: "Bob Replay",
+      });
+      const room = await createChannel(admin.client, { slug: "realtime-replay", visibility: "public" });
+      expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+
+      const adminSocket = await connectRealtime(app, admin.client);
+      const bobSocket = await connectRealtime(app, bob.client);
+      const sockets = [adminSocket, bobSocket];
+      try {
+        const clientMessageId = uniqueClientMessageId();
+        const sent = await sendMessage(admin.client, room.channel.id, {
+          body: "Replay me",
+          clientMessageId,
+        });
+        await waitForRealtimeEvent(
+          bobSocket,
+          "message.created",
+          (event) => event.payload.message.id === sent.message.id,
+        );
+
+        const retry = await postMessage(admin.client, room.channel.id, {
+          body: "Replay me",
+          clientMessageId,
+        });
+        expect(retry.status).toBe(200);
+        expect(retry.json<{ message: MessageBody }>().message.id).toBe(sent.message.id);
+
+        const fence = await sendMessage(admin.client, room.channel.id, { body: "Fence after replay" });
+        await waitForRealtimeEvent(
+          bobSocket,
+          "message.created",
+          (event) => event.payload.message.id === fence.message.id,
+        );
+        await waitForRealtimeEvent(
+          adminSocket,
+          "message.created",
+          (event) => event.payload.message.id === fence.message.id,
+        );
+        for (const socket of sockets) {
+          const events = realtimeEventsOfType(socket, "message.created").filter(
+            (event) => event.payload.message.id === sent.message.id,
+          );
+          expect(events).toHaveLength(1);
+        }
+      } finally {
+        await closeAll(sockets);
+      }
+    });
+  });
+
+  it("is server-push only: client frames never mutate state or echo events", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const room = await createChannel(admin.client, { slug: "realtime-push-only", visibility: "public" });
+      const socket = await connectRealtime(app, admin.client);
+      try {
+        const injectedClientMessageId = uniqueClientMessageId();
+        socket.sendJson({
+          type: "message.created",
+          payload: {
+            conversationId: room.channel.id,
+            sequence: 1,
+            clientMessageId: injectedClientMessageId,
+            rootMessageId: null,
+            message: {
+              id: "msg_injected",
+              conversationId: room.channel.id,
+              sequence: 1,
+              author: {
+                id: "usr_injected",
+                handle: "injected",
+                displayName: "Injected",
+                avatar: { initials: "IN", color: "#000000" },
+              },
+              body: "Injected over the socket",
+              clientMessageId: injectedClientMessageId,
+              rootMessageId: null,
+              createdAt: new Date().toISOString(),
+              editedAt: null,
+              deletedAt: null,
+            },
+          },
+        });
+        socket.sendRaw("not-json");
+        socket.sendJson({ type: "send_message", conversationId: room.channel.id, body: "Via socket" });
+
+        const real = await sendMessage(admin.client, room.channel.id, { body: "Via HTTP only" });
+        const event = await waitForRealtimeEvent(socket, "message.created");
+        expect(event.payload.message.id).toBe(real.message.id);
+        expect(realtimeEvents(socket)).toEqual([
+          {
+            type: "message.created",
+            payload: {
+              conversationId: room.channel.id,
+              sequence: 1,
+              clientMessageId: real.message.clientMessageId,
+              rootMessageId: null,
+              message: real.message,
+            },
+          },
+        ]);
+
+        const history = await admin.client.get(`/api/conversations/${room.channel.id}/messages`);
+        expect(history.status).toBe(200);
+        expect(history.json<{ messages: MessageBody[] }>().messages.map((message) => message.id)).toEqual([
+          real.message.id,
+        ]);
+      } finally {
+        await socket.close();
+      }
+    });
+  });
+});
+
+describe("conversation.updated fanout", () => {
+  it("notifies both DM participants with their own summary on DM creation and no one else", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-dm-events@example.test",
+        handle: "bob-dm-events",
+        displayName: "Bob DM Events",
+      });
+      const carol = await joinViaInvite(app, admin.client, {
+        email: "carol-dm-events@example.test",
+        handle: "carol-dm-events",
+        displayName: "Carol DM Events",
+      });
+      const bobId = bob.response.json<SessionBody>().user.id;
+      const carolId = carol.response.json<SessionBody>().user.id;
+      expect(
+        (
+          await admin.client.patch(`/api/admin/members/${carolId}`, {
+            json: { role: "admin" },
+          })
+        ).status,
+      ).toBe(200);
+
+      const adminTabA = await connectRealtime(app, admin.client);
+      const adminTabB = await connectRealtime(app, admin.client);
+      const bobSocket = await connectRealtime(app, bob.client);
+      const carolSocket = await connectRealtime(app, carol.client);
+      const sockets = [adminTabA, adminTabB, bobSocket, carolSocket];
+      try {
+        const first = await sendDirectMessage(admin.client, bobId, { body: "Conversation event DM" });
+        const dmId = first.conversation.id;
+
+        // Both participants (and every tab of each) receive their own per-User summary.
+        for (const socket of [adminTabA, adminTabB]) {
+          const event = await waitForRealtimeEvent(
+            socket,
+            "conversation.updated",
+            (candidate) => candidate.payload.conversationId === dmId,
+          );
+          expect(event.payload.removed).toBe(false);
+          expect(Object.keys(event.payload).sort()).toEqual(["conversation", "conversationId", "removed"]);
+          expect(event.payload.conversation).toEqual(first.conversation);
+          expect(event.payload.conversation).toEqual(await readConversationEntry(admin.client, dmId));
+          expect(event.payload.conversation?.dm?.counterpart.id).toBe(bobId);
+        }
+        const bobEvent = await waitForRealtimeEvent(
+          bobSocket,
+          "conversation.updated",
+          (candidate) => candidate.payload.conversationId === dmId,
+        );
+        expect(bobEvent.payload.removed).toBe(false);
+        expect(bobEvent.payload.conversation).toEqual(await readConversationEntry(bob.client, dmId));
+        expect(bobEvent.payload.conversation?.dm?.counterpart.id).toBe(admin.session.user.id);
+        expect(bobEvent.payload.conversation?.lastActivityAt).toBe(first.message.createdAt);
+        expect(bobEvent.payload.conversation?.unreadCount).toBe(0);
+        expect(bobEvent.payload.conversation?.unreadMentionCount).toBe(0);
+        expect(JSON.stringify(bobEvent)).not.toContain("@example.test");
+
+        // Both participants also receive message.created for the same first Message.
+        await waitForRealtimeEvent(
+          bobSocket,
+          "message.created",
+          (candidate) => candidate.payload.message.id === first.message.id,
+        );
+
+        // Non-participant Admin receives no DM events; a #general fence proves the socket is live.
+        const fence = await sendMessage(admin.client, admin.session.generalChannel.id, {
+          body: "Fence after DM events",
+        });
+        await waitForRealtimeEvent(
+          carolSocket,
+          "message.created",
+          (candidate) => candidate.payload.message.id === fence.message.id,
+        );
+        expect(
+          realtimeEvents(carolSocket).filter(
+            (event) =>
+              (event.type === "conversation.updated" && event.payload.conversationId === dmId) ||
+              (event.type === "message.created" && event.payload.conversationId === dmId),
+          ),
+        ).toEqual([]);
+
+        // A later Message in the existing DM emits message.created only, not another Conversation update.
+        const second = await sendMessage(bob.client, dmId, { body: "Second DM event check" });
+        for (const socket of [adminTabA, adminTabB, bobSocket]) {
+          await waitForRealtimeEvent(
+            socket,
+            "message.created",
+            (candidate) => candidate.payload.message.id === second.message.id,
+          );
+        }
+        const fence2 = await sendMessage(admin.client, admin.session.generalChannel.id, {
+          body: "Fence after second DM Message",
+        });
+        for (const socket of [adminTabA, adminTabB, bobSocket]) {
+          await waitForRealtimeEvent(
+            socket,
+            "message.created",
+            (candidate) => candidate.payload.message.id === fence2.message.id,
+          );
+          expect(
+            realtimeEventsOfType(socket, "conversation.updated").filter(
+              (event) => event.payload.conversationId === dmId,
+            ),
+          ).toHaveLength(1);
+        }
+      } finally {
+        await closeAll(sockets);
+      }
+    });
+  });
+
+  it("delivers Channel creation, join, add, and removal updates only to affected Members", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-membership@example.test",
+        handle: "bob-membership",
+        displayName: "Bob Membership",
+      });
+      const carol = await joinViaInvite(app, admin.client, {
+        email: "carol-membership@example.test",
+        handle: "carol-membership",
+        displayName: "Carol Membership",
+      });
+      const dave = await joinViaInvite(app, admin.client, {
+        email: "dave-membership@example.test",
+        handle: "dave-membership",
+        displayName: "Dave Membership",
+      });
+      const bobId = bob.response.json<SessionBody>().user.id;
+      const carolId = carol.response.json<SessionBody>().user.id;
+      const daveId = dave.response.json<SessionBody>().user.id;
+      expect(
+        (
+          await admin.client.patch(`/api/admin/members/${daveId}`, {
+            json: { role: "admin" },
+          })
+        ).status,
+      ).toBe(200);
+
+      const adminTabA = await connectRealtime(app, admin.client);
+      const adminTabB = await connectRealtime(app, admin.client);
+      const bobSocket = await connectRealtime(app, bob.client);
+      const carolSocket = await connectRealtime(app, carol.client);
+      const daveSocket = await connectRealtime(app, dave.client);
+      const sockets = [adminTabA, adminTabB, bobSocket, carolSocket, daveSocket];
+      try {
+        // Channel creation is returned to the creator and pushed to the creator's tabs;
+        // it is not broadcast as a global directory event.
+        const room = await createChannel(admin.client, { slug: "membership-events", visibility: "public" });
+        for (const socket of [adminTabA, adminTabB]) {
+          const event = await waitForRealtimeEvent(
+            socket,
+            "conversation.updated",
+            (candidate) => candidate.payload.conversationId === room.channel.id,
+          );
+          expect(event.payload.removed).toBe(false);
+          expect(event.payload.conversation).toEqual({
+            id: room.channel.id,
+            kind: "channel",
+            channel: { ...room.channel, joined: true },
+            dm: null,
+            lastActivityAt: null,
+            unreadCount: 0,
+            unreadMentionCount: 0,
+          });
+        }
+
+        // Seed a Message so join/update summaries carry lastActivityAt.
+        const seed = await sendMessage(admin.client, room.channel.id, { body: "Seed message" });
+        for (const socket of [adminTabA, adminTabB]) {
+          await waitForRealtimeEvent(
+            socket,
+            "message.created",
+            (candidate) => candidate.payload.message.id === seed.message.id,
+          );
+        }
+
+        // Joining a public Channel updates only the joining Member's own sidebar.
+        expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+        const bobJoin = await waitForRealtimeEvent(
+          bobSocket,
+          "conversation.updated",
+          (candidate) => candidate.payload.conversationId === room.channel.id,
+        );
+        expect(bobJoin.payload).toEqual({
+          conversationId: room.channel.id,
+          conversation: await readConversationEntry(bob.client, room.channel.id),
+          removed: false,
+        });
+        expect(bobJoin.payload.conversation?.channel?.joined).toBe(true);
+        expect(bobJoin.payload.conversation?.lastActivityAt).toBe(seed.message.createdAt);
+
+        // Adding another Member notifies only that Member.
+        expect(
+          (
+            await admin.client.post(`/api/channels/${room.channel.id}/members`, {
+              json: { userId: carolId },
+            })
+          ).status,
+        ).toBe(200);
+        const carolJoin = await waitForRealtimeEvent(
+          carolSocket,
+          "conversation.updated",
+          (candidate) => candidate.payload.conversationId === room.channel.id,
+        );
+        expect(carolJoin.payload).toEqual({
+          conversationId: room.channel.id,
+          conversation: await readConversationEntry(carol.client, room.channel.id),
+          removed: false,
+        });
+        expect(carolJoin.payload.conversation?.channel?.joined).toBe(true);
+
+        // Removing a Member tells that Member to drop the Conversation.
+        expect(
+          (await admin.client.delete(`/api/channels/${room.channel.id}/members/${carolId}`)).status,
+        ).toBe(200);
+        const carolRemoved = await waitForRealtimeEvent(
+          carolSocket,
+          "conversation.updated",
+          (candidate) => candidate.payload.conversationId === room.channel.id && candidate.payload.removed,
+        );
+        expect(carolRemoved.payload).toEqual({
+          conversationId: room.channel.id,
+          conversation: null,
+          removed: true,
+        });
+
+        // Leaving a Channel also drops it for the leaving Member only.
+        expect((await bob.client.post(`/api/channels/${room.channel.id}/leave`)).status).toBe(200);
+        const bobRemoved = await waitForRealtimeEvent(
+          bobSocket,
+          "conversation.updated",
+          (candidate) => candidate.payload.conversationId === room.channel.id && candidate.payload.removed,
+        );
+        expect(bobRemoved.payload).toEqual({
+          conversationId: room.channel.id,
+          conversation: null,
+          removed: true,
+        });
+
+        // A private Channel added to a Member reaches that Member; the non-member
+        // Admin never receives private Conversation events.
+        const privateRoom = await createChannel(admin.client, {
+          slug: "membership-private",
+          visibility: "private",
+        });
+        for (const socket of [adminTabA, adminTabB]) {
+          await waitForRealtimeEvent(
+            socket,
+            "conversation.updated",
+            (candidate) => candidate.payload.conversationId === privateRoom.channel.id,
+          );
+        }
+        expect(
+          (
+            await admin.client.post(`/api/channels/${privateRoom.channel.id}/members`, {
+              json: { userId: bobId },
+            })
+          ).status,
+        ).toBe(200);
+        const bobPrivate = await waitForRealtimeEvent(
+          bobSocket,
+          "conversation.updated",
+          (candidate) => candidate.payload.conversationId === privateRoom.channel.id,
+        );
+        expect(bobPrivate.payload.removed).toBe(false);
+        expect(bobPrivate.payload.conversation?.channel).toEqual({
+          ...privateRoom.channel,
+          joined: true,
+        });
+        expect(
+          (await admin.client.delete(`/api/channels/${privateRoom.channel.id}/members/${bobId}`)).status,
+        ).toBe(200);
+        await waitForRealtimeEvent(
+          bobSocket,
+          "conversation.updated",
+          (candidate) => candidate.payload.conversationId === privateRoom.channel.id && candidate.payload.removed,
+        );
+
+        // Fence in #general for every socket, then assert exact per-socket event lists.
+        const fence = await sendMessage(admin.client, admin.session.generalChannel.id, {
+          body: "Fence after membership events",
+        });
+        for (const socket of [adminTabA, adminTabB, bobSocket, carolSocket, daveSocket]) {
+          await waitForRealtimeEvent(
+            socket,
+            "message.created",
+            (candidate) => candidate.payload.message.id === fence.message.id,
+          );
+        }
+
+        const eventIds = (socket: AppWebSocket): Array<[string, boolean]> =>
+          realtimeEventsOfType(socket, "conversation.updated").map((event) => [
+            event.payload.conversationId,
+            event.payload.removed,
+          ]);
+        expect(eventIds(adminTabA)).toEqual([
+          [room.channel.id, false],
+          [privateRoom.channel.id, false],
+        ]);
+        expect(eventIds(adminTabB)).toEqual([
+          [room.channel.id, false],
+          [privateRoom.channel.id, false],
+        ]);
+        expect(eventIds(bobSocket)).toEqual([
+          [room.channel.id, false],
+          [room.channel.id, true],
+          [privateRoom.channel.id, false],
+          [privateRoom.channel.id, true],
+        ]);
+        expect(eventIds(carolSocket)).toEqual([
+          [room.channel.id, false],
+          [room.channel.id, true],
+        ]);
+        // Non-member Admin receives neither public membership changes nor private events.
+        expect(eventIds(daveSocket)).toEqual([]);
+        for (const socket of sockets) {
+          const conversationEvents = realtimeEventsOfType(socket, "conversation.updated");
+          expect(JSON.stringify(conversationEvents)).not.toContain("@example.test");
+        }
+      } finally {
+        await closeAll(sockets);
+      }
+    });
+  });
+
+  it("does not emit conversation.updated for idempotent membership changes", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-idempotent@example.test",
+        handle: "bob-idempotent",
+        displayName: "Bob Idempotent",
+      });
+      const bobId = bob.response.json<SessionBody>().user.id;
+      const room = await createChannel(admin.client, { slug: "idempotent-events", visibility: "public" });
+
+      const bobSocket = await connectRealtime(app, bob.client);
+      const adminSocket = await connectRealtime(app, admin.client);
+      const sockets = [bobSocket, adminSocket];
+      try {
+        const fence = async (label: string): Promise<void> => {
+          const sent = await sendMessage(admin.client, admin.session.generalChannel.id, {
+            body: `Fence ${label}`,
+          });
+          await waitForRealtimeEvent(
+            bobSocket,
+            "message.created",
+            (candidate) => candidate.payload.message.id === sent.message.id,
+          );
+          await waitForRealtimeEvent(
+            adminSocket,
+            "message.created",
+            (candidate) => candidate.payload.message.id === sent.message.id,
+          );
+        };
+
+        // First add emits one event; adding the same Member again emits none.
+        expect((await admin.client.post(`/api/channels/${room.channel.id}/members`, { json: { userId: bobId } })).status).toBe(200);
+        await waitForRealtimeEvent(
+          bobSocket,
+          "conversation.updated",
+          (candidate) => candidate.payload.conversationId === room.channel.id,
+        );
+        await fence("after add");
+        expect((await admin.client.post(`/api/channels/${room.channel.id}/members`, { json: { userId: bobId } })).status).toBe(200);
+        await fence("after duplicate add");
+
+        // First remove emits one removal; removing again is a no-op with no event.
+        expect((await admin.client.delete(`/api/channels/${room.channel.id}/members/${bobId}`)).status).toBe(200);
+        await waitForRealtimeEvent(
+          bobSocket,
+          "conversation.updated",
+          (candidate) => candidate.payload.conversationId === room.channel.id && candidate.payload.removed,
+        );
+        await fence("after remove");
+        expect((await admin.client.delete(`/api/channels/${room.channel.id}/members/${bobId}`)).status).toBe(200);
+        await fence("after duplicate remove");
+
+        // Joining and leaving twice emits only the changes.
+        expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+        await waitForRealtimeEvent(
+          bobSocket,
+          "conversation.updated",
+          (candidate) => candidate.payload.conversationId === room.channel.id && !candidate.payload.removed,
+        );
+        await fence("after join");
+        expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+        await fence("after duplicate join");
+        expect((await bob.client.post(`/api/channels/${room.channel.id}/leave`)).status).toBe(200);
+        await waitForRealtimeEvent(
+          bobSocket,
+          "conversation.updated",
+          (candidate) => candidate.payload.conversationId === room.channel.id && candidate.payload.removed,
+        );
+        await fence("after leave");
+        expect((await bob.client.post(`/api/channels/${room.channel.id}/leave`)).status).toBe(200);
+        await fence("after duplicate leave");
+
+        expect(realtimeEventsOfType(bobSocket, "conversation.updated")).toHaveLength(4);
+        expect(realtimeEventsOfType(adminSocket, "conversation.updated")).toHaveLength(0);
+      } finally {
+        await closeAll(sockets);
+      }
+    });
+  });
+});

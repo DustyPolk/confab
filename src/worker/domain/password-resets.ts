@@ -311,7 +311,7 @@ export interface CompletePasswordResetAcceptInput {
 }
 
 export type CompletePasswordResetAcceptResult =
-  | { status: "changed"; clearSessionCookie: boolean }
+  | { status: "changed"; clearSessionCookie: boolean; userId: string }
   | { status: "unavailable" };
 
 /**
@@ -356,5 +356,5 @@ export function completePasswordResetAccept(
     clearSessionCookie = matching.length > 0;
   }
   resetRateLimitBucket(sql, PASSWORD_RESET_ACCEPT_RATE_LIMIT_BUCKET);
-  return { status: "changed", clearSessionCookie };
+  return { status: "changed", clearSessionCookie, userId: reset.user_id };
 }

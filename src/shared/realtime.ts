@@ -1,0 +1,313 @@
+/**
+ * Shared realtime contract: the server-push WebSocket event envelope, the
+ * close codes used for session and Membership revocation, and the pure
+ * helpers the web client uses to derive WebSocket URLs and reconnect delays.
+ *
+ * Events are JSON envelopes of `{ type, payload }`. The envelope is
+ * deliberately open for later tickets (`message.updated`, `message.deleted`,
+ * `reaction.updated`, `read-state.updated`): clients ignore event types they do
+ * not know, and every event is self-contained so no replay log is needed.
+ * Reconnecting clients re-fetch authoritative state over HTTP.
+ */
+import type { ConversationSummary, Message } from "./api";
+
+/** Same-origin WebSocket endpoint served by the Worker and proxied in dev/production. */
+export const REALTIME_PATH = "/ws";
+
+/** Application close codes (4000-4999 range) used when the server revokes access. */
+export const REALTIME_CLOSE_CODES = {
+  /** The authenticated session was revoked (logout, password change/reset, rotation). */
+  sessionRevoked: 4001,
+  /** The Member's Membership was deactivated. */
+  membershipDeactivated: 4002,
+} as const;
+
+export type RealtimeCloseCode = (typeof REALTIME_CLOSE_CODES)[keyof typeof REALTIME_CLOSE_CODES];
+
+/** Human-readable close reasons accompanying the application close codes. */
+export const REALTIME_CLOSE_REASONS = {
+  sessionRevoked: "session_revoked",
+  membershipDeactivated: "membership_deactivated",
+} as const;
+
+/** Why the server revoked a connection. Shared by the close frame and the pre-close notice. */
+export type RealtimeRevocationReason =
+  | (typeof REALTIME_CLOSE_REASONS)["sessionRevoked"]
+  | (typeof REALTIME_CLOSE_REASONS)["membershipDeactivated"];
+
+/**
+ * Best-effort notice sent to a socket immediately before the server closes it
+ * for revocation. The authoritative signals remain the close frame (4001/4002)
+ * and the HTTP 401 on any re-check; clients re-check auth on both. The notice
+ * exists so the UI can return to sign-in without waiting for the runtime's
+ * WebSocket close teardown, and carries no identity or secret material.
+ */
+export interface SessionRevokedPayload {
+  reason: RealtimeRevocationReason;
+}
+
+/** Minimal JSON-framed event envelope shared by every realtime event type. */
+export interface RealtimeEventEnvelope<TType extends string, TPayload> {
+  type: TType;
+  payload: TPayload;
+}
+
+/**
+ * `message.created` carries the canonical Message plus the ordering and
+ * reconciliation fields at the top of the payload so clients need not reach
+ * into the Message to route or deduplicate an event. `rootMessageId` is null
+ * for root Messages and set for Replies (ticket 11).
+ */
+export interface MessageCreatedPayload {
+  conversationId: string;
+  sequence: number;
+  clientMessageId: string;
+  rootMessageId: string | null;
+  message: Message;
+}
+
+/**
+ * `conversation.updated` carries the acting Member's own Conversation summary
+ * so sidebars can appear/update, and an explicit removal indication when the
+ * Member lost access. `conversation` is null exactly when `removed` is true.
+ */
+export interface ConversationUpdatedPayload {
+  conversationId: string;
+  conversation: ConversationSummary | null;
+  removed: boolean;
+}
+
+export type MessageCreatedEvent = RealtimeEventEnvelope<"message.created", MessageCreatedPayload>;
+export type ConversationUpdatedEvent = RealtimeEventEnvelope<
+  "conversation.updated",
+  ConversationUpdatedPayload
+>;
+export type SessionRevokedEvent = RealtimeEventEnvelope<"session.revoked", SessionRevokedPayload>;
+
+/** Event types known to this build. Later tickets add their own variants. */
+export type RealtimeEvent = MessageCreatedEvent | ConversationUpdatedEvent | SessionRevokedEvent;
+export type RealtimeEventType = RealtimeEvent["type"];
+
+/** Builds the `message.created` envelope for one canonical Message. */
+export function buildMessageCreatedEvent(message: Message): MessageCreatedEvent {
+  return {
+    type: "message.created",
+    payload: {
+      conversationId: message.conversationId,
+      sequence: message.sequence,
+      clientMessageId: message.clientMessageId,
+      rootMessageId: message.rootMessageId,
+      message,
+    },
+  };
+}
+
+/** Builds the `conversation.updated` envelope for one Member's Conversation summary. */
+export function buildConversationUpdatedEvent(
+  conversation: ConversationSummary,
+): ConversationUpdatedEvent {
+  return {
+    type: "conversation.updated",
+    payload: {
+      conversationId: conversation.id,
+      conversation,
+      removed: false,
+    },
+  };
+}
+
+/** Builds the `conversation.updated` removal envelope for a Member who lost access. */
+export function buildConversationRemovedEvent(conversationId: string): ConversationUpdatedEvent {
+  return {
+    type: "conversation.updated",
+    payload: {
+      conversationId,
+      conversation: null,
+      removed: true,
+    },
+  };
+}
+
+/** Builds the pre-close `session.revoked` notice for one revoked connection. */
+export function buildSessionRevokedEvent(reason: RealtimeRevocationReason): SessionRevokedEvent {
+  return {
+    type: "session.revoked",
+    payload: { reason },
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isMessage(value: unknown): value is Message {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const author = value.author;
+  if (!isRecord(author) || !isRecord(author.avatar)) {
+    return false;
+  }
+  return (
+    typeof value.id === "string" &&
+    typeof value.conversationId === "string" &&
+    typeof value.sequence === "number" &&
+    typeof value.body === "string" &&
+    typeof value.clientMessageId === "string" &&
+    (value.rootMessageId === null || typeof value.rootMessageId === "string") &&
+    typeof value.createdAt === "string" &&
+    (value.editedAt === null || typeof value.editedAt === "string") &&
+    (value.deletedAt === null || typeof value.deletedAt === "string") &&
+    typeof author.id === "string" &&
+    typeof author.handle === "string" &&
+    typeof author.displayName === "string" &&
+    typeof author.avatar.initials === "string" &&
+    typeof author.avatar.color === "string"
+  );
+}
+
+function isConversationSummary(value: unknown): value is ConversationSummary {
+  if (!isRecord(value)) {
+    return false;
+  }
+  if (value.kind !== "channel" && value.kind !== "dm") {
+    return false;
+  }
+  if (value.kind === "channel" && !isRecord(value.channel)) {
+    return false;
+  }
+  if (value.kind === "dm" && !isRecord(value.dm)) {
+    return false;
+  }
+  return (
+    typeof value.id === "string" &&
+    (value.lastActivityAt === null || typeof value.lastActivityAt === "string") &&
+    typeof value.unreadCount === "number" &&
+    typeof value.unreadMentionCount === "number"
+  );
+}
+
+/**
+ * Validates and narrows one parsed frame into a known realtime event. Returns
+ * null for malformed frames, unknown event types, and events whose payload
+ * contradicts itself (for example a summary for another Conversation); the
+ * client ignores these rather than trusting them.
+ */
+export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
+  if (!isRecord(raw) || typeof raw.type !== "string" || !isRecord(raw.payload)) {
+    return null;
+  }
+  const payload = raw.payload;
+
+  if (raw.type === "message.created") {
+    if (
+      typeof payload.conversationId !== "string" ||
+      typeof payload.sequence !== "number" ||
+      typeof payload.clientMessageId !== "string" ||
+      (payload.rootMessageId !== null && typeof payload.rootMessageId !== "string") ||
+      !isMessage(payload.message)
+    ) {
+      return null;
+    }
+    if (
+      payload.message.conversationId !== payload.conversationId ||
+      payload.message.sequence !== payload.sequence ||
+      payload.message.clientMessageId !== payload.clientMessageId ||
+      payload.message.rootMessageId !== payload.rootMessageId
+    ) {
+      return null;
+    }
+    return { type: "message.created", payload: payload as unknown as MessageCreatedPayload };
+  }
+
+  if (raw.type === "conversation.updated") {
+    if (typeof payload.conversationId !== "string" || typeof payload.removed !== "boolean") {
+      return null;
+    }
+    if (payload.conversation === null) {
+      if (!payload.removed) {
+        return null;
+      }
+    } else if (isConversationSummary(payload.conversation)) {
+      if (payload.conversation.id !== payload.conversationId || payload.removed) {
+        return null;
+      }
+    } else {
+      return null;
+    }
+    return { type: "conversation.updated", payload: payload as unknown as ConversationUpdatedPayload };
+  }
+
+  if (raw.type === "session.revoked") {
+    if (
+      payload.reason !== REALTIME_CLOSE_REASONS.sessionRevoked &&
+      payload.reason !== REALTIME_CLOSE_REASONS.membershipDeactivated
+    ) {
+      return null;
+    }
+    return { type: "session.revoked", payload: payload as unknown as SessionRevokedPayload };
+  }
+
+  return null;
+}
+
+/** Parses one raw WebSocket text frame; malformed JSON is ignored like any unknown event. */
+export function parseRealtimeEventJson(text: string): RealtimeEvent | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+  return parseRealtimeEvent(parsed);
+}
+
+/** Base delay before the first reconnect attempt. */
+export const RECONNECT_BASE_DELAY_MS = 500;
+
+/** Upper bound on any reconnect delay. Reconnects keep retrying at this cap. */
+export const RECONNECT_MAX_DELAY_MS = 10_000;
+
+/** Fraction of a delay that may be added or removed as jitter. */
+export const RECONNECT_JITTER_RATIO = 0.25;
+
+/**
+ * Bounded exponential backoff with jitter for the nth reconnect attempt
+ * (0-based). Delays start at `RECONNECT_BASE_DELAY_MS`, double per attempt,
+ * never exceed `RECONNECT_MAX_DELAY_MS`, and are spread by ±25% using
+ * `random` (injectable for tests) so tabs do not reconnect in lockstep.
+ */
+export function computeReconnectDelay(
+  attempt: number,
+  random: () => number = Math.random,
+): number {
+  const safeAttempt = Number.isFinite(attempt) && attempt > 0 ? Math.floor(attempt) : 0;
+  const exponential = Math.min(
+    RECONNECT_MAX_DELAY_MS,
+    RECONNECT_BASE_DELAY_MS * 2 ** safeAttempt,
+  );
+  const sample = random();
+  const unit = Number.isFinite(sample) ? Math.min(1, Math.max(0, sample)) : 0.5;
+  const jittered =
+    exponential * (1 - RECONNECT_JITTER_RATIO + 2 * RECONNECT_JITTER_RATIO * unit);
+  return Math.round(Math.min(RECONNECT_MAX_DELAY_MS, Math.max(0, jittered)));
+}
+
+/**
+ * Derives the same-origin WebSocket URL from the page's location: `wss:` for
+ * HTTPS pages and `ws:` for HTTP pages, on the same host and port. This makes
+ * the client work against the Vite dev proxy, workerd in tests, and Caddy in
+ * production without configuration.
+ */
+export function buildRealtimeUrl(
+  location: { protocol: string; host: string },
+  path: string = REALTIME_PATH,
+): string {
+  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${location.host}${path}`;
+}
+
+/** Whether a request carries a WebSocket upgrade. */
+export function isWebSocketUpgradeRequest(headers: Headers): boolean {
+  return headers.get("upgrade")?.trim().toLowerCase() === "websocket";
+}

@@ -86,6 +86,14 @@ import {
   type WaitForMessageOptions,
   type WsConnectOptions,
 } from "./ws";
+import {
+  connectRealtime,
+  realtimeEvents,
+  realtimeEventsOfType,
+  waitForRealtimeEvent,
+  waitForSessionRevoked,
+  type RealtimeEventOfType,
+} from "./realtime";
 
 export {
   acceptInvite,
@@ -94,6 +102,7 @@ export {
   AppWebSocket,
   buildApp,
   completeFirstRunSetup,
+  connectRealtime,
   connectWebSocket,
   CookieJar,
   createChannel,
@@ -117,6 +126,8 @@ export {
   PollTimeoutError,
   pollUntil,
   PROJECT_ROOT,
+  realtimeEvents,
+  realtimeEventsOfType,
   resolveWebSocketUrl,
   resolveWorkerdBinary,
   sendDirectMessage,
@@ -130,6 +141,8 @@ export {
   uniqueId,
   uniquePassword,
   uniqueWorkspaceName,
+  waitForRealtimeEvent,
+  waitForSessionRevoked,
   waitForSetupInfo,
   WebSocketUpgradeError,
 };
@@ -156,6 +169,7 @@ export type {
   PollOptions,
   PostDirectMessageOptions,
   PostMessageOptions,
+  RealtimeEventOfType,
   RequestOptions,
   RunningApp,
   SendMessageResult,

@@ -129,10 +129,10 @@ describe("startApp lifecycle", () => {
 
     expect(error).toBeInstanceOf(WebSocketUpgradeError);
     const upgradeError = error as WebSocketUpgradeError;
-    expect(upgradeError.status).toBe(501);
+    expect(upgradeError.status).toBe(401);
     expect(upgradeError.headers.get("content-type")).toContain("application/json");
     expect(JSON.parse(upgradeError.body)).toEqual({
-      error: { code: "not_implemented", message: "WebSocket endpoint is not implemented yet" },
+      error: { code: "unauthenticated", message: "Sign in to continue." },
     });
 
     // The rejected upgrade does not disturb the running app.
