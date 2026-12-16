@@ -2103,7 +2103,8 @@ jar round-trips, WebSocket headers/messages, log capture, polling, isolation and
 Coverage in these tickets:
 
 - `test/unit/migrations.test.ts` — migration planning, definitions, downgrade refusal, and
-  migration 8's Attachment/pending-cleanup schema presence.
+  migration 8's Attachment/pending-cleanup schema presence and migration 9's Reaction column,
+  table, indexes, and trigger presence.
 - `test/unit/validation.test.ts` — Workspace/display name, email, Handle, password rules and
   boundaries, setup-form validation, sign-in input validation (no creation-length rule on sign-in,
   no value echo), profile-update validation (immutable Handle/email/password rejection, display-name
