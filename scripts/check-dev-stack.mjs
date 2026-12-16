@@ -1,0 +1,174 @@
+#!/usr/bin/env node
+// Verifies a running development stack (compose.dev.yaml) through the Vite port:
+//   - Vite proxies /api to workerd, whose health check reaches the Workspace DO
+//   - Vite serves the SPA shell with its HMR client
+//   - Worker-first API routing works through the proxy
+//   - WebSocket upgrades for /ws are proxied to workerd
+// HMR and workerd watch are verified by editing source while the stack runs;
+// see README.md.
+//
+// Usage: node scripts/check-dev-stack.mjs
+//        DEV_STACK_URL=http://localhost:5173 node scripts/check-dev-stack.mjs
+import net from "node:net";
+
+const baseUrl = (process.env.DEV_STACK_URL ?? "http://localhost:5173").replace(/\/+$/, "");
+const timeoutMs = Number(process.env.DEV_STACK_TIMEOUT_MS ?? 20_000);
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function poll(check, description) {
+  const deadline = Date.now() + timeoutMs;
+  let lastError;
+  for (;;) {
+    try {
+      const result = await check();
+      if (result) return result;
+    } catch (error) {
+      lastError = error;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Timed out after ${timeoutMs}ms waiting for ${description}${lastError ? `: ${lastError.message}` : ""}`,
+      );
+    }
+    await sleep(150);
+  }
+}
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+async function checkHealth() {
+  const response = await fetch(`${baseUrl}/api/health`, { headers: { accept: "application/json" } });
+  assert(response.status === 200, `GET /api/health returned ${response.status}`);
+  const body = await response.json();
+  assert(body.status === "ok", `health status was ${JSON.stringify(body.status)}`);
+  for (const check of ["worker", "workspace", "storage"]) {
+    assert(body.checks?.[check] === "ok", `health check ${check} was ${JSON.stringify(body.checks?.[check])}`);
+  }
+  return `health ok: ${JSON.stringify(body.checks)}`;
+}
+
+async function checkSpa() {
+  const response = await fetch(`${baseUrl}/`);
+  assert(response.status === 200, `GET / returned ${response.status}`);
+  assert(
+    (response.headers.get("content-type") ?? "").includes("text/html"),
+    "GET / was not served as HTML",
+  );
+  const html = await response.text();
+  assert(html.includes('<div id="root">'), "SPA shell is missing #root");
+  assert(html.includes("/@vite/client"), "SPA shell is missing the Vite HMR client");
+  return "SPA shell served by Vite with HMR client";
+}
+
+async function checkWorkerFirstApi() {
+  const response = await fetch(`${baseUrl}/api/does-not-exist`);
+  assert(response.status === 404, `GET /api/does-not-exist returned ${response.status}`);
+  assert(
+    (response.headers.get("content-type") ?? "").includes("application/json"),
+    "unknown API route was not JSON",
+  );
+  const body = await response.json();
+  assert(body.error?.code === "not_found", `unexpected API error body: ${JSON.stringify(body)}`);
+  return "unknown /api route handled by the Worker (JSON 404, not SPA HTML)";
+}
+
+function probeWebSocketUpgrade() {
+  const url = new URL("/ws", baseUrl);
+  const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
+  return new Promise((resolve, reject) => {
+    const socket = net.connect({ host: url.hostname, port });
+    let data = "";
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error("timed out waiting for the /ws upgrade response"));
+    }, 5_000);
+    const finish = (result) => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(result);
+    };
+
+    socket.on("connect", () => {
+      socket.write(
+        [
+          "GET /ws HTTP/1.1",
+          `Host: ${url.host}`,
+          "Connection: Upgrade",
+          "Upgrade: websocket",
+          "Sec-WebSocket-Version: 13",
+          "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+          `Origin: ${url.origin}`,
+          "",
+          "",
+        ].join("\r\n"),
+      );
+    });
+    socket.on("data", (chunk) => {
+      data += chunk.toString("latin1");
+      const headerEnd = data.indexOf("\r\n\r\n");
+      if (headerEnd === -1) return;
+      const headerText = data.slice(0, headerEnd);
+      const status = Number(headerText.split("\r\n")[0]?.split(" ")[1] ?? 0);
+      if (status === 101) {
+        finish({ status, headers: headerText, body: "" });
+        return;
+      }
+      const body = data.slice(headerEnd + 4);
+      const contentLength = /content-length:\s*(\d+)/i.exec(headerText);
+      if (contentLength && Buffer.byteLength(body, "latin1") < Number(contentLength[1])) {
+        return;
+      }
+      finish({ status, headers: headerText, body });
+    });
+    socket.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    socket.on("end", () => {
+      if (data.length === 0) {
+        clearTimeout(timer);
+        reject(new Error("connection closed without an HTTP response"));
+      }
+    });
+  });
+}
+
+async function checkWebSocketProxy() {
+  const result = await probeWebSocketUpgrade();
+  if (result.status === 101) {
+    return "/ws upgrade proxied to workerd (101 Switching Protocols)";
+  }
+  assert(
+    result.status >= 400 && (result.headers ?? "").toLowerCase().includes("content-type: application/json"),
+    `unexpected /ws response: HTTP ${result.status}`,
+  );
+  const parsed = JSON.parse(result.body);
+  assert(typeof parsed.error?.code === "string", `unexpected /ws body: ${result.body}`);
+  return `/ws upgrade proxied to workerd (HTTP ${result.status} JSON ${parsed.error.code})`;
+}
+
+const checks = [
+  ["API proxy and health", checkHealth],
+  ["SPA shell", checkSpa],
+  ["Worker-first API routing", checkWorkerFirstApi],
+  ["WebSocket proxy", checkWebSocketProxy],
+];
+
+try {
+  await poll(checkHealth, `${baseUrl}/api/health to become ready`);
+  console.log(`Dev stack checks against ${baseUrl}`);
+  for (const [name, run] of checks) {
+    const detail = await run();
+    console.log(`  ok  ${name}: ${detail}`);
+  }
+  console.log("Dev stack is healthy.");
+} catch (error) {
+  console.error(`Dev stack check failed against ${baseUrl}:`);
+  console.error(`  ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 1;
+}

@@ -1,0 +1,60 @@
+# Fully containerized development stack:
+#   - workerd serves the Worker in watch mode (TypeScript bundled by esbuild)
+#   - Vite serves the SPA with HMR and proxies /api and /ws to workerd
+# Open http://localhost:5173. No host Node installation is required.
+#
+#   docker compose -f compose.dev.yaml up --build
+#
+# Source is bind-mounted for hot reload. Rebuild the image when package.json or
+# pnpm-lock.yaml changes. Development data lives in the dev-data volume;
+# reset it with `docker compose -f compose.dev.yaml down -v`.
+name: team-chat-dev
+
+services:
+  workerd:
+    build:
+      context: .
+      dockerfile: docker/dev.Dockerfile
+    image: team-chat-dev:local
+    working_dir: /app
+    command:
+      - /usr/local/bin/workerd
+      - serve
+      - /app/wrangler.dev.jsonc
+      - --watch
+      - --experimental
+      - --data-dir=/data
+      - --env-file=/app/env/development.env
+      - --socket-addr=http=*:8787
+    environment:
+      WORKERD_ESBUILD: /app/node_modules/.bin/esbuild
+    volumes:
+      - ./src:/app/src
+      - ./env:/app/env:ro
+      - ./wrangler.dev.jsonc:/app/wrangler.dev.jsonc:ro
+      - dev-data:/data
+
+  web:
+    image: team-chat-dev:local
+    working_dir: /app
+    depends_on:
+      - workerd
+    command:
+      - pnpm
+      - exec
+      - vite
+      - --host
+      - 0.0.0.0
+      - --port
+      - "5173"
+      - --strictPort
+    environment:
+      WORKERD_URL: http://workerd:8787
+    volumes:
+      - ./src:/app/src
+      - ./vite.config.ts:/app/vite.config.ts:ro
+    ports:
+      - "127.0.0.1:5173:5173"
+
+volumes:
+  dev-data:
