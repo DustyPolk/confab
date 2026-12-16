@@ -70,7 +70,7 @@ automatically.
 
 | Variable | Required | Consumed by | Meaning |
 | --- | --- | --- | --- |
-| `APP_URL` | yes | workerd app | Public origin used for absolute links (the first-run setup URL) and for the allowed `Origin` of state-changing requests. Must be the exact origin users visit and must match `TEAM_CHAT_DOMAIN`. The request `Host` header is never used to build links or authorize requests. |
+| `APP_URL` | yes | workerd app | Public origin used for absolute links (the first-run setup URL and one-time invite links) and for the allowed `Origin` of state-changing requests. Must be the exact origin users visit and must match `TEAM_CHAT_DOMAIN`. The request `Host` header is never used to build links or authorize requests. |
 | `TEAM_CHAT_DOMAIN` | yes | Caddy site address | Public DNS name for automatic HTTPS. For local HTTPS testing use `localhost` (Caddy internal CA); for plain HTTP use `http://localhost`. |
 | `TEAM_CHAT_ACME_EMAIL` | yes | Caddy global `email` | ACME account email. Use a real operations mailbox in production; any syntactically valid address is accepted for local testing. |
 | `ENVIRONMENT` | yes | workerd app | `production` in production; marks session cookies `Secure` by default. |
@@ -81,6 +81,12 @@ automatically.
 | `SIGN_IN_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional sign-in throttling window length in seconds (positive integer). |
 | `PASSWORD_CHANGE_RATE_LIMIT_MAX` | no | `10` | Optional per-User password-change throttling: attempts allowed per window (positive integer). A successful change clears that User's window. |
 | `PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional password-change throttling window length in seconds (positive integer). |
+| `INVITE_INSPECT_RATE_LIMIT_MAX` | no | `10` | Optional invite inspection throttling per deployment: attempts allowed per window (positive integer). A valid pending invite inspection clears the window. |
+| `INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional invite inspection throttling window length in seconds (positive integer). |
+| `INVITE_ACCEPT_RATE_LIMIT_MAX` | no | `10` | Optional invite acceptance throttling per deployment: attempts allowed per window (positive integer). A successful acceptance clears the window. |
+| `INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional invite acceptance throttling window length in seconds (positive integer). |
+| `ADMIN_INVITE_RATE_LIMIT_MAX` | no | `10` | Optional per-Admin invite create/revoke throttling: attempts allowed per window (positive integer). A successful create or revoke clears that Admin's window. |
+| `ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional Admin invite throttling window length in seconds (positive integer). |
 
 Compose-level variables (set in the shell or `.env`, not inside `env/production.env`):
 
@@ -133,6 +139,58 @@ exists only in the cookie, and only its SHA-256 hash is stored.
 
 `GET /api/health` does not require a session. All Workspace data, profile, and auth endpoints other
 than sign-in and the public setup/invite/reset inspection paths require an active session.
+
+### Invitations in production
+
+V1 has no SMTP, so Admins invite people out of band. A signed-in Admin opens
+`APP_URL/admin/invites` (the `Invites` link under Administration in the shell) and creates an invite
+for an email address. Creating an invite returns a one-time link built from `APP_URL`:
+
+```text
+https://chat.example.com/invite#inv_<raw token>
+```
+
+The raw token is returned only in that creation response, in the URL **fragment**; only its
+SHA-256 hash is stored in the Workspace SQLite database, and the Admin invite list never returns raw
+tokens, token hashes, or links. Copy the link and deliver it out of band. Each invite is bound to one
+normalized email, is single-use, expires 7 days after creation, and can be revoked while pending.
+An email that already belongs to a User (active or deactivated) cannot be invited; the Admin can
+also revoke a pending invite from the same screen.
+
+- **Invitee flow:** opening `APP_URL/invite#<token>` loads the public SPA route. The page reads the
+  raw token from the fragment, clears it from the address bar, and sends it only in the
+  `POST /api/invites/inspect` request body. For a valid pending invite it shows the bound email and
+  Workspace name, then collects Handle, display name, and password. `POST /api/invites/accept`
+  creates the User with the invite's email, an active Member Membership, and membership in
+  `#general`, consumes the invite, and signs the new Member in with a fresh session cookie.
+- **Email binding and conflicts:** the invitee cannot supply or change the email; a request that
+  includes one is rejected with `422 validation_failed` and `fields.email`. Handle uniqueness and
+  email uniqueness are rechecked atomically inside the acceptance transaction; conflicts return
+  `409 handle_taken`/`email_taken`, and concurrent acceptances resolve to one winner. Handle and
+  email remain reserved after account creation and are never reused.
+- **Unavailable links:** unknown, malformed, used, revoked, and expired tokens all produce the same
+  generic `404 invite_unavailable` for inspection and acceptance, revealing no email or Workspace.
+  The invite page shows a single generic “Invite unavailable” state with no bound email or
+  Workspace name. There is no self-signup path outside a valid pending invite.
+- **Routing and token privacy:** `/invite` and `/admin/invites` are client-side SPA paths served by
+  workerd's single-page-application fallback; Worker-first routing remains `/api`, `/api/*`, `/ws`,
+  `/ws/*`, and `/assets/*`. Invite tokens are accepted only in POST JSON bodies, never in API paths
+  or query strings. Because links put the token in the fragment, browsers never send it to Caddy or
+  workerd, so it does not appear in Caddy access-log URIs; request bodies are never logged either.
+  A token in a query string is ignored (and query strings are dropped from logs), and `GET` on the
+  invite API routes returns `405`.
+- **Protection and throttling:** inspection, acceptance, and Admin create/revoke require an `Origin`
+  exactly matching `APP_URL`; missing or cross-origin requests receive `403 origin_not_allowed`
+  before authentication, throttling, or state changes. Inspection and acceptance are throttled
+  per deployment, and Admin create/revoke per Admin, using the `*_RATE_LIMIT_*` settings above;
+  exhausted windows return `429 rate_limited` with `Retry-After`, and rejected origins and invalid
+  payloads do not consume attempts. Successful inspection/acceptance and successful Admin
+  create/revoke clear the relevant window.
+- **Acceptance session:** the new Member receives the same `team_chat_session` cookie
+  (`HttpOnly`, `SameSite=Lax`, `Secure` in production, 30 rolling days); any session presented on
+  the accepting request is rotated out. A successful acceptance returns `201` with the standard
+  session response, with role `member` and `capabilities.manageInvites`/`manageMembers`/
+  `manageWorkspace` false.
 
 ## TLS requirements
 
@@ -249,8 +307,14 @@ Safe logging is enforced by construction, not only by convention:
 - Sign-in, sign-out, profile, and password-change requests are logged only as safe request-completion
   events (method, pathname, status, duration). Email addresses, passwords, current passwords, and
   session tokens never appear in any log stream, including on failed sign-in attempts.
+- Invite, invite-inspection, and invite-acceptance requests are logged only as safe request-completion
+  events (method, pathname, status, duration). Raw invite tokens, token hashes, invite URLs, invitee
+  emails, and passwords never appear in any log stream; the raw token is returned only once in the
+  Admin creation response body, which is not logged.
 - Invite and password-reset tokens are carried in the URL **fragment** and sent only in POST bodies,
-  never in query strings or paths, so they do not appear in Caddy access-log URIs.
+  never in query strings or paths, so they do not appear in Caddy access-log URIs. SPA paths such as
+  `/invite` and `/admin/invites` are served by the static-assets fallback without passing the
+  fragment to any server.
 - Caddy's log filters delete `request>headers` and `resp_headers` from both access and runtime
   logs, so session cookies, `Authorization`, and future `Set-Cookie` headers are not logged even
   when a request fails upstream.
@@ -346,12 +410,16 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 | Ports 80/443 already in use | Stop the conflicting service, or use `TEAM_CHAT_HTTP_BIND`/`TEAM_CHAT_HTTPS_BIND` for a loopback/local run. The smoke requires free loopback 80/443. |
 | Caddy/browser warns about the certificate locally | Caddy's internal CA root is not trusted on the client. Extract `root.crt` from `caddy-data` or use the `--cacert`/`SSL_CERT_FILE` mechanism. |
 | State looks reset | Ensure the `data` volume is still mounted at `/data` and the Worker name/config is unchanged; `docker compose down -v` deletes the volume. |
+| An invite link shows “Invite unavailable” | The link is malformed, was already used, was revoked, or is older than 7 days. Create a new invite from `/admin/invites` and deliver it out of band. |
+| A Member cannot see the Invites screen | `/admin/invites` and `/api/admin/invites` are Admin-only; the server rejects non-Admins with `403 forbidden`. Promote the Membership from the Admin member-management screen once ticket 06 lands. |
+| An Admin invite link is not shown after reload | The raw token and one-time link are returned only by the creation response and are never stored or listed again; create a new invite if the link was lost. |
 
 ## Deferred to later tickets
 
-- Ticket 05+: invitations; Admin member management (including deactivation and password-reset links,
-  which reuse the session revocation helper added with ticket 04); Channels beyond `#general`;
-  Messages, Threads, DMs, Reactions, Mentions, read state, Attachments, and realtime features.
+- Ticket 06+: Admin member management (Member listing, role changes, deactivation/reactivation, and
+  password-reset links that reuse the session revocation helper added with ticket 04); Channels
+  beyond `#general`; Messages, Threads, DMs, Reactions, Mentions, read state, Attachments, and
+  realtime features.
 - Ticket 10: live WebSocket upgrade and event delivery verification through Caddy.
 - Ticket 13: end-to-end 25 MB Attachment upload/download through Caddy (body limit and streaming
   configured here).

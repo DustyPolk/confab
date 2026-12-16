@@ -127,6 +127,7 @@ export function AdminInvitesPage({
     try {
       const result = await createInvite(validation.values.email);
       setCreated({ invite: result.invite, inviteUrl: result.inviteUrl });
+      setListError(null);
       setInvites((current) => [
         result.invite,
         ...(current ?? []).filter((invite) => invite.id !== result.invite.id),
@@ -180,6 +181,13 @@ export function AdminInvitesPage({
           entry.id === result.invite.id ? result.invite : entry,
         ),
       );
+      // Revoking the invite whose one-time link is on screen makes that link
+      // useless, so remove it rather than leaving a dead URL visible.
+      if (created?.invite.id === result.invite.id) {
+        setCreated(null);
+        setCopied(false);
+        setCopyError(null);
+      }
     } catch (error) {
       if (error instanceof ApiRequestError) {
         if (error.status === 401) {

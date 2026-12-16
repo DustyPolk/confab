@@ -5,7 +5,7 @@ A self-hosted, single-Workspace, Slack-style team chat for a small team, built o
 React + Vite single-page app. There is no Postgres, MinIO, S3, SMTP, or external CDN; the whole
 application is one Worker, one Durable Object, and static assets served by workerd.
 
-> **Current state: tickets 01–04.** The containerized development stack, pinned workerd runtime with
+> **Current state: tickets 01–05.** The containerized development stack, pinned workerd runtime with
 > the Workspace Durable Object and versioned schema migrations, `/api/health`, built SPA serving with
 > fallback, black-box test harness, multi-stage production image, hardened production Compose stack
 > with Caddy TLS ingress, and safe JSON application logging come from tickets 01–02. Ticket 03 adds
@@ -14,10 +14,14 @@ application is one Worker, one Durable Object, and static assets served by worke
 > showing the Workspace, Admin identity, and `#general` sidebar, and the identity/session/Channel
 > schema foundation. Ticket 04 adds email/password sign-in, sign-out, the profile surface for display
 > name and password changes (revoking the User's other sessions), a real `/signin` page, and
-> deployment-configurable sign-in and password-change throttling with Origin checks. Invitations,
-> Members, Channels beyond `#general`, Messages, DMs, Attachments, and realtime WebSockets arrive in
-> later tickets: `/ws` returns a structured `501 not_implemented` JSON response, and the shell has no
-> composer yet.
+> deployment-configurable sign-in and password-change throttling with Origin checks. Ticket 05 adds
+> email-bound, single-use, 7-day invitations: Admin invite create/list/revoke endpoints and an
+> `/admin/invites` screen, a public `/invite` acceptance page that reads the raw token from the URL
+> fragment, invite inspection/acceptance endpoints with automatic `#general` membership and a fresh
+> Member session, and deployment-configurable invite throttling with Origin checks. Members and
+> roles administration, Channels beyond `#general`, Messages, DMs, Attachments, and realtime
+> WebSockets arrive in later tickets: `/ws` returns a structured `501 not_implemented` JSON response,
+> and the shell has no composer yet.
 
 ## Pinned toolchain
 
@@ -121,8 +125,11 @@ missing/invalid sessions are `401` (`unauthenticated`); disallowed origins are `
 (`origin_not_allowed`); wrong or stale setup tokens are `403` (`invalid_setup_token`); bad sign-in
 credentials are `401` (`invalid_credentials`, generic for wrong password, unknown email, and
 deactivated Membership); a wrong current password on password change is `403`
-(`invalid_current_password`); closed setup is `409`; throttling is `429` (`rate_limited`) with
-`Retry-After`; oversized JSON bodies are `413`. No CORS headers are ever sent.
+(`invalid_current_password`); unavailable invites (unknown, malformed, used, revoked, or expired
+tokens) are a single generic `404` (`invite_unavailable`) that leaks no email or Workspace; non-Admin
+access to Admin endpoints is `403` (`forbidden`); closed setup, taken invite emails/Handles, and
+non-pending invite revocation are `409`; throttling is `429` (`rate_limited`) with `Retry-After`;
+oversized JSON bodies are `413`. No CORS headers are ever sent.
 
 | Method and path | Access | Behavior |
 | --- | --- | --- |
@@ -133,11 +140,16 @@ deactivated Membership); a wrong current password on password change is `403`
 | `GET /api/auth/me` | Active session | Returns the signed-in User, Membership (role/status), Workspace, joined `#general` Channel summary, and effective capabilities; refreshes the rolling session cookie. |
 | `PATCH /api/auth/me` | Active session | Requires a same-origin `Origin`; updates `displayName` (1–80 characters); rejects `email`, `handle`, and `password` attempts with per-field `422` errors; returns the refreshed session state and re-issues the rolling cookie. |
 | `POST /api/auth/me/password` | Active session | Requires a same-origin `Origin`; is throttled per User; validates `currentPassword` and `newPassword` (12–256 characters), verifies the current password, installs a new salted hash, revokes the User's other sessions, retains and refreshes the current session, and returns `{ "passwordChanged": true }`. |
+| `POST /api/invites/inspect` | Public | Requires a same-origin `Origin` and is throttled; accepts `token` only in the JSON body; returns `{ "valid": true, "email", "workspaceName", "expiresAt" }` for a valid pending invite, and the generic `404 invite_unavailable` for every other token. |
+| `POST /api/invites/accept` | Public | Requires a same-origin `Origin` and is throttled; accepts `token`, `handle`, `displayName`, and `password` in the body (never an email); creates the User with the invite's bound email, an active Member Membership, `#general` membership, and a fresh session; consumes the invite; returns `201` with the session state and `Set-Cookie`. |
+| `GET /api/admin/invites` | Admin | Lists invite metadata and derived status (`pending`, `used`, `revoked`, `expired`) newest-first; never returns raw tokens, token hashes, or invite URLs. |
+| `POST /api/admin/invites` | Admin | Requires a same-origin `Origin` and is throttled per Admin; accepts `email`, rejects emails already belonging to a User (`409 email_taken`), and returns `201` with invite metadata plus the one-time `inviteUrl` whose raw token is in the URL fragment. |
+| `DELETE /api/admin/invites/:inviteId` | Admin | Requires a same-origin `Origin` and is throttled per Admin; revokes a pending invite (`409 invite_not_pending` for used, revoked, or expired invites; `404 invite_not_found` for unknown ids) and returns the updated metadata. |
 | `GET /api/health` | Public | Lightweight liveness check of Worker, Workspace DO, and SQLite storage; no sensitive details. |
 | `GET /ws` | Public (placeholder) | Returns `501 not_implemented` until the realtime ticket. |
 
-`POST /api/setup`, `POST /api/auth/login`, `GET /api/auth/me`, and `PATCH /api/auth/me` share this
-session response shape:
+`POST /api/setup`, `POST /api/auth/login`, `GET /api/auth/me`, `PATCH /api/auth/me`, and
+`POST /api/invites/accept` share this session response shape:
 
 ```json
 {
@@ -191,7 +203,77 @@ Behavior and session-response notes:
   same-origin `Origin`. The revoked token is rejected on all later authenticated requests, while
   other devices' sessions for the same User continue to work.
 - Unauthenticated visitors to protected client routes are directed to `/signin`; `/signin` routes to
-  `/setup` on an unconfigured deployment and to the shell when already signed in.
+  `/setup` on an unconfigured deployment and to the shell when already signed in. `/invite` is
+  public before sign-in (but setup still comes first on an unconfigured deployment), and
+  `/admin/invites` is reachable only for Admins.
+
+### Invitation API and flow
+
+Invitations are Admin-created, email-bound, single-use links that expire after 7 days. There is no
+self-signup, email delivery, or SMTP: an Admin copies the one-time link and shares it out of band.
+
+- **Creating an invite:** `POST /api/admin/invites` with `{ "email": "…" }` validates and normalizes
+  the email, rejects an email that already belongs to any User (active or deactivated) with
+  `409 email_taken`, and returns `201`:
+
+  ```json
+  {
+    "invite": {
+      "id": "inv_…",
+      "email": "new.member@example.test",
+      "status": "pending",
+      "createdBy": { "id": "usr_…", "handle": "ada", "displayName": "Ada Lovelace" },
+      "createdAt": "2026-12-16T17:00:00.000Z",
+      "expiresAt": "2026-12-23T17:00:00.000Z",
+      "usedAt": null,
+      "usedBy": null,
+      "revokedAt": null
+    },
+    "inviteUrl": "http://localhost:5173/invite#inv_…"
+  }
+  ```
+
+  `inviteUrl` is built from `APP_URL` (never the request `Host`) and is the only place the raw token
+  ever appears. Only the SHA-256 hash of the token is stored. `GET /api/admin/invites` lists
+  metadata and derived status newest-first and never returns raw tokens, token hashes, or links.
+  `DELETE /api/admin/invites/:inviteId` revokes a pending invite; used, revoked, and expired invites
+  cannot be revoked (`409 invite_not_pending`).
+  Creating multiple pending invites for the same email is allowed; once one is accepted, the email
+  belongs to that User and other pending invites for it fail at acceptance with `409 email_taken`
+  (and can be revoked) until they expire.
+- **Inspecting an invite:** `POST /api/invites/inspect` accepts `{ "token": "inv_…" }` only in the
+  body. A valid pending invite returns `{ "valid": true, "email", "workspaceName", "expiresAt" }`;
+  unknown, malformed, used, revoked, and expired tokens all return the identical
+  `404 { "error": { "code": "invite_unavailable", "message": "This invite link is invalid or has expired." } }`
+  with no email or Workspace name. A token in a query string is ignored, `GET` returns `405`, and
+  the response starts no session.
+- **Accepting an invite:** `POST /api/invites/accept` accepts `token`, `handle`, `displayName`, and
+  `password`. The email is bound by the invite: submitting `email` is rejected with
+  `422 validation_failed` and `fields.email`. Handle, display name, and password use the shared
+  account rules (12–256 character password); validation errors never echo submitted secrets. The
+  route follows Origin → parse/validate → throttle → KDF → DO transaction. The acceptance
+  transaction re-checks the pending invite, bound email, and Handle atomically, then creates the
+  User with the bound email, an active `member` Membership, `#general` membership, and a fresh
+  session (rotating out any session cookie presented on the request), consumes the invite, and
+  clears the acceptance throttle window. It returns `201` with the session response (role `member`,
+  Admin capabilities false) and `Set-Cookie`.
+- **Conflicts and single use:** a taken Handle or email returns `409 handle_taken` or
+  `409 email_taken` with a per-field message and leaves the invite pending and usable; concurrent
+  acceptances of one invite produce one `201` and one generic `404 invite_unavailable`; concurrent
+  acceptances that race for the same Handle or bound email produce one `201` and one `409`. Used,
+  revoked, and forged invitations create no User, Membership, or session. Handle and email remain
+  reserved forever after creation.
+- **Thresholds and expiry:** invite status is derived from timestamps (`used` > `revoked` > `expired`
+  > `pending`) using pure expiry helpers with injected time. A valid invite has
+  `expiresAt = createdAt + 7 days`; production has no test-only clock, so expiry arithmetic is
+  tested in the pure-function seam and integration tests reject used and revoked invites.
+- **Client flow:** `/invite` reads the raw token from `window.location.hash`, clears the fragment
+  from the address bar, inspects the invite, and shows the bound email and Workspace name before
+  collecting Handle, display name, and password. Used, revoked, expired, forged, and missing tokens
+  all show the same “Invite unavailable” state with no bound email or Workspace. On success the new
+  Member is taken to the authenticated shell. `/admin/invites` (linked from the shell's
+  Administration section for Admins, hidden for Members) creates invites, shows and copies the
+  one-time link once, lists invite statuses, and revokes pending invites.
 
 ## Security parameters and behavior
 
@@ -202,10 +284,12 @@ Behavior and session-response notes:
   passwords are never logged, returned, or passed to the Durable Object; only the encoded hash is.
   Sign-in performs the same PBKDF2 work against a dummy derivation when the email has no User, so
   unknown emails and wrong passwords take comparable time (no account-enumeration timing shortcut).
-- **Tokens and IDs:** setup and session tokens are 256-bit random values (`setup_…`, `sess_…`
-  base64url); entity IDs are 96-bit random values with prefixes (`wsp_`, `usr_`, `ses_`, `cnv_`).
-  Only SHA-256 hashes of setup and session tokens are stored; setup-token hashes are compared in
-  constant time.
+- **Tokens and IDs:** setup, session, and invite tokens are 256-bit random values (`setup_…`,
+  `sess_…`, `inv_…` base64url); entity IDs are 96-bit random values with prefixes (`wsp_`, `usr_`,
+  `ses_`, `cnv_`, `inv_`). Only SHA-256 hashes of setup, session, and invite tokens are stored;
+  setup-token hashes are compared in constant time, and invite tokens are looked up by their unique
+  stored hash. Raw invite tokens exist only in the one-time creation response's URL fragment and are
+  never returned by listing, stored, or logged.
 - **Session cookie:** `team_chat_session`; `HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000`
   (30 days), plus `Secure` when `ENVIRONMENT=production`, when `APP_URL` is `https`, or when
   `SESSION_COOKIE_SECURE=true`; `SESSION_COOKIE_SECURE=false` overrides it for local HTTP
@@ -227,9 +311,10 @@ Behavior and session-response notes:
   resets and Membership deactivation in ticket 06. Session revocation never changes the User's
   Messages or identity.
 - **CSRF / cross-origin:** every state-changing endpoint (setup, sign-in, sign-out, profile update,
-  password change) requires an `Origin` header exactly matching the `APP_URL` origin; missing,
-  `null`, malformed, or cross-origin values are rejected with `403 origin_not_allowed` before any
-  authentication, throttling, or state change. No CORS is enabled and `Host` is never trusted.
+  password change, invite inspection/acceptance, and Admin invite create/revoke) requires an `Origin`
+  header exactly matching the `APP_URL` origin; missing, `null`, malformed, or cross-origin values
+  are rejected with `403 origin_not_allowed` before any authentication, throttling, or state change.
+  No CORS is enabled and `Host` is never trusted.
 - **Setup throttling:** fixed-window attempts stored in SQLite (`rate_limit_buckets`), keyed per
   deployment, configured by `SETUP_RATE_LIMIT_MAX` (default `10`) and
   `SETUP_RATE_LIMIT_WINDOW_SECONDS` (default `900`). Rejected origins do not consume attempts;
@@ -246,19 +331,35 @@ Behavior and session-response notes:
   `PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS` (default `900`). Malformed input is rejected before an
   attempt is spent; `429` responses carry `Retry-After` and change nothing. A successful change
   clears that User's window.
+- **Invite throttling:** fixed-window attempts stored in SQLite. Invite inspection and acceptance use
+  deployment-wide buckets configured by `INVITE_INSPECT_RATE_LIMIT_MAX`/
+  `INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS` and `INVITE_ACCEPT_RATE_LIMIT_MAX`/
+  `INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS` (both default `10` per `900` seconds); Admin invite
+  create/revoke use a per-Admin bucket (`admin_invite:<userId>`) configured by
+  `ADMIN_INVITE_RATE_LIMIT_MAX`/`ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS` (default `10` per `900`
+  seconds). Rejected origins and validation errors consume no attempts. Invalid/unavailable tokens
+  and conflicts consume attempts; a valid inspection, a successful acceptance, and a successful
+  Admin create/revoke clear the relevant window. Denied attempts return `429 rate_limited` with
+  `Retry-After` and change nothing.
 - **Request bounds:** JSON API bodies are capped at 16 KiB (`413 payload_too_large`).
 - **Secrets in responses:** responses never include password hashes, token hashes, raw setup or
-  session tokens (except the one-time startup setup log), or another User's email. `/api/auth/me`
-  returns the caller's own email only. Sign-in failures never reveal whether the email exists,
-  whether the password matched a stored hash, or whether a Membership is deactivated.
+  session tokens (except the one-time startup setup log), or another User's email. The sole raw
+  invite token is the one-time `inviteUrl` fragment returned by `POST /api/admin/invites`; Admin
+  invite lists and all other responses never include raw invite tokens, hashes, or links.
+  `/api/auth/me` returns the caller's own email only. Sign-in failures never reveal whether the email
+  exists, whether the password matched a stored hash, or whether a Membership is deactivated;
+  unavailable invites all share one generic failure that leaks no bound email or Workspace, and an
+  acceptance attempt that supplies an email is rejected without revealing whether it exists.
 - **Avatars:** derived deterministically from Handle (color palette) and display name (initials);
   no image is uploaded or stored.
 - **Logs:** application logs are JSON lines on stdout with `ts`, `level`, `event`, `msg`, and
   allowlisted context. Passwords, session tokens, request bodies, and raw error messages are never
-  logged; sign-in, sign-out, profile, and password-change requests appear only as safe request
-  events (method, pathname, status, duration) without emails, passwords, or tokens. The setup token
-  is logged only while setup is required, and `workspace setup completed` logs IDs only. Workerd's
-  own runtime logs stay plain text on stderr.
+  logged; sign-in, sign-out, profile, password-change, invite, and Admin invite requests appear only
+  as safe request events (method, pathname, status, duration) without emails, passwords, tokens, or
+  hashes. Raw invite tokens are carried in URL fragments and POST bodies, never in paths or query
+  strings, so they never reach the logger or Caddy access-log URIs. The setup token is logged only
+  while setup is required, and `workspace setup completed` logs IDs only. Workerd's own runtime
+  logs stay plain text on stderr.
 
 ## Production deployment (self-hosted)
 
@@ -287,15 +388,16 @@ with ticket 10; backups, restore, and upgrades with ticket 18.
   because Durable Object namespace keys include the Worker name. Keep both configs in sync.
 - **Configuration:** workerd does not read `.env` or `.dev.vars`; bindings come from the file passed
   with `--env-file`. `env/development.env` sets `APP_URL=http://localhost:5173`,
-  `ENVIRONMENT=development`, and the default setup, sign-in, and password-change throttling values.
-  The test harness writes a per-run env file with `APP_URL=http://127.0.0.1:<random port>`,
-  `ENVIRONMENT=test`, and any per-test overrides. `env/production.env.example` is the production
-  template; see [docs/deployment.md](docs/deployment.md) for Caddy/Compose variables.
+  `ENVIRONMENT=development`, and the default setup, sign-in, password-change, and invite throttling
+  values. The test harness writes a per-run env file with
+  `APP_URL=http://127.0.0.1:<random port>`, `ENVIRONMENT=test`, and any per-test overrides.
+  `env/production.env.example` is the production template; see
+  [docs/deployment.md](docs/deployment.md) for Caddy/Compose variables.
 - **Environment bindings:**
 
   | Binding | Required | Default | Purpose |
   | --- | --- | --- | --- |
-  | `APP_URL` | Yes for setup, links, and Origin checks | — | Sole source of absolute links (setup URL) and the allowed Origin. `scheme://host[:port]` only. |
+  | `APP_URL` | Yes for setup, invite links, and Origin checks | — | Sole source of absolute links (setup and invite URLs) and the allowed Origin. `scheme://host[:port]` only. |
   | `ENVIRONMENT` | No | — | `production` marks session cookies `Secure` by default. |
   | `SESSION_COOKIE_SECURE` | No | derived | `true`/`false` override for the session cookie `Secure` flag. |
   | `SETUP_RATE_LIMIT_MAX` | No | `10` | Setup attempts allowed per window (positive integer). |
@@ -304,16 +406,27 @@ with ticket 10; backups, restore, and upgrades with ticket 18.
   | `SIGN_IN_RATE_LIMIT_WINDOW_SECONDS` | No | `900` | Sign-in throttling window length in seconds. |
   | `PASSWORD_CHANGE_RATE_LIMIT_MAX` | No | `10` | Password-change attempts allowed per window, per User (positive integer). |
   | `PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS` | No | `900` | Password-change throttling window length in seconds. |
+  | `INVITE_INSPECT_RATE_LIMIT_MAX` | No | `10` | Invite inspection attempts allowed per window, per deployment (positive integer). |
+  | `INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS` | No | `900` | Invite inspection throttling window length in seconds. |
+  | `INVITE_ACCEPT_RATE_LIMIT_MAX` | No | `10` | Invite acceptance attempts allowed per window, per deployment (positive integer). |
+  | `INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS` | No | `900` | Invite acceptance throttling window length in seconds. |
+  | `ADMIN_INVITE_RATE_LIMIT_MAX` | No | `10` | Admin invite create/revoke attempts allowed per window, per Admin (positive integer). |
+  | `ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS` | No | `900` | Admin invite throttling window length in seconds. |
 
-  Invalid throttling values fall back to the defaults. Sign-in and password-change thresholds are
-  ordinary deployment settings; tests set env values rather than using any test bypass, and no
-  test-only session clock exists. Successful sign-in/password changes clear the relevant window so
-  ordinary use does not count against the guessing budget. If `APP_URL` is missing, origin checks
-  fail closed and the setup log line has `"setupUrl": null` alongside a JSON error log event.
+  Invalid throttling values fall back to the defaults. Sign-in, password-change, and invite
+  thresholds are ordinary deployment settings; tests set env values rather than using any test
+  bypass, and no test-only session or invite clock exists. Successful sign-in/password changes,
+  valid invite inspection, successful invite acceptance, and successful Admin invite create/revoke
+  clear the relevant window so ordinary use does not count against the guessing budget. If
+  `APP_URL` is missing, origin checks fail closed and the setup log line has
+  `"setupUrl": null` alongside a JSON error log event.
 - **Production-style config (`wrangler.jsonc`):** `no_bundle: true` with the prebundled
   `dist/worker/index.js`, and experimental static assets from `dist/web` with
   `not_found_handling: "single-page-application"`. Worker-first routes are `/api`, `/api/*`, `/ws`,
-  `/ws/*`, and `/assets/*`. Unknown `/api` and `/ws` paths never fall through to SPA HTML.
+  `/ws/*`, and `/assets/*`. Unknown `/api` and `/ws` paths never fall through to SPA HTML. `/invite`
+  and `/admin/invites` are ordinary SPA paths handled by the existing single-page-application
+  fallback, so no Worker-first config change is needed; raw invite tokens travel in the URL
+  fragment, which is never sent to the server, and in POST bodies, which are never logged.
 - **Static caching:** `/assets/*` is Worker-first so hashed Vite assets get
   `Cache-Control: public, max-age=31536000, immutable` and a missing asset returns 404 instead of the
   SPA fallback HTML. `index.html` and SPA fallback responses are served by workerd with revalidation
@@ -341,16 +454,28 @@ with ticket 10; backups, restore, and upgrades with ticket 18.
     `#general` membership.
   - `rate_limit_buckets` — fixed-window throttling state.
 
-  Later tickets append migrations 3+ to `MIGRATIONS`; the `schema_migrations` runner, downgrade
+  Migration 3 adds invitations:
+  - `invites` — `id`, unique lowercase `email`, unique `token_hash`, `created_by` Admin reference,
+    `created_at`, `expires_at`, `used_at`/`used_by`, and `revoked_at`/`revoked_by`. Checks pair
+    consumption/revocation metadata and forbid an invite being both used and revoked; triggers keep
+    identity fields immutable, make used/revoked invites terminal, and forbid deletion. Indexes
+    cover email, expiry, and listing order. Status is derived from timestamps rather than stored.
+
+  Later tickets append migrations 4+ to `MIGRATIONS`; the `schema_migrations` runner, downgrade
   refusal, and health storage-version check stay unchanged. workerd never migrates stored state
   itself.
 - **Self-contained SPA:** React, styles, and the SVG favicon are bundled or served from the same
   origin. There are no third-party fonts, scripts, CDNs, analytics, or runtime external requests.
-  The setup page, real sign-in page, shell, and profile dialog use semantic landmarks (`header`,
-  `nav`, `main`, `dialog`), labelled controls, visible focus, `aria-invalid`/described field errors,
-  loading/success/error states, and a responsive layout for desktop and mobile widths. The signed-in
-  header shows the User's Avatar, display name, Handle, role, a profile button, and a sign-out
-  control; the profile surface shows Handle/email read-only and edits display name and password.
+  The setup page, real sign-in page, public `/invite` acceptance page, `/admin/invites` screen,
+  shell, and profile dialog use semantic landmarks (`header`, `nav`, `main`, `dialog`), labelled
+  controls, visible focus, `aria-invalid`/described field errors, loading/success/error states, and
+  a responsive layout for desktop and mobile widths. The invite page shows the bound email and
+  Workspace name read-only and collects Handle, display name, and password; the Admin invitations
+  screen creates invites, displays and copies the one-time link once, lists statuses, and revokes
+  pending invites. The signed-in header shows the User's Avatar, display name, Handle, role, a
+  profile button, and a sign-out control; the sidebar shows `#general` and, for Admins only, the
+  Administration link to Invites; the profile surface shows Handle/email read-only and edits display
+  name and password.
 - **Data directory:** workerd stores the Workspace DO's SQLite database under
   `<data-dir>/team-chat-Workspace/` and local R2 objects under `<data-dir>/r2/` once attachments
   land. Backups and restores copy the whole data directory while workerd is stopped.
@@ -364,9 +489,11 @@ with ticket 10; backups, restore, and upgrades with ticket 18.
 - **Logging:** application logs are JSON lines on stdout written by `src/worker/logging.ts`
   (request and safe error events) plus the setup lifecycle events from the Workspace DO. They never
   include query strings, headers, cookies, request bodies, raw error messages, or
-  Message/Attachment content; the setup token is the sole deliberate exception while setup is
-  required. workerd runtime logs stay plain text on stderr; Caddy access/runtime logs are JSON with
-  request and response headers stripped.
+  Message/Attachment content, invite tokens or hashes, or invitee emails; the setup token is the
+  sole deliberate exception while setup is required. Invite tokens reach the API only in POST
+  bodies and the SPA only in URL fragments, so they never appear in request paths, Caddy access-log
+  URIs, or application logs. workerd runtime logs stay plain text on stderr; Caddy access/runtime
+  logs are JSON with request and response headers stripped.
 
 ## Build and tests
 
@@ -407,16 +534,20 @@ Only two seams are tested:
    directory afterwards. It provides a cookie-jar HTTP client (`HttpClient`/`CookieJar`), a WebSocket
    client (`connectWebSocket`/`AppWebSocket`), unique identifier helpers, bounded polling
    (`pollUntil`), and first-run setup helpers: `waitForSetupInfo` parses the setup URL and token from
-   the startup log line, and `completeFirstRunSetup` drives the real setup API. Tests interact only
-   through HTTP, WebSocket upgrades, the browser, startup logs, and process/data-directory lifecycle.
-   There are no storage or network mocks and no direct Durable Object, SQLite, or R2 state access.
+   the startup log line, and `completeFirstRunSetup` drives the real setup API. Invite helpers
+   (`createInvite`, `acceptInvite`, `extractInviteToken`, `joinViaInvite`) drive the real Admin and
+   public invite APIs and read the raw token only from the returned URL fragment. Tests interact
+   only through HTTP, WebSocket upgrades, the browser, startup logs, and process/data-directory
+   lifecycle. There are no storage or network mocks and no direct Durable Object, SQLite, or R2
+   state access.
 2. **Narrow pure functions.** `test/unit/` covers deterministic, dependency-free helpers: validation
-   rules (including sign-in, profile-update, and password-change credential validation), Avatar
-   derivation, capabilities, config resolution (including setup, sign-in, and password-change
-   throttling), token/ID/encoding helpers, PBKDF2 known vectors and hash-encoding, session
-   expiry/rolling/cookie helpers with injected time, fixed-window rate-limit arithmetic with
-   injected time, the migration planner, and the safe logging event builders/sanitizers in
-   `src/worker/logging.ts`.
+   rules (including sign-in, profile-update, password-change, and invite create/accept validation),
+   Avatar derivation, capabilities, config resolution (including setup, sign-in, password-change,
+   and invite throttling and invite URL fragment links), token/ID/encoding helpers, invite
+   expiry/status helpers and invite-fragment parsing with injected time, PBKDF2 known vectors and
+   hash-encoding, session expiry/rolling/cookie helpers with injected time, fixed-window rate-limit
+   arithmetic with injected time, the migration planner, and the safe logging event
+   builders/sanitizers in `src/worker/logging.ts`.
 
 `test/harness/*.test.ts` also self-tests the harness against local test servers and processes (cookie
 jar round-trips, WebSocket headers/messages, log capture, polling, isolation and cleanup).
@@ -427,18 +558,23 @@ Coverage in these tickets:
 - `test/unit/validation.test.ts` — Workspace/display name, email, Handle, password rules and
   boundaries, setup-form validation, sign-in input validation (no creation-length rule on sign-in,
   no value echo), profile-update validation (immutable Handle/email/password rejection, display-name
-  rules), and password-change validation (current password required, new password 12–256), all
-  without echoing submitted secrets.
+  rules), password-change validation (current password required, new password 12–256), and invite
+  create/token/accept validation (email override rejection, required token, Handle/display-name/
+  password rules), all without echoing submitted secrets.
 - `test/unit/password.test.ts` — PBKDF2-HMAC-SHA-256 published vectors, hash encoding/decoding,
   random salting, verification, and recorded parameters.
 - `test/unit/tokens.test.ts` — base64url, token/ID formats, SHA-256 vectors, constant-time compare.
+- `test/unit/invites.test.ts` — invite token generation and SHA-256 hashing, 7-day expiry and
+  status derivation with injected time (pending/used/revoked/expired precedence), use/pending
+  checks, `/invite` + `/admin/invites` paths, and fragment link building/parsing.
 - `test/unit/session.test.ts` — 30-day rolling expiry, revocation/expiry checks with injected time,
   cookie attributes, cookie parsing, and cookie-clearing header.
 - `test/unit/rate-limit.test.ts` — fixed-window allow/deny, Retry-After rounding, window reset, and
   invalid-limit rejection with injected time.
 - `test/unit/config.test.ts` — `APP_URL` origin/URL resolution, Origin allowlist, cookie `Secure`
-  resolution, and setup, sign-in, and password-change throttling config defaults, overrides,
-  independence, and invalid-value fallback.
+  resolution, invite URL fragment links, and setup, sign-in, password-change, and invite
+  (inspect/accept/Admin) throttling config defaults, overrides, independence, and invalid-value
+  fallback.
 - `test/unit/avatar.test.ts`, `test/unit/capabilities.test.ts` — deterministic Avatar initials/color
   and role capabilities.
 - `test/unit/logging.test.ts` — JSON log event shapes, path/query/method sanitization, error
@@ -466,6 +602,17 @@ Coverage in these tickets:
   behavior, hash-only storage and restart persistence, wrong-current-password no-op, password
   validation, session/Origin/JSON bounds, and configured per-User password-change throttling with
   `Retry-After` and reset on success.
+- `test/integration/invites.test.ts` — Admin invite create/list/revoke (one-time fragment link,
+  newest-first metadata, no raw tokens/hashes on list, email normalization and existing-User
+  rejection, validation/JSON/method bounds, Admin-only 401/403, Origin checks, per-Admin throttling
+  with reset and 429); public inspect/accept (bound email + Workspace for valid pending invites;
+  byte-identical generic failure for unknown/malformed/used/revoked invites with no email leak;
+  Origin checks; inspection and acceptance throttling defaults/config/reset; input validation,
+  JSON/method bounds, email-override rejection, Handle/email conflicts, atomic same-invite,
+  same-Handle, and same-email races; used/revoked/forged rejection with no account or session;
+  no self-signup path; pre-setup rejection; session cookie/role/capabilities, `#general`
+  auto-join, session rotation, and production `Secure` cookie; token absence from GET paths,
+  query strings, logs, and the data directory with hash-only storage and restart persistence).
 - `test/integration/logging.test.ts` — application JSON request logs on stdout with workerd runtime
   logs remaining plain text on stderr, and no query strings, cookies, Authorization headers, or
   request bodies (canary values) in any log stream.
@@ -492,6 +639,13 @@ Coverage in these tickets:
   persistence, wrong-current-password and short-new-password errors, successful password change,
   and sign-in only with the new password; mobile-width sign-in and profile dialog with no
   horizontal overflow; no third-party requests or unexpected console errors.
+- `test/browser/invites.spec.ts` — Admin creates an invite, copies the one-time link, sees pending
+  metadata, reloads (link gone), revokes it, and sees the revoked status; a second browser context
+  opens the invite link, sees the bound email and Workspace, gets client and server Handle errors,
+  accepts, and lands in the shell as a Member with an HttpOnly/SameSite session; Members see no
+  Administration navigation and are redirected away from `/admin/invites`; bad, used, revoked, and
+  token-less invite links show one generic unavailable state with no email/Workspace leak; mobile
+  widths have no horizontal overflow and no third-party requests or unexpected console errors.
 - `scripts/smoke-production.mjs` — production image, Compose/container hardening, Caddy TLS/ingress,
   compression, JSON logs and header stripping, active health checks and failover, and data
   persistence (run with `pnpm smoke:production`).
@@ -501,40 +655,47 @@ Coverage in these tickets:
 ```
 src/
   shared/                    pure helpers shared by worker, web, and tests
-    validation.ts            field rules; setup, sign-in, profile-update, and password-change validation
+    validation.ts            field rules; setup, sign-in, profile-update, password-change, and invite validation
     avatar.ts                deterministic initials + handle-derived color
-    api.ts                   API response types, logout/password-change responses, capabilities
+    api.ts                   API response types, invite metadata/inspect responses, capabilities
+    invite-link.ts           /invite + /admin/invites paths and URL-fragment token helpers
   worker/                    Worker + Workspace Durable Object (TypeScript)
     index.ts                 Worker entry; exports default fetch and Workspace DO class
     app.ts                   Worker-first routing (/api, /ws, /assets)
     routes/health.ts         GET /api/health (Worker, Workspace DO, SQLite)
     routes/setup.ts          GET/POST /api/setup
     routes/auth.ts           login, logout, GET/PATCH /api/auth/me, password change
-    config.ts                APP_URL origin/links, cookie Secure, setup/sign-in/password-change throttling config
+    routes/invites.ts        POST /api/invites/inspect and /api/invites/accept
+    routes/admin-invites.ts  Admin GET/POST /api/admin/invites and DELETE /api/admin/invites/:id
+    config.ts                APP_URL origin/links, cookie Secure, setup/sign-in/password-change/invite throttling config
     rate-limit.ts            pure fixed-window rate-limit arithmetic
     security/tokens.ts       opaque tokens/IDs, base64url, SHA-256 hashing, constant-time compare
     security/password.ts     PBKDF2-HMAC-SHA-256 hashing/verification, parameter encoding, dummy verification
     auth/session.ts          session expiry/rolling helpers and cookie build/parse
+    auth/invite.ts           invite lifetime, expiry, and status derivation helpers
+    auth/admin.ts            Admin-only request authentication guard
     auth/origin.ts           same-origin guard for state-changing requests
     auth/request.ts          cookie session authentication (identity + session id) for protected routes
     auth/presentation.ts     identity → public session response mapping
     domain/setup.ts          setup state, attempt gate, atomic completion transaction
     domain/auth.ts           session validation/sign-in/revocation, display-name + password changes, identity reads
-    domain/rate-limit.ts     persisted fixed-window buckets, sign-in and per-User password-change keys
+    domain/invites.ts        invite create/list/revoke/inspect/accept transactions and validation
+    domain/rate-limit.ts     persisted fixed-window buckets, sign-in, password-change, invite, and Admin invite keys
     static-assets.ts         /assets/*: immutable caching, 404 for missing hashed assets
-    workspace.ts             Workspace DO: single writer, SQLite, migrations, setup/auth RPCs
+    workspace.ts             Workspace DO: single writer, SQLite, migrations, setup/auth/invite RPCs
     migrations.ts            versioned migration definitions + pure migration planner
     http.ts                  structured JSON responses/errors, bounded JSON body parsing
     env.ts                   Env bindings + Workspace instance name
     logging.ts               safe JSON application logging + request/error wiring
   web/                       React + Vite SPA (root for Vite)
     index.html, main.tsx, App.tsx, router.ts, api.ts
-    SetupPage.tsx, SignInPage.tsx, AppShell.tsx, ProfileDialog.tsx, styles.css, public/favicon.svg
+    SetupPage.tsx, SignInPage.tsx, InvitePage.tsx, AdminInvitesPage.tsx, AppShell.tsx, ProfileDialog.tsx,
+    styles.css, public/favicon.svg
 test/
-  harness/                   black-box app harness (app lifecycle, HTTP, WS, logs, polling, IDs, setup)
+  harness/                   black-box app harness (app lifecycle, HTTP, WS, logs, polling, IDs, setup, invites)
   unit/                      pure-function unit tests
   integration/               running-app boundary tests (+ api-types, data-dir scan helpers)
-  browser/                   Playwright Chromium smoke, setup/shell, and sign-in/profile tests
+  browser/                   Playwright Chromium smoke, setup/shell, sign-in/profile, and invites tests
   global-setup.ts            builds the app before Vitest runs
 scripts/
   build.mjs                  Vite SPA build + esbuild Worker bundle
@@ -554,7 +715,7 @@ docs/deployment.md           production deployment, TLS, hardening, logging, and
 
 ## Development status and next tickets
 
-In scope for tickets 01–04 and done here: containerized Vite HMR + workerd watch development stack,
+In scope for tickets 01–05 and done here: containerized Vite HMR + workerd watch development stack,
 pinned workerd with fixed Worker name and SQLite Workspace DO, migration runner foundation, built
 SPA served by workerd with SPA fallback, `/api/health`, black-box test harness, Vitest and Playwright
 configuration with unit/integration/browser tests, multi-stage production image, hardened production
@@ -569,15 +730,25 @@ fresh sessions, sign-out with session revocation and cookie clearing, `PATCH /ap
 display name with immutable Handle/email, `POST /api/auth/me/password` with current-password
 verification and other-session revocation, the real sign-in page, the profile dialog and header
 sign-out control, deployment-configurable sign-in and per-User password-change throttling, and the
-corresponding unit, black-box integration, and Chromium browser coverage.
+corresponding unit, black-box integration, and Chromium browser coverage. Ticket 05 adds migration 3
+(`invites`, hashed tokens, derived statuses), pure invite lifetime/link/token helpers, Admin invite
+create/list/revoke endpoints with one-time URL-fragment links, public invite inspection and
+acceptance with email binding, atomic Handle/email rechecks, `#general` auto-join and a fresh Member
+session, generic unavailable failures, Origin checks, deployment-configurable inspection,
+acceptance, and per-Admin invite throttling, the public `/invite` acceptance page, the Admin-only
+`/admin/invites` screen linked from the shell, invite harness helpers, and unit, running-app, and
+Chromium browser coverage (including a second browser context, non-Admin denial, generic link
+errors, and mobile layouts).
 
 Deliberately not implemented yet:
 
-- Ticket 05+: invitations, Admin member management (including Membership deactivation and
-  password-reset links, which reuse the ticket 04 session-revocation helper), Channels beyond
-  `#general`, Messages, DMs, Attachments, and realtime WebSocket events. `/ws` stays Worker-first
-  and returns `501 not_implemented` until ticket 10. There is no self-signup, email delivery, or
-  Admin UI yet; the profile surface covers only the signed-in User's display name and password.
+- Ticket 06+: Admin member management (Member listing, role promotion/demotion, Membership
+  deactivation/reactivation, password-reset links reusing the ticket 04 session-revocation helper,
+  Workspace rename, and the Members/Workspace settings Admin UI), Channels beyond `#general`,
+  Messages, Threads, DMs, Reactions, Mentions, read state, Attachments, and realtime WebSocket
+  events. `/ws` stays Worker-first and returns `501 not_implemented` until ticket 10. There is no
+  self-signup and no email delivery/SMTP; the only Admin surface so far is invitations, and the
+  profile surface covers only the signed-in User's display name and password.
 - Ticket 10: live WebSocket verification through Caddy.
 - Ticket 18: backup/restore script, timer, restore drill, and upgrade procedure.
 - Ticket 19: full cross-feature Playwright smoke and release verification.

@@ -253,7 +253,17 @@ test("Admin creates, copies, lists, reloads, and revokes invites from the invita
     ).toBeVisible();
     await expect(page.locator("body")).not.toContainText(inviteLink);
 
-    // Reloading drops the one-time link but keeps the pending invite.
+    // A signed-in visitor opening an invite link is directed to the shell
+    // rather than shown the public acceptance form.
+    await page.goto(inviteLink);
+    await expect(page).toHaveURL(`${app.baseUrl}/`);
+    await expect(page.getByRole("heading", { level: 1, name: workspaceName })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 2, name: "Invitations" })).toHaveCount(0);
+
+    // Returning to the Admin screen and reloading drops the one-time link but
+    // keeps the pending invite.
+    await page.goto(`${app.baseUrl}/admin/invites`);
+    await expect(page.getByRole("heading", { level: 2, name: "Invitations" })).toBeVisible();
     await page.reload();
     await expect(page.getByRole("heading", { level: 2, name: "Invitations" })).toBeVisible();
     await expect(page.getByLabel("Invite link")).toHaveCount(0);
