@@ -1,13 +1,19 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 
 import {
   addReaction,
   completeFirstRunSetup,
   createChannel,
   joinViaInvite,
+  removeReaction,
   sendDirectMessage,
   sendMessage,
   sendReply,
+  startApp,
   uniquePassword,
   type HttpClient,
   type RunningApp,
@@ -655,4 +661,114 @@ test("surfaces a failed Reaction request with Retry, disables controls while pen
     expect(monitor.failedRequests).toEqual([]);
     expect(monitor.consoleErrors).toEqual([]);
   });
+});
+
+test("re-fetches Reactions after a forced reconnect and continues live updates", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-reactions-reconnect-"));
+  let app: RunningApp | undefined;
+  let bobContext: BrowserContext | undefined;
+  try {
+    app = await startApp({ dataDir });
+    const port = app.port;
+    const adminEmail = "reactions-reconnect-admin@example.test";
+    const adminPassword = uniquePassword("reactions-reconnect-admin");
+    const admin = await setupAdmin(app, adminEmail, adminPassword);
+    const bob = await seedMember(app, admin.client, "bob-reactions-reconnect");
+    const room = await createChannel(admin.client, {
+      slug: "browser-reactions-reconnect",
+      visibility: "public",
+    });
+    expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+    const root = await sendMessage(admin.client, room.channel.id, {
+      body: "Reconnect reaction root",
+    });
+    const reply = await sendReply(bob.client, room.channel.id, root.message.id, {
+      body: "Reconnect reaction reply",
+    });
+    await addReaction(admin.client, root.message.id, EMOJI.thumbsUp);
+    await addReaction(bob.client, reply.message.id, EMOJI.heart);
+
+    const adminContext = await browser.newContext();
+    const adminPage = await adminContext.newPage();
+    bobContext = await browser.newContext();
+    const bobPage = await bobContext.newPage();
+    await signInThroughUi(adminPage, app, adminEmail, adminPassword);
+    await signInThroughUi(bobPage, app, bob.email, bob.password);
+    await waitForRealtimeConnected(adminPage);
+    await waitForRealtimeConnected(bobPage);
+    await openChannel(adminPage, "browser-reactions-reconnect");
+    await openChannel(bobPage, "browser-reactions-reconnect");
+
+    const bobRoot = itemById(bobPage, "browser-reactions-reconnect", root.message.id);
+    await expect(chip(bobRoot, EMOJI.thumbsUp)).toHaveAttribute("data-count", "1");
+    await expect(chip(bobRoot, EMOJI.thumbsUp)).toHaveAttribute("aria-pressed", "false");
+
+    // Bob opens the Thread so reconnect has to re-fetch both the main timeline and the open Thread.
+    await openThreadFromRoot(bobPage, bobRoot);
+    const bobPanelReply = threadItemById(bobPage, reply.message.id);
+    await expect(chip(bobPanelReply, EMOJI.heart)).toHaveAttribute("data-count", "1");
+    await expect(chip(bobPanelReply, EMOJI.heart)).toHaveAttribute("aria-pressed", "true");
+
+    // Force a realistic drop: stop workerd and keep Bob offline while the Admin changes Reactions.
+    await app.stop();
+    await bobContext.setOffline(true);
+    await expect(bobPage.locator(".shell")).toHaveAttribute("data-realtime-status", "reconnecting", {
+      timeout: 15_000,
+    });
+    app = await startApp({ dataDir, port });
+    const adminClient = app.client({ jar: admin.client.jar });
+    await removeReaction(adminClient, root.message.id, EMOJI.thumbsUp);
+    await addReaction(adminClient, root.message.id, EMOJI.grin);
+    // Bob removes his own ❤️ from another device while his browser tab is offline.
+    const bobOfflineClient = app.client({ jar: bob.client.jar });
+    await removeReaction(bobOfflineClient, reply.message.id, EMOJI.heart);
+    await addReaction(adminClient, reply.message.id, EMOJI.fire);
+
+    await bobContext.setOffline(false);
+    await expect(bobPage.locator(".shell")).toHaveAttribute("data-realtime-status", "open", {
+      timeout: 20_000,
+    });
+
+    // Reconnect re-fetches the main timeline: 👍 is gone and Admin's 😀 appears unpressed for Bob.
+    const reconnectedRoot = itemById(bobPage, "browser-reactions-reconnect", root.message.id);
+    await expect(chip(reconnectedRoot, EMOJI.grin)).toHaveAttribute("data-count", "1");
+    await expect(chip(reconnectedRoot, EMOJI.grin)).toHaveAttribute("aria-pressed", "false");
+    await expect(chip(reconnectedRoot, EMOJI.thumbsUp)).toHaveCount(0);
+
+    // The open Thread panel re-fetches: Bob's ❤️ is gone and Admin's 🔥 appears.
+    const reconnectedPanelReply = threadItemById(bobPage, reply.message.id);
+    await expect(chip(reconnectedPanelReply, EMOJI.fire)).toHaveAttribute("data-count", "1");
+    await expect(chip(reconnectedPanelReply, EMOJI.fire)).toHaveAttribute("aria-pressed", "false");
+    await expect(chip(reconnectedPanelReply, EMOJI.heart)).toHaveCount(0);
+    await expect(threadRegion(bobPage).getByTestId("thread-reply-count")).toHaveText("1 reply");
+
+    // Live after reconnect: Admin adds 👍 and Bob reacts to the Reply in the open panel.
+    await addReaction(adminClient, root.message.id, EMOJI.thumbsUp);
+    await expect(chip(reconnectedRoot, EMOJI.thumbsUp)).toHaveAttribute("data-count", "1");
+    await expect(chip(reconnectedRoot, EMOJI.thumbsUp)).toHaveAttribute("aria-pressed", "false");
+    await expect(chip(reconnectedRoot, EMOJI.grin)).toHaveAttribute("data-count", "1");
+
+    await chip(reconnectedPanelReply, EMOJI.fire).click();
+    await expect(chip(reconnectedPanelReply, EMOJI.fire)).toHaveAttribute("data-count", "2");
+    await expect(chip(reconnectedPanelReply, EMOJI.fire)).toHaveAttribute("aria-pressed", "true");
+
+    // Admin opens the Thread and sees the live two-reactor summary with who-reacted order.
+    await openThreadFromRoot(
+      adminPage,
+      itemById(adminPage, "browser-reactions-reconnect", root.message.id),
+    );
+    const adminPanelReply = threadItemById(adminPage, reply.message.id);
+    await expect(chip(adminPanelReply, EMOJI.fire)).toHaveAttribute("data-count", "2");
+    await expect(chip(adminPanelReply, EMOJI.fire)).toHaveAttribute("aria-pressed", "true");
+    await expect(chip(adminPanelReply, EMOJI.fire)).toHaveAttribute(
+      "title",
+      "Reacted by Admin Reactions Browser (@admin-reactions-browser), Member bob-reactions-reconnect (@bob-reactions-reconnect)",
+    );
+    await adminContext.close();
+  } finally {
+    await bobContext?.close();
+    await app?.stop();
+    await rm(dataDir, { recursive: true, force: true });
+  }
 });

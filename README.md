@@ -2309,8 +2309,10 @@ Coverage in these tickets:
   non-participant unavailable states with no Reaction UI; Admin no-removal behavior (clicking
   another Member's chip adds Admin's own, second click removes only Admin's); and a controlled
   failed add with inline alert, disabled controls/`Saving…` pending state, and Retry reusing the
-  same emoji. All runs assert no third-party requests, failed requests, or unexpected console
-  errors.
+  same emoji; plus a forced connection drop (workerd stopped/restarted while Bob is offline)
+  recovering removed and added root/Reply Reactions in both the main timeline and an open Thread
+  panel on reconnect, followed by live cross-context updates. All runs assert no third-party
+  requests, failed requests, or unexpected console errors.
 - `scripts/smoke-production.mjs` — production image, Compose/container hardening, Caddy TLS/ingress,
   compression, `/ws` rejection and authenticated realtime delivery through Caddy, JSON logs and
   header stripping, active health checks and failover, and data persistence (run with
