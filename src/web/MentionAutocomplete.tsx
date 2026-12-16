@@ -96,6 +96,8 @@ export function useMentionCandidates(params: UseMentionCandidatesParams): Member
 
     const controller = new AbortController();
     let active = true;
+    // Never show the previous Conversation's Members while the new directory loads.
+    setCandidates([]);
     async function load(): Promise<void> {
       try {
         if (kind === "channel" && channelId !== null) {
@@ -159,6 +161,7 @@ export interface MentionAutocompleteController {
   listboxId: string;
   handleChange: (event: ChangeEvent<HTMLTextAreaElement>) => void;
   handleKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
+  handleBlur: () => void;
   syncCaret: () => void;
   choose: (member: MemberDirectoryEntry) => void;
   setActiveIndex: (index: number) => void;
@@ -280,6 +283,12 @@ export function useMentionAutocomplete(
     setActiveIndex(0);
   }, [trigger]);
 
+  const handleBlur = useCallback(() => {
+    dismissedRef.current = null;
+    setTrigger(null);
+    setActiveIndex(0);
+  }, []);
+
   const choose = useCallback(
     (member: MemberDirectoryEntry) => {
       if (trigger === null) {
@@ -355,6 +364,7 @@ export function useMentionAutocomplete(
     listboxId,
     handleChange,
     handleKeyDown,
+    handleBlur,
     syncCaret,
     choose,
     setActiveIndex,

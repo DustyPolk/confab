@@ -1000,6 +1000,7 @@ export function ConversationTimeline({
               aria-activedescendant={mention.activeOptionId}
               onChange={mention.handleChange}
               onKeyDown={handleKeyDown}
+              onBlur={mention.handleBlur}
               onSelect={mention.syncCaret}
               onClick={mention.syncCaret}
               disabled={composerDisabled}
