@@ -5,7 +5,7 @@ A self-hosted, single-Workspace, Slack-style team chat for a small team, built o
 React + Vite single-page app. There is no Postgres, MinIO, S3, SMTP, or external CDN; the whole
 application is one Worker, one Durable Object, and static assets served by workerd.
 
-> **Current state: tickets 01–06.** The containerized development stack, pinned workerd runtime with
+> **Current state: tickets 01–07.** The containerized development stack, pinned workerd runtime with
 > the Workspace Durable Object and versioned schema migrations, `/api/health`, built SPA serving with
 > fallback, black-box test harness, multi-stage production image, hardened production Compose stack
 > with Caddy TLS ingress, and safe JSON application logging come from tickets 01–02. Ticket 03 adds
@@ -25,9 +25,16 @@ application is one Worker, one Durable Object, and static assets served by worke
 > preserved identity; single-use 7-day password-reset links, a public `/reset` page, and reset
 > inspection/acceptance with all-session revocation; Admin Workspace rename; an active-only
 > email-free Member picker reused for reset-link creation; and the `/admin/members` and
-> `/admin/workspace` Admin screens. Channels beyond `#general`, Messages, DMs, Attachments, and
-> realtime WebSockets arrive in later tickets: `/ws` returns a structured `501 not_implemented` JSON
-> response, and the shell has no composer yet.
+> `/admin/workspace` Admin screens. Ticket 07 adds public and private Channels: a public Channel
+> directory with joined state, Channel creation with immutable unique lowercase slugs and visibility,
+> self-service join/leave for public Channels, Channel member listing and add/remove management
+> through the reusable MemberPicker, private Channel hiding and not-found responses for non-members
+> (including Admins), fixed `#general` membership, `GET /api/conversations` sidebar summaries, the
+> `/channels` directory and `/channels/:slug` Channel views, and sidebar navigation that updates
+> after create, join, leave, and removal. Messages, Threads, DMs, Attachments, read state, Mentions,
+> and realtime WebSockets arrive in later tickets: `/ws` returns a structured `501 not_implemented`
+> JSON response, the Channel timeline is an intentional empty-message placeholder, and the shell has
+> no composer yet.
 
 ## Pinned toolchain
 
@@ -139,7 +146,11 @@ Workspace; non-Admin access to Admin endpoints is `403` (`forbidden`); closed se
 emails/Handles, non-pending invite revocation, last-active-Admin protection (`last_admin`), and
 reset links for deactivated Members (`member_deactivated`) are `409`; unknown Member targets are
 `404` (`member_not_found`); throttling is `429` (`rate_limited`) with `Retry-After`; oversized JSON
-bodies are `413`. No CORS headers are ever sent.
+bodies are `413`. Channel operations add `404 channel_not_found` (unknown Channel, or a private
+Channel to a non-member), `403 channel_member_required` (a public Channel the caller has not
+joined), `403 general_channel_fixed` (`#general` membership is automatic), `409 slug_taken`
+(duplicate Channel slug), and `409 member_not_active` (adding a deactivated Member to a Channel);
+unknown Member targets remain `404 member_not_found`. No CORS headers are ever sent.
 
 | Method and path | Access | Behavior |
 | --- | --- | --- |
@@ -161,6 +172,14 @@ bodies are `413`. No CORS headers are ever sent.
 | `GET /api/admin/members` | Admin | Lists every Member (active and deactivated) oldest-first with `id`, `email`, `handle`, `displayName`, `avatar`, `role`, `status`, `createdAt`, `joinedAt`, `updatedAt`, and latest `passwordReset` metadata (or `null`). Never returns raw tokens, token hashes, or reset URLs. |
 | `PATCH /api/admin/members/:userId` | Admin | Requires a same-origin `Origin` and is throttled per Admin; changes `role` (`admin`/`member`) and/or `status` (`active`/`deactivated`). Enforces at least one active Admin (`409 last_admin`), revokes all sessions and pending reset links on deactivation in the same transaction, ensures `#general` membership on reactivation, and returns the updated Member summary. Identity fields and passwords are rejected with per-field `422` errors. |
 | `POST /api/admin/members/:userId/password-resets` | Admin | Requires a same-origin `Origin` and shares the per-Admin member-mutation throttle; creates a single-use 7-day reset link for an active Member, revoking any older pending link, and returns `201` with reset metadata plus the one-time `resetUrl` whose raw token (`rst_…`) is in the URL fragment. Rejects deactivated Members with `409 member_deactivated`. |
+| `GET /api/channels` | Active session | Lists public Channels including `#general` with `{ "id", "slug", "visibility", "isGeneral", "joined" }`, ordered `#general` first then slug. Private Channels are never listed. |
+| `POST /api/channels` | Active session | Requires a same-origin `Origin`; accepts `slug` (1–50 lowercase letters, digits, or hyphens, trimmed and lowercased) and `visibility` (`public`/`private`), rejects reserved `general`, duplicates (`409 slug_taken`), and unsupported fields; atomically creates the Channel and the creator's membership and returns `201 { "channel": { … } }`. |
+| `POST /api/channels/:channelId/join` | Active session | Joins a public Channel idempotently; refuses `#general` (`403 general_channel_fixed`); non-members of a private Channel get `404 channel_not_found`; returns the Channel summary with `joined: true`. |
+| `POST /api/channels/:channelId/leave` | Active session | Leaves a Channel idempotently and drops access immediately; refuses `#general`; non-members of a private Channel get `404 channel_not_found`; returns the Channel summary with `joined: false`. |
+| `GET /api/channels/:channelId/members` | Channel member | Lists the Channel's active Members as `{ "members": [{ "id", "handle", "displayName", "avatar" }] }` (never emails). Non-members of a public Channel get `403 channel_member_required`; non-members of a private Channel get `404 channel_not_found`. |
+| `POST /api/channels/:channelId/members` | Channel member | Requires a same-origin `Origin`; accepts `{ "userId" }` for an active Member, is idempotent, refuses `#general`, and returns `{ "member": { … } }`. Deactivated targets are `409 member_not_active`; unknown targets are `404 member_not_found`. |
+| `DELETE /api/channels/:channelId/members/:userId` | Channel member | Requires a same-origin `Origin`; removes a Member (including self) immediately and idempotently, refuses `#general`, and returns `{ "removed": boolean }`. Unknown target Users are `404 member_not_found`. |
+| `GET /api/conversations` | Active session | Returns sidebar summaries for joined Channels (including `#general` and joined private Channels): `{ "conversations": [{ "id", "kind", "channel", "lastActivityAt", "unreadCount", "unreadMentionCount" }] }`. |
 | `POST /api/password-resets/inspect` | Public | Requires a same-origin `Origin` and is throttled per deployment; accepts `token` only in the JSON body and returns `{ "valid": true, "email", "workspaceName", "expiresAt" }` for a valid pending link, or the generic `404 password_reset_unavailable` for every other state. |
 | `POST /api/password-resets/accept` | Public | Requires a same-origin `Origin` and is throttled per deployment; accepts `token` and `password` in the body (rejecting `email`, `handle`, or `displayName`), validates the password policy, installs a new salted hash, consumes the link, revokes every session for the User, and returns `{ "passwordReset": true }`. Starts no session; a stale cookie belonging to the reset User is cleared. |
 | `GET /api/health` | Public | Lightweight liveness check of Worker, Workspace DO, and SQLite storage; no sensitive details. |
@@ -206,9 +225,9 @@ Behavior and session-response notes:
 - Role values are lowercase JSON enums `"admin"` and `"member"`; Membership status is `"active"` or
   `"deactivated"`. Channel visibility is `"public"` or `"private"`. Timestamps are UTC ISO 8601.
 - A Channel's ID is its Conversation ID (`cnv_…`).
-- `generalChannel` is included in the session response so the ticket 03 shell can render the sidebar
-  before the Channel directory and Conversation summary endpoints land in later tickets. Later
-  tickets may keep it or switch the shell to the directory/conversation endpoints.
+- `generalChannel` remains in the session response for the fixed `#general` Channel. The shell now
+  renders the sidebar's joined Channels from `GET /api/conversations` and uses `generalChannel` as
+  the immediate `#general` link while those summaries load.
 - `PATCH /api/auth/me` accepts only the display name. Handle and email are immutable identity: sending
   `email` or `handle` (or `password`) is rejected with a `422 validation_failed` field error instead
   of being silently ignored, and no update is applied. Successful updates return the refreshed
@@ -225,7 +244,9 @@ Behavior and session-response notes:
   public before sign-in (but setup still comes first on an unconfigured deployment), `/reset` is
   public and is also available to signed-in visitors so they can complete a reset, and
   `/admin/invites`, `/admin/members`, and `/admin/workspace` are reachable only for Admins with the
-  matching capability.
+  matching capability. Signed-in Members can also open `/channels` (the public Channel directory)
+  and `/channels/:slug` (one Channel, with `#general` also served at `/`); unauthenticated visitors
+  to Channel routes are sent to `/signin`.
 
 ### Invitation API and flow
 
@@ -342,8 +363,8 @@ transaction.
   Members are excluded; reactivation restores them. The response includes the requesting Member;
   callers may filter themselves out (for example for DM start). The reusable accessible
   `MemberPicker` component (`src/web/MemberPicker.tsx`, combobox + listbox with keyboard support,
-  Avatar, display-name/Handle search, no emails) is used by the Admin Members reset-link flow and is
-  intended for later Channel, DM, and Mention pickers.
+  Avatar, display-name/Handle search, no emails) is used by the Admin Members reset-link flow and
+  Channel member adds, and is intended for later DM and Mention pickers.
 - **Admin UI:** `/admin/members` lists active and deactivated Members with Avatar, display name,
   Handle, email, role, status, timestamps, reset-link status, and action buttons; includes the
   MemberPicker reset-link generator (one-time link display and clipboard copy), last-Admin hints and
@@ -351,6 +372,96 @@ transaction.
   the Workspace. Both routes (and `/admin/invites`) are allowlisted in `App.tsx` and `AppShell.tsx`
   only when the matching capability is present; non-Admins are redirected to `/` and the API rejects
   them.
+
+### Channels and Channel membership
+
+Channels are named Conversations with an immutable lowercase slug and immutable visibility; there
+is no rename, archive, delete, topic, description, owner, or Channel-role control. `#general` is
+fixed, public, automatically shared by every active Member, and cannot be joined or left through
+membership actions. Migration 2 already provided `conversations`, `channels` (unique `general`
+singleton, immutable and no-delete triggers), and `channel_members` (with a trigger blocking deletion
+of `#general` membership), so ticket 07 adds **no schema migration**; the next migration number is
+5. Channel Message content, read positions, and DMs arrive in tickets 08, 15, and 09.
+
+- **Public directory:** `GET /api/channels` is available to any active Member and returns
+  `{ "channels": [{ "id", "slug", "visibility", "isGeneral", "joined" }] }`, ordered `#general`
+  first and then slugs A–Z, with `joined` computed for the caller. Only `public` Channels appear:
+  private Channels are never listed, even for their members (joined private Channels appear in the
+  caller's Conversations instead). Unauthenticated and deactivated callers receive `401`.
+- **Creation:** `POST /api/channels` is available to any active Member (Admins create like anyone
+  else) and requires a same-origin `Origin`. The body has `slug` and `visibility` only. Slugs are
+  trimmed and lowercased, must be 1–50 lowercase letters, digits, or hyphens, and `general` is
+  reserved; slugs are globally unique case-insensitively across public and private Channels.
+  Invalid or reserved input returns `422 validation_failed` with `fields.slug`/`fields.visibility`;
+  a duplicate slug returns `409 slug_taken` with `fields.slug`; both change nothing. Attempts to
+  supply `name`, `isGeneral`, `topic`, `description`, `owner`/`ownerId`, or `archived` are rejected
+  explicitly with per-field `422` errors. The Workspace DO transaction creates the Conversation,
+  the Channel, and the creator's `channel_members` row atomically, and returns
+  `201 { "channel": { … } }` with `joined: true`. There are no item `PATCH`/`DELETE`, archive, or
+  rename routes; unknown item paths return `404 not_found`.
+- **Joining and leaving public Channels:** `POST /api/channels/:channelId/join` joins a public
+  Channel and is idempotent; repeating it returns the same `200 { "channel": { … "joined": true } }`
+  without duplicating membership. Existing members of a private Channel get the same idempotent
+  no-op, while non-members get the byte-identical `404 channel_not_found` response as an unknown
+  Channel id, so private Channels are never revealed. `POST /api/channels/:channelId/leave` removes
+  the caller's membership and returns the summary with `joined: false`; leaving is idempotent for
+  public Channels (a caller who never joined or already left receives the same 200 response with no
+  write), while non-members of a private Channel receive `404 channel_not_found`. Leaving removes
+  access immediately and never deletes Messages (Messages arrive in ticket 08). `#general` join and
+  leave always return `403 general_channel_fixed`. Admins join public Channels like any Member and
+  receive no private-Channel override. Joining writes only `channel_members`; read-position
+  initialization at the newest Message arrives with read state in ticket 15.
+- **Channel members:** `GET /api/channels/:channelId/members` is readable only by Channel members
+  and returns the Channel's **active** Members sorted case-insensitively by display name then
+  Handle, using the same email-free entry shape as the picker: `{ "id", "handle", "displayName",
+  "avatar" }`. Deactivated Members are excluded from the list. Non-members of a public Channel get
+  `403 channel_member_required`; non-members of a private Channel get `404 channel_not_found`
+  (byte-identical to an unknown Channel). `POST /api/channels/:channelId/members` with
+  `{ "userId" }` adds any active Member; any Channel member may add (including an Admin as an
+  ordinary target), adding is idempotent, and the response is `{ "member": { … } }`. Unknown target
+  Users are `404 member_not_found`; deactivated targets are `409 member_not_active`; a supplied
+  `role` field is rejected with `422` (`Channels have no per-Channel roles`).
+  `DELETE /api/channels/:channelId/members/:userId` removes a Member, including the acting Member
+  themselves, for any Channel member; it returns `{ "removed": boolean }` (`false` when the existing
+  User was already not a member), rejects unknown Users with `404 member_not_found`, and takes
+  effect immediately. Removal leaves the User, Membership, and future Messages intact. Both
+  mutations require a same-origin `Origin`. `#general` membership changes always return
+  `403 general_channel_fixed`; its member list is read-only and managed automatically.
+- **Privacy and Admin boundary:** Channel membership is the access boundary. Private Channel
+  metadata, membership, member lists, and (from ticket 08) Messages are invisible and inaccessible
+  to non-members, including Admins; non-members receive `404 channel_not_found` for member, join,
+  leave, and future content endpoints, matching an unknown Channel id byte-for-byte. Admins have no
+  membership override: an Admin must be added to a private Channel or join a public Channel like any
+  other Member, and loses access immediately when removed. A deactivated Member's existing session
+  receives `401` on all Channel endpoints; their `channel_members` rows are retained, so
+  reactivation restores Channel access while deactivated Members remain absent from member lists.
+- **Sidebar Conversations:** `GET /api/conversations` returns `{ "conversations": [{ "id", "kind":
+  "channel", "channel": { … }, "lastActivityAt", "unreadCount", "unreadMentionCount" }] }` for the
+  acting Member's joined Channels, including `#general` and private Channels they belong to, in
+  `#general`-first then slug order. Channels the Member is not in are absent and no emails appear.
+  `lastActivityAt` is `null` until Messages exist (ticket 08 fills it), `unreadCount` is `0` until
+  read positions land (ticket 15), and `unreadMentionCount` is `0` until structured Mentions land
+  (ticket 17); ticket 09 appends DMs (with `channel: null`) to the same list. Keeping these fields
+  in the summary now means the shell and later tickets share one stable contract.
+- **Client flow:** the sidebar shows the Member's joined Channels from `GET /api/conversations`
+  (`#general` first), a `Browse channels` link, and the separate Administration navigation;
+  `#general` opens at `/` and other Channels at `/channels/:slug`. `/channels` is the public
+  directory: it lists public Channels with joined state, `Open` links for joined Channels and
+  `Join #slug` buttons for others, and a create form (Channel name/slug plus Public/Private
+  visibility) with inline validation, reserved/duplicate errors, and a clear conflict message on
+  `409`. Joined Channel views show the Channel name, visibility badge, a `Leave Channel` control
+  (except `#general`), an intentional empty-message placeholder for the ticket 08 timeline and
+  composer, and a Members section. `#general` lists active Members read-only with no add or remove
+  controls; other Channels let any member add an active Member through the reusable `MemberPicker`
+  (which excludes current members) and remove Members, including themselves through the same row
+  control. Public Channels the Member has not joined show a join affordance instead of Members or
+  content; unknown and inaccessible private Channel routes show one generic “Channel unavailable”
+  state without echoing the slug, member names, or contents. The sidebar updates immediately after
+  create, join, leave, and self-removal actions; when another Member removes a user, that user's
+  open page refreshes on its next fetch or reload, and live sidebar updates follow with the ticket
+  10 WebSocket events. Channel views use only active-Member ID/Handle/display name/Avatar data and
+  never show emails. No rename, archive, delete, topic, description, owner, or Channel-role UI
+  exists, and private Channels are never discoverable from the directory.
 
 ### Password-reset links and flow
 
@@ -447,6 +558,20 @@ email, SMTP, or self-service signup.
   status to `active` and ensures `#general` membership. `PATCH /api/workspace` renames only the
   singleton Workspace name; its ID and creation time are fixed. Both endpoints require an active
   Admin and a same-origin `Origin`, and both are throttled per Admin.
+- **Channel access and membership:** Channel membership is the access boundary for Channel data.
+  Every Channel endpoint authenticates the session in the Worker and re-checks the acting
+  Membership status and Channel membership inside the Workspace DO transaction. `#general`
+  membership is automatic and cannot be changed through join/leave/add/remove; the
+  `channel_members` trigger also forbids deleting `#general` membership at the storage layer.
+  Private Channels never appear in the public directory or in non-members' Conversations, and every
+  non-member request against a private Channel (join, leave, member list, member add/remove, and
+  later content) returns the same `404 channel_not_found` as an unknown Channel id. Admins have no
+  override: they can join public Channels as ordinary Members, must be members to read or manage a
+  private Channel, and lose access immediately when removed. Channel member lists are
+  active-Member-only and use the email-free picker shape. Channel creation, join/leave, and member
+  add/remove require a same-origin `Origin`; Channel endpoints are not throttled in v1 (the spec
+  defines no Channel rate limits). Deactivated Members receive `401` on Channel endpoints, and
+  their retained `channel_members` rows restore access on reactivation.
 - **Password resets:** reset links are bound to one User, single-use, and expire after 7 days; only
   the SHA-256 hash of the raw `rst_…` token is stored. Creating a new link revokes any older pending
   link for that Member, and deactivating a Member revokes pending links. Inspection and acceptance
@@ -457,16 +582,18 @@ email, SMTP, or self-service signup.
   new password. A stale cookie belonging to the reset User is cleared; other Users' sessions are
   unaffected. There is no self-signup, email, or SMTP path.
 - **Email visibility and pickers:** `GET /api/members` returns active Members only with `id`,
-  `handle`, `displayName`, and derived `avatar`; emails are never selected for it. The Admin member
-  list (`GET /api/admin/members`) is the only email-bearing member surface and is served only to
-  active Admins; every non-Admin receives `403 forbidden` before member data is read. The Member
+  `handle`, `displayName`, and derived `avatar`; emails are never selected for it. Channel member
+  lists use the same email-free entry shape, and Channel responses never include emails. The Admin
+  member list (`GET /api/admin/members`) is the only email-bearing member surface and is served only
+  to active Admins; every non-Admin receives `403 forbidden` before member data is read. The Member
   picker is a scoped selection control, not a browsable directory or rich profile.
 - **CSRF / cross-origin:** every state-changing endpoint (setup, sign-in, sign-out, profile update,
   password change, invite inspection/acceptance, Admin invite create/revoke, password-reset
   inspection/acceptance, Admin member reset-link creation, member updates, and Workspace rename)
-  requires an `Origin` header exactly matching the `APP_URL` origin; missing, `null`, malformed, or
-  cross-origin values are rejected with `403 origin_not_allowed` before any authentication,
-  throttling, or state change. No CORS is enabled and `Host` is never trusted.
+  requires an `Origin` header exactly matching the `APP_URL` origin; Channel creation, join/leave,
+  and member add/remove do too. Missing, `null`, malformed, or cross-origin values are rejected
+  with `403 origin_not_allowed` before any authentication, throttling, or state change. No CORS is
+  enabled and `Host` is never trusted.
 - **Setup throttling:** fixed-window attempts stored in SQLite (`rate_limit_buckets`), keyed per
   deployment, configured by `SETUP_RATE_LIMIT_MAX` (default `10`) and
   `SETUP_RATE_LIMIT_WINDOW_SECONDS` (default `900`). Rejected origins do not consume attempts;
@@ -522,18 +649,23 @@ email, SMTP, or self-service signup.
   password matched a stored hash, or whether a Membership is deactivated; unavailable invites and
   reset links each share one generic failure that leaks no bound email or Workspace, and acceptance
   attempts that supply an email or Handle are rejected without revealing whether they exist.
+  Channel member lists and Conversations never include emails, and non-members of private Channels
+  receive the same `404 channel_not_found` response as an unknown Channel id.
 - **Avatars:** derived deterministically from Handle (color palette) and display name (initials);
   no image is uploaded or stored. Avatars appear on sessions, the Admin member list, Member picker
   results, and the user chip.
 - **Logs:** application logs are JSON lines on stdout with `ts`, `level`, `event`, `msg`, and
   allowlisted context. Passwords, session tokens, request bodies, and raw error messages are never
   logged; sign-in, sign-out, profile, password-change, invite, Admin invite, password-reset,
-  Admin member, and Workspace requests appear only as safe request events (method, pathname,
-  status, duration) without emails, passwords, tokens, or hashes. Raw invite and reset tokens are
-  carried in URL fragments and POST bodies, never in paths or query strings, so they never reach
-  the logger or Caddy access-log URIs. Reset creation/acceptance paths include only opaque User and
-  Member IDs, never tokens or emails. The setup token is logged only while setup is required, and
-  `workspace setup completed` logs IDs only. Workerd's own runtime logs stay plain text on stderr.
+  Admin member, Workspace, and Channel requests appear only as safe request events (method,
+  pathname, status, duration) without emails, passwords, tokens, or hashes. Channel API paths
+  include only opaque Conversation/User IDs and Channel member payloads are never logged; the SPA
+  Channel routes use immutable slugs, which are not secrets from members. Raw invite and reset
+  tokens are carried in URL fragments and POST bodies, never in paths or query strings, so they
+  never reach the logger or Caddy access-log URIs. Reset creation/acceptance paths include only
+  opaque User and Member IDs, never tokens or emails. The setup token is logged only while setup is
+  required, and `workspace setup completed` logs IDs only. Workerd's own runtime logs stay plain
+  text on stderr.
 
 ## Production deployment (self-hosted)
 
@@ -608,10 +740,10 @@ with ticket 10; backups, restore, and upgrades with ticket 18.
   `dist/worker/index.js`, and experimental static assets from `dist/web` with
   `not_found_handling: "single-page-application"`. Worker-first routes are `/api`, `/api/*`, `/ws`,
   `/ws/*`, and `/assets/*`. Unknown `/api` and `/ws` paths never fall through to SPA HTML. `/invite`,
-  `/reset`, `/admin/invites`, `/admin/members`, and `/admin/workspace` are ordinary SPA paths
-  handled by the existing single-page-application fallback, so no Worker-first config change is
-  needed; raw invite and reset tokens travel in the URL fragment, which is never sent to the
-  server, and in POST bodies, which are never logged.
+  `/reset`, `/channels`, `/channels/:slug`, `/admin/invites`, `/admin/members`, and
+  `/admin/workspace` are ordinary SPA paths handled by the existing single-page-application
+  fallback, so no Worker-first config change is needed; raw invite and reset tokens travel in the
+  URL fragment, which is never sent to the server, and in POST bodies, which are never logged.
 - **Static caching:** `/assets/*` is Worker-first so hashed Vite assets get
   `Cache-Control: public, max-age=31536000, immutable` and a missing asset returns 404 instead of the
   SPA fallback HTML. `index.html` and SPA fallback responses are served by workerd with revalidation
@@ -655,8 +787,10 @@ with ticket 10; backups, restore, and upgrades with ticket 18.
     timestamps rather than stored.
 
   Later tickets append migrations 5+ to `MIGRATIONS`; the `schema_migrations` runner, downgrade
-  refusal, and health storage-version check stay unchanged. workerd never migrates stored state
-  itself.
+  refusal, and health storage-version check stay unchanged. Ticket 07 adds no migration (migration
+  2 already covers `conversations`, `channels`, and `channel_members`, and its triggers enforce
+  slug/visibility/`#general` immutability), so the next migration number remains **5**. workerd
+  never migrates stored state itself.
 - **Self-contained SPA:** React, styles, and the SVG favicon are bundled or served from the same
   origin. There are no third-party fonts, scripts, CDNs, analytics, or runtime external requests.
   The setup page, real sign-in page, public `/invite` acceptance page, public `/reset` page,
@@ -674,9 +808,20 @@ with ticket 10; backups, restore, and upgrades with ticket 18.
   current session immediately. The `/reset` page reads and clears the fragment, shows the bound
   email and Workspace, validates the new password, handles unavailable links generically, and sends
   the User to sign-in on success. The signed-in header shows the User's Avatar, display name,
-  Handle, role, a profile button, and a sign-out control; the sidebar shows `#general` and, for
+  Handle, role, a profile button, and a sign-out control; the sidebar shows the Member's joined
+  Channels from `GET /api/conversations` (`#general` first), a `Browse channels` link, and, for
   Admins only, the Administration links to Members, Invites, and Workspace; the profile surface
-  shows Handle/email read-only and edits display name and password.
+  shows Handle/email read-only and edits display name and password. `/channels` is the public
+  Channel directory with a create form (Channel name/slug and Public/Private visibility), public
+  Channel rows with joined state and `Open`/`Join` actions, and inline validation and conflict
+  errors. `/channels/:slug` is the Channel view: joined Channels show the name, visibility badge,
+  `Leave Channel` (except `#general`), an empty-message timeline placeholder, and a Members section
+  (`#general` read-only; other Channels add active Members through the reusable `MemberPicker` and
+  remove Members including self), while public Channels the Member has not joined show only a join
+  affordance and inaccessible or unknown Channels show one generic "Channel unavailable" state.
+  `#general` remains at `/`. The sidebar updates after create, join, leave, and self-removal
+  actions; a user removed by another Member refreshes on reload or next fetch, with live
+  Conversation updates arriving in ticket 10.
 - **Data directory:** workerd stores the Workspace DO's SQLite database under
   `<data-dir>/team-chat-Workspace/` and local R2 objects under `<data-dir>/r2/` once attachments
   land. Backups and restores copy the whole data directory while workerd is stopped.
@@ -695,8 +840,9 @@ with ticket 10; backups, restore, and upgrades with ticket 18.
   API only in POST bodies and the SPA only in URL fragments, so they never appear in request paths,
   Caddy access-log URIs, or application logs. Admin member, password-reset, and Workspace requests
   log only safe method/path/status/duration request events (paths include opaque IDs, never tokens
-  or emails). workerd runtime logs stay plain text on stderr; Caddy access/runtime logs are JSON
-  with request and response headers stripped.
+  or emails); Channel API requests log the same safe request event shape. workerd runtime logs stay
+  plain text on stderr; Caddy access/runtime logs are JSON with request and response headers
+  stripped.
 
 ## Build and tests
 
@@ -741,15 +887,17 @@ Only two seams are tested:
    (`createInvite`, `acceptInvite`, `extractInviteToken`, `joinViaInvite`) and password-reset
    helpers (`createPasswordReset`, `inspectPasswordReset`, `acceptPasswordReset`,
    `extractResetToken`) drive the real Admin and public APIs and read raw tokens only from the
-   returned URL fragments. `test/browser/support.ts` provides the shared Playwright
+   returned URL fragments. `createChannel` creates Channels through the real API for fixtures and
+   later suites. `test/browser/support.ts` provides the shared Playwright
    `monitorPage`/`withApp`/`horizontalOverflow`/`signInThroughUi` helpers. Tests interact only
    through HTTP, WebSocket upgrades, the browser, startup logs, and process/data-directory
    lifecycle. There are no storage or network mocks and no direct Durable Object, SQLite, or R2
    state access.
 2. **Narrow pure functions.** `test/unit/` covers deterministic, dependency-free helpers: validation
    rules (including sign-in, profile-update, password-change, invite create/accept, Workspace
-   rename, member role/status update, and reset token/accept validation), Avatar derivation,
-   capabilities, config resolution (including setup, sign-in, password-change, invite,
+   rename, member role/status update, Channel slug/create/add-member, and reset token/accept
+   validation), Channel SPA path helpers, Avatar derivation, capabilities, config resolution
+   (including setup, sign-in, password-change, invite,
    password-reset, Admin member, and Admin Workspace throttling plus invite/reset URL fragment
    links), token/ID/encoding helpers, invite and password-reset expiry/status helpers and
    fragment parsing with injected time, PBKDF2 known vectors and hash-encoding, session
@@ -769,9 +917,15 @@ Coverage in these tickets:
   rules), password-change validation (current password required, new password 12–256), and invite
   create/token/accept validation (email override rejection, required token, Handle/display-name/
   password rules), Workspace rename validation, member role/status validation (identity/password
-  override rejection, empty-update rejection), and reset token/accept validation (required token,
-  password boundaries, email/Handle/display-name override rejection), all without echoing submitted
-  secrets.
+  override rejection, empty-update rejection), reset token/accept validation (required token,
+  password boundaries, email/Handle/display-name override rejection), Channel slug rules
+  (normalization, 1–50 `[a-z0-9-]` boundaries, reserved `general`), Channel creation validation
+  (public/private visibility, explicit rejection of name/isGeneral/topic/description/owner/archive
+  controls), and Channel member-add validation (userId required, `role` rejection), all without
+  echoing submitted secrets.
+- `test/unit/channel-routes.test.ts` — `/channels` and `/channels/:slug` SPA path building and
+  parsing (only one valid slug segment; nested future Thread paths and malformed values return
+  null).
 - `test/unit/password.test.ts` — PBKDF2-HMAC-SHA-256 published vectors, hash encoding/decoding,
   random salting, verification, and recorded parameters.
 - `test/unit/tokens.test.ts` — base64url, token/ID formats, SHA-256 vectors, constant-time compare.
@@ -844,6 +998,19 @@ Coverage in these tickets:
   isolation, window recovery); `GET /api/members` active-only picker data with exactly ID, Handle,
   display name, and derived Avatar (ordered, no emails/roles/status/timestamps), exclusion of
   deactivated Members, reactivation, and 401/405 handling.
+- `test/integration/channels.test.ts` — public directory (only public Channels, `#general` first,
+  per-Member joined state, 401 for unauthenticated/deactivated callers, 405/allow); Channel
+  creation (normalization, 1–50 boundaries, reserved `general`, duplicate/global conflicts,
+  unsupported control rejection, atomic Conversation/Channel/creator membership, auto-join,
+  Origin/auth/JSON bounds, no rename/archive/delete routes); Conversation summaries (joined public
+  and private Channels only, `#general`-first ordering, stable `lastActivityAt`/`unreadCount`/
+  `unreadMentionCount` fields, no emails, 401/405); public join/leave (idempotency, access removal,
+  rejoin, `#general` refusals, byte-identical private/unknown responses, Admin public join with no
+  private override, Origin/auth/method bounds); Channel members (active-only email-free listing,
+  public non-member 403 vs private non-member 404, add/remove including self and Admin boundaries,
+  deactivated target and deactivated member behavior, reactivation retaining membership, `#general`
+  read-only membership, validation/JSON/Origin/auth/path/method bounds); and restart persistence
+  with concurrent duplicate-create resolution.
 - `test/integration/password-resets.test.ts` — Admin reset-link creation (one-time fragment link,
   7-day expiry, `pwr_`/`rst_` formats, metadata-only Admin list, superseding prior pending links,
   deactivated/unknown targets, Origin/Admin/method/path bounds); public inspect (bound email +
@@ -872,14 +1039,16 @@ Coverage in these tickets:
 - `test/browser/setup-and-shell.spec.ts` — end-to-end setup journey in Chromium (client validation,
   rejected setup token, successful setup, shell with Workspace/Admin/Avatar/`#general`, reload
   persistence, closed setup, no third-party requests/console errors), unauthenticated redirects to
-  sign-in without Workspace leakage, and mobile-width setup + shell rendering.
+  sign-in without Workspace leakage, and mobile-width setup + shell rendering. Identity assertions
+  are scoped to the header banner because `#general` now lists its active Members.
 - `test/browser/sign-in-and-profile.spec.ts` — `/signin` → `/setup` redirect on an unconfigured
   deployment; sign-in client validation, generic failure with no cookie, success into the shell,
   HttpOnly/SameSite cookie, reload persistence, signed-in `/signin` redirect, and sign-out to
   `/signin` with protected routes closed; profile dialog display-name validation/update/avatar and
   persistence, wrong-current-password and short-new-password errors, successful password change,
   and sign-in only with the new password; mobile-width sign-in and profile dialog with no
-  horizontal overflow; no third-party requests or unexpected console errors.
+  horizontal overflow; no third-party requests or unexpected console errors. Identity assertions
+  on the home Channel are scoped to the header banner.
 - `test/browser/invites.spec.ts` — Admin creates an invite, copies the one-time link, sees pending
   metadata, reloads (link gone), revokes it, and sees the revoked status; a second browser context
   opens the invite link, sees the bound email and Workspace, gets client and server Handle errors,
@@ -887,6 +1056,7 @@ Coverage in these tickets:
   Administration navigation and are redirected away from `/admin/invites`; bad, used, revoked, and
   token-less invite links show one generic unavailable state with no email/Workspace leak; mobile
   widths have no horizontal overflow and no third-party requests or unexpected console errors.
+  Identity assertions on the home Channel are scoped to the header banner.
 - `test/browser/members-and-reset.spec.ts` — Admin Members screen with emails/roles/statuses/
   timestamps, pending invitation metadata, and Administration navigation (`Members`, `Invites`,
   `Workspace`); reusable MemberPicker search by Handle and display name (Avatar shown, no emails),
@@ -898,7 +1068,18 @@ Coverage in these tickets:
   last-Admin errors; Workspace rename with validation, immediate header/title/session update,
   reload/member visibility, and non-Admin/unauthenticated denial of Admin screens; generic
   unavailable reset states for forged/revoked/used/missing links; and mobile-width rendering of
-  Members, picker, Workspace settings, and reset pages without horizontal overflow.
+  Members, picker, Workspace settings, and reset pages without horizontal overflow (the signed-in
+  Member landing assertion is scoped to the header banner because `#general` lists Members).
+- `test/browser/channels.spec.ts` — public Channel creation in `/channels` with client validation
+  (required, malformed, reserved), server duplicate-slug conflict, auto-join and navigation to the
+  Channel view, directory join/open/leave with sidebar updates, public non-member join affordance
+  with no Members or contents, and `#general` read-only member listing with no add/remove/leave
+  controls; private Channel creation at mobile width, adding a Member through the reusable
+  MemberPicker, directory privacy, private member visibility, Admin non-member sidebar/directory
+  absence and generic “Channel unavailable” denial without member or slug leakage, Member removal
+  dropping the removed Member's sidebar and direct access on reload, and self-removal updating the
+  sidebar and directing to the directory; all browser runs assert no third-party requests, failed
+  requests, or unexpected console errors.
 - `scripts/smoke-production.mjs` — production image, Compose/container hardening, Caddy TLS/ingress,
   compression, JSON logs and header stripping, active health checks and failover, and data
   persistence (run with `pnpm smoke:production`).
@@ -908,12 +1089,13 @@ Coverage in these tickets:
 ```
 src/
   shared/                    pure helpers shared by worker, web, and tests
-    validation.ts            field rules; setup, sign-in, profile, password-change, invite, Workspace, member, and reset validation
+    validation.ts            field rules; setup, sign-in, profile, password-change, invite, Workspace, member, Channel, and reset validation
     avatar.ts                deterministic initials + handle-derived color
-    api.ts                   API response types, invite/reset/member/Workspace responses, capabilities
+    api.ts                   API response types, invite/reset/member/Workspace/Channel/Conversation responses, capabilities
     invite-link.ts           /invite + /admin/invites paths and URL-fragment token helpers
     reset-link.ts            /reset path and URL-fragment reset-token helpers
     admin-routes.ts          /admin/members + /admin/workspace SPA paths
+    channel-routes.ts        /channels + /channels/:slug paths and slug parser
   worker/                    Worker + Workspace Durable Object (TypeScript)
     index.ts                 Worker entry; exports default fetch and Workspace DO class
     app.ts                   Worker-first routing (/api, /ws, /assets)
@@ -925,6 +1107,8 @@ src/
     routes/password-resets.ts POST /api/password-resets/inspect and /api/password-resets/accept
     routes/workspace.ts      GET/PATCH /api/workspace and GET /api/members
     routes/admin-members.ts  Admin member list/update and reset-link creation
+    routes/channels.ts       Channel directory/create, join/leave, and member list/add/remove
+    routes/conversations.ts  GET /api/conversations sidebar summaries
     config.ts                APP_URL origin/links (setup/invite/reset), cookie Secure, all throttling config
     rate-limit.ts            pure fixed-window rate-limit arithmetic
     security/tokens.ts       opaque tokens/IDs, base64url, SHA-256 hashing, constant-time compare
@@ -941,10 +1125,12 @@ src/
     domain/invites.ts        invite create/list/revoke/inspect/accept transactions and validation
     domain/password-resets.ts reset create/inspect/accept transactions, revocation, session cleanup
     domain/members.ts        Admin member list/update (last-Admin guard, deactivation/reactivation), picker directory
+    domain/channels.ts       Channel directory/create, join/leave, member list/add/remove, `#general` rules
+    domain/conversations.ts  sidebar Conversation summaries (extended by tickets 08/09/15/17)
     domain/workspace.ts      Workspace read/rename transactions
     domain/rate-limit.ts     persisted fixed-window buckets for every throttled endpoint
     static-assets.ts         /assets/*: immutable caching, 404 for missing hashed assets
-    workspace.ts             Workspace DO: single writer, SQLite, migrations, setup/auth/invite/member/reset RPCs
+    workspace.ts             Workspace DO: single writer, SQLite, migrations, setup/auth/invite/member/reset/Channel/Conversation RPCs
     migrations.ts            versioned migration definitions + pure migration planner
     http.ts                  structured JSON responses/errors, bounded JSON body parsing
     env.ts                   Env bindings + Workspace instance name
@@ -952,13 +1138,14 @@ src/
   web/                       React + Vite SPA (root for Vite)
     index.html, main.tsx, App.tsx, router.ts, api.ts
     SetupPage.tsx, SignInPage.tsx, InvitePage.tsx, ResetPage.tsx, AdminInvitesPage.tsx,
-    AdminMembersPage.tsx, AdminWorkspacePage.tsx, MemberPicker.tsx, AppShell.tsx, ProfileDialog.tsx,
-    styles.css, public/favicon.svg
+    AdminMembersPage.tsx, AdminWorkspacePage.tsx, ChannelDirectoryPage.tsx, ChannelPage.tsx,
+    ChannelMembersPanel.tsx, MemberPicker.tsx, AppShell.tsx, ProfileDialog.tsx, styles.css,
+    public/favicon.svg
 test/
-  harness/                   black-box app harness (app lifecycle, HTTP, WS, logs, polling, IDs, setup, invites, members/resets)
+  harness/                   black-box app harness (app lifecycle, HTTP, WS, logs, polling, IDs, setup, invites, members/resets, channels)
   unit/                      pure-function unit tests
   integration/               running-app boundary tests (+ api-types, data-dir scan helpers)
-  browser/                   Playwright Chromium smoke, setup/shell, sign-in/profile, invites, members/reset tests
+  browser/                   Playwright Chromium smoke, setup/shell, sign-in/profile, invites, members/reset, channels tests
   global-setup.ts            builds the app before Vitest runs
 scripts/
   build.mjs                  Vite SPA build + esbuild Worker bundle
@@ -978,7 +1165,7 @@ docs/deployment.md           production deployment, TLS, hardening, logging, and
 
 ## Development status and next tickets
 
-In scope for tickets 01–06 and done here: containerized Vite HMR + workerd watch development stack,
+In scope for tickets 01–07 and done here: containerized Vite HMR + workerd watch development stack,
 pinned workerd with fixed Worker name and SQLite Workspace DO, migration runner foundation, built
 SPA served by workerd with SPA fallback, `/api/health`, black-box test harness, Vitest and Playwright
 configuration with unit/integration/browser tests, multi-stage production image, hardened production
@@ -1010,16 +1197,33 @@ inspection/acceptance with all-session revocation and generic failures, Workspac
 email-free active-only Member directory and reusable accessible `MemberPicker`, the `/admin/members`
 and `/admin/workspace` Admin screens, the public `/reset` page (also usable by signed-in visitors),
 deployment-configurable reset/Admin-member/Admin-Workspace throttling, and the corresponding unit,
-black-box integration, and Chromium browser coverage.
+black-box integration, and Chromium browser coverage. Ticket 07 adds public and private Channels
+without a schema change (migration 2 already provides `conversations`, `channels`, and
+`channel_members`; next migration is 5): the public Channel directory with joined state, Channel
+creation with normalized unique lowercase slugs, reserved `general`, immutable visibility, and
+unsupported-control rejection, atomic Conversation/Channel/creator membership with auto-join,
+idempotent public join and leave, `#general` join/leave/member-change refusals, Channel member
+listing (active Members only, email-free), member add/remove including self, immediate access loss
+on removal, private Channel hiding with byte-identical not-found responses for non-members
+(including Admins), Admin-as-Member boundaries, `GET /api/conversations` sidebar summaries with
+future-proof last-activity/unread fields, the `/channels` directory and `/channels/:slug` Channel
+views with the reusable MemberPicker, read-only `#general` members, join affordances for public
+non-members, generic inaccessible-Channel denial, sidebar updates, and the corresponding unit,
+running-app, and Chromium browser coverage.
 
 Deliberately not implemented yet:
 
-- Ticket 07+: Channels beyond `#general`, Messages, Threads, DMs, Reactions, Mentions, read state,
-  Attachments, and realtime WebSocket events. `/ws` stays Worker-first and returns `501
-  not_implemented` until ticket 10. There is no self-signup, no email delivery/SMTP, no hard User
+- Ticket 08+: Messages and the Channel timeline/composer, Threads, DMs, Reactions, Mentions, read
+  state and unread counts, Attachments, and realtime WebSocket events. The Channel timeline is an
+  intentional empty-message placeholder; `/ws` stays Worker-first and returns `501
+  not_implemented` until ticket 10; `conversations` already returns `lastActivityAt: null`,
+  `unreadCount: 0`, and `unreadMentionCount: 0` for later tickets to fill. Channels have no rename,
+  archive, delete, topic, description, owner, or Channel-role controls, and there is no
+  private-Channel discovery. There is no self-signup, no email delivery/SMTP, no hard User
   deletion, and no browsable member directory or rich profiles; the Admin surfaces are Members,
   Invitations, and Workspace settings, and the profile surface covers only the signed-in User's
-  display name and password. The MemberPicker is ready for reuse by Channel, DM, and Mention flows.
+  display name and password. The MemberPicker is reused by Channel member adds and remains ready
+  for DM and Mention flows.
 - Ticket 10: live WebSocket verification through Caddy.
 - Ticket 18: backup/restore script, timer, restore drill, and upgrade procedure.
 - Ticket 19: full cross-feature Playwright smoke and release verification.
