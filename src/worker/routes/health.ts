@@ -1,5 +1,6 @@
 import { WORKSPACE_INSTANCE_NAME } from "../env";
 import { jsonResponse } from "../http";
+import { logHealthCheckFailure } from "../logging";
 
 export interface HealthResponseBody {
   status: "ok" | "error";
@@ -29,14 +30,7 @@ export async function handleHealth(ctx: ExecutionContext): Promise<Response> {
     checks.workspace = result.workspace ? "ok" : "error";
     checks.storage = result.storage ? "ok" : "error";
   } catch (error) {
-    console.error(
-      JSON.stringify({
-        level: "error",
-        msg: "health check failed",
-        check: "workspace",
-        error: error instanceof Error ? error.message : "unknown error",
-      }),
-    );
+    logHealthCheckFailure(error, "workspace");
   }
 
   const healthy = checks.workspace === "ok" && checks.storage === "ok";
