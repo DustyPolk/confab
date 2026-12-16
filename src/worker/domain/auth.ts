@@ -7,6 +7,7 @@ import type { ChannelVisibility, MembershipStatus, Role } from "../../shared/api
 import { computeSessionExpiry, isSessionActive, rollSession } from "../auth/session";
 import {
   consumeRateLimit,
+  passwordChangeRateLimitBucket,
   resetRateLimitBucket,
   SIGN_IN_RATE_LIMIT_BUCKET,
 } from "./rate-limit";
@@ -354,4 +355,202 @@ export function revokeSessionById(
     sessionId,
   );
   return true;
+}
+
+export interface UpdateDisplayNameInput {
+  userId: string;
+  displayName: string;
+}
+
+export type UpdateDisplayNameResult =
+  | { status: "updated"; identity: SessionIdentity }
+  | { status: "inactive" };
+
+/**
+ * Updates a User's editable display name. Handle and email are immutable and
+ * have no update path here. Re-checks that the Membership is still active and
+ * returns the refreshed identity for the response.
+ */
+export function updateDisplayName(
+  sql: SqlStorage,
+  input: UpdateDisplayNameInput,
+  nowMs: number = Date.now(),
+): UpdateDisplayNameResult {
+  const memberships = sql
+    .exec<{ status: string }>("SELECT status FROM memberships WHERE user_id = ?", input.userId)
+    .toArray();
+  const membership = memberships[0];
+  if (membership === undefined || membership.status !== "active") {
+    return { status: "inactive" };
+  }
+  sql.exec(
+    "UPDATE users SET display_name = ?, updated_at = ? WHERE id = ?",
+    input.displayName,
+    new Date(nowMs).toISOString(),
+    input.userId,
+  );
+  const identity = readUserIdentity(sql, input.userId);
+  return identity === null ? { status: "inactive" } : { status: "updated", identity };
+}
+
+export interface RevokeSessionsForUserOptions {
+  /** When set, this session is retained (for example the current session after a password change). */
+  exceptSessionId?: string;
+  nowMs?: number;
+}
+
+/**
+ * Revokes every active session for a User, optionally retaining one session.
+ * Reusable for password changes (retaining the current session), password
+ * resets, and Membership deactivation.
+ */
+export function revokeSessionsForUser(
+  sql: SqlStorage,
+  userId: string,
+  options: RevokeSessionsForUserOptions = {},
+): void {
+  const now = new Date(options.nowMs ?? Date.now()).toISOString();
+  if (options.exceptSessionId === undefined) {
+    sql.exec(
+      "UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+      now,
+      userId,
+    );
+    return;
+  }
+  sql.exec(
+    "UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND id != ? AND revoked_at IS NULL",
+    now,
+    userId,
+    options.exceptSessionId,
+  );
+}
+
+function isSessionUsableForUser(
+  sql: SqlStorage,
+  sessionId: string,
+  userId: string,
+  nowMs: number,
+): boolean {
+  const sessions = sql
+    .exec<{ user_id: string; expires_at: string; revoked_at: string | null }>(
+      "SELECT user_id, expires_at, revoked_at FROM sessions WHERE id = ?",
+      sessionId,
+    )
+    .toArray();
+  const session = sessions[0];
+  if (
+    session === undefined ||
+    session.user_id !== userId ||
+    !isSessionActive({ expiresAt: session.expires_at, revokedAt: session.revoked_at }, nowMs)
+  ) {
+    return false;
+  }
+  const memberships = sql
+    .exec<{ status: string }>("SELECT status FROM memberships WHERE user_id = ?", userId)
+    .toArray();
+  return memberships[0]?.status === "active";
+}
+
+export interface BeginPasswordChangeInput {
+  userId: string;
+  sessionId: string;
+  maxAttempts: number;
+  windowSeconds: number;
+}
+
+export type BeginPasswordChangeResult =
+  | { status: "ok"; passwordHash: string }
+  | { status: "rate_limited"; retryAfterSeconds: number }
+  | { status: "unauthenticated" };
+
+/**
+ * Gate for POST /api/auth/me/password, executed in one DO transaction:
+ * re-checks that the current session and Membership are still usable, consumes
+ * a per-User password-change throttling attempt before any KDF work, and
+ * returns the stored hash for the Worker to verify the current password.
+ */
+export function beginPasswordChange(
+  sql: SqlStorage,
+  input: BeginPasswordChangeInput,
+  nowMs: number = Date.now(),
+): BeginPasswordChangeResult {
+  if (!isSessionUsableForUser(sql, input.sessionId, input.userId, nowMs)) {
+    return { status: "unauthenticated" };
+  }
+
+  const rate = consumeRateLimit(
+    sql,
+    {
+      bucket: passwordChangeRateLimitBucket(input.userId),
+      maxAttempts: input.maxAttempts,
+      windowSeconds: input.windowSeconds,
+    },
+    nowMs,
+  );
+  if (!rate.allowed) {
+    return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
+  }
+
+  const users = sql
+    .exec<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = ?", input.userId)
+    .toArray();
+  const user = users[0];
+  if (user === undefined) {
+    return { status: "unauthenticated" };
+  }
+  return { status: "ok", passwordHash: user.password_hash };
+}
+
+export interface CompletePasswordChangeInput {
+  userId: string;
+  sessionId: string;
+  /** The password hash the Worker just verified; re-checked so a concurrent change wins. */
+  expectedPasswordHash: string;
+  newPasswordHash: string;
+}
+
+export type CompletePasswordChangeResult =
+  | { status: "changed" }
+  | { status: "invalid_current_password" }
+  | { status: "unauthenticated" };
+
+/**
+ * Atomically installs the new salted password hash, revokes every other session
+ * for the User while retaining the current one, rolls the current session, and
+ * clears the password-change throttling window after the successful change.
+ */
+export function completePasswordChange(
+  sql: SqlStorage,
+  input: CompletePasswordChangeInput,
+  nowMs: number = Date.now(),
+): CompletePasswordChangeResult {
+  if (!isSessionUsableForUser(sql, input.sessionId, input.userId, nowMs)) {
+    return { status: "unauthenticated" };
+  }
+  const users = sql
+    .exec<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = ?", input.userId)
+    .toArray();
+  const user = users[0];
+  if (user === undefined || user.password_hash !== input.expectedPasswordHash) {
+    return { status: "invalid_current_password" };
+  }
+
+  const now = new Date(nowMs).toISOString();
+  sql.exec(
+    "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+    input.newPasswordHash,
+    now,
+    input.userId,
+  );
+  revokeSessionsForUser(sql, input.userId, { exceptSessionId: input.sessionId, nowMs });
+  const rolled = rollSession(nowMs);
+  sql.exec(
+    "UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE id = ?",
+    rolled.lastUsedAt,
+    rolled.expiresAt,
+    input.sessionId,
+  );
+  resetRateLimitBucket(sql, passwordChangeRateLimitBucket(input.userId));
+  return { status: "changed" };
 }

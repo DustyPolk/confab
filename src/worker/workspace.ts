@@ -4,13 +4,22 @@ import { resolveSetupUrl } from "./config";
 import {
   authenticateSession as readAuthenticatedSession,
   beginSignIn as evaluateSignInAttempt,
+  beginPasswordChange as beginPasswordChangeInTransaction,
   completeSignIn as completeSignInInTransaction,
+  completePasswordChange as completePasswordChangeInTransaction,
   revokeSessionById as revokeSessionRecord,
+  updateDisplayName as updateDisplayNameInTransaction,
   type AuthenticatedSession,
   type BeginSignInInput,
   type BeginSignInResult,
+  type BeginPasswordChangeInput,
+  type BeginPasswordChangeResult,
   type CompleteSignInInput,
   type CompleteSignInResult,
+  type CompletePasswordChangeInput,
+  type CompletePasswordChangeResult,
+  type UpdateDisplayNameInput,
+  type UpdateDisplayNameResult,
 } from "./domain/auth";
 import {
   beginSetupAttempt as evaluateSetupAttempt,
@@ -205,6 +214,35 @@ export class Workspace extends DurableObject<Env> {
   async revokeSession(input: { sessionId: string }): Promise<boolean> {
     return this.ctx.storage.transactionSync(() =>
       revokeSessionRecord(this.ctx.storage.sql, input.sessionId, Date.now()),
+    );
+  }
+
+  /** Updates the display name of an active User and returns the refreshed identity. */
+  async updateDisplayName(input: UpdateDisplayNameInput): Promise<UpdateDisplayNameResult> {
+    return this.ctx.storage.transactionSync(() =>
+      updateDisplayNameInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /**
+   * Atomically re-validates the current session, applies per-User password
+   * change throttling, and returns the stored hash for the Worker to verify.
+   */
+  async beginPasswordChange(input: BeginPasswordChangeInput): Promise<BeginPasswordChangeResult> {
+    return this.ctx.storage.transactionSync(() =>
+      beginPasswordChangeInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /**
+   * Atomically installs a verified new password hash, revokes the User's other
+   * sessions, retains the current session, and clears the throttle window.
+   */
+  async completePasswordChange(
+    input: CompletePasswordChangeInput,
+  ): Promise<CompletePasswordChangeResult> {
+    return this.ctx.storage.transactionSync(() =>
+      completePasswordChangeInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
   }
 

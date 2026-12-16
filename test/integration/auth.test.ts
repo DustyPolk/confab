@@ -132,17 +132,22 @@ describe("protected routes and session authentication", () => {
     });
   });
 
-  it("rejects unsupported methods on protected endpoints", async () => {
+  it("rejects unsupported methods on protected endpoints and advertises GET/PATCH", async () => {
     await withApp(async (app) => {
       const setup = await completeFirstRunSetup(app, setupInput());
       expect(setup.response.status).toBe(201);
 
-      for (const method of ["POST", "PUT", "PATCH", "DELETE"] as const) {
+      for (const method of ["POST", "PUT", "DELETE"] as const) {
         const response = await setup.client.request(method, "/api/auth/me", { json: {} });
         expect(response.status, method).toBe(405);
-        expect(response.headers.get("allow"), method).toBe("GET");
+        expect(response.headers.get("allow"), method).toBe("GET, PATCH");
         expect(response.json<ApiErrorBody>().error.code, method).toBe("method_not_allowed");
       }
+
+      // PATCH is routed to the profile update handler (and still requires a session).
+      const patchAnonymous = await app.client().patch("/api/auth/me", { json: { displayName: "X" } });
+      expect(patchAnonymous.status).toBe(401);
+      expect(patchAnonymous.json<ApiErrorBody>().error.code).toBe("unauthenticated");
     });
   });
 });
