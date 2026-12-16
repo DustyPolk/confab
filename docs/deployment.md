@@ -10,10 +10,11 @@ This document covers the production image, Compose stack, configuration, TLS, ha
 health checks, and local verification, including the ticket 06 Admin Members, Workspace settings,
 and password-reset workflows, ticket 07 Channels, ticket 08 Channel Messages, ticket 09 1:1 DMs,
 and ticket 10 realtime WebSocket delivery and reconnect, ticket 11 Threads and Replies in Channels
-and DMs, and ticket 12 Message edits, deletes/Tombstones, and public-Channel Admin moderation
-(including authenticated WebSocket verification through Caddy in the production smoke), ticket 13
-Attachments and local R2, and ticket 18 host-side quiesced backups, 7 nightly + 4 weekly retention,
-restore with rollback, and the upgrade procedure.
+and DMs, ticket 12 Message edits, deletes/Tombstones, and public-Channel Admin moderation,
+ticket 13 Attachments with local R2 storage, streamed uploads/downloads, and pending cleanup,
+ticket 14 Unicode emoji Reactions on Messages and Replies (including authenticated WebSocket and
+Attachment verification through Caddy in the production smoke), and ticket 18 host-side quiesced
+backups, 7 nightly + 4 weekly retention, restore with rollback, and the upgrade procedure.
 
 ## Quick start
 
@@ -318,16 +319,18 @@ Every active Channel member can send root Messages and read retained history fro
 Messages deliver live over the authenticated `/ws` stream described in
 [Realtime WebSocket delivery in production](#realtime-websocket-delivery-in-production). Threads
 and Replies are delivered in ticket 11 (see [Threads and Replies in production](#threads-and-replies-in-production));
-edits, deletes/Tombstones, and public-Channel Admin moderation are delivered in ticket 12.
-Ticket 13 adds Attachments to root Messages, Replies, and DMs (see
-[Attachments and local R2 in production](#attachments-and-local-r2-in-production)); Reactions,
-Mentions, and read state arrive in later tickets.
+edits, deletes/Tombstones, and public-Channel Admin moderation are delivered in ticket 12; Unicode
+emoji Reactions on roots and Replies are delivered in ticket 14, and Attachments on root Messages,
+Replies, and DMs are delivered in ticket 13 (see
+[Attachments and local R2 in production](#attachments-and-local-r2-in-production)). Mentions and
+read state arrive in later tickets.
 The same Message rules, DTO, pagination, idempotency, and shared timeline/composer
 apply to DMs delivered in ticket 09 (see
 [Direct messages in production](#direct-messages-in-production)). Migration 5 adds the `messages`
-table and triggers, migration 7 adds `messages.thread_version`, and migration 8 adds Attachment
-metadata and pending cleanup; all run automatically when the Workspace DO starts on upgrade and
-are safe on an existing data directory.
+table and triggers, migration 7 adds `messages.thread_version`, migration 8 adds Attachment
+metadata and pending cleanup, and migration 9 adds `messages.reactions_version` and the
+`message_reactions` table; all run automatically when the Workspace DO starts on upgrade and are
+safe on an existing data directory.
 
 - **Sending and idempotency:** `POST /api/conversations/:conversationId/messages` requires an active
   session, a same-origin `Origin`, and Channel membership, and accepts `{ "body", "clientMessageId" }`
@@ -374,8 +377,9 @@ are safe on an existing data directory.
   root are `409 message_deleted` no-ops with no event; a successful edit/delete fans out
   `message.updated`/`message.deleted` to current Conversation members only. Message bodies are
   never logged or echoed in errors. `PATCH`/`DELETE` requests log only safe method/path/status
-  metadata. `src/worker/domain/message-relations.ts` is the single hook where tickets 13/14/16
-  remove Attachment, Reaction, and Mention rows inside the same Tombstone transaction.
+  metadata. `src/worker/domain/message-relations.ts` is the single hook where ticket 14 clears
+  Reaction rows inside the same Tombstone transaction and tickets 13/16 will remove Attachment and
+  Mention rows.
 - **Timeline and composer:** joined Channel views show chronological history with author Avatar,
   display name, `@handle`, timestamp, plain-text body or Tombstone placeholder, edited marker, and
   state, plus `Load older messages` for cursor pagination and loading/empty/error/`Try again`
@@ -396,10 +400,13 @@ are safe on an existing data directory.
   Channel Messages, never `Edit`) support client validation, Save/Cancel, edited markers with
   timestamp/title, inline delete confirmation, and content-free inert Tombstones. A Tombstoned
   root keeps its Thread reachable (`View thread` when no live Replies remain) but offers no
-  Reply/Edit/Delete actions. The shared composer adds `Attach files` with per-file upload
+  Reply/Edit/Delete/Reaction actions. The shared composer adds `Attach files` with per-file upload
   progress, Retry/Remove, and client-side 10-file/25 MB/empty validation, and Messages render
   inline safe-raster previews and download cards (see
-  [Attachments and local R2 in production](#attachments-and-local-r2-in-production)); Reactions,
+  [Attachments and local R2 in production](#attachments-and-local-r2-in-production)); live
+  Messages also render a Reaction bar with emoji-grouped counts, accessible who-reacted names, an
+  own-Reaction toggle, and a built-in Unicode emoji picker (see
+  [Reactions in production](#reactions-in-production)).
   Mentions, formatting, and read/unread UI arrive in later tickets.
 
 ### Threads and Replies in production
@@ -409,10 +416,11 @@ Any root Message in a Channel or DM can root a single-level Thread. Replies are 
 Conversation is rejected like an unknown root. Ticket 11 reuses migration 5's
 `messages.root_message_id` column, `messages_timeline_idx` index, and root-reference/immutable
 triggers, so it adds no migration, env binding, or persistence; ticket 12 adds migration 7
-(`messages.thread_version`) for versioned Thread metadata and ticket 13 adds migration 8 for
-Attachments, so the next migration number is 9. Replies claim 0–10 pending Attachments atomically
-with the Reply and may be Attachment-only, with the same ownership, limit, idempotency, and
-Tombstone rules as root Messages.
+(`messages.thread_version`) for versioned Thread metadata, ticket 13 adds migration 8
+(`attachments` and `attachment_cleanup`) for Attachments, and ticket 14 adds migration 9
+(`messages.reactions_version` and `message_reactions`) for Reactions, so the next migration number
+is 10. Replies claim 0–10 pending Attachments atomically with the Reply and may be Attachment-only,
+with the same ownership, limit, idempotency, and Tombstone rules as root Messages.
 Roots and Replies share the per-Conversation sequence, so sequences are not contiguous; ordering
 is always by sequence.
 
@@ -478,7 +486,68 @@ is always by sequence.
   with a closed-Replies note; panel roots and Replies have no `Reply` action, and `Close thread`
   returns to the Conversation. `401` returns to sign-in; `403`/`404` refresh Conversations toward
   join/denied/unavailable. No Threads inbox, follow, or unread indicator exists yet (tickets
-  15/17).
+  15/17). Panel roots and Replies render the same Reaction bar as the main timeline (counts, who
+  reacted, own toggle, built-in Unicode picker), with live `reaction.updated` updates for the
+  panel's root and Replies; see [Reactions in production](#reactions-in-production).
+
+### Reactions in production
+
+Ticket 14 adds Unicode emoji Reactions to non-Tombstone Messages, including Replies, in Channels and
+DMs. Migration 9 adds `messages.reactions_version` and the `message_reactions` table (keyed by
+`(message_id, user_id, emoji)` with Conversation/Message/User references, indexes, live-Message and
+immutable-row triggers); it runs automatically when the Workspace DO starts and is safe on an
+existing data directory. No env bindings are added.
+
+- **Emoji rule:** a Reaction emoji must be one Unicode emoji sequence (pictographic base with
+  optional U+FE0F/skin-tone modifier, regional-indicator flag pair, keycap, or tag-sequence flag,
+  optionally ZWJ-joined; at most 16 code points). Text, shortcodes, multiple adjacent emoji,
+  surrounding whitespace, control/invisible characters, and overlong values are rejected with
+  `422 validation_failed`; multi-codepoint emoji such as `❤️`, `👍🏽`, `👨‍👩‍👧‍👦`, `🏳️‍🌈`, and `🇺🇸`
+  are accepted. Custom emoji, images, shortcodes, and external emoji services/libraries are absent.
+  The exact code-point sequence is the key, so `❤` and `❤️` are distinct.
+- **Endpoints:** `POST /api/messages/:messageId/reactions` with exactly `{ "emoji": "…" }` adds the
+  acting Member's Reaction; `DELETE /api/messages/:messageId/reactions/:emoji` (URL-encoded emoji
+  path segment) removes only the acting Member's own tuple. Both require an active session, a
+  same-origin `Origin`, and Conversation membership for the Message's Conversation; both return
+  `200 { "message": Message }` whose `reactions` field is the acting Member's updated summary.
+  Add/remove are idempotent: re-adding the same tuple or removing an absent own Reaction is a no-op
+  that leaves `reactionsVersion` unchanged, and multiple distinct emoji per Member are allowed.
+  Members cannot remove others' Reactions and Admins get no removal override; Admin non-members of
+  a public Channel get `403 channel_member_required`, and inaccessible private Channels and DMs
+  (including for Admins) return the byte-identical `404 channel_not_found`. Tombstoned Messages
+  reject both endpoints with `409 message_deleted`; unknown Message IDs are `404 message_not_found`.
+  Invalid emoji/body shape is `422` (never echoing the submitted value), malformed paths are
+  `404 not_found`, and unsupported methods are `405` with the appropriate `Allow` header.
+  Non-members cannot observe Reactions because the unchanged Conversation boundary hides the
+  Conversation and its Messages. Reaction request logs carry only safe method/path/status/duration
+  metadata; emoji bodies and Message content are never logged.
+- **Summaries on every Message:** every Message DTO — timeline pages, Thread root and Replies,
+  send/Reply/DM responses, edits, deletes, realtime events, and reconnect fetches — carries
+  `reactions` and `reactionsVersion`. `reactions` groups by emoji with `count`, email-free
+  `reactors` (`Display Name`/`Handle`/`Avatar`), and viewer-specific `reactedByMe`; groups sort by
+  count descending then emoji code point, and reactors by reaction time then User ID so summaries
+  are deterministic. Tombstones always carry `reactions: []` and keep their last
+  `reactionsVersion`. `DELETE /api/messages/:messageId` clears Reaction rows inside the same
+  Tombstone transaction through `removeMessageRelations`.
+- **Realtime:** a changed add/remove emits `reaction.updated` with
+  `{ conversationId, messageId, sequence, rootMessageId, message }` to sockets of active Members
+  with current Conversation access only; `message` is rebuilt per receiving User so `reactedByMe`
+  is correct for each socket, and multiple tabs of one User share the payload. No-ops emit no
+  event; the Message is re-read after commit so Tombstoned Messages never emit a stale Reaction
+  update; deleting a Message emits only `message.deleted` with cleared Reactions. There is no
+  replay log; reconnect re-fetches recover missed Reactions. `message.updated` events also rebuild
+  the canonical Message per receiving User because Reaction summaries are viewer-specific.
+- **UI:** live non-Tombstone Messages in the main timeline and Thread panel render a Reaction bar
+  with emoji-grouped chips (count, pressed state for the acting Member, accessible who-reacted
+  names and tooltip), own-Reaction toggle (clicking someone else's chip adds the acting Member's
+  Reaction, never removes theirs), and an `Add reaction` button opening a built-in Unicode picker
+  (fixed bundled grid including multi-codepoint emoji; native text; no CDN, custom emoji, images,
+  or search; any valid emoji is still accepted by the API). The picker focuses its first emoji,
+  closes on Escape (restoring focus) or outside click, and fits mobile viewports without
+  horizontal overflow. Pending requests disable controls and show `Saving…`; failures show an
+  inline alert with `Retry`; Tombstones and optimistic local Messages render no Reaction controls;
+  `409 message_deleted` re-fetches so the Tombstone replaces the Message. Non-members never see the
+  timeline or Reaction UI. See [Reactions](#reactions) in the README for the full contract.
 
 ### Direct messages in production
 
@@ -486,12 +555,13 @@ Every active Member can start a 1:1 DM with any other active Member. A DM is fix
 participants, has no self-DM, group DM, leave, hide, or close, and is created only when its first
 Message is sent. Migration 6 adds the `dm_conversations` table and triggers when the Workspace DO
 starts; upgrades run it automatically and it is safe on an existing data directory. DMs support
-single-level Threads and Replies and author-only edits/deletes/Tombstones with the same routes,
-metadata, and live delivery as Channels; only the two fixed participants can open or reply in a DM
-Thread, and only an author may edit or delete a DM Message. DMs also support Attachments on roots
-and Replies, including Attachment-only first Messages. Ticket 11 adds no migration, ticket 12 adds
-migration 7 (`messages.thread_version`), and ticket 13 adds migration 8 for Attachments, so the
-next migration number is 9.
+single-level Threads and Replies, Unicode emoji Reactions, Attachments on roots and Replies
+(including Attachment-only first Messages), and author-only edits/deletes/Tombstones with the same
+routes, metadata, and live delivery as Channels; only the two fixed participants can open or reply
+in a DM Thread or react to its Messages, and only an author may edit or delete a DM Message.
+Ticket 11 adds no migration, ticket 12 adds migration 7 (`messages.thread_version`), ticket 13
+adds migration 8 for Attachments, and ticket 14 adds migration 9 (`messages.reactions_version`
+and `message_reactions`), so the next migration number is 10.
 
 - **Creation and sending:** `POST /api/dm/:recipientUserId/messages` requires an active session, a
   same-origin `Origin`, and an active recipient. The body is `{ "body", "clientMessageId",
@@ -544,8 +614,9 @@ Attachments store file bytes in workerd's local R2 through the `FILES` binding (
 `wrangler.jsonc` and `wrangler.dev.jsonc` as `r2_buckets: [{ "binding": "FILES", "bucket_name":
 "team-chat-attachments" }]`). No S3, MinIO, Cloudflare account, or sidecar service is involved.
 Bytes live under `<data-dir>/r2/` in the `/data` volume; Attachment metadata lives in the Workspace
-DO's SQLite database. Migration 8 adds the `attachments` and `attachment_cleanup` tables and runs
-automatically on upgrade; the next migration number is 9.
+DO's SQLite database. Migration 8 adds the `attachments` and `attachment_cleanup` tables, and
+migration 9 adds Reaction storage; both run automatically on upgrade and the next migration number
+is 10.
 
 - **Uploads:** `POST /api/attachments` accepts one raw file stream for an active Member with a
   same-origin `Origin`, a required `Content-Length`, a UTF-8 percent-encoded
@@ -624,10 +695,12 @@ keeps no replay log. Quick reference:
   client-supplied headers.
 - **Mechanism:** the Workspace DO accepts the socket with the hibernatable WebSocket API
   (`ctx.acceptWebSocket`) and tags it with its User and session id. There is no in-memory socket
-  registry and no new env binding; ticket 10's sockets, ticket 11's Threads, and ticket 12's
-  edit/delete fanout need no persistence beyond ticket 12's migration 7 for `thread_version`;
-  ticket 13 adds migration 8 for Attachments and carries `attachments` on every Message event
-  without adding an event type (the next migration number is **9**).
+  registry and no new env binding; ticket 10's sockets, ticket 11's Threads, ticket 12's
+  edit/delete fanout, ticket 13's Attachments, and ticket 14's Reactions need no persistence beyond
+  migrations 7 (`thread_version`), 8 (`attachments` and `attachment_cleanup`), and 9
+  (`messages.reactions_version` and `message_reactions`; the next migration number is **10**).
+  Ticket 13 carries `attachments` on every Message event without adding an event type; ticket 14
+  adds `reaction.updated` (see below).
   Sockets survive DO hibernation/eviction; fanout and revocation read identity from the tags, and
   client frames are ignored. Events are best-effort after commit and may arrive before or after the
   HTTP response; clients reconcile by Message ID, client idempotency key, and sequence.
@@ -646,7 +719,9 @@ keeps no replay log. Quick reference:
     edited Message (with `editedAt`), Conversation ID, sequence, `rootMessageId`, and `rootThread`
     (`null` for an edited root, the root's current summary for an edited Reply). Rejected edits
     emit nothing; delivery uses the same socket re-authorization as
-    `message.created`; edits never change reply counts or `lastActivityAt`.
+    `message.created`; edits never change reply counts or `lastActivityAt`. Because Reaction
+    summaries are viewer-specific (`reactedByMe`), ticket 14 rebuilds the canonical Message per
+    receiving User inside the fanout transaction.
   - `message.deleted` — a Tombstoned Message (`DELETE /api/messages/:messageId`) carrying the
     canonical content-free Tombstone (`body: ""`, `deletedAt` set), Conversation ID, sequence,
     `rootMessageId`, and `rootThread`. Deleting a Reply carries the root's updated summary (reply
@@ -654,6 +729,14 @@ keeps no replay log. Quick reference:
     `rootThread: null` and keeps the current summary on `message.thread`. Current Conversation
     members receive it, including when an Admin moderates a public Channel without being a member
     (the non-member Admin's own socket receives nothing); rejected second deletes emit nothing.
+    Tombstones are viewer-neutral and carry `reactions: []` with their last `reactionsVersion`.
+  - `reaction.updated` — a changed Reaction add or own-Reaction remove on a live Message, carrying
+    `{ conversationId, messageId, sequence, rootMessageId, message }` where `message` is the
+    canonical Message with the receiving Member's updated Reaction summary (rebuilt per receiving
+    User; all tabs of one User share it). Sent only to sockets of active Members with current
+    Conversation access; idempotent no-ops emit nothing; Tombstoned Messages never emit a stale
+    Reaction update (the Message is re-read after commit); deleting a Message emits only
+    `message.deleted`. A Reply Reaction event carries root context and `message.thread: null`.
   - `conversation.updated` — per-User `ConversationSummary` (or `conversation: null, removed: true`)
     for DM creation (both participants), Channel creation (the creator's tabs), and Channel
     join/leave/add/remove (the affected Member only). Unaffected Members receive nothing, idempotent
@@ -661,9 +744,9 @@ keeps no replay log. Quick reference:
     appear in events.
   - `session.revoked` — best-effort pre-close notice `{ "reason": "session_revoked" |
     "membership_deactivated" }` sent just before the server closes a socket for revoked access.
-  `reaction.updated`, `read-state.updated`, and later mention variants are reserved for later
-  tickets; clients ignore unknown or malformed frames, and the strict parser rejects malformed
-  known payloads.
+  `read-state.updated` and later mention variants are reserved for later tickets; clients ignore
+  unknown or malformed frames, and the strict parser rejects malformed known payloads (including
+  malformed, non-emoji, email-bearing, or Tombstone Reaction summaries).
 - **Revocation and close codes:** logout closes the current session's sockets; password change
   closes the User's other sessions' sockets while retaining the changing session; password reset and
   Membership deactivation close all of the User's sockets; signing in while presenting an existing
@@ -906,9 +989,10 @@ you need to distinguish container stdout from stderr.
   it, so changing the Worker name or workerd's state layout invalidates existing data.
 - workerd never migrates stored state. The application owns versioned SQLite migrations, executed
   when the Workspace DO starts; running an older app against newer data is refused. Migrations 5
-  (`messages`), 6 (`dm_conversations`), and 7 (`messages.thread_version`) run automatically on
-  upgrade of an existing data directory and are idempotent; migration 8 (`attachments` and
-  `attachment_cleanup`) runs on upgrade too, and the next migration number is 9.
+  (`messages`), 6 (`dm_conversations`), 7 (`messages.thread_version`), 8 (`attachments` and
+  `attachment_cleanup`), and 9 (`messages.reactions_version` and `message_reactions`) run
+  automatically on upgrade of an existing data directory and are idempotent; the next migration
+  number is 10.
   Ticket 10's realtime sockets use
   the hibernatable WebSocket API owned by the existing Workspace DO and add no persistence,
   migration, or env binding. Ticket 11's Threads and Replies reuse migration 5's
@@ -918,6 +1002,11 @@ you need to distinguish container stdout from stderr.
   columns and triggers, and realtime `message.updated`/`message.deleted` fanout adds no
   persistence. Ticket 13 adds migration 8's Attachment metadata and cleanup queue (plus local R2
   bytes under `r2/`); Attachment rows are metadata-only and never store file bytes in SQLite.
+  Ticket 14 adds migration 9's `messages.reactions_version` column (existing rows default to 0)
+  and `message_reactions` table with its composite primary key, references, indexes, and
+  live-Message/Conversation-match/immutable-row triggers; existing data directories upgrade in
+  place, and Reaction deletion inside the Tombstone transaction uses the same SQLite database with
+  no additional persistence or env binding.
 - There is no zero-downtime upgrade: a restart briefly stops workerd and Caddy returns `503` for
   health-checked requests until recovery. Take a quiesced backup first: `scripts/backup.mjs` stops
   workerd gracefully (30s Compose grace period), copies the whole `/data` directory once SQLite has
@@ -1394,7 +1483,7 @@ returns `503` and WebSockets reconnect), and the application owns all schema mig
 | Build stage Node | `node:26.12.1-trixie-slim` | `docker/production.Dockerfile`, snapshot `image.pinned.nodeBuildImage` |
 | Application image | `team-chat:production` with an exact image ID per build | snapshot `image.app.id` and `image.app.ref` |
 | Worker name / state layout | Worker `team-chat`; Durable Object `Workspace` (`storage: sqlite`) in `team-chat-Workspace/`; local R2 binding `FILES` in `r2/` | `wrangler.jsonc`, snapshot `worker` |
-| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. Tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); later tickets append migrations 9+, listed in the README and `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, README |
+| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. Tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); later tickets append migrations 10+, listed in the README and `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, README |
 
 Keep the Worker name, `Workspace` Durable Object class, SQLite storage layout, local R2 binding
 (`FILES`), and `/data` path stable across upgrades and restores. workerd does not migrate stored
@@ -1451,8 +1540,9 @@ Do not upgrade without a recent verified backup and a preserved previous image.
 - workerd never migrates stored state itself. The pinned workerd version and state layout must stay
   compatible with the data directory; the application refuses a data directory whose schema version
   is newer than the running code.
-- Migration 8 is the attachment migration delivered by tickets 01–13; later tickets append
-  migrations 9+. Confirm the new commit's migration numbers and tests before deploying.
+- Migration 8 is the attachment migration delivered by tickets 01–13 and migration 9 (ticket 14)
+  adds Reactions; later tickets append migrations 10+. Confirm the new commit's migration numbers
+  and tests before deploying.
 - Back up before upgrading: an upgrade runs migrations in place and there are no down migrations.
   Rollback therefore restores the pre-upgrade data directory and the previous pinned image, not
   merely the old image against migrated data.
@@ -1655,7 +1745,13 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
   rules, Tombstone and Admin-moderation deletion cleanup, Conversation/Admin/deactivation access
   matrix, realtime Attachment metadata and non-member isolation, log hygiene, and Chromium upload
   progress/retry/remove, inline preview, download card, size/count errors, Thread/DM Attachments,
-  deletion, and access flows).
+  deletion, and access flows), plus ticket 14 Reaction coverage at the same seams (emoji
+  validation for astral/multi-codepoint and rejected values, root and Reply Reactions in Channels
+  and DMs, idempotency/multiplicity/own-only removal and no Admin removal, the full access matrix
+  with byte-identical not-found responses, Tombstone rejection and clearing on delete, duplicate
+  and deterministic summaries, `reaction.updated` per-viewer fanout/isolation/no-op suppression
+  and reconnect refetch, viewer-specific `message.updated`, logging privacy, and Chromium picker/
+  toggle/counts/who-reacted/Tombstone/non-member/Admin/retry/reconnect flows).
 - `pnpm dev:check` and `compose.dev.yaml` remain the containerized development stack.
 - Ticket 18's backup/restore coverage: `test/unit/backup.test.ts` covers pure backup-date/ISO-week
   math, snapshot ids, weekly promotion planning, 7/4 retention pruning, path safety, JSONC
@@ -1724,30 +1820,38 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 | Older Thread Replies are missing | Use `Load older replies` at the top of the Thread panel; Replies are paged 50 at a time by sequence cursor. A dropped WebSocket or the header's `Reconnecting…` state triggers an automatic newest-page re-fetch of the open Thread and main timeline. |
 | A Reply shows “Failed to send” | The Reply request failed (network drop or server error). The Reply stays local to the tab; click `Retry` to resend it with the same idempotency key. A retry after a lost response returns the original Reply and current root Thread metadata. |
 | A Thread root or Reply link returns `404 thread_not_found` | The ID is not a root Message in that Conversation (unknown, a Reply, or from another Conversation) or the Conversation is inaccessible. Replies are single-level: open the root and use the Thread panel instead of replying to a Reply. |
+| A Reaction add or remove returns `409 message_deleted` | The Message was deleted (it is a Tombstone). Tombstones are inert: Reactions are cleared on deletion and rejected afterwards; the UI re-fetches so the Tombstone replaces the Message and controls disappear. |
+| A Reaction is rejected with `422 validation_failed` | The value is not one valid Unicode emoji sequence (for example text, a shortcode, multiple adjacent emoji, surrounding whitespace, an invisible/control character, or an overlong chain). Choose a single Unicode emoji; any valid emoji is accepted, not only the built-in picker grid. Custom emoji and images do not exist. |
+| A Member cannot remove someone else's Reaction, or an Admin cannot remove another Member's Reaction | Reactions are own-only by design: every Member toggles only their own `(Message, Member, emoji)` tuple, and Admins have no reaction-removal override in any Conversation. A Member can remove only the Reaction they added. |
 
 ## Deferred to later tickets
 
-- Tickets 14–17: Reactions, structured Mentions/formatting, read state and unread counts, and the
-  Mentions view; a standalone Threads inbox/follow remains out of v1. Channel Messages and the
-  timeline/composer are delivered in tickets 08–13, including Attachments (local R2 binding,
+- Tickets 15–17: structured Mentions/formatting, read state and unread counts, and the Mentions
+  view; a standalone Threads inbox/follow remains out of v1. Channel Messages and the
+  timeline/composer are delivered in tickets 08–14, including Attachments (local R2 binding,
   streamed upload/download, pending expiry/cleanup alarms, atomic claim, Attachment-only Messages,
-  previews/download cards, and deletion cleanup); 1:1 DMs (creation with the first Message,
-  participant-only access, sidebar entries, and the shared timeline/composer) were delivered in
-  ticket 09, realtime WebSocket delivery/reconnect in ticket 10, Threads and Replies in Channels
-  and DMs in ticket 11, and edits/deletes/Tombstones and public-Channel Admin moderation in ticket
-  12. The Conversations response fills `lastActivityAt` from the newest root Message row for
-  Channels and DMs (Replies, edits, and deletes do not change it), while `unreadCount` and
-  `unreadMentionCount` remain neutral for later tickets. Thread metadata (`replyCount`,
-  `lastReplyAt`, `lastReplyAuthor`, `version`) is derived from non-Tombstone Replies with a
-  monotonic `messages.thread_version` (migration 7), so deleting a Reply updates counts/last-reply
-  metadata and clients merge by version. Tombstones are inert for edits, second deletes, new
-  Replies, and Attachment claims, and `src/worker/domain/message-relations.ts` is the single hook
-  where tickets 14/16 add Reaction and Mention cleanup inside the Tombstone transaction (ticket 14
-  rejects Reactions on Tombstones; ticket 15 excludes Tombstones from Unread). The realtime
-  envelope is ready for `reaction.updated`, `read-state.updated`, and later mention variants; the
-  next migration number is **9**. DMs have no group, self, hide, leave, or close behavior. The
-  Member picker, Channels, DM Conversation access helper, and Message/Attachment schema/DTO are in
-  place for these tickets.
+  previews/download cards, and deletion cleanup) and Unicode emoji Reactions on non-Tombstone
+  Messages and Replies (migration 9: `messages.reactions_version` and `message_reactions`;
+  add/remove endpoints; viewer-aware deterministic summaries on every Message surface;
+  `reaction.updated` per-viewer fanout; Reaction clearing in the Tombstone transaction; the
+  built-in Unicode picker and Reaction bar in the main timeline and Thread panel); 1:1 DMs
+  (creation with the first Message, participant-only access, sidebar entries, and the shared
+  timeline/composer) were delivered in ticket 09, realtime WebSocket delivery/reconnect in ticket
+  10, Threads and Replies in Channels and DMs in ticket 11, and edits/deletes/Tombstones and
+  public-Channel Admin moderation in ticket 12. The Conversations response fills `lastActivityAt`
+  from the newest root Message row for Channels and DMs (Replies, edits, and deletes do not change
+  it), while `unreadCount` and `unreadMentionCount` remain neutral for later tickets. Thread
+  metadata (`replyCount`, `lastReplyAt`, `lastReplyAuthor`, `version`) is derived from
+  non-Tombstone Replies with a monotonic `messages.thread_version` (migration 7), so deleting a
+  Reply updates counts/last-reply metadata and clients merge by version. Tombstones are inert for
+  edits, second deletes, new Replies, Attachment claims, and Reactions, and
+  `src/worker/domain/message-relations.ts` is the single hook where tickets 13/14/16 remove
+  Attachment, Reaction, and Mention rows inside the Tombstone transaction (ticket 14 clears
+  Reactions; ticket 13 queues R2 cleanup via the pending-cleanup/alarm pattern; ticket 15 excludes
+  Tombstones from Unread). The realtime envelope is ready for `read-state.updated` and later
+  mention variants; the next migration number is **10**. DMs have no group, self, hide, leave, or
+  close behavior. The Member picker, Channels, DM Conversation access helper, and
+  Message/Attachment schema/DTO are in place for these tickets.
 - Ticket 19: full cross-feature Playwright smoke and release verification. Ticket 18's operational
   backup/restore drill (`pnpm test:backup-restore`) and the release verification checklist under
   [Upgrade procedure](#upgrade-procedure) are available for the release pass.

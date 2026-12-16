@@ -199,6 +199,13 @@ export interface ThreadSummaryBody {
   version: number;
 }
 
+export interface ReactionSummaryBody {
+  emoji: string;
+  count: number;
+  reactors: MessageAuthorBody[];
+  reactedByMe: boolean;
+}
+
 export interface AttachmentBody {
   id: string;
   filename: string;
@@ -222,6 +229,8 @@ export interface MessageBody {
   clientMessageId: string;
   rootMessageId: string | null;
   thread: ThreadSummaryBody | null;
+  reactions: ReactionSummaryBody[];
+  reactionsVersion: number;
   createdAt: string;
   editedAt: string | null;
   deletedAt: string | null;
@@ -234,6 +243,11 @@ export interface MessageListBody {
 }
 
 export interface SendMessageBody {
+  message: MessageBody;
+}
+
+/** Response of POST /api/messages/:messageId/reactions and DELETE .../reactions/:emoji. */
+export interface ReactionMutationBody {
   message: MessageBody;
 }
 

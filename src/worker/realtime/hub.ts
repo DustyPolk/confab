@@ -19,6 +19,7 @@ import {
   buildMessageCreatedEvent,
   buildMessageDeletedEvent,
   buildMessageUpdatedEvent,
+  buildReactionUpdatedEvent,
   buildSessionRevokedEvent,
   type RealtimeRevocationReason,
 } from "../../shared/realtime";
@@ -27,6 +28,7 @@ import { readSessionToken } from "../auth/session";
 import { authenticateSession, checkSessionUsability } from "../domain/auth";
 import { buildConversationSummaryForUser } from "../domain/conversations";
 import { checkConversationAccess } from "../domain/conversation-access";
+import { findMessageById } from "../domain/messages";
 import type { Env } from "../env";
 import { errorResponse } from "../http";
 import { hashSessionToken } from "../security/tokens";
@@ -207,23 +209,31 @@ function sendDeliveries(plan: DeliveryPlan): void {
 }
 
 /**
- * Fans a serialized Message event out to every connected socket whose User
+ * Fans a Conversation-scoped event out to every connected socket whose User
  * currently has access to the Conversation. Access and session state are
  * re-read inside one DO transaction at fanout time, so non-members,
  * non-participants, Admins without access, removed Members, deactivated
  * Members, and revoked sessions never receive the event. Sockets of revoked or
  * deactivated identities are closed instead. Best-effort after commit: no
- * replay log exists, and failures never affect the already-committed Message.
+ * replay log exists, and failures never affect the already-committed write.
+ *
+ * `buildPayload` runs inside the fanout transaction for each receiving User and
+ * must return the JSON payload (or null to skip that User); results are cached
+ * per User across that User's tabs. Viewer-neutral events simply ignore its
+ * arguments, while viewer-specific events (`reaction.updated`, and edited
+ * Messages whose Reaction summaries carry `reactedByMe`) build one payload per
+ * User when they first need it.
  */
-function fanoutMessageEvent(
+function fanoutConversationEvent(
   state: DurableObjectState,
   conversationId: string,
-  payload: string,
+  buildPayload: (sql: SqlStorage, userId: string) => string | null,
 ): void {
   const plan = state.storage.transactionSync((): DeliveryPlan => {
     const sql = state.storage.sql;
     const now = Date.now();
     const result: DeliveryPlan = { deliveries: [], revocations: [] };
+    const payloadByUser = new Map<string, string | null>();
     for (const { webSocket, identity } of listSockets(state)) {
       if (identity === null) {
         result.revocations.push({ webSocket, reason: REALTIME_CLOSE_REASONS.sessionRevoked });
@@ -235,6 +245,16 @@ function fanoutMessageEvent(
         continue;
       }
       if (checkConversationAccess(sql, conversationId, identity.userId).status !== "allowed") {
+        continue;
+      }
+      let payload: string | null;
+      if (payloadByUser.has(identity.userId)) {
+        payload = payloadByUser.get(identity.userId) ?? null;
+      } else {
+        payload = buildPayload(sql, identity.userId);
+        payloadByUser.set(identity.userId, payload);
+      }
+      if (payload === null) {
         continue;
       }
       result.deliveries.push({ webSocket, payload });
@@ -254,11 +274,8 @@ export function fanoutMessageCreated(
   message: Message,
   rootThread: ThreadSummary | null = null,
 ): void {
-  fanoutMessageEvent(
-    state,
-    message.conversationId,
-    JSON.stringify(buildMessageCreatedEvent(message, rootThread)),
-  );
+  const payload = JSON.stringify(buildMessageCreatedEvent(message, rootThread));
+  fanoutConversationEvent(state, message.conversationId, () => payload);
 }
 
 /**
@@ -268,17 +285,24 @@ export function fanoutMessageCreated(
  * are re-authorized exactly like `message.created`, so a removed Member, an
  * Admin without access, a DM non-participant, or a revoked session never
  * receives the edit.
+ *
+ * The Message's Reaction summary is viewer-specific (`reactedByMe`), so each
+ * receiving User gets the canonical Message recomputed for them inside the
+ * fanout transaction; a Message that became a Tombstone concurrently emits no
+ * edit event.
  */
 export function fanoutMessageUpdated(
   state: DurableObjectState,
   message: Message,
   rootThread: ThreadSummary | null = null,
 ): void {
-  fanoutMessageEvent(
-    state,
-    message.conversationId,
-    JSON.stringify(buildMessageUpdatedEvent(message, rootThread)),
-  );
+  fanoutConversationEvent(state, message.conversationId, (sql, userId) => {
+    const viewerMessage = findMessageById(sql, message.id, userId);
+    if (viewerMessage === null || viewerMessage.deletedAt !== null) {
+      return null;
+    }
+    return JSON.stringify(buildMessageUpdatedEvent(viewerMessage, rootThread));
+  });
 }
 
 /**
@@ -287,18 +311,45 @@ export function fanoutMessageUpdated(
  * updated summary (reply count and last-reply metadata can decrease); for a
  * deleted root it is null and the Tombstone carries its preserved Thread
  * summary on `message.thread`. Sockets are re-authorized exactly like
- * `message.created`.
+ * `message.created`. A Tombstone is viewer-neutral: its body is empty, its
+ * Reactions are cleared to `[]`, and `reactionsVersion` is the same for every
+ * viewer, so one payload serves every authorized socket.
  */
 export function fanoutMessageDeleted(
   state: DurableObjectState,
   message: Message,
   rootThread: ThreadSummary | null = null,
 ): void {
-  fanoutMessageEvent(
-    state,
-    message.conversationId,
-    JSON.stringify(buildMessageDeletedEvent(message, rootThread)),
-  );
+  const payload = JSON.stringify(buildMessageDeletedEvent(message, rootThread));
+  fanoutConversationEvent(state, message.conversationId, () => payload);
+}
+
+/**
+ * Fans `reaction.updated` for one live Message out to every connected socket
+ * whose User currently has access to the Conversation. Each receiving User gets
+ * the canonical Message recomputed for them inside the fanout transaction, so
+ * `reactions[].reactedByMe` is correct for that socket's Member (multiple tabs
+ * of the same User share one payload). The Message is re-read after commit: if
+ * it no longer exists or has become a Tombstone, nothing is sent so a stale
+ * reaction can never resurrect content or Reactions on a deleted Message.
+ * Sockets are re-authorized exactly like `message.created`.
+ */
+export function fanoutReactionUpdated(
+  state: DurableObjectState,
+  conversationId: string,
+  messageId: string,
+): void {
+  fanoutConversationEvent(state, conversationId, (sql, userId) => {
+    const message = findMessageById(sql, messageId, userId);
+    if (
+      message === null ||
+      message.deletedAt !== null ||
+      message.conversationId !== conversationId
+    ) {
+      return null;
+    }
+    return JSON.stringify(buildReactionUpdatedEvent(message));
+  });
 }
 
 /**

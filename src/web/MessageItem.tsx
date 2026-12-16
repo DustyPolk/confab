@@ -5,6 +5,7 @@ import { formatThreadReplyCount } from "../shared/threads";
 import { validateMessageComposition } from "../shared/validation";
 import { ApiRequestError } from "./api";
 import { MessageAttachments } from "./MessageAttachments";
+import { ReactionBar } from "./ReactionBar";
 
 /** Formats a Message timestamp for compact display (local time zone). */
 export function formatMessageTimestamp(iso: string): string {
@@ -70,6 +71,10 @@ export interface MessageItemProps {
   onEditMessage?: (messageId: string, body: string) => Promise<void>;
   /** Deletes a Message (author, or public-Channel Admin); rejects with an API error on failure. */
   onDeleteMessage?: (messageId: string) => Promise<void>;
+  /** Adds the acting Member's Reaction; rejects with an API error on failure. */
+  onAddReaction?: (messageId: string, emoji: string) => Promise<void>;
+  /** Removes the acting Member's own Reaction; rejects with an API error on failure. */
+  onRemoveReaction?: (messageId: string, emoji: string) => Promise<void>;
 }
 
 /**
@@ -81,6 +86,11 @@ export interface MessageItemProps {
  * existing Replies (no Reply action). Edit is author-only (including for
  * Admins); Delete is author-only except in public Channels, where an Admin may
  * delete any Message.
+ *
+ * Live Messages with Conversation access also render `ReactionBar` (chips with
+ * counts and email-free who-reacted names, plus the built-in Unicode picker):
+ * optimistic local entries and Tombstones never render Reaction controls, and
+ * only the acting Member's own Reaction can be toggled (no Admin removal).
  */
 export function MessageItem({
   entry,
@@ -91,6 +101,8 @@ export function MessageItem({
   retryDisabled = false,
   onEditMessage,
   onDeleteMessage,
+  onAddReaction,
+  onRemoveReaction,
 }: MessageItemProps): React.JSX.Element {
   const sentMessage = entry.kind === "sent" ? entry.message : null;
   const isTombstone = sentMessage !== null && sentMessage.deletedAt !== null;
@@ -399,6 +411,18 @@ export function MessageItem({
               Retry
             </button>
           </div>
+        ) : null}
+
+        {sentMessage !== null &&
+        !isTombstone &&
+        onAddReaction !== undefined &&
+        onRemoveReaction !== undefined ? (
+          <ReactionBar
+            message={sentMessage}
+            onAddReaction={onAddReaction}
+            onRemoveReaction={onRemoveReaction}
+            disabled={deleting}
+          />
         ) : null}
 
         {hasActions ? (

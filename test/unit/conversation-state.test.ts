@@ -197,6 +197,8 @@ describe("applyMessageActivity", () => {
           rootMessageId === null
             ? { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null, version: 0 }
             : null,
+        reactions: [],
+        reactionsVersion: 0,
         createdAt,
         editedAt: null,
         deletedAt: null,
@@ -300,6 +302,8 @@ describe("applySidebarEvent and replaySidebarEvents", () => {
             rootMessageId === null
               ? { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null, version: 0 }
               : null,
+          reactions: [],
+          reactionsVersion: 0,
           createdAt,
           editedAt: null,
           deletedAt: null,
