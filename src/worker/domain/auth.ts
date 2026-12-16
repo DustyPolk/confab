@@ -304,7 +304,12 @@ export interface CompleteSignInInput {
 }
 
 export type CompleteSignInResult =
-  | { status: "created"; identity: SessionIdentity }
+  | {
+      status: "created";
+      identity: SessionIdentity;
+      /** Session rotated out by presenting an existing cookie, or null. */
+      revokedSessionId: string | null;
+    }
   | { status: "invalid" };
 
 /**
@@ -337,7 +342,15 @@ export function completeSignIn(
   }
 
   const now = new Date(nowMs).toISOString();
+  let revokedSessionId: string | null = null;
   if (input.previousSessionTokenHash !== null) {
+    const previous = sql
+      .exec<{ id: string }>(
+        "SELECT id FROM sessions WHERE token_hash = ? AND revoked_at IS NULL",
+        input.previousSessionTokenHash,
+      )
+      .toArray()[0];
+    revokedSessionId = previous?.id ?? null;
     sql.exec(
       "UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL",
       now,
@@ -358,7 +371,7 @@ export function completeSignIn(
   // consume the window for everyone on the deployment.
   resetRateLimitBucket(sql, SIGN_IN_RATE_LIMIT_BUCKET);
 
-  return { status: "created", identity };
+  return { status: "created", identity, revokedSessionId };
 }
 
 /**
@@ -453,6 +466,13 @@ export function revokeSessionsForUser(
   );
 }
 
+/**
+ * Classification of a session id/User pair for realtime socket authorization.
+ * A deactivated Membership takes precedence over session state; unknown,
+ * mismatched, revoked, or expired sessions are `session_revoked`.
+ */
+export type SessionUsability = "active" | "session_revoked" | "membership_deactivated";
+
 function isSessionUsableForUser(
   sql: SqlStorage,
   sessionId: string,
@@ -477,6 +497,27 @@ function isSessionUsableForUser(
     .exec<{ status: string }>("SELECT status FROM memberships WHERE user_id = ?", userId)
     .toArray();
   return memberships[0]?.status === "active";
+}
+
+/**
+ * Re-checks a realtime socket's owning User and session against current state.
+ * Fanout re-authorizes every socket with this inside the DO transaction so a
+ * socket whose session was revoked or whose Membership was deactivated stops
+ * receiving events even before its close frame completes.
+ */
+export function checkSessionUsability(
+  sql: SqlStorage,
+  sessionId: string,
+  userId: string,
+  nowMs: number = Date.now(),
+): SessionUsability {
+  const memberships = sql
+    .exec<{ status: string }>("SELECT status FROM memberships WHERE user_id = ?", userId)
+    .toArray();
+  if (memberships[0] !== undefined && memberships[0].status !== "active") {
+    return "membership_deactivated";
+  }
+  return isSessionUsableForUser(sql, sessionId, userId, nowMs) ? "active" : "session_revoked";
 }
 
 export interface BeginPasswordChangeInput {

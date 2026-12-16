@@ -249,7 +249,7 @@ export interface JoinChannelInput {
 }
 
 export type JoinChannelResult =
-  | { status: "joined"; channel: ChannelSummary }
+  | { status: "joined"; channel: ChannelSummary; changed: boolean }
   | { status: "forbidden" }
   | { status: "not_found" }
   | { status: "general_fixed" };
@@ -289,7 +289,7 @@ export function joinChannel(
       new Date(nowMs).toISOString(),
     );
   }
-  return { status: "joined", channel: channelSummaryFromRow(row, true) };
+  return { status: "joined", channel: channelSummaryFromRow(row, true), changed: !alreadyMember };
 }
 
 export interface LeaveChannelInput {
@@ -298,7 +298,7 @@ export interface LeaveChannelInput {
 }
 
 export type LeaveChannelResult =
-  | { status: "left"; channel: ChannelSummary }
+  | { status: "left"; channel: ChannelSummary; changed: boolean }
   | { status: "forbidden" }
   | { status: "not_found" }
   | { status: "general_fixed" };
@@ -332,7 +332,7 @@ export function leaveChannel(sql: SqlStorage, input: LeaveChannelInput): LeaveCh
       input.actingUserId,
     );
   }
-  return { status: "left", channel: channelSummaryFromRow(row, false) };
+  return { status: "left", channel: channelSummaryFromRow(row, false), changed: alreadyMember };
 }
 
 export interface ListChannelMembersInput {
@@ -376,7 +376,7 @@ export interface AddChannelMemberInput {
 }
 
 export type AddChannelMemberResult =
-  | { status: "added"; member: MemberDirectoryEntry }
+  | { status: "added"; member: MemberDirectoryEntry; changed: boolean }
   | { status: "forbidden" }
   | { status: "not_found" }
   | { status: "member_required" }
@@ -425,6 +425,7 @@ export function addChannelMember(
     return { status: "member_not_active" };
   }
 
+  const alreadyMember = isChannelMember(sql, input.channelId, input.targetUserId);
   sql.exec(
     `INSERT OR IGNORE INTO channel_members (conversation_id, user_id, joined_at)
      VALUES (?, ?, ?)`,
@@ -432,7 +433,7 @@ export function addChannelMember(
     input.targetUserId,
     new Date(nowMs).toISOString(),
   );
-  return { status: "added", member: toMemberEntry(target) };
+  return { status: "added", member: toMemberEntry(target), changed: !alreadyMember };
 }
 
 export interface RemoveChannelMemberInput {

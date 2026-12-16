@@ -1,15 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { AuthSessionResponse, ChannelSummary, ConversationSummary } from "../shared/api";
+import type { RealtimeEvent } from "../shared/realtime";
 import { AdminInvitesPage } from "./AdminInvitesPage";
 import { AdminMembersPage } from "./AdminMembersPage";
 import { AdminWorkspacePage } from "./AdminWorkspacePage";
 import { ApiRequestError, fetchConversations, signOut } from "./api";
 import { ChannelDirectoryPage } from "./ChannelDirectoryPage";
 import { ChannelPage } from "./ChannelPage";
+import {
+  applyMessageActivity,
+  applySidebarEvent,
+  replaySidebarEvents,
+  type SidebarRealtimeEvent,
+} from "./conversation-state";
 import { DirectMessagePage } from "./DirectMessagePage";
 import { NewDirectMessagePage } from "./NewDirectMessagePage";
 import { ProfileDialog } from "./ProfileDialog";
+import { useRealtime } from "./realtime";
 import {
   ADMIN_INVITES_PATH,
   ADMIN_MEMBERS_PATH,
@@ -78,6 +86,7 @@ export function AppShell({
   onSignedOut,
 }: AppShellProps): React.JSX.Element {
   const { user, membership, workspace, generalChannel } = session;
+  const realtime = useRealtime();
   const roleLabel = membership.role === "admin" ? "Admin" : "Member";
   const isMembersView = pathname === ADMIN_MEMBERS_PATH && session.capabilities.manageMembers;
   const isInvitesView = pathname === ADMIN_INVITES_PATH && session.capabilities.manageInvites;
@@ -97,19 +106,52 @@ export function AppShell({
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
   const profileButtonRef = useRef<HTMLButtonElement>(null);
+  const conversationRequestSeq = useRef(0);
+  const conversationRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const conversationsRef = useRef<ConversationSummary[] | null>(null);
+  const sidebarEventSeq = useRef(0);
+  const sidebarEvents = useRef<Array<{ seq: number; event: SidebarRealtimeEvent }>>([]);
+
+  const commitConversations = useCallback((next: ConversationSummary[] | null): void => {
+    conversationsRef.current = next;
+    setConversations(next);
+  }, []);
+
+  const recordSidebarEvent = useCallback((event: SidebarRealtimeEvent): void => {
+    sidebarEventSeq.current += 1;
+    sidebarEvents.current.push({ seq: sidebarEventSeq.current, event });
+    // Bound the replay buffer; it only needs events that can overlap an in-flight fetch.
+    if (sidebarEvents.current.length > 500) {
+      sidebarEvents.current.splice(0, sidebarEvents.current.length - 500);
+    }
+  }, []);
 
   const loadConversations = useCallback(
     async (signal?: AbortSignal): Promise<ConversationSummary[] | null> => {
+      // Latest request wins between fetches, and events applied while this fetch
+      // was in flight are replayed on top of the server response so neither a
+      // stale response nor a missed live update can overwrite newer sidebar state.
+      const requestSeq = ++conversationRequestSeq.current;
+      const eventCursor = sidebarEventSeq.current;
       try {
         const result = await fetchConversations(signal);
         if (signal?.aborted === true) {
           return null;
         }
-        setConversations(result.conversations);
+        if (requestSeq !== conversationRequestSeq.current) {
+          return result.conversations;
+        }
+        const queued = sidebarEvents.current
+          .filter((entry) => entry.seq > eventCursor)
+          .map((entry) => entry.event);
+        commitConversations(replaySidebarEvents(result.conversations, queued));
         setConversationsError(null);
         return result.conversations;
       } catch (error) {
         if (signal?.aborted === true) {
+          return null;
+        }
+        if (requestSeq !== conversationRequestSeq.current) {
           return null;
         }
         if (error instanceof ApiRequestError) {
@@ -124,7 +166,7 @@ export function AppShell({
         return null;
       }
     },
-    [onSignedOut],
+    [commitConversations, onSignedOut],
   );
 
   useEffect(() => {
@@ -139,6 +181,84 @@ export function AppShell({
     (): Promise<ConversationSummary[] | null> => loadConversations(),
     [loadConversations],
   );
+
+  const scheduleConversationsRefresh = useCallback((): void => {
+    if (conversationRefreshTimer.current !== null) {
+      return;
+    }
+    conversationRefreshTimer.current = setTimeout(() => {
+      conversationRefreshTimer.current = null;
+      void refreshConversations();
+    }, 20);
+  }, [refreshConversations]);
+
+  // Live updates apply the server's per-User Conversation summary directly:
+  // conversation.updated adds new DMs, adds Channels the Member joined or was
+  // added to, and drops removed Conversations; message.created advances
+  // lastActivityAt (reordering active DMs). An unloaded sidebar or an event for
+  // a Conversation not yet in state falls back to `GET /api/conversations`.
+  // Reconnect and own actions also refresh Conversations over HTTP.
+  const applyRealtimeEvent = useCallback(
+    (event: RealtimeEvent): void => {
+      if (event.type === "conversation.updated") {
+        const current = conversationsRef.current;
+        if (current === null) {
+          scheduleConversationsRefresh();
+          return;
+        }
+        recordSidebarEvent(event);
+        commitConversations(applySidebarEvent(current, event));
+        setConversationsError(null);
+        return;
+      }
+      if (event.type === "message.created") {
+        // Replies do not change sidebar last activity (ticket 11 adds Thread metadata).
+        if (event.payload.rootMessageId !== null) {
+          return;
+        }
+        const current = conversationsRef.current;
+        if (current === null) {
+          scheduleConversationsRefresh();
+          return;
+        }
+        const update = applyMessageActivity(current, event.payload);
+        if (!update.matched) {
+          scheduleConversationsRefresh();
+          return;
+        }
+        recordSidebarEvent(event);
+        commitConversations(update.conversations);
+        return;
+      }
+    },
+    [commitConversations, recordSidebarEvent, scheduleConversationsRefresh],
+  );
+
+  const { subscribe: subscribeRealtime } = realtime;
+  useEffect(() => {
+    return subscribeRealtime(applyRealtimeEvent);
+  }, [applyRealtimeEvent, subscribeRealtime]);
+
+  useEffect(() => {
+    return () => {
+      if (conversationRefreshTimer.current !== null) {
+        clearTimeout(conversationRefreshTimer.current);
+        conversationRefreshTimer.current = null;
+      }
+    };
+  }, []);
+
+  // After a realtime reconnect the provider has already re-fetched auth state;
+  // re-fetch Conversation summaries here, while active timelines re-fetch their
+  // own history via `reconnectCount` (and later Threads/Mentions views will too).
+  const lastReconnectCount = useRef(realtime.reconnectCount);
+  useEffect(() => {
+    if (realtime.reconnectCount === lastReconnectCount.current) {
+      return;
+    }
+    lastReconnectCount.current = realtime.reconnectCount;
+    void refreshConversations();
+  }, [realtime.reconnectCount, refreshConversations]);
 
   useEffect(() => {
     let title = `${workspace.name} · Team Chat`;
@@ -260,7 +380,7 @@ export function AppShell({
   }
 
   return (
-    <div className="shell">
+    <div className="shell" data-realtime-status={realtime.status}>
       <header className="shell-header" role="banner">
         <div className="shell-brand">
           <span className="brand-mark brand-mark--small" aria-hidden="true">
@@ -278,6 +398,11 @@ export function AppShell({
         </div>
 
         <div className="shell-actions">
+          {realtime.status === "reconnecting" ? (
+            <span className="realtime-status" role="status" data-testid="realtime-status">
+              Reconnecting…
+            </span>
+          ) : null}
           <button
             ref={profileButtonRef}
             type="button"

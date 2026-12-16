@@ -2,7 +2,7 @@
 #
 # Caddy terminates TLS on ports 80/443 and proxies everything to workerd over
 # the private Compose network. Caddy never serves the SPA itself: workerd serves
-# the built SPA, the HTTP API, and (from ticket 10) WebSocket upgrades.
+# the built SPA, the HTTP API, and authenticated WebSocket upgrades on /ws.
 #
 # Configuration comes from the env file loaded by Compose:
 #   TEAM_CHAT_DOMAIN      site address / public DNS name; automatic HTTPS via
@@ -65,6 +65,8 @@
 		health_timeout 2s
 		health_status 200
 		# HTTP/1.1 WebSocket upgrades are proxied automatically by Caddy's
-		# reverse_proxy; live WebSocket traffic is verified when ticket 10 lands.
+		# reverse_proxy. The app validates Origin and the session cookie itself
+		# and serves the server-push event stream on /ws; the production smoke
+		# verifies an authenticated upgrade and live event through this proxy.
 	}
 }

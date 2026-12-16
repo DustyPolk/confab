@@ -10,7 +10,9 @@
 //     volume, 30s stop grace period, no published workerd port
 //   - HTTPS ingress through Caddy: internal-CA certificate, HTTP->HTTPS
 //     redirect, SPA + fallback, hashed assets, gzip/zstd compression, Worker-
-//     first API routing, WebSocket upgrade proxying (live WS lands in ticket 10)
+//     first API routing, and /ws upgrade rejection/proxying
+//   - authenticated realtime through Caddy: first-run setup, a live WebSocket
+//     handshake carrying the session cookie, and a pushed message.created event
 //   - Caddy JSON access logs with request/response headers stripped
 //   - application JSON logs on workerd stdout, plain-text workerd runtime logs,
 //     and no canary secrets (cookies, Authorization, request bodies) in logs
@@ -42,6 +44,7 @@ import path from "node:path";
 import { checkServerIdentity } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
+import WebSocket from "ws";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const COMPOSE_FILE = path.join(PROJECT_ROOT, "compose.yaml");
@@ -251,6 +254,85 @@ function decodeBody(response) {
     return zstdDecompressSync(response.rawBody);
   }
   throw new Error(`Unsupported Content-Encoding: ${encoding}`);
+}
+
+function setCookieHeader(response) {
+  const raw = response.headers["set-cookie"];
+  if (raw === undefined) {
+    return undefined;
+  }
+  const values = Array.isArray(raw) ? raw : [raw];
+  return values[0];
+}
+
+async function readSetupTokenFromLogs() {
+  const streams = await poll(
+    async () => {
+      const candidate = serviceLogStreams("workerd");
+      return candidate.stdout.includes("first-run setup required") ? candidate : undefined;
+    },
+    "the first-run setup log line",
+    15_000,
+    250,
+  );
+  for (const { json } of parseJsonLines(streams.stdout)) {
+    if (json !== null && json.event === "setup" && typeof json.setupToken === "string") {
+      return json.setupToken;
+    }
+  }
+  throw new Error("first-run setup token was not found in the workerd logs");
+}
+
+function openCaddyWebSocket(ca, cookie) {
+  return new Promise((resolve, reject) => {
+    const events = [];
+    const socket = new WebSocket("wss://localhost/ws", {
+      ca,
+      servername: "localhost",
+      rejectUnauthorized: true,
+      handshakeTimeout: 10_000,
+      headers: {
+        Origin: `https://${LOCAL_HOST}`,
+        Cookie: cookie,
+      },
+    });
+    socket.on("message", (data) => {
+      try {
+        events.push(JSON.parse(data.toString("utf8")));
+      } catch {
+        events.push({ raw: data.toString("utf8") });
+      }
+    });
+    socket.on("open", () => resolve({ socket, events }));
+    socket.on("error", (error) => reject(error));
+    socket.on("unexpected-response", (_request, response) => {
+      reject(new Error(`authenticated /ws upgrade through Caddy returned HTTP ${response.statusCode}`));
+    });
+  });
+}
+
+async function waitForWebSocketEvent(state, predicate, description) {
+  return poll(
+    async () => state.events.find(predicate),
+    description,
+    10_000,
+    50,
+  );
+}
+
+async function closeWebSocket(socket) {
+  await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      socket.terminate();
+      resolve();
+    }, 3_000);
+    timer.unref();
+    socket.once("close", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    socket.close(1000, "smoke complete");
+  });
 }
 
 function collectFiles(dir, prefix = "") {
@@ -617,10 +699,12 @@ async function checkTlsAndIngress(ca) {
   assert(missingAsset.status === 404, `missing hashed asset returned ${missingAsset.status}`);
   assert(!String(missingAsset.headers["content-type"] ?? "").includes("text/html"), "missing asset fell through to SPA HTML");
 
-  // WebSocket upgrades are proxied to workerd. Real WS traffic lands in ticket 10,
-  // so the app's structured 501 response proves the upgrade path is forwarded.
+  // WebSocket upgrades are proxied to workerd: an unauthenticated same-origin
+  // upgrade is rejected with the app's structured 401, and a foreign Origin is
+  // rejected with 403 before any upgrade. Authenticated WS traffic is verified
+  // in the next check.
   const wsKey = crypto.randomBytes(16).toString("base64");
-  const ws = await request({
+  const unauthenticatedWs = await request({
     port: 443,
     path: "/ws",
     ca,
@@ -632,9 +716,32 @@ async function checkTlsAndIngress(ca) {
       Origin: `https://${LOCAL_HOST}`,
     },
   });
-  assert(ws.status === 501, `/ws upgrade through Caddy returned ${ws.status}`);
-  assert(String(ws.headers["content-type"] ?? "").includes("application/json"), "/ws through Caddy did not return JSON");
-  assert(JSON.parse(ws.text).error?.code === "not_implemented", `unexpected /ws body through Caddy: ${ws.text}`);
+  assert(unauthenticatedWs.status === 401, `/ws unauthenticated upgrade through Caddy returned ${unauthenticatedWs.status}`);
+  assert(
+    String(unauthenticatedWs.headers["content-type"] ?? "").includes("application/json"),
+    "/ws unauthenticated upgrade through Caddy did not return JSON",
+  );
+  assert(
+    JSON.parse(unauthenticatedWs.text).error?.code === "unauthenticated",
+    `unexpected /ws 401 body through Caddy: ${unauthenticatedWs.text}`,
+  );
+  const foreignOriginWs = await request({
+    port: 443,
+    path: "/ws",
+    ca,
+    headers: {
+      Connection: "Upgrade",
+      Upgrade: "websocket",
+      "Sec-WebSocket-Version": "13",
+      "Sec-WebSocket-Key": crypto.randomBytes(16).toString("base64"),
+      Origin: "https://evil.example",
+    },
+  });
+  assert(foreignOriginWs.status === 403, `/ws foreign-Origin upgrade through Caddy returned ${foreignOriginWs.status}`);
+  assert(
+    JSON.parse(foreignOriginWs.text).error?.code === "origin_not_allowed",
+    `unexpected /ws 403 body through Caddy: ${foreignOriginWs.text}`,
+  );
 
   // Sensitive values that must never reach logs (headers/body).
   const canaryGet = await request({
@@ -666,7 +773,109 @@ async function checkTlsAndIngress(ca) {
   });
   assert(canaryPost.status === 405, `canary POST /api/health returned ${canaryPost.status}`);
 
-  return `TLS internal CA (${health.tls.protocol}, issuer "${issuer}"), HTTP 308->HTTPS, SPA + fallback, gzip+zstd assets, Worker-first API 404, /ws upgrade proxied (501 until ticket 10), canaries sent`;
+  return `TLS internal CA (${health.tls.protocol}, issuer "${issuer}"), HTTP 308->HTTPS, SPA + fallback, gzip+zstd assets, Worker-first API 404, /ws rejects unauthenticated 401 and foreign Origin 403 through Caddy, canaries sent`;
+}
+
+async function checkRealtimeThroughCaddy(ca) {
+  // Complete first-run setup through Caddy using the token from startup logs.
+  const setupToken = await readSetupTokenFromLogs();
+  const adminPassword = "smoke-admin-password-123";
+  const setup = await request({
+    port: 443,
+    path: "/api/setup",
+    method: "POST",
+    ca,
+    headers: {
+      "Content-Type": "application/json",
+      Origin: `https://${LOCAL_HOST}`,
+    },
+    body: JSON.stringify({
+      setupToken,
+      workspaceName: "Production Smoke Workspace",
+      email: "smoke-admin@example.test",
+      handle: "smoke-admin",
+      displayName: "Smoke Admin",
+      password: adminPassword,
+    }),
+  });
+  assert(setup.status === 201, `POST /api/setup through Caddy returned ${setup.status}: ${setup.text.slice(0, 300)}`);
+  const setupCookie = setCookieHeader(setup);
+  assert(setupCookie !== undefined && setupCookie.startsWith("team_chat_session="), "setup response did not set a session cookie");
+  const cookie = setupCookie.split(";")[0];
+  const session = JSON.parse(setup.text);
+  const generalChannelId = session.generalChannel?.id;
+  assert(typeof generalChannelId === "string", `setup response is missing generalChannel.id: ${setup.text.slice(0, 300)}`);
+
+  // Open an authenticated WebSocket through Caddy with the session cookie.
+  const realtime = await openCaddyWebSocket(ca, cookie);
+  try {
+    const clientMessageId = "smoke-realtime-message-1";
+    const body = "Realtime smoke message through Caddy";
+    const sent = await request({
+      port: 443,
+      path: `/api/conversations/${generalChannelId}/messages`,
+      method: "POST",
+      ca,
+      headers: {
+        "Content-Type": "application/json",
+        Origin: `https://${LOCAL_HOST}`,
+        Cookie: cookie,
+      },
+      body: JSON.stringify({ body, clientMessageId }),
+    });
+    assert(sent.status === 201, `POST Message through Caddy returned ${sent.status}: ${sent.text.slice(0, 300)}`);
+    const sentMessage = JSON.parse(sent.text).message;
+    assert(typeof sentMessage?.id === "string", "Message send response is missing the canonical Message");
+
+    const event = await waitForWebSocketEvent(
+      realtime,
+      (candidate) =>
+        candidate !== null &&
+        candidate.type === "message.created" &&
+        candidate.payload?.message?.id === sentMessage.id,
+      "a message.created event pushed over the authenticated WebSocket through Caddy",
+    );
+    assert(event.payload.conversationId === generalChannelId, `event conversationId was ${JSON.stringify(event.payload.conversationId)}`);
+    assert(event.payload.sequence === 1, `event sequence was ${JSON.stringify(event.payload.sequence)}`);
+    assert(event.payload.clientMessageId === clientMessageId, "event clientMessageId does not match the send");
+    assert(event.payload.rootMessageId === null, "root Message event carried a rootMessageId");
+    assert(event.payload.message.body === body, "event Message body does not match the sent Message");
+    assert(event.payload.message.author?.handle === "smoke-admin", "event author handle was unexpected");
+    assert(event.payload.message.author?.email === undefined, "event Message author leaked an email address");
+    assert(
+      !JSON.stringify(event).includes("smoke-admin@example.test"),
+      "event leaked the author's email address",
+    );
+  } finally {
+    await closeWebSocket(realtime.socket);
+  }
+
+  // Give Caddy's access log a moment to record the closed WebSocket upgrade.
+  const accessLogs = await poll(
+    async () => {
+      const entries = parseJsonLines(serviceLogStreams("caddy").stdout)
+        .map(({ json }) => json)
+        .filter((entry) => entry !== null && String(entry.logger ?? "").startsWith("http.log.access"));
+      return entries.some(
+        (entry) =>
+          entry.request?.method === "GET" &&
+          entry.request?.uri === "/ws" &&
+          (entry.status === 101 || entry.status === 401),
+      )
+        ? entries
+        : undefined;
+    },
+    "Caddy access logs for the WebSocket upgrade",
+    10_000,
+    250,
+  );
+  const ws101 = accessLogs.find(
+    (entry) => entry.request?.method === "GET" && entry.request?.uri === "/ws" && entry.status === 101,
+  );
+  assert(ws101 !== undefined, "Caddy access log has no /ws 101 entry for the authenticated WebSocket");
+  assert(ws101.request?.headers === undefined, "Caddy access log leaked request headers on /ws 101");
+
+  return `setup + authenticated WebSocket through Caddy (101, session cookie, Origin), live message.created event received; /ws 101 recorded in Caddy access logs`;
 }
 
 async function checkCaddyAccessLogs() {
@@ -719,7 +928,9 @@ async function checkCaddyAccessLogs() {
   );
   assert(findAccess("GET", "/api/does-not-exist", 404) !== undefined, "Caddy access log has no API 404 entry");
   assert(findAccess("POST", "/api/health", 405) !== undefined, "Caddy access log has no POST /api/health 405 entry");
-  assert(findAccess("GET", "/ws", 501) !== undefined, "Caddy access log has no /ws 501 entry");
+  assert(findAccess("GET", "/ws", 401) !== undefined, "Caddy access log has no /ws 401 entry");
+  assert(findAccess("GET", "/ws", 403) !== undefined, "Caddy access log has no /ws 403 entry");
+  assert(findAccess("GET", "/ws", 101) !== undefined, "Caddy access log has no /ws 101 entry");
 
   for (const entry of accessLogs) {
     assert(entry.request?.headers === undefined, "Caddy access log leaked request headers");
@@ -780,8 +991,16 @@ async function checkAppLogsAndActiveHealthChecks() {
   const post = appEvents.find((event) => isRequestEvent(event) && event.method === "POST" && event.path === "/api/health");
   assert(post !== undefined && post.status === 405 && post.level === "warn", `unexpected POST log event: ${JSON.stringify(post)}`);
   assert(
-    appEvents.some((event) => isRequestEvent(event) && event.path === "/ws" && event.status === 501),
-    "no JSON request log for /ws 501",
+    appEvents.some((event) => isRequestEvent(event) && event.path === "/ws" && event.status === 401),
+    "no JSON request log for /ws 401",
+  );
+  assert(
+    appEvents.some((event) => isRequestEvent(event) && event.path === "/ws" && event.status === 403),
+    "no JSON request log for /ws 403",
+  );
+  assert(
+    appEvents.some((event) => isRequestEvent(event) && event.path === "/ws" && event.status === 101),
+    "no JSON request log for /ws 101",
   );
   assert(
     appEvents.some((event) => isRequestEvent(event) && event.path.startsWith("/assets/") && event.status === 200),
@@ -825,7 +1044,7 @@ async function checkAppLogsAndActiveHealthChecks() {
     `Caddy active health check interval was ${gapMs}ms (expected about 5s)`,
   );
 
-  return `JSON request events on stdout (health, 404 warn, 405 warn, assets, /ws), plain-text workerd "Listening on" on stderr, no canaries; Caddy active health checks observed with ${gapMs}ms spacing`;
+  return `JSON request events on stdout (health, 404 warn, 405 warn, assets, /ws 401/403/101), plain-text workerd "Listening on" on stderr, no canaries; Caddy active health checks observed with ${gapMs}ms spacing`;
 }
 
 async function copyDataDir(destination) {
@@ -1006,6 +1225,7 @@ async function main() {
     checks.push(["compose configuration", () => checkComposeConfiguration()]);
     checks.push(["container hardening", () => checkContainerHardening()]);
     checks.push(["TLS and ingress", () => checkTlsAndIngress(ca)]);
+    checks.push(["authenticated realtime through Caddy", () => checkRealtimeThroughCaddy(ca)]);
     checks.push(["Caddy JSON access logs", () => checkCaddyAccessLogs()]);
     checks.push(["application logs and active health checks", () => checkAppLogsAndActiveHealthChecks()]);
     checks.push(["health failover, recovery, data persistence", () => checkHealthFailoverAndDataPersistence()]);

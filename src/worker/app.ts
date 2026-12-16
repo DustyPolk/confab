@@ -25,6 +25,7 @@ import { handleHealth } from "./routes/health";
 import { handleInviteAccept, handleInviteInspect } from "./routes/invites";
 import { handleConversationMessages } from "./routes/messages";
 import { handlePasswordResetAccept, handlePasswordResetInspect } from "./routes/password-resets";
+import { handleRealtime } from "./routes/realtime";
 import { handleSetup } from "./routes/setup";
 import { handleMembers, handleWorkspace } from "./routes/workspace";
 import { handleStaticAsset } from "./static-assets";
@@ -240,9 +241,7 @@ export async function handleRequest(request: Request, env: Env, ctx: ExecutionCo
   }
 
   if (pathname === "/ws") {
-    // The server-push event stream lands in ticket 10; until then /ws stays on
-    // the Worker so it never falls through to SPA HTML.
-    return errorResponse(501, "not_implemented", "WebSocket endpoint is not implemented yet");
+    return handleRealtime(request, env, ctx);
   }
 
   if (pathname.startsWith("/ws/")) {

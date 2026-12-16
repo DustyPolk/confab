@@ -11,7 +11,11 @@
  * until then.
  */
 import { deriveAvatar } from "../../shared/avatar";
-import type { ConversationSummary, MemberDirectoryEntry } from "../../shared/api";
+import type {
+  ChannelSummary,
+  ConversationSummary,
+  MemberDirectoryEntry,
+} from "../../shared/api";
 import {
   directMessageCounterpartId,
   type DirectMessagePair,
@@ -123,6 +127,70 @@ function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
+function channelConversationSummary(sql: SqlStorage, channel: ChannelSummary): ConversationSummary {
+  return {
+    id: channel.id,
+    kind: "channel",
+    channel,
+    dm: null,
+    // Newest root Message timestamp; null while the Channel has no Messages.
+    lastActivityAt: latestRootMessageCreatedAt(sql, channel.id),
+    // Filled by ticket 15; always 0 until read positions exist.
+    unreadCount: 0,
+    // Filled by ticket 17; always 0 until structured Mentions exist.
+    unreadMentionCount: 0,
+  };
+}
+
+/**
+ * Builds the sidebar summary for one Conversation from `userId`'s perspective,
+ * or null when the User has no current access (not an active Member, not a
+ * Channel member, not a DM participant, or an unknown Conversation). Used by
+ * realtime `conversation.updated` fanout so each affected Member receives their
+ * own summary, including their own DM counterpart.
+ */
+export function buildConversationSummaryForUser(
+  sql: SqlStorage,
+  conversationId: string,
+  userId: string,
+): ConversationSummary | null {
+  if (!isActiveMember(sql, userId)) {
+    return null;
+  }
+  const kindRow = sql
+    .exec<{ kind: string }>("SELECT kind FROM conversations WHERE id = ?", conversationId)
+    .toArray()[0];
+  if (kindRow === undefined) {
+    return null;
+  }
+  if (kindRow.kind === "dm") {
+    return buildDirectMessageSummary(sql, conversationId, userId);
+  }
+  if (kindRow.kind !== "channel") {
+    return null;
+  }
+  const channelRow = sql
+    .exec<{ id: string; slug: string; visibility: string; is_general: number }>(
+      `SELECT c.conversation_id AS id, c.slug, c.visibility, c.is_general
+         FROM channel_members cm
+         JOIN channels c ON c.conversation_id = cm.conversation_id
+        WHERE cm.user_id = ? AND c.conversation_id = ?`,
+      userId,
+      conversationId,
+    )
+    .toArray()[0];
+  if (channelRow === undefined) {
+    return null;
+  }
+  return channelConversationSummary(sql, {
+    id: channelRow.id,
+    slug: channelRow.slug,
+    visibility: channelRow.visibility === "private" ? "private" : "public",
+    isGeneral: Number(channelRow.is_general) === 1,
+    joined: true,
+  });
+}
+
 /**
  * Existing DMs for the acting Member, newest activity first. Millisecond
  * timestamps can tie, so equal-activity DMs fall back to counterpart Handle
@@ -159,18 +227,9 @@ export function listConversations(
   if (!isActiveMember(sql, input.actingUserId)) {
     return { status: "forbidden" };
   }
-  const channels: ConversationSummary[] = listJoinedChannels(sql, input.actingUserId).map((channel) => ({
-    id: channel.id,
-    kind: "channel",
-    channel,
-    dm: null,
-    // Newest root Message timestamp; null while the Channel has no Messages.
-    lastActivityAt: latestRootMessageCreatedAt(sql, channel.id),
-    // Filled by ticket 15; always 0 until read positions exist.
-    unreadCount: 0,
-    // Filled by ticket 17; always 0 until structured Mentions exist.
-    unreadMentionCount: 0,
-  }));
+  const channels: ConversationSummary[] = listJoinedChannels(sql, input.actingUserId).map((channel) =>
+    channelConversationSummary(sql, channel),
+  );
   return {
     status: "ok",
     conversations: [...channels, ...listDirectMessageSummaries(sql, input.actingUserId)],

@@ -20,6 +20,7 @@ import {
 } from "./router";
 import { SetupPage } from "./SetupPage";
 import { SignInPage } from "./SignInPage";
+import { RealtimeProvider } from "./realtime";
 import type { AuthSessionResponse } from "../shared/api";
 
 type AppState =
@@ -238,13 +239,21 @@ export function App(): React.JSX.Element {
   ) {
     return <LoadingScreen />;
   }
+  // The realtime connection is scoped to the authenticated shell: signing out,
+  // losing the session, or leaving the shell unmounts the provider and closes
+  // the WebSocket cleanly.
   return (
-    <AppShell
-      session={state.session}
-      pathname={pathname}
-      onNavigate={navigate}
-      onSessionChange={handleSessionChange}
+    <RealtimeProvider
+      onSessionRefreshed={handleSessionChange}
       onSignedOut={handleSignedOut}
-    />
+    >
+      <AppShell
+        session={state.session}
+        pathname={pathname}
+        onNavigate={navigate}
+        onSessionChange={handleSessionChange}
+        onSignedOut={handleSignedOut}
+      />
+    </RealtimeProvider>
   );
 }

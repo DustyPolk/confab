@@ -8,9 +8,10 @@ R2 Attachment bytes) under one `/data` volume.
 
 This document covers the production image, Compose stack, configuration, TLS, hardening, logging,
 health checks, and local verification, including the ticket 06 Admin Members, Workspace settings,
-and password-reset workflows, ticket 07 Channels, ticket 08 Channel Messages, and ticket 09 1:1
-DMs. Backups, restore, and upgrade drills are ticket 18; live WebSocket traffic through Caddy is
-verified when ticket 10 lands.
+and password-reset workflows, ticket 07 Channels, ticket 08 Channel Messages, ticket 09 1:1 DMs,
+and ticket 10 realtime WebSocket delivery and reconnect (including authenticated WebSocket
+verification through Caddy in the production smoke). Backups, restore, and upgrade drills are
+ticket 18.
 
 ## Quick start
 
@@ -283,9 +284,11 @@ Channel-role controls. Messages and the timeline/composer are described in
   remain neutral values until tickets 15/17 fill them. The same response lists the Member's
   existing DMs after joined Channels, newest-activity-first, with email-free counterpart display
   data (`dm.counterpart`); see [Direct messages in production](#direct-messages-in-production).
-  Channel ordering stays `#general` first then slugs A–Z. When another Member removes a user, that
-  user's open page refreshes on reload, its next fetch, or a denied Message send; live sidebar
-  updates arrive with the ticket 10 realtime events.
+  Channel ordering stays `#general` first then slugs A–Z. When another Member removes a user, the
+  removed Member's sidebar drops the Channel and an open Channel view moves to its join affordance
+  (public) or generic denied state (private) live from `conversation.updated`; reload and the next
+  fetch remain authoritative if an event is missed. Creation, joins, adds, leaves, and removals
+  update the affected Member's sidebar live the same way.
 - **Routing and protection:** `/channels` and `/channels/:slug` are client-side SPA paths served by
   workerd's single-page-application fallback; `#general` remains at `/`. The DM routes `/dm/new` and
   `/dm/:conversationId` use the same fallback and Worker-first boundaries. Channel creation,
@@ -297,8 +300,10 @@ Channel-role controls. Messages and the timeline/composer are described in
 ### Messages and the Channel timeline in production
 
 Every active Channel member can send root Messages and read retained history from the Channel view;
-Threads, edits/deletes, Attachments, Reactions, Mentions, read state, and live push arrive in
-later tickets. The same Message rules, DTO, pagination, idempotency, and shared timeline/composer
+Messages deliver live over the authenticated `/ws` stream described in
+[Realtime WebSocket delivery in production](#realtime-websocket-delivery-in-production), and
+Threads, edits/deletes, Attachments, Reactions, Mentions, and read state arrive in later tickets.
+The same Message rules, DTO, pagination, idempotency, and shared timeline/composer
 apply to DMs delivered in ticket 09 (see
 [Direct messages in production](#direct-messages-in-production)). Migration 5 adds the `messages`
 table and triggers when the Workspace DO starts; upgrades run it automatically and it is safe on an
@@ -335,8 +340,10 @@ existing data directory.
   `Sent` on success, and marks failures `Failed to send` with a `Retry` that reuses the same key and
   never duplicates. Sends refresh Conversation summaries so sidebar last-activity times update;
   `401` returns to sign-in and `403`/`404` refreshes Conversations toward the join affordance or
-  generic unavailable state. There is no WebSocket push, Thread panel, edit/delete, Attachment,
-  Reaction, Mention, formatting, or read/unread UI yet.
+  generic unavailable state. Incoming `message.created` events reconcile/appended into the timeline
+  without duplicating optimistic or fetched Messages; a detected sequence gap or reconnect
+  re-fetches the newest page. There is no Thread panel, edit/delete, Attachment, Reaction, Mention,
+  formatting, or read/unread UI yet.
 
 ### Direct messages in production
 
@@ -372,12 +379,78 @@ migration number is 7.
   until the first Message is sent; sending creates the DM, refreshes Conversations, and navigates
   to `/dm/:conversationId`. The DM view shows the counterpart header and the shared
   `ConversationTimeline` (optimistic sending, same-key Retry, pagination, empty/error states,
-  access-loss handling) with no Members panel or leave control. The other participant sees the new
-  DM after their next Conversations refresh or reload; live push and DM Conversation events arrive
-  in ticket 10.
+  access-loss handling) with no Members panel or leave control. The other participant's sidebar
+  gains the DM live from `conversation.updated` and the first Message from `message.created`; an
+  open `/dm/:conversationId` route resolves from the same events, and reload/next fetch remains
+  authoritative if an event is missed. See
+  [Realtime WebSocket delivery in production](#realtime-websocket-delivery-in-production).
 - **Logging and privacy:** DM request logs carry only method, opaque path, status, and duration;
   Message bodies, client keys, and emails never appear in logs or errors. No new environment
   bindings are required.
+
+### Realtime WebSocket delivery in production
+
+Connected browser tabs receive live Message and Conversation updates over one authenticated
+same-origin WebSocket per tab at `/ws`. Mutations remain HTTP; the WebSocket is server-push only and
+keeps no replay log. Quick reference:
+
+- **Upgrade contract:** `GET /ws` requires the `team_chat_session` cookie and an `Origin` exactly
+  matching `APP_URL`. Non-GET returns `405 method_not_allowed`; a non-upgrade request returns
+  `426 upgrade_required`; a missing or foreign `Origin` returns `403 origin_not_allowed` before
+  authentication; a missing, invalid, expired, revoked, or deactivated session returns
+  `401 unauthenticated`. Every rejection is structured JSON before any upgrade; no CORS headers are
+  sent. The Worker validates, then forwards the authenticated upgrade to the Workspace DO, which
+  re-validates Origin, method, and session before accepting; identity is never taken from
+  client-supplied headers.
+- **Mechanism:** the Workspace DO accepts the socket with the hibernatable WebSocket API
+  (`ctx.acceptWebSocket`) and tags it with its User and session id. There is no in-memory socket
+  registry, no new env binding, and no schema migration (the next migration number remains **7**).
+  Sockets survive DO hibernation/eviction; fanout and revocation read identity from the tags, and
+  client frames are ignored. Events are best-effort after commit and may arrive before or after the
+  HTTP response; clients reconcile by Message ID, client idempotency key, and sequence.
+- **Events:** JSON `{ "type", "payload" }` envelopes:
+  - `message.created` — root Message created in a Channel or DM (including a DM's first Message
+    through the DM route), carrying the canonical Message, Conversation ID, sequence,
+    `clientMessageId`, and `rootMessageId`. Sent only to sockets of active Members with current
+    Conversation access (Channel membership or DM participants), including the sender's tabs;
+    non-members, non-participants, Admins without access, removed/deactivated Members, and revoked
+    sessions receive nothing. Idempotent replays do not re-emit.
+  - `conversation.updated` — per-User `ConversationSummary` (or `conversation: null, removed: true`)
+    for DM creation (both participants), Channel creation (the creator's tabs), and Channel
+    join/leave/add/remove (the affected Member only). Unaffected Members receive nothing, idempotent
+    no-op membership changes emit nothing, and Channel creation is not a global broadcast. No emails
+    appear in events.
+  - `session.revoked` — best-effort pre-close notice `{ "reason": "session_revoked" |
+    "membership_deactivated" }` sent just before the server closes a socket for revoked access.
+  `message.updated`, `message.deleted`, `reaction.updated`, and `read-state.updated` are reserved
+  variants for later tickets; clients ignore unknown or malformed frames.
+- **Revocation and close codes:** logout closes the current session's sockets; password change
+  closes the User's other sessions' sockets while retaining the changing session; password reset and
+  Membership deactivation close all of the User's sockets; signing in while presenting an existing
+  session cookie rotates it out and closes its sockets. Revoked sessions and deactivated Members
+  cannot reconnect (`401`; deactivated Members also cannot sign in). Close frames carry
+  `4001 session_revoked` or `4002 membership_deactivated`. Each affected socket first receives the
+  `session.revoked` notice so the UI can re-check auth and return to sign-in immediately; workerd's
+  hibernatable WebSocket runtime may complete server-initiated TCP close asynchronously, but fanout
+  re-checks session and Membership state before every delivery, so revoked sockets never receive
+  later events.
+- **Client reconnect and resync:** `src/web/realtime.tsx` opens one WebSocket per tab when the
+  authenticated shell mounts (deriving `ws:`/`wss:` from the page origin, so the same code works via
+  Vite, workerd, and Caddy), closes it on sign-out/unmount, and retries dropped connections with
+  bounded exponential backoff and ±25% jitter (500 ms base, 10 s cap, 10 s handshake timeout). A
+  subtle `Reconnecting…` state shows in the header while retrying. On reconnect it re-fetches auth
+  state via `GET /api/auth/me` (rolling the session cookie), the shell re-fetches
+  `GET /api/conversations`, and the active timeline re-fetches its newest history page; a
+  `session.revoked` notice or revocation close re-checks auth and signs out to `/signin`. Multiple
+  tabs share the session, stay consistent through events, and return to sign-in together when one
+  tab signs out or the Member is deactivated.
+- **Ingress and logs:** Caddy's `reverse_proxy` proxies the `/ws` upgrade without extra
+  configuration; rejected upgrades return the app's JSON `401`/`403`/`426` through Caddy, and
+  authenticated upgrades are logged with status `101`. Caddy access/runtime logs keep their
+  header-stripping filter, and application logs record only the safe `GET /ws` request event;
+  event frames, Message bodies, `session.revoked` details, cookies, tokens, and emails are never
+  logged. A Caddy config reload or container restart drops WebSockets; clients reconnect and
+  re-fetch state automatically.
 
 ### Password resets in production
 
@@ -497,8 +570,12 @@ daemon or the services.
 - Caddy actively probes `GET /api/health` every 5 seconds with a 2 second timeout and expects
   `200`. When workerd is unavailable, Caddy marks the upstream down and returns `503` (fail closed)
   until the health check recovers.
-- Live WebSocket traffic through Caddy is verified when the realtime endpoint lands in ticket 10;
-  until then `/ws` returns the Worker's structured `501 not_implemented` JSON through the proxy.
+- Caddy proxies `/ws` upgrades automatically. The app rejects non-GET (`405`), non-upgrade (`426`),
+  foreign-Origin (`403`), and unauthenticated (`401`) requests as structured JSON through the
+  proxy; authenticated same-origin upgrades return `101` and receive `message.created` and
+  `conversation.updated` events. `pnpm smoke:production` completes first-run setup and verifies an
+  authenticated WebSocket handshake plus a live `message.created` event end-to-end through Caddy
+  (and inspects Caddy's `101`/`401`/`403` access-log entries).
 
 ## Health checks and monitoring
 
@@ -556,6 +633,9 @@ Safe logging is enforced by construction, not only by convention:
   status, duration); paths contain only the opaque Conversation ID, and Message bodies, client
   idempotency keys, author emails, and query values are never logged. Overlong-body `422`
   responses carry field errors that never echo the submitted text.
+- WebSocket traffic logs only the safe request-completion event: `GET /ws` with status `101` for
+  authenticated upgrades and `401`/`403`/`426` for rejected upgrades. Pushed event frames, Message
+  bodies, `session.revoked` reasons, session cookies, and tokens never appear in any log stream.
 - Invite and password-reset tokens are carried in the URL **fragment** and sent only in POST bodies,
   never in query strings or paths, so they do not appear in Caddy access-log URIs. SPA paths such as
   `/invite`, `/reset`, `/channels`, `/channels/:slug`, `/admin/invites`, `/admin/members`, and
@@ -578,7 +658,9 @@ you need to distinguish container stdout from stderr.
 - workerd never migrates stored state. The application owns versioned SQLite migrations, executed
   when the Workspace DO starts; running an older app against newer data is refused. Migrations 5
   (`messages`) and 6 (`dm_conversations`) run automatically on upgrade of an existing data
-  directory and are idempotent; the next migration number is 7.
+  directory and are idempotent; the next migration number is 7. Ticket 10's realtime sockets use
+  the hibernatable WebSocket API owned by the existing Workspace DO and add no persistence,
+  migration, or env binding.
 - There is no zero-downtime upgrade: a restart briefly stops workerd and Caddy returns `503` for
   health-checked requests until recovery. Take a quiesced backup first; the ticket 18 backup script,
   restore procedure, 7 nightly/4 weekly retention, and upgrade rollback steps build on this stack
@@ -606,13 +688,20 @@ with `TEAM_CHAT_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and 
    `NET_BIND_SERVICE` only and loopback-published 80/443; `/data` owned by `65532:65532`.
 3. TLS and ingress: HTTPS health with Caddy's internal CA (TLS 1.3, Caddy issuer), HTTP→HTTPS 308,
    SPA and SPA fallback served by workerd through Caddy, hashed assets with immutable caching and
-   gzip + zstd compression, Worker-first JSON 404s, and `/ws` upgrade proxying (501 until ticket 10).
-4. Caddy JSON access/runtime logs: JSON-only, TLS metadata, statuses/duration, no request/response
+   gzip + zstd compression, Worker-first JSON 404s, and `/ws` rejection through Caddy
+   (unauthenticated `401`, foreign Origin `403`, structured JSON).
+4. Authenticated realtime through Caddy: reads the setup token from workerd logs, completes
+   first-run setup through HTTPS, opens a WebSocket to `wss://localhost/ws` with the session cookie
+   and `Origin`, posts a Message to `#general`, and asserts the pushed `message.created` event
+   (conversation, sequence, client idempotency key, Message body/author, no email), then confirms
+   Caddy's access logs record the closed `/ws` upgrade as `101`.
+5. Caddy JSON access/runtime logs: JSON-only, TLS metadata, statuses/duration, no request/response
    headers, and no canary cookies, `Authorization` headers, or bodies in any log.
-5. Application logs: JSON request events on stdout with expected levels and fields, plain-text
-   workerd runtime line on stderr, no canary secrets, and periodic Caddy active health-check
-   requests observed at the configured ~5s interval with no client traffic.
-6. Failover and persistence: graceful `docker compose stop workerd` (SIGTERM, exit 0), Caddy
+6. Application logs: JSON request events on stdout with expected levels and fields (including
+   `/ws` `401`/`403`/`101`), plain-text workerd runtime line on stderr, no canary secrets, and
+   periodic Caddy active health-check requests observed at the configured ~5s interval with no
+   client traffic.
+7. Failover and persistence: graceful `docker compose stop workerd` (SIGTERM, exit 0), Caddy
    returning `503` after its health check fails and recording it, workerd restart with health
    recovering to `200`, and Workspace SQLite files persisting in `/data` across the restart.
 
@@ -679,8 +768,10 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 | “You cannot open this Channel” on `/channels/:slug` | The Channel does not exist, or it is a private Channel the signed-in Member does not belong to (including Admins). Browse public Channels at `/channels`, or ask a Channel member to add them. |
 | “Membership of #general is automatic and cannot be changed.” | `#general` is shared by every active Member and cannot be joined, left, or edited through membership actions; this is expected. |
 | A Channel slug is rejected as already in use | Slugs are globally unique case-insensitively across public and private Channels and are immutable once created. Choose another slug; a private Channel's slug is still reserved even though the Channel is not listed. |
-| A removed Member's sidebar still shows the Channel until reload | Live Conversation updates arrive with ticket 10. Removal already drops access immediately at the API; reloading, navigating, or a denied Message send fetches fresh Conversations and removes the Channel. |
-| A new DM does not appear in the other participant's sidebar until reload | Live DM and Conversation updates arrive with ticket 10. The DM exists immediately at the API; the other participant sees it on their next Conversations refresh or reload. |
+| A removed Member's sidebar still shows the Channel, or a new DM is missing from the sidebar | Removal and DM creation are pushed live as `conversation.updated` events; if the event is missed (for example during a connection drop), reloading or the next Conversations refresh removes/adds it. Removal drops access immediately at the API regardless. |
+| The header shows “Reconnecting…” | The WebSocket dropped (network change, workerd/Caddy restart) and the tab is retrying with bounded backoff. On reconnect the client re-fetches auth, Conversations, and active history; if the session was revoked or the Membership deactivated it returns to sign-in instead. Check `docker compose logs workerd caddy` if retries persist. |
+| A tab returns to sign-in unexpectedly | Logout, a password change from another session, a password reset, Membership deactivation, or session rotation revokes the session and closes its WebSockets. Sign in again with the current credentials (or ask an Admin to reactivate a deactivated Membership). |
+| A Member's open Channel view moves to the join affordance or “Channel unavailable” while reading | Another Member removed them from the Channel, or they left. `conversation.updated` removed the Channel from their sidebar and the view moved to its access-lost state. |
 | “Direct message unavailable” on `/dm/:conversationId` | The DM does not exist, or the signed-in Member is not one of its two participants (Admins have no override). The same generic state appears for unknown and inaccessible IDs. Start a new DM from `New message`; an existing DM appears in the sidebar for its participants. |
 | A DM send to a Member fails with “Deactivated Members cannot be messaged” | The recipient’s Membership is deactivated and the DM route requires an active recipient. Reactivate the Member from `/admin/members`; an active participant can still read and post in an already-existing DM through its Conversation view. |
 | A Message shows “Failed to send” | The send request failed (for example a network drop or an expected server error). The Message is still local to the tab; click `Retry` to resend it with the same idempotency key. Retrying after a lost response returns the original Message instead of duplicating it. |
@@ -690,18 +781,16 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 
 ## Deferred to later tickets
 
-- Ticket 10+: Threads and Replies, edits/deletes and Tombstones, Attachments, Reactions, Mentions,
-  read state and unread counts, and realtime features. Channel Messages and the timeline/composer
-  are delivered in ticket 08 and 1:1 DMs (creation with the first Message, participant-only
-  access, sidebar entries, and the shared timeline/composer) in ticket 09; the Conversations
-  response fills `lastActivityAt` from the newest root Message for Channels and DMs, while
-  `unreadCount` and `unreadMentionCount` remain neutral for later tickets. Live push for new DMs
-  and Messages is ticket 10, so the other DM participant sees a new DM after their next
-  Conversations refresh or reload. DMs have no group, self, hide, leave, or close behavior. The
-  Member picker, Channels, DM Conversation access helper, and Message schema/DTO are in place for
-  these tickets.
-- Ticket 10: live WebSocket upgrade, DM/Conversation event delivery, and verification through
-  Caddy.
+- Ticket 11+: Threads and Replies, edits/deletes and Tombstones, Attachments, Reactions, Mentions,
+  read state and unread counts, and formatting. Channel Messages and the timeline/composer
+  are delivered in ticket 08, 1:1 DMs (creation with the first Message, participant-only
+  access, sidebar entries, and the shared timeline/composer) in ticket 09, and realtime WebSocket
+  delivery/reconnect in ticket 10; the Conversations response fills `lastActivityAt` from the
+  newest root Message for Channels and DMs, while `unreadCount` and `unreadMentionCount` remain
+  neutral for later tickets. The realtime envelope is ready for `message.updated`,
+  `message.deleted`, `reaction.updated`, and `read-state.updated`. DMs have no group, self, hide,
+  leave, or close behavior. The Member picker, Channels, DM Conversation access helper, and Message
+  schema/DTO are in place for these tickets.
 - Ticket 13: end-to-end 25 MB Attachment upload/download through Caddy (body limit and streaming
   configured here).
 - Ticket 18: host-side nightly backup script/timer, restore drill, retention pruning, and upgrade

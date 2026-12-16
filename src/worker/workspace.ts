@@ -125,7 +125,18 @@ import {
 } from "./domain/workspace";
 import type { Env } from "./env";
 import { LATEST_SCHEMA_VERSION, MIGRATIONS, planMigrations } from "./migrations";
+import {
+  acceptRealtimeUpgrade,
+  closeSocketsForSession,
+  closeSocketsForUser,
+  fanoutConversationUpdated,
+  fanoutMessageCreated,
+} from "./realtime/hub";
 import { generateSetupToken, hashSetupToken } from "./security/tokens";
+import {
+  REALTIME_CLOSE_CODES,
+  REALTIME_CLOSE_REASONS,
+} from "../shared/realtime";
 import type { MemberDirectoryEntry } from "../shared/api";
 
 export interface WorkspaceHealth {
@@ -181,6 +192,44 @@ export class Workspace extends DurableObject<Env> {
         throw error;
       }
     });
+  }
+
+  /**
+   * WebSocket upgrade requests forwarded by the Worker for `/ws`. The DO
+   * re-validates Origin and the session cookie before accepting a hibernatable
+   * socket tagged with the User and session id.
+   */
+  override async fetch(request: Request): Promise<Response> {
+    return acceptRealtimeUpgrade(this.ctx, this.env, request);
+  }
+
+  /**
+   * Client frames are ignored: the stream is server-push only, and mutations
+   * remain HTTP requests. Implemented so hibernated sockets wake the DO without
+   * treating arbitrary client data as protocol.
+   */
+  override async webSocketMessage(
+    _webSocket: WebSocket,
+    _message: string | ArrayBuffer,
+  ): Promise<void> {
+    // Intentionally empty: server-push only.
+  }
+
+  /** Completes the close handshake for a closing client socket. */
+  override async webSocketClose(
+    webSocket: WebSocket,
+    code: number,
+    reason: string,
+    _wasClean: boolean,
+  ): Promise<void> {
+    try {
+      webSocket.close(code, reason);
+    } catch {
+      // The socket is already closed.
+    }
+  }
+
+  override async webSocketError(_webSocket: WebSocket, _error: unknown): Promise<void> {
   }
 
   /**
@@ -295,16 +344,30 @@ export class Workspace extends DurableObject<Env> {
    * hash, rotating out any session presented on the sign-in request.
    */
   async completeSignIn(input: CompleteSignInInput): Promise<CompleteSignInResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       completeSignInInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
+    if (result.status === "created" && result.revokedSessionId !== null) {
+      // Signing in from a shared device rotates the presented session out; any
+      // socket authenticated by that session must stop receiving events.
+      closeSocketsForSession(this.ctx, result.revokedSessionId);
+    }
+    return result;
   }
 
-  /** Revokes one server-side session record; used by sign-out. */
+  /**
+   * Revokes one server-side session record (used by sign-out) and closes every
+   * WebSocket authenticated by that session so a signed-out session cannot keep
+   * receiving events.
+   */
   async revokeSession(input: { sessionId: string }): Promise<boolean> {
-    return this.ctx.storage.transactionSync(() =>
+    const revoked = this.ctx.storage.transactionSync(() =>
       revokeSessionRecord(this.ctx.storage.sql, input.sessionId, Date.now()),
     );
+    if (revoked) {
+      closeSocketsForSession(this.ctx, input.sessionId);
+    }
+    return revoked;
   }
 
   /** Updates the display name of an active User and returns the refreshed identity. */
@@ -331,9 +394,15 @@ export class Workspace extends DurableObject<Env> {
   async completePasswordChange(
     input: CompletePasswordChangeInput,
   ): Promise<CompletePasswordChangeResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       completePasswordChangeInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
+    if (result.status === "changed") {
+      // Every other session for this Member was revoked; retain only the socket
+      // of the session that performed the Password change.
+      closeSocketsForUser(this.ctx, input.userId, { exceptSessionId: input.sessionId });
+    }
+    return result;
   }
 
   /**
@@ -413,11 +482,19 @@ export class Workspace extends DurableObject<Env> {
     );
   }
 
-  /** Atomically creates a Channel and auto-joins its creator. */
+  /**
+   * Atomically creates a Channel and auto-joins its creator. The creator's
+   * tabs receive a `conversation.updated` summary; there is no global directory
+   * broadcast to other Members.
+   */
   async createChannel(input: CreateChannelInput): Promise<CreateChannelResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       createChannelInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
+    if (result.status === "created") {
+      fanoutConversationUpdated(this.ctx, result.channel.id, [input.actingUserId]);
+    }
+    return result;
   }
 
   /** Lists the acting Member's sidebar Conversation summaries. */
@@ -440,9 +517,13 @@ export class Workspace extends DurableObject<Env> {
    * bodies and client keys are never logged or echoed in errors.
    */
   async sendMessage(input: SendMessageInput): Promise<SendMessageResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       sendMessageInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
+    if (result.status === "created") {
+      fanoutMessageCreated(this.ctx, result.message);
+    }
+    return result;
   }
 
   /**
@@ -452,23 +533,51 @@ export class Workspace extends DurableObject<Env> {
    * bodies and client keys are never logged or echoed in errors.
    */
   async sendDirectMessage(input: SendDirectMessageInput): Promise<SendDirectMessageResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       sendDirectMessageInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
+    if (result.status === "created") {
+      if (result.createdConversation) {
+        // New DMs reach both participants (and all their tabs) with their own
+        // per-User summary; the first Message is pushed after the Conversation.
+        fanoutConversationUpdated(this.ctx, result.conversation.id, [
+          input.actingUserId,
+          input.recipientUserId,
+        ]);
+      }
+      fanoutMessageCreated(this.ctx, result.message);
+    }
+    return result;
   }
 
-  /** Idempotently joins a public Channel; refuses `#general` and non-member private joins. */
+  /**
+   * Idempotently joins a public Channel; refuses `#general` and non-member
+   * private joins. A newly joined Member's sockets receive their updated
+   * Conversation summary.
+   */
   async joinChannel(input: JoinChannelInput): Promise<JoinChannelResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       joinChannelInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
+    if (result.status === "joined" && result.changed) {
+      fanoutConversationUpdated(this.ctx, input.channelId, [input.actingUserId]);
+    }
+    return result;
   }
 
-  /** Idempotently leaves a Channel; refuses `#general` and non-member private leaves. */
+  /**
+   * Idempotently leaves a Channel; refuses `#general` and non-member private
+   * leaves. A leaving Member's sockets receive a removal event so their sidebar
+   * drops the Conversation.
+   */
   async leaveChannel(input: LeaveChannelInput): Promise<LeaveChannelResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       leaveChannelInTransaction(this.ctx.storage.sql, input),
     );
+    if (result.status === "left" && result.changed) {
+      fanoutConversationUpdated(this.ctx, input.channelId, [input.actingUserId]);
+    }
+    return result;
   }
 
   /** Lists the active Members of a Channel for a Channel member. */
@@ -478,18 +587,34 @@ export class Workspace extends DurableObject<Env> {
     );
   }
 
-  /** Idempotently adds an active Member to a Channel for a Channel member. */
+  /**
+   * Idempotently adds an active Member to a Channel for a Channel member. A
+   * newly added Member's sockets receive their updated Conversation summary so
+   * the Channel appears in their sidebar live.
+   */
   async addChannelMember(input: AddChannelMemberInput): Promise<AddChannelMemberResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       addChannelMemberInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
+    if (result.status === "added" && result.changed) {
+      fanoutConversationUpdated(this.ctx, input.channelId, [input.targetUserId]);
+    }
+    return result;
   }
 
-  /** Idempotently removes a Member from a Channel for a Channel member. */
+  /**
+   * Idempotently removes a Member from a Channel for a Channel member. A
+   * removed Member's sockets receive a removal event so their sidebar drops the
+   * Conversation and any open Channel view moves to its access-lost state.
+   */
   async removeChannelMember(input: RemoveChannelMemberInput): Promise<RemoveChannelMemberResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       removeChannelMemberInTransaction(this.ctx.storage.sql, input),
     );
+    if (result.status === "removed" && result.removed) {
+      fanoutConversationUpdated(this.ctx, input.channelId, [input.targetUserId]);
+    }
+    return result;
   }
 
   /**
@@ -500,9 +625,18 @@ export class Workspace extends DurableObject<Env> {
    * `#general` membership.
    */
   async updateMember(input: UpdateMemberInput): Promise<UpdateMemberResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       updateMemberInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
+    if (result.status === "updated" && result.member.status === "deactivated") {
+      // Deactivation revokes every session for the Member and closes all their
+      // connections; reconnection is blocked because the session and Membership
+      // are no longer active.
+      closeSocketsForUser(this.ctx, input.targetUserId, {
+        reason: REALTIME_CLOSE_REASONS.membershipDeactivated,
+      });
+    }
+    return result;
   }
 
   /** Atomically re-checks Admin authority and throttling, then renames the Workspace. */
@@ -552,9 +686,14 @@ export class Workspace extends DurableObject<Env> {
   async completePasswordResetAccept(
     input: CompletePasswordResetAcceptInput,
   ): Promise<CompletePasswordResetAcceptResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       completePasswordResetAcceptInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
+    if (result.status === "changed") {
+      // Accepting a reset revokes every session for the Member.
+      closeSocketsForUser(this.ctx, result.userId);
+    }
+    return result;
   }
 
   /** Health RPC used by GET /api/health; never returns sensitive details. */

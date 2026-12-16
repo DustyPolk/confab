@@ -65,8 +65,19 @@ export interface SendDirectMessageInput {
 }
 
 export type SendDirectMessageResult =
-  | { status: "created"; conversation: ConversationSummary; message: Message }
-  | { status: "replayed"; conversation: ConversationSummary; message: Message }
+  | {
+      status: "created";
+      conversation: ConversationSummary;
+      message: Message;
+      /** True only when this send created the DM Conversation and its first Message. */
+      createdConversation: boolean;
+    }
+  | {
+      status: "replayed";
+      conversation: ConversationSummary;
+      message: Message;
+      createdConversation: boolean;
+    }
   | { status: "conflict" }
   | { status: "forbidden" }
   | { status: "self_dm" }
@@ -138,7 +149,12 @@ export function sendDirectMessage(
         if (conversation === null) {
           return { status: "not_found" };
         }
-        return { status: sent.status, conversation, message: sent.message };
+        return {
+          status: sent.status,
+          conversation,
+          message: sent.message,
+          createdConversation: false,
+        };
       }
       case "conflict":
         return { status: "conflict" };
@@ -189,5 +205,5 @@ export function sendDirectMessage(
   if (conversation === null) {
     throw new Error("Direct Message summary unavailable after creation.");
   }
-  return { status: "created", conversation, message: sent.message };
+  return { status: "created", conversation, message: sent.message, createdConversation: true };
 }

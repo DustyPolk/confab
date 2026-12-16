@@ -121,14 +121,22 @@ describe("production-style app under pinned workerd", () => {
       }
     });
 
-    it("keeps /ws on the Worker and reports that realtime is not implemented yet", async () => {
+    it("keeps /ws on the Worker and requires a WebSocket upgrade", async () => {
       const response = await app.client().get("/ws");
 
-      expect(response.status).toBe(501);
+      expect(response.status).toBe(426);
       expect(response.headers.get("content-type")).toContain("application/json");
       expect(response.json<ErrorBody>()).toEqual({
-        error: { code: "not_implemented", message: "WebSocket endpoint is not implemented yet" },
+        error: { code: "upgrade_required", message: "WebSocket upgrade required." },
       });
+    });
+
+    it("rejects non-GET methods on /ws with an Allow header", async () => {
+      const response = await app.client().post("/ws", { json: {} });
+
+      expect(response.status).toBe(405);
+      expect(response.headers.get("allow")).toBe("GET");
+      expect(response.json<ErrorBody>().error.code).toBe("method_not_allowed");
     });
 
     it("returns structured JSON 404 for unknown paths under /ws", async () => {

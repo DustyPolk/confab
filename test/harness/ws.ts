@@ -242,7 +242,7 @@ export class AppWebSocket {
 
 /**
  * Opens a WebSocket connection to the app. Rejects with WebSocketUpgradeError
- * when the server refuses the upgrade (for example 401, 403, or 501).
+ * when the server refuses the upgrade (for example 401, 403, or 426).
  */
 export function connectWebSocket(
   baseUrl: string,

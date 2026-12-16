@@ -5,11 +5,20 @@ import type {
   ConversationSummary,
   MemberDirectoryEntry,
   Message,
-  MessageAuthor,
 } from "../shared/api";
 import { createClientMessageId } from "../shared/messages";
 import { validateMessageBody } from "../shared/validation";
 import { ApiRequestError, fetchMessages, sendDirectMessage, sendMessage } from "./api";
+import { useRealtime } from "./realtime";
+import {
+  isNewerSequenceGap,
+  mergeFetchedNewestPage,
+  normalizeEntries,
+  patchLocal,
+  reconcileMessage,
+  type LocalEntry,
+  type TimelineEntry,
+} from "./timeline-state";
 
 /**
  * What this timeline is attached to. An existing Conversation (Channel or DM)
@@ -46,88 +55,6 @@ export interface ConversationTimelineProps {
   ) => void | Promise<void>;
 }
 
-type SentEntry = { kind: "sent"; message: Message };
-
-type LocalEntry = {
-  kind: "local";
-  clientMessageId: string;
-  body: string;
-  author: MessageAuthor;
-  createdAt: string;
-  state: "pending" | "failed";
-  error: string | null;
-};
-
-type TimelineEntry = SentEntry | LocalEntry;
-
-function sentEntry(message: Message): SentEntry {
-  return { kind: "sent", message };
-}
-
-/**
- * Orders sent Messages by their stable Conversation sequence and keeps local
- * (pending or failed) optimistic Messages after them in creation order. Server
- * Messages are deduplicated by Message ID so a replay or retry never duplicates
- * an item; local entries are deduplicated by client idempotency key.
- */
-function normalizeEntries(entries: readonly TimelineEntry[]): TimelineEntry[] {
-  const sentById = new Map<string, SentEntry>();
-  for (const entry of entries) {
-    if (entry.kind === "sent") {
-      sentById.set(entry.message.id, entry);
-    }
-  }
-  const orderedSent = [...sentById.values()].sort(
-    (left, right) => left.message.sequence - right.message.sequence,
-  );
-  const localByKey = new Map<string, LocalEntry>();
-  for (const entry of entries) {
-    if (entry.kind === "local") {
-      localByKey.set(entry.clientMessageId, entry);
-    }
-  }
-  return [...orderedSent, ...localByKey.values()];
-}
-
-function patchLocal(
-  entries: readonly TimelineEntry[],
-  clientMessageId: string,
-  patch: Partial<Pick<LocalEntry, "state" | "error">>,
-): TimelineEntry[] {
-  return normalizeEntries(
-    entries.map((entry) =>
-      entry.kind === "local" && entry.clientMessageId === clientMessageId
-        ? { ...entry, ...patch }
-        : entry,
-    ),
-  );
-}
-
-/**
- * Replaces the optimistic entry for a successful send with the canonical
- * server Message. A response that is already present (for example an
- * idempotent replay after a lost response) updates in place instead of
- * appending a duplicate.
- */
-function reconcileSent(entries: readonly TimelineEntry[], message: Message): TimelineEntry[] {
-  const withoutLocal = entries.filter(
-    (entry) => !(entry.kind === "local" && entry.clientMessageId === message.clientMessageId),
-  );
-  const alreadySent = withoutLocal.some(
-    (entry) => entry.kind === "sent" && entry.message.id === message.id,
-  );
-  if (alreadySent) {
-    return normalizeEntries(
-      withoutLocal.map((entry) =>
-        entry.kind === "sent" && entry.message.id === message.id
-          ? { kind: "sent", message }
-          : entry,
-      ),
-    );
-  }
-  return normalizeEntries([...withoutLocal, sentEntry(message)]);
-}
-
 function formatMessageTimestamp(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {
@@ -158,11 +85,18 @@ function stateLabel(state: "sent" | "pending" | "failed"): string {
  * History loads oldest-first for display from newest-first API pages; older
  * Messages page in by sequence cursor. Sends are optimistic: a pending Message
  * with a client-generated idempotency key is appended immediately, reconciled
- * to the canonical server Message on success, or marked failed with a Retry
- * that reuses the same key. A new-DM target starts with an empty composer and
- * creates nothing until the first send succeeds. Conversation summaries are
- * refreshed after a successful send so sidebar last-activity metadata updates.
- * No live WebSocket updates arrive until ticket 10.
+ * to the canonical server Message on success (HTTP response or matching
+ * `message.created` event), or marked failed with a Retry that reuses the same
+ * key. A new-DM target starts with an empty composer and creates nothing until
+ * the first send succeeds.
+ *
+ * Live updates: a matching `message.created` event reconciles/appends the
+ * canonical Message without duplicating optimistic or fetched Messages. A
+ * detected sequence gap or a reconnect re-fetches the newest page and merges it
+ * without dropping optimistic/pending entries or resetting pagination. A
+ * `conversation.updated` removal for this Conversation reports access loss to
+ * the parent, which moves the view to its access-lost/denied state. Replies
+ * (later tickets) have a non-null `rootMessageId` and are ignored here.
  */
 export function ConversationTimeline({
   target,
@@ -179,11 +113,15 @@ export function ConversationTimeline({
   const targetKind = target.kind;
   const conversationId = target.kind === "conversation" ? target.conversationId : null;
   const recipientId = target.kind === "new_dm" ? target.recipient.id : null;
+  const userId = session.user.id;
+  const { subscribe, reconnectCount } = useRealtime();
 
   const [entries, setEntries] = useState<TimelineEntry[] | null>(() =>
     conversationId === null ? [] : null,
   );
+  const entriesRef = useRef<TimelineEntry[] | null>(conversationId === null ? [] : null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const nextCursorRef = useRef<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -192,10 +130,68 @@ export function ConversationTimeline({
   const [bodyError, setBodyError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const newestReloadSeq = useRef(0);
+  const seenReconnectCount = useRef(reconnectCount);
+
+  const commitEntries = useCallback((next: TimelineEntry[] | null): void => {
+    entriesRef.current = next;
+    setEntries(next);
+  }, []);
+
+  const commitNextCursor = useCallback((next: string | null): void => {
+    nextCursorRef.current = next;
+    setNextCursor(next);
+  }, []);
+
+  /**
+   * Re-fetches the newest page and reconciles it into the current timeline.
+   * Used after a reconnect and when a root `message.created` sequence gap is
+   * detected; failures leave the current entries intact and are retried on the
+   * next event or reconnect.
+   */
+  const reloadNewest = useCallback(async (): Promise<void> => {
+    if (conversationId === null) {
+      return;
+    }
+    const targetConversationId = conversationId;
+    const seq = ++newestReloadSeq.current;
+    try {
+      const result = await fetchMessages(targetConversationId);
+      if (seq !== newestReloadSeq.current) {
+        return;
+      }
+      const merged = mergeFetchedNewestPage(
+        entriesRef.current ?? [],
+        nextCursorRef.current,
+        result,
+        userId,
+      );
+      commitEntries(merged.entries);
+      commitNextCursor(merged.nextCursor);
+      setLoadError(null);
+    } catch (error) {
+      if (seq !== newestReloadSeq.current) {
+        return;
+      }
+      if (error instanceof ApiRequestError) {
+        if (error.status === 401) {
+          onSignedOut();
+          return;
+        }
+        if (error.status === 403 || error.status === 404) {
+          await onAccessLost();
+        }
+      }
+    }
+  }, [conversationId, userId, commitEntries, commitNextCursor, onAccessLost, onSignedOut]);
 
   useEffect(() => {
     const controller = new AbortController();
+    // Invalidate any background newest-page reload started for a previous target.
+    newestReloadSeq.current += 1;
+    entriesRef.current = conversationId === null ? [] : null;
     setEntries(conversationId === null ? [] : null);
+    nextCursorRef.current = null;
     setNextCursor(null);
     setLoadError(null);
     setOlderError(null);
@@ -217,13 +213,16 @@ export function ConversationTimeline({
         if (controller.signal.aborted) {
           return;
         }
-        setEntries((current) =>
-          normalizeEntries([
-            ...result.messages.map(sentEntry),
-            ...(current ?? []).filter((entry): entry is LocalEntry => entry.kind === "local"),
-          ]),
+        // Merging rather than replacing preserves a live Message that arrived
+        // while this initial fetch was in flight.
+        const merged = mergeFetchedNewestPage(
+          entriesRef.current ?? [],
+          nextCursorRef.current,
+          result,
+          userId,
         );
-        setNextCursor(result.nextCursor);
+        commitEntries(merged.entries);
+        commitNextCursor(merged.nextCursor);
         setLoadError(null);
       } catch (error) {
         if (controller.signal.aborted) {
@@ -248,7 +247,63 @@ export function ConversationTimeline({
     return () => {
       controller.abort();
     };
-  }, [conversationId, recipientId, loadAttempt, onAccessLost, onSignedOut]);
+  }, [
+    conversationId,
+    recipientId,
+    loadAttempt,
+    onAccessLost,
+    onSignedOut,
+    userId,
+    commitEntries,
+    commitNextCursor,
+  ]);
+
+  // Live server-push updates for the active Conversation. The subscription only
+  // handles the currently displayed Conversation; the sidebar/shell handles the
+  // rest. Events for unknown Conversations and duplicates are ignored.
+  useEffect(() => {
+    if (conversationId === null) {
+      return;
+    }
+    return subscribe((event) => {
+      if (event.type === "message.created") {
+        if (event.payload.conversationId !== conversationId) {
+          return;
+        }
+        const message = event.payload.message;
+        if (message.rootMessageId !== null) {
+          // Replies are delivered to Thread panels (ticket 11), not the main timeline.
+          return;
+        }
+        const current = entriesRef.current;
+        const gap = isNewerSequenceGap(current ?? [], message.sequence);
+        commitEntries(reconcileMessage(current ?? [], message, userId));
+        if (gap) {
+          void reloadNewest();
+        }
+        return;
+      }
+      if (event.type === "conversation.updated") {
+        if (event.payload.conversationId === conversationId && event.payload.removed) {
+          void onAccessLost();
+        }
+      }
+    });
+  }, [conversationId, subscribe, userId, commitEntries, reloadNewest, onAccessLost]);
+
+  // After a reconnect, re-fetch the active Conversation's history so Messages
+  // missed while disconnected are recovered (setup: pending/failed sends survive).
+  useEffect(() => {
+    if (conversationId === null) {
+      seenReconnectCount.current = reconnectCount;
+      return;
+    }
+    if (reconnectCount === seenReconnectCount.current) {
+      return;
+    }
+    seenReconnectCount.current = reconnectCount;
+    void reloadNewest();
+  }, [conversationId, reconnectCount, reloadNewest]);
 
   const deliver = useCallback(
     async (entry: LocalEntry): Promise<void> => {
@@ -259,7 +314,7 @@ export function ConversationTimeline({
             body: entry.body,
             clientMessageId: entry.clientMessageId,
           });
-          setEntries((current) => reconcileSent(current ?? [], result.message));
+          commitEntries(reconcileMessage(entriesRef.current ?? [], result.message, userId));
           setBodyError(null);
           await onRefreshConversations();
         } else if (targetKind === "new_dm" && recipientId !== null) {
@@ -267,7 +322,7 @@ export function ConversationTimeline({
             body: entry.body,
             clientMessageId: entry.clientMessageId,
           });
-          setEntries((current) => reconcileSent(current ?? [], result.message));
+          commitEntries(reconcileMessage(entriesRef.current ?? [], result.message, userId));
           setBodyError(null);
           await onRefreshConversations();
           if (onDirectMessageSent !== undefined) {
@@ -280,8 +335,8 @@ export function ConversationTimeline({
             onSignedOut();
             return;
           }
-          setEntries((current) =>
-            patchLocal(current ?? [], entry.clientMessageId, {
+          commitEntries(
+            patchLocal(entriesRef.current ?? [], entry.clientMessageId, {
               state: "failed",
               error: error.message,
             }),
@@ -291,8 +346,8 @@ export function ConversationTimeline({
           }
           return;
         }
-        setEntries((current) =>
-          patchLocal(current ?? [], entry.clientMessageId, {
+        commitEntries(
+          patchLocal(entriesRef.current ?? [], entry.clientMessageId, {
             state: "failed",
             error: "Could not send the message. Please try again.",
           }),
@@ -305,6 +360,8 @@ export function ConversationTimeline({
       conversationId,
       recipientId,
       targetKind,
+      userId,
+      commitEntries,
       onAccessLost,
       onDirectMessageSent,
       onRefreshConversations,
@@ -313,7 +370,7 @@ export function ConversationTimeline({
   );
 
   async function handleSend(): Promise<void> {
-    if (sending || entries === null) {
+    if (sending || entriesRef.current === null) {
       return;
     }
     const validation = validateMessageBody(draft);
@@ -338,7 +395,7 @@ export function ConversationTimeline({
     };
     setBodyError(null);
     setDraft("");
-    setEntries((current) => normalizeEntries([...(current ?? []), optimistic]));
+    commitEntries(normalizeEntries([...(entriesRef.current ?? []), optimistic]));
     await deliver(optimistic);
   }
 
@@ -346,8 +403,11 @@ export function ConversationTimeline({
     if (sending) {
       return;
     }
-    setEntries((current) =>
-      patchLocal(current ?? [], entry.clientMessageId, { state: "pending", error: null }),
+    commitEntries(
+      patchLocal(entriesRef.current ?? [], entry.clientMessageId, {
+        state: "pending",
+        error: null,
+      }),
     );
     await deliver({ ...entry, state: "pending", error: null });
   }
@@ -360,10 +420,12 @@ export function ConversationTimeline({
     setOlderError(null);
     try {
       const result = await fetchMessages(conversationId, { before: nextCursor });
-      setEntries((current) =>
-        normalizeEntries([...(current ?? []), ...result.messages.map(sentEntry)]),
-      );
-      setNextCursor(result.nextCursor);
+      let nextEntries = entriesRef.current ?? [];
+      for (const message of result.messages) {
+        nextEntries = reconcileMessage(nextEntries, message, userId);
+      }
+      commitEntries(nextEntries);
+      commitNextCursor(result.nextCursor);
     } catch (error) {
       if (error instanceof ApiRequestError) {
         if (error.status === 401) {
