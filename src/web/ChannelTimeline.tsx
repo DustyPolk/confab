@@ -39,6 +39,7 @@ export function ChannelTimeline({
       onSignedOut={onSignedOut}
       onRefreshConversations={onRefreshConversations}
       onAccessLost={onAccessLost}
+      mentionScope={{ kind: "channel", channelId: channel.id }}
     />
   );
 }

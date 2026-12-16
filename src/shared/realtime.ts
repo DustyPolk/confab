@@ -9,7 +9,8 @@
  * self-contained so no replay log is needed. Reconnecting clients re-fetch
  * authoritative state over HTTP.
  */
-import type { ConversationSummary, Message, ThreadSummary } from "./api";
+import type { ConversationSummary, Message, MessageMention, ThreadSummary } from "./api";
+import { isReservedMentionHandle } from "./mentions";
 import { isReactionSummaryList } from "./reactions";
 import { isThreadSummary } from "./threads";
 
@@ -73,8 +74,9 @@ export interface MessageCreatedPayload {
 }
 
 /**
- * `message.updated` carries the canonical edited Message plus the same routing
- * and reconciliation fields as `message.created` (without the send's client
+ * `message.updated` carries the canonical edited Message — including its
+ * reconciled `mentions` and updated `body` — plus the same routing and
+ * reconciliation fields as `message.created` (without the send's client
  * idempotency key at the top level; the Message itself still carries it). An
  * edit never changes the Message's sequence, author, or Thread relation. For an
  * edited Reply, `rootThread` carries the root's current Thread summary so main
@@ -92,11 +94,12 @@ export interface MessageUpdatedPayload {
 /**
  * `message.deleted` carries the canonical content-free Tombstone plus the same
  * routing fields as `message.created`. Tombstoning keeps the Message's
- * sequence, author, and Thread relation in place. For a deleted Reply,
- * `rootThread` is the root's updated Thread summary after that Reply stopped
- * counting (reply count and last-reply metadata can change or reset); for a
- * deleted root `rootThread` is null and the Tombstone's `message.thread` still
- * summarizes its preserved Replies.
+ * sequence, author, and Thread relation in place and clears its body,
+ * Attachments, Reactions, and Mentions. For a deleted Reply, `rootThread` is
+ * the root's updated Thread summary after that Reply stopped counting (reply
+ * count and last-reply metadata can change or reset); for a deleted root
+ * `rootThread` is null and the Tombstone's `message.thread` still summarizes
+ * its preserved Replies.
  */
 export interface MessageDeletedPayload {
   conversationId: string;
@@ -291,6 +294,69 @@ function isAttachmentSummary(value: unknown): boolean {
   );
 }
 
+const MENTION_REFERENCE_KEYS = ["avatar", "displayName", "handle", "id"] as const;
+const MENTION_AVATAR_KEYS = ["color", "initials"] as const;
+
+function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  const ownKeys = Object.keys(value);
+  return ownKeys.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+}
+
+/**
+ * Strict email-free Mention reference check: exactly the four author display
+ * fields (ID, lowercase Handle, display name, derived Avatar) and nothing else,
+ * so an email or any unexpected field in a realtime Mention is rejected rather
+ * than displayed. Reserved channel-wide words are never valid Mentions.
+ */
+function isMentionReference(value: unknown): value is MessageMention {
+  if (!isRecord(value) || !hasExactKeys(value, MENTION_REFERENCE_KEYS)) {
+    return false;
+  }
+  const handle = value.handle;
+  if (
+    typeof handle !== "string" ||
+    !/^[a-z0-9_-]{2,32}$/.test(handle) ||
+    isReservedMentionHandle(handle)
+  ) {
+    return false;
+  }
+  if (typeof value.id !== "string" || value.id.length === 0) {
+    return false;
+  }
+  if (typeof value.displayName !== "string" || value.displayName.length === 0) {
+    return false;
+  }
+  const avatar = value.avatar;
+  if (!isRecord(avatar) || !hasExactKeys(avatar, MENTION_AVATAR_KEYS)) {
+    return false;
+  }
+  return typeof avatar.initials === "string" && typeof avatar.color === "string";
+}
+
+/**
+ * Validates a Message's structured Mention list: an array of unique Mention
+ * references. A Message mentions each Member at most once even when the Handle
+ * appears several times in its body, and a Tombstone carries no Mentions.
+ */
+function isMentionList(value: unknown): value is MessageMention[] {
+  if (!Array.isArray(value)) {
+    return false;
+  }
+  const ids = new Set<string>();
+  const handles = new Set<string>();
+  for (const entry of value) {
+    if (!isMentionReference(entry)) {
+      return false;
+    }
+    if (ids.has(entry.id) || handles.has(entry.handle)) {
+      return false;
+    }
+    ids.add(entry.id);
+    handles.add(entry.handle);
+  }
+  return true;
+}
+
 function isMessage(value: unknown): value is Message {
   if (!isRecord(value)) {
     return false;
@@ -315,8 +381,14 @@ function isMessage(value: unknown): value is Message {
   ) {
     return false;
   }
-  // A Tombstone always exposes an empty Reaction summary.
-  if (typeof value.deletedAt === "string" && value.reactions.length > 0) {
+  if (!isMentionList(value.mentions)) {
+    return false;
+  }
+  // A Tombstone always exposes an empty Reaction summary and no Mentions.
+  if (
+    typeof value.deletedAt === "string" &&
+    (value.reactions.length > 0 || value.mentions.length > 0)
+  ) {
     return false;
   }
   const attachmentsValid =
@@ -459,11 +531,14 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
     if (parsed === null) {
       return null;
     }
-    // A deletion always produces a content-free Tombstone with no Attachments.
+    // A deletion always produces a content-free Tombstone with no Attachments,
+    // Reactions, or Mentions.
     if (
       parsed.message.deletedAt === null ||
       parsed.message.body !== "" ||
-      parsed.message.attachments.length !== 0
+      parsed.message.attachments.length !== 0 ||
+      parsed.message.reactions.length !== 0 ||
+      parsed.message.mentions.length !== 0
     ) {
       return null;
     }

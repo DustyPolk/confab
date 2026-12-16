@@ -1,0 +1,130 @@
+import { Fragment, useMemo, type ReactNode } from "react";
+
+import type { MessageMention } from "../shared/api";
+import { parseMarkdown, type BlockNode, type InlineNode } from "../shared/markdown";
+
+export interface MarkdownBodyProps {
+  /** Canonical Message source text. Never interpreted as HTML. */
+  body: string;
+  /** Structured direct Mentions resolved for this Message. */
+  mentions: readonly MessageMention[];
+}
+
+/**
+ * Safely renders the Message Markdown subset from the shared parser AST. Every
+ * text and raw-HTML token is rendered as React text (never
+ * `dangerouslySetInnerHTML`), so `<script>`, `<img>`, `<iframe>`, and other
+ * embeds can never be interpreted. Links were restricted to http/https/mailto
+ * by the parser and open in a new tab with `noopener noreferrer nofollow`.
+ *
+ * Mention chips are rendered only when the parsed `@handle` token matches a
+ * structured Mention from the Message DTO; unknown, inactive, non-member, and
+ * reserved handles are rendered as the original plain text.
+ */
+export function MarkdownBody({ body, mentions }: MarkdownBodyProps): React.JSX.Element {
+  const mentionByHandle = useMemo(() => {
+    const map = new Map<string, MessageMention>();
+    for (const mention of mentions) {
+      map.set(mention.handle.toLowerCase(), mention);
+    }
+    return map;
+  }, [mentions]);
+  const blocks = useMemo(() => parseMarkdown(body), [body]);
+
+  return <>{renderBlocks(blocks, mentionByHandle)}</>;
+}
+
+function renderInline(
+  nodes: readonly InlineNode[],
+  mentionByHandle: ReadonlyMap<string, MessageMention>,
+): ReactNode[] {
+  return nodes.map((node, index) => {
+    switch (node.type) {
+      case "text":
+        return <Fragment key={index}>{node.text}</Fragment>;
+      case "html":
+        // Raw HTML-looking source is inert literal text, never markup.
+        return <Fragment key={index}>{node.text}</Fragment>;
+      case "code":
+        return (
+          <code key={index} className="markdown-inline-code" data-testid="markdown-inline-code">
+            {node.text}
+          </code>
+        );
+      case "strong":
+        return <strong key={index}>{renderInline(node.children, mentionByHandle)}</strong>;
+      case "em":
+        return <em key={index}>{renderInline(node.children, mentionByHandle)}</em>;
+      case "strike":
+        return <del key={index}>{renderInline(node.children, mentionByHandle)}</del>;
+      case "link":
+        return (
+          <a
+            key={index}
+            className="markdown-link"
+            data-testid="message-link"
+            href={node.url}
+            target="_blank"
+            rel="noopener noreferrer nofollow"
+          >
+            {renderInline(node.children, mentionByHandle)}
+          </a>
+        );
+      case "mention": {
+        const mention = mentionByHandle.get(node.handle);
+        if (mention === undefined) {
+          return <Fragment key={index}>{node.text}</Fragment>;
+        }
+        return (
+          <span
+            key={index}
+            className="mention-chip"
+            data-testid="mention-chip"
+            data-mention-handle={mention.handle}
+            data-mention-user-id={mention.id}
+            title={`${mention.displayName} (@${mention.handle})`}
+          >
+            @{mention.handle}
+          </span>
+        );
+      }
+    }
+  });
+}
+
+function renderBlocks(
+  blocks: readonly BlockNode[],
+  mentionByHandle: ReadonlyMap<string, MessageMention>,
+): ReactNode[] {
+  return blocks.map((block, index) => {
+    switch (block.type) {
+      case "paragraph":
+        return (
+          <p key={index} className="markdown-paragraph">
+            {renderInline(block.children, mentionByHandle)}
+          </p>
+        );
+      case "blockquote":
+        return (
+          <blockquote
+            key={index}
+            className="markdown-blockquote"
+            data-testid="markdown-blockquote"
+          >
+            {renderBlocks(block.children, mentionByHandle)}
+          </blockquote>
+        );
+      case "code-block":
+        return (
+          <pre
+            key={index}
+            className="markdown-code-block"
+            data-testid="markdown-code-block"
+            data-language={block.language ?? undefined}
+          >
+            <code>{block.code}</code>
+          </pre>
+        );
+    }
+  });
+}

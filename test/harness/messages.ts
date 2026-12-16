@@ -31,12 +31,43 @@ export interface AttachmentSummary {
   byteSize: number;
 }
 
+/** Validates one Mention reference; fails loudly when email-free display data is malformed. */
+export function assertMentionSummary(
+  response: HttpResponse,
+  mention: Partial<MessageMentionSummary> | undefined,
+): MessageMentionSummary {
+  if (
+    mention === undefined ||
+    typeof mention.id !== "string" ||
+    mention.id.length === 0 ||
+    typeof mention.handle !== "string" ||
+    !/^[a-z0-9_-]{2,32}$/.test(mention.handle) ||
+    typeof mention.displayName !== "string" ||
+    mention.displayName.length === 0 ||
+    typeof mention.avatar?.initials !== "string" ||
+    typeof mention.avatar?.color !== "string"
+  ) {
+    throw new Error(`Response is missing a valid Mention reference: ${response.bodyText}`);
+  }
+  // Mention references carry email-free display data only: exact keys, no email.
+  if (Object.keys(mention).sort().join(",") !== "avatar,displayName,handle,id") {
+    throw new Error(`Mention reference has unexpected fields: ${response.bodyText}`);
+  }
+  if (Object.keys(mention.avatar as object).sort().join(",") !== "color,initials") {
+    throw new Error(`Mention reference Avatar has unexpected fields: ${response.bodyText}`);
+  }
+  return mention as MessageMentionSummary;
+}
+
 export interface ReactionSummaryShape {
   emoji: string;
   count: number;
   reactors: MessageAuthorSummary[];
   reactedByMe: boolean;
 }
+
+/** Email-free Member reference carried by one structured Message Mention. */
+export type MessageMentionSummary = MessageAuthorSummary;
 
 export interface MessageSummary {
   id: string;
@@ -45,6 +76,7 @@ export interface MessageSummary {
   author: MessageAuthorSummary;
   body: string;
   attachments: AttachmentSummary[];
+  mentions: MessageMentionSummary[];
   clientMessageId: string;
   rootMessageId: string | null;
   thread: ThreadSummaryShape | null;
@@ -103,6 +135,7 @@ export function assertMessageSummary(
     typeof message.createdAt !== "string" ||
     message.rootMessageId === undefined ||
     message.thread === undefined ||
+    !Array.isArray(message.mentions) ||
     !isReactionSummaryList(message.reactions) ||
     typeof message.reactionsVersion !== "number" ||
     !Number.isInteger(message.reactionsVersion) ||
@@ -115,6 +148,18 @@ export function assertMessageSummary(
   message.attachments.forEach((attachment) => {
     assertAttachmentSummary(response, attachment);
   });
+  const mentionIds = new Set<string>();
+  message.mentions.forEach((mention) => {
+    assertMentionSummary(response, mention);
+    if (mentionIds.has(mention.id)) {
+      throw new Error(`Response repeats a Mention reference: ${response.bodyText}`);
+    }
+    mentionIds.add(mention.id);
+  });
+  // A Tombstone never exposes Attachments, Reactions, or Mentions.
+  if (message.deletedAt !== null && message.mentions.length > 0) {
+    throw new Error(`Tombstone exposes Mentions: ${response.bodyText}`);
+  }
   return message as MessageSummary;
 }
 

@@ -268,6 +268,7 @@ function fanoutConversationEvent(
  * Fans a newly created root or Reply Message out to every connected socket
  * whose User currently has access to the Conversation.
  * `rootThread` is the root's Thread metadata after a Reply (null for a root).
+ * `message` already carries its resolved structured Mentions and Attachment metadata.
  */
 export function fanoutMessageCreated(
   state: DurableObjectState,
@@ -288,8 +289,9 @@ export function fanoutMessageCreated(
  *
  * The Message's Reaction summary is viewer-specific (`reactedByMe`), so each
  * receiving User gets the canonical Message recomputed for them inside the
- * fanout transaction; a Message that became a Tombstone concurrently emits no
- * edit event.
+ * fanout transaction; the recomputed Message also carries the reconciled
+ * Mentions and Attachments. A Message that became a Tombstone concurrently
+ * emits no edit event.
  */
 export function fanoutMessageUpdated(
   state: DurableObjectState,
@@ -312,8 +314,9 @@ export function fanoutMessageUpdated(
  * deleted root it is null and the Tombstone carries its preserved Thread
  * summary on `message.thread`. Sockets are re-authorized exactly like
  * `message.created`. A Tombstone is viewer-neutral: its body is empty, its
- * Reactions are cleared to `[]`, and `reactionsVersion` is the same for every
- * viewer, so one payload serves every authorized socket.
+ * Attachments, Reactions, and Mentions are cleared to `[]`, and
+ * `reactionsVersion` is the same for every viewer, so one payload serves every
+ * authorized socket.
  */
 export function fanoutMessageDeleted(
   state: DurableObjectState,

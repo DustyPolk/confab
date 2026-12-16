@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { AuthSessionResponse, Message, ThreadSummary } from "../shared/api";
+import type {
+  AuthSessionResponse,
+  MemberDirectoryEntry,
+  Message,
+  ThreadSummary,
+} from "../shared/api";
 import { createClientMessageId } from "../shared/messages";
 import { formatThreadReplyCount, mergeThreadSummaries } from "../shared/threads";
 import { validateMessageComposition } from "../shared/validation";
@@ -14,6 +19,10 @@ import {
   sendReply,
 } from "./api";
 import { AttachmentComposer } from "./AttachmentComposer";
+import {
+  MentionSuggestions,
+  useMentionAutocomplete,
+} from "./MentionAutocomplete";
 import { MessageItem } from "./MessageItem";
 import { useRealtime } from "./realtime";
 import {
@@ -53,6 +62,12 @@ export interface ThreadPanelProps {
    * the main timeline updates in place without waiting for a realtime event.
    */
   onRootMessageChanged: (message: Message) => void;
+  /**
+   * Active Members with access to this Conversation, used for Handle
+   * autocomplete in the Reply composer. The parent timeline already loads them
+   * for its own composer, so the Thread panel reuses the same list.
+   */
+  mentionCandidates: readonly MemberDirectoryEntry[];
 }
 
 interface LoadNewestOptions {
@@ -102,6 +117,7 @@ export function ThreadPanel({
   onAccessLost,
   onRootUpdated,
   onRootMessageChanged,
+  mentionCandidates,
 }: ThreadPanelProps): React.JSX.Element {
   const userId = session.user.id;
   const { subscribe, reconnectCount } = useRealtime();
@@ -131,6 +147,21 @@ export function ThreadPanel({
   const seenReconnectCount = useRef(reconnectCount);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const loadNewestPageRef = useRef<(options?: LoadNewestOptions) => Promise<void>>(async () => {});
+  const rootTombstoned = root !== null && root.deletedAt !== null;
+
+  const mention = useMentionAutocomplete({
+    listboxId: "thread-mention-listbox",
+    value: draft,
+    candidates: mentionCandidates,
+    disabled: sending || loading || root === null || rootTombstoned,
+    textareaRef,
+    onChange: (next) => {
+      setDraft(next);
+      if (bodyError !== null) {
+        setBodyError(null);
+      }
+    },
+  });
 
   const commitEntries = useCallback((next: TimelineEntry[]): void => {
     entriesRef.current = next;
@@ -602,7 +633,6 @@ export function ThreadPanel({
     ],
   );
 
-  const rootTombstoned = root !== null && root.deletedAt !== null;
   const composerDisabled = sending || loading || root === null || rootTombstoned;
   const sendDisabled = composerDisabled || attachmentDrafts.uploading || attachmentDrafts.hasFailed;
 
@@ -689,6 +719,9 @@ export function ThreadPanel({
   }
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>): void {
+    if (mention.handleKeyDown(event)) {
+      return;
+    }
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) {
       return;
     }
@@ -866,13 +899,16 @@ export function ThreadPanel({
               }
               value={draft}
               rows={2}
-              onChange={(event) => {
-                setDraft(event.target.value);
-                if (bodyError !== null) {
-                  setBodyError(null);
-                }
-              }}
+              role="combobox"
+              aria-expanded={mention.open}
+              aria-autocomplete="list"
+              aria-haspopup="listbox"
+              aria-controls={mention.open ? mention.listboxId : undefined}
+              aria-activedescendant={mention.activeOptionId}
+              onChange={mention.handleChange}
               onKeyDown={handleKeyDown}
+              onSelect={mention.syncCaret}
+              onClick={mention.syncCaret}
               disabled={composerDisabled}
               aria-invalid={bodyError !== null ? true : undefined}
               aria-describedby={
@@ -883,9 +919,18 @@ export function ThreadPanel({
               {sending ? "Sending…" : attachmentDrafts.uploading ? "Uploading…" : "Send reply"}
             </button>
           </div>
+          {mention.open ? (
+            <MentionSuggestions
+              listboxId={mention.listboxId}
+              options={mention.options}
+              activeIndex={mention.activeIndex}
+              onActive={mention.setActiveIndex}
+              onChoose={mention.choose}
+            />
+          ) : null}
           <p className="field-hint" id="thread-reply-hint">
-            Plain text up to 10,000 characters. Attach up to 10 files (25 MB each). Enter sends;
-            Shift+Enter adds a new line.
+            Markdown and @mentions supported. Up to 10,000 characters. Attach up to 10 files
+            (25 MB each). Enter sends; Shift+Enter adds a new line.
           </p>
         </form>
       )}

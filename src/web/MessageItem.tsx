@@ -4,6 +4,7 @@ import type { LocalEntry, TimelineEntry } from "./timeline-state";
 import { formatThreadReplyCount } from "../shared/threads";
 import { validateMessageComposition } from "../shared/validation";
 import { ApiRequestError } from "./api";
+import { MarkdownBody } from "./MarkdownBody";
 import { MessageAttachments } from "./MessageAttachments";
 import { ReactionBar } from "./ReactionBar";
 
@@ -79,9 +80,16 @@ export interface MessageItemProps {
 
 /**
  * One rendered Message (root or Reply), shared by the main timeline and the
- * Thread panel. Shows author Avatar, display name, Handle, timestamp, body,
+ * Thread panel. Shows author Avatar, display name, Handle, timestamp, body
+ * rendered through the safe Markdown subset with structured mention chips,
  * edited marker, send state, failed-send Retry, and permission-aware Edit and
- * Delete controls. Tombstones render a content-free placeholder with no
+ * Delete controls.
+ *
+ * Live Messages render their body through `MarkdownBody` using the structured
+ * `mentions` on the canonical Message DTO; optimistic local entries render the
+ * same formatting with no resolved chips until the server response arrives.
+ * A Message with an empty body and Attachments renders no body element at all,
+ * and Tombstones render a content-free placeholder with no body, Mentions, or
  * actions; root Tombstones still let the viewer open their Thread to read
  * existing Replies (no Reply action). Edit is author-only (including for
  * Admins); Delete is author-only except in public Channels, where an Admin may
@@ -106,6 +114,7 @@ export function MessageItem({
 }: MessageItemProps): React.JSX.Element {
   const sentMessage = entry.kind === "sent" ? entry.message : null;
   const isTombstone = sentMessage !== null && sentMessage.deletedAt !== null;
+  const mentions = sentMessage !== null && !isTombstone ? sentMessage.mentions : [];
   const attachments =
     entry.kind === "sent"
       ? isTombstone
@@ -374,7 +383,8 @@ export function MessageItem({
               </button>
             </div>
             <p className="field-hint">
-              Plain text up to 10,000 characters. Enter saves; Shift+Enter adds a new line.
+              Plain text source up to 10,000 characters; Markdown and @mentions render on save.
+              Enter saves; Shift+Enter adds a new line.
             </p>
           </form>
         ) : isTombstone ? (
@@ -385,7 +395,9 @@ export function MessageItem({
             This message was deleted.
           </p>
         ) : view.body.length > 0 || attachments.length === 0 ? (
-          <p className="message-body">{view.body}</p>
+          <div className="message-body message-body--markdown" data-testid="message-body">
+            <MarkdownBody body={view.body} mentions={mentions} />
+          </div>
         ) : null}
 
         {!isTombstone && attachments.length > 0 ? (

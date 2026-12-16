@@ -621,6 +621,77 @@ export const MIGRATIONS: readonly Migration[] = [
       END`,
     ],
   },
+  {
+    version: 10,
+    name: "message_mentions",
+    statements: [
+      // Structured direct Mentions: one row per (Message, mentioned Member).
+      // Rows are resolved inside the Message send/edit transaction from direct
+      // `@handle` tokens, only for active Members with access to the
+      // Conversation; unknown, inactive, non-member, and reserved channel-wide
+      // handles create no row and stay plain text. `conversation_id`
+      // denormalizes the Message's Conversation so Mention reads and future
+      // Mentions-view queries can enforce the Conversation access boundary
+      // through an explicit indexed column. Editing a Message replaces its rows
+      // atomically through `reconcileMessageRelations`; Tombstoning deletes them
+      // through `removeMessageRelations`. Tickets 15 and 17 build read state,
+      // unread Mentions, Thread participation, and the Mentions view on these
+      // rows; this migration stores no derived unread counters.
+      `CREATE TABLE message_mentions (
+        message_id TEXT NOT NULL REFERENCES messages(id),
+        conversation_id TEXT NOT NULL REFERENCES conversations(id),
+        mentioned_user_id TEXT NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (message_id, mentioned_user_id)
+      )`,
+      // Mention reads select rows by Message page; future per-Member Mention
+      // queries select by mentioned User (newest-first through Message
+      // sequence); Conversation lookups use the denormalized Conversation.
+      `CREATE INDEX message_mentions_user_idx ON message_mentions(mentioned_user_id, message_id)`,
+      `CREATE INDEX message_mentions_conversation_idx ON message_mentions(conversation_id, message_id)`,
+      // Mentions belong only to live Messages: a Tombstone exposes no Mentions,
+      // and the application clears existing rows in the same Tombstone
+      // transaction via `removeMessageRelations`.
+      `CREATE TRIGGER message_mentions_require_live_message
+      BEFORE INSERT ON message_mentions
+      WHEN NOT EXISTS (
+        SELECT 1 FROM messages WHERE id = NEW.message_id AND deleted_at IS NULL
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'message_mentions require a live Message');
+      END`,
+      // The denormalized Conversation must always match the Message's own.
+      `CREATE TRIGGER message_mentions_conversation_matches
+      BEFORE INSERT ON message_mentions
+      WHEN NOT EXISTS (
+        SELECT 1
+          FROM messages
+         WHERE id = NEW.message_id AND conversation_id = NEW.conversation_id
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'message_mentions.conversation_id must match the Message conversation');
+      END`,
+      // Only active Members can be mentioned; the application also enforces
+      // Conversation access before inserting. Existing rows are retained if a
+      // Member is later deactivated or loses access, so history and the
+      // Mentions view can decide visibility with current access at read time.
+      `CREATE TRIGGER message_mentions_require_active_member
+      BEFORE INSERT ON message_mentions
+      WHEN NOT EXISTS (
+        SELECT 1 FROM memberships WHERE user_id = NEW.mentioned_user_id AND status = 'active'
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'message_mentions require an active Member');
+      END`,
+      // A Mention tuple is fixed at creation; reconciliation replaces rows by
+      // deleting and reinserting them inside the edit transaction.
+      `CREATE TRIGGER message_mentions_immutable
+      BEFORE UPDATE ON message_mentions
+      BEGIN
+        SELECT RAISE(ABORT, 'message_mentions rows are immutable');
+      END`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

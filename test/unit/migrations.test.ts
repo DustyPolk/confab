@@ -73,6 +73,24 @@ describe("application migrations", () => {
     expect(LATEST_SCHEMA_VERSION).toBe(MIGRATIONS[MIGRATIONS.length - 1]?.version);
   });
 
+  it("include the structured Message Mention schema after ticket 16", () => {
+    // Ticket 16 appends the Mention table additively after the ticket 14
+    // Reactions migration; later tickets append higher versions without
+    // rewriting it.
+    const mentionsMigration = MIGRATIONS.find((migration) => migration.name === "message_mentions");
+    expect(mentionsMigration).toBeDefined();
+    expect(mentionsMigration?.version).toBeGreaterThanOrEqual(10);
+    const sql = mentionsMigration?.statements.join("\n") ?? "";
+    expect(sql).toContain("CREATE TABLE message_mentions");
+    expect(sql).toContain("message_mentions_user_idx");
+    expect(sql).toContain("message_mentions_conversation_idx");
+    expect(sql).toContain("message_mentions_require_live_message");
+    expect(sql).toContain("message_mentions_conversation_matches");
+    expect(sql).toContain("message_mentions_require_active_member");
+    expect(sql).toContain("message_mentions_immutable");
+    expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(mentionsMigration?.version ?? 0);
+  });
+
   it("include the Attachment metadata and pending-cleanup schema at version 8", () => {
     // Ticket 13 adds the Attachment tables additively after ticket 12's
     // migration 7; later tickets append higher versions without rewriting it.

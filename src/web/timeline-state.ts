@@ -127,8 +127,11 @@ export function patchLocal(
  * `reactionsVersion`: the higher revision wins (incoming wins ties), so a
  * late `reaction.updated` event or an in-flight fetch page never regresses a
  * newer summary, while the freshest edit and Thread metadata still compose
- * with the newest Reaction state. A Tombstone is terminal and always exposes
- * `reactions: []`; a live snapshot can never reintroduce Reactions on it.
+ * with the newest Reaction state. Structured Mentions travel with the chosen
+ * content snapshot (body and `mentions` are reconciled together by edits), so a
+ * stale body snapshot can never bring back removed Mentions, and a Tombstone is
+ * terminal and always exposes `reactions: []` and `mentions: []`; a live
+ * snapshot can never reintroduce either on it.
  */
 export function reconcileMessage(
   entries: readonly TimelineEntry[],
@@ -175,9 +178,19 @@ export function reconcileMessage(
 function chooseMessageSnapshot(existing: Message, incoming: Message): Message {
   const base = chooseContentSnapshot(existing, incoming);
   if (base.deletedAt !== null) {
-    // A Tombstone always exposes an empty Reaction summary; its revision is
-    // preserved on the Tombstone snapshot and no live snapshot can add to it.
-    return base.reactions.length === 0 ? base : { ...base, reactions: [] };
+    // A Tombstone always exposes an empty Reaction summary and no Mentions; its
+    // revision is preserved on the Tombstone snapshot and no live snapshot can
+    // add to it.
+    const reactionsOk = base.reactions.length === 0;
+    const mentionsOk = base.mentions.length === 0;
+    if (reactionsOk && mentionsOk) {
+      return base;
+    }
+    return {
+      ...base,
+      reactions: reactionsOk ? base.reactions : [],
+      mentions: mentionsOk ? base.mentions : [],
+    };
   }
   // Both snapshots are live: the higher Reaction revision is authoritative
   // (incoming wins ties, keeping replayed events idempotent).

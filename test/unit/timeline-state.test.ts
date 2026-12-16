@@ -73,6 +73,7 @@ function message(
     author: ME,
     body: `Message ${sequence}`,
     attachments: [],
+    mentions: [],
     clientMessageId: `client-${id}`,
     rootMessageId: null,
     thread: EMPTY_THREAD,
@@ -514,6 +515,100 @@ describe("Reaction summary reconciliation", () => {
     const updated = applyRootThreadUpdate([sentEntry(root)], "msg_root", thread);
     expect(updated.matched).toBe(true);
     expect(updated.entries).toEqual([sentEntry({ ...root, thread })]);
+  });
+});
+
+describe("Mention reconciliation", () => {
+  it("replaces structured Mentions with the fresher edited snapshot and never regresses them", () => {
+    const base = message("msg_1", 1, { body: "Hi @other", mentions: [OTHER] });
+    const removed = message("msg_1", 1, {
+      body: "No mentions",
+      editedAt: "2026-12-16T12:03:00.000Z",
+      mentions: [],
+    });
+    const added = message("msg_1", 1, {
+      body: "Hi @me and @other",
+      editedAt: "2026-12-16T12:04:00.000Z",
+      mentions: [ME, OTHER],
+    });
+    expect(reconcileMessage([sentEntry(base)], removed, CURRENT_USER_ID)).toEqual([sentEntry(removed)]);
+    expect(reconcileMessage([sentEntry(base)], added, CURRENT_USER_ID)).toEqual([sentEntry(added)]);
+    // Older edits and unedited snapshots cannot regress the newer Mention list.
+    expect(reconcileMessage([sentEntry(added)], removed, CURRENT_USER_ID)).toEqual([sentEntry(added)]);
+    expect(reconcileMessage([sentEntry(added)], base, CURRENT_USER_ID)).toEqual([sentEntry(added)]);
+  });
+
+  it("keeps Mentions from the newer content snapshot when newer Reactions come from a stale-body snapshot", () => {
+    const editedAt = "2026-12-16T12:03:00.000Z";
+    const editedOldReactions = message("msg_1", 1, {
+      body: "Edited @other",
+      editedAt,
+      mentions: [OTHER],
+      reactions: [],
+      reactionsVersion: 1,
+    });
+    const staleBodyNewReactions = message("msg_1", 1, {
+      body: "Old body @me",
+      mentions: [ME],
+      reactions: [reactionSummary("🔥", [ME], true)],
+      reactionsVersion: 2,
+    });
+    const expected = {
+      ...editedOldReactions,
+      reactions: staleBodyNewReactions.reactions,
+      reactionsVersion: 2,
+    };
+    expect(
+      reconcileMessage([sentEntry(editedOldReactions)], staleBodyNewReactions, CURRENT_USER_ID),
+    ).toEqual([sentEntry(expected)]);
+    expect(
+      reconcileMessage([sentEntry(staleBodyNewReactions)], editedOldReactions, CURRENT_USER_ID),
+    ).toEqual([sentEntry(expected)]);
+  });
+
+  it("clears Mentions on a Tombstone and never resurrects them from a live snapshot", () => {
+    const live = message("msg_1", 1, { body: "Hi @other", mentions: [OTHER] });
+    const tombstone = message("msg_1", 1, {
+      body: "",
+      deletedAt: "2026-12-16T12:05:00.000Z",
+      mentions: [],
+    });
+    expect(reconcileMessage([sentEntry(live)], tombstone, CURRENT_USER_ID)).toEqual([
+      sentEntry(tombstone),
+    ]);
+    expect(reconcileMessage([sentEntry(tombstone)], live, CURRENT_USER_ID)).toEqual([
+      sentEntry(tombstone),
+    ]);
+    // A Tombstone snapshot that erroneously carries Mentions is normalized to [].
+    const dirtyTombstone = message("msg_1", 1, {
+      body: "",
+      deletedAt: "2026-12-16T12:05:00.000Z",
+      mentions: [OTHER],
+    });
+    expect(reconcileMessage([sentEntry(live)], dirtyTombstone, CURRENT_USER_ID)).toEqual([
+      sentEntry({ ...dirtyTombstone, mentions: [] }),
+    ]);
+  });
+
+  it("reconciles Mentions through the Thread-panel root snapshot helper and replaces optimistic entries", () => {
+    const root = message("msg_root", 1, { body: "Hi @other", mentions: [OTHER] });
+    const edited = message("msg_root", 1, {
+      body: "Hi @me",
+      mentions: [ME],
+      editedAt: "2026-12-16T12:03:00.000Z",
+    });
+    expect(reconcileMessageSnapshot(root, edited, CURRENT_USER_ID)).toEqual(edited);
+    expect(reconcileMessageSnapshot(edited, root, CURRENT_USER_ID)).toEqual(edited);
+    const optimistic = local("key-1", { body: "Hi @other" });
+    const canonical = message("msg_1", 1, {
+      clientMessageId: "key-1",
+      body: "Hi @other",
+      mentions: [OTHER],
+      author: ME,
+    });
+    const reconciled = reconcileMessage([optimistic], canonical, CURRENT_USER_ID);
+    expect(localKeys(reconciled)).toEqual([]);
+    expect(reconciled).toEqual([sentEntry(canonical)]);
   });
 });
 

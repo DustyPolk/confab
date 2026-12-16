@@ -14,9 +14,13 @@
  *   different Conversation, body, or thread root is a conflict;
  * - root Message DTOs carry derived Thread metadata (`replyCount`,
  *   `lastReplyAt`, `lastReplyAuthor`, `version`); Replies carry `thread: null`;
+ * - each Message DTO carries its structured direct Mentions (resolved inside
+ *   the send transaction to active Members with Conversation access), ordered
+ *   by Handle ascending; Tombstones expose `mentions: []`;
  * - only a Message's author may edit it, and an edit overwrites the body in
- *   place (setting `editedAt`, keeping no history, and preserving identity,
- *   sequence, and Thread relation); edits are rejected for Tombstones;
+ *   place (setting `editedAt`, reconciling Mention records, keeping no history,
+ *   and preserving identity, sequence, and Thread relation); edits are rejected
+ *   for Tombstones;
  * - authors may delete their own Messages where they still have Conversation
  *   access, and Admins may delete any Message in a public Channel (with no
  *   private-Channel or DM override); deletion produces a content-free
@@ -27,6 +31,7 @@ import { deriveAvatar } from "../../shared/avatar";
 import type {
   Message,
   MessageAuthor,
+  MessageMention,
   ReactionSummary,
   ThreadSummary,
 } from "../../shared/api";
@@ -47,6 +52,11 @@ import {
   checkConversationAccess,
   readConversationAudience,
 } from "./conversation-access";
+import {
+  insertMentionsForBody,
+  readMentionsByMessage,
+  readMentionsForMessage,
+} from "./mentions";
 import {
   reconcileMessageRelations,
   removeMessageRelations,
@@ -233,14 +243,16 @@ function readReactionsByMessage(
 }
 
 /**
- * Maps a selected Message row and its already-computed Reaction summary to its
- * canonical DTO, attaching Thread metadata for roots. Tombstones always expose
- * `reactions: []` and keep their last `reactionsVersion`.
+ * Maps a selected Message row and its already-computed Reaction summary and
+ * structured Mentions to its canonical DTO, attaching Thread metadata for
+ * roots. Tombstones always expose `attachments: []`, `reactions: []`, and
+ * `mentions: []`, and keep their last `reactionsVersion`.
  */
 function buildMessageDto(
   sql: SqlStorage,
   row: MessageRow,
   reactions: ReactionSummary[],
+  mentions: MessageMention[],
 ): Message {
   return {
     id: row.id,
@@ -250,6 +262,7 @@ function buildMessageDto(
     body: row.body,
     attachments:
       row.deleted_at === null ? listMessageAttachments(sql, row.id) : [],
+    mentions: row.deleted_at === null ? mentions : [],
     clientMessageId: row.client_message_id,
     rootMessageId: row.root_message_id,
     thread:
@@ -278,7 +291,8 @@ export function toMessage(
     row.deleted_at === null
       ? (readReactionsByMessage(sql, [row.id], viewerUserId).get(row.id) ?? [])
       : [];
-  return buildMessageDto(sql, row, reactions);
+  const mentions = row.deleted_at === null ? readMentionsForMessage(sql, row.id) : [];
+  return buildMessageDto(sql, row, reactions, mentions);
 }
 
 /**
@@ -294,11 +308,13 @@ export function toMessages(
     .filter((row) => row.deleted_at === null)
     .map((row) => row.id);
   const reactionsByMessage = readReactionsByMessage(sql, liveIds, viewerUserId);
+  const mentionsByMessage = readMentionsByMessage(sql, liveIds);
   return rows.map((row) =>
     buildMessageDto(
       sql,
       row,
       row.deleted_at === null ? (reactionsByMessage.get(row.id) ?? []) : [],
+      row.deleted_at === null ? (mentionsByMessage.get(row.id) ?? []) : [],
     ),
   );
 }
@@ -469,9 +485,9 @@ export function findMessageByClientKey(
  * Sends one root Message as the acting Member. In one transaction: re-check
  * access, resolve an existing Message for `(author, client key)` as an
  * idempotent replay or conflict, validate and claim every referenced pending
- * Attachment owned by the sender, then assign the next sequence, insert, and
- * link the Attachments. Any claim failure returns before any write, so failed
- * attempts are atomic.
+ * Attachment owned by the sender, then assign the next sequence, insert, link
+ * the Attachments, and resolve/store structured Mentions from the body. Any
+ * claim failure returns before any write, so failed attempts are atomic.
  * The returned DTO carries the root's derived Thread metadata, which is empty
  * for a new root and current for an idempotent replay.
  */
@@ -541,6 +557,12 @@ export function sendMessage(
     messageId: input.messageId,
     attachmentIds: input.attachmentIds,
     nowMs,
+  });
+  insertMentionsForBody(sql, {
+    messageId: input.messageId,
+    conversationId: input.conversationId,
+    body: input.body,
+    at: createdAt,
   });
 
   const insertedRow = sql
@@ -653,6 +675,8 @@ export type EditMessageResult =
  * must not be a Tombstone. The body is overwritten and `edited_at` moves to
  * now; no revision history is stored and the Message's id, sequence, author,
  * Conversation, Thread relation, Attachments, and `created_at` are unchanged.
+ * Structured Mention records are reconciled from the edited body in the same
+ * transaction via `reconcileMessageRelations`.
  * A whitespace-only or empty body is canonicalized to `""` and is accepted only
  * when the Message already has at least one Attachment (`body_required`
  * otherwise, which the route reports as a body validation error). Root Thread
