@@ -68,9 +68,13 @@ test("delivers live Channel Messages between two browser contexts without reload
     expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
 
     const adminMonitor = monitorPage(page, app, [401]);
+    const adminWebSockets: string[] = [];
+    page.on("websocket", (socket) => adminWebSockets.push(socket.url()));
     const bobContext = await browser.newContext();
     const bobPage = await bobContext.newPage();
     const bobMonitor = monitorPage(bobPage, app, [401]);
+    const bobWebSockets: string[] = [];
+    bobPage.on("websocket", (socket) => bobWebSockets.push(socket.url()));
     try {
       await signInThroughUi(page, app, adminEmail, adminPassword);
       await signInThroughUi(bobPage, app, bob.email, bob.password);
@@ -80,6 +84,11 @@ test("delivers live Channel Messages between two browser contexts without reload
       await expect(timeline(bobPage, "live-channel").getByText("No messages yet")).toBeVisible();
       await waitForRealtimeConnected(page);
       await waitForRealtimeConnected(bobPage);
+
+      // Exactly one authenticated same-origin WebSocket per tab.
+      const expectedWebSocketUrl = `${app.baseUrl.replace(/^http/, "ws")}/ws`;
+      expect(adminWebSockets).toEqual([expectedWebSocketUrl]);
+      expect(bobWebSockets).toEqual([expectedWebSocketUrl]);
 
       // Admin sends optimistically; the HTTP response and WS event reconcile to
       // exactly one sent Message on both sides.

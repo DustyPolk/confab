@@ -8,7 +8,10 @@ import type {
 import {
   applyConversationUpdated,
   applyMessageActivity,
+  applySidebarEvent,
+  replaySidebarEvents,
   sortConversationSummaries,
+  type SidebarRealtimeEvent,
 } from "../../src/web/conversation-state";
 
 function channelSummary(
@@ -249,5 +252,79 @@ describe("applyMessageActivity", () => {
     );
     expect(update.matched).toBe(true);
     expect(update.conversations[0]?.lastActivityAt).toBe("2026-12-16T10:00:00.000Z");
+  });
+});
+
+describe("applySidebarEvent and replaySidebarEvents", () => {
+  function messageEvent(
+    conversationId: string,
+    createdAt: string,
+    rootMessageId: string | null = null,
+  ): SidebarRealtimeEvent {
+    return {
+      type: "message.created",
+      payload: {
+        conversationId,
+        sequence: 3,
+        clientMessageId: "client-key",
+        rootMessageId,
+        message: {
+          id: "msg_3",
+          conversationId,
+          sequence: 3,
+          author: {
+            id: "usr_ada",
+            handle: "ada",
+            displayName: "Ada",
+            avatar: { initials: "AD", color: "#0369a1" },
+          },
+          body: "Hello",
+          clientMessageId: "client-key",
+          rootMessageId,
+          createdAt,
+          editedAt: null,
+          deletedAt: null,
+        },
+      },
+    };
+  }
+
+  it("ignores Reply activity for the sidebar", () => {
+    const current = [
+      channelSummary("cnv_g", "general", { lastActivityAt: "2026-12-16T10:00:00.000Z" }),
+    ];
+    const next = applySidebarEvent(current, messageEvent("cnv_g", "2026-12-16T14:00:00.000Z", "msg_root"));
+    expect(next[0]?.lastActivityAt).toBe("2026-12-16T10:00:00.000Z");
+  });
+
+  it("replays events that arrived during a Conversation fetch on top of the fetched list", () => {
+    const fetched = [
+      channelSummary("cnv_g", "general"),
+      dmSummary("cnv_old", "old", "2026-12-16T09:00:00.000Z"),
+    ];
+    const queued: SidebarRealtimeEvent[] = [
+      {
+        type: "conversation.updated",
+        payload: {
+          conversationId: "cnv_new",
+          conversation: dmSummary("cnv_new", "new", "2026-12-16T10:00:00.000Z"),
+          removed: false,
+        },
+      },
+      messageEvent("cnv_new", "2026-12-16T14:00:00.000Z"),
+      messageEvent("cnv_old", "2026-12-16T15:00:00.000Z"),
+      {
+        type: "conversation.updated",
+        payload: { conversationId: "cnv_g", conversation: null, removed: true },
+      },
+    ];
+    const replayed = replaySidebarEvents(fetched, queued);
+    // The fetched #general entry is removed by the queued removal; both DMs are present,
+    // ordered newest-activity-first from the queued Message events.
+    expect(ids(replayed)).toEqual(["cnv_old", "cnv_new"]);
+    expect(replayed[0]?.lastActivityAt).toBe("2026-12-16T15:00:00.000Z");
+    expect(replayed[1]?.lastActivityAt).toBe("2026-12-16T14:00:00.000Z");
+    // Replaying an already-reflected event is idempotent.
+    expect(replaySidebarEvents(replayed, queued)).toEqual(replayed);
   });
 });

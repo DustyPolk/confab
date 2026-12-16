@@ -8,7 +8,12 @@ import { AdminWorkspacePage } from "./AdminWorkspacePage";
 import { ApiRequestError, fetchConversations, signOut } from "./api";
 import { ChannelDirectoryPage } from "./ChannelDirectoryPage";
 import { ChannelPage } from "./ChannelPage";
-import { applyConversationUpdated, applyMessageActivity } from "./conversation-state";
+import {
+  applyMessageActivity,
+  applySidebarEvent,
+  replaySidebarEvents,
+  type SidebarRealtimeEvent,
+} from "./conversation-state";
 import { DirectMessagePage } from "./DirectMessagePage";
 import { NewDirectMessagePage } from "./NewDirectMessagePage";
 import { ProfileDialog } from "./ProfileDialog";
@@ -104,17 +109,30 @@ export function AppShell({
   const conversationRequestSeq = useRef(0);
   const conversationRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const conversationsRef = useRef<ConversationSummary[] | null>(null);
+  const sidebarEventSeq = useRef(0);
+  const sidebarEvents = useRef<Array<{ seq: number; event: SidebarRealtimeEvent }>>([]);
 
   const commitConversations = useCallback((next: ConversationSummary[] | null): void => {
     conversationsRef.current = next;
     setConversations(next);
   }, []);
 
+  const recordSidebarEvent = useCallback((event: SidebarRealtimeEvent): void => {
+    sidebarEventSeq.current += 1;
+    sidebarEvents.current.push({ seq: sidebarEventSeq.current, event });
+    // Bound the replay buffer; it only needs events that can overlap an in-flight fetch.
+    if (sidebarEvents.current.length > 500) {
+      sidebarEvents.current.splice(0, sidebarEvents.current.length - 500);
+    }
+  }, []);
+
   const loadConversations = useCallback(
     async (signal?: AbortSignal): Promise<ConversationSummary[] | null> => {
-      // Latest request wins: an older Conversation fetch resolving after a newer
-      // one (for example an event-triggered refresh) must not overwrite newer state.
+      // Latest request wins between fetches, and events applied while this fetch
+      // was in flight are replayed on top of the server response so neither a
+      // stale response nor a missed live update can overwrite newer sidebar state.
       const requestSeq = ++conversationRequestSeq.current;
+      const eventCursor = sidebarEventSeq.current;
       try {
         const result = await fetchConversations(signal);
         if (signal?.aborted === true) {
@@ -123,7 +141,10 @@ export function AppShell({
         if (requestSeq !== conversationRequestSeq.current) {
           return result.conversations;
         }
-        commitConversations(result.conversations);
+        const queued = sidebarEvents.current
+          .filter((entry) => entry.seq > eventCursor)
+          .map((entry) => entry.event);
+        commitConversations(replaySidebarEvents(result.conversations, queued));
         setConversationsError(null);
         return result.conversations;
       } catch (error) {
@@ -185,9 +206,8 @@ export function AppShell({
           scheduleConversationsRefresh();
           return;
         }
-        // Direct event state is newer than any Conversation fetch still in flight.
-        conversationRequestSeq.current += 1;
-        commitConversations(applyConversationUpdated(current, event.payload));
+        recordSidebarEvent(event);
+        commitConversations(applySidebarEvent(current, event));
         setConversationsError(null);
         return;
       }
@@ -206,12 +226,12 @@ export function AppShell({
           scheduleConversationsRefresh();
           return;
         }
-        conversationRequestSeq.current += 1;
+        recordSidebarEvent(event);
         commitConversations(update.conversations);
         return;
       }
     },
-    [commitConversations, scheduleConversationsRefresh],
+    [commitConversations, recordSidebarEvent, scheduleConversationsRefresh],
   );
 
   const { subscribe: subscribeRealtime } = realtime;

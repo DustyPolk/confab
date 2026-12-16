@@ -10,7 +10,9 @@
  */
 import type { ConversationSummary } from "../shared/api";
 import type {
+  ConversationUpdatedEvent,
   ConversationUpdatedPayload,
+  MessageCreatedEvent,
   MessageCreatedPayload,
 } from "../shared/realtime";
 
@@ -121,4 +123,39 @@ export function applyMessageActivity(
       : conversation,
   );
   return { conversations: sortConversationSummaries(updated), matched: true };
+}
+
+/** Sidebar-affecting realtime events that can be queued across a Conversations fetch. */
+export type SidebarRealtimeEvent = ConversationUpdatedEvent | MessageCreatedEvent;
+
+/** Applies one sidebar-affecting realtime event to the current summaries. */
+export function applySidebarEvent(
+  conversations: readonly ConversationSummary[],
+  event: SidebarRealtimeEvent,
+): ConversationSummary[] {
+  if (event.type === "conversation.updated") {
+    return applyConversationUpdated(conversations, event.payload);
+  }
+  if (event.payload.rootMessageId !== null) {
+    return [...conversations];
+  }
+  return applyMessageActivity(conversations, event.payload).conversations;
+}
+
+/**
+ * Replays events that arrived while a `GET /api/conversations` fetch was in
+ * flight on top of the fetched list. Events are absolute per-User summaries or
+ * last-activity updates, so replaying an event already reflected in the server
+ * response is idempotent; replaying those that committed after the snapshot
+ * keeps the sidebar current without discarding the fetched state.
+ */
+export function replaySidebarEvents(
+  conversations: readonly ConversationSummary[],
+  events: readonly SidebarRealtimeEvent[],
+): ConversationSummary[] {
+  let current = [...conversations];
+  for (const event of events) {
+    current = applySidebarEvent(current, event);
+  }
+  return current;
 }

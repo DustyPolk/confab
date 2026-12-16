@@ -146,14 +146,26 @@ describe("realtime WebSocket authentication and Origin checks", () => {
     });
   });
 
-  it("accepts an authenticated same-origin upgrade and closes cleanly", async () => {
+  it("accepts an authenticated same-origin upgrade, keeps the session rolling, and closes cleanly", async () => {
     await withApp(async (app) => {
       const admin = await setupAdmin(app);
       const socket = await connectWebSocket(app.baseUrl, "/ws", { jar: admin.client.jar });
       expect(socket.messages).toEqual([]);
 
+      // The upgrade authenticates and rolls the session; HTTP stays usable and
+      // re-issues the rolling cookie while the socket is open.
+      const me = await admin.client.get("/api/auth/me");
+      expect(me.status).toBe(200);
+      expect(me.headers.get("set-cookie")).toContain("team_chat_session=");
+      expect(me.headers.get("set-cookie")).toContain("Max-Age=2592000");
+
       await socket.close();
       expect(socket.closeCode).toBe(1000);
+
+      // After a clean close, the same session can authenticate a new connection.
+      const reconnected = await connectWebSocket(app.baseUrl, "/ws", { jar: admin.client.jar });
+      await reconnected.close();
+      expect(reconnected.closeCode).toBe(1000);
     });
   });
 
