@@ -3,7 +3,8 @@
 //   - Vite proxies /api to workerd, whose health check reaches the Workspace DO
 //   - Vite serves the SPA shell with its HMR client
 //   - Worker-first API routing works through the proxy
-//   - WebSocket upgrades for /ws are proxied to workerd
+//   - /ws traffic is proxied to workerd: plain HTTP requires an upgrade,
+//     unauthenticated upgrades are rejected with 401, and foreign Origins with 403
 // HMR and workerd watch are verified by editing source while the stack runs;
 // see README.md.
 //
@@ -77,7 +78,7 @@ async function checkWorkerFirstApi() {
   return "unknown /api route handled by the Worker (JSON 404, not SPA HTML)";
 }
 
-function probeWebSocketUpgrade() {
+function probeWebSocketUpgrade(origin = new URL("/ws", baseUrl).origin) {
   const url = new URL("/ws", baseUrl);
   const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
   return new Promise((resolve, reject) => {
@@ -102,7 +103,7 @@ function probeWebSocketUpgrade() {
           "Upgrade: websocket",
           "Sec-WebSocket-Version: 13",
           "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
-          `Origin: ${url.origin}`,
+          `Origin: ${origin}`,
           "",
           "",
         ].join("\r\n"),
@@ -138,18 +139,39 @@ function probeWebSocketUpgrade() {
   });
 }
 
-async function checkWebSocketProxy() {
-  const result = await probeWebSocketUpgrade();
-  if (result.status === 101) {
-    return "/ws upgrade proxied to workerd (101 Switching Protocols)";
-  }
+function assertJsonError(response, expectedStatus, expectedCode, label) {
   assert(
-    result.status >= 400 && (result.headers ?? "").toLowerCase().includes("content-type: application/json"),
-    `unexpected /ws response: HTTP ${result.status}`,
+    response.status === expectedStatus,
+    `${label} returned HTTP ${response.status} instead of ${expectedStatus}`,
   );
-  const parsed = JSON.parse(result.body);
-  assert(typeof parsed.error?.code === "string", `unexpected /ws body: ${result.body}`);
-  return `/ws upgrade proxied to workerd (HTTP ${result.status} JSON ${parsed.error.code})`;
+  assert(
+    (response.headers ?? "").toLowerCase().includes("content-type: application/json"),
+    `${label} did not return JSON`,
+  );
+  const parsed = JSON.parse(response.body);
+  assert(
+    parsed.error?.code === expectedCode,
+    `${label} returned unexpected error code ${JSON.stringify(parsed.error?.code)}`,
+  );
+  return parsed;
+}
+
+async function checkWebSocketProxy() {
+  // Plain HTTP GET /ws is handled by the Worker through the proxy and asks for an upgrade.
+  const plain = await fetch(`${baseUrl}/ws`, { headers: { accept: "application/json" } });
+  const plainBody = await plain.json();
+  assert(plain.status === 426, `GET /ws through Vite returned ${plain.status}`);
+  assert(plainBody.error?.code === "upgrade_required", `unexpected GET /ws body: ${JSON.stringify(plainBody)}`);
+
+  // An unauthenticated same-origin upgrade reaches workerd and is rejected before upgrade.
+  const unauthenticated = await probeWebSocketUpgrade();
+  assertJsonError(unauthenticated, 401, "unauthenticated", "unauthenticated /ws upgrade through Vite");
+
+  // A cross-origin upgrade is rejected by the app's Origin check through the proxy.
+  const foreign = await probeWebSocketUpgrade("https://evil.example");
+  assertJsonError(foreign, 403, "origin_not_allowed", "cross-origin /ws upgrade through Vite");
+
+  return "/ws proxied to workerd: plain GET 426, unauthenticated upgrade 401, foreign Origin 403 (all JSON)";
 }
 
 const checks = [
