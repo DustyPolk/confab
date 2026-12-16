@@ -1,0 +1,5 @@
+minimumReleaseAgeExclude:
+  - ws@8.23.3
+allowBuilds:
+  esbuild: true
+  workerd: true

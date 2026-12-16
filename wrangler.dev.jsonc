@@ -1,0 +1,15 @@
+// Development workerd configuration. workerd runs with --watch and bundles
+// TypeScript itself through esbuild, while Vite serves the SPA with HMR and
+// proxies /api and /ws here. Keep name, compatibility_date, and exports in
+// sync with wrangler.jsonc: the Worker name is part of stored Durable Object keys.
+{
+  "name": "team-chat",
+  "main": "./src/worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "exports": {
+    "Workspace": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  }
+}

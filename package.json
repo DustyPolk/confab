@@ -1,0 +1,41 @@
+{
+  "name": "team-chat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.29.0",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev:web": "vite",
+    "dev:worker": "workerd serve wrangler.dev.jsonc --watch --experimental --data-dir=.data --env-file=env/development.env --socket-addr=http=127.0.0.1:8787",
+    "dev:check": "node scripts/check-dev-stack.mjs",
+    "typecheck": "tsc -p tsconfig.worker.json && tsc -p tsconfig.web.json && tsc -p tsconfig.json && tsc -p tsconfig.browser.json",
+    "test": "vitest run",
+    "test:unit": "TEAM_CHAT_SKIP_BUILD=1 vitest run test/unit",
+    "test:integration": "vitest run test/integration",
+    "test:e2e": "playwright test",
+    "test:all": "pnpm test && pnpm test:e2e"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261214.1",
+    "@playwright/test": "1.66.0",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@types/ws": "8.18.2",
+    "@vitejs/plugin-react": "6.3.1",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2",
+    "vite": "8.4.4",
+    "vitest": "5.1.2",
+    "workerd": "1.20261214.1",
+    "ws": "8.23.3"
+  }
+}
