@@ -231,8 +231,8 @@ non-Admins with `403 forbidden`.
 - **Member picker and privacy:** the reusable accessible Member picker (`GET /api/members`)
   searches active Members by display name or Handle, shows Avatars and Handles, and never returns
   emails, roles, statuses, or timestamps. It is used on the Members screen to choose who receives a
-  reset link and is available for later Channel, DM, and Mention flows. There is no browsable
-  member directory or rich profile.
+  reset link and in Channel details to add Members, and is available for later DM and Mention
+  flows. There is no browsable member directory or rich profile.
 - **Protection and throttling:** Member updates and reset-link creation require an active Admin
   and an `Origin` exactly matching `APP_URL`, and share a per-Admin throttle
   (`ADMIN_MEMBER_RATE_LIMIT_*`, default 10 attempts per 900 seconds, cleared on success). Workspace
@@ -240,6 +240,52 @@ non-Admins with `403 forbidden`.
   (`ADMIN_WORKSPACE_RATE_LIMIT_*`, default 10 per 900 seconds); every accepted rename counts
   against the window and it is not cleared on success. Rejected origins and validation errors
   consume no attempts; exhausted windows return `429 rate_limited` with `Retry-After`.
+
+### Channels and Channel membership in production
+
+Every active Member can browse public Channels, create public or private Channels, join and leave
+public Channels, and manage membership of Channels they belong to. `#general` is fixed, public,
+automatically shared by every active Member, and cannot be joined, left, or otherwise changed
+through membership actions. Channels have no rename, archive, delete, topic, description, owner, or
+Channel-role controls, and Messages/composer arrive in ticket 08.
+
+- **Directory and creation:** `/channels` is the public Channel directory reached from
+  `Browse channels` in the sidebar. `GET /api/channels` lists public Channels only (including
+  `#general`, first) with per-Member joined state; private Channels never appear. Any active Member
+  can create a Channel there with a unique lowercase slug (1–50 letters, digits, or hyphens;
+  `general` reserved; trimmed and lowercased) and Public or Private visibility. The creator is
+  auto-joined, names and visibility are immutable, and unsupported controls are rejected.
+  Duplicate slugs return `409 slug_taken`; invalid/reserved input returns per-field `422` errors.
+- **Joining and leaving public Channels:** a public Channel the Member has not joined shows a
+  `Join #slug` affordance in the directory and on `/channels/:slug` instead of Members or
+  contents. Joining and leaving are idempotent and take effect immediately; leaving removes access
+  without deleting the User or any future Messages. `#general` join/leave returns
+  `403 general_channel_fixed`.
+- **Channel members:** joined Channel views show a Members section. Any Channel member can add an
+  active Member (deactivated Members are rejected with `409 member_not_active`) and remove a
+  Member, including themselves. Removed Members lose access immediately: their sidebar drops the
+  Channel on reload/next fetch, and their next request for Channel contents or Members receives
+  `403 channel_member_required` for a public Channel or `404 channel_not_found` for a private
+  Channel. `#general` lists active Members read-only with no add or remove controls.
+- **Private Channels and Admin boundaries:** a private Channel is visible only to its members:
+  non-members, including Admins, get `404 channel_not_found` for member, join, leave, and future
+  content endpoints, byte-identical to an unknown Channel id, and never see it in the directory or
+  their sidebar. Admins have no override: an Admin must join a public Channel or be added to a
+  private Channel like any Member, and loses access immediately when removed. Channel member lists
+  never include emails. Deactivated Members disappear from member lists and lose access; their
+  Channel memberships are retained and restored on reactivation.
+- **Sidebar:** the sidebar lists the Member's joined Channels (including `#general` and joined
+  private Channels) from `GET /api/conversations`, updated immediately after create, join, leave,
+  and self-removal actions. The Conversations response already carries `lastActivityAt`,
+  `unreadCount`, and `unreadMentionCount` fields with neutral values until tickets 08/15/17 fill
+  them; DMs join the same response in ticket 09. When another Member removes a user, that user's
+  open page refreshes on reload or its next fetch; live sidebar updates arrive with the ticket 10
+  realtime events.
+- **Routing and protection:** `/channels` and `/channels/:slug` are client-side SPA paths served by
+  workerd's single-page-application fallback; `#general` remains at `/`. Worker-first routing is
+  unchanged. Channel creation, join/leave, and member add/remove require an `Origin` exactly
+  matching `APP_URL`; unauthenticated and deactivated callers receive `401`. Channel endpoints are
+  not throttled in v1 (the spec defines no Channel rate limits).
 
 ### Password resets in production
 
@@ -411,10 +457,14 @@ Safe logging is enforced by construction, not only by convention:
   User/Member IDs; raw reset tokens, token hashes, reset URLs, reset emails, passwords, and session
   cookies never appear in any log stream. The raw reset token is returned only once in the Admin
   creation response body, which is not logged.
+- Channel API requests are logged only as safe request-completion events (method, pathname,
+  status, duration); paths contain only opaque Conversation/User IDs, and Channel creation or
+  member-add bodies (slugs, User IDs) are not logged.
 - Invite and password-reset tokens are carried in the URL **fragment** and sent only in POST bodies,
   never in query strings or paths, so they do not appear in Caddy access-log URIs. SPA paths such as
-  `/invite`, `/reset`, `/admin/invites`, `/admin/members`, and `/admin/workspace` are served by the
-  static-assets fallback without passing the fragment to any server.
+  `/invite`, `/reset`, `/channels`, `/channels/:slug`, `/admin/invites`, `/admin/members`, and
+  `/admin/workspace` are served by the static-assets fallback without passing the fragment to any
+  server.
 - Caddy's log filters delete `request>headers` and `resp_headers` from both access and runtime
   logs, so session cookies, `Authorization`, and future `Set-Cookie` headers are not logged even
   when a request fails upstream.
@@ -518,12 +568,19 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 | A Member cannot sign in | Check `/admin/members`: a Deactivated Membership is blocked with the generic credential error. Reactivate the Member; their next sign-in starts a fresh session. |
 | A reset link shows “Reset link unavailable” | The link is malformed, was already used, was superseded by a newer link for that Member, was revoked by deactivation, or is older than 7 days. Generate a new link from `/admin/members` and deliver it out of band. |
 | A password-reset link is not shown after reload | The raw token and one-time link are returned only by the creation response and are never stored or listed again; generate a new link (which revokes the previous pending one) if the link was lost. |
+| A private Channel is missing from a Member's sidebar or `/channels` | Private Channels are hidden from the public directory and from non-members. A Channel member must add the Member from the Channel's Members section; the added Member sees it in their sidebar on their next load. |
+| “You cannot open this Channel” on `/channels/:slug` | The Channel does not exist, or it is a private Channel the signed-in Member does not belong to (including Admins). Browse public Channels at `/channels`, or ask a Channel member to add them. |
+| “Membership of #general is automatic and cannot be changed.” | `#general` is shared by every active Member and cannot be joined, left, or edited through membership actions; this is expected. |
+| A Channel slug is rejected as already in use | Slugs are globally unique case-insensitively across public and private Channels and are immutable once created. Choose another slug; a private Channel's slug is still reserved even though the Channel is not listed. |
+| A removed Member's sidebar still shows the Channel until reload | Live Conversation updates arrive with ticket 10. Removal already drops access immediately at the API; reloading or navigating fetches fresh Conversations and removes the Channel. |
 
 ## Deferred to later tickets
 
-- Ticket 07+: Channels beyond `#general`; Messages, Threads, DMs, Reactions, Mentions, read state,
-  Attachments, and realtime features. The Member picker and Admin/Workspace foundations are in
-  place for these tickets.
+- Ticket 08+: Channel Messages and the timeline/composer (the Channel view currently shows an
+  intentional empty-message placeholder), Threads, DMs, Reactions, Mentions, read state and unread
+  counts, Attachments, and realtime features. The Conversations response already includes
+  `lastActivityAt`, `unreadCount`, and `unreadMentionCount` fields for these tickets to fill. The
+  Member picker, Channels, and Admin/Workspace foundations are in place for these tickets.
 - Ticket 10: live WebSocket upgrade and event delivery verification through Caddy.
 - Ticket 13: end-to-end 25 MB Attachment upload/download through Caddy (body limit and streaming
   configured here).

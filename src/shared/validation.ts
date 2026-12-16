@@ -2,7 +2,7 @@
  * Pure validation helpers shared by the Worker (server authority) and the web
  * client (inline feedback). Limits come from the product spec.
  */
-import type { MembershipStatus, Role } from "./api";
+import type { ChannelVisibility, MembershipStatus, Role } from "./api";
 
 export const WORKSPACE_NAME_MIN_LENGTH = 1;
 export const WORKSPACE_NAME_MAX_LENGTH = 80;
@@ -11,6 +11,11 @@ export const DISPLAY_NAME_MAX_LENGTH = 80;
 export const HANDLE_MIN_LENGTH = 2;
 export const HANDLE_MAX_LENGTH = 32;
 export const HANDLE_PATTERN = /^[a-z0-9_-]{2,32}$/;
+export const CHANNEL_SLUG_MIN_LENGTH = 1;
+export const CHANNEL_SLUG_MAX_LENGTH = 50;
+export const CHANNEL_SLUG_PATTERN = /^[a-z0-9-]{1,50}$/;
+/** The fixed `#general` Channel slug; no other Channel may use it. */
+export const RESERVED_CHANNEL_SLUG = "general";
 export const PASSWORD_MIN_LENGTH = 12;
 export const PASSWORD_MAX_LENGTH = 256;
 export const EMAIL_MAX_LENGTH = 254;
@@ -486,6 +491,154 @@ export function validateWorkspaceUpdateInput(
     return { ok: false, fields: { name: name.message } };
   }
   return { ok: true, values: { name: name.value } };
+}
+
+/**
+ * Normalizes a Channel slug candidate: surrounding whitespace is trimmed and
+ * the value is lowercased, so uniqueness is case-insensitive.
+ */
+export function normalizeChannelSlug(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+/**
+ * Channel slug: 1-50 lowercase letters, digits, or hyphens after
+ * normalization. `general` is reserved for the fixed default Channel.
+ */
+export function validateChannelSlug(raw: string): ValidationResult<string> {
+  const value = normalizeChannelSlug(raw);
+  if (value.length === 0) {
+    return invalid("Channel name is required.");
+  }
+  if (characterLength(value) > CHANNEL_SLUG_MAX_LENGTH) {
+    return invalid(`Channel name must be ${CHANNEL_SLUG_MAX_LENGTH} characters or fewer.`);
+  }
+  if (!CHANNEL_SLUG_PATTERN.test(value)) {
+    return invalid(
+      `Channel name must be ${CHANNEL_SLUG_MIN_LENGTH}-${CHANNEL_SLUG_MAX_LENGTH} lowercase letters, digits, or hyphens.`,
+    );
+  }
+  if (value === RESERVED_CHANNEL_SLUG) {
+    return invalid("The name 'general' is reserved for the default Channel.");
+  }
+  return { ok: true, value };
+}
+
+export interface ChannelCreateFormValues {
+  slug: string;
+  visibility: ChannelVisibility;
+}
+
+export type ChannelCreateField =
+  | "slug"
+  | "visibility"
+  | "name"
+  | "isGeneral"
+  | "topic"
+  | "description"
+  | "ownerId"
+  | "owner"
+  | "archived";
+
+export type ChannelCreateFieldErrors = Partial<Record<ChannelCreateField, string>>;
+
+export type ChannelCreateValidationResult =
+  | { ok: true; values: ChannelCreateFormValues }
+  | { ok: false; fields: ChannelCreateFieldErrors };
+
+/**
+ * Validates Channel creation: a unique lowercase slug and public/private
+ * visibility only. Channel names and visibility are immutable at creation, and
+ * there is no rename, archive, delete, topic, description, owner, or
+ * Channel-role control, so attempts to supply those fields are rejected
+ * explicitly rather than silently ignored. Error messages never echo submitted
+ * values.
+ */
+export function validateCreateChannelInput(
+  raw: Record<string, unknown> | ChannelCreateFormValues,
+): ChannelCreateValidationResult {
+  const record = raw as Record<string, unknown>;
+  const fields: ChannelCreateFieldErrors = {};
+
+  if (record.name !== undefined) {
+    fields.name = "Channel names are set by the slug at creation and cannot be changed.";
+  }
+  if (record.isGeneral !== undefined) {
+    fields.isGeneral = "The #general Channel is fixed and cannot be created.";
+  }
+  if (record.topic !== undefined) {
+    fields.topic = "Channels have no topic.";
+  }
+  if (record.description !== undefined) {
+    fields.description = "Channels have no description.";
+  }
+  if (record.ownerId !== undefined) {
+    fields.ownerId = "Channels have no owner.";
+  }
+  if (record.owner !== undefined) {
+    fields.owner = "Channels have no owner.";
+  }
+  if (record.archived !== undefined) {
+    fields.archived = "Channels cannot be archived.";
+  }
+
+  const slug = validateChannelSlug(readStringField(record, "slug"));
+  if (!slug.ok) {
+    fields.slug = slug.message;
+  }
+
+  const visibility = record.visibility;
+  if (visibility !== "public" && visibility !== "private") {
+    fields.visibility = "Visibility must be public or private.";
+  }
+
+  if (!slug.ok || Object.keys(fields).length > 0) {
+    return { ok: false, fields };
+  }
+  return {
+    ok: true,
+    values: {
+      slug: slug.value,
+      visibility: visibility as ChannelVisibility,
+    },
+  };
+}
+
+export interface AddChannelMemberFormValues {
+  userId: string;
+}
+
+export type AddChannelMemberField = "userId" | "role";
+
+export type AddChannelMemberFieldErrors = Partial<Record<AddChannelMemberField, string>>;
+
+export type AddChannelMemberValidationResult =
+  | { ok: true; values: AddChannelMemberFormValues }
+  | { ok: false; fields: AddChannelMemberFieldErrors };
+
+/**
+ * Validates adding an active Member to a Channel. Channels have no per-Channel
+ * roles, so a submitted `role` field is rejected explicitly.
+ */
+export function validateAddChannelMemberInput(
+  raw: Record<string, unknown> | AddChannelMemberFormValues,
+): AddChannelMemberValidationResult {
+  const record = raw as Record<string, unknown>;
+  const fields: AddChannelMemberFieldErrors = {};
+
+  if (record.role !== undefined) {
+    fields.role = "Channels have no per-Channel roles.";
+  }
+
+  const userId = readStringField(record, "userId").trim();
+  if (userId.length === 0) {
+    fields.userId = "Choose a Member to add.";
+  }
+
+  if (Object.keys(fields).length > 0 || userId.length === 0) {
+    return { ok: false, fields };
+  }
+  return { ok: true, values: { userId } };
 }
 
 export interface MemberUpdateFormValues {

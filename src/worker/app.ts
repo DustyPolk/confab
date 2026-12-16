@@ -12,6 +12,14 @@ import {
   handleAuthMe,
   handleChangePassword,
 } from "./routes/auth";
+import {
+  handleChannelJoin,
+  handleChannelLeave,
+  handleChannelMemberItem,
+  handleChannelMembers,
+  handleChannels,
+} from "./routes/channels";
+import { handleConversations } from "./routes/conversations";
 import { handleHealth } from "./routes/health";
 import { handleInviteAccept, handleInviteInspect } from "./routes/invites";
 import { handlePasswordResetAccept, handlePasswordResetInspect } from "./routes/password-resets";
@@ -102,6 +110,49 @@ async function handleApi(
 
   if (pathname === "/api/members") {
     return handleMembers(request, env, ctx);
+  }
+
+  if (pathname === "/api/channels") {
+    return handleChannels(request, env, ctx);
+  }
+
+  if (pathname.startsWith("/api/channels/")) {
+    const rest = pathname.slice("/api/channels/".length);
+    const segments = rest.split("/");
+    if (segments.length === 2 && segments[1] === "join") {
+      const channelId = decodePathSegment(segments[0]);
+      if (channelId === null) {
+        return errorResponse(404, "not_found", "Not found");
+      }
+      return handleChannelJoin(request, env, ctx, channelId);
+    }
+    if (segments.length === 2 && segments[1] === "leave") {
+      const channelId = decodePathSegment(segments[0]);
+      if (channelId === null) {
+        return errorResponse(404, "not_found", "Not found");
+      }
+      return handleChannelLeave(request, env, ctx, channelId);
+    }
+    if (segments.length === 2 && segments[1] === "members") {
+      const channelId = decodePathSegment(segments[0]);
+      if (channelId === null) {
+        return errorResponse(404, "not_found", "Not found");
+      }
+      return handleChannelMembers(request, env, ctx, channelId);
+    }
+    if (segments.length === 3 && segments[1] === "members") {
+      const channelId = decodePathSegment(segments[0]);
+      const userId = decodePathSegment(segments[2]);
+      if (channelId === null || userId === null) {
+        return errorResponse(404, "not_found", "Not found");
+      }
+      return handleChannelMemberItem(request, env, ctx, channelId, userId);
+    }
+    return errorResponse(404, "not_found", "Not found");
+  }
+
+  if (pathname === "/api/conversations") {
+    return handleConversations(request, env, ctx);
   }
 
   if (pathname === "/api/admin/members") {

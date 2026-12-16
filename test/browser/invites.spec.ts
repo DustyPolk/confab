@@ -147,8 +147,9 @@ test("accepts an invite link in a second browser context and lands in the authen
       await expect(
         inviteePage.getByRole("navigation", { name: "Channels" }).getByRole("link", { name: "#general" }),
       ).toBeVisible();
-      await expect(inviteePage.getByText(inviteeName)).toBeVisible();
-      await expect(inviteePage.getByText(`@${inviteeHandle}`)).toBeVisible();
+      // #general lists its Members, so identity assertions are scoped to the header.
+      await expect(inviteePage.getByRole("banner").getByText(inviteeName)).toBeVisible();
+      await expect(inviteePage.getByRole("banner").getByText(`@${inviteeHandle}`)).toBeVisible();
       await expect(inviteePage.getByText("Member", { exact: true })).toBeVisible();
       await expect(inviteePage.getByRole("navigation", { name: "Administration" })).toHaveCount(0);
       await expect(inviteePage.locator("body")).not.toContainText(created.token);
@@ -162,7 +163,7 @@ test("accepts an invite link in a second browser context and lands in the authen
       // The session survives a reload in the invitee's own browser context.
       await inviteePage.reload();
       await expect(inviteePage).toHaveURL(`${app.baseUrl}/`);
-      await expect(inviteePage.getByText(inviteeName)).toBeVisible();
+      await expect(inviteePage.getByRole("banner").getByText(inviteeName)).toBeVisible();
 
       // The Admin's list shows the invite consumed by the new Member.
       const list = await setup.client.get("/api/admin/invites");
@@ -323,7 +324,7 @@ test("denies Admin invites to Members and shows generic errors for bad, used, an
     await page.getByLabel("Password").fill(member.password);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).toHaveURL(`${app.baseUrl}/`);
-    await expect(page.getByText("Access Member")).toBeVisible();
+    await expect(page.getByRole("banner").getByText("Access Member")).toBeVisible();
     await expect(page.getByText("Member", { exact: true })).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Administration" })).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Invites" })).toHaveCount(0);

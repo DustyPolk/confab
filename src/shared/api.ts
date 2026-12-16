@@ -41,6 +41,53 @@ export interface ChannelSummary {
   joined: boolean;
 }
 
+/** Response of GET /api/channels: public Channels only, `#general` first. */
+export interface ChannelDirectoryResponse {
+  channels: ChannelSummary[];
+}
+
+/** Response of POST /api/channels: the created Channel with the creator joined. */
+export interface CreateChannelResponse {
+  channel: ChannelSummary;
+}
+
+/** Response of POST /api/channels/:channelId/join. */
+export interface JoinChannelResponse {
+  channel: ChannelSummary;
+}
+
+/** Response of POST /api/channels/:channelId/leave. */
+export interface LeaveChannelResponse {
+  channel: ChannelSummary;
+}
+
+export type ConversationKind = "channel" | "dm";
+
+/**
+ * Sidebar entry for one Conversation the acting Member can access. Channel
+ * entries carry their Channel summary; DM fields arrive in ticket 09. The
+ * last-activity, unread, and mention fields are part of the stable summary
+ * shape and are filled by later tickets (0/null until then).
+ */
+export interface ConversationSummary {
+  /** Conversation ID; equal to the Channel ID for Channel conversations. */
+  id: string;
+  kind: ConversationKind;
+  /** Channel metadata for Channel conversations; null for DMs. */
+  channel: ChannelSummary | null;
+  /** Newest Message timestamp; null while the Conversation has no Messages (ticket 08). */
+  lastActivityAt: string | null;
+  /** Unread root Message count for the acting Member (ticket 15; 0 until then). */
+  unreadCount: number;
+  /** Unread direct-mention count for the acting Member (ticket 17; 0 until then). */
+  unreadMentionCount: number;
+}
+
+/** Response of GET /api/conversations: the acting Member's sidebar summaries. */
+export interface ConversationListResponse {
+  conversations: ConversationSummary[];
+}
+
 export interface Capabilities {
   manageWorkspace: boolean;
   manageInvites: boolean;
@@ -135,6 +182,25 @@ export interface MemberDirectoryEntry {
 /** Response of GET /api/members: active Members only, never emails. */
 export interface MemberDirectoryResponse {
   members: MemberDirectoryEntry[];
+}
+
+/**
+ * Response of GET /api/channels/:channelId/members: the Channel's active
+ * Members, using the same email-free entry shape as the Member picker.
+ */
+export interface ChannelMemberListResponse {
+  members: MemberDirectoryEntry[];
+}
+
+/** Response of POST /api/channels/:channelId/members. */
+export interface AddChannelMemberResponse {
+  member: MemberDirectoryEntry;
+}
+
+/** Response of DELETE /api/channels/:channelId/members/:userId. */
+export interface RemoveChannelMemberResponse {
+  /** True when a membership row was removed; false when the Member was already absent. */
+  removed: boolean;
 }
 
 /**

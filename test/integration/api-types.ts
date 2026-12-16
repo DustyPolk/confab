@@ -33,6 +33,30 @@ export interface SessionGeneralChannel {
   joined: boolean;
 }
 
+export interface ChannelSummaryBody {
+  id: string;
+  slug: string;
+  visibility: "public" | "private";
+  isGeneral: boolean;
+  joined: boolean;
+}
+
+export interface ChannelDirectoryBody {
+  channels: ChannelSummaryBody[];
+}
+
+export interface CreateChannelBody {
+  channel: ChannelSummaryBody;
+}
+
+export interface JoinChannelBody {
+  channel: ChannelSummaryBody;
+}
+
+export interface LeaveChannelBody {
+  channel: ChannelSummaryBody;
+}
+
 export interface SessionCapabilities {
   manageWorkspace: boolean;
   manageInvites: boolean;
@@ -124,6 +148,31 @@ export interface MemberDirectoryEntryBody {
 
 export interface MemberDirectoryBody {
   members: MemberDirectoryEntryBody[];
+}
+
+export interface ChannelMemberListBody {
+  members: MemberDirectoryEntryBody[];
+}
+
+export interface AddChannelMemberBody {
+  member: MemberDirectoryEntryBody;
+}
+
+export interface RemoveChannelMemberBody {
+  removed: boolean;
+}
+
+export interface ConversationSummaryBody {
+  id: string;
+  kind: "channel" | "dm";
+  channel: ChannelSummaryBody | null;
+  lastActivityAt: string | null;
+  unreadCount: number;
+  unreadMentionCount: number;
+}
+
+export interface ConversationListBody {
+  conversations: ConversationSummaryBody[];
 }
 
 export interface PasswordResetSummaryBody {

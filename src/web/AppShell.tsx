@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { AuthSessionResponse } from "../shared/api";
+import type { AuthSessionResponse, ChannelSummary, ConversationSummary } from "../shared/api";
 import { AdminInvitesPage } from "./AdminInvitesPage";
 import { AdminMembersPage } from "./AdminMembersPage";
 import { AdminWorkspacePage } from "./AdminWorkspacePage";
-import { ApiRequestError, signOut } from "./api";
+import { ApiRequestError, fetchConversations, signOut } from "./api";
+import { ChannelDirectoryPage } from "./ChannelDirectoryPage";
+import { ChannelPage } from "./ChannelPage";
 import { ProfileDialog } from "./ProfileDialog";
 import {
   ADMIN_INVITES_PATH,
   ADMIN_MEMBERS_PATH,
   ADMIN_WORKSPACE_PATH,
+  CHANNEL_DIRECTORY_PATH,
   HOME_PATH,
+  channelPath,
+  parseChannelPath,
 } from "./router";
 
 interface AppShellProps {
@@ -31,11 +36,12 @@ interface AdminNavLink {
 
 /**
  * Authenticated application shell: Workspace header, signed-in identity with
- * derived Avatar, and the sidebar containing the fixed #general Channel plus
- * (for Admins only) the Administration links to Members, Invites, and
- * Workspace settings. Each Admin route is capability-gated here and in App.tsx;
- * the API remains the authority. Conversation and messaging surfaces arrive in
- * later tickets.
+ * derived Avatar, and the sidebar containing the Member's joined Channels
+ * (from `GET /api/conversations`, `#general` first), a link to the public
+ * Channel directory, and (for Admins only) the Administration links to
+ * Members, Invites, and Workspace settings. Each Admin route is capability-gated
+ * here and in App.tsx; the API remains the authority. The Channel timeline and
+ * composer arrive in ticket 08.
  */
 export function AppShell({
   session,
@@ -50,11 +56,59 @@ export function AppShell({
   const isInvitesView = pathname === ADMIN_INVITES_PATH && session.capabilities.manageInvites;
   const isWorkspaceView =
     pathname === ADMIN_WORKSPACE_PATH && session.capabilities.manageWorkspace;
-  const isHomeView = !isMembersView && !isInvitesView && !isWorkspaceView;
+  const isAdminView = isMembersView || isInvitesView || isWorkspaceView;
+  const channelSlug = pathname === HOME_PATH ? generalChannel.slug : parseChannelPath(pathname);
+  const isDirectoryView = pathname === CHANNEL_DIRECTORY_PATH;
+  const activeChannelSlug = isAdminView ? null : channelSlug;
+
+  const [conversations, setConversations] = useState<ConversationSummary[] | null>(null);
+  const [conversationsError, setConversationsError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
   const profileButtonRef = useRef<HTMLButtonElement>(null);
+
+  const loadConversations = useCallback(
+    async (signal?: AbortSignal): Promise<ConversationSummary[] | null> => {
+      try {
+        const result = await fetchConversations(signal);
+        if (signal?.aborted === true) {
+          return null;
+        }
+        setConversations(result.conversations);
+        setConversationsError(null);
+        return result.conversations;
+      } catch (error) {
+        if (signal?.aborted === true) {
+          return null;
+        }
+        if (error instanceof ApiRequestError) {
+          if (error.status === 401) {
+            onSignedOut();
+            return null;
+          }
+          setConversationsError(error.message);
+          return null;
+        }
+        setConversationsError("Could not load Channels. Please try again.");
+        return null;
+      }
+    },
+    [onSignedOut],
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadConversations(controller.signal);
+    return () => {
+      controller.abort();
+    };
+  }, [loadConversations]);
+
+  const refreshConversations = useCallback(
+    (): Promise<ConversationSummary[] | null> => loadConversations(),
+    [loadConversations],
+  );
 
   useEffect(() => {
     let title = `${workspace.name} · Team Chat`;
@@ -64,9 +118,21 @@ export function AppShell({
       title = `Invitations · ${workspace.name} · Team Chat`;
     } else if (isWorkspaceView) {
       title = `Workspace · ${workspace.name} · Team Chat`;
+    } else if (isDirectoryView) {
+      title = `Channels · ${workspace.name} · Team Chat`;
+    } else if (channelSlug !== null && pathname !== HOME_PATH) {
+      title = `#${channelSlug} · ${workspace.name} · Team Chat`;
     }
     document.title = title;
-  }, [workspace.name, isMembersView, isInvitesView, isWorkspaceView]);
+  }, [
+    workspace.name,
+    isMembersView,
+    isInvitesView,
+    isWorkspaceView,
+    isDirectoryView,
+    channelSlug,
+    pathname,
+  ]);
 
   async function handleSignOut(): Promise<void> {
     if (signingOut) {
@@ -106,6 +172,19 @@ export function AppShell({
   if (session.capabilities.manageWorkspace) {
     adminLinks.push({ path: ADMIN_WORKSPACE_PATH, label: "Workspace", current: isWorkspaceView });
   }
+
+  // Show #general immediately from the session while joined Channels load, then
+  // replace the list with the authoritative Conversation summaries.
+  const joinedChannels: ChannelSummary[] =
+    conversations !== null
+      ? conversations.flatMap((conversation) =>
+          conversation.kind === "channel" && conversation.channel !== null
+            ? [conversation.channel]
+            : [],
+        )
+      : generalChannel.joined
+        ? [generalChannel]
+        : [];
 
   function handleNavClick(event: React.MouseEvent<HTMLAnchorElement>, path: string): void {
     if (
@@ -187,17 +266,51 @@ export function AppShell({
           <nav className="sidebar-section" aria-label="Channels">
             <h2 className="sidebar-heading">Channels</h2>
             <ul className="channel-list">
-              <li>
-                <a
-                  className="channel-link"
-                  href={HOME_PATH}
-                  aria-current={isHomeView ? "page" : undefined}
-                  onClick={(event) => handleNavClick(event, HOME_PATH)}
-                >
-                  #{generalChannel.slug}
-                </a>
-              </li>
+              {joinedChannels.map((channel) => {
+                const href = channel.isGeneral ? HOME_PATH : channelPath(channel.slug);
+                const current = activeChannelSlug === channel.slug;
+                return (
+                  <li key={channel.id}>
+                    <a
+                      className="channel-link"
+                      href={href}
+                      aria-current={current ? "page" : undefined}
+                      onClick={(event) => handleNavClick(event, href)}
+                    >
+                      #{channel.slug}
+                    </a>
+                  </li>
+                );
+              })}
             </ul>
+            {conversationsError !== null ? (
+              <div className="sidebar-error">
+                <p className="sidebar-error-text" role="alert">
+                  {conversationsError}
+                </p>
+                <button
+                  className="button button--ghost"
+                  type="button"
+                  onClick={() => {
+                    void refreshConversations();
+                  }}
+                >
+                  Retry
+                </button>
+              </div>
+            ) : conversations === null ? (
+              <p className="sidebar-loading muted" role="status">
+                Loading Channels…
+              </p>
+            ) : null}
+            <a
+              className="sidebar-browse-link"
+              href={CHANNEL_DIRECTORY_PATH}
+              aria-current={isDirectoryView ? "page" : undefined}
+              onClick={(event) => handleNavClick(event, CHANNEL_DIRECTORY_PATH)}
+            >
+              Browse channels
+            </a>
           </nav>
           {adminLinks.length > 0 ? (
             <nav className="sidebar-section" aria-label="Administration">
@@ -236,21 +349,24 @@ export function AppShell({
               onSessionChange={onSessionChange}
               onSignedOut={onSignedOut}
             />
+          ) : isDirectoryView ? (
+            <ChannelDirectoryPage
+              session={session}
+              onRefreshConversations={refreshConversations}
+              onNavigate={onNavigate}
+              onSignedOut={onSignedOut}
+            />
           ) : (
-            <>
-              <div className="conversation-header">
-                <h2>#{generalChannel.slug}</h2>
-                <p className="conversation-subtitle">
-                  The shared Channel for everyone in {workspace.name}.
-                </p>
-              </div>
-              <div className="conversation-empty">
-                <p className="empty-title">No messages yet</p>
-                <p className="muted">
-                  Messages posted in #{generalChannel.slug} will appear here.
-                </p>
-              </div>
-            </>
+            <ChannelPage
+              key={channelSlug ?? generalChannel.slug}
+              session={session}
+              slug={channelSlug ?? generalChannel.slug}
+              conversations={conversations}
+              conversationsError={conversationsError}
+              onRefreshConversations={refreshConversations}
+              onNavigate={onNavigate}
+              onSignedOut={onSignedOut}
+            />
           )}
         </main>
       </div>

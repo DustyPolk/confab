@@ -131,8 +131,9 @@ test("signs in with email and password, keeps the session across reload, and sig
     await expect(page).toHaveURL(`${app.baseUrl}/`);
     await expect(page.getByRole("heading", { level: 1, name: workspaceName })).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Channels" }).getByRole("link", { name: "#general" })).toBeVisible();
-    await expect(page.getByText(displayName)).toBeVisible();
-    await expect(page.getByText(`@${handle}`)).toBeVisible();
+    // #general lists its Members, so identity assertions are scoped to the header.
+    await expect(page.getByRole("banner").getByText(displayName)).toBeVisible();
+    await expect(page.getByRole("banner").getByText(`@${handle}`)).toBeVisible();
     await expect(page.getByTestId("avatar-initials")).toHaveText("SU");
 
     // The session lives in the HttpOnly/SameSite cookie and survives a reload.
@@ -145,7 +146,7 @@ test("signs in with email and password, keeps the session across reload, and sig
 
     await page.reload();
     await expect(page).toHaveURL(`${app.baseUrl}/`);
-    await expect(page.getByText(displayName)).toBeVisible();
+    await expect(page.getByRole("banner").getByText(displayName)).toBeVisible();
 
     // Already signed-in visitors to /signin are sent to the application.
     await page.goto(`${app.baseUrl}/signin`);
@@ -200,7 +201,7 @@ test("edits display name and password from the profile surface and signs in with
     await page.getByLabel("Password").fill(oldPassword);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).toHaveURL(`${app.baseUrl}/`);
-    await expect(page.getByText(initialName)).toBeVisible();
+    await expect(page.getByRole("banner").getByText(initialName)).toBeVisible();
 
     // Open the profile surface from the shell header.
     await page.getByRole("button", { name: /open profile/i }).click();
@@ -224,14 +225,14 @@ test("edits display name and password from the profile surface and signs in with
     await displayNameInput.fill("x".repeat(81));
     await dialog.getByRole("button", { name: "Save display name" }).click();
     await expect(dialog.getByText(/80 characters or fewer/i)).toBeVisible();
-    await expect(page.getByText(initialName)).toBeVisible();
+    await expect(page.getByRole("banner").getByText(initialName)).toBeVisible();
     await expect(dialog.getByRole("textbox", { name: "Display name" })).toHaveValue("x".repeat(81));
 
     // A valid display name updates the shell immediately (and the derived Avatar).
     await displayNameInput.fill(updatedName);
     await dialog.getByRole("button", { name: "Save display name" }).click();
     await expect(dialog.getByText("Display name updated.")).toBeVisible();
-    await expect(page.getByText(updatedName)).toBeVisible();
+    await expect(page.getByRole("banner").getByText(updatedName)).toBeVisible();
     await expect(page.getByTestId("avatar-initials")).toHaveText("AB");
     await expect(dialog.getByText(`@${handle}`)).toBeVisible();
     await expect(dialog.getByText(email)).toBeVisible();
@@ -260,7 +261,7 @@ test("edits display name and password from the profile surface and signs in with
     await expect(dialog).toHaveCount(0);
     await page.reload();
     await expect(page).toHaveURL(`${app.baseUrl}/`);
-    await expect(page.getByText(updatedName)).toBeVisible();
+    await expect(page.getByRole("banner").getByText(updatedName)).toBeVisible();
     await expect(page.getByTestId("avatar-initials")).toHaveText("AB");
 
     // Sign out; the old password fails and the new password signs in.
@@ -274,8 +275,8 @@ test("edits display name and password from the profile surface and signs in with
     await page.getByLabel("Password").fill(newPassword);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).toHaveURL(`${app.baseUrl}/`);
-    await expect(page.getByText(updatedName)).toBeVisible();
-    await expect(page.getByText(`@${handle}`)).toBeVisible();
+    await expect(page.getByRole("banner").getByText(updatedName)).toBeVisible();
+    await expect(page.getByRole("banner").getByText(`@${handle}`)).toBeVisible();
 
     expect(monitor.externalRequests, "SPA must make no third-party requests").toEqual([]);
     expect(monitor.failedRequests, "no requests should fail during profile editing").toEqual([]);
@@ -315,7 +316,7 @@ test("renders sign-in and the profile surface without horizontal overflow at mob
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).toHaveURL(`${app.baseUrl}/`);
     await expect(page.getByRole("heading", { level: 1, name: workspaceName })).toBeVisible();
-    await expect(page.getByText("Mobile Person")).toBeVisible();
+    await expect(page.getByRole("banner").getByText("Mobile Person")).toBeVisible();
     expect(await horizontalOverflow()).toBeLessThanOrEqual(0);
 
     await page.getByRole("button", { name: /open profile/i }).click();

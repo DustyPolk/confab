@@ -1,0 +1,493 @@
+/**
+ * Channels and Channel membership against the Workspace DO database.
+ *
+ * A Channel is a Conversation with an immutable lowercase slug, immutable
+ * visibility, and a fixed `#general` marker; Channels are never renamed,
+ * archived, or deleted. Channel membership is the access boundary for Channel
+ * content, and `#general` membership is automatic for every active Member.
+ * Admins have no special Channel-membership authority: every active Member is
+ * treated the same here, and callers must run these functions inside a DO
+ * transaction.
+ */
+import { deriveAvatar } from "../../shared/avatar";
+import type {
+  ChannelSummary,
+  ChannelVisibility,
+  MemberDirectoryEntry,
+} from "../../shared/api";
+import { isActiveMember } from "./auth";
+
+type ChannelRow = {
+  id: string;
+  slug: string;
+  visibility: string;
+  is_general: number;
+  joined: number;
+};
+
+/**
+ * Public Channels in display order (`#general` first, then slugs A-Z), with
+ * joined status derived for the acting Member. Private Channels are never
+ * selected.
+ */
+const PUBLIC_CHANNEL_SELECT = `SELECT
+    c.conversation_id AS id,
+    c.slug,
+    c.visibility,
+    c.is_general,
+    EXISTS (
+      SELECT 1
+        FROM channel_members cm
+       WHERE cm.conversation_id = c.conversation_id
+         AND cm.user_id = ?
+    ) AS joined
+  FROM channels c
+ WHERE c.visibility = 'public'
+ ORDER BY c.is_general DESC, c.slug ASC`;
+
+/**
+ * Channels the given User belongs to, in sidebar order (`#general` first, then
+ * slugs A-Z), including private Channels they are a member of.
+ */
+const JOINED_CHANNEL_SELECT = `SELECT
+    c.conversation_id AS id,
+    c.slug,
+    c.visibility,
+    c.is_general,
+    1 AS joined
+  FROM channel_members cm
+  JOIN channels c ON c.conversation_id = cm.conversation_id
+ WHERE cm.user_id = ?
+ ORDER BY c.is_general DESC, c.slug ASC`;
+
+function toChannelSummary(row: ChannelRow): ChannelSummary {
+  return channelSummaryFromRow(row, Number(row.joined) === 1);
+}
+
+type ChannelLookupRow = {
+  id: string;
+  slug: string;
+  visibility: string;
+  is_general: number;
+};
+
+const CHANNEL_LOOKUP_SELECT = `SELECT
+    conversation_id AS id,
+    slug,
+    visibility,
+    is_general
+  FROM channels
+ WHERE conversation_id = ?`;
+
+function channelSummaryFromRow(
+  row: Pick<ChannelLookupRow, "id" | "slug" | "visibility" | "is_general">,
+  joined: boolean,
+): ChannelSummary {
+  return {
+    id: row.id,
+    slug: row.slug,
+    visibility: row.visibility === "private" ? "private" : "public",
+    isGeneral: Number(row.is_general) === 1,
+    joined,
+  };
+}
+
+function readChannelRow(sql: SqlStorage, channelId: string): ChannelLookupRow | undefined {
+  return sql.exec<ChannelLookupRow>(CHANNEL_LOOKUP_SELECT, channelId).toArray()[0];
+}
+
+function isChannelMember(sql: SqlStorage, channelId: string, userId: string): boolean {
+  const rows = sql
+    .exec<{ present: number }>(
+      "SELECT 1 AS present FROM channel_members WHERE conversation_id = ? AND user_id = ?",
+      channelId,
+      userId,
+    )
+    .toArray();
+  return rows.length > 0;
+}
+
+type MemberRow = {
+  id: string;
+  handle: string;
+  display_name: string;
+};
+
+function toMemberEntry(row: MemberRow): MemberDirectoryEntry {
+  return {
+    id: row.id,
+    handle: row.handle,
+    displayName: row.display_name,
+    avatar: deriveAvatar(row.handle, row.display_name),
+  };
+}
+
+/** Active Members of one Channel, email-free and sorted like the picker directory. */
+function listActiveChannelMemberEntries(
+  sql: SqlStorage,
+  channelId: string,
+): MemberDirectoryEntry[] {
+  return sql
+    .exec<MemberRow>(
+      `SELECT u.id, u.handle, u.display_name
+         FROM channel_members cm
+         JOIN users u ON u.id = cm.user_id
+         JOIN memberships m ON m.user_id = u.id
+        WHERE cm.conversation_id = ? AND m.status = 'active'
+        ORDER BY u.display_name COLLATE NOCASE ASC, u.handle ASC`,
+      channelId,
+    )
+    .toArray()
+    .map(toMemberEntry);
+}
+
+export interface ListPublicChannelsInput {
+  actingUserId: string;
+}
+
+export type ListPublicChannelsResult =
+  | { status: "ok"; channels: ChannelSummary[] }
+  | { status: "forbidden" };
+
+/**
+ * Lists the public Channel directory for an active Member: every public
+ * Channel including `#general`, with joined status. Private Channels never
+ * appear, even for Members who belong to them; joined private Channels surface
+ * only through `/api/conversations`.
+ */
+export function listPublicChannels(
+  sql: SqlStorage,
+  input: ListPublicChannelsInput,
+): ListPublicChannelsResult {
+  if (!isActiveMember(sql, input.actingUserId)) {
+    return { status: "forbidden" };
+  }
+  const rows = sql.exec<ChannelRow>(PUBLIC_CHANNEL_SELECT, input.actingUserId).toArray();
+  return { status: "ok", channels: rows.map(toChannelSummary) };
+}
+
+/** Lists every Channel the given User belongs to, including private Channels. */
+export function listJoinedChannels(sql: SqlStorage, userId: string): ChannelSummary[] {
+  return sql
+    .exec<ChannelRow>(JOINED_CHANNEL_SELECT, userId)
+    .toArray()
+    .map(toChannelSummary);
+}
+
+export interface CreateChannelInput {
+  actingUserId: string;
+  /** Conversation ID for the new Channel; a Channel's ID is its Conversation ID. */
+  channelId: string;
+  /** Validated lowercase slug. */
+  slug: string;
+  visibility: ChannelVisibility;
+}
+
+export type CreateChannelResult =
+  | { status: "created"; channel: ChannelSummary }
+  | { status: "forbidden" }
+  | { status: "slug_taken" };
+
+/**
+ * Atomically creates a public or private Channel (Conversation + Channel +
+ * creator membership) for an active Member. Slugs are globally unique,
+ * case-insensitively (the caller normalizes and the database stores
+ * lowercase); `#general` and malformed slugs are refused before this call.
+ * The creator is auto-joined to the new Channel.
+ */
+export function createChannel(
+  sql: SqlStorage,
+  input: CreateChannelInput,
+  nowMs: number = Date.now(),
+): CreateChannelResult {
+  if (!isActiveMember(sql, input.actingUserId)) {
+    return { status: "forbidden" };
+  }
+  const existing = sql
+    .exec<{ present: number }>("SELECT 1 AS present FROM channels WHERE slug = ?", input.slug)
+    .toArray();
+  if (existing.length > 0) {
+    return { status: "slug_taken" };
+  }
+
+  const now = new Date(nowMs).toISOString();
+  sql.exec(
+    "INSERT INTO conversations (id, kind, last_sequence, created_at) VALUES (?, 'channel', 0, ?)",
+    input.channelId,
+    now,
+  );
+  sql.exec(
+    `INSERT INTO channels (conversation_id, slug, visibility, is_general, created_at)
+     VALUES (?, ?, ?, 0, ?)`,
+    input.channelId,
+    input.slug,
+    input.visibility,
+    now,
+  );
+  sql.exec(
+    "INSERT INTO channel_members (conversation_id, user_id, joined_at) VALUES (?, ?, ?)",
+    input.channelId,
+    input.actingUserId,
+    now,
+  );
+
+  return {
+    status: "created",
+    channel: {
+      id: input.channelId,
+      slug: input.slug,
+      visibility: input.visibility,
+      isGeneral: false,
+      joined: true,
+    },
+  };
+}
+
+export interface JoinChannelInput {
+  actingUserId: string;
+  channelId: string;
+}
+
+export type JoinChannelResult =
+  | { status: "joined"; channel: ChannelSummary }
+  | { status: "forbidden" }
+  | { status: "not_found" }
+  | { status: "general_fixed" };
+
+/**
+ * Joins a public Channel as an active Member. Idempotent: joining a Channel
+ * the Member already belongs to returns its current summary. `#general` is
+ * refused because membership is automatic, and private Channels cannot be
+ * self-joined: existing members get an idempotent success, while everyone else
+ * receives the same not-found outcome as an unknown Channel so private
+ * Channels are never revealed.
+ */
+export function joinChannel(
+  sql: SqlStorage,
+  input: JoinChannelInput,
+  nowMs: number = Date.now(),
+): JoinChannelResult {
+  if (!isActiveMember(sql, input.actingUserId)) {
+    return { status: "forbidden" };
+  }
+  const row = readChannelRow(sql, input.channelId);
+  if (row === undefined) {
+    return { status: "not_found" };
+  }
+  if (Number(row.is_general) === 1) {
+    return { status: "general_fixed" };
+  }
+  const alreadyMember = isChannelMember(sql, input.channelId, input.actingUserId);
+  if (row.visibility === "private" && !alreadyMember) {
+    return { status: "not_found" };
+  }
+  if (!alreadyMember) {
+    sql.exec(
+      "INSERT INTO channel_members (conversation_id, user_id, joined_at) VALUES (?, ?, ?)",
+      input.channelId,
+      input.actingUserId,
+      new Date(nowMs).toISOString(),
+    );
+  }
+  return { status: "joined", channel: channelSummaryFromRow(row, true) };
+}
+
+export interface LeaveChannelInput {
+  actingUserId: string;
+  channelId: string;
+}
+
+export type LeaveChannelResult =
+  | { status: "left"; channel: ChannelSummary }
+  | { status: "forbidden" }
+  | { status: "not_found" }
+  | { status: "general_fixed" };
+
+/**
+ * Leaves a Channel as an active Member and drops access immediately. `#general`
+ * cannot be left. Leaving is idempotent for public Channels: a Member who no
+ * longer belongs (or never joined) receives the Channel summary with
+ * `joined: false` and no change is written. Non-members of a private Channel
+ * receive the same not-found outcome as an unknown Channel.
+ */
+export function leaveChannel(sql: SqlStorage, input: LeaveChannelInput): LeaveChannelResult {
+  if (!isActiveMember(sql, input.actingUserId)) {
+    return { status: "forbidden" };
+  }
+  const row = readChannelRow(sql, input.channelId);
+  if (row === undefined) {
+    return { status: "not_found" };
+  }
+  if (Number(row.is_general) === 1) {
+    return { status: "general_fixed" };
+  }
+  const alreadyMember = isChannelMember(sql, input.channelId, input.actingUserId);
+  if (row.visibility === "private" && !alreadyMember) {
+    return { status: "not_found" };
+  }
+  if (alreadyMember) {
+    sql.exec(
+      "DELETE FROM channel_members WHERE conversation_id = ? AND user_id = ?",
+      input.channelId,
+      input.actingUserId,
+    );
+  }
+  return { status: "left", channel: channelSummaryFromRow(row, false) };
+}
+
+export interface ListChannelMembersInput {
+  actingUserId: string;
+  channelId: string;
+}
+
+export type ListChannelMembersResult =
+  | { status: "ok"; members: MemberDirectoryEntry[] }
+  | { status: "forbidden" }
+  | { status: "not_found" }
+  | { status: "member_required" };
+
+/**
+ * Lists the active Members of a Channel. Only Channel members may read the
+ * list. Non-members of a public Channel get `member_required`; non-members of
+ * a private Channel get the same `not_found` outcome as an unknown Channel.
+ * Emails are never selected, so they cannot leak through this surface.
+ */
+export function listChannelMembers(
+  sql: SqlStorage,
+  input: ListChannelMembersInput,
+): ListChannelMembersResult {
+  if (!isActiveMember(sql, input.actingUserId)) {
+    return { status: "forbidden" };
+  }
+  const row = readChannelRow(sql, input.channelId);
+  if (row === undefined) {
+    return { status: "not_found" };
+  }
+  if (!isChannelMember(sql, input.channelId, input.actingUserId)) {
+    return row.visibility === "private" ? { status: "not_found" } : { status: "member_required" };
+  }
+  return { status: "ok", members: listActiveChannelMemberEntries(sql, input.channelId) };
+}
+
+export interface AddChannelMemberInput {
+  actingUserId: string;
+  channelId: string;
+  targetUserId: string;
+}
+
+export type AddChannelMemberResult =
+  | { status: "added"; member: MemberDirectoryEntry }
+  | { status: "forbidden" }
+  | { status: "not_found" }
+  | { status: "member_required" }
+  | { status: "general_fixed" }
+  | { status: "member_not_found" }
+  | { status: "member_not_active" };
+
+/**
+ * Adds an active Member to a Channel. Any Channel member may add any active
+ * Member (including an Admin, who receives no special authority). Adding is
+ * idempotent, `#general` membership changes are refused, and non-members of a
+ * private Channel receive `not_found` rather than any membership detail.
+ */
+export function addChannelMember(
+  sql: SqlStorage,
+  input: AddChannelMemberInput,
+  nowMs: number = Date.now(),
+): AddChannelMemberResult {
+  if (!isActiveMember(sql, input.actingUserId)) {
+    return { status: "forbidden" };
+  }
+  const row = readChannelRow(sql, input.channelId);
+  if (row === undefined) {
+    return { status: "not_found" };
+  }
+  if (Number(row.is_general) === 1) {
+    return { status: "general_fixed" };
+  }
+  if (!isChannelMember(sql, input.channelId, input.actingUserId)) {
+    return row.visibility === "private" ? { status: "not_found" } : { status: "member_required" };
+  }
+
+  const target = sql
+    .exec<MemberRow & { status: string }>(
+      `SELECT u.id, u.handle, u.display_name, m.status
+         FROM users u
+         JOIN memberships m ON m.user_id = u.id
+        WHERE u.id = ?`,
+      input.targetUserId,
+    )
+    .toArray()[0];
+  if (target === undefined) {
+    return { status: "member_not_found" };
+  }
+  if (target.status !== "active") {
+    return { status: "member_not_active" };
+  }
+
+  sql.exec(
+    `INSERT OR IGNORE INTO channel_members (conversation_id, user_id, joined_at)
+     VALUES (?, ?, ?)`,
+    input.channelId,
+    input.targetUserId,
+    new Date(nowMs).toISOString(),
+  );
+  return { status: "added", member: toMemberEntry(target) };
+}
+
+export interface RemoveChannelMemberInput {
+  actingUserId: string;
+  channelId: string;
+  targetUserId: string;
+}
+
+export type RemoveChannelMemberResult =
+  | { status: "removed"; removed: boolean }
+  | { status: "forbidden" }
+  | { status: "not_found" }
+  | { status: "member_required" }
+  | { status: "general_fixed" }
+  | { status: "member_not_found" };
+
+/**
+ * Removes a Member (including the acting Member themselves) from a Channel.
+ * Any Channel member may remove any Member; `#general` membership changes are
+ * refused; removal drops access immediately and never deletes the User. The
+ * operation is idempotent: removing an existing User who is not a Channel
+ * member reports `removed: false` without writing. Users are never hard
+ * deleted, so an unknown target User is `member_not_found`.
+ */
+export function removeChannelMember(
+  sql: SqlStorage,
+  input: RemoveChannelMemberInput,
+): RemoveChannelMemberResult {
+  if (!isActiveMember(sql, input.actingUserId)) {
+    return { status: "forbidden" };
+  }
+  const row = readChannelRow(sql, input.channelId);
+  if (row === undefined) {
+    return { status: "not_found" };
+  }
+  if (Number(row.is_general) === 1) {
+    return { status: "general_fixed" };
+  }
+  if (!isChannelMember(sql, input.channelId, input.actingUserId)) {
+    return row.visibility === "private" ? { status: "not_found" } : { status: "member_required" };
+  }
+
+  const target = sql
+    .exec<{ id: string }>("SELECT id FROM users WHERE id = ?", input.targetUserId)
+    .toArray()[0];
+  if (target === undefined) {
+    return { status: "member_not_found" };
+  }
+  const wasMember = isChannelMember(sql, input.channelId, input.targetUserId);
+  if (wasMember) {
+    sql.exec(
+      "DELETE FROM channel_members WHERE conversation_id = ? AND user_id = ?",
+      input.channelId,
+      input.targetUserId,
+    );
+  }
+  return { status: "removed", removed: wasMember };
+}

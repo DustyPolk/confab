@@ -60,6 +60,18 @@ export function isActiveAdmin(sql: SqlStorage, userId: string): boolean {
   return row !== undefined && row.role === "admin" && row.status === "active";
 }
 
+/**
+ * Whether a User currently holds an active Membership of either role. Channel
+ * reads and mutations re-check this inside the Workspace DO so access depends
+ * on the current Membership status, never on a cached session.
+ */
+export function isActiveMember(sql: SqlStorage, userId: string): boolean {
+  const rows = sql
+    .exec<{ status: string }>("SELECT status FROM memberships WHERE user_id = ?", userId)
+    .toArray();
+  return rows[0]?.status === "active";
+}
+
 type IdentityRow = {
   user_id: string;
   email: string;

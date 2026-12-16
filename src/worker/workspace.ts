@@ -55,6 +55,34 @@ import {
   type RevokeInviteResult,
 } from "./domain/invites";
 import {
+  addChannelMember as addChannelMemberInTransaction,
+  createChannel as createChannelInTransaction,
+  joinChannel as joinChannelInTransaction,
+  leaveChannel as leaveChannelInTransaction,
+  listChannelMembers as listChannelMembersInTransaction,
+  listPublicChannels as listPublicChannelsInTransaction,
+  removeChannelMember as removeChannelMemberInTransaction,
+  type AddChannelMemberInput,
+  type AddChannelMemberResult,
+  type CreateChannelInput,
+  type CreateChannelResult,
+  type JoinChannelInput,
+  type JoinChannelResult,
+  type LeaveChannelInput,
+  type LeaveChannelResult,
+  type ListChannelMembersInput,
+  type ListChannelMembersResult,
+  type ListPublicChannelsInput,
+  type ListPublicChannelsResult,
+  type RemoveChannelMemberInput,
+  type RemoveChannelMemberResult,
+} from "./domain/channels";
+import {
+  listConversations as listConversationsInTransaction,
+  type ListConversationsInput,
+  type ListConversationsResult,
+} from "./domain/conversations";
+import {
   listAdminMembers as listAdminMembersInTransaction,
   listDirectoryMembers as listDirectoryMembersInTransaction,
   updateMember as updateMemberInTransaction,
@@ -362,6 +390,62 @@ export class Workspace extends DurableObject<Env> {
   async listMemberDirectory(): Promise<MemberDirectoryEntry[]> {
     return this.ctx.storage.transactionSync(() =>
       listDirectoryMembersInTransaction(this.ctx.storage.sql),
+    );
+  }
+
+  /** Lists the public Channel directory with joined status for an active Member. */
+  async listPublicChannels(input: ListPublicChannelsInput): Promise<ListPublicChannelsResult> {
+    return this.ctx.storage.transactionSync(() =>
+      listPublicChannelsInTransaction(this.ctx.storage.sql, input),
+    );
+  }
+
+  /** Atomically creates a Channel and auto-joins its creator. */
+  async createChannel(input: CreateChannelInput): Promise<CreateChannelResult> {
+    return this.ctx.storage.transactionSync(() =>
+      createChannelInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /** Lists the acting Member's sidebar Conversation summaries. */
+  async listConversations(input: ListConversationsInput): Promise<ListConversationsResult> {
+    return this.ctx.storage.transactionSync(() =>
+      listConversationsInTransaction(this.ctx.storage.sql, input),
+    );
+  }
+
+  /** Idempotently joins a public Channel; refuses `#general` and non-member private joins. */
+  async joinChannel(input: JoinChannelInput): Promise<JoinChannelResult> {
+    return this.ctx.storage.transactionSync(() =>
+      joinChannelInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /** Idempotently leaves a Channel; refuses `#general` and non-member private leaves. */
+  async leaveChannel(input: LeaveChannelInput): Promise<LeaveChannelResult> {
+    return this.ctx.storage.transactionSync(() =>
+      leaveChannelInTransaction(this.ctx.storage.sql, input),
+    );
+  }
+
+  /** Lists the active Members of a Channel for a Channel member. */
+  async listChannelMembers(input: ListChannelMembersInput): Promise<ListChannelMembersResult> {
+    return this.ctx.storage.transactionSync(() =>
+      listChannelMembersInTransaction(this.ctx.storage.sql, input),
+    );
+  }
+
+  /** Idempotently adds an active Member to a Channel for a Channel member. */
+  async addChannelMember(input: AddChannelMemberInput): Promise<AddChannelMemberResult> {
+    return this.ctx.storage.transactionSync(() =>
+      addChannelMemberInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /** Idempotently removes a Member from a Channel for a Channel member. */
+  async removeChannelMember(input: RemoveChannelMemberInput): Promise<RemoveChannelMemberResult> {
+    return this.ctx.storage.transactionSync(() =>
+      removeChannelMemberInTransaction(this.ctx.storage.sql, input),
     );
   }
 
