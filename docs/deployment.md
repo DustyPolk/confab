@@ -1,0 +1,310 @@
+# Production deployment and operations
+
+Team Chat runs as a small self-hosted Docker Compose stack on one Linux host: pinned
+`cloudflare/workerd` serves the built React/Vite SPA, the HTTP API, and the realtime endpoint, and
+Caddy terminates TLS and proxies traffic to workerd over a private network. There is no Postgres,
+MinIO, S3, SMTP, CDN, or managed service, and workerd stores all Workspace state (SQLite plus local
+R2 Attachment bytes) under one `/data` volume.
+
+This document covers the production image, Compose stack, configuration, TLS, hardening, logging,
+health checks, and local verification. Backups, restore, and upgrade drills are ticket 18; live
+WebSocket traffic through Caddy is verified when ticket 10 lands.
+
+## Quick start
+
+Prerequisites:
+
+- Linux host with Docker Engine and Compose (`docker compose`).
+- A public DNS name for the deployment (for automatic HTTPS), with ports **80/tcp** and
+  **443/tcp** reachable from the internet. **443/udp** is published for HTTP/3 and is optional.
+- The host must be able to pull `node:26.12.1-trixie-slim` for the build stage (and the build stage
+  needs npm registry access for `pnpm install`). The runtime images are pinned:
+  `cloudflare/workerd:1.20261214.1` and `caddy:2.11.9`.
+
+```sh
+cp env/production.env.example env/production.env
+# Edit APP_URL, TEAM_CHAT_DOMAIN, and TEAM_CHAT_ACME_EMAIL; keep APP_URL matching TEAM_CHAT_DOMAIN.
+chmod 644 env/production.env
+
+docker compose up -d --build
+docker compose ps
+docker compose logs -f workerd caddy
+curl -fsS https://chat.example.com/api/health
+```
+
+That is the whole production stack: `docker compose up -d --build` builds the production image and
+starts `workerd` and `caddy`. The first build installs locked dependencies and builds the SPA and
+prebundled Worker inside the Node 26 build stage; the runtime image contains only the built
+artifacts and workerd.
+
+To stop without losing data, run `docker compose down`. `docker compose down -v` also deletes the
+data volume and is destructive.
+
+## Architecture and files
+
+| File | Purpose |
+| --- | --- |
+| `docker/production.Dockerfile` | Multi-stage production image: Node 26.12.1 build stage + pinned workerd runtime |
+| `compose.yaml` | Production stack: hardened workerd + Caddy on private networks |
+| `docker/Caddyfile` | TLS, HTTP/WebSocket proxy, compression, JSON access logs, active health checks |
+| `env/production.env.example` | Required configuration template (copy to gitignored `env/production.env`) |
+| `scripts/smoke-production.mjs` | Production-like smoke covering image, stack, TLS, ingress, logs, health, persistence |
+
+Topology:
+
+- **workerd** runs from `team-chat:production` on the internal `backend` network. It has no host
+  ports and no internet route. It listens on `:8787` only for Caddy and serves the SPA, `/api/*`,
+  and `/ws`.
+- **Caddy** `2.11.9` joins `backend` and the public `edge` network, publishes ports 80/443, obtains
+  and renews TLS certificates, and proxies every request to `workerd:8787`. Caddy does **not** serve
+  the SPA; workerd serves the built SPA and SPA fallback.
+- Volumes: `data` (`/data`, Workspace SQLite + local R2), `caddy-data` (`/data`, certificates and
+  ACME account state), `caddy-config` (`/config`, Caddy autosave/config state).
+
+## Configuration
+
+`env/production.env` is required. Compose mounts it read-only into workerd at
+`/etc/team-chat/production.env`, passes the same file to workerd with `--env-file`, and loads it
+into Caddy for the site address and ACME identity. workerd does not read `.env` or `.dev.vars`
+automatically.
+
+| Variable | Required | Consumed by | Meaning |
+| --- | --- | --- | --- |
+| `APP_URL` | yes | workerd app | Public origin used for absolute links (and `Secure` cookies from ticket 04). Must be the exact origin users visit and must match `TEAM_CHAT_DOMAIN`. The request `Host` header is never used to build links. |
+| `TEAM_CHAT_DOMAIN` | yes | Caddy site address | Public DNS name for automatic HTTPS. For local HTTPS testing use `localhost` (Caddy internal CA); for plain HTTP use `http://localhost`. |
+| `TEAM_CHAT_ACME_EMAIL` | yes | Caddy global `email` | ACME account email. Use a real operations mailbox in production; any syntactically valid address is accepted for local testing. |
+| `ENVIRONMENT` | yes | workerd app | `production` in production. |
+
+Compose-level variables (set in the shell or `.env`, not inside `env/production.env`):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `TEAM_CHAT_ENV_FILE` | `./env/production.env` | Path to the env file mounted into workerd and loaded into Caddy |
+| `TEAM_CHAT_HTTP_BIND` | `0.0.0.0` | Host address for published port 80 |
+| `TEAM_CHAT_HTTPS_BIND` | `0.0.0.0` | Host address for published ports 443/tcp and 443/udp |
+
+The bind-mounted `env/production.env` and `docker/Caddyfile` must be readable by the containers
+(mode `0644` is sufficient; workerd runs as UID/GID `65532` and Caddy runs root with all
+capabilities dropped except `NET_BIND_SERVICE`). A `permission denied` startup error means the file
+mode is too restrictive.
+
+## TLS requirements
+
+- **Automatic HTTPS for a public domain.** Set `TEAM_CHAT_DOMAIN=chat.example.com` and
+  `APP_URL=https://chat.example.com`. Caddy automatically obtains and renews certificates via ACME.
+  The domain must resolve to this host and ports 80/tcp and 443/tcp must be reachable; Caddy uses
+  port 80 for HTTP-01 challenges and the automatic HTTP→HTTPS redirect and port 443 for HTTPS
+  (including TLS-ALPN challenges). 443/udp enables HTTP/3.
+- **HTTPS is the public ingress.** `APP_URL` must use `https://` in production so generated links
+  and future `Secure` cookies match the public origin. Plain HTTP requests to port 80 are answered
+  with a `308 Permanent Redirect` to the HTTPS origin.
+- **ACME identity.** `TEAM_CHAT_ACME_EMAIL` is passed to Caddy's global `email` option. DNS,
+  firewall, and NAT must allow inbound 80/443 and outbound ACME/OCSP traffic from the `edge` network.
+- **Local CA or HTTP equivalent.** No public DNS is needed for verification:
+  - With `TEAM_CHAT_DOMAIN=localhost` and `APP_URL=https://localhost`, Caddy automatically uses its
+    internal CA, serves HTTPS on 443, and redirects HTTP to HTTPS. The root certificate lives in the
+    `caddy-data` volume at `/data/caddy/pki/authorities/local/root.crt`; extract it with
+    `docker cp` and pass it to `curl --cacert` or install it in a test trust store. Caddy's attempt
+    to install its root into the container trust store is disabled (`skip_install_trust`) because the
+    root filesystem is read-only; browsers will warn until the root is trusted locally.
+  - With `TEAM_CHAT_DOMAIN=http://localhost` and `APP_URL=http://localhost`, Caddy serves plain HTTP
+    on port 80 with no TLS. `TEAM_CHAT_ACME_EMAIL` is still required by the Caddyfile's global
+    configuration but no certificate is obtained.
+- **Certificates are reissuable and excluded from application backups.** `caddy-data` and
+  `caddy-config` hold only Caddy's certificate/ACME state; `data` is the authoritative application
+  state. Backing up only `data` is sufficient for data recovery.
+- **Caddy configuration reloads are not part of v1.** The admin API is disabled (`admin off`), and
+  a Caddy config change or upgrade restarts the container; existing WebSocket connections close and
+  clients reconnect.
+
+## Hardening
+
+Production image (`docker/production.Dockerfile`):
+
+- Multi-stage build: `node:26.12.1-trixie-slim` installs dependencies with pnpm 12.29.0 from the
+  frozen lockfile, builds `dist/web` (SPA) and prebundles `dist/worker/index.js` with the repository's
+  existing `scripts/build.mjs`.
+- Runtime stage is `cloudflare/workerd:1.20261214.1` with `no_bundle: true` in the existing
+  `wrangler.jsonc`; only `dist/worker/index.js`, `dist/web/`, and `wrangler.jsonc` are copied.
+  There is no shell, Node, pnpm, esbuild, or source in the runtime image.
+- Runs as UID/GID `65532` with a read-only root filesystem. Only the named `/data` volume is
+  writable; configuration is a read-only bind mount at `/etc/team-chat/production.env`.
+- `cap_drop: [ALL]`, `no-new-privileges:true`, no published host ports, and no in-container Docker
+  healthcheck (the distroless image has no shell or HTTP client).
+- `stop_grace_period: 30s` gives SIGTERM time to drain requests and close SQLite cleanly before
+  SIGKILL.
+- Only the internal `backend` network is attached, so workerd has no route to the internet or other
+  services.
+
+Caddy:
+
+- Read-only root filesystem (`caddy-data` and `caddy-config` are named volumes), `cap_drop: [ALL]`
+  with only `NET_BIND_SERVICE` added for binding 80/443, `no-new-privileges:true`, admin API
+  disabled, and its local trust-store installation disabled.
+- Publishes only 80/443 (TCP, plus UDP 443 for HTTP/3), bound to all interfaces in production, or to
+  `127.0.0.1` for local verification via `TEAM_CHAT_HTTP_BIND` / `TEAM_CHAT_HTTPS_BIND`.
+
+Container logs are captured by the host's Docker logging driver (or journald) and rotated there.
+If you use the default `json-file` driver without host rotation, configure rotation for the Docker
+daemon or the services.
+
+## Ingress behavior
+
+- Caddy `reverse_proxy` forwards all HTTP traffic and HTTP/1.1 WebSocket upgrades to
+  `workerd:8787`. Caddy does not serve the SPA or static files.
+- `encode zstd gzip` compresses responses (workerd does not compress static assets itself). Hashed
+  `/assets/*` keep their immutable cache headers; `index.html` and SPA fallback revalidate.
+- Worker-first routing keeps unknown `/api/*` and `/ws/*` paths as structured JSON, never SPA HTML.
+- `request_body { max_size 30MB }` leaves headroom above the 25 MB per-Attachment limit while
+  bounding request bodies at the edge.
+- Caddy actively probes `GET /api/health` every 5 seconds with a 2 second timeout and expects
+  `200`. When workerd is unavailable, Caddy marks the upstream down and returns `503` (fail closed)
+  until the health check recovers.
+- Live WebSocket traffic through Caddy is verified when the realtime endpoint lands in ticket 10;
+  until then `/ws` returns the Worker's structured `501 not_implemented` JSON through the proxy.
+
+## Health checks and monitoring
+
+`GET /api/health` is public and lightweight: it checks the Worker, the Workspace Durable Object, and
+its SQLite store, returning `{ "status": "ok", "checks": { "worker": "ok", "workspace": "ok",
+"storage": "ok" } }` with `200`, or `503` when unhealthy. It exposes no configuration, paths, token,
+or error details.
+
+Caddy is the in-stack active prober. There is intentionally no in-container Docker healthcheck
+(the workerd image is distroless). For external alerting, point an uptime probe at
+`https://<TEAM_CHAT_DOMAIN>/api/health` and alert on non-200 or on Caddy's `503` responses. Caddy
+runtime and access logs are JSON on the host's Docker logging output.
+
+## Logging
+
+All three streams are JSON except workerd's own runtime lines:
+
+- **Application logs:** JSON lines on workerd **stdout**, written with `console.log` by
+  `src/worker/logging.ts`.
+  - Request completion: `{"ts":"...","level":"info|warn|error","event":"request","msg":"request completed","method":"GET","path":"/api/health","status":200,"durationMs":1.2}`.
+    `status >= 500` logs `error`, `4xx` logs `warn`.
+  - Unhandled request errors: `event":"error"`, fixed `msg":"request failed"`, sanitized `errorName`,
+    and method/path; the response is a structured `500 internal_error` with no error details.
+  - Health-check failures: `event":"error"`, fixed `msg":"health check failed"`, sanitized
+    `errorName`, and a safe check label (`workspace`).
+- **workerd runtime logs:** plain text on **stderr** (for example `Listening on http://localhost:8787`).
+- **Caddy logs:** JSON access logs on stdout and JSON runtime/error logs on stderr.
+
+Safe logging is enforced by construction, not only by convention:
+
+- The application logger accepts only allowlisted metadata (method, pathname, status, duration,
+  error class name, safe check label, fixed message). It never accepts request/response headers,
+  cookies, query strings, request bodies, error messages, stacks, Attachment bytes, or Message
+  content. Paths are reduced to a bounded pathname; query strings and fragments are dropped; error
+  messages never reach the log. Passwords, session tokens, invite/reset token bodies, and Message
+  bodies therefore cannot be logged by application request/error logging.
+- The sole intentional secret exception, landing with ticket 03, is the first-run setup URL and
+  token printed to startup logs while setup is still required.
+- Invite and password-reset tokens are carried in the URL **fragment** and sent only in POST bodies,
+  never in query strings or paths, so they do not appear in Caddy access-log URIs.
+- Caddy's log filters delete `request>headers` and `resp_headers` from both access and runtime
+  logs, so session cookies, `Authorization`, and future `Set-Cookie` headers are not logged even
+  when a request fails upstream.
+
+`docker compose logs workerd caddy` merges both container streams; use `docker logs` directly when
+you need to distinguish container stdout from stderr.
+
+## Data, persistence, and operations
+
+- `/data` contains `team-chat-Workspace/` (SQLite state for the single Workspace Durable Object)
+  and `r2/` (local R2 Attachment bytes once Attachments land). The named volume is created from the
+  image and is owned by `65532:65532`; with the default project name it is `team-chat_data`.
+- The Worker name is fixed as `team-chat` in `wrangler.jsonc`; Durable Object storage keys include
+  it, so changing the Worker name or workerd's state layout invalidates existing data.
+- workerd never migrates stored state. The application owns versioned SQLite migrations, executed
+  when the Workspace DO starts; running an older app against newer data is refused.
+- There is no zero-downtime upgrade: a restart briefly stops workerd and Caddy returns `503` for
+  health-checked requests until recovery. Take a quiesced backup first; the ticket 18 backup script,
+  restore procedure, 7 nightly/4 weekly retention, and upgrade rollback steps build on this stack
+  (`team-chat_data`, graceful SIGTERM with 30s grace, `caddy-data` as reissuable).
+- The setup token, when ticket 03 lands, rotates on restart until the first Admin completes setup;
+  complete first-run setup before exposing a fresh deployment publicly.
+
+## Verification
+
+### Automated production-like smoke
+
+```sh
+pnpm smoke:production
+```
+
+The smoke (`scripts/smoke-production.mjs`) requires Docker and free loopback ports 80/443. It uses a
+unique Compose project `team-chat-smoke-*`, builds the real production image, runs workerd and Caddy
+with `TEAM_CHAT_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and verifies:
+
+1. Production image: pinned workerd version, non-root user `65532:65532`, runtime command/args, and
+   that `/bin/sh`, Node, and pnpm are absent from the runtime image.
+2. Compose configuration and container state: only `caddy` and `workerd`; workerd non-root,
+   read-only rootfs, `cap_drop: ALL`, no host ports, read-only env file, named `/data` volume, 30s
+   stop grace period, private internal `backend` network; Caddy `2.11.9` read-only with
+   `NET_BIND_SERVICE` only and loopback-published 80/443; `/data` owned by `65532:65532`.
+3. TLS and ingress: HTTPS health with Caddy's internal CA (TLS 1.3, Caddy issuer), HTTP→HTTPS 308,
+   SPA and SPA fallback served by workerd through Caddy, hashed assets with immutable caching and
+   gzip + zstd compression, Worker-first JSON 404s, and `/ws` upgrade proxying (501 until ticket 10).
+4. Caddy JSON access/runtime logs: JSON-only, TLS metadata, statuses/duration, no request/response
+   headers, and no canary cookies, `Authorization` headers, or bodies in any log.
+5. Application logs: JSON request events on stdout with expected levels and fields, plain-text
+   workerd runtime line on stderr, no canary secrets, and periodic Caddy active health-check
+   requests observed at the configured ~5s interval with no client traffic.
+6. Failover and persistence: graceful `docker compose stop workerd` (SIGTERM, exit 0), Caddy
+   returning `503` after its health check fails and recording it, workerd restart with health
+   recovering to `200`, and Workspace SQLite files persisting in `/data` across the restart.
+
+The smoke tears down its containers, volumes, networks, and temporary files before exiting and
+verifies no labeled resources remain. Set `SMOKE_KEEP=1` to leave the stack running for debugging
+and print its env file, CA path, and teardown command.
+
+### Local HTTPS verification by hand
+
+```sh
+# env/production.env for a local internal-CA run:
+#   APP_URL=https://localhost
+#   ENVIRONMENT=production
+#   TEAM_CHAT_DOMAIN=localhost
+#   TEAM_CHAT_ACME_EMAIL=ops@localhost.test
+
+TEAM_CHAT_HTTP_BIND=127.0.0.1 TEAM_CHAT_HTTPS_BIND=127.0.0.1 docker compose up -d --build
+
+docker cp "$(docker compose ps -q caddy):/data/caddy/pki/authorities/local/root.crt" /tmp/caddy-root.crt
+curl --cacert /tmp/caddy-root.crt -fsS https://localhost/api/health
+curl --cacert /tmp/caddy-root.crt -I -H 'Accept-Encoding: gzip' https://localhost/assets/<hashed>.js
+curl -I http://localhost/          # 308 to https://localhost/
+```
+
+For plain HTTP instead, set `TEAM_CHAT_DOMAIN=http://localhost` and `APP_URL=http://localhost` (keep
+a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/health`.
+
+### Related checks
+
+- `pnpm typecheck`, `pnpm test`, `pnpm test:e2e` cover the app, built SPA, health endpoint, browser
+  smoke, and application JSON logging (including stdout/stderr separation and secret-free request
+  logs).
+- `pnpm dev:check` and `compose.dev.yaml` remain the containerized development stack.
+
+## Troubleshooting
+
+| Symptom | Likely cause and fix |
+| --- | --- |
+| `open /etc/caddy/Caddyfile: permission denied` | Host file mode is too restrictive for Caddy with all capabilities dropped. `chmod 644 docker/Caddyfile`. |
+| workerd exits immediately with an env-file error | `env/production.env` missing, unreadable by UID `65532`, or `TEAM_CHAT_*` missing. Copy the template and `chmod 644 env/production.env`. |
+| Caddy does not get a certificate | Domain does not resolve to the host, ports 80/443 are blocked, or `TEAM_CHAT_DOMAIN` does not match `APP_URL`. Check `docker compose logs caddy` and DNS. |
+| Caddy returns `503` | Its active health check against `/api/health` is failing; workerd logs show application errors. During startup or a workerd restart a brief 503 window is expected. |
+| Ports 80/443 already in use | Stop the conflicting service, or use `TEAM_CHAT_HTTP_BIND`/`TEAM_CHAT_HTTPS_BIND` for a loopback/local run. The smoke requires free loopback 80/443. |
+| Caddy/browser warns about the certificate locally | Caddy's internal CA root is not trusted on the client. Extract `root.crt` from `caddy-data` or use the `--cacert`/`SSL_CERT_FILE` mechanism. |
+| State looks reset | Ensure the `data` volume is still mounted at `/data` and the Worker name/config is unchanged; `docker compose down -v` deletes the volume. |
+
+## Deferred to later tickets
+
+- Ticket 03+: first-run setup token logging, authentication, sessions, Channels, Messages, DMs,
+  Attachments, and realtime features.
+- Ticket 10: live WebSocket upgrade and event delivery verification through Caddy.
+- Ticket 13: end-to-end 25 MB Attachment upload/download through Caddy (body limit and streaming
+  configured here).
+- Ticket 18: host-side nightly backup script/timer, restore drill, retention pruning, and upgrade
+  rollback procedure.
+- Ticket 19: full cross-feature Playwright smoke and release verification.
