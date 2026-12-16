@@ -1,17 +1,25 @@
 import type {
+  AddChannelMemberResponse,
   AdminMemberListResponse,
   ApiErrorBody,
   AuthSessionResponse,
+  ChannelDirectoryResponse,
+  ChannelMemberListResponse,
+  ConversationListResponse,
   CreateInviteResponse,
+  CreateChannelResponse,
   CreatePasswordResetResponse,
   InviteInspectResponse,
   InviteListResponse,
+  JoinChannelResponse,
+  LeaveChannelResponse,
   LogoutResponse,
   MemberDirectoryResponse,
   MembershipStatus,
   PasswordChangeResponse,
   PasswordResetAcceptResponse,
   PasswordResetInspectResponse,
+  RemoveChannelMemberResponse,
   RevokeInviteResponse,
   Role,
   SetupStatusResponse,
@@ -20,6 +28,7 @@ import type {
   WorkspaceResponse,
 } from "../shared/api";
 import type {
+  ChannelCreateFormValues,
   CreateInviteFormValues,
   InviteAcceptFormValues,
   PasswordChangeFormValues,
@@ -207,6 +216,73 @@ export function updateWorkspace(name: string): Promise<UpdateWorkspaceResponse> 
 /** GET /api/members — active Members for pickers: ID, Handle, display name, Avatar; no emails. */
 export function fetchMembers(signal?: AbortSignal): Promise<MemberDirectoryResponse> {
   return requestJson<MemberDirectoryResponse>("/api/members", { method: "GET", signal });
+}
+
+/** GET /api/channels — public Channel directory (including #general) with joined status. */
+export function fetchChannels(signal?: AbortSignal): Promise<ChannelDirectoryResponse> {
+  return requestJson<ChannelDirectoryResponse>("/api/channels", { method: "GET", signal });
+}
+
+/** POST /api/channels — creates a public or private Channel and auto-joins the creator. */
+export function createChannel(values: ChannelCreateFormValues): Promise<CreateChannelResponse> {
+  return requestJson<CreateChannelResponse>("/api/channels", {
+    method: "POST",
+    body: JSON.stringify(values),
+  });
+}
+
+/** POST /api/channels/:channelId/join — idempotently joins a public Channel. */
+export function joinChannel(channelId: string): Promise<JoinChannelResponse> {
+  return requestJson<JoinChannelResponse>(
+    `/api/channels/${encodeURIComponent(channelId)}/join`,
+    { method: "POST" },
+  );
+}
+
+/** POST /api/channels/:channelId/leave — idempotently leaves a Channel. */
+export function leaveChannel(channelId: string): Promise<LeaveChannelResponse> {
+  return requestJson<LeaveChannelResponse>(
+    `/api/channels/${encodeURIComponent(channelId)}/leave`,
+    { method: "POST" },
+  );
+}
+
+/** GET /api/channels/:channelId/members — active Members of a Channel (no emails). */
+export function fetchChannelMembers(
+  channelId: string,
+  signal?: AbortSignal,
+): Promise<ChannelMemberListResponse> {
+  return requestJson<ChannelMemberListResponse>(
+    `/api/channels/${encodeURIComponent(channelId)}/members`,
+    { method: "GET", signal },
+  );
+}
+
+/** POST /api/channels/:channelId/members — adds an active Member to a Channel. */
+export function addChannelMember(
+  channelId: string,
+  userId: string,
+): Promise<AddChannelMemberResponse> {
+  return requestJson<AddChannelMemberResponse>(
+    `/api/channels/${encodeURIComponent(channelId)}/members`,
+    { method: "POST", body: JSON.stringify({ userId }) },
+  );
+}
+
+/** DELETE /api/channels/:channelId/members/:userId — removes a Member from a Channel. */
+export function removeChannelMember(
+  channelId: string,
+  userId: string,
+): Promise<RemoveChannelMemberResponse> {
+  return requestJson<RemoveChannelMemberResponse>(
+    `/api/channels/${encodeURIComponent(channelId)}/members/${encodeURIComponent(userId)}`,
+    { method: "DELETE" },
+  );
+}
+
+/** GET /api/conversations — sidebar summaries for the acting Member. */
+export function fetchConversations(signal?: AbortSignal): Promise<ConversationListResponse> {
+  return requestJson<ConversationListResponse>("/api/conversations", { method: "GET", signal });
 }
 
 /** GET /api/admin/members — Admin member list with emails, roles, status, and reset metadata. */

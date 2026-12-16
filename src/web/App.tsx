@@ -8,11 +8,13 @@ import {
   ADMIN_INVITES_PATH,
   ADMIN_MEMBERS_PATH,
   ADMIN_WORKSPACE_PATH,
+  CHANNEL_DIRECTORY_PATH,
   HOME_PATH,
   INVITE_PATH,
   RESET_PATH,
   SETUP_PATH,
   SIGN_IN_PATH,
+  parseChannelPath,
   useAppRouter,
 } from "./router";
 import { SetupPage } from "./SetupPage";
@@ -66,8 +68,9 @@ function ErrorScreen({ message, onRetry }: { message: string; onRetry: () => voi
  * Public `/invite` and `/reset` are available before sign-in; `/reset` is also
  * available to signed-in visitors so they can complete a reset (all sessions
  * are revoked on success and the User is sent to sign-in). Admin screens are
- * allowlisted only when the matching capability is present. `/setup` still
- * comes first on an unconfigured deployment.
+ * allowlisted only when the matching capability is present. Signed-in Members
+ * may open the Channel directory and Channel routes; `/setup` still comes
+ * first on an unconfigured deployment.
  */
 export function App(): React.JSX.Element {
   const { pathname, navigate } = useAppRouter();
@@ -158,6 +161,8 @@ export function App(): React.JSX.Element {
     state.phase === "authenticated" && state.session.capabilities.manageMembers;
   const canManageWorkspace =
     state.phase === "authenticated" && state.session.capabilities.manageWorkspace;
+  const isChannelRoute =
+    pathname === CHANNEL_DIRECTORY_PATH || parseChannelPath(pathname) !== null;
 
   useEffect(() => {
     if (state.phase === "setup") {
@@ -175,6 +180,7 @@ export function App(): React.JSX.Element {
       if (
         pathname !== HOME_PATH &&
         pathname !== RESET_PATH &&
+        !isChannelRoute &&
         !canViewAdminInvites &&
         !canViewAdminMembers &&
         !canViewAdminWorkspace
@@ -182,7 +188,15 @@ export function App(): React.JSX.Element {
         navigate(HOME_PATH, { replace: true });
       }
     }
-  }, [state.phase, canManageInvites, canManageMembers, canManageWorkspace, pathname, navigate]);
+  }, [
+    state.phase,
+    canManageInvites,
+    canManageMembers,
+    canManageWorkspace,
+    isChannelRoute,
+    pathname,
+    navigate,
+  ]);
 
   if (state.phase === "loading") {
     return <LoadingScreen />;
@@ -212,7 +226,7 @@ export function App(): React.JSX.Element {
     (pathname === ADMIN_INVITES_PATH && state.session.capabilities.manageInvites) ||
     (pathname === ADMIN_MEMBERS_PATH && state.session.capabilities.manageMembers) ||
     (pathname === ADMIN_WORKSPACE_PATH && state.session.capabilities.manageWorkspace);
-  if (pathname !== HOME_PATH && !canViewAdminRoute) {
+  if (pathname !== HOME_PATH && !isChannelRoute && !canViewAdminRoute) {
     return <LoadingScreen />;
   }
   return (

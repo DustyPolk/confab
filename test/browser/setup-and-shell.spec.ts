@@ -108,8 +108,9 @@ test("completes first-run setup in the browser and lands in the authenticated sh
     await expect(page.getByRole("heading", { level: 1, name: workspaceName })).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Channels" }).getByRole("link", { name: "#general" })).toBeVisible();
     await expect(page.getByRole("main").getByRole("heading", { name: "#general" })).toBeVisible();
-    await expect(page.getByText(displayName)).toBeVisible();
-    await expect(page.getByText(`@${handle}`)).toBeVisible();
+    // #general lists its Members, so identity assertions are scoped to the header.
+    await expect(page.getByRole("banner").getByText(displayName)).toBeVisible();
+    await expect(page.getByRole("banner").getByText(`@${handle}`)).toBeVisible();
     await expect(page.getByText("Admin", { exact: true })).toBeVisible();
     await expect(page.getByTestId("avatar-initials")).toHaveText("AL");
 
@@ -124,7 +125,7 @@ test("completes first-run setup in the browser and lands in the authenticated sh
     await expect(page).toHaveURL(`${app.baseUrl}/`);
     await expect(page.getByRole("heading", { level: 1, name: workspaceName })).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Channels" }).getByRole("link", { name: "#general" })).toBeVisible();
-    await expect(page.getByText(displayName)).toBeVisible();
+    await expect(page.getByRole("banner").getByText(displayName)).toBeVisible();
 
     // The setup page is closed once a Workspace exists.
     await page.goto(`${app.baseUrl}/setup`);
@@ -200,7 +201,7 @@ test("renders the setup page and authenticated shell without horizontal overflow
     await expect(page).toHaveURL(`${app.baseUrl}/`);
     await expect(page.getByRole("heading", { level: 1, name: workspaceName })).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Channels" }).getByRole("link", { name: "#general" })).toBeVisible();
-    await expect(page.getByText("Mobile Admin")).toBeVisible();
+    await expect(page.getByRole("banner").getByText("Mobile Admin")).toBeVisible();
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
     ).toBeLessThanOrEqual(0);

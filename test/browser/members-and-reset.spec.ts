@@ -189,7 +189,7 @@ test("Admin uses the MemberPicker to generate a reset link and a signed-in Membe
       await expect(
         alicePage.getByRole("heading", { level: 1, name: workspaceName }),
       ).toBeVisible();
-      await expect(alicePage.getByText("Alice Browser")).toBeVisible();
+      await expect(alicePage.getByRole("banner").getByText("Alice Browser")).toBeVisible();
       await expect(alicePage.getByRole("navigation", { name: "Administration" })).toHaveCount(0);
 
       expect(aliceMonitor.externalRequests).toEqual([]);
