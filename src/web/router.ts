@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 
+import { ADMIN_MEMBERS_PATH, ADMIN_WORKSPACE_PATH } from "../shared/admin-routes";
 import { ADMIN_INVITES_PATH, INVITE_PATH } from "../shared/invite-link";
+import { RESET_PATH } from "../shared/reset-link";
 
-export { ADMIN_INVITES_PATH, INVITE_PATH };
+export {
+  ADMIN_INVITES_PATH,
+  ADMIN_MEMBERS_PATH,
+  ADMIN_WORKSPACE_PATH,
+  INVITE_PATH,
+  RESET_PATH,
+};
 export const HOME_PATH = "/";
 export const SETUP_PATH = "/setup";
 export const SIGN_IN_PATH = "/signin";

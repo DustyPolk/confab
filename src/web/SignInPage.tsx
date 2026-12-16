@@ -10,6 +10,8 @@ import { ApiRequestError, signIn } from "./api";
 
 interface SignInPageProps {
   onAuthenticated: (session: AuthSessionResponse) => void;
+  /** Optional one-time status message, such as after completing a password reset. */
+  notice?: string | null;
 }
 
 const EMPTY_VALUES: SignInFormValues = { email: "", password: "" };
@@ -30,7 +32,7 @@ function fieldErrorId(name: FieldName): string {
  * on success. Unconfigured deployments are routed to setup by the App boot
  * flow, and already-authenticated visitors are routed to the shell.
  */
-export function SignInPage({ onAuthenticated }: SignInPageProps): React.JSX.Element {
+export function SignInPage({ onAuthenticated, notice = null }: SignInPageProps): React.JSX.Element {
   const [values, setValues] = useState<SignInFormValues>(EMPTY_VALUES);
   const [fieldErrors, setFieldErrors] = useState<SignInFieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -129,6 +131,12 @@ export function SignInPage({ onAuthenticated }: SignInPageProps): React.JSX.Elem
             Sign in with the email and password for your Team Chat account.
           </p>
         </header>
+
+        {notice !== null ? (
+          <p className="alert alert--success" role="status">
+            {notice}
+          </p>
+        ) : null}
 
         <form
           className="setup-form"

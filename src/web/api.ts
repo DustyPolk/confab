@@ -1,18 +1,29 @@
 import type {
+  AdminMemberListResponse,
   ApiErrorBody,
   AuthSessionResponse,
   CreateInviteResponse,
+  CreatePasswordResetResponse,
   InviteInspectResponse,
   InviteListResponse,
   LogoutResponse,
+  MemberDirectoryResponse,
+  MembershipStatus,
   PasswordChangeResponse,
+  PasswordResetAcceptResponse,
+  PasswordResetInspectResponse,
   RevokeInviteResponse,
+  Role,
   SetupStatusResponse,
+  UpdateMemberResponse,
+  UpdateWorkspaceResponse,
+  WorkspaceResponse,
 } from "../shared/api";
 import type {
   CreateInviteFormValues,
   InviteAcceptFormValues,
   PasswordChangeFormValues,
+  PasswordResetAcceptFormValues,
   SetupFormValues,
   SignInFormValues,
 } from "../shared/validation";
@@ -178,4 +189,68 @@ export function revokeInvite(inviteId: string): Promise<RevokeInviteResponse> {
     `/api/admin/invites/${encodeURIComponent(inviteId)}`,
     { method: "DELETE" },
   );
+}
+
+/** GET /api/workspace — the Workspace name and metadata for an active Member. */
+export function fetchWorkspace(signal?: AbortSignal): Promise<WorkspaceResponse> {
+  return requestJson<WorkspaceResponse>("/api/workspace", { method: "GET", signal });
+}
+
+/** PATCH /api/workspace — Admin rename of the Workspace. */
+export function updateWorkspace(name: string): Promise<UpdateWorkspaceResponse> {
+  return requestJson<UpdateWorkspaceResponse>("/api/workspace", {
+    method: "PATCH",
+    body: JSON.stringify({ name }),
+  });
+}
+
+/** GET /api/members — active Members for pickers: ID, Handle, display name, Avatar; no emails. */
+export function fetchMembers(signal?: AbortSignal): Promise<MemberDirectoryResponse> {
+  return requestJson<MemberDirectoryResponse>("/api/members", { method: "GET", signal });
+}
+
+/** GET /api/admin/members — Admin member list with emails, roles, status, and reset metadata. */
+export function fetchAdminMembers(signal?: AbortSignal): Promise<AdminMemberListResponse> {
+  return requestJson<AdminMemberListResponse>("/api/admin/members", { method: "GET", signal });
+}
+
+/** PATCH /api/admin/members/:userId — Admin role and/or status update. */
+export function updateMember(
+  userId: string,
+  update: { role?: Role; status?: MembershipStatus },
+): Promise<UpdateMemberResponse> {
+  return requestJson<UpdateMemberResponse>(
+    `/api/admin/members/${encodeURIComponent(userId)}`,
+    { method: "PATCH", body: JSON.stringify(update) },
+  );
+}
+
+/** POST /api/admin/members/:userId/password-resets — creates a one-time reset link. */
+export function createPasswordReset(userId: string): Promise<CreatePasswordResetResponse> {
+  return requestJson<CreatePasswordResetResponse>(
+    `/api/admin/members/${encodeURIComponent(userId)}/password-resets`,
+    { method: "POST" },
+  );
+}
+
+/** POST /api/password-resets/inspect — checks a reset token submitted only in the body. */
+export function inspectPasswordReset(
+  token: string,
+  signal?: AbortSignal,
+): Promise<PasswordResetInspectResponse> {
+  return requestJson<PasswordResetInspectResponse>("/api/password-resets/inspect", {
+    method: "POST",
+    body: JSON.stringify({ token }),
+    signal,
+  });
+}
+
+/** POST /api/password-resets/accept — sets a new password from a reset link. */
+export function acceptPasswordReset(
+  values: PasswordResetAcceptFormValues,
+): Promise<PasswordResetAcceptResponse> {
+  return requestJson<PasswordResetAcceptResponse>("/api/password-resets/accept", {
+    method: "POST",
+    body: JSON.stringify(values),
+  });
 }
