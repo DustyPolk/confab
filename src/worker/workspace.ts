@@ -36,6 +36,25 @@ const CREATE_SCHEMA_MIGRATIONS_TABLE = `CREATE TABLE IF NOT EXISTS schema_migrat
 )`;
 
 /**
+ * Application log lines are JSON on stdout with a timestamp, level, event, and
+ * message. Only allowlisted metadata is attached: no passwords, session tokens,
+ * request bodies, or error messages. The first-run setup token is the single
+ * deliberate secret, logged only while setup is still required.
+ */
+function writeAppLog(
+  level: "info" | "error",
+  event: "setup" | "error",
+  msg: string,
+  fields: Record<string, unknown> = {},
+): void {
+  console.log(JSON.stringify({ ts: new Date().toISOString(), level, event, msg, ...fields }));
+}
+
+function safeErrorName(error: unknown): string {
+  return error instanceof Error && error.name.length > 0 ? error.name : "UnknownError";
+}
+
+/**
  * The single Workspace Durable Object: the transaction boundary and single
  * writer for all Workspace state, including SQLite schema migrations.
  */
@@ -50,13 +69,9 @@ export class Workspace extends DurableObject<Env> {
         this.migrate();
         await this.initializeSetupState();
       } catch (error) {
-        console.error(
-          JSON.stringify({
-            level: "error",
-            msg: "workspace startup failed",
-            error: error instanceof Error ? error.message : "unknown error",
-          }),
-        );
+        writeAppLog("error", "error", "workspace startup failed", {
+          errorName: safeErrorName(error),
+        });
         throw error;
       }
     });
@@ -112,22 +127,11 @@ export class Workspace extends DurableObject<Env> {
 
     const setupUrl = resolveSetupUrl(this.env);
     if (setupUrl === null) {
-      console.error(
-        JSON.stringify({
-          level: "error",
-          msg: "APP_URL is not configured; the first-run setup URL cannot be generated",
-          event: "setup_url_unavailable",
-        }),
-      );
+      writeAppLog("error", "error", "first-run setup URL unavailable", {
+        errorName: "ConfigurationError",
+      });
     }
-    console.log(
-      JSON.stringify({
-        level: "info",
-        msg: "first-run setup required",
-        setupUrl,
-        setupToken,
-      }),
-    );
+    writeAppLog("info", "setup", "first-run setup required", { setupUrl, setupToken });
   }
 
   /** Reports whether first-run setup is still required. */
@@ -151,14 +155,10 @@ export class Workspace extends DurableObject<Env> {
       completeSetupInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
     if (result.status === "created") {
-      console.log(
-        JSON.stringify({
-          level: "info",
-          msg: "workspace setup completed",
-          workspaceId: input.workspaceId,
-          adminUserId: input.userId,
-        }),
-      );
+      writeAppLog("info", "setup", "workspace setup completed", {
+        workspaceId: input.workspaceId,
+        adminUserId: input.userId,
+      });
     }
     return result;
   }

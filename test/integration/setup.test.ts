@@ -66,6 +66,17 @@ describe("first-run setup state", () => {
       expect(app.logs.stdout.text).toContain(info.setupToken);
       expect(app.logs.combined.text).toContain(info.logLine);
 
+      // Application log lines are timestamped JSON events on stdout.
+      const logPayload = JSON.parse(info.logLine) as Record<string, unknown>;
+      expect(logPayload).toMatchObject({
+        level: "info",
+        event: "setup",
+        msg: "first-run setup required",
+        setupUrl: `${app.baseUrl}/setup`,
+        setupToken: info.setupToken,
+      });
+      expect(Number.isFinite(Date.parse(String(logPayload.ts)))).toBe(true);
+
       const response = await app.client().get("/api/setup");
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toContain("application/json");
@@ -583,6 +594,70 @@ describe("setup completion", () => {
       const me = await client.get("/api/auth/me");
       expect(me.status).toBe(200);
       expect(me.json<SessionBody>()).toEqual(body);
+    });
+  });
+
+  it("lets exactly one of two concurrent setup requests succeed", async () => {
+    await withApp(async (app) => {
+      const info = await waitForSetupInfo(app);
+      const clients = [app.client(), app.client()];
+
+      const responses = await Promise.all(
+        clients.map((client, index) =>
+          postSetup(
+            client,
+            setupPayload(info.setupToken, {
+              workspaceName: `Race Workspace ${index}`,
+              email: `race-${index}@example.test`,
+              handle: `race-admin-${index}`,
+              displayName: `Race Admin ${index}`,
+              password: uniquePassword("race-pass"),
+            }),
+          ),
+        ),
+      );
+
+      expect(responses.map((response) => response.status).sort()).toEqual([201, 409]);
+      const winnerIndex = responses.findIndex((response) => response.status === 201);
+      const winner = responses[winnerIndex];
+      const loser = responses[1 - winnerIndex];
+      if (winner === undefined || loser === undefined) {
+        throw new Error("Expected one winning and one losing setup response.");
+      }
+
+      expect(winner.setCookies).toHaveLength(1);
+      expect(loser.setCookies).toEqual([]);
+      expect(loser.json<ApiErrorBody>().error.code).toBe("setup_already_completed");
+
+      const winnerBody = winner.json<SessionBody>();
+      const winnerClient = clients[winnerIndex];
+      const loserClient = clients[1 - winnerIndex];
+      if (winnerClient === undefined || loserClient === undefined) {
+        throw new Error("Expected two setup clients.");
+      }
+
+      const me = await winnerClient.get("/api/auth/me");
+      expect(me.status).toBe(200);
+      expect(me.json<SessionBody>()).toEqual(winnerBody);
+      expect((await loserClient.get("/api/auth/me")).status).toBe(401);
+
+      // Only the winning Workspace/Admin exists: one completion log, closed setup.
+      const completionLogs = app.logs.stdout.lines.filter((line) =>
+        line.includes("workspace setup completed"),
+      );
+      expect(completionLogs).toHaveLength(1);
+      expect(completionLogs[0]).toContain(winnerBody.workspace.id);
+      const completionLog = JSON.parse(completionLogs[0] ?? "{}") as Record<string, unknown>;
+      expect(completionLog).toMatchObject({
+        level: "info",
+        event: "setup",
+        msg: "workspace setup completed",
+        workspaceId: winnerBody.workspace.id,
+      });
+      expect(Number.isFinite(Date.parse(String(completionLog.ts)))).toBe(true);
+      expect((await app.client().get("/api/setup")).json<SetupStatusBody>()).toEqual({
+        setupRequired: false,
+      });
     });
   });
 
