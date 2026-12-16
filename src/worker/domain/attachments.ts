@@ -1,0 +1,482 @@
+/**
+ * Attachment metadata, claim, download-authorization, expiry, and cleanup
+ * bookkeeping against the Workspace DO database.
+ *
+ * Bytes live only in local R2 under an opaque random object key; SQLite stores
+ * metadata only. Lifecycle:
+ * - `createPendingAttachment` stores an uploader-owned pending row with a
+ *   24-hour (configurable deployment TTL) expiry; pending rows are invisible to
+ *   other Members and cannot be downloaded.
+ * - `checkPendingAttachmentsForClaim` / `claimPendingAttachments` validate all
+ *   referenced IDs (count, ownership, pending state, expiry) before writing, then
+ *   link them to the new Message with their 0-9 display positions inside the
+ *   same DO transaction as the Message insert. Any failure rolls the claim back
+ *   with the Message, so a claim is atomic.
+ * - `discardPendingAttachment` removes an abandoned upload and queues its R2
+ *   object for deletion.
+ * - `resolveAttachmentDownload` authorizes a download against current
+ *   Conversation membership and live Message state; pending, expired, deleted,
+ *   unknown, and inaccessible Attachments are indistinguishable (`not_found`).
+ * - `removeMessageAttachments` runs inside the Tombstone transaction: it deletes
+ *   metadata and queues R2 object keys for deletion.
+ * - `expirePendingAttachments` runs inside a maintenance transaction: it removes
+ *   expired pending metadata and queues their R2 keys. The Workspace DO alarm
+ *   then deletes queued objects and retries failures on the next sweep.
+ */
+import type { Attachment } from "../../shared/api";
+import {
+  ATTACHMENT_MAX_BYTES,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  attachmentExpiresAt,
+  isAttachmentExpired,
+} from "../../shared/attachments";
+import { isActiveMember } from "./auth";
+import type { AttachmentCleanupRow } from "./attachment-cleanup";
+import { checkConversationAccess } from "./conversation-access";
+
+export type AttachmentRow = {
+  id: string;
+  uploader_id: string;
+  object_key: string;
+  filename: string;
+  content_type: string;
+  byte_size: number;
+  status: "pending" | "attached";
+  conversation_id: string | null;
+  message_id: string | null;
+  position: number | null;
+  created_at: string;
+  expires_at: string;
+  attached_at: string | null;
+};
+
+type AttachmentMetadataRow = Pick<
+  AttachmentRow,
+  "id" | "filename" | "content_type" | "byte_size"
+>;
+
+export const ATTACHMENT_SELECT = `SELECT
+    id,
+    uploader_id,
+    object_key,
+    filename,
+    content_type,
+    byte_size,
+    status,
+    conversation_id,
+    message_id,
+    position,
+    created_at,
+    expires_at,
+    attached_at
+  FROM attachments`;
+
+/** Maps an Attachment row to the public DTO (never exposes the R2 object key or uploader). */
+export function toAttachment(row: AttachmentMetadataRow): Attachment {
+  return {
+    id: row.id,
+    filename: row.filename,
+    contentType: row.content_type,
+    byteSize: Number(row.byte_size),
+  };
+}
+
+/** Loads one Message's attached Attachments in display order. */
+export function listMessageAttachments(sql: SqlStorage, messageId: string): Attachment[] {
+  return sql
+    .exec<AttachmentMetadataRow>(
+      `${ATTACHMENT_SELECT} WHERE message_id = ? ORDER BY position ASC`,
+      messageId,
+    )
+    .toArray()
+    .map(toAttachment);
+}
+
+/** Whether a Message currently has at least one Attachment (used by edit body rules). */
+export function messageHasAttachments(sql: SqlStorage, messageId: string): boolean {
+  const rows = sql
+    .exec<{ present: number }>(
+      "SELECT 1 AS present FROM attachments WHERE message_id = ? LIMIT 1",
+      messageId,
+    )
+    .toArray();
+  return rows.length > 0;
+}
+
+export interface CreatePendingAttachmentInput {
+  id: string;
+  uploaderId: string;
+  objectKey: string;
+  filename: string;
+  contentType: string;
+  byteSize: number;
+}
+
+export type CreatePendingAttachmentResult =
+  | { status: "created"; attachment: Attachment; expiresAt: string }
+  | { status: "forbidden" };
+
+/**
+ * Creates an uploader-owned pending Attachment row with a pending expiry. The
+ * caller has already validated filename, media type, and byte bounds; the table
+ * CHECK constraints enforce them again. Only an active Member may upload.
+ */
+export function createPendingAttachment(
+  sql: SqlStorage,
+  input: CreatePendingAttachmentInput,
+  ttlSeconds: number,
+  nowMs: number,
+): CreatePendingAttachmentResult {
+  if (!isActiveMember(sql, input.uploaderId)) {
+    return { status: "forbidden" };
+  }
+  if (
+    !Number.isInteger(input.byteSize) ||
+    input.byteSize <= 0 ||
+    input.byteSize > ATTACHMENT_MAX_BYTES
+  ) {
+    throw new RangeError("Attachment byte size is outside the allowed range.");
+  }
+  const createdAt = new Date(nowMs).toISOString();
+  const expiresAt = attachmentExpiresAt(nowMs, ttlSeconds);
+  sql.exec(
+    `INSERT INTO attachments (
+       id, uploader_id, object_key, filename, content_type, byte_size, status,
+       conversation_id, message_id, position, created_at, expires_at, attached_at
+     ) VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, NULL, ?, ?, NULL)`,
+    input.id,
+    input.uploaderId,
+    input.objectKey,
+    input.filename,
+    input.contentType,
+    input.byteSize,
+    createdAt,
+    expiresAt,
+  );
+  return {
+    status: "created",
+    attachment: {
+      id: input.id,
+      filename: input.filename,
+      contentType: input.contentType,
+      byteSize: input.byteSize,
+    },
+    expiresAt,
+  };
+}
+
+export interface DiscardPendingAttachmentInput {
+  attachmentId: string;
+  actingUserId: string;
+}
+
+export type DiscardPendingAttachmentResult =
+  | { status: "discarded" }
+  | { status: "not_found" };
+
+/**
+ * Removes an unclaimed pending Attachment owned by the uploader when an upload
+ * fails after metadata creation or is abandoned. Its R2 object key is queued for
+ * deletion in the same transaction so cleanup retries through the alarm.
+ */
+export function discardPendingAttachment(
+  sql: SqlStorage,
+  input: DiscardPendingAttachmentInput,
+  nowMs: number,
+): DiscardPendingAttachmentResult {
+  const row = sql
+    .exec<{ object_key: string }>(
+      `SELECT object_key
+         FROM attachments
+        WHERE id = ? AND uploader_id = ? AND status = 'pending'`,
+      input.attachmentId,
+      input.actingUserId,
+    )
+    .toArray()[0];
+  if (row === undefined) {
+    return { status: "not_found" };
+  }
+  const nowIso = new Date(nowMs).toISOString();
+  sql.exec(
+    `INSERT OR IGNORE INTO attachment_cleanup (object_key, attachment_id, reason, queued_at)
+     VALUES (?, ?, 'abandoned', ?)`,
+    row.object_key,
+    input.attachmentId,
+    nowIso,
+  );
+  sql.exec("DELETE FROM attachments WHERE id = ?", input.attachmentId);
+  return { status: "discarded" };
+}
+
+/** Why a pending Attachment cannot be claimed by a Message send. */
+export type AttachmentClaimError = "too_many" | "unavailable" | "already_claimed" | "expired";
+
+export type PendingAttachmentClaimCheck =
+  | { ok: true }
+  | { ok: false; reason: AttachmentClaimError };
+
+export interface PendingAttachmentClaimInput {
+  uploaderId: string;
+  attachmentIds: readonly string[];
+  nowMs: number;
+}
+
+/**
+ * Validates every referenced pending Attachment without writing. Unknown IDs
+ * and other uploaders' IDs are indistinguishable (`unavailable`); the uploader's
+ * own already-attached rows are `already_claimed`; the uploader's own past-TTL
+ * pending rows are `expired`. Returns the first failure; callers return before
+ * any Message or sequence write so failed claims are atomic.
+ */
+export function checkPendingAttachmentsForClaim(
+  sql: SqlStorage,
+  input: PendingAttachmentClaimInput,
+): PendingAttachmentClaimCheck {
+  const ids = input.attachmentIds;
+  if (ids.length > MAX_ATTACHMENTS_PER_MESSAGE) {
+    return { ok: false, reason: "too_many" };
+  }
+  if (new Set(ids).size !== ids.length) {
+    return { ok: false, reason: "unavailable" };
+  }
+  for (const id of ids) {
+    const row = sql
+      .exec<{ uploader_id: string; status: string; expires_at: string }>(
+        "SELECT uploader_id, status, expires_at FROM attachments WHERE id = ?",
+        id,
+      )
+      .toArray()[0];
+    if (row === undefined || row.uploader_id !== input.uploaderId) {
+      return { ok: false, reason: "unavailable" };
+    }
+    if (row.status !== "pending") {
+      return { ok: false, reason: "already_claimed" };
+    }
+    if (isAttachmentExpired(row.expires_at, input.nowMs)) {
+      return { ok: false, reason: "expired" };
+    }
+  }
+  return { ok: true };
+}
+
+export interface ClaimPendingAttachmentsInput {
+  uploaderId: string;
+  conversationId: string;
+  messageId: string;
+  attachmentIds: readonly string[];
+  nowMs: number;
+}
+
+/**
+ * Links already-checked pending Attachments to a newly inserted Message. Must
+ * run inside the same DO transaction as the Message insert; any thrown error
+ * rolls back the claim and the Message together. The storage triggers enforce
+ * live-Message targets, immutability, and the 10-per-Message cap as a backstop.
+ */
+export function claimPendingAttachments(
+  sql: SqlStorage,
+  input: ClaimPendingAttachmentsInput,
+): void {
+  const attachedAt = new Date(input.nowMs).toISOString();
+  for (let position = 0; position < input.attachmentIds.length; position += 1) {
+    const attachmentId = input.attachmentIds[position];
+    if (attachmentId === undefined) {
+      throw new Error("Attachment claim position is out of range.");
+    }
+    sql.exec(
+      `UPDATE attachments
+          SET status = 'attached',
+              conversation_id = ?,
+              message_id = ?,
+              position = ?,
+              attached_at = ?
+        WHERE id = ? AND uploader_id = ? AND status = 'pending'`,
+      input.conversationId,
+      input.messageId,
+      position,
+      attachedAt,
+      attachmentId,
+      input.uploaderId,
+    );
+    // Verify the claim inside the same transaction; any mismatch aborts the
+    // transaction so a Message never commits without its Attachments.
+    const claimed = sql
+      .exec<{ status: string; message_id: string | null; position: number | null }>(
+        "SELECT status, message_id, position FROM attachments WHERE id = ?",
+        attachmentId,
+      )
+      .toArray()[0];
+    if (
+      claimed === undefined ||
+      claimed.status !== "attached" ||
+      claimed.message_id !== input.messageId ||
+      Number(claimed.position) !== position
+    ) {
+      throw new Error("Attachment claim did not update exactly one pending row.");
+    }
+  }
+}
+
+export interface ResolveAttachmentDownloadInput {
+  actingUserId: string;
+  attachmentId: string;
+}
+
+export type ResolveAttachmentDownloadResult =
+  | {
+      status: "ok";
+      objectKey: string;
+      filename: string;
+      contentType: string;
+      byteSize: number;
+    }
+  | { status: "not_found" };
+
+/**
+ * Authorizes one Attachment download against current state. Only an attached
+ * Attachment on a live Message whose Conversation the acting Member can
+ * currently access is downloadable. Pending, expired, deleted, unknown, and
+ * inaccessible Attachments all return `not_found` so nothing about their
+ * existence leaks, and Admins receive no override.
+ */
+export function resolveAttachmentDownload(
+  sql: SqlStorage,
+  input: ResolveAttachmentDownloadInput,
+): ResolveAttachmentDownloadResult {
+  const row = sql
+    .exec<{
+      object_key: string;
+      filename: string;
+      content_type: string;
+      byte_size: number;
+      status: string;
+      conversation_id: string | null;
+      message_id: string | null;
+      deleted_at: string | null;
+    }>(
+      `SELECT
+         a.object_key,
+         a.filename,
+         a.content_type,
+         a.byte_size,
+         a.status,
+         a.conversation_id,
+         a.message_id,
+         m.deleted_at
+       FROM attachments a
+       LEFT JOIN messages m ON m.id = a.message_id
+      WHERE a.id = ?`,
+      input.attachmentId,
+    )
+    .toArray()[0];
+  if (
+    row === undefined ||
+    row.status !== "attached" ||
+    row.message_id === null ||
+    row.conversation_id === null ||
+    row.deleted_at !== null
+  ) {
+    return { status: "not_found" };
+  }
+  const access = checkConversationAccess(sql, row.conversation_id, input.actingUserId);
+  if (access.status !== "allowed") {
+    return { status: "not_found" };
+  }
+  return {
+    status: "ok",
+    objectKey: row.object_key,
+    filename: row.filename,
+    contentType: row.content_type,
+    byteSize: Number(row.byte_size),
+  };
+}
+
+/**
+ * Deletes Attachment metadata for a Message being Tombstoned and queues its R2
+ * objects for deletion in the same transaction. Runs from the Message relation
+ * cleanup hook inside `deleteMessage`; the DO attempts R2 deletion immediately
+ * after commit and retries failures through the maintenance alarm.
+ */
+export function removeMessageAttachments(
+  sql: SqlStorage,
+  context: { messageId: string; at: string },
+): void {
+  const rows = sql
+    .exec<{ id: string; object_key: string }>(
+      "SELECT id, object_key FROM attachments WHERE message_id = ?",
+      context.messageId,
+    )
+    .toArray();
+  for (const row of rows) {
+    sql.exec(
+      `INSERT OR IGNORE INTO attachment_cleanup (object_key, attachment_id, reason, queued_at)
+       VALUES (?, ?, 'message_deleted', ?)`,
+      row.object_key,
+      row.id,
+      context.at,
+    );
+  }
+  sql.exec("DELETE FROM attachments WHERE message_id = ?", context.messageId);
+}
+
+/**
+ * Removes expired pending Attachment metadata and queues their R2 object keys in
+ * one transaction. Returns the number of expired rows removed. Attached rows
+ * never expire and are untouched by maintenance sweeps.
+ */
+export function expirePendingAttachments(sql: SqlStorage, nowMs: number): number {
+  const nowIso = new Date(nowMs).toISOString();
+  const expired = sql
+    .exec<{ id: string; object_key: string }>(
+      `SELECT id, object_key
+         FROM attachments
+        WHERE status = 'pending' AND expires_at <= ?`,
+      nowIso,
+    )
+    .toArray();
+  for (const row of expired) {
+    sql.exec(
+      `INSERT OR IGNORE INTO attachment_cleanup (object_key, attachment_id, reason, queued_at)
+       VALUES (?, ?, 'expired', ?)`,
+      row.object_key,
+      row.id,
+      nowIso,
+    );
+    sql.exec("DELETE FROM attachments WHERE id = ?", row.id);
+  }
+  return expired.length;
+}
+
+/** Reads every queued R2 object deletion in deterministic order. */
+export function listAttachmentCleanupRows(sql: SqlStorage): AttachmentCleanupRow[] {
+  return sql
+    .exec<AttachmentCleanupRow>(
+      `SELECT object_key, attachment_id, reason, queued_at
+         FROM attachment_cleanup
+        ORDER BY queued_at ASC, object_key ASC`,
+    )
+    .toArray();
+}
+
+/** Removes queue rows for object keys whose R2 deletion succeeded. */
+export function removeAttachmentCleanupRows(sql: SqlStorage, objectKeys: readonly string[]): void {
+  for (const objectKey of objectKeys) {
+    sql.exec("DELETE FROM attachment_cleanup WHERE object_key = ?", objectKey);
+  }
+}
+
+/** Whether any pending expiry or queued R2 cleanup still needs an alarm wake-up. */
+export function hasAttachmentMaintenanceWork(sql: SqlStorage): boolean {
+  const pending = sql
+    .exec<{ present: number }>(
+      "SELECT 1 AS present FROM attachments WHERE status = 'pending' LIMIT 1",
+    )
+    .toArray();
+  if (pending.length > 0) {
+    return true;
+  }
+  const cleanup = sql
+    .exec<{ present: number }>("SELECT 1 AS present FROM attachment_cleanup LIMIT 1")
+    .toArray();
+  return cleanup.length > 0;
+}

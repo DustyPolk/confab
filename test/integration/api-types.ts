@@ -199,12 +199,26 @@ export interface ThreadSummaryBody {
   version: number;
 }
 
+export interface AttachmentBody {
+  id: string;
+  filename: string;
+  contentType: string;
+  byteSize: number;
+}
+
+/** Response of POST /api/attachments: pending Attachment metadata and its expiry. */
+export interface UploadAttachmentBody {
+  attachment: AttachmentBody;
+  expiresAt: string;
+}
+
 export interface MessageBody {
   id: string;
   conversationId: string;
   sequence: number;
   author: MessageAuthorBody;
   body: string;
+  attachments: AttachmentBody[];
   clientMessageId: string;
   rootMessageId: string | null;
   thread: ThreadSummaryBody | null;

@@ -9,6 +9,7 @@ import {
   validationErrorResponse,
 } from "../http";
 import { generateId } from "../security/tokens";
+import { attachmentClaimErrorResponse } from "./attachments";
 import {
   validateEditMessageInput,
   validateSendMessageInput,
@@ -163,6 +164,7 @@ export async function handleConversationMessages(
       conversationId,
       messageId: generateId("msg"),
       body: validation.values.body,
+      attachmentIds: validation.values.attachmentIds,
       clientMessageId: validation.values.clientMessageId,
     });
     switch (result.status) {
@@ -174,6 +176,8 @@ export async function handleConversationMessages(
         const responseBody: SendMessageResponse = { message: result.message };
         return jsonResponse(responseBody);
       }
+      case "invalid_attachments":
+        return attachmentClaimErrorResponse(result.reason);
       case "conflict":
         return clientMessageIdConflictResponse();
       case "forbidden":
@@ -275,6 +279,8 @@ export async function handleMessageItem(
         return messageNotAuthorResponse("edit");
       case "message_deleted":
         return messageDeletedResponse("edit");
+      case "body_required":
+        return validationErrorResponse({ body: "Enter a message." });
     }
   }
 

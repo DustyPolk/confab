@@ -9,7 +9,7 @@ import type {
 } from "../shared/api";
 import { createClientMessageId } from "../shared/messages";
 import { mergeThreadSummaries } from "../shared/threads";
-import { validateMessageBody } from "../shared/validation";
+import { validateMessageComposition } from "../shared/validation";
 import {
   ApiRequestError,
   deleteMessage as deleteMessageRequest,
@@ -18,6 +18,7 @@ import {
   sendDirectMessage,
   sendMessage,
 } from "./api";
+import { AttachmentComposer } from "./AttachmentComposer";
 import { MessageItem } from "./MessageItem";
 import { ThreadPanel } from "./ThreadPanel";
 import { useRealtime } from "./realtime";
@@ -32,6 +33,7 @@ import {
   type LocalEntry,
   type TimelineEntry,
 } from "./timeline-state";
+import { useAttachmentDrafts } from "./use-attachment-drafts";
 
 /**
  * What this timeline is attached to. An existing Conversation (Channel or DM)
@@ -134,6 +136,13 @@ export function ConversationTimeline({
   const recipientId = target.kind === "new_dm" ? target.recipient.id : null;
   const userId = session.user.id;
   const { subscribe, reconnectCount } = useRealtime();
+  const attachmentDrafts = useAttachmentDrafts({
+    resetKey:
+      target.kind === "conversation"
+        ? `conversation:${target.conversationId}`
+        : `new_dm:${target.recipient.id}`,
+    onUnauthorized: onSignedOut,
+  });
 
   const [entries, setEntries] = useState<TimelineEntry[] | null>(() =>
     conversationId === null ? [] : null,
@@ -554,10 +563,12 @@ export function ConversationTimeline({
     async (entry: LocalEntry): Promise<void> => {
       setSending(true);
       try {
+        const attachmentIds = entry.attachments.map((attachment) => attachment.id);
         if (targetKind === "conversation" && conversationId !== null) {
           const result = await sendMessage(conversationId, {
             body: entry.body,
             clientMessageId: entry.clientMessageId,
+            attachmentIds,
           });
           observedSequenceRef.current = trackObservedSequence(
             observedSequenceRef.current,
@@ -574,6 +585,7 @@ export function ConversationTimeline({
           const result = await sendDirectMessage(recipientId, {
             body: entry.body,
             clientMessageId: entry.clientMessageId,
+            attachmentIds,
           });
           commitEntries(
             applyPendingRootThreads(
@@ -628,10 +640,18 @@ export function ConversationTimeline({
   );
 
   async function handleSend(): Promise<void> {
-    if (sending || entriesRef.current === null) {
+    if (
+      sending ||
+      entriesRef.current === null ||
+      attachmentDrafts.uploading ||
+      attachmentDrafts.hasFailed
+    ) {
       return;
     }
-    const validation = validateMessageBody(draft);
+    const uploadedAttachments = attachmentDrafts.attachments.flatMap((item) =>
+      item.state === "uploaded" && item.attachment !== null ? [item.attachment] : [],
+    );
+    const validation = validateMessageComposition(draft, uploadedAttachments.length);
     if (!validation.ok) {
       setBodyError(validation.message);
       textareaRef.current?.focus();
@@ -641,6 +661,7 @@ export function ConversationTimeline({
       kind: "local",
       clientMessageId: createClientMessageId(),
       body: validation.value,
+      attachments: uploadedAttachments,
       author: {
         id: session.user.id,
         handle: session.user.handle,
@@ -653,6 +674,7 @@ export function ConversationTimeline({
     };
     setBodyError(null);
     setDraft("");
+    attachmentDrafts.clear();
     commitEntries(normalizeEntries([...(entriesRef.current ?? []), optimistic]));
     await deliver(optimistic);
   }
@@ -711,6 +733,7 @@ export function ConversationTimeline({
   }
 
   const composerDisabled = sending || entries === null;
+  const sendDisabled = composerDisabled || attachmentDrafts.uploading || attachmentDrafts.hasFailed;
   const threadOpen = conversationId !== null && selectedRootId !== null;
 
   return (
@@ -803,7 +826,7 @@ export function ConversationTimeline({
         <form
           className="message-composer"
           noValidate
-          aria-busy={sending}
+          aria-busy={sending || attachmentDrafts.uploading}
           onSubmit={(event) => {
             event.preventDefault();
             void handleSend();
@@ -814,6 +837,11 @@ export function ConversationTimeline({
               {bodyError}
             </p>
           ) : null}
+          <AttachmentComposer
+            controller={attachmentDrafts}
+            inputId="message-composer-attachments"
+            disabled={composerDisabled}
+          />
           <div className="message-composer-row">
             <textarea
               ref={textareaRef}
@@ -838,12 +866,13 @@ export function ConversationTimeline({
                   : "message-composer-hint"
               }
             />
-            <button className="button button--primary" type="submit" disabled={composerDisabled}>
-              {sending ? "Sending…" : "Send"}
+            <button className="button button--primary" type="submit" disabled={sendDisabled}>
+              {sending ? "Sending…" : attachmentDrafts.uploading ? "Uploading…" : "Send"}
             </button>
           </div>
           <p className="field-hint" id="message-composer-hint">
-            Plain text up to 10,000 characters. Enter sends; Shift+Enter adds a new line.
+            Plain text up to 10,000 characters. Attach up to 10 files (25 MB each). Enter sends;
+            Shift+Enter adds a new line.
           </p>
         </form>
       </section>

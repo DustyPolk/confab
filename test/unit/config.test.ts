@@ -7,6 +7,8 @@ import {
   DEFAULT_ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS,
   DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_MAX,
   DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS,
+  DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS,
+  DEFAULT_ATTACHMENT_PENDING_TTL_SECONDS,
   DEFAULT_INVITE_ACCEPT_RATE_LIMIT_MAX,
   DEFAULT_INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
   DEFAULT_INVITE_INSPECT_RATE_LIMIT_MAX,
@@ -26,6 +28,8 @@ import {
   resolveAdminMemberRateLimit,
   resolveAdminWorkspaceRateLimit,
   resolveAppOrigin,
+  resolveAttachmentCleanupSweepSeconds,
+  resolveAttachmentPendingTtlSeconds,
   resolveCookieSecure,
   resolveInviteAcceptRateLimit,
   resolveInviteInspectRateLimit,
@@ -574,6 +578,43 @@ describe("resolveAdminWorkspaceRateLimit", () => {
         maxAttempts: DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_MAX,
         windowSeconds: DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS,
       });
+    }
+  });
+});
+
+describe("attachment expiry and cleanup configuration", () => {
+  it("defaults to a 24-hour pending TTL and a 60-second cleanup sweep", () => {
+    expect(DEFAULT_ATTACHMENT_PENDING_TTL_SECONDS).toBe(24 * 60 * 60);
+    expect(DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS).toBe(60);
+    expect(resolveAttachmentPendingTtlSeconds({})).toBe(DEFAULT_ATTACHMENT_PENDING_TTL_SECONDS);
+    expect(resolveAttachmentCleanupSweepSeconds({})).toBe(DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS);
+  });
+
+  it("reads positive integer deployment overrides without cross-talk", () => {
+    expect(
+      resolveAttachmentPendingTtlSeconds({
+        ATTACHMENT_PENDING_TTL_SECONDS: "3600",
+        ATTACHMENT_CLEANUP_SWEEP_SECONDS: "5",
+      }),
+    ).toBe(3600);
+    expect(
+      resolveAttachmentCleanupSweepSeconds({
+        ATTACHMENT_PENDING_TTL_SECONDS: "3600",
+        ATTACHMENT_CLEANUP_SWEEP_SECONDS: "5",
+      }),
+    ).toBe(5);
+    expect(resolveAttachmentPendingTtlSeconds({ ATTACHMENT_PENDING_TTL_SECONDS: "1" })).toBe(1);
+    expect(resolveAttachmentCleanupSweepSeconds({ ATTACHMENT_CLEANUP_SWEEP_SECONDS: "2" })).toBe(2);
+  });
+
+  it("falls back to defaults for invalid values", () => {
+    for (const value of ["", "0", "-5", "1.5", "abc", " "]) {
+      expect(resolveAttachmentPendingTtlSeconds({ ATTACHMENT_PENDING_TTL_SECONDS: value })).toBe(
+        DEFAULT_ATTACHMENT_PENDING_TTL_SECONDS,
+      );
+      expect(resolveAttachmentCleanupSweepSeconds({ ATTACHMENT_CLEANUP_SWEEP_SECONDS: value })).toBe(
+        DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS,
+      );
     }
   });
 });

@@ -145,6 +145,7 @@ export interface RequestOptions {
   body?:
     | string
     | Uint8Array
+    | ReadableStream<Uint8Array>
     | URLSearchParams
     | FormData
     | Blob
@@ -261,13 +262,17 @@ export class HttpClient {
       headers.set("origin", origin);
     }
 
+    const isStreamBody = body instanceof ReadableStream;
     const response = await fetch(url, {
       method: upperMethod,
       headers,
       body: body as RequestInit["body"],
+      // Streaming bodies use chunked transfer encoding (no Content-Length),
+      // which requires half-duplex mode in Node's fetch implementation.
+      ...(isStreamBody ? { duplex: "half" } : {}),
       redirect: options.redirect ?? "follow",
       signal: options.signal,
-    });
+    } as RequestInit);
 
     const setCookies = response.headers.getSetCookie();
     this.jar.store(setCookies);

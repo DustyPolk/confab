@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  ATTACHMENT_COUNT_ERROR,
+  ATTACHMENT_ID_MAX_LENGTH,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+} from "../../src/shared/attachments";
+import {
   CHANNEL_SLUG_MAX_LENGTH,
   CLIENT_MESSAGE_ID_MAX_LENGTH,
   DISPLAY_NAME_MAX_LENGTH,
@@ -12,6 +17,7 @@ import {
   WORKSPACE_NAME_MAX_LENGTH,
   normalizeEmail,
   validateAddChannelMemberInput,
+  validateAttachmentIds,
   validateChannelSlug,
   validateClientMessageId,
   validateCreateChannelInput,
@@ -24,6 +30,7 @@ import {
   validateInviteTokenInput,
   validateMemberUpdateInput,
   validateMessageBody,
+  validateMessageComposition,
   validatePasswordChangeInput,
   validatePassword,
   validatePasswordResetAcceptInput,
@@ -942,7 +949,7 @@ describe("client message ID validation", () => {
 });
 
 describe("validateSendMessageInput", () => {
-  it("returns the canonical body and client message ID", () => {
+  it("returns the canonical body, client message ID, and Attachment IDs", () => {
     expect(
       validateSendMessageInput({
         body: "  Hello\nworld  ",
@@ -953,11 +960,63 @@ describe("validateSendMessageInput", () => {
       values: {
         body: "  Hello\nworld  ",
         clientMessageId: "550e8400-e29b-41d4-a716-446655440000",
+        attachmentIds: [],
       },
+    });
+    expect(
+      validateSendMessageInput({
+        body: "Hi",
+        clientMessageId: "key-1",
+        attachmentIds: ["att_one", "att_two"],
+      }),
+    ).toEqual({
+      ok: true,
+      values: { body: "Hi", clientMessageId: "key-1", attachmentIds: ["att_one", "att_two"] },
     });
   });
 
-  it("reports body and client message ID field errors without echoing submitted values", () => {
+  it("allows Attachment-only Messages with empty, whitespace-only, or omitted bodies", () => {
+    for (const body of ["", "   ", " \n\t ", "\u00a0\u00a0", undefined]) {
+      const result = validateSendMessageInput({
+        ...(body === undefined ? {} : { body }),
+        clientMessageId: "key-1",
+        attachmentIds: ["att_one"],
+      });
+      expect(result.ok, JSON.stringify(body)).toBe(true);
+      if (result.ok) {
+        expect(result.values).toEqual({
+          body: "",
+          clientMessageId: "key-1",
+          attachmentIds: ["att_one"],
+        });
+      }
+    }
+
+    // Text plus Attachments preserves the text exactly.
+    expect(
+      validateSendMessageInput({
+        body: "  caption\n",
+        clientMessageId: "key-1",
+        attachmentIds: ["att_one"],
+      }),
+    ).toEqual({
+      ok: true,
+      values: { body: "  caption\n", clientMessageId: "key-1", attachmentIds: ["att_one"] },
+    });
+
+    // A non-string body is still rejected even when Attachments are present.
+    const nonString = validateSendMessageInput({
+      body: 42,
+      clientMessageId: "key-1",
+      attachmentIds: ["att_one"],
+    });
+    expect(nonString.ok).toBe(false);
+    if (!nonString.ok) {
+      expect(Object.keys(nonString.fields)).toEqual(["body"]);
+    }
+  });
+
+  it("reports body, Attachment ID, and client message ID field errors without echoing submitted values", () => {
     const result = validateSendMessageInput({
       body: "SECRET_BODY",
       clientMessageId: "bad key",
@@ -976,9 +1035,45 @@ describe("validateSendMessageInput", () => {
       expect(missing.fields.body).toMatch(/enter a message/i);
       expect(missing.fields.clientMessageId).toMatch(/required/i);
     }
+
+    const badAttachments = validateSendMessageInput({
+      body: "Hello",
+      clientMessageId: "key-1",
+      attachmentIds: ["SECRET_ATTACHMENT_VALUE", "bad id"],
+    });
+    expect(badAttachments.ok).toBe(false);
+    if (!badAttachments.ok) {
+      expect(Object.keys(badAttachments.fields)).toEqual(["attachmentIds"]);
+      expect(badAttachments.fields.attachmentIds).not.toContain("SECRET_ATTACHMENT_VALUE");
+    }
+
+    const tooMany = validateSendMessageInput({
+      body: "Hello",
+      clientMessageId: "key-1",
+      attachmentIds: Array.from(
+        { length: MAX_ATTACHMENTS_PER_MESSAGE + 1 },
+        (_value, index) => `att_${index + 1}`,
+      ),
+    });
+    expect(tooMany.ok).toBe(false);
+    if (!tooMany.ok) {
+      expect(Object.keys(tooMany.fields)).toEqual(["attachmentIds"]);
+      expect(tooMany.fields.attachmentIds).toBe(ATTACHMENT_COUNT_ERROR);
+    }
+
+    const duplicate = validateSendMessageInput({
+      body: "Hello",
+      clientMessageId: "key-1",
+      attachmentIds: ["att_one", "att_one"],
+    });
+    expect(duplicate.ok).toBe(false);
+    if (!duplicate.ok) {
+      expect(Object.keys(duplicate.fields)).toEqual(["attachmentIds"]);
+      expect(duplicate.fields.attachmentIds).toMatch(/unique/i);
+    }
   });
 
-  it("rejects standalone whitespace and replies or Attachments that are not supported yet", () => {
+  it("rejects standalone whitespace and a body root reference while accepting valid Attachments", () => {
     const whitespace = validateSendMessageInput({
       body: "  \n ",
       clientMessageId: "key-1",
@@ -988,18 +1083,93 @@ describe("validateSendMessageInput", () => {
       expect(Object.keys(whitespace.fields)).toEqual(["body"]);
     }
 
-    const unsupported = validateSendMessageInput({
+    const rootReference = validateSendMessageInput({
       body: "Hello",
       clientMessageId: "key-1",
       rootMessageId: "msg_parent",
-      attachmentIds: ["att_1"],
     });
-    expect(unsupported.ok).toBe(false);
-    if (!unsupported.ok) {
-      expect(Object.keys(unsupported.fields).sort()).toEqual(["attachmentIds", "rootMessageId"]);
-      expect(unsupported.fields.rootMessageId).toMatch(/replies/i);
-      expect(unsupported.fields.attachmentIds).toMatch(/attachments/i);
+    expect(rootReference.ok).toBe(false);
+    if (!rootReference.ok) {
+      expect(Object.keys(rootReference.fields)).toEqual(["rootMessageId"]);
+      expect(rootReference.fields.rootMessageId).toMatch(/replies/i);
     }
+
+    const attachmentOnly = validateSendMessageInput({
+      body: "",
+      clientMessageId: "key-1",
+      attachmentIds: ["att_one"],
+    });
+    expect(attachmentOnly.ok).toBe(true);
+  });
+});
+
+describe("validateAttachmentIds", () => {
+  it("accepts zero to ten unique opaque IDs and treats an absent field as none", () => {
+    expect(validateAttachmentIds(undefined)).toEqual({ ok: true, value: [] });
+    expect(validateAttachmentIds(null)).toEqual({ ok: true, value: [] });
+    expect(validateAttachmentIds([])).toEqual({ ok: true, value: [] });
+    const ten = Array.from(
+      { length: MAX_ATTACHMENTS_PER_MESSAGE },
+      (_value, index) => `att_${index + 1}`,
+    );
+    expect(validateAttachmentIds(ten)).toEqual({ ok: true, value: ten });
+    expect(validateAttachmentIds(["att_one", "a.b:c-d_e"])).toEqual({
+      ok: true,
+      value: ["att_one", "a.b:c-d_e"],
+    });
+  });
+
+  it("rejects too many, duplicate, malformed, and non-string IDs without echoing values", () => {
+    const tooMany = validateAttachmentIds(
+      Array.from({ length: MAX_ATTACHMENTS_PER_MESSAGE + 1 }, (_value, index) => `att_${index + 1}`),
+    );
+    expect(tooMany.ok).toBe(false);
+    if (!tooMany.ok) {
+      expect(tooMany.message).toBe(ATTACHMENT_COUNT_ERROR);
+    }
+
+    const duplicate = validateAttachmentIds(["att_one", "att_one"]);
+    expect(duplicate.ok).toBe(false);
+    if (!duplicate.ok) {
+      expect(duplicate.message).toMatch(/unique/i);
+    }
+
+    for (const value of [
+      "att_one",
+      42,
+      ["att_one", 42],
+      ["att_one", ""],
+      ["att_one", "bad/id"],
+      ["att_one", "bad id"],
+      ["att_one", "SECRET_ATTACHMENT_" + "x".repeat(ATTACHMENT_ID_MAX_LENGTH)],
+    ] as unknown[]) {
+      const result = validateAttachmentIds(value);
+      expect(result.ok, JSON.stringify(value)).toBe(false);
+      if (!result.ok) {
+        expect(result.message).not.toContain("bad/id");
+        expect(result.message).not.toContain("SECRET_ATTACHMENT");
+      }
+    }
+  });
+});
+
+describe("validateMessageComposition", () => {
+  it("requires text alone and allows empty or whitespace-only bodies with Attachments", () => {
+    expect(validateMessageComposition("  Hello  ", 0)).toEqual({ ok: true, value: "  Hello  " });
+    expect(validateMessageComposition("  Hello  ", 2)).toEqual({ ok: true, value: "  Hello  " });
+    expect(validateMessageComposition(undefined, 1)).toEqual({ ok: true, value: "" });
+    for (const empty of ["", "   ", " \n\t ", "\u00a0\u00a0"]) {
+      const withoutAttachments = validateMessageComposition(empty, 0);
+      expect(withoutAttachments.ok, JSON.stringify(empty)).toBe(false);
+      if (!withoutAttachments.ok) {
+        expect(withoutAttachments.message).toMatch(/enter a message/i);
+      }
+      expect(validateMessageComposition(empty, 1)).toEqual({ ok: true, value: "" });
+    }
+    expect(validateMessageComposition(undefined, 0).ok).toBe(false);
+    expect(validateMessageComposition(42, 1).ok).toBe(false);
+    expect(validateMessageComposition("x".repeat(MESSAGE_BODY_MAX_LENGTH + 1), 1).ok).toBe(false);
+    expect(validateMessageComposition("x".repeat(MESSAGE_BODY_MAX_LENGTH), 0).ok).toBe(true);
   });
 });
 
@@ -1019,15 +1189,25 @@ describe("validateEditMessageInput", () => {
     });
   });
 
-  it("rejects empty, whitespace-only, overlong, and non-string bodies without echoing values", () => {
-    for (const body of ["", "   ", " \n\t ", "\u00a0\u00a0", undefined, 42]) {
+  it("accepts empty and whitespace-only edits syntactically so Attachments can decide validity", () => {
+    // The route cannot know whether the Message has Attachments, so it forwards
+    // an empty body; the Workspace DO allows it only for Attachment Messages.
+    expect(validateEditMessageInput({ body: "" })).toEqual({ ok: true, values: { body: "" } });
+    expect(validateEditMessageInput({ body: "   " })).toEqual({ ok: true, values: { body: "" } });
+    expect(validateEditMessageInput({ body: " \n\t " })).toEqual({ ok: true, values: { body: "" } });
+    expect(validateEditMessageInput({ body: "\u00a0\u00a0" })).toEqual({
+      ok: true,
+      values: { body: "" },
+    });
+  });
+
+  it("rejects missing, non-string, and overlong bodies without echoing values", () => {
+    for (const body of [undefined, null, 42] as unknown[]) {
       const result = validateEditMessageInput({ body });
       expect(result.ok, JSON.stringify(body)).toBe(false);
       if (!result.ok) {
+        expect(Object.keys(result.fields)).toEqual(["body"]);
         expect(result.fields.body).toMatch(/message/i);
-        if (typeof body === "string") {
-          expect(result.fields.body).toMatch(/enter a message/i);
-        }
       }
     }
 
@@ -1041,7 +1221,7 @@ describe("validateEditMessageInput", () => {
     expect(validateEditMessageInput({ body: "🙂".repeat(MESSAGE_BODY_MAX_LENGTH + 1) }).ok).toBe(false);
   });
 
-  it("rejects every field other than body so immutable Message identity cannot be changed", () => {
+  it("rejects every field other than body so immutable Message identity and Attachments cannot be changed", () => {
     const result = validateEditMessageInput({
       body: "Edited text",
       clientMessageId: "replacement-key",

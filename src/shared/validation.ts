@@ -3,6 +3,11 @@
  * client (inline feedback). Limits come from the product spec.
  */
 import type { ChannelVisibility, MembershipStatus, Role } from "./api";
+import {
+  ATTACHMENT_ID_MAX_LENGTH,
+  ATTACHMENT_ID_PATTERN,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+} from "./attachments";
 
 export const WORKSPACE_NAME_MIN_LENGTH = 1;
 export const WORKSPACE_NAME_MAX_LENGTH = 80;
@@ -802,12 +807,21 @@ export function validatePasswordResetAcceptInput(
   return { ok: false, fields };
 }
 
+function messageBodyTooLongMessage(): string {
+  return `Message must be ${MESSAGE_BODY_MAX_LENGTH.toLocaleString("en-US")} characters or fewer.`;
+}
+
+function messageBodyTooLong(): ValidationResult<string> {
+  return invalid(messageBodyTooLongMessage());
+}
+
 /**
  * Message body: non-empty text of at most 10,000 Unicode code points. Raw
  * source text is preserved as typed (surrounding spaces and newlines are
- * meaningful for code and formatting). Empty/whitespace-only Messages are
- * rejected for now because Attachments do not exist until ticket 13; the
- * validation seam keeps that rule in one place for that ticket to relax.
+ * meaningful for code and formatting). Empty/whitespace-only bodies are
+ * allowed only when the Message carries at least one Attachment; use
+ * `validateMessageComposition` for send and edit forms where that context is
+ * known.
  */
 export function validateMessageBody(raw: unknown): ValidationResult<string> {
   if (raw === undefined || raw === null) {
@@ -820,9 +834,72 @@ export function validateMessageBody(raw: unknown): ValidationResult<string> {
     return invalid("Enter a message.");
   }
   if (characterLength(raw) > MESSAGE_BODY_MAX_LENGTH) {
-    return invalid(`Message must be ${MESSAGE_BODY_MAX_LENGTH.toLocaleString("en-US")} characters or fewer.`);
+    return messageBodyTooLong();
   }
   return { ok: true, value: raw };
+}
+
+/**
+ * Validates a Message body in the context of how many Attachments the Message
+ * carries. Text-only Messages require non-empty text; a Message with at least
+ * one Attachment may have an empty or whitespace-only body (canonicalized to
+ * the empty string so Attachment-only Messages store `body: ""`). Text bodies
+ * preserve their raw source exactly. Used by the API send paths and by the
+ * composer/edit forms, which know how many files are attached.
+ */
+export function validateMessageComposition(
+  raw: unknown,
+  attachmentCount: number,
+): ValidationResult<string> {
+  const hasAttachments = Number.isFinite(attachmentCount) && attachmentCount >= 1;
+  if (raw === undefined && hasAttachments) {
+    return { ok: true, value: "" };
+  }
+  if (typeof raw !== "string") {
+    return validateMessageBody(raw);
+  }
+  if (characterLength(raw) > MESSAGE_BODY_MAX_LENGTH) {
+    return messageBodyTooLong();
+  }
+  if (raw.trim().length === 0) {
+    return hasAttachments ? { ok: true, value: "" } : invalid("Enter a message.");
+  }
+  return { ok: true, value: raw };
+}
+
+/**
+ * Validates the ordered Attachment ID list for a send: absent/null means no
+ * Attachments; otherwise an array of 1-10 unique opaque IDs. Malformed entries
+ * are rejected without echoing submitted values.
+ */
+export function validateAttachmentIds(raw: unknown): ValidationResult<string[]> {
+  if (raw === undefined || raw === null) {
+    return { ok: true, value: [] };
+  }
+  if (!Array.isArray(raw)) {
+    return invalid("Attachment IDs must be a list.");
+  }
+  if (raw.length > MAX_ATTACHMENTS_PER_MESSAGE) {
+    return invalid(`You can attach up to ${MAX_ATTACHMENTS_PER_MESSAGE} files per message.`);
+  }
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (
+      typeof entry !== "string" ||
+      entry.length === 0 ||
+      entry.length > ATTACHMENT_ID_MAX_LENGTH ||
+      !ATTACHMENT_ID_PATTERN.test(entry)
+    ) {
+      return invalid("One or more Attachment IDs are invalid.");
+    }
+    if (seen.has(entry)) {
+      return invalid("Attachment IDs must be unique.");
+    }
+    seen.add(entry);
+    ids.push(entry);
+  }
+  return { ok: true, value: ids };
 }
 
 /**
@@ -849,6 +926,8 @@ export function validateClientMessageId(raw: unknown): ValidationResult<string> 
 export interface SendMessageFormValues {
   body: string;
   clientMessageId: string;
+  /** Ordered pending Attachment IDs to claim atomically with this Message. */
+  attachmentIds: string[];
 }
 
 export type SendMessageField =
@@ -863,11 +942,12 @@ export type SendMessageValidationResult =
   | { ok: false; fields: SendMessageFieldErrors };
 
 /**
- * Validates a root Message send: canonical body text plus the sender's
- * idempotency key. Replies are sent through the Thread replies endpoint and
- * Attachments arrive in a later ticket; supplying their fields here is
- * rejected explicitly rather than silently creating a root or dropping
- * content. Error messages never echo submitted values.
+ * Validates a root Message send: canonical body text, the sender's idempotency
+ * key, and 0-10 ordered pending Attachment IDs. A body may be empty or
+ * whitespace-only only when at least one Attachment is referenced. Replies are
+ * sent through the Thread replies endpoint, so supplying `rootMessageId` here
+ * is rejected explicitly rather than silently creating a root. Error messages
+ * never echo submitted values.
  */
 export function validateSendMessageInput(
   raw: Record<string, unknown> | SendMessageFormValues,
@@ -878,11 +958,14 @@ export function validateSendMessageInput(
   if (record.rootMessageId !== undefined) {
     fields.rootMessageId = "Thread replies are sent through the Thread replies endpoint.";
   }
-  if (record.attachmentIds !== undefined) {
-    fields.attachmentIds = "Attachments are not available yet.";
-  }
 
-  const body = validateMessageBody(record.body);
+  const attachmentIds = validateAttachmentIds(record.attachmentIds);
+  if (!attachmentIds.ok) {
+    fields.attachmentIds = attachmentIds.message;
+  }
+  const attachmentCount = attachmentIds.ok ? attachmentIds.value.length : 0;
+
+  const body = validateMessageComposition(record.body, attachmentCount);
   if (!body.ok) {
     fields.body = body.message;
   }
@@ -891,12 +974,16 @@ export function validateSendMessageInput(
     fields.clientMessageId = clientMessageId.message;
   }
 
-  if (!body.ok || !clientMessageId.ok || Object.keys(fields).length > 0) {
+  if (!body.ok || !clientMessageId.ok || !attachmentIds.ok || Object.keys(fields).length > 0) {
     return { ok: false, fields };
   }
   return {
     ok: true,
-    values: { body: body.value, clientMessageId: clientMessageId.value },
+    values: {
+      body: body.value,
+      clientMessageId: clientMessageId.value,
+      attachmentIds: attachmentIds.value,
+    },
   };
 }
 
@@ -907,11 +994,10 @@ export type SendReplyValidationResult =
   | { ok: false; fields: SendReplyFieldErrors };
 
 /**
- * Validates a Reply send: the same canonical body text (non-empty, at most
- * 10,000 code points) and client idempotency key rules as a root Message.
- * The Thread root is addressed by the route, so supplying `rootMessageId` in
- * the body is rejected explicitly, as are Attachments until ticket 13. Error
- * messages never echo submitted values.
+ * Validates a Reply send: the same body, Attachment-ID, and client idempotency
+ * key rules as a root Message (including Attachment-only Replies). The Thread
+ * root is addressed by the route, so supplying `rootMessageId` in the body is
+ * rejected explicitly. Error messages never echo submitted values.
  */
 export function validateSendReplyInput(
   raw: Record<string, unknown> | SendMessageFormValues,
@@ -922,11 +1008,14 @@ export function validateSendReplyInput(
   if (record.rootMessageId !== undefined) {
     fields.rootMessageId = "The thread root is set by the replies route and cannot be changed in the body.";
   }
-  if (record.attachmentIds !== undefined) {
-    fields.attachmentIds = "Attachments are not available yet.";
-  }
 
-  const body = validateMessageBody(record.body);
+  const attachmentIds = validateAttachmentIds(record.attachmentIds);
+  if (!attachmentIds.ok) {
+    fields.attachmentIds = attachmentIds.message;
+  }
+  const attachmentCount = attachmentIds.ok ? attachmentIds.value.length : 0;
+
+  const body = validateMessageComposition(record.body, attachmentCount);
   if (!body.ok) {
     fields.body = body.message;
   }
@@ -935,12 +1024,16 @@ export function validateSendReplyInput(
     fields.clientMessageId = clientMessageId.message;
   }
 
-  if (!body.ok || !clientMessageId.ok || Object.keys(fields).length > 0) {
+  if (!body.ok || !clientMessageId.ok || !attachmentIds.ok || Object.keys(fields).length > 0) {
     return { ok: false, fields };
   }
   return {
     ok: true,
-    values: { body: body.value, clientMessageId: clientMessageId.value },
+    values: {
+      body: body.value,
+      clientMessageId: clientMessageId.value,
+      attachmentIds: attachmentIds.value,
+    },
   };
 }
 
@@ -956,12 +1049,14 @@ export type EditMessageValidationResult =
 
 /**
  * Validates a Message edit. An edit overwrites only the body; Message identity,
- * sequence, author, Conversation, Thread relation, and timestamps are not
- * client-editable, so every field other than `body` is rejected explicitly
- * rather than silently ignored. The body uses the same non-empty, 10,000-code-
- * point rule as a send for now (Attachments arrive in ticket 13 and may relax
- * the empty-body rule); edits keep no revision history. Error messages never
- * echo submitted values.
+ * sequence, author, Conversation, Thread relation, Attachments, and timestamps
+ * are not client-editable, so every field other than `body` is rejected
+ * explicitly rather than silently ignored. The body is limited to 10,000 code
+ * points; empty or whitespace-only bodies are syntactically accepted here (and
+ * canonicalized to `""`) because the route cannot know whether the Message has
+ * Attachments: the Workspace DO allows an empty edit only for Messages that
+ * already carry at least one Attachment. Edits keep no revision history. Error
+ * messages never echo submitted values.
  */
 export function validateEditMessageInput(
   raw: Record<string, unknown> | EditMessageFormValues,
@@ -975,17 +1070,26 @@ export function validateEditMessageInput(
     }
   }
 
-  const body = validateMessageBody(record.body);
-  if (!body.ok) {
-    errors.set("body", body.message);
+  let bodyValue = "";
+  const rawBody = record.body;
+  if (rawBody === undefined || rawBody === null) {
+    errors.set("body", "Enter a message.");
+  } else if (typeof rawBody !== "string") {
+    errors.set("body", "Message must be text.");
+  } else if (characterLength(rawBody) > MESSAGE_BODY_MAX_LENGTH) {
+    errors.set("body", messageBodyTooLongMessage());
+  } else {
+    // Whitespace-only edits are canonicalized to the empty string; the DO
+    // rejects them unless the Message has at least one Attachment.
+    bodyValue = rawBody.trim().length === 0 ? "" : rawBody;
   }
 
-  if (!body.ok || errors.size > 0) {
+  if (errors.size > 0) {
     // Object.fromEntries defines own properties (including unusual keys such as
     // "__proto__") without mutating a prototype or echoing submitted values.
     return { ok: false, fields: Object.fromEntries(errors) };
   }
-  return { ok: true, values: { body: body.value } };
+  return { ok: true, values: { body: bodyValue } };
 }
 
 const GROUP_DIRECT_MESSAGE_FIELDS = [
@@ -1010,11 +1114,11 @@ export type DirectMessageSendValidationResult =
   | { ok: false; fields: DirectMessageSendFieldErrors };
 
 /**
- * Validates a 1:1 DM send: the same `body` and `clientMessageId` rules as a
- * root Message (including explicit Reply/Attachment rejection), plus explicit
- * rejection of a body `recipientUserId` and group-DM request fields. The
- * recipient is addressed by the route, never by the body; DMs are fixed to
- * exactly two participants.
+ * Validates a 1:1 DM send: the same body, Attachment-ID, and client
+ * idempotency key rules as a root Message (including Attachment-only first
+ * Messages), plus explicit rejection of a body `recipientUserId` and group-DM
+ * request fields. The recipient is addressed by the route, never by the body;
+ * DMs are fixed to exactly two participants.
  */
 export function validateSendDirectMessageInput(
   raw: Record<string, unknown> | SendMessageFormValues,

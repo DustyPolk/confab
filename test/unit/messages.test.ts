@@ -128,6 +128,7 @@ describe("idempotent send compatibility", () => {
     conversationId: "cnv_one",
     body: "Hello team",
     rootMessageId: null,
+    attachmentIds: [] as string[],
   };
 
   it("treats an identical target and payload as a replay", () => {
@@ -137,11 +138,18 @@ describe("idempotent send compatibility", () => {
         conversationId: "cnv_one",
         body: "Hello team",
         rootMessageId: null,
+        attachmentIds: [],
       }),
+    ).toBe(true);
+    expect(
+      isCompatibleMessageReplay(
+        { ...existing, attachmentIds: ["att_one", "att_two"] },
+        { ...existing, attachmentIds: ["att_one", "att_two"] },
+      ),
     ).toBe(true);
   });
 
-  it("rejects a reused key aimed at a different Conversation, body, or root", () => {
+  it("rejects a reused key aimed at a different Conversation, body, root, or Attachment set", () => {
     expect(
       isCompatibleMessageReplay(existing, { ...existing, conversationId: "cnv_two" }),
     ).toBe(false);
@@ -149,6 +157,23 @@ describe("idempotent send compatibility", () => {
     expect(isCompatibleMessageReplay(existing, { ...existing, body: "Hello team " })).toBe(false);
     expect(
       isCompatibleMessageReplay(existing, { ...existing, rootMessageId: "msg_root" }),
+    ).toBe(false);
+    expect(
+      isCompatibleMessageReplay(existing, { ...existing, attachmentIds: ["att_one"] }),
+    ).toBe(false);
+    expect(
+      isCompatibleMessageReplay(
+        { ...existing, attachmentIds: ["att_one"] },
+        { ...existing, attachmentIds: [] },
+      ),
+    ).toBe(false);
+    // Attachment order is part of the payload: display order is preserved, so a
+    // different order is an incompatible reuse rather than a replay.
+    expect(
+      isCompatibleMessageReplay(
+        { ...existing, attachmentIds: ["att_one", "att_two"] },
+        { ...existing, attachmentIds: ["att_two", "att_one"] },
+      ),
     ).toBe(false);
   });
 });

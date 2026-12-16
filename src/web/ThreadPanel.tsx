@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { AuthSessionResponse, Message, ThreadSummary } from "../shared/api";
 import { createClientMessageId } from "../shared/messages";
 import { formatThreadReplyCount, mergeThreadSummaries } from "../shared/threads";
-import { validateMessageBody } from "../shared/validation";
+import { validateMessageComposition } from "../shared/validation";
 import {
   ApiRequestError,
   deleteMessage as deleteMessageRequest,
@@ -11,6 +11,7 @@ import {
   fetchThread,
   sendReply,
 } from "./api";
+import { AttachmentComposer } from "./AttachmentComposer";
 import { MessageItem } from "./MessageItem";
 import { useRealtime } from "./realtime";
 import {
@@ -25,6 +26,7 @@ import {
   type LocalEntry,
   type TimelineEntry,
 } from "./timeline-state";
+import { useAttachmentDrafts } from "./use-attachment-drafts";
 
 export interface ThreadPanelProps {
   conversationId: string;
@@ -93,6 +95,10 @@ export function ThreadPanel({
 }: ThreadPanelProps): React.JSX.Element {
   const userId = session.user.id;
   const { subscribe, reconnectCount } = useRealtime();
+  const attachmentDrafts = useAttachmentDrafts({
+    resetKey: `thread:${conversationId}:${rootMessageId}`,
+    onUnauthorized: onSignedOut,
+  });
 
   const [root, setRoot] = useState<Message | null>(null);
   const rootRef = useRef<Message | null>(null);
@@ -465,6 +471,7 @@ export function ThreadPanel({
         const result = await sendReply(conversationId, rootMessageId, {
           body: entry.body,
           clientMessageId: entry.clientMessageId,
+          attachmentIds: entry.attachments.map((attachment) => attachment.id),
         });
         observedSequenceRef.current = trackObservedSequence(
           observedSequenceRef.current,
@@ -513,12 +520,16 @@ export function ThreadPanel({
 
   const rootTombstoned = root !== null && root.deletedAt !== null;
   const composerDisabled = sending || loading || root === null || rootTombstoned;
+  const sendDisabled = composerDisabled || attachmentDrafts.uploading || attachmentDrafts.hasFailed;
 
   async function handleSend(): Promise<void> {
-    if (composerDisabled) {
+    if (composerDisabled || attachmentDrafts.uploading || attachmentDrafts.hasFailed) {
       return;
     }
-    const validation = validateMessageBody(draft);
+    const uploadedAttachments = attachmentDrafts.attachments.flatMap((item) =>
+      item.state === "uploaded" && item.attachment !== null ? [item.attachment] : [],
+    );
+    const validation = validateMessageComposition(draft, uploadedAttachments.length);
     if (!validation.ok) {
       setBodyError(validation.message);
       textareaRef.current?.focus();
@@ -528,6 +539,7 @@ export function ThreadPanel({
       kind: "local",
       clientMessageId: createClientMessageId(),
       body: validation.value,
+      attachments: uploadedAttachments,
       author: {
         id: session.user.id,
         handle: session.user.handle,
@@ -540,6 +552,7 @@ export function ThreadPanel({
     };
     setBodyError(null);
     setDraft("");
+    attachmentDrafts.clear();
     commitEntries(normalizeEntries([...entriesRef.current, optimistic]));
     await deliver(optimistic);
   }
@@ -738,7 +751,7 @@ export function ThreadPanel({
         <form
           className="message-composer thread-composer"
           noValidate
-          aria-busy={sending}
+          aria-busy={sending || attachmentDrafts.uploading}
           onSubmit={(event) => {
             event.preventDefault();
             void handleSend();
@@ -749,6 +762,11 @@ export function ThreadPanel({
               {bodyError}
             </p>
           ) : null}
+          <AttachmentComposer
+            controller={attachmentDrafts}
+            inputId="thread-reply-attachments"
+            disabled={composerDisabled}
+          />
           <div className="message-composer-row">
             <textarea
               ref={textareaRef}
@@ -773,12 +791,13 @@ export function ThreadPanel({
                 bodyError !== null ? "thread-reply-error thread-reply-hint" : "thread-reply-hint"
               }
             />
-            <button className="button button--primary" type="submit" disabled={composerDisabled}>
-              {sending ? "Sending…" : "Send reply"}
+            <button className="button button--primary" type="submit" disabled={sendDisabled}>
+              {sending ? "Sending…" : attachmentDrafts.uploading ? "Uploading…" : "Send reply"}
             </button>
           </div>
           <p className="field-hint" id="thread-reply-hint">
-            Plain text up to 10,000 characters. Enter sends; Shift+Enter adds a new line.
+            Plain text up to 10,000 characters. Attach up to 10 files (25 MB each). Enter sends;
+            Shift+Enter adds a new line.
           </p>
         </form>
       )}
