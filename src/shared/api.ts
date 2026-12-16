@@ -109,8 +109,12 @@ export interface MessageAuthor {
 
 /**
  * Derived Thread metadata carried by a root Message. `replyCount` counts the
- * Thread's Replies; `lastReplyAt` and `lastReplyAuthor` identify the Reply with
- * the highest Conversation sequence (both null while there are no Replies).
+ * Thread's non-Tombstone Replies; `lastReplyAt` and `lastReplyAuthor` identify
+ * the highest-sequence non-Tombstone Reply (both null while there are none).
+ * Tombstoned Replies remain readable placeholders in the Thread but no longer
+ * count toward this summary. `version` is a monotonic revision for the root's
+ * Thread metadata: every Reply creation or deletion increments it so clients
+ * can order snapshots and realtime events even when `replyCount` decreases.
  * Replies themselves are normal Messages with `rootMessageId` set and
  * `thread: null`.
  */
@@ -118,15 +122,20 @@ export interface ThreadSummary {
   replyCount: number;
   lastReplyAt: string | null;
   lastReplyAuthor: MessageAuthor | null;
+  version: number;
 }
 
 /**
  * Canonical Message DTO, used for root Messages and Replies. Root Messages
  * (`rootMessageId: null`) carry their derived `thread` metadata; Replies carry
  * `rootMessageId` pointing at the root in the same Conversation and
- * `thread: null`. `editedAt` and `deletedAt` are part of the stable shape for
- * edits and Tombstones (ticket 12) and are null until then. Later tickets
- * extend this DTO with Mention, Reaction, and Attachment data.
+ * `thread: null`. `editedAt` is set when an author edits the Message (edits
+ * overwrite `body`, keep no revision history, and leave `createdAt`, `id`,
+ * `sequence`, `author`, and the Thread relation unchanged). `deletedAt` is set
+ * on a Tombstone: the Message stays in place with its identity, sequence, and
+ * Thread relation, but its `body` is cleared to the empty string and it is
+ * inert for edits, Replies, and (from later tickets) Reactions and Attachments.
+ * Later tickets extend this DTO with Mention, Reaction, and Attachment data.
  */
 export interface Message {
   id: string;
@@ -160,6 +169,20 @@ export interface MessageListResponse {
 /** Response of POST /api/conversations/:conversationId/messages: the canonical Message. */
 export interface SendMessageResponse {
   message: Message;
+}
+
+/**
+ * Response of PATCH /api/messages/:messageId (the canonical edited Message,
+ * with `editedAt` set) and DELETE /api/messages/:messageId (the canonical
+ * content-free Tombstone, with `body: ""` and `deletedAt` set). Edits keep no
+ * revision history; deletion clears the body and relation rows in place.
+ * `rootThread` is the root's current Thread summary for an edited or deleted
+ * Reply (after the deletion, so counts and last-reply metadata can decrease)
+ * and null for root Messages, whose own summary is on `message.thread`.
+ */
+export interface MessageMutationResponse {
+  message: Message;
+  rootThread: ThreadSummary | null;
 }
 
 /**

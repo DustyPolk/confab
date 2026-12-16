@@ -11,6 +11,8 @@ import {
   buildConversationRemovedEvent,
   buildConversationUpdatedEvent,
   buildMessageCreatedEvent,
+  buildMessageDeletedEvent,
+  buildMessageUpdatedEvent,
   buildRealtimeUrl,
   buildSessionRevokedEvent,
   computeReconnectDelay,
@@ -25,7 +27,12 @@ import {
   userSocketTag,
 } from "../../src/worker/realtime/socket-tags";
 
-const EMPTY_THREAD: ThreadSummary = { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null };
+const EMPTY_THREAD: ThreadSummary = {
+  replyCount: 0,
+  lastReplyAt: null,
+  lastReplyAuthor: null,
+  version: 0,
+};
 
 function sampleMessage(overrides: Partial<Message> = {}): Message {
   return {
@@ -71,7 +78,25 @@ function sampleRootThread(): ThreadSummary {
     replyCount: 1,
     lastReplyAt: "2026-12-16T12:00:05.000Z",
     lastReplyAuthor: REPLY_AUTHOR,
+    version: 1,
   };
+}
+
+function tombstoneMessage(overrides: Partial<Message> = {}): Message {
+  return sampleMessage({
+    body: "",
+    deletedAt: "2026-12-16T12:05:00.000Z",
+    thread: { ...EMPTY_THREAD, version: 0 },
+    ...overrides,
+  });
+}
+
+function tombstoneReply(overrides: Partial<Message> = {}): Message {
+  return sampleReply({
+    body: "",
+    deletedAt: "2026-12-16T12:05:05.000Z",
+    ...overrides,
+  });
 }
 
 function sampleDmSummary(): ConversationSummary {
@@ -143,6 +168,71 @@ describe("realtime event builders", () => {
     });
   });
 
+  it("builds message.updated for an edited root and an edited Reply with current Thread metadata", () => {
+    const editedRoot = sampleMessage({
+      body: "Hello edited world",
+      editedAt: "2026-12-16T12:03:00.000Z",
+    });
+    expect(buildMessageUpdatedEvent(editedRoot)).toEqual({
+      type: "message.updated",
+      payload: {
+        conversationId: "cnv_room",
+        sequence: 4,
+        rootMessageId: null,
+        message: editedRoot,
+        rootThread: null,
+      },
+    });
+
+    const editedReply = sampleReply({
+      body: "Reply edited",
+      editedAt: "2026-12-16T12:03:05.000Z",
+    });
+    const rootThread = sampleRootThread();
+    expect(buildMessageUpdatedEvent(editedReply, rootThread)).toEqual({
+      type: "message.updated",
+      payload: {
+        conversationId: "cnv_room",
+        sequence: 5,
+        rootMessageId: "msg_root",
+        message: editedReply,
+        rootThread,
+      },
+    });
+  });
+
+  it("builds message.deleted for a Tombstoned root and a Tombstoned Reply with updated Thread metadata", () => {
+    const rootTombstone = tombstoneMessage();
+    expect(buildMessageDeletedEvent(rootTombstone)).toEqual({
+      type: "message.deleted",
+      payload: {
+        conversationId: "cnv_room",
+        sequence: 4,
+        rootMessageId: null,
+        message: rootTombstone,
+        rootThread: null,
+      },
+    });
+
+    const replyTombstone = tombstoneReply();
+    const rootThread: ThreadSummary = {
+      replyCount: 0,
+      lastReplyAt: null,
+      lastReplyAuthor: null,
+      version: 2,
+    };
+    expect(buildMessageDeletedEvent(replyTombstone, rootThread)).toEqual({
+      type: "message.deleted",
+      payload: {
+        conversationId: "cnv_room",
+        sequence: 5,
+        rootMessageId: "msg_root",
+        message: replyTombstone,
+        rootThread,
+      },
+    });
+  });
+
   it("builds conversation.updated for a per-User summary and for removal", () => {
     const dm = sampleDmSummary();
     expect(buildConversationUpdatedEvent(dm)).toEqual({
@@ -171,11 +261,25 @@ describe("parseRealtimeEvent", () => {
   it("round-trips every known event through JSON", () => {
     const messageEvent = buildMessageCreatedEvent(sampleMessage());
     const replyEvent = buildMessageCreatedEvent(sampleReply(), sampleRootThread());
+    const updatedEvent = buildMessageUpdatedEvent(
+      sampleMessage({ body: "Edited", editedAt: "2026-12-16T12:03:00.000Z" }),
+    );
+    const deletedEvent = buildMessageDeletedEvent(tombstoneMessage());
+    const deletedReplyEvent = buildMessageDeletedEvent(tombstoneReply(), sampleRootThread());
     const summaryEvent = buildConversationUpdatedEvent(sampleChannelSummary());
     const removedEvent = buildConversationRemovedEvent("cnv_chan");
     const revokedEvent = buildSessionRevokedEvent("session_revoked");
 
-    for (const event of [messageEvent, replyEvent, summaryEvent, removedEvent, revokedEvent]) {
+    for (const event of [
+      messageEvent,
+      replyEvent,
+      updatedEvent,
+      deletedEvent,
+      deletedReplyEvent,
+      summaryEvent,
+      removedEvent,
+      revokedEvent,
+    ]) {
       expect(parseRealtimeEvent(JSON.parse(JSON.stringify(event)))).toEqual(event);
       expect(parseRealtimeEventJson(JSON.stringify(event))).toEqual(event);
     }
@@ -186,6 +290,30 @@ describe("parseRealtimeEvent", () => {
     const reply = sampleReply();
     const event = buildMessageCreatedEvent(reply, sampleRootThread());
     expect(parseRealtimeEvent(event)).toEqual(event);
+  });
+
+  it("accepts edited and Tombstoned Message events for roots and Replies", () => {
+    const editedRoot = sampleMessage({
+      body: "Edited root",
+      editedAt: "2026-12-16T12:03:00.000Z",
+    });
+    const updatedRootEvent = buildMessageUpdatedEvent(editedRoot);
+    expect(parseRealtimeEvent(updatedRootEvent)).toEqual(updatedRootEvent);
+
+    const editedReply = sampleReply({
+      body: "Edited reply",
+      editedAt: "2026-12-16T12:03:05.000Z",
+    });
+    const updatedReplyEvent = buildMessageUpdatedEvent(editedReply, sampleRootThread());
+    expect(parseRealtimeEvent(updatedReplyEvent)).toEqual(updatedReplyEvent);
+
+    const rootTombstone = tombstoneMessage();
+    const deletedRootEvent = buildMessageDeletedEvent(rootTombstone);
+    expect(parseRealtimeEvent(deletedRootEvent)).toEqual(deletedRootEvent);
+
+    const replyTombstone = tombstoneReply();
+    const deletedReplyEvent = buildMessageDeletedEvent(replyTombstone, sampleRootThread());
+    expect(parseRealtimeEvent(deletedReplyEvent)).toEqual(deletedReplyEvent);
   });
 
   it("ignores malformed frames, unknown event types, and future event types", () => {
@@ -273,6 +401,95 @@ describe("parseRealtimeEvent", () => {
         },
       }),
     ).toBeNull();
+  });
+
+  it("rejects message.updated payloads that are malformed or carry a Tombstone or inconsistent routing", () => {
+    const edited = sampleMessage({
+      body: "Edited",
+      editedAt: "2026-12-16T12:03:00.000Z",
+    });
+    const base = buildMessageUpdatedEvent(edited);
+    expect(parseRealtimeEvent({ ...base, payload: { ...base.payload, conversationId: "cnv_other" } })).toBeNull();
+    expect(parseRealtimeEvent({ ...base, payload: { ...base.payload, sequence: 99 } })).toBeNull();
+    expect(parseRealtimeEvent({ ...base, payload: { ...base.payload, rootMessageId: "msg_root" } })).toBeNull();
+    expect(parseRealtimeEvent({ ...base, payload: { ...base.payload, rootThread: sampleRootThread() } })).toBeNull();
+    // A message.updated event must carry an edited, non-Tombstone Message.
+    expect(
+      parseRealtimeEvent({ ...base, payload: { ...base.payload, message: sampleMessage() } }),
+    ).toBeNull();
+    expect(
+      parseRealtimeEvent({
+        ...base,
+        payload: { ...base.payload, message: { ...edited, deletedAt: "2026-12-16T12:05:00.000Z" } },
+      }),
+    ).toBeNull();
+    expect(
+      parseRealtimeEvent({
+        ...base,
+        payload: { ...base.payload, message: { ...edited, editedAt: null } },
+      }),
+    ).toBeNull();
+    expect(
+      parseRealtimeEvent({
+        ...base,
+        payload: { ...base.payload, message: { ...edited, body: 42 } },
+      }),
+    ).toBeNull();
+    // A Reply edit requires a root id and a Thread summary, matching message.created.
+    const editedReply = sampleReply({
+      body: "Edited reply",
+      editedAt: "2026-12-16T12:03:05.000Z",
+    });
+    const replyBase = buildMessageUpdatedEvent(editedReply, sampleRootThread());
+    expect(parseRealtimeEvent({ ...replyBase, payload: { ...replyBase.payload, rootThread: null } })).toBeNull();
+    expect(parseRealtimeEvent({ ...replyBase, payload: { ...replyBase.payload, rootMessageId: null } })).toBeNull();
+    expect(
+      parseRealtimeEvent({
+        ...replyBase,
+        payload: { ...replyBase.payload, message: { ...editedReply, thread: EMPTY_THREAD } },
+      }),
+    ).toBeNull();
+    expect(parseRealtimeEvent({ type: "message.updated", payload: { messageId: "msg_1" } })).toBeNull();
+  });
+
+  it("rejects message.deleted payloads that are malformed, leak a body, or contradict routing", () => {
+    const tombstone = tombstoneMessage();
+    const base = buildMessageDeletedEvent(tombstone);
+    expect(parseRealtimeEvent({ ...base, payload: { ...base.payload, conversationId: "cnv_other" } })).toBeNull();
+    expect(parseRealtimeEvent({ ...base, payload: { ...base.payload, sequence: 99 } })).toBeNull();
+    expect(parseRealtimeEvent({ ...base, payload: { ...base.payload, rootMessageId: "msg_root" } })).toBeNull();
+    expect(parseRealtimeEvent({ ...base, payload: { ...base.payload, rootThread: sampleRootThread() } })).toBeNull();
+    // A message.deleted event must carry a content-free Tombstone.
+    expect(
+      parseRealtimeEvent({ ...base, payload: { ...base.payload, message: sampleMessage() } }),
+    ).toBeNull();
+    expect(
+      parseRealtimeEvent({
+        ...base,
+        payload: { ...base.payload, message: { ...tombstone, body: "SECRET_OLD_BODY" } },
+      }),
+    ).toBeNull();
+    expect(
+      parseRealtimeEvent({
+        ...base,
+        payload: { ...base.payload, message: { ...tombstone, deletedAt: null } },
+      }),
+    ).toBeNull();
+    // A Reply deletion requires the root id and the root's updated Thread summary.
+    const replyTombstone = tombstoneReply();
+    const replyBase = buildMessageDeletedEvent(replyTombstone, sampleRootThread());
+    expect(parseRealtimeEvent({ ...replyBase, payload: { ...replyBase.payload, rootThread: null } })).toBeNull();
+    expect(parseRealtimeEvent({ ...replyBase, payload: { ...replyBase.payload, rootMessageId: null } })).toBeNull();
+    expect(
+      parseRealtimeEvent({
+        ...replyBase,
+        payload: {
+          ...replyBase.payload,
+          rootThread: { replyCount: 1, lastReplyAt: null, lastReplyAuthor: null, version: 0 },
+        },
+      }),
+    ).toBeNull();
+    expect(parseRealtimeEvent({ type: "message.deleted", payload: { messageId: "msg_1" } })).toBeNull();
   });
 
   it("rejects conversation.updated payloads that are inconsistent or malformed", () => {

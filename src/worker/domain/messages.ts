@@ -13,7 +13,15 @@
  *   original Message without consuming a sequence, while reusing a key for a
  *   different Conversation, body, or thread root is a conflict;
  * - root Message DTOs carry derived Thread metadata (`replyCount`,
- *   `lastReplyAt`, `lastReplyAuthor`); Replies carry `thread: null`.
+ *   `lastReplyAt`, `lastReplyAuthor`, `version`); Replies carry `thread: null`;
+ * - only a Message's author may edit it, and an edit overwrites the body in
+ *   place (setting `editedAt`, keeping no history, and preserving identity,
+ *   sequence, and Thread relation); edits are rejected for Tombstones;
+ * - authors may delete their own Messages where they still have Conversation
+ *   access, and Admins may delete any Message in a public Channel (with no
+ *   private-Channel or DM override); deletion produces a content-free
+ *   Tombstone in place that keeps identity, sequence, and Thread Replies and
+ *   rejects further edits, deletes, and Replies.
  */
 import { deriveAvatar } from "../../shared/avatar";
 import type { Message, MessageAuthor, ThreadSummary } from "../../shared/api";
@@ -21,7 +29,15 @@ import {
   isCompatibleMessageReplay,
   paginateBySequence,
 } from "../../shared/messages";
-import { checkConversationAccess } from "./conversation-access";
+import { isActiveAdmin } from "./auth";
+import {
+  checkConversationAccess,
+  readConversationAudience,
+} from "./conversation-access";
+import {
+  reconcileMessageRelations,
+  removeMessageRelations,
+} from "./message-relations";
 
 export type MessageRow = {
   id: string;
@@ -81,27 +97,39 @@ type LatestReplyRow = {
 
 /**
  * Reads the derived Thread summary for one root Message inside `conversationId`.
- * `replyCount` counts every stored Reply (Tombstoned Replies included once
- * ticket 12 adds them); the last Reply is the one with the highest Conversation
- * sequence, since ordering is always by sequence. Timestamps are informative.
+ * `replyCount` counts non-Tombstone Replies; `lastReplyAt`/`lastReplyAuthor`
+ * identify the non-Tombstone Reply with the highest Conversation sequence,
+ * since ordering is always by sequence and timestamps are informative.
+ * Tombstoned Replies stay in the Thread as readable placeholders but are
+ * excluded from the count and last-reply metadata. `version` is the root's
+ * monotonic Thread revision, incremented by every Reply creation and deletion
+ * so clients can order snapshots even when `replyCount` decreases.
  */
 export function readThreadSummary(
   sql: SqlStorage,
   conversationId: string,
   rootMessageId: string,
 ): ThreadSummary {
+  const versionRow = sql
+    .exec<{ thread_version: number }>(
+      "SELECT thread_version FROM messages WHERE id = ? AND conversation_id = ?",
+      rootMessageId,
+      conversationId,
+    )
+    .toArray()[0];
+  const version = Number(versionRow?.thread_version ?? 0);
   const countRow = sql
     .exec<ReplyCountRow>(
       `SELECT COUNT(*) AS reply_count
          FROM messages
-        WHERE conversation_id = ? AND root_message_id = ?`,
+        WHERE conversation_id = ? AND root_message_id = ? AND deleted_at IS NULL`,
       conversationId,
       rootMessageId,
     )
     .toArray()[0];
   const replyCount = Number(countRow?.reply_count ?? 0);
   if (replyCount === 0) {
-    return { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null };
+    return { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null, version };
   }
   const latest = sql
     .exec<LatestReplyRow>(
@@ -112,7 +140,7 @@ export function readThreadSummary(
          u.display_name AS author_display_name
        FROM messages m
        JOIN users u ON u.id = m.author_id
-      WHERE m.conversation_id = ? AND m.root_message_id = ?
+      WHERE m.conversation_id = ? AND m.root_message_id = ? AND m.deleted_at IS NULL
       ORDER BY m.sequence DESC
       LIMIT 1`,
       conversationId,
@@ -126,6 +154,7 @@ export function readThreadSummary(
     replyCount,
     lastReplyAt: latest.created_at,
     lastReplyAuthor: toMessageAuthor(latest),
+    version,
   };
 }
 
@@ -387,4 +416,208 @@ export function latestRootMessageCreatedAt(sql: SqlStorage, conversationId: stri
     )
     .toArray()[0];
   return row?.created_at ?? null;
+}
+
+/** Minimal Message row read for edit/delete authorization and Tombstone state. */
+type MessageAccessRow = {
+  id: string;
+  conversation_id: string;
+  author_id: string;
+  root_message_id: string | null;
+  deleted_at: string | null;
+};
+
+function findMessageAccessRow(sql: SqlStorage, messageId: string): MessageAccessRow | null {
+  const row = sql
+    .exec<MessageAccessRow>(
+      `SELECT id, conversation_id, author_id, root_message_id, deleted_at
+         FROM messages
+        WHERE id = ?`,
+      messageId,
+    )
+    .toArray()[0];
+  return row ?? null;
+}
+
+function relationContext(row: {
+  id: string;
+  conversation_id: string;
+  root_message_id: string | null;
+}): { messageId: string; conversationId: string; rootMessageId: string | null } {
+  return {
+    messageId: row.id,
+    conversationId: row.conversation_id,
+    rootMessageId: row.root_message_id,
+  };
+}
+
+function requireMessageById(sql: SqlStorage, messageId: string): Message {
+  const message = findMessageById(sql, messageId);
+  if (message === null) {
+    throw new Error("Message mutation did not produce a readable row.");
+  }
+  return message;
+}
+
+export interface EditMessageInput {
+  actingUserId: string;
+  messageId: string;
+  body: string;
+}
+
+export type EditMessageResult =
+  | {
+      status: "edited";
+      message: Message;
+      /** Root's current Thread summary for an edited Reply; null for an edited root. */
+      rootThread: ThreadSummary | null;
+    }
+  | { status: "forbidden" }
+  | { status: "not_found" }
+  | { status: "member_required" }
+  | { status: "message_not_found" }
+  | { status: "not_author" }
+  | { status: "message_deleted" };
+
+/**
+ * Edits one Message in place as its author. The acting Member must still have
+ * access to the Conversation, must be the Message's author, and the Message
+ * must not be a Tombstone. The body is overwritten and `edited_at` moves to
+ * now; no revision history is stored and the Message's id, sequence, author,
+ * Conversation, Thread relation, and `created_at` are unchanged. Root Thread
+ * metadata does not change, but the result carries it for a Reply edit so
+ * realtime events stay self-contained. Callers run this inside one DO
+ * transaction and fan out `message.updated` after commit.
+ */
+export function editMessage(
+  sql: SqlStorage,
+  input: EditMessageInput,
+  nowMs: number = Date.now(),
+): EditMessageResult {
+  const row = findMessageAccessRow(sql, input.messageId);
+  if (row === null) {
+    return { status: "message_not_found" };
+  }
+  const access = checkConversationAccess(sql, row.conversation_id, input.actingUserId);
+  if (access.status !== "allowed") {
+    return { status: access.status };
+  }
+  if (row.author_id !== input.actingUserId) {
+    return { status: "not_author" };
+  }
+  if (row.deleted_at !== null) {
+    return { status: "message_deleted" };
+  }
+
+  const editedAt = new Date(nowMs).toISOString();
+  sql.exec(
+    "UPDATE messages SET body = ?, edited_at = ? WHERE id = ?",
+    input.body,
+    editedAt,
+    input.messageId,
+  );
+  reconcileMessageRelations(sql, relationContext(row), input.body);
+
+  const message = requireMessageById(sql, input.messageId);
+  return {
+    status: "edited",
+    message,
+    rootThread:
+      row.root_message_id === null
+        ? null
+        : readThreadSummary(sql, row.conversation_id, row.root_message_id),
+  };
+}
+
+export interface DeleteMessageInput {
+  actingUserId: string;
+  messageId: string;
+}
+
+export type DeleteMessageResult =
+  | {
+      status: "deleted";
+      message: Message;
+      /** Root's updated Thread summary when a Reply was deleted; null for a deleted root. */
+      rootThread: ThreadSummary | null;
+    }
+  | { status: "forbidden" }
+  | { status: "not_found" }
+  | { status: "member_required" }
+  | { status: "message_not_found" }
+  | { status: "not_author" }
+  | { status: "message_deleted" };
+
+/**
+ * Tombstones one Message in place. Authorization:
+ * - the author may delete their own Message while they still have Conversation
+ *   access;
+ * - an active Admin may delete any Message in a public Channel, whether or not
+ *   they have joined it (public-Channel moderation), but Admins have no
+ *   override in private Channels or DMs: there, only the author may delete,
+ *   even when the Admin is a member or participant.
+ *
+ * Inaccessible private Channels and DMs return the same `not_found` outcome as
+ * an unknown Conversation, and non-member public Channel callers receive
+ * `member_required`. A Message that is already a Tombstone is rejected with
+ * `message_deleted` (no second event and no state change). Deletion clears the
+ * body, sets `deleted_at`, invokes the relation-cleanup hook in the same
+ * transaction, bumps the root's Thread version when a Reply is deleted (so
+ * reply counts and last-reply metadata can decrease), preserves existing
+ * Replies when a root is deleted, and leaves identity, sequence, and Thread
+ * relation intact. Callers run this inside one DO transaction and fan out
+ * `message.deleted` after commit.
+ */
+export function deleteMessage(
+  sql: SqlStorage,
+  input: DeleteMessageInput,
+  nowMs: number = Date.now(),
+): DeleteMessageResult {
+  const row = findMessageAccessRow(sql, input.messageId);
+  if (row === null) {
+    return { status: "message_not_found" };
+  }
+  const access = checkConversationAccess(sql, row.conversation_id, input.actingUserId);
+
+  const isAuthor = row.author_id === input.actingUserId;
+  const audience = isActiveAdmin(sql, input.actingUserId)
+    ? readConversationAudience(sql, row.conversation_id)
+    : null;
+  const isPublicChannelAdmin =
+    audience?.kind === "channel" && audience.visibility === "public";
+
+  const allowed =
+    (access.status === "allowed" && isAuthor) ||
+    (isPublicChannelAdmin && access.status !== "forbidden");
+  if (!allowed) {
+    return access.status === "allowed"
+      ? { status: "not_author" }
+      : { status: access.status };
+  }
+  if (row.deleted_at !== null) {
+    return { status: "message_deleted" };
+  }
+
+  const deletedAt = new Date(nowMs).toISOString();
+  sql.exec(
+    "UPDATE messages SET body = '', deleted_at = ? WHERE id = ?",
+    deletedAt,
+    input.messageId,
+  );
+  removeMessageRelations(sql, relationContext(row));
+
+  let rootThread: ThreadSummary | null = null;
+  if (row.root_message_id !== null) {
+    sql.exec(
+      "UPDATE messages SET thread_version = thread_version + 1 WHERE id = ?",
+      row.root_message_id,
+    );
+    rootThread = readThreadSummary(sql, row.conversation_id, row.root_message_id);
+  }
+
+  return {
+    status: "deleted",
+    message: requireMessageById(sql, input.messageId),
+    rootThread,
+  };
 }

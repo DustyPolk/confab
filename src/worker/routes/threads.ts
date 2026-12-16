@@ -49,6 +49,15 @@ function clientMessageIdConflictResponse(): Response {
   );
 }
 
+/** A Tombstoned root keeps its Thread readable but accepts no new Replies. */
+function messageDeletedResponse(): Response {
+  return errorResponse(
+    409,
+    "message_deleted",
+    "This Message was deleted and cannot receive Replies.",
+  );
+}
+
 /**
  * GET /api/conversations/:conversationId/threads/:rootMessageId
  *
@@ -125,7 +134,10 @@ export async function handleConversationThread(
  * Sends one Reply with `{ body, clientMessageId }` as a Conversation member and
  * requires a same-origin `Origin`. The root must be a root Message in this
  * Conversation; a Reply ID or a root from another Conversation is rejected with
- * `404 thread_not_found`. A new Reply returns `201 { message, thread }`; a
+ * `404 thread_not_found`. A Tombstoned root is still readable, but new Replies
+ * to it are rejected with `409 message_deleted`; an idempotent replay of a
+ * Reply that already exists still returns that Reply. A new Reply returns
+ * `201 { message, thread }`; a
  * compatible retry returns the original Reply with `200` and the root's current
  * Thread summary; reusing the key for another Conversation, body, or root
  * returns `409 client_message_id_conflict`. Bodies and client keys are never
@@ -192,5 +204,7 @@ export async function handleConversationThreadReplies(
       return memberRequiredResponse();
     case "thread_not_found":
       return threadNotFoundResponse();
+    case "message_deleted":
+      return messageDeletedResponse();
   }
 }

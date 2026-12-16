@@ -83,8 +83,14 @@ import {
   type ListConversationsResult,
 } from "./domain/conversations";
 import {
+  deleteMessage as deleteMessageInTransaction,
+  editMessage as editMessageInTransaction,
   listMessages as listMessagesInTransaction,
   sendMessage as sendMessageInTransaction,
+  type DeleteMessageInput,
+  type DeleteMessageResult,
+  type EditMessageInput,
+  type EditMessageResult,
   type ListMessagesInput,
   type ListMessagesResult,
   type SendMessageInput,
@@ -139,6 +145,8 @@ import {
   closeSocketsForUser,
   fanoutConversationUpdated,
   fanoutMessageCreated,
+  fanoutMessageDeleted,
+  fanoutMessageUpdated,
 } from "./realtime/hub";
 import { generateSetupToken, hashSetupToken } from "./security/tokens";
 import {
@@ -541,6 +549,40 @@ export class Workspace extends DurableObject<Env> {
     );
     if (result.status === "created") {
       fanoutMessageCreated(this.ctx, result.message, null);
+    }
+    return result;
+  }
+
+  /**
+   * Atomically edits a Message in place as its author (rejecting non-authors,
+   * Tombstones, and lost Conversation access), then fans `message.updated` out
+   * to currently authorized Conversation sockets. Message bodies are never
+   * logged. An idempotent edit produces one event per successful request.
+   */
+  async editMessage(input: EditMessageInput): Promise<EditMessageResult> {
+    const result = this.ctx.storage.transactionSync(() =>
+      editMessageInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+    if (result.status === "edited") {
+      fanoutMessageUpdated(this.ctx, result.message, result.rootThread);
+    }
+    return result;
+  }
+
+  /**
+   * Atomically Tombstones a Message in place (author, or Admin for a public
+   * Channel Message), then fans `message.deleted` out to currently authorized
+   * Conversation sockets. Deleting a Reply delivers the root's updated Thread
+   * summary so counts and last-reply metadata can decrease everywhere; deleting
+   * a root keeps its Replies and Thread readable. Message bodies are never
+   * logged.
+   */
+  async deleteMessage(input: DeleteMessageInput): Promise<DeleteMessageResult> {
+    const result = this.ctx.storage.transactionSync(() =>
+      deleteMessageInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+    if (result.status === "deleted") {
+      fanoutMessageDeleted(this.ctx, result.message, result.rootThread);
     }
     return result;
   }

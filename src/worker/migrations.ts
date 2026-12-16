@@ -433,6 +433,22 @@ export const MIGRATIONS: readonly Migration[] = [
       END`,
     ],
   },
+  {
+    version: 7,
+    name: "thread_metadata_version",
+    statements: [
+      // Monotonic revision for each root Message's derived Thread metadata.
+      // `replyCount`, `lastReplyAt`, and `lastReplyAuthor` are computed from
+      // non-Tombstone Replies (ticket 12), so deleting a Reply can lower the
+      // count; clients order snapshots and realtime `rootThread` updates by
+      // this version instead of assuming counts only increase. Every Reply
+      // creation and deletion increments the root's counter in the same DO
+      // transaction as the Reply write. Roots start at 0; the `messages`
+      // identity-immutable trigger does not cover this column, so only this
+      // counter may change without touching identity, ordering, or content.
+      `ALTER TABLE messages ADD COLUMN thread_version INTEGER NOT NULL DEFAULT 0 CHECK (thread_version >= 0)`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

@@ -17,6 +17,7 @@ import type {
   MemberDirectoryResponse,
   MembershipStatus,
   MessageListResponse,
+  MessageMutationResponse,
   PasswordChangeResponse,
   PasswordResetAcceptResponse,
   PasswordResetInspectResponse,
@@ -387,6 +388,34 @@ export function sendDirectMessage(
       method: "POST",
       body: JSON.stringify({ body: input.body, clientMessageId: input.clientMessageId }),
     },
+  );
+}
+
+/**
+ * PATCH /api/messages/:messageId — overwrites the caller's own Message body
+ * and sets its edited marker. The response carries the canonical edited
+ * Message and, for an edited Reply, the root's current Thread summary.
+ */
+export function editMessage(messageId: string, body: string): Promise<MessageMutationResponse> {
+  return requestJson<MessageMutationResponse>(
+    `/api/messages/${encodeURIComponent(messageId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ body }),
+    },
+  );
+}
+
+/**
+ * DELETE /api/messages/:messageId — Tombstones a Message as its author, or as
+ * an Admin moderating a public Channel. The response carries the canonical
+ * content-free Tombstone and, for a deleted Reply, the root's updated Thread
+ * summary so counts and last-reply metadata update immediately.
+ */
+export function deleteMessage(messageId: string): Promise<MessageMutationResponse> {
+  return requestJson<MessageMutationResponse>(
+    `/api/messages/${encodeURIComponent(messageId)}`,
+    { method: "DELETE" },
   );
 }
 

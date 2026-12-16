@@ -194,7 +194,7 @@ describe("applyMessageActivity", () => {
         rootMessageId,
         thread:
           rootMessageId === null
-            ? { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null }
+            ? { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null, version: 0 }
             : null,
         createdAt,
         editedAt: null,
@@ -203,7 +203,7 @@ describe("applyMessageActivity", () => {
       rootThread:
         rootMessageId === null
           ? null
-          : { replyCount: 1, lastReplyAt: createdAt, lastReplyAuthor: author },
+          : { replyCount: 1, lastReplyAt: createdAt, lastReplyAuthor: author, version: 1 },
       ...overrides,
     };
   }
@@ -296,7 +296,7 @@ describe("applySidebarEvent and replaySidebarEvents", () => {
           rootMessageId,
           thread:
             rootMessageId === null
-              ? { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null }
+              ? { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null, version: 0 }
               : null,
           createdAt,
           editedAt: null,
@@ -305,7 +305,7 @@ describe("applySidebarEvent and replaySidebarEvents", () => {
         rootThread:
           rootMessageId === null
             ? null
-            : { replyCount: 1, lastReplyAt: createdAt, lastReplyAuthor: author },
+            : { replyCount: 1, lastReplyAt: createdAt, lastReplyAuthor: author, version: 1 },
       },
     };
   }

@@ -1,5 +1,9 @@
+import { useEffect, useRef, useState } from "react";
+
 import type { LocalEntry, TimelineEntry } from "./timeline-state";
 import { formatThreadReplyCount } from "../shared/threads";
+import { validateMessageBody } from "../shared/validation";
+import { ApiRequestError } from "./api";
 
 /** Formats a Message timestamp for compact display (local time zone). */
 export function formatMessageTimestamp(iso: string): string {
@@ -15,6 +19,15 @@ export function formatMessageTimestamp(iso: string): string {
   });
 }
 
+/** Longer timestamp used as the edited marker's title/tooltip. */
+function formatEditedTitle(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return "Edited";
+  }
+  return `Edited ${date.toLocaleString()}`;
+}
+
 function stateLabel(state: "sent" | "pending" | "failed"): string {
   switch (state) {
     case "sent":
@@ -26,8 +39,24 @@ function stateLabel(state: "sent" | "pending" | "failed"): string {
   }
 }
 
+/** Human-readable error for inline edit/delete forms without echoing Message bodies. */
+function actionErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof ApiRequestError) {
+    return error.fields?.body ?? error.message;
+  }
+  return fallback;
+}
+
 export interface MessageItemProps {
   entry: TimelineEntry;
+  /** Acting Member's User ID; enables author-only edit and delete controls. */
+  currentUserId: string;
+  /**
+   * True when the viewer is an active Admin looking at a public Channel. Admins
+   * may delete any Message there, but never edit others' Messages and never
+   * moderate private Channels or DMs.
+   */
+  canModeratePublicChannel?: boolean;
   /**
    * Root Messages in a main timeline show a Reply affordance plus reply count
    * and last-reply metadata. Replies and Thread-panel roots do not pass this.
@@ -36,20 +65,62 @@ export interface MessageItemProps {
   /** Retry handler for a failed optimistic entry. */
   onRetry?: (entry: LocalEntry) => void;
   retryDisabled?: boolean;
+  /** Saves an edited body for the acting author; rejects with an API error on failure. */
+  onEditMessage?: (messageId: string, body: string) => Promise<void>;
+  /** Deletes a Message (author, or public-Channel Admin); rejects with an API error on failure. */
+  onDeleteMessage?: (messageId: string) => Promise<void>;
 }
 
 /**
  * One rendered Message (root or Reply), shared by the main timeline and the
  * Thread panel. Shows author Avatar, display name, Handle, timestamp, body,
- * send state, and failed-send Retry. Only root Messages in the main timeline
- * receive `onOpenThread` and therefore show Reply controls; Replies never do.
+ * edited marker, send state, failed-send Retry, and permission-aware Edit and
+ * Delete controls. Tombstones render a content-free placeholder with no
+ * actions; root Tombstones still let the viewer open their Thread to read
+ * existing Replies (no Reply action). Edit is author-only (including for
+ * Admins); Delete is author-only except in public Channels, where an Admin may
+ * delete any Message.
  */
 export function MessageItem({
   entry,
+  currentUserId,
+  canModeratePublicChannel = false,
   onOpenThread,
   onRetry,
   retryDisabled = false,
+  onEditMessage,
+  onDeleteMessage,
 }: MessageItemProps): React.JSX.Element {
+  const sentMessage = entry.kind === "sent" ? entry.message : null;
+  const isTombstone = sentMessage !== null && sentMessage.deletedAt !== null;
+
+  const [editing, setEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const editTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // A Message that becomes a Tombstone while an edit or delete confirmation is
+  // open is inert: close the controls so no action can be attempted on it.
+  useEffect(() => {
+    if (isTombstone) {
+      setEditing(false);
+      setEditError(null);
+      setSavingEdit(false);
+      setConfirmingDelete(false);
+      setDeleteError(null);
+    }
+  }, [isTombstone]);
+
+  useEffect(() => {
+    if (editing) {
+      editTextareaRef.current?.focus();
+    }
+  }, [editing]);
+
   const view =
     entry.kind === "sent"
       ? {
@@ -58,6 +129,7 @@ export function MessageItem({
           author: entry.message.author,
           body: entry.message.body,
           createdAt: entry.message.createdAt,
+          editedAt: entry.message.editedAt,
           state: "sent" as const,
         }
       : {
@@ -66,28 +138,133 @@ export function MessageItem({
           author: entry.author,
           body: entry.body,
           createdAt: entry.createdAt,
+          editedAt: null,
           state: entry.state,
         };
 
+  const canOpenThread =
+    entry.kind === "sent" && entry.message.rootMessageId === null && onOpenThread !== undefined;
   const rootThread =
-    entry.kind === "sent" &&
-    entry.message.rootMessageId === null &&
-    onOpenThread !== undefined
-      ? entry.message.thread
-      : null;
-  const canReply =
-    entry.kind === "sent" &&
-    entry.message.rootMessageId === null &&
-    onOpenThread !== undefined;
+    canOpenThread && entry.kind === "sent" ? entry.message.thread : null;
   const replyCount = rootThread?.replyCount ?? 0;
   const lastReplyAuthor = rootThread?.lastReplyAuthor ?? null;
   const lastReplyAt = rootThread?.lastReplyAt ?? null;
 
+  const isAuthor = sentMessage !== null && sentMessage.author.id === currentUserId;
+  const canEdit =
+    sentMessage !== null &&
+    !isTombstone &&
+    isAuthor &&
+    onEditMessage !== undefined &&
+    !editing &&
+    !confirmingDelete;
+  const canDelete =
+    sentMessage !== null &&
+    !isTombstone &&
+    (isAuthor || canModeratePublicChannel) &&
+    onDeleteMessage !== undefined &&
+    !editing;
+  const hasActions = canEdit || canDelete;
+
+  function openThread(): void {
+    if (entry.kind === "sent") {
+      onOpenThread?.(entry.message.id);
+    }
+  }
+
+  function startEdit(): void {
+    if (sentMessage === null || isTombstone) {
+      return;
+    }
+    setEditDraft(sentMessage.body);
+    setEditError(null);
+    setDeleteError(null);
+    setConfirmingDelete(false);
+    setEditing(true);
+  }
+
+  function cancelEdit(): void {
+    setEditing(false);
+    setEditDraft("");
+    setEditError(null);
+    setSavingEdit(false);
+  }
+
+  async function submitEdit(): Promise<void> {
+    if (sentMessage === null || savingEdit || onEditMessage === undefined) {
+      return;
+    }
+    const validation = validateMessageBody(editDraft);
+    if (!validation.ok) {
+      setEditError(validation.message);
+      editTextareaRef.current?.focus();
+      return;
+    }
+    setSavingEdit(true);
+    setEditError(null);
+    try {
+      await onEditMessage(sentMessage.id, validation.value);
+      setEditing(false);
+      setEditDraft("");
+    } catch (error) {
+      setEditError(
+        actionErrorMessage(error, "Could not save the edit. Please try again."),
+      );
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  function startDelete(): void {
+    setDeleteError(null);
+    setEditError(null);
+    setEditing(false);
+    setConfirmingDelete(true);
+  }
+
+  function cancelDelete(): void {
+    setConfirmingDelete(false);
+    setDeleteError(null);
+  }
+
+  async function confirmDelete(): Promise<void> {
+    if (sentMessage === null || deleting || onDeleteMessage === undefined) {
+      return;
+    }
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await onDeleteMessage(sentMessage.id);
+      setConfirmingDelete(false);
+    } catch (error) {
+      setDeleteError(
+        actionErrorMessage(error, "Could not delete the message. Please try again."),
+      );
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  function handleEditKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>): void {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      cancelEdit();
+      return;
+    }
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void submitEdit();
+    }
+  }
+
   return (
     <li
-      className={`message-item message-item--${view.state}`}
+      className={`message-item message-item--${view.state}${
+        isTombstone ? " message-item--tombstone" : ""
+      }`}
       data-message-state={view.state}
       data-message-id={view.messageId ?? undefined}
+      data-tombstone={isTombstone ? "true" : undefined}
     >
       <span
         className="avatar message-avatar"
@@ -104,11 +281,90 @@ export function MessageItem({
           <time className="message-time" dateTime={view.createdAt}>
             {formatMessageTimestamp(view.createdAt)}
           </time>
-          <span className={`message-state message-state--${view.state}`}>
-            {stateLabel(view.state)}
+          {view.editedAt !== null && !isTombstone ? (
+            <span
+              className="message-edited"
+              data-testid="message-edited"
+              title={formatEditedTitle(view.editedAt)}
+            >
+              Edited{" "}
+              <time dateTime={view.editedAt}>{formatMessageTimestamp(view.editedAt)}</time>
+            </span>
+          ) : null}
+          <span
+            className={`message-state message-state--${
+              isTombstone ? "deleted" : view.state
+            }`}
+          >
+            {isTombstone ? "Deleted" : stateLabel(view.state)}
           </span>
         </div>
-        <p className="message-body">{view.body}</p>
+
+        {editing ? (
+          <form
+            className="message-edit-form"
+            noValidate
+            aria-busy={savingEdit}
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submitEdit();
+            }}
+          >
+            {editError !== null ? (
+              <p
+                className="field-error"
+                id={`edit-message-error-${view.messageId}`}
+                role="alert"
+              >
+                {editError}
+              </p>
+            ) : null}
+            <textarea
+              ref={editTextareaRef}
+              aria-label="Edit message text"
+              value={editDraft}
+              rows={2}
+              onChange={(event) => {
+                setEditDraft(event.target.value);
+                if (editError !== null) {
+                  setEditError(null);
+                }
+              }}
+              onKeyDown={handleEditKeyDown}
+              disabled={savingEdit}
+              aria-invalid={editError !== null ? true : undefined}
+              aria-describedby={
+                editError !== null ? `edit-message-error-${view.messageId}` : undefined
+              }
+            />
+            <div className="message-edit-actions">
+              <button className="button button--primary" type="submit" disabled={savingEdit}>
+                {savingEdit ? "Saving…" : "Save"}
+              </button>
+              <button
+                className="button button--ghost"
+                type="button"
+                onClick={cancelEdit}
+                disabled={savingEdit}
+              >
+                Cancel
+              </button>
+            </div>
+            <p className="field-hint">
+              Plain text up to 10,000 characters. Enter saves; Shift+Enter adds a new line.
+            </p>
+          </form>
+        ) : isTombstone ? (
+          <p
+            className="message-body message-body--tombstone"
+            data-testid="message-tombstone"
+          >
+            This message was deleted.
+          </p>
+        ) : (
+          <p className="message-body">{view.body}</p>
+        )}
+
         {entry.kind === "local" && entry.state === "failed" ? (
           <div className="message-failure">
             <p className="message-error" role="alert">
@@ -126,21 +382,78 @@ export function MessageItem({
             </button>
           </div>
         ) : null}
-        {canReply ? (
+
+        {hasActions ? (
+          <div className="message-actions">
+            {confirmingDelete ? (
+              <div className="message-delete-confirm" role="group" aria-label="Confirm delete">
+                <span className="message-delete-question">Delete this message?</span>
+                <button
+                  className="message-action message-action--danger"
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => {
+                    void confirmDelete();
+                  }}
+                >
+                  {deleting ? "Deleting…" : "Confirm delete"}
+                </button>
+                <button
+                  className="message-action"
+                  type="button"
+                  disabled={deleting}
+                  onClick={cancelDelete}
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <>
+                {canEdit ? (
+                  <button
+                    className="message-action"
+                    type="button"
+                    data-testid="message-edit-button"
+                    title="Edit message"
+                    onClick={startEdit}
+                  >
+                    Edit
+                  </button>
+                ) : null}
+                {canDelete ? (
+                  <button
+                    className="message-action message-action--danger"
+                    type="button"
+                    data-testid="message-delete-button"
+                    title="Delete message"
+                    onClick={startDelete}
+                  >
+                    Delete
+                  </button>
+                ) : null}
+              </>
+            )}
+            {deleteError !== null ? (
+              <p className="message-error" role="alert">
+                {deleteError}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
+        {canOpenThread ? (
           <div className="message-thread-meta">
-            <button
-              className="thread-action"
-              type="button"
-              data-testid="thread-reply-button"
-              title="Reply in thread"
-              onClick={() => {
-                if (entry.kind === "sent") {
-                  onOpenThread?.(entry.message.id);
-                }
-              }}
-            >
-              Reply
-            </button>
+            {!isTombstone ? (
+              <button
+                className="thread-action"
+                type="button"
+                data-testid="thread-reply-button"
+                title="Reply in thread"
+                onClick={openThread}
+              >
+                Reply
+              </button>
+            ) : null}
             {replyCount > 0 ? (
               <>
                 <button
@@ -148,11 +461,7 @@ export function MessageItem({
                   type="button"
                   data-testid="thread-reply-count"
                   title="Open thread"
-                  onClick={() => {
-                    if (entry.kind === "sent") {
-                      onOpenThread?.(entry.message.id);
-                    }
-                  }}
+                  onClick={openThread}
                 >
                   {formatThreadReplyCount(replyCount)}
                 </button>
@@ -167,6 +476,16 @@ export function MessageItem({
                   </span>
                 ) : null}
               </>
+            ) : isTombstone ? (
+              <button
+                className="thread-action"
+                type="button"
+                data-testid="thread-open-button"
+                title="View thread"
+                onClick={openThread}
+              >
+                View thread
+              </button>
             ) : null}
           </div>
         ) : null}

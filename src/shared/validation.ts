@@ -944,6 +944,50 @@ export function validateSendReplyInput(
   };
 }
 
+export interface EditMessageFormValues {
+  body: string;
+}
+
+export type EditMessageFieldErrors = Record<string, string>;
+
+export type EditMessageValidationResult =
+  | { ok: true; values: EditMessageFormValues }
+  | { ok: false; fields: EditMessageFieldErrors };
+
+/**
+ * Validates a Message edit. An edit overwrites only the body; Message identity,
+ * sequence, author, Conversation, Thread relation, and timestamps are not
+ * client-editable, so every field other than `body` is rejected explicitly
+ * rather than silently ignored. The body uses the same non-empty, 10,000-code-
+ * point rule as a send for now (Attachments arrive in ticket 13 and may relax
+ * the empty-body rule); edits keep no revision history. Error messages never
+ * echo submitted values.
+ */
+export function validateEditMessageInput(
+  raw: Record<string, unknown> | EditMessageFormValues,
+): EditMessageValidationResult {
+  const record = raw as Record<string, unknown>;
+  const errors = new Map<string, string>();
+
+  for (const key of Object.keys(record)) {
+    if (key !== "body") {
+      errors.set(key, "Only the Message body can be edited.");
+    }
+  }
+
+  const body = validateMessageBody(record.body);
+  if (!body.ok) {
+    errors.set("body", body.message);
+  }
+
+  if (!body.ok || errors.size > 0) {
+    // Object.fromEntries defines own properties (including unusual keys such as
+    // "__proto__") without mutating a prototype or echoing submitted values.
+    return { ok: false, fields: Object.fromEntries(errors) };
+  }
+  return { ok: true, values: { body: body.value } };
+}
+
 const GROUP_DIRECT_MESSAGE_FIELDS = [
   "recipientUserIds",
   "participantIds",

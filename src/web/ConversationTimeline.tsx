@@ -10,7 +10,14 @@ import type {
 import { createClientMessageId } from "../shared/messages";
 import { mergeThreadSummaries } from "../shared/threads";
 import { validateMessageBody } from "../shared/validation";
-import { ApiRequestError, fetchMessages, sendDirectMessage, sendMessage } from "./api";
+import {
+  ApiRequestError,
+  deleteMessage as deleteMessageRequest,
+  editMessage as editMessageRequest,
+  fetchMessages,
+  sendDirectMessage,
+  sendMessage,
+} from "./api";
 import { MessageItem } from "./MessageItem";
 import { ThreadPanel } from "./ThreadPanel";
 import { useRealtime } from "./realtime";
@@ -39,6 +46,12 @@ export type ConversationTimelineTarget =
 export interface ConversationTimelineProps {
   target: ConversationTimelineTarget;
   session: AuthSessionResponse;
+  /**
+   * True when the acting Member is an Admin viewing a public Channel; Admins
+   * may delete any Message there (public-Channel moderation) but never edit
+   * others' Messages and have no override in private Channels or DMs.
+   */
+  canModeratePublicChannel?: boolean;
   /** Accessible name of the timeline region, for example "#general Messages". */
   regionLabel: string;
   /** Composer placeholder, for example "Message #general" or "Message @ada". */
@@ -87,8 +100,16 @@ interface ReloadNewestOptions {
  * roots and Replies alike) instead of assuming `newestRoot + 1`. A missing
  * event triggers a resync newest-page fetch. Matching root events reconcile
  * into the main timeline; Reply events update the corresponding root's Thread
- * metadata live (monotonic merge) and never enter the main timeline. A
+ * metadata live (versioned merge) and never enter the main timeline. A
  * `conversation.updated` removal reports access loss to the parent.
+ *
+ * Edit and delete: authors can edit their own Messages inline and delete any
+ * Message they authored; Admins may additionally delete any Message in a
+ * public Channel. `message.updated` and `message.deleted` events reconcile
+ * edited Messages and content-free Tombstones in place; a deleted Reply lowers
+ * the root's reply count through the versioned `rootThread` summary. Tombstoned
+ * roots stay in place and remain openable to read existing Replies, but offer
+ * no Reply, Edit, or Delete action.
  *
  * Opening a root's Reply affordance or reply count shows the Thread panel
  * beside the timeline; the panel fetches the root and Replies, paginates older
@@ -98,6 +119,7 @@ interface ReloadNewestOptions {
 export function ConversationTimeline({
   target,
   session,
+  canModeratePublicChannel = false,
   regionLabel,
   placeholder,
   emptyDescription,
@@ -175,8 +197,8 @@ export function ConversationTimeline({
 
   /**
    * Reconciles authoritative root Thread metadata learned by the Thread panel
-   * into a root already loaded in the main timeline. Merging is monotonic and
-   * idempotent, so the same Reply event or response may arrive in any order.
+   * into a root already loaded in the main timeline. Merging is version-ordered
+   * and idempotent, so the same Reply event or response may arrive in any order.
    */
   const handleRootUpdated = useCallback(
     (rootMessageId: string, summary: ThreadSummary): void => {
@@ -191,6 +213,85 @@ export function ConversationTimeline({
       }
     },
     [commitEntries, recordRootThread],
+  );
+
+  /**
+   * Reconciles a root Message changed from inside the open Thread panel (for
+   * example the root author editing or deleting it there) so the main timeline
+   * updates without waiting for the matching realtime event.
+   */
+  const handleRootMessageChanged = useCallback(
+    (message: Message): void => {
+      if (message.rootMessageId !== null) {
+        return;
+      }
+      const current = entriesRef.current;
+      if (current === null) {
+        return;
+      }
+      commitEntries(
+        applyPendingRootThreads(reconcileMessage(current, message, userId)),
+      );
+    },
+    [applyPendingRootThreads, commitEntries, userId],
+  );
+
+  /**
+   * Turns an edit/delete API failure into the right session/access side effect
+   * and rethrows so the Message's inline form can surface the structured error.
+   */
+  const handleMessageMutationError = useCallback(
+    async (error: unknown): Promise<never> => {
+      if (error instanceof ApiRequestError) {
+        if (error.status === 401) {
+          onSignedOut();
+        } else if (
+          error.code === "channel_member_required" ||
+          error.code === "channel_not_found" ||
+          error.code === "forbidden"
+        ) {
+          await onAccessLost();
+        }
+      }
+      throw error;
+    },
+    [onAccessLost, onSignedOut],
+  );
+
+  /**
+   * Saves one Message edit and reconciles the canonical edited Message into the
+   * timeline in place. The author's other tabs also receive `message.updated`;
+   * both paths are idempotent by Message ID and `editedAt`.
+   */
+  const handleEditMessage = useCallback(
+    async (messageId: string, body: string): Promise<void> => {
+      try {
+        const result = await editMessageRequest(messageId, body);
+        const next = reconcileMessage(entriesRef.current ?? [], result.message, userId);
+        commitEntries(applyPendingRootThreads(next));
+      } catch (error) {
+        await handleMessageMutationError(error);
+      }
+    },
+    [applyPendingRootThreads, commitEntries, handleMessageMutationError, userId],
+  );
+
+  /**
+   * Deletes one Message and reconciles the canonical Tombstone into the
+   * timeline in place, preserving its sequence and position. Deleting a root
+   * keeps its Thread metadata so existing Replies remain reachable.
+   */
+  const handleDeleteMessage = useCallback(
+    async (messageId: string): Promise<void> => {
+      try {
+        const result = await deleteMessageRequest(messageId);
+        const next = reconcileMessage(entriesRef.current ?? [], result.message, userId);
+        commitEntries(applyPendingRootThreads(next));
+      } catch (error) {
+        await handleMessageMutationError(error);
+      }
+    },
+    [applyPendingRootThreads, commitEntries, handleMessageMutationError, userId],
   );
 
   /**
@@ -373,6 +474,42 @@ export function ConversationTimeline({
           recordRootThread(rootMessageId, rootThread);
           const current = entriesRef.current ?? [];
           const updated = applyRootThreadUpdate(current, rootMessageId, rootThread);
+          if (updated.matched) {
+            commitEntries(updated.entries);
+          }
+        }
+        if (gap) {
+          void reloadNewest({ resync: true });
+        }
+        return;
+      }
+      if (event.type === "message.updated" || event.type === "message.deleted") {
+        if (event.payload.conversationId !== conversationId) {
+          return;
+        }
+        const { message, rootThread, rootMessageId, sequence } = event.payload;
+        const previousFrontier = observedSequenceRef.current;
+        const gap = isNewerSequenceGap(previousFrontier, sequence);
+        observedSequenceRef.current = trackObservedSequence(previousFrontier, sequence);
+        const currentEntries = entriesRef.current ?? [];
+        if (rootMessageId === null) {
+          // A root edit or root Tombstone updates the main timeline in place.
+          // The event is authoritative for a loaded root; an unseen root that
+          // is older than the loaded window is left for history pagination.
+          const known = currentEntries.some(
+            (entry) => entry.kind === "sent" && entry.message.id === message.id,
+          );
+          const unseenNewer = previousFrontier === null || sequence > previousFrontier;
+          if (known || unseenNewer) {
+            commitEntries(
+              applyPendingRootThreads(reconcileMessage(currentEntries, message, userId)),
+            );
+          }
+        } else if (rootThread !== null) {
+          // A Reply edit/delete never enters the main timeline, but it may
+          // change the root's Thread metadata (deletion lowers the count).
+          recordRootThread(rootMessageId, rootThread);
+          const updated = applyRootThreadUpdate(currentEntries, rootMessageId, rootThread);
           if (updated.matched) {
             commitEntries(updated.entries);
           }
@@ -647,11 +784,15 @@ export function ConversationTimeline({
                   <MessageItem
                     key={entry.kind === "sent" ? entry.message.id : `local:${entry.clientMessageId}`}
                     entry={entry}
+                    currentUserId={userId}
+                    canModeratePublicChannel={canModeratePublicChannel}
                     onOpenThread={conversationId !== null ? handleOpenThread : undefined}
                     onRetry={(failed) => {
                       void handleRetry(failed);
                     }}
                     retryDisabled={sending}
+                    onEditMessage={handleEditMessage}
+                    onDeleteMessage={handleDeleteMessage}
                   />
                 ))}
               </ol>
@@ -713,10 +854,12 @@ export function ConversationTimeline({
           conversationId={conversationId}
           rootMessageId={selectedRootId}
           session={session}
+          canModeratePublicChannel={canModeratePublicChannel}
           onClose={handleCloseThread}
           onSignedOut={onSignedOut}
           onAccessLost={onAccessLost}
           onRootUpdated={handleRootUpdated}
+          onRootMessageChanged={handleRootMessageChanged}
         />
       ) : null}
     </div>

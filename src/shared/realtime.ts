@@ -4,10 +4,10 @@
  * helpers the web client uses to derive WebSocket URLs and reconnect delays.
  *
  * Events are JSON envelopes of `{ type, payload }`. The envelope is
- * deliberately open for later tickets (`message.updated`, `message.deleted`,
- * `reaction.updated`, `read-state.updated`): clients ignore event types they do
- * not know, and every event is self-contained so no replay log is needed.
- * Reconnecting clients re-fetch authoritative state over HTTP.
+ * deliberately open for later tickets (`reaction.updated`,
+ * `read-state.updated`): clients ignore event types they do not know, and every
+ * event is self-contained so no replay log is needed. Reconnecting clients
+ * re-fetch authoritative state over HTTP.
  */
 import type { ConversationSummary, Message, ThreadSummary } from "./api";
 import { isThreadSummary } from "./threads";
@@ -58,14 +58,48 @@ export interface RealtimeEventEnvelope<TType extends string, TPayload> {
  * reconciliation fields at the top of the payload so clients need not reach
  * into the Message to route or deduplicate an event. `rootMessageId` is null
  * for root Messages and set for Replies. For a Reply, `rootThread` carries the
- * root's Thread metadata after that Reply (authoritative and monotonic, so
- * duplicate or out-of-order events cannot regress a root's reply count); for a
- * root Message `rootThread` is null and the root's metadata is `message.thread`.
+ * root's versioned Thread metadata after that Reply (so duplicate or
+ * out-of-order events cannot regress a root's reply count); for a root Message
+ * `rootThread` is null and the root's metadata is `message.thread`.
  */
 export interface MessageCreatedPayload {
   conversationId: string;
   sequence: number;
   clientMessageId: string;
+  rootMessageId: string | null;
+  message: Message;
+  rootThread: ThreadSummary | null;
+}
+
+/**
+ * `message.updated` carries the canonical edited Message plus the same routing
+ * and reconciliation fields as `message.created` (without the send's client
+ * idempotency key at the top level; the Message itself still carries it). An
+ * edit never changes the Message's sequence, author, or Thread relation. For an
+ * edited Reply, `rootThread` carries the root's current Thread summary so main
+ * timelines and open Thread panels stay consistent; for an edited root
+ * `rootThread` is null and the root's own metadata is `message.thread`.
+ */
+export interface MessageUpdatedPayload {
+  conversationId: string;
+  sequence: number;
+  rootMessageId: string | null;
+  message: Message;
+  rootThread: ThreadSummary | null;
+}
+
+/**
+ * `message.deleted` carries the canonical content-free Tombstone plus the same
+ * routing fields as `message.created`. Tombstoning keeps the Message's
+ * sequence, author, and Thread relation in place. For a deleted Reply,
+ * `rootThread` is the root's updated Thread summary after that Reply stopped
+ * counting (reply count and last-reply metadata can change or reset); for a
+ * deleted root `rootThread` is null and the Tombstone's `message.thread` still
+ * summarizes its preserved Replies.
+ */
+export interface MessageDeletedPayload {
+  conversationId: string;
+  sequence: number;
   rootMessageId: string | null;
   message: Message;
   rootThread: ThreadSummary | null;
@@ -83,6 +117,8 @@ export interface ConversationUpdatedPayload {
 }
 
 export type MessageCreatedEvent = RealtimeEventEnvelope<"message.created", MessageCreatedPayload>;
+export type MessageUpdatedEvent = RealtimeEventEnvelope<"message.updated", MessageUpdatedPayload>;
+export type MessageDeletedEvent = RealtimeEventEnvelope<"message.deleted", MessageDeletedPayload>;
 export type ConversationUpdatedEvent = RealtimeEventEnvelope<
   "conversation.updated",
   ConversationUpdatedPayload
@@ -90,7 +126,12 @@ export type ConversationUpdatedEvent = RealtimeEventEnvelope<
 export type SessionRevokedEvent = RealtimeEventEnvelope<"session.revoked", SessionRevokedPayload>;
 
 /** Event types known to this build. Later tickets add their own variants. */
-export type RealtimeEvent = MessageCreatedEvent | ConversationUpdatedEvent | SessionRevokedEvent;
+export type RealtimeEvent =
+  | MessageCreatedEvent
+  | MessageUpdatedEvent
+  | MessageDeletedEvent
+  | ConversationUpdatedEvent
+  | SessionRevokedEvent;
 export type RealtimeEventType = RealtimeEvent["type"];
 
 /** Builds the `message.created` envelope for one canonical Message. */
@@ -104,6 +145,48 @@ export function buildMessageCreatedEvent(
       conversationId: message.conversationId,
       sequence: message.sequence,
       clientMessageId: message.clientMessageId,
+      rootMessageId: message.rootMessageId,
+      message,
+      rootThread,
+    },
+  };
+}
+
+/**
+ * Builds the `message.updated` envelope for one canonical edited Message.
+ * `rootThread` is the root's current Thread summary for an edited Reply and
+ * null for an edited root.
+ */
+export function buildMessageUpdatedEvent(
+  message: Message,
+  rootThread: ThreadSummary | null = null,
+): MessageUpdatedEvent {
+  return {
+    type: "message.updated",
+    payload: {
+      conversationId: message.conversationId,
+      sequence: message.sequence,
+      rootMessageId: message.rootMessageId,
+      message,
+      rootThread,
+    },
+  };
+}
+
+/**
+ * Builds the `message.deleted` envelope for one canonical Tombstone.
+ * `rootThread` is the root's updated Thread summary for a deleted Reply and
+ * null for a deleted root.
+ */
+export function buildMessageDeletedEvent(
+  message: Message,
+  rootThread: ThreadSummary | null = null,
+): MessageDeletedEvent {
+  return {
+    type: "message.deleted",
+    payload: {
+      conversationId: message.conversationId,
+      sequence: message.sequence,
       rootMessageId: message.rootMessageId,
       message,
       rootThread,
@@ -203,6 +286,43 @@ function isConversationSummary(value: unknown): value is ConversationSummary {
 }
 
 /**
+ * Validates the shared routing shape of `message.updated` and `message.deleted`
+ * payloads: the top-level conversation, sequence, and root fields must agree
+ * with the canonical Message, a root must carry no `rootThread`, and a Reply
+ * must carry a well-formed one.
+ */
+function parseMessageMutationPayload(
+  payload: Record<string, unknown>,
+): { message: Message; rootThread: ThreadSummary | null } | null {
+  if (
+    typeof payload.conversationId !== "string" ||
+    typeof payload.sequence !== "number" ||
+    (payload.rootMessageId !== null && typeof payload.rootMessageId !== "string") ||
+    (payload.rootThread !== null && !isThreadSummary(payload.rootThread)) ||
+    !isMessage(payload.message)
+  ) {
+    return null;
+  }
+  if (payload.rootMessageId === null && payload.rootThread !== null) {
+    return null;
+  }
+  if (payload.rootMessageId !== null && !isThreadSummary(payload.rootThread)) {
+    return null;
+  }
+  if (
+    payload.message.conversationId !== payload.conversationId ||
+    payload.message.sequence !== payload.sequence ||
+    payload.message.rootMessageId !== payload.rootMessageId
+  ) {
+    return null;
+  }
+  return {
+    message: payload.message,
+    rootThread: payload.rootThread as ThreadSummary | null,
+  };
+}
+
+/**
  * Validates and narrows one parsed frame into a known realtime event. Returns
  * null for malformed frames, unknown event types, and events whose payload
  * contradicts itself (for example a summary for another Conversation); the
@@ -240,6 +360,30 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
       return null;
     }
     return { type: "message.created", payload: payload as unknown as MessageCreatedPayload };
+  }
+
+  if (raw.type === "message.updated") {
+    const parsed = parseMessageMutationPayload(payload);
+    if (parsed === null) {
+      return null;
+    }
+    // An edit always sets editedAt and never produces a Tombstone.
+    if (parsed.message.editedAt === null || parsed.message.deletedAt !== null) {
+      return null;
+    }
+    return { type: "message.updated", payload: payload as unknown as MessageUpdatedPayload };
+  }
+
+  if (raw.type === "message.deleted") {
+    const parsed = parseMessageMutationPayload(payload);
+    if (parsed === null) {
+      return null;
+    }
+    // A deletion always produces a content-free Tombstone.
+    if (parsed.message.deletedAt === null || parsed.message.body !== "") {
+      return null;
+    }
+    return { type: "message.deleted", payload: payload as unknown as MessageDeletedPayload };
   }
 
   if (raw.type === "conversation.updated") {

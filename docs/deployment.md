@@ -10,7 +10,8 @@ This document covers the production image, Compose stack, configuration, TLS, ha
 health checks, and local verification, including the ticket 06 Admin Members, Workspace settings,
 and password-reset workflows, ticket 07 Channels, ticket 08 Channel Messages, ticket 09 1:1 DMs,
 and ticket 10 realtime WebSocket delivery and reconnect, ticket 11 Threads and Replies in Channels
-and DMs (including authenticated WebSocket verification through Caddy in the production smoke).
+and DMs, and ticket 12 Message edits, deletes/Tombstones, and public-Channel Admin moderation
+(including authenticated WebSocket verification through Caddy in the production smoke).
 Backups, restore, and upgrade drills are ticket 18.
 
 ## Quick start
@@ -303,12 +304,13 @@ Every active Channel member can send root Messages and read retained history fro
 Messages deliver live over the authenticated `/ws` stream described in
 [Realtime WebSocket delivery in production](#realtime-websocket-delivery-in-production). Threads
 and Replies are delivered in ticket 11 (see [Threads and Replies in production](#threads-and-replies-in-production));
-edits/deletes, Attachments, Reactions, Mentions, and read state arrive in later tickets.
+edits, deletes/Tombstones, and public-Channel Admin moderation are delivered in ticket 12.
+Attachments, Reactions, Mentions, and read state arrive in later tickets.
 The same Message rules, DTO, pagination, idempotency, and shared timeline/composer
 apply to DMs delivered in ticket 09 (see
 [Direct messages in production](#direct-messages-in-production)). Migration 5 adds the `messages`
-table and triggers when the Workspace DO starts; upgrades run it automatically and it is safe on an
-existing data directory.
+table and triggers, and migration 7 adds `messages.thread_version`; both run automatically when
+the Workspace DO starts on upgrade and are safe on an existing data directory.
 
 - **Sending and idempotency:** `POST /api/conversations/:conversationId/messages` requires an active
   session, a same-origin `Origin`, and Channel membership, and accepts `{ "body", "clientMessageId" }`
@@ -327,7 +329,8 @@ existing data directory.
   to 50 and caps at 100, and `before=<nextCursor>` pages older Messages by stable sequence with no
   gaps or duplicates. Message authors use the email-free `{ id, handle, displayName, avatar }`
   shape, and each root includes `rootMessageId: null`, derived `thread` (`replyCount`, `lastReplyAt`,
-  `lastReplyAuthor`), `editedAt`, and `deletedAt` (the last null until ticket 12). Replies never
+  `lastReplyAuthor`, `version`), `editedAt`, and `deletedAt`. Tombstoned roots stay in place with
+  `body: ""` and `deletedAt` set. Replies never
   appear in this list or affect root ordering; `latestSequence` is the shared Conversation sequence
   counter (Replies consume it) for client gap detection. Public non-members receive
   `403 channel_member_required`; unknown Conversations and private Channels to non-members return
@@ -336,9 +339,30 @@ existing data directory.
   access immediately while Messages remain for remaining Members and for a rejoin; deactivating an
   author blocks their session and sends (`401`) while their Messages stay readable with attribution.
   `#general` is readable and writable by every active Member.
+- **Editing, deleting, and moderation:** `PATCH /api/messages/:messageId` (author with current
+  Conversation access only; `Origin` required) accepts exactly `{ "body" }` with the same
+  non-empty, 10,000-code-point rule as a send, overwrites `body`, sets `editedAt`, keeps no
+  revision history, preserves id/sequence/author/Conversation/Thread relation/`createdAt`, and
+  returns `200 { "message": Message, "rootThread": ThreadSummary | null }`. Non-authors including
+  Admins get `403 not_message_author`; Tombstones get `409 message_deleted`; an author who lost
+  access gets `403 channel_member_required`/`404 channel_not_found`; unknown Messages are
+  `404 message_not_found`. `DELETE /api/messages/:messageId` (author with current access, or an
+  active Admin for any public-Channel Message whether or not the Admin joined) creates a
+  content-free Tombstone in place (`body: ""`, `deletedAt` set, identity/sequence/Thread position
+  and existing Replies preserved) and returns `200 { "message": Tombstone, "rootThread":
+  ThreadSummary | null }`. Admins have no private-Channel or DM override; in private Channels and
+  DMs only the author may delete, and an Admin who is a member/participant gets
+  `403 not_message_author` for someone else's Message. Non-member Admins get the byte-identical
+  `404 channel_not_found`. A second delete, an edit of a Tombstone, and a new Reply to a Tombstoned
+  root are `409 message_deleted` no-ops with no event; a successful edit/delete fans out
+  `message.updated`/`message.deleted` to current Conversation members only. Message bodies are
+  never logged or echoed in errors. `PATCH`/`DELETE` requests log only safe method/path/status
+  metadata. `src/worker/domain/message-relations.ts` is the single hook where tickets 13/14/16
+  remove Attachment, Reaction, and Mention rows inside the same Tombstone transaction.
 - **Timeline and composer:** joined Channel views show chronological history with author Avatar,
-  display name, `@handle`, timestamp, plain-text body, and state, plus `Load older messages` for
-  cursor pagination and loading/empty/error/`Try again` states. The composer validates non-empty
+  display name, `@handle`, timestamp, plain-text body or Tombstone placeholder, edited marker, and
+  state, plus `Load older messages` for cursor pagination and loading/empty/error/`Try again`
+  states. The composer validates non-empty
   text and the 10,000-code-point limit inline, appends an optimistic `Sending…` Message with a
   generated idempotency key while disabling the composer, reconciles to the canonical Message and
   `Sent` on success, and marks failures `Failed to send` with a `Retry` that reuses the same key and
@@ -346,12 +370,17 @@ existing data directory.
   `401` returns to sign-in and `403`/`404` refreshes Conversations toward the join affordance or
   generic unavailable state. Roots show `Reply` and reply-count buttons plus last-reply metadata,
   which open the inline Thread panel. Incoming `message.created` events reconcile roots into the
-  timeline without duplicating optimistic or fetched Messages; Reply events update root Thread
-  metadata monotonically and stay out of the main timeline. Gap detection uses the observed
+  timeline without duplicating optimistic or fetched Messages; `message.updated`/`message.deleted`
+  reconcile edited roots and root Tombstones in place; Reply events update root Thread metadata by
+  `version` and stay out of the main timeline. Gap detection uses the observed
   Conversation sequence frontier (`latestSequence` plus every observed event, roots and Replies
   alike), so non-contiguous root sequences never false-positive; a real gap or reconnect re-fetches
-  the newest page. There is no edit/delete, Attachment, Reaction, Mention, formatting, or
-  read/unread UI yet.
+  the newest page. Author-only inline `Edit`/`Delete` controls (Admins also get `Delete` on public
+  Channel Messages, never `Edit`) support client validation, Save/Cancel, edited markers with
+  timestamp/title, inline delete confirmation, and content-free inert Tombstones. A Tombstoned
+  root keeps its Thread reachable (`View thread` when no live Replies remain) but offers no
+  Reply/Edit/Delete actions. Attachments, Reactions, Mentions, formatting, and read/unread UI
+  arrive in later tickets.
 
 ### Threads and Replies in production
 
@@ -359,7 +388,8 @@ Any root Message in a Channel or DM can root a single-level Thread. Replies are 
 `rootMessageId` set; a Reply cannot be replied to, and a Reply ID or a root from another
 Conversation is rejected like an unknown root. Ticket 11 reuses migration 5's
 `messages.root_message_id` column, `messages_timeline_idx` index, and root-reference/immutable
-triggers, so it adds no migration, env binding, or persistence; the next migration number remains 7.
+triggers, so it adds no migration, env binding, or persistence; ticket 12 adds migration 7
+(`messages.thread_version`) for versioned Thread metadata, so the next migration number is 8.
 Roots and Replies share the per-Conversation sequence, so sequences are not contiguous; ordering
 is always by sequence.
 
@@ -371,40 +401,55 @@ is always by sequence.
   in the addressed Conversation; an unknown root, a Reply ID, and a root from another Conversation
   all return the same `404 thread_not_found`. The response is `{ "root": Message, "replies":
   [Message], "nextCursor": "<sequence>" | null, "replyCount": number, "latestSequence": number }`;
-  `root` carries current `thread` metadata, `replies` is newest-first (older pages via
-  `before=<nextCursor>`, default 50, cap 100), each Reply has `rootMessageId` set and `thread: null`,
-  and no emails are included.
+  `root` carries current `thread` metadata (`replyCount`, `lastReplyAt`, `lastReplyAuthor`,
+  `version`), `replies` is newest-first (older pages via `before=<nextCursor>`, default 50, cap
+  100), each Reply has `rootMessageId` set and `thread: null`, and no emails are included.
+  `replyCount` counts non-Tombstone Replies; Tombstoned Replies stay in `replies` as content-free
+  placeholders in sequence order, and a Tombstoned root stays readable with its Replies.
 - **Sending a Reply:** `POST /api/conversations/:conversationId/threads/:rootMessageId/replies`
   requires a same-origin `Origin` and Conversation membership and accepts `{ "body",
   "clientMessageId" }` with root-Message rules (non-empty, at most 10,000 Unicode code points,
   1–128 character key; a body `rootMessageId` or `attachmentIds` is `422`). The root must be a root
-  Message in this Conversation (`404 thread_not_found` otherwise). The DO transaction assigns the
-  next shared sequence and stores the Reply atomically, returning `201 { "message": Reply,
+  Message in this Conversation (`404 thread_not_found` otherwise). A Tombstoned root rejects new
+  Replies with `409 message_deleted`; a compatible retry of a Reply that already exists still
+  returns that Reply. The DO transaction assigns the next shared sequence, stores the Reply, and
+  advances the root's `thread.version` atomically, returning `201 { "message": Reply,
   "thread": ThreadSummary }`; a compatible retry returns the original Reply with `200` and the
   root's current Thread summary; reusing a key for another Conversation, body, or root returns
   `409 client_message_id_conflict`. Reply bodies and client keys are never logged or echoed.
 - **Root metadata and activity:** every root Message (main timeline, Thread root, root/DM send
-  responses, and realtime events) carries `thread: { replyCount, lastReplyAt, lastReplyAuthor }`
-  derived from the highest-sequence Reply (`{ 0, null, null }` when none); Replies carry
-  `thread: null`. Replies do not change Conversation `lastActivityAt` and never reorder DMs or
-  Channels; sidebar activity remains root-Message activity. `replyCount` counts stored Replies
-  (ticket 12 may refine tombstoned-Reply counting while keeping a Tombstoned root's Thread).
-- **Realtime and reconnect:** a Reply `message.created` event carries the canonical Reply and the
-  root's updated `rootThread` summary; it is delivered only to sockets with current Conversation
-  access (including the sender's tabs), updates the main timeline's root counts/last-reply metadata
-  and any open Thread panel monotonically, and is not re-emitted on idempotent replay. Reconnect
+  responses, DM responses, edit/delete responses, and realtime events) carries `thread: {
+  replyCount, lastReplyAt, lastReplyAuthor, version }` derived from non-Tombstone Replies
+  (`{ 0, null, null, version }` when none; after every Reply is deleted the version remains
+  non-zero); Replies carry `thread: null`. Deleting a Reply can lower `replyCount` and move
+  last-reply metadata backwards, so `version` (stored in `messages.thread_version`, migration 7)
+  increments on every Reply creation and deletion and clients merge summaries by the higher
+  version. A Tombstoned root keeps its Thread and reports the live summary of its non-Tombstone
+  Replies. Replies and edits/deletes do not change Conversation `lastActivityAt` and never reorder
+  DMs or Channels; sidebar activity remains root-Message activity, and a root Tombstone keeps its
+  place and timestamp.
+- **Realtime and reconnect:** Reply `message.created`, `message.updated`, and `message.deleted`
+  events carry the canonical Message plus the root's current/updated `rootThread` summary; they
+  are delivered only to sockets with current Conversation access (including the sender's tabs),
+  update the main timeline's root counts/last-reply metadata and any open Thread panel by version,
+  and are not re-emitted on idempotent replay or rejected edits/deletes. Deleting a root emits
+  `message.deleted` with `rootThread: null` and the current summary on `message.thread`. Reconnect
   re-fetches the newest root page and the open Thread's newest page; a detected Conversation
-  sequence gap triggers a resync newest-page fetch. No new event type is required. See
+  sequence gap triggers a resync newest-page fetch. See
   [Realtime WebSocket delivery in production](#realtime-websocket-delivery-in-production).
 - **Thread panel UI:** clicking a root's `Reply` or reply-count button opens an inline `Thread`
   region beside the Conversation in both Channel and DM views. It shows the root, the live reply
-  count, chronological Replies with Avatar/author/Handle/timestamp/body/state, `Load older replies`
-  cursor pagination with loading/error/retry states, empty/initial-loading/error states, and a
-  `Reply text` composer with `Send reply`. Replies are optimistic with same-key `Retry` and
-  reconcile by Message ID/client key; Replies and the panel root have no `Reply` action; `Close
-  thread` returns to the Conversation. `401` returns to sign-in; `403`/`404` refresh Conversations
-  toward join/denied/unavailable. No Threads inbox, follow, or unread indicator exists yet
-  (tickets 15/17).
+  count, chronological Replies with Avatar/author/Handle/timestamp/body or Tombstone
+  placeholder/state, `Load older replies` cursor pagination with loading/error/retry states,
+  empty/initial-loading/error states, and a `Reply text` composer with `Send reply`. Replies are
+  optimistic with same-key `Retry` and reconcile by Message ID/client key; authors can edit or
+  delete their own Replies (public-Channel Admins may delete any Reply), and a deleted Reply
+  stays as a content-free placeholder while root counts/last-reply metadata update from the
+  versioned summary. Deleting the root keeps Replies readable and replaces the Reply composer
+  with a closed-Replies note; panel roots and Replies have no `Reply` action, and `Close thread`
+  returns to the Conversation. `401` returns to sign-in; `403`/`404` refresh Conversations toward
+  join/denied/unavailable. No Threads inbox, follow, or unread indicator exists yet (tickets
+  15/17).
 
 ### Direct messages in production
 
@@ -412,9 +457,10 @@ Every active Member can start a 1:1 DM with any other active Member. A DM is fix
 participants, has no self-DM, group DM, leave, hide, or close, and is created only when its first
 Message is sent. Migration 6 adds the `dm_conversations` table and triggers when the Workspace DO
 starts; upgrades run it automatically and it is safe on an existing data directory. DMs support
-single-level Threads and Replies with the same routes, metadata, and live delivery as Channels;
-only the two fixed participants can open or reply in a DM Thread. Ticket 11 adds no migration, so
-the next migration number is 7.
+single-level Threads and Replies and author-only edits/deletes/Tombstones with the same routes,
+metadata, and live delivery as Channels; only the two fixed participants can open or reply in a DM
+Thread, and only an author may edit or delete a DM Message. Ticket 11 adds no migration and ticket
+12 adds migration 7 (`messages.thread_version`), so the next migration number is 8.
 
 - **Creation and sending:** `POST /api/dm/:recipientUserId/messages` requires an active session, a
   same-origin `Origin`, and an active recipient. The body is `{ "body", "clientMessageId" }` with
@@ -431,7 +477,11 @@ the next migration number is 7.
   Only the two fixed participants may read or post; non-participants, including Admins, receive the
   byte-identical `404 channel_not_found` response as an unknown Conversation. DMs never appear in a
   non-participant's sidebar or directory, and `/dm/:conversationId` shows one generic "Direct
-  message unavailable" state for non-participants, Admins, and unknown IDs.
+  message unavailable" state for non-participants, Admins, and unknown IDs. Edits and deletes
+  follow the same boundary: only the author may edit or delete a DM Message, even when an Admin is
+  a participant (`403 not_message_author` for the other participant's Message), and non-participant
+  Admins get `404 channel_not_found`. DM edits/deletes fan out `message.updated`/`message.deleted`
+  only to the two participants' sockets.
 - **Deactivation:** a deactivated participant loses sign-in and existing-session access (`401`) and
   cannot be messaged through the DM route (`409 member_not_active`). The active participant keeps
   readability, history, and the sidebar DM entry, and can continue posting through the Conversation
@@ -469,8 +519,9 @@ keeps no replay log. Quick reference:
   client-supplied headers.
 - **Mechanism:** the Workspace DO accepts the socket with the hibernatable WebSocket API
   (`ctx.acceptWebSocket`) and tags it with its User and session id. There is no in-memory socket
-  registry, no new env binding, and no schema migration from ticket 10 or ticket 11's Threads
-  (the next migration number remains **7**).
+  registry and no new env binding; ticket 10's sockets, ticket 11's Threads, and ticket 12's
+  edit/delete fanout need no persistence beyond ticket 12's migration 7 for `thread_version` (the
+  next migration number is **8**).
   Sockets survive DO hibernation/eviction; fanout and revocation read identity from the tags, and
   client frames are ignored. Events are best-effort after commit and may arrive before or after the
   HTTP response; clients reconcile by Message ID, client idempotency key, and sequence.
@@ -481,10 +532,22 @@ keeps no replay log. Quick reference:
     `rootThread`. A root event has `rootMessageId: null`, `rootThread: null`, and the root's own
     `thread` metadata on `message.thread`; a Reply event has `message.thread: null`, the root ID in
     both `rootMessageId` and `message.rootMessageId`, and `rootThread` as the root's updated
-    `{ replyCount, lastReplyAt, lastReplyAuthor }` summary. Sent only to sockets of active Members
+    `{ replyCount, lastReplyAt, lastReplyAuthor, version }` summary. Sent only to sockets of active Members
     with current Conversation access (Channel membership or DM participants), including the
     sender's tabs; non-members, non-participants, Admins without access, removed/deactivated
     Members, and revoked sessions receive nothing. Idempotent replays do not re-emit.
+  - `message.updated` — an edited Message (`PATCH /api/messages/:messageId`) carrying the canonical
+    edited Message (with `editedAt`), Conversation ID, sequence, `rootMessageId`, and `rootThread`
+    (`null` for an edited root, the root's current summary for an edited Reply). Rejected edits
+    emit nothing; delivery uses the same socket re-authorization as
+    `message.created`; edits never change reply counts or `lastActivityAt`.
+  - `message.deleted` — a Tombstoned Message (`DELETE /api/messages/:messageId`) carrying the
+    canonical content-free Tombstone (`body: ""`, `deletedAt` set), Conversation ID, sequence,
+    `rootMessageId`, and `rootThread`. Deleting a Reply carries the root's updated summary (reply
+    count and last-reply metadata can decrease; `version` increments); deleting a root has
+    `rootThread: null` and keeps the current summary on `message.thread`. Current Conversation
+    members receive it, including when an Admin moderates a public Channel without being a member
+    (the non-member Admin's own socket receives nothing); rejected second deletes emit nothing.
   - `conversation.updated` — per-User `ConversationSummary` (or `conversation: null, removed: true`)
     for DM creation (both participants), Channel creation (the creator's tabs), and Channel
     join/leave/add/remove (the affected Member only). Unaffected Members receive nothing, idempotent
@@ -492,8 +555,9 @@ keeps no replay log. Quick reference:
     appear in events.
   - `session.revoked` — best-effort pre-close notice `{ "reason": "session_revoked" |
     "membership_deactivated" }` sent just before the server closes a socket for revoked access.
-  `message.updated`, `message.deleted`, `reaction.updated`, and `read-state.updated` are reserved
-  variants for later tickets; clients ignore unknown or malformed frames.
+  `reaction.updated`, `read-state.updated`, and later mention variants are reserved for later
+  tickets; clients ignore unknown or malformed frames, and the strict parser rejects malformed
+  known payloads.
 - **Revocation and close codes:** logout closes the current session's sockets; password change
   closes the User's other sessions' sockets while retaining the changing session; password reset and
   Membership deactivation close all of the User's sockets; signing in while presenting an existing
@@ -511,7 +575,8 @@ keeps no replay log. Quick reference:
   subtle `Reconnecting…` state shows in the header while retrying. On reconnect it re-fetches auth
   state via `GET /api/auth/me` (rolling the session cookie), the shell re-fetches
   `GET /api/conversations`, the active timeline re-fetches its newest root page, and an open Thread
-  panel re-fetches its newest Thread page; a
+  panel re-fetches its newest Thread page, so edits and Tombstones missed while offline are
+  recovered with no event replay; a
   `session.revoked` notice or revocation close re-checks auth and signs out to `/signin`. Multiple
   tabs share the session, stay consistent through events, and return to sign-in together when one
   tab signs out or the Member is deactivated.
@@ -728,12 +793,16 @@ you need to distinguish container stdout from stderr.
   it, so changing the Worker name or workerd's state layout invalidates existing data.
 - workerd never migrates stored state. The application owns versioned SQLite migrations, executed
   when the Workspace DO starts; running an older app against newer data is refused. Migrations 5
-  (`messages`) and 6 (`dm_conversations`) run automatically on upgrade of an existing data
-  directory and are idempotent; the next migration number is 7. Ticket 10's realtime sockets use
+  (`messages`), 6 (`dm_conversations`), and 7 (`messages.thread_version`) run automatically on
+  upgrade of an existing data directory and are idempotent; the next migration number is 8.
+  Ticket 10's realtime sockets use
   the hibernatable WebSocket API owned by the existing Workspace DO and add no persistence,
   migration, or env binding. Ticket 11's Threads and Replies reuse migration 5's
   `messages.root_message_id`, index, and triggers and likewise add no persistence, migration, or
-  env binding, so the next migration number remains 7.
+  env binding. Ticket 12 adds only migration 7's `messages.thread_version` column (existing rows
+  default to 0); edit/delete/Tombstone state uses migration 5's existing `edited_at`/`deleted_at`
+  columns and triggers, and realtime `message.updated`/`message.deleted` fanout adds no
+  persistence.
 - There is no zero-downtime upgrade: a restart briefly stops workerd and Caddy returns `503` for
   health-checked requests until recovery. Take a quiesced backup first; the ticket 18 backup script,
   restore procedure, 7 nightly/4 weekly retention, and upgrade rollback steps build on this stack
@@ -820,7 +889,13 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
   coverage at the same seams (Thread read/send authorization and root validation, Reply
   idempotency/conflicts/concurrency, non-contiguous sequence pagination, root reply counts and
   last-reply metadata, live Reply fanout and reconnect refetch, and the Thread panel UI including
-  pagination, optimistic Reply retry, live updates, empty/error states, and DM Threads).
+  pagination, optimistic Reply retry, live updates, empty/error states, and DM Threads), plus
+  ticket 12 edit/delete/Tombstone and moderation coverage at the same seams (author edits/deletes,
+  non-author and Admin-edit denials, public-Channel Admin moderation versus private-Channel/DM
+  author-only rules, edit validation/10,000-code-point bounds, Tombstone inertness and preserved
+  Replies/Thread metadata, versioned reply-count/last-reply updates, `message.updated`/
+  `message.deleted` fanout and reconnect persistence, no body logging, and Chromium edit/delete/
+  Tombstone/Thread-panel flows).
 - `pnpm dev:check` and `compose.dev.yaml` remain the containerized development stack.
 
 ## Troubleshooting
@@ -854,6 +929,11 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 | A Message shows “Failed to send” | The send request failed (for example a network drop or an expected server error). The Message is still local to the tab; click `Retry` to resend it with the same idempotency key. Retrying after a lost response returns the original Message instead of duplicating it. |
 | A Message is rejected as empty or over 10,000 characters | Text-only Messages must be non-empty; Attachments do not exist until ticket 13. Message bodies are limited to 10,000 Unicode code points; shorten the text. |
 | A send returns `409 client_message_id_conflict` | The client reused an idempotency key for a different Conversation or body. The app generates a fresh key per send; retries reuse their original key. Reload and compose a new Message if a stale client caused the conflict. |
+| Edits or deletes return `403 not_message_author` | Only the Message author may edit, and only the author (except an Admin moderating a public Channel) may delete. Admins never get edit access to others' Messages and have no delete override in private Channels or DMs. Ask the author to edit/delete, or use Workspace-level administration for abuse. |
+| Edit, delete, or a new Reply returns `409 message_deleted` | The target Message is already a Tombstone. Tombstones are inert: they cannot be edited, deleted again, or replied to, and the UI hides those actions. `View thread` on a Tombstoned root still lets you read existing Replies. |
+| An edit or delete in a private Channel or DM returns `404 channel_not_found` | The caller is not a member/participant of that Conversation. Private Channels and DMs are outside Admin reach; a non-member Admin gets the same byte-identical not-found response as an unknown Conversation. |
+| An edit or delete shows “Could not…” or a permission error inline | The request failed (removed from the Conversation, Message deleted elsewhere, validation, or network). The inline error shows the server message. Reload or wait for the live update if another Member changed the Message; `401` returns to sign-in. |
+| A Tombstoned root shows “View thread” instead of a reply count | Its live Replies have all been deleted, but Tombstone placeholders remain in the Thread. `View thread` still opens the Thread read-only; no Reply composer is offered. |
 | History stops at the newest page | Use `Load older messages` at the top of the timeline; history is paged 50 at a time by sequence cursor and has no retention limit. |
 | Older Thread Replies are missing | Use `Load older replies` at the top of the Thread panel; Replies are paged 50 at a time by sequence cursor. A dropped WebSocket or the header's `Reconnecting…` state triggers an automatic newest-page re-fetch of the open Thread and main timeline. |
 | A Reply shows “Failed to send” | The Reply request failed (network drop or server error). The Reply stays local to the tab; click `Retry` to resend it with the same idempotency key. A retry after a lost response returns the original Reply and current root Thread metadata. |
@@ -861,19 +941,26 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 
 ## Deferred to later tickets
 
-- Ticket 12+: edits/deletes and Tombstones, Attachments, Reactions, Mentions,
-  read state and unread counts, formatting, and a Threads inbox/follow. Channel Messages and the timeline/composer
-  are delivered in ticket 08, 1:1 DMs (creation with the first Message, participant-only
-  access, sidebar entries, and the shared timeline/composer) in ticket 09, and realtime WebSocket
-  delivery/reconnect in ticket 10, and Threads and Replies in Channels and DMs in ticket 11; the
-  Conversations response fills `lastActivityAt` from the newest root Message for Channels and DMs
-  (Replies do not change it), while `unreadCount` and `unreadMentionCount` remain neutral for later
-  tickets. Thread metadata (`replyCount`, `lastReplyAt`, `lastReplyAuthor`) is derived from stored
-  Replies and currently counts all Replies; ticket 12 extends Tombstone rejection/inertness and can
-  refine tombstoned-Reply counting. The realtime envelope is ready for `message.updated`,
-  `message.deleted`, `reaction.updated`, and `read-state.updated`. DMs have no group, self, hide,
-  leave, or close behavior. The Member picker, Channels, DM Conversation access helper, and Message
-  schema/DTO are in place for these tickets.
+- Tickets 13–17: Attachments, Reactions, structured Mentions/formatting, read state and unread
+  counts, and the Mentions view; a standalone Threads inbox/follow remains out of v1. Channel
+  Messages and the timeline/composer are delivered in ticket 08, 1:1 DMs (creation with the first
+  Message, participant-only access, sidebar entries, and the shared timeline/composer) in ticket
+  09, realtime WebSocket delivery/reconnect in ticket 10, Threads and Replies in Channels and DMs
+  in ticket 11, and edits/deletes/Tombstones and public-Channel Admin moderation in ticket 12; the
+  Conversations response fills `lastActivityAt` from the newest root Message row for Channels and
+  DMs (Replies, edits, and deletes do not change it), while `unreadCount` and `unreadMentionCount`
+  remain neutral for later tickets. Thread metadata (`replyCount`, `lastReplyAt`,
+  `lastReplyAuthor`, `version`) is derived from non-Tombstone Replies with a monotonic
+  `messages.thread_version` (migration 7), so deleting a Reply updates counts/last-reply metadata
+  and clients merge by version. Tombstones are already inert for edits, second deletes, and new
+  Replies, and `src/worker/domain/message-relations.ts` is the single hook where tickets 13/14/16
+  remove Attachment, Reaction, and Mention rows inside the Tombstone transaction (ticket 13 adds
+  R2 cleanup via the pending-cleanup/alarm pattern and relaxes the empty-body rule for
+  Attachment-only Messages; ticket 14 rejects Reactions on Tombstones; ticket 15 excludes
+  Tombstones from Unread). The realtime envelope is ready for `reaction.updated`,
+  `read-state.updated`, and later mention variants; the next migration number is **8**. DMs have
+  no group, self, hide, leave, or close behavior. The Member picker, Channels, DM Conversation
+  access helper, and Message schema/DTO are in place for these tickets.
 - Ticket 13: end-to-end 25 MB Attachment upload/download through Caddy (body limit and streaming
   configured here).
 - Ticket 18: host-side nightly backup script/timer, restore drill, retention pruning, and upgrade

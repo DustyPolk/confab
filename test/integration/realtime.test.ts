@@ -7,13 +7,17 @@ import {
   connectWebSocket,
   createChannel,
   createPasswordReset,
+  deleteMessage,
+  editMessage,
   fetchThread,
   joinViaInvite,
+  patchMessage,
   pollUntil,
   postMessage,
   postReply,
   realtimeEvents,
   realtimeEventsOfType,
+  requestDeleteMessage,
   sendDirectMessage,
   sendMessage,
   sendReply,
@@ -898,6 +902,7 @@ describe("message.created fanout", () => {
             replyCount: 0,
             lastReplyAt: null,
             lastReplyAuthor: null,
+            version: 0,
           });
         }
 
@@ -937,6 +942,7 @@ describe("message.created fanout", () => {
             replyCount: 1,
             lastReplyAt: reply.message.createdAt,
             lastReplyAuthor: reply.message.author,
+            version: 1,
           });
           expect(JSON.stringify(event)).not.toContain("@example.test");
         }
@@ -957,6 +963,7 @@ describe("message.created fanout", () => {
             replyCount: 2,
             lastReplyAt: adminReply.message.createdAt,
             lastReplyAuthor: adminReply.message.author,
+            version: 2,
           });
         }
 
@@ -1105,6 +1112,638 @@ describe("message.created fanout", () => {
         ).toBe(404);
       } finally {
         await closeAll(sockets);
+      }
+    });
+  });
+});
+
+describe("message.updated and message.deleted fanout", () => {
+  const MESSAGE_EVENT_PAYLOAD_KEYS = [
+    "conversationId",
+    "message",
+    "rootMessageId",
+    "rootThread",
+    "sequence",
+  ];
+
+  it("delivers message.updated to current Conversation members only and never re-emits rejected edits", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-edit-rt@example.test",
+        handle: "bob-edit-rt",
+        displayName: "Bob Edit RT",
+      });
+      const carol = await joinViaInvite(app, admin.client, {
+        email: "carol-edit-rt@example.test",
+        handle: "carol-edit-rt",
+        displayName: "Carol Edit RT",
+      });
+      const room = await createChannel(admin.client, { slug: "realtime-edits", visibility: "public" });
+      expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+
+      const adminSocket = await connectRealtime(app, admin.client);
+      const bobSocket = await connectRealtime(app, bob.client);
+      const carolSocket = await connectRealtime(app, carol.client);
+      const sockets = [adminSocket, bobSocket, carolSocket];
+      try {
+        const root = await sendMessage(admin.client, room.channel.id, {
+          body: "Root for live edits",
+        });
+        for (const socket of [adminSocket, bobSocket]) {
+          await waitForRealtimeEvent(
+            socket,
+            "message.created",
+            (event) => event.payload.message.id === root.message.id,
+          );
+        }
+        const reply = await sendReply(bob.client, room.channel.id, root.message.id, {
+          body: "Reply for live edits",
+        });
+        for (const socket of [adminSocket, bobSocket]) {
+          await waitForRealtimeEvent(
+            socket,
+            "message.created",
+            (event) => event.payload.message.id === reply.message.id,
+          );
+        }
+
+        // Root edit: canonical edited Message, null rootThread, unchanged routing.
+        const editedRoot = await editMessage(admin.client, root.message.id, {
+          body: "Root edited live",
+        });
+        const expectedRootEdit = {
+          type: "message.updated",
+          payload: {
+            conversationId: room.channel.id,
+            sequence: root.message.sequence,
+            rootMessageId: null,
+            message: editedRoot.message,
+            rootThread: null,
+          },
+        };
+        for (const socket of [adminSocket, bobSocket]) {
+          const event = await waitForRealtimeEvent(
+            socket,
+            "message.updated",
+            (candidate) => candidate.payload.message.id === root.message.id,
+          );
+          expect(event).toEqual(expectedRootEdit);
+          expect(Object.keys(event.payload).sort()).toEqual(MESSAGE_EVENT_PAYLOAD_KEYS);
+          expect(event.payload.message.body).toBe("Root edited live");
+          expect(event.payload.message.editedAt).not.toBeNull();
+          expect(event.payload.message.thread).toEqual({
+            replyCount: 1,
+            lastReplyAt: reply.message.createdAt,
+            lastReplyAuthor: reply.message.author,
+            version: 1,
+          });
+          expect(JSON.stringify(event)).not.toContain("@example.test");
+        }
+
+        // Reply edit: carries the root id and the root's current Thread summary.
+        const editedReply = await editMessage(bob.client, reply.message.id, {
+          body: "Reply edited live",
+        });
+        const expectedReplyEdit = {
+          type: "message.updated",
+          payload: {
+            conversationId: room.channel.id,
+            sequence: reply.message.sequence,
+            rootMessageId: root.message.id,
+            message: editedReply.message,
+            rootThread: reply.thread,
+          },
+        };
+        for (const socket of [adminSocket, bobSocket]) {
+          const event = await waitForRealtimeEvent(
+            socket,
+            "message.updated",
+            (candidate) => candidate.payload.message.id === reply.message.id,
+          );
+          expect(event).toEqual(expectedReplyEdit);
+          expect(Object.keys(event.payload).sort()).toEqual(MESSAGE_EVENT_PAYLOAD_KEYS);
+          expect(event.payload.message.thread).toBeNull();
+          expect(event.payload.message.rootMessageId).toBe(root.message.id);
+          expect(event.payload.rootThread).toEqual(reply.thread);
+        }
+
+        // Rejected edits from non-authors, Admins, and non-members emit nothing.
+        expect((await patchMessage(bob.client, root.message.id, { body: "SHOULD_NOT_EMIT" })).status).toBe(403);
+        expect((await patchMessage(admin.client, reply.message.id, { body: "SHOULD_NOT_EMIT" })).status).toBe(403);
+        expect(
+          (await patchMessage(carol.client, root.message.id, { body: "SHOULD_NOT_EMIT" })).status,
+        ).toBe(403);
+        const fence = await sendMessage(admin.client, admin.session.generalChannel.id, {
+          body: "Fence after rejected edits",
+        });
+        for (const socket of sockets) {
+          await waitForRealtimeEvent(
+            socket,
+            "message.created",
+            (event) => event.payload.message.id === fence.message.id,
+          );
+        }
+        expect(
+          realtimeEventsOfType(carolSocket, "message.updated").filter(
+            (event) => event.payload.conversationId === room.channel.id,
+          ),
+        ).toEqual([]);
+        expect(JSON.stringify(carolSocket.messages)).not.toContain("Root edited live");
+        for (const socket of [adminSocket, bobSocket]) {
+          expect(
+            realtimeEventsOfType(socket, "message.updated")
+              .filter((event) => event.payload.conversationId === room.channel.id)
+              .map((event) => event.payload.message.id),
+          ).toEqual([root.message.id, reply.message.id]);
+        }
+
+        // A removed Member stops receiving edits even on an already-open socket.
+        expect(
+          (
+            await admin.client.delete(
+              `/api/channels/${room.channel.id}/members/${bob.response.json<SessionBody>().user.id}`,
+            )
+          ).status,
+        ).toBe(200);
+        const editedAfterRemoval = await editMessage(admin.client, root.message.id, {
+          body: "Root edited after Bob removed",
+        });
+        await waitForRealtimeEvent(
+          adminSocket,
+          "message.updated",
+          (event) =>
+            event.payload.message.id === root.message.id &&
+            event.payload.message.body === "Root edited after Bob removed",
+        );
+        const fenceAfterRemoval = await sendMessage(admin.client, admin.session.generalChannel.id, {
+          body: "Fence after removal",
+        });
+        for (const socket of [adminSocket, bobSocket, carolSocket]) {
+          await waitForRealtimeEvent(
+            socket,
+            "message.created",
+            (event) => event.payload.message.id === fenceAfterRemoval.message.id,
+          );
+        }
+        expect(
+          realtimeEventsOfType(bobSocket, "message.updated").filter(
+            (event) => event.payload.message.id === root.message.id,
+          ),
+        ).toHaveLength(1);
+        expect(
+          realtimeEventsOfType(bobSocket, "message.updated").some(
+            (event) => event.payload.message.body === "Root edited after Bob removed",
+          ),
+        ).toBe(false);
+        expect(
+          (await fetchThread(admin.client, room.channel.id, root.message.id)).root.body,
+        ).toBe(editedAfterRemoval.message.body);
+      } finally {
+        await closeAll(sockets);
+      }
+    });
+  });
+
+  it("delivers message.deleted with updated rootThread when Replies are deleted and preserves root Tombstones", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-delete-rt@example.test",
+        handle: "bob-delete-rt",
+        displayName: "Bob Delete RT",
+      });
+      const carol = await joinViaInvite(app, admin.client, {
+        email: "carol-delete-rt@example.test",
+        handle: "carol-delete-rt",
+        displayName: "Carol Delete RT",
+      });
+      const room = await createChannel(admin.client, { slug: "realtime-deletes", visibility: "public" });
+      expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+
+      const adminSocket = await connectRealtime(app, admin.client);
+      const bobSocket = await connectRealtime(app, bob.client);
+      const carolSocket = await connectRealtime(app, carol.client);
+      const sockets = [adminSocket, bobSocket, carolSocket];
+      try {
+        const root = await sendMessage(admin.client, room.channel.id, {
+          body: "Root before live deletion",
+        });
+        const replyOne = await sendReply(bob.client, room.channel.id, root.message.id, {
+          body: "Reply one before live deletion",
+        });
+        const replyTwo = await sendReply(admin.client, room.channel.id, root.message.id, {
+          body: "Reply two before live deletion",
+        });
+        for (const socket of [adminSocket, bobSocket]) {
+          for (const messageId of [root.message.id, replyOne.message.id, replyTwo.message.id]) {
+            await waitForRealtimeEvent(
+              socket,
+              "message.created",
+              (event) => event.payload.message.id === messageId,
+            );
+          }
+        }
+
+        // Deleting the newest Reply lowers replyCount and carries the updated rootThread.
+        const deletedReplyTwo = await deleteMessage(admin.client, replyTwo.message.id);
+        const expectedRootThreadAfterReplyTwo = {
+          replyCount: 1,
+          lastReplyAt: replyOne.message.createdAt,
+          lastReplyAuthor: replyOne.message.author,
+          version: 3,
+        };
+        const expectedReplyTwoDelete = {
+          type: "message.deleted",
+          payload: {
+            conversationId: room.channel.id,
+            sequence: replyTwo.message.sequence,
+            rootMessageId: root.message.id,
+            message: deletedReplyTwo.message,
+            rootThread: expectedRootThreadAfterReplyTwo,
+          },
+        };
+        for (const socket of [adminSocket, bobSocket]) {
+          const event = await waitForRealtimeEvent(
+            socket,
+            "message.deleted",
+            (candidate) => candidate.payload.message.id === replyTwo.message.id,
+          );
+          expect(event).toEqual(expectedReplyTwoDelete);
+          expect(Object.keys(event.payload).sort()).toEqual(MESSAGE_EVENT_PAYLOAD_KEYS);
+          expect(event.payload.message.body).toBe("");
+          expect(event.payload.message.deletedAt).not.toBeNull();
+          expect(event.payload.message.sequence).toBe(replyTwo.message.sequence);
+          expect(event.payload.message.rootMessageId).toBe(root.message.id);
+          expect(event.payload.message.thread).toBeNull();
+          expect(JSON.stringify(event)).not.toContain("Reply two before live deletion");
+          expect(JSON.stringify(event)).not.toContain("@example.test");
+        }
+
+        // Deleting the last Reply yields an empty summary at a higher version.
+        const deletedReplyOne = await deleteMessage(bob.client, replyOne.message.id);
+        const expectedRootThreadAfterReplyOne = {
+          replyCount: 0,
+          lastReplyAt: null,
+          lastReplyAuthor: null,
+          version: 4,
+        };
+        for (const socket of [adminSocket, bobSocket]) {
+          const event = await waitForRealtimeEvent(
+            socket,
+            "message.deleted",
+            (candidate) => candidate.payload.message.id === replyOne.message.id,
+          );
+          expect(event.payload).toEqual({
+            conversationId: room.channel.id,
+            sequence: replyOne.message.sequence,
+            rootMessageId: root.message.id,
+            message: deletedReplyOne.message,
+            rootThread: expectedRootThreadAfterReplyOne,
+          });
+        }
+
+        // Deleting the root keeps its Thread: rootThread is null and the Tombstone carries the current summary.
+        const deletedRoot = await deleteMessage(admin.client, root.message.id);
+        expect(deletedRoot.message.thread).toEqual(expectedRootThreadAfterReplyOne);
+        for (const socket of [adminSocket, bobSocket]) {
+          const event = await waitForRealtimeEvent(
+            socket,
+            "message.deleted",
+            (candidate) => candidate.payload.message.id === root.message.id,
+          );
+          expect(event.payload).toEqual({
+            conversationId: room.channel.id,
+            sequence: root.message.sequence,
+            rootMessageId: null,
+            message: deletedRoot.message,
+            rootThread: null,
+          });
+          expect(event.payload.message.thread).toEqual(expectedRootThreadAfterReplyOne);
+          expect(event.payload.message.body).toBe("");
+        }
+
+        // A rejected second delete emits no event.
+        expect((await requestDeleteMessage(admin.client, root.message.id)).status).toBe(409);
+        const fence = await sendMessage(admin.client, admin.session.generalChannel.id, {
+          body: "Fence after deletes",
+        });
+        for (const socket of sockets) {
+          await waitForRealtimeEvent(
+            socket,
+            "message.created",
+            (event) => event.payload.message.id === fence.message.id,
+          );
+        }
+        expect(
+          realtimeEventsOfType(carolSocket, "message.deleted").filter(
+            (event) => event.payload.conversationId === room.channel.id,
+          ),
+        ).toEqual([]);
+        expect(JSON.stringify(carolSocket.messages)).not.toContain("Root before live deletion");
+        for (const socket of [adminSocket, bobSocket]) {
+          expect(
+            realtimeEventsOfType(socket, "message.deleted")
+              .filter((event) => event.payload.conversationId === room.channel.id)
+              .map((event) => event.payload.message.id),
+          ).toEqual([replyTwo.message.id, replyOne.message.id, root.message.id]);
+        }
+
+        // The Thread remains readable for Conversation members with both Tombstoned Replies and the root Tombstone.
+        const thread = await fetchThread(bob.client, room.channel.id, root.message.id);
+        expect(thread.root.body).toBe("");
+        expect(thread.root.deletedAt).not.toBeNull();
+        expect(thread.replies.map((entry) => entry.body)).toEqual(["", ""]);
+        expect(thread.replyCount).toBe(0);
+      } finally {
+        await closeAll(sockets);
+      }
+    });
+  });
+
+  it("isolates DM and private-Channel events to participants and sends public moderation Tombstones only to members", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-isolation-rt@example.test",
+        handle: "bob-isolation-rt",
+        displayName: "Bob Isolation RT",
+      });
+      const carol = await joinViaInvite(app, admin.client, {
+        email: "carol-isolation-rt@example.test",
+        handle: "carol-isolation-rt",
+        displayName: "Carol Isolation RT",
+      });
+      const bobSession = bob.response.json<SessionBody>();
+      const carolSession = carol.response.json<SessionBody>();
+      const adminSocket = await connectRealtime(app, admin.client);
+      const bobSocket = await connectRealtime(app, bob.client);
+      const carolSocket = await connectRealtime(app, carol.client);
+      const sockets = [adminSocket, bobSocket, carolSocket];
+      try {
+        // DM between Bob and Carol: only the two participants receive edit/delete events.
+        const dmRoot = await sendDirectMessage(bob.client, carolSession.user.id, {
+          body: "DM root before edits",
+        });
+        const dmReply = await sendReply(carol.client, dmRoot.conversation.id, dmRoot.message.id, {
+          body: "DM reply before edit",
+        });
+        for (const socket of [bobSocket, carolSocket]) {
+          for (const messageId of [dmRoot.message.id, dmReply.message.id]) {
+            await waitForRealtimeEvent(
+              socket,
+              "message.created",
+              (event) => event.payload.message.id === messageId,
+            );
+          }
+        }
+        const editedDmReply = await editMessage(carol.client, dmReply.message.id, {
+          body: "DM reply edited",
+        });
+        for (const socket of [bobSocket, carolSocket]) {
+          const event = await waitForRealtimeEvent(
+            socket,
+            "message.updated",
+            (candidate) => candidate.payload.message.id === dmReply.message.id,
+          );
+          expect(event.payload.conversationId).toBe(dmRoot.conversation.id);
+          expect(event.payload.rootMessageId).toBe(dmRoot.message.id);
+          expect(event.payload.message).toEqual(editedDmReply.message);
+        }
+        const deletedDmRoot = await deleteMessage(bob.client, dmRoot.message.id);
+        for (const socket of [bobSocket, carolSocket]) {
+          const event = await waitForRealtimeEvent(
+            socket,
+            "message.deleted",
+            (candidate) => candidate.payload.message.id === dmRoot.message.id,
+          );
+          expect(event.payload).toEqual({
+            conversationId: dmRoot.conversation.id,
+            sequence: dmRoot.message.sequence,
+            rootMessageId: null,
+            message: deletedDmRoot.message,
+            rootThread: null,
+          });
+          expect(event.payload.message.thread).toEqual({
+            replyCount: 1,
+            lastReplyAt: dmReply.message.createdAt,
+            lastReplyAuthor: dmReply.message.author,
+            version: 1,
+          });
+        }
+        // Non-participant Admin moderation has no override in the DM and emits nothing.
+        expect((await requestDeleteMessage(admin.client, dmReply.message.id)).status).toBe(404);
+        expect((await patchMessage(admin.client, dmReply.message.id, { body: "No override" })).status).toBe(404);
+
+        // Private Channel owned by Bob: non-member Admin gets not-found; only Bob's socket sees events.
+        const privateRoom = await createChannel(bob.client, {
+          slug: "realtime-private-isolation",
+          visibility: "private",
+        });
+        const privateMessage = await sendMessage(bob.client, privateRoom.channel.id, {
+          body: "Private live message",
+        });
+        await waitForRealtimeEvent(
+          bobSocket,
+          "message.created",
+          (event) => event.payload.message.id === privateMessage.message.id,
+        );
+        expect((await requestDeleteMessage(admin.client, privateMessage.message.id)).status).toBe(404);
+        expect((await patchMessage(admin.client, privateMessage.message.id, { body: "No" })).status).toBe(404);
+        const privateEdit = await editMessage(bob.client, privateMessage.message.id, {
+          body: "Private live message edited",
+        });
+        await waitForRealtimeEvent(
+          bobSocket,
+          "message.updated",
+          (event) => event.payload.message.id === privateMessage.message.id,
+        );
+        const privateDelete = await deleteMessage(bob.client, privateMessage.message.id);
+        await waitForRealtimeEvent(
+          bobSocket,
+          "message.deleted",
+          (event) => event.payload.message.id === privateMessage.message.id,
+        );
+        expect(privateEdit.message.body).toBe("Private live message edited");
+        expect(privateDelete.message.body).toBe("");
+
+        // Public Channel moderation by a non-member Admin: members' sockets receive the Tombstone, the Admin's socket does not.
+        const publicRoom = await createChannel(bob.client, {
+          slug: "realtime-admin-moderation",
+          visibility: "public",
+        });
+        const moderated = await sendMessage(bob.client, publicRoom.channel.id, {
+          body: "Public message to moderate live",
+        });
+        await waitForRealtimeEvent(
+          bobSocket,
+          "message.created",
+          (event) => event.payload.message.id === moderated.message.id,
+        );
+        const adminDelete = await deleteMessage(admin.client, moderated.message.id);
+        expect(adminDelete.message.deletedAt).not.toBeNull();
+        const moderatedEvent = await waitForRealtimeEvent(
+          bobSocket,
+          "message.deleted",
+          (event) => event.payload.message.id === moderated.message.id,
+        );
+        expect(moderatedEvent.payload).toEqual({
+          conversationId: publicRoom.channel.id,
+          sequence: moderated.message.sequence,
+          rootMessageId: null,
+          message: adminDelete.message,
+          rootThread: null,
+        });
+
+        // Fence proves all three sockets are live; non-participants saw no DM/private/moderation events.
+        const fence = await sendMessage(admin.client, admin.session.generalChannel.id, {
+          body: "Fence after isolation checks",
+        });
+        for (const socket of sockets) {
+          await waitForRealtimeEvent(
+            socket,
+            "message.created",
+            (event) => event.payload.message.id === fence.message.id,
+          );
+        }
+        expect(
+          realtimeEvents(adminSocket).filter(
+            (event) =>
+              event.type !== "session.revoked" &&
+              event.type !== "conversation.updated" &&
+              event.payload.conversationId !== admin.session.generalChannel.id,
+          ),
+        ).toEqual([]);
+        expect(
+          realtimeEvents(adminSocket).filter(
+            (event) => event.type === "message.updated" || event.type === "message.deleted",
+          ),
+        ).toEqual([]);
+        expect(
+          realtimeEvents(carolSocket).filter(
+            (event) =>
+              event.type === "message.created" &&
+              event.payload.conversationId === publicRoom.channel.id,
+          ),
+        ).toEqual([]);
+        expect(
+          realtimeEventsOfType(bobSocket, "message.updated")
+            .filter((event) => event.payload.conversationId === privateRoom.channel.id)
+            .map((event) => event.payload.message.id),
+        ).toEqual([privateMessage.message.id]);
+        expect(
+          realtimeEventsOfType(carolSocket, "message.deleted").filter(
+            (event) => event.payload.conversationId === dmRoot.conversation.id,
+          ),
+        ).toHaveLength(1);
+        expect(JSON.stringify(realtimeEvents(carolSocket))).not.toContain("Private live message");
+        expect(JSON.stringify(realtimeEvents(adminSocket))).not.toContain("Public message to moderate live");
+        expect(JSON.stringify(realtimeEvents(adminSocket))).not.toContain("DM root before edits");
+      } finally {
+        await closeAll(sockets);
+      }
+    });
+  });
+
+  it("has no replay for edits and deletions: reconnect plus HTTP re-fetch recovers the current state", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-reconnect-edit@example.test",
+        handle: "bob-reconnect-edit",
+        displayName: "Bob Reconnect Edit",
+      });
+      const room = await createChannel(admin.client, { slug: "realtime-edit-reconnect", visibility: "public" });
+      expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+
+      const firstSocket = await connectRealtime(app, bob.client);
+      const root = await sendMessage(admin.client, room.channel.id, {
+        body: "Root before edit reconnect",
+      });
+      const reply = await sendReply(bob.client, room.channel.id, root.message.id, {
+        body: "Reply before delete reconnect",
+      });
+      await waitForRealtimeEvent(
+        firstSocket,
+        "message.created",
+        (event) => event.payload.message.id === root.message.id,
+      );
+      await waitForRealtimeEvent(
+        firstSocket,
+        "message.created",
+        (event) => event.payload.message.id === reply.message.id,
+      );
+      await editMessage(bob.client, reply.message.id, { body: "Reply edited while connected" });
+      await waitForRealtimeEvent(
+        firstSocket,
+        "message.updated",
+        (event) => event.payload.message.id === reply.message.id,
+      );
+      await firstSocket.close();
+
+      // While offline: the Reply is deleted and the root is edited; neither event is replayed later.
+      await deleteMessage(admin.client, reply.message.id);
+      await editMessage(admin.client, root.message.id, { body: "Root edited while Bob was offline" });
+
+      const secondSocket = await connectRealtime(app, bob.client);
+      try {
+        const fence = await sendMessage(admin.client, admin.session.generalChannel.id, {
+          body: "Fence for reconnect edits",
+        });
+        await waitForRealtimeEvent(
+          secondSocket,
+          "message.created",
+          (event) => event.payload.message.id === fence.message.id,
+        );
+        expect(
+          realtimeEvents(secondSocket).filter(
+            (event) =>
+              event.type !== "session.revoked" &&
+              event.type !== "conversation.updated" &&
+              event.payload.conversationId !== admin.session.generalChannel.id,
+          ),
+        ).toEqual([]);
+
+        // HTTP re-fetch recovers the edited root and the Tombstoned Reply with current Thread metadata.
+        const timeline = await bob.client.get(
+          `/api/conversations/${room.channel.id}/messages`,
+        );
+        expect(timeline.status).toBe(200);
+        const timelineMessages = timeline.json<{ messages: MessageBody[] }>().messages;
+        expect(timelineMessages).toHaveLength(1);
+        expect(timelineMessages[0]?.body).toBe("Root edited while Bob was offline");
+        expect(timelineMessages[0]?.editedAt).not.toBeNull();
+        expect(timelineMessages[0]?.thread).toEqual({
+          replyCount: 0,
+          lastReplyAt: null,
+          lastReplyAuthor: null,
+          version: 2,
+        });
+        const thread = await fetchThread(bob.client, room.channel.id, root.message.id);
+        expect(thread.root.body).toBe("Root edited while Bob was offline");
+        expect(thread.replies).toHaveLength(1);
+        expect(thread.replies[0]?.deletedAt).not.toBeNull();
+        expect(thread.replies[0]?.body).toBe("");
+        expect(thread.replyCount).toBe(0);
+
+        // New edits still arrive live after the reconnect.
+        const liveRootEdit = await editMessage(admin.client, root.message.id, {
+          body: "Root edited after reconnect",
+        });
+        const liveEvent = await waitForRealtimeEvent(
+          secondSocket,
+          "message.updated",
+          (event) => event.payload.message.id === root.message.id,
+        );
+        expect(liveEvent.payload.message).toEqual(liveRootEdit.message);
+        expect(liveEvent.payload.message.thread).toEqual({
+          replyCount: 0,
+          lastReplyAt: null,
+          lastReplyAuthor: null,
+          version: 2,
+        });
+      } finally {
+        await secondSocket.close();
       }
     });
   });
