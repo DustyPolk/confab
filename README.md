@@ -1406,10 +1406,11 @@ Coverage in these tickets:
   DM send with `Failed to send` plus same-key `Retry` and no duplicate, and mobile-width rendering
   without overflow; a second browser context where the other participant is signed in before the
   DM exists, sees it after reload, opens it from the sidebar, reads both Messages, and replies
-  (observed by the first participant after reload); and a promoted Admin who is not a participant
-  getting no sidebar entry and the same generic `Direct message unavailable` state for both the
-  existing DM route and an unknown DM route, without existence/member/Message leakage; all with no
-  third-party requests, failed requests, or unexpected console errors.
+  (observed by the first participant after reload); and a non-participant Member who, both before
+  and after promotion to Admin, gets no sidebar entry and the same generic `Direct message
+  unavailable` state for both the existing DM route and an unknown DM route, without
+  existence/member/Message leakage; all with no third-party requests, failed requests, or
+  unexpected console errors.
 - `scripts/smoke-production.mjs` — production image, Compose/container hardening, Caddy TLS/ingress,
   compression, JSON logs and header stripping, active health checks and failover, and data
   persistence (run with `pnpm smoke:production`).

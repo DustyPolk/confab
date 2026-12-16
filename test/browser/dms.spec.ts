@@ -356,11 +356,7 @@ test("exchanges DM Messages across browser contexts and denies non-participants 
       await expect(adminDmLinkAfter.locator("time")).toHaveAttribute("datetime", /.+/);
       await expect(dmItems(page, "Bob Refresh").last()).toContainText("Bob reply from the DM");
 
-      // Carol is promoted to Admin, is not a participant, and still has no access or override.
-      const promote = await setup.client.patch(`/api/admin/members/${carolUserId}`, {
-        json: { role: "admin" },
-      });
-      expect(promote.status).toBe(200);
+      // Carol is not a participant: as a Member and, after promotion, as an Admin she has no access.
       const carolContext = await browser.newContext();
       const carolPage = await carolContext.newPage();
       const carolMonitor = monitorPage(carolPage, app, [401]);
@@ -369,7 +365,7 @@ test("exchanges DM Messages across browser contexts and denies non-participants 
         const carolDmNav = directMessagesNav(carolPage);
         await expect(carolDmNav.getByText("No direct messages yet.")).toBeVisible();
         await expect(carolDmNav.getByRole("link", { name: /Bob Refresh|Refresh Admin/ })).toHaveCount(0);
-        await expect(carolPage.getByRole("navigation", { name: "Administration" })).toBeVisible();
+        await expect(carolPage.getByRole("navigation", { name: "Administration" })).toHaveCount(0);
 
         // Direct navigation to the existing DM is denied generically with no existence or member leak.
         await carolPage.goto(`${app.baseUrl}/dm/${dmId}`);
@@ -392,6 +388,22 @@ test("exchanges DM Messages across browser contexts and denies non-participants 
         await expect(deniedHeading).toBeVisible();
         await expect(carolPage.getByRole("main").getByText("You cannot open this direct message")).toBeVisible();
         expect(await carolPage.getByRole("main").innerText()).toBe(existingDeniedText);
+
+        // Promoting the non-participant Member to Admin grants no DM override: the denial is unchanged.
+        const promote = await setup.client.patch(`/api/admin/members/${carolUserId}`, {
+          json: { role: "admin" },
+        });
+        expect(promote.status).toBe(200);
+        await carolPage.reload();
+        await expect(carolPage.getByRole("navigation", { name: "Administration" })).toBeVisible();
+        await expect(deniedHeading).toBeVisible();
+        await carolPage.goto(`${app.baseUrl}/dm/${dmId}`);
+        await expect(deniedHeading).toBeVisible();
+        expect(await carolPage.getByRole("main").innerText()).toBe(existingDeniedText);
+        await expect(carolPage.getByRole("main")).not.toContainText("Bob Refresh");
+        await expect(carolPage.getByRole("main")).not.toContainText(adminDisplayName);
+        await expect(carolDmNav.getByText("No direct messages yet.")).toBeVisible();
+        await expect(carolDmNav.getByRole("link", { name: /Bob Refresh|Refresh Admin/ })).toHaveCount(0);
 
         expect(carolMonitor.externalRequests, "SPA must make no third-party requests").toEqual([]);
         expect(carolMonitor.failedRequests, "no requests should fail during denial flows").toEqual([]);
