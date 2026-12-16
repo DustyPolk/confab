@@ -575,7 +575,9 @@ describe("Attachment edit and delete lifecycle", () => {
         const updatedEvent = await waitForRealtimeEvent(
           bobSocket,
           "message.updated",
-          (event) => event.payload.message.id === root.message.id,
+          (event) =>
+            event.payload.message.id === root.message.id &&
+            event.payload.message.body === "Caption",
         );
         expect(updatedEvent.payload.message.body).toBe("Caption");
         expect(updatedEvent.payload.message.attachments).toEqual([file.attachment]);
