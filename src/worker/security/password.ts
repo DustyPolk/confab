@@ -118,3 +118,12 @@ export async function verifyPassword(password: string, encoded: string): Promise
     return false;
   }
 }
+
+/**
+ * Spends the same KDF work as a real password verification without a stored
+ * hash. Sign-in calls this when the submitted email has no User so that
+ * unknown-email and wrong-password failures take comparable time.
+ */
+export async function performDummyPasswordVerification(password: string): Promise<void> {
+  await hashPassword(password);
+}

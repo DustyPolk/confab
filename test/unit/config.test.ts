@@ -1,13 +1,19 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_MAX,
+  DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS,
   DEFAULT_SETUP_RATE_LIMIT_MAX,
   DEFAULT_SETUP_RATE_LIMIT_WINDOW_SECONDS,
+  DEFAULT_SIGN_IN_RATE_LIMIT_MAX,
+  DEFAULT_SIGN_IN_RATE_LIMIT_WINDOW_SECONDS,
   isOriginAllowed,
   resolveAppOrigin,
   resolveCookieSecure,
+  resolvePasswordChangeRateLimit,
   resolveSetupRateLimit,
   resolveSetupUrl,
+  resolveSignInRateLimit,
 } from "../../src/worker/config";
 
 describe("resolveAppOrigin", () => {
@@ -147,6 +153,86 @@ describe("resolveSetupRateLimit", () => {
       expect(resolveSetupRateLimit({ SETUP_RATE_LIMIT_WINDOW_SECONDS: value })).toEqual({
         maxAttempts: DEFAULT_SETUP_RATE_LIMIT_MAX,
         windowSeconds: DEFAULT_SETUP_RATE_LIMIT_WINDOW_SECONDS,
+      });
+    }
+  });
+});
+
+describe("resolveSignInRateLimit", () => {
+  it("uses documented deployment defaults", () => {
+    expect(resolveSignInRateLimit({})).toEqual({
+      maxAttempts: DEFAULT_SIGN_IN_RATE_LIMIT_MAX,
+      windowSeconds: DEFAULT_SIGN_IN_RATE_LIMIT_WINDOW_SECONDS,
+    });
+    expect(DEFAULT_SIGN_IN_RATE_LIMIT_MAX).toBe(10);
+    expect(DEFAULT_SIGN_IN_RATE_LIMIT_WINDOW_SECONDS).toBe(900);
+  });
+
+  it("reads positive integer overrides from environment configuration", () => {
+    expect(
+      resolveSignInRateLimit({
+        SIGN_IN_RATE_LIMIT_MAX: "4",
+        SIGN_IN_RATE_LIMIT_WINDOW_SECONDS: "120",
+      }),
+    ).toEqual({ maxAttempts: 4, windowSeconds: 120 });
+  });
+
+  it("falls back to defaults for missing, zero, negative, or non-integer values", () => {
+    for (const value of ["", "0", "-5", "1.5", "abc", " "]) {
+      expect(resolveSignInRateLimit({ SIGN_IN_RATE_LIMIT_MAX: value })).toEqual({
+        maxAttempts: DEFAULT_SIGN_IN_RATE_LIMIT_MAX,
+        windowSeconds: DEFAULT_SIGN_IN_RATE_LIMIT_WINDOW_SECONDS,
+      });
+      expect(resolveSignInRateLimit({ SIGN_IN_RATE_LIMIT_WINDOW_SECONDS: value })).toEqual({
+        maxAttempts: DEFAULT_SIGN_IN_RATE_LIMIT_MAX,
+        windowSeconds: DEFAULT_SIGN_IN_RATE_LIMIT_WINDOW_SECONDS,
+      });
+    }
+  });
+
+  it("is independent of setup throttling settings", () => {
+    expect(
+      resolveSignInRateLimit({
+        SETUP_RATE_LIMIT_MAX: "1",
+        SETUP_RATE_LIMIT_WINDOW_SECONDS: "1",
+      }),
+    ).toEqual({
+      maxAttempts: DEFAULT_SIGN_IN_RATE_LIMIT_MAX,
+      windowSeconds: DEFAULT_SIGN_IN_RATE_LIMIT_WINDOW_SECONDS,
+    });
+  });
+});
+
+describe("resolvePasswordChangeRateLimit", () => {
+  it("uses documented deployment defaults", () => {
+    expect(resolvePasswordChangeRateLimit({})).toEqual({
+      maxAttempts: DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_MAX,
+      windowSeconds: DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS,
+    });
+    expect(DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_MAX).toBe(10);
+    expect(DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS).toBe(900);
+  });
+
+  it("reads positive integer overrides from environment configuration", () => {
+    expect(
+      resolvePasswordChangeRateLimit({
+        PASSWORD_CHANGE_RATE_LIMIT_MAX: "3",
+        PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS: "60",
+      }),
+    ).toEqual({ maxAttempts: 3, windowSeconds: 60 });
+  });
+
+  it("falls back to defaults for missing, zero, negative, or non-integer values", () => {
+    for (const value of ["", "0", "-5", "1.5", "abc", " "]) {
+      expect(resolvePasswordChangeRateLimit({ PASSWORD_CHANGE_RATE_LIMIT_MAX: value })).toEqual({
+        maxAttempts: DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_MAX,
+        windowSeconds: DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS,
+      });
+      expect(
+        resolvePasswordChangeRateLimit({ PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS: value }),
+      ).toEqual({
+        maxAttempts: DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_MAX,
+        windowSeconds: DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS,
       });
     }
   });

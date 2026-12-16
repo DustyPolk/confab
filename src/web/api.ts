@@ -1,5 +1,15 @@
-import type { ApiErrorBody, AuthSessionResponse, SetupStatusResponse } from "../shared/api";
-import type { SetupFormValues } from "../shared/validation";
+import type {
+  ApiErrorBody,
+  AuthSessionResponse,
+  LogoutResponse,
+  PasswordChangeResponse,
+  SetupStatusResponse,
+} from "../shared/api";
+import type {
+  PasswordChangeFormValues,
+  SetupFormValues,
+  SignInFormValues,
+} from "../shared/validation";
 
 /** Structured API error with machine-readable code and optional field messages. */
 export class ApiRequestError extends Error {
@@ -77,6 +87,35 @@ export function fetchSetupStatus(signal?: AbortSignal): Promise<SetupStatusRespo
 /** POST /api/setup — completes first-run setup and signs the first Admin in. */
 export function submitSetup(values: SetupFormValues): Promise<AuthSessionResponse> {
   return requestJson<AuthSessionResponse>("/api/setup", {
+    method: "POST",
+    body: JSON.stringify(values),
+  });
+}
+
+/** POST /api/auth/login — signs in with email and password and starts a fresh session. */
+export function signIn(values: SignInFormValues): Promise<AuthSessionResponse> {
+  return requestJson<AuthSessionResponse>("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify(values),
+  });
+}
+
+/** POST /api/auth/logout — revokes the current session and clears the cookie. */
+export function signOut(): Promise<LogoutResponse> {
+  return requestJson<LogoutResponse>("/api/auth/logout", { method: "POST" });
+}
+
+/** PATCH /api/auth/me — updates the signed-in User's display name. */
+export function updateDisplayName(displayName: string): Promise<AuthSessionResponse> {
+  return requestJson<AuthSessionResponse>("/api/auth/me", {
+    method: "PATCH",
+    body: JSON.stringify({ displayName }),
+  });
+}
+
+/** POST /api/auth/me/password — changes the signed-in User's password. */
+export function changePassword(values: PasswordChangeFormValues): Promise<PasswordChangeResponse> {
+  return requestJson<PasswordChangeResponse>("/api/auth/me/password", {
     method: "POST",
     body: JSON.stringify(values),
   });

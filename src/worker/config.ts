@@ -9,10 +9,25 @@ export const DEFAULT_SETUP_RATE_LIMIT_MAX = 10;
 /** Length of the setup rate-limit window in seconds (deployment default). */
 export const DEFAULT_SETUP_RATE_LIMIT_WINDOW_SECONDS = 900;
 
-export interface SetupRateLimitConfig {
+/** Maximum sign-in attempts allowed per rate-limit window (deployment default). */
+export const DEFAULT_SIGN_IN_RATE_LIMIT_MAX = 10;
+
+/** Length of the sign-in rate-limit window in seconds (deployment default). */
+export const DEFAULT_SIGN_IN_RATE_LIMIT_WINDOW_SECONDS = 900;
+
+/** Maximum password-change attempts allowed per rate-limit window (deployment default). */
+export const DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_MAX = 10;
+
+/** Length of the password-change rate-limit window in seconds (deployment default). */
+export const DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS = 900;
+
+export interface RateLimitConfig {
   readonly maxAttempts: number;
   readonly windowSeconds: number;
 }
+
+/** Setup throttling configuration (same shape as every throttled endpoint). */
+export type SetupRateLimitConfig = RateLimitConfig;
 
 /**
  * Deployment configuration fields this module reads. Kept structural so the
@@ -24,6 +39,10 @@ export interface ConfigEnv {
   SESSION_COOKIE_SECURE?: string;
   SETUP_RATE_LIMIT_MAX?: string;
   SETUP_RATE_LIMIT_WINDOW_SECONDS?: string;
+  SIGN_IN_RATE_LIMIT_MAX?: string;
+  SIGN_IN_RATE_LIMIT_WINDOW_SECONDS?: string;
+  PASSWORD_CHANGE_RATE_LIMIT_MAX?: string;
+  PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS?: string;
 }
 
 /**
@@ -127,6 +146,31 @@ export function resolveSetupRateLimit(env: ConfigEnv): SetupRateLimitConfig {
     windowSeconds: positiveInteger(
       env.SETUP_RATE_LIMIT_WINDOW_SECONDS,
       DEFAULT_SETUP_RATE_LIMIT_WINDOW_SECONDS,
+    ),
+  };
+}
+
+/** Reads sign-in throttling limits from deployment configuration. */
+export function resolveSignInRateLimit(env: ConfigEnv): RateLimitConfig {
+  return {
+    maxAttempts: positiveInteger(env.SIGN_IN_RATE_LIMIT_MAX, DEFAULT_SIGN_IN_RATE_LIMIT_MAX),
+    windowSeconds: positiveInteger(
+      env.SIGN_IN_RATE_LIMIT_WINDOW_SECONDS,
+      DEFAULT_SIGN_IN_RATE_LIMIT_WINDOW_SECONDS,
+    ),
+  };
+}
+
+/** Reads password-change throttling limits from deployment configuration. */
+export function resolvePasswordChangeRateLimit(env: ConfigEnv): RateLimitConfig {
+  return {
+    maxAttempts: positiveInteger(
+      env.PASSWORD_CHANGE_RATE_LIMIT_MAX,
+      DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_MAX,
+    ),
+    windowSeconds: positiveInteger(
+      env.PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS,
+      DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS,
     ),
   };
 }

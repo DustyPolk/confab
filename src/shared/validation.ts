@@ -147,7 +147,7 @@ export type SetupValidationResult =
   | { ok: true; values: SetupFormValues }
   | { ok: false; fields: SetupFieldErrors };
 
-function readStringField(raw: Record<string, unknown>, field: keyof SetupFormValues): string {
+function readStringField<T extends string>(raw: Record<string, unknown>, field: T): string {
   const value = raw[field];
   return typeof value === "string" ? value : "";
 }
@@ -214,5 +214,126 @@ export function validateSetupInput(
     };
   }
 
+  return { ok: false, fields };
+}
+
+export interface SignInFormValues {
+  email: string;
+  password: string;
+}
+
+export type SignInFieldErrors = Partial<Record<keyof SignInFormValues, string>>;
+
+export type SignInValidationResult =
+  | { ok: true; values: SignInFormValues }
+  | { ok: false; fields: SignInFieldErrors };
+
+/**
+ * Validates the sign-in form. Email is normalized like account creation; the
+ * password is only required to be present (never trimmed) so that wrong short
+ * passwords are rejected by the credential check with the same generic failure
+ * as every other bad credential, rather than leaking policy-driven differences.
+ */
+export function validateSignInInput(
+  raw: Record<string, unknown> | SignInFormValues,
+): SignInValidationResult {
+  const record = raw as Record<string, unknown>;
+  const fields: SignInFieldErrors = {};
+
+  const email = validateEmail(readStringField(record, "email"));
+  if (!email.ok) {
+    fields.email = email.message;
+  }
+
+  const password = readStringField(record, "password");
+  if (password.length === 0) {
+    fields.password = "Password is required.";
+  }
+
+  if (email.ok && !fields.password) {
+    return { ok: true, values: { email: email.value, password } };
+  }
+  return { ok: false, fields };
+}
+
+export interface ProfileUpdateFormValues {
+  displayName: string;
+}
+
+export type ProfileUpdateField = "displayName" | "email" | "handle" | "password";
+export type ProfileUpdateFieldErrors = Partial<Record<ProfileUpdateField, string>>;
+
+export type ProfileUpdateValidationResult =
+  | { ok: true; values: ProfileUpdateFormValues }
+  | { ok: false; fields: ProfileUpdateFieldErrors };
+
+/**
+ * Validates a profile update. Only the display name is editable; attempts to
+ * change the immutable Handle or email (or to set a password through this
+ * endpoint) are rejected explicitly rather than silently ignored.
+ */
+export function validateProfileUpdateInput(
+  raw: Record<string, unknown> | ProfileUpdateFormValues,
+): ProfileUpdateValidationResult {
+  const record = raw as Record<string, unknown>;
+  const fields: ProfileUpdateFieldErrors = {};
+
+  if (record.email !== undefined) {
+    fields.email = "Email cannot be changed after account creation.";
+  }
+  if (record.handle !== undefined) {
+    fields.handle = "Handle cannot be changed after account creation.";
+  }
+  if (record.password !== undefined) {
+    fields.password = "Change your password from the password change form.";
+  }
+
+  const displayName = validateDisplayName(readStringField(record, "displayName"));
+  if (!displayName.ok) {
+    fields.displayName = displayName.message;
+  }
+
+  if (displayName.ok && Object.keys(fields).length === 0) {
+    return { ok: true, values: { displayName: displayName.value } };
+  }
+  return { ok: false, fields };
+}
+
+export interface PasswordChangeFormValues {
+  currentPassword: string;
+  newPassword: string;
+}
+
+export type PasswordChangeFieldErrors = Partial<Record<keyof PasswordChangeFormValues, string>>;
+
+export type PasswordChangeValidationResult =
+  | { ok: true; values: PasswordChangeFormValues }
+  | { ok: false; fields: PasswordChangeFieldErrors };
+
+/**
+ * Validates a signed-in password change: the current password must be present
+ * (it is verified against the stored hash by the server), and the new password
+ * obeys the same 12-256 character rule as account creation. Passwords are
+ * never trimmed.
+ */
+export function validatePasswordChangeInput(
+  raw: Record<string, unknown> | PasswordChangeFormValues,
+): PasswordChangeValidationResult {
+  const record = raw as Record<string, unknown>;
+  const fields: PasswordChangeFieldErrors = {};
+
+  const currentPassword = readStringField(record, "currentPassword");
+  if (currentPassword.length === 0) {
+    fields.currentPassword = "Current password is required.";
+  }
+
+  const newPassword = validatePassword(readStringField(record, "newPassword"));
+  if (!newPassword.ok) {
+    fields.newPassword = newPassword.message;
+  }
+
+  if (currentPassword.length > 0 && newPassword.ok) {
+    return { ok: true, values: { currentPassword, newPassword: newPassword.value } };
+  }
   return { ok: false, fields };
 }

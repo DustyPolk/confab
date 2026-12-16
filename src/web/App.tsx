@@ -47,8 +47,8 @@ function ErrorScreen({ message, onRetry }: { message: string; onRetry: () => voi
 
 /**
  * Top-level SPA flow: resolves setup state, then the session, and routes to
- * setup, the authenticated shell, or the sign-in placeholder. No protected
- * screen renders without an active session.
+ * setup, the sign-in screen, or the authenticated shell. No protected screen
+ * renders without an active session.
  */
 export function App(): React.JSX.Element {
   const { pathname, navigate } = useAppRouter();
@@ -92,13 +92,22 @@ export function App(): React.JSX.Element {
     };
   }, [bootAttempt]);
 
-  const revealSetup = useCallback(
+  const handleAuthenticated = useCallback(
     (session: AuthSessionResponse): void => {
       setState({ phase: "authenticated", session });
       navigate(HOME_PATH, { replace: true });
     },
     [navigate],
   );
+
+  const handleSignedOut = useCallback((): void => {
+    setState({ phase: "unauthenticated" });
+    navigate(SIGN_IN_PATH, { replace: true });
+  }, [navigate]);
+
+  const handleSessionChange = useCallback((session: AuthSessionResponse): void => {
+    setState({ phase: "authenticated", session });
+  }, []);
 
   const recheckSetup = useCallback((): void => {
     setBootAttempt((attempt) => attempt + 1);
@@ -134,13 +143,19 @@ export function App(): React.JSX.Element {
     return <ErrorScreen message={state.message} onRetry={retry} />;
   }
   if (state.phase === "setup") {
-    return <SetupPage onAuthenticated={revealSetup} onSetupClosed={recheckSetup} />;
+    return <SetupPage onAuthenticated={handleAuthenticated} onSetupClosed={recheckSetup} />;
   }
   if (state.phase === "unauthenticated") {
-    return <SignInPage />;
+    return <SignInPage onAuthenticated={handleAuthenticated} />;
   }
   if (pathname !== HOME_PATH) {
     return <LoadingScreen />;
   }
-  return <AppShell session={state.session} />;
+  return (
+    <AppShell
+      session={state.session}
+      onSessionChange={handleSessionChange}
+      onSignedOut={handleSignedOut}
+    />
+  );
 }

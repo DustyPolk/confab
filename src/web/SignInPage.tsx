@@ -1,14 +1,111 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
+
+import type { AuthSessionResponse } from "../shared/api";
+import {
+  validateSignInInput,
+  type SignInFieldErrors,
+  type SignInFormValues,
+} from "../shared/validation";
+import { ApiRequestError, signIn } from "./api";
+
+interface SignInPageProps {
+  onAuthenticated: (session: AuthSessionResponse) => void;
+}
+
+const EMPTY_VALUES: SignInFormValues = { email: "", password: "" };
+
+type FieldName = keyof SignInFormValues;
+
+function fieldInputId(name: FieldName): string {
+  return `signin-${name}`;
+}
+
+function fieldErrorId(name: FieldName): string {
+  return `signin-${name}-error`;
+}
 
 /**
- * Placeholder sign-in screen. Sign-in, sessions UI, and profile management are
- * built in the sign-in ticket; until then an unauthenticated visitor to a
- * configured deployment is directed here rather than to the setup page.
+ * Sign-in screen for a configured deployment: email and password with inline
+ * validation, loading and error states, and redirect to the application shell
+ * on success. Unconfigured deployments are routed to setup by the App boot
+ * flow, and already-authenticated visitors are routed to the shell.
  */
-export function SignInPage(): React.JSX.Element {
+export function SignInPage({ onAuthenticated }: SignInPageProps): React.JSX.Element {
+  const [values, setValues] = useState<SignInFormValues>(EMPTY_VALUES);
+  const [fieldErrors, setFieldErrors] = useState<SignInFieldErrors>({});
+  const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+
   useEffect(() => {
     document.title = "Sign in · Team Chat";
   }, []);
+
+  function focusField(name: FieldName): void {
+    formRef.current?.querySelector<HTMLInputElement>(`#${fieldInputId(name)}`)?.focus();
+  }
+
+  function handleChange(field: FieldName) {
+    return (event: React.ChangeEvent<HTMLInputElement>): void => {
+      const value = event.target.value;
+      setValues((current) => ({ ...current, [field]: value }));
+      setFieldErrors((current) => {
+        if (current[field] === undefined) {
+          return current;
+        }
+        const next = { ...current };
+        delete next[field];
+        return next;
+      });
+      setFormError(null);
+    };
+  }
+
+  async function handleSubmit(event: React.FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    if (submitting) {
+      return;
+    }
+
+    const validation = validateSignInInput(values);
+    if (!validation.ok) {
+      setFieldErrors(validation.fields);
+      setFormError(null);
+      const firstInvalid = (Object.keys(validation.fields) as FieldName[])[0];
+      if (firstInvalid !== undefined) {
+        focusField(firstInvalid);
+      }
+      return;
+    }
+
+    setSubmitting(true);
+    setFieldErrors({});
+    setFormError(null);
+    try {
+      const session = await signIn(validation.values);
+      onAuthenticated(session);
+    } catch (error) {
+      if (error instanceof ApiRequestError) {
+        if (error.fields !== undefined && Object.keys(error.fields).length > 0) {
+          setFieldErrors(error.fields as SignInFieldErrors);
+          setFormError(null);
+          const firstInvalid = (Object.keys(error.fields) as FieldName[])[0];
+          if (firstInvalid !== undefined) {
+            focusField(firstInvalid);
+          }
+          return;
+        }
+        setFormError(error.message);
+        if (error.code === "invalid_credentials") {
+          focusField("password");
+        }
+      } else {
+        setFormError("Could not sign in. Please try again.");
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   return (
     <div className="auth-layout">
@@ -29,10 +126,74 @@ export function SignInPage(): React.JSX.Element {
           <p className="eyebrow">Welcome back</p>
           <h1>Sign in</h1>
           <p className="auth-intro">
-            This deployment has already been set up. Sign-in and account invitations are not
-            available yet; once they are, you will be able to sign in with your email and password.
+            Sign in with the email and password for your Team Chat account.
           </p>
         </header>
+
+        <form
+          className="setup-form"
+          ref={formRef}
+          noValidate
+          aria-busy={submitting}
+          onSubmit={(event) => {
+            void handleSubmit(event);
+          }}
+        >
+          {formError !== null ? (
+            <div className="alert alert--error" role="alert">
+              {formError}
+            </div>
+          ) : null}
+
+          <div className="field">
+            <label htmlFor={fieldInputId("email")}>Email</label>
+            <input
+              id={fieldInputId("email")}
+              name="email"
+              type="email"
+              value={values.email}
+              onChange={handleChange("email")}
+              autoComplete="email"
+              autoCapitalize="none"
+              spellCheck={false}
+              disabled={submitting}
+              aria-invalid={fieldErrors.email !== undefined ? true : undefined}
+              aria-describedby={fieldErrors.email !== undefined ? fieldErrorId("email") : undefined}
+              autoFocus
+            />
+            {fieldErrors.email !== undefined ? (
+              <p className="field-error" id={fieldErrorId("email")}>
+                {fieldErrors.email}
+              </p>
+            ) : null}
+          </div>
+
+          <div className="field">
+            <label htmlFor={fieldInputId("password")}>Password</label>
+            <input
+              id={fieldInputId("password")}
+              name="password"
+              type="password"
+              value={values.password}
+              onChange={handleChange("password")}
+              autoComplete="current-password"
+              disabled={submitting}
+              aria-invalid={fieldErrors.password !== undefined ? true : undefined}
+              aria-describedby={
+                fieldErrors.password !== undefined ? fieldErrorId("password") : undefined
+              }
+            />
+            {fieldErrors.password !== undefined ? (
+              <p className="field-error" id={fieldErrorId("password")}>
+                {fieldErrors.password}
+              </p>
+            ) : null}
+          </div>
+
+          <button className="button button--primary button--block" type="submit" disabled={submitting}>
+            {submitting ? "Signing in…" : "Sign in"}
+          </button>
+        </form>
       </main>
 
       <p className="auth-footer">Team Chat · Self-hosted on workerd</p>

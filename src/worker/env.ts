@@ -15,6 +15,14 @@ export interface Env {
   SETUP_RATE_LIMIT_MAX?: string;
   /** Setup throttling: window length in seconds (positive integer). */
   SETUP_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Sign-in throttling: maximum attempts per window (positive integer). */
+  SIGN_IN_RATE_LIMIT_MAX?: string;
+  /** Sign-in throttling: window length in seconds (positive integer). */
+  SIGN_IN_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Password-change throttling: maximum attempts per window, per User (positive integer). */
+  PASSWORD_CHANGE_RATE_LIMIT_MAX?: string;
+  /** Password-change throttling: window length in seconds (positive integer). */
+  PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS?: string;
   ASSETS?: Fetcher;
 }
 

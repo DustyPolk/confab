@@ -8,6 +8,8 @@ export interface AuthenticatedRequest {
   identity: SessionIdentity;
   /** Raw opaque session token from the cookie; used to re-issue the rolling cookie. */
   sessionToken: string;
+  /** Server-side session record id backing the cookie; used for logout and session retention. */
+  sessionId: string;
 }
 
 export type AuthenticationOutcome =
@@ -36,10 +38,13 @@ export async function authenticateRequest(
 
   const tokenHash = await hashSessionToken(sessionToken);
   const workspace = ctx.exports.Workspace.getByName(WORKSPACE_INSTANCE_NAME);
-  const identity = await workspace.authenticateSession({ tokenHash });
-  if (identity === null) {
+  const session = await workspace.authenticateSession({ tokenHash });
+  if (session === null) {
     return { ok: false, response: unauthenticatedResponse() };
   }
 
-  return { ok: true, auth: { identity, sessionToken } };
+  return {
+    ok: true,
+    auth: { identity: session.identity, sessionToken, sessionId: session.sessionId },
+  };
 }

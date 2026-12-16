@@ -1,10 +1,16 @@
 /**
- * Session authentication and identity reads against the Workspace DO database.
- * Callers must run these inside a DO transaction so the rolling session update
- * and identity read are consistent.
+ * Session authentication, sign-in, and identity reads against the Workspace DO
+ * database. Callers must run these inside a DO transaction so session updates,
+ * credential checks, and identity reads are consistent.
  */
 import type { ChannelVisibility, MembershipStatus, Role } from "../../shared/api";
-import { isSessionActive, rollSession } from "../auth/session";
+import { computeSessionExpiry, isSessionActive, rollSession } from "../auth/session";
+import {
+  consumeRateLimit,
+  passwordChangeRateLimitBucket,
+  resetRateLimitBucket,
+  SIGN_IN_RATE_LIMIT_BUCKET,
+} from "./rate-limit";
 
 export interface SessionIdentity {
   user: {
@@ -32,6 +38,42 @@ export interface SessionIdentity {
     joined: boolean;
   };
 }
+
+/** An authenticated request's identity plus the server-side session that proved it. */
+export interface AuthenticatedSession {
+  identity: SessionIdentity;
+  sessionId: string;
+}
+
+type IdentityRow = {
+  user_id: string;
+  email: string;
+  handle: string;
+  display_name: string;
+  user_created_at: string;
+  role: string;
+  status: string;
+  membership_created_at: string;
+  workspace_id: string;
+  workspace_name: string;
+  workspace_created_at: string;
+};
+
+const IDENTITY_SELECT = `SELECT
+    u.id AS user_id,
+    u.email,
+    u.handle,
+    u.display_name,
+    u.created_at AS user_created_at,
+    m.role,
+    m.status,
+    m.created_at AS membership_created_at,
+    w.id AS workspace_id,
+    w.name AS workspace_name,
+    w.created_at AS workspace_created_at
+  FROM users u
+  JOIN memberships m ON m.user_id = u.id
+  JOIN workspace w ON w.id = m.workspace_id`;
 
 /**
  * Reads the fixed public #general Channel and whether the given User belongs
@@ -67,83 +109,17 @@ export function readGeneralChannel(
   };
 }
 
-/**
- * Validates an opaque session token hash, checks the Membership is active,
- * rolls the session's 30-day expiry forward, and returns the acting identity.
- * Returns null for unknown, expired, revoked, or deactivated sessions.
- */
-export function authenticateSession(
-  sql: SqlStorage,
-  tokenHash: string,
-  nowMs: number = Date.now(),
-): SessionIdentity | null {
-  const rows = sql
-    .exec<{
-      session_id: string;
-      expires_at: string;
-      revoked_at: string | null;
-      user_id: string;
-      email: string;
-      handle: string;
-      display_name: string;
-      user_created_at: string;
-      role: string;
-      status: string;
-      membership_created_at: string;
-      workspace_id: string;
-      workspace_name: string;
-      workspace_created_at: string;
-    }>(
-      `SELECT
-         s.id AS session_id,
-         s.expires_at,
-         s.revoked_at,
-         u.id AS user_id,
-         u.email,
-         u.handle,
-         u.display_name,
-         u.created_at AS user_created_at,
-         m.role,
-         m.status,
-         m.created_at AS membership_created_at,
-         w.id AS workspace_id,
-         w.name AS workspace_name,
-         w.created_at AS workspace_created_at
-       FROM sessions s
-       JOIN users u ON u.id = s.user_id
-       JOIN memberships m ON m.user_id = s.user_id
-       JOIN workspace w ON w.id = m.workspace_id
-       WHERE s.token_hash = ?`,
-      tokenHash,
-    )
-    .toArray();
-  const row = rows[0];
-  if (row === undefined) {
-    return null;
-  }
-  if (!isSessionActive({ expiresAt: row.expires_at, revokedAt: row.revoked_at }, nowMs)) {
-    return null;
-  }
+function identityFromRow(sql: SqlStorage, row: IdentityRow): SessionIdentity | null {
   if (row.status !== "active") {
     return null;
   }
   if (row.role !== "admin" && row.role !== "member") {
     return null;
   }
-
   const generalChannel = readGeneralChannel(sql, row.user_id);
   if (generalChannel === null) {
     return null;
   }
-
-  const rolled = rollSession(nowMs);
-  sql.exec(
-    "UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE id = ?",
-    rolled.lastUsedAt,
-    rolled.expiresAt,
-    row.session_id,
-  );
-
   return {
     user: {
       id: row.user_id,
@@ -164,4 +140,417 @@ export function authenticateSession(
     },
     generalChannel,
   };
+}
+
+/**
+ * Reads the acting identity for a User whose Membership is active. Returns null
+ * for missing users, inactive Memberships, or a Workspace without #general.
+ */
+export function readUserIdentity(sql: SqlStorage, userId: string): SessionIdentity | null {
+  const rows = sql.exec<IdentityRow>(`${IDENTITY_SELECT} WHERE u.id = ?`, userId).toArray();
+  const row = rows[0];
+  return row === undefined ? null : identityFromRow(sql, row);
+}
+
+/**
+ * Validates an opaque session token hash, checks the Membership is active,
+ * rolls the session's 30-day expiry forward, and returns the acting identity
+ * and session id. Returns null for unknown, expired, revoked, or deactivated
+ * sessions.
+ */
+export function authenticateSession(
+  sql: SqlStorage,
+  tokenHash: string,
+  nowMs: number = Date.now(),
+): AuthenticatedSession | null {
+  const rows = sql
+    .exec<{ session_id: string; user_id: string; expires_at: string; revoked_at: string | null }>(
+      "SELECT id AS session_id, user_id, expires_at, revoked_at FROM sessions WHERE token_hash = ?",
+      tokenHash,
+    )
+    .toArray();
+  const session = rows[0];
+  if (session === undefined) {
+    return null;
+  }
+  if (!isSessionActive({ expiresAt: session.expires_at, revokedAt: session.revoked_at }, nowMs)) {
+    return null;
+  }
+  const identity = readUserIdentity(sql, session.user_id);
+  if (identity === null) {
+    return null;
+  }
+
+  const rolled = rollSession(nowMs);
+  sql.exec(
+    "UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE id = ?",
+    rolled.lastUsedAt,
+    rolled.expiresAt,
+    session.session_id,
+  );
+
+  return { identity, sessionId: session.session_id };
+}
+
+export interface SignInCandidate {
+  userId: string;
+  passwordHash: string;
+  membershipStatus: MembershipStatus;
+}
+
+export interface BeginSignInInput {
+  /** Normalized lowercase email submitted on the sign-in form. */
+  email: string;
+  maxAttempts: number;
+  windowSeconds: number;
+}
+
+export interface BeginSignInResult {
+  /** False when the sign-in throttle window is exhausted. */
+  allowed: boolean;
+  retryAfterSeconds: number;
+  /** Credential material for the email, or null when no User has that email. */
+  candidate: SignInCandidate | null;
+}
+
+/**
+ * Gate for POST /api/auth/login, executed in one DO transaction: consumes a
+ * fixed-window throttling attempt before any KDF work and reads the candidate
+ * User's stored password hash and Membership status by normalized email. The
+ * Worker performs the password verification; the raw password never reaches
+ * the Durable Object.
+ */
+export function beginSignIn(
+  sql: SqlStorage,
+  input: BeginSignInInput,
+  nowMs: number = Date.now(),
+): BeginSignInResult {
+  const rate = consumeRateLimit(
+    sql,
+    {
+      bucket: SIGN_IN_RATE_LIMIT_BUCKET,
+      maxAttempts: input.maxAttempts,
+      windowSeconds: input.windowSeconds,
+    },
+    nowMs,
+  );
+  if (!rate.allowed) {
+    return { allowed: false, retryAfterSeconds: rate.retryAfterSeconds, candidate: null };
+  }
+
+  const rows = sql
+    .exec<{ user_id: string; password_hash: string; status: string }>(
+      `SELECT u.id AS user_id, u.password_hash, m.status
+         FROM users u
+         JOIN memberships m ON m.user_id = u.id
+        WHERE u.email = ?`,
+      input.email,
+    )
+    .toArray();
+  const row = rows[0];
+  if (row === undefined) {
+    return { allowed: true, retryAfterSeconds: 0, candidate: null };
+  }
+  return {
+    allowed: true,
+    retryAfterSeconds: 0,
+    candidate: {
+      userId: row.user_id,
+      passwordHash: row.password_hash,
+      membershipStatus: row.status === "active" ? "active" : "deactivated",
+    },
+  };
+}
+
+export interface CompleteSignInInput {
+  userId: string;
+  /** The password hash the Worker verified; re-checked so a concurrent password change wins. */
+  expectedPasswordHash: string;
+  sessionId: string;
+  /** SHA-256 hash of the fresh raw session token; the raw token is only set in the response cookie. */
+  sessionTokenHash: string;
+  /**
+   * Hash of any session cookie presented on the sign-in request. That session
+   * is rotated out so a shared device does not keep an old session alive.
+   */
+  previousSessionTokenHash: string | null;
+}
+
+export type CompleteSignInResult =
+  | { status: "created"; identity: SessionIdentity }
+  | { status: "invalid" };
+
+/**
+ * Atomically re-checks that the User is still active with the verified
+ * password hash, rotates out any previously presented session, creates a fresh
+ * server-side session, and clears the sign-in throttling window after the
+ * successful credential check.
+ */
+export function completeSignIn(
+  sql: SqlStorage,
+  input: CompleteSignInInput,
+  nowMs: number = Date.now(),
+): CompleteSignInResult {
+  const rows = sql
+    .exec<{ password_hash: string; status: string }>(
+      `SELECT u.password_hash, m.status
+         FROM users u
+         JOIN memberships m ON m.user_id = u.id
+        WHERE u.id = ?`,
+      input.userId,
+    )
+    .toArray();
+  const row = rows[0];
+  if (row === undefined || row.status !== "active" || row.password_hash !== input.expectedPasswordHash) {
+    return { status: "invalid" };
+  }
+  const identity = readUserIdentity(sql, input.userId);
+  if (identity === null) {
+    return { status: "invalid" };
+  }
+
+  const now = new Date(nowMs).toISOString();
+  if (input.previousSessionTokenHash !== null) {
+    sql.exec(
+      "UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL",
+      now,
+      input.previousSessionTokenHash,
+    );
+  }
+  sql.exec(
+    `INSERT INTO sessions (id, user_id, token_hash, created_at, last_used_at, expires_at, revoked_at)
+     VALUES (?, ?, ?, ?, ?, ?, NULL)`,
+    input.sessionId,
+    input.userId,
+    input.sessionTokenHash,
+    now,
+    now,
+    computeSessionExpiry(nowMs),
+  );
+  // Successful sign-in resets the guessing budget so ordinary sign-ins do not
+  // consume the window for everyone on the deployment.
+  resetRateLimitBucket(sql, SIGN_IN_RATE_LIMIT_BUCKET);
+
+  return { status: "created", identity };
+}
+
+/**
+ * Revokes one session by its server-side record id (used by logout). Returns
+ * whether an active session row was revoked.
+ */
+export function revokeSessionById(
+  sql: SqlStorage,
+  sessionId: string,
+  nowMs: number = Date.now(),
+): boolean {
+  const rows = sql
+    .exec<{ id: string }>("SELECT id FROM sessions WHERE id = ? AND revoked_at IS NULL", sessionId)
+    .toArray();
+  if (rows.length === 0) {
+    return false;
+  }
+  sql.exec(
+    "UPDATE sessions SET revoked_at = ? WHERE id = ?",
+    new Date(nowMs).toISOString(),
+    sessionId,
+  );
+  return true;
+}
+
+export interface UpdateDisplayNameInput {
+  userId: string;
+  displayName: string;
+}
+
+export type UpdateDisplayNameResult =
+  | { status: "updated"; identity: SessionIdentity }
+  | { status: "inactive" };
+
+/**
+ * Updates a User's editable display name. Handle and email are immutable and
+ * have no update path here. Re-checks that the Membership is still active and
+ * returns the refreshed identity for the response.
+ */
+export function updateDisplayName(
+  sql: SqlStorage,
+  input: UpdateDisplayNameInput,
+  nowMs: number = Date.now(),
+): UpdateDisplayNameResult {
+  const memberships = sql
+    .exec<{ status: string }>("SELECT status FROM memberships WHERE user_id = ?", input.userId)
+    .toArray();
+  const membership = memberships[0];
+  if (membership === undefined || membership.status !== "active") {
+    return { status: "inactive" };
+  }
+  sql.exec(
+    "UPDATE users SET display_name = ?, updated_at = ? WHERE id = ?",
+    input.displayName,
+    new Date(nowMs).toISOString(),
+    input.userId,
+  );
+  const identity = readUserIdentity(sql, input.userId);
+  return identity === null ? { status: "inactive" } : { status: "updated", identity };
+}
+
+export interface RevokeSessionsForUserOptions {
+  /** When set, this session is retained (for example the current session after a password change). */
+  exceptSessionId?: string;
+  nowMs?: number;
+}
+
+/**
+ * Revokes every active session for a User, optionally retaining one session.
+ * Reusable for password changes (retaining the current session), password
+ * resets, and Membership deactivation.
+ */
+export function revokeSessionsForUser(
+  sql: SqlStorage,
+  userId: string,
+  options: RevokeSessionsForUserOptions = {},
+): void {
+  const now = new Date(options.nowMs ?? Date.now()).toISOString();
+  if (options.exceptSessionId === undefined) {
+    sql.exec(
+      "UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+      now,
+      userId,
+    );
+    return;
+  }
+  sql.exec(
+    "UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND id != ? AND revoked_at IS NULL",
+    now,
+    userId,
+    options.exceptSessionId,
+  );
+}
+
+function isSessionUsableForUser(
+  sql: SqlStorage,
+  sessionId: string,
+  userId: string,
+  nowMs: number,
+): boolean {
+  const sessions = sql
+    .exec<{ user_id: string; expires_at: string; revoked_at: string | null }>(
+      "SELECT user_id, expires_at, revoked_at FROM sessions WHERE id = ?",
+      sessionId,
+    )
+    .toArray();
+  const session = sessions[0];
+  if (
+    session === undefined ||
+    session.user_id !== userId ||
+    !isSessionActive({ expiresAt: session.expires_at, revokedAt: session.revoked_at }, nowMs)
+  ) {
+    return false;
+  }
+  const memberships = sql
+    .exec<{ status: string }>("SELECT status FROM memberships WHERE user_id = ?", userId)
+    .toArray();
+  return memberships[0]?.status === "active";
+}
+
+export interface BeginPasswordChangeInput {
+  userId: string;
+  sessionId: string;
+  maxAttempts: number;
+  windowSeconds: number;
+}
+
+export type BeginPasswordChangeResult =
+  | { status: "ok"; passwordHash: string }
+  | { status: "rate_limited"; retryAfterSeconds: number }
+  | { status: "unauthenticated" };
+
+/**
+ * Gate for POST /api/auth/me/password, executed in one DO transaction:
+ * re-checks that the current session and Membership are still usable, consumes
+ * a per-User password-change throttling attempt before any KDF work, and
+ * returns the stored hash for the Worker to verify the current password.
+ */
+export function beginPasswordChange(
+  sql: SqlStorage,
+  input: BeginPasswordChangeInput,
+  nowMs: number = Date.now(),
+): BeginPasswordChangeResult {
+  if (!isSessionUsableForUser(sql, input.sessionId, input.userId, nowMs)) {
+    return { status: "unauthenticated" };
+  }
+
+  const rate = consumeRateLimit(
+    sql,
+    {
+      bucket: passwordChangeRateLimitBucket(input.userId),
+      maxAttempts: input.maxAttempts,
+      windowSeconds: input.windowSeconds,
+    },
+    nowMs,
+  );
+  if (!rate.allowed) {
+    return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
+  }
+
+  const users = sql
+    .exec<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = ?", input.userId)
+    .toArray();
+  const user = users[0];
+  if (user === undefined) {
+    return { status: "unauthenticated" };
+  }
+  return { status: "ok", passwordHash: user.password_hash };
+}
+
+export interface CompletePasswordChangeInput {
+  userId: string;
+  sessionId: string;
+  /** The password hash the Worker just verified; re-checked so a concurrent change wins. */
+  expectedPasswordHash: string;
+  newPasswordHash: string;
+}
+
+export type CompletePasswordChangeResult =
+  | { status: "changed" }
+  | { status: "invalid_current_password" }
+  | { status: "unauthenticated" };
+
+/**
+ * Atomically installs the new salted password hash, revokes every other session
+ * for the User while retaining the current one, rolls the current session, and
+ * clears the password-change throttling window after the successful change.
+ */
+export function completePasswordChange(
+  sql: SqlStorage,
+  input: CompletePasswordChangeInput,
+  nowMs: number = Date.now(),
+): CompletePasswordChangeResult {
+  if (!isSessionUsableForUser(sql, input.sessionId, input.userId, nowMs)) {
+    return { status: "unauthenticated" };
+  }
+  const users = sql
+    .exec<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = ?", input.userId)
+    .toArray();
+  const user = users[0];
+  if (user === undefined || user.password_hash !== input.expectedPasswordHash) {
+    return { status: "invalid_current_password" };
+  }
+
+  const now = new Date(nowMs).toISOString();
+  sql.exec(
+    "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+    input.newPasswordHash,
+    now,
+    input.userId,
+  );
+  revokeSessionsForUser(sql, input.userId, { exceptSessionId: input.sessionId, nowMs });
+  const rolled = rollSession(nowMs);
+  sql.exec(
+    "UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE id = ?",
+    rolled.lastUsedAt,
+    rolled.expiresAt,
+    input.sessionId,
+  );
+  resetRateLimitBucket(sql, passwordChangeRateLimitBucket(input.userId));
+  return { status: "changed" };
 }

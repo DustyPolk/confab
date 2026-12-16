@@ -2,6 +2,15 @@ import { evaluateRateLimit } from "../rate-limit";
 
 /** Fixed-window bucket names used by throttled endpoints. */
 export const SETUP_RATE_LIMIT_BUCKET = "setup";
+export const SIGN_IN_RATE_LIMIT_BUCKET = "sign_in";
+
+/**
+ * Password-change attempts are throttled per User so one Member's failed
+ * guesses cannot lock every Member out of changing their password.
+ */
+export function passwordChangeRateLimitBucket(userId: string): string {
+  return `password_change:${userId}`;
+}
 
 export interface RateLimitOptions {
   bucket: string;
@@ -52,4 +61,13 @@ export function consumeRateLimit(
   );
 
   return { allowed: decision.allowed, retryAfterSeconds: decision.retryAfterSeconds };
+}
+
+/**
+ * Clears a bucket after a successful credential check so successful use does
+ * not accumulate against the guessing budget. Must run inside the Workspace DO
+ * transaction that completes the operation.
+ */
+export function resetRateLimitBucket(sql: SqlStorage, bucket: string): void {
+  sql.exec("DELETE FROM rate_limit_buckets WHERE bucket = ?", bucket);
 }

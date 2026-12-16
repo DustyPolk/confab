@@ -11,7 +11,10 @@ import {
   validateDisplayName,
   validateEmail,
   validateHandle,
+  validatePasswordChangeInput,
   validatePassword,
+  validateProfileUpdateInput,
+  validateSignInInput,
   validateSetupInput,
   validateWorkspaceName,
 } from "../../src/shared/validation";
@@ -231,5 +234,168 @@ describe("validateSetupInput", () => {
     ]);
     expect(result.fields.setupToken).toMatch(/required/i);
     expect(result.fields.password).toMatch(/required/i);
+  });
+});
+
+describe("validateSignInInput", () => {
+  it("normalizes the email and keeps the password intact", () => {
+    expect(
+      validateSignInInput({
+        email: "  Admin@Example.Test  ",
+        password: "  correct horse battery  ",
+      }),
+    ).toEqual({
+      ok: true,
+      values: { email: "admin@example.test", password: "  correct horse battery  " },
+    });
+  });
+
+  it("requires a well-formed email and a non-empty password", () => {
+    for (const email of ["", "   ", "not-an-email", "admin@", "@example.test"]) {
+      const result = validateSignInInput({ email, password: "correct-horse-battery" });
+      expect(result.ok, email).toBe(false);
+      if (!result.ok) {
+        expect(Object.keys(result.fields), email).toEqual(["email"]);
+      }
+    }
+
+    for (const password of ["", undefined, null, 42]) {
+      const result = validateSignInInput({ email: "admin@example.test", password });
+      expect(result.ok, String(password)).toBe(false);
+      if (!result.ok) {
+        expect(Object.keys(result.fields), String(password)).toEqual(["password"]);
+        expect(result.fields.password).toMatch(/required/i);
+      }
+    }
+  });
+
+  it("does not apply account-creation password length rules to sign-in", () => {
+    // A wrong short password is still a credential attempt, not a validation
+    // error: the server must answer with the same generic failure.
+    expect(validateSignInInput({ email: "admin@example.test", password: "short" })).toEqual({
+      ok: true,
+      values: { email: "admin@example.test", password: "short" },
+    });
+  });
+
+  it("reports every missing field without echoing submitted values", () => {
+    const result = validateSignInInput({ email: "secret-address", password: "" });
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      return;
+    }
+    expect(Object.keys(result.fields).sort()).toEqual(["email", "password"]);
+    expect(JSON.stringify(result.fields)).not.toContain("secret-address");
+  });
+});
+
+describe("validateProfileUpdateInput", () => {
+  it("accepts a trimmed display name and ignores unrelated fields", () => {
+    expect(validateProfileUpdateInput({ displayName: "  Ada Lovelace  " })).toEqual({
+      ok: true,
+      values: { displayName: "Ada Lovelace" },
+    });
+    expect(validateProfileUpdateInput({ displayName: "Ada", theme: "dark" })).toEqual({
+      ok: true,
+      values: { displayName: "Ada" },
+    });
+  });
+
+  it("rejects attempts to edit immutable Handle and email or change the password here", () => {
+    const result = validateProfileUpdateInput({
+      displayName: "Ada Lovelace",
+      email: "new@example.test",
+      handle: "new-handle",
+      password: "another-password",
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      return;
+    }
+    expect(Object.keys(result.fields).sort()).toEqual(["email", "handle", "password"]);
+    expect(result.fields.email).toMatch(/cannot be changed|not editable/i);
+    expect(result.fields.handle).toMatch(/cannot be changed|not editable/i);
+    expect(result.fields.password).toMatch(/password/i);
+    const serialized = JSON.stringify(result.fields);
+    expect(serialized).not.toContain("new@example.test");
+    expect(serialized).not.toContain("new-handle");
+    expect(serialized).not.toContain("another-password");
+  });
+
+  it("validates the display name with the shared display-name rules", () => {
+    for (const displayName of ["", "   ", "x".repeat(DISPLAY_NAME_MAX_LENGTH + 1), "Ada\nLovelace"]) {
+      const result = validateProfileUpdateInput({ displayName });
+      expect(result.ok, JSON.stringify(displayName)).toBe(false);
+      if (!result.ok) {
+        expect(Object.keys(result.fields)).toEqual(["displayName"]);
+      }
+    }
+    const missing = validateProfileUpdateInput({ email: "new@example.test" });
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) {
+      expect(Object.keys(missing.fields).sort()).toEqual(["displayName", "email"]);
+    }
+  });
+});
+
+describe("validatePasswordChangeInput", () => {
+  it("accepts a non-empty current password and a valid new password without trimming", () => {
+    expect(
+      validatePasswordChangeInput({
+        currentPassword: "  old-password-123  ",
+        newPassword: "  new-password-456  ",
+      }),
+    ).toEqual({
+      ok: true,
+      values: {
+        currentPassword: "  old-password-123  ",
+        newPassword: "  new-password-456  ",
+      },
+    });
+  });
+
+  it("requires the current password and enforces new-password creation rules", () => {
+    for (const currentPassword of ["", undefined, null, 42]) {
+      const result = validatePasswordChangeInput({
+        currentPassword,
+        newPassword: "new-password-456",
+      });
+      expect(result.ok, String(currentPassword)).toBe(false);
+      if (!result.ok) {
+        expect(Object.keys(result.fields)).toEqual(["currentPassword"]);
+        expect(result.fields.currentPassword).toMatch(/required/i);
+      }
+    }
+
+    for (const newPassword of ["", "short", "x".repeat(257), undefined, null, 42]) {
+      const result = validatePasswordChangeInput({
+        currentPassword: "old-password-123",
+        newPassword,
+      });
+      expect(result.ok, JSON.stringify(newPassword)).toBe(false);
+      if (!result.ok) {
+        expect(Object.keys(result.fields)).toEqual(["newPassword"]);
+      }
+    }
+
+    const tooShort = validatePasswordChangeInput({
+      currentPassword: "old-password-123",
+      newPassword: "short",
+    });
+    expect(tooShort.ok).toBe(false);
+    if (!tooShort.ok) {
+      expect(tooShort.fields.newPassword).toMatch(/at least 12/);
+      expect(JSON.stringify(tooShort.fields)).not.toContain("short");
+    }
+  });
+
+  it("reports both fields at once without echoing submitted passwords", () => {
+    const result = validatePasswordChangeInput({ currentPassword: "", newPassword: "tiny" });
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      return;
+    }
+    expect(Object.keys(result.fields).sort()).toEqual(["currentPassword", "newPassword"]);
+    expect(JSON.stringify(result.fields)).not.toContain("tiny");
   });
 });

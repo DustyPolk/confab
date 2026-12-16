@@ -302,6 +302,12 @@ code {
   color: var(--error);
 }
 
+.alert--success {
+  border-color: color-mix(in srgb, var(--ok) 35%, transparent);
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
 .button {
   appearance: none;
   display: inline-flex;
@@ -342,6 +348,20 @@ code {
 
 .button--block {
   width: 100%;
+}
+
+.button--ghost {
+  padding: 0.5rem 0.85rem;
+  border-color: var(--border);
+  background: var(--surface-muted);
+  color: var(--text);
+  font-size: 0.88rem;
+}
+
+.button--ghost:hover:not(:disabled) {
+  filter: none;
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: var(--accent-soft);
 }
 
 /* Authenticated application shell */
@@ -394,6 +414,20 @@ code {
   overflow-wrap: anywhere;
 }
 
+.shell-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.shell-alert {
+  margin: 0.75rem clamp(0.9rem, 3vw, 1.5rem) 0;
+}
+
 .user-chip {
   display: flex;
   align-items: center;
@@ -405,6 +439,28 @@ code {
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--surface-muted);
+}
+
+.user-chip--button {
+  appearance: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.user-chip--button:hover {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: var(--accent-soft);
+}
+
+.avatar--large {
+  width: 2.75rem;
+  height: 2.75rem;
+  font-size: 1rem;
 }
 
 .avatar {
@@ -557,6 +613,130 @@ code {
   font-weight: 650;
 }
 
+/* Profile dialog */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(0.75rem, 3vw, 2rem);
+  background: rgb(12 15 24 / 55%);
+  overflow-y: auto;
+}
+
+.profile-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 1.05rem;
+  width: min(100%, 560px);
+  max-height: calc(100dvh - 1.5rem);
+  overflow-y: auto;
+  padding: clamp(1rem, 3vw, 1.75rem);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+
+.profile-dialog-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.profile-dialog-title {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.profile-dialog h2 {
+  font-size: clamp(1.25rem, 3.4vw, 1.55rem);
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+}
+
+.profile-dialog h3 {
+  font-size: 1rem;
+  line-height: 1.3;
+}
+
+.profile-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.85rem;
+  min-width: 0;
+  padding: 0.8rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface-muted);
+}
+
+.profile-facts {
+  display: flex;
+  flex: 1 1 180px;
+  flex-wrap: wrap;
+  gap: 0.35rem 1.25rem;
+  min-width: 0;
+  margin: 0;
+}
+
+.profile-facts div {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.profile-facts dt {
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.profile-facts dd {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+
+.profile-fixed-note {
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.profile-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  min-width: 0;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+}
+
+.profile-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
 @media (max-width: 760px) {
   .shell-body {
     grid-template-columns: minmax(0, 1fr);
@@ -590,6 +770,10 @@ code {
   .user-chip-copy {
     max-width: 8.5rem;
   }
+
+  .profile-dialog {
+    max-height: calc(100dvh - 1.5rem);
+  }
 }
 
 @media (max-width: 420px) {
@@ -607,7 +791,8 @@ code {
 @media (prefers-reduced-motion: reduce) {
   .field input,
   .button,
-  .channel-link {
+  .channel-link,
+  .user-chip--button {
     transition: none;
   }
 }
