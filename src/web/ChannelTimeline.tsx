@@ -24,10 +24,15 @@ export function ChannelTimeline({
   onRefreshConversations,
   onAccessLost,
 }: ChannelTimelineProps): React.JSX.Element {
+  // Admins may delete any Message in a public Channel (public-Channel
+  // moderation); private Channels and DMs are author-only.
+  const canModeratePublicChannel =
+    channel.visibility === "public" && session.membership.role === "admin";
   return (
     <ConversationTimeline
       target={{ kind: "conversation", conversationId: channel.id }}
       session={session}
+      canModeratePublicChannel={canModeratePublicChannel}
       regionLabel={`#${channel.slug} Messages`}
       placeholder={`Message #${channel.slug}`}
       emptyDescription={`Messages posted in #${channel.slug} will appear here.`}

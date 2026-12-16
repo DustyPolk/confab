@@ -50,7 +50,12 @@ const MESSAGE_KEYS = [
   "sequence",
   "thread",
 ];
-const EMPTY_THREAD = { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null } as const;
+const EMPTY_THREAD = {
+  replyCount: 0,
+  lastReplyAt: null,
+  lastReplyAuthor: null,
+  version: 0,
+} as const;
 
 const AUTHOR_KEYS = ["avatar", "displayName", "handle", "id"];
 const AVATAR_KEYS = ["color", "initials"];

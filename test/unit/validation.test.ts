@@ -17,6 +17,7 @@ import {
   validateCreateChannelInput,
   validateCreateInviteInput,
   validateDisplayName,
+  validateEditMessageInput,
   validateEmail,
   validateHandle,
   validateInviteAcceptInput,
@@ -999,5 +1000,81 @@ describe("validateSendMessageInput", () => {
       expect(unsupported.fields.rootMessageId).toMatch(/replies/i);
       expect(unsupported.fields.attachmentIds).toMatch(/attachments/i);
     }
+  });
+});
+
+describe("validateEditMessageInput", () => {
+  it("accepts canonical body text and preserves surrounding whitespace", () => {
+    expect(validateEditMessageInput({ body: "  Edited\nbody  " })).toEqual({
+      ok: true,
+      values: { body: "  Edited\nbody  " },
+    });
+    expect(validateEditMessageInput({ body: "x".repeat(MESSAGE_BODY_MAX_LENGTH) })).toEqual({
+      ok: true,
+      values: { body: "x".repeat(MESSAGE_BODY_MAX_LENGTH) },
+    });
+    expect(validateEditMessageInput({ body: "🙂".repeat(MESSAGE_BODY_MAX_LENGTH) })).toEqual({
+      ok: true,
+      values: { body: "🙂".repeat(MESSAGE_BODY_MAX_LENGTH) },
+    });
+  });
+
+  it("rejects empty, whitespace-only, overlong, and non-string bodies without echoing values", () => {
+    for (const body of ["", "   ", " \n\t ", "\u00a0\u00a0", undefined, 42]) {
+      const result = validateEditMessageInput({ body });
+      expect(result.ok, JSON.stringify(body)).toBe(false);
+      if (!result.ok) {
+        expect(result.fields.body).toMatch(/message/i);
+        if (typeof body === "string") {
+          expect(result.fields.body).toMatch(/enter a message/i);
+        }
+      }
+    }
+
+    const overlong = "SECRET_EDIT_VALUE " + "x".repeat(MESSAGE_BODY_MAX_LENGTH - 17);
+    const tooLong = validateEditMessageInput({ body: overlong });
+    expect(tooLong.ok).toBe(false);
+    if (!tooLong.ok) {
+      expect(tooLong.fields.body).toMatch(/10,000/);
+      expect(JSON.stringify(tooLong.fields)).not.toContain("SECRET_EDIT_VALUE");
+    }
+    expect(validateEditMessageInput({ body: "🙂".repeat(MESSAGE_BODY_MAX_LENGTH + 1) }).ok).toBe(false);
+  });
+
+  it("rejects every field other than body so immutable Message identity cannot be changed", () => {
+    const result = validateEditMessageInput({
+      body: "Edited text",
+      clientMessageId: "replacement-key",
+      conversationId: "cnv_other",
+      rootMessageId: "msg_root",
+      authorId: "usr_other",
+      sequence: 99,
+      createdAt: "2020-01-01T00:00:00.000Z",
+      editedAt: "2020-01-01T00:00:00.000Z",
+      deletedAt: "2020-01-01T00:00:00.000Z",
+      attachmentIds: ["att_1"],
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(Object.keys(result.fields).sort()).toEqual([
+        "attachmentIds",
+        "authorId",
+        "clientMessageId",
+        "conversationId",
+        "createdAt",
+        "deletedAt",
+        "editedAt",
+        "rootMessageId",
+        "sequence",
+      ]);
+      for (const message of Object.values(result.fields)) {
+        expect(message).toMatch(/only the message body/i);
+      }
+      expect(JSON.stringify(result.fields)).not.toContain("Edited text");
+    }
+
+    // Missing or non-object input never leaks an unexpected field silently.
+    expect(validateEditMessageInput({}).ok).toBe(false);
+    expect(validateEditMessageInput({ editedAt: null }).ok).toBe(false);
   });
 });

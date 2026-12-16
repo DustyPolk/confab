@@ -26,11 +26,49 @@ export type ConversationAccess =
   | { status: "not_found" }
   | { status: "member_required" };
 
+/**
+ * Conversation kind and Channel visibility, readable without membership so
+ * public-Channel moderation can tell a public Channel apart from a private
+ * Channel or DM. `null` for unknown Conversations.
+ */
+export type ConversationAudience =
+  | { kind: "channel"; visibility: ChannelVisibility }
+  | { kind: "dm" };
+
 type ConversationLookupRow = {
   id: string;
   kind: string;
   visibility: string | null;
 };
+
+/** Reads a Conversation's kind and, for Channels, visibility; null when unknown. */
+export function readConversationAudience(
+  sql: SqlStorage,
+  conversationId: string,
+): ConversationAudience | null {
+  const row = sql
+    .exec<ConversationLookupRow>(
+      `SELECT c.id, c.kind, ch.visibility
+         FROM conversations c
+         LEFT JOIN channels ch ON ch.conversation_id = c.id
+        WHERE c.id = ?`,
+      conversationId,
+    )
+    .toArray()[0];
+  if (row === undefined) {
+    return null;
+  }
+  if (row.kind === "channel") {
+    if (row.visibility !== "public" && row.visibility !== "private") {
+      return null;
+    }
+    return { kind: "channel", visibility: row.visibility };
+  }
+  if (row.kind === "dm") {
+    return { kind: "dm" };
+  }
+  return null;
+}
 
 /**
  * Resolves whether `actingUserId` may read and post in a Conversation.

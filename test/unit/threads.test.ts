@@ -23,8 +23,9 @@ function summary(
   replyCount: number,
   lastReplyAt: string | null = null,
   lastReplyAuthor: MessageAuthor | null = null,
+  version: number = 0,
 ): ThreadSummary {
-  return { replyCount, lastReplyAt, lastReplyAuthor };
+  return { replyCount, lastReplyAt, lastReplyAuthor, version };
 }
 
 describe("Thread summary helpers", () => {
@@ -33,6 +34,7 @@ describe("Thread summary helpers", () => {
       replyCount: 0,
       lastReplyAt: null,
       lastReplyAuthor: null,
+      version: 0,
     });
   });
 
@@ -45,51 +47,84 @@ describe("Thread summary helpers", () => {
     expect(formatThreadReplyCount(Number.NaN)).toBe("0 replies");
   });
 
-  it("merges Thread summaries monotonically so live Reply updates never regress", () => {
+  it("merges Thread summaries by version so additions and Tombstone deletions both settle in order", () => {
     const ada = author("usr_ada", "ada", "Ada");
     const bob = author("usr_bob", "bob", "Bob");
-    const first = summary(1, "2026-12-16T12:00:01.000Z", ada);
-    const second = summary(2, "2026-12-16T12:00:02.000Z", bob);
+    const first = summary(1, "2026-12-16T12:00:01.000Z", ada, 1);
+    const second = summary(2, "2026-12-16T12:00:02.000Z", bob, 2);
+    // Deleting Bob's Reply lowers the count and moves last-reply metadata back to
+    // Ada while advancing the version; the deletion must beat the stale addition.
+    const afterDelete = summary(1, "2026-12-16T12:00:01.000Z", ada, 3);
 
     expect(mergeThreadSummaries(null, null)).toBeNull();
     expect(mergeThreadSummaries(null, first)).toEqual(first);
     expect(mergeThreadSummaries(first, null)).toEqual(first);
     expect(mergeThreadSummaries(first, second)).toEqual(second);
-    // A stale fetch snapshot with fewer Replies never overwrites a live update.
+    // A stale fetch snapshot with an older version never overwrites a live update.
     expect(mergeThreadSummaries(second, first)).toEqual(second);
     expect(mergeThreadSummaries(emptyThreadSummary(), second)).toEqual(second);
     expect(mergeThreadSummaries(second, emptyThreadSummary())).toEqual(second);
+    // A deletion (lower count, higher version) wins over the stale newer count.
+    expect(mergeThreadSummaries(second, afterDelete)).toEqual(afterDelete);
+    expect(mergeThreadSummaries(afterDelete, second)).toEqual(afterDelete);
+    // Deleting the last Reply leaves an empty summary at a non-zero version.
+    const allDeleted = summary(0, null, null, 4);
+    expect(mergeThreadSummaries(afterDelete, allDeleted)).toEqual(allDeleted);
+    expect(mergeThreadSummaries(allDeleted, afterDelete)).toEqual(allDeleted);
+    expect(mergeThreadSummaries(emptyThreadSummary(), allDeleted)).toEqual(allDeleted);
   });
 
-  it("keeps the later last-reply metadata when counts tie, preferring the incoming summary", () => {
+  it("prefers the incoming summary when versions tie and order by version regardless of timestamp", () => {
     const ada = author("usr_ada", "ada", "Ada");
     const bob = author("usr_bob", "bob", "Bob");
-    const earlier = summary(2, "2026-12-16T12:00:02.000Z", ada);
-    const later = summary(2, "2026-12-16T12:00:03.000Z", bob);
+    const earlierTimestamp = summary(2, "2026-12-16T12:00:02.000Z", ada, 2);
+    const laterTimestamp = summary(2, "2026-12-16T12:00:03.000Z", bob, 2);
 
-    expect(mergeThreadSummaries(earlier, later)).toEqual(later);
-    expect(mergeThreadSummaries(later, earlier)).toEqual(later);
-    // Exact ties keep the incoming summary so reconciliation stays predictable.
-    expect(mergeThreadSummaries(earlier, { ...earlier })).toEqual({ ...earlier });
+    // Exact version ties keep the incoming summary so reconciliation stays predictable.
+    expect(mergeThreadSummaries(earlierTimestamp, laterTimestamp)).toEqual(laterTimestamp);
+    expect(mergeThreadSummaries(laterTimestamp, earlierTimestamp)).toEqual(earlierTimestamp);
+    expect(mergeThreadSummaries(earlierTimestamp, { ...earlierTimestamp })).toEqual({
+      ...earlierTimestamp,
+    });
+    // Version, not timestamp recency, decides: a higher version with an older
+    // last-reply timestamp (for example after deleting the newest Reply) wins.
+    const newerVersionOlderTimestamp = summary(1, "2026-12-16T12:00:01.000Z", ada, 3);
+    expect(mergeThreadSummaries(laterTimestamp, newerVersionOlderTimestamp)).toEqual(
+      newerVersionOlderTimestamp,
+    );
+    expect(mergeThreadSummaries(newerVersionOlderTimestamp, laterTimestamp)).toEqual(
+      newerVersionOlderTimestamp,
+    );
   });
 
   it("recognizes valid Thread summaries and rejects inconsistent or malformed shapes", () => {
     const ada = author("usr_ada", "ada", "Ada");
     expect(isThreadSummary(emptyThreadSummary())).toBe(true);
-    expect(isThreadSummary(summary(1, "2026-12-16T12:00:01.000Z", ada))).toBe(true);
+    expect(isThreadSummary(summary(1, "2026-12-16T12:00:01.000Z", ada, 1))).toBe(true);
+    expect(isThreadSummary(summary(0, null, null, 2))).toBe(true);
 
     for (const invalid of [
       null,
       "summary",
       [],
       {},
-      { replyCount: -1, lastReplyAt: null, lastReplyAuthor: null },
-      { replyCount: 1.5, lastReplyAt: "x", lastReplyAuthor: ada },
-      { replyCount: 1, lastReplyAt: null, lastReplyAuthor: null },
-      { replyCount: 1, lastReplyAt: "2026-12-16T12:00:01.000Z", lastReplyAuthor: null },
-      { replyCount: 0, lastReplyAt: "2026-12-16T12:00:01.000Z", lastReplyAuthor: ada },
-      { replyCount: 1, lastReplyAt: 42, lastReplyAuthor: ada },
-      { replyCount: 1, lastReplyAt: "2026-12-16T12:00:01.000Z", lastReplyAuthor: { id: "usr_ada" } },
+      { replyCount: -1, lastReplyAt: null, lastReplyAuthor: null, version: 0 },
+      { replyCount: 1.5, lastReplyAt: "x", lastReplyAuthor: ada, version: 0 },
+      { replyCount: 1, lastReplyAt: null, lastReplyAuthor: null, version: 0 },
+      { replyCount: 1, lastReplyAt: "2026-12-16T12:00:01.000Z", lastReplyAuthor: null, version: 0 },
+      { replyCount: 0, lastReplyAt: "2026-12-16T12:00:01.000Z", lastReplyAuthor: ada, version: 0 },
+      { replyCount: 1, lastReplyAt: 42, lastReplyAuthor: ada, version: 0 },
+      {
+        replyCount: 1,
+        lastReplyAt: "2026-12-16T12:00:01.000Z",
+        lastReplyAuthor: { id: "usr_ada" },
+        version: 0,
+      },
+      // Version is required and must be a non-negative integer.
+      { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null },
+      { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null, version: -1 },
+      { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null, version: 1.5 },
+      { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null, version: "0" },
     ]) {
       expect(isThreadSummary(invalid), JSON.stringify(invalid)).toBe(false);
     }

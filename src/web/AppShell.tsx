@@ -195,7 +195,10 @@ export function AppShell({
   // Live updates apply the server's per-User Conversation summary directly:
   // conversation.updated adds new DMs, adds Channels the Member joined or was
   // added to, and drops removed Conversations; message.created advances
-  // lastActivityAt (reordering active DMs). An unloaded sidebar or an event for
+  // lastActivityAt (reordering active DMs). Edits and Tombstones never change
+  // sidebar activity or ordering, so message.updated/message.deleted are
+  // reconciled in place by the active timeline and Thread panel instead. An
+  // unloaded sidebar or an event for
   // a Conversation not yet in state falls back to `GET /api/conversations`.
   // Reconnect and own actions also refresh Conversations over HTTP.
   const applyRealtimeEvent = useCallback(
@@ -229,6 +232,11 @@ export function AppShell({
         }
         recordSidebarEvent(event);
         commitConversations(update.conversations);
+        return;
+      }
+      if (event.type === "message.updated" || event.type === "message.deleted") {
+        // Edits and Tombstones leave lastActivityAt and sidebar ordering
+        // unchanged; the active timeline/Thread panel updates them in place.
         return;
       }
     },

@@ -4,7 +4,13 @@ import type { AuthSessionResponse, Message, ThreadSummary } from "../shared/api"
 import { createClientMessageId } from "../shared/messages";
 import { formatThreadReplyCount, mergeThreadSummaries } from "../shared/threads";
 import { validateMessageBody } from "../shared/validation";
-import { ApiRequestError, fetchThread, sendReply } from "./api";
+import {
+  ApiRequestError,
+  deleteMessage as deleteMessageRequest,
+  editMessage as editMessageRequest,
+  fetchThread,
+  sendReply,
+} from "./api";
 import { MessageItem } from "./MessageItem";
 import { useRealtime } from "./realtime";
 import {
@@ -13,6 +19,7 @@ import {
   normalizeEntries,
   patchLocal,
   reconcileMessage,
+  reconcileMessageSnapshot,
   sentEntry,
   trackObservedSequence,
   type LocalEntry,
@@ -23,6 +30,12 @@ export interface ThreadPanelProps {
   conversationId: string;
   rootMessageId: string;
   session: AuthSessionResponse;
+  /**
+   * True when the acting Member is an Admin viewing a public Channel; Admins
+   * may delete any Message there, while private Channels and DMs stay
+   * author-only.
+   */
+  canModeratePublicChannel?: boolean;
   onClose: () => void;
   onSignedOut: () => void;
   onAccessLost: () => Promise<void>;
@@ -31,6 +44,11 @@ export interface ThreadPanelProps {
    * root entry stays consistent with the open Thread panel.
    */
   onRootUpdated: (rootMessageId: string, summary: ThreadSummary) => void;
+  /**
+   * Reports a changed root Message (edit or Tombstone) made in the panel so
+   * the main timeline updates in place without waiting for a realtime event.
+   */
+  onRootMessageChanged: (message: Message) => void;
 }
 
 interface LoadNewestOptions {
@@ -47,6 +65,13 @@ interface LoadNewestOptions {
  * idempotency/retry behavior as the main composer, and receives live Replies
  * over the shared realtime connection without duplicating optimistic entries.
  *
+ * Replies support the same author-only edit and delete controls as roots
+ * (Admins may delete any Message only in public Channels). Reply edits update
+ * in place; Reply Tombstones remain as placeholders and update the root's
+ * reply count and last-reply metadata from the versioned `rootThread` summary.
+ * A Tombstoned root keeps its Replies readable, shows as a content-free
+ * placeholder, and replaces the Reply composer with a closed-Replies note.
+ *
  * Replies consume the Conversation's shared sequence, so Thread pages never
  * assume contiguous reply sequences: gap detection uses the Conversation
  * sequence frontier (`latestSequence` plus observed events, roots and Replies
@@ -59,10 +84,12 @@ export function ThreadPanel({
   conversationId,
   rootMessageId,
   session,
+  canModeratePublicChannel = false,
   onClose,
   onSignedOut,
   onAccessLost,
   onRootUpdated,
+  onRootMessageChanged,
 }: ThreadPanelProps): React.JSX.Element {
   const userId = session.user.id;
   const { subscribe, reconnectCount } = useRealtime();
@@ -101,8 +128,10 @@ export function ThreadPanel({
 
   /**
    * Applies authoritative Thread metadata to the panel's root and reports it
-   * to the main timeline. Merging is monotonic, so responses, live events, and
-   * fetches can arrive in any order without regressing the reply count.
+   * to the main timeline. Merging is ordered by the Thread version, so
+   * responses, live events, and fetches can arrive in any order without
+   * regressing the reply count or last-reply metadata (even when deleting a
+   * Reply lowers the count).
    */
   const applyThreadMetadata = useCallback(
     (summary: ThreadSummary): void => {
@@ -125,19 +154,113 @@ export function ThreadPanel({
     [onRootUpdated, rootMessageId],
   );
 
-  const applyFetchedRoot = useCallback(
-    (fetchedRoot: Message): void => {
-      const merged = mergeThreadSummaries(rootThreadRef.current, fetchedRoot.thread);
-      const thread = merged ?? fetchedRoot.thread;
-      const nextRoot = thread === fetchedRoot.thread ? fetchedRoot : { ...fetchedRoot, thread };
-      rootThreadRef.current = thread;
+  /**
+   * Applies a canonical root snapshot (from a fetch, a live edit/delete event,
+   * or an edit/delete response) without regressing content or Thread metadata:
+   * a Tombstone is terminal, an older edit never overwrites a newer one, and
+   * Thread metadata merges by version. Reports the result to the main timeline
+   * so both views stay consistent.
+   */
+  const applyRootSnapshot = useCallback(
+    (incoming: Message): void => {
+      if (incoming.id !== rootMessageId) {
+        return;
+      }
+      const nextRoot = reconcileMessageSnapshot(rootRef.current, incoming, userId);
+      rootThreadRef.current = nextRoot.thread;
       rootRef.current = nextRoot;
       setRoot(nextRoot);
-      if (thread !== null) {
-        onRootUpdated(rootMessageId, thread);
+      if (nextRoot.thread !== null) {
+        onRootUpdated(rootMessageId, nextRoot.thread);
+      }
+      onRootMessageChanged(nextRoot);
+    },
+    [onRootMessageChanged, onRootUpdated, rootMessageId, userId],
+  );
+
+  /**
+   * Turns an edit/delete API failure into the right session/access side effect
+   * and rethrows so the Message's inline form can surface the structured error.
+   */
+  const handleMessageMutationError = useCallback(
+    async (error: unknown): Promise<never> => {
+      if (error instanceof ApiRequestError) {
+        if (error.status === 401) {
+          onSignedOut();
+        } else if (
+          error.code === "channel_member_required" ||
+          error.code === "channel_not_found" ||
+          error.code === "forbidden"
+        ) {
+          await onAccessLost();
+        }
+      }
+      throw error;
+    },
+    [onAccessLost, onSignedOut],
+  );
+
+  /**
+   * Saves an edit from inside the Thread panel (root or Reply) and reconciles
+   * the canonical result in place. A root change is also reported to the main
+   * timeline; a Reply's root Thread summary is refreshed from the response.
+   */
+  const handleEditMessage = useCallback(
+    async (messageId: string, body: string): Promise<void> => {
+      try {
+        const result = await editMessageRequest(messageId, body);
+        if (result.message.id === rootMessageId) {
+          applyRootSnapshot(result.message);
+        } else {
+          commitEntries(reconcileMessage(entriesRef.current, result.message, userId));
+          if (result.rootThread !== null) {
+            applyThreadMetadata(result.rootThread);
+          }
+        }
+      } catch (error) {
+        await handleMessageMutationError(error);
       }
     },
-    [onRootUpdated, rootMessageId],
+    [
+      applyRootSnapshot,
+      applyThreadMetadata,
+      commitEntries,
+      handleMessageMutationError,
+      rootMessageId,
+      userId,
+    ],
+  );
+
+  /**
+   * Deletes a Message from inside the Thread panel. Deleting a Reply replaces
+   * only that Reply with a Tombstone and applies the root's updated Thread
+   * summary from the response; deleting the root keeps existing Replies and
+   * shows the root as a Tombstone with Replies closed.
+   */
+  const handleDeleteMessage = useCallback(
+    async (messageId: string): Promise<void> => {
+      try {
+        const result = await deleteMessageRequest(messageId);
+        if (result.message.id === rootMessageId) {
+          applyRootSnapshot(result.message);
+        } else {
+          commitEntries(reconcileMessage(entriesRef.current, result.message, userId));
+          if (result.rootThread !== null) {
+            applyThreadMetadata(result.rootThread);
+          }
+        }
+      } catch (error) {
+        await handleMessageMutationError(error);
+      }
+    },
+    [
+      applyRootSnapshot,
+      applyThreadMetadata,
+      commitEntries,
+      handleMessageMutationError,
+      rootMessageId,
+      userId,
+    ],
   );
 
   /**
@@ -156,7 +279,7 @@ export function ThreadPanel({
         if (seq !== newestSeqRef.current || options.signal?.aborted === true) {
           return;
         }
-        applyFetchedRoot(result.root);
+        applyRootSnapshot(result.root);
         observedSequenceRef.current = trackObservedSequence(
           observedSequenceRef.current,
           result.latestSequence,
@@ -208,7 +331,7 @@ export function ThreadPanel({
       conversationId,
       rootMessageId,
       userId,
-      applyFetchedRoot,
+      applyRootSnapshot,
       commitEntries,
       commitNextCursor,
       onAccessLost,
@@ -242,9 +365,11 @@ export function ThreadPanel({
     };
   }, [conversationId, rootMessageId, loadAttempt, loadNewestPage]);
 
-  // Live Replies and root metadata: reconcile matching Replies into the panel,
-  // apply authoritative root Thread metadata, and resync on a Conversation
-  // sequence gap. Events for other Conversations are ignored.
+  // Live Replies and root metadata: reconcile matching Replies (including
+  // edits and Tombstones) into the panel, apply authoritative root Thread
+  // metadata, update the root itself when it is edited or Tombstoned, and
+  // resync on a Conversation sequence gap. Events for other Conversations are
+  // ignored.
   useEffect(() => {
     return subscribe((event) => {
       if (event.type === "message.created") {
@@ -270,6 +395,38 @@ export function ThreadPanel({
         }
         return;
       }
+      if (event.type === "message.updated" || event.type === "message.deleted") {
+        if (event.payload.conversationId !== conversationId) {
+          return;
+        }
+        const { message, rootThread, rootMessageId: eventRootId, sequence } = event.payload;
+        const previousFrontier = observedSequenceRef.current;
+        const gap = isNewerSequenceGap(previousFrontier, sequence);
+        observedSequenceRef.current = trackObservedSequence(previousFrontier, sequence);
+        if (eventRootId === null) {
+          // The panel's root was edited or Tombstoned.
+          if (message.id === rootMessageId) {
+            applyRootSnapshot(message);
+          }
+        } else if (eventRootId === rootMessageId) {
+          if (rootThread !== null) {
+            applyThreadMetadata(rootThread);
+          }
+          if (message.rootMessageId !== null) {
+            const known = entriesRef.current.some(
+              (entry) => entry.kind === "sent" && entry.message.id === message.id,
+            );
+            const unseenNewer = previousFrontier === null || sequence > previousFrontier;
+            if (known || unseenNewer) {
+              commitEntries(reconcileMessage(entriesRef.current, message, userId));
+            }
+          }
+        }
+        if (gap && !loadingRef.current) {
+          void loadNewestPage({ resync: true });
+        }
+        return;
+      }
       if (event.type === "conversation.updated") {
         if (event.payload.conversationId === conversationId && event.payload.removed) {
           void onAccessLost();
@@ -281,6 +438,7 @@ export function ThreadPanel({
     rootMessageId,
     subscribe,
     userId,
+    applyRootSnapshot,
     applyThreadMetadata,
     commitEntries,
     loadNewestPage,
@@ -353,7 +511,8 @@ export function ThreadPanel({
     ],
   );
 
-  const composerDisabled = sending || loading || root === null;
+  const rootTombstoned = root !== null && root.deletedAt !== null;
+  const composerDisabled = sending || loading || root === null || rootTombstoned;
 
   async function handleSend(): Promise<void> {
     if (composerDisabled) {
@@ -406,8 +565,8 @@ export function ThreadPanel({
     setOlderError(null);
     try {
       const result = await fetchThread(conversationId, rootMessageId, { before: nextCursor });
-      // The older page's root carries current Thread metadata; merge it monotonically.
-      applyFetchedRoot(result.root);
+      // The older page's root carries current Thread metadata; merge by version.
+      applyRootSnapshot(result.root);
       let nextEntries = entriesRef.current;
       for (const reply of result.replies) {
         nextEntries = reconcileMessage(nextEntries, reply, userId);
@@ -491,7 +650,13 @@ export function ThreadPanel({
       ) : (
         <>
           <ol className="message-list thread-root-list" aria-label="Thread root">
-            <MessageItem entry={sentEntry(root)} />
+            <MessageItem
+              entry={sentEntry(root)}
+              currentUserId={userId}
+              canModeratePublicChannel={canModeratePublicChannel}
+              onEditMessage={handleEditMessage}
+              onDeleteMessage={handleDeleteMessage}
+            />
           </ol>
 
           {nextCursor !== null || loadingOlder || olderError !== null ? (
@@ -532,8 +697,12 @@ export function ThreadPanel({
 
           {entries.length === 0 ? (
             <div className="conversation-empty thread-empty">
-              <p className="empty-title">No replies yet</p>
-              <p className="muted">Start the conversation with a Reply.</p>
+              <p className="empty-title">{rootTombstoned ? "No replies" : "No replies yet"}</p>
+              <p className="muted">
+                {rootTombstoned
+                  ? "This message was deleted. No new replies can be added."
+                  : "Start the conversation with a Reply."}
+              </p>
             </div>
           ) : (
             <ol className="message-list thread-reply-list" aria-label="Replies">
@@ -541,10 +710,14 @@ export function ThreadPanel({
                 <MessageItem
                   key={entry.kind === "sent" ? entry.message.id : `local:${entry.clientMessageId}`}
                   entry={entry}
+                  currentUserId={userId}
+                  canModeratePublicChannel={canModeratePublicChannel}
                   onRetry={(failed) => {
                     void handleRetry(failed);
                   }}
                   retryDisabled={sending}
+                  onEditMessage={handleEditMessage}
+                  onDeleteMessage={handleDeleteMessage}
                 />
               ))}
             </ol>
@@ -552,52 +725,63 @@ export function ThreadPanel({
         </>
       )}
 
-      <form
-        className="message-composer thread-composer"
-        noValidate
-        aria-busy={sending}
-        onSubmit={(event) => {
-          event.preventDefault();
-          void handleSend();
-        }}
-      >
-        {bodyError !== null ? (
-          <p className="field-error" id="thread-reply-error" role="alert">
-            {bodyError}
-          </p>
-        ) : null}
-        <div className="message-composer-row">
-          <textarea
-            ref={textareaRef}
-            id="thread-reply-input"
-            name="body"
-            aria-label="Reply text"
-            placeholder={
-              root !== null ? `Reply to ${root.author.displayName}` : "Reply in thread"
-            }
-            value={draft}
-            rows={2}
-            onChange={(event) => {
-              setDraft(event.target.value);
-              if (bodyError !== null) {
-                setBodyError(null);
-              }
-            }}
-            onKeyDown={handleKeyDown}
-            disabled={composerDisabled}
-            aria-invalid={bodyError !== null ? true : undefined}
-            aria-describedby={
-              bodyError !== null ? "thread-reply-error thread-reply-hint" : "thread-reply-hint"
-            }
-          />
-          <button className="button button--primary" type="submit" disabled={composerDisabled}>
-            {sending ? "Sending…" : "Send reply"}
-          </button>
-        </div>
-        <p className="field-hint" id="thread-reply-hint">
-          Plain text up to 10,000 characters. Enter sends; Shift+Enter adds a new line.
+      {rootTombstoned ? (
+        <p
+          className="thread-tombstone-note muted"
+          data-testid="thread-tombstone-note"
+          role="note"
+        >
+          This message was deleted. Existing replies remain readable, and no new replies can be
+          added.
         </p>
-      </form>
+      ) : (
+        <form
+          className="message-composer thread-composer"
+          noValidate
+          aria-busy={sending}
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleSend();
+          }}
+        >
+          {bodyError !== null ? (
+            <p className="field-error" id="thread-reply-error" role="alert">
+              {bodyError}
+            </p>
+          ) : null}
+          <div className="message-composer-row">
+            <textarea
+              ref={textareaRef}
+              id="thread-reply-input"
+              name="body"
+              aria-label="Reply text"
+              placeholder={
+                root !== null ? `Reply to ${root.author.displayName}` : "Reply in thread"
+              }
+              value={draft}
+              rows={2}
+              onChange={(event) => {
+                setDraft(event.target.value);
+                if (bodyError !== null) {
+                  setBodyError(null);
+                }
+              }}
+              onKeyDown={handleKeyDown}
+              disabled={composerDisabled}
+              aria-invalid={bodyError !== null ? true : undefined}
+              aria-describedby={
+                bodyError !== null ? "thread-reply-error thread-reply-hint" : "thread-reply-hint"
+              }
+            />
+            <button className="button button--primary" type="submit" disabled={composerDisabled}>
+              {sending ? "Sending…" : "Send reply"}
+            </button>
+          </div>
+          <p className="field-hint" id="thread-reply-hint">
+            Plain text up to 10,000 characters. Enter sends; Shift+Enter adds a new line.
+          </p>
+        </form>
+      )}
     </aside>
   );
 }

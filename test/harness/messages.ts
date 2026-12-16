@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { isThreadSummary } from "../../src/shared/threads";
 import type { HttpClient, HttpResponse } from "./http";
 
 /** Generates a fresh client idempotency key for one send attempt. */
@@ -18,6 +19,7 @@ export interface ThreadSummaryShape {
   replyCount: number;
   lastReplyAt: string | null;
   lastReplyAuthor: MessageAuthorSummary | null;
+  version: number;
 }
 
 export interface MessageSummary {
@@ -92,6 +94,122 @@ export function postMessage(
 export interface SendMessageResult {
   response: HttpResponse;
   message: MessageSummary;
+}
+
+/** Builds the API path for one Message's edit/delete operations. */
+export function messageItemPath(messageId: string): string {
+  return `/api/messages/${encodeURIComponent(messageId)}`;
+}
+
+export interface EditMessageOptions {
+  body: string;
+  /** Overrides the Origin header; null omits it even for PATCH. */
+  origin?: string | null;
+  /** Extra body fields for negative tests (for example an immutable field). */
+  extraFields?: Record<string, unknown>;
+}
+
+/** Sends one PATCH edit through the real API; returns the raw response for negative tests. */
+export function patchMessage(
+  client: HttpClient,
+  messageId: string,
+  options: EditMessageOptions,
+): Promise<HttpResponse> {
+  const { extraFields, ...rest } = options;
+  return client.patch(messageItemPath(messageId), {
+    json: { ...extraFields, body: rest.body },
+    ...(rest.origin !== undefined ? { origin: rest.origin } : {}),
+  });
+}
+
+export interface MessageMutationResult {
+  response: HttpResponse;
+  message: MessageSummary;
+  /** Root Thread summary for an edited/deleted Reply; null for root Messages. */
+  rootThread: ThreadSummaryShape | null;
+}
+
+function assertMutationRootThread(
+  response: HttpResponse,
+  rootThread: unknown,
+): ThreadSummaryShape | null {
+  if (rootThread === null) {
+    return null;
+  }
+  if (!isThreadSummary(rootThread)) {
+    throw new Error(`Response is missing a valid rootThread: ${response.bodyText}`);
+  }
+  return rootThread;
+}
+
+/**
+ * Edits one Message as a fixture and returns the canonical edited Message.
+ * Fails loudly unless the server answers 200; negative cases use
+ * `patchMessage` directly.
+ */
+export async function editMessage(
+  client: HttpClient,
+  messageId: string,
+  options: EditMessageOptions,
+): Promise<MessageMutationResult> {
+  const response = await patchMessage(client, messageId, options);
+  if (response.status !== 200) {
+    throw new Error(
+      `Message edit of ${messageId} failed with HTTP ${response.status}: ${response.bodyText}`,
+    );
+  }
+  const body = response.json<{
+    message?: Partial<MessageSummary>;
+    rootThread?: unknown;
+  }>();
+  return {
+    response,
+    message: assertMessageSummary(response, body.message),
+    rootThread: assertMutationRootThread(response, body.rootThread),
+  };
+}
+
+export interface DeleteMessageOptions {
+  /** Overrides the Origin header; null omits it even for DELETE. */
+  origin?: string | null;
+}
+
+/** Sends one DELETE through the real API; returns the raw response for negative tests. */
+export function requestDeleteMessage(
+  client: HttpClient,
+  messageId: string,
+  options: DeleteMessageOptions = {},
+): Promise<HttpResponse> {
+  return client.delete(messageItemPath(messageId), {
+    ...(options.origin !== undefined ? { origin: options.origin } : {}),
+  });
+}
+
+/**
+ * Deletes one Message as a fixture and returns the canonical Tombstone. Fails
+ * loudly unless the server answers 200; negative cases use
+ * `requestDeleteMessage` directly.
+ */
+export async function deleteMessage(
+  client: HttpClient,
+  messageId: string,
+  options: DeleteMessageOptions = {},
+): Promise<MessageMutationResult> {
+  const response = await requestDeleteMessage(client, messageId, options);
+  if (response.status !== 200) {
+    throw new Error(
+      `Message delete of ${messageId} failed with HTTP ${response.status}: ${response.bodyText}`,
+    );
+  }
+  const body = response.json<{
+    message?: Partial<MessageSummary>;
+    rootThread?: unknown;
+  }>();
+  return {
+    response,
+    message: assertMessageSummary(response, body.message),
+    rootThread: assertMutationRootThread(response, body.rootThread),
+  };
 }
 
 /**

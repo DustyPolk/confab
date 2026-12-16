@@ -17,6 +17,8 @@ import {
   buildConversationRemovedEvent,
   buildConversationUpdatedEvent,
   buildMessageCreatedEvent,
+  buildMessageDeletedEvent,
+  buildMessageUpdatedEvent,
   buildSessionRevokedEvent,
   type RealtimeRevocationReason,
 } from "../../shared/realtime";
@@ -205,21 +207,19 @@ function sendDeliveries(plan: DeliveryPlan): void {
 }
 
 /**
- * Fans a newly created root or Reply Message out to every connected socket
- * whose User currently has access to the Conversation. Access and session
- * state are re-read inside one DO transaction at fanout time, so non-members,
+ * Fans a serialized Message event out to every connected socket whose User
+ * currently has access to the Conversation. Access and session state are
+ * re-read inside one DO transaction at fanout time, so non-members,
  * non-participants, Admins without access, removed Members, deactivated
  * Members, and revoked sessions never receive the event. Sockets of revoked or
  * deactivated identities are closed instead. Best-effort after commit: no
  * replay log exists, and failures never affect the already-committed Message.
- * `rootThread` is the root's Thread metadata after a Reply (null for a root).
  */
-export function fanoutMessageCreated(
+function fanoutMessageEvent(
   state: DurableObjectState,
-  message: Message,
-  rootThread: ThreadSummary | null = null,
+  conversationId: string,
+  payload: string,
 ): void {
-  const payload = JSON.stringify(buildMessageCreatedEvent(message, rootThread));
   const plan = state.storage.transactionSync((): DeliveryPlan => {
     const sql = state.storage.sql;
     const now = Date.now();
@@ -234,7 +234,7 @@ export function fanoutMessageCreated(
         result.revocations.push({ webSocket, reason: revocation });
         continue;
       }
-      if (checkConversationAccess(sql, message.conversationId, identity.userId).status !== "allowed") {
+      if (checkConversationAccess(sql, conversationId, identity.userId).status !== "allowed") {
         continue;
       }
       result.deliveries.push({ webSocket, payload });
@@ -242,6 +242,63 @@ export function fanoutMessageCreated(
     return result;
   });
   sendDeliveries(plan);
+}
+
+/**
+ * Fans a newly created root or Reply Message out to every connected socket
+ * whose User currently has access to the Conversation.
+ * `rootThread` is the root's Thread metadata after a Reply (null for a root).
+ */
+export function fanoutMessageCreated(
+  state: DurableObjectState,
+  message: Message,
+  rootThread: ThreadSummary | null = null,
+): void {
+  fanoutMessageEvent(
+    state,
+    message.conversationId,
+    JSON.stringify(buildMessageCreatedEvent(message, rootThread)),
+  );
+}
+
+/**
+ * Fans an edited Message out to every connected socket whose User currently
+ * has access to the Conversation. For an edited Reply, `rootThread` carries
+ * the root's current Thread summary; for an edited root it is null. Sockets
+ * are re-authorized exactly like `message.created`, so a removed Member, an
+ * Admin without access, a DM non-participant, or a revoked session never
+ * receives the edit.
+ */
+export function fanoutMessageUpdated(
+  state: DurableObjectState,
+  message: Message,
+  rootThread: ThreadSummary | null = null,
+): void {
+  fanoutMessageEvent(
+    state,
+    message.conversationId,
+    JSON.stringify(buildMessageUpdatedEvent(message, rootThread)),
+  );
+}
+
+/**
+ * Fans a Tombstone out to every connected socket whose User currently has
+ * access to the Conversation. For a deleted Reply, `rootThread` is the root's
+ * updated summary (reply count and last-reply metadata can decrease); for a
+ * deleted root it is null and the Tombstone carries its preserved Thread
+ * summary on `message.thread`. Sockets are re-authorized exactly like
+ * `message.created`.
+ */
+export function fanoutMessageDeleted(
+  state: DurableObjectState,
+  message: Message,
+  rootThread: ThreadSummary | null = null,
+): void {
+  fanoutMessageEvent(
+    state,
+    message.conversationId,
+    JSON.stringify(buildMessageDeletedEvent(message, rootThread)),
+  );
 }
 
 /**

@@ -56,6 +56,9 @@ function assertThreadSummary(
   if (
     thread === undefined ||
     typeof thread.replyCount !== "number" ||
+    typeof thread.version !== "number" ||
+    !Number.isInteger(thread.version) ||
+    thread.version < 0 ||
     (thread.lastReplyAt !== null && typeof thread.lastReplyAt !== "string") ||
     (thread.lastReplyAuthor !== null &&
       (thread.lastReplyAuthor === undefined ||

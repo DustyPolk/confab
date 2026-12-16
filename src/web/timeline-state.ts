@@ -114,9 +114,12 @@ export function patchLocal(
  * author's Message can never remove this User's optimistic entry, even if their
  * client keys happen to collide.
  *
- * Root Thread metadata is merged monotonically: a stale fetch snapshot or a
- * duplicate event can never reduce a root's live reply count or regress its
- * last-reply metadata. Replies carry `thread: null`.
+ * Content is merged conservatively: a Tombstone is terminal (a stale fetch or
+ * late event can never resurrect a deleted Message), and an edit with an older
+ * `editedAt` never overwrites a newer edit already in state. Root Thread
+ * metadata is merged by its monotonic `version`, so a stale snapshot can never
+ * regress live reply counts or last-reply metadata even though deleting a
+ * Reply lowers the count. Replies carry `thread: null`.
  */
 export function reconcileMessage(
   entries: readonly TimelineEntry[],
@@ -124,15 +127,16 @@ export function reconcileMessage(
   currentUserId: string,
 ): TimelineEntry[] {
   let canonical = message;
-  if (message.rootMessageId === null) {
-    const existing = entries.find(
-      (entry): entry is SentEntry =>
-        entry.kind === "sent" && entry.message.id === message.id && entry.message.rootMessageId === null,
-    );
-    if (existing !== undefined) {
+  const existing = entries.find(
+    (entry): entry is SentEntry =>
+      entry.kind === "sent" && entry.message.id === message.id,
+  );
+  if (existing !== undefined) {
+    canonical = chooseMessageSnapshot(existing.message, message);
+    if (canonical.rootMessageId === null) {
       const mergedThread = mergeThreadSummaries(existing.message.thread, message.thread);
-      if (mergedThread !== message.thread) {
-        canonical = { ...message, thread: mergedThread };
+      if (mergedThread !== canonical.thread) {
+        canonical = { ...canonical, thread: mergedThread };
       }
     }
   }
@@ -151,10 +155,63 @@ export function reconcileMessage(
 }
 
 /**
+ * Chooses the fresher content snapshot between an already-loaded Message and an
+ * incoming canonical one. Deletion is terminal, and within live Messages a
+ * later `editedAt` wins over an unedited or earlier-edited snapshot, so a
+ * stale fetch page or a late event cannot resurrect a Tombstone or undo a
+ * newer edit. Thread metadata is merged separately by version.
+ */
+function chooseMessageSnapshot(existing: Message, incoming: Message): Message {
+  const existingDeleted = existing.deletedAt !== null;
+  const incomingDeleted = incoming.deletedAt !== null;
+  if (existingDeleted && !incomingDeleted) {
+    return existing;
+  }
+  if (incomingDeleted) {
+    return incoming;
+  }
+  if (existing.editedAt !== null) {
+    if (incoming.editedAt === null) {
+      return existing;
+    }
+    const existingEditedMs = Date.parse(existing.editedAt);
+    const incomingEditedMs = Date.parse(incoming.editedAt);
+    if (
+      Number.isFinite(existingEditedMs) &&
+      Number.isFinite(incomingEditedMs) &&
+      existingEditedMs > incomingEditedMs
+    ) {
+      return existing;
+    }
+  }
+  return incoming;
+}
+
+/**
+ * Reconciles one canonical Message snapshot against a single known Message
+ * (or null), returning the freshest content with version-merged Thread
+ * metadata. Used by `ThreadPanel` for the panel's root when a fetch, live
+ * update, or local edit/delete response arrives in any order.
+ */
+export function reconcileMessageSnapshot(
+  current: Message | null,
+  incoming: Message,
+  currentUserId: string,
+): Message {
+  if (current === null) {
+    return incoming;
+  }
+  const reconciled = reconcileMessage([sentEntry(current)], incoming, currentUserId);
+  const first = reconciled[0];
+  return first !== undefined && first.kind === "sent" ? first.message : incoming;
+}
+
+/**
  * Applies authoritative Thread metadata (from a Reply send response, a live
  * Reply event's `rootThread`, or an authoritative Thread read) to the matching
- * loaded root Message. Merging is monotonic, so duplicate or stale updates are
- * harmless. Returns the entries unchanged when no loaded root matched.
+ * loaded root Message. Merging is ordered by Thread `version`, so duplicate or
+ * stale updates are harmless and a Reply deletion can lower the count. Returns
+ * the entries unchanged when no loaded root matched.
  */
 export function applyRootThreadUpdate(
   entries: TimelineEntry[],

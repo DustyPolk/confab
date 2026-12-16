@@ -14,12 +14,18 @@
  * - the Thread root must be an existing root Message (`root_message_id IS NULL`)
  *   in the requested Conversation; an unknown ID, a Reply ID, and a root from
  *   another Conversation are indistinguishable (`thread_not_found`);
+ * - a Tombstoned root keeps its Thread readable, but cannot receive new
+ *   Replies (`message_deleted`); a matching idempotent retry of a Reply that
+ *   already exists still replays, while every new Reply is rejected;
  * - Replies share the Conversation sequence and idempotency rules with roots:
  *   a compatible retry returns the original Reply (`replayed`), while reusing
  *   a key for another Conversation, body, or root is `conflict`;
+ * - each created or deleted Reply increments the root's `thread_version` so
+ *   clients can order Thread metadata even when a Reply Tombstone lowers the
+ *   live `replyCount`;
  * - Replies are normal Messages with `thread: null`; read paths attach the
  *   root's derived Thread summary, and Reply sends return the root's updated
- *   summary so clients can reconcile live metadata monotonically.
+ *   summary so clients can reconcile live metadata by `version`.
  */
 import type { Message, ThreadSummary } from "../../shared/api";
 import {
@@ -40,12 +46,14 @@ type RootLookupRow = {
   id: string;
   conversation_id: string;
   root_message_id: string | null;
+  deleted_at: string | null;
 };
 
 /**
  * Resolves a Thread root: the Message must exist in `conversationId` and be a
- * root (`root_message_id IS NULL`). Releases (Tombstones) are ticket 12's
- * concern; roots always remain rows, so a Tombstoned root keeps its Thread.
+ * root (`root_message_id IS NULL`). Tombstoned roots remain rows and keep
+ * their Thread; callers inspect `deleted_at` to reject new Replies while still
+ * allowing reads and idempotent replays.
  */
 function findRootRow(
   sql: SqlStorage,
@@ -54,7 +62,7 @@ function findRootRow(
 ): RootLookupRow | null {
   const row = sql
     .exec<RootLookupRow>(
-      `SELECT id, conversation_id, root_message_id
+      `SELECT id, conversation_id, root_message_id, deleted_at
          FROM messages
         WHERE id = ? AND conversation_id = ?`,
       rootMessageId,
@@ -186,13 +194,15 @@ export type SendReplyResult =
   | { status: "forbidden" }
   | { status: "not_found" }
   | { status: "member_required" }
-  | { status: "thread_not_found" };
+  | { status: "thread_not_found" }
+  | { status: "message_deleted" };
 
 /**
  * Sends one Reply to a root Message as the acting Conversation member. In one
  * transaction: re-check access, require a root in this Conversation, resolve an
- * existing Reply for `(author, client key)` as a replay or conflict, assign the
- * next Conversation sequence, and insert the Reply with `root_message_id` set.
+ * existing Reply for `(author, client key)` as a replay or conflict, reject a
+ * new Reply to a Tombstoned root, assign the next Conversation sequence, insert
+ * the Reply with `root_message_id` set, and advance the root's Thread version.
  * The result carries the canonical Reply (`thread: null`) and the root's
  * updated Thread summary (current for a replay).
  */
@@ -205,7 +215,8 @@ export function sendReply(
   if (access.status !== "allowed") {
     return access;
   }
-  if (findRootRow(sql, input.conversationId, input.rootMessageId) === null) {
+  const root = findRootRow(sql, input.conversationId, input.rootMessageId);
+  if (root === null) {
     return { status: "thread_not_found" };
   }
 
@@ -234,6 +245,12 @@ export function sendReply(
     return { status: "conflict" };
   }
 
+  // A Tombstone accepts no new Replies; the read path stays available so the
+  // Thread's existing Replies remain viewable.
+  if (root.deleted_at !== null) {
+    return { status: "message_deleted" };
+  }
+
   const sequence = assignNextSequence(sql, input.conversationId);
   if (sequence === null) {
     return { status: "not_found" };
@@ -252,6 +269,10 @@ export function sendReply(
     input.clientMessageId,
     input.rootMessageId,
     createdAt,
+  );
+  sql.exec(
+    "UPDATE messages SET thread_version = thread_version + 1 WHERE id = ?",
+    input.rootMessageId,
   );
 
   const insertedRow = sql

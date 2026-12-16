@@ -23,7 +23,7 @@ import { handleConversations } from "./routes/conversations";
 import { handleDirectMessageSend } from "./routes/dms";
 import { handleHealth } from "./routes/health";
 import { handleInviteAccept, handleInviteInspect } from "./routes/invites";
-import { handleConversationMessages } from "./routes/messages";
+import { handleConversationMessages, handleMessageItem } from "./routes/messages";
 import { handlePasswordResetAccept, handlePasswordResetInspect } from "./routes/password-resets";
 import { handleRealtime } from "./routes/realtime";
 import { handleSetup } from "./routes/setup";
@@ -202,6 +202,18 @@ async function handleApi(
 
   if (pathname === "/api/conversations") {
     return handleConversations(request, env, ctx);
+  }
+
+  if (pathname.startsWith("/api/messages/")) {
+    const encodedMessageId = pathname.slice("/api/messages/".length);
+    if (encodedMessageId.length === 0 || encodedMessageId.includes("/")) {
+      return errorResponse(404, "not_found", "Not found");
+    }
+    const messageId = decodePathSegment(encodedMessageId);
+    if (messageId === null) {
+      return errorResponse(404, "not_found", "Not found");
+    }
+    return handleMessageItem(request, env, ctx, messageId);
   }
 
   if (pathname === "/api/admin/members") {

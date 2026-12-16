@@ -196,6 +196,7 @@ export interface ThreadSummaryBody {
   replyCount: number;
   lastReplyAt: string | null;
   lastReplyAuthor: MessageAuthorBody | null;
+  version: number;
 }
 
 export interface MessageBody {
@@ -220,6 +221,12 @@ export interface MessageListBody {
 
 export interface SendMessageBody {
   message: MessageBody;
+}
+
+/** Response of PATCH /api/messages/:messageId and DELETE /api/messages/:messageId. */
+export interface MessageMutationBody {
+  message: MessageBody;
+  rootThread: ThreadSummaryBody | null;
 }
 
 export interface ThreadBody {

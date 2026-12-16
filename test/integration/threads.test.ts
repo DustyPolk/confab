@@ -7,12 +7,15 @@ import { describe, expect, it } from "vitest";
 import {
   completeFirstRunSetup,
   createChannel,
+  deleteMessage,
   fetchThread,
   joinViaInvite,
+  patchMessage,
   pollUntil,
   postMessage,
   postReply,
   repliesPath,
+  requestDeleteMessage,
   sendDirectMessage,
   sendMessage,
   sendReply,
@@ -57,7 +60,12 @@ const MESSAGE_KEYS = [
   "thread",
 ];
 
-const EMPTY_THREAD = { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null } as const;
+const EMPTY_THREAD = {
+  replyCount: 0,
+  lastReplyAt: null,
+  lastReplyAuthor: null,
+  version: 0,
+} as const;
 
 async function withApp<T>(
   fn: (app: RunningApp) => Promise<T>,
@@ -153,6 +161,7 @@ describe("Threads and Replies", () => {
         replyCount: 1,
         lastReplyAt: reply.createdAt,
         lastReplyAuthor: reply.author,
+        version: 1,
       });
 
       // Second Reply from another member: next Conversation sequence, thread metadata tracks the newest Reply.
@@ -173,6 +182,7 @@ describe("Threads and Replies", () => {
         replyCount: 2,
         lastReplyAt: replyTwo.createdAt,
         lastReplyAuthor: replyTwo.author,
+        version: 2,
       });
       expectEmailFree(firstReply.response.bodyText, [ADMIN_INPUT.email, bob.email]);
       expectEmailFree(secondReply.response.bodyText, [ADMIN_INPUT.email, bob.email]);
@@ -186,6 +196,7 @@ describe("Threads and Replies", () => {
           replyCount: 2,
           lastReplyAt: replyTwo.createdAt,
           lastReplyAuthor: replyTwo.author,
+          version: 2,
         },
       });
       expect(thread.replies).toEqual([replyTwo, reply]);
@@ -524,6 +535,125 @@ describe("Thread authorization and root validation", () => {
       expect(oversized.json<ApiErrorBody>().error.code).toBe("payload_too_large");
     });
   });
+
+  it("keeps a Tombstoned root's Thread readable with its Replies while rejecting new Replies, edits, and deletes", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const alice = await joinViaInvite(app, admin.client, {
+        email: "alice-tombstone-thread@example.test",
+        handle: "alice-tombstone-thread",
+        displayName: "Alice Tombstone Thread",
+      });
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-tombstone-thread@example.test",
+        handle: "bob-tombstone-thread",
+        displayName: "Bob Tombstone Thread",
+      });
+      const room = await createChannel(alice.client, {
+        slug: "tombstoned-thread-root",
+        visibility: "public",
+      });
+      expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+
+      const root = await sendMessage(alice.client, room.channel.id, {
+        body: "Root that will be tombstoned",
+      });
+      const first = await sendReply(bob.client, room.channel.id, root.message.id, {
+        body: "First reply that survives",
+      });
+      const second = await sendReply(alice.client, room.channel.id, root.message.id, {
+        body: "Second reply that survives",
+      });
+
+      // Deleting the root keeps its Replies and current Thread metadata on the Tombstone.
+      const deletedRoot = await deleteMessage(alice.client, root.message.id);
+      expect(deletedRoot.message.body).toBe("");
+      expect(deletedRoot.message.deletedAt).not.toBeNull();
+      expect(deletedRoot.message.thread).toEqual({
+        replyCount: 2,
+        lastReplyAt: second.message.createdAt,
+        lastReplyAuthor: second.message.author,
+        version: 2,
+      });
+
+      // The Thread stays readable: root Tombstone first, then Replies newest-first from the API.
+      const thread = await fetchThread(bob.client, room.channel.id, root.message.id);
+      expect(thread.response.status).toBe(200);
+      expect(thread.root).toEqual(deletedRoot.message);
+      expect(thread.replies).toEqual([second.message, first.message]);
+      expect(thread.replyCount).toBe(2);
+      expect(thread.latestSequence).toBe(3);
+      expect(thread.response.bodyText).not.toContain("Root that will be tombstoned");
+
+      // A Tombstoned root rejects new Replies, edits, and a second delete without consuming a sequence.
+      const rejectedReply = await postReply(bob.client, room.channel.id, root.message.id, {
+        body: "REPLY_TO_TOMBSTONED_ROOT",
+      });
+      expect(rejectedReply.status).toBe(409);
+      expect(rejectedReply.json<ApiErrorBody>().error.code).toBe("message_deleted");
+      expect(rejectedReply.bodyText).not.toContain("REPLY_TO_TOMBSTONED_ROOT");
+      // A compatible replay of a Reply that already exists is not a new Reply: it still
+      // returns the original Reply (and current root metadata) without consuming a sequence.
+      const replayFirst = await postReply(bob.client, room.channel.id, root.message.id, {
+        body: "First reply that survives",
+        clientMessageId: first.message.clientMessageId,
+      });
+      expect(replayFirst.status).toBe(200);
+      expect(replayFirst.json<SendReplyBody>().message).toEqual(first.message);
+      expect(replayFirst.json<SendReplyBody>().thread.replyCount).toBe(2);
+      const rejectedEdit = await patchMessage(alice.client, root.message.id, {
+        body: "RESURRECT_ROOT",
+      });
+      expect(rejectedEdit.status).toBe(409);
+      expect(rejectedEdit.json<ApiErrorBody>().error.code).toBe("message_deleted");
+      const rejectedDelete = await requestDeleteMessage(alice.client, root.message.id);
+      expect(rejectedDelete.status).toBe(409);
+      expect(rejectedDelete.json<ApiErrorBody>().error.code).toBe("message_deleted");
+
+      const afterRejections = await fetchThread(bob.client, room.channel.id, root.message.id);
+      expect(afterRejections.root).toEqual(deletedRoot.message);
+      expect(afterRejections.replies).toEqual([second.message, first.message]);
+      expect(afterRejections.latestSequence).toBe(3);
+
+      // Deleting Replies within a Tombstoned root's Thread still updates Thread metadata.
+      const deletedSecond = await deleteMessage(alice.client, second.message.id);
+      expect(deletedSecond.message.body).toBe("");
+      const afterSecond = await fetchThread(bob.client, room.channel.id, root.message.id);
+      expect(afterSecond.root.thread).toEqual({
+        replyCount: 1,
+        lastReplyAt: first.message.createdAt,
+        lastReplyAuthor: first.message.author,
+        version: 3,
+      });
+      expect(afterSecond.replies).toEqual([deletedSecond.message, first.message]);
+      expect(afterSecond.replyCount).toBe(1);
+      // A Tombstoned Reply rejects edits and a second delete but remains readable in place.
+      const editDeletedReply = await patchMessage(alice.client, second.message.id, {
+        body: "EDIT_DELETED_REPLY",
+      });
+      expect(editDeletedReply.status).toBe(409);
+      expect(editDeletedReply.json<ApiErrorBody>().error.code).toBe("message_deleted");
+      const deleteDeletedReply = await requestDeleteMessage(alice.client, second.message.id);
+      expect(deleteDeletedReply.status).toBe(409);
+      expect(deleteDeletedReply.json<ApiErrorBody>().error.code).toBe("message_deleted");
+
+      // The root author still cannot delete another author's Reply in the Thread.
+      const aliceDeleteFirst = await requestDeleteMessage(alice.client, first.message.id);
+      expect(aliceDeleteFirst.status).toBe(403);
+      expect(aliceDeleteFirst.json<ApiErrorBody>().error.code).toBe("not_message_author");
+
+      const deletedFirst = await deleteMessage(bob.client, first.message.id);
+      const afterFirst = await fetchThread(alice.client, room.channel.id, root.message.id);
+      expect(afterFirst.root.thread).toEqual({
+        replyCount: 0,
+        lastReplyAt: null,
+        lastReplyAuthor: null,
+        version: 4,
+      });
+      expect(afterFirst.replies).toEqual([deletedSecond.message, deletedFirst.message]);
+      expect(afterFirst.replyCount).toBe(0);
+    });
+  });
 });
 
 describe("Reply validation and bounds", () => {
@@ -760,6 +890,7 @@ describe("Idempotent Replies", () => {
           replyCount: 3,
           lastReplyAt: bobFirst.message.createdAt,
           lastReplyAuthor: bobFirst.message.author,
+          version: 3,
         },
       });
     });
@@ -845,6 +976,7 @@ describe("Idempotent Replies", () => {
         replyCount: 7,
         lastReplyAt: winner.json<SendReplyBody>().message.createdAt,
         lastReplyAuthor: winner.json<SendReplyBody>().message.author,
+        version: 7,
       });
     });
   });
@@ -975,6 +1107,7 @@ describe("Thread pagination and ordering", () => {
         replyCount: 1,
         lastReplyAt: otherReply.message.createdAt,
         lastReplyAuthor: otherReply.message.author,
+        version: 1,
       });
       const oldestRootPage = await admin.client.get(
         `/api/conversations/${channelId}/messages?limit=2&before=${rootsBody.nextCursor}`,
@@ -986,6 +1119,7 @@ describe("Thread pagination and ordering", () => {
         replyCount: 6,
         lastReplyAt: r6.message.createdAt,
         lastReplyAuthor: r6.message.author,
+        version: 6,
       });
     });
   });
@@ -1109,6 +1243,7 @@ describe("Threads in DMs and Conversation activity", () => {
         replyCount: 1,
         lastReplyAt: bobReply.message.createdAt,
         lastReplyAuthor: bobReply.message.author,
+        version: 1,
       });
       const adminReply = await sendReply(admin.client, dmId, rootId, { body: "Admin DM reply" });
       expect(adminReply.message.sequence).toBe(3);

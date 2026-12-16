@@ -9,6 +9,7 @@ import {
   normalizeEntries,
   patchLocal,
   reconcileMessage,
+  reconcileMessageSnapshot,
   sentEntry,
   trackObservedSequence,
   type LocalEntry,
@@ -31,14 +32,20 @@ const OTHER: MessageAuthor = {
   avatar: { initials: "OT", color: "#0369a1" },
 };
 
-const EMPTY_THREAD: ThreadSummary = { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null };
+const EMPTY_THREAD: ThreadSummary = {
+  replyCount: 0,
+  lastReplyAt: null,
+  lastReplyAuthor: null,
+  version: 0,
+};
 
 function threadSummary(
   replyCount: number,
   lastReplyAt: string | null = null,
   lastReplyAuthor: MessageAuthor | null = null,
+  version: number = replyCount,
 ): ThreadSummary {
-  return { replyCount, lastReplyAt, lastReplyAuthor };
+  return { replyCount, lastReplyAt, lastReplyAuthor, version };
 }
 
 function message(
@@ -174,24 +181,148 @@ describe("reconcileMessage", () => {
     expect(reconciled).toEqual([sentEntry(updated)]);
   });
 
-  it("merges root Thread metadata monotonically so a stale fetch never regresses live counts", () => {
+  it("reconciles an edited Message and a Tombstone in place without changing order or identity", () => {
+    const root = message("msg_root", 1, { body: "Original root" });
+    const replyBefore = reply("msg_reply", 2, "msg_root", { body: "Original reply" });
+    const entries: TimelineEntry[] = [sentEntry(root), sentEntry(replyBefore)];
+
+    const edited = message("msg_root", 1, {
+      body: "Edited root",
+      editedAt: "2026-12-16T12:03:00.000Z",
+    });
+    const afterEdit = reconcileMessage(entries, edited, CURRENT_USER_ID);
+    expect(sentIds(afterEdit)).toEqual(["msg_root", "msg_reply"]);
+    expect(afterEdit[0]).toEqual(sentEntry(edited));
+    expect(afterEdit[1]).toEqual(sentEntry(replyBefore));
+
+    const tombstone = reply("msg_reply", 2, "msg_root", {
+      body: "",
+      editedAt: "2026-12-16T12:03:00.000Z",
+      deletedAt: "2026-12-16T12:05:00.000Z",
+    });
+    const afterDelete = reconcileMessage(afterEdit, tombstone, CURRENT_USER_ID);
+    expect(sentIds(afterDelete)).toEqual(["msg_root", "msg_reply"]);
+    expect(afterDelete[1]).toEqual(sentEntry(tombstone));
+  });
+
+  it("merges root Thread metadata by version so a stale fetch never regresses live state", () => {
     const ada: MessageAuthor = { ...ME, id: "usr_ada", handle: "ada", displayName: "Ada" };
     const bob: MessageAuthor = { ...OTHER, id: "usr_bob", handle: "bob", displayName: "Bob" };
     const live = message("msg_root", 1, {
-      thread: threadSummary(2, "2026-12-16T12:00:02.000Z", bob),
+      thread: threadSummary(2, "2026-12-16T12:00:02.000Z", bob, 2),
     });
     const staleFetch = message("msg_root", 1, {
-      thread: threadSummary(1, "2026-12-16T12:00:01.000Z", ada),
+      thread: threadSummary(1, "2026-12-16T12:00:01.000Z", ada, 1),
     });
     const staleMerged = reconcileMessage([sentEntry(live)], staleFetch, CURRENT_USER_ID);
     expect(staleMerged).toEqual([sentEntry(live)]);
 
     const newerFetch = message("msg_root", 1, {
-      thread: threadSummary(3, "2026-12-16T12:00:03.000Z", ada),
+      thread: threadSummary(3, "2026-12-16T12:00:03.000Z", ada, 3),
     });
     expect(reconcileMessage([sentEntry(live)], newerFetch, CURRENT_USER_ID)).toEqual([
       sentEntry(newerFetch),
     ]);
+
+    // Deleting a Reply lowers the count but advances the version, so the
+    // deletion snapshot beats the stale higher-count fetch.
+    const afterDelete = message("msg_root", 1, {
+      thread: threadSummary(1, "2026-12-16T12:00:01.000Z", ada, 3),
+    });
+    expect(reconcileMessage([sentEntry(live)], afterDelete, CURRENT_USER_ID)).toEqual([
+      sentEntry(afterDelete),
+    ]);
+    expect(reconcileMessage([sentEntry(afterDelete)], live, CURRENT_USER_ID)).toEqual([
+      sentEntry(afterDelete),
+    ]);
+  });
+
+  it("keeps the freshest edit and never lets a stale snapshot resurrect a Tombstone", () => {
+    const editedAt = "2026-12-16T12:03:00.000Z";
+    const laterEditedAt = "2026-12-16T12:04:00.000Z";
+    const newerEdit = message("msg_root", 1, { body: "Newer edit", editedAt: laterEditedAt });
+    const olderEdit = message("msg_root", 1, { body: "Older edit", editedAt });
+    const unedited = message("msg_root", 1, { body: "Original body" });
+
+    // A stale fetch (older editedAt, or unedited) never overwrites a newer edit.
+    expect(reconcileMessage([sentEntry(newerEdit)], olderEdit, CURRENT_USER_ID)).toEqual([
+      sentEntry(newerEdit),
+    ]);
+    expect(reconcileMessage([sentEntry(newerEdit)], unedited, CURRENT_USER_ID)).toEqual([
+      sentEntry(newerEdit),
+    ]);
+    // A later edit replaces an earlier one.
+    expect(reconcileMessage([sentEntry(olderEdit)], newerEdit, CURRENT_USER_ID)).toEqual([
+      sentEntry(newerEdit),
+    ]);
+
+    // A Tombstone is terminal: a stale live snapshot cannot resurrect the Message.
+    const tombstone = message("msg_root", 1, {
+      body: "",
+      editedAt,
+      deletedAt: "2026-12-16T12:05:00.000Z",
+    });
+    expect(reconcileMessage([sentEntry(tombstone)], newerEdit, CURRENT_USER_ID)).toEqual([
+      sentEntry(tombstone),
+    ]);
+    expect(reconcileMessage([sentEntry(tombstone)], unedited, CURRENT_USER_ID)).toEqual([
+      sentEntry(tombstone),
+    ]);
+    // A Tombstone beats a live edit (deletion is terminal), and re-applying it is idempotent.
+    expect(reconcileMessage([sentEntry(newerEdit)], tombstone, CURRENT_USER_ID)).toEqual([
+      sentEntry(tombstone),
+    ]);
+    expect(reconcileMessage([sentEntry(tombstone)], tombstone, CURRENT_USER_ID)).toEqual([
+      sentEntry(tombstone),
+    ]);
+
+    // Content freshness and Thread metadata versioning compose: a stale body snapshot
+    // still contributes newer Thread metadata when its version is higher.
+    const liveWithOldThread = message("msg_root", 1, {
+      body: "Newer edit",
+      editedAt: laterEditedAt,
+      thread: threadSummary(1, "2026-12-16T12:00:01.000Z", ME, 1),
+    });
+    const staleBodyNewerThread = message("msg_root", 1, {
+      body: "Older edit",
+      editedAt,
+      thread: threadSummary(2, "2026-12-16T12:00:02.000Z", OTHER, 2),
+    });
+    const merged = reconcileMessage(
+      [sentEntry(liveWithOldThread)],
+      staleBodyNewerThread,
+      CURRENT_USER_ID,
+    );
+    expect(merged).toEqual([
+      sentEntry({
+        ...liveWithOldThread,
+        thread: staleBodyNewerThread.thread,
+      }),
+    ]);
+  });
+
+  it("reconciles one root snapshot for the Thread panel without regressing content or Thread metadata", () => {
+    const live = message("msg_root", 1, {
+      body: "Live edit",
+      editedAt: "2026-12-16T12:04:00.000Z",
+      thread: threadSummary(1, "2026-12-16T12:00:01.000Z", ME, 1),
+    });
+    const stale = message("msg_root", 1, {
+      body: "Old body",
+      thread: threadSummary(2, "2026-12-16T12:00:02.000Z", OTHER, 2),
+    });
+    expect(reconcileMessageSnapshot(null, live, CURRENT_USER_ID)).toEqual(live);
+    expect(reconcileMessageSnapshot(live, stale, CURRENT_USER_ID)).toEqual({
+      ...live,
+      thread: stale.thread,
+    });
+    const tombstone = message("msg_root", 1, {
+      body: "",
+      deletedAt: "2026-12-16T12:05:00.000Z",
+      thread: threadSummary(2, "2026-12-16T12:00:02.000Z", OTHER, 2),
+    });
+    expect(reconcileMessageSnapshot(live, tombstone, CURRENT_USER_ID)).toEqual(tombstone);
+    expect(reconcileMessageSnapshot(tombstone, live, CURRENT_USER_ID)).toEqual(tombstone);
   });
 
   it("does not remove another author's local entry that shares a clientMessageId", () => {
@@ -221,11 +352,13 @@ describe("reconcileMessage", () => {
 });
 
 describe("applyRootThreadUpdate", () => {
-  it("updates the matching loaded root monotonically and reports whether it was found", () => {
-    const root = message("msg_root", 1, { thread: threadSummary(1, "2026-12-16T12:00:01.000Z", ME) });
+  it("updates the matching loaded root by version and reports whether it was found", () => {
+    const root = message("msg_root", 1, {
+      thread: threadSummary(1, "2026-12-16T12:00:01.000Z", ME, 1),
+    });
     const otherRoot = message("msg_other_root", 5);
     const entries: TimelineEntry[] = [sentEntry(root), sentEntry(otherRoot), local("pending")];
-    const summary = threadSummary(2, "2026-12-16T12:00:02.000Z", OTHER);
+    const summary = threadSummary(2, "2026-12-16T12:00:02.000Z", OTHER, 2);
 
     const updated = applyRootThreadUpdate(entries, "msg_root", summary);
     expect(updated.matched).toBe(true);
@@ -233,10 +366,18 @@ describe("applyRootThreadUpdate", () => {
     expect(updated.entries[1]).toEqual(sentEntry(otherRoot));
     expect(localKeys(updated.entries)).toEqual(["pending"]);
 
-    // Stale or duplicate metadata never reduces the live count.
+    // Stale metadata with an older version never overwrites the newer summary.
     const stale = applyRootThreadUpdate(updated.entries, "msg_root", threadSummary(1));
     expect(stale.matched).toBe(true);
     expect(stale.entries).toEqual(updated.entries);
+
+    // A Reply deletion lowers the count while advancing the version, so it wins.
+    const deletedSummary = threadSummary(0, null, null, 3);
+    const deleted = applyRootThreadUpdate(updated.entries, "msg_root", deletedSummary);
+    expect(deleted.matched).toBe(true);
+    expect(deleted.entries[0]).toEqual(sentEntry({ ...root, thread: deletedSummary }));
+    const staleAfterDelete = applyRootThreadUpdate(deleted.entries, "msg_root", summary);
+    expect(staleAfterDelete.entries).toEqual(deleted.entries);
 
     // An unrelated ID (including a Reply) matches nothing.
     const missing = applyRootThreadUpdate(entries, "msg_missing", summary);
