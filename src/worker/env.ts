@@ -35,6 +35,22 @@ export interface Env {
   ADMIN_INVITE_RATE_LIMIT_MAX?: string;
   /** Admin invite mutation throttling: window length in seconds (positive integer). */
   ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Password-reset inspection throttling: maximum attempts per window, per deployment (positive integer). */
+  PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX?: string;
+  /** Password-reset inspection throttling: window length in seconds (positive integer). */
+  PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Password-reset acceptance throttling: maximum attempts per window, per deployment (positive integer). */
+  PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX?: string;
+  /** Password-reset acceptance throttling: window length in seconds (positive integer). */
+  PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Admin Member-management throttling: maximum attempts per window, per Admin (positive integer). */
+  ADMIN_MEMBER_RATE_LIMIT_MAX?: string;
+  /** Admin Member-management throttling: window length in seconds (positive integer). */
+  ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Admin Workspace throttling: maximum attempts per window, per Admin (positive integer). */
+  ADMIN_WORKSPACE_RATE_LIMIT_MAX?: string;
+  /** Admin Workspace throttling: window length in seconds (positive integer). */
+  ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS?: string;
   ASSETS?: Fetcher;
 }
 

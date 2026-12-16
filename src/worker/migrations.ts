@@ -237,6 +237,64 @@ export const MIGRATIONS: readonly Migration[] = [
       END`,
     ],
   },
+  {
+    version: 4,
+    name: "password_resets",
+    statements: [
+      // Admin-created, single-use password-reset links bound to one User with a
+      // 7-day expiry. Only the SHA-256 hash of the raw reset token is stored;
+      // the raw token is shown once in the reset URL fragment and never
+      // persisted or listed. Status (pending/used/revoked/expired) is derived
+      // from the timestamps, so there is no mutable status column that can
+      // drift. Creating a new reset link or deactivating the Membership revokes
+      // any pending links for that User.
+      `CREATE TABLE password_resets (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        token_hash TEXT NOT NULL UNIQUE,
+        created_by TEXT NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        used_at TEXT,
+        revoked_at TEXT,
+        revoked_by TEXT REFERENCES users(id),
+        CHECK (
+          (revoked_at IS NULL AND revoked_by IS NULL)
+          OR (revoked_at IS NOT NULL AND revoked_by IS NOT NULL)
+        ),
+        CHECK (used_at IS NULL OR revoked_at IS NULL)
+      )`,
+      `CREATE INDEX password_resets_user_id_idx ON password_resets(user_id)`,
+      `CREATE INDEX password_resets_expires_at_idx ON password_resets(expires_at)`,
+      `CREATE INDEX password_resets_created_at_idx ON password_resets(created_at)`,
+      // Identity and binding of a reset link are fixed at creation; only
+      // consumption and revocation metadata may ever be written.
+      `CREATE TRIGGER password_resets_identity_immutable
+      BEFORE UPDATE OF id, user_id, token_hash, created_by, created_at, expires_at ON password_resets
+      WHEN NEW.id != OLD.id
+        OR NEW.user_id != OLD.user_id
+        OR NEW.token_hash != OLD.token_hash
+        OR NEW.created_by != OLD.created_by
+        OR NEW.created_at != OLD.created_at
+        OR NEW.expires_at != OLD.expires_at
+      BEGIN
+        SELECT RAISE(ABORT, 'password_resets identity fields are immutable');
+      END`,
+      // A used or revoked reset link is terminal and cannot be consumed or
+      // revoked again, enforcing single use at the storage layer as well.
+      `CREATE TRIGGER password_resets_terminal_state
+      BEFORE UPDATE OF used_at, revoked_at, revoked_by ON password_resets
+      WHEN OLD.used_at IS NOT NULL OR OLD.revoked_at IS NOT NULL
+      BEGIN
+        SELECT RAISE(ABORT, 'used or revoked password resets cannot be modified');
+      END`,
+      `CREATE TRIGGER password_resets_no_delete
+      BEFORE DELETE ON password_resets
+      BEGIN
+        SELECT RAISE(ABORT, 'password resets cannot be deleted');
+      END`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

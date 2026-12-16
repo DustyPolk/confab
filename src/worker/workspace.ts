@@ -54,9 +54,38 @@ import {
   type RevokeInviteInput,
   type RevokeInviteResult,
 } from "./domain/invites";
+import {
+  listAdminMembers as listAdminMembersInTransaction,
+  listDirectoryMembers as listDirectoryMembersInTransaction,
+  updateMember as updateMemberInTransaction,
+  type ListAdminMembersInput,
+  type ListAdminMembersResult,
+  type UpdateMemberInput,
+  type UpdateMemberResult,
+} from "./domain/members";
+import {
+  beginPasswordResetAccept as beginPasswordResetAcceptInTransaction,
+  completePasswordResetAccept as completePasswordResetAcceptInTransaction,
+  createPasswordReset as createPasswordResetInTransaction,
+  inspectPasswordReset as inspectPasswordResetInTransaction,
+  type BeginPasswordResetAcceptInput,
+  type BeginPasswordResetAcceptResult,
+  type CompletePasswordResetAcceptInput,
+  type CompletePasswordResetAcceptResult,
+  type CreatePasswordResetInput,
+  type CreatePasswordResetResult,
+  type InspectPasswordResetInput,
+  type InspectPasswordResetResult,
+} from "./domain/password-resets";
+import {
+  renameWorkspace as renameWorkspaceInTransaction,
+  type RenameWorkspaceInput,
+  type RenameWorkspaceResult,
+} from "./domain/workspace";
 import type { Env } from "./env";
 import { LATEST_SCHEMA_VERSION, MIGRATIONS, planMigrations } from "./migrations";
 import { generateSetupToken, hashSetupToken } from "./security/tokens";
+import type { MemberDirectoryEntry } from "../shared/api";
 
 export interface WorkspaceHealth {
   /** The Workspace DO answered an RPC call. */
@@ -319,6 +348,85 @@ export class Workspace extends DurableObject<Env> {
   ): Promise<CompleteInviteAcceptResult> {
     return this.ctx.storage.transactionSync(() =>
       completeInviteAcceptInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /** Lists every Member with email, role, status, timestamps, Avatar, and reset metadata for an active Admin. */
+  async listAdminMembers(input: ListAdminMembersInput): Promise<ListAdminMembersResult> {
+    return this.ctx.storage.transactionSync(() =>
+      listAdminMembersInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /** Lists active Members for pickers: ID, Handle, display name, and derived Avatar only. */
+  async listMemberDirectory(): Promise<MemberDirectoryEntry[]> {
+    return this.ctx.storage.transactionSync(() =>
+      listDirectoryMembersInTransaction(this.ctx.storage.sql),
+    );
+  }
+
+  /**
+   * Atomically re-checks Admin authority and the Admin's member-mutation
+   * throttle, enforces the last-active-Admin invariant, and updates a
+   * Membership's role and/or status. Deactivation revokes the User's sessions
+   * and pending reset links in the same transaction; reactivation ensures
+   * `#general` membership.
+   */
+  async updateMember(input: UpdateMemberInput): Promise<UpdateMemberResult> {
+    return this.ctx.storage.transactionSync(() =>
+      updateMemberInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /** Atomically re-checks Admin authority and throttling, then renames the Workspace. */
+  async renameWorkspace(input: RenameWorkspaceInput): Promise<RenameWorkspaceResult> {
+    return this.ctx.storage.transactionSync(() =>
+      renameWorkspaceInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /**
+   * Atomically re-checks Admin authority and the Admin's member-mutation
+   * throttle, enforces that the target Member is active, revokes any older
+   * pending reset link for that Member, and stores a new hashed reset link.
+   */
+  async createPasswordReset(input: CreatePasswordResetInput): Promise<CreatePasswordResetResult> {
+    return this.ctx.storage.transactionSync(() =>
+      createPasswordResetInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /**
+   * Atomically consumes an inspection throttle attempt and returns bound
+   * Member email, Workspace name, and expiry only for a valid pending reset.
+   */
+  async inspectPasswordReset(input: InspectPasswordResetInput): Promise<InspectPasswordResetResult> {
+    return this.ctx.storage.transactionSync(() =>
+      inspectPasswordResetInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /**
+   * Atomically consumes an acceptance attempt and checks the pending reset
+   * link and active Membership before the Worker spends KDF work.
+   */
+  async beginPasswordResetAccept(
+    input: BeginPasswordResetAcceptInput,
+  ): Promise<BeginPasswordResetAcceptResult> {
+    return this.ctx.storage.transactionSync(() =>
+      beginPasswordResetAcceptInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /**
+   * Atomically installs the new salted password hash, consumes the reset link,
+   * revokes every session for the User, and clears the throttle window.
+   */
+  async completePasswordResetAccept(
+    input: CompletePasswordResetAcceptInput,
+  ): Promise<CompletePasswordResetAcceptResult> {
+    return this.ctx.storage.transactionSync(() =>
+      completePasswordResetAcceptInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
   }
 

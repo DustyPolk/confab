@@ -2,9 +2,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { AuthSessionResponse } from "../shared/api";
 import { AdminInvitesPage } from "./AdminInvitesPage";
+import { AdminMembersPage } from "./AdminMembersPage";
+import { AdminWorkspacePage } from "./AdminWorkspacePage";
 import { ApiRequestError, signOut } from "./api";
 import { ProfileDialog } from "./ProfileDialog";
-import { ADMIN_INVITES_PATH, HOME_PATH } from "./router";
+import {
+  ADMIN_INVITES_PATH,
+  ADMIN_MEMBERS_PATH,
+  ADMIN_WORKSPACE_PATH,
+  HOME_PATH,
+} from "./router";
 
 interface AppShellProps {
   session: AuthSessionResponse;
@@ -16,11 +23,19 @@ interface AppShellProps {
   onSignedOut: () => void;
 }
 
+interface AdminNavLink {
+  path: string;
+  label: string;
+  current: boolean;
+}
+
 /**
- * Authenticated application shell: Workspace header, signed-in Admin identity
- * with derived Avatar, and the sidebar containing the fixed #general Channel
- * plus (for Admins only) the Administration link to the invitations screen.
- * Conversation and messaging surfaces arrive in later tickets.
+ * Authenticated application shell: Workspace header, signed-in identity with
+ * derived Avatar, and the sidebar containing the fixed #general Channel plus
+ * (for Admins only) the Administration links to Members, Invites, and
+ * Workspace settings. Each Admin route is capability-gated here and in App.tsx;
+ * the API remains the authority. Conversation and messaging surfaces arrive in
+ * later tickets.
  */
 export function AppShell({
   session,
@@ -31,18 +46,27 @@ export function AppShell({
 }: AppShellProps): React.JSX.Element {
   const { user, membership, workspace, generalChannel } = session;
   const roleLabel = membership.role === "admin" ? "Admin" : "Member";
-  const isAdmin = session.capabilities.manageInvites;
-  const isAdminView = pathname === ADMIN_INVITES_PATH && isAdmin;
+  const isMembersView = pathname === ADMIN_MEMBERS_PATH && session.capabilities.manageMembers;
+  const isInvitesView = pathname === ADMIN_INVITES_PATH && session.capabilities.manageInvites;
+  const isWorkspaceView =
+    pathname === ADMIN_WORKSPACE_PATH && session.capabilities.manageWorkspace;
+  const isHomeView = !isMembersView && !isInvitesView && !isWorkspaceView;
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
   const profileButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    document.title = isAdminView
-      ? `Invitations · ${workspace.name} · Team Chat`
-      : `${workspace.name} · Team Chat`;
-  }, [workspace.name, isAdminView]);
+    let title = `${workspace.name} · Team Chat`;
+    if (isMembersView) {
+      title = `Members · ${workspace.name} · Team Chat`;
+    } else if (isInvitesView) {
+      title = `Invitations · ${workspace.name} · Team Chat`;
+    } else if (isWorkspaceView) {
+      title = `Workspace · ${workspace.name} · Team Chat`;
+    }
+    document.title = title;
+  }, [workspace.name, isMembersView, isInvitesView, isWorkspaceView]);
 
   async function handleSignOut(): Promise<void> {
     if (signingOut) {
@@ -71,6 +95,31 @@ export function AppShell({
     setProfileOpen(false);
     profileButtonRef.current?.focus();
   }, []);
+
+  const adminLinks: AdminNavLink[] = [];
+  if (session.capabilities.manageMembers) {
+    adminLinks.push({ path: ADMIN_MEMBERS_PATH, label: "Members", current: isMembersView });
+  }
+  if (session.capabilities.manageInvites) {
+    adminLinks.push({ path: ADMIN_INVITES_PATH, label: "Invites", current: isInvitesView });
+  }
+  if (session.capabilities.manageWorkspace) {
+    adminLinks.push({ path: ADMIN_WORKSPACE_PATH, label: "Workspace", current: isWorkspaceView });
+  }
+
+  function handleNavClick(event: React.MouseEvent<HTMLAnchorElement>, path: string): void {
+    if (
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey ||
+      event.button !== 0
+    ) {
+      return;
+    }
+    event.preventDefault();
+    onNavigate(path);
+  }
 
   return (
     <div className="shell">
@@ -142,60 +191,51 @@ export function AppShell({
                 <a
                   className="channel-link"
                   href={HOME_PATH}
-                  aria-current={isAdminView ? undefined : "page"}
-                  onClick={(event) => {
-                    if (
-                      event.metaKey ||
-                      event.ctrlKey ||
-                      event.shiftKey ||
-                      event.altKey ||
-                      event.button !== 0
-                    ) {
-                      return;
-                    }
-                    event.preventDefault();
-                    onNavigate(HOME_PATH);
-                  }}
+                  aria-current={isHomeView ? "page" : undefined}
+                  onClick={(event) => handleNavClick(event, HOME_PATH)}
                 >
                   #{generalChannel.slug}
                 </a>
               </li>
             </ul>
           </nav>
-          {isAdmin ? (
+          {adminLinks.length > 0 ? (
             <nav className="sidebar-section" aria-label="Administration">
               <h2 className="sidebar-heading">Administration</h2>
               <ul className="channel-list">
-                <li>
-                  <a
-                    className="channel-link"
-                    href={ADMIN_INVITES_PATH}
-                    aria-current={isAdminView ? "page" : undefined}
-                    onClick={(event) => {
-                      if (
-                        event.metaKey ||
-                        event.ctrlKey ||
-                        event.shiftKey ||
-                        event.altKey ||
-                        event.button !== 0
-                      ) {
-                        return;
-                      }
-                      event.preventDefault();
-                      onNavigate(ADMIN_INVITES_PATH);
-                    }}
-                  >
-                    Invites
-                  </a>
-                </li>
+                {adminLinks.map((link) => (
+                  <li key={link.path}>
+                    <a
+                      className="channel-link"
+                      href={link.path}
+                      aria-current={link.current ? "page" : undefined}
+                      onClick={(event) => handleNavClick(event, link.path)}
+                    >
+                      {link.label}
+                    </a>
+                  </li>
+                ))}
               </ul>
             </nav>
           ) : null}
         </aside>
 
         <main className="shell-main">
-          {isAdminView ? (
+          {isMembersView ? (
+            <AdminMembersPage
+              session={session}
+              onSessionChange={onSessionChange}
+              onSignedOut={onSignedOut}
+              onNavigate={onNavigate}
+            />
+          ) : isInvitesView ? (
             <AdminInvitesPage session={session} onSignedOut={onSignedOut} />
+          ) : isWorkspaceView ? (
+            <AdminWorkspacePage
+              session={session}
+              onSessionChange={onSessionChange}
+              onSignedOut={onSignedOut}
+            />
           ) : (
             <>
               <div className="conversation-header">

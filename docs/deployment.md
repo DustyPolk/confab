@@ -7,8 +7,9 @@ MinIO, S3, SMTP, CDN, or managed service, and workerd stores all Workspace state
 R2 Attachment bytes) under one `/data` volume.
 
 This document covers the production image, Compose stack, configuration, TLS, hardening, logging,
-health checks, and local verification. Backups, restore, and upgrade drills are ticket 18; live
-WebSocket traffic through Caddy is verified when ticket 10 lands.
+health checks, and local verification, including the ticket 06 Admin Members, Workspace settings,
+and password-reset workflows. Backups, restore, and upgrade drills are ticket 18; live WebSocket
+traffic through Caddy is verified when ticket 10 lands.
 
 ## Quick start
 
@@ -70,7 +71,7 @@ automatically.
 
 | Variable | Required | Consumed by | Meaning |
 | --- | --- | --- | --- |
-| `APP_URL` | yes | workerd app | Public origin used for absolute links (the first-run setup URL and one-time invite links) and for the allowed `Origin` of state-changing requests. Must be the exact origin users visit and must match `TEAM_CHAT_DOMAIN`. The request `Host` header is never used to build links or authorize requests. |
+| `APP_URL` | yes | workerd app | Public origin used for absolute links (the first-run setup URL and one-time invite and password-reset links) and for the allowed `Origin` of state-changing requests. Must be the exact origin users visit and must match `TEAM_CHAT_DOMAIN`. The request `Host` header is never used to build links or authorize requests. |
 | `TEAM_CHAT_DOMAIN` | yes | Caddy site address | Public DNS name for automatic HTTPS. For local HTTPS testing use `localhost` (Caddy internal CA); for plain HTTP use `http://localhost`. |
 | `TEAM_CHAT_ACME_EMAIL` | yes | Caddy global `email` | ACME account email. Use a real operations mailbox in production; any syntactically valid address is accepted for local testing. |
 | `ENVIRONMENT` | yes | workerd app | `production` in production; marks session cookies `Secure` by default. |
@@ -87,6 +88,14 @@ automatically.
 | `INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional invite acceptance throttling window length in seconds (positive integer). |
 | `ADMIN_INVITE_RATE_LIMIT_MAX` | no | `10` | Optional per-Admin invite create/revoke throttling: attempts allowed per window (positive integer). A successful create or revoke clears that Admin's window. |
 | `ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional Admin invite throttling window length in seconds (positive integer). |
+| `PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX` | no | `10` | Optional password-reset inspection throttling per deployment: attempts allowed per window (positive integer). A valid pending reset inspection clears the window. |
+| `PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional password-reset inspection throttling window length in seconds (positive integer). |
+| `PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX` | no | `10` | Optional password-reset acceptance throttling per deployment: attempts allowed per window (positive integer). A successful acceptance clears the window. |
+| `PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional password-reset acceptance throttling window length in seconds (positive integer). |
+| `ADMIN_MEMBER_RATE_LIMIT_MAX` | no | `10` | Optional per-Admin member-mutation throttling (role/status updates and reset-link creation): attempts allowed per window (positive integer). A successful mutation clears that Admin's window. |
+| `ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional Admin member-mutation throttling window length in seconds (positive integer). |
+| `ADMIN_WORKSPACE_RATE_LIMIT_MAX` | no | `10` | Optional per-Admin Workspace rename throttling: attempts allowed per window (positive integer). Every accepted rename counts; the window is not cleared on success. |
+| `ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional Admin Workspace rename throttling window length in seconds (positive integer). |
 
 Compose-level variables (set in the shell or `.env`, not inside `env/production.env`):
 
@@ -133,9 +142,10 @@ exists only in the cookie, and only its SHA-256 hash is stored.
   deactivated Memberships all share one generic sign-in error without revealing which part failed,
   and unknown emails perform the same password-derivation work; a wrong current password is
   rejected without changing credentials or revoking sessions.
-- **Sessions on deactivation/reset:** the same server-side session records are revoked when a
-  Membership is deactivated or a password reset is accepted (tickets 06+, delivered out of band by
-  an Admin). Deactivated Members cannot sign in or use existing sessions.
+- **Sessions on deactivation/reset:** the same server-side session records are revoked immediately
+  inside the same Workspace DO transaction when a Membership is deactivated or a password reset is
+  accepted (reset links are delivered out of band by an Admin; see below). Deactivated Members
+  cannot sign in or use existing sessions.
 
 `GET /api/health` does not require a session. All Workspace data, profile, and auth endpoints other
 than sign-in and the public setup/invite/reset inspection paths require an active session.
@@ -191,6 +201,91 @@ also revoke a pending invite from the same screen.
   the accepting request is rotated out. A successful acceptance returns `201` with the standard
   session response, with role `member` and `capabilities.manageInvites`/`manageMembers`/
   `manageWorkspace` false.
+
+### Members, roles, and Workspace settings in production
+
+Admins administer Memberships and the Workspace from the `Members`, `Invites`, and `Workspace`
+links under **Administration** in the shell; Members never see that section and the API rejects
+non-Admins with `403 forbidden`.
+
+- **Members screen:** `APP_URL/admin/members` lists every Member (active and deactivated) with
+  Avatar, display name, Handle, email, role, status, joined/updated timestamps, and latest
+  password-reset status. Emails are visible only on this Admin surface; picker responses never
+  include them. A pending-invitations summary links to the Invitations screen. Non-Admins are
+  redirected to `/` and cannot call the Admin API.
+- **Roles:** an Admin can promote a Member to Admin or demote an Admin to Member. Changes take
+  effect immediately: the next request re-reads the Membership, so a promoted Member's existing
+  session can use Admin endpoints and a demoted Admin's next Admin request is rejected. The final
+  active Admin cannot be demoted or deactivated; the server returns `409 last_admin`, and the
+  Members screen shows the error plus a hint on that row. Promote another active Member first.
+- **Deactivation and reactivation:** deactivating a Membership revokes all of that User's sessions
+  and any pending password-reset link in the same transaction, blocks sign-in with the generic
+  credential error, and removes the Member from picker results. The User, Membership row, authored
+  Messages, and attribution are preserved; email and Handle remain reserved forever. Reactivation
+  restores sign-in and access, ensures `#general` membership, and requires a fresh sign-in (old
+  sessions stay revoked).
+- **Workspace rename:** `APP_URL/admin/workspace` renames the single Workspace (1–80 characters).
+  The change is validated, persisted, and reflected immediately in the Admin's shell header and
+  current session, and in every later session/Workspace read for all Members, including across
+  restarts. The Workspace ID, creation time, Channels, and history are unchanged.
+- **Member picker and privacy:** the reusable accessible Member picker (`GET /api/members`)
+  searches active Members by display name or Handle, shows Avatars and Handles, and never returns
+  emails, roles, statuses, or timestamps. It is used on the Members screen to choose who receives a
+  reset link and is available for later Channel, DM, and Mention flows. There is no browsable
+  member directory or rich profile.
+- **Protection and throttling:** Member updates and reset-link creation require an active Admin
+  and an `Origin` exactly matching `APP_URL`, and share a per-Admin throttle
+  (`ADMIN_MEMBER_RATE_LIMIT_*`, default 10 attempts per 900 seconds, cleared on success). Workspace
+  renames require an active Admin and matching `Origin` and use a separate per-Admin throttle
+  (`ADMIN_WORKSPACE_RATE_LIMIT_*`, default 10 per 900 seconds); every accepted rename counts
+  against the window and it is not cleared on success. Rejected origins and validation errors
+  consume no attempts; exhausted windows return `429 rate_limited` with `Retry-After`.
+
+### Password resets in production
+
+V1 has no SMTP, so a password reset is an Admin-generated link delivered out of band. An Admin
+opens the Members screen, picks an active Member in the Member picker, and generates a link:
+
+```text
+https://chat.example.com/reset#rst_<raw token>
+```
+
+The raw token is returned only in that one-time `resetUrl` response, in the URL **fragment**; only
+its SHA-256 hash is stored in the Workspace SQLite database. The Members screen displays and copies
+the link once (after a reload only status metadata remains). Each link is bound to one Member, is
+single-use, expires 7 days after creation, and is superseded when a new link is generated for the
+same Member; deactivating the Member also revokes pending links. Deactivated Members cannot receive
+links (`409 member_deactivated`). The Admin member list exposes only reset metadata and derived
+status (`Pending`, `Used`, `Revoked`, `Expired`) and never raw tokens, hashes, or URLs.
+
+- **Reset flow:** opening `APP_URL/reset#<token>` loads the public `/reset` SPA route. The page reads
+  the raw token from the fragment, clears it from the address bar, and sends it only in the
+  `POST /api/password-resets/inspect` request body. For a valid pending link it shows the bound
+  email and Workspace name, then collects and validates the new password (12–256 characters).
+  `POST /api/password-resets/accept` installs a new salted PBKDF2 hash, consumes the link, revokes
+  every session for the User, and returns `200 { "passwordReset": true }` with no new session; the
+  User is sent to `/signin` to sign in with the new password. Old credentials stop working and
+  replaying the link fails generically. `/reset` is also allowed for an already signed-in visitor;
+  completing their own reset clears their stale session cookie. Another signed-in visitor opening
+  the link does not lose their own session.
+- **Unavailable links:** unknown, malformed, used, revoked, expired, and deactivated-Member tokens
+  all produce the same generic `404 password_reset_unavailable` for inspection and acceptance,
+  revealing no email or Workspace. The `/reset` page shows one generic “Reset link unavailable”
+  state. Expired/revoked status is derived from timestamps with pure helpers tested with injected
+  time; there is no test-only production clock.
+- **Privacy and routing:** `/reset`, `/admin/members`, and `/admin/workspace` are client-side SPA
+  paths served by workerd's single-page-application fallback; Worker-first routing remains `/api`,
+  `/api/*`, `/ws`, `/ws/*`, and `/assets/*`. Reset tokens are accepted only in POST JSON bodies,
+  never in API paths or query strings, and travel in URL fragments that browsers never send to
+  Caddy or workerd, so they do not appear in Caddy access-log URIs; request bodies are never
+  logged. A token in a query string is ignored, and `GET` on the reset API routes returns `405`.
+- **Protection and throttling:** inspection, acceptance, and Admin reset-link creation require an
+  `Origin` exactly matching `APP_URL`. Inspection and acceptance are throttled per deployment
+  (`PASSWORD_RESET_INSPECT_RATE_LIMIT_*` and `PASSWORD_RESET_ACCEPT_RATE_LIMIT_*`, default 10
+  attempts per 900 seconds); reset-link creation shares the per-Admin member-mutation throttle.
+  Exhausted windows return `429 rate_limited` with `Retry-After`; rejected origins and invalid
+  payloads consume no attempts, and rate-limited attempts never invalidate the link. Successful
+  inspection and acceptance clear the relevant window.
 
 ## TLS requirements
 
@@ -311,10 +406,15 @@ Safe logging is enforced by construction, not only by convention:
   events (method, pathname, status, duration). Raw invite tokens, token hashes, invite URLs, invitee
   emails, and passwords never appear in any log stream; the raw token is returned only once in the
   Admin creation response body, which is not logged.
+- Password-reset, Admin member-management, and Workspace requests are logged only as safe
+  request-completion events (method, pathname, status, duration). Reset paths contain only opaque
+  User/Member IDs; raw reset tokens, token hashes, reset URLs, reset emails, passwords, and session
+  cookies never appear in any log stream. The raw reset token is returned only once in the Admin
+  creation response body, which is not logged.
 - Invite and password-reset tokens are carried in the URL **fragment** and sent only in POST bodies,
   never in query strings or paths, so they do not appear in Caddy access-log URIs. SPA paths such as
-  `/invite` and `/admin/invites` are served by the static-assets fallback without passing the
-  fragment to any server.
+  `/invite`, `/reset`, `/admin/invites`, `/admin/members`, and `/admin/workspace` are served by the
+  static-assets fallback without passing the fragment to any server.
 - Caddy's log filters delete `request>headers` and `resp_headers` from both access and runtime
   logs, so session cookies, `Authorization`, and future `Set-Cookie` headers are not logged even
   when a request fails upstream.
@@ -396,7 +496,8 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 
 - `pnpm typecheck`, `pnpm test`, `pnpm test:e2e` cover the app, built SPA, health endpoint, browser
   smoke, and application JSON logging (including stdout/stderr separation and secret-free request
-  logs).
+  logs), plus ticket 06's Admin Members, roles/status, Workspace rename, Member picker, and
+  password-reset coverage at the running-app and Chromium browser seams.
 - `pnpm dev:check` and `compose.dev.yaml` remain the containerized development stack.
 
 ## Troubleshooting
@@ -411,15 +512,18 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 | Caddy/browser warns about the certificate locally | Caddy's internal CA root is not trusted on the client. Extract `root.crt` from `caddy-data` or use the `--cacert`/`SSL_CERT_FILE` mechanism. |
 | State looks reset | Ensure the `data` volume is still mounted at `/data` and the Worker name/config is unchanged; `docker compose down -v` deletes the volume. |
 | An invite link shows “Invite unavailable” | The link is malformed, was already used, was revoked, or is older than 7 days. Create a new invite from `/admin/invites` and deliver it out of band. |
-| A Member cannot see the Invites screen | `/admin/invites` and `/api/admin/invites` are Admin-only; the server rejects non-Admins with `403 forbidden`. Promote the Membership from the Admin member-management screen once ticket 06 lands. |
+| A Member cannot see the Invites, Members, or Workspace screens | `/admin/invites`, `/admin/members`, and `/admin/workspace` (and their APIs) are Admin-only; the server rejects non-Admins with `403 forbidden` and the SPA redirects them to `/`. Promote the Membership from `/admin/members`. |
 | An Admin invite link is not shown after reload | The raw token and one-time link are returned only by the creation response and are never stored or listed again; create a new invite if the link was lost. |
+| “At least one active Admin must remain in the Workspace” | The last active Admin cannot be demoted or deactivated. Promote another Member to Admin from `/admin/members` first; deactivated Admins do not count as active. |
+| A Member cannot sign in | Check `/admin/members`: a Deactivated Membership is blocked with the generic credential error. Reactivate the Member; their next sign-in starts a fresh session. |
+| A reset link shows “Reset link unavailable” | The link is malformed, was already used, was superseded by a newer link for that Member, was revoked by deactivation, or is older than 7 days. Generate a new link from `/admin/members` and deliver it out of band. |
+| A password-reset link is not shown after reload | The raw token and one-time link are returned only by the creation response and are never stored or listed again; generate a new link (which revokes the previous pending one) if the link was lost. |
 
 ## Deferred to later tickets
 
-- Ticket 06+: Admin member management (Member listing, role changes, deactivation/reactivation, and
-  password-reset links that reuse the session revocation helper added with ticket 04); Channels
-  beyond `#general`; Messages, Threads, DMs, Reactions, Mentions, read state, Attachments, and
-  realtime features.
+- Ticket 07+: Channels beyond `#general`; Messages, Threads, DMs, Reactions, Mentions, read state,
+  Attachments, and realtime features. The Member picker and Admin/Workspace foundations are in
+  place for these tickets.
 - Ticket 10: live WebSocket upgrade and event delivery verification through Caddy.
 - Ticket 13: end-to-end 25 MB Attachment upload/download through Caddy (body limit and streaming
   configured here).

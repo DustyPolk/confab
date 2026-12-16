@@ -1,5 +1,10 @@
 import type { Env } from "./env";
 import { errorResponse } from "./http";
+import {
+  handleAdminMemberItem,
+  handleAdminMemberPasswordReset,
+  handleAdminMembers,
+} from "./routes/admin-members";
 import { handleAdminInviteItem, handleAdminInvites } from "./routes/admin-invites";
 import {
   handleAuthLogin,
@@ -9,10 +14,32 @@ import {
 } from "./routes/auth";
 import { handleHealth } from "./routes/health";
 import { handleInviteAccept, handleInviteInspect } from "./routes/invites";
+import { handlePasswordResetAccept, handlePasswordResetInspect } from "./routes/password-resets";
 import { handleSetup } from "./routes/setup";
+import { handleMembers, handleWorkspace } from "./routes/workspace";
 import { handleStaticAsset } from "./static-assets";
 
 const ALLOWED_HEALTH_METHODS = "GET";
+
+/**
+ * Decodes one path segment for an ID: rejects empty values, malformed
+ * percent-encoding, and decoded values that would introduce extra segments.
+ */
+function decodePathSegment(segment: string | undefined): string | null {
+  if (segment === undefined || segment.length === 0) {
+    return null;
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+  if (decoded.length === 0 || decoded.includes("/")) {
+    return null;
+  }
+  return decoded;
+}
 
 async function handleApi(
   request: Request,
@@ -57,8 +84,48 @@ async function handleApi(
     return handleInviteAccept(request, env, ctx);
   }
 
+  if (pathname === "/api/password-resets/inspect") {
+    return handlePasswordResetInspect(request, env, ctx);
+  }
+
+  if (pathname === "/api/password-resets/accept") {
+    return handlePasswordResetAccept(request, env, ctx);
+  }
+
   if (pathname === "/api/admin/invites") {
     return handleAdminInvites(request, env, ctx);
+  }
+
+  if (pathname === "/api/workspace") {
+    return handleWorkspace(request, env, ctx);
+  }
+
+  if (pathname === "/api/members") {
+    return handleMembers(request, env, ctx);
+  }
+
+  if (pathname === "/api/admin/members") {
+    return handleAdminMembers(request, env, ctx);
+  }
+
+  if (pathname.startsWith("/api/admin/members/")) {
+    const rest = pathname.slice("/api/admin/members/".length);
+    const segments = rest.split("/");
+    if (segments.length === 1) {
+      const userId = decodePathSegment(segments[0]);
+      if (userId === null) {
+        return errorResponse(404, "not_found", "Not found");
+      }
+      return handleAdminMemberItem(request, env, ctx, userId);
+    }
+    if (segments.length === 2 && segments[1] === "password-resets") {
+      const userId = decodePathSegment(segments[0]);
+      if (userId === null) {
+        return errorResponse(404, "not_found", "Not found");
+      }
+      return handleAdminMemberPasswordReset(request, env, ctx, userId);
+    }
+    return errorResponse(404, "not_found", "Not found");
   }
 
   if (pathname.startsWith("/api/admin/invites/")) {

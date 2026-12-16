@@ -1,0 +1,658 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import type {
+  AuthSessionResponse,
+  InviteSummary,
+  MemberDirectoryEntry,
+  MemberSummary,
+  MembershipStatus,
+  PasswordResetStatus,
+  PasswordResetSummary,
+  Role,
+} from "../shared/api";
+import {
+  ApiRequestError,
+  createPasswordReset,
+  fetchAdminMembers,
+  fetchInvites,
+  fetchSession,
+  updateMember,
+} from "./api";
+import { MemberPicker } from "./MemberPicker";
+import { ADMIN_INVITES_PATH } from "./router";
+
+interface AdminMembersPageProps {
+  session: AuthSessionResponse;
+  onSessionChange: (session: AuthSessionResponse) => void;
+  onSignedOut: () => void;
+  onNavigate: (path: string) => void;
+}
+
+const RESET_STATUS_LABELS: Record<PasswordResetStatus, string> = {
+  pending: "Pending",
+  used: "Used",
+  revoked: "Revoked",
+  expired: "Expired",
+};
+
+interface BusyAction {
+  userId: string;
+  action: "promote" | "demote" | "deactivate" | "reactivate";
+}
+
+interface CreatedReset {
+  reset: PasswordResetSummary;
+  resetUrl: string;
+  member: MemberDirectoryEntry;
+}
+
+function formatTimestamp(iso: string | null): string {
+  if (iso === null) {
+    return "unknown";
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return "unknown";
+  }
+  return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+function describeResetTiming(reset: PasswordResetSummary): string {
+  switch (reset.status) {
+    case "pending":
+      return `expires ${formatTimestamp(reset.expiresAt)}`;
+    case "used":
+      return `used ${formatTimestamp(reset.usedAt)}`;
+    case "revoked":
+      return `revoked ${formatTimestamp(reset.revokedAt)}`;
+    case "expired":
+      return `expired ${formatTimestamp(reset.expiresAt)}`;
+  }
+}
+
+function ResetStatus({
+  reset,
+}: {
+  reset: PasswordResetSummary | null;
+}): React.JSX.Element {
+  if (reset === null) {
+    return <>None yet</>;
+  }
+  return (
+    <>
+      <span className={`status-badge status-badge--${reset.status}`}>
+        {RESET_STATUS_LABELS[reset.status]}
+      </span>{" "}
+      {describeResetTiming(reset)}
+    </>
+  );
+}
+
+/**
+ * Admin Member management: lists every Member (active and deactivated) with
+ * email, role, status, timestamps, Avatar, and latest password-reset metadata;
+ * promotes/demotes, deactivates/reactivates with clear last-Admin protection
+ * errors; generates and copies one-time reset links through the reusable
+ * MemberPicker; and summarizes pending invitations. Emails are shown only on
+ * this Admin screen (the server rejects non-Admins and picker data never
+ * includes emails).
+ */
+export function AdminMembersPage({
+  session,
+  onSessionChange,
+  onSignedOut,
+  onNavigate,
+}: AdminMembersPageProps): React.JSX.Element {
+  const [members, setMembers] = useState<MemberSummary[] | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [listAttempt, setListAttempt] = useState(0);
+  const [invites, setInvites] = useState<InviteSummary[] | null>(null);
+  const [invitesError, setInvitesError] = useState<string | null>(null);
+  const [invitesAttempt, setInvitesAttempt] = useState(0);
+
+  const [selectedMember, setSelectedMember] = useState<MemberDirectoryEntry | null>(null);
+  const [generatingReset, setGeneratingReset] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetCreated, setResetCreated] = useState<CreatedReset | null>(null);
+  const [resetCopied, setResetCopied] = useState(false);
+  const [resetCopyError, setResetCopyError] = useState<string | null>(null);
+  const resetLinkRef = useRef<HTMLInputElement>(null);
+
+  const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const refreshSession = useCallback(async (): Promise<void> => {
+    try {
+      const fresh = await fetchSession();
+      if (fresh === null) {
+        onSignedOut();
+        return;
+      }
+      onSessionChange(fresh);
+    } catch {
+      // Leave the error visible; the next request re-checks the session.
+    }
+  }, [onSessionChange, onSignedOut]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setMembers(null);
+    setListError(null);
+
+    async function load(): Promise<void> {
+      try {
+        const result = await fetchAdminMembers(controller.signal);
+        if (controller.signal.aborted) {
+          return;
+        }
+        setMembers(result.members);
+      } catch (error) {
+        if (controller.signal.aborted) {
+          return;
+        }
+        if (error instanceof ApiRequestError) {
+          if (error.status === 401) {
+            onSignedOut();
+            return;
+          }
+          setListError(error.message);
+          if (error.status === 403) {
+            void refreshSession();
+          }
+          return;
+        }
+        setListError("Could not load Members. Please try again.");
+      }
+    }
+
+    void load();
+    return () => {
+      controller.abort();
+    };
+  }, [listAttempt, onSignedOut, refreshSession]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setInvites(null);
+    setInvitesError(null);
+
+    async function load(): Promise<void> {
+      try {
+        const result = await fetchInvites(controller.signal);
+        if (controller.signal.aborted) {
+          return;
+        }
+        setInvites(result.invites);
+      } catch (error) {
+        if (controller.signal.aborted) {
+          return;
+        }
+        if (error instanceof ApiRequestError) {
+          if (error.status === 401) {
+            onSignedOut();
+            return;
+          }
+          setInvitesError(error.message);
+          if (error.status === 403) {
+            void refreshSession();
+          }
+          return;
+        }
+        setInvitesError("Could not load pending invitations.");
+      }
+    }
+
+    void load();
+    return () => {
+      controller.abort();
+    };
+  }, [invitesAttempt, onSignedOut, refreshSession]);
+
+  async function handleGenerateReset(event: React.FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    if (generatingReset) {
+      return;
+    }
+    if (selectedMember === null) {
+      setResetError("Choose a Member first.");
+      return;
+    }
+    const member = selectedMember;
+    setGeneratingReset(true);
+    setResetError(null);
+    setActionError(null);
+    setResetCreated(null);
+    setResetCopied(false);
+    setResetCopyError(null);
+    try {
+      const result = await createPasswordReset(member.id);
+      setResetCreated({ reset: result.reset, resetUrl: result.resetUrl, member });
+      setSelectedMember(null);
+      setMembers((current) =>
+        current === null
+          ? current
+          : current.map((entry) =>
+              entry.id === member.id ? { ...entry, passwordReset: result.reset } : entry,
+            ),
+      );
+    } catch (error) {
+      if (error instanceof ApiRequestError) {
+        if (error.status === 401) {
+          onSignedOut();
+          return;
+        }
+        setResetError(error.message);
+        if (error.status === 403) {
+          void refreshSession();
+        }
+        if (error.status === 404 || error.status === 409) {
+          setListAttempt((attempt) => attempt + 1);
+        }
+      } else {
+        setResetError("Could not generate a reset link. Please try again.");
+      }
+    } finally {
+      setGeneratingReset(false);
+    }
+  }
+
+  async function handleCopyResetLink(): Promise<void> {
+    if (resetCreated === null) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(resetCreated.resetUrl);
+      setResetCopied(true);
+      setResetCopyError(null);
+    } catch {
+      setResetCopied(false);
+      setResetCopyError("Could not copy automatically. Select the link and copy it.");
+      resetLinkRef.current?.focus();
+      resetLinkRef.current?.select();
+    }
+  }
+
+  function dismissReset(): void {
+    setResetCreated(null);
+    setResetCopied(false);
+    setResetCopyError(null);
+  }
+
+  async function handleMemberAction(
+    member: MemberSummary,
+    update: { role?: Role; status?: MembershipStatus },
+  ): Promise<void> {
+    if (busyAction !== null) {
+      return;
+    }
+    const action: BusyAction["action"] =
+      update.role !== undefined
+        ? update.role === "admin"
+          ? "promote"
+          : "demote"
+        : update.status === "deactivated"
+          ? "deactivate"
+          : "reactivate";
+    setBusyAction({ userId: member.id, action });
+    setActionError(null);
+    setResetError(null);
+    try {
+      const result = await updateMember(member.id, update);
+      const updated = result.member;
+      setMembers((current) =>
+        current === null
+          ? current
+          : current.map((entry) => (entry.id === updated.id ? updated : entry)),
+      );
+
+      if (updated.id === session.user.id) {
+        if (updated.status === "deactivated") {
+          // Deactivation revoked every session for this User, including the
+          // current one, so return to sign-in.
+          onSignedOut();
+          return;
+        }
+        if (updated.role !== session.membership.role) {
+          await refreshSession();
+          return;
+        }
+      }
+
+      if (
+        resetCreated !== null &&
+        resetCreated.member.id === updated.id &&
+        updated.status === "deactivated"
+      ) {
+        // Deactivation revoked this Member's pending reset link, so remove the
+        // now-dead one-time URL instead of leaving it on screen.
+        setResetCreated(null);
+        setResetCopied(false);
+        setResetCopyError(null);
+      }
+    } catch (error) {
+      if (error instanceof ApiRequestError) {
+        if (error.status === 401) {
+          onSignedOut();
+          return;
+        }
+        setActionError(error.message);
+        if (error.status === 403) {
+          void refreshSession();
+        }
+        if (error.status === 404) {
+          setListAttempt((attempt) => attempt + 1);
+        }
+      } else {
+        setActionError("Could not update the Member. Please try again.");
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  function roleButtonLabel(member: MemberSummary, busy: BusyAction["action"] | null): string {
+    if (busy === "promote") {
+      return "Promoting…";
+    }
+    if (busy === "demote") {
+      return "Demoting…";
+    }
+    return member.role === "admin" ? "Demote" : "Promote";
+  }
+
+  function statusButtonLabel(member: MemberSummary, busy: BusyAction["action"] | null): string {
+    if (busy === "deactivate") {
+      return "Deactivating…";
+    }
+    if (busy === "reactivate") {
+      return "Reactivating…";
+    }
+    return member.status === "active" ? "Deactivate" : "Reactivate";
+  }
+
+  const activeAdminCount = (members ?? []).filter(
+    (member) => member.role === "admin" && member.status === "active",
+  ).length;
+  const pendingInvites = (invites ?? []).filter((invite) => invite.status === "pending");
+
+  return (
+    <div className="admin-view">
+      <header className="conversation-header">
+        <h2>Members</h2>
+        <p className="conversation-subtitle">
+          Manage who belongs to {session.workspace.name}, their roles, status, and password resets.
+          Emails are visible only to Admins.
+        </p>
+      </header>
+
+      <section className="admin-section" aria-labelledby="member-reset-heading">
+        <h3 id="member-reset-heading">Password reset link</h3>
+        <p className="muted">
+          Pick an active Member to generate a single-use link that expires after 7 days. Deliver it
+          out of band; it is shown only once.
+        </p>
+        <form
+          className="admin-form member-reset-form"
+          noValidate
+          aria-busy={generatingReset}
+          onSubmit={(event) => {
+            void handleGenerateReset(event);
+          }}
+        >
+          {resetError !== null ? (
+            <div className="alert alert--error" role="alert">
+              {resetError}
+            </div>
+          ) : null}
+          <MemberPicker
+            id="reset-member-picker"
+            label="Find a Member"
+            hint="Search active Members by display name or Handle."
+            placeholder="Search by display name or @handle"
+            selected={selectedMember}
+            onSelect={setSelectedMember}
+            disabled={generatingReset}
+            onUnauthorized={onSignedOut}
+          />
+          <div className="form-actions">
+            <button
+              className="button button--primary"
+              type="submit"
+              disabled={generatingReset || selectedMember === null}
+            >
+              {generatingReset ? "Generating…" : "Generate reset link"}
+            </button>
+          </div>
+        </form>
+      </section>
+
+      {resetCreated !== null ? (
+        <section className="invite-created" aria-labelledby="reset-created-heading">
+          <h3 id="reset-created-heading">Password reset link created</h3>
+          <p className="invite-created-note">
+            This reset link for {resetCreated.member.displayName} (@
+            {resetCreated.member.handle}) is shown only once. Copy it now and deliver it out of
+            band. It expires {formatTimestamp(resetCreated.reset.expiresAt)}.
+          </p>
+          <div className="field">
+            <label htmlFor="reset-link">Password reset link</label>
+            <input
+              id="reset-link"
+              ref={resetLinkRef}
+              name="resetLink"
+              type="text"
+              value={resetCreated.resetUrl}
+              readOnly
+              onFocus={(event) => event.currentTarget.select()}
+            />
+          </div>
+          <div className="form-actions">
+            <button
+              className="button button--primary"
+              type="button"
+              onClick={() => {
+                void handleCopyResetLink();
+              }}
+            >
+              Copy link
+            </button>
+            <button className="button button--ghost" type="button" onClick={dismissReset}>
+              Dismiss
+            </button>
+          </div>
+          {resetCopied ? (
+            <p className="alert alert--success" role="status">
+              Copied to clipboard.
+            </p>
+          ) : null}
+          {resetCopyError !== null ? (
+            <p className="alert alert--error" role="alert">
+              {resetCopyError}
+            </p>
+          ) : null}
+        </section>
+      ) : null}
+
+      <section className="admin-section" aria-labelledby="member-list-heading">
+        <h3 id="member-list-heading">All Members</h3>
+        {actionError !== null ? (
+          <div className="alert alert--error" role="alert" data-testid="member-action-error">
+            {actionError}
+          </div>
+        ) : null}
+        {listError !== null ? (
+          <div className="invite-list-state">
+            <div className="alert alert--error" role="alert">
+              {listError}
+            </div>
+            <button
+              className="button button--ghost"
+              type="button"
+              onClick={() => setListAttempt((attempt) => attempt + 1)}
+            >
+              Try again
+            </button>
+          </div>
+        ) : members === null ? (
+          <p className="muted" role="status">
+            Loading Members…
+          </p>
+        ) : members.length === 0 ? (
+          <p className="muted">No Members yet.</p>
+        ) : (
+          <ul className="member-list">
+            {members.map((member) => {
+              const busy =
+                busyAction !== null && busyAction.userId === member.id ? busyAction.action : null;
+              const isSelf = member.id === session.user.id;
+              const roleActionLabel =
+                member.role === "admin"
+                  ? `Demote ${member.displayName} to Member`
+                  : `Promote ${member.displayName} to Admin`;
+              const statusActionLabel =
+                member.status === "active"
+                  ? `Deactivate ${member.displayName}`
+                  : `Reactivate ${member.displayName}`;
+              return (
+                <li className="member-card" key={member.id}>
+                  <div className="member-card-main">
+                    <span
+                      className="avatar member-card-avatar"
+                      style={{ backgroundColor: member.avatar.color }}
+                      aria-hidden="true"
+                    >
+                      {member.avatar.initials}
+                    </span>
+                    <div className="member-card-identity">
+                      <div className="member-card-head">
+                        <p className="member-card-name">{member.displayName}</p>
+                        <span className="member-card-handle">@{member.handle}</span>
+                        <span className="role-badge">
+                          {member.role === "admin" ? "Admin" : "Member"}
+                        </span>
+                        <span
+                          className={`status-badge status-badge--${
+                            member.status === "active" ? "active" : "deactivated"
+                          }`}
+                        >
+                          {member.status === "active" ? "Active" : "Deactivated"}
+                        </span>
+                        {isSelf ? <span className="member-you">You</span> : null}
+                      </div>
+                      <p className="member-card-email">{member.email}</p>
+                      <p className="member-card-meta">
+                        Joined {formatTimestamp(member.joinedAt)} · Updated{" "}
+                        {formatTimestamp(member.updatedAt)} · User since{" "}
+                        {formatTimestamp(member.createdAt)}
+                      </p>
+                      <p className="member-card-reset">
+                        Password reset: <ResetStatus reset={member.passwordReset} />
+                      </p>
+                      {member.role === "admin" &&
+                      member.status === "active" &&
+                      activeAdminCount === 1 ? (
+                        <p className="member-card-hint">
+                          Last active Admin: promote another Member before demoting or deactivating.
+                        </p>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className="member-card-actions">
+                    <button
+                      className="button button--ghost"
+                      type="button"
+                      aria-label={roleActionLabel}
+                      disabled={busyAction !== null}
+                      onClick={() => {
+                        void handleMemberAction(member, {
+                          role: member.role === "admin" ? "member" : "admin",
+                        });
+                      }}
+                    >
+                      {roleButtonLabel(member, busy)}
+                    </button>
+                    <button
+                      className="button button--ghost"
+                      type="button"
+                      aria-label={statusActionLabel}
+                      disabled={busyAction !== null}
+                      onClick={() => {
+                        void handleMemberAction(member, {
+                          status: member.status === "active" ? "deactivated" : "active",
+                        });
+                      }}
+                    >
+                      {statusButtonLabel(member, busy)}
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <section className="admin-section" aria-labelledby="pending-invites-heading">
+        <h3 id="pending-invites-heading">Pending invitations</h3>
+        {invitesError !== null ? (
+          <div className="invite-list-state">
+            <div className="alert alert--error" role="alert">
+              {invitesError}
+            </div>
+            <button
+              className="button button--ghost"
+              type="button"
+              onClick={() => setInvitesAttempt((attempt) => attempt + 1)}
+            >
+              Try again
+            </button>
+          </div>
+        ) : invites === null ? (
+          <p className="muted" role="status">
+            Loading pending invitations…
+          </p>
+        ) : pendingInvites.length === 0 ? (
+          <p className="muted">No pending invitations.</p>
+        ) : (
+          <ul className="invite-list">
+            {pendingInvites.map((invite) => (
+              <li className="invite-card" key={invite.id}>
+                <div className="invite-card-main">
+                  <div className="invite-card-head">
+                    <p className="invite-card-email">{invite.email}</p>
+                    <span className="status-badge status-badge--pending">Pending</span>
+                  </div>
+                  <p className="invite-card-meta">
+                    Invited by @{invite.createdBy.handle} · expires{" "}
+                    {formatTimestamp(invite.expiresAt)}
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="form-actions">
+          <a
+            className="button button--ghost"
+            href={ADMIN_INVITES_PATH}
+            onClick={(event) => {
+              if (
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey ||
+                event.button !== 0
+              ) {
+                return;
+              }
+              event.preventDefault();
+              onNavigate(ADMIN_INVITES_PATH);
+            }}
+          >
+            Manage invitations
+          </a>
+        </div>
+      </section>
+    </div>
+  );
+}

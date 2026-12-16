@@ -3,10 +3,14 @@ import { useCallback, useEffect, useState } from "react";
 import { fetchSession, fetchSetupStatus } from "./api";
 import { AppShell } from "./AppShell";
 import { InvitePage } from "./InvitePage";
+import { ResetPage } from "./ResetPage";
 import {
   ADMIN_INVITES_PATH,
+  ADMIN_MEMBERS_PATH,
+  ADMIN_WORKSPACE_PATH,
   HOME_PATH,
   INVITE_PATH,
+  RESET_PATH,
   SETUP_PATH,
   SIGN_IN_PATH,
   useAppRouter,
@@ -21,6 +25,8 @@ type AppState =
   | { phase: "setup" }
   | { phase: "unauthenticated" }
   | { phase: "authenticated"; session: AuthSessionResponse };
+
+const RESET_COMPLETE_NOTICE = "Your password has been updated. Sign in with your new password.";
 
 function LoadingScreen(): React.JSX.Element {
   return (
@@ -55,13 +61,19 @@ function ErrorScreen({ message, onRetry }: { message: string; onRetry: () => voi
 
 /**
  * Top-level SPA flow: resolves setup state, then the session, and routes to
- * setup, the sign-in screen, or the authenticated shell. No protected screen
- * renders without an active session.
+ * setup, the sign-in screen, the public invite and reset pages, or the
+ * authenticated shell. No protected screen renders without an active session.
+ * Public `/invite` and `/reset` are available before sign-in; `/reset` is also
+ * available to signed-in visitors so they can complete a reset (all sessions
+ * are revoked on success and the User is sent to sign-in). Admin screens are
+ * allowlisted only when the matching capability is present. `/setup` still
+ * comes first on an unconfigured deployment.
  */
 export function App(): React.JSX.Element {
   const { pathname, navigate } = useAppRouter();
   const [state, setState] = useState<AppState>({ phase: "loading" });
   const [bootAttempt, setBootAttempt] = useState(0);
+  const [signInNotice, setSignInNotice] = useState<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -102,6 +114,7 @@ export function App(): React.JSX.Element {
 
   const handleAuthenticated = useCallback(
     (session: AuthSessionResponse): void => {
+      setSignInNotice(null);
       setState({ phase: "authenticated", session });
       navigate(HOME_PATH, { replace: true });
     },
@@ -109,7 +122,16 @@ export function App(): React.JSX.Element {
   );
 
   const handleSignedOut = useCallback((): void => {
+    setSignInNotice(null);
     setState({ phase: "unauthenticated" });
+    navigate(SIGN_IN_PATH, { replace: true });
+  }, [navigate]);
+
+  const handleResetComplete = useCallback((): void => {
+    // All sessions for the reset User were revoked; send the User to sign-in
+    // with the new password.
+    setState({ phase: "unauthenticated" });
+    setSignInNotice(RESET_COMPLETE_NOTICE);
     navigate(SIGN_IN_PATH, { replace: true });
   }, [navigate]);
 
@@ -126,29 +148,41 @@ export function App(): React.JSX.Element {
   }, []);
 
   // Routing: an unconfigured deployment always shows setup first. A configured
-  // deployment lets unauthenticated visitors see the public invite page and
-  // routes everything else to sign-in. An authenticated visitor is taken to
-  // the application shell; only the shell and the Admin invitations screen are
-  // valid authenticated routes, and the Admin screen requires the capability.
+  // deployment lets unauthenticated visitors see the public invite and reset
+  // pages and routes everything else to sign-in. An authenticated visitor is
+  // taken to the application shell, may still complete a reset link, and may
+  // open an Admin screen only when the matching capability is present.
   const canManageInvites =
     state.phase === "authenticated" && state.session.capabilities.manageInvites;
+  const canManageMembers =
+    state.phase === "authenticated" && state.session.capabilities.manageMembers;
+  const canManageWorkspace =
+    state.phase === "authenticated" && state.session.capabilities.manageWorkspace;
+
   useEffect(() => {
     if (state.phase === "setup") {
       if (pathname !== SETUP_PATH) {
         navigate(SETUP_PATH, { replace: true });
       }
     } else if (state.phase === "unauthenticated") {
-      if (pathname !== SIGN_IN_PATH && pathname !== INVITE_PATH) {
+      if (pathname !== SIGN_IN_PATH && pathname !== INVITE_PATH && pathname !== RESET_PATH) {
         navigate(SIGN_IN_PATH, { replace: true });
       }
     } else if (state.phase === "authenticated") {
-      const canViewAdminInvites =
-        pathname === ADMIN_INVITES_PATH && canManageInvites;
-      if (pathname !== HOME_PATH && !canViewAdminInvites) {
+      const canViewAdminInvites = pathname === ADMIN_INVITES_PATH && canManageInvites;
+      const canViewAdminMembers = pathname === ADMIN_MEMBERS_PATH && canManageMembers;
+      const canViewAdminWorkspace = pathname === ADMIN_WORKSPACE_PATH && canManageWorkspace;
+      if (
+        pathname !== HOME_PATH &&
+        pathname !== RESET_PATH &&
+        !canViewAdminInvites &&
+        !canViewAdminMembers &&
+        !canViewAdminWorkspace
+      ) {
         navigate(HOME_PATH, { replace: true });
       }
     }
-  }, [state.phase, canManageInvites, pathname, navigate]);
+  }, [state.phase, canManageInvites, canManageMembers, canManageWorkspace, pathname, navigate]);
 
   if (state.phase === "loading") {
     return <LoadingScreen />;
@@ -163,11 +197,22 @@ export function App(): React.JSX.Element {
     if (pathname === INVITE_PATH) {
       return <InvitePage onAuthenticated={handleAuthenticated} />;
     }
-    return <SignInPage onAuthenticated={handleAuthenticated} />;
+    if (pathname === RESET_PATH) {
+      return <ResetPage signedIn={false} onResetComplete={handleResetComplete} />;
+    }
+    return <SignInPage onAuthenticated={handleAuthenticated} notice={signInNotice} />;
   }
-  const canViewAdminInvites =
-    pathname === ADMIN_INVITES_PATH && state.session.capabilities.manageInvites;
-  if (pathname !== HOME_PATH && !canViewAdminInvites) {
+
+  // Signed-in visitors can open and complete a reset link.
+  if (pathname === RESET_PATH) {
+    return <ResetPage signedIn onResetComplete={handleResetComplete} />;
+  }
+
+  const canViewAdminRoute =
+    (pathname === ADMIN_INVITES_PATH && state.session.capabilities.manageInvites) ||
+    (pathname === ADMIN_MEMBERS_PATH && state.session.capabilities.manageMembers) ||
+    (pathname === ADMIN_WORKSPACE_PATH && state.session.capabilities.manageWorkspace);
+  if (pathname !== HOME_PATH && !canViewAdminRoute) {
     return <LoadingScreen />;
   }
   return (

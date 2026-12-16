@@ -5,6 +5,8 @@ export const SETUP_RATE_LIMIT_BUCKET = "setup";
 export const SIGN_IN_RATE_LIMIT_BUCKET = "sign_in";
 export const INVITE_INSPECT_RATE_LIMIT_BUCKET = "invite_inspect";
 export const INVITE_ACCEPT_RATE_LIMIT_BUCKET = "invite_accept";
+export const PASSWORD_RESET_INSPECT_RATE_LIMIT_BUCKET = "password_reset_inspect";
+export const PASSWORD_RESET_ACCEPT_RATE_LIMIT_BUCKET = "password_reset_accept";
 
 /**
  * Password-change attempts are throttled per User so one Member's failed
@@ -20,6 +22,19 @@ export function passwordChangeRateLimitBucket(userId: string): string {
  */
 export function adminInviteRateLimitBucket(userId: string): string {
   return `admin_invite:${userId}`;
+}
+
+/**
+ * Admin Member-management mutations (role/status updates and reset-link
+ * creation) are throttled per Admin.
+ */
+export function adminMemberRateLimitBucket(userId: string): string {
+  return `admin_member:${userId}`;
+}
+
+/** Admin Workspace renames are throttled per Admin. */
+export function adminWorkspaceRateLimitBucket(userId: string): string {
+  return `admin_workspace:${userId}`;
 }
 
 export interface RateLimitOptions {

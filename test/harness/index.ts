@@ -38,6 +38,13 @@ import {
   type JoinViaInviteOptions,
 } from "./invites";
 import { LogCapture, LogTimeoutError, type WaitForLogOptions } from "./logs";
+import {
+  acceptPasswordReset,
+  createPasswordReset,
+  extractResetToken,
+  inspectPasswordReset,
+  type CreatePasswordResetResult,
+} from "./members";
 import { PROJECT_ROOT } from "./paths";
 import { PollTimeoutError, pollUntil, type PollOptions } from "./poll";
 import {
@@ -58,6 +65,7 @@ import {
 
 export {
   acceptInvite,
+  acceptPasswordReset,
   AppStartupError,
   AppWebSocket,
   buildApp,
@@ -65,10 +73,13 @@ export {
   connectWebSocket,
   CookieJar,
   createInvite,
+  createPasswordReset,
   ensureBuilt,
   extractInviteToken,
+  extractResetToken,
   HttpClient,
   HttpResponse,
+  inspectPasswordReset,
   isBuilt,
   isCookieExpired,
   joinViaInvite,
@@ -97,6 +108,7 @@ export type {
   AppLogs,
   CompletedSetup,
   CreateInviteResult,
+  CreatePasswordResetResult,
   HttpClientOptions,
   JoinedMember,
   JoinViaInviteOptions,

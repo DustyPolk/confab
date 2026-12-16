@@ -105,3 +105,79 @@ export interface InviteInspectBody {
   workspaceName: string;
   expiresAt: string;
 }
+
+export type Role = "admin" | "member";
+export type MembershipStatus = "active" | "deactivated";
+export type PasswordResetStatus = "pending" | "used" | "revoked" | "expired";
+
+export interface AvatarBody {
+  initials: string;
+  color: string;
+}
+
+export interface MemberDirectoryEntryBody {
+  id: string;
+  handle: string;
+  displayName: string;
+  avatar: AvatarBody;
+}
+
+export interface MemberDirectoryBody {
+  members: MemberDirectoryEntryBody[];
+}
+
+export interface PasswordResetSummaryBody {
+  id: string;
+  userId: string;
+  status: PasswordResetStatus;
+  createdAt: string;
+  expiresAt: string;
+  usedAt: string | null;
+  revokedAt: string | null;
+}
+
+export interface MemberSummaryBody {
+  id: string;
+  email: string;
+  handle: string;
+  displayName: string;
+  avatar: AvatarBody;
+  role: Role;
+  status: MembershipStatus;
+  createdAt: string;
+  joinedAt: string;
+  updatedAt: string;
+  passwordReset: PasswordResetSummaryBody | null;
+}
+
+export interface AdminMemberListBody {
+  members: MemberSummaryBody[];
+}
+
+export interface UpdateMemberBody {
+  member: MemberSummaryBody;
+}
+
+export interface CreatePasswordResetBody {
+  reset: PasswordResetSummaryBody;
+  resetUrl: string;
+}
+
+export interface PasswordResetInspectBody {
+  valid: true;
+  email: string;
+  workspaceName: string;
+  expiresAt: string;
+}
+
+export interface PasswordResetAcceptBody {
+  passwordReset: boolean;
+}
+
+export interface WorkspaceBody {
+  workspace: SessionWorkspace;
+}
+
+export interface UpdateWorkspaceBody {
+  workspace: SessionWorkspace;
+}

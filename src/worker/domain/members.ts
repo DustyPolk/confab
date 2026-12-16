@@ -1,0 +1,325 @@
+/**
+ * Member administration and picker directory against the Workspace DO database.
+ *
+ * Users are never deleted and handle/email are immutable: deactivation only
+ * flips the Membership status, preserving the User, authored Messages, and
+ * attribution while immediately revoking sessions and pending reset links.
+ * The at-least-one-active-Admin invariant is enforced inside updateMember's
+ * transaction. Callers must run these inside a DO transaction.
+ */
+import { deriveAvatar } from "../../shared/avatar";
+import type {
+  MemberDirectoryEntry,
+  MemberSummary,
+  MembershipStatus,
+  PasswordResetSummary,
+  Role,
+} from "../../shared/api";
+import { derivePasswordResetStatus } from "../auth/password-reset";
+import { isActiveAdmin, revokeSessionsForUser } from "./auth";
+import { adminMemberRateLimitBucket, consumeRateLimit, resetRateLimitBucket } from "./rate-limit";
+
+type MemberSummaryRow = {
+  id: string;
+  email: string;
+  handle: string;
+  display_name: string;
+  user_created_at: string;
+  role: string;
+  status: string;
+  membership_created_at: string;
+  membership_updated_at: string;
+  reset_id: string | null;
+  reset_user_id: string | null;
+  reset_created_at: string | null;
+  reset_expires_at: string | null;
+  reset_used_at: string | null;
+  reset_revoked_at: string | null;
+};
+
+/**
+ * One row per User with their Membership and their latest password-reset link
+ * metadata (if any). Raw reset tokens and hashes are never selected.
+ */
+const MEMBER_SUMMARY_SELECT = `SELECT
+    u.id,
+    u.email,
+    u.handle,
+    u.display_name,
+    u.created_at AS user_created_at,
+    m.role,
+    m.status,
+    m.created_at AS membership_created_at,
+    m.updated_at AS membership_updated_at,
+    latest.id AS reset_id,
+    latest.user_id AS reset_user_id,
+    latest.created_at AS reset_created_at,
+    latest.expires_at AS reset_expires_at,
+    latest.used_at AS reset_used_at,
+    latest.revoked_at AS reset_revoked_at
+  FROM users u
+  JOIN memberships m ON m.user_id = u.id
+  LEFT JOIN password_resets latest ON latest.id = (
+    SELECT pr.id
+      FROM password_resets pr
+     WHERE pr.user_id = u.id
+     ORDER BY pr.created_at DESC, pr.rowid DESC
+     LIMIT 1
+  )`;
+
+function toPasswordResetSummary(
+  row: MemberSummaryRow,
+  nowMs: number,
+): PasswordResetSummary | null {
+  if (
+    row.reset_id === null ||
+    row.reset_user_id === null ||
+    row.reset_created_at === null ||
+    row.reset_expires_at === null
+  ) {
+    return null;
+  }
+  return {
+    id: row.reset_id,
+    userId: row.reset_user_id,
+    status: derivePasswordResetStatus(
+      {
+        expiresAt: row.reset_expires_at,
+        usedAt: row.reset_used_at,
+        revokedAt: row.reset_revoked_at,
+      },
+      nowMs,
+    ),
+    createdAt: row.reset_created_at,
+    expiresAt: row.reset_expires_at,
+    usedAt: row.reset_used_at,
+    revokedAt: row.reset_revoked_at,
+  };
+}
+
+function toMemberSummary(row: MemberSummaryRow, nowMs: number): MemberSummary {
+  const role: Role = row.role === "admin" ? "admin" : "member";
+  const status: MembershipStatus = row.status === "deactivated" ? "deactivated" : "active";
+  return {
+    id: row.id,
+    email: row.email,
+    handle: row.handle,
+    displayName: row.display_name,
+    avatar: deriveAvatar(row.handle, row.display_name),
+    role,
+    status,
+    createdAt: row.user_created_at,
+    joinedAt: row.membership_created_at,
+    updatedAt: row.membership_updated_at,
+    passwordReset: toPasswordResetSummary(row, nowMs),
+  };
+}
+
+/** Reads one Admin-facing Member summary, including latest reset metadata. */
+export function readMemberSummary(
+  sql: SqlStorage,
+  userId: string,
+  nowMs: number = Date.now(),
+): MemberSummary | null {
+  const row = sql
+    .exec<MemberSummaryRow>(`${MEMBER_SUMMARY_SELECT} WHERE u.id = ?`, userId)
+    .toArray()[0];
+  return row === undefined ? null : toMemberSummary(row, nowMs);
+}
+
+export interface ListAdminMembersInput {
+  actingUserId: string;
+}
+
+export type ListAdminMembersResult =
+  | { status: "ok"; members: MemberSummary[] }
+  | { status: "forbidden" };
+
+/**
+ * Lists every Member (active and deactivated) with email, role, status,
+ * timestamps, Avatar, and latest reset-link metadata, oldest Membership first.
+ * Admin-only; this is the only email-bearing member surface.
+ */
+export function listAdminMembers(
+  sql: SqlStorage,
+  input: ListAdminMembersInput,
+  nowMs: number = Date.now(),
+): ListAdminMembersResult {
+  if (!isActiveAdmin(sql, input.actingUserId)) {
+    return { status: "forbidden" };
+  }
+  const rows = sql
+    .exec<MemberSummaryRow>(`${MEMBER_SUMMARY_SELECT} ORDER BY m.created_at ASC, u.rowid ASC`)
+    .toArray();
+  return { status: "ok", members: rows.map((row) => toMemberSummary(row, nowMs)) };
+}
+
+/**
+ * Lists active Members for pickers: ID, Handle, display name, and derived
+ * Avatar only, sorted case-insensitively by display name then Handle. Emails
+ * are never selected, so they cannot leak through picker responses.
+ */
+export function listDirectoryMembers(sql: SqlStorage): MemberDirectoryEntry[] {
+  const rows = sql
+    .exec<{ id: string; handle: string; display_name: string }>(
+      `SELECT u.id, u.handle, u.display_name
+         FROM users u
+         JOIN memberships m ON m.user_id = u.id
+        WHERE m.status = 'active'
+        ORDER BY u.display_name COLLATE NOCASE ASC, u.handle ASC`,
+    )
+    .toArray();
+  return rows.map((row) => ({
+    id: row.id,
+    handle: row.handle,
+    displayName: row.display_name,
+    avatar: deriveAvatar(row.handle, row.display_name),
+  }));
+}
+
+export interface UpdateMemberInput {
+  actingUserId: string;
+  targetUserId: string;
+  /** New role, or null to leave the role unchanged. */
+  role: Role | null;
+  /** New status, or null to leave the status unchanged. */
+  status: MembershipStatus | null;
+  maxAttempts: number;
+  windowSeconds: number;
+}
+
+export type UpdateMemberResult =
+  | { status: "updated"; member: MemberSummary }
+  | { status: "forbidden" }
+  | { status: "not_found" }
+  | { status: "last_admin" }
+  | { status: "rate_limited"; retryAfterSeconds: number };
+
+/**
+ * Updates a Membership's role and/or status for an active Admin.
+ *
+ * - The last active Admin cannot be demoted or deactivated (`last_admin`); the
+ *   count is checked inside this transaction, so concurrent updates serialize.
+ * - Deactivation revokes every session for the User and every pending reset
+ *   link in the same transaction, while preserving the User, Membership row,
+ *   authored content, and `#general` membership.
+ * - Reactivation restores the active status and ensures `#general` membership.
+ * - Role changes take effect immediately because every request re-reads the
+ *   Membership and Admin transactions re-check `isActiveAdmin`.
+ * - A successful update clears the Admin's member-mutation throttle window;
+ *   failed attempts (not found, last-Admin guard) consume attempts, while
+ *   rejected origins and validation errors never reach this function.
+ */
+export function updateMember(
+  sql: SqlStorage,
+  input: UpdateMemberInput,
+  nowMs: number = Date.now(),
+): UpdateMemberResult {
+  if (!isActiveAdmin(sql, input.actingUserId)) {
+    return { status: "forbidden" };
+  }
+
+  const bucket = adminMemberRateLimitBucket(input.actingUserId);
+  const rate = consumeRateLimit(
+    sql,
+    {
+      bucket,
+      maxAttempts: input.maxAttempts,
+      windowSeconds: input.windowSeconds,
+    },
+    nowMs,
+  );
+  if (!rate.allowed) {
+    return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
+  }
+
+  const membership = sql
+    .exec<{ role: string; status: string }>(
+      "SELECT role, status FROM memberships WHERE user_id = ?",
+      input.targetUserId,
+    )
+    .toArray()[0];
+  if (membership === undefined) {
+    return { status: "not_found" };
+  }
+  const currentRole: Role = membership.role === "admin" ? "admin" : "member";
+  const currentStatus: MembershipStatus =
+    membership.status === "deactivated" ? "deactivated" : "active";
+  const newRole = input.role ?? currentRole;
+  const newStatus = input.status ?? currentStatus;
+
+  const removesActiveAdmin =
+    currentRole === "admin" &&
+    currentStatus === "active" &&
+    (newRole !== "admin" || newStatus !== "active");
+  if (removesActiveAdmin) {
+    const activeAdmins = sql
+      .exec<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM memberships WHERE role = 'admin' AND status = 'active'",
+      )
+      .one();
+    if (Number(activeAdmins.count) <= 1) {
+      return { status: "last_admin" };
+    }
+  }
+
+  const roleChanged = newRole !== currentRole;
+  const statusChanged = newStatus !== currentStatus;
+  if (roleChanged || statusChanged) {
+    const now = new Date(nowMs).toISOString();
+    if (roleChanged) {
+      sql.exec(
+        "UPDATE memberships SET role = ?, updated_at = ? WHERE user_id = ?",
+        newRole,
+        now,
+        input.targetUserId,
+      );
+    }
+    if (statusChanged) {
+      if (newStatus === "deactivated") {
+        sql.exec(
+          "UPDATE memberships SET status = 'deactivated', updated_at = ? WHERE user_id = ?",
+          now,
+          input.targetUserId,
+        );
+        revokeSessionsForUser(sql, input.targetUserId, { nowMs });
+        // Pending reset links are revoked together with the deactivation so a
+        // link cannot change the password while access is suspended.
+        sql.exec(
+          `UPDATE password_resets
+              SET revoked_at = ?, revoked_by = ?
+            WHERE user_id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?`,
+          now,
+          input.actingUserId,
+          input.targetUserId,
+          now,
+        );
+      } else {
+        sql.exec(
+          "UPDATE memberships SET status = 'active', updated_at = ? WHERE user_id = ?",
+          now,
+          input.targetUserId,
+        );
+        const general = sql
+          .exec<{ id: string }>("SELECT conversation_id AS id FROM channels WHERE is_general = 1")
+          .toArray()[0];
+        if (general !== undefined) {
+          sql.exec(
+            `INSERT OR IGNORE INTO channel_members (conversation_id, user_id, joined_at)
+             VALUES (?, ?, ?)`,
+            general.id,
+            input.targetUserId,
+            now,
+          );
+        }
+      }
+    }
+  }
+
+  resetRateLimitBucket(sql, bucket);
+  const member = readMemberSummary(sql, input.targetUserId, nowMs);
+  if (member === null) {
+    return { status: "not_found" };
+  }
+  return { status: "updated", member };
+}
