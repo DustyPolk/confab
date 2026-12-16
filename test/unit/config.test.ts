@@ -3,24 +3,37 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_ADMIN_INVITE_RATE_LIMIT_MAX,
   DEFAULT_ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS,
+  DEFAULT_ADMIN_MEMBER_RATE_LIMIT_MAX,
+  DEFAULT_ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS,
+  DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_MAX,
+  DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS,
   DEFAULT_INVITE_ACCEPT_RATE_LIMIT_MAX,
   DEFAULT_INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
   DEFAULT_INVITE_INSPECT_RATE_LIMIT_MAX,
   DEFAULT_INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
   DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_MAX,
   DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS,
+  DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX,
+  DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
+  DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX,
+  DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
   DEFAULT_SETUP_RATE_LIMIT_MAX,
   DEFAULT_SETUP_RATE_LIMIT_WINDOW_SECONDS,
   DEFAULT_SIGN_IN_RATE_LIMIT_MAX,
   DEFAULT_SIGN_IN_RATE_LIMIT_WINDOW_SECONDS,
   isOriginAllowed,
   resolveAdminInviteRateLimit,
+  resolveAdminMemberRateLimit,
+  resolveAdminWorkspaceRateLimit,
   resolveAppOrigin,
   resolveCookieSecure,
   resolveInviteAcceptRateLimit,
   resolveInviteInspectRateLimit,
   resolveInviteUrl,
   resolvePasswordChangeRateLimit,
+  resolvePasswordResetAcceptRateLimit,
+  resolvePasswordResetInspectRateLimit,
+  resolveResetUrl,
   resolveSetupRateLimit,
   resolveSetupUrl,
   resolveSignInRateLimit,
@@ -390,6 +403,176 @@ describe("resolveAdminInviteRateLimit", () => {
       ).toEqual({
         maxAttempts: DEFAULT_ADMIN_INVITE_RATE_LIMIT_MAX,
         windowSeconds: DEFAULT_ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS,
+      });
+    }
+  });
+});
+
+describe("resolveResetUrl", () => {
+  it("builds a /reset link with the raw token in the URL fragment from APP_URL", () => {
+    expect(resolveResetUrl({ APP_URL: "http://localhost:5173" }, "rst_abc")).toBe(
+      "http://localhost:5173/reset#rst_abc",
+    );
+    expect(resolveResetUrl({ APP_URL: "https://chat.example.test/" }, "rst_abc")).toBe(
+      "https://chat.example.test/reset#rst_abc",
+    );
+  });
+
+  it("keeps the token out of the path, query, and origin", () => {
+    const resetUrl = resolveResetUrl({ APP_URL: "https://chat.example.test" }, "rst_secret");
+    expect(resetUrl).not.toBeNull();
+    const parsed = new URL(resetUrl ?? "");
+    expect(parsed.origin).toBe("https://chat.example.test");
+    expect(parsed.pathname).toBe("/reset");
+    expect(parsed.search).toBe("");
+    expect(parsed.hash).toBe("#rst_secret");
+  });
+
+  it("returns null when APP_URL is unusable", () => {
+    expect(resolveResetUrl({}, "rst_abc")).toBeNull();
+    expect(resolveResetUrl({ APP_URL: "nonsense" }, "rst_abc")).toBeNull();
+    expect(resolveResetUrl({ APP_URL: "ftp://chat.example.test" }, "rst_abc")).toBeNull();
+  });
+});
+
+describe("resolvePasswordResetInspectRateLimit", () => {
+  it("uses documented deployment defaults", () => {
+    expect(resolvePasswordResetInspectRateLimit({})).toEqual({
+      maxAttempts: DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX,
+      windowSeconds: DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
+    });
+    expect(DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX).toBe(10);
+    expect(DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS).toBe(900);
+  });
+
+  it("reads positive integer overrides and ignores unrelated throttles", () => {
+    expect(
+      resolvePasswordResetInspectRateLimit({
+        PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX: "4",
+        PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS: "120",
+        INVITE_INSPECT_RATE_LIMIT_MAX: "99",
+        PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX: "99",
+      }),
+    ).toEqual({ maxAttempts: 4, windowSeconds: 120 });
+  });
+
+  it("falls back to defaults for invalid values", () => {
+    for (const value of ["", "0", "-5", "1.5", "abc", " "]) {
+      expect(resolvePasswordResetInspectRateLimit({ PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX: value })).toEqual({
+        maxAttempts: DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX,
+        windowSeconds: DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
+      });
+      expect(
+        resolvePasswordResetInspectRateLimit({ PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS: value }),
+      ).toEqual({
+        maxAttempts: DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX,
+        windowSeconds: DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
+      });
+    }
+  });
+});
+
+describe("resolvePasswordResetAcceptRateLimit", () => {
+  it("uses documented deployment defaults", () => {
+    expect(resolvePasswordResetAcceptRateLimit({})).toEqual({
+      maxAttempts: DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX,
+      windowSeconds: DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
+    });
+    expect(DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX).toBe(10);
+    expect(DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS).toBe(900);
+  });
+
+  it("reads positive integer overrides and ignores unrelated throttles", () => {
+    expect(
+      resolvePasswordResetAcceptRateLimit({
+        PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX: "3",
+        PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS: "60",
+        PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX: "99",
+        ADMIN_MEMBER_RATE_LIMIT_MAX: "99",
+      }),
+    ).toEqual({ maxAttempts: 3, windowSeconds: 60 });
+  });
+
+  it("falls back to defaults for invalid values", () => {
+    for (const value of ["", "0", "-5", "1.5", "abc", " "]) {
+      expect(resolvePasswordResetAcceptRateLimit({ PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX: value })).toEqual({
+        maxAttempts: DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX,
+        windowSeconds: DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
+      });
+      expect(
+        resolvePasswordResetAcceptRateLimit({ PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS: value }),
+      ).toEqual({
+        maxAttempts: DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX,
+        windowSeconds: DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
+      });
+    }
+  });
+});
+
+describe("resolveAdminMemberRateLimit", () => {
+  it("uses documented deployment defaults", () => {
+    expect(resolveAdminMemberRateLimit({})).toEqual({
+      maxAttempts: DEFAULT_ADMIN_MEMBER_RATE_LIMIT_MAX,
+      windowSeconds: DEFAULT_ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS,
+    });
+    expect(DEFAULT_ADMIN_MEMBER_RATE_LIMIT_MAX).toBe(10);
+    expect(DEFAULT_ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS).toBe(900);
+  });
+
+  it("reads positive integer overrides and ignores unrelated throttles", () => {
+    expect(
+      resolveAdminMemberRateLimit({
+        ADMIN_MEMBER_RATE_LIMIT_MAX: "5",
+        ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS: "300",
+        ADMIN_INVITE_RATE_LIMIT_MAX: "99",
+        ADMIN_WORKSPACE_RATE_LIMIT_MAX: "99",
+      }),
+    ).toEqual({ maxAttempts: 5, windowSeconds: 300 });
+  });
+
+  it("falls back to defaults for invalid values", () => {
+    for (const value of ["", "0", "-5", "1.5", "abc", " "]) {
+      expect(resolveAdminMemberRateLimit({ ADMIN_MEMBER_RATE_LIMIT_MAX: value })).toEqual({
+        maxAttempts: DEFAULT_ADMIN_MEMBER_RATE_LIMIT_MAX,
+        windowSeconds: DEFAULT_ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS,
+      });
+      expect(resolveAdminMemberRateLimit({ ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS: value })).toEqual({
+        maxAttempts: DEFAULT_ADMIN_MEMBER_RATE_LIMIT_MAX,
+        windowSeconds: DEFAULT_ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS,
+      });
+    }
+  });
+});
+
+describe("resolveAdminWorkspaceRateLimit", () => {
+  it("uses documented deployment defaults", () => {
+    expect(resolveAdminWorkspaceRateLimit({})).toEqual({
+      maxAttempts: DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_MAX,
+      windowSeconds: DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS,
+    });
+    expect(DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_MAX).toBe(10);
+    expect(DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS).toBe(900);
+  });
+
+  it("reads positive integer overrides and ignores unrelated throttles", () => {
+    expect(
+      resolveAdminWorkspaceRateLimit({
+        ADMIN_WORKSPACE_RATE_LIMIT_MAX: "2",
+        ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS: "30",
+        ADMIN_MEMBER_RATE_LIMIT_MAX: "99",
+      }),
+    ).toEqual({ maxAttempts: 2, windowSeconds: 30 });
+  });
+
+  it("falls back to defaults for invalid values", () => {
+    for (const value of ["", "0", "-5", "1.5", "abc", " "]) {
+      expect(resolveAdminWorkspaceRateLimit({ ADMIN_WORKSPACE_RATE_LIMIT_MAX: value })).toEqual({
+        maxAttempts: DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_MAX,
+        windowSeconds: DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS,
+      });
+      expect(resolveAdminWorkspaceRateLimit({ ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS: value })).toEqual({
+        maxAttempts: DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_MAX,
+        windowSeconds: DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS,
       });
     }
   });

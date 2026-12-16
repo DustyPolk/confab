@@ -2,6 +2,7 @@
  * Pure validation helpers shared by the Worker (server authority) and the web
  * client (inline feedback). Limits come from the product spec.
  */
+import type { MembershipStatus, Role } from "./api";
 
 export const WORKSPACE_NAME_MIN_LENGTH = 1;
 export const WORKSPACE_NAME_MAX_LENGTH = 80;
@@ -458,5 +459,188 @@ export function validateInviteAcceptInput(
     };
   }
 
+  return { ok: false, fields };
+}
+
+export interface WorkspaceUpdateFormValues {
+  name: string;
+}
+
+export type WorkspaceUpdateFieldErrors = Partial<Record<keyof WorkspaceUpdateFormValues, string>>;
+
+export type WorkspaceUpdateValidationResult =
+  | { ok: true; values: WorkspaceUpdateFormValues }
+  | { ok: false; fields: WorkspaceUpdateFieldErrors };
+
+/**
+ * Validates a Workspace rename request. Only the Workspace name is editable;
+ * it uses the same 1-80 character rule as first-run setup. Error messages
+ * never echo the submitted value.
+ */
+export function validateWorkspaceUpdateInput(
+  raw: Record<string, unknown> | WorkspaceUpdateFormValues,
+): WorkspaceUpdateValidationResult {
+  const record = raw as Record<string, unknown>;
+  const name = validateWorkspaceName(readStringField(record, "name"));
+  if (!name.ok) {
+    return { ok: false, fields: { name: name.message } };
+  }
+  return { ok: true, values: { name: name.value } };
+}
+
+export interface MemberUpdateFormValues {
+  role: Role | null;
+  status: MembershipStatus | null;
+}
+
+export type MemberUpdateField =
+  | "role"
+  | "status"
+  | "email"
+  | "handle"
+  | "displayName"
+  | "password"
+  | "update";
+
+export type MemberUpdateFieldErrors = Partial<Record<MemberUpdateField, string>>;
+
+export type MemberUpdateValidationResult =
+  | { ok: true; values: MemberUpdateFormValues }
+  | { ok: false; fields: MemberUpdateFieldErrors };
+
+/**
+ * Validates an Admin member-management update: role and/or status only.
+ * Attempts to change User identity fields (email, Handle, display name) or to
+ * set a password through this endpoint are rejected explicitly rather than
+ * silently ignored. Role values are `admin`/`member`; status values are
+ * `active`/`deactivated`.
+ */
+export function validateMemberUpdateInput(
+  raw: Record<string, unknown> | { role?: unknown; status?: unknown },
+): MemberUpdateValidationResult {
+  const record = raw as Record<string, unknown>;
+  const fields: MemberUpdateFieldErrors = {};
+
+  if (record.email !== undefined) {
+    fields.email = "Email cannot be changed after account creation.";
+  }
+  if (record.handle !== undefined) {
+    fields.handle = "Handle cannot be changed after account creation.";
+  }
+  if (record.displayName !== undefined) {
+    fields.displayName = "Display names are managed by the User.";
+  }
+  if (record.password !== undefined) {
+    fields.password = "Use a password-reset link to change a Member's password.";
+  }
+
+  let role: Role | null = null;
+  let status: MembershipStatus | null = null;
+  const hasRole = record.role !== undefined;
+  const hasStatus = record.status !== undefined;
+
+  if (hasRole) {
+    if (record.role === "admin" || record.role === "member") {
+      role = record.role;
+    } else {
+      fields.role = "Role must be admin or member.";
+    }
+  }
+  if (hasStatus) {
+    if (record.status === "active" || record.status === "deactivated") {
+      status = record.status;
+    } else {
+      fields.status = "Status must be active or deactivated.";
+    }
+  }
+  if (!hasRole && !hasStatus) {
+    fields.update = "Provide a role and/or status to update.";
+  }
+
+  if (Object.keys(fields).length > 0) {
+    return { ok: false, fields };
+  }
+  return { ok: true, values: { role, status } };
+}
+
+export interface ResetTokenFormValues {
+  token: string;
+}
+
+export type ResetTokenFieldErrors = Partial<Record<keyof ResetTokenFormValues, string>>;
+
+export type ResetTokenValidationResult =
+  | { ok: true; values: ResetTokenFormValues }
+  | { ok: false; fields: ResetTokenFieldErrors };
+
+/**
+ * Validates a raw password-reset token submitted in a POST body. Any non-empty
+ * token is accepted here and checked against stored hashes by the server, so
+ * malformed guesses get the same generic failure as unknown tokens.
+ */
+export function validateResetTokenInput(
+  raw: Record<string, unknown> | ResetTokenFormValues,
+): ResetTokenValidationResult {
+  const record = raw as Record<string, unknown>;
+  const token = readStringField(record, "token").trim();
+  if (token.length === 0) {
+    return { ok: false, fields: { token: "Reset token is required." } };
+  }
+  return { ok: true, values: { token } };
+}
+
+export interface PasswordResetAcceptFormValues {
+  token: string;
+  password: string;
+}
+
+export type PasswordResetAcceptField =
+  | keyof PasswordResetAcceptFormValues
+  | "email"
+  | "handle"
+  | "displayName";
+
+export type PasswordResetAcceptFieldErrors = Partial<Record<PasswordResetAcceptField, string>>;
+
+export type PasswordResetAcceptValidationResult =
+  | { ok: true; values: PasswordResetAcceptFormValues }
+  | { ok: false; fields: PasswordResetAcceptFieldErrors };
+
+/**
+ * Validates a password-reset acceptance form: the raw token and the new
+ * password (the same 12-256 character rule as account creation, never
+ * trimmed). Email, Handle, and display name are not changeable through a
+ * password reset and are rejected explicitly if supplied. Error messages never
+ * echo submitted secrets.
+ */
+export function validatePasswordResetAcceptInput(
+  raw: Record<string, unknown> | PasswordResetAcceptFormValues,
+): PasswordResetAcceptValidationResult {
+  const record = raw as Record<string, unknown>;
+  const fields: PasswordResetAcceptFieldErrors = {};
+
+  if (record.email !== undefined) {
+    fields.email = "Email cannot be changed with a password reset.";
+  }
+  if (record.handle !== undefined) {
+    fields.handle = "Handle cannot be changed with a password reset.";
+  }
+  if (record.displayName !== undefined) {
+    fields.displayName = "Display name cannot be changed with a password reset.";
+  }
+
+  const token = readStringField(record, "token").trim();
+  if (token.length === 0) {
+    fields.token = "Reset token is required.";
+  }
+
+  const password = validatePassword(readStringField(record, "password"));
+  if (!password.ok) {
+    fields.password = password.message;
+  }
+
+  if (token.length > 0 && password.ok && Object.keys(fields).length === 0) {
+    return { ok: true, values: { token, password: password.value } };
+  }
   return { ok: false, fields };
 }

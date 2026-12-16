@@ -14,12 +14,16 @@ import {
   validateHandle,
   validateInviteAcceptInput,
   validateInviteTokenInput,
+  validateMemberUpdateInput,
   validatePasswordChangeInput,
   validatePassword,
+  validatePasswordResetAcceptInput,
   validateProfileUpdateInput,
+  validateResetTokenInput,
   validateSignInInput,
   validateSetupInput,
   validateWorkspaceName,
+  validateWorkspaceUpdateInput,
 } from "../../src/shared/validation";
 
 function errorMessage(result: { ok: boolean; message?: string }): string {
@@ -537,5 +541,174 @@ describe("validateInviteAcceptInput", () => {
     expect(tooShort.ok).toBe(false);
     const tooLong = validateInviteAcceptInput({ ...valid, password: "p".repeat(PASSWORD_MAX_LENGTH + 1) });
     expect(tooLong.ok).toBe(false);
+  });
+});
+
+describe("validateWorkspaceUpdateInput", () => {
+  it("trims and returns a valid Workspace name", () => {
+    expect(validateWorkspaceUpdateInput({ name: "  Acme Engineering  " })).toEqual({
+      ok: true,
+      values: { name: "Acme Engineering" },
+    });
+    expect(validateWorkspaceUpdateInput({ name: "x".repeat(WORKSPACE_NAME_MAX_LENGTH) }).ok).toBe(true);
+  });
+
+  it("rejects missing, non-string, empty, overlong, and control-character names", () => {
+    for (const name of [undefined, null, 42, ["Acme"], "", "   ", "x".repeat(81), "Acme\nTeam"]) {
+      const result = validateWorkspaceUpdateInput({ name });
+      expect(result.ok, String(name)).toBe(false);
+      if (!result.ok) {
+        expect(Object.keys(result.fields)).toEqual(["name"]);
+        expect(result.fields.name).toBeTruthy();
+      }
+    }
+  });
+});
+
+describe("validateMemberUpdateInput", () => {
+  it("accepts a role and/or status update", () => {
+    expect(validateMemberUpdateInput({ role: "admin" })).toEqual({
+      ok: true,
+      values: { role: "admin", status: null },
+    });
+    expect(validateMemberUpdateInput({ status: "deactivated" })).toEqual({
+      ok: true,
+      values: { role: null, status: "deactivated" },
+    });
+    expect(validateMemberUpdateInput({ role: "member", status: "active" })).toEqual({
+      ok: true,
+      values: { role: "member", status: "active" },
+    });
+  });
+
+  it("rejects an empty update and invalid role or status values", () => {
+    const empty = validateMemberUpdateInput({});
+    expect(empty.ok).toBe(false);
+    if (!empty.ok) {
+      expect(Object.keys(empty.fields)).toEqual(["update"]);
+    }
+
+    for (const role of ["Admin", "owner", "", null, 1, ["admin"]]) {
+      const result = validateMemberUpdateInput({ role });
+      expect(result.ok, String(role)).toBe(false);
+      if (!result.ok) {
+        expect(Object.keys(result.fields)).toEqual(["role"]);
+        expect(result.fields.role).toMatch(/role/i);
+      }
+    }
+    for (const status of ["Active", "inactive", "deleted", "", null, 1]) {
+      const result = validateMemberUpdateInput({ status });
+      expect(result.ok, String(status)).toBe(false);
+      if (!result.ok) {
+        expect(Object.keys(result.fields)).toEqual(["status"]);
+        expect(result.fields.status).toMatch(/status/i);
+      }
+    }
+  });
+
+  it("rejects attempts to change identity or set a password from member management", () => {
+    const result = validateMemberUpdateInput({
+      role: "member",
+      email: "attacker@example.test",
+      handle: "attacker",
+      displayName: "Attacker",
+      password: "new-password-value",
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      return;
+    }
+    expect(Object.keys(result.fields).sort()).toEqual([
+      "displayName",
+      "email",
+      "handle",
+      "password",
+    ]);
+    const serialized = JSON.stringify(result.fields);
+    expect(serialized).not.toContain("attacker@example.test");
+    expect(serialized).not.toContain("new-password-value");
+  });
+});
+
+describe("validateResetTokenInput", () => {
+  it("trims a submitted reset token", () => {
+    expect(validateResetTokenInput({ token: "  rst_abc  " })).toEqual({
+      ok: true,
+      values: { token: "rst_abc" },
+    });
+  });
+
+  it("requires a non-empty string token", () => {
+    for (const token of ["", "   ", undefined, null, 42, ["rst_abc"]]) {
+      const result = validateResetTokenInput({ token });
+      expect(result.ok, String(token)).toBe(false);
+      if (!result.ok) {
+        expect(Object.keys(result.fields)).toEqual(["token"]);
+        expect(result.fields.token).toMatch(/required/i);
+      }
+    }
+  });
+});
+
+describe("validatePasswordResetAcceptInput", () => {
+  const valid = { token: "  rst_token  ", password: "  correct horse battery  " };
+
+  it("returns normalized values without trimming the password", () => {
+    expect(validatePasswordResetAcceptInput(valid)).toEqual({
+      ok: true,
+      values: { token: "rst_token", password: "  correct horse battery  " },
+    });
+  });
+
+  it("rejects identity overrides and invalid passwords without echoing values", () => {
+    const result = validatePasswordResetAcceptInput({
+      token: "rst_token",
+      password: "short-pw",
+      email: "attacker@example.test",
+      handle: "attacker",
+      displayName: "Attacker",
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      return;
+    }
+    expect(Object.keys(result.fields).sort()).toEqual([
+      "displayName",
+      "email",
+      "handle",
+      "password",
+    ]);
+    expect(result.fields.password).toMatch(/at least 12/);
+    const serialized = JSON.stringify(result.fields);
+    expect(serialized).not.toContain("attacker@example.test");
+    expect(serialized).not.toContain("short-pw");
+  });
+
+  it("requires token and password and enforces password boundaries", () => {
+    const missing = validatePasswordResetAcceptInput({});
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) {
+      expect(Object.keys(missing.fields).sort()).toEqual(["password", "token"]);
+      expect(missing.fields.token).toMatch(/required/i);
+    }
+    expect(
+      validatePasswordResetAcceptInput({ token: "rst_token", password: "p".repeat(PASSWORD_MIN_LENGTH) })
+        .ok,
+    ).toBe(true);
+    expect(
+      validatePasswordResetAcceptInput({
+        token: "rst_token",
+        password: "p".repeat(PASSWORD_MIN_LENGTH - 1),
+      }).ok,
+    ).toBe(false);
+    expect(
+      validatePasswordResetAcceptInput({
+        token: "rst_token",
+        password: "p".repeat(PASSWORD_MAX_LENGTH + 1),
+      }).ok,
+    ).toBe(false);
+    expect(
+      validatePasswordResetAcceptInput({ token: 42, password: null }).ok,
+    ).toBe(false);
   });
 });

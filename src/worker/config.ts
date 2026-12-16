@@ -3,6 +3,7 @@
  * read from the workerd env file, not test-only switches.
  */
 import { INVITE_PATH, inviteLinkFragment } from "../shared/invite-link";
+import { RESET_PATH, resetLinkFragment } from "../shared/reset-link";
 
 /** Maximum setup attempts allowed per rate-limit window (deployment default). */
 export const DEFAULT_SETUP_RATE_LIMIT_MAX = 10;
@@ -40,6 +41,30 @@ export const DEFAULT_ADMIN_INVITE_RATE_LIMIT_MAX = 10;
 /** Length of the Admin invite rate-limit window in seconds (deployment default). */
 export const DEFAULT_ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS = 900;
 
+/** Maximum password-reset inspection attempts allowed per rate-limit window (deployment default). */
+export const DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX = 10;
+
+/** Length of the password-reset inspection rate-limit window in seconds (deployment default). */
+export const DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS = 900;
+
+/** Maximum password-reset acceptance attempts allowed per rate-limit window (deployment default). */
+export const DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX = 10;
+
+/** Length of the password-reset acceptance rate-limit window in seconds (deployment default). */
+export const DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS = 900;
+
+/** Maximum Admin Member-management mutations allowed per Admin per window (deployment default). */
+export const DEFAULT_ADMIN_MEMBER_RATE_LIMIT_MAX = 10;
+
+/** Length of the Admin Member-management rate-limit window in seconds (deployment default). */
+export const DEFAULT_ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS = 900;
+
+/** Maximum Admin Workspace mutations allowed per Admin per window (deployment default). */
+export const DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_MAX = 10;
+
+/** Length of the Admin Workspace rate-limit window in seconds (deployment default). */
+export const DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS = 900;
+
 export interface RateLimitConfig {
   readonly maxAttempts: number;
   readonly windowSeconds: number;
@@ -68,6 +93,14 @@ export interface ConfigEnv {
   INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS?: string;
   ADMIN_INVITE_RATE_LIMIT_MAX?: string;
   ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX?: string;
+  PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS?: string;
+  PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX?: string;
+  PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS?: string;
+  ADMIN_MEMBER_RATE_LIMIT_MAX?: string;
+  ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS?: string;
+  ADMIN_WORKSPACE_RATE_LIMIT_MAX?: string;
+  ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS?: string;
 }
 
 /**
@@ -113,6 +146,16 @@ export function resolveSetupUrl(env: ConfigEnv): string | null {
 export function resolveInviteUrl(env: ConfigEnv, rawToken: string): string | null {
   const origin = resolveAppOrigin(env);
   return origin === null ? null : `${origin}${INVITE_PATH}${inviteLinkFragment(rawToken)}`;
+}
+
+/**
+ * Builds the one-time password-reset URL from APP_URL, or null when APP_URL is
+ * unusable. The raw reset token is placed in the URL fragment so it never
+ * appears in server access logs or request paths.
+ */
+export function resolveResetUrl(env: ConfigEnv, rawToken: string): string | null {
+  const origin = resolveAppOrigin(env);
+  return origin === null ? null : `${origin}${RESET_PATH}${resetLinkFragment(rawToken)}`;
 }
 
 /**
@@ -248,6 +291,62 @@ export function resolveAdminInviteRateLimit(env: ConfigEnv): RateLimitConfig {
     windowSeconds: positiveInteger(
       env.ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS,
       DEFAULT_ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS,
+    ),
+  };
+}
+
+/** Reads password-reset inspection throttling limits from deployment configuration. */
+export function resolvePasswordResetInspectRateLimit(env: ConfigEnv): RateLimitConfig {
+  return {
+    maxAttempts: positiveInteger(
+      env.PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX,
+      DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX,
+    ),
+    windowSeconds: positiveInteger(
+      env.PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
+      DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
+    ),
+  };
+}
+
+/** Reads password-reset acceptance throttling limits from deployment configuration. */
+export function resolvePasswordResetAcceptRateLimit(env: ConfigEnv): RateLimitConfig {
+  return {
+    maxAttempts: positiveInteger(
+      env.PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX,
+      DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX,
+    ),
+    windowSeconds: positiveInteger(
+      env.PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
+      DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
+    ),
+  };
+}
+
+/** Reads Admin Member-management throttling limits from deployment configuration. */
+export function resolveAdminMemberRateLimit(env: ConfigEnv): RateLimitConfig {
+  return {
+    maxAttempts: positiveInteger(
+      env.ADMIN_MEMBER_RATE_LIMIT_MAX,
+      DEFAULT_ADMIN_MEMBER_RATE_LIMIT_MAX,
+    ),
+    windowSeconds: positiveInteger(
+      env.ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS,
+      DEFAULT_ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS,
+    ),
+  };
+}
+
+/** Reads Admin Workspace throttling limits from deployment configuration. */
+export function resolveAdminWorkspaceRateLimit(env: ConfigEnv): RateLimitConfig {
+  return {
+    maxAttempts: positiveInteger(
+      env.ADMIN_WORKSPACE_RATE_LIMIT_MAX,
+      DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_MAX,
+    ),
+    windowSeconds: positiveInteger(
+      env.ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS,
+      DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS,
     ),
   };
 }
