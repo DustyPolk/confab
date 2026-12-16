@@ -10,7 +10,7 @@ import {
   type SetupInput,
   type StartAppOptions,
 } from "../harness";
-import type { ApiErrorBody, LoginBody, SessionBody, SetupStatusBody } from "./api-types";
+import type { ApiErrorBody, LoginBody, LogoutBody, SessionBody, SetupStatusBody } from "./api-types";
 
 async function withApp<T>(
   fn: (app: RunningApp) => Promise<T>,
@@ -544,6 +544,168 @@ describe("sign-in", () => {
           secure: true,
           maxAge: 2_592_000,
         });
+      },
+      { env },
+    );
+  });
+});
+
+describe("sign-out", () => {
+  it("revokes the current session, clears the cookie, and rejects protected requests afterward", async () => {
+    await withApp(async (app) => {
+      const setup = await completeFirstRunSetup(app, setupInput());
+      expect(setup.response.status).toBe(201);
+      const setupToken = setup.client.jar.get("team_chat_session") ?? "";
+
+      // A second independent sign-in represents the same User on another device.
+      const otherDevice = app.client();
+      const otherSignIn = await otherDevice.post("/api/auth/login", {
+        json: { email: setup.input.email, password: setup.input.password },
+      });
+      expect(otherSignIn.status).toBe(200);
+      const otherToken = otherDevice.jar.get("team_chat_session") ?? "";
+      expect(otherToken).not.toBe(setupToken);
+
+      const response = await setup.client.post("/api/auth/logout");
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toContain("application/json");
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(response.json<LogoutBody>()).toEqual({ loggedOut: true });
+
+      // The server clears the cookie with the same protective attributes.
+      expect(response.setCookies).toHaveLength(1);
+      const cleared = parseSetCookie(response.setCookies[0] ?? "");
+      expect(cleared).not.toBeNull();
+      expect(cleared).toMatchObject({
+        name: "team_chat_session",
+        value: "",
+        path: "/",
+        httpOnly: true,
+        sameSite: "lax",
+        secure: false,
+        maxAge: 0,
+      });
+      expect(setup.client.jar.has("team_chat_session")).toBe(false);
+
+      // The revoked session token no longer authenticates anything, even if a
+      // client keeps sending the old cookie value.
+      const replay = app.client({ defaultHeaders: { cookie: `team_chat_session=${setupToken}` } });
+      const meAfterLogout = await replay.get("/api/auth/me");
+      expect(meAfterLogout.status).toBe(401);
+      expect(meAfterLogout.json<ApiErrorBody>().error.code).toBe("unauthenticated");
+      expect(meAfterLogout.setCookies).toEqual([]);
+
+      // Other sessions for the same User are not revoked by signing out one device.
+      expect((await otherDevice.get("/api/auth/me")).status).toBe(200);
+
+      // Signing out again with the revoked cookie is unauthenticated.
+      const secondLogout = await replay.post("/api/auth/logout");
+      expect(secondLogout.status).toBe(401);
+      expect(secondLogout.json<ApiErrorBody>().error.code).toBe("unauthenticated");
+
+      // The raw token and password never appear in logs or responses.
+      const serialized = `${response.bodyText}\n${meAfterLogout.bodyText}\n${app.logs.combined.text}`;
+      expect(serialized).not.toContain(setupToken);
+      expect(serialized).not.toContain(setup.input.password);
+    });
+  });
+
+  it("requires an active session and same-origin Origin for sign-out", async () => {
+    await withApp(async (app) => {
+      const setup = await completeFirstRunSetup(app, setupInput());
+      expect(setup.response.status).toBe(201);
+      const validToken = setup.client.jar.get("team_chat_session") ?? "";
+
+      const anonymous = await app.client().post("/api/auth/logout");
+      expect(anonymous.status).toBe(401);
+      expect(anonymous.headers.get("access-control-allow-origin")).toBeNull();
+      expect(anonymous.setCookies).toEqual([]);
+      expect(anonymous.json<ApiErrorBody>().error.code).toBe("unauthenticated");
+
+      for (const [label, origin] of [
+        ["missing", null],
+        ["cross-origin", "http://evil.example"],
+        ["opaque", "null"],
+        ["wrong-port", `${app.baseUrl}:1`],
+      ] as const) {
+        const response = await setup.client.post("/api/auth/logout", { origin });
+        expect(response.status, label).toBe(403);
+        expect(response.json<ApiErrorBody>().error.code, label).toBe("origin_not_allowed");
+        expect(response.headers.get("access-control-allow-origin"), label).toBeNull();
+        expect(response.setCookies, label).toEqual([]);
+      }
+      expect(app.logs.combined.text).not.toContain("evil.example");
+
+      // Rejected origins and anonymous attempts did not revoke the session.
+      expect(setup.client.jar.get("team_chat_session")).toBe(validToken);
+      expect((await setup.client.get("/api/auth/me")).status).toBe(200);
+
+      const invalidCookie = app.client({
+        defaultHeaders: { cookie: "team_chat_session=sess_" + "A".repeat(43) },
+      });
+      const invalidLogout = await invalidCookie.post("/api/auth/logout");
+      expect(invalidLogout.status).toBe(401);
+      expect(invalidLogout.setCookies).toEqual([]);
+      expect((await setup.client.get("/api/auth/me")).status).toBe(200);
+
+      for (const method of ["GET", "PUT", "PATCH", "DELETE"] as const) {
+        const response = await setup.client.request(
+          method,
+          "/api/auth/logout",
+          method === "GET" ? {} : { json: {} },
+        );
+        expect(response.status, method).toBe(405);
+        expect(response.headers.get("allow"), method).toBe("POST");
+        expect(response.json<ApiErrorBody>().error.code, method).toBe("method_not_allowed");
+      }
+      expect((await setup.client.get("/api/auth/me")).status).toBe(200);
+    });
+  });
+
+  it("marks the cleared sign-out cookie Secure in production configuration", async () => {
+    const env = { ENVIRONMENT: "production", APP_URL: "https://chat.example.test" };
+    await withApp(
+      async (app) => {
+        const info = await waitForSetupInfo(app);
+        const email = "prod-logout@example.test";
+        const password = uniquePassword("prod-logout");
+        const setup = await app.client().post("/api/setup", {
+          json: {
+            setupToken: info.setupToken,
+            workspaceName: "Prod Logout Workspace",
+            email,
+            handle: "prod-logout",
+            displayName: "Prod Logout",
+            password,
+          },
+          origin: "https://chat.example.test",
+        });
+        expect(setup.status).toBe(201);
+
+        const client = app.client();
+        const signIn = await client.post("/api/auth/login", {
+          json: { email, password },
+          origin: "https://chat.example.test",
+        });
+        expect(signIn.status).toBe(200);
+        const token = client.jar.get("team_chat_session") ?? "";
+
+        const logout = await client.post("/api/auth/logout", {
+          origin: "https://chat.example.test",
+        });
+        expect(logout.status).toBe(200);
+        const clearedHeader = logout.setCookies[0] ?? "";
+        expect(clearedHeader).toContain("; Secure");
+        expect(parseSetCookie(clearedHeader)).toMatchObject({
+          name: "team_chat_session",
+          value: "",
+          maxAge: 0,
+          httpOnly: true,
+          sameSite: "lax",
+          secure: true,
+        });
+        const replay = app.client({ defaultHeaders: { cookie: `team_chat_session=${token}` } });
+        expect((await replay.get("/api/auth/me")).status).toBe(401);
       },
       { env },
     );

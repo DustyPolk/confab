@@ -54,6 +54,14 @@ export interface SessionBody {
 
 export type LoginBody = SessionBody;
 
+export interface LogoutBody {
+  loggedOut: boolean;
+}
+
+export interface PasswordChangeBody {
+  passwordChanged: boolean;
+}
+
 export interface SetupStatusBody {
   setupRequired: boolean;
 }

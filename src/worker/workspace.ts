@@ -5,6 +5,7 @@ import {
   authenticateSession as readAuthenticatedSession,
   beginSignIn as evaluateSignInAttempt,
   completeSignIn as completeSignInInTransaction,
+  revokeSessionById as revokeSessionRecord,
   type AuthenticatedSession,
   type BeginSignInInput,
   type BeginSignInResult,
@@ -197,6 +198,13 @@ export class Workspace extends DurableObject<Env> {
   async completeSignIn(input: CompleteSignInInput): Promise<CompleteSignInResult> {
     return this.ctx.storage.transactionSync(() =>
       completeSignInInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /** Revokes one server-side session record; used by sign-out. */
+  async revokeSession(input: { sessionId: string }): Promise<boolean> {
+    return this.ctx.storage.transactionSync(() =>
+      revokeSessionRecord(this.ctx.storage.sql, input.sessionId, Date.now()),
     );
   }
 

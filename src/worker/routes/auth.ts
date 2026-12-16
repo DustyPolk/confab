@@ -1,5 +1,4 @@
-import { resolveCookieSecure } from "../config";
-import { resolveSignInRateLimit } from "../config";
+import { resolveCookieSecure, resolveSignInRateLimit } from "../config";
 import type { Env } from "../env";
 import { WORKSPACE_INSTANCE_NAME } from "../env";
 import { errorResponse, jsonResponse, readJsonObject, validationErrorResponse } from "../http";
@@ -15,9 +14,11 @@ import {
 import { hashSessionToken, generateId } from "../security/tokens";
 import { performDummyPasswordVerification, verifyPassword } from "../security/password";
 import { validateSignInInput } from "../../shared/validation";
+import type { LogoutResponse } from "../../shared/api";
 
 const ALLOWED_AUTH_ME_METHODS = "GET";
 const ALLOWED_LOGIN_METHODS = "POST";
+const ALLOWED_LOGOUT_METHODS = "POST";
 
 function invalidCredentialsResponse(): Response {
   return errorResponse(401, "invalid_credentials", "Email or password is incorrect.");
@@ -126,6 +127,40 @@ export async function handleAuthMe(request: Request, env: Env, ctx: ExecutionCon
       "set-cookie": buildSessionCookie(authentication.auth.sessionToken, {
         secure: resolveCookieSecure(env),
       }),
+    },
+  });
+}
+
+/**
+ * POST /api/auth/logout — revokes the current session, clears the session
+ * cookie, and makes the presented token unusable afterward. Requires an active
+ * session and a same-origin Origin header; other sessions for the same User are
+ * unaffected.
+ */
+export async function handleAuthLogout(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  if (request.method !== "POST") {
+    return errorResponse(405, "method_not_allowed", "Method not allowed", {
+      allow: ALLOWED_LOGOUT_METHODS,
+    });
+  }
+
+  const originRejection = rejectDisallowedOrigin(request, env);
+  if (originRejection !== null) {
+    return originRejection;
+  }
+
+  const authentication = await authenticateRequest(request, ctx);
+  if (!authentication.ok) {
+    return authentication.response;
+  }
+
+  const workspace = ctx.exports.Workspace.getByName(WORKSPACE_INSTANCE_NAME);
+  await workspace.revokeSession({ sessionId: authentication.auth.sessionId });
+
+  const body: LogoutResponse = { loggedOut: true };
+  return jsonResponse(body, {
+    headers: {
+      "set-cookie": buildClearSessionCookie({ secure: resolveCookieSecure(env) }),
     },
   });
 }

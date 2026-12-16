@@ -332,3 +332,26 @@ export function completeSignIn(
 
   return { status: "created", identity };
 }
+
+/**
+ * Revokes one session by its server-side record id (used by logout). Returns
+ * whether an active session row was revoked.
+ */
+export function revokeSessionById(
+  sql: SqlStorage,
+  sessionId: string,
+  nowMs: number = Date.now(),
+): boolean {
+  const rows = sql
+    .exec<{ id: string }>("SELECT id FROM sessions WHERE id = ? AND revoked_at IS NULL", sessionId)
+    .toArray();
+  if (rows.length === 0) {
+    return false;
+  }
+  sql.exec(
+    "UPDATE sessions SET revoked_at = ? WHERE id = ?",
+    new Date(nowMs).toISOString(),
+    sessionId,
+  );
+  return true;
+}

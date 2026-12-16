@@ -63,6 +63,14 @@ export interface SetupStatusResponse {
   setupRequired: boolean;
 }
 
+export interface LogoutResponse {
+  loggedOut: true;
+}
+
+export interface PasswordChangeResponse {
+  passwordChanged: true;
+}
+
 export interface ApiErrorBody {
   error: {
     code: string;
