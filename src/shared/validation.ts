@@ -898,3 +898,49 @@ export function validateSendMessageInput(
     values: { body: body.value, clientMessageId: clientMessageId.value },
   };
 }
+
+const GROUP_DIRECT_MESSAGE_FIELDS = [
+  "recipientUserIds",
+  "participantIds",
+  "participantUserIds",
+  "participants",
+  "isGroup",
+  "group",
+  "groupDm",
+] as const;
+
+export type DirectMessageSendField =
+  | SendMessageField
+  | (typeof GROUP_DIRECT_MESSAGE_FIELDS)[number];
+
+export type DirectMessageSendFieldErrors = Partial<Record<DirectMessageSendField, string>>;
+
+export type DirectMessageSendValidationResult =
+  | { ok: true; values: SendMessageFormValues }
+  | { ok: false; fields: DirectMessageSendFieldErrors };
+
+/**
+ * Validates a 1:1 DM send: the same `body` and `clientMessageId` rules as a
+ * root Message (including explicit Reply/Attachment rejection), plus explicit
+ * rejection of group-DM request fields. The recipient is addressed by the
+ * route, never by the body; DMs are fixed to exactly two participants.
+ */
+export function validateSendDirectMessageInput(
+  raw: Record<string, unknown> | SendMessageFormValues,
+): DirectMessageSendValidationResult {
+  const record = raw as Record<string, unknown>;
+  const fields: DirectMessageSendFieldErrors = {};
+  for (const field of GROUP_DIRECT_MESSAGE_FIELDS) {
+    if (record[field] !== undefined) {
+      fields[field] = "Group direct messages are not available.";
+    }
+  }
+  const message = validateSendMessageInput(record);
+  if (!message.ok) {
+    Object.assign(fields, message.fields);
+  }
+  if (!message.ok || Object.keys(fields).length > 0) {
+    return { ok: false, fields };
+  }
+  return { ok: true, values: message.values };
+}
