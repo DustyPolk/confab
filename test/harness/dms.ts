@@ -1,5 +1,9 @@
 import type { HttpClient, HttpResponse } from "./http";
-import { uniqueClientMessageId, type MessageSummary } from "./messages";
+import {
+  assertMessageSummary,
+  uniqueClientMessageId,
+  type MessageSummary,
+} from "./messages";
 
 /** Email-free display data for the other participant in a 1:1 DM. */
 export interface DmCounterpartSummary {
@@ -104,28 +108,7 @@ function assertCanonicalMessage(
   response: HttpResponse,
   message: Partial<MessageSummary> | undefined,
 ): MessageSummary {
-  if (
-    message === undefined ||
-    typeof message.id !== "string" ||
-    typeof message.conversationId !== "string" ||
-    typeof message.sequence !== "number" ||
-    message.author === undefined ||
-    typeof message.author !== "object" ||
-    typeof message.author.id !== "string" ||
-    typeof message.author.handle !== "string" ||
-    typeof message.author.displayName !== "string" ||
-    typeof message.author.avatar?.initials !== "string" ||
-    typeof message.author.avatar?.color !== "string" ||
-    typeof message.body !== "string" ||
-    typeof message.clientMessageId !== "string" ||
-    typeof message.createdAt !== "string" ||
-    message.rootMessageId === undefined ||
-    message.editedAt === undefined ||
-    message.deletedAt === undefined
-  ) {
-    throw new Error(`DM send response is missing a canonical Message: ${response.bodyText}`);
-  }
-  return message as MessageSummary;
+  return assertMessageSummary(response, message);
 }
 
 /**

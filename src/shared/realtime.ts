@@ -9,7 +9,8 @@
  * not know, and every event is self-contained so no replay log is needed.
  * Reconnecting clients re-fetch authoritative state over HTTP.
  */
-import type { ConversationSummary, Message } from "./api";
+import type { ConversationSummary, Message, ThreadSummary } from "./api";
+import { isThreadSummary } from "./threads";
 
 /** Same-origin WebSocket endpoint served by the Worker and proxied in dev/production. */
 export const REALTIME_PATH = "/ws";
@@ -56,7 +57,10 @@ export interface RealtimeEventEnvelope<TType extends string, TPayload> {
  * `message.created` carries the canonical Message plus the ordering and
  * reconciliation fields at the top of the payload so clients need not reach
  * into the Message to route or deduplicate an event. `rootMessageId` is null
- * for root Messages and set for Replies (ticket 11).
+ * for root Messages and set for Replies. For a Reply, `rootThread` carries the
+ * root's Thread metadata after that Reply (authoritative and monotonic, so
+ * duplicate or out-of-order events cannot regress a root's reply count); for a
+ * root Message `rootThread` is null and the root's metadata is `message.thread`.
  */
 export interface MessageCreatedPayload {
   conversationId: string;
@@ -64,6 +68,7 @@ export interface MessageCreatedPayload {
   clientMessageId: string;
   rootMessageId: string | null;
   message: Message;
+  rootThread: ThreadSummary | null;
 }
 
 /**
@@ -89,7 +94,10 @@ export type RealtimeEvent = MessageCreatedEvent | ConversationUpdatedEvent | Ses
 export type RealtimeEventType = RealtimeEvent["type"];
 
 /** Builds the `message.created` envelope for one canonical Message. */
-export function buildMessageCreatedEvent(message: Message): MessageCreatedEvent {
+export function buildMessageCreatedEvent(
+  message: Message,
+  rootThread: ThreadSummary | null = null,
+): MessageCreatedEvent {
   return {
     type: "message.created",
     payload: {
@@ -98,6 +106,7 @@ export function buildMessageCreatedEvent(message: Message): MessageCreatedEvent 
       clientMessageId: message.clientMessageId,
       rootMessageId: message.rootMessageId,
       message,
+      rootThread,
     },
   };
 }
@@ -148,13 +157,19 @@ function isMessage(value: unknown): value is Message {
   if (!isRecord(author) || !isRecord(author.avatar)) {
     return false;
   }
+  const rootMessageId = value.rootMessageId;
+  if (rootMessageId !== null && typeof rootMessageId !== "string") {
+    return false;
+  }
+  const threadValid =
+    rootMessageId === null ? isThreadSummary(value.thread) : value.thread === null;
   return (
     typeof value.id === "string" &&
     typeof value.conversationId === "string" &&
     typeof value.sequence === "number" &&
     typeof value.body === "string" &&
     typeof value.clientMessageId === "string" &&
-    (value.rootMessageId === null || typeof value.rootMessageId === "string") &&
+    threadValid &&
     typeof value.createdAt === "string" &&
     (value.editedAt === null || typeof value.editedAt === "string") &&
     (value.deletedAt === null || typeof value.deletedAt === "string") &&
@@ -205,8 +220,15 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
       typeof payload.sequence !== "number" ||
       typeof payload.clientMessageId !== "string" ||
       (payload.rootMessageId !== null && typeof payload.rootMessageId !== "string") ||
+      (payload.rootThread !== null && !isThreadSummary(payload.rootThread)) ||
       !isMessage(payload.message)
     ) {
+      return null;
+    }
+    if (payload.rootMessageId === null && payload.rootThread !== null) {
+      return null;
+    }
+    if (payload.rootMessageId !== null && !isThreadSummary(payload.rootThread)) {
       return null;
     }
     if (

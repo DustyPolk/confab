@@ -25,7 +25,9 @@ import type {
   Role,
   SendMessageResponse,
   SendDirectMessageResponse,
+  SendReplyResponse,
   SetupStatusResponse,
+  ThreadResponse,
   UpdateMemberResponse,
   UpdateWorkspaceResponse,
   WorkspaceResponse,
@@ -320,6 +322,48 @@ export function sendMessage(
 ): Promise<SendMessageResponse> {
   return requestJson<SendMessageResponse>(
     `/api/conversations/${encodeURIComponent(conversationId)}/messages`,
+    {
+      method: "POST",
+      body: JSON.stringify({ body: input.body, clientMessageId: input.clientMessageId }),
+    },
+  );
+}
+
+/**
+ * GET /api/conversations/:conversationId/threads/:rootMessageId — the root
+ * Message with Thread metadata plus one newest-first page of its Replies. Pass
+ * `before` (the previous `nextCursor`) to load older Replies.
+ */
+export function fetchThread(
+  conversationId: string,
+  rootMessageId: string,
+  options: { before?: string | null; signal?: AbortSignal } = {},
+): Promise<ThreadResponse> {
+  const query = new URLSearchParams();
+  if (options.before !== undefined && options.before !== null) {
+    query.set("before", options.before);
+  }
+  const queryString = query.toString();
+  const suffix = queryString.length > 0 ? `?${queryString}` : "";
+  return requestJson<ThreadResponse>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/threads/${encodeURIComponent(rootMessageId)}${suffix}`,
+    { method: "GET", signal: options.signal },
+  );
+}
+
+/**
+ * POST /api/conversations/:conversationId/threads/:rootMessageId/replies —
+ * sends a Reply with the caller's idempotency key. Retries of the same send
+ * must reuse the same `clientMessageId`; the server returns the canonical Reply
+ * and the root's updated Thread metadata.
+ */
+export function sendReply(
+  conversationId: string,
+  rootMessageId: string,
+  input: { body: string; clientMessageId: string },
+): Promise<SendReplyResponse> {
+  return requestJson<SendReplyResponse>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/threads/${encodeURIComponent(rootMessageId)}/replies`,
     {
       method: "POST",
       body: JSON.stringify({ body: input.body, clientMessageId: input.clientMessageId }),

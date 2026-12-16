@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { ConversationSummary, Message } from "../../src/shared/api";
+import type { ConversationSummary, Message, ThreadSummary } from "../../src/shared/api";
 import {
   RECONNECT_BASE_DELAY_MS,
   RECONNECT_JITTER_RATIO,
@@ -25,6 +25,8 @@ import {
   userSocketTag,
 } from "../../src/worker/realtime/socket-tags";
 
+const EMPTY_THREAD: ThreadSummary = { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null };
+
 function sampleMessage(overrides: Partial<Message> = {}): Message {
   return {
     id: "msg_abc",
@@ -39,10 +41,36 @@ function sampleMessage(overrides: Partial<Message> = {}): Message {
     body: "Hello world",
     clientMessageId: "client-key-1",
     rootMessageId: null,
+    thread: EMPTY_THREAD,
     createdAt: "2026-12-16T12:00:00.000Z",
     editedAt: null,
     deletedAt: null,
     ...overrides,
+  };
+}
+
+const REPLY_AUTHOR = {
+  id: "usr_bob",
+  handle: "bob",
+  displayName: "Bob Reply",
+  avatar: { initials: "BR", color: "#0f766e" },
+};
+
+function sampleReply(overrides: Partial<Message> = {}): Message {
+  return sampleMessage({
+    id: "msg_reply",
+    rootMessageId: "msg_root",
+    thread: null,
+    sequence: 5,
+    ...overrides,
+  });
+}
+
+function sampleRootThread(): ThreadSummary {
+  return {
+    replyCount: 1,
+    lastReplyAt: "2026-12-16T12:00:05.000Z",
+    lastReplyAuthor: REPLY_AUTHOR,
   };
 }
 
@@ -94,6 +122,23 @@ describe("realtime event builders", () => {
         clientMessageId: "client-key-1",
         rootMessageId: null,
         message,
+        rootThread: null,
+      },
+    });
+  });
+
+  it("builds a Reply message.created with the root's updated Thread metadata", () => {
+    const reply = sampleReply();
+    const rootThread = sampleRootThread();
+    expect(buildMessageCreatedEvent(reply, rootThread)).toEqual({
+      type: "message.created",
+      payload: {
+        conversationId: "cnv_room",
+        sequence: 5,
+        clientMessageId: "client-key-1",
+        rootMessageId: "msg_root",
+        message: reply,
+        rootThread,
       },
     });
   });
@@ -125,20 +170,21 @@ describe("realtime event builders", () => {
 describe("parseRealtimeEvent", () => {
   it("round-trips every known event through JSON", () => {
     const messageEvent = buildMessageCreatedEvent(sampleMessage());
+    const replyEvent = buildMessageCreatedEvent(sampleReply(), sampleRootThread());
     const summaryEvent = buildConversationUpdatedEvent(sampleChannelSummary());
     const removedEvent = buildConversationRemovedEvent("cnv_chan");
     const revokedEvent = buildSessionRevokedEvent("session_revoked");
 
-    for (const event of [messageEvent, summaryEvent, removedEvent, revokedEvent]) {
+    for (const event of [messageEvent, replyEvent, summaryEvent, removedEvent, revokedEvent]) {
       expect(parseRealtimeEvent(JSON.parse(JSON.stringify(event)))).toEqual(event);
       expect(parseRealtimeEventJson(JSON.stringify(event))).toEqual(event);
     }
     expect(parseRealtimeEventJson(JSON.stringify(messageEvent))).toEqual(messageEvent);
   });
 
-  it("accepts a Reply message.created payload carrying its root id", () => {
-    const reply = sampleMessage({ id: "msg_reply", rootMessageId: "msg_root", sequence: 5 });
-    const event = buildMessageCreatedEvent(reply);
+  it("accepts a Reply message.created payload carrying its root id and updated Thread metadata", () => {
+    const reply = sampleReply();
+    const event = buildMessageCreatedEvent(reply, sampleRootThread());
     expect(parseRealtimeEvent(event)).toEqual(event);
   });
 
@@ -165,6 +211,66 @@ describe("parseRealtimeEvent", () => {
       parseRealtimeEvent({
         ...base,
         payload: { ...base.payload, message: { ...message, author: { ...message.author, avatar: null } } },
+      }),
+    ).toBeNull();
+
+    // Root Messages require Thread metadata and a null rootThread.
+    expect(
+      parseRealtimeEvent({
+        ...base,
+        payload: { ...base.payload, message: { ...message, thread: null } },
+      }),
+    ).toBeNull();
+    expect(
+      parseRealtimeEvent({
+        ...base,
+        payload: { ...base.payload, rootThread: sampleRootThread() },
+      }),
+    ).toBeNull();
+    expect(
+      parseRealtimeEvent({
+        ...base,
+        payload: {
+          ...base.payload,
+          message: {
+            ...message,
+            thread: { replyCount: 1, lastReplyAt: null, lastReplyAuthor: null },
+          },
+        },
+      }),
+    ).toBeNull();
+
+    // Replies require thread: null and a well-formed rootThread summary.
+    const reply = sampleReply();
+    const replyBase = buildMessageCreatedEvent(reply, sampleRootThread());
+    expect(
+      parseRealtimeEvent({
+        ...replyBase,
+        payload: { ...replyBase.payload, rootThread: null },
+      }),
+    ).toBeNull();
+    expect(
+      parseRealtimeEvent({
+        ...replyBase,
+        payload: { ...replyBase.payload, message: { ...reply, thread: EMPTY_THREAD } },
+      }),
+    ).toBeNull();
+    expect(
+      parseRealtimeEvent({
+        ...replyBase,
+        payload: {
+          ...replyBase.payload,
+          rootThread: { replyCount: 1, lastReplyAt: null, lastReplyAuthor: null },
+        },
+      }),
+    ).toBeNull();
+    expect(
+      parseRealtimeEvent({
+        ...replyBase,
+        payload: {
+          ...replyBase.payload,
+          message: { ...reply, sequence: 99 },
+        },
       }),
     ).toBeNull();
   });

@@ -7,13 +7,16 @@ import {
   connectWebSocket,
   createChannel,
   createPasswordReset,
+  fetchThread,
   joinViaInvite,
   pollUntil,
   postMessage,
+  postReply,
   realtimeEvents,
   realtimeEventsOfType,
   sendDirectMessage,
   sendMessage,
+  sendReply,
   startApp,
   uniqueClientMessageId,
   waitForRealtimeEvent,
@@ -544,6 +547,7 @@ describe("message.created fanout", () => {
               clientMessageId,
               rootMessageId: null,
               message: sent.message,
+              rootThread: null,
             },
           });
           expect(Object.keys(event).sort()).toEqual(["payload", "type"]);
@@ -552,6 +556,7 @@ describe("message.created fanout", () => {
             "conversationId",
             "message",
             "rootMessageId",
+            "rootThread",
             "sequence",
           ]);
         }
@@ -637,6 +642,7 @@ describe("message.created fanout", () => {
             clientMessageId: firstClientMessageId,
             rootMessageId: null,
             message: first.message,
+            rootThread: null,
           });
         }
 
@@ -838,6 +844,7 @@ describe("message.created fanout", () => {
               clientMessageId: real.message.clientMessageId,
               rootMessageId: null,
               message: real.message,
+              rootThread: null,
             },
           },
         ]);
@@ -849,6 +856,255 @@ describe("message.created fanout", () => {
         ]);
       } finally {
         await socket.close();
+      }
+    });
+  });
+
+  it("delivers Reply events with updated root Thread metadata to Conversation members only and never re-emits retries", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-reply-rt@example.test",
+        handle: "bob-reply-rt",
+        displayName: "Bob Reply RT",
+      });
+      const carol = await joinViaInvite(app, admin.client, {
+        email: "carol-reply-rt@example.test",
+        handle: "carol-reply-rt",
+        displayName: "Carol Reply RT",
+      });
+      const room = await createChannel(admin.client, { slug: "realtime-replies", visibility: "public" });
+      expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+
+      const adminSocket = await connectRealtime(app, admin.client);
+      const bobSocket = await connectRealtime(app, bob.client);
+      const carolSocket = await connectRealtime(app, carol.client);
+      const sockets = [adminSocket, bobSocket, carolSocket];
+      try {
+        const rootClientKey = uniqueClientMessageId();
+        const root = await sendMessage(admin.client, room.channel.id, {
+          body: "Root for live replies",
+          clientMessageId: rootClientKey,
+        });
+        for (const socket of [adminSocket, bobSocket]) {
+          const event = await waitForRealtimeEvent(
+            socket,
+            "message.created",
+            (candidate) => candidate.payload.message.id === root.message.id,
+          );
+          expect(event.payload.rootMessageId).toBeNull();
+          expect(event.payload.rootThread).toBeNull();
+          expect(event.payload.message.thread).toEqual({
+            replyCount: 0,
+            lastReplyAt: null,
+            lastReplyAuthor: null,
+          });
+        }
+
+        // Bob's Reply reaches every Conversation member socket with authoritative rootThread metadata.
+        const replyKey = uniqueClientMessageId();
+        const reply = await sendReply(bob.client, room.channel.id, root.message.id, {
+          body: "Live Reply from Bob",
+          clientMessageId: replyKey,
+        });
+        expect(reply.message.sequence).toBe(2);
+        const expectedReplyPayload = {
+          conversationId: room.channel.id,
+          sequence: 2,
+          clientMessageId: replyKey,
+          rootMessageId: root.message.id,
+          message: reply.message,
+          rootThread: reply.thread,
+        };
+        for (const socket of [adminSocket, bobSocket]) {
+          const event = await waitForRealtimeEvent(
+            socket,
+            "message.created",
+            (candidate) => candidate.payload.message.id === reply.message.id,
+          );
+          expect(event).toEqual({ type: "message.created", payload: expectedReplyPayload });
+          expect(Object.keys(event.payload).sort()).toEqual([
+            "clientMessageId",
+            "conversationId",
+            "message",
+            "rootMessageId",
+            "rootThread",
+            "sequence",
+          ]);
+          expect(event.payload.message.rootMessageId).toBe(root.message.id);
+          expect(event.payload.message.thread).toBeNull();
+          expect(event.payload.rootThread).toEqual({
+            replyCount: 1,
+            lastReplyAt: reply.message.createdAt,
+            lastReplyAuthor: reply.message.author,
+          });
+          expect(JSON.stringify(event)).not.toContain("@example.test");
+        }
+
+        // A second Reply advances the root metadata for every member socket.
+        const adminReply = await sendReply(admin.client, room.channel.id, root.message.id, {
+          body: "Live Reply from Admin",
+        });
+        expect(adminReply.message.sequence).toBe(3);
+        for (const socket of [adminSocket, bobSocket]) {
+          const event = await waitForRealtimeEvent(
+            socket,
+            "message.created",
+            (candidate) => candidate.payload.message.id === adminReply.message.id,
+          );
+          expect(event.payload.rootMessageId).toBe(root.message.id);
+          expect(event.payload.rootThread).toEqual({
+            replyCount: 2,
+            lastReplyAt: adminReply.message.createdAt,
+            lastReplyAuthor: adminReply.message.author,
+          });
+        }
+
+        // An idempotent retry returns the original Reply and emits no second event.
+        const retry = await postReply(bob.client, room.channel.id, root.message.id, {
+          body: "Live Reply from Bob",
+          clientMessageId: replyKey,
+        });
+        expect(retry.status).toBe(200);
+        expect(retry.json<{ message: MessageBody }>().message.id).toBe(reply.message.id);
+
+        // A rejected Reply-to-Reply attempt emits nothing.
+        const rejected = await postReply(admin.client, room.channel.id, reply.message.id, {
+          body: "SHOULD_NOT_EMIT",
+        });
+        expect(rejected.status).toBe(404);
+
+        // The Thread read reflects both Replies; main timeline still lists only the root.
+        const thread = await fetchThread(admin.client, room.channel.id, root.message.id);
+        expect(thread.replyCount).toBe(2);
+        expect(thread.root.thread?.replyCount).toBe(2);
+        expect(thread.replies.map((entry) => entry.id)).toEqual([
+          adminReply.message.id,
+          reply.message.id,
+        ]);
+        const timeline = await admin.client.get(`/api/conversations/${room.channel.id}/messages`);
+        expect(timeline.json<{ messages: MessageBody[] }>().messages.map((entry) => entry.id)).toEqual([
+          root.message.id,
+        ]);
+
+        // Fence in #general proves Carol's socket is live and never received the Channel's events.
+        const fence = await sendMessage(admin.client, admin.session.generalChannel.id, {
+          body: "Fence after replies",
+        });
+        const carolFence = await waitForRealtimeEvent(
+          carolSocket,
+          "message.created",
+          (event) => event.payload.message.id === fence.message.id,
+        );
+        expect(carolFence.payload.conversationId).toBe(admin.session.generalChannel.id);
+        const carolEvents = realtimeEventsOfType(carolSocket, "message.created");
+        expect(
+          carolEvents.filter((event) => event.payload.conversationId === room.channel.id),
+        ).toEqual([]);
+        expect(JSON.stringify(carolEvents)).not.toContain("Live Reply");
+
+        for (const socket of [adminSocket, bobSocket]) {
+          await waitForRealtimeEvent(
+            socket,
+            "message.created",
+            (event) => event.payload.message.id === fence.message.id,
+          );
+          const roomEvents = realtimeEventsOfType(socket, "message.created").filter(
+            (event) => event.payload.conversationId === room.channel.id,
+          );
+          expect(roomEvents.map((event) => event.payload.message.id)).toEqual([
+            root.message.id,
+            reply.message.id,
+            adminReply.message.id,
+          ]);
+        }
+      } finally {
+        await closeAll(sockets);
+      }
+    });
+  });
+
+  it("delivers DM Reply events only to the two participants, never to a non-participant Admin", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-dm-reply-rt@example.test",
+        handle: "bob-dm-reply-rt",
+        displayName: "Bob DM Reply RT",
+      });
+      const carol = await joinViaInvite(app, admin.client, {
+        email: "carol-dm-reply-rt@example.test",
+        handle: "carol-dm-reply-rt",
+        displayName: "Carol DM Reply RT",
+      });
+      const bobId = bob.response.json<SessionBody>().user.id;
+      const carolId = carol.response.json<SessionBody>().user.id;
+      expect(
+        (
+          await admin.client.patch(`/api/admin/members/${carolId}`, {
+            json: { role: "admin" },
+          })
+        ).status,
+      ).toBe(200);
+
+      const adminSocket = await connectRealtime(app, admin.client);
+      const bobSocket = await connectRealtime(app, bob.client);
+      const carolSocket = await connectRealtime(app, carol.client);
+      const sockets = [adminSocket, bobSocket, carolSocket];
+      try {
+        const root = await sendDirectMessage(admin.client, bobId, { body: "DM root for replies" });
+        for (const socket of [adminSocket, bobSocket]) {
+          const event = await waitForRealtimeEvent(
+            socket,
+            "message.created",
+            (candidate) => candidate.payload.message.id === root.message.id,
+          );
+          expect(event.payload.rootMessageId).toBeNull();
+          expect(event.payload.rootThread).toBeNull();
+        }
+
+        const reply = await sendReply(bob.client, root.conversation.id, root.message.id, {
+          body: "DM live reply",
+        });
+        expect(reply.message.sequence).toBe(2);
+        for (const socket of [adminSocket, bobSocket]) {
+          const event = await waitForRealtimeEvent(
+            socket,
+            "message.created",
+            (candidate) => candidate.payload.message.id === reply.message.id,
+          );
+          expect(event.payload).toEqual({
+            conversationId: root.conversation.id,
+            sequence: 2,
+            clientMessageId: reply.message.clientMessageId,
+            rootMessageId: root.message.id,
+            message: reply.message,
+            rootThread: reply.thread,
+          });
+        }
+        expect((await fetchThread(bob.client, root.conversation.id, root.message.id)).replyCount).toBe(1);
+
+        // Fence in #general: the Admin non-participant receives nothing from the DM.
+        const fence = await sendMessage(admin.client, admin.session.generalChannel.id, {
+          body: "Fence after DM reply",
+        });
+        const carolFence = await waitForRealtimeEvent(
+          carolSocket,
+          "message.created",
+          (event) => event.payload.message.id === fence.message.id,
+        );
+        expect(carolFence.payload.conversationId).toBe(admin.session.generalChannel.id);
+        const carolEvents = realtimeEventsOfType(carolSocket, "message.created");
+        expect(
+          carolEvents.filter((event) => event.payload.conversationId === root.conversation.id),
+        ).toEqual([]);
+        expect(JSON.stringify(carolEvents)).not.toContain("DM live reply");
+        expect(
+          (await carol.client.get(`/api/conversations/${root.conversation.id}/threads/${root.message.id}`))
+            .status,
+        ).toBe(404);
+      } finally {
+        await closeAll(sockets);
       }
     });
   });

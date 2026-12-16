@@ -20,7 +20,8 @@ export function channelPath(slug: string): string {
 
 /**
  * Parses a one-Channel pathname into its slug. Returns null for the directory
- * path, nested paths (such as future Thread routes), and malformed slugs.
+ * path, nested paths (Threads are an inline panel, not an SPA route), and
+ * malformed slugs.
  */
 export function parseChannelPath(pathname: string): string | null {
   const match = CHANNEL_PATH_PATTERN.exec(pathname);

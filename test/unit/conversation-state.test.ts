@@ -166,11 +166,19 @@ describe("applyConversationUpdated", () => {
 });
 
 describe("applyMessageActivity", () => {
+  const author = {
+    id: "usr_ada",
+    handle: "ada",
+    displayName: "Ada",
+    avatar: { initials: "AD", color: "#0369a1" },
+  };
+
   function messagePayload(
     conversationId: string,
     createdAt: string,
     overrides: Partial<MessageCreatedPayload> = {},
   ): MessageCreatedPayload {
+    const rootMessageId = overrides.rootMessageId ?? null;
     return {
       conversationId,
       sequence: 1,
@@ -180,19 +188,22 @@ describe("applyMessageActivity", () => {
         id: "msg_1",
         conversationId,
         sequence: 1,
-        author: {
-          id: "usr_ada",
-          handle: "ada",
-          displayName: "Ada",
-          avatar: { initials: "AD", color: "#0369a1" },
-        },
+        author,
         body: "Hello",
         clientMessageId: "client-key",
-        rootMessageId: null,
+        rootMessageId,
+        thread:
+          rootMessageId === null
+            ? { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null }
+            : null,
         createdAt,
         editedAt: null,
         deletedAt: null,
       },
+      rootThread:
+        rootMessageId === null
+          ? null
+          : { replyCount: 1, lastReplyAt: createdAt, lastReplyAuthor: author },
       ...overrides,
     };
   }
@@ -256,6 +267,13 @@ describe("applyMessageActivity", () => {
 });
 
 describe("applySidebarEvent and replaySidebarEvents", () => {
+  const author = {
+    id: "usr_ada",
+    handle: "ada",
+    displayName: "Ada",
+    avatar: { initials: "AD", color: "#0369a1" },
+  };
+
   function messageEvent(
     conversationId: string,
     createdAt: string,
@@ -272,19 +290,22 @@ describe("applySidebarEvent and replaySidebarEvents", () => {
           id: "msg_3",
           conversationId,
           sequence: 3,
-          author: {
-            id: "usr_ada",
-            handle: "ada",
-            displayName: "Ada",
-            avatar: { initials: "AD", color: "#0369a1" },
-          },
+          author,
           body: "Hello",
           clientMessageId: "client-key",
           rootMessageId,
+          thread:
+            rootMessageId === null
+              ? { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null }
+              : null,
           createdAt,
           editedAt: null,
           deletedAt: null,
         },
+        rootThread:
+          rootMessageId === null
+            ? null
+            : { replyCount: 1, lastReplyAt: createdAt, lastReplyAuthor: author },
       },
     };
   }

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import type { Message } from "../../src/shared/api";
+import type { Message, MessageAuthor, ThreadSummary } from "../../src/shared/api";
 import {
+  applyRootThreadUpdate,
   isNewerSequenceGap,
   mergeFetchedNewestPage,
   newestSentSequence,
@@ -9,11 +10,36 @@ import {
   patchLocal,
   reconcileMessage,
   sentEntry,
+  trackObservedSequence,
   type LocalEntry,
   type TimelineEntry,
 } from "../../src/web/timeline-state";
 
 const CURRENT_USER_ID = "usr_me";
+
+const ME: MessageAuthor = {
+  id: CURRENT_USER_ID,
+  handle: "me",
+  displayName: "Me",
+  avatar: { initials: "ME", color: "#0369a1" },
+};
+
+const OTHER: MessageAuthor = {
+  id: "usr_other",
+  handle: "other",
+  displayName: "Other",
+  avatar: { initials: "OT", color: "#0369a1" },
+};
+
+const EMPTY_THREAD: ThreadSummary = { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null };
+
+function threadSummary(
+  replyCount: number,
+  lastReplyAt: string | null = null,
+  lastReplyAuthor: MessageAuthor | null = null,
+): ThreadSummary {
+  return { replyCount, lastReplyAt, lastReplyAuthor };
+}
 
 function message(
   id: string,
@@ -24,15 +50,11 @@ function message(
     id,
     conversationId: "cnv_room",
     sequence,
-    author: {
-      id: CURRENT_USER_ID,
-      handle: "me",
-      displayName: "Me",
-      avatar: { initials: "ME", color: "#0369a1" },
-    },
+    author: ME,
     body: `Message ${sequence}`,
     clientMessageId: `client-${id}`,
     rootMessageId: null,
+    thread: EMPTY_THREAD,
     createdAt: `2026-12-16T12:00:${String(sequence).padStart(2, "0")}.000Z`,
     editedAt: null,
     deletedAt: null,
@@ -40,17 +62,21 @@ function message(
   };
 }
 
+function reply(
+  id: string,
+  sequence: number,
+  rootMessageId: string,
+  overrides: Partial<Message> = {},
+): Message {
+  return message(id, sequence, { rootMessageId, thread: null, ...overrides });
+}
+
 function local(clientMessageId: string, overrides: Partial<LocalEntry> = {}): LocalEntry {
   return {
     kind: "local",
     clientMessageId,
     body: "Local pending",
-    author: {
-      id: CURRENT_USER_ID,
-      handle: "me",
-      displayName: "Me",
-      avatar: { initials: "ME", color: "#0369a1" },
-    },
+    author: ME,
     createdAt: "2026-12-16T12:01:00.000Z",
     state: "pending",
     error: null,
@@ -114,12 +140,6 @@ describe("reconcileMessage", () => {
     const canonical = message("msg_1", 1, {
       clientMessageId: "key-sent",
       body: "Hello",
-      author: {
-        id: CURRENT_USER_ID,
-        handle: "me",
-        displayName: "Me",
-        avatar: { initials: "ME", color: "#0369a1" },
-      },
     });
 
     const reconciled = reconcileMessage(entries, canonical, CURRENT_USER_ID);
@@ -136,6 +156,17 @@ describe("reconcileMessage", () => {
     expect(sentIds(fromResponse)).toEqual(["msg_1"]);
   });
 
+  it("reconciles optimistic Replies to their canonical Reply without duplicating them", () => {
+    const optimistic = local("reply-key", { body: "Optimistic reply" });
+    const canonical = reply("msg_reply", 7, "msg_root", {
+      clientMessageId: "reply-key",
+      body: "Optimistic reply",
+    });
+    expect(reconcileMessage([optimistic], canonical, CURRENT_USER_ID)).toEqual([
+      sentEntry(canonical),
+    ]);
+  });
+
   it("updates an existing sent Message in place without duplicating it", () => {
     const original = message("msg_1", 1, { body: "First canonical" });
     const updated = message("msg_1", 1, { body: "Updated canonical" });
@@ -143,15 +174,30 @@ describe("reconcileMessage", () => {
     expect(reconciled).toEqual([sentEntry(updated)]);
   });
 
+  it("merges root Thread metadata monotonically so a stale fetch never regresses live counts", () => {
+    const ada: MessageAuthor = { ...ME, id: "usr_ada", handle: "ada", displayName: "Ada" };
+    const bob: MessageAuthor = { ...OTHER, id: "usr_bob", handle: "bob", displayName: "Bob" };
+    const live = message("msg_root", 1, {
+      thread: threadSummary(2, "2026-12-16T12:00:02.000Z", bob),
+    });
+    const staleFetch = message("msg_root", 1, {
+      thread: threadSummary(1, "2026-12-16T12:00:01.000Z", ada),
+    });
+    const staleMerged = reconcileMessage([sentEntry(live)], staleFetch, CURRENT_USER_ID);
+    expect(staleMerged).toEqual([sentEntry(live)]);
+
+    const newerFetch = message("msg_root", 1, {
+      thread: threadSummary(3, "2026-12-16T12:00:03.000Z", ada),
+    });
+    expect(reconcileMessage([sentEntry(live)], newerFetch, CURRENT_USER_ID)).toEqual([
+      sentEntry(newerFetch),
+    ]);
+  });
+
   it("does not remove another author's local entry that shares a clientMessageId", () => {
     const otherAuthorMessage = message("msg_2", 2, {
       clientMessageId: "key-mine",
-      author: {
-        id: "usr_other",
-        handle: "other",
-        displayName: "Other",
-        avatar: { initials: "OT", color: "#0369a1" },
-      },
+      author: OTHER,
     });
     const entries: TimelineEntry[] = [local("key-mine", { state: "failed", error: "Keep me" })];
 
@@ -166,14 +212,7 @@ describe("reconcileMessage", () => {
       sentEntry(message("msg_3", 3)),
       local("key-pending"),
     ];
-    const incoming = message("msg_2", 2, {
-      author: {
-        id: "usr_other",
-        handle: "other",
-        displayName: "Other",
-        avatar: { initials: "OT", color: "#0369a1" },
-      },
-    });
+    const incoming = message("msg_2", 2, { author: OTHER });
 
     const reconciled = reconcileMessage(entries, incoming, CURRENT_USER_ID);
     expect(sentIds(reconciled)).toEqual(["msg_1", "msg_2", "msg_3"]);
@@ -181,63 +220,128 @@ describe("reconcileMessage", () => {
   });
 });
 
-describe("newestSentSequence and isNewerSequenceGap", () => {
-  it("tracks the newest sent sequence and ignores local entries", () => {
+describe("applyRootThreadUpdate", () => {
+  it("updates the matching loaded root monotonically and reports whether it was found", () => {
+    const root = message("msg_root", 1, { thread: threadSummary(1, "2026-12-16T12:00:01.000Z", ME) });
+    const otherRoot = message("msg_other_root", 5);
+    const entries: TimelineEntry[] = [sentEntry(root), sentEntry(otherRoot), local("pending")];
+    const summary = threadSummary(2, "2026-12-16T12:00:02.000Z", OTHER);
+
+    const updated = applyRootThreadUpdate(entries, "msg_root", summary);
+    expect(updated.matched).toBe(true);
+    expect(updated.entries[0]).toEqual(sentEntry({ ...root, thread: summary }));
+    expect(updated.entries[1]).toEqual(sentEntry(otherRoot));
+    expect(localKeys(updated.entries)).toEqual(["pending"]);
+
+    // Stale or duplicate metadata never reduces the live count.
+    const stale = applyRootThreadUpdate(updated.entries, "msg_root", threadSummary(1));
+    expect(stale.matched).toBe(true);
+    expect(stale.entries).toEqual(updated.entries);
+
+    // An unrelated ID (including a Reply) matches nothing.
+    const missing = applyRootThreadUpdate(entries, "msg_missing", summary);
+    expect(missing.matched).toBe(false);
+    expect(missing.entries).toEqual(entries);
+    const replyEntries: TimelineEntry[] = [sentEntry(reply("msg_reply", 2, "msg_root"))];
+    expect(applyRootThreadUpdate(replyEntries, "msg_reply", summary).matched).toBe(false);
+  });
+});
+
+describe("observed sequence frontier and gap detection", () => {
+  it("tracks the highest observed Conversation sequence monotonically", () => {
     expect(newestSentSequence([])).toBeNull();
     expect(newestSentSequence([local("key")])).toBeNull();
     expect(
       newestSentSequence([sentEntry(message("msg_1", 1)), sentEntry(message("msg_4", 4)), local("key")]),
     ).toBe(4);
+    expect(trackObservedSequence(null, 5)).toBe(5);
+    expect(trackObservedSequence(5, 3)).toBe(5);
+    expect(trackObservedSequence(5, 8)).toBe(8);
+    expect(trackObservedSequence(null, 0)).toBe(0);
+    expect(trackObservedSequence(0, 1)).toBe(1);
   });
 
-  it("detects a gap only when a root Message skips beyond the next sequence", () => {
-    const entries: TimelineEntry[] = [sentEntry(message("msg_1", 1)), sentEntry(message("msg_2", 2))];
-    expect(isNewerSequenceGap([], 5)).toBe(false);
-    expect(isNewerSequenceGap([local("key")], 5)).toBe(false);
-    expect(isNewerSequenceGap(entries, 2)).toBe(false);
-    expect(isNewerSequenceGap(entries, 3)).toBe(false);
-    expect(isNewerSequenceGap(entries, 4)).toBe(true);
-    expect(isNewerSequenceGap(entries, 10)).toBe(true);
+  it("detects a gap only against the Conversation sequence frontier, which includes Replies", () => {
+    // Without any loaded sequence there is nothing to compare against.
+    expect(isNewerSequenceGap(null, 5)).toBe(false);
+    expect(isNewerSequenceGap(5, 5)).toBe(false);
+    expect(isNewerSequenceGap(5, 6)).toBe(false);
+    expect(isNewerSequenceGap(5, 7)).toBe(true);
+    expect(isNewerSequenceGap(5, 10)).toBe(true);
+
+    // Roots at sequences 1 and 5 with Replies at 2-4: the frontier is 5, and the next
+    // Reply (6) or root after Replies 6-7 (8) is never a false gap.
+    let frontier: number | null = 5;
+    expect(isNewerSequenceGap(frontier, 6)).toBe(false);
+    frontier = trackObservedSequence(frontier, 6);
+    frontier = trackObservedSequence(frontier, 7);
+    expect(isNewerSequenceGap(frontier, 8)).toBe(false);
+
+    // A trailing Reply the client did not observe is caught as a gap from the frontier from
+    // the newest-page snapshot: latestSequence 7 means sequences 6-7 already exist.
+    expect(isNewerSequenceGap(7, 8)).toBe(false);
+    expect(isNewerSequenceGap(7, 9)).toBe(true);
+
+    // If a Reply event was missed while connected, the next root reveals the gap and triggers a refetch.
+    expect(isNewerSequenceGap(5, 8)).toBe(true);
   });
 });
 
 describe("mergeFetchedNewestPage", () => {
-  it("builds the initial timeline from the first page, newest-first input becoming sequence-ordered display", () => {
+  it("builds the initial timeline from the first page with non-contiguous root sequences", () => {
     const page = {
-      messages: [message("msg_3", 3), message("msg_2", 2), message("msg_1", 1)],
+      messages: [message("msg_9", 9), message("msg_5", 5), message("msg_2", 2)],
       nextCursor: null,
     };
 
     const merged = mergeFetchedNewestPage([], null, page, CURRENT_USER_ID);
-    expect(sequences(merged.entries)).toEqual([1, 2, 3]);
+    expect(sequences(merged.entries)).toEqual([2, 5, 9]);
     expect(merged.nextCursor).toBeNull();
     expect(merged.replaced).toBe(false);
+    expect(merged.needsRefetch).toBe(false);
   });
 
-  it("merges a contiguous newest page into loaded history and preserves the older cursor", () => {
+  it("merges a newest page that overlaps loaded history and preserves the existing older cursor", () => {
     const existing: TimelineEntry[] = [
-      sentEntry(message("msg_8", 8)),
-      sentEntry(message("msg_9", 9)),
       sentEntry(message("msg_10", 10)),
+      sentEntry(message("msg_15", 15)),
     ];
+    // Root sequences skip 11-14 because Replies consume those Conversation sequences.
     const page = {
-      messages: [message("msg_12", 12), message("msg_11", 11)],
-      nextCursor: "11",
+      messages: [message("msg_20", 20), message("msg_17", 17), message("msg_15", 15)],
+      nextCursor: "15",
     };
 
-    const merged = mergeFetchedNewestPage(existing, "8", page, CURRENT_USER_ID);
-    expect(sequences(merged.entries)).toEqual([8, 9, 10, 11, 12]);
-    expect(merged.nextCursor).toBe("8");
+    const merged = mergeFetchedNewestPage(existing, "10", page, CURRENT_USER_ID);
+    expect(sequences(merged.entries)).toEqual([10, 15, 17, 20]);
+    expect(merged.nextCursor).toBe("10");
     expect(merged.replaced).toBe(false);
+    expect(merged.needsRefetch).toBe(false);
+
+    // When the loaded window already reaches older than the fetched page, its cursor stays authoritative.
+    const fullyLoaded: TimelineEntry[] = Array.from({ length: 30 }, (_value, index) =>
+      sentEntry(message(`msg_${index + 1}`, index + 1)),
+    );
+    const newestPage = {
+      messages: Array.from({ length: 10 }, (_value, index) =>
+        message(`msg_${30 - index}`, 30 - index),
+      ),
+      nextCursor: "21",
+    };
+    const mergedLoaded = mergeFetchedNewestPage(fullyLoaded, null, newestPage, CURRENT_USER_ID);
+    expect(sequences(mergedLoaded.entries)).toHaveLength(30);
+    expect(mergedLoaded.nextCursor).toBeNull();
+    expect(mergedLoaded.replaced).toBe(false);
   });
 
-  it("replaces the loaded window when a reconnect leaves a gap larger than the fetched page", () => {
+  it("replaces the loaded window when a partial fetched page starts beyond it with a possible gap", () => {
     const existing: TimelineEntry[] = [
       sentEntry(message("msg_1", 1)),
       sentEntry(message("msg_2", 2)),
       local("key-pending"),
       local("key-failed", { state: "failed", error: "Retry" }),
     ];
+    // Fetched root sequences 21, 29, 30: roots or Replies may sit between 2 and 21.
     const page = {
       messages: [message("msg_30", 30), message("msg_29", 29), message("msg_21", 21)],
       nextCursor: "21",
@@ -248,6 +352,18 @@ describe("mergeFetchedNewestPage", () => {
     expect(localKeys(merged.entries)).toEqual(["key-pending", "key-failed"]);
     expect(merged.nextCursor).toBe("21");
     expect(merged.replaced).toBe(true);
+    expect(merged.needsRefetch).toBe(false);
+
+    // A complete page (nextCursor null) contains every item, so a sequence jump alone never drops loaded history.
+    const complete = mergeFetchedNewestPage(
+      [sentEntry(message("msg_1", 1))],
+      null,
+      { messages: [message("msg_30", 30), message("msg_21", 21), message("msg_1", 1)], nextCursor: null },
+      CURRENT_USER_ID,
+    );
+    expect(sequences(complete.entries)).toEqual([1, 21, 30]);
+    expect(complete.nextCursor).toBeNull();
+    expect(complete.replaced).toBe(false);
   });
 
   it("reconciles a failed send whose response was lost when the re-fetched page contains it", () => {
@@ -275,65 +391,109 @@ describe("mergeFetchedNewestPage", () => {
     expect(sequences(merged.entries)).toEqual([4]);
     expect(merged.nextCursor).toBe("4");
     expect(merged.replaced).toBe(false);
+    expect(merged.needsRefetch).toBe(false);
   });
 
-  it("merges a fetched page that arrived before a live event while keeping the page's older cursor", () => {
-    // Initial load race: a live Message (51) arrived before the first page (50..1)
-    // resolved. The union is complete and the page's cursor is authoritative.
+  it("merges a fetched page that arrived before a newer live Message", () => {
+    // Initial load race: a live root (51) arrived before the first page resolved.
     const existing: TimelineEntry[] = [sentEntry(message("msg_51", 51))];
     const page = {
-      messages: Array.from({ length: 50 }, (_, index) => message(`msg_${50 - index}`, 50 - index)),
+      messages: [message("msg_50", 50), message("msg_48", 48), message("msg_45", 45)],
       nextCursor: null,
     };
     const merged = mergeFetchedNewestPage(existing, null, page, CURRENT_USER_ID);
-    expect(sequences(merged.entries)).toHaveLength(51);
-    expect(merged.entries[0]).toMatchObject({ kind: "sent", message: { sequence: 1 } });
-    expect(merged.entries[50]).toMatchObject({ kind: "sent", message: { sequence: 51 } });
+    expect(sequences(merged.entries)).toEqual([45, 48, 50, 51]);
     expect(merged.nextCursor).toBeNull();
     expect(merged.replaced).toBe(false);
+    expect(merged.needsRefetch).toBe(false);
 
-    // A long history page reports that older Messages exist; adopt its cursor.
-    const existingLong: TimelineEntry[] = [sentEntry(message("msg_61", 61))];
-    const pageLong = {
-      messages: Array.from({ length: 50 }, (_, index) => message(`msg_${60 - index}`, 60 - index)),
-      nextCursor: "11",
+    // A partial stale page adjacent to the live root cannot hide a root in between: merging is complete.
+    const stalePage = {
+      messages: [message("msg_50", 50), message("msg_48", 48), message("msg_45", 45)],
+      nextCursor: "45",
     };
-    const mergedLong = mergeFetchedNewestPage(existingLong, null, pageLong, CURRENT_USER_ID);
-    expect(sequences(mergedLong.entries)).toHaveLength(51);
-    expect(mergedLong.nextCursor).toBe("11");
-  });
+    const stale = mergeFetchedNewestPage(existing, null, stalePage, CURRENT_USER_ID);
+    expect(sequences(stale.entries)).toEqual([45, 48, 50, 51]);
+    expect(stale.nextCursor).toBe("45");
+    expect(stale.replaced).toBe(false);
+    expect(stale.needsRefetch).toBe(false);
 
-  it("keeps the existing older cursor when the existing window already reaches older than the fetched page", () => {
-    // Fully loaded history 1..60 re-fetches newest page 60..11 on reconnect:
-    // the union is complete, so no spurious Load older affordance reappears.
-    const existing: TimelineEntry[] = Array.from({ length: 60 }, (_, index) =>
-      sentEntry(message(`msg_${index + 1}`, index + 1)),
+    // A stale partial page that is disconnected from a newer live root asks for a follow-up newest-page fetch.
+    const disconnectedLive: TimelineEntry[] = [sentEntry(message("msg_55", 55))];
+    const staleDisconnected = mergeFetchedNewestPage(
+      disconnectedLive,
+      null,
+      stalePage,
+      CURRENT_USER_ID,
     );
-    const page = {
-      messages: Array.from({ length: 50 }, (_, index) => message(`msg_${60 - index}`, 60 - index)),
-      nextCursor: "11",
-    };
-    const merged = mergeFetchedNewestPage(existing, null, page, CURRENT_USER_ID);
-    expect(sequences(merged.entries)).toHaveLength(60);
-    expect(merged.nextCursor).toBeNull();
-    expect(merged.replaced).toBe(false);
+    expect(sequences(staleDisconnected.entries)).toEqual([45, 48, 50, 55]);
+    expect(staleDisconnected.nextCursor).toBe("45");
+    expect(staleDisconnected.replaced).toBe(false);
+    expect(staleDisconnected.needsRefetch).toBe(true);
   });
 
-  it("treats a fetched page that overlaps the existing window as contiguous even if it does not reach the previous newest", () => {
+  it("resyncs a suspected gap by replacing stale loaded roots while keeping newer live entries", () => {
     const existing: TimelineEntry[] = [
-      sentEntry(message("msg_4", 4)),
+      sentEntry(message("msg_1", 1)),
       sentEntry(message("msg_5", 5)),
-      sentEntry(message("msg_6", 6)),
+      sentEntry(message("msg_10", 10)),
+      local("key-pending"),
     ];
-    // Newest page starts at 8 and reaches back to 5, overlapping the loaded window.
     const page = {
-      messages: [message("msg_8", 8), message("msg_7", 7), message("msg_5", 5)],
-      nextCursor: "5",
+      messages: [message("msg_100", 100), message("msg_90", 90), message("msg_85", 85)],
+      nextCursor: "85",
     };
+    const merged = mergeFetchedNewestPage(existing, "1", page, CURRENT_USER_ID, { resync: true });
+    expect(sequences(merged.entries)).toEqual([85, 90, 100]);
+    expect(localKeys(merged.entries)).toEqual(["key-pending"]);
+    expect(merged.nextCursor).toBe("85");
+    expect(merged.replaced).toBe(true);
+    expect(merged.needsRefetch).toBe(false);
 
-    const merged = mergeFetchedNewestPage(existing, "4", page, CURRENT_USER_ID);
-    expect(sequences(merged.entries)).toEqual([4, 5, 6, 7, 8]);
-    expect(merged.nextCursor).toBe("4");
+    // A newer live root received while the resync fetch was in flight is retained and asks for one follow-up fetch.
+    const withLive: TimelineEntry[] = [
+      ...existing,
+      sentEntry(message("msg_105", 105)),
+    ];
+    const mergedLive = mergeFetchedNewestPage(withLive, "1", page, CURRENT_USER_ID, { resync: true });
+    expect(sequences(mergedLive.entries)).toEqual([85, 90, 100, 105]);
+    expect(localKeys(mergedLive.entries)).toEqual(["key-pending"]);
+    expect(mergedLive.nextCursor).toBe("85");
+    expect(mergedLive.replaced).toBe(true);
+    expect(mergedLive.needsRefetch).toBe(true);
+
+    // A complete resync page needs no replacement: every item is present.
+    const complete = mergeFetchedNewestPage(
+      [sentEntry(message("msg_1", 1)), sentEntry(message("msg_5", 5))],
+      null,
+      { messages: [message("msg_10", 10), message("msg_6", 6), message("msg_1", 1)], nextCursor: null },
+      CURRENT_USER_ID,
+      { resync: true },
+    );
+    expect(sequences(complete.entries)).toEqual([1, 5, 6, 10]);
+    expect(complete.nextCursor).toBeNull();
+    expect(complete.replaced).toBe(false);
+    expect(complete.needsRefetch).toBe(false);
+  });
+
+  it("merges non-contiguous Reply pages from a Thread with the same cursor semantics", () => {
+    // Reply sequences skip because roots and Replies in other Threads consume them.
+    const existing: TimelineEntry[] = [
+      sentEntry(reply("msg_r2", 2, "msg_root")),
+      sentEntry(reply("msg_r6", 6, "msg_root")),
+    ];
+    const page = {
+      messages: [
+        reply("msg_r12", 12, "msg_root"),
+        reply("msg_r9", 9, "msg_root"),
+        reply("msg_r6", 6, "msg_root"),
+      ],
+      nextCursor: "6",
+    };
+    const merged = mergeFetchedNewestPage(existing, "2", page, CURRENT_USER_ID);
+    expect(sequences(merged.entries)).toEqual([2, 6, 9, 12]);
+    expect(merged.nextCursor).toBe("2");
     expect(merged.replaced).toBe(false);
+    expect(merged.needsRefetch).toBe(false);
   });
 });

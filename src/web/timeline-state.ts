@@ -1,14 +1,23 @@
 /**
- * Pure timeline state helpers shared by `ConversationTimeline` and unit tests.
+ * Pure timeline state helpers shared by `ConversationTimeline`, `ThreadPanel`,
+ * and unit tests.
  *
  * The timeline combines canonical server Messages (ordered by their stable
  * per-Conversation sequence, deduplicated by Message ID) with local optimistic
- * entries keyed by the client idempotency key. A WebSocket `message.created`
- * event, an HTTP send response, a paginated page, and a reconnect re-fetch can
- * all deliver the same Message in any order; these helpers make each arrival
- * idempotent and let a re-fetch repair gaps without dropping optimistic state.
+ * entries keyed by the client idempotency key. The same helpers serve main
+ * timelines (root Messages) and Thread panels (Replies): in both cases
+ * ordering is by Conversation sequence, and sequences are not contiguous
+ * because roots and Replies share the per-Conversation sequence space.
+ *
+ * Gap detection therefore never compares loaded root or Reply sequences
+ * against `+1`. Instead, the caller tracks the Conversation's sequence frontier
+ * (from the newest-page response's `latestSequence` and every observed
+ * `message.created` sequence, roots and Replies alike). A live event beyond
+ * that frontier by more than one means an event was missed, which triggers a
+ * resync fetch.
  */
-import type { Message, MessageAuthor } from "../shared/api";
+import type { Message, MessageAuthor, ThreadSummary } from "../shared/api";
+import { mergeThreadSummaries } from "../shared/threads";
 
 export type SentEntry = { kind: "sent"; message: Message };
 
@@ -25,7 +34,7 @@ export type LocalEntry = {
 export type TimelineEntry = SentEntry | LocalEntry;
 
 export interface FetchedMessagePage {
-  /** Newest-first root Messages as returned by the Messages API. */
+  /** Newest-first Messages (roots or Replies) as returned by the API. */
   messages: readonly Message[];
   /** Cursor for the next older page, or null. */
   nextCursor: string | null;
@@ -34,8 +43,23 @@ export interface FetchedMessagePage {
 export interface MergedTimeline {
   entries: TimelineEntry[];
   nextCursor: string | null;
-  /** True when a gap forced the loaded sent window to be replaced by the fetched page. */
+  /** True when the loaded sent window was replaced by the fetched page. */
   replaced: boolean;
+  /**
+   * True when a partial fetched page is older than newer loaded entries and may
+   * leave an unfilled gap; the caller should fetch the newest page once more.
+   */
+  needsRefetch: boolean;
+}
+
+export interface MergeFetchedNewestPageOptions {
+  /**
+   * Gap recovery: a live sequence gap was detected, so the loaded window is
+   * known to be stale. A partial newest page replaces loaded entries up to its
+   * newest sequence and resets the older cursor rather than displaying a
+   * possible hole. Newer live entries are retained.
+   */
+  resync?: boolean;
 }
 
 export function sentEntry(message: Message): SentEntry {
@@ -89,21 +113,73 @@ export function patchLocal(
  * response and a WebSocket event for the same send never duplicate. Another
  * author's Message can never remove this User's optimistic entry, even if their
  * client keys happen to collide.
+ *
+ * Root Thread metadata is merged monotonically: a stale fetch snapshot or a
+ * duplicate event can never reduce a root's live reply count or regress its
+ * last-reply metadata. Replies carry `thread: null`.
  */
 export function reconcileMessage(
   entries: readonly TimelineEntry[],
   message: Message,
   currentUserId: string,
 ): TimelineEntry[] {
+  let canonical = message;
+  if (message.rootMessageId === null) {
+    const existing = entries.find(
+      (entry): entry is SentEntry =>
+        entry.kind === "sent" && entry.message.id === message.id && entry.message.rootMessageId === null,
+    );
+    if (existing !== undefined) {
+      const mergedThread = mergeThreadSummaries(existing.message.thread, message.thread);
+      if (mergedThread !== message.thread) {
+        canonical = { ...message, thread: mergedThread };
+      }
+    }
+  }
   const withoutLocal = entries.filter(
     (entry) =>
       !(
         entry.kind === "local" &&
-        message.author.id === currentUserId &&
-        entry.clientMessageId === message.clientMessageId
+        canonical.author.id === currentUserId &&
+        entry.clientMessageId === canonical.clientMessageId
       ),
   );
-  return normalizeEntries([...withoutLocal, sentEntry(message)]);
+  const withoutExisting = withoutLocal.filter(
+    (entry) => !(entry.kind === "sent" && entry.message.id === canonical.id),
+  );
+  return normalizeEntries([...withoutExisting, sentEntry(canonical)]);
+}
+
+/**
+ * Applies authoritative Thread metadata (from a Reply send response, a live
+ * Reply event's `rootThread`, or an authoritative Thread read) to the matching
+ * loaded root Message. Merging is monotonic, so duplicate or stale updates are
+ * harmless. Returns the entries unchanged when no loaded root matched.
+ */
+export function applyRootThreadUpdate(
+  entries: TimelineEntry[],
+  rootMessageId: string,
+  summary: ThreadSummary,
+): { entries: TimelineEntry[]; matched: boolean } {
+  let matched = false;
+  let changed = false;
+  const next = entries.map((entry) => {
+    if (
+      entry.kind !== "sent" ||
+      entry.message.rootMessageId !== null ||
+      entry.message.id !== rootMessageId
+    ) {
+      return entry;
+    }
+    matched = true;
+    const merged = mergeThreadSummaries(entry.message.thread, summary);
+    if (merged === entry.message.thread) {
+      return entry;
+    }
+    changed = true;
+    return sentEntry({ ...entry.message, thread: merged });
+  });
+  return { entries: changed ? normalizeEntries(next) : entries, matched };
 }
 
 /** Highest sequence among sent entries, or null when no server Message is loaded. */
@@ -118,105 +194,178 @@ export function newestSentSequence(entries: readonly TimelineEntry[]): number | 
 }
 
 /**
- * Whether an incoming root Message's sequence skips past the next expected
- * sequence, which means at least one root Message was missed and the
- * Conversation should be re-fetched. Local-only timelines never report a gap.
+ * Advances the observed Conversation sequence frontier (highest sequence seen
+ * from a newest-page response or any live event, roots and Replies included).
+ */
+export function trackObservedSequence(
+  current: number | null,
+  observed: number | null | undefined,
+): number | null {
+  if (observed === null || observed === undefined || !Number.isFinite(observed) || observed < 0) {
+    return current;
+  }
+  if (current === null) {
+    return observed;
+  }
+  return Math.max(current, observed);
+}
+
+/**
+ * Whether an incoming event's Conversation sequence skips past the next
+ * expected sequence. `observedSequence` must be the Conversation frontier
+ * (latestSequence from a newest-page snapshot plus every observed event
+ * sequence, including Replies). Root and Reply sequences are not contiguous on
+ * their own; comparing them to `+1` would falsely report gaps, so callers must
+ * never pass a root-only or reply-only frontier here.
  */
 export function isNewerSequenceGap(
-  entries: readonly TimelineEntry[],
+  observedSequence: number | null,
   incomingSequence: number,
 ): boolean {
-  const newest = newestSentSequence(entries);
-  return newest !== null && incomingSequence > newest + 1;
+  return observedSequence !== null && incomingSequence > observedSequence + 1;
+}
+
+function oldestNewestSequences(entries: readonly SentEntry[]): { oldest: number; newest: number } {
+  let oldest = Number.POSITIVE_INFINITY;
+  let newest = 0;
+  for (const entry of entries) {
+    oldest = Math.min(oldest, entry.message.sequence);
+    newest = Math.max(newest, entry.message.sequence);
+  }
+  return { oldest, newest };
+}
+
+function minMaxSequences(messages: readonly Message[]): { oldest: number; newest: number } {
+  let oldest = Number.POSITIVE_INFINITY;
+  let newest = 0;
+  for (const message of messages) {
+    oldest = Math.min(oldest, message.sequence);
+    newest = Math.max(newest, message.sequence);
+  }
+  return { oldest, newest };
+}
+
+function reconcileAll(
+  base: readonly TimelineEntry[],
+  fetched: readonly Message[],
+  currentUserId: string,
+): TimelineEntry[] {
+  let merged: TimelineEntry[] = [...base];
+  for (const message of fetched) {
+    merged = reconcileMessage(merged, message, currentUserId);
+  }
+  return normalizeEntries(merged);
 }
 
 /**
  * Reconciles a freshly fetched newest page into the current timeline (used for
- * initial load and reconnect/gap re-fetch).
+ * initial load, reconnect, gap resync, and Thread Reply pages).
  *
- * - Fetched Messages are reconciled over existing entries: canonical copies
- *   replace duplicates by Message ID, and optimistic entries whose send
- *   actually succeeded are replaced by their canonical Message.
- * - When the newly fetched page extends forward but leaves a gap larger than
- *   the page can bridge (no overlap and no adjacent sequence), the loaded sent
- *   window is replaced by the fetched page so the timeline never displays a
- *   hole; optimistic local entries are always preserved.
- * - Otherwise loaded older pages and the existing pagination cursor are kept.
+ * - A newest page is a prefix of the timeline: it contains every item with a
+ *   sequence at or above its oldest item `fetchedOldest` (or every item when
+ *   `nextCursor` is null). Items older than `fetchedOldest` are reachable
+ *   through `nextCursor`.
+ * - If the fetched page is partial and starts strictly beyond the loaded window
+ *   (more than one sequence after `existingNewest`, or under `resync`), the
+ *   loaded window is replaced by the fetched page so no hole is displayed; local
+ *   optimistic entries are always preserved.
+ * - Under `resync`, live entries newer than the fetched snapshot are retained
+ *   and `needsRefetch` asks for one follow-up newest-page fetch.
+ * - Otherwise fetched items merge into the loaded window. The older cursor is
+ *   kept when the loaded window already reaches older than the fetched page,
+ *   and a complete (`nextCursor === null`) page resets it to null.
+ * - A stale partial page older than newer loaded entries that does not reach
+ *   them sets `needsRefetch` so the caller can recover the gap.
  */
 export function mergeFetchedNewestPage(
   entries: readonly TimelineEntry[],
   existingNextCursor: string | null,
   page: FetchedMessagePage,
   currentUserId: string,
+  options: MergeFetchedNewestPageOptions = {},
 ): MergedTimeline {
   const fetched = page.messages;
   const existingSent = entries.filter((entry): entry is SentEntry => entry.kind === "sent");
+  const localEntries = entries.filter((entry): entry is LocalEntry => entry.kind === "local");
 
   if (fetched.length === 0) {
     if (existingSent.length === 0) {
       return {
-        entries: normalizeEntries(entries.filter((entry) => entry.kind === "local")),
+        entries: normalizeEntries(localEntries),
         nextCursor: page.nextCursor,
         replaced: false,
+        needsRefetch: false,
       };
     }
-    return { entries: normalizeEntries(entries), nextCursor: existingNextCursor, replaced: false };
+    return {
+      entries: normalizeEntries(entries),
+      nextCursor: existingNextCursor,
+      replaced: false,
+      needsRefetch: false,
+    };
   }
 
   if (existingSent.length === 0) {
-    let merged: TimelineEntry[] = entries.filter((entry) => entry.kind === "local");
-    for (const message of fetched) {
-      merged = reconcileMessage(merged, message, currentUserId);
-    }
-    return { entries: normalizeEntries(merged), nextCursor: page.nextCursor, replaced: false };
+    return {
+      entries: reconcileAll(localEntries, fetched, currentUserId),
+      nextCursor: page.nextCursor,
+      replaced: false,
+      needsRefetch: false,
+    };
   }
 
-  let existingOldest = Number.POSITIVE_INFINITY;
-  let existingNewest = 0;
-  for (const entry of existingSent) {
-    existingOldest = Math.min(existingOldest, entry.message.sequence);
-    existingNewest = Math.max(existingNewest, entry.message.sequence);
-  }
-  let fetchedOldest = Number.POSITIVE_INFINITY;
-  let fetchedNewest = 0;
-  for (const message of fetched) {
-    fetchedOldest = Math.min(fetchedOldest, message.sequence);
-    fetchedNewest = Math.max(fetchedNewest, message.sequence);
+  const existing = oldestNewestSequences(existingSent);
+  const fetchedBounds = minMaxSequences(fetched);
+  const pageIsPartial = page.nextCursor !== null;
+
+  // Gap recovery: replace the stale loaded window with the partial newest page,
+  // retaining any live entries newer than the fetched snapshot.
+  if (options.resync === true && pageIsPartial) {
+    const liveNewer = existingSent.filter(
+      (entry) => entry.message.sequence > fetchedBounds.newest,
+    );
+    const droppedStale = existingSent.some(
+      (entry) => entry.message.sequence <= fetchedBounds.newest,
+    );
+    return {
+      entries: reconcileAll([...localEntries, ...liveNewer], fetched, currentUserId),
+      nextCursor: page.nextCursor,
+      replaced: droppedStale,
+      needsRefetch: liveNewer.length > 0,
+    };
   }
 
-  // The two loaded windows connect when their sequence ranges overlap or touch
-  // (or when they share a Message ID), regardless of which one is newer.
-  const existingIds = new Set(existingSent.map((entry) => entry.message.id));
-  const overlaps = fetched.some((message) => existingIds.has(message.id));
-  const connected =
-    overlaps ||
-    Math.max(existingOldest, fetchedOldest) <= Math.min(existingNewest, fetchedNewest) + 1;
-  // A forward gap larger than the fetched page can bridge forces a resync of the
-  // loaded sent window; never discard newer live entries for an older page.
-  const replace = fetchedNewest > existingNewest && !connected;
-
-  let merged: TimelineEntry[] = replace
-    ? entries.filter((entry) => entry.kind === "local")
-    : [...entries];
-  for (const message of fetched) {
-    merged = reconcileMessage(merged, message, currentUserId);
+  // The fetched prefix starts beyond the loaded window and older items remain,
+  // so items may exist between the two windows: replace rather than show a hole.
+  const possibleGapBetweenWindows = fetchedBounds.oldest > existing.newest + 1;
+  const replace =
+    fetchedBounds.newest > existing.newest && pageIsPartial && possibleGapBetweenWindows;
+  if (replace) {
+    return {
+      entries: reconcileAll(localEntries, fetched, currentUserId),
+      nextCursor: page.nextCursor,
+      replaced: true,
+      needsRefetch: false,
+    };
   }
 
   let nextCursor: string | null;
-  if (replace) {
-    nextCursor = page.nextCursor;
-  } else if (existingNextCursor !== null) {
-    nextCursor = existingNextCursor;
-  } else if (existingOldest < fetchedOldest) {
-    // The existing window already reaches older than this page, so the older
-    // cursor (null = oldest reached) remains authoritative.
+  if (!pageIsPartial) {
     nextCursor = null;
+  } else if (existing.oldest < fetchedBounds.oldest) {
+    nextCursor = existingNextCursor;
   } else {
     nextCursor = page.nextCursor;
   }
+  const needsRefetch =
+    pageIsPartial &&
+    fetchedBounds.newest < existing.newest &&
+    existing.oldest > fetchedBounds.newest + 1;
+
   return {
-    entries: normalizeEntries(merged),
+    entries: reconcileAll(entries, fetched, currentUserId),
     nextCursor,
-    replaced: replace,
+    replaced: false,
+    needsRefetch,
   };
 }

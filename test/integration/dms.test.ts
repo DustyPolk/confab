@@ -48,7 +48,9 @@ const MESSAGE_KEYS = [
   "id",
   "rootMessageId",
   "sequence",
+  "thread",
 ];
+const EMPTY_THREAD = { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null } as const;
 
 const AUTHOR_KEYS = ["avatar", "displayName", "handle", "id"];
 const AVATAR_KEYS = ["color", "initials"];
@@ -137,6 +139,7 @@ function assertCanonicalMessageShape(message: MessageBody): void {
   expect(message.sequence).toBeGreaterThanOrEqual(1);
   expect(Number.isNaN(Date.parse(message.createdAt))).toBe(false);
   expect(message.rootMessageId).toBeNull();
+  expect(message.thread).toEqual(EMPTY_THREAD);
   expect(message.editedAt).toBeNull();
   expect(message.deletedAt).toBeNull();
 }
@@ -263,6 +266,7 @@ describe("1:1 DM creation with the first Message", () => {
         body,
         clientMessageId,
         rootMessageId: null,
+        thread: EMPTY_THREAD,
         createdAt: message.createdAt,
         editedAt: null,
         deletedAt: null,
@@ -336,7 +340,11 @@ describe("1:1 DM creation with the first Message", () => {
       // Both participants can read the canonical first Message; no emails anywhere.
       const aliceRead = await listMessages(alice.client, conversation.id);
       expect(aliceRead.status).toBe(200);
-      expect(aliceRead.body).toEqual({ messages: [message], nextCursor: null });
+      expect(aliceRead.body).toEqual({
+        messages: [message],
+        nextCursor: null,
+        latestSequence: 1,
+      });
       expectEmailFree(aliceRead.bodyText, [
         ADMIN_INPUT.email,
         alice.email,
@@ -345,7 +353,11 @@ describe("1:1 DM creation with the first Message", () => {
       ]);
       const bobRead = await listMessages(bob.client, conversation.id);
       expect(bobRead.status).toBe(200);
-      expect(bobRead.body).toEqual({ messages: [message], nextCursor: null });
+      expect(bobRead.body).toEqual({
+        messages: [message],
+        nextCursor: null,
+        latestSequence: 1,
+      });
       expectEmailFree(bobRead.bodyText, [
         ADMIN_INPUT.email,
         alice.email,
@@ -1391,6 +1403,7 @@ describe("DM Message history, bounds, and Conversation sidebar order", () => {
       expect((await listMessages(alice.client, dmId, "?before=1")).body).toEqual({
         messages: [],
         nextCursor: null,
+        latestSequence: 106,
       });
       expect(
         (await listMessages(alice.client, dmId, "?limit=1")).body.messages.map(
