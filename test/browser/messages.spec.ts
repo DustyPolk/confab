@@ -350,6 +350,12 @@ test("refreshes the view and sidebar when a removed Member's send is denied", as
     const room = await createChannel(setup.client, { slug: "access-room", visibility: "public" });
     expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
 
+    // Keep the realtime stream silent so this test exercises the denied-send
+    // fallback; the live removal path is covered in realtime.spec.ts.
+    await page.routeWebSocket(/\/ws$/, () => {
+      // Mocked socket with no server connection: no live events arrive.
+    });
+
     // The session probe (401) and the denied send (403) are expected.
     const monitor = monitorPage(page, app, [401, 403]);
     await signInThroughUi(page, app, bob.email, bob.password);
@@ -377,7 +383,7 @@ test("refreshes the view and sidebar when a removed Member's send is denied", as
   });
 });
 
-test("returns to sign-in when a send is rejected because the session was revoked", async ({ page }) => {
+test("returns to sign-in live when the session is revoked out of band", async ({ page }) => {
   await withApp(async (app) => {
     const adminEmail = "session-browser-admin@example.test";
     const adminPassword = uniquePassword("session-browser-admin");
@@ -390,20 +396,20 @@ test("returns to sign-in when a send is rejected because the session was revoked
     expect(setup.response.status).toBe(201);
     await createChannel(setup.client, { slug: "session-room", visibility: "public" });
 
-    // The initial session probe (401) and the revoked-session send (401) are expected.
+    // The initial session probe (401) and the post-revocation auth re-check (401) are expected.
     const monitor = monitorPage(page, app, [401]);
     await signInThroughUi(page, app, adminEmail, adminPassword);
     await channelsNav(page).getByRole("link", { name: "#session-room" }).click();
     await expect(timeline(page, "session-room").getByText("No messages yet")).toBeVisible();
+    await expect(page.locator(".shell")).toHaveAttribute("data-realtime-status", "open");
 
-    // Revoke the browser session out of band, then attempt to send from the open Channel.
+    // Revoke the browser session out of band. The realtime connection is closed
+    // and the tab returns to sign-in without a send or a reload.
     const logout = await page.request.post(`${app.baseUrl}/api/auth/logout`, {
       headers: { origin: app.baseUrl },
     });
     expect(logout.status()).toBe(200);
 
-    await page.getByLabel("Message text").fill("After logout");
-    await page.getByRole("button", { name: "Send" }).click();
     await expect(page).toHaveURL(`${app.baseUrl}/signin`);
     await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
     await expect(page.getByRole("main")).not.toContainText("After logout");

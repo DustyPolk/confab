@@ -41,6 +41,11 @@ export interface StartAppOptions {
   stopTimeoutMs?: number;
   /** Keep the temporary directory after stop() for debugging. */
   keepDataDir?: boolean;
+  /**
+   * Fixed listen port. Used by reconnect tests that restart workerd on the same
+   * origin; defaults to a freshly reserved random port.
+   */
+  port?: number;
 }
 
 export interface RunningApp {
@@ -235,7 +240,13 @@ async function startAppOnce(options: StartAppOptions): Promise<RunningApp> {
 
   try {
     await mkdir(dataDir, { recursive: true });
-    const port = await reservePort();
+    if (
+      options.port !== undefined &&
+      (!Number.isInteger(options.port) || options.port < 1 || options.port > 65_535)
+    ) {
+      throw new Error(`Invalid fixed port: ${String(options.port)}`);
+    }
+    const port = options.port ?? (await reservePort());
     const baseUrl = `http://127.0.0.1:${port}`;
     const envValues: Record<string, string> = {
       APP_URL: baseUrl,

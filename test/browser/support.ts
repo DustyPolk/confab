@@ -65,6 +65,11 @@ export function horizontalOverflow(page: Page): Promise<number> {
   );
 }
 
+/** Waits until the shell's realtime WebSocket reports an open connection. */
+export async function waitForRealtimeConnected(page: Page): Promise<void> {
+  await expect(page.locator(".shell")).toHaveAttribute("data-realtime-status", "open");
+}
+
 /** Signs a browser page in through the real /signin form and waits for the shell. */
 export async function signInThroughUi(
   page: Page,
