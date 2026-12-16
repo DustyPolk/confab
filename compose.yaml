@@ -1,0 +1,91 @@
+# Self-hosted production stack for Team Chat.
+#
+#   cp env/production.env.example env/production.env   # then edit it
+#   docker compose up -d --build
+#
+# Only two services run: workerd serves the built SPA, HTTP API, and WebSocket
+# endpoint, and Caddy terminates TLS on ports 80/443 and proxies to workerd over
+# a private internal network. There is no database, object store, SMTP, CDN, or
+# other external service. workerd is never published to the host.
+#
+# Local verification without public DNS uses Caddy's internal CA for
+# `localhost`; see docs/deployment.md or run `pnpm smoke:production`.
+name: team-chat
+
+services:
+  workerd:
+    build:
+      context: .
+      dockerfile: docker/production.Dockerfile
+    image: team-chat:production
+    restart: unless-stopped
+    user: "65532:65532"
+    # Read-only root filesystem; only the named /data volume is writable.
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # SIGTERM drains requests and closes SQLite cleanly before SIGKILL.
+    stop_grace_period: 30s
+    expose:
+      - "8787"
+    volumes:
+      - type: volume
+        source: data
+        target: /data
+      # Configuration and bindings are read-only inside the container.
+      # workerd does not read .env/.dev.vars; it is given this file explicitly.
+      - type: bind
+        source: ${TEAM_CHAT_ENV_FILE:-./env/production.env}
+        target: /etc/team-chat/production.env
+        read_only: true
+    networks:
+      - backend
+
+  caddy:
+    image: caddy:2.11.9
+    restart: unless-stopped
+    # Caddy keeps its certificate/data storage and config in named volumes, so
+    # its root filesystem can stay read-only too. It only needs to bind 80/443.
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 10s
+    depends_on:
+      - workerd
+    env_file:
+      - path: ${TEAM_CHAT_ENV_FILE:-./env/production.env}
+        required: true
+    ports:
+      - "${TEAM_CHAT_HTTP_BIND:-0.0.0.0}:80:80"
+      - "${TEAM_CHAT_HTTPS_BIND:-0.0.0.0}:443:443"
+      - "${TEAM_CHAT_HTTPS_BIND:-0.0.0.0}:443:443/udp"
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - edge
+      - backend
+
+networks:
+  # Public-facing egress for Caddy (ACME, DNS, OCSP).
+  edge:
+    driver: bridge
+  # Private network shared by Caddy and workerd. It is internal, so workerd has
+  # no route to the internet or other services and is not published on the host.
+  backend:
+    driver: bridge
+    internal: true
+
+volumes:
+  # Workspace DO SQLite state and local R2 Attachment bytes live here together.
+  data:
+  # Caddy certificates and ACME account state (reissuable; excluded from backups).
+  caddy-data:
+  caddy-config:

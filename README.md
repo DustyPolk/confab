@@ -5,16 +5,16 @@ A self-hosted, single-Workspace, Slack-style team chat for a small team, built o
 React + Vite single-page app. There is no Postgres, MinIO, S3, SMTP, or external CDN; the whole
 application is one Worker, one Durable Object, and static assets served by workerd.
 
-> **Current state: ticket 03, first-run setup, Admin session, and `#general` shell.** The containerized
-> development stack, pinned workerd runtime with the Workspace Durable Object and versioned schema
-> migrations, `/api/health`, built SPA serving with fallback, and the black-box test harness come from
-> ticket 01. Ticket 03 adds first-run setup state and token rotation, the token-gated setup API and
-> page, salted password hashing, server-side sessions with an HttpOnly/SameSite cookie, the
-> authenticated application shell showing the Workspace, Admin identity, and `#general` sidebar, and
-> the identity/session/Channel schema foundation. Sign-in, invitations, Members, Channels beyond
-> `#general`, Messages, DMs, Attachments, and realtime WebSockets arrive in later tickets: `/signin`
-> is a placeholder, `/ws` returns a structured `501 not_implemented` JSON response, and the shell has
-> no composer yet.
+> **Current state: tickets 01–03.** The containerized development stack, pinned workerd runtime with
+> the Workspace Durable Object and versioned schema migrations, `/api/health`, built SPA serving with
+> fallback, black-box test harness, multi-stage production image, hardened production Compose stack
+> with Caddy TLS ingress, and safe JSON application logging come from tickets 01–02. Ticket 03 adds
+> first-run setup state and token rotation, the token-gated setup API and page, salted password
+> hashing, server-side sessions with an HttpOnly/SameSite cookie, the authenticated application shell
+> showing the Workspace, Admin identity, and `#general` sidebar, and the identity/session/Channel
+> schema foundation. Sign-in, invitations, Members, Channels beyond `#general`, Messages, DMs,
+> Attachments, and realtime WebSockets arrive in later tickets: `/signin` is a placeholder, `/ws`
+> returns a structured `501 not_implemented` JSON response, and the shell has no composer yet.
 
 ## Pinned toolchain
 
@@ -68,8 +68,9 @@ Things to know:
 - **Development data** lives in the `dev-data` Docker volume. Reset it with
   `docker compose -f compose.dev.yaml down -v` to return to first-run setup.
 - **Stop** the stack with `docker compose -f compose.dev.yaml down` (SIGTERM, graceful workerd exit).
-- The development image is not the hardened production image; the multi-stage production build,
-  Caddy ingress, and production Compose belong to ticket 02.
+- The development image is not the hardened production image; see
+  [Production deployment](#production-deployment-self-hosted) for the multi-stage production image,
+  Caddy ingress, and production Compose.
 - Host scripts `pnpm dev:worker` and `pnpm dev:web` exist for running both processes directly on a
   host with Node 26+ and `pnpm install` done, but Docker is the normal workflow. With `pnpm dev:worker`,
   the setup log line appears on stdout.
@@ -102,6 +103,11 @@ A fresh deployment has no Workspace. When the Workspace Durable Object starts, i
 - Once the Workspace exists, further setup attempts are refused (`409 setup_already_completed`) and
   a restart neither reopens setup nor logs a token. Setup state cannot be used to create a second
   Admin or Workspace.
+
+In production, watch workerd's stdout for the `first-run setup required` event (for example
+`docker compose logs workerd | grep "first-run setup required"`), open `APP_URL/setup`, and complete
+setup before exposing the deployment publicly. `SESSION_COOKIE_SECURE=false` is available for
+local HTTP production-like runs only.
 
 ### Setup and session API
 
@@ -205,6 +211,27 @@ Notes for later tickets:
   logged; the setup token is logged only while setup is required, and `workspace setup completed`
   logs IDs only. Workerd's own runtime logs stay plain text on stderr.
 
+## Production deployment (self-hosted)
+
+The production stack is one Compose command (`compose.yaml`) on a single Linux host: Caddy `2.11.9`
+publishes 80/443, manages TLS through automatic HTTPS, compresses responses, writes JSON access
+logs, health-checks `/api/health`, and proxies HTTP and WebSocket traffic to a hardened, pinned
+`cloudflare/workerd:1.20261214.1` container on a private internal network. workerd serves the
+prebundled Worker and built SPA, runs as UID/GID `65532` with a read-only root filesystem, dropped
+capabilities, a named `/data` volume, and a read-only env file; there is no external database,
+object store, SMTP, CDN, or managed service. Caddy does not serve the SPA.
+
+```sh
+cp env/production.env.example env/production.env   # edit APP_URL, TEAM_CHAT_DOMAIN, TEAM_CHAT_ACME_EMAIL
+docker compose up -d --build
+pnpm smoke:production                             # optional production-like verification
+```
+
+See [docs/deployment.md](docs/deployment.md) for deployment configuration, required environment
+variables, TLS/DNS/port requirements, local Caddy internal-CA and plain-HTTP equivalents,
+hardening, logging, health checks, and operations. Live WebSocket verification through Caddy lands
+with ticket 10; backups, restore, and upgrades with ticket 18.
+
 ## Runtime configuration and routing
 
 - **Worker name:** fixed and stable as `team-chat` in both `wrangler.jsonc` and `wrangler.dev.jsonc`,
@@ -213,7 +240,8 @@ Notes for later tickets:
   with `--env-file`. `env/development.env` sets `APP_URL=http://localhost:5173`,
   `ENVIRONMENT=development`, and the default setup throttling values. The test harness writes a
   per-run env file with `APP_URL=http://127.0.0.1:<random port>`, `ENVIRONMENT=test`, and any
-  per-test overrides.
+  per-test overrides. `env/production.env.example` is the production template; see
+  [docs/deployment.md](docs/deployment.md) for Caddy/Compose variables.
 - **Environment bindings:**
 
   | Binding | Required | Default | Purpose |
@@ -268,6 +296,19 @@ Notes for later tickets:
 - **Data directory:** workerd stores the Workspace DO's SQLite database under
   `<data-dir>/team-chat-Workspace/` and local R2 objects under `<data-dir>/r2/` once attachments
   land. Backups and restores copy the whole data directory while workerd is stopped.
+- **Production configuration and hardening:** `compose.yaml` passes `env/production.env` read-only
+  to workerd and Caddy, runs workerd non-root (UID/GID `65532`) with a read-only root filesystem,
+  `cap_drop: ALL`, no published ports, a named `/data` volume, and a 30s stop grace period on an
+  internal backend network. Caddy terminates TLS, proxies HTTP and WebSockets, compresses responses,
+  writes JSON access logs, and actively probes `/api/health`. Details, required variables, TLS
+  requirements, local internal-CA/HTTP verification, and operations are in
+  [docs/deployment.md](docs/deployment.md).
+- **Logging:** application logs are JSON lines on stdout written by `src/worker/logging.ts`
+  (request and safe error events) plus the setup lifecycle events from the Workspace DO. They never
+  include query strings, headers, cookies, request bodies, raw error messages, or
+  Message/Attachment content; the setup token is the sole deliberate exception while setup is
+  required. workerd runtime logs stay plain text on stderr; Caddy access/runtime logs are JSON with
+  request and response headers stripped.
 
 ## Build and tests
 
@@ -286,10 +327,17 @@ pnpm test           # Vitest: pure units, harness self-tests, and running-app in
 pnpm test:unit      # narrow pure-function unit tests only (no build needed)
 pnpm test:e2e       # Playwright Chromium smoke against the built SPA served by workerd
 pnpm test:all       # Vitest + Playwright
+pnpm smoke:production  # Docker production stack smoke (needs Docker + free loopback 80/443)
 ```
 
 Vitest and Playwright build the app in their global setup before running; set
 `TEAM_CHAT_SKIP_BUILD=1` to reuse an existing `dist/` (useful when iterating on tests).
+
+`pnpm smoke:production` builds the real multi-stage production image, runs workerd + Caddy locally
+with Caddy's internal CA for `localhost`, verifies image/container hardening, TLS, HTTP→HTTPS
+redirect, SPA and asset compression, Worker-first routing, WebSocket upgrade proxying, Caddy and
+application JSON logs, active health checks with 503 failover/recovery, and `/data` persistence
+across a graceful restart, then removes all containers, volumes, networks, and temporary files.
 
 ### Test seams and the black-box harness
 
@@ -302,17 +350,18 @@ Only two seams are tested:
    client (`connectWebSocket`/`AppWebSocket`), unique identifier helpers, bounded polling
    (`pollUntil`), and first-run setup helpers: `waitForSetupInfo` parses the setup URL and token from
    the startup log line, and `completeFirstRunSetup` drives the real setup API. Tests interact only
-   through HTTP, startup logs, the browser, and process/data-directory lifecycle. There are no
-   storage or network mocks and no direct Durable Object, SQLite, or R2 state access.
+   through HTTP, WebSocket upgrades, the browser, startup logs, and process/data-directory lifecycle.
+   There are no storage or network mocks and no direct Durable Object, SQLite, or R2 state access.
 2. **Narrow pure functions.** `test/unit/` covers deterministic, dependency-free helpers: validation
    rules, Avatar derivation, capabilities, config resolution, token/ID/encoding helpers, PBKDF2
    known vectors and hash-encoding, session-expiry/cookie helpers with injected time, fixed-window
-   rate-limit arithmetic with injected time, and the migration planner.
+   rate-limit arithmetic with injected time, the migration planner, and the safe logging event
+   builders/sanitizers in `src/worker/logging.ts`.
 
 `test/harness/*.test.ts` also self-tests the harness against local test servers and processes (cookie
 jar round-trips, WebSocket headers/messages, log capture, polling, isolation and cleanup).
 
-Coverage in this ticket:
+Coverage in these tickets:
 
 - `test/unit/migrations.test.ts` — migration planning, definitions, and downgrade refusal.
 - `test/unit/validation.test.ts` — Workspace/display name, email, Handle, password rules and
@@ -328,19 +377,27 @@ Coverage in this ticket:
   resolution, and setup throttling config defaults/overrides.
 - `test/unit/avatar.test.ts`, `test/unit/capabilities.test.ts` — deterministic Avatar initials/color
   and role capabilities.
+- `test/unit/logging.test.ts` — JSON log event shapes, path/query/method sanitization, error
+  message exclusion, status-to-level mapping, and safe handling of handler/log-sink failures.
 - `test/integration/setup.test.ts` — fresh-start setup token logging, token rotation and stale-token
   rejection across restarts, hash-only storage (data-directory scan), Origin/CORS rejection,
   throttle defaults/config/recovery, missing/invalid/oversized bodies, field validation, atomic
-  setup completion, `#general` creation and Admin membership, closed-setup replay refusal, restart
-  persistence, boundary/unicode values, production `Secure` cookie and override, and no secret
-  leakage in logs or storage.
+  setup completion (including a concurrent-request race), `#general` creation and Admin membership,
+  closed-setup replay refusal, restart persistence, boundary/unicode values, production `Secure`
+  cookie and override, and no secret leakage in logs or storage.
 - `test/integration/auth.test.ts` — unauthenticated/invalid-session rejection, `/api/auth/me`
   identity payload and rolling cookie refresh, cookie-only authentication (no bearer header),
   method handling, and no secret or Workspace leakage.
-- `test/integration/health-and-spa.test.ts` — `/api/health` through the real Workspace DO and SQLite,
-  SPA index + fallback, hashed-asset caching, Worker-first routing (unchanged from ticket 01).
+- `test/integration/logging.test.ts` — application JSON request logs on stdout with workerd runtime
+  logs remaining plain text on stderr, and no query strings, cookies, Authorization headers, or
+  request bodies (canary values) in any log stream.
+- `test/integration/health-and-spa.test.ts` — `/api/health` liveness through the real Workspace DO and
+  SQLite, no sensitive details in responses, fixed Worker name / SQLite state under the fresh data
+  directory, SPA index + fallback, hashed-asset caching and missing-asset 404, Worker-first `/api`
+  and `/ws` routing, method handling (unchanged from ticket 01).
 - `test/harness/app.test.ts`, `test/harness/helpers.test.ts`, `test/harness/clients.test.ts` —
-  harness self-tests (unchanged from ticket 01).
+  harness self-tests (startup/stop/restarts, polling, log capture, IDs, cookie jar, HTTP/WS clients;
+  unchanged from ticket 01).
 - `test/browser/smoke.spec.ts` — **updated from ticket 01:** the placeholder status page was
   replaced by the setup-first SPA, so the smoke now verifies that an unconfigured deployment lands
   on the setup page, that client-side routes load through SPA fallback and redirect to setup, and
@@ -350,6 +407,9 @@ Coverage in this ticket:
   rejected setup token, successful setup, shell with Workspace/Admin/Avatar/`#general`, reload
   persistence, closed setup, no third-party requests/console errors), unauthenticated redirects to
   sign-in without Workspace leakage, and mobile-width setup + shell rendering.
+- `scripts/smoke-production.mjs` — production image, Compose/container hardening, Caddy TLS/ingress,
+  compression, JSON logs and header stripping, active health checks and failover, and data
+  persistence (run with `pnpm smoke:production`).
 
 ## Project layout
 
@@ -381,6 +441,7 @@ src/
     migrations.ts            versioned migration definitions + pure migration planner
     http.ts                  structured JSON responses/errors, bounded JSON body parsing
     env.ts                   Env bindings + Workspace instance name
+    logging.ts               safe JSON application logging + request/error wiring
   web/                       React + Vite SPA (root for Vite)
     index.html, main.tsx, App.tsx, router.ts, api.ts
     SetupPage.tsx, AppShell.tsx, SignInPage.tsx, styles.css, public/favicon.svg
@@ -393,29 +454,41 @@ test/
 scripts/
   build.mjs                  Vite SPA build + esbuild Worker bundle
   check-dev-stack.mjs        verifies a running Compose dev stack through the Vite port
+  smoke-production.mjs       production image/Compose/TLS/logs/health smoke
 docker/dev.Dockerfile        development image (Node 26 + pnpm + pinned workerd + esbuild)
+docker/production.Dockerfile multi-stage production image (Node 26 build + pinned workerd runtime)
+docker/Caddyfile             production TLS ingress, compression, JSON logs, active health checks
 compose.dev.yaml             containerized development stack (workerd watch + Vite HMR)
+compose.yaml                 production stack (hardened workerd + Caddy on private networks)
 wrangler.jsonc               production-style workerd config (built assets, no_bundle)
 wrangler.dev.jsonc           development workerd config (TypeScript main, watch-mode bundling)
 env/development.env          development bindings passed to workerd with --env-file
+env/production.env.example   production configuration template (copy to gitignored env/production.env)
+docs/deployment.md           production deployment, TLS, hardening, logging, and operations
 ```
 
 ## Development status and next tickets
 
-In scope for ticket 03 and done here: first-run setup state, startup setup URL/token logging,
+In scope for tickets 01–03 and done here: containerized Vite HMR + workerd watch development stack,
+pinned workerd with fixed Worker name and SQLite Workspace DO, migration runner foundation, built
+SPA served by workerd with SPA fallback, `/api/health`, black-box test harness, Vitest and Playwright
+configuration with unit/integration/browser smoke tests, multi-stage production image, hardened
+production Compose stack with Caddy TLS ingress and active health checks, safe JSON application
+logging, a production-like Docker smoke, first-run setup state, startup setup URL/token logging,
 restart token rotation, token-gated setup API and page, Workspace/Admin/session/`#general` atomic
 creation, setup closure and replay refusal, PBKDF2-SHA-256 password hashing, server-side sessions
 with rolling HttpOnly/SameSite cookies, `/api/auth/me`, Origin checks and setup throttling, the
 identity/session/Channel schema migration, authenticated shell with sidebar, placeholder sign-in
-routing, and black-box plus browser tests.
+routing, and its black-box plus browser tests.
 
 Deliberately not implemented yet:
 
-- Ticket 02: multi-stage production image, Caddy/TLS ingress, production Compose, JSON application
-  logging integration, backup/restore.
 - Ticket 04: sign-in/logout/profile endpoints and UI, session revocation UI, password changes. The
   session helpers, `sessions` table, cookie helpers, `authenticateRequest`, and `verifyPassword`
   are ready for it to extend; `/signin` is a placeholder.
 - Ticket 05+: invitations, Admin member management, Channels beyond `#general`, Messages, DMs,
-  Attachments, realtime WebSocket events. `/ws` stays Worker-first and returns
+  Attachments, and realtime WebSocket events. `/ws` stays Worker-first and returns
   `501 not_implemented` until ticket 10.
+- Ticket 10: live WebSocket verification through Caddy.
+- Ticket 18: backup/restore script, timer, restore drill, and upgrade procedure.
+- Ticket 19: full cross-feature Playwright smoke and release verification.
