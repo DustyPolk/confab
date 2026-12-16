@@ -47,8 +47,8 @@ function ErrorScreen({ message, onRetry }: { message: string; onRetry: () => voi
 
 /**
  * Top-level SPA flow: resolves setup state, then the session, and routes to
- * setup, the authenticated shell, or the sign-in placeholder. No protected
- * screen renders without an active session.
+ * setup, the sign-in screen, or the authenticated shell. No protected screen
+ * renders without an active session.
  */
 export function App(): React.JSX.Element {
   const { pathname, navigate } = useAppRouter();

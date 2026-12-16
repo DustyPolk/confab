@@ -5,16 +5,19 @@ A self-hosted, single-Workspace, Slack-style team chat for a small team, built o
 React + Vite single-page app. There is no Postgres, MinIO, S3, SMTP, or external CDN; the whole
 application is one Worker, one Durable Object, and static assets served by workerd.
 
-> **Current state: tickets 01–03.** The containerized development stack, pinned workerd runtime with
+> **Current state: tickets 01–04.** The containerized development stack, pinned workerd runtime with
 > the Workspace Durable Object and versioned schema migrations, `/api/health`, built SPA serving with
 > fallback, black-box test harness, multi-stage production image, hardened production Compose stack
 > with Caddy TLS ingress, and safe JSON application logging come from tickets 01–02. Ticket 03 adds
 > first-run setup state and token rotation, the token-gated setup API and page, salted password
 > hashing, server-side sessions with an HttpOnly/SameSite cookie, the authenticated application shell
 > showing the Workspace, Admin identity, and `#general` sidebar, and the identity/session/Channel
-> schema foundation. Sign-in, invitations, Members, Channels beyond `#general`, Messages, DMs,
-> Attachments, and realtime WebSockets arrive in later tickets: `/signin` is a placeholder, `/ws`
-> returns a structured `501 not_implemented` JSON response, and the shell has no composer yet.
+> schema foundation. Ticket 04 adds email/password sign-in, sign-out, the profile surface for display
+> name and password changes (revoking the User's other sessions), a real `/signin` page, and
+> deployment-configurable sign-in and password-change throttling with Origin checks. Invitations,
+> Members, Channels beyond `#general`, Messages, DMs, Attachments, and realtime WebSockets arrive in
+> later tickets: `/ws` returns a structured `501 not_implemented` JSON response, and the shell has no
+> composer yet.
 
 ## Pinned toolchain
 
@@ -109,25 +112,32 @@ In production, watch workerd's stdout for the `first-run setup required` event (
 setup before exposing the deployment publicly. `SESSION_COOKIE_SECURE=false` is available for
 local HTTP production-like runs only.
 
-### Setup and session API
+### Setup, session, and profile API
 
 The API is same-origin JSON under `/api`. Errors are structured as
 `{ "error": { "code": "machine_code", "message": "Human readable message", "fields"?: { … } } }`.
 Invalid input is `422` (`validation_failed` with per-field messages) or `400` (`invalid_json`);
 missing/invalid sessions are `401` (`unauthenticated`); disallowed origins are `403`
-(`origin_not_allowed`); wrong or stale setup tokens are `403` (`invalid_setup_token`); closed setup
-is `409`; throttling is `429` with `Retry-After`; oversized JSON bodies are `413`. No CORS headers
-are ever sent.
+(`origin_not_allowed`); wrong or stale setup tokens are `403` (`invalid_setup_token`); bad sign-in
+credentials are `401` (`invalid_credentials`, generic for wrong password, unknown email, and
+deactivated Membership); a wrong current password on password change is `403`
+(`invalid_current_password`); closed setup is `409`; throttling is `429` (`rate_limited`) with
+`Retry-After`; oversized JSON bodies are `413`. No CORS headers are ever sent.
 
 | Method and path | Access | Behavior |
 | --- | --- | --- |
 | `GET /api/setup` | Public | Reports `{ "setupRequired": boolean }`; reveals no token or Workspace/user data. |
 | `POST /api/setup` | Public while unconfigured | Requires a same-origin `Origin`; is throttled; accepts `setupToken`, `workspaceName`, `email`, `handle`, `displayName`, `password`; creates the Workspace, Admin, session, and `#general` atomically; returns `201` with the session state and `Set-Cookie`. |
+| `POST /api/auth/login` | Public | Requires a same-origin `Origin`; is throttled; accepts `email` and `password`; verifies the password for an active Membership and starts a fresh session; returns the session state with `Set-Cookie`. Wrong password, unknown email, and deactivated Membership all return the same generic `401 invalid_credentials` with no cookie. |
+| `POST /api/auth/logout` | Active session | Requires a same-origin `Origin`; revokes the current session, clears the session cookie (`Max-Age=0`, keeping `HttpOnly`, `SameSite=Lax`, and `Secure` where applicable), and returns `{ "loggedOut": true }`. Other sessions for the same User stay valid. |
 | `GET /api/auth/me` | Active session | Returns the signed-in User, Membership (role/status), Workspace, joined `#general` Channel summary, and effective capabilities; refreshes the rolling session cookie. |
+| `PATCH /api/auth/me` | Active session | Requires a same-origin `Origin`; updates `displayName` (1–80 characters); rejects `email`, `handle`, and `password` attempts with per-field `422` errors; returns the refreshed session state and re-issues the rolling cookie. |
+| `POST /api/auth/me/password` | Active session | Requires a same-origin `Origin`; is throttled per User; validates `currentPassword` and `newPassword` (12–256 characters), verifies the current password, installs a new salted hash, revokes the User's other sessions, retains and refreshes the current session, and returns `{ "passwordChanged": true }`. |
 | `GET /api/health` | Public | Lightweight liveness check of Worker, Workspace DO, and SQLite storage; no sensitive details. |
 | `GET /ws` | Public (placeholder) | Returns `501 not_implemented` until the realtime ticket. |
 
-`POST /api/setup` and `GET /api/auth/me` share this session response shape:
+`POST /api/setup`, `POST /api/auth/login`, `GET /api/auth/me`, and `PATCH /api/auth/me` share this
+session response shape:
 
 ```json
 {
@@ -169,9 +179,19 @@ Notes for later tickets:
 - `generalChannel` is included in the session response so the ticket 03 shell can render the sidebar
   before the Channel directory and Conversation summary endpoints land in later tickets. Later
   tickets may keep it or switch the shell to the directory/conversation endpoints.
-- `/api/auth/me` is `GET` only here; the sign-in ticket extends auth endpoints (`POST /api/auth/login`,
-  `POST /api/auth/logout`, `PATCH /api/auth/me`, `POST /api/auth/me/password`) on top of the session
-  helpers and `sessions` table.
+- `PATCH /api/auth/me` accepts only the display name. Handle and email are immutable identity: sending
+  `email` or `handle` (or `password`) is rejected with a `422 validation_failed` field error instead
+  of being silently ignored, and no update is applied. Successful updates return the refreshed
+  session state, including the re-derived Avatar initials.
+- `POST /api/auth/me/password` requires the current password; a wrong current password returns
+  `403 invalid_current_password` with `fields.currentPassword` and changes nothing. A successful
+  change revokes every other session for that User while retaining the current one, and old
+  credentials stop working for new sign-ins.
+- `POST /api/auth/logout` requires an active session (`401 unauthenticated` otherwise) and a
+  same-origin `Origin`. The revoked token is rejected on all later authenticated requests, while
+  other devices' sessions for the same User continue to work.
+- Unauthenticated visitors to protected client routes are directed to `/signin`; `/signin` routes to
+  `/setup` on an unconfigured deployment and to the shell when already signed in.
 
 ## Security parameters and behavior
 
@@ -180,6 +200,8 @@ Notes for later tickets:
   `pbkdf2-sha256$600000$<salt base64url>$<hash base64url>`. Verification reads the stored parameters
   and compares in constant time, so parameters can be raised later without a schema change. Raw
   passwords are never logged, returned, or passed to the Durable Object; only the encoded hash is.
+  Sign-in performs the same PBKDF2 work against a dummy derivation when the email has no User, so
+  unknown emails and wrong passwords take comparable time (no account-enumeration timing shortcut).
 - **Tokens and IDs:** setup and session tokens are 256-bit random values (`setup_…`, `sess_…`
   base64url); entity IDs are 96-bit random values with prefixes (`wsp_`, `usr_`, `ses_`, `cnv_`).
   Only SHA-256 hashes of setup and session tokens are stored; setup-token hashes are compared in
@@ -192,24 +214,51 @@ Notes for later tickets:
   30 days forward and re-issues the cookie; expired, revoked, unknown, or deactivated-Membership
   sessions receive `401 unauthenticated`. The raw session token is accepted only from the cookie,
   never from an `Authorization` header.
-- **CSRF / cross-origin:** state-changing endpoints require an `Origin` header exactly matching the
-  `APP_URL` origin; missing, `null`, malformed, or cross-origin values are rejected with
-  `403 origin_not_allowed`. No CORS is enabled and `Host` is never trusted.
+- **Sign-in and sign-out:** `POST /api/auth/login` verifies email and password for an active
+  Membership and creates a **fresh** server-side session, rotated out of any session cookie
+  presented on the sign-in request. Wrong passwords, unknown emails, and deactivated Memberships all
+  return the same generic `401 invalid_credentials` with no cookie; the dummy PBKDF2 derivation
+  keeps unknown-email timing comparable. `POST /api/auth/logout` revokes the current session,
+  returns `{ "loggedOut": true }`, and clears the cookie; the old token fails every later request.
+- **Profile and password change:** `PATCH /api/auth/me` changes the display name only; Handle and
+  email are immutable and rejected if supplied. `POST /api/auth/me/password` verifies the current
+  password, installs a new salted hash, revokes all of that User's other sessions immediately, and
+  retains the current session. The same `revokeSessionsForUser` domain helper is ready for password
+  resets and Membership deactivation in ticket 06. Session revocation never changes the User's
+  Messages or identity.
+- **CSRF / cross-origin:** every state-changing endpoint (setup, sign-in, sign-out, profile update,
+  password change) requires an `Origin` header exactly matching the `APP_URL` origin; missing,
+  `null`, malformed, or cross-origin values are rejected with `403 origin_not_allowed` before any
+  authentication, throttling, or state change. No CORS is enabled and `Host` is never trusted.
 - **Setup throttling:** fixed-window attempts stored in SQLite (`rate_limit_buckets`), keyed per
   deployment, configured by `SETUP_RATE_LIMIT_MAX` (default `10`) and
   `SETUP_RATE_LIMIT_WINDOW_SECONDS` (default `900`). Rejected origins do not consume attempts;
   denied attempts get `429` with `Retry-After`. Setup checks the token before hashing the password
   so invalid guesses stay cheap.
+- **Sign-in throttling:** fixed-window attempts stored in SQLite, keyed per deployment, configured by
+  `SIGN_IN_RATE_LIMIT_MAX` (default `10`) and `SIGN_IN_RATE_LIMIT_WINDOW_SECONDS` (default `900`).
+  Attempts are counted before password verification, so once the window is exhausted even valid
+  credentials receive `429 rate_limited` with `Retry-After` and no cookie. A successful sign-in
+  clears the window so ordinary team sign-ins do not consume the guessing budget; validation errors
+  and rejected origins consume no attempts.
+- **Password-change throttling:** fixed-window attempts stored in SQLite, keyed per User
+  (`password_change:<userId>`), configured by `PASSWORD_CHANGE_RATE_LIMIT_MAX` (default `10`) and
+  `PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS` (default `900`). Malformed input is rejected before an
+  attempt is spent; `429` responses carry `Retry-After` and change nothing. A successful change
+  clears that User's window.
 - **Request bounds:** JSON API bodies are capped at 16 KiB (`413 payload_too_large`).
 - **Secrets in responses:** responses never include password hashes, token hashes, raw setup or
   session tokens (except the one-time startup setup log), or another User's email. `/api/auth/me`
-  returns the caller's own email only.
+  returns the caller's own email only. Sign-in failures never reveal whether the email exists,
+  whether the password matched a stored hash, or whether a Membership is deactivated.
 - **Avatars:** derived deterministically from Handle (color palette) and display name (initials);
   no image is uploaded or stored.
 - **Logs:** application logs are JSON lines on stdout with `ts`, `level`, `event`, `msg`, and
   allowlisted context. Passwords, session tokens, request bodies, and raw error messages are never
-  logged; the setup token is logged only while setup is required, and `workspace setup completed`
-  logs IDs only. Workerd's own runtime logs stay plain text on stderr.
+  logged; sign-in, sign-out, profile, and password-change requests appear only as safe request
+  events (method, pathname, status, duration) without emails, passwords, or tokens. The setup token
+  is logged only while setup is required, and `workspace setup completed` logs IDs only. Workerd's
+  own runtime logs stay plain text on stderr.
 
 ## Production deployment (self-hosted)
 
@@ -238,10 +287,10 @@ with ticket 10; backups, restore, and upgrades with ticket 18.
   because Durable Object namespace keys include the Worker name. Keep both configs in sync.
 - **Configuration:** workerd does not read `.env` or `.dev.vars`; bindings come from the file passed
   with `--env-file`. `env/development.env` sets `APP_URL=http://localhost:5173`,
-  `ENVIRONMENT=development`, and the default setup throttling values. The test harness writes a
-  per-run env file with `APP_URL=http://127.0.0.1:<random port>`, `ENVIRONMENT=test`, and any
-  per-test overrides. `env/production.env.example` is the production template; see
-  [docs/deployment.md](docs/deployment.md) for Caddy/Compose variables.
+  `ENVIRONMENT=development`, and the default setup, sign-in, and password-change throttling values.
+  The test harness writes a per-run env file with `APP_URL=http://127.0.0.1:<random port>`,
+  `ENVIRONMENT=test`, and any per-test overrides. `env/production.env.example` is the production
+  template; see [docs/deployment.md](docs/deployment.md) for Caddy/Compose variables.
 - **Environment bindings:**
 
   | Binding | Required | Default | Purpose |
@@ -251,9 +300,16 @@ with ticket 10; backups, restore, and upgrades with ticket 18.
   | `SESSION_COOKIE_SECURE` | No | derived | `true`/`false` override for the session cookie `Secure` flag. |
   | `SETUP_RATE_LIMIT_MAX` | No | `10` | Setup attempts allowed per window (positive integer). |
   | `SETUP_RATE_LIMIT_WINDOW_SECONDS` | No | `900` | Setup throttling window length in seconds. |
+  | `SIGN_IN_RATE_LIMIT_MAX` | No | `10` | Sign-in attempts allowed per window, per deployment (positive integer). |
+  | `SIGN_IN_RATE_LIMIT_WINDOW_SECONDS` | No | `900` | Sign-in throttling window length in seconds. |
+  | `PASSWORD_CHANGE_RATE_LIMIT_MAX` | No | `10` | Password-change attempts allowed per window, per User (positive integer). |
+  | `PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS` | No | `900` | Password-change throttling window length in seconds. |
 
-  Invalid throttling values fall back to the defaults. If `APP_URL` is missing, origin checks fail
-  closed and the setup log line has `"setupUrl": null` alongside a JSON error log event.
+  Invalid throttling values fall back to the defaults. Sign-in and password-change thresholds are
+  ordinary deployment settings; tests set env values rather than using any test bypass, and no
+  test-only session clock exists. Successful sign-in/password changes clear the relevant window so
+  ordinary use does not count against the guessing budget. If `APP_URL` is missing, origin checks
+  fail closed and the setup log line has `"setupUrl": null` alongside a JSON error log event.
 - **Production-style config (`wrangler.jsonc`):** `no_bundle: true` with the prebundled
   `dist/worker/index.js`, and experimental static assets from `dist/web` with
   `not_found_handling: "single-page-application"`. Worker-first routes are `/api`, `/api/*`, `/ws`,
@@ -290,9 +346,11 @@ with ticket 10; backups, restore, and upgrades with ticket 18.
   itself.
 - **Self-contained SPA:** React, styles, and the SVG favicon are bundled or served from the same
   origin. There are no third-party fonts, scripts, CDNs, analytics, or runtime external requests.
-  The setup page, shell, and sign-in placeholder use semantic landmarks (`header`, `nav`, `main`),
-  labelled controls, visible focus, `aria-invalid`/described field errors, and a responsive layout
-  for desktop and mobile widths.
+  The setup page, real sign-in page, shell, and profile dialog use semantic landmarks (`header`,
+  `nav`, `main`, `dialog`), labelled controls, visible focus, `aria-invalid`/described field errors,
+  loading/success/error states, and a responsive layout for desktop and mobile widths. The signed-in
+  header shows the User's Avatar, display name, Handle, role, a profile button, and a sign-out
+  control; the profile surface shows Handle/email read-only and edits display name and password.
 - **Data directory:** workerd stores the Workspace DO's SQLite database under
   `<data-dir>/team-chat-Workspace/` and local R2 objects under `<data-dir>/r2/` once attachments
   land. Backups and restores copy the whole data directory while workerd is stopped.
@@ -353,10 +411,12 @@ Only two seams are tested:
    through HTTP, WebSocket upgrades, the browser, startup logs, and process/data-directory lifecycle.
    There are no storage or network mocks and no direct Durable Object, SQLite, or R2 state access.
 2. **Narrow pure functions.** `test/unit/` covers deterministic, dependency-free helpers: validation
-   rules, Avatar derivation, capabilities, config resolution, token/ID/encoding helpers, PBKDF2
-   known vectors and hash-encoding, session-expiry/cookie helpers with injected time, fixed-window
-   rate-limit arithmetic with injected time, the migration planner, and the safe logging event
-   builders/sanitizers in `src/worker/logging.ts`.
+   rules (including sign-in, profile-update, and password-change credential validation), Avatar
+   derivation, capabilities, config resolution (including setup, sign-in, and password-change
+   throttling), token/ID/encoding helpers, PBKDF2 known vectors and hash-encoding, session
+   expiry/rolling/cookie helpers with injected time, fixed-window rate-limit arithmetic with
+   injected time, the migration planner, and the safe logging event builders/sanitizers in
+   `src/worker/logging.ts`.
 
 `test/harness/*.test.ts` also self-tests the harness against local test servers and processes (cookie
 jar round-trips, WebSocket headers/messages, log capture, polling, isolation and cleanup).
@@ -365,16 +425,20 @@ Coverage in these tickets:
 
 - `test/unit/migrations.test.ts` — migration planning, definitions, and downgrade refusal.
 - `test/unit/validation.test.ts` — Workspace/display name, email, Handle, password rules and
-  boundaries, and setup-form validation without echoing submitted secrets.
+  boundaries, setup-form validation, sign-in input validation (no creation-length rule on sign-in,
+  no value echo), profile-update validation (immutable Handle/email/password rejection, display-name
+  rules), and password-change validation (current password required, new password 12–256), all
+  without echoing submitted secrets.
 - `test/unit/password.test.ts` — PBKDF2-HMAC-SHA-256 published vectors, hash encoding/decoding,
   random salting, verification, and recorded parameters.
 - `test/unit/tokens.test.ts` — base64url, token/ID formats, SHA-256 vectors, constant-time compare.
 - `test/unit/session.test.ts` — 30-day rolling expiry, revocation/expiry checks with injected time,
-  cookie attributes, cookie parsing.
+  cookie attributes, cookie parsing, and cookie-clearing header.
 - `test/unit/rate-limit.test.ts` — fixed-window allow/deny, Retry-After rounding, window reset, and
   invalid-limit rejection with injected time.
 - `test/unit/config.test.ts` — `APP_URL` origin/URL resolution, Origin allowlist, cookie `Secure`
-  resolution, and setup throttling config defaults/overrides.
+  resolution, and setup, sign-in, and password-change throttling config defaults, overrides,
+  independence, and invalid-value fallback.
 - `test/unit/avatar.test.ts`, `test/unit/capabilities.test.ts` — deterministic Avatar initials/color
   and role capabilities.
 - `test/unit/logging.test.ts` — JSON log event shapes, path/query/method sanitization, error
@@ -387,7 +451,21 @@ Coverage in these tickets:
   cookie and override, and no secret leakage in logs or storage.
 - `test/integration/auth.test.ts` — unauthenticated/invalid-session rejection, `/api/auth/me`
   identity payload and rolling cookie refresh, cookie-only authentication (no bearer header),
-  method handling, and no secret or Workspace leakage.
+  method handling (`GET, PATCH`), sign-in for an active Membership with a fresh session cookie,
+  email case/whitespace normalization, rotation of a presented session cookie, identical generic
+  failures for wrong passwords and unknown emails (including no-cookie/no-session behavior and
+  comparable PBKDF2 timing), pre-setup generic failure, sign-in input/JSON/method validation,
+  Origin/CORS rejection without consuming throttling, configured sign-in throttling with
+  `Retry-After` and reset on success, production `Secure` cookies for sign-in and sign-out,
+  sign-out revocation/cookie clearing/replay rejection/multi-session isolation, and no secret,
+  email, or Workspace leakage in responses or logs.
+- `test/integration/profile.test.ts` — display-name updates with refreshed session/Avatar and
+  immutable Handle/email rejection, boundary/unicode names, restart persistence, display-name
+  validation, session/Origin/JSON bounds, password change with current-password verification,
+  retained current session and immediate revocation of other sessions, old-vs-new credential
+  behavior, hash-only storage and restart persistence, wrong-current-password no-op, password
+  validation, session/Origin/JSON bounds, and configured per-User password-change throttling with
+  `Retry-After` and reset on success.
 - `test/integration/logging.test.ts` — application JSON request logs on stdout with workerd runtime
   logs remaining plain text on stderr, and no query strings, cookies, Authorization headers, or
   request bodies (canary values) in any log stream.
@@ -407,6 +485,13 @@ Coverage in these tickets:
   rejected setup token, successful setup, shell with Workspace/Admin/Avatar/`#general`, reload
   persistence, closed setup, no third-party requests/console errors), unauthenticated redirects to
   sign-in without Workspace leakage, and mobile-width setup + shell rendering.
+- `test/browser/sign-in-and-profile.spec.ts` — `/signin` → `/setup` redirect on an unconfigured
+  deployment; sign-in client validation, generic failure with no cookie, success into the shell,
+  HttpOnly/SameSite cookie, reload persistence, signed-in `/signin` redirect, and sign-out to
+  `/signin` with protected routes closed; profile dialog display-name validation/update/avatar and
+  persistence, wrong-current-password and short-new-password errors, successful password change,
+  and sign-in only with the new password; mobile-width sign-in and profile dialog with no
+  horizontal overflow; no third-party requests or unexpected console errors.
 - `scripts/smoke-production.mjs` — production image, Compose/container hardening, Caddy TLS/ingress,
   compression, JSON logs and header stripping, active health checks and failover, and data
   persistence (run with `pnpm smoke:production`).
@@ -416,26 +501,26 @@ Coverage in these tickets:
 ```
 src/
   shared/                    pure helpers shared by worker, web, and tests
-    validation.ts            Workspace/Admin field rules and setup validation
+    validation.ts            field rules; setup, sign-in, profile-update, and password-change validation
     avatar.ts                deterministic initials + handle-derived color
-    api.ts                   API response types and capability derivation
+    api.ts                   API response types, logout/password-change responses, capabilities
   worker/                    Worker + Workspace Durable Object (TypeScript)
     index.ts                 Worker entry; exports default fetch and Workspace DO class
     app.ts                   Worker-first routing (/api, /ws, /assets)
     routes/health.ts         GET /api/health (Worker, Workspace DO, SQLite)
     routes/setup.ts          GET/POST /api/setup
-    routes/auth.ts           GET /api/auth/me
-    config.ts                APP_URL origin/links, cookie Secure, setup rate-limit config
+    routes/auth.ts           login, logout, GET/PATCH /api/auth/me, password change
+    config.ts                APP_URL origin/links, cookie Secure, setup/sign-in/password-change throttling config
     rate-limit.ts            pure fixed-window rate-limit arithmetic
     security/tokens.ts       opaque tokens/IDs, base64url, SHA-256 hashing, constant-time compare
-    security/password.ts     PBKDF2-HMAC-SHA-256 hashing/verification and parameter encoding
+    security/password.ts     PBKDF2-HMAC-SHA-256 hashing/verification, parameter encoding, dummy verification
     auth/session.ts          session expiry/rolling helpers and cookie build/parse
     auth/origin.ts           same-origin guard for state-changing requests
-    auth/request.ts          cookie session authentication for protected routes
+    auth/request.ts          cookie session authentication (identity + session id) for protected routes
     auth/presentation.ts     identity → public session response mapping
     domain/setup.ts          setup state, attempt gate, atomic completion transaction
-    domain/auth.ts           session validation, rolling update, identity + #general read
-    domain/rate-limit.ts     persisted fixed-window buckets
+    domain/auth.ts           session validation/sign-in/revocation, display-name + password changes, identity reads
+    domain/rate-limit.ts     persisted fixed-window buckets, sign-in and per-User password-change keys
     static-assets.ts         /assets/*: immutable caching, 404 for missing hashed assets
     workspace.ts             Workspace DO: single writer, SQLite, migrations, setup/auth RPCs
     migrations.ts            versioned migration definitions + pure migration planner
@@ -444,12 +529,12 @@ src/
     logging.ts               safe JSON application logging + request/error wiring
   web/                       React + Vite SPA (root for Vite)
     index.html, main.tsx, App.tsx, router.ts, api.ts
-    SetupPage.tsx, AppShell.tsx, SignInPage.tsx, styles.css, public/favicon.svg
+    SetupPage.tsx, SignInPage.tsx, AppShell.tsx, ProfileDialog.tsx, styles.css, public/favicon.svg
 test/
   harness/                   black-box app harness (app lifecycle, HTTP, WS, logs, polling, IDs, setup)
   unit/                      pure-function unit tests
   integration/               running-app boundary tests (+ api-types, data-dir scan helpers)
-  browser/                   Playwright Chromium smoke and setup/shell tests
+  browser/                   Playwright Chromium smoke, setup/shell, and sign-in/profile tests
   global-setup.ts            builds the app before Vitest runs
 scripts/
   build.mjs                  Vite SPA build + esbuild Worker bundle
@@ -469,26 +554,30 @@ docs/deployment.md           production deployment, TLS, hardening, logging, and
 
 ## Development status and next tickets
 
-In scope for tickets 01–03 and done here: containerized Vite HMR + workerd watch development stack,
+In scope for tickets 01–04 and done here: containerized Vite HMR + workerd watch development stack,
 pinned workerd with fixed Worker name and SQLite Workspace DO, migration runner foundation, built
 SPA served by workerd with SPA fallback, `/api/health`, black-box test harness, Vitest and Playwright
-configuration with unit/integration/browser smoke tests, multi-stage production image, hardened
-production Compose stack with Caddy TLS ingress and active health checks, safe JSON application
-logging, a production-like Docker smoke, first-run setup state, startup setup URL/token logging,
-restart token rotation, token-gated setup API and page, Workspace/Admin/session/`#general` atomic
-creation, setup closure and replay refusal, PBKDF2-SHA-256 password hashing, server-side sessions
-with rolling HttpOnly/SameSite cookies, `/api/auth/me`, Origin checks and setup throttling, the
-identity/session/Channel schema migration, authenticated shell with sidebar, placeholder sign-in
-routing, and its black-box plus browser tests.
+configuration with unit/integration/browser tests, multi-stage production image, hardened production
+Compose stack with Caddy TLS ingress and active health checks, safe JSON application logging, a
+production-like Docker smoke, first-run setup state, startup setup URL/token logging, restart token
+rotation, token-gated setup API and page, Workspace/Admin/session/`#general` atomic creation, setup
+closure and replay refusal, PBKDF2-SHA-256 password hashing, server-side sessions with rolling
+HttpOnly/SameSite cookies, `/api/auth/me`, Origin checks and setup throttling, the
+identity/session/Channel schema migration, authenticated shell with sidebar, and its black-box plus
+browser tests. Ticket 04 adds email/password sign-in with generic enumeration-safe failures and
+fresh sessions, sign-out with session revocation and cookie clearing, `PATCH /api/auth/me` for the
+display name with immutable Handle/email, `POST /api/auth/me/password` with current-password
+verification and other-session revocation, the real sign-in page, the profile dialog and header
+sign-out control, deployment-configurable sign-in and per-User password-change throttling, and the
+corresponding unit, black-box integration, and Chromium browser coverage.
 
 Deliberately not implemented yet:
 
-- Ticket 04: sign-in/logout/profile endpoints and UI, session revocation UI, password changes. The
-  session helpers, `sessions` table, cookie helpers, `authenticateRequest`, and `verifyPassword`
-  are ready for it to extend; `/signin` is a placeholder.
-- Ticket 05+: invitations, Admin member management, Channels beyond `#general`, Messages, DMs,
-  Attachments, and realtime WebSocket events. `/ws` stays Worker-first and returns
-  `501 not_implemented` until ticket 10.
+- Ticket 05+: invitations, Admin member management (including Membership deactivation and
+  password-reset links, which reuse the ticket 04 session-revocation helper), Channels beyond
+  `#general`, Messages, DMs, Attachments, and realtime WebSocket events. `/ws` stays Worker-first
+  and returns `501 not_implemented` until ticket 10. There is no self-signup, email delivery, or
+  Admin UI yet; the profile surface covers only the signed-in User's display name and password.
 - Ticket 10: live WebSocket verification through Caddy.
 - Ticket 18: backup/restore script, timer, restore drill, and upgrade procedure.
 - Ticket 19: full cross-feature Playwright smoke and release verification.

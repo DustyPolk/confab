@@ -77,6 +77,10 @@ automatically.
 | `SESSION_COOKIE_SECURE` | no | derived | Optional `true`/`false` override for the session cookie `Secure` attribute. Defaults to `Secure` when `ENVIRONMENT=production` or `APP_URL` is `https://`; set `false` only for local HTTP production-like runs. |
 | `SETUP_RATE_LIMIT_MAX` | no | `10` | Optional first-run setup throttling: attempts allowed per window (positive integer). |
 | `SETUP_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional first-run setup throttling window length in seconds (positive integer). |
+| `SIGN_IN_RATE_LIMIT_MAX` | no | `10` | Optional sign-in throttling: attempts allowed per window (positive integer). A successful sign-in clears the window. |
+| `SIGN_IN_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional sign-in throttling window length in seconds (positive integer). |
+| `PASSWORD_CHANGE_RATE_LIMIT_MAX` | no | `10` | Optional per-User password-change throttling: attempts allowed per window (positive integer). A successful change clears that User's window. |
+| `PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional password-change throttling window length in seconds (positive integer). |
 
 Compose-level variables (set in the shell or `.env`, not inside `env/production.env`):
 
@@ -100,6 +104,33 @@ token, and create the Workspace and first Admin there. Restarting workerd before
 rotates the token and invalidates the previous one; once the Workspace exists, setup closes and no
 token is logged. Complete setup before exposing a fresh deployment publicly, and prefer reading the
 token from the host's `docker compose logs workerd` output rather than sharing logs.
+
+### Sign-in, sessions, and profile in production
+
+After setup, Users sign in at `APP_URL/signin` with their email and password. A successful sign-in
+starts a fresh server-side session carried in the `team_chat_session` cookie: `HttpOnly`,
+`SameSite=Lax`, `Path=/`, `Max-Age=2592000`, and `Secure` by default in production (see
+`SESSION_COOKIE_SECURE` above). Sessions last 30 rolling days from the latest authenticated request;
+every authenticated response refreshes the expiry and re-issues the cookie. The raw session token
+exists only in the cookie, and only its SHA-256 hash is stored.
+
+- **Sign-out:** `POST /api/auth/logout` revokes the current session, clears the cookie, and makes that
+  token unusable immediately. Other sessions for the same User on other devices are unaffected.
+- **Profile:** the shell header opens a profile surface where a User can edit their display name
+  (1–80 characters) and change their password. Handle and email are fixed and have no edit path.
+  Changing the password verifies the current password, installs a new salted PBKDF2 hash, revokes
+  the User's other sessions immediately, and retains the current session.
+- **Protection:** sign-in, sign-out, profile updates, and password changes are same-origin only and
+  require an `Origin` exactly matching `APP_URL` (missing or cross-origin requests receive
+  `403 origin_not_allowed`, and no CORS headers are ever sent). Sign-in and password-change endpoints
+  are throttled with the fixed-window settings above; wrong sign-in credentials (including unknown
+  emails) and wrong current passwords receive generic errors without revealing which part failed.
+- **Sessions on deactivation/reset:** the same server-side session records are revoked when a
+  Membership is deactivated or a password reset is accepted (tickets 06+, delivered out of band by
+  an Admin). Deactivated Members cannot sign in or use existing sessions.
+
+`GET /api/health` does not require a session. All Workspace data, profile, and auth endpoints other
+than sign-in and the public setup/invite/reset inspection paths require an active session.
 
 ## TLS requirements
 
@@ -213,6 +244,9 @@ Safe logging is enforced by construction, not only by convention:
   bodies therefore cannot be logged by application request/error logging.
 - The sole intentional secret exception is the first-run setup URL and token printed to startup
   logs while setup is still required; once setup completes it is never logged again.
+- Sign-in, sign-out, profile, and password-change requests are logged only as safe request-completion
+  events (method, pathname, status, duration). Email addresses, passwords, current passwords, and
+  session tokens never appear in any log stream, including on failed sign-in attempts.
 - Invite and password-reset tokens are carried in the URL **fragment** and sent only in POST bodies,
   never in query strings or paths, so they do not appear in Caddy access-log URIs.
 - Caddy's log filters delete `request>headers` and `resp_headers` from both access and runtime
@@ -313,9 +347,9 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 
 ## Deferred to later tickets
 
-- Ticket 04+: sign-in, logout, and profile; invitations; Admin member management; Channels beyond
-  `#general`; Messages, Threads, DMs, Reactions, Mentions, read state, Attachments, and realtime
-  features.
+- Ticket 05+: invitations; Admin member management (including deactivation and password-reset links,
+  which reuse the session revocation helper added with ticket 04); Channels beyond `#general`;
+  Messages, Threads, DMs, Reactions, Mentions, read state, Attachments, and realtime features.
 - Ticket 10: live WebSocket upgrade and event delivery verification through Caddy.
 - Ticket 13: end-to-end 25 MB Attachment upload/download through Caddy (body limit and streaming
   configured here).
