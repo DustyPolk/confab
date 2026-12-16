@@ -449,6 +449,67 @@ export const MIGRATIONS: readonly Migration[] = [
       `ALTER TABLE messages ADD COLUMN thread_version INTEGER NOT NULL DEFAULT 0 CHECK (thread_version >= 0)`,
     ],
   },
+  {
+    version: 8,
+    name: "message_reactions",
+    statements: [
+      // Monotonic revision for each Message's derived Reaction summary, mirroring
+      // `thread_version`. Every successful Reaction add/remove increments it in
+      // the same DO transaction as the Reaction write, so clients can order
+      // snapshots and realtime `reaction.updated` events and never regress a
+      // newer summary from a stale fetch or late event. Rows start at 0; a
+      // Tombstone keeps the last revision while clearing its Reactions.
+      `ALTER TABLE messages ADD COLUMN reactions_version INTEGER NOT NULL DEFAULT 0 CHECK (reactions_version >= 0)`,
+
+      // One Reaction per (Message, User, Unicode emoji) tuple. Multiple distinct
+      // emoji per User per Message are allowed; a User toggles only their own
+      // row. `conversation_id` denormalizes the Message's Conversation so the
+      // access boundary is explicit and indexed; triggers keep it consistent
+      // with the Message, forbid Reactions on Tombstoned Messages, and make
+      // rows immutable (Reactions are only inserted or deleted). Custom emoji
+      // are never stored: the route validates the Unicode emoji rule and the
+      // CHECK bounds emoji length at the storage layer.
+      `CREATE TABLE message_reactions (
+        message_id TEXT NOT NULL REFERENCES messages(id),
+        conversation_id TEXT NOT NULL REFERENCES conversations(id),
+        user_id TEXT NOT NULL REFERENCES users(id),
+        emoji TEXT NOT NULL CHECK (length(emoji) BETWEEN 1 AND 32),
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (message_id, user_id, emoji)
+      )`,
+      `CREATE INDEX message_reactions_conversation_idx ON message_reactions(conversation_id, message_id)`,
+      `CREATE INDEX message_reactions_user_id_idx ON message_reactions(user_id)`,
+      // Reactions belong only to live Messages: a Tombstone exposes no
+      // Reactions, and the application clears existing rows inside the same
+      // Tombstone transaction via `removeMessageRelations`.
+      `CREATE TRIGGER message_reactions_require_live_message
+      BEFORE INSERT ON message_reactions
+      WHEN NOT EXISTS (
+        SELECT 1 FROM messages WHERE id = NEW.message_id AND deleted_at IS NULL
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'message_reactions require a live Message');
+      END`,
+      // The denormalized Conversation must always match the Message's own.
+      `CREATE TRIGGER message_reactions_conversation_matches
+      BEFORE INSERT ON message_reactions
+      WHEN NOT EXISTS (
+        SELECT 1
+          FROM messages
+         WHERE id = NEW.message_id AND conversation_id = NEW.conversation_id
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'message_reactions.conversation_id must match the Message conversation');
+      END`,
+      // A Reaction tuple is fixed at creation; removing and re-adding creates a
+      // new row with a new creation time.
+      `CREATE TRIGGER message_reactions_immutable
+      BEFORE UPDATE ON message_reactions
+      BEGIN
+        SELECT RAISE(ABORT, 'message_reactions rows are immutable');
+      END`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

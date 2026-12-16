@@ -8,12 +8,14 @@
  * Message can never commit as a Tombstone while still exposing relation rows:
  *
  * - `removeMessageRelations` is called after the Message row is tombstoned
- *   (body cleared, `deleted_at` set). Tickets 13/14/16 delete Attachment,
- *   Reaction, and Mention metadata rows here; ticket 13's R2 byte cleanup must
- *   follow the spec's pending-cleanup/alarm pattern because object storage
- *   cannot participate in the SQL transaction. Tombstones are already inert at
- *   the API layer before those rows exist, and later tickets must also reject
- *   new Reactions/Attachments for Tombstoned Messages at mutation time.
+ *   (body cleared, `deleted_at` set). Ticket 14 deletes the Message's Reaction
+ *   rows here (before/alongside the Tombstone), so a deleted Message never
+ *   exposes stale Reactions and `reaction.updated` never targets a Tombstone.
+ *   Tickets 13/16 delete Attachment and Mention metadata rows here; ticket
+ *   13's R2 byte cleanup must follow the spec's pending-cleanup/alarm pattern
+ *   because object storage cannot participate in the SQL transaction.
+ *   Tombstones are already inert at the API layer, and the Reaction route
+ *   rejects adds/removes for Tombstoned Messages (`409 message_deleted`).
  * - `reconcileMessageRelations` is called after an edit overwrites the body.
  *   Ticket 16 reconciles Mention records from the new body here; edits keep no
  *   history, so there is nothing else to preserve.
@@ -31,15 +33,19 @@ export interface MessageRelationContext {
 /**
  * Removes all relation rows owned by a Message that is being Tombstoned.
  *
- * No relation tables exist yet: Attachments arrive in ticket 13, Reactions in
- * ticket 14, and Mentions in ticket 16. Each ticket extends this hook with its
- * cleanup inside the Tombstone transaction.
+ * Reactions are cleared here in the same transaction that sets `deleted_at`.
+ * Attachments (ticket 13) and Mentions (ticket 16) extend this hook with their
+ * cleanup inside the same Tombstone transaction.
  */
 export function removeMessageRelations(
-  _sql: SqlStorage,
-  _context: MessageRelationContext,
+  sql: SqlStorage,
+  context: MessageRelationContext,
 ): void {
-  // Intentionally empty until tickets 13/14/16 add relation tables.
+  // Reaction rows are keyed by Message; deleting them here leaves the
+  // Tombstone content-free and inert for Reactions. `messages.reactions_version`
+  // is intentionally left at its last value: a Tombstone is terminal and
+  // exposes `reactions: []`.
+  sql.exec("DELETE FROM message_reactions WHERE message_id = ?", context.messageId);
 }
 
 /**

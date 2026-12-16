@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import type { ConversationSummary, Message, ThreadSummary } from "../../src/shared/api";
+import type {
+  ConversationSummary,
+  Message,
+  ReactionSummary,
+  ThreadSummary,
+} from "../../src/shared/api";
 import {
   RECONNECT_BASE_DELAY_MS,
   RECONNECT_JITTER_RATIO,
@@ -13,6 +18,7 @@ import {
   buildMessageCreatedEvent,
   buildMessageDeletedEvent,
   buildMessageUpdatedEvent,
+  buildReactionUpdatedEvent,
   buildRealtimeUrl,
   buildSessionRevokedEvent,
   computeReconnectDelay,
@@ -49,6 +55,8 @@ function sampleMessage(overrides: Partial<Message> = {}): Message {
     clientMessageId: "client-key-1",
     rootMessageId: null,
     thread: EMPTY_THREAD,
+    reactions: [],
+    reactionsVersion: 0,
     createdAt: "2026-12-16T12:00:00.000Z",
     editedAt: null,
     deletedAt: null,
@@ -95,6 +103,38 @@ function tombstoneReply(overrides: Partial<Message> = {}): Message {
   return sampleReply({
     body: "",
     deletedAt: "2026-12-16T12:05:05.000Z",
+    ...overrides,
+  });
+}
+
+const REACTOR_ADA = {
+  id: "usr_ada",
+  handle: "ada",
+  displayName: "Ada Lovelace",
+  avatar: { initials: "AL", color: "#0369a1" },
+};
+
+const REACTOR_BOB = {
+  id: "usr_bob",
+  handle: "bob",
+  displayName: "Bob Reply",
+  avatar: { initials: "BR", color: "#0f766e" },
+};
+
+function sampleReaction(overrides: Partial<ReactionSummary> = {}): ReactionSummary {
+  return {
+    emoji: "😀",
+    count: 1,
+    reactors: [REACTOR_ADA],
+    reactedByMe: true,
+    ...overrides,
+  };
+}
+
+function reactedMessage(overrides: Partial<Message> = {}): Message {
+  return sampleMessage({
+    reactions: [sampleReaction()],
+    reactionsVersion: 1,
     ...overrides,
   });
 }
@@ -255,6 +295,46 @@ describe("realtime event builders", () => {
       payload: { reason: "membership_deactivated" },
     });
   });
+
+  it("builds reaction.updated with mirrored routing fields and the viewer-specific Message", () => {
+    const message = reactedMessage();
+    expect(buildReactionUpdatedEvent(message)).toEqual({
+      type: "reaction.updated",
+      payload: {
+        conversationId: "cnv_room",
+        messageId: "msg_abc",
+        sequence: 4,
+        rootMessageId: null,
+        message,
+      },
+    });
+
+    const reply = reactedMessage({
+      id: "msg_reply",
+      rootMessageId: "msg_root",
+      thread: null,
+      sequence: 5,
+      reactions: [
+        sampleReaction({
+          emoji: "🔥",
+          count: 2,
+          reactors: [REACTOR_ADA, REACTOR_BOB],
+          reactedByMe: false,
+        }),
+      ],
+      reactionsVersion: 3,
+    });
+    expect(buildReactionUpdatedEvent(reply)).toEqual({
+      type: "reaction.updated",
+      payload: {
+        conversationId: "cnv_room",
+        messageId: "msg_reply",
+        sequence: 5,
+        rootMessageId: "msg_root",
+        message: reply,
+      },
+    });
+  });
 });
 
 describe("parseRealtimeEvent", () => {
@@ -269,6 +349,16 @@ describe("parseRealtimeEvent", () => {
     const summaryEvent = buildConversationUpdatedEvent(sampleChannelSummary());
     const removedEvent = buildConversationRemovedEvent("cnv_chan");
     const revokedEvent = buildSessionRevokedEvent("session_revoked");
+    const reactionEvent = buildReactionUpdatedEvent(reactedMessage());
+    const reactionReplyEvent = buildReactionUpdatedEvent(
+      reactedMessage({
+        id: "msg_reply",
+        rootMessageId: "msg_root",
+        thread: null,
+        sequence: 5,
+        reactionsVersion: 2,
+      }),
+    );
 
     for (const event of [
       messageEvent,
@@ -276,6 +366,8 @@ describe("parseRealtimeEvent", () => {
       updatedEvent,
       deletedEvent,
       deletedReplyEvent,
+      reactionEvent,
+      reactionReplyEvent,
       summaryEvent,
       removedEvent,
       revokedEvent,
@@ -514,6 +606,106 @@ describe("parseRealtimeEvent", () => {
   it("rejects session.revoked with an unknown reason", () => {
     expect(parseRealtimeEvent({ type: "session.revoked", payload: { reason: "expired" } })).toBeNull();
     expect(parseRealtimeEvent({ type: "session.revoked", payload: {} })).toBeNull();
+  });
+
+  it("accepts reaction.updated for roots and Replies with viewer-specific Reaction summaries", () => {
+    const root = reactedMessage({
+      reactions: [
+        sampleReaction({ emoji: "❤️", count: 2, reactors: [REACTOR_ADA, REACTOR_BOB], reactedByMe: true }),
+        sampleReaction({ emoji: "🔥", count: 1, reactors: [REACTOR_BOB], reactedByMe: false }),
+      ],
+      reactionsVersion: 4,
+    });
+    const rootEvent = buildReactionUpdatedEvent(root);
+    expect(parseRealtimeEvent(rootEvent)).toEqual(rootEvent);
+    expect(parseRealtimeEvent(JSON.parse(JSON.stringify(rootEvent)))).toEqual(rootEvent);
+
+    const reply = reactedMessage({
+      id: "msg_reply",
+      rootMessageId: "msg_root",
+      thread: null,
+      sequence: 5,
+      reactionsVersion: 2,
+    });
+    const replyEvent = buildReactionUpdatedEvent(reply);
+    expect(parseRealtimeEvent(replyEvent)).toEqual(replyEvent);
+  });
+
+  it("rejects reaction.updated payloads that are malformed or contradict their Message", () => {
+    const message = reactedMessage();
+    const base = buildReactionUpdatedEvent(message);
+    expect(parseRealtimeEvent({ type: "reaction.updated", payload: {} })).toBeNull();
+    expect(
+      parseRealtimeEvent({ ...base, payload: { ...base.payload, conversationId: "cnv_other" } }),
+    ).toBeNull();
+    expect(parseRealtimeEvent({ ...base, payload: { ...base.payload, messageId: "msg_other" } })).toBeNull();
+    expect(parseRealtimeEvent({ ...base, payload: { ...base.payload, sequence: 99 } })).toBeNull();
+    expect(
+      parseRealtimeEvent({ ...base, payload: { ...base.payload, rootMessageId: "msg_root" } }),
+    ).toBeNull();
+    expect(parseRealtimeEvent({ ...base, payload: { ...base.payload, message: null } })).toBeNull();
+    // A reaction.updated event never carries a Tombstone or stale Reactions on one.
+    expect(
+      parseRealtimeEvent({
+        ...base,
+        payload: { ...base.payload, message: { ...message, deletedAt: "2026-12-16T12:05:00.000Z" } },
+      }),
+    ).toBeNull();
+    // A live Message whose last Reaction was removed still parses with an empty summary.
+    const emptied = { ...message, reactions: [], reactionsVersion: 2 };
+    const emptiedEvent = { ...base, payload: { ...base.payload, message: emptied } };
+    expect(parseRealtimeEvent(emptiedEvent)).toEqual(emptiedEvent);
+  });
+
+  it("rejects Messages whose Reaction summaries are malformed, viewer-unsafe, or attached to a Tombstone", () => {
+    const message = reactedMessage();
+    const base = buildReactionUpdatedEvent(message);
+    const invalidReactions: unknown[] = [
+      null,
+      "😀",
+      [{ ...sampleReaction(), emoji: "not-an-emoji" }],
+      [{ ...sampleReaction(), count: 2 }],
+      [{ ...sampleReaction(), count: 0, reactors: [] }],
+      [{ ...sampleReaction(), reactors: [{ ...REACTOR_ADA, email: "ada@example.test" }] }],
+      [{ ...sampleReaction(), reactors: [REACTOR_ADA, REACTOR_ADA], count: 2 }],
+      [{ ...sampleReaction(), reactedByMe: "yes" }],
+      [{ emoji: "😀", count: 1, reactors: [REACTOR_ADA] }],
+      [
+        sampleReaction(),
+        sampleReaction({ emoji: "😀", reactedByMe: false }),
+      ],
+    ];
+    for (const reactions of invalidReactions) {
+      expect(
+        parseRealtimeEvent({
+          ...base,
+          payload: { ...base.payload, message: { ...message, reactions } },
+        }),
+        JSON.stringify(reactions),
+      ).toBeNull();
+    }
+    for (const reactionsVersion of [-1, 1.5, "1", undefined]) {
+      expect(
+        parseRealtimeEvent({
+          ...base,
+          payload: { ...base.payload, message: { ...message, reactionsVersion } },
+        }),
+      ).toBeNull();
+    }
+
+    // message.updated carries viewer-specific Reactions and round-trips.
+    const edited = reactedMessage({
+      body: "Edited with reactions",
+      editedAt: "2026-12-16T12:03:00.000Z",
+    });
+    const updated = buildMessageUpdatedEvent(edited);
+    expect(parseRealtimeEvent(updated)).toEqual(updated);
+
+    // The same Message is rejected as a Tombstone when it still carries Reactions.
+    const deleted = buildMessageDeletedEvent(tombstoneMessage({ reactions: [sampleReaction()] }));
+    expect(parseRealtimeEvent(deleted)).toBeNull();
+    const cleanDeleted = buildMessageDeletedEvent(tombstoneMessage());
+    expect(parseRealtimeEvent(cleanDeleted)).toEqual(cleanDeleted);
   });
 });
 

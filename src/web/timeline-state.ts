@@ -120,6 +120,13 @@ export function patchLocal(
  * metadata is merged by its monotonic `version`, so a stale snapshot can never
  * regress live reply counts or last-reply metadata even though deleting a
  * Reply lowers the count. Replies carry `thread: null`.
+ *
+ * Reaction summaries are merged independently by their monotonic
+ * `reactionsVersion`: the higher revision wins (incoming wins ties), so a
+ * late `reaction.updated` event or an in-flight fetch page never regresses a
+ * newer summary, while the freshest edit and Thread metadata still compose
+ * with the newest Reaction state. A Tombstone is terminal and always exposes
+ * `reactions: []`; a live snapshot can never reintroduce Reactions on it.
  */
 export function reconcileMessage(
   entries: readonly TimelineEntry[],
@@ -159,9 +166,34 @@ export function reconcileMessage(
  * incoming canonical one. Deletion is terminal, and within live Messages a
  * later `editedAt` wins over an unedited or earlier-edited snapshot, so a
  * stale fetch page or a late event cannot resurrect a Tombstone or undo a
- * newer edit. Thread metadata is merged separately by version.
+ * newer edit. Thread metadata is merged separately by version. Reaction
+ * summaries are layered on top by their own `reactionsVersion` so content
+ * freshness and Reaction freshness can come from different snapshots.
  */
 function chooseMessageSnapshot(existing: Message, incoming: Message): Message {
+  const base = chooseContentSnapshot(existing, incoming);
+  if (base.deletedAt !== null) {
+    // A Tombstone always exposes an empty Reaction summary; its revision is
+    // preserved on the Tombstone snapshot and no live snapshot can add to it.
+    return base.reactions.length === 0 ? base : { ...base, reactions: [] };
+  }
+  // Both snapshots are live: the higher Reaction revision is authoritative
+  // (incoming wins ties, keeping replayed events idempotent).
+  if (existing.reactionsVersion > incoming.reactionsVersion) {
+    return {
+      ...base,
+      reactions: existing.reactions,
+      reactionsVersion: existing.reactionsVersion,
+    };
+  }
+  return {
+    ...base,
+    reactions: incoming.reactions,
+    reactionsVersion: incoming.reactionsVersion,
+  };
+}
+
+function chooseContentSnapshot(existing: Message, incoming: Message): Message {
   const existingDeleted = existing.deletedAt !== null;
   const incomingDeleted = incoming.deletedAt !== null;
   if (existingDeleted && !incomingDeleted) {

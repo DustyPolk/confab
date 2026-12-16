@@ -25,6 +25,7 @@ import { handleHealth } from "./routes/health";
 import { handleInviteAccept, handleInviteInspect } from "./routes/invites";
 import { handleConversationMessages, handleMessageItem } from "./routes/messages";
 import { handlePasswordResetAccept, handlePasswordResetInspect } from "./routes/password-resets";
+import { handleMessageReactionItem, handleMessageReactions } from "./routes/reactions";
 import { handleRealtime } from "./routes/realtime";
 import { handleSetup } from "./routes/setup";
 import {
@@ -205,11 +206,31 @@ async function handleApi(
   }
 
   if (pathname.startsWith("/api/messages/")) {
-    const encodedMessageId = pathname.slice("/api/messages/".length);
-    if (encodedMessageId.length === 0 || encodedMessageId.includes("/")) {
+    const rest = pathname.slice("/api/messages/".length);
+    const segments = rest.split("/");
+    if (segments.length === 3 && segments[1] === "reactions") {
+      // /api/messages/:messageId/reactions/:emoji — the emoji is a decoded path
+      // segment; the router only rejects malformed/empty/extra-segment paths so
+      // the reaction route can return its structured validation error.
+      const messageId = decodePathSegment(segments[0]);
+      const emoji = decodePathSegment(segments[2]);
+      if (messageId === null || emoji === null) {
+        return errorResponse(404, "not_found", "Not found");
+      }
+      return handleMessageReactionItem(request, env, ctx, messageId, emoji);
+    }
+    if (segments.length === 2 && segments[1] === "reactions") {
+      // /api/messages/:messageId/reactions
+      const messageId = decodePathSegment(segments[0]);
+      if (messageId === null) {
+        return errorResponse(404, "not_found", "Not found");
+      }
+      return handleMessageReactions(request, env, ctx, messageId);
+    }
+    if (segments.length !== 1) {
       return errorResponse(404, "not_found", "Not found");
     }
-    const messageId = decodePathSegment(encodedMessageId);
+    const messageId = decodePathSegment(segments[0]);
     if (messageId === null) {
       return errorResponse(404, "not_found", "Not found");
     }

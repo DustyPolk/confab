@@ -39,6 +39,7 @@ import {
   findMessageByClientKey,
   readThreadSummary,
   toMessage,
+  toMessages,
   type MessageRow,
 } from "./messages";
 
@@ -125,7 +126,7 @@ export function getThread(sql: SqlStorage, input: GetThreadInput): GetThreadResu
   if (rootRow === undefined || rootRow.root_message_id !== null) {
     return { status: "thread_not_found" };
   }
-  const root = toMessage(sql, rootRow);
+  const root = toMessage(sql, rootRow, input.actingUserId);
 
   const conversation = sql
     .exec<{ last_sequence: number }>(
@@ -164,7 +165,7 @@ export function getThread(sql: SqlStorage, input: GetThreadInput): GetThreadResu
           .toArray();
 
   const page = paginateBySequence(
-    replyRows.map((row) => toMessage(sql, row)),
+    toMessages(sql, replyRows, input.actingUserId),
     input.limit,
   );
   return {
@@ -283,7 +284,7 @@ export function sendReply(
   }
   return {
     status: "created",
-    message: toMessage(sql, insertedRow),
+    message: toMessage(sql, insertedRow, input.actingUserId),
     thread: readThreadSummary(sql, input.conversationId, input.rootMessageId),
   };
 }

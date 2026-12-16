@@ -108,6 +108,22 @@ export interface MessageAuthor {
 }
 
 /**
+ * One Reaction group on a Message: a single Unicode emoji with the distinct
+ * Members who reacted using it. `count` always equals `reactors.length`.
+ * `reactors` carries email-free author references only, ordered by reaction
+ * creation time and then User ID; groups are ordered by `count` descending and
+ * then by emoji in Unicode code-point order, so summaries are deterministic
+ * across reads and realtime events. `reactedByMe` is computed for the acting
+ * Member, making the summary viewer-specific.
+ */
+export interface ReactionSummary {
+  emoji: string;
+  count: number;
+  reactors: MessageAuthor[];
+  reactedByMe: boolean;
+}
+
+/**
  * Derived Thread metadata carried by a root Message. `replyCount` counts the
  * Thread's non-Tombstone Replies; `lastReplyAt` and `lastReplyAuthor` identify
  * the highest-sequence non-Tombstone Reply (both null while there are none).
@@ -134,8 +150,18 @@ export interface ThreadSummary {
  * `sequence`, `author`, and the Thread relation unchanged). `deletedAt` is set
  * on a Tombstone: the Message stays in place with its identity, sequence, and
  * Thread relation, but its `body` is cleared to the empty string and it is
- * inert for edits, Replies, and (from later tickets) Reactions and Attachments.
- * Later tickets extend this DTO with Mention, Reaction, and Attachment data.
+ * inert for edits, Replies, Reactions, and (from ticket 13) Attachments.
+ *
+ * `reactions` is the Message's derived Reaction summary for the requesting
+ * Member: groups ordered by count descending then Unicode code-point order,
+ * reactors ordered by reaction creation time then User ID, and never
+ * email-bearing. Tombstones always carry `reactions: []`. `reactionsVersion`
+ * is the Message's monotonic Reaction revision, incremented in the same DO
+ * transaction as every Reaction addition or removal (starting at 0 and left
+ * unchanged when a Message becomes a Tombstone); clients use it to order
+ * Reaction snapshots and realtime events so a stale fetch or late event can
+ * never regress a newer Reaction summary. Later tickets extend this DTO with
+ * Mention and Attachment data.
  */
 export interface Message {
   id: string;
@@ -147,6 +173,10 @@ export interface Message {
   rootMessageId: string | null;
   /** Derived Thread metadata for root Messages; null for Replies. */
   thread: ThreadSummary | null;
+  /** Derived Reaction summary for the requesting Member; `[]` on a Tombstone. */
+  reactions: ReactionSummary[];
+  /** Monotonic Reaction revision used to order snapshots and events. */
+  reactionsVersion: number;
   createdAt: string;
   editedAt: string | null;
   deletedAt: string | null;
@@ -168,6 +198,16 @@ export interface MessageListResponse {
 
 /** Response of POST /api/conversations/:conversationId/messages: the canonical Message. */
 export interface SendMessageResponse {
+  message: Message;
+}
+
+/**
+ * Response of POST /api/messages/:messageId/reactions and
+ * DELETE /api/messages/:messageId/reactions/:emoji: the canonical Message whose
+ * `reactions` field is the acting Member's updated Reaction summary. Both are
+ * idempotent and always return `200`; a no-op emits no realtime event.
+ */
+export interface ReactionMutationResponse {
   message: Message;
 }
 

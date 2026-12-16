@@ -24,11 +24,17 @@
  *   rejects further edits, deletes, and Replies.
  */
 import { deriveAvatar } from "../../shared/avatar";
-import type { Message, MessageAuthor, ThreadSummary } from "../../shared/api";
+import type {
+  Message,
+  MessageAuthor,
+  ReactionSummary,
+  ThreadSummary,
+} from "../../shared/api";
 import {
   isCompatibleMessageReplay,
   paginateBySequence,
 } from "../../shared/messages";
+import { buildReactionsByMessage } from "../../shared/reactions";
 import { isActiveAdmin } from "./auth";
 import {
   checkConversationAccess,
@@ -50,6 +56,7 @@ export type MessageRow = {
   created_at: string;
   edited_at: string | null;
   deleted_at: string | null;
+  reactions_version: number;
   author_handle: string;
   author_display_name: string;
 };
@@ -65,6 +72,7 @@ export const MESSAGE_SELECT = `SELECT
     m.created_at,
     m.edited_at,
     m.deleted_at,
+    m.reactions_version,
     u.handle AS author_handle,
     u.display_name AS author_display_name
   FROM messages m
@@ -158,8 +166,74 @@ export function readThreadSummary(
   };
 }
 
-/** Maps a selected Message row to its canonical DTO, attaching Thread metadata for roots. */
-export function toMessage(sql: SqlStorage, row: MessageRow): Message {
+type ReactionJoinRow = {
+  message_id: string;
+  user_id: string;
+  emoji: string;
+  created_at: string;
+  handle: string;
+  display_name: string;
+};
+
+/**
+ * Reads Reaction rows for a set of Messages in one query and aggregates them
+ * into deterministic viewer-aware summaries. Rows for Tombstones are absent
+ * (deletion clears them); callers still pass `[]` for Tombstones explicitly.
+ *
+ * Queries are chunked because the Workspace DO's SQLite binding caps bound
+ * parameters per query at 100; a 100-Message page with its lookahead row needs
+ * 101 IDs, so batches stay comfortably below that limit.
+ */
+function readReactionsByMessage(
+  sql: SqlStorage,
+  messageIds: readonly string[],
+  viewerUserId: string,
+): Map<string, ReactionSummary[]> {
+  const summaries = new Map<string, ReactionSummary[]>();
+  if (messageIds.length === 0) {
+    return summaries;
+  }
+  const batchSize = 50;
+  for (let start = 0; start < messageIds.length; start += batchSize) {
+    const batch = messageIds.slice(start, start + batchSize);
+    const placeholders = batch.map(() => "?").join(", ");
+    const rows = sql
+      .exec<ReactionJoinRow>(
+        `SELECT r.message_id, r.user_id, r.emoji, r.created_at, u.handle, u.display_name
+           FROM message_reactions r
+           JOIN users u ON u.id = r.user_id
+          WHERE r.message_id IN (${placeholders})`,
+        ...batch,
+      )
+      .toArray();
+    const batchSummaries = buildReactionsByMessage(
+      rows.map((row) => ({
+        messageId: row.message_id,
+        userId: row.user_id,
+        emoji: row.emoji,
+        createdAt: row.created_at,
+        handle: row.handle,
+        displayName: row.display_name,
+      })),
+      viewerUserId,
+    );
+    for (const [messageId, batchList] of batchSummaries) {
+      summaries.set(messageId, batchList);
+    }
+  }
+  return summaries;
+}
+
+/**
+ * Maps a selected Message row and its already-computed Reaction summary to its
+ * canonical DTO, attaching Thread metadata for roots. Tombstones always expose
+ * `reactions: []` and keep their last `reactionsVersion`.
+ */
+function buildMessageDto(
+  sql: SqlStorage,
+  row: MessageRow,
+  reactions: ReactionSummary[],
+): Message {
   return {
     id: row.id,
     conversationId: row.conversation_id,
@@ -172,18 +246,66 @@ export function toMessage(sql: SqlStorage, row: MessageRow): Message {
       row.root_message_id === null
         ? readThreadSummary(sql, row.conversation_id, row.id)
         : null,
+    reactions: row.deleted_at === null ? reactions : [],
+    reactionsVersion: Number(row.reactions_version),
     createdAt: row.created_at,
     editedAt: row.edited_at,
     deletedAt: row.deleted_at,
   };
 }
 
-/** Reads one canonical Message by its opaque ID, or null when it does not exist. */
-export function findMessageById(sql: SqlStorage, messageId: string): Message | null {
+/**
+ * Maps one selected Message row to its canonical DTO for `viewerUserId`,
+ * reading its Reaction summary (`reactedByMe` is viewer-specific; reactors are
+ * always email-free).
+ */
+export function toMessage(
+  sql: SqlStorage,
+  row: MessageRow,
+  viewerUserId: string,
+): Message {
+  const reactions =
+    row.deleted_at === null
+      ? (readReactionsByMessage(sql, [row.id], viewerUserId).get(row.id) ?? [])
+      : [];
+  return buildMessageDto(sql, row, reactions);
+}
+
+/**
+ * Maps a page of selected Message rows to canonical DTOs for `viewerUserId`,
+ * loading all Reaction rows for the page in one query.
+ */
+export function toMessages(
+  sql: SqlStorage,
+  rows: readonly MessageRow[],
+  viewerUserId: string,
+): Message[] {
+  const liveIds = rows
+    .filter((row) => row.deleted_at === null)
+    .map((row) => row.id);
+  const reactionsByMessage = readReactionsByMessage(sql, liveIds, viewerUserId);
+  return rows.map((row) =>
+    buildMessageDto(
+      sql,
+      row,
+      row.deleted_at === null ? (reactionsByMessage.get(row.id) ?? []) : [],
+    ),
+  );
+}
+
+/**
+ * Reads one canonical Message by its opaque ID for `viewerUserId`, or null
+ * when it does not exist. Reaction summaries are viewer-specific.
+ */
+export function findMessageById(
+  sql: SqlStorage,
+  messageId: string,
+  viewerUserId: string,
+): Message | null {
   const row = sql
     .exec<MessageRow>(`${MESSAGE_SELECT} WHERE m.id = ?`, messageId)
     .toArray()[0];
-  return row === undefined ? null : toMessage(sql, row);
+  return row === undefined ? null : toMessage(sql, row, viewerUserId);
 }
 
 /**
@@ -278,10 +400,7 @@ export function listMessages(sql: SqlStorage, input: ListMessagesInput): ListMes
     return { status: "not_found" };
   }
 
-  const page = paginateBySequence(
-    rows.map((row) => toMessage(sql, row)),
-    input.limit,
-  );
+  const page = paginateBySequence(toMessages(sql, rows, input.actingUserId), input.limit);
   return {
     status: "ok",
     messages: page.items,
@@ -328,7 +447,9 @@ export function findMessageByClientKey(
       clientMessageId,
     )
     .toArray()[0];
-  return row === undefined ? null : toMessage(sql, row);
+  // The caller is always the author replaying their own key, so the Reaction
+  // summary is built from that author's perspective.
+  return row === undefined ? null : toMessage(sql, row, authorId);
 }
 
 /**
@@ -394,7 +515,7 @@ export function sendMessage(
   if (insertedRow === undefined) {
     throw new Error("Message insert did not produce a readable row.");
   }
-  return { status: "created", message: toMessage(sql, insertedRow) };
+  return { status: "created", message: toMessage(sql, insertedRow, input.actingUserId) };
 }
 
 /**
@@ -418,8 +539,12 @@ export function latestRootMessageCreatedAt(sql: SqlStorage, conversationId: stri
   return row?.created_at ?? null;
 }
 
-/** Minimal Message row read for edit/delete authorization and Tombstone state. */
-type MessageAccessRow = {
+/**
+ * Minimal Message row read for edit/delete/Reaction authorization and
+ * Tombstone state. Exported so the Reaction domain reuses the same access
+ * ordering (unknown Message, then Conversation access, then Tombstone state).
+ */
+export type MessageAccessRow = {
   id: string;
   conversation_id: string;
   author_id: string;
@@ -427,7 +552,10 @@ type MessageAccessRow = {
   deleted_at: string | null;
 };
 
-function findMessageAccessRow(sql: SqlStorage, messageId: string): MessageAccessRow | null {
+export function findMessageAccessRow(
+  sql: SqlStorage,
+  messageId: string,
+): MessageAccessRow | null {
   const row = sql
     .exec<MessageAccessRow>(
       `SELECT id, conversation_id, author_id, root_message_id, deleted_at
@@ -451,8 +579,12 @@ function relationContext(row: {
   };
 }
 
-function requireMessageById(sql: SqlStorage, messageId: string): Message {
-  const message = findMessageById(sql, messageId);
+function requireMessageById(
+  sql: SqlStorage,
+  messageId: string,
+  viewerUserId: string,
+): Message {
+  const message = findMessageById(sql, messageId, viewerUserId);
   if (message === null) {
     throw new Error("Message mutation did not produce a readable row.");
   }
@@ -518,7 +650,7 @@ export function editMessage(
   );
   reconcileMessageRelations(sql, relationContext(row), input.body);
 
-  const message = requireMessageById(sql, input.messageId);
+  const message = requireMessageById(sql, input.messageId, input.actingUserId);
   return {
     status: "edited",
     message,
@@ -617,7 +749,7 @@ export function deleteMessage(
 
   return {
     status: "deleted",
-    message: requireMessageById(sql, input.messageId),
+    message: requireMessageById(sql, input.messageId, input.actingUserId),
     rootThread,
   };
 }
