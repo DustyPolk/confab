@@ -110,8 +110,9 @@ export interface MessageAuthor {
 /**
  * Canonical root Message DTO. `rootMessageId`, `editedAt`, and `deletedAt` are
  * part of the stable shape for Threads (ticket 11), edits, and Tombstones
- * (ticket 12); they are null for the root Messages sent in ticket 08. Later
- * tickets extend this DTO with reply, mention, Reaction, and Attachment data.
+ * (ticket 12); they are null for the root Messages sent in tickets 08 and 09.
+ * Later tickets extend this DTO with reply, mention, Reaction, and Attachment
+ * data.
  */
 export interface Message {
   id: string;
