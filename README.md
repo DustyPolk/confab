@@ -5,7 +5,7 @@ A self-hosted, single-Workspace, Slack-style team chat for a small team, built o
 React + Vite single-page app. There is no Postgres, MinIO, S3, SMTP, or external CDN; the whole
 application is one Worker, one Durable Object, and static assets served by workerd.
 
-> **Current state: tickets 01–05.** The containerized development stack, pinned workerd runtime with
+> **Current state: tickets 01–06.** The containerized development stack, pinned workerd runtime with
 > the Workspace Durable Object and versioned schema migrations, `/api/health`, built SPA serving with
 > fallback, black-box test harness, multi-stage production image, hardened production Compose stack
 > with Caddy TLS ingress, and safe JSON application logging come from tickets 01–02. Ticket 03 adds
@@ -18,10 +18,16 @@ application is one Worker, one Durable Object, and static assets served by worke
 > email-bound, single-use, 7-day invitations: Admin invite create/list/revoke endpoints and an
 > `/admin/invites` screen, a public `/invite` acceptance page that reads the raw token from the URL
 > fragment, invite inspection/acceptance endpoints with automatic `#general` membership and a fresh
-> Member session, and deployment-configurable invite throttling with Origin checks. Members and
-> roles administration, Channels beyond `#general`, Messages, DMs, Attachments, and realtime
-> WebSockets arrive in later tickets: `/ws` returns a structured `501 not_implemented` JSON response,
-> and the shell has no composer yet.
+> Member session, and deployment-configurable invite throttling with Origin checks. Ticket 06 adds
+> Workspace administration: Admin Member listing with emails, roles, status, timestamps, Avatars,
+> and reset-link metadata; promote/demote with last-active-Admin protection and immediate
+> authorization changes; deactivate/reactivate with immediate session and reset-link revocation and
+> preserved identity; single-use 7-day password-reset links, a public `/reset` page, and reset
+> inspection/acceptance with all-session revocation; Admin Workspace rename; an active-only
+> email-free Member picker reused for reset-link creation; and the `/admin/members` and
+> `/admin/workspace` Admin screens. Channels beyond `#general`, Messages, DMs, Attachments, and
+> realtime WebSockets arrive in later tickets: `/ws` returns a structured `501 not_implemented` JSON
+> response, and the shell has no composer yet.
 
 ## Pinned toolchain
 
@@ -126,10 +132,14 @@ missing/invalid sessions are `401` (`unauthenticated`); disallowed origins are `
 credentials are `401` (`invalid_credentials`, generic for wrong password, unknown email, and
 deactivated Membership); a wrong current password on password change is `403`
 (`invalid_current_password`); unavailable invites (unknown, malformed, used, revoked, or expired
-tokens) are a single generic `404` (`invite_unavailable`) that leaks no email or Workspace; non-Admin
-access to Admin endpoints is `403` (`forbidden`); closed setup, taken invite emails/Handles, and
-non-pending invite revocation are `409`; throttling is `429` (`rate_limited`) with `Retry-After`;
-oversized JSON bodies are `413`. No CORS headers are ever sent.
+tokens) are a single generic `404` (`invite_unavailable`) that leaks no email or Workspace;
+unavailable password-reset links (unknown, malformed, used, revoked, expired, or belonging to a
+deactivated Member) are a single generic `404` (`password_reset_unavailable`) that leaks no email or
+Workspace; non-Admin access to Admin endpoints is `403` (`forbidden`); closed setup, taken invite
+emails/Handles, non-pending invite revocation, last-active-Admin protection (`last_admin`), and
+reset links for deactivated Members (`member_deactivated`) are `409`; unknown Member targets are
+`404` (`member_not_found`); throttling is `429` (`rate_limited`) with `Retry-After`; oversized JSON
+bodies are `413`. No CORS headers are ever sent.
 
 | Method and path | Access | Behavior |
 | --- | --- | --- |
@@ -145,6 +155,14 @@ oversized JSON bodies are `413`. No CORS headers are ever sent.
 | `GET /api/admin/invites` | Admin | Lists invite metadata and derived status (`pending`, `used`, `revoked`, `expired`) newest-first; never returns raw tokens, token hashes, or invite URLs. |
 | `POST /api/admin/invites` | Admin | Requires a same-origin `Origin` and is throttled per Admin; accepts `email`, rejects emails already belonging to a User (`409 email_taken`), and returns `201` with invite metadata plus the one-time `inviteUrl` whose raw token is in the URL fragment. |
 | `DELETE /api/admin/invites/:inviteId` | Admin | Requires a same-origin `Origin` and is throttled per Admin; revokes a pending invite (`409 invite_not_pending` for used, revoked, or expired invites; `404 invite_not_found` for unknown ids) and returns the updated metadata. |
+| `GET /api/workspace` | Active session | Returns `{ "workspace": { "id", "name", "createdAt" } }`; unauthenticated and deactivated callers receive `401`. |
+| `PATCH /api/workspace` | Admin | Requires a same-origin `Origin` and is throttled per Admin; accepts `name` (1–80 characters, trimmed) and returns the updated Workspace summary. Persists across restart and is reflected in every later session/Workspace read. |
+| `GET /api/members` | Active session | Returns active Members only for pickers: `{ "members": [{ "id", "handle", "displayName", "avatar" }] }`, sorted by display name then Handle. Never includes emails, roles, status, or timestamps. |
+| `GET /api/admin/members` | Admin | Lists every Member (active and deactivated) oldest-first with `id`, `email`, `handle`, `displayName`, `avatar`, `role`, `status`, `createdAt`, `joinedAt`, `updatedAt`, and latest `passwordReset` metadata (or `null`). Never returns raw tokens, token hashes, or reset URLs. |
+| `PATCH /api/admin/members/:userId` | Admin | Requires a same-origin `Origin` and is throttled per Admin; changes `role` (`admin`/`member`) and/or `status` (`active`/`deactivated`). Enforces at least one active Admin (`409 last_admin`), revokes all sessions and pending reset links on deactivation in the same transaction, ensures `#general` membership on reactivation, and returns the updated Member summary. Identity fields and passwords are rejected with per-field `422` errors. |
+| `POST /api/admin/members/:userId/password-resets` | Admin | Requires a same-origin `Origin` and shares the per-Admin member-mutation throttle; creates a single-use 7-day reset link for an active Member, revoking any older pending link, and returns `201` with reset metadata plus the one-time `resetUrl` whose raw token (`rst_…`) is in the URL fragment. Rejects deactivated Members with `409 member_deactivated`. |
+| `POST /api/password-resets/inspect` | Public | Requires a same-origin `Origin` and is throttled per deployment; accepts `token` only in the JSON body and returns `{ "valid": true, "email", "workspaceName", "expiresAt" }` for a valid pending link, or the generic `404 password_reset_unavailable` for every other state. |
+| `POST /api/password-resets/accept` | Public | Requires a same-origin `Origin` and is throttled per deployment; accepts `token` and `password` in the body (rejecting `email`, `handle`, or `displayName`), validates the password policy, installs a new salted hash, consumes the link, revokes every session for the User, and returns `{ "passwordReset": true }`. Starts no session; a stale cookie belonging to the reset User is cleared. |
 | `GET /api/health` | Public | Lightweight liveness check of Worker, Workspace DO, and SQLite storage; no sensitive details. |
 | `GET /ws` | Public (placeholder) | Returns `501 not_implemented` until the realtime ticket. |
 
@@ -204,8 +222,10 @@ Behavior and session-response notes:
   other devices' sessions for the same User continue to work.
 - Unauthenticated visitors to protected client routes are directed to `/signin`; `/signin` routes to
   `/setup` on an unconfigured deployment and to the shell when already signed in. `/invite` is
-  public before sign-in (but setup still comes first on an unconfigured deployment), and
-  `/admin/invites` is reachable only for Admins.
+  public before sign-in (but setup still comes first on an unconfigured deployment), `/reset` is
+  public and is also available to signed-in visitors so they can complete a reset, and
+  `/admin/invites`, `/admin/members`, and `/admin/workspace` are reachable only for Admins with the
+  matching capability.
 
 ### Invitation API and flow
 
@@ -275,6 +295,112 @@ self-signup, email delivery, or SMTP: an Admin copies the one-time link and shar
   Administration section for Admins, hidden for Members) creates invites, shows and copies the
   one-time link once, lists invite statuses, and revokes pending invites.
 
+### Member administration, roles, and Workspace settings
+
+Admins manage Memberships and the Workspace from the Administration section of the shell
+(`Members`, `Invites`, and `Workspace` links for Admins; hidden from Members). The API is the
+authority: every Admin endpoint re-checks authority in the Worker and again inside the Workspace DO
+transaction.
+
+- **Listing Members:** `GET /api/admin/members` is Admin-only and returns every Member (active and
+  deactivated), oldest Membership first, with `id`, `email`, `handle`, `displayName`, derived
+  `avatar`, `role`, `status`, `createdAt` (User), `joinedAt`/`updatedAt` (Membership), and the
+  latest `passwordReset` metadata (`id`, `userId`, derived `status`, `createdAt`, `expiresAt`,
+  `usedAt`, `revokedAt`) or `null`. It never returns raw reset tokens, token hashes, reset URLs, or
+  password material. This is the only email-bearing member surface: Members receive `403 forbidden`
+  with no member data or emails, and unauthenticated callers `401`.
+- **Promote and demote:** `PATCH /api/admin/members/:userId` with `{ "role": "admin" | "member" }`.
+  Role changes take effect immediately for authorization: every request re-reads the Membership, so
+  a promoted Member's existing session can use Admin endpoints on its next request and a demoted
+  Admin's next Admin request receives `403 forbidden` (their session remains a valid Member
+  session). The Admin UI refreshes the session for self-changes and returns a demoted Admin to the
+  Member shell.
+- **Last active Admin protection:** the final active Admin cannot be demoted or deactivated
+  (`409 last_admin`, “At least one active Admin must remain in the Workspace.”), including
+  combined role+status updates. The count is re-checked inside the DO transaction, so concurrent
+  updates serialize. A deactivated Admin does not count as active and may be demoted while another
+  active Admin remains. The Members screen keeps the action buttons enabled and shows the server's
+  clear error plus a hint on the last active Admin's row.
+- **Deactivation and reactivation:** `PATCH /api/admin/members/:userId` with
+  `{ "status": "deactivated" }` revokes every session for the User and every pending password-reset
+  link in the same DO transaction (reusing `revokeSessionsForUser`), so access ends immediately and
+  the User cannot sign in (`401 invalid_credentials`, identical to wrong credentials). The User,
+  Membership row, authored Messages, and attribution are preserved; handle and email stay reserved
+  and are never reused. The Member disappears from picker results and the Members screen marks the
+  Membership Deactivated. Reactivation (`{ "status": "active" }`) restores sign-in and access,
+  ensures `#general` membership, and keeps old revoked sessions revoked; the User signs in fresh.
+  The Members screen shows Deactivate/Reactivate controls and reflects the new status immediately.
+- **Workspace rename:** `GET /api/workspace` returns the Workspace for any active Member.
+  `PATCH /api/workspace` with `{ "name": "…" }` is Admin-only, validates the 1–80 character name
+  (trimmed, no control characters), and persists the change; the fixed `id` and `createdAt` are
+  unchanged. The response is the updated Workspace summary, the Admin UI updates the shell header
+  and current session immediately, and every later session/Workspace read (including other
+  Members') returns the new name across restarts. Channels and history are unaffected.
+- **Member picker data:** `GET /api/members` is available to any active Member and returns active
+  Members only, sorted case-insensitively by display name then Handle, with exactly `id`, `handle`,
+  `displayName`, and derived `avatar` — never emails, roles, status, or timestamps. Deactivated
+  Members are excluded; reactivation restores them. The response includes the requesting Member;
+  callers may filter themselves out (for example for DM start). The reusable accessible
+  `MemberPicker` component (`src/web/MemberPicker.tsx`, combobox + listbox with keyboard support,
+  Avatar, display-name/Handle search, no emails) is used by the Admin Members reset-link flow and is
+  intended for later Channel, DM, and Mention pickers.
+- **Admin UI:** `/admin/members` lists active and deactivated Members with Avatar, display name,
+  Handle, email, role, status, timestamps, reset-link status, and action buttons; includes the
+  MemberPicker reset-link generator (one-time link display and clipboard copy), last-Admin hints and
+  errors, and a pending-invitations summary linking to `/admin/invites`. `/admin/workspace` renames
+  the Workspace. Both routes (and `/admin/invites`) are allowlisted in `App.tsx` and `AppShell.tsx`
+  only when the matching capability is present; non-Admins are redirected to `/` and the API rejects
+  them.
+
+### Password-reset links and flow
+
+Admins generate password-reset links for active Members and deliver them out of band; there is no
+email, SMTP, or self-service signup.
+
+- **Creating a reset link:** `POST /api/admin/members/:userId/password-resets` (Admin plus
+  same-origin `Origin`, sharing the per-Admin member-mutation throttle) creates a single-use link
+  that expires after 7 days for an active Member. The response is `201 { "reset": { … }, "resetUrl":
+  "<APP_URL>/reset#rst_<token>" }`: the raw 256-bit `rst_…` token appears only in that URL fragment
+  and is never stored, listed, or logged; only its SHA-256 hash is kept. Creating a new link revokes
+  any older pending link for the same Member, so at most one pending link exists; deactivating the
+  Member also revokes a pending link. Deactivated Members cannot receive a link
+  (`409 member_deactivated`), unknown Members are `404 member_not_found`. `GET /api/admin/members`
+  exposes only reset metadata (never raw tokens, hashes, or URLs), with status derived from
+  timestamps: `used` > `revoked` > `expired` > `pending`.
+- **Inspecting a link:** `POST /api/password-resets/inspect` accepts `{ "token": "rst_…" }` only in
+  the JSON body. A valid pending link for an active Member returns `200 { "valid": true, "email",
+  "workspaceName", "expiresAt" }`; unknown, malformed, used, revoked, expired, deactivated-Member,
+  and pre-setup tokens all return one byte-identical generic
+  `404 { "error": { "code": "password_reset_unavailable", "message": "This password reset link is
+  invalid or has expired." } }` with no email or Workspace. A token in a query string is ignored,
+  `GET` returns `405`, and inspection starts no session.
+- **Accepting a link:** `POST /api/password-resets/accept` accepts `token` and `password`; supplying
+  `email`, `handle`, or `displayName` is rejected with `422 validation_failed` per-field errors
+  because a reset only changes the password. The route follows Origin → parse/validate → throttle →
+  KDF → DO transaction: the DO consumes the acceptance attempt and checks the pending link and
+  active Membership before PBKDF2 work; the final transaction re-checks everything atomically,
+  installs a new salted PBKDF2 hash, consumes the link, revokes all of the User's sessions, and
+  clears the acceptance window. It returns `200 { "passwordReset": true }` and starts no session;
+  the old password stops working, the new one signs in, and replaying the link fails generically.
+  Concurrent acceptances resolve to exactly one winner. If the accepting browser still held a
+  session cookie belonging to the reset User, the response clears it; another signed-in visitor's
+  cookie and session are untouched.
+- **Status and expiry:** status is derived from timestamps with pure helpers in
+  `src/worker/auth/password-reset.ts` (`computePasswordResetExpiry`,
+  `isPasswordResetExpired`, `derivePasswordResetStatus`, `isPasswordResetPending`) using the same
+  7-day TTL and precedence as invites. Expiry boundaries are unit-tested with injected time;
+  production has no test-only clock. Integration tests cover created `expiresAt = createdAt + 7
+  days`, single-use, superseding/revocation, deactivation revocation, forged and used links, and
+  all-session revocation.
+- **Client flow:** `/reset` reads the raw token from `window.location.hash`, clears the fragment from
+  the address bar, inspects the link, and shows the bound email and Workspace name before collecting
+  the new password with inline validation. Forged, used, revoked, expired, and missing links all
+  show one generic “Reset link unavailable” state with no email or Workspace. On success the User is
+  sent to `/signin` with a notice to sign in with the new password; `/reset` is allowed both before
+  sign-in and for an already-signed-in visitor (all of that User's sessions are revoked). The Members
+  screen generates and copies one-time reset links through the MemberPicker and displays each
+  Member's latest link status (Pending/Used/Revoked/Expired with its timing).
+
 ## Security parameters and behavior
 
 - **Password hashing:** PBKDF2-HMAC-SHA-256 via Web Crypto, **600,000 iterations** (OWASP 2023
@@ -284,12 +410,13 @@ self-signup, email delivery, or SMTP: an Admin copies the one-time link and shar
   passwords are never logged, returned, or passed to the Durable Object; only the encoded hash is.
   Sign-in performs the same PBKDF2 work against a dummy derivation when the email has no User, so
   unknown emails and wrong passwords take comparable time (no account-enumeration timing shortcut).
-- **Tokens and IDs:** setup, session, and invite tokens are 256-bit random values (`setup_…`,
-  `sess_…`, `inv_…` base64url); entity IDs are 96-bit random values with prefixes (`wsp_`, `usr_`,
-  `ses_`, `cnv_`, `inv_`). Only SHA-256 hashes of setup, session, and invite tokens are stored;
-  setup-token hashes are compared in constant time, and invite tokens are looked up by their unique
-  stored hash. Raw invite tokens exist only in the one-time creation response's URL fragment and are
-  never returned by listing, stored, or logged.
+- **Tokens and IDs:** setup, session, invite, and password-reset tokens are 256-bit random values
+  (`setup_…`, `sess_…`, `inv_…`, `rst_…` base64url); entity IDs are 96-bit random values with
+  prefixes (`wsp_`, `usr_`, `ses_`, `cnv_`, `inv_`, `pwr_`). Only SHA-256 hashes of setup, session,
+  invite, and reset tokens are stored; setup-token hashes are compared in constant time, and invite
+  and reset tokens are looked up by their unique stored hash. Raw invite and reset tokens exist only
+  in their one-time creation response's URL fragment and are never returned by listing, stored, or
+  logged.
 - **Session cookie:** `team_chat_session`; `HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000`
   (30 days), plus `Secure` when `ENVIRONMENT=production`, when `APP_URL` is `https`, or when
   `SESSION_COOKIE_SECURE=true`; `SESSION_COOKIE_SECURE=false` overrides it for local HTTP
@@ -307,14 +434,39 @@ self-signup, email delivery, or SMTP: an Admin copies the one-time link and shar
 - **Profile and password change:** `PATCH /api/auth/me` changes the display name only; Handle and
   email are immutable and rejected if supplied. `POST /api/auth/me/password` verifies the current
   password, installs a new salted hash, revokes all of that User's other sessions immediately, and
-  retains the current session. The same `revokeSessionsForUser` domain helper is ready for password
-  resets and Membership deactivation in ticket 06. Session revocation never changes the User's
-  Messages or identity.
+  retains the current session. The same `revokeSessionsForUser` domain helper revokes every session
+  on password-reset acceptance and Membership deactivation. Session revocation never changes the
+  User's Messages or identity.
+- **Member administration and Workspace:** Admin-only member endpoints re-check Admin authority in
+  both the Worker and the Workspace DO transaction. `PATCH /api/admin/members/:userId` accepts only
+  `role` and/or `status`; attempts to change `email`, `handle`, `displayName`, or `password` are
+  rejected with per-field `422` errors. The last-active-Admin count is checked inside the update
+  transaction. Deactivation sets the Membership status to `deactivated`, revokes every session for
+  the User and every pending reset link in the same transaction, and never deletes or rewrites the
+  User, Messages, or attribution; handle and email stay reserved forever. Reactivation sets the
+  status to `active` and ensures `#general` membership. `PATCH /api/workspace` renames only the
+  singleton Workspace name; its ID and creation time are fixed. Both endpoints require an active
+  Admin and a same-origin `Origin`, and both are throttled per Admin.
+- **Password resets:** reset links are bound to one User, single-use, and expire after 7 days; only
+  the SHA-256 hash of the raw `rst_…` token is stored. Creating a new link revokes any older pending
+  link for that Member, and deactivating a Member revokes pending links. Inspection and acceptance
+  take the token only in POST bodies, return one generic failure for every unavailable state, and
+  reveal no email or Workspace. Acceptance validates the password policy (12–256 characters),
+  rejects identity fields, installs a new salted PBKDF2 hash, consumes the link, and revokes every
+  session for the User in the same transaction; it starts no session, so the User signs in with the
+  new password. A stale cookie belonging to the reset User is cleared; other Users' sessions are
+  unaffected. There is no self-signup, email, or SMTP path.
+- **Email visibility and pickers:** `GET /api/members` returns active Members only with `id`,
+  `handle`, `displayName`, and derived `avatar`; emails are never selected for it. The Admin member
+  list (`GET /api/admin/members`) is the only email-bearing member surface and is served only to
+  active Admins; every non-Admin receives `403 forbidden` before member data is read. The Member
+  picker is a scoped selection control, not a browsable directory or rich profile.
 - **CSRF / cross-origin:** every state-changing endpoint (setup, sign-in, sign-out, profile update,
-  password change, invite inspection/acceptance, and Admin invite create/revoke) requires an `Origin`
-  header exactly matching the `APP_URL` origin; missing, `null`, malformed, or cross-origin values
-  are rejected with `403 origin_not_allowed` before any authentication, throttling, or state change.
-  No CORS is enabled and `Host` is never trusted.
+  password change, invite inspection/acceptance, Admin invite create/revoke, password-reset
+  inspection/acceptance, Admin member reset-link creation, member updates, and Workspace rename)
+  requires an `Origin` header exactly matching the `APP_URL` origin; missing, `null`, malformed, or
+  cross-origin values are rejected with `403 origin_not_allowed` before any authentication,
+  throttling, or state change. No CORS is enabled and `Host` is never trusted.
 - **Setup throttling:** fixed-window attempts stored in SQLite (`rate_limit_buckets`), keyed per
   deployment, configured by `SETUP_RATE_LIMIT_MAX` (default `10`) and
   `SETUP_RATE_LIMIT_WINDOW_SECONDS` (default `900`). Rejected origins do not consume attempts;
@@ -341,25 +493,47 @@ self-signup, email delivery, or SMTP: an Admin copies the one-time link and shar
   and conflicts consume attempts; a valid inspection, a successful acceptance, and a successful
   Admin create/revoke clear the relevant window. Denied attempts return `429 rate_limited` with
   `Retry-After` and change nothing.
+- **Password-reset throttling:** fixed-window attempts stored in SQLite. Inspection and acceptance
+  use deployment-wide buckets configured by `PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX`/
+  `PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS` and `PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX`/
+  `PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS` (both default `10` per `900` seconds).
+  Rejected origins and validation errors consume no attempts; unavailable tokens consume attempts;
+  a valid inspection and a successful acceptance clear the relevant window, while rate-limited
+  attempts never invalidate the link. Denied attempts return `429 rate_limited` with `Retry-After`.
+- **Admin member and Workspace throttling:** member role/status updates and reset-link creation
+  share a per-Admin bucket (`admin_member:<userId>`) configured by `ADMIN_MEMBER_RATE_LIMIT_MAX`/
+  `ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS` (default `10` per `900` seconds); rejected origins and
+  validation errors consume no attempts, failed mutations (not found, last-Admin guard, deactivated
+  target) consume attempts, and a successful mutation clears that Admin's window. Workspace renames
+  use a separate per-Admin bucket (`admin_workspace:<userId>`) configured by
+  `ADMIN_WORKSPACE_RATE_LIMIT_MAX`/`ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS` (default `10` per
+  `900` seconds); every accepted rename counts against the window and the window is not cleared on
+  success, so rapid repeated renames are bounded.
 - **Request bounds:** JSON API bodies are capped at 16 KiB (`413 payload_too_large`).
 - **Secrets in responses:** responses never include password hashes, token hashes, raw setup or
   session tokens (except the one-time startup setup log), or another User's email. The sole raw
   invite token is the one-time `inviteUrl` fragment returned by `POST /api/admin/invites`; Admin
-  invite lists and all other responses never include raw invite tokens, hashes, or links.
-  `/api/auth/me` returns the caller's own email only. Sign-in failures never reveal whether the email
-  exists, whether the password matched a stored hash, or whether a Membership is deactivated;
-  unavailable invites all share one generic failure that leaks no bound email or Workspace, and an
-  acceptance attempt that supplies an email is rejected without revealing whether it exists.
+  invite lists and all other responses never include raw invite tokens, hashes, or links. The sole
+  raw reset token is the one-time `resetUrl` fragment returned by
+  `POST /api/admin/members/:userId/password-resets`; the Admin member list exposes only reset
+  metadata and derived status, never raw tokens, hashes, or URLs. `/api/auth/me` returns the
+  caller's own email only; `/api/members` never includes emails; only the Admin member list carries
+  other Members' emails. Sign-in failures never reveal whether the email exists, whether the
+  password matched a stored hash, or whether a Membership is deactivated; unavailable invites and
+  reset links each share one generic failure that leaks no bound email or Workspace, and acceptance
+  attempts that supply an email or Handle are rejected without revealing whether they exist.
 - **Avatars:** derived deterministically from Handle (color palette) and display name (initials);
-  no image is uploaded or stored.
+  no image is uploaded or stored. Avatars appear on sessions, the Admin member list, Member picker
+  results, and the user chip.
 - **Logs:** application logs are JSON lines on stdout with `ts`, `level`, `event`, `msg`, and
   allowlisted context. Passwords, session tokens, request bodies, and raw error messages are never
-  logged; sign-in, sign-out, profile, password-change, invite, and Admin invite requests appear only
-  as safe request events (method, pathname, status, duration) without emails, passwords, tokens, or
-  hashes. Raw invite tokens are carried in URL fragments and POST bodies, never in paths or query
-  strings, so they never reach the logger or Caddy access-log URIs. The setup token is logged only
-  while setup is required, and `workspace setup completed` logs IDs only. Workerd's own runtime
-  logs stay plain text on stderr.
+  logged; sign-in, sign-out, profile, password-change, invite, Admin invite, password-reset,
+  Admin member, and Workspace requests appear only as safe request events (method, pathname,
+  status, duration) without emails, passwords, tokens, or hashes. Raw invite and reset tokens are
+  carried in URL fragments and POST bodies, never in paths or query strings, so they never reach
+  the logger or Caddy access-log URIs. Reset creation/acceptance paths include only opaque User and
+  Member IDs, never tokens or emails. The setup token is logged only while setup is required, and
+  `workspace setup completed` logs IDs only. Workerd's own runtime logs stay plain text on stderr.
 
 ## Production deployment (self-hosted)
 
@@ -412,21 +586,32 @@ with ticket 10; backups, restore, and upgrades with ticket 18.
   | `INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS` | No | `900` | Invite acceptance throttling window length in seconds. |
   | `ADMIN_INVITE_RATE_LIMIT_MAX` | No | `10` | Admin invite create/revoke attempts allowed per window, per Admin (positive integer). |
   | `ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS` | No | `900` | Admin invite throttling window length in seconds. |
+  | `PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX` | No | `10` | Password-reset inspection attempts allowed per window, per deployment (positive integer). |
+  | `PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS` | No | `900` | Password-reset inspection throttling window length in seconds. |
+  | `PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX` | No | `10` | Password-reset acceptance attempts allowed per window, per deployment (positive integer). |
+  | `PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS` | No | `900` | Password-reset acceptance throttling window length in seconds. |
+  | `ADMIN_MEMBER_RATE_LIMIT_MAX` | No | `10` | Admin member role/status and reset-link creation attempts allowed per window, per Admin (positive integer). |
+  | `ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS` | No | `900` | Admin member-mutation throttling window length in seconds. |
+  | `ADMIN_WORKSPACE_RATE_LIMIT_MAX` | No | `10` | Admin Workspace rename attempts allowed per window, per Admin (positive integer). |
+  | `ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS` | No | `900` | Admin Workspace rename throttling window length in seconds. |
 
   Invalid throttling values fall back to the defaults. Sign-in, password-change, and invite
-  thresholds are ordinary deployment settings; tests set env values rather than using any test
-  bypass, and no test-only session or invite clock exists. Successful sign-in/password changes,
-  valid invite inspection, successful invite acceptance, and successful Admin invite create/revoke
-  clear the relevant window so ordinary use does not count against the guessing budget. If
-  `APP_URL` is missing, origin checks fail closed and the setup log line has
-  `"setupUrl": null` alongside a JSON error log event.
+  and password-reset thresholds are ordinary deployment settings; tests set env values rather than
+  using any test bypass, and no test-only session, invite, or reset clock exists. Successful
+  sign-in/password changes, valid invite/reset inspection, successful invite/reset acceptance,
+  successful Admin invite create/revoke, and successful Admin member mutations clear the relevant
+  window so ordinary use does not count against the guessing budget. Workspace renames count every
+  accepted attempt against their per-Admin window and do not clear it on success. If `APP_URL` is
+  missing, origin checks fail closed, the setup log line has `"setupUrl": null` alongside a JSON
+  error log event, and invite/reset link creation returns `500 configuration_error`.
 - **Production-style config (`wrangler.jsonc`):** `no_bundle: true` with the prebundled
   `dist/worker/index.js`, and experimental static assets from `dist/web` with
   `not_found_handling: "single-page-application"`. Worker-first routes are `/api`, `/api/*`, `/ws`,
-  `/ws/*`, and `/assets/*`. Unknown `/api` and `/ws` paths never fall through to SPA HTML. `/invite`
-  and `/admin/invites` are ordinary SPA paths handled by the existing single-page-application
-  fallback, so no Worker-first config change is needed; raw invite tokens travel in the URL
-  fragment, which is never sent to the server, and in POST bodies, which are never logged.
+  `/ws/*`, and `/assets/*`. Unknown `/api` and `/ws` paths never fall through to SPA HTML. `/invite`,
+  `/reset`, `/admin/invites`, `/admin/members`, and `/admin/workspace` are ordinary SPA paths
+  handled by the existing single-page-application fallback, so no Worker-first config change is
+  needed; raw invite and reset tokens travel in the URL fragment, which is never sent to the
+  server, and in POST bodies, which are never logged.
 - **Static caching:** `/assets/*` is Worker-first so hashed Vite assets get
   `Cache-Control: public, max-age=31536000, immutable` and a missing asset returns 404 instead of the
   SPA fallback HTML. `index.html` and SPA fallback responses are served by workerd with revalidation
@@ -461,21 +646,37 @@ with ticket 10; backups, restore, and upgrades with ticket 18.
     identity fields immutable, make used/revoked invites terminal, and forbid deletion. Indexes
     cover email, expiry, and listing order. Status is derived from timestamps rather than stored.
 
-  Later tickets append migrations 4+ to `MIGRATIONS`; the `schema_migrations` runner, downgrade
+  Migration 4 adds password-reset links:
+  - `password_resets` — `id`, `user_id` (the reset's bound User), unique `token_hash`, `created_by`
+    Admin reference, `created_at`, `expires_at`, `used_at`, and `revoked_at`/`revoked_by`. Checks
+    pair revocation metadata and forbid a link being both used and revoked; triggers keep identity
+    fields (including `user_id`) immutable, make used/revoked links terminal, and forbid deletion.
+    Indexes cover `user_id`, expiry, and creation. As with invites, status is derived from
+    timestamps rather than stored.
+
+  Later tickets append migrations 5+ to `MIGRATIONS`; the `schema_migrations` runner, downgrade
   refusal, and health storage-version check stay unchanged. workerd never migrates stored state
   itself.
 - **Self-contained SPA:** React, styles, and the SVG favicon are bundled or served from the same
   origin. There are no third-party fonts, scripts, CDNs, analytics, or runtime external requests.
-  The setup page, real sign-in page, public `/invite` acceptance page, `/admin/invites` screen,
-  shell, and profile dialog use semantic landmarks (`header`, `nav`, `main`, `dialog`), labelled
-  controls, visible focus, `aria-invalid`/described field errors, loading/success/error states, and
-  a responsive layout for desktop and mobile widths. The invite page shows the bound email and
-  Workspace name read-only and collects Handle, display name, and password; the Admin invitations
-  screen creates invites, displays and copies the one-time link once, lists statuses, and revokes
-  pending invites. The signed-in header shows the User's Avatar, display name, Handle, role, a
-  profile button, and a sign-out control; the sidebar shows `#general` and, for Admins only, the
-  Administration link to Invites; the profile surface shows Handle/email read-only and edits display
-  name and password.
+  The setup page, real sign-in page, public `/invite` acceptance page, public `/reset` page,
+  `/admin/invites`, `/admin/members`, and `/admin/workspace` screens, shell, and profile dialog use
+  semantic landmarks (`header`, `nav`, `main`, `dialog`), labelled controls, visible focus,
+  `aria-invalid`/described field errors, loading/success/error states, and a responsive layout for
+  desktop and mobile widths. The invite page shows the bound email and Workspace name read-only and
+  collects Handle, display name, and password; the Admin invitations screen creates invites,
+  displays and copies the one-time link once, lists statuses, and revokes pending invites. The
+  Admin Members screen lists active and deactivated Members with emails, roles, status, timestamps,
+  Avatars, and reset-link status; promotes/demotes and deactivates/reactivates with clear last-Admin
+  errors; generates and copies one-time reset links through the reusable accessible `MemberPicker`
+  (search by display name or Handle, Avatar shown, never emails); and summarizes pending
+  invitations. The Admin Workspace screen renames the Workspace and updates the shell header and
+  current session immediately. The `/reset` page reads and clears the fragment, shows the bound
+  email and Workspace, validates the new password, handles unavailable links generically, and sends
+  the User to sign-in on success. The signed-in header shows the User's Avatar, display name,
+  Handle, role, a profile button, and a sign-out control; the sidebar shows `#general` and, for
+  Admins only, the Administration links to Members, Invites, and Workspace; the profile surface
+  shows Handle/email read-only and edits display name and password.
 - **Data directory:** workerd stores the Workspace DO's SQLite database under
   `<data-dir>/team-chat-Workspace/` and local R2 objects under `<data-dir>/r2/` once attachments
   land. Backups and restores copy the whole data directory while workerd is stopped.
@@ -489,11 +690,13 @@ with ticket 10; backups, restore, and upgrades with ticket 18.
 - **Logging:** application logs are JSON lines on stdout written by `src/worker/logging.ts`
   (request and safe error events) plus the setup lifecycle events from the Workspace DO. They never
   include query strings, headers, cookies, request bodies, raw error messages, or
-  Message/Attachment content, invite tokens or hashes, or invitee emails; the setup token is the
-  sole deliberate exception while setup is required. Invite tokens reach the API only in POST
-  bodies and the SPA only in URL fragments, so they never appear in request paths, Caddy access-log
-  URIs, or application logs. workerd runtime logs stay plain text on stderr; Caddy access/runtime
-  logs are JSON with request and response headers stripped.
+  Message/Attachment content, invite/reset tokens or hashes, passwords, or Member emails; the setup
+  token is the sole deliberate exception while setup is required. Invite and reset tokens reach the
+  API only in POST bodies and the SPA only in URL fragments, so they never appear in request paths,
+  Caddy access-log URIs, or application logs. Admin member, password-reset, and Workspace requests
+  log only safe method/path/status/duration request events (paths include opaque IDs, never tokens
+  or emails). workerd runtime logs stay plain text on stderr; Caddy access/runtime logs are JSON
+  with request and response headers stripped.
 
 ## Build and tests
 
@@ -535,19 +738,24 @@ Only two seams are tested:
    client (`connectWebSocket`/`AppWebSocket`), unique identifier helpers, bounded polling
    (`pollUntil`), and first-run setup helpers: `waitForSetupInfo` parses the setup URL and token from
    the startup log line, and `completeFirstRunSetup` drives the real setup API. Invite helpers
-   (`createInvite`, `acceptInvite`, `extractInviteToken`, `joinViaInvite`) drive the real Admin and
-   public invite APIs and read the raw token only from the returned URL fragment. Tests interact
-   only through HTTP, WebSocket upgrades, the browser, startup logs, and process/data-directory
+   (`createInvite`, `acceptInvite`, `extractInviteToken`, `joinViaInvite`) and password-reset
+   helpers (`createPasswordReset`, `inspectPasswordReset`, `acceptPasswordReset`,
+   `extractResetToken`) drive the real Admin and public APIs and read raw tokens only from the
+   returned URL fragments. `test/browser/support.ts` provides the shared Playwright
+   `monitorPage`/`withApp`/`horizontalOverflow`/`signInThroughUi` helpers. Tests interact only
+   through HTTP, WebSocket upgrades, the browser, startup logs, and process/data-directory
    lifecycle. There are no storage or network mocks and no direct Durable Object, SQLite, or R2
    state access.
 2. **Narrow pure functions.** `test/unit/` covers deterministic, dependency-free helpers: validation
-   rules (including sign-in, profile-update, password-change, and invite create/accept validation),
-   Avatar derivation, capabilities, config resolution (including setup, sign-in, password-change,
-   and invite throttling and invite URL fragment links), token/ID/encoding helpers, invite
-   expiry/status helpers and invite-fragment parsing with injected time, PBKDF2 known vectors and
-   hash-encoding, session expiry/rolling/cookie helpers with injected time, fixed-window rate-limit
-   arithmetic with injected time, the migration planner, and the safe logging event
-   builders/sanitizers in `src/worker/logging.ts`.
+   rules (including sign-in, profile-update, password-change, invite create/accept, Workspace
+   rename, member role/status update, and reset token/accept validation), Avatar derivation,
+   capabilities, config resolution (including setup, sign-in, password-change, invite,
+   password-reset, Admin member, and Admin Workspace throttling plus invite/reset URL fragment
+   links), token/ID/encoding helpers, invite and password-reset expiry/status helpers and
+   fragment parsing with injected time, PBKDF2 known vectors and hash-encoding, session
+   expiry/rolling/cookie helpers with injected time, fixed-window rate-limit arithmetic with
+   injected time, the migration planner, and the safe logging event builders/sanitizers in
+   `src/worker/logging.ts`.
 
 `test/harness/*.test.ts` also self-tests the harness against local test servers and processes (cookie
 jar round-trips, WebSocket headers/messages, log capture, polling, isolation and cleanup).
@@ -560,21 +768,28 @@ Coverage in these tickets:
   no value echo), profile-update validation (immutable Handle/email/password rejection, display-name
   rules), password-change validation (current password required, new password 12–256), and invite
   create/token/accept validation (email override rejection, required token, Handle/display-name/
-  password rules), all without echoing submitted secrets.
+  password rules), Workspace rename validation, member role/status validation (identity/password
+  override rejection, empty-update rejection), and reset token/accept validation (required token,
+  password boundaries, email/Handle/display-name override rejection), all without echoing submitted
+  secrets.
 - `test/unit/password.test.ts` — PBKDF2-HMAC-SHA-256 published vectors, hash encoding/decoding,
   random salting, verification, and recorded parameters.
 - `test/unit/tokens.test.ts` — base64url, token/ID formats, SHA-256 vectors, constant-time compare.
 - `test/unit/invites.test.ts` — invite token generation and SHA-256 hashing, 7-day expiry and
   status derivation with injected time (pending/used/revoked/expired precedence), use/pending
   checks, `/invite` + `/admin/invites` paths, and fragment link building/parsing.
+- `test/unit/reset.test.ts` — reset token generation and SHA-256 hashing, 7-day expiry and status
+  derivation with injected time (pending/used/revoked/expired precedence, terminal used/revoked),
+  use/pending checks, `/reset`, `/admin/members`, and `/admin/workspace` paths, and fragment link
+  building/parsing.
 - `test/unit/session.test.ts` — 30-day rolling expiry, revocation/expiry checks with injected time,
   cookie attributes, cookie parsing, and cookie-clearing header.
 - `test/unit/rate-limit.test.ts` — fixed-window allow/deny, Retry-After rounding, window reset, and
   invalid-limit rejection with injected time.
 - `test/unit/config.test.ts` — `APP_URL` origin/URL resolution, Origin allowlist, cookie `Secure`
-  resolution, invite URL fragment links, and setup, sign-in, password-change, and invite
-  (inspect/accept/Admin) throttling config defaults, overrides, independence, and invalid-value
-  fallback.
+  resolution, invite and reset URL fragment links, and setup, sign-in, password-change, invite
+  (inspect/accept/Admin), password-reset (inspect/accept), Admin member, and Admin Workspace
+  throttling config defaults, overrides, independence, and invalid-value fallback.
 - `test/unit/avatar.test.ts`, `test/unit/capabilities.test.ts` — deterministic Avatar initials/color
   and role capabilities.
 - `test/unit/logging.test.ts` — JSON log event shapes, path/query/method sanitization, error
@@ -613,6 +828,32 @@ Coverage in these tickets:
   no self-signup path; pre-setup rejection; session cookie/role/capabilities, `#general`
   auto-join, session rotation, and production `Secure` cookie; token absence from GET paths,
   query strings, logs, and the data directory with hash-only storage and restart persistence).
+- `test/integration/member-administration.test.ts` — Admin member list (all Members oldest-first
+  with emails, roles, statuses, timestamps, Avatars, reset metadata; no token/password/email
+  leakage to Members or unauthenticated callers); promote/demote with immediate authorization for
+  existing sessions and last-active-Admin protection (including combined updates and deactivated
+  Admins); deactivation with immediate all-session revocation, generic blocked sign-in, preserved
+  identity and reservations, picker exclusion, and reactivation with fresh sign-in and `#general`
+  membership; authorization/Origin/validation/path/method bounds; per-Admin member-mutation
+  throttling (config, defaults, per-Admin isolation, reset on success, recovery, shared reset-link
+  bucket); and restart persistence of roles, status, and reserved emails/Handles.
+- `test/integration/workspace-and-directory.test.ts` — `GET /api/workspace` for active Members and
+  401 for unauthenticated/deactivated callers; Admin-only `PATCH /api/workspace` rename with
+  trimming, unicode bounds, fixed identity, validation/JSON/Origin checks, reflection in Admin and
+  other Member sessions, restart persistence, and per-Admin throttling (`Retry-After`, per-Admin
+  isolation, window recovery); `GET /api/members` active-only picker data with exactly ID, Handle,
+  display name, and derived Avatar (ordered, no emails/roles/status/timestamps), exclusion of
+  deactivated Members, reactivation, and 401/405 handling.
+- `test/integration/password-resets.test.ts` — Admin reset-link creation (one-time fragment link,
+  7-day expiry, `pwr_`/`rst_` formats, metadata-only Admin list, superseding prior pending links,
+  deactivated/unknown targets, Origin/Admin/method/path bounds); public inspect (bound email +
+  Workspace, body-only tokens, query/GET rejection); byte-identical generic failures for unknown,
+  malformed, superseded, used, revoked-by-deactivation, and pre-setup links; acceptance (new salted
+  hash, link consumption, all-session revocation, old-vs-new credentials, no session started,
+  concurrent single-use winner, target-only cookie clearing); input validation, JSON/method/Origin
+  bounds, identity-override rejection; configurable inspect/accept throttling with defaults,
+  recovery, and reset on success; per-Admin creation throttling; and token absence from logs, GET
+  paths, query strings, the address-bar fragment, and the data directory with hash-only storage.
 - `test/integration/logging.test.ts` — application JSON request logs on stdout with workerd runtime
   logs remaining plain text on stderr, and no query strings, cookies, Authorization headers, or
   request bodies (canary values) in any log stream.
@@ -646,6 +887,18 @@ Coverage in these tickets:
   Administration navigation and are redirected away from `/admin/invites`; bad, used, revoked, and
   token-less invite links show one generic unavailable state with no email/Workspace leak; mobile
   widths have no horizontal overflow and no third-party requests or unexpected console errors.
+- `test/browser/members-and-reset.spec.ts` — Admin Members screen with emails/roles/statuses/
+  timestamps, pending invitation metadata, and Administration navigation (`Members`, `Invites`,
+  `Workspace`); reusable MemberPicker search by Handle and display name (Avatar shown, no emails),
+  click and keyboard selection, clearing, and one-time reset-link generation/copy; a signed-in
+  Member completing the reset link in their own browser context (fragment cleared, client/server
+  validation, session revoked/cookie cleared, sent to sign-in with notice, new password works, old
+  password fails) and the Admin seeing the link become Used; deactivation/reactivation with revoked
+  reset link and generic unavailable page; promote/demote with immediate authorization and
+  last-Admin errors; Workspace rename with validation, immediate header/title/session update,
+  reload/member visibility, and non-Admin/unauthenticated denial of Admin screens; generic
+  unavailable reset states for forged/revoked/used/missing links; and mobile-width rendering of
+  Members, picker, Workspace settings, and reset pages without horizontal overflow.
 - `scripts/smoke-production.mjs` — production image, Compose/container hardening, Caddy TLS/ingress,
   compression, JSON logs and header stripping, active health checks and failover, and data
   persistence (run with `pnpm smoke:production`).
@@ -655,10 +908,12 @@ Coverage in these tickets:
 ```
 src/
   shared/                    pure helpers shared by worker, web, and tests
-    validation.ts            field rules; setup, sign-in, profile-update, password-change, and invite validation
+    validation.ts            field rules; setup, sign-in, profile, password-change, invite, Workspace, member, and reset validation
     avatar.ts                deterministic initials + handle-derived color
-    api.ts                   API response types, invite metadata/inspect responses, capabilities
+    api.ts                   API response types, invite/reset/member/Workspace responses, capabilities
     invite-link.ts           /invite + /admin/invites paths and URL-fragment token helpers
+    reset-link.ts            /reset path and URL-fragment reset-token helpers
+    admin-routes.ts          /admin/members + /admin/workspace SPA paths
   worker/                    Worker + Workspace Durable Object (TypeScript)
     index.ts                 Worker entry; exports default fetch and Workspace DO class
     app.ts                   Worker-first routing (/api, /ws, /assets)
@@ -667,12 +922,16 @@ src/
     routes/auth.ts           login, logout, GET/PATCH /api/auth/me, password change
     routes/invites.ts        POST /api/invites/inspect and /api/invites/accept
     routes/admin-invites.ts  Admin GET/POST /api/admin/invites and DELETE /api/admin/invites/:id
-    config.ts                APP_URL origin/links, cookie Secure, setup/sign-in/password-change/invite throttling config
+    routes/password-resets.ts POST /api/password-resets/inspect and /api/password-resets/accept
+    routes/workspace.ts      GET/PATCH /api/workspace and GET /api/members
+    routes/admin-members.ts  Admin member list/update and reset-link creation
+    config.ts                APP_URL origin/links (setup/invite/reset), cookie Secure, all throttling config
     rate-limit.ts            pure fixed-window rate-limit arithmetic
     security/tokens.ts       opaque tokens/IDs, base64url, SHA-256 hashing, constant-time compare
     security/password.ts     PBKDF2-HMAC-SHA-256 hashing/verification, parameter encoding, dummy verification
     auth/session.ts          session expiry/rolling helpers and cookie build/parse
     auth/invite.ts           invite lifetime, expiry, and status derivation helpers
+    auth/password-reset.ts   password-reset lifetime, expiry, and status derivation helpers
     auth/admin.ts            Admin-only request authentication guard
     auth/origin.ts           same-origin guard for state-changing requests
     auth/request.ts          cookie session authentication (identity + session id) for protected routes
@@ -680,22 +939,26 @@ src/
     domain/setup.ts          setup state, attempt gate, atomic completion transaction
     domain/auth.ts           session validation/sign-in/revocation, display-name + password changes, identity reads
     domain/invites.ts        invite create/list/revoke/inspect/accept transactions and validation
-    domain/rate-limit.ts     persisted fixed-window buckets, sign-in, password-change, invite, and Admin invite keys
+    domain/password-resets.ts reset create/inspect/accept transactions, revocation, session cleanup
+    domain/members.ts        Admin member list/update (last-Admin guard, deactivation/reactivation), picker directory
+    domain/workspace.ts      Workspace read/rename transactions
+    domain/rate-limit.ts     persisted fixed-window buckets for every throttled endpoint
     static-assets.ts         /assets/*: immutable caching, 404 for missing hashed assets
-    workspace.ts             Workspace DO: single writer, SQLite, migrations, setup/auth/invite RPCs
+    workspace.ts             Workspace DO: single writer, SQLite, migrations, setup/auth/invite/member/reset RPCs
     migrations.ts            versioned migration definitions + pure migration planner
     http.ts                  structured JSON responses/errors, bounded JSON body parsing
     env.ts                   Env bindings + Workspace instance name
     logging.ts               safe JSON application logging + request/error wiring
   web/                       React + Vite SPA (root for Vite)
     index.html, main.tsx, App.tsx, router.ts, api.ts
-    SetupPage.tsx, SignInPage.tsx, InvitePage.tsx, AdminInvitesPage.tsx, AppShell.tsx, ProfileDialog.tsx,
+    SetupPage.tsx, SignInPage.tsx, InvitePage.tsx, ResetPage.tsx, AdminInvitesPage.tsx,
+    AdminMembersPage.tsx, AdminWorkspacePage.tsx, MemberPicker.tsx, AppShell.tsx, ProfileDialog.tsx,
     styles.css, public/favicon.svg
 test/
-  harness/                   black-box app harness (app lifecycle, HTTP, WS, logs, polling, IDs, setup, invites)
+  harness/                   black-box app harness (app lifecycle, HTTP, WS, logs, polling, IDs, setup, invites, members/resets)
   unit/                      pure-function unit tests
   integration/               running-app boundary tests (+ api-types, data-dir scan helpers)
-  browser/                   Playwright Chromium smoke, setup/shell, sign-in/profile, and invites tests
+  browser/                   Playwright Chromium smoke, setup/shell, sign-in/profile, invites, members/reset tests
   global-setup.ts            builds the app before Vitest runs
 scripts/
   build.mjs                  Vite SPA build + esbuild Worker bundle
@@ -715,7 +978,7 @@ docs/deployment.md           production deployment, TLS, hardening, logging, and
 
 ## Development status and next tickets
 
-In scope for tickets 01–05 and done here: containerized Vite HMR + workerd watch development stack,
+In scope for tickets 01–06 and done here: containerized Vite HMR + workerd watch development stack,
 pinned workerd with fixed Worker name and SQLite Workspace DO, migration runner foundation, built
 SPA served by workerd with SPA fallback, `/api/health`, black-box test harness, Vitest and Playwright
 configuration with unit/integration/browser tests, multi-stage production image, hardened production
@@ -738,17 +1001,25 @@ session, generic unavailable failures, Origin checks, deployment-configurable in
 acceptance, and per-Admin invite throttling, the public `/invite` acceptance page, the Admin-only
 `/admin/invites` screen linked from the shell, invite harness helpers, and unit, running-app, and
 Chromium browser coverage (including a second browser context, non-Admin denial, generic link
-errors, and mobile layouts).
+errors, and mobile layouts). Ticket 06 adds migration 4 (`password_resets`, hashed single-use 7-day
+tokens with derived statuses), Admin-only Member listing (email, role, status, timestamps,
+Avatars, reset metadata), role promotion/demotion with immediate authorization and last-active-Admin
+protection, Membership deactivation/reactivation with immediate all-session and pending-reset
+revocation and preserved identity, Admin password-reset link generation and public
+inspection/acceptance with all-session revocation and generic failures, Workspace rename, the
+email-free active-only Member directory and reusable accessible `MemberPicker`, the `/admin/members`
+and `/admin/workspace` Admin screens, the public `/reset` page (also usable by signed-in visitors),
+deployment-configurable reset/Admin-member/Admin-Workspace throttling, and the corresponding unit,
+black-box integration, and Chromium browser coverage.
 
 Deliberately not implemented yet:
 
-- Ticket 06+: Admin member management (Member listing, role promotion/demotion, Membership
-  deactivation/reactivation, password-reset links reusing the ticket 04 session-revocation helper,
-  Workspace rename, and the Members/Workspace settings Admin UI), Channels beyond `#general`,
-  Messages, Threads, DMs, Reactions, Mentions, read state, Attachments, and realtime WebSocket
-  events. `/ws` stays Worker-first and returns `501 not_implemented` until ticket 10. There is no
-  self-signup and no email delivery/SMTP; the only Admin surface so far is invitations, and the
-  profile surface covers only the signed-in User's display name and password.
+- Ticket 07+: Channels beyond `#general`, Messages, Threads, DMs, Reactions, Mentions, read state,
+  Attachments, and realtime WebSocket events. `/ws` stays Worker-first and returns `501
+  not_implemented` until ticket 10. There is no self-signup, no email delivery/SMTP, no hard User
+  deletion, and no browsable member directory or rich profiles; the Admin surfaces are Members,
+  Invitations, and Workspace settings, and the profile surface covers only the signed-in User's
+  display name and password. The MemberPicker is ready for reuse by Channel, DM, and Mention flows.
 - Ticket 10: live WebSocket verification through Caddy.
 - Ticket 18: backup/restore script, timer, restore drill, and upgrade procedure.
 - Ticket 19: full cross-feature Playwright smoke and release verification.
