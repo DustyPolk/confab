@@ -547,7 +547,7 @@ existing data directory. No env bindings are added.
   horizontal overflow. Pending requests disable controls and show `Saving…`; failures show an
   inline alert with `Retry`; Tombstones and optimistic local Messages render no Reaction controls;
   `409 message_deleted` re-fetches so the Tombstone replaces the Message. Non-members never see the
-  timeline or Reaction UI. See [Reactions](#reactions) in the README for the full contract.
+  timeline or Reaction UI. See [Reactions](../README.md#reactions) in the README for the full contract.
 
 ### Direct messages in production
 
