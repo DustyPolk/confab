@@ -1,4 +1,11 @@
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+
 import { describe, expect, it } from "vitest";
+
+import { SESSION_ROLL_INTERVAL_MS } from "../../src/worker/auth/session";
+import { authenticateRealtimeUpgrade } from "../../src/worker/domain/auth";
+import type { DomainSqlStorage, DomainSqlValue } from "../../src/worker/domain/sql-storage";
+import { MIGRATIONS } from "../../src/worker/migrations";
 
 import type {
   ConversationReadState,
@@ -1239,5 +1246,206 @@ describe("buildRealtimeUrl and upgrade checks", () => {
     expect(isWebSocketUpgradeRequest(new Headers())).toBe(false);
     expect(isWebSocketUpgradeRequest(new Headers({ upgrade: "h2c" }))).toBe(false);
     expect(isWebSocketUpgradeRequest(new Headers({ connection: "Upgrade" }))).toBe(false);
+  });
+});
+
+describe("authenticateRealtimeUpgrade (single-pass WS auth & upgrade throttling)", () => {
+  function createUpgradeDb() {
+    const db = new DatabaseSync(":memory:");
+    db.exec("PRAGMA foreign_keys = ON");
+    for (const migration of MIGRATIONS) {
+      for (const statement of migration.statements) {
+        db.exec(statement);
+      }
+    }
+
+    const writeQueries: string[] = [];
+    const sql: DomainSqlStorage = {
+      exec<T extends Record<string, DomainSqlValue>>(query: string, ...bindings: unknown[]) {
+        if (!/^\s*SELECT\b/i.test(query)) {
+          writeQueries.push(query);
+        }
+        const statement = db.prepare(query);
+        const params = bindings as SQLInputValue[];
+        if (/^\s*SELECT\b/i.test(query)) {
+          const rows = statement.all(...params) as T[];
+          return {
+            toArray: () => rows,
+            one: () => {
+              if (rows.length !== 1) {
+                throw new Error(`Expected 1 row, got ${rows.length}`);
+              }
+              return rows[0]!;
+            },
+          };
+        }
+        statement.run(...params);
+        return {
+          toArray: () => [] as T[],
+          one: () => {
+            throw new Error("No rows returned");
+          },
+        };
+      },
+    };
+
+    const nowMs = Date.UTC(2026, 11, 17, 12, 0, 0);
+    const createdIso = new Date(nowMs).toISOString();
+    const expiresIso = new Date(nowMs + 30 * 86_400_000).toISOString();
+    db.exec(`
+      INSERT INTO workspace (singleton, id, name, created_at, updated_at)
+      VALUES (1, 'wsp_1', 'WS Workspace', '${createdIso}', '${createdIso}');
+      INSERT INTO users (id, email, handle, display_name, password_hash, created_at, updated_at) VALUES
+        ('usr_alice', 'alice@example.test', 'alice', 'Alice', 'hash', '${createdIso}', '${createdIso}'),
+        ('usr_bob', 'bob@example.test', 'bob', 'Bob', 'hash', '${createdIso}', '${createdIso}');
+      INSERT INTO memberships (user_id, workspace_id, role, status, created_at, updated_at) VALUES
+        ('usr_alice', 'wsp_1', 'admin', 'active', '${createdIso}', '${createdIso}'),
+        ('usr_bob', 'wsp_1', 'member', 'active', '${createdIso}', '${createdIso}');
+      INSERT INTO conversations (id, kind, last_sequence, created_at)
+      VALUES ('cnv_general', 'channel', 0, '${createdIso}');
+      INSERT INTO channels (conversation_id, slug, visibility, is_general, created_at)
+      VALUES ('cnv_general', 'general', 'public', 1, '${createdIso}');
+      INSERT INTO channel_members (conversation_id, user_id, joined_at) VALUES
+        ('cnv_general', 'usr_alice', '${createdIso}'),
+        ('cnv_general', 'usr_bob', '${createdIso}');
+      INSERT INTO sessions (id, user_id, token_hash, created_at, last_used_at, expires_at, revoked_at) VALUES
+        ('ses_alice_1', 'usr_alice', 'hash_alice_1', '${createdIso}', '${createdIso}', '${expiresIso}', NULL),
+        ('ses_alice_2', 'usr_alice', 'hash_alice_2', '${createdIso}', '${createdIso}', '${expiresIso}', NULL),
+        ('ses_bob_1', 'usr_bob', 'hash_bob_1', '${createdIso}', '${createdIso}', '${expiresIso}', NULL);
+    `);
+
+    return { db, sql, writeQueries, nowMs };
+  }
+
+  it("enforces per-IP unauthenticated upgrade throttling without blocking authenticated Users or other IPs, and reports stateChanged accurately", () => {
+    const { sql, writeQueries, nowMs } = createUpgradeDb();
+    const limits = {
+      userMaxAttempts: 5,
+      userWindowSeconds: 60,
+      ipMaxAttempts: 2,
+      ipWindowSeconds: 60,
+    };
+
+    // First two invalid-token upgrades from IP A return unauthenticated and mutate rate-limit state.
+    writeQueries.length = 0;
+    const bad1 = authenticateRealtimeUpgrade(
+      sql,
+      { tokenHash: "hash_unknown", clientIp: "203.0.113.10", ...limits },
+      nowMs,
+    );
+    expect(bad1).toEqual({ status: "unauthenticated", stateChanged: true });
+    expect(writeQueries).toHaveLength(1);
+
+    writeQueries.length = 0;
+    const bad2 = authenticateRealtimeUpgrade(
+      sql,
+      { tokenHash: "hash_unknown", clientIp: "203.0.113.10", ...limits },
+      nowMs + 5_000,
+    );
+    expect(bad2).toEqual({ status: "unauthenticated", stateChanged: true });
+    expect(writeQueries).toHaveLength(1);
+
+    // 3rd invalid-token upgrade from IP A is throttled with Retry-After and zero SQLite writes.
+    writeQueries.length = 0;
+    const bad3 = authenticateRealtimeUpgrade(
+      sql,
+      { tokenHash: "hash_unknown", clientIp: "203.0.113.10", ...limits },
+      nowMs + 10_000,
+    );
+    expect(bad3).toEqual({
+      status: "rate_limited",
+      retryAfterSeconds: 50,
+      stateChanged: false,
+    });
+    expect(writeQueries).toEqual([]);
+
+    // Another IP retains its own unauthenticated budget.
+    const otherIp = authenticateRealtimeUpgrade(
+      sql,
+      { tokenHash: "hash_unknown", clientIp: "203.0.113.20", ...limits },
+      nowMs + 10_000,
+    );
+    expect(otherIp).toEqual({ status: "unauthenticated", stateChanged: true });
+
+    // An authenticated User from IP A is unaffected by IP A's unauthenticated failures.
+    const authedOnSameIp = authenticateRealtimeUpgrade(
+      sql,
+      { tokenHash: "hash_alice_1", clientIp: "203.0.113.10", ...limits },
+      nowMs + 10_000,
+    );
+    expect(authedOnSameIp.status).toBe("authenticated");
+    if (authedOnSameIp.status === "authenticated") {
+      expect(authedOnSameIp.session.sessionId).toBe("ses_alice_1");
+      expect(authedOnSameIp.session.rolled).toBe(false);
+      expect(authedOnSameIp.stateChanged).toBe(true);
+    }
+  });
+
+  it("enforces per-User upgrade throttling across sessions while respecting 1-hour session rolling and stateChanged", () => {
+    const { db, sql, writeQueries, nowMs } = createUpgradeDb();
+    const limits = {
+      userMaxAttempts: 2,
+      userWindowSeconds: 60,
+      ipMaxAttempts: 10,
+      ipWindowSeconds: 60,
+    };
+
+    // Two upgrades within 1 hour: zero session writes, only rate-limit bucket writes.
+    writeQueries.length = 0;
+    const ok1 = authenticateRealtimeUpgrade(
+      sql,
+      { tokenHash: "hash_alice_1", clientIp: "direct", ...limits },
+      nowMs + 1_000,
+    );
+    expect(ok1.status).toBe("authenticated");
+    expect(ok1.stateChanged).toBe(true);
+    expect(writeQueries.filter((q) => q.includes("UPDATE sessions"))).toEqual([]);
+
+    const ok2 = authenticateRealtimeUpgrade(
+      sql,
+      { tokenHash: "hash_alice_1", clientIp: "direct", ...limits },
+      nowMs + 2_000,
+    );
+    expect(ok2.status).toBe("authenticated");
+    expect(ok2.stateChanged).toBe(true);
+
+    // 3rd upgrade for Alice (unrolled) is rate-limited with Retry-After and zero SQLite writes.
+    writeQueries.length = 0;
+    const limitedUnrolled = authenticateRealtimeUpgrade(
+      sql,
+      { tokenHash: "hash_alice_1", clientIp: "direct", ...limits },
+      nowMs + 11_000,
+    );
+    expect(limitedUnrolled).toEqual({
+      status: "rate_limited",
+      retryAfterSeconds: 50,
+      stateChanged: false,
+    });
+    expect(writeQueries).toEqual([]);
+
+    // If Alice presents a second stale (>1h) session while already rate-limited,
+    // session rolling still reports stateChanged=true accurately.
+    db.prepare("UPDATE sessions SET last_used_at = ? WHERE id = 'ses_alice_2'").run(
+      new Date(nowMs - SESSION_ROLL_INTERVAL_MS).toISOString(),
+    );
+    const limitedRolled = authenticateRealtimeUpgrade(
+      sql,
+      { tokenHash: "hash_alice_2", clientIp: "direct", ...limits },
+      nowMs + 12_000,
+    );
+    expect(limitedRolled).toEqual({
+      status: "rate_limited",
+      retryAfterSeconds: 49,
+      stateChanged: true,
+    });
+
+    // Bob's per-User upgrade bucket is completely independent.
+    const bobOk = authenticateRealtimeUpgrade(
+      sql,
+      { tokenHash: "hash_bob_1", clientIp: "direct", ...limits },
+      nowMs + 12_000,
+    );
+    expect(bobOk.status).toBe("authenticated");
+    expect(bobOk.stateChanged).toBe(true);
   });
 });

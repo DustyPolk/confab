@@ -10,6 +10,7 @@ import {
   type WorkspaceEffectPorts,
 } from "../../src/worker/do-effects";
 import { toUserDirectoryIdentity } from "../../src/worker/auth/presentation";
+import { SESSION_ROLL_INTERVAL_MS } from "../../src/worker/auth/session";
 import { authenticateSession, nextActiveSessionExpiryMs } from "../../src/worker/domain/auth";
 import {
   beginAvatarUpload,
@@ -384,7 +385,9 @@ describe("Maintenance alarm computation and scheduling", () => {
       VALUES ('ses_1', 'usr_alice', 'tok_hash_1', '${createdIso}', '${createdIso}', '${initialExpiryIso}', NULL);
     `);
 
+    let currentNowMs = NOW;
     let scheduledAt: number | null = null;
+    let ensureAlarmCalls = 0;
     const alarmStorage: AlarmStorage = {
       getAlarm: async () => scheduledAt,
       setAlarm: async (ts) => {
@@ -392,16 +395,30 @@ describe("Maintenance alarm computation and scheduling", () => {
       },
     };
 
+    const writeQueries: string[] = [];
+    const countingTransactionSync = <T>(work: (sql: DomainSqlStorage) => T): T =>
+      transactionSync((sql) =>
+        work({
+          exec(query, ...bindings) {
+            if (!/^\s*SELECT\b/i.test(query)) {
+              writeQueries.push(query);
+            }
+            return sql.exec(query, ...bindings);
+          },
+        }),
+      );
+
     const runner = createWorkspaceTransactionRunner<DomainSqlStorage>({
-      transactionSync,
-      now: () => NOW,
+      transactionSync: countingTransactionSync,
+      now: () => currentNowMs,
       closeSockets: () => {},
       publishRealtime: () => {},
       runMaintenance: async () => {},
       ensureAlarm: async () => {
+        ensureAlarmCalls += 1;
         const nextAt = transactionSync((sql) =>
           computeNextMaintenanceAlarmAt({
-            nowMs: NOW,
+            nowMs: currentNowMs,
             sweepSeconds: SWEEP_SECONDS,
             hasCadenceWork: false,
             nextSessionExpiryMs: nextActiveSessionExpiryMs(sql),
@@ -411,21 +428,113 @@ describe("Maintenance alarm computation and scheduling", () => {
       },
     });
 
-    // Unknown token: returns null and schedules no alarm.
+    const selectSessionEffects = (session: ReturnType<typeof authenticateSession>) =>
+      session !== null && session.rolled ? { maintenance: "ensure_alarm" as const } : undefined;
+
+    // Unknown token: returns null, writes nothing, and schedules no alarm.
     const unknown = await runner.run(
       (sql, nowMs) => authenticateSession(sql, "wrong_hash", nowMs),
-      (session) => (session !== null ? { maintenance: "ensure_alarm" } : undefined),
+      selectSessionEffects,
     );
     expect(unknown).toBeNull();
     expect(scheduledAt).toBeNull();
+    expect(ensureAlarmCalls).toBe(0);
+    expect(writeQueries).toEqual([]);
 
-    // Valid token: rolls session expiry forward by 30 days and schedules the alarm at the rolled expiry.
-    const authenticated = await runner.run(
+    // Valid token past the 1-hour roll interval (24h old): rolls expiry forward, writes once, and schedules alarm.
+    const firstAuth = await runner.run(
       (sql, nowMs) => authenticateSession(sql, "tok_hash_1", nowMs),
-      (session) => (session !== null ? { maintenance: "ensure_alarm" } : undefined),
+      selectSessionEffects,
     );
-    expect(authenticated?.sessionId).toBe("ses_1");
+    expect(firstAuth?.sessionId).toBe("ses_1");
+    expect(firstAuth?.rolled).toBe(true);
     expect(scheduledAt).toBe(NOW + 30 * 86_400_000);
+    expect(ensureAlarmCalls).toBe(1);
+    expect(writeQueries).toHaveLength(1);
+
+    // Inside the 1-hour interval (59m59.999s later): returns rolled=false, zero SQLite writes, zero alarm calls.
+    writeQueries.length = 0;
+    currentNowMs = NOW + SESSION_ROLL_INTERVAL_MS - 1;
+    const unrolledAuth = await runner.run(
+      (sql, nowMs) => authenticateSession(sql, "tok_hash_1", nowMs),
+      selectSessionEffects,
+    );
+    expect(unrolledAuth?.sessionId).toBe("ses_1");
+    expect(unrolledAuth?.rolled).toBe(false);
+    expect(writeQueries).toEqual([]);
+    expect(ensureAlarmCalls).toBe(1);
+    const unchangedRow = db
+      .prepare("SELECT last_used_at, expires_at FROM sessions WHERE id = 'ses_1'")
+      .get() as { last_used_at: string; expires_at: string };
+    expect(unchangedRow).toEqual({
+      last_used_at: new Date(NOW).toISOString(),
+      expires_at: new Date(NOW + 30 * 86_400_000).toISOString(),
+    });
+
+    // At the exact 1-hour interval boundary: rolls forward again and triggers ensureAlarm.
+    currentNowMs = NOW + SESSION_ROLL_INTERVAL_MS;
+    const secondRolledAuth = await runner.run(
+      (sql, nowMs) => authenticateSession(sql, "tok_hash_1", nowMs),
+      selectSessionEffects,
+    );
+    expect(secondRolledAuth?.sessionId).toBe("ses_1");
+    expect(secondRolledAuth?.rolled).toBe(true);
+    expect(writeQueries).toHaveLength(1);
+    expect(ensureAlarmCalls).toBe(2);
+    const rolledRow = db
+      .prepare("SELECT last_used_at, expires_at FROM sessions WHERE id = 'ses_1'")
+      .get() as { last_used_at: string; expires_at: string };
+    expect(rolledRow).toEqual({
+      last_used_at: new Date(currentNowMs).toISOString(),
+      expires_at: new Date(currentNowMs + 30 * 86_400_000).toISOString(),
+    });
+
+    // Unparseable last_used_at rolls immediately to repair the row.
+    writeQueries.length = 0;
+    db.prepare("UPDATE sessions SET last_used_at = 'corrupt-timestamp' WHERE id = 'ses_1'").run();
+    currentNowMs = NOW + SESSION_ROLL_INTERVAL_MS + 1_000;
+    const repairedAuth = await runner.run(
+      (sql, nowMs) => authenticateSession(sql, "tok_hash_1", nowMs),
+      selectSessionEffects,
+    );
+    expect(repairedAuth?.rolled).toBe(true);
+    expect(writeQueries).toHaveLength(1);
+    expect(ensureAlarmCalls).toBe(3);
+
+    // Even well inside the 1-hour interval, Membership deactivation is rejected synchronously and immediately.
+    writeQueries.length = 0;
+    db.prepare("UPDATE memberships SET status = 'deactivated' WHERE user_id = 'usr_alice'").run();
+    const deactivatedAuth = await runner.run(
+      (sql, nowMs) => authenticateSession(sql, "tok_hash_1", nowMs),
+      selectSessionEffects,
+    );
+    expect(deactivatedAuth).toBeNull();
+    expect(writeQueries).toEqual([]);
+    expect(ensureAlarmCalls).toBe(3);
+
+    // Reactivate Membership, then revoke the session: also rejected synchronously inside the interval.
+    db.prepare("UPDATE memberships SET status = 'active' WHERE user_id = 'usr_alice'").run();
+    db.prepare("UPDATE sessions SET revoked_at = ? WHERE id = 'ses_1'").run(
+      new Date(currentNowMs).toISOString(),
+    );
+    const revokedAuth = await runner.run(
+      (sql, nowMs) => authenticateSession(sql, "tok_hash_1", nowMs),
+      selectSessionEffects,
+    );
+    expect(revokedAuth).toBeNull();
+    expect(writeQueries).toEqual([]);
+    expect(ensureAlarmCalls).toBe(3);
+
+    // Unrevoke, then advance clock to exact expiry: rejected synchronously.
+    db.prepare("UPDATE sessions SET revoked_at = NULL WHERE id = 'ses_1'").run();
+    currentNowMs = currentNowMs + 30 * 86_400_000;
+    const expiredAuth = await runner.run(
+      (sql, nowMs) => authenticateSession(sql, "tok_hash_1", nowMs),
+      selectSessionEffects,
+    );
+    expect(expiredAuth).toBeNull();
+    expect(writeQueries).toEqual([]);
+    expect(ensureAlarmCalls).toBe(3);
   });
 
   it("coordinates Avatar reservation alarms, replacement fanout before awaited cleanup, and idempotent no-op removal", async () => {

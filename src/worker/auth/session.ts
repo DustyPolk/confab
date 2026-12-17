@@ -12,6 +12,8 @@ export const SESSION_COOKIE_NAME = "team_chat_session";
 export const SESSION_TTL_DAYS = 30;
 export const SESSION_TTL_SECONDS = SESSION_TTL_DAYS * 24 * 60 * 60;
 export const SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000;
+/** Minimum elapsed time since `last_used_at` before a session rolls its expiry forward. */
+export const SESSION_ROLL_INTERVAL_MS = 60 * 60 * 1000;
 
 export interface SessionTiming {
   createdAt: string;
@@ -43,12 +45,41 @@ export function isSessionActive(
   return session.revokedAt === null && !isSessionExpired(session.expiresAt, nowMs);
 }
 
+/** Whether a session's `last_used_at` is stale enough (or unparseable) to roll expiry forward. */
+export function shouldRollSession(lastUsedAtIso: string, nowMs: number): boolean {
+  const lastUsedAtMs = Date.parse(lastUsedAtIso);
+  return !Number.isFinite(lastUsedAtMs) || nowMs - lastUsedAtMs >= SESSION_ROLL_INTERVAL_MS;
+}
+
 /** New last-used and expiry timestamps for a rolling session extension. */
 export function rollSession(nowMs: number): { lastUsedAt: string; expiresAt: string } {
   return {
     lastUsedAt: new Date(nowMs).toISOString(),
     expiresAt: computeSessionExpiry(nowMs),
   };
+}
+
+/**
+ * Attaches a refreshed rolling session `Set-Cookie` header to a response when
+ * `rolled` is true, unless the response is 401 or already includes a
+ * `Set-Cookie` header (for example logout, password rotation, or explicit
+ * session bootstrap).
+ */
+export function attachRolledSessionCookie(
+  response: Response,
+  session: { readonly token: string; readonly rolled: boolean },
+  options: SessionCookieOptions,
+): Response {
+  if (!session.rolled || response.status === 401 || response.headers.has("set-cookie")) {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  headers.append("set-cookie", buildSessionCookie(session.token, options));
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 /** Serializes the session cookie: HttpOnly, SameSite=Lax, root path, 30-day Max-Age. */

@@ -366,14 +366,14 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * WebSocket upgrade requests forwarded by the Worker for `/ws`. The DO
-   * re-validates Origin and the session cookie before accepting a hibernatable
-   * socket tagged with the User and session id, then ensures the maintenance
-   * alarm covers the rolled session expiry.
+   * WebSocket upgrade requests forwarded by the Worker for `/ws`. The DO runs
+   * the single authoritative session check, upgrade throttling, and concurrent
+   * socket cap before accepting a hibernatable socket, then schedules
+   * maintenance alarm coverage only when session or rate-limit state changed.
    */
   override async fetch(request: Request): Promise<Response> {
-    const response = await acceptRealtimeUpgrade(this.ctx, this.env, request);
-    if (response.status === 101) {
+    const { response, stateChanged } = await acceptRealtimeUpgrade(this.ctx, this.env, request);
+    if (stateChanged) {
       await this.ensureMaintenanceAlarm();
     }
     return response;
@@ -628,14 +628,14 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Validates a session token hash, rolls the 30-day expiry forward, schedules
-   * maintenance alarm coverage when active, and returns the acting identity
-   * and session id, or null when the session is not usable.
+   * Validates a session token hash, rolls the 30-day expiry forward only when
+   * due (scheduling maintenance alarm coverage on rolled sessions), and returns
+   * the acting identity, session id, and roll flag, or null when unusable.
    */
   async authenticateSession(input: { tokenHash: string }): Promise<AuthenticatedSession | null> {
     return this.runner.run(
       (sql, nowMs) => readAuthenticatedSession(sql, input.tokenHash, nowMs),
-      (session) => (session !== null ? { maintenance: "ensure_alarm" } : undefined),
+      (session) => (session !== null && session.rolled ? { maintenance: "ensure_alarm" } : undefined),
     );
   }
 

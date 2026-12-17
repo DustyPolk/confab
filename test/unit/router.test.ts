@@ -4,7 +4,12 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import type { ConfigEnv } from "../../src/worker/config";
+import {
+  attachRolledSessionCookie,
+  buildClearSessionCookie,
+  buildSessionCookie,
+} from "../../src/worker/auth/session";
+import { resolveCookieSecure, type ConfigEnv } from "../../src/worker/config";
 import {
   BASELINE_SECURITY_HEADERS,
   SVG_SANDBOX_CONTENT_SECURITY_POLICY,
@@ -472,6 +477,157 @@ describe("createRouter — declarative auth gating (public, member, admin)", () 
       "workspace:patch:usr_admin",
       "invite:delete:usr_admin:inv_abc 1",
     ]);
+  });
+
+  it("refreshes Set-Cookie via onAuthenticatedResponse when a session rolls without clobbering explicit cookies or public/failed routes", async () => {
+    interface RolledAuth {
+      readonly userId: string;
+      readonly sessionToken: string;
+      readonly rolled: boolean;
+    }
+
+    const routes = defineRoutes<ConfigEnv, null, RolledAuth>((r) => [
+      r.public("GET", "/api/public", () => jsonResponse({ public: true })),
+      r.member("GET", "/api/workspace", ({ userId }) => jsonResponse({ userId })),
+      r.admin("PATCH", "/api/workspace", ({ userId }) => jsonResponse({ updated: userId })),
+      r.member("POST", "/api/auth/logout", () =>
+        jsonResponse(
+          { loggedOut: true },
+          { headers: { "set-cookie": buildClearSessionCookie({ secure: true }) } },
+        ),
+      ),
+      r.member("POST", "/api/auth/rotate", () =>
+        jsonResponse(
+          { rotated: true },
+          { headers: { "set-cookie": buildSessionCookie("sess_new", { secure: true }) } },
+        ),
+      ),
+      r.member("GET", "/api/revoked-midflight", () =>
+        errorResponse(401, "unauthenticated", "Sign in to continue."),
+      ),
+    ]);
+
+    const auth: RouterAuthHandlers<ConfigEnv, null, RolledAuth> = {
+      authenticateMember(request) {
+        const mode = request.headers.get("x-roll");
+        if (mode === "rolled" || mode === "unrolled") {
+          return {
+            ok: true,
+            context: { userId: "usr_1", sessionToken: "sess_tok", rolled: mode === "rolled" },
+          };
+        }
+        return {
+          ok: false,
+          response: errorResponse(401, "unauthenticated", "Sign in to continue."),
+        };
+      },
+      authenticateAdmin(request) {
+        const mode = request.headers.get("x-roll");
+        if (mode === "rolled" || mode === "unrolled") {
+          return {
+            ok: true,
+            context: { userId: "usr_admin", sessionToken: "sess_admin", rolled: mode === "rolled" },
+          };
+        }
+        return {
+          ok: false,
+          response: errorResponse(403, "forbidden", "Admin access is required."),
+        };
+      },
+    };
+
+    let hookCalls = 0;
+    const router = createRouter({
+      routes,
+      auth,
+      onAuthenticatedResponse: (response, { env, auth: authCtx }) => {
+        hookCalls += 1;
+        return attachRolledSessionCookie(
+          response,
+          { token: authCtx.sessionToken, rolled: authCtx.rolled },
+          { secure: resolveCookieSecure(env) },
+        );
+      },
+    });
+
+    // Public route and failed auth never invoke onAuthenticatedResponse.
+    const pub = await router.handle(makeRequest("/api/public"), TEST_ENV, null);
+    expect(pub.headers.get("set-cookie")).toBeNull();
+    const anon = await router.handle(makeRequest("/api/workspace"), TEST_ENV, null);
+    expect(anon.status).toBe(401);
+    expect(anon.headers.get("set-cookie")).toBeNull();
+    expect(hookCalls).toBe(0);
+
+    // Unrolled authenticated member GET emits no Set-Cookie.
+    const unrolled = await router.handle(
+      makeRequest("/api/workspace", { headers: { "x-roll": "unrolled" } }),
+      TEST_ENV,
+      null,
+    );
+    expect(unrolled.status).toBe(200);
+    expect(unrolled.headers.getSetCookie()).toEqual([]);
+
+    // Rolled authenticated member GET automatically attaches refreshed Set-Cookie.
+    const rolledMember = await router.handle(
+      makeRequest("/api/workspace", { headers: { "x-roll": "rolled" } }),
+      TEST_ENV,
+      null,
+    );
+    expect(rolledMember.status).toBe(200);
+    expect(rolledMember.headers.getSetCookie()).toEqual([
+      "team_chat_session=sess_tok; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000; Secure",
+    ]);
+
+    // Rolled authenticated admin PATCH automatically attaches refreshed Set-Cookie.
+    const rolledAdmin = await router.handle(
+      makeRequest("/api/workspace", {
+        method: "PATCH",
+        origin: APP_ORIGIN,
+        headers: { "x-roll": "rolled" },
+      }),
+      TEST_ENV,
+      null,
+    );
+    expect(rolledAdmin.status).toBe(200);
+    expect(rolledAdmin.headers.getSetCookie()).toEqual([
+      "team_chat_session=sess_admin; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000; Secure",
+    ]);
+
+    // Handler that already cleared or rotated Set-Cookie keeps ONLY its own Set-Cookie.
+    const logout = await router.handle(
+      makeRequest("/api/auth/logout", {
+        method: "POST",
+        origin: APP_ORIGIN,
+        headers: { "x-roll": "rolled" },
+      }),
+      TEST_ENV,
+      null,
+    );
+    expect(logout.headers.getSetCookie()).toEqual([
+      "team_chat_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure",
+    ]);
+
+    const rotated = await router.handle(
+      makeRequest("/api/auth/rotate", {
+        method: "POST",
+        origin: APP_ORIGIN,
+        headers: { "x-roll": "rolled" },
+      }),
+      TEST_ENV,
+      null,
+    );
+    expect(rotated.headers.getSetCookie()).toEqual([
+      "team_chat_session=sess_new; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000; Secure",
+    ]);
+
+    // Handler returning 401 never receives a refreshed cookie even if auth rolled.
+    const midflight401 = await router.handle(
+      makeRequest("/api/revoked-midflight", { headers: { "x-roll": "rolled" } }),
+      TEST_ENV,
+      null,
+    );
+    expect(midflight401.status).toBe(401);
+    expect(midflight401.headers.getSetCookie()).toEqual([]);
   });
 });
 
