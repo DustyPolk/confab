@@ -22,7 +22,7 @@ import {
   type RunningApp,
   type StartAppOptions,
 } from "../harness";
-import type { ApiErrorBody, SessionBody } from "./api-types";
+import type { ApiErrorBody, AuthSessionResponse } from "../../src/shared/api";
 
 const ADMIN_INPUT = {
   workspaceName: "HTTP Hardening Workspace",
@@ -183,7 +183,7 @@ describe("HTTP request hardening", () => {
     it("aborts oversized chunked JSON bodies on Message sends at 128 KiB and accepts split multi-byte UTF-8 chunks within the limit", async () => {
       await withApp(async (app) => {
         const admin = await setupAdmin(app);
-        const generalId = admin.response.json<SessionBody>().generalChannel.id;
+        const generalId = admin.response.json<AuthSessionResponse>().generalChannel.id;
         const cookieHeader = admin.client.jar.headerValue();
         expect(cookieHeader).toBeDefined();
 
@@ -292,7 +292,7 @@ describe("HTTP request hardening", () => {
         const privateMessage = await sendMessage(alice.client, privateChannel.channel.id, {
           body: "Secret private channel message",
         });
-        const bobUserId = bob.response.json<SessionBody>().user.id;
+        const bobUserId = bob.response.json<AuthSessionResponse>().user.id;
         const dm = await sendDirectMessage(alice.client, bobUserId, {
           body: "Secret direct message",
         });
@@ -354,7 +354,7 @@ describe("HTTP request hardening", () => {
     it("rejects missing, cross-origin, and opaque Origins centrally across POST, PATCH, and DELETE routes while keeping /ws Origin checks", async () => {
       await withApp(async (app) => {
         const admin = await setupAdmin(app);
-        const generalId = admin.response.json<SessionBody>().generalChannel.id;
+        const generalId = admin.response.json<AuthSessionResponse>().generalChannel.id;
         const msg = await sendMessage(admin.client, generalId, { body: "Origin target" });
 
         const routes: Array<{ method: "POST" | "PATCH" | "DELETE"; path: string; json?: unknown }> = [
@@ -474,7 +474,7 @@ describe("HTTP request hardening", () => {
 
         // 4) Attachment download retains stricter sandbox CSP alongside baseline headers
         const admin = await setupAdmin(app);
-        const generalId = admin.response.json<SessionBody>().generalChannel.id;
+        const generalId = admin.response.json<AuthSessionResponse>().generalChannel.id;
         const uploaded = await uploadPendingAttachment(admin.client, {
           filename: "preview.png",
           contentType: "image/png",

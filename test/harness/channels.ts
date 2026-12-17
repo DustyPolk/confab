@@ -1,23 +1,17 @@
+import type { ChannelSummary, ChannelVisibility } from "../../src/shared/api";
+import { assertChannelSummary } from "./contracts";
 import type { HttpClient, HttpResponse } from "./http";
 import { uniqueChannelSlug } from "./ids";
 
-export interface CreatedChannelSummary {
-  id: string;
-  slug: string;
-  visibility: "public" | "private";
-  isGeneral: boolean;
-  joined: boolean;
-}
-
 export interface CreateChannelResult {
   response: HttpResponse;
-  channel: CreatedChannelSummary;
+  channel: ChannelSummary;
 }
 
 export interface CreateChannelOptions {
   /** Unique lowercase slug; defaults to a generated unique slug. */
   slug?: string;
-  visibility?: "public" | "private";
+  visibility?: ChannelVisibility;
 }
 
 /**
@@ -36,17 +30,6 @@ export async function createChannel(
       `Channel creation for ${slug} failed with HTTP ${response.status}: ${response.bodyText}`,
     );
   }
-  const body = response.json<{ channel?: Partial<CreatedChannelSummary> }>();
-  const channel = body.channel;
-  if (
-    channel === undefined ||
-    typeof channel.id !== "string" ||
-    typeof channel.slug !== "string" ||
-    (channel.visibility !== "public" && channel.visibility !== "private") ||
-    typeof channel.isGeneral !== "boolean" ||
-    typeof channel.joined !== "boolean"
-  ) {
-    throw new Error(`Channel creation response is missing a Channel summary: ${response.bodyText}`);
-  }
-  return { response, channel: channel as CreatedChannelSummary };
+  const body = response.json<{ channel?: unknown }>();
+  return { response, channel: assertChannelSummary(response, body.channel) };
 }

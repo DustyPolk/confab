@@ -19,13 +19,13 @@ import {
 } from "../harness";
 import type {
   ApiErrorBody,
-  ConversationListBody,
-  ConversationSummaryBody,
-  MessageBody,
-  MessageListBody,
-  SessionBody,
-  ThreadBody,
-} from "./api-types";
+  AuthSessionResponse,
+  ConversationListResponse,
+  ConversationSummary,
+  Message,
+  MessageListResponse,
+  ThreadResponse,
+} from "../../src/shared/api";
 
 const ADMIN_INPUT = {
   workspaceName: "Thread Read State Workspace",
@@ -46,18 +46,18 @@ async function withApp<T>(fn: (app: RunningApp) => Promise<T>): Promise<T> {
 
 interface AdminSession {
   client: HttpClient;
-  session: SessionBody;
+  session: AuthSessionResponse;
 }
 
 async function setupAdmin(app: RunningApp): Promise<AdminSession> {
   const setup = await completeFirstRunSetup(app, ADMIN_INPUT);
   expect(setup.response.status).toBe(201);
-  return { client: setup.client, session: setup.response.json<SessionBody>() };
+  return { client: setup.client, session: setup.response.json<AuthSessionResponse>() };
 }
 
 interface MemberSession {
   client: HttpClient;
-  session: SessionBody;
+  session: AuthSessionResponse;
   email: string;
   password: string;
 }
@@ -76,7 +76,7 @@ async function joinMember(
   });
   return {
     client: joined.client,
-    session: joined.response.json<SessionBody>(),
+    session: joined.response.json<AuthSessionResponse>(),
     email: joined.email,
     password: joined.password,
   };
@@ -90,19 +90,19 @@ async function joinRoom(client: HttpClient, channelId: string): Promise<void> {
 async function listMessages(
   client: HttpClient,
   conversationId: string,
-): Promise<MessageBody[]> {
+): Promise<Message[]> {
   const response = await client.get(`/api/conversations/${conversationId}/messages`);
   expect(response.status).toBe(200);
-  return response.json<MessageListBody>().messages;
+  return response.json<MessageListResponse>().messages;
 }
 
 async function readConversationEntry(
   client: HttpClient,
   conversationId: string,
-): Promise<ConversationSummaryBody> {
+): Promise<ConversationSummary> {
   const response = await client.get("/api/conversations");
   expect(response.status).toBe(200);
-  const entry = response.json<ConversationListBody>().conversations.find(
+  const entry = response.json<ConversationListResponse>().conversations.find(
     (candidate) => candidate.id === conversationId,
   );
   if (entry === undefined) {
@@ -151,7 +151,7 @@ describe("Thread participation and Thread unread", () => {
       // Root authors start at the root; Reply authors start at their own Reply,
       // so Replies before their first Reply are not newly unread.
       const adminThread = await fetchThread(admin.client, room.channel.id, root.message.id);
-      expect(Object.keys(adminThread.response.json<ThreadBody>()).sort()).toEqual([
+      expect(Object.keys(adminThread.response.json<ThreadResponse>()).sort()).toEqual([
         "latestSequence",
         "nextCursor",
         "replies",

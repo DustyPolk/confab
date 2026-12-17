@@ -1,33 +1,15 @@
+import type { ConversationReadState, ThreadReadState } from "../../src/shared/api";
+import { assertConversationReadState, assertThreadReadState } from "./contracts";
 import type { HttpClient, HttpResponse } from "./http";
-
-/** Email-free Conversation read state returned by read endpoints. */
-export interface ConversationReadStateShape {
-  conversationId: string;
-  readSequence: number;
-  latestSequence: number;
-  unreadCount: number;
-  unreadMentionCount: number;
-}
-
-/** Email-free Thread read state returned by Thread reads and read endpoints. */
-export interface ThreadReadStateShape {
-  conversationId: string;
-  rootMessageId: string;
-  participant: boolean;
-  readSequence: number | null;
-  latestSequence: number;
-  unreadReplyCount: number;
-  unreadMentionCount: number;
-}
 
 export interface ConversationReadResult {
   response: HttpResponse;
-  readState: ConversationReadStateShape;
+  readState: ConversationReadState;
 }
 
 export interface ThreadReadResult {
   response: HttpResponse;
-  threadState: ThreadReadStateShape;
+  threadState: ThreadReadState;
 }
 
 /** Builds the API path for advancing the acting Member's Conversation read position. */
@@ -84,97 +66,6 @@ export function postThreadRead(
   });
 }
 
-function assertNonNegativeInteger(value: unknown, label: string, response: HttpResponse): number {
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
-    throw new Error(`Response is missing a valid ${label}: ${response.bodyText}`);
-  }
-  return value;
-}
-
-export function assertConversationReadState(
-  response: HttpResponse,
-  state: Partial<ConversationReadStateShape> | undefined,
-): ConversationReadStateShape {
-  if (
-    state === undefined ||
-    typeof state.conversationId !== "string" ||
-    state.conversationId.length === 0
-  ) {
-    throw new Error(`Response is missing Conversation read state: ${response.bodyText}`);
-  }
-  const readSequence = assertNonNegativeInteger(state.readSequence, "readSequence", response);
-  const latestSequence = assertNonNegativeInteger(state.latestSequence, "latestSequence", response);
-  if (readSequence > latestSequence) {
-    throw new Error(`Read state readSequence exceeds latestSequence: ${response.bodyText}`);
-  }
-  const unreadCount = assertNonNegativeInteger(state.unreadCount, "unreadCount", response);
-  const unreadMentionCount = assertNonNegativeInteger(
-    state.unreadMentionCount,
-    "unreadMentionCount",
-    response,
-  );
-  return {
-    conversationId: state.conversationId,
-    readSequence,
-    latestSequence,
-    unreadCount,
-    unreadMentionCount,
-  };
-}
-
-export function assertThreadReadState(
-  response: HttpResponse,
-  state: Partial<ThreadReadStateShape> | undefined,
-): ThreadReadStateShape {
-  if (
-    state === undefined ||
-    typeof state.conversationId !== "string" ||
-    typeof state.rootMessageId !== "string" ||
-    state.rootMessageId.length === 0 ||
-    typeof state.participant !== "boolean"
-  ) {
-    throw new Error(`Response is missing Thread read state: ${response.bodyText}`);
-  }
-  const latestSequence = assertNonNegativeInteger(state.latestSequence, "latestSequence", response);
-  const unreadReplyCount = assertNonNegativeInteger(
-    state.unreadReplyCount,
-    "unreadReplyCount",
-    response,
-  );
-  const unreadMentionCount = assertNonNegativeInteger(
-    state.unreadMentionCount,
-    "unreadMentionCount",
-    response,
-  );
-  if (!state.participant) {
-    if (state.readSequence !== null || unreadReplyCount !== 0) {
-      throw new Error(`Non-participant Thread state must be empty: ${response.bodyText}`);
-    }
-    return {
-      conversationId: state.conversationId,
-      rootMessageId: state.rootMessageId,
-      participant: false,
-      readSequence: null,
-      latestSequence,
-      unreadReplyCount: 0,
-      unreadMentionCount,
-    };
-  }
-  const readSequence = assertNonNegativeInteger(state.readSequence, "readSequence", response);
-  if (readSequence > latestSequence) {
-    throw new Error(`Thread readSequence exceeds latestSequence: ${response.bodyText}`);
-  }
-  return {
-    conversationId: state.conversationId,
-    rootMessageId: state.rootMessageId,
-    participant: true,
-    readSequence,
-    latestSequence,
-    unreadReplyCount,
-    unreadMentionCount,
-  };
-}
-
 /** Advances the acting Member's Conversation read position as a fixture (expects 200). */
 export async function markConversationRead(
   client: HttpClient,
@@ -187,7 +78,7 @@ export async function markConversationRead(
       `Conversation read for ${conversationId} failed with HTTP ${response.status}: ${response.bodyText}`,
     );
   }
-  const body = response.json<{ readState?: Partial<ConversationReadStateShape> }>();
+  const body = response.json<{ readState?: unknown }>();
   return {
     response,
     readState: assertConversationReadState(response, body.readState),
@@ -207,7 +98,7 @@ export async function markThreadRead(
       `Thread read for ${rootMessageId} failed with HTTP ${response.status}: ${response.bodyText}`,
     );
   }
-  const body = response.json<{ threadState?: Partial<ThreadReadStateShape> }>();
+  const body = response.json<{ threadState?: unknown }>();
   return {
     response,
     threadState: assertThreadReadState(response, body.threadState),

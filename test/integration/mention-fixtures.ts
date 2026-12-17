@@ -3,21 +3,21 @@ import {
   joinViaInvite,
   uniquePassword,
   type HttpClient,
-  type MessageAuthorSummary,
   type RunningApp,
 } from "../harness";
 import type {
-  ConversationListBody,
-  ConversationSummaryBody,
-  MessageBody,
-  MessageListBody,
-  SessionBody,
-} from "./api-types";
+  AuthSessionResponse,
+  ConversationListResponse,
+  ConversationSummary,
+  Message,
+  MessageAuthor,
+  MessageListResponse,
+} from "../../src/shared/api";
 
 export interface MemberFixture {
   client: HttpClient;
-  user: SessionBody["user"];
-  author: MessageAuthorSummary;
+  user: AuthSessionResponse["user"];
+  author: MessageAuthor;
   email: string;
   handle: string;
   displayName: string;
@@ -25,10 +25,10 @@ export interface MemberFixture {
 }
 
 export interface AdminFixture extends MemberFixture {
-  session: SessionBody;
+  session: AuthSessionResponse;
 }
 
-export function publicMember(user: SessionBody["user"]): MessageAuthorSummary {
+export function publicMember(user: AuthSessionResponse["user"]): MessageAuthor {
   return {
     id: user.id,
     handle: user.handle,
@@ -55,7 +55,7 @@ export async function setupMentionAdmin(
   if (setup.response.status !== 201) {
     throw new Error(`Setup failed: ${setup.response.bodyText}`);
   }
-  const session = setup.response.json<SessionBody>();
+  const session = setup.response.json<AuthSessionResponse>();
   return {
     client: setup.client,
     session,
@@ -85,7 +85,7 @@ export async function inviteMentionMember(
     displayName,
     password,
   });
-  const session = joined.response.json<SessionBody>();
+  const session = joined.response.json<AuthSessionResponse>();
   return {
     client: joined.client,
     user: session.user,
@@ -132,7 +132,7 @@ export async function joinChannel(client: HttpClient, channelId: string): Promis
 
 export interface RootMessagesResult {
   response: Awaited<ReturnType<HttpClient["get"]>>;
-  messages: MessageBody[];
+  messages: Message[];
   latestSequence: number;
   nextCursor: string | null;
 }
@@ -157,7 +157,7 @@ export async function listRootMessages(
   if (response.status !== 200) {
     throw new Error(`Listing Messages failed: ${response.bodyText}`);
   }
-  const body = response.json<MessageListBody>();
+  const body = response.json<MessageListResponse>();
   return {
     response,
     messages: body.messages,
@@ -166,7 +166,7 @@ export async function listRootMessages(
   };
 }
 
-export function rootByBody(messages: readonly MessageBody[], body: string): MessageBody {
+export function rootByBody(messages: readonly Message[], body: string): Message {
   const found = messages.find((message) => message.body === body);
   if (found === undefined) {
     throw new Error(`Root Message not found by body: ${body}`);
@@ -178,13 +178,13 @@ export function rootByBody(messages: readonly MessageBody[], body: string): Mess
 export async function conversationSummaryFor(
   client: HttpClient,
   conversationId: string,
-): Promise<ConversationSummaryBody> {
+): Promise<ConversationSummary> {
   const response = await client.get("/api/conversations");
   if (response.status !== 200) {
     throw new Error(`Conversation list failed: ${response.bodyText}`);
   }
   const entry = response
-    .json<ConversationListBody>()
+    .json<ConversationListResponse>()
     .conversations.find((candidate) => candidate.id === conversationId);
   if (entry === undefined) {
     throw new Error(`Conversation ${conversationId} is missing from the sidebar list.`);

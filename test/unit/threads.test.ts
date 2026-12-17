@@ -5,6 +5,7 @@ import { paginateBySequence, parseMessagePageQuery } from "../../src/shared/mess
 import {
   emptyThreadSummary,
   formatThreadReplyCount,
+  isMessageAuthorReference,
   isThreadSummary,
   mergeThreadSummaries,
 } from "../../src/shared/threads";
@@ -125,8 +126,44 @@ describe("Thread summary helpers", () => {
       { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null, version: -1 },
       { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null, version: 1.5 },
       { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null, version: "0" },
+      // Unexpected extra keys and email-leaking or malformed-Avatar authors are rejected.
+      { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null, version: 0, extra: true },
+      {
+        replyCount: 1,
+        lastReplyAt: "2026-12-16T12:00:01.000Z",
+        lastReplyAuthor: { ...ada, email: "ada@example.test" },
+        version: 1,
+      },
+      {
+        replyCount: 1,
+        lastReplyAt: "2026-12-16T12:00:01.000Z",
+        lastReplyAuthor: {
+          ...ada,
+          avatar: { ...ada.avatar, imageUrl: "https://evil.example/avatar.png" },
+        },
+        version: 1,
+      },
     ]) {
       expect(isThreadSummary(invalid), JSON.stringify(invalid)).toBe(false);
+    }
+
+    expect(isMessageAuthorReference(ada)).toBe(true);
+    expect(
+      isMessageAuthorReference({
+        ...ada,
+        avatar: { ...ada.avatar, imageUrl: "/api/avatars/avt_123" },
+      }),
+    ).toBe(true);
+    for (const badAuthor of [
+      { ...ada, email: "ada@example.test" },
+      { ...ada, id: "" },
+      { ...ada, handle: "" },
+      { ...ada, displayName: "" },
+      { ...ada, avatar: { initials: "AD", color: "#0369a1" } },
+      { ...ada, avatar: { ...ada.avatar, imageUrl: "/api/avatars/" } },
+      { ...ada, avatar: { ...ada.avatar, imageUrl: "https://evil.example/a.png" } },
+    ]) {
+      expect(isMessageAuthorReference(badAuthor), JSON.stringify(badAuthor)).toBe(false);
     }
   });
 });

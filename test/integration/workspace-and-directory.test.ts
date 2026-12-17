@@ -15,14 +15,14 @@ import {
   type StartAppOptions,
 } from "../harness";
 import type {
-  AdminMemberListBody,
+  AdminMemberListResponse,
   ApiErrorBody,
-  MemberDirectoryBody,
-  SessionBody,
-  UpdateMemberBody,
-  UpdateWorkspaceBody,
-  WorkspaceBody,
-} from "./api-types";
+  AuthSessionResponse,
+  MemberDirectoryResponse,
+  UpdateMemberResponse,
+  UpdateWorkspaceResponse,
+  WorkspaceResponse,
+} from "../../src/shared/api";
 
 const ADMIN_INPUT = {
   workspaceName: "Directory Workspace",
@@ -46,7 +46,7 @@ async function withApp<T>(
 
 interface AdminSession {
   client: HttpClient;
-  session: SessionBody;
+  session: AuthSessionResponse;
 }
 
 async function setupAdmin(
@@ -55,31 +55,31 @@ async function setupAdmin(
 ): Promise<AdminSession> {
   const setup = await completeFirstRunSetup(app, { ...ADMIN_INPUT, ...input });
   expect(setup.response.status).toBe(201);
-  return { client: setup.client, session: setup.response.json<SessionBody>() };
+  return { client: setup.client, session: setup.response.json<AuthSessionResponse>() };
 }
 
 async function deactivate(
   admin: HttpClient,
   userId: string,
   client?: HttpClient,
-): Promise<UpdateMemberBody> {
+): Promise<UpdateMemberResponse> {
   const response = await (client ?? admin).patch(`/api/admin/members/${userId}`, {
     json: { status: "deactivated" },
   });
   expect(response.status).toBe(200);
-  return response.json<UpdateMemberBody>();
+  return response.json<UpdateMemberResponse>();
 }
 
 async function activate(
   admin: HttpClient,
   userId: string,
   client?: HttpClient,
-): Promise<UpdateMemberBody> {
+): Promise<UpdateMemberResponse> {
   const response = await (client ?? admin).patch(`/api/admin/members/${userId}`, {
     json: { status: "active" },
   });
   expect(response.status).toBe(200);
-  return response.json<UpdateMemberBody>();
+  return response.json<UpdateMemberResponse>();
 }
 
 describe("Workspace reads and renames", () => {
@@ -96,7 +96,7 @@ describe("Workspace reads and renames", () => {
       expect(adminRead.status).toBe(200);
       expect(adminRead.headers.get("content-type")).toContain("application/json");
       expect(adminRead.headers.get("cache-control")).toBe("no-store");
-      const adminBody = adminRead.json<WorkspaceBody>();
+      const adminBody = adminRead.json<WorkspaceResponse>();
       expect(Object.keys(adminBody)).toEqual(["workspace"]);
       expect(adminBody.workspace).toEqual(admin.session.workspace);
       expect(adminBody.workspace.name).toBe(ADMIN_INPUT.workspaceName);
@@ -105,7 +105,7 @@ describe("Workspace reads and renames", () => {
       // Any active Member may read the Workspace.
       const memberRead = await alice.client.get("/api/workspace");
       expect(memberRead.status).toBe(200);
-      expect(memberRead.json<WorkspaceBody>().workspace).toEqual(admin.session.workspace);
+      expect(memberRead.json<WorkspaceResponse>().workspace).toEqual(admin.session.workspace);
 
       // Unauthenticated visitors get the standard 401.
       const anonymous = app.client();
@@ -115,7 +115,7 @@ describe("Workspace reads and renames", () => {
       expect(unauthenticated.bodyText).not.toContain(ADMIN_INPUT.workspaceName);
 
       // Deactivation removes Workspace read access immediately.
-      const aliceId = alice.response.json<SessionBody>().user.id;
+      const aliceId = alice.response.json<AuthSessionResponse>().user.id;
       await deactivate(admin.client, aliceId);
       const deactivatedRead = await alice.client.get("/api/workspace");
       expect(deactivatedRead.status).toBe(401);
@@ -138,7 +138,7 @@ describe("Workspace reads and renames", () => {
       let workspaceCreatedAt = "";
       let aliceEmail = "";
       let alicePassword = "";
-      let adminSession: SessionBody;
+      let adminSession: AuthSessionResponse;
       try {
         const admin = await setupAdmin(first);
         adminSession = admin.session;
@@ -189,7 +189,7 @@ describe("Workspace reads and renames", () => {
         expect(anonNoOrigin.json<ApiErrorBody>().error.code).toBe("origin_not_allowed");
         expect(first.logs.combined.text).not.toContain("evil.example");
         expect(
-          (await admin.client.get("/api/workspace")).json<WorkspaceBody>().workspace.name,
+          (await admin.client.get("/api/workspace")).json<WorkspaceResponse>().workspace.name,
         ).toBe(ADMIN_INPUT.workspaceName);
 
         // Validation failures change nothing and never echo the submitted value.
@@ -209,7 +209,7 @@ describe("Workspace reads and renames", () => {
           expect(Object.keys(body.error.fields ?? {}), JSON.stringify(payload)).toEqual(["name"]);
         }
         expect(
-          (await admin.client.get("/api/workspace")).json<WorkspaceBody>().workspace.name,
+          (await admin.client.get("/api/workspace")).json<WorkspaceResponse>().workspace.name,
         ).toBe(ADMIN_INPUT.workspaceName);
 
         const malformed = await admin.client.patch("/api/workspace", {
@@ -232,7 +232,7 @@ describe("Workspace reads and renames", () => {
         expect(renamed.status).toBe(200);
         expect(renamed.headers.get("content-type")).toContain("application/json");
         expect(renamed.headers.get("cache-control")).toBe("no-store");
-        const renamedBody = renamed.json<UpdateWorkspaceBody>();
+        const renamedBody = renamed.json<UpdateWorkspaceResponse>();
         expect(Object.keys(renamedBody)).toEqual(["workspace"]);
         expect(renamedBody.workspace).toEqual({
           id: workspaceId,
@@ -242,25 +242,25 @@ describe("Workspace reads and renames", () => {
 
         // The Admin's own session and another active Member's session both see it.
         expect(
-          (await admin.client.get("/api/auth/me")).json<SessionBody>().workspace.name,
+          (await admin.client.get("/api/auth/me")).json<AuthSessionResponse>().workspace.name,
         ).toBe("Renamed Workspace");
         expect(
-          (await alice.client.get("/api/auth/me")).json<SessionBody>().workspace.name,
+          (await alice.client.get("/api/auth/me")).json<AuthSessionResponse>().workspace.name,
         ).toBe("Renamed Workspace");
         expect(
-          (await alice.client.get("/api/workspace")).json<WorkspaceBody>().workspace.name,
+          (await alice.client.get("/api/workspace")).json<WorkspaceResponse>().workspace.name,
         ).toBe("Renamed Workspace");
 
         // Unicode Workspace names are measured in code points (1-80).
         const emojiName = "🙂".repeat(80);
         const emojiRenamed = await admin.client.patch("/api/workspace", { json: { name: emojiName } });
         expect(emojiRenamed.status).toBe(200);
-        expect(emojiRenamed.json<UpdateWorkspaceBody>().workspace.name).toBe(emojiName);
+        expect(emojiRenamed.json<UpdateWorkspaceResponse>().workspace.name).toBe(emojiName);
         const finalRename = await admin.client.patch("/api/workspace", {
           json: { name: "Renamed Workspace" },
         });
         expect(finalRename.status).toBe(200);
-        expect(finalRename.json<UpdateWorkspaceBody>().workspace.name).toBe("Renamed Workspace");
+        expect(finalRename.json<UpdateWorkspaceResponse>().workspace.name).toBe("Renamed Workspace");
       } finally {
         await first.stop();
       }
@@ -272,15 +272,15 @@ describe("Workspace reads and renames", () => {
           json: { email: ADMIN_INPUT.email, password: ADMIN_INPUT.password },
         });
         expect(login.status).toBe(200);
-        expect(login.json<SessionBody>().workspace.name).toBe("Renamed Workspace");
-        expect(login.json<SessionBody>().workspace.id).toBe(workspaceId);
-        expect(login.json<SessionBody>().workspace.createdAt).toBe(workspaceCreatedAt);
+        expect(login.json<AuthSessionResponse>().workspace.name).toBe("Renamed Workspace");
+        expect(login.json<AuthSessionResponse>().workspace.id).toBe(workspaceId);
+        expect(login.json<AuthSessionResponse>().workspace.createdAt).toBe(workspaceCreatedAt);
 
         const aliceLogin = await second.client().post("/api/auth/login", {
           json: { email: aliceEmail, password: alicePassword },
         });
         expect(aliceLogin.status).toBe(200);
-        expect(aliceLogin.json<SessionBody>().workspace.name).toBe("Renamed Workspace");
+        expect(aliceLogin.json<AuthSessionResponse>().workspace.name).toBe("Renamed Workspace");
         expect(
           (await second.client().get("/api/workspace")).status,
         ).toBe(401);
@@ -305,7 +305,7 @@ describe("Workspace reads and renames", () => {
           handle: "alice-throttle",
           displayName: "Alice Throttle",
         });
-        const aliceId = alice.response.json<SessionBody>().user.id;
+        const aliceId = alice.response.json<AuthSessionResponse>().user.id;
         const promote = await admin.client.patch(`/api/admin/members/${aliceId}`, {
           json: { role: "admin" },
         });
@@ -338,7 +338,7 @@ describe("Workspace reads and renames", () => {
         expect(retryAfter).toBeLessThanOrEqual(2);
         expect(limited.json<ApiErrorBody>().error.code).toBe("rate_limited");
         expect(
-          (await admin.client.get("/api/workspace")).json<WorkspaceBody>().workspace.name,
+          (await admin.client.get("/api/workspace")).json<WorkspaceResponse>().workspace.name,
         ).toBe("Rename Two");
 
         // The limit is per Admin: another Admin can still rename.
@@ -346,7 +346,7 @@ describe("Workspace reads and renames", () => {
           json: { name: "Alice Rename" },
         });
         expect(otherAdminRename.status).toBe(200);
-        expect(otherAdminRename.json<UpdateWorkspaceBody>().workspace.name).toBe("Alice Rename");
+        expect(otherAdminRename.json<UpdateWorkspaceResponse>().workspace.name).toBe("Alice Rename");
 
         // Once the window passes, the first Admin can rename again.
         const recovered = await pollUntil(
@@ -366,7 +366,7 @@ describe("Workspace reads and renames", () => {
           throw new Error("The Admin Workspace throttle did not reset in time.");
         }
         expect(recovered.status).toBe(200);
-        expect(recovered.json<UpdateWorkspaceBody>().workspace.name).toBe("Rename Recovered");
+        expect(recovered.json<UpdateWorkspaceResponse>().workspace.name).toBe("Rename Recovered");
       },
       { env },
     );
@@ -395,13 +395,13 @@ describe("Member directory for pickers", () => {
         handle: "zed-directory",
         displayName: "Zed Zulu",
       });
-      const bobSession = bob.response.json<SessionBody>();
+      const bobSession = bob.response.json<AuthSessionResponse>();
 
       const response = await admin.client.get("/api/members");
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toContain("application/json");
       expect(response.headers.get("cache-control")).toBe("no-store");
-      const body = response.json<MemberDirectoryBody>();
+      const body = response.json<MemberDirectoryResponse>();
       expect(Object.keys(body)).toEqual(["members"]);
       expect(body.members.map((member) => member.displayName)).toEqual([
         "Admin User",
@@ -425,10 +425,10 @@ describe("Member directory for pickers", () => {
         avatar: admin.session.user.avatar,
       });
       expect(body.members[1]).toEqual({
-        id: alice.response.json<SessionBody>().user.id,
+        id: alice.response.json<AuthSessionResponse>().user.id,
         handle: "alice-directory",
         displayName: "Alice Anderson",
-        avatar: alice.response.json<SessionBody>().user.avatar,
+        avatar: alice.response.json<AuthSessionResponse>().user.avatar,
       });
       expect(body.members[1]?.avatar.initials).toBe("AA");
       expect(body.members[2]).toEqual({
@@ -458,17 +458,17 @@ describe("Member directory for pickers", () => {
       // Any active Member gets the same picker data, never emails.
       const memberResponse = await alice.client.get("/api/members");
       expect(memberResponse.status).toBe(200);
-      expect(memberResponse.json<MemberDirectoryBody>()).toEqual(body);
+      expect(memberResponse.json<MemberDirectoryResponse>()).toEqual(body);
       expect(memberResponse.bodyText).not.toContain(aliceEmail);
       expect(memberResponse.bodyText).not.toContain(ADMIN_INPUT.email);
       const me = await alice.client.get("/api/auth/me");
-      expect(me.json<SessionBody>().user.email).toBe(aliceEmail);
+      expect(me.json<AuthSessionResponse>().user.email).toBe(aliceEmail);
 
       // Deactivated Members disappear from picker results and lose data access.
       await deactivate(admin.client, bobSession.user.id);
       const afterDeactivation = await admin.client.get("/api/members");
       expect(afterDeactivation.status).toBe(200);
-      expect(afterDeactivation.json<MemberDirectoryBody>().members.map((m) => m.handle)).toEqual([
+      expect(afterDeactivation.json<MemberDirectoryResponse>().members.map((m) => m.handle)).toEqual([
         "admin",
         "alice-directory",
         "zed-directory",
@@ -480,7 +480,7 @@ describe("Member directory for pickers", () => {
       // Reactivation restores the Member as a picker target.
       await activate(admin.client, bobSession.user.id);
       expect(
-        (await admin.client.get("/api/members")).json<MemberDirectoryBody>().members.map((m) => m.handle),
+        (await admin.client.get("/api/members")).json<MemberDirectoryResponse>().members.map((m) => m.handle),
       ).toEqual(["admin", "alice-directory", "bob-directory", "zed-directory"]);
 
       // Unauthenticated callers and wrong methods are rejected.
@@ -505,19 +505,19 @@ describe("Member directory for pickers", () => {
         handle: "alice-admin-list",
         displayName: "Alice Admin List",
       });
-      const aliceId = alice.response.json<SessionBody>().user.id;
+      const aliceId = alice.response.json<AuthSessionResponse>().user.id;
       await deactivate(admin.client, aliceId);
 
       // The Admin list includes the deactivated Membership with email metadata.
       const adminList = await admin.client.get("/api/admin/members");
       expect(adminList.status).toBe(200);
-      const adminMembers = adminList.json<AdminMemberListBody>().members;
+      const adminMembers = adminList.json<AdminMemberListResponse>().members;
       expect(adminMembers.map((member) => member.status)).toEqual(["active", "deactivated"]);
       expect(adminMembers[1]?.email).toBe("alice-admin-list@example.test");
 
       // The picker excludes the deactivated Member entirely.
       const picker = await admin.client.get("/api/members");
-      expect(picker.json<MemberDirectoryBody>().members.map((member) => member.handle)).toEqual([
+      expect(picker.json<MemberDirectoryResponse>().members.map((member) => member.handle)).toEqual([
         "admin",
       ]);
       expect(picker.bodyText).not.toContain("alice-admin-list@example.test");

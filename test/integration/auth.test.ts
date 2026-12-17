@@ -16,7 +16,12 @@ import {
   type SetupInput,
   type StartAppOptions,
 } from "../harness";
-import type { ApiErrorBody, LoginBody, LogoutBody, SessionBody, SetupStatusBody } from "./api-types";
+import type {
+  ApiErrorBody,
+  AuthSessionResponse,
+  LogoutResponse,
+  SetupStatusResponse,
+} from "../../src/shared/api";
 
 async function withApp<T>(
   fn: (app: RunningApp) => Promise<T>,
@@ -74,13 +79,13 @@ describe("protected routes and session authentication", () => {
     await withApp(async (app) => {
       const setup = await completeFirstRunSetup(app, setupInput());
       expect(setup.response.status).toBe(201);
-      const setupBody = setup.response.json<SessionBody>();
+      const setupBody = setup.response.json<AuthSessionResponse>();
 
       const me = await setup.client.get("/api/auth/me");
       expect(me.status).toBe(200);
       expect(me.headers.get("content-type")).toContain("application/json");
       expect(me.headers.get("cache-control")).toBe("no-store");
-      expect(me.json<SessionBody>()).toEqual(setupBody);
+      expect(me.json<AuthSessionResponse>()).toEqual(setupBody);
 
       // The rolling session cookie is re-issued with the same opaque token and
       // the same protective attributes.
@@ -111,7 +116,7 @@ describe("protected routes and session authentication", () => {
 
       // Setup status stays closed and reveals nothing about the Workspace/Admin.
       const setupStatus = await setup.client.get("/api/setup");
-      expect(setupStatus.json<SetupStatusBody>()).toEqual({ setupRequired: false });
+      expect(setupStatus.json<SetupStatusResponse>()).toEqual({ setupRequired: false });
       expect(setupStatus.bodyText).not.toContain(setupBody.workspace.name);
       expect(setupStatus.bodyText).not.toContain(setupBody.user.email);
     });
@@ -134,7 +139,7 @@ describe("protected routes and session authentication", () => {
       cookieClient.jar.store(setup.response.setCookies);
       const withCookie = await cookieClient.get("/api/auth/me");
       expect(withCookie.status).toBe(200);
-      expect(withCookie.json<SessionBody>().user.handle).toBe("auth-admin");
+      expect(withCookie.json<AuthSessionResponse>().user.handle).toBe("auth-admin");
     });
   });
 
@@ -163,7 +168,7 @@ describe("sign-in", () => {
     await withApp(async (app) => {
       const setup = await completeFirstRunSetup(app, setupInput());
       expect(setup.response.status).toBe(201);
-      const setupBody = setup.response.json<SessionBody>();
+      const setupBody = setup.response.json<AuthSessionResponse>();
       const setupToken = setup.client.jar.get("team_chat_session") ?? "";
 
       const signInClient = app.client();
@@ -174,7 +179,7 @@ describe("sign-in", () => {
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toContain("application/json");
       expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(response.json<LoginBody>()).toEqual(setupBody);
+      expect(response.json<AuthSessionResponse>()).toEqual(setupBody);
 
       // Login issues a fresh opaque server-side session in the protected cookie.
       expect(response.setCookies).toHaveLength(1);
@@ -196,7 +201,7 @@ describe("sign-in", () => {
       // The new session accesses the profile and survives as its own session.
       const me = await signInClient.get("/api/auth/me");
       expect(me.status).toBe(200);
-      expect(me.json<SessionBody>()).toEqual(setupBody);
+      expect(me.json<AuthSessionResponse>()).toEqual(setupBody);
       expect((await setup.client.get("/api/auth/me")).status).toBe(200);
 
       // Raw tokens and passwords never appear in JSON or logs.
@@ -221,7 +226,7 @@ describe("sign-in", () => {
         },
       });
       expect(response.status).toBe(200);
-      expect(response.json<SessionBody>().user.email).toBe(setup.input.email);
+      expect(response.json<AuthSessionResponse>().user.email).toBe(setup.input.email);
     });
   });
 
@@ -301,7 +306,7 @@ describe("sign-in", () => {
 
       // A signed-in response is impossible before setup, and setup stays open.
       expect((await fresh.get("/api/auth/me")).status).toBe(401);
-      expect((await fresh.get("/api/setup")).json<SetupStatusBody>()).toEqual({ setupRequired: true });
+      expect((await fresh.get("/api/setup")).json<SetupStatusResponse>()).toEqual({ setupRequired: true });
     });
   });
 
@@ -733,7 +738,7 @@ describe("sign-out", () => {
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toContain("application/json");
       expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(response.json<LogoutBody>()).toEqual({ loggedOut: true });
+      expect(response.json<LogoutResponse>()).toEqual({ loggedOut: true });
 
       // The server clears the cookie with the same protective attributes.
       expect(response.setCookies).toHaveLength(1);
@@ -922,7 +927,7 @@ describe("maintenance alarm pruning", () => {
         const setup = await completeFirstRunSetup(first, setupInput());
         expect(setup.response.status).toBe(201);
         activeToken = setup.client.jar.get("team_chat_session") ?? "";
-        activeUserId = setup.response.json<SessionBody>().user.id;
+        activeUserId = setup.response.json<AuthSessionResponse>().user.id;
 
         // Create and revoke a second session via sign-in + logout.
         const secondDevice = first.client();
