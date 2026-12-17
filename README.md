@@ -1254,9 +1254,11 @@ A Member can attach up to 10 files per Message, each up to 25 MB, in Channels an
 Messages and Replies. Attachment bytes live in workerd's local R2 bucket through the `FILES`
 binding under `<data-dir>/r2/`; metadata lives in the Workspace DO's SQLite database. No file bytes
 are stored in SQLite, and there are no public or presigned URLs. Ticket 13 adds migration **8**
-(`attachments` and `attachment_cleanup`, see **Migrations** under
-[Runtime configuration and routing](#runtime-configuration-and-routing)); the next migration
-number is **10**.
+(`attachments` and `attachment_cleanup`), ticket 14 adds migration **9** (`message_reactions`),
+and ticket 15 adds migration **10** (`conversation_read_positions` and `thread_participants`), all
+listed under **Migrations** in
+[Runtime configuration and routing](#runtime-configuration-and-routing); the next migration
+number is **11**.
 
 - **Upload (`POST /api/attachments`):** requires an active session, a same-origin `Origin`, a
   `Content-Length` header, `X-Team-Chat-Filename` (UTF-8 percent-encoded original filename via

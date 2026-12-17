@@ -430,8 +430,9 @@ triggers, so it adds no migration, env binding, or persistence; ticket 12 adds m
 (`attachments` and `attachment_cleanup`) for Attachments, ticket 14 adds migration 9
 (`messages.reactions_version` and `message_reactions`) for Reactions, and ticket 15 adds migration
 10 (`conversation_read_positions` and `thread_participants`) for read state and Thread
-participation, so the next migration number is 11. Replies claim 0–10 pending Attachments atomically with the Reply and may be Attachment-only,
-with the same ownership, limit, idempotency, and Tombstone rules as root Messages.
+participation, so the next migration number is 11. Replies claim 0–10 pending Attachments
+atomically with the Reply and may be Attachment-only, with the same ownership, limit, idempotency,
+and Tombstone rules as root Messages.
 Roots and Replies share the per-Conversation sequence, so sequences are not contiguous; ordering
 is always by sequence.
 
