@@ -21,7 +21,6 @@ import {
   consumeRateLimit,
   inviteAcceptRateLimitBucket,
   inviteInspectRateLimitBucket,
-  resetRateLimitBucket,
 } from "./rate-limit";
 
 type InviteSummaryRow = {
@@ -137,8 +136,8 @@ export type CreateInviteResult =
 /**
  * Creates a single-use 7-day invite bound to `email`. Admin authority is
  * re-checked inside the transaction, and the Admin's mutation throttle is
- * consumed before the email-uniqueness check; a successful creation clears
- * that Admin's window.
+ * consumed before the email-uniqueness check; every attempt counts against the
+ * window (never reset on success) to bound append-only `invites` growth.
  */
 export function createInvite(
   sql: SqlStorage,
@@ -179,7 +178,6 @@ export function createInvite(
     now,
     expiresAt,
   );
-  resetRateLimitBucket(sql, bucket);
 
   const invite = readInviteSummaryById(sql, input.inviteId, nowMs);
   if (invite === null) {
@@ -281,7 +279,6 @@ export function revokeInvite(
     input.actingUserId,
     input.inviteId,
   );
-  resetRateLimitBucket(sql, bucket);
 
   const invite = readInviteSummaryById(sql, input.inviteId, nowMs);
   if (invite === null) {

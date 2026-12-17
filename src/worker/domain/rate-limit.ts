@@ -11,6 +11,10 @@ import {
   type ConfigEnv,
   type RateLimitPolicyName,
 } from "../config";
+import { SQL_IN_BATCH_SIZE } from "./sql-batch";
+
+/** Maximum expired or legacy rate-limit rows processed in one maintenance sweep. */
+export const RATE_LIMIT_PRUNE_BATCH_SIZE = 500;
 
 export interface RateLimitLimits {
   maxAttempts: number;
@@ -84,33 +88,70 @@ export function evaluateRateLimit(
   };
 }
 
-/** Fixed-window bucket key builders partitioned by client IP, normalized email, or User ID. */
+/**
+ * Exhaustive mapping from each Abuse-Control policy to its persisted bucket
+ * key prefix. Every prefix ends with `:` so prefixes are mutually disjoint.
+ */
+const POLICY_BUCKET_PREFIX: Readonly<Record<RateLimitPolicyName, string>> = {
+  setup: "setup:",
+  signIn: "sign_in_ip_email:",
+  signInIp: "sign_in_ip:",
+  signInEmailGlobal: "sign_in_email_global:",
+  passwordChange: "password_change:",
+  inviteInspect: "invite_inspect:",
+  inviteAccept: "invite_accept:",
+  adminInvite: "admin_invite:",
+  passwordResetInspect: "password_reset_inspect:",
+  passwordResetAccept: "password_reset_accept:",
+  adminMember: "admin_member:",
+  adminWorkspace: "admin_workspace:",
+  channelCreate: "channel_create:",
+  attachmentUpload: "attachment_upload:",
+  avatarUpload: "avatar_upload:",
+  messageSend: "message_send:",
+  messageEdit: "message_edit:",
+  reactionToggle: "reaction_toggle:",
+  profileUpdate: "profile_update:",
+  realtimeUpgrade: "realtime_upgrade:",
+  realtimeUpgradeIp: "realtime_upgrade_ip:",
+};
+
+/** Fixed-window bucket key builders partitioned by IP, (IP, email), email, or User ID. */
 export function setupRateLimitBucket(clientIp: string): string {
-  return `setup:${clientIp}`;
+  return `${POLICY_BUCKET_PREFIX.setup}${clientIp}`;
 }
 
 export function signInIpRateLimitBucket(clientIp: string): string {
-  return `sign_in_ip:${clientIp}`;
+  return `${POLICY_BUCKET_PREFIX.signInIp}${clientIp}`;
 }
 
-export function signInEmailRateLimitBucket(normalizedEmail: string): string {
-  return `sign_in_email:${normalizedEmail}`;
+/**
+ * Targeted sign-in bucket partitioned by `(clientIp, normalizedEmail)` so
+ * failed guesses from one IP cannot lock a User out from another IP.
+ */
+export function signInRateLimitBucket(clientIp: string, normalizedEmail: string): string {
+  return `${POLICY_BUCKET_PREFIX.signIn}${clientIp}|${normalizedEmail}`;
+}
+
+/** High-threshold global per-email circuit breaker against distributed credential stuffing. */
+export function signInEmailGlobalRateLimitBucket(normalizedEmail: string): string {
+  return `${POLICY_BUCKET_PREFIX.signInEmailGlobal}${normalizedEmail}`;
 }
 
 export function inviteInspectRateLimitBucket(clientIp: string): string {
-  return `invite_inspect:${clientIp}`;
+  return `${POLICY_BUCKET_PREFIX.inviteInspect}${clientIp}`;
 }
 
 export function inviteAcceptRateLimitBucket(clientIp: string): string {
-  return `invite_accept:${clientIp}`;
+  return `${POLICY_BUCKET_PREFIX.inviteAccept}${clientIp}`;
 }
 
 export function passwordResetInspectRateLimitBucket(clientIp: string): string {
-  return `password_reset_inspect:${clientIp}`;
+  return `${POLICY_BUCKET_PREFIX.passwordResetInspect}${clientIp}`;
 }
 
 export function passwordResetAcceptRateLimitBucket(clientIp: string): string {
-  return `password_reset_accept:${clientIp}`;
+  return `${POLICY_BUCKET_PREFIX.passwordResetAccept}${clientIp}`;
 }
 
 /**
@@ -118,15 +159,15 @@ export function passwordResetAcceptRateLimitBucket(clientIp: string): string {
  * guesses cannot lock every Member out of changing their password.
  */
 export function passwordChangeRateLimitBucket(userId: string): string {
-  return `password_change:${userId}`;
+  return `${POLICY_BUCKET_PREFIX.passwordChange}${userId}`;
 }
 
 /**
  * Admin invite creation and revocation are throttled per Admin so one Admin's
- * failed attempts cannot lock another Admin out of managing invitations.
+ * attempts cannot lock another Admin out of managing invitations.
  */
 export function adminInviteRateLimitBucket(userId: string): string {
-  return `admin_invite:${userId}`;
+  return `${POLICY_BUCKET_PREFIX.adminInvite}${userId}`;
 }
 
 /**
@@ -134,44 +175,65 @@ export function adminInviteRateLimitBucket(userId: string): string {
  * creation) are throttled per Admin.
  */
 export function adminMemberRateLimitBucket(userId: string): string {
-  return `admin_member:${userId}`;
+  return `${POLICY_BUCKET_PREFIX.adminMember}${userId}`;
 }
 
 /** Admin Workspace renames are throttled per Admin. */
 export function adminWorkspaceRateLimitBucket(userId: string): string {
-  return `admin_workspace:${userId}`;
+  return `${POLICY_BUCKET_PREFIX.adminWorkspace}${userId}`;
 }
 
 /** Channel creation is throttled per Member to curb slug probing and immutable Channel spam. */
 export function channelCreateRateLimitBucket(userId: string): string {
-  return `channel_create:${userId}`;
+  return `${POLICY_BUCKET_PREFIX.channelCreate}${userId}`;
 }
 
 /** Attachment uploads are throttled per Member to protect the shared local R2 volume. */
 export function attachmentUploadRateLimitBucket(userId: string): string {
-  return `attachment_upload:${userId}`;
+  return `${POLICY_BUCKET_PREFIX.attachmentUpload}${userId}`;
 }
 
 /** Avatar uploads are throttled per Member to protect the shared local R2 volume. */
 export function avatarUploadRateLimitBucket(userId: string): string {
-  return `avatar_upload:${userId}`;
+  return `${POLICY_BUCKET_PREFIX.avatarUpload}${userId}`;
+}
+
+/** Message and Thread Reply creation is throttled per Member. */
+export function messageSendRateLimitBucket(userId: string): string {
+  return `${POLICY_BUCKET_PREFIX.messageSend}${userId}`;
+}
+
+/** Message editing is throttled per Member. */
+export function messageEditRateLimitBucket(userId: string): string {
+  return `${POLICY_BUCKET_PREFIX.messageEdit}${userId}`;
+}
+
+/** Reaction toggling is throttled per Member. */
+export function reactionToggleRateLimitBucket(userId: string): string {
+  return `${POLICY_BUCKET_PREFIX.reactionToggle}${userId}`;
+}
+
+/** Display name updates are throttled per Member. */
+export function profileUpdateRateLimitBucket(userId: string): string {
+  return `${POLICY_BUCKET_PREFIX.profileUpdate}${userId}`;
+}
+
+/** Authenticated WebSocket upgrades are throttled per User. */
+export function realtimeUpgradeRateLimitBucket(userId: string): string {
+  return `${POLICY_BUCKET_PREFIX.realtimeUpgrade}${userId}`;
+}
+
+/** Unauthenticated WebSocket upgrades are throttled per client IP. */
+export function realtimeUpgradeIpRateLimitBucket(clientIp: string): string {
+  return `${POLICY_BUCKET_PREFIX.realtimeUpgradeIp}${clientIp}`;
 }
 
 const BUCKET_PREFIX_POLICY: ReadonlyArray<readonly [string, RateLimitPolicyName]> = [
-  ["setup:", "setup"],
-  ["sign_in_ip:", "signInIp"],
+  ...(Object.entries(POLICY_BUCKET_PREFIX) as Array<[RateLimitPolicyName, string]>).map(
+    ([policy, prefix]): readonly [string, RateLimitPolicyName] => [prefix, policy],
+  ),
+  // Legacy pre-Migration-15 global email sign-in bucket prefix.
   ["sign_in_email:", "signIn"],
-  ["password_change:", "passwordChange"],
-  ["invite_inspect:", "inviteInspect"],
-  ["invite_accept:", "inviteAccept"],
-  ["admin_invite:", "adminInvite"],
-  ["password_reset_inspect:", "passwordResetInspect"],
-  ["password_reset_accept:", "passwordResetAccept"],
-  ["admin_member:", "adminMember"],
-  ["admin_workspace:", "adminWorkspace"],
-  ["channel_create:", "channelCreate"],
-  ["attachment_upload:", "attachmentUpload"],
-  ["avatar_upload:", "avatarUpload"],
 ];
 
 const LEGACY_EXACT_BUCKET_POLICY: Readonly<Record<string, RateLimitPolicyName>> = {
@@ -256,21 +318,25 @@ function readBucketWindow(sql: RateLimitSqlStorage, bucket: string): RateLimitWi
 
 function persistBucketDecision(
   sql: RateLimitSqlStorage,
-  bucket: string,
+  options: RateLimitOptions,
   decision: RateLimitDecision,
   nowIso: string,
 ): void {
+  const windowStartMs = Date.parse(decision.windowStartedAtIso);
+  const expiresAtIso = new Date(windowStartMs + options.windowSeconds * 1000).toISOString();
   sql.exec(
-    `INSERT INTO rate_limit_buckets (bucket, window_started_at, attempts, updated_at)
-     VALUES (?, ?, ?, ?)
+    `INSERT INTO rate_limit_buckets (bucket, window_started_at, attempts, updated_at, expires_at)
+     VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(bucket) DO UPDATE SET
        window_started_at = excluded.window_started_at,
        attempts = excluded.attempts,
-       updated_at = excluded.updated_at`,
-    bucket,
+       updated_at = excluded.updated_at,
+       expires_at = excluded.expires_at`,
+    options.bucket,
     decision.windowStartedAtIso,
     decision.attempts,
     nowIso,
+    expiresAtIso,
   );
 }
 
@@ -288,7 +354,7 @@ export function consumeRateLimit(
 
 /**
  * Atomically evaluates multiple fixed-window buckets together (for example,
- * dual `(sign_in_ip, clientIp)` + `(sign_in_email, normalizedEmail)` sign-in
+ * sign-in's coordinated per-IP, per-`(clientIp, email)`, and global per-email
  * checks). When any bucket is exhausted, returns denied with the longest
  * `Retry-After` without incrementing any other bucket.
  */
@@ -317,7 +383,7 @@ export function consumeRateLimits(
 
   const nowIso = new Date(nowMs).toISOString();
   for (const { options, decision } of evaluated) {
-    persistBucketDecision(sql, options.bucket, decision, nowIso);
+    persistBucketDecision(sql, options, decision, nowIso);
   }
   return { allowed: true, retryAfterSeconds: 0 };
 }
@@ -332,28 +398,104 @@ export function resetRateLimitBucket(sql: RateLimitSqlStorage, bucket: string): 
 }
 
 /**
- * Deletes every rate-limit bucket row whose fixed window has elapsed at
- * `nowMs`, leaving active windows untouched. Returns the number of pruned rows.
+ * Policy-driven success reset: deletes `bucket` if and only if the policy
+ * declares `resetOnSuccess: true` in `RATE_LIMIT_POLICIES`. Returns whether
+ * the bucket was cleared.
+ */
+export function resetRateLimitBucketIfConfigured(
+  sql: RateLimitSqlStorage,
+  policy: RateLimitPolicyName,
+  bucket: string,
+): boolean {
+  if (!RATE_LIMIT_POLICIES[policy].resetOnSuccess) {
+    return false;
+  }
+  resetRateLimitBucket(sql, bucket);
+  return true;
+}
+
+function deleteBucketsInBatches(
+  sql: RateLimitSqlStorage,
+  buckets: readonly string[],
+): void {
+  for (let start = 0; start < buckets.length; start += SQL_IN_BATCH_SIZE) {
+    const batch = buckets.slice(start, start + SQL_IN_BATCH_SIZE);
+    const placeholders = batch.map(() => "?").join(", ");
+    sql.exec(`DELETE FROM rate_limit_buckets WHERE bucket IN (${placeholders})`, ...batch);
+  }
+}
+
+/**
+ * Deletes expired rate-limit bucket rows in indexed, bounded batches (default
+ * `LIMIT 500`), leaving active windows untouched. Legacy pre-Migration-15 rows
+ * with `expires_at IS NULL` are lazily pruned if expired or backfilled with
+ * their computed `expires_at` if still active, within the same batch budget so
+ * sweeps never scan unboundedly or starve. Returns the number of deleted rows.
  */
 export function pruneExpiredRateLimitBuckets(
   sql: RateLimitSqlStorage,
   env: ConfigEnv,
   nowMs: number,
+  batchSize: number = RATE_LIMIT_PRUNE_BATCH_SIZE,
 ): number {
-  const rows = sql
-    .exec<{ bucket: string; window_started_at: string }>(
-      "SELECT bucket, window_started_at FROM rate_limit_buckets",
+  if (!Number.isInteger(batchSize) || batchSize < 1) {
+    throw new RangeError(
+      `batchSize must be a positive integer; received ${String(batchSize)}.`,
+    );
+  }
+
+  const nowIso = new Date(nowMs).toISOString();
+  const expiredIndexed = sql
+    .exec<{ bucket: string }>(
+      `SELECT bucket
+         FROM rate_limit_buckets
+        WHERE expires_at IS NOT NULL AND expires_at <= ?
+        ORDER BY expires_at ASC
+        LIMIT ?`,
+      nowIso,
+      batchSize,
     )
-    .toArray();
-  let pruned = 0;
-  for (const row of rows) {
-    const windowSeconds = resolveRateLimitBucketWindowSeconds(row.bucket, env);
-    if (isRateLimitBucketExpired(row.window_started_at, windowSeconds, nowMs)) {
-      sql.exec("DELETE FROM rate_limit_buckets WHERE bucket = ?", row.bucket);
-      pruned += 1;
+    .toArray()
+    .map((row) => row.bucket);
+
+  if (expiredIndexed.length > 0) {
+    deleteBucketsInBatches(sql, expiredIndexed);
+  }
+
+  let deleted = expiredIndexed.length;
+  const remainingBudget = batchSize - deleted;
+  if (remainingBudget > 0) {
+    const legacyRows = sql
+      .exec<{ bucket: string; window_started_at: string }>(
+        `SELECT bucket, window_started_at
+           FROM rate_limit_buckets
+          WHERE expires_at IS NULL
+          LIMIT ?`,
+        remainingBudget,
+      )
+      .toArray();
+    const expiredLegacy: string[] = [];
+    for (const row of legacyRows) {
+      const windowSeconds = resolveRateLimitBucketWindowSeconds(row.bucket, env);
+      if (isRateLimitBucketExpired(row.window_started_at, windowSeconds, nowMs)) {
+        expiredLegacy.push(row.bucket);
+      } else {
+        const windowStartMs = Date.parse(row.window_started_at);
+        const expiresAtIso = new Date(windowStartMs + windowSeconds * 1000).toISOString();
+        sql.exec(
+          "UPDATE rate_limit_buckets SET expires_at = ? WHERE bucket = ? AND expires_at IS NULL",
+          expiresAtIso,
+          row.bucket,
+        );
+      }
+    }
+    if (expiredLegacy.length > 0) {
+      deleteBucketsInBatches(sql, expiredLegacy);
+      deleted += expiredLegacy.length;
     }
   }
-  return pruned;
+
+  return deleted;
 }
 
 /** Whether any rate-limit bucket row currently exists and will eventually need pruning. */

@@ -89,14 +89,18 @@ export interface ConfigEnv {
   SETUP_RATE_LIMIT_MAX?: string;
   /** Setup throttling: window length in seconds (positive integer). */
   SETUP_RATE_LIMIT_WINDOW_SECONDS?: string;
-  /** Sign-in per-email throttling: maximum attempts per window (positive integer). */
+  /** Sign-in per-(client IP, email) throttling: maximum attempts per window (positive integer). */
   SIGN_IN_RATE_LIMIT_MAX?: string;
-  /** Sign-in per-email throttling: window length in seconds (positive integer). */
+  /** Sign-in per-(client IP, email) throttling: window length in seconds (positive integer). */
   SIGN_IN_RATE_LIMIT_WINDOW_SECONDS?: string;
   /** Sign-in per-IP throttling: maximum attempts per window (positive integer). */
   SIGN_IN_IP_RATE_LIMIT_MAX?: string;
   /** Sign-in per-IP throttling: window length in seconds (positive integer). */
   SIGN_IN_IP_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Sign-in global per-email distributed-attack circuit breaker: maximum attempts per window (positive integer). */
+  SIGN_IN_EMAIL_GLOBAL_RATE_LIMIT_MAX?: string;
+  /** Sign-in global per-email distributed-attack circuit breaker: window length in seconds (positive integer). */
+  SIGN_IN_EMAIL_GLOBAL_RATE_LIMIT_WINDOW_SECONDS?: string;
   /** Password-change throttling: maximum attempts per window, per User (positive integer). */
   PASSWORD_CHANGE_RATE_LIMIT_MAX?: string;
   /** Password-change throttling: window length in seconds (positive integer). */
@@ -141,6 +145,30 @@ export interface ConfigEnv {
   AVATAR_UPLOAD_RATE_LIMIT_MAX?: string;
   /** Avatar upload throttling: window length in seconds (positive integer). */
   AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Message & Reply creation throttling: maximum attempts per window, per Member (positive integer). */
+  MESSAGE_SEND_RATE_LIMIT_MAX?: string;
+  /** Message & Reply creation throttling: window length in seconds (positive integer). */
+  MESSAGE_SEND_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Message editing throttling: maximum attempts per window, per Member (positive integer). */
+  MESSAGE_EDIT_RATE_LIMIT_MAX?: string;
+  /** Message editing throttling: window length in seconds (positive integer). */
+  MESSAGE_EDIT_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Reaction toggling throttling: maximum attempts per window, per Member (positive integer). */
+  REACTION_TOGGLE_RATE_LIMIT_MAX?: string;
+  /** Reaction toggling throttling: window length in seconds (positive integer). */
+  REACTION_TOGGLE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Display name update throttling: maximum attempts per window, per Member (positive integer). */
+  PROFILE_UPDATE_RATE_LIMIT_MAX?: string;
+  /** Display name update throttling: window length in seconds (positive integer). */
+  PROFILE_UPDATE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** WebSocket upgrade throttling: maximum attempts per window, per User (positive integer). */
+  REALTIME_UPGRADE_RATE_LIMIT_MAX?: string;
+  /** WebSocket upgrade throttling: window length in seconds (positive integer). */
+  REALTIME_UPGRADE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Unauthenticated WebSocket upgrade throttling: maximum attempts per window, per client IP (positive integer). */
+  REALTIME_UPGRADE_IP_RATE_LIMIT_MAX?: string;
+  /** Unauthenticated WebSocket upgrade throttling: window length in seconds (positive integer). */
+  REALTIME_UPGRADE_IP_RATE_LIMIT_WINDOW_SECONDS?: string;
   /**
    * Pending Avatar upload reservation lifetime in seconds (positive integer;
    * default 900). Interrupted uploads older than this are swept by the DO alarm.
@@ -170,17 +198,23 @@ export interface ConfigEnv {
   MAX_WEBSOCKETS_PER_USER?: string;
 }
 
+export type RateLimitPartitionKind = "ip" | "ip_and_email" | "email" | "user";
+
 export interface RateLimitPolicyDefinition {
   readonly maxEnvVar: keyof ConfigEnv;
   readonly windowEnvVar: keyof ConfigEnv;
   readonly defaultMaxAttempts: number;
   readonly defaultWindowSeconds: number;
+  readonly partition: RateLimitPartitionKind;
+  readonly resetOnSuccess: boolean;
 }
 
 /**
- * Authoritative policy table for every rate-limited endpoint. Preserves every
- * V1 environment variable name and default while driving `resolveRateLimit`
- * and maintenance expiry pruning from one source of truth.
+ * Authoritative Abuse-Control policy table for every rate-limited action.
+ * Declares each action's env var names, deployment defaults, partition kind,
+ * and whether a successful credential check clears the bucket, driving
+ * `resolveRateLimit`, success-reset enforcement, and maintenance pruning from
+ * one source of truth.
  */
 export const RATE_LIMIT_POLICIES = {
   setup: {
@@ -188,84 +222,168 @@ export const RATE_LIMIT_POLICIES = {
     windowEnvVar: "SETUP_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 10,
     defaultWindowSeconds: 900,
+    partition: "ip",
+    resetOnSuccess: false,
   },
   signIn: {
     maxEnvVar: "SIGN_IN_RATE_LIMIT_MAX",
     windowEnvVar: "SIGN_IN_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 10,
     defaultWindowSeconds: 900,
+    partition: "ip_and_email",
+    resetOnSuccess: true,
   },
   signInIp: {
     maxEnvVar: "SIGN_IN_IP_RATE_LIMIT_MAX",
     windowEnvVar: "SIGN_IN_IP_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 50,
     defaultWindowSeconds: 900,
+    partition: "ip",
+    resetOnSuccess: false,
+  },
+  signInEmailGlobal: {
+    maxEnvVar: "SIGN_IN_EMAIL_GLOBAL_RATE_LIMIT_MAX",
+    windowEnvVar: "SIGN_IN_EMAIL_GLOBAL_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 100,
+    defaultWindowSeconds: 900,
+    partition: "email",
+    resetOnSuccess: false,
   },
   passwordChange: {
     maxEnvVar: "PASSWORD_CHANGE_RATE_LIMIT_MAX",
     windowEnvVar: "PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 10,
     defaultWindowSeconds: 900,
+    partition: "user",
+    resetOnSuccess: true,
   },
   inviteInspect: {
     maxEnvVar: "INVITE_INSPECT_RATE_LIMIT_MAX",
     windowEnvVar: "INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 10,
     defaultWindowSeconds: 900,
+    partition: "ip",
+    resetOnSuccess: false,
   },
   inviteAccept: {
     maxEnvVar: "INVITE_ACCEPT_RATE_LIMIT_MAX",
     windowEnvVar: "INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 10,
     defaultWindowSeconds: 900,
+    partition: "ip",
+    resetOnSuccess: false,
   },
   adminInvite: {
     maxEnvVar: "ADMIN_INVITE_RATE_LIMIT_MAX",
     windowEnvVar: "ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 10,
     defaultWindowSeconds: 900,
+    partition: "user",
+    resetOnSuccess: false,
   },
   passwordResetInspect: {
     maxEnvVar: "PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX",
     windowEnvVar: "PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 10,
     defaultWindowSeconds: 900,
+    partition: "ip",
+    resetOnSuccess: false,
   },
   passwordResetAccept: {
     maxEnvVar: "PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX",
     windowEnvVar: "PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 10,
     defaultWindowSeconds: 900,
+    partition: "ip",
+    resetOnSuccess: false,
   },
   adminMember: {
     maxEnvVar: "ADMIN_MEMBER_RATE_LIMIT_MAX",
     windowEnvVar: "ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 10,
     defaultWindowSeconds: 900,
+    partition: "user",
+    resetOnSuccess: false,
   },
   adminWorkspace: {
     maxEnvVar: "ADMIN_WORKSPACE_RATE_LIMIT_MAX",
     windowEnvVar: "ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 10,
     defaultWindowSeconds: 900,
+    partition: "user",
+    resetOnSuccess: false,
   },
   channelCreate: {
     maxEnvVar: "CHANNEL_CREATE_RATE_LIMIT_MAX",
     windowEnvVar: "CHANNEL_CREATE_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 10,
     defaultWindowSeconds: 900,
+    partition: "user",
+    resetOnSuccess: false,
   },
   attachmentUpload: {
     maxEnvVar: "ATTACHMENT_UPLOAD_RATE_LIMIT_MAX",
     windowEnvVar: "ATTACHMENT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 60,
     defaultWindowSeconds: 900,
+    partition: "user",
+    resetOnSuccess: false,
   },
   avatarUpload: {
     maxEnvVar: "AVATAR_UPLOAD_RATE_LIMIT_MAX",
     windowEnvVar: "AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 60,
     defaultWindowSeconds: 900,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  messageSend: {
+    maxEnvVar: "MESSAGE_SEND_RATE_LIMIT_MAX",
+    windowEnvVar: "MESSAGE_SEND_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 120,
+    defaultWindowSeconds: 60,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  messageEdit: {
+    maxEnvVar: "MESSAGE_EDIT_RATE_LIMIT_MAX",
+    windowEnvVar: "MESSAGE_EDIT_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
+    defaultWindowSeconds: 60,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  reactionToggle: {
+    maxEnvVar: "REACTION_TOGGLE_RATE_LIMIT_MAX",
+    windowEnvVar: "REACTION_TOGGLE_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 120,
+    defaultWindowSeconds: 60,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  profileUpdate: {
+    maxEnvVar: "PROFILE_UPDATE_RATE_LIMIT_MAX",
+    windowEnvVar: "PROFILE_UPDATE_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 20,
+    defaultWindowSeconds: 900,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  realtimeUpgrade: {
+    maxEnvVar: "REALTIME_UPGRADE_RATE_LIMIT_MAX",
+    windowEnvVar: "REALTIME_UPGRADE_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
+    defaultWindowSeconds: 60,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  realtimeUpgradeIp: {
+    maxEnvVar: "REALTIME_UPGRADE_IP_RATE_LIMIT_MAX",
+    windowEnvVar: "REALTIME_UPGRADE_IP_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
+    defaultWindowSeconds: 60,
+    partition: "ip",
+    resetOnSuccess: false,
   },
 } as const satisfies Record<string, RateLimitPolicyDefinition>;
 
@@ -379,10 +497,175 @@ export function resolveTrustProxyClientIp(env: ConfigEnv): boolean {
   return env.TRUST_PROXY_CLIENT_IP?.trim().toLowerCase() === "true";
 }
 
+const IPV4_OCTET_PATTERN = /^(?:0|[1-9][0-9]{0,2})$/;
+const IPV6_HEXTET_PATTERN = /^[0-9a-fA-F]{1,4}$/;
+const IPV6_ZONE_PATTERN = /^[A-Za-z0-9._-]+$/;
+
+function parseIpv4Octets(input: string): readonly [number, number, number, number] | null {
+  const parts = input.split(".");
+  if (parts.length !== 4) {
+    return null;
+  }
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!IPV4_OCTET_PATTERN.test(part)) {
+      return null;
+    }
+    const value = Number.parseInt(part, 10);
+    if (value < 0 || value > 255) {
+      return null;
+    }
+    octets.push(value);
+  }
+  const [a, b, c, d] = octets;
+  if (a === undefined || b === undefined || c === undefined || d === undefined) {
+    return null;
+  }
+  return [a, b, c, d];
+}
+
+function parseIpv6Side(
+  side: string,
+  allowTrailingIpv4: boolean,
+): readonly number[] | null {
+  if (side.length === 0) {
+    return [];
+  }
+  const tokens = side.split(":");
+  const hextets: number[] = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token === undefined || token.length === 0) {
+      return null;
+    }
+    if (token.includes(".")) {
+      if (!allowTrailingIpv4 || index !== tokens.length - 1) {
+        return null;
+      }
+      const octets = parseIpv4Octets(token);
+      if (octets === null) {
+        return null;
+      }
+      hextets.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+      continue;
+    }
+    if (!IPV6_HEXTET_PATTERN.test(token)) {
+      return null;
+    }
+    hextets.push(Number.parseInt(token, 16));
+  }
+  return hextets;
+}
+
+function parseIpv6Hextets(input: string): readonly number[] | null {
+  let address = input;
+  const zoneIndex = address.indexOf("%");
+  if (zoneIndex !== -1) {
+    const zone = address.slice(zoneIndex + 1);
+    if (!IPV6_ZONE_PATTERN.test(zone)) {
+      return null;
+    }
+    address = address.slice(0, zoneIndex);
+  }
+  if (!address.includes(":")) {
+    return null;
+  }
+
+  const compressionParts = address.split("::");
+  if (compressionParts.length > 2) {
+    return null;
+  }
+  const hasCompression = compressionParts.length === 2;
+  const leftPart = compressionParts[0] ?? "";
+  const rightPart = hasCompression ? (compressionParts[1] ?? "") : "";
+
+  const left = parseIpv6Side(leftPart, !hasCompression);
+  const right = hasCompression ? parseIpv6Side(rightPart, true) : [];
+  if (left === null || right === null) {
+    return null;
+  }
+
+  const total = left.length + right.length;
+  if (hasCompression) {
+    if (total >= 8) {
+      return null;
+    }
+    const zeroFill = Array.from({ length: 8 - total }, () => 0);
+    return [...left, ...zeroFill, ...right];
+  }
+  return total === 8 ? left : null;
+}
+
+function formatHextet(value: number): string {
+  return value.toString(16).padStart(4, "0");
+}
+
+/**
+ * Canonicalizes a client IP header value into a stable rate-limit partition key:
+ * - IPv4 addresses normalize to canonical dotted-quad (`a.b.c.d`).
+ * - IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d` or hex equivalent) normalize to IPv4.
+ * - Native IPv6 addresses (compressed, full, bracketed, or zone-qualified) canonicalize
+ *   to their expanded `/64` network prefix (`<h1:h2:h3:h4>::/64`).
+ * - Unparseable values return null so callers fall back safely to `"direct"`.
+ */
+export function canonicalizeClientIp(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_CLIENT_IP_LENGTH ||
+    /[\s,\u0000-\u001f\u007f]/.test(trimmed)
+  ) {
+    return null;
+  }
+
+  const hasOpenBracket = trimmed.startsWith("[");
+  const hasCloseBracket = trimmed.endsWith("]");
+  if (hasOpenBracket !== hasCloseBracket) {
+    return null;
+  }
+
+  if (!hasOpenBracket) {
+    const ipv4 = parseIpv4Octets(trimmed);
+    if (ipv4 !== null) {
+      return `${ipv4[0]}.${ipv4[1]}.${ipv4[2]}.${ipv4[3]}`;
+    }
+  }
+
+  const candidate = hasOpenBracket ? trimmed.slice(1, -1) : trimmed;
+  const hextets = parseIpv6Hextets(candidate);
+  if (hextets === null) {
+    return null;
+  }
+
+  const [h0, h1, h2, h3, h4, h5, h6, h7] = hextets;
+  if (
+    h0 === undefined ||
+    h1 === undefined ||
+    h2 === undefined ||
+    h3 === undefined ||
+    h4 === undefined ||
+    h5 === undefined ||
+    h6 === undefined ||
+    h7 === undefined
+  ) {
+    return null;
+  }
+
+  // IPv4-mapped IPv6 (`::ffff:0:0/96`) maps onto the corresponding IPv4 address.
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0xffff) {
+    return `${(h6 >> 8) & 0xff}.${h6 & 0xff}.${(h7 >> 8) & 0xff}.${h7 & 0xff}`;
+  }
+
+  return `${formatHextet(h0)}:${formatHextet(h1)}:${formatHextet(h2)}:${formatHextet(h3)}::/64`;
+}
+
 /**
  * Resolves the client IP key used to partition unauthenticated rate-limit
  * buckets. When `TRUST_PROXY_CLIENT_IP` is not enabled, ignores any request
  * header and returns `"direct"` so clients cannot spoof bucket keys.
+ * IPv4-mapped IPv6 addresses normalize to IPv4 and native IPv6 addresses
+ * canonicalize to their expanded `/64` prefix; unparseable headers fall back
+ * safely to `"direct"`.
  */
 export function resolveClientIpKey(request: Request, env: ConfigEnv): string {
   if (!resolveTrustProxyClientIp(env)) {
@@ -392,20 +675,7 @@ export function resolveClientIpKey(request: Request, env: ConfigEnv): string {
   if (raw === null) {
     return DIRECT_CLIENT_IP_KEY;
   }
-  const trimmed = raw.trim();
-  if (
-    trimmed.length === 0 ||
-    trimmed.length > MAX_CLIENT_IP_LENGTH ||
-    /[\s,\u0000-\u001f\u007f]/.test(trimmed)
-  ) {
-    return DIRECT_CLIENT_IP_KEY;
-  }
-  const unwrapped =
-    trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
-  if (unwrapped.length === 0) {
-    return DIRECT_CLIENT_IP_KEY;
-  }
-  return unwrapped.toLowerCase();
+  return canonicalizeClientIp(raw) ?? DIRECT_CLIENT_IP_KEY;
 }
 
 function positiveInteger(raw: string | undefined, fallback: number): number {

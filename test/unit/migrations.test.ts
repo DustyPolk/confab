@@ -1,3 +1,5 @@
+import { DatabaseSync } from "node:sqlite";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -169,5 +171,92 @@ describe("application migrations", () => {
     expect(sql).toContain("pending_avatars_expires_idx");
     expect(sql).toContain("pending_avatars_user_idx");
     expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(14);
+  });
+
+  it("include indexed rate-limit expiry and distinct Reaction cap trigger at version 15", () => {
+    const migration = MIGRATIONS.find((candidate) => candidate.version === 15);
+    expect(migration).toBeDefined();
+    const sql = migration?.statements.join("\n") ?? "";
+    expect(sql).toContain("ALTER TABLE rate_limit_buckets ADD COLUMN expires_at TEXT");
+    expect(sql).toContain("rate_limit_buckets_expires_at_idx");
+    expect(sql).toContain("message_reactions_distinct_emoji_limit");
+    expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(15);
+  });
+
+  it("applies Migration 15 additively over an existing v14 database and enforces the 50 distinct Reaction emoji cap", () => {
+    const db = new DatabaseSync(":memory:");
+    db.exec("PRAGMA foreign_keys = ON");
+
+    const nowIso = "2026-12-17T12:00:00.000Z";
+    for (const migration of MIGRATIONS.filter((candidate) => candidate.version <= 14)) {
+      for (const statement of migration.statements) {
+        db.exec(statement);
+      }
+    }
+
+    // Seed pre-migration state including a legacy rate-limit bucket row.
+    db.exec(`
+      INSERT INTO workspace (singleton, id, name, created_at, updated_at)
+      VALUES (1, 'wsp_1', 'Migration Test', '${nowIso}', '${nowIso}');
+      INSERT INTO users (id, email, handle, display_name, password_hash, created_at, updated_at) VALUES
+        ('usr_a', 'a@example.test', 'alice', 'Alice', 'hash', '${nowIso}', '${nowIso}'),
+        ('usr_b', 'b@example.test', 'bob', 'Bob', 'hash', '${nowIso}', '${nowIso}');
+      INSERT INTO memberships (user_id, workspace_id, role, status, created_at, updated_at) VALUES
+        ('usr_a', 'wsp_1', 'admin', 'active', '${nowIso}', '${nowIso}'),
+        ('usr_b', 'wsp_1', 'member', 'active', '${nowIso}', '${nowIso}');
+      INSERT INTO conversations (id, kind, last_sequence, created_at)
+      VALUES ('cnv_general', 'channel', 1, '${nowIso}');
+      INSERT INTO channels (conversation_id, slug, visibility, is_general, created_at)
+      VALUES ('cnv_general', 'general', 'public', 1, '${nowIso}');
+      INSERT INTO messages (id, conversation_id, author_id, sequence, body, client_message_id, created_at)
+      VALUES ('msg_1', 'cnv_general', 'usr_a', 1, 'Hello', 'cid_1', '${nowIso}');
+      INSERT INTO rate_limit_buckets (bucket, window_started_at, attempts, updated_at)
+      VALUES ('legacy_bucket:1', '${nowIso}', 2, '${nowIso}');
+    `);
+
+    // Apply Migration 15+ additively.
+    for (const migration of MIGRATIONS.filter((candidate) => candidate.version >= 15)) {
+      for (const statement of migration.statements) {
+        db.exec(statement);
+      }
+    }
+
+    // Existing legacy bucket row survives with NULL expires_at.
+    const legacyRow = db
+      .prepare("SELECT bucket, expires_at FROM rate_limit_buckets WHERE bucket = ?")
+      .get("legacy_bucket:1") as { bucket: string; expires_at: string | null } | undefined;
+    expect(legacyRow).toEqual({ bucket: "legacy_bucket:1", expires_at: null });
+
+    // Insert 50 distinct emoji on msg_1 by usr_a — all 50 succeed.
+    const insertReaction = db.prepare(
+      `INSERT INTO message_reactions (message_id, conversation_id, user_id, emoji, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    );
+    const emojis = Array.from({ length: 51 }, (_, index) =>
+      String.fromCodePoint(0x1f600 + index),
+    );
+    for (let index = 0; index < 50; index += 1) {
+      insertReaction.run("msg_1", "cnv_general", "usr_a", emojis[index]!, nowIso);
+    }
+
+    // A 51st distinct emoji is rejected by the SQLite trigger.
+    expect(() =>
+      insertReaction.run("msg_1", "cnv_general", "usr_a", emojis[50]!, nowIso),
+    ).toThrow(/50 distinct Reaction emoji/);
+
+    // Another Member reacting with an already-present emoji is still allowed at cap.
+    expect(() =>
+      insertReaction.run("msg_1", "cnv_general", "usr_b", emojis[0]!, nowIso),
+    ).not.toThrow();
+
+    // Removing the only reaction for one emoji drops distinct count to 49, allowing a new distinct emoji.
+    db.prepare(
+      "DELETE FROM message_reactions WHERE message_id = ? AND user_id = ? AND emoji = ?",
+    ).run("msg_1", "usr_a", emojis[49]!);
+    expect(() =>
+      insertReaction.run("msg_1", "cnv_general", "usr_b", emojis[50]!, nowIso),
+    ).not.toThrow();
+
+    db.close();
   });
 });

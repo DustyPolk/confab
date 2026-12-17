@@ -105,17 +105,20 @@ export async function handleAuthLogin({
     return validationErrorResponse(validation.fields);
   }
 
-  const emailLimits = resolveRateLimit(env, "signIn");
+  const targetedLimits = resolveRateLimit(env, "signIn");
   const ipLimits = resolveRateLimit(env, "signInIp");
+  const emailGlobalLimits = resolveRateLimit(env, "signInEmailGlobal");
   const clientIp = resolveClientIpKey(request, env);
   const workspace = getWorkspace(ctx);
   const attempt = await workspace.beginSignIn({
     email: validation.values.email,
     clientIp,
-    maxAttempts: emailLimits.maxAttempts,
-    windowSeconds: emailLimits.windowSeconds,
+    maxAttempts: targetedLimits.maxAttempts,
+    windowSeconds: targetedLimits.windowSeconds,
     ipMaxAttempts: ipLimits.maxAttempts,
     ipWindowSeconds: ipLimits.windowSeconds,
+    emailGlobalMaxAttempts: emailGlobalLimits.maxAttempts,
+    emailGlobalWindowSeconds: emailGlobalLimits.windowSeconds,
   });
   if (!attempt.allowed) {
     return rateLimitedResponse(
@@ -141,6 +144,7 @@ export async function handleAuthLogin({
   const completion = await workspace.completeSignIn({
     userId: candidate.userId,
     expectedPasswordHash: candidate.passwordHash,
+    clientIp,
     sessionId: generateId("ses"),
     sessionTokenHash: session.tokenHash,
     previousSessionTokenHash:

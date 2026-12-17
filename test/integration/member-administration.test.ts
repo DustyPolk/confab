@@ -806,7 +806,7 @@ describe("Admin member-management authorization and validation", () => {
 });
 
 describe("Admin member-management throttling", () => {
-  it("throttles member mutations and reset-link creation per Admin, resets on success, and recovers after the window", async () => {
+  it("throttles member mutations and reset-link creation per Admin without resetting on success, and recovers after the window", async () => {
     const env = {
       ADMIN_MEMBER_RATE_LIMIT_MAX: "2",
       ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS: "1",
@@ -827,9 +827,6 @@ describe("Admin member-management throttling", () => {
         const aliceId = alice.response.json<AuthSessionResponse>().user.id;
         const bobId = bob.response.json<AuthSessionResponse>().user.id;
 
-        // A successful mutation clears the Admin's window.
-        expect((await updateMember(admin.client, aliceId, { role: "admin" })).status).toBe(200);
-
         // Rejected origins and validation failures consume no attempts.
         for (let attempt = 0; attempt < 3; attempt += 1) {
           expect(
@@ -839,10 +836,10 @@ describe("Admin member-management throttling", () => {
           expect((await updateMember(admin.client, bobId, {})).status).toBe(422);
         }
 
-        // Two failed mutations consume the two-attempt window.
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-          expect((await updateMember(admin.client, "usr_missing", { role: "admin" })).status).toBe(404);
-        }
+        // One successful mutation plus one failed mutation exhausts the 2-attempt
+        // window (success does NOT reset the bucket).
+        expect((await updateMember(admin.client, aliceId, { role: "admin" })).status).toBe(200);
+        expect((await updateMember(admin.client, "usr_missing", { role: "admin" })).status).toBe(404);
 
         const limited = await updateMember(admin.client, bobId, { role: "admin" });
         expect(limited.status).toBe(429);
@@ -891,30 +888,28 @@ describe("Admin member-management throttling", () => {
       { env },
     );
 
-    // Successful mutations clear the window: sequential successes never consume it.
+    // Consecutive successful mutations consume the window and hit 429 without resetting.
     await withApp(
       async (app) => {
         const admin = await setupAdmin(app);
         const alice = await joinViaInvite(app, admin.client, {
-          email: "alice-clear@example.test",
-          handle: "alice-clear",
-          displayName: "Alice Clear",
+          email: "alice-no-reset@example.test",
+          handle: "alice-no-reset",
+          displayName: "Alice No Reset",
         });
         const bob = await joinViaInvite(app, admin.client, {
-          email: "bob-clear@example.test",
-          handle: "bob-clear",
-          displayName: "Bob Clear",
+          email: "bob-no-reset@example.test",
+          handle: "bob-no-reset",
+          displayName: "Bob No Reset",
         });
         const aliceId = alice.response.json<AuthSessionResponse>().user.id;
         const bobId = bob.response.json<AuthSessionResponse>().user.id;
+
         expect((await updateMember(admin.client, aliceId, { role: "admin" })).status).toBe(200);
         expect((await updateMember(admin.client, aliceId, { role: "member" })).status).toBe(200);
-        expect((await updateMember(admin.client, aliceId, { role: "admin" })).status).toBe(200);
-
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-          expect((await updateMember(admin.client, "usr_missing", { role: "admin" })).status).toBe(404);
-        }
-        expect((await updateMember(admin.client, bobId, { role: "admin" })).status).toBe(429);
+        const limited = await updateMember(admin.client, bobId, { role: "admin" });
+        expect(limited.status).toBe(429);
+        expect(limited.json<ApiErrorBody>().error.code).toBe("rate_limited");
       },
       { env: { ADMIN_MEMBER_RATE_LIMIT_MAX: "2", ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS: "60" } },
     );

@@ -20,7 +20,6 @@ import {
   consumeRateLimit,
   passwordResetAcceptRateLimitBucket,
   passwordResetInspectRateLimitBucket,
-  resetRateLimitBucket,
 } from "./rate-limit";
 
 type PasswordResetLookupRow = {
@@ -93,9 +92,10 @@ export type CreatePasswordResetResult =
 /**
  * Creates a single-use 7-day reset link for an active Member. Admin authority
  * is re-checked inside the transaction and the Admin's member-mutation
- * throttle is consumed. Any older pending reset link for the same Member is
- * revoked so only the newest link can work; a successful creation clears the
- * throttle window. Deactivated Members cannot receive reset links.
+ * throttle is consumed (never reset on success, bounding append-only
+ * `password_resets` growth). Any older pending reset link for the same Member
+ * is revoked so only the newest link can work. Deactivated Members cannot
+ * receive reset links.
  */
 export function createPasswordReset(
   sql: SqlStorage,
@@ -167,7 +167,6 @@ export function createPasswordReset(
     now,
     expiresAt,
   );
-  resetRateLimitBucket(sql, bucket);
 
   return {
     status: "created",

@@ -535,8 +535,8 @@ describe("sign-in", () => {
     );
   });
 
-  it("partitions sign-in limits by client IP and target email so attacks cannot lock out other Users or bypass throttling via success", async () => {
-    // 1. Cross-User / cross-IP isolation + no reset-on-success bypass + IP spray ceiling.
+  it("partitions sign-in limits by (client IP, email) pair, per-IP spray cap, and global per-email circuit breaker, and canonicalizes IPv6 /64 prefixes", async () => {
+    // 1. Dual-IP isolation + targeted (IP, email) reset + IP spray ceiling.
     await withApp(
       async (app) => {
         const setup = await completeFirstRunSetup(app, setupInput());
@@ -571,8 +571,8 @@ describe("sign-in", () => {
           ).toBe(401);
         }
 
-        // Attacker signs in validly as Alice from IP A: resets ONLY Alice's email
-        // bucket, NEVER Admin's email bucket and NEVER IP A's spraying bucket.
+        // Attacker signs in validly as Alice from IP A: resets ONLY (IP A, Alice),
+        // NEVER (IP A, Admin) and NEVER IP A's spraying bucket.
         expect(
           (
             await attackerIpA.post("/api/auth/login", {
@@ -581,7 +581,7 @@ describe("sign-in", () => {
           ).status,
         ).toBe(200);
 
-        // One more wrong guess against Admin exhausts Admin's 3-attempt email budget.
+        // One more wrong guess against Admin exhausts (IP A, Admin)'s 3-attempt budget.
         expect(
           (
             await attackerIpA.post("/api/auth/login", {
@@ -595,13 +595,20 @@ describe("sign-in", () => {
         expect(adminBlockedFromA.status).toBe(429);
         expect(adminBlockedFromA.json<ApiErrorBody>().error.code).toBe("rate_limited");
 
-        // Admin's email bucket also blocks distributed guesses from IP B.
-        const adminBlockedFromB = await legitimateIpB.post("/api/auth/login", {
-          json: { email: setup.input.email, password: wrongPassword },
+        // Dual-IP isolation: IP A exhausting (IP A, Admin) does NOT lock Admin out
+        // from their legitimate IP B.
+        const adminAllowedFromB = await legitimateIpB.post("/api/auth/login", {
+          json: { email: setup.input.email, password: setup.input.password },
         });
-        expect(adminBlockedFromB.status).toBe(429);
+        expect(adminAllowedFromB.status).toBe(200);
 
-        // Meanwhile, Alice and Bob are NOT locked out on IP B (no workspace-wide DoS).
+        // Admin's valid sign-in on IP B reset ONLY (IP B, Admin); IP A remains blocked.
+        const adminStillBlockedFromA = await attackerIpA.post("/api/auth/login", {
+          json: { email: setup.input.email, password: setup.input.password },
+        });
+        expect(adminStillBlockedFromA.status).toBe(429);
+
+        // Meanwhile, Alice is also unaffected on IP B.
         expect(
           (
             await legitimateIpB.post("/api/auth/login", {
@@ -611,7 +618,7 @@ describe("sign-in", () => {
         ).toBe(200);
 
         // IP A has already consumed 4 allowed attempts (2 bad Admin + 1 good Alice + 1 bad Admin;
-        // the denied Admin attempt did not consume IP A's budget). One more allowed attempt
+        // the denied Admin attempts did not consume IP A's budget). One more allowed attempt
         // hits IP A's 5-attempt spraying cap, and the next attempt from IP A for Bob gets 429.
         expect(
           (
@@ -626,7 +633,7 @@ describe("sign-in", () => {
         expect(ipASprayBlocked.status).toBe(429);
         expect(ipASprayBlocked.json<ApiErrorBody>().error.code).toBe("rate_limited");
 
-        // IP A being IP-throttled did NOT burn Bob's email bucket: Bob signs in from IP B.
+        // IP A being IP-throttled did NOT burn Bob's bucket on IP B: Bob signs in from IP B.
         expect(
           (
             await legitimateIpB.post("/api/auth/login", {
@@ -642,11 +649,158 @@ describe("sign-in", () => {
           SIGN_IN_RATE_LIMIT_WINDOW_SECONDS: "60",
           SIGN_IN_IP_RATE_LIMIT_MAX: "5",
           SIGN_IN_IP_RATE_LIMIT_WINDOW_SECONDS: "60",
+          SIGN_IN_EMAIL_GLOBAL_RATE_LIMIT_MAX: "20",
+          SIGN_IN_EMAIL_GLOBAL_RATE_LIMIT_WINDOW_SECONDS: "60",
         },
       },
     );
 
-    // 2. When TRUST_PROXY_CLIENT_IP is disabled, spoofed client-IP headers are ignored.
+    // 2. Global per-email circuit breaker stops distributed attempts across distinct IPs.
+    await withApp(
+      async (app) => {
+        const setup = await completeFirstRunSetup(app, setupInput());
+        expect(setup.response.status).toBe(201);
+        const alice = await joinViaInvite(app, setup.client, {
+          email: "alice-global-cap@example.test",
+          handle: "alice-global",
+          displayName: "Alice Global",
+        });
+        const wrongPassword = uniquePassword("wrong");
+
+        // Four distinct IPs each make 1 failed attempt (well under per-IP and per-(IP,email) caps).
+        for (let octet = 1; octet <= 4; octet += 1) {
+          const bot = app.client({
+            defaultHeaders: { "x-team-chat-client-ip": `198.51.100.${octet}` },
+          });
+          const res = await bot.post("/api/auth/login", {
+            json: { email: setup.input.email, password: wrongPassword },
+          });
+          expect(res.status, `bot ${octet}`).toBe(401);
+        }
+
+        // 5th attempt from a fresh IP hits the global per-email circuit breaker.
+        const freshIp = app.client({
+          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.50" },
+        });
+        const globalBlocked = await freshIp.post("/api/auth/login", {
+          json: { email: setup.input.email, password: setup.input.password },
+        });
+        expect(globalBlocked.status).toBe(429);
+        expect(globalBlocked.json<ApiErrorBody>().error.code).toBe("rate_limited");
+
+        // Other Users remain unaffected from the same fresh IP.
+        expect(
+          (
+            await freshIp.post("/api/auth/login", {
+              json: { email: alice.email, password: alice.password },
+            })
+          ).status,
+        ).toBe(200);
+      },
+      {
+        env: {
+          TRUST_PROXY_CLIENT_IP: "true",
+          SIGN_IN_RATE_LIMIT_MAX: "10",
+          SIGN_IN_IP_RATE_LIMIT_MAX: "10",
+          SIGN_IN_EMAIL_GLOBAL_RATE_LIMIT_MAX: "4",
+          SIGN_IN_EMAIL_GLOBAL_RATE_LIMIT_WINDOW_SECONDS: "60",
+        },
+      },
+    );
+
+    // 3. Native IPv6 addresses sharing a /64 prefix share one throttle bucket, and
+    // IPv4-mapped IPv6 addresses share the bucket with their IPv4 form.
+    await withApp(
+      async (app) => {
+        const setup = await completeFirstRunSetup(app, setupInput());
+        expect(setup.response.status).toBe(201);
+        const wrongPassword = uniquePassword("wrong");
+
+        const v6Host1 = app.client({
+          defaultHeaders: { "x-team-chat-client-ip": "2001:db8:abcd:1::1" },
+        });
+        const v6Host2 = app.client({
+          defaultHeaders: {
+            "x-team-chat-client-ip": "[2001:0DB8:abcd:0001:ffff:ffff:ffff:ffff%eth0]",
+          },
+        });
+        const v6Host3 = app.client({
+          defaultHeaders: { "x-team-chat-client-ip": "2001:db8:abcd:1:1234::5" },
+        });
+        const otherV6Prefix = app.client({
+          defaultHeaders: { "x-team-chat-client-ip": "2001:db8:abcd:2::1" },
+        });
+
+        expect(
+          (
+            await v6Host1.post("/api/auth/login", {
+              json: { email: "v6-a@example.test", password: wrongPassword },
+            })
+          ).status,
+        ).toBe(401);
+        expect(
+          (
+            await v6Host2.post("/api/auth/login", {
+              json: { email: "v6-b@example.test", password: wrongPassword },
+            })
+          ).status,
+        ).toBe(401);
+        const v6Throttled = await v6Host3.post("/api/auth/login", {
+          json: { email: "v6-c@example.test", password: wrongPassword },
+        });
+        expect(v6Throttled.status).toBe(429);
+        expect(v6Throttled.json<ApiErrorBody>().error.code).toBe("rate_limited");
+
+        // A different /64 prefix retains an independent bucket.
+        expect(
+          (
+            await otherV6Prefix.post("/api/auth/login", {
+              json: { email: setup.input.email, password: setup.input.password },
+            })
+          ).status,
+        ).toBe(200);
+
+        // IPv4-mapped IPv6 shares the same bucket as plain IPv4.
+        const v4Client = app.client({
+          defaultHeaders: { "x-team-chat-client-ip": "203.0.113.50" },
+        });
+        const v4MappedClient = app.client({
+          defaultHeaders: { "x-team-chat-client-ip": "::ffff:203.0.113.50" },
+        });
+        expect(
+          (
+            await v4Client.post("/api/auth/login", {
+              json: { email: "v4-a@example.test", password: wrongPassword },
+            })
+          ).status,
+        ).toBe(401);
+        expect(
+          (
+            await v4MappedClient.post("/api/auth/login", {
+              json: { email: "v4-b@example.test", password: wrongPassword },
+            })
+          ).status,
+        ).toBe(401);
+        expect(
+          (
+            await v4Client.post("/api/auth/login", {
+              json: { email: "v4-c@example.test", password: wrongPassword },
+            })
+          ).status,
+        ).toBe(429);
+      },
+      {
+        env: {
+          TRUST_PROXY_CLIENT_IP: "true",
+          SIGN_IN_RATE_LIMIT_MAX: "10",
+          SIGN_IN_IP_RATE_LIMIT_MAX: "2",
+          SIGN_IN_IP_RATE_LIMIT_WINDOW_SECONDS: "60",
+          SIGN_IN_EMAIL_GLOBAL_RATE_LIMIT_MAX: "50",
+        },
+      },
+    );
+
+    // 4. When TRUST_PROXY_CLIENT_IP is disabled, spoofed client-IP headers are ignored.
     await withApp(
       async (app) => {
         const setup = await completeFirstRunSetup(app, setupInput());
@@ -913,6 +1067,8 @@ describe("maintenance alarm pruning", () => {
       SIGN_IN_RATE_LIMIT_WINDOW_SECONDS: "1",
       SIGN_IN_IP_RATE_LIMIT_MAX: "10",
       SIGN_IN_IP_RATE_LIMIT_WINDOW_SECONDS: "1",
+      SIGN_IN_EMAIL_GLOBAL_RATE_LIMIT_MAX: "10",
+      SIGN_IN_EMAIL_GLOBAL_RATE_LIMIT_WINDOW_SECONDS: "1",
       INVITE_INSPECT_RATE_LIMIT_MAX: "2",
       INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS: "60",
     };
@@ -1005,14 +1161,17 @@ describe("maintenance alarm pruning", () => {
           expect(sessions).toHaveLength(1);
           expect(sessions[0]?.revoked_at).toBeNull();
 
-          const buckets = (
-            db.prepare("SELECT bucket FROM rate_limit_buckets ORDER BY bucket ASC").all() as Array<{
-              bucket: string;
-            }>
-          ).map((row) => row.bucket);
-          expect(buckets).not.toContain("sign_in_email:prune-me@example.test");
+          const bucketRows = db
+            .prepare("SELECT bucket, expires_at FROM rate_limit_buckets ORDER BY bucket ASC")
+            .all() as Array<{ bucket: string; expires_at: string | null }>;
+          const buckets = bucketRows.map((row) => row.bucket);
+          expect(buckets).not.toContain("sign_in_ip_email:198.51.100.70|prune-me@example.test");
+          expect(buckets).not.toContain("sign_in_email_global:prune-me@example.test");
           expect(buckets).not.toContain("sign_in_ip:198.51.100.70");
           expect(buckets).toContain("invite_inspect:198.51.100.71");
+          expect(
+            bucketRows.find((row) => row.bucket === "invite_inspect:198.51.100.71")?.expires_at,
+          ).not.toBeNull();
 
           // Insert an already-expired unrevoked session to prove expiry pruning on the next sweep.
           db.prepare(

@@ -1037,6 +1037,37 @@ export const MIGRATIONS: readonly Migration[] = [
       `CREATE INDEX pending_avatars_user_idx ON pending_avatars(user_id)`,
     ],
   },
+  {
+    version: 15,
+    name: "abuse_control_and_reaction_cap",
+    statements: [
+      // Indexed expiry column on rate-limit buckets so maintenance sweeps
+      // prune expired windows in bounded batches instead of scanning the full
+      // table. Legacy pre-migration rows keep NULL until lazily pruned or
+      // backfilled during maintenance.
+      `ALTER TABLE rate_limit_buckets ADD COLUMN expires_at TEXT`,
+      `CREATE INDEX rate_limit_buckets_expires_at_idx ON rate_limit_buckets(expires_at)`,
+      // Hard storage-layer cap of 50 distinct Reaction emoji per Message.
+      // Additional Members reacting with an emoji already present on that
+      // Message remain allowed even when the Message is at 50 distinct emoji.
+      `CREATE TRIGGER message_reactions_distinct_emoji_limit
+      BEFORE INSERT ON message_reactions
+      WHEN NOT EXISTS (
+        SELECT 1
+          FROM message_reactions
+         WHERE message_id = NEW.message_id
+           AND emoji = NEW.emoji
+      )
+        AND (
+          SELECT COUNT(DISTINCT emoji)
+            FROM message_reactions
+           WHERE message_id = NEW.message_id
+        ) >= 50
+      BEGIN
+        SELECT RAISE(ABORT, 'a Message can have at most 50 distinct Reaction emoji');
+      END`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -26,6 +29,7 @@ import {
   resolveSetupUrl,
   resolveTrustProxyClientIp,
   type ConfigEnv,
+  type RateLimitPartitionKind,
   type RateLimitPolicyName,
 } from "../../src/worker/config";
 
@@ -221,32 +225,81 @@ describe("trusted client IP forwarding configuration", () => {
     expect(resolveClientIpKey(request, { TRUST_PROXY_CLIENT_IP: "false" })).toBe("direct");
   });
 
-  it("extracts and normalizes IPv4 and IPv6 addresses when trust is enabled", () => {
+  it("extracts and normalizes IPv4, IPv4-mapped IPv6, and IPv6 /64 prefixes when trust is enabled", () => {
     const env: ConfigEnv = { TRUST_PROXY_CLIENT_IP: "true" };
-    expect(
+    const ipKey = (headerValue: string): string =>
       resolveClientIpKey(
         new Request("https://chat.example.test/api/auth/login", {
-          headers: { [TRUSTED_CLIENT_IP_HEADER]: "  203.0.113.42  " },
+          headers: { [TRUSTED_CLIENT_IP_HEADER]: headerValue },
         }),
         env,
-      ),
-    ).toBe("203.0.113.42");
-    expect(
-      resolveClientIpKey(
-        new Request("https://chat.example.test/api/auth/login", {
-          headers: { [TRUSTED_CLIENT_IP_HEADER]: "[2001:DB8::1]" },
-        }),
-        env,
-      ),
-    ).toBe("2001:db8::1");
+      );
+
+    // IPv4 addresses stay canonical IPv4.
+    expect(ipKey("  203.0.113.42  ")).toBe("203.0.113.42");
+    expect(ipKey("0.0.0.0")).toBe("0.0.0.0");
+    expect(ipKey("255.255.255.255")).toBe("255.255.255.255");
+
+    // IPv4-mapped IPv6 (dotted-quad, hex, bracketed, uppercase, full) normalize to IPv4.
+    for (const mapped of [
+      "::ffff:203.0.113.42",
+      "[::FFFF:203.0.113.42]",
+      "0:0:0:0:0:ffff:203.0.113.42",
+      "::ffff:cb00:712a",
+      "0000:0000:0000:0000:0000:ffff:cb00:712a",
+      "::ffff:203.0.113.42%eth0",
+    ]) {
+      expect(ipKey(mapped), mapped).toBe("203.0.113.42");
+    }
+
+    // Native IPv6 (compressed, full, uppercase, bracketed, zone-qualified) canonicalizes to /64.
+    for (const samePrefix of [
+      "[2001:DB8::1]",
+      "2001:db8::2",
+      "2001:0db8:0000:0000:0000:0000:0000:0001",
+      "2001:db8:0:0:abcd:ef01:2345:6789",
+      "2001:db8:0:0:ffff:ffff:ffff:ffff%eth0",
+    ]) {
+      expect(ipKey(samePrefix), samePrefix).toBe("2001:0db8:0000:0000::/64");
+    }
+    expect(ipKey("2001:db8:0:1::1")).toBe("2001:0db8:0000:0001::/64");
+    expect(ipKey("fe80::1%eth0")).toBe("fe80:0000:0000:0000::/64");
+    expect(ipKey("[fe80::abcd:1234%en0]")).toBe("fe80:0000:0000:0000::/64");
+    expect(ipKey("::1")).toBe("0000:0000:0000:0000::/64");
+    expect(ipKey("::")).toBe("0000:0000:0000:0000::/64");
+    expect(ipKey("64:ff9b::203.0.113.42")).toBe("0064:ff9b:0000:0000::/64");
   });
 
-  it("falls back to direct when the header is missing, empty, multi-valued, or malformed", () => {
+  it("falls back to direct when the header is missing, empty, multi-valued, or unparseable", () => {
     const env: ConfigEnv = { TRUST_PROXY_CLIENT_IP: "true" };
     expect(resolveClientIpKey(new Request("https://chat.example.test/api/auth/login"), env)).toBe(
       "direct",
     );
-    for (const invalid of ["", "   ", "203.0.113.1, 203.0.113.2", "203.0.113.1 extra", "a".repeat(129)]) {
+    for (const invalid of [
+      "",
+      "   ",
+      "not-an-ip",
+      "203.0.113.1, 203.0.113.2",
+      "203.0.113.1 extra",
+      "999.0.0.1",
+      "203.0.113.01",
+      "203.0.113",
+      "203.0.113.1.2",
+      "[203.0.113.1]",
+      "[2001:db8::1",
+      "2001:db8::1]",
+      "2001:db8:::1",
+      "2001:db8::1::2",
+      "1:2:3:4:5:6:7:8:9",
+      "1:2:3:4:5:6:7",
+      "1:2:3:4:5:6:7:8::",
+      ":1",
+      "1:",
+      "2001:db8::gggg",
+      "2001:db8::1%",
+      "2001:db8::1%eth0%extra",
+      "a".repeat(129),
+    ]) {
       const request = new Request("https://chat.example.test/api/auth/login", {
         headers: { [TRUSTED_CLIENT_IP_HEADER]: invalid },
       });
@@ -262,6 +315,8 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
     windowEnvVar: keyof ConfigEnv;
     defaultMaxAttempts: number;
     defaultWindowSeconds: number;
+    partition: RateLimitPartitionKind;
+    resetOnSuccess: boolean;
   }> = [
     {
       policy: "setup",
@@ -269,6 +324,8 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       windowEnvVar: "SETUP_RATE_LIMIT_WINDOW_SECONDS",
       defaultMaxAttempts: 10,
       defaultWindowSeconds: 900,
+      partition: "ip",
+      resetOnSuccess: false,
     },
     {
       policy: "signIn",
@@ -276,6 +333,8 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       windowEnvVar: "SIGN_IN_RATE_LIMIT_WINDOW_SECONDS",
       defaultMaxAttempts: 10,
       defaultWindowSeconds: 900,
+      partition: "ip_and_email",
+      resetOnSuccess: true,
     },
     {
       policy: "signInIp",
@@ -283,6 +342,17 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       windowEnvVar: "SIGN_IN_IP_RATE_LIMIT_WINDOW_SECONDS",
       defaultMaxAttempts: 50,
       defaultWindowSeconds: 900,
+      partition: "ip",
+      resetOnSuccess: false,
+    },
+    {
+      policy: "signInEmailGlobal",
+      maxEnvVar: "SIGN_IN_EMAIL_GLOBAL_RATE_LIMIT_MAX",
+      windowEnvVar: "SIGN_IN_EMAIL_GLOBAL_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 100,
+      defaultWindowSeconds: 900,
+      partition: "email",
+      resetOnSuccess: false,
     },
     {
       policy: "passwordChange",
@@ -290,6 +360,8 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       windowEnvVar: "PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS",
       defaultMaxAttempts: 10,
       defaultWindowSeconds: 900,
+      partition: "user",
+      resetOnSuccess: true,
     },
     {
       policy: "inviteInspect",
@@ -297,6 +369,8 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       windowEnvVar: "INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS",
       defaultMaxAttempts: 10,
       defaultWindowSeconds: 900,
+      partition: "ip",
+      resetOnSuccess: false,
     },
     {
       policy: "inviteAccept",
@@ -304,6 +378,8 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       windowEnvVar: "INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS",
       defaultMaxAttempts: 10,
       defaultWindowSeconds: 900,
+      partition: "ip",
+      resetOnSuccess: false,
     },
     {
       policy: "adminInvite",
@@ -311,6 +387,8 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       windowEnvVar: "ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS",
       defaultMaxAttempts: 10,
       defaultWindowSeconds: 900,
+      partition: "user",
+      resetOnSuccess: false,
     },
     {
       policy: "passwordResetInspect",
@@ -318,6 +396,8 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       windowEnvVar: "PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS",
       defaultMaxAttempts: 10,
       defaultWindowSeconds: 900,
+      partition: "ip",
+      resetOnSuccess: false,
     },
     {
       policy: "passwordResetAccept",
@@ -325,6 +405,8 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       windowEnvVar: "PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS",
       defaultMaxAttempts: 10,
       defaultWindowSeconds: 900,
+      partition: "ip",
+      resetOnSuccess: false,
     },
     {
       policy: "adminMember",
@@ -332,6 +414,8 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       windowEnvVar: "ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS",
       defaultMaxAttempts: 10,
       defaultWindowSeconds: 900,
+      partition: "user",
+      resetOnSuccess: false,
     },
     {
       policy: "adminWorkspace",
@@ -339,6 +423,8 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       windowEnvVar: "ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS",
       defaultMaxAttempts: 10,
       defaultWindowSeconds: 900,
+      partition: "user",
+      resetOnSuccess: false,
     },
     {
       policy: "channelCreate",
@@ -346,6 +432,8 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       windowEnvVar: "CHANNEL_CREATE_RATE_LIMIT_WINDOW_SECONDS",
       defaultMaxAttempts: 10,
       defaultWindowSeconds: 900,
+      partition: "user",
+      resetOnSuccess: false,
     },
     {
       policy: "attachmentUpload",
@@ -353,6 +441,8 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       windowEnvVar: "ATTACHMENT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS",
       defaultMaxAttempts: 60,
       defaultWindowSeconds: 900,
+      partition: "user",
+      resetOnSuccess: false,
     },
     {
       policy: "avatarUpload",
@@ -360,10 +450,66 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       windowEnvVar: "AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS",
       defaultMaxAttempts: 60,
       defaultWindowSeconds: 900,
+      partition: "user",
+      resetOnSuccess: false,
+    },
+    {
+      policy: "messageSend",
+      maxEnvVar: "MESSAGE_SEND_RATE_LIMIT_MAX",
+      windowEnvVar: "MESSAGE_SEND_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 120,
+      defaultWindowSeconds: 60,
+      partition: "user",
+      resetOnSuccess: false,
+    },
+    {
+      policy: "messageEdit",
+      maxEnvVar: "MESSAGE_EDIT_RATE_LIMIT_MAX",
+      windowEnvVar: "MESSAGE_EDIT_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 60,
+      defaultWindowSeconds: 60,
+      partition: "user",
+      resetOnSuccess: false,
+    },
+    {
+      policy: "reactionToggle",
+      maxEnvVar: "REACTION_TOGGLE_RATE_LIMIT_MAX",
+      windowEnvVar: "REACTION_TOGGLE_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 120,
+      defaultWindowSeconds: 60,
+      partition: "user",
+      resetOnSuccess: false,
+    },
+    {
+      policy: "profileUpdate",
+      maxEnvVar: "PROFILE_UPDATE_RATE_LIMIT_MAX",
+      windowEnvVar: "PROFILE_UPDATE_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 20,
+      defaultWindowSeconds: 900,
+      partition: "user",
+      resetOnSuccess: false,
+    },
+    {
+      policy: "realtimeUpgrade",
+      maxEnvVar: "REALTIME_UPGRADE_RATE_LIMIT_MAX",
+      windowEnvVar: "REALTIME_UPGRADE_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 60,
+      defaultWindowSeconds: 60,
+      partition: "user",
+      resetOnSuccess: false,
+    },
+    {
+      policy: "realtimeUpgradeIp",
+      maxEnvVar: "REALTIME_UPGRADE_IP_RATE_LIMIT_MAX",
+      windowEnvVar: "REALTIME_UPGRADE_IP_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 60,
+      defaultWindowSeconds: 60,
+      partition: "ip",
+      resetOnSuccess: false,
     },
   ];
 
-  it("preserves every documented environment variable name and deployment default", () => {
+  it("preserves every documented environment variable name, partition, resetOnSuccess flag, and deployment default", () => {
     expect(Object.keys(RATE_LIMIT_POLICIES).sort()).toEqual(
       EXPECTED_POLICIES.map((entry) => entry.policy).sort(),
     );
@@ -374,11 +520,28 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
         windowEnvVar: entry.windowEnvVar,
         defaultMaxAttempts: entry.defaultMaxAttempts,
         defaultWindowSeconds: entry.defaultWindowSeconds,
+        partition: entry.partition,
+        resetOnSuccess: entry.resetOnSuccess,
       });
       expect(resolveRateLimit({}, entry.policy), entry.policy).toEqual({
         maxAttempts: entry.defaultMaxAttempts,
         windowSeconds: entry.defaultWindowSeconds,
       });
+    }
+  });
+
+  it("documents every abuse-control policy env var and default in env/production.env.example", () => {
+    const template = readFileSync(
+      path.resolve(import.meta.dirname, "../../env/production.env.example"),
+      "utf8",
+    );
+    for (const entry of EXPECTED_POLICIES) {
+      expect(template, entry.maxEnvVar).toContain(
+        `# ${entry.maxEnvVar}=${entry.defaultMaxAttempts}`,
+      );
+      expect(template, entry.windowEnvVar).toContain(
+        `# ${entry.windowEnvVar}=${entry.defaultWindowSeconds}`,
+      );
     }
   });
 
