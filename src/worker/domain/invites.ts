@@ -8,11 +8,11 @@
  */
 import type { InviteStatus, InviteSummary } from "../../shared/api";
 import {
-  computeInviteExpiry,
-  deriveInviteStatus,
-  isInvitePending,
-  type InviteTiming,
-} from "../auth/invite";
+  computeOneTimeTokenExpiry,
+  deriveOneTimeTokenStatus,
+  isOneTimeTokenPending,
+  type OneTimeTokenTiming,
+} from "../auth/one-time-token";
 import { computeSessionExpiry } from "../auth/session";
 import { isActiveAdmin, readUserIdentity, type SessionIdentity } from "./auth";
 import { ensureConversationReadPosition } from "./read-state";
@@ -60,7 +60,7 @@ function timingFromRow(row: {
   expires_at: string;
   used_at: string | null;
   revoked_at: string | null;
-}): InviteTiming {
+}): OneTimeTokenTiming {
   return { expiresAt: row.expires_at, usedAt: row.used_at, revokedAt: row.revoked_at };
 }
 
@@ -68,7 +68,7 @@ function toInviteSummary(row: InviteSummaryRow, nowMs: number): InviteSummary {
   return {
     id: row.id,
     email: row.email,
-    status: deriveInviteStatus(timingFromRow(row), nowMs),
+    status: deriveOneTimeTokenStatus(timingFromRow(row), nowMs),
     createdBy: {
       id: row.created_by,
       handle: row.creator_handle,
@@ -168,7 +168,7 @@ export function createInvite(
   }
 
   const now = new Date(nowMs).toISOString();
-  const expiresAt = computeInviteExpiry(nowMs);
+  const expiresAt = computeOneTimeTokenExpiry(nowMs);
   sql.exec(
     `INSERT INTO invites (id, email, token_hash, created_by, created_at, expires_at, used_at, used_by, revoked_at, revoked_by)
      VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL)`,
@@ -267,7 +267,7 @@ export function revokeInvite(
   if (row === undefined) {
     return { status: "not_found" };
   }
-  const inviteStatus = deriveInviteStatus(timingFromRow(row), nowMs);
+  const inviteStatus = deriveOneTimeTokenStatus(timingFromRow(row), nowMs);
   if (inviteStatus !== "pending") {
     return { status: "not_pending", inviteStatus };
   }
@@ -348,7 +348,7 @@ export function inspectInvite(
   }
 
   const invite = readInviteByTokenHash(sql, input.tokenHash);
-  if (invite === undefined || !isInvitePending(timingFromRow(invite), nowMs)) {
+  if (invite === undefined || !isOneTimeTokenPending(timingFromRow(invite), nowMs)) {
     return { status: "unavailable" };
   }
   const workspace = sql
@@ -411,7 +411,7 @@ export function beginInviteAccept(
   }
 
   const invite = readInviteByTokenHash(sql, input.tokenHash);
-  if (invite === undefined || !isInvitePending(timingFromRow(invite), nowMs)) {
+  if (invite === undefined || !isOneTimeTokenPending(timingFromRow(invite), nowMs)) {
     return { status: "unavailable" };
   }
   if (userEmailExists(sql, invite.email)) {
@@ -462,7 +462,7 @@ export function completeInviteAccept(
   nowMs: number = Date.now(),
 ): CompleteInviteAcceptResult {
   const invite = readInviteByTokenHash(sql, input.tokenHash);
-  if (invite === undefined || !isInvitePending(timingFromRow(invite), nowMs)) {
+  if (invite === undefined || !isOneTimeTokenPending(timingFromRow(invite), nowMs)) {
     return { status: "unavailable" };
   }
   if (userEmailExists(sql, invite.email)) {

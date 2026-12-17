@@ -9,8 +9,9 @@ export type { Avatar };
 export type Role = "admin" | "member";
 export type MembershipStatus = "active" | "deactivated";
 export type ChannelVisibility = "public" | "private";
-export type InviteStatus = "pending" | "used" | "revoked" | "expired";
-export type PasswordResetStatus = "pending" | "used" | "revoked" | "expired";
+export type OneTimeTokenStatus = "pending" | "used" | "revoked" | "expired";
+export type InviteStatus = OneTimeTokenStatus;
+export type PasswordResetStatus = OneTimeTokenStatus;
 
 export interface PublicUser {
   id: string;
@@ -505,7 +506,7 @@ export interface PasswordChangeResponse {
   passwordChanged: true;
 }
 
-/** Admin-visible actor reference attached to invite metadata. */
+/** Admin-visible actor reference attached to Invite and password-reset metadata. */
 export interface InviteActor {
   id: string;
   handle: string;
@@ -597,6 +598,7 @@ export interface PasswordResetSummary {
   id: string;
   userId: string;
   status: PasswordResetStatus;
+  createdBy: InviteActor;
   createdAt: string;
   expiresAt: string;
   usedAt: string | null;

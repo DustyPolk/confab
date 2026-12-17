@@ -1,4 +1,4 @@
-import { parseInviteTokenFromFragment } from "../../src/shared/invite-link";
+import { parseOneTimeTokenFromFragment } from "../../src/shared/one-time-token-link";
 import type { RunningApp } from "./app";
 import type { HttpClient, HttpResponse } from "./http";
 import {
@@ -21,7 +21,7 @@ export interface CreateInviteResult {
  */
 export function extractInviteToken(inviteUrl: string): string {
   const parsed = new URL(inviteUrl);
-  const token = parseInviteTokenFromFragment(parsed.hash);
+  const token = parseOneTimeTokenFromFragment(parsed.hash);
   if (token === null) {
     throw new Error(`Invite URL does not carry a token in its fragment: ${inviteUrl}`);
   }

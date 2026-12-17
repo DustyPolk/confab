@@ -138,6 +138,7 @@ test("Admin uses the MemberPicker to generate a reset link and a signed-in Membe
     await expect(page.getByText("Copied to clipboard.")).toBeVisible();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(resetLink);
     await expect(aliceRow.getByText("Pending", { exact: true })).toBeVisible();
+    await expect(aliceRow).toContainText("issued by Members Admin (@members-admin)");
     await expect(aliceRow).toContainText("expires");
     const token = resetLink.slice(resetLink.indexOf("#") + 1);
     expect(token).toMatch(/^rst_[A-Za-z0-9_-]{43}$/);
@@ -226,6 +227,7 @@ test("Admin uses the MemberPicker to generate a reset link and a signed-in Membe
     await expect(page.getByRole("heading", { level: 2, name: "Members" })).toBeVisible();
     const aliceRowAfter = page.getByRole("listitem").filter({ hasText: aliceEmail });
     await expect(aliceRowAfter.getByText("Used", { exact: true })).toBeVisible();
+    await expect(aliceRowAfter).toContainText("issued by Members Admin (@members-admin)");
     await expect(aliceRowAfter).toContainText("used");
     await expect(page.getByRole("textbox", { name: "Password reset link" })).toHaveCount(0);
     await expect(page.locator("body")).not.toContainText(resetLink);
@@ -365,6 +367,25 @@ test("Admin deactivates and reactivates a Member, promotes and demotes with imme
       await bobNav.getByRole("link", { name: "Members" }).click();
       await expect(bobPage).toHaveURL(`${app.baseUrl}/admin/members`);
       await expect(bobPage.getByRole("heading", { level: 2, name: "Members" })).toBeVisible();
+
+      // Peer Admin Bob generates a reset link for Alice; the original Admin
+      // reloads and immediately sees Bob as the issuer on Alice's active reset.
+      const bobPicker = bobPage.getByRole("combobox", { name: "Find a Member" });
+      await bobPicker.fill("Alice Roles Browser");
+      await bobPage.getByRole("option", { name: /Alice Roles Browser/ }).click();
+      await bobPage.getByRole("button", { name: "Generate reset link" }).click();
+      await expect(
+        bobPage.getByRole("heading", { level: 3, name: "Password reset link created" }),
+      ).toBeVisible();
+      await page.reload();
+      await expect(page.getByRole("heading", { level: 2, name: "Members" })).toBeVisible();
+      const aliceRowReloaded = page
+        .getByRole("listitem")
+        .filter({ hasText: "alice-roles-browser@example.test" });
+      await expect(aliceRowReloaded.getByText("Pending", { exact: true })).toBeVisible();
+      await expect(aliceRowReloaded).toContainText(
+        "issued by Bob Roles Browser (@bob-roles-browser)",
+      );
 
       // The original Admin demotes themselves while Bob is another active
       // Admin: the change takes effect immediately and the demoted Admin is
@@ -576,6 +597,19 @@ test("shows one generic unavailable state for forged, revoked, used, and missing
       await assertUnavailable(revokedReset.resetUrl);
       await assertUnavailable(usedReset.resetUrl);
       await assertUnavailable(`${app.baseUrl}/reset`);
+
+      // Fragment-only hashchange while already on /reset captures the new
+      // token, scrubs the address bar, and re-inspects cleanly.
+      const freshReset = await createPasswordReset(setup.client, aliceId);
+      await resetPage.evaluate((token) => {
+        window.location.hash = `#${token}`;
+      }, freshReset.token);
+      await expect(
+        resetPage.getByRole("heading", { level: 1, name: "Reset your password" }),
+      ).toBeVisible();
+      await expect(resetPage.getByTestId("reset-bound-email")).toHaveText(aliceEmail);
+      expect(await resetPage.evaluate(() => window.location.hash)).toBe("");
+      await expect(resetPage.locator("body")).not.toContainText(freshReset.token);
 
       // No raw reset token or reset URL survives in the address or page.
       await expect(resetPage.locator("body")).not.toContainText(revokedReset.token);

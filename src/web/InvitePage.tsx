@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 
 import type { AuthSessionResponse } from "../shared/api";
-import { parseInviteTokenFromFragment } from "../shared/invite-link";
 import {
   validateInviteAcceptInput,
   type InviteAcceptFieldErrors,
 } from "../shared/validation";
 import { acceptInvite, ApiRequestError, inspectInvite } from "./api";
 import { SIGN_IN_PATH } from "./router";
+import { useFragmentTokenInspection } from "./use-fragment-token-inspection";
 
 interface InvitePageProps {
   onAuthenticated: (session: AuthSessionResponse) => void;
@@ -16,12 +16,6 @@ interface InvitePageProps {
 type FormField = "handle" | "displayName" | "password";
 type FormValues = Record<FormField, string>;
 type FormFieldErrors = Partial<Record<FormField, string>>;
-
-type InvitePhase =
-  | { phase: "checking" }
-  | { phase: "unavailable" }
-  | { phase: "error"; message: string }
-  | { phase: "ready"; email: string; workspaceName: string; expiresAt: string };
 
 const EMPTY_VALUES: FormValues = { handle: "", displayName: "", password: "" };
 
@@ -69,27 +63,6 @@ function fieldErrorId(name: FormField): string {
   return `invite-${name}-error`;
 }
 
-/** Reads the raw invite token from the URL fragment on first render. */
-function readTokenFromLocation(): string | null {
-  return parseInviteTokenFromFragment(window.location.hash);
-}
-
-/**
- * Removes the raw token from the address bar once it has been captured in
- * memory, so it does not linger in history or get copied by accident. The
- * token is never placed in a query string or path, and is sent to the API only
- * in POST bodies.
- */
-function clearFragmentFromAddress(): void {
-  if (window.location.hash !== "") {
-    window.history.replaceState(
-      window.history.state,
-      "",
-      window.location.pathname + window.location.search,
-    );
-  }
-}
-
 /**
  * Public invite-acceptance screen. Reads the raw token from the URL fragment,
  * clears it from the address, inspects the invite, and shows the bound email
@@ -97,83 +70,16 @@ function clearFragmentFromAddress(): void {
  * and password. On success the new Member lands in the authenticated shell.
  */
 export function InvitePage({ onAuthenticated }: InvitePageProps): React.JSX.Element {
-  const [token, setToken] = useState<string | null>(() => readTokenFromLocation());
-  const [phase, setPhase] = useState<InvitePhase>(() =>
-    token === null ? { phase: "unavailable" } : { phase: "checking" },
-  );
-  const [inspectAttempt, setInspectAttempt] = useState(0);
+  const { token, phase, retry, markUnavailable } = useFragmentTokenInspection({
+    inspect: inspectInvite,
+    unavailableCode: "invite_unavailable",
+    fallbackErrorMessage: "Could not check this invite. Please try again.",
+  });
   const [values, setValues] = useState<FormValues>(EMPTY_VALUES);
   const [fieldErrors, setFieldErrors] = useState<FormFieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
-
-  // A fragment-only navigation (for example pasting a second invite link while
-  // already on /invite) does not remount the page. Capture the new token from
-  // the hashchange, clear it from the address, and re-inspect.
-  useEffect(() => {
-    const onHashChange = (): void => {
-      const nextToken = readTokenFromLocation();
-      clearFragmentFromAddress();
-      if (nextToken !== null) {
-        setPhase({ phase: "checking" });
-      }
-      setToken(nextToken);
-      setInspectAttempt((attempt) => attempt + 1);
-    };
-    window.addEventListener("hashchange", onHashChange);
-    return () => {
-      window.removeEventListener("hashchange", onHashChange);
-    };
-  }, []);
-
-  useEffect(() => {
-    clearFragmentFromAddress();
-    if (token === null) {
-      setPhase({ phase: "unavailable" });
-      return;
-    }
-    const controller = new AbortController();
-    setPhase({ phase: "checking" });
-
-    async function inspect(): Promise<void> {
-      try {
-        const result = await inspectInvite(token ?? "", controller.signal);
-        if (controller.signal.aborted) {
-          return;
-        }
-        setPhase({
-          phase: "ready",
-          email: result.email,
-          workspaceName: result.workspaceName,
-          expiresAt: result.expiresAt,
-        });
-      } catch (error) {
-        if (controller.signal.aborted) {
-          return;
-        }
-        if (
-          error instanceof ApiRequestError &&
-          (error.code === "invite_unavailable" || error.status === 404)
-        ) {
-          setPhase({ phase: "unavailable" });
-          return;
-        }
-        setPhase({
-          phase: "error",
-          message:
-            error instanceof Error
-              ? error.message
-              : "Could not check this invite. Please try again.",
-        });
-      }
-    }
-
-    void inspect();
-    return () => {
-      controller.abort();
-    };
-  }, [token, inspectAttempt]);
 
   useEffect(() => {
     if (phase.phase === "ready") {
@@ -240,7 +146,7 @@ export function InvitePage({ onAuthenticated }: InvitePageProps): React.JSX.Elem
     } catch (error) {
       if (error instanceof ApiRequestError) {
         if (error.code === "invite_unavailable" || error.status === 404) {
-          setPhase({ phase: "unavailable" });
+          markUnavailable();
           return;
         }
         if (error.fields !== undefined && Object.keys(error.fields).length > 0) {
@@ -335,11 +241,7 @@ export function InvitePage({ onAuthenticated }: InvitePageProps): React.JSX.Elem
               {phase.message}
             </div>
             <div className="form-actions">
-              <button
-                className="button button--primary"
-                type="button"
-                onClick={() => setInspectAttempt((attempt) => attempt + 1)}
-              >
+              <button className="button button--primary" type="button" onClick={retry}>
                 Try again
               </button>
               <a className="button button--ghost" href={SIGN_IN_PATH}>
