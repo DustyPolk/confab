@@ -274,6 +274,7 @@ export function createConversationSyncEngine(
   let timelineOlderError: string | null = null;
   let timelineSending = false;
   let timelineKnownReadSequence: number | null = null;
+  let conversationReadRealtimeSeq = 0;
   let viewerThreadStates: RootThreadViewerStates = {};
   const pendingRootThreads = new Map<string, ThreadSummary>();
   let timelineReloadSeq = 0;
@@ -957,9 +958,15 @@ export function createConversationSyncEngine(
     if (conversationId === null) {
       return null;
     }
+    const realtimeSeqBefore = conversationReadRealtimeSeq;
     try {
       const result = await transport.markConversationRead(conversationId, { sequence });
-      callbacks.onConversationReadState?.(result.readState);
+      // Do not overwrite a newer realtime `read-state.updated` frame (for
+      // example a concurrent Thread read that already cleared Reply Mentions)
+      // with a stale HTTP response from an earlier Conversation read.
+      if (conversationReadRealtimeSeq === realtimeSeqBefore) {
+        callbacks.onConversationReadState?.(result.readState);
+      }
       return result.readState.readSequence;
     } catch (caught) {
       void handleStreamRequestError(caught, { fallbackMessage: "" });
@@ -1051,6 +1058,7 @@ export function createConversationSyncEngine(
   function handleReadStateEvent(payload: ReadStateUpdatedPayload): void {
     let changed = false;
     if (payload.conversationReadState !== null) {
+      conversationReadRealtimeSeq += 1;
       const next = Math.max(
         timelineKnownReadSequence ?? 0,
         payload.conversationReadState.readSequence,

@@ -944,4 +944,84 @@ describe("createConversationSyncEngine", () => {
 
     engine.dispose();
   });
+
+  it("does not overwrite a newer realtime Conversation read state with a stale markConversationRead HTTP response", async () => {
+    const readDeferred = createDeferred<{
+      readState: {
+        conversationId: string;
+        readSequence: number;
+        latestSequence: number;
+        unreadCount: number;
+        unreadMentionCount: number;
+      };
+    }>();
+    const appliedStates: Array<{ unreadCount: number; unreadMentionCount: number }> = [];
+
+    const transport = createInMemoryWebTransport({
+      async fetchMessages() {
+        return {
+          messages: [makeMessage({ id: "msg_root", sequence: 1 })],
+          nextCursor: null,
+          latestSequence: 2,
+        };
+      },
+      markConversationRead() {
+        return readDeferred.promise;
+      },
+    });
+
+    const engine = createConversationSyncEngine({
+      target: { kind: "conversation", conversationId: "cnv_general" },
+      currentUser: ADA,
+      transport,
+      callbacks: {
+        onConversationReadState(state) {
+          appliedStates.push({
+            unreadCount: state.unreadCount,
+            unreadMentionCount: state.unreadMentionCount,
+          });
+        },
+      },
+    });
+    await flushMicrotasks();
+
+    const markPromise = engine.markConversationRead(1);
+    // While the Conversation read HTTP response is still settling, a concurrent
+    // Thread read broadcasts the newer Conversation read state (unreadMentionCount: 0).
+    transport.realtime.emit({
+      type: "read-state.updated",
+      payload: {
+        conversationId: "cnv_general",
+        conversationReadState: {
+          conversationId: "cnv_general",
+          readSequence: 1,
+          latestSequence: 2,
+          unreadCount: 0,
+          unreadMentionCount: 0,
+        },
+        threadReadState: makeThreadReadState({
+          rootMessageId: "msg_root",
+          readSequence: 2,
+          latestSequence: 2,
+          unreadReplyCount: 0,
+          unreadMentionCount: 0,
+        }),
+      },
+    });
+
+    // Now the earlier HTTP response settles with stale unreadMentionCount: 1.
+    readDeferred.resolve({
+      readState: {
+        conversationId: "cnv_general",
+        readSequence: 1,
+        latestSequence: 2,
+        unreadCount: 0,
+        unreadMentionCount: 1,
+      },
+    });
+    expect(await markPromise).toBe(1);
+    expect(appliedStates).toEqual([]);
+
+    engine.dispose();
+  });
 });
