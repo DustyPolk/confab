@@ -137,7 +137,9 @@ application is one Worker, one Durable Object, and static assets served by worke
 > after ticket 19 close the rotated-out session's socket on invite acceptance, report the R2 `files`
 > binding in `/api/health`, allow any valid Unicode emoji through the Reactions picker, and reconcile
 > the session-cookie, storage-containment, and test-seam documentation with the implemented and
-> tested behavior.
+> tested behavior. A post-release dev-stack fix anchors Vite's `/api` and `/ws` proxy keys so Vite
+> modules such as `src/web/api.ts` (`/api.ts`) are not forwarded to workerd; the dev-stack check now
+> guards this path.
 
 ## Pinned toolchain
 

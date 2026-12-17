@@ -3,11 +3,14 @@
 **Release:** Team Chat V1 (tickets 01–19) plus post-release review follow-up fixes
 **Release date:** 2026-12-16
 **Branch:** `integration/team-chat-v1` (final V1 integration branch; `review/v1-fixes` merged at
-`4a45fa1`)
+`4a45fa1`; post-release dev-stack fix at `0939977`)
 **Release tree:** `4a45fa1` (final `integration/team-chat-v1` tip `3b5a960` plus review follow-up
 code `11adb47` and docs `5c442d4`; its tree is identical to the `review/v1-fixes` tip `5c442d4`).
-The full release pass was re-run on `4a45fa1`, and the only change after it is documentation
-(README, deployment, and this file).
+The full release pass was re-run on `4a45fa1`. A post-release dev-stack fix (`0939977`, item 7
+below) changed only `vite.config.ts` dev proxy matching, `scripts/check-dev-stack.mjs`, and the
+README dev-check wording; production build/runtime code and all release-pass suites are unchanged
+and were re-verified with typecheck, production build, Vitest (769 tests), `pnpm dev:check`, and a
+Chromium load of the setup page. The final integration tip is a docs-only commit after `0939977`.
 
 Team Chat V1 is the first complete release of the self-hosted, single-Workspace, Slack-style team
 chat. It runs as one pinned `workerd` process serving the React/Vite SPA, the HTTP API, and the
@@ -284,10 +287,12 @@ sync fix, the release journey, and verification coverage.
 ## Review follow-up fixes (post-V1 code review)
 
 A final two-axis code review (Standards and Spec) of the V1 integration branch accepted a bounded
-follow-up pass. All six items are included in the final `integration/team-chat-v1` release (code,
-tests, and script assertions in `11adb47`; documentation in `5c442d4` and the final docs-only
-pointer commit; merged at `4a45fa1`) and covered by the verification above; broader refactors and
-renames were explicitly accepted or deferred and are listed at the end of this section.
+follow-up pass. All six review items are included in the final `integration/team-chat-v1` release
+(code, tests, and script assertions in `11adb47`; documentation in `5c442d4` and the final
+docs-only pointer commit; merged at `4a45fa1`) and covered by the verification above; broader
+refactors and renames were explicitly accepted or deferred and are listed at the end of this
+section. Item 7 records a dev-stack defect found while manually exercising the documented
+Docker/Vite setup after release.
 
 1. **Invite acceptance closes the rotated-out session's WebSocket (revocation gap).**
    `completeInviteAccept` in `src/worker/domain/invites.ts` revoked a presented session but did not
@@ -353,6 +358,18 @@ renames were explicitly accepted or deferred and are listed at the end of this s
    limitations below. `scripts/test-backup-restore.mjs` now derives the retention summary's pruned
    count from `EXPECTED_PRUNED` (6, previously hard-coded as "5 pruned") and retained count from the
    expected kept lists.
+7. **Dev-stack Vite proxy collision (post-release manual-run finding).** `vite.config.ts` used
+   prefix proxy keys `/api` and `/ws`. In the Vite dev server (not the production bundle), a
+   source import of `src/web/api.ts` resolves to the URL `/api.ts`, which the `/api` prefix proxy
+   forwarded to workerd as an API request; workerd returned JSON `404` for `/api.ts` and the
+   browser rendered a blank setup page, even though the built app, integration tests, and
+   production smoke were unaffected. The proxy keys are now anchored regexes
+   (`^/api(?:/|$)` and `^/ws(?:/|$)`) so only `/api`, `/api/*`, `/ws`, and `/ws/*` are proxied,
+   while Vite serves its own modules. `scripts/check-dev-stack.mjs` now also asserts that
+   `/api.ts` and `/App.tsx` are served by Vite as JavaScript rather than proxied, and the README
+   dev-check description was updated. Verified with `pnpm typecheck`, `pnpm build`, `pnpm test`
+   (60 files / 769 tests), `pnpm dev:check` (all five dev checks), and a Chromium navigation to
+   `http://localhost:5173/setup` showing the first-run setup form with no console errors.
 
 ### Accepted as-is / deferred follow-ups
 
