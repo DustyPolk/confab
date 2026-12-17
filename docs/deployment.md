@@ -1985,7 +1985,6 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
   **11**. DMs have no group, self, hide, leave, or close behavior. The Member picker, Channels, DM
   Conversation access helper, and Message/Attachment/read-state schema/DTO are in place for these
   tickets.
-- Ticket 19: full cross-feature Playwright smoke and release verification.
 - Ticket 19: full cross-feature Playwright smoke and release verification. Ticket 18's operational
   backup/restore drill (`pnpm test:backup-restore`) and the release verification checklist under
   [Upgrade procedure](#upgrade-procedure) are available for the release pass.
