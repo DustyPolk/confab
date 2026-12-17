@@ -14,12 +14,14 @@ import {
   editMessage,
   fetchThread,
   joinViaInvite,
+  minimalPngBytes,
   patchMessage,
   pollUntil,
   postMessage,
   postReply,
   realtimeEvents,
   realtimeEventsOfType,
+  removeAvatar,
   requestDeleteMessage,
   sendDirectMessage,
   sendMessage,
@@ -27,6 +29,7 @@ import {
   startApp,
   uniqueClientMessageId,
   uniquePassword,
+  uploadAvatar,
   waitForRealtimeEvent,
   waitForSessionRevoked,
   WebSocketUpgradeError,
@@ -2443,16 +2446,6 @@ describe("per-User WebSocket connection quota", () => {
   });
 });
 
-/** Valid 1x1 PNG for live Avatar broadcast tests. */
-const TEST_AVATAR_PNG = new Uint8Array([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
-  0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-  0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
-  0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
-  0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
-  0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
-]);
-
 describe("realtime user.updated broadcasts", () => {
   it("broadcasts email-free user.updated events for Display name, Avatar upload, and Avatar removal to active tabs and teammates, never to deactivated Users or revoked sessions", async () => {
     await withApp(async (app) => {
@@ -2473,8 +2466,8 @@ describe("realtime user.updated broadcasts", () => {
         displayName: "Dave SignedOut",
       });
 
-      const bobUserId = bob.response.json<SessionBody>().user.id;
-      const carolUserId = carol.response.json<SessionBody>().user.id;
+      const bobUserId = bob.response.json<AuthSessionResponse>().user.id;
+      const carolUserId = carol.response.json<AuthSessionResponse>().user.id;
 
       const adminSocket = await connectRealtime(app, admin.client);
       const bobTab1 = await connectRealtime(app, bob.client);
@@ -2501,7 +2494,7 @@ describe("realtime user.updated broadcasts", () => {
           json: { displayName: "Bob Renamed" },
         });
         expect(renameResponse.status).toBe(200);
-        const renamedSession = renameResponse.json<SessionBody>();
+        const renamedSession = renameResponse.json<AuthSessionResponse>();
 
         for (const socket of [adminSocket, bobTab1, bobTab2]) {
           const event = await waitForRealtimeEvent(
@@ -2534,13 +2527,11 @@ describe("realtime user.updated broadcasts", () => {
         }
 
         // 2. Bob uploads an Avatar -> all active sockets receive user.updated with the new imageUrl.
-        const uploadResponse = await bob.client.put("/api/auth/me/avatar", {
-          body: TEST_AVATAR_PNG,
-          headers: { "content-type": "image/png" },
+        const uploaded = await uploadAvatar(bob.client, {
+          bytes: minimalPngBytes(),
+          contentType: "image/png",
         });
-        expect(uploadResponse.status).toBe(200);
-        const uploadedSession = uploadResponse.json<SessionBody>();
-        const uploadedUrl = uploadedSession.user.avatar.imageUrl;
+        const uploadedUrl = uploaded.imageUrl;
         expect(uploadedUrl).toMatch(/^\/api\/avatars\/avt_/);
 
         for (const socket of [adminSocket, bobTab1, bobTab2]) {
@@ -2552,14 +2543,12 @@ describe("realtime user.updated broadcasts", () => {
               candidate.payload.user.avatar.imageUrl === uploadedUrl,
           );
           expect(isAvatar(event.payload.user.avatar)).toBe(true);
-          expect(event.payload.user.avatar).toEqual(uploadedSession.user.avatar);
+          expect(event.payload.user.avatar).toEqual(uploaded.avatar);
         }
 
         // 3. Bob removes his Avatar -> all active sockets receive user.updated with imageUrl: null.
-        const removeResponse = await bob.client.delete("/api/auth/me/avatar");
-        expect(removeResponse.status).toBe(200);
-        const removedSession = removeResponse.json<SessionBody>();
-        expect(removedSession.user.avatar.imageUrl).toBeNull();
+        const removed = await removeAvatar(bob.client);
+        expect(removed.avatar.imageUrl).toBeNull();
 
         for (const socket of [adminSocket, bobTab1, bobTab2]) {
           await waitForRealtimeEvent(
@@ -2573,8 +2562,7 @@ describe("realtime user.updated broadcasts", () => {
         }
 
         // 4. An idempotent no-op Avatar removal emits no extra user.updated event.
-        const noopRemove = await bob.client.delete("/api/auth/me/avatar");
-        expect(noopRemove.status).toBe(200);
+        await removeAvatar(bob.client);
         // Send a sentinel message so we know the DO has flushed any pending frames.
         const sentinel = await sendMessage(bob.client, admin.session.generalChannel.id, {
           body: "Sentinel after noop avatar delete",
