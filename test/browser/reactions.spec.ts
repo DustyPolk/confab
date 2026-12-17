@@ -417,6 +417,149 @@ test("supports Reactions on DM Messages and Replies in the Thread panel with liv
   });
 });
 
+test("supports any Unicode emoji through the picker's free-entry field with inline validation and mobile layout", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await withApp(async (app) => {
+    const adminEmail = "reactions-any-emoji-admin@example.test";
+    const adminPassword = uniquePassword("reactions-any-emoji-admin");
+    const admin = await setupAdmin(app, adminEmail, adminPassword);
+    const bob = await seedMember(app, admin.client, "bob-reactions-any-emoji");
+    const room = await createChannel(admin.client, {
+      slug: "browser-reactions-any-emoji",
+      visibility: "public",
+    });
+    expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+    const root = await sendMessage(admin.client, room.channel.id, {
+      body: "Reaction root for arbitrary Unicode emoji",
+    });
+
+    const adminContext = await browser.newContext();
+    const adminPage = await adminContext.newPage();
+    const bobContext = await browser.newContext();
+    const bobPage = await bobContext.newPage();
+    const adminMonitor = monitorPage(adminPage, app, [401]);
+    const bobMonitor = monitorPage(bobPage, app, [401]);
+    await signInThroughUi(adminPage, app, adminEmail, adminPassword);
+    await signInThroughUi(bobPage, app, bob.email, bob.password);
+    await waitForRealtimeConnected(adminPage);
+    await waitForRealtimeConnected(bobPage);
+    await openChannel(adminPage, "browser-reactions-any-emoji");
+    await openChannel(bobPage, "browser-reactions-any-emoji");
+
+    const adminItem = itemById(adminPage, "browser-reactions-any-emoji", root.message.id);
+    const bobItem = itemById(bobPage, "browser-reactions-any-emoji", root.message.id);
+    // Neither emoji is in the bundled REACTION_PICKER_EMOJIS grid.
+    const unicorn = "🦄";
+    const ringedPlanet = "🪐";
+
+    // The picker keeps its grid and adds a labelled free-entry field beside it.
+    await addReactionButton(adminItem).click();
+    const picker = pickerFor(adminItem);
+    await expect(picker).toBeVisible();
+    await expect(picker.getByRole("button", { name: "React with 😀", exact: true })).toBeFocused();
+    const input = picker.getByLabel("Enter any emoji");
+    await expect(input).toBeVisible();
+    const addButton = picker.getByRole("button", { name: "Add", exact: true });
+    await expect(addButton).toBeVisible();
+
+    // Invalid free entry shows a clear inline error, adds no Reaction, and
+    // clears as soon as the input changes.
+    await input.fill("not an emoji");
+    await addButton.click();
+    await expect(picker.getByRole("alert")).toHaveText("Reaction must be a single Unicode emoji.");
+    await expect(input).toHaveAttribute("aria-invalid", "true");
+    await expect(picker).toBeVisible();
+    await expect(adminItem.getByTestId("reaction-chip")).toHaveCount(0);
+    await input.fill(`  ${unicorn}  `);
+    await expect(picker.getByRole("alert")).toHaveCount(0);
+    await expect(input).not.toHaveAttribute("aria-invalid", "true");
+
+    // Enter submits a valid emoji outside the grid (surrounding whitespace is
+    // trimmed for entry); the picker closes and the new chip is live.
+    await input.press("Enter");
+    await expect(picker).toHaveCount(0);
+    const adminUnicorn = chip(adminItem, unicorn);
+    await expect(adminUnicorn).toHaveAttribute("data-count", "1");
+    await expect(adminUnicorn).toHaveAttribute("aria-pressed", "true");
+    await expect(adminUnicorn).toHaveAttribute(
+      "title",
+      "Reacted by Admin Reactions Browser (@admin-reactions-browser)",
+    );
+    const bobUnicorn = chip(bobItem, unicorn);
+    await expect(bobUnicorn).toHaveAttribute("data-count", "1");
+    await expect(bobUnicorn).toHaveAttribute("aria-pressed", "false");
+    await expect(bobUnicorn).toHaveAccessibleName(
+      /🦄 reaction, 1 person: Admin Reactions Browser \(@admin-reactions-browser\)\. Activate to react\./,
+    );
+
+    // Bob adds another non-grid emoji with the Add button; both contexts update.
+    await addReactionButton(bobItem).click();
+    const bobPicker = pickerFor(bobItem);
+    await expect(bobPicker).toBeVisible();
+    await bobPicker.getByLabel("Enter any emoji").fill(ringedPlanet);
+    await bobPicker.getByRole("button", { name: "Add", exact: true }).click();
+    await expect(bobPicker).toHaveCount(0);
+    const bobPlanet = chip(bobItem, ringedPlanet);
+    await expect(bobPlanet).toHaveAttribute("data-count", "1");
+    await expect(bobPlanet).toHaveAttribute("aria-pressed", "true");
+    const adminPlanet = chip(adminItem, ringedPlanet);
+    await expect(adminPlanet).toHaveAttribute("data-count", "1");
+    await expect(adminPlanet).toHaveAttribute("aria-pressed", "false");
+    await expect(adminPlanet).toHaveAttribute(
+      "title",
+      "Reacted by Member bob-reactions-any-emoji (@bob-reactions-any-emoji)",
+    );
+    await expect(adminItem.locator('[data-testid="reaction-chip"]')).toHaveCount(2);
+
+    // Entering an emoji Bob already used toggles his own Reaction off through
+    // the same existing add/remove path; Admin's 🦄 is untouched.
+    await addReactionButton(bobItem).click();
+    const bobTogglePicker = pickerFor(bobItem);
+    await expect(bobTogglePicker).toBeVisible();
+    await bobTogglePicker.getByLabel("Enter any emoji").fill(ringedPlanet);
+    await bobTogglePicker.getByLabel("Enter any emoji").press("Enter");
+    await expect(bobTogglePicker).toHaveCount(0);
+    await expect(chip(bobItem, ringedPlanet)).toHaveCount(0);
+    await expect(chip(adminItem, ringedPlanet)).toHaveCount(0);
+    await expect(chip(bobItem, unicorn)).toHaveAttribute("data-count", "1");
+
+    // Escape from the free-entry field still closes the picker and returns focus.
+    await addReactionButton(adminItem).click();
+    const escapePicker = pickerFor(adminItem);
+    await expect(escapePicker).toBeVisible();
+    await escapePicker.getByLabel("Enter any emoji").focus();
+    await adminPage.keyboard.press("Escape");
+    await expect(escapePicker).toHaveCount(0);
+    await expect(addReactionButton(adminItem)).toBeFocused();
+
+    // The picker and free-entry field remain usable at a mobile viewport.
+    await adminPage.setViewportSize({ width: 390, height: 844 });
+    await expect(adminItem).toBeVisible();
+    await addReactionButton(adminItem).click();
+    const mobilePicker = pickerFor(adminItem);
+    await expect(mobilePicker).toBeVisible();
+    await expect(mobilePicker.getByLabel("Enter any emoji")).toBeVisible();
+    await expect(mobilePicker.getByRole("button", { name: "Add", exact: true })).toBeVisible();
+    expect(await horizontalOverflow(adminPage)).toBeLessThanOrEqual(0);
+    await mobilePicker.getByLabel("Enter any emoji").fill("🌮");
+    await mobilePicker.getByRole("button", { name: "Add", exact: true }).click();
+    await expect(mobilePicker).toHaveCount(0);
+    await expect(chip(adminItem, "🌮")).toHaveAttribute("data-count", "1");
+    await expect(chip(adminItem, "🌮")).toHaveAttribute("aria-pressed", "true");
+
+    expect(adminMonitor.externalRequests, "SPA must make no third-party requests").toEqual([]);
+    expect(bobMonitor.externalRequests, "SPA must make no third-party requests").toEqual([]);
+    expect(adminMonitor.failedRequests).toEqual([]);
+    expect(bobMonitor.failedRequests).toEqual([]);
+    expect(adminMonitor.consoleErrors).toEqual([]);
+    expect(bobMonitor.consoleErrors).toEqual([]);
+    await adminContext.close();
+    await bobContext.close();
+  });
+});
+
 test("keeps Tombstones inert, restricts Reaction controls to Conversation members, and never gives Admins removal of others' Reactions", async ({
   browser,
 }) => {

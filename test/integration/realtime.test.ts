@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  acceptInvite,
   acceptPasswordReset,
   completeFirstRunSetup,
   connectRealtime,
   connectWebSocket,
   createChannel,
+  createInvite,
   createPasswordReset,
   deleteMessage,
   editMessage,
@@ -23,6 +25,7 @@ import {
   sendReply,
   startApp,
   uniqueClientMessageId,
+  uniquePassword,
   waitForRealtimeEvent,
   waitForSessionRevoked,
   WebSocketUpgradeError,
@@ -31,9 +34,11 @@ import {
   type RunningApp,
 } from "../harness";
 import type {
+  AdminMemberListBody,
   ApiErrorBody,
   ConversationListBody,
   ConversationSummaryBody,
+  InviteListBody,
   MessageBody,
   SessionBody,
 } from "./api-types";
@@ -410,6 +415,110 @@ describe("realtime WebSocket authentication and Origin checks", () => {
         [4001, "session_revoked"],
       ]);
       await closeAll(retainedSockets);
+    });
+  });
+
+  it("closes the rotated-out session's socket when accepting an invite from a signed-in browser", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-invite-rotate@example.test",
+        handle: "bob-invite-rotate",
+        displayName: "Bob Invite Rotate",
+      });
+      const bobOldToken = bob.client.jar.get("team_chat_session");
+      expect(typeof bobOldToken).toBe("string");
+      const adminSocket = await connectRealtime(app, admin.client);
+      const bobOldSocket = await connectRealtime(app, bob.client);
+
+      // Accepting an invite from Bob's signed-in browser creates the invited User
+      // and rotates out the session cookie Bob presented on the request.
+      const invite = await createInvite(admin.client, "rotated-invitee@example.test");
+      const accepted = await acceptInvite(bob.client, invite.token, {
+        handle: "rotated-invitee",
+        displayName: "Rotated Invitee",
+        password: uniquePassword("rotated-invitee"),
+      });
+      expect(accepted.status).toBe(201);
+      const inviteeToken = bob.client.jar.get("team_chat_session");
+      expect(inviteeToken).toMatch(/^sess_[A-Za-z0-9_-]{43}$/);
+      expect(inviteeToken).not.toBe(bobOldToken);
+
+      // The socket authenticated by the rotated-out session is closed promptly
+      // with the established revocation notice and close code.
+      const notice = await waitForSessionRevoked(bobOldSocket, "session_revoked");
+      expect(notice).toEqual({ type: "session.revoked", payload: { reason: "session_revoked" } });
+      expect(await bobOldSocket.closed).toEqual({ code: 4001, reason: "session_revoked" });
+
+      // The rotated-out cookie can never upgrade again, while the new invitee
+      // session works over HTTP and WebSocket and receives later events.
+      const reconnect = await rejection(
+        connectWebSocket(app.baseUrl, "/ws", {
+          headers: { cookie: `team_chat_session=${bobOldToken}` },
+        }),
+      );
+      expectErrorBody(reconnect, 401, "unauthenticated");
+      const me = await bob.client.get("/api/auth/me");
+      expect(me.status).toBe(200);
+      expect(me.json<SessionBody>().user.email).toBe("rotated-invitee@example.test");
+      expect(me.json<SessionBody>().membership.role).toBe("member");
+      const inviteeSocket = await connectRealtime(app, bob.client);
+      const fence = await sendMessage(admin.client, admin.session.generalChannel.id, {
+        body: "Fence after invite acceptance rotation",
+      });
+      await waitForRealtimeEvent(
+        inviteeSocket,
+        "message.created",
+        (event) => event.payload.message.id === fence.message.id,
+      );
+      expect(realtimeEventsOfType(bobOldSocket, "message.created")).toEqual([]);
+
+      // The invite is consumed and the invited User exists.
+      const inviteList = await admin.client.get("/api/admin/invites");
+      expect(inviteList.status).toBe(200);
+      const consumedInvite = inviteList
+        .json<InviteListBody>()
+        .invites.find((candidate) => candidate.email === "rotated-invitee@example.test");
+      expect(consumedInvite?.status).toBe("used");
+      expect(consumedInvite?.usedBy?.handle).toBe("rotated-invitee");
+      const members = await admin.client.get("/api/admin/members");
+      expect(members.status).toBe(200);
+      expect(
+        members
+          .json<AdminMemberListBody>()
+          .members.some(
+            (member) =>
+              member.email === "rotated-invitee@example.test" &&
+              member.handle === "rotated-invitee",
+          ),
+      ).toBe(true);
+
+      // A presented cookie that matches no session revokes nothing: accepting a
+      // second invite still succeeds and leaves unrelated sockets connected.
+      const staleInvite = await createInvite(admin.client, "stale-cookie-invitee@example.test");
+      const staleClient = app.client({
+        defaultHeaders: { cookie: "team_chat_session=sess_not-a-real-session" },
+      });
+      const staleAccepted = await acceptInvite(staleClient, staleInvite.token, {
+        handle: "stale-cookie-invitee",
+        displayName: "Stale Cookie Invitee",
+        password: uniquePassword("stale-cookie-invitee"),
+      });
+      expect(staleAccepted.status).toBe(201);
+      const afterStale = await sendMessage(admin.client, admin.session.generalChannel.id, {
+        body: "Fence after stale-cookie invite acceptance",
+      });
+      await waitForRealtimeEvent(
+        adminSocket,
+        "message.created",
+        (event) => event.payload.message.id === afterStale.message.id,
+      );
+      await waitForRealtimeEvent(
+        inviteeSocket,
+        "message.created",
+        (event) => event.payload.message.id === afterStale.message.id,
+      );
+      await closeAll([inviteeSocket, adminSocket]);
     });
   });
 });

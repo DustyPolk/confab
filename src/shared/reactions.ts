@@ -28,8 +28,10 @@
  * Picker scope:
  * `REACTION_PICKER_EMOJIS` is the built-in picker's fixed grid of common
  * Unicode emoji; it is intentionally a small curated set (no custom emoji,
- * images, skin-tone variants, or search), while the API accepts any emoji that
- * satisfies the validation rule above.
+ * images, skin-tone variants, or search). A free-entry field beside the grid
+ * lets a Member enter any other Unicode emoji, validated with the same rule
+ * via `validateReactionEmojiEntry`, so the API's full Unicode contract is
+ * reachable in the browser.
  */
 import { deriveAvatar } from "./avatar";
 import type { MessageAuthor, ReactionSummary } from "./api";
@@ -85,6 +87,18 @@ export function validateReactionEmoji(raw: unknown): ValidationResult<string> {
     return { ok: false, message: "Reaction must be a single Unicode emoji." };
   }
   return { ok: true, value: raw };
+}
+
+/**
+ * Validates free-text emoji entry in the Reactions picker. Surrounding
+ * whitespace is trimmed for entry convenience only (mobile keyboards and
+ * pasted text often include it); the trimmed value is then checked with the
+ * same `validateReactionEmoji` rule the API enforces. The API itself never
+ * trims or normalizes, and the emoji sequence is otherwise untouched, so `❤`
+ * and `❤️` remain distinct.
+ */
+export function validateReactionEmojiEntry(raw: string): ValidationResult<string> {
+  return validateReactionEmoji(raw.trim());
 }
 
 export interface AddReactionFormValues {
@@ -320,8 +334,9 @@ export function isReactionSummaryList(value: unknown): value is ReactionSummary[
 
 /**
  * The built-in picker's fixed grid of common Unicode emoji. This is a UI
- * convenience only: the API accepts any emoji satisfying
- * `validateReactionEmoji`, and no custom emoji, images, or external data exist.
+ * convenience only: the picker's free-entry field and the API accept any emoji
+ * satisfying `validateReactionEmoji`, and no custom emoji, images, or external
+ * data exist.
  */
 export const REACTION_PICKER_EMOJIS: readonly string[] = [
   "😀",

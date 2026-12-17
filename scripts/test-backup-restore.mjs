@@ -738,7 +738,14 @@ async function seedState() {
  */
 async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodies = [] } = {}) {
   const health = await waitForPublicHealth(30_000);
-  assert(health.body?.checks?.workspace === "ok" && health.body?.checks?.storage === "ok", `${label}: unexpected health body ${health.raw}`);
+  assert(
+    health.body?.status === "ok" &&
+      health.body?.checks?.worker === "ok" &&
+      health.body?.checks?.workspace === "ok" &&
+      health.body?.checks?.storage === "ok" &&
+      health.body?.checks?.files === "ok",
+    `${label}: unexpected health body ${health.raw}`,
+  );
 
   const client = new TestClient();
   const loginResponse = assertStatus(
@@ -1226,10 +1233,13 @@ async function runRetentionPhase() {
   assert(weeklyW47.data.files.length > 0 && weeklyW47.data.totalBytes > 0, "weekly-2026-W47 has empty data");
 
   assert(discovery.snapshots.length === DEFAULT_RETENTION.nightly + DEFAULT_RETENTION.weekly, `expected 11 retained snapshots, found ${discovery.snapshots.length}`);
+  const expectedRetainedSnapshots = EXPECTED_KEPT_NIGHTLY.length + EXPECTED_KEPT_WEEKLY.length;
   note(
-    `retention verified: ${ids.nightly.length} nightly (${ids.nightly.join(", ")}) + ${ids.weekly.length} weekly (${ids.weekly.join(", ")}); pruned ${EXPECTED_PRUNED.join(", ")}; all 11 retained snapshots pass full manifest/data/config checksum verification`,
+    `retention verified: ${ids.nightly.length} nightly (${ids.nightly.join(", ")}) + ${ids.weekly.length} weekly (${ids.weekly.join(", ")}); pruned ${EXPECTED_PRUNED.length} (${EXPECTED_PRUNED.join(", ")}); all ${expectedRetainedSnapshots} retained snapshots pass full manifest/data/config checksum verification`,
   );
-  checkSummaries.push(`retention: 7 nightly + 4 weekly kept, 5 pruned, weekly-2026-W47 survives pruned source nightly; all retained snapshots checksum-valid`);
+  checkSummaries.push(
+    `retention: ${EXPECTED_KEPT_NIGHTLY.length} nightly + ${EXPECTED_KEPT_WEEKLY.length} weekly kept, ${EXPECTED_PRUNED.length} pruned, weekly-2026-W47 survives pruned source nightly; all retained snapshots checksum-valid`,
+  );
   return { ids, totalBytes: discovery.snapshots.reduce((sum, snapshot) => sum + snapshot.manifest.data.totalBytes, 0) };
 }
 

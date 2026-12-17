@@ -434,7 +434,12 @@ export interface CompleteInviteAcceptInput {
 }
 
 export type CompleteInviteAcceptResult =
-  | { status: "created"; identity: SessionIdentity }
+  | {
+      status: "created";
+      identity: SessionIdentity;
+      /** Session rotated out by presenting an existing cookie, or null. */
+      revokedSessionId: string | null;
+    }
   | { status: "unavailable" }
   | { status: "email_taken" }
   | { status: "handle_taken" };
@@ -512,7 +517,15 @@ export function completeInviteAccept(
     now,
     computeSessionExpiry(nowMs),
   );
+  let revokedSessionId: string | null = null;
   if (input.previousSessionTokenHash !== null) {
+    const previous = sql
+      .exec<{ id: string }>(
+        "SELECT id FROM sessions WHERE token_hash = ? AND revoked_at IS NULL",
+        input.previousSessionTokenHash,
+      )
+      .toArray()[0];
+    revokedSessionId = previous?.id ?? null;
     sql.exec(
       "UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL",
       now,
@@ -533,5 +546,5 @@ export function completeInviteAccept(
   if (identity === null) {
     throw new Error("Invite acceptance did not produce an active identity.");
   }
-  return { status: "created", identity };
+  return { status: "created", identity, revokedSessionId };
 }

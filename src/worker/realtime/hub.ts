@@ -141,8 +141,9 @@ export async function acceptRealtimeUpgrade(
 
 /**
  * Closes every socket authenticated by one server-side session. Used by
- * logout, sign-in rotation, other-session password changes, and password
- * resets. Sockets of other sessions (including other Users) are untouched.
+ * logout, sign-in rotation, invite-acceptance rotation, other-session password
+ * changes, and password resets. Sockets of other sessions (including other
+ * Users) are untouched.
  */
 export function closeSocketsForSession(
   state: DurableObjectState,

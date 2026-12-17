@@ -1956,6 +1956,84 @@ code {
   text-transform: uppercase;
 }
 
+.reaction-picker-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  margin: 0 0 0.45rem;
+}
+
+.reaction-picker-entry-label {
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.reaction-picker-entry-row {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.reaction-picker-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0.3rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.85rem;
+}
+
+.reaction-picker-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.reaction-picker-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.reaction-picker-submit {
+  flex: 0 0 auto;
+  padding: 0.3rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-muted);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.reaction-picker-submit:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--accent);
+}
+
+.reaction-picker-submit:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.reaction-picker-submit:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.reaction-picker-error {
+  margin: 0;
+  color: var(--error);
+  font-size: 0.76rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
 .reaction-picker-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(2rem, 1fr));
