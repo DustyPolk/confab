@@ -33,6 +33,7 @@
  */
 import { deriveAvatar } from "../../shared/avatar";
 import type {
+  Attachment,
   Message,
   MessageAuthor,
   MessageMention,
@@ -48,7 +49,7 @@ import type { AttachmentClaimError } from "./attachments";
 import {
   checkPendingAttachmentsForClaim,
   claimPendingAttachments,
-  listMessageAttachments,
+  listAttachmentsByMessage,
   messageHasAttachments,
 } from "./attachments";
 import { isActiveAdmin } from "./auth";
@@ -59,7 +60,6 @@ import {
 import {
   insertMentionsForBody,
   readMentionsByMessage,
-  readMentionsForMessage,
 } from "./mentions";
 import { registerMentionThreadParticipants } from "./mention-participation";
 import {
@@ -72,6 +72,7 @@ import {
   registerThreadParticipant,
   type ThreadViewerState,
 } from "./read-state";
+import { queryInBatches } from "./sql-batch";
 
 /** Viewer-specific Thread fields for Replies: always non-participant with no unread Replies. */
 const NO_THREAD_VIEWER_STATE: ThreadViewerState = {
@@ -128,9 +129,19 @@ function toMessageAuthor(row: AuthorColumns): MessageAuthor {
   };
 }
 
-type ReplyCountRow = { reply_count: number };
+type ThreadVersionRow = {
+  id: string;
+  thread_version: number;
+};
+
+type ReplyAggregateRow = {
+  root_message_id: string;
+  reply_count: number;
+  max_sequence: number;
+};
 
 type LatestReplyRow = {
+  root_message_id: string;
   created_at: string;
   author_id: string;
   author_handle: string;
@@ -138,66 +149,122 @@ type LatestReplyRow = {
 };
 
 /**
- * Reads the derived Thread summary for one root Message inside `conversationId`.
+ * Reads derived Thread summaries for a page of root Messages inside
+ * `conversationId` using a small constant number of batched queries.
  * `replyCount` counts non-Tombstone Replies; `lastReplyAt`/`lastReplyAuthor`
- * identify the non-Tombstone Reply with the highest Conversation sequence,
- * since ordering is always by sequence and timestamps are informative.
- * Tombstoned Replies stay in the Thread as readable placeholders but are
- * excluded from the count and last-reply metadata. `version` is the root's
- * monotonic Thread revision, incremented by every Reply creation and deletion
- * so clients can order snapshots even when `replyCount` decreases.
+ * identify the non-Tombstone Reply with the highest Conversation sequence.
+ * `version` is the root's monotonic `thread_version`.
  */
+export function readThreadSummaries(
+  sql: SqlStorage,
+  conversationId: string,
+  rootMessageIds: readonly string[],
+): Map<string, ThreadSummary> {
+  const summaries = new Map<string, ThreadSummary>();
+  const uniqueIds = [...new Set(rootMessageIds)];
+  if (uniqueIds.length === 0) {
+    return summaries;
+  }
+
+  const versions = new Map<string, number>();
+  for (const row of queryInBatches<ThreadVersionRow, string>(
+    sql,
+    uniqueIds,
+    (placeholders, batch) => ({
+      query: `SELECT id, thread_version
+                FROM messages
+               WHERE conversation_id = ? AND id IN (${placeholders})`,
+      params: [conversationId, ...batch],
+    }),
+  )) {
+    versions.set(row.id, Number(row.thread_version));
+  }
+
+  const replyCounts = new Map<string, number>();
+  const latestSequences: number[] = [];
+  for (const row of queryInBatches<ReplyAggregateRow, string>(
+    sql,
+    uniqueIds,
+    (placeholders, batch) => ({
+      query: `SELECT root_message_id, COUNT(*) AS reply_count, MAX(sequence) AS max_sequence
+                FROM messages
+               WHERE conversation_id = ?
+                 AND root_message_id IN (${placeholders})
+                 AND deleted_at IS NULL
+               GROUP BY root_message_id`,
+      params: [conversationId, ...batch],
+    }),
+  )) {
+    const count = Number(row.reply_count);
+    if (count > 0) {
+      replyCounts.set(row.root_message_id, count);
+      latestSequences.push(Number(row.max_sequence));
+    }
+  }
+
+  const latestByRoot = new Map<string, LatestReplyRow>();
+  if (latestSequences.length > 0) {
+    for (const row of queryInBatches<LatestReplyRow, number>(
+      sql,
+      latestSequences,
+      (placeholders, batch) => ({
+        query: `SELECT
+                  m.root_message_id,
+                  m.created_at,
+                  m.author_id,
+                  u.handle AS author_handle,
+                  u.display_name AS author_display_name
+                FROM messages m
+                JOIN users u ON u.id = m.author_id
+               WHERE m.conversation_id = ?
+                 AND m.sequence IN (${placeholders})`,
+        params: [conversationId, ...batch],
+      }),
+    )) {
+      latestByRoot.set(row.root_message_id, row);
+    }
+  }
+
+  for (const rootMessageId of uniqueIds) {
+    const version = versions.get(rootMessageId) ?? 0;
+    const replyCount = replyCounts.get(rootMessageId) ?? 0;
+    if (replyCount === 0) {
+      summaries.set(rootMessageId, {
+        replyCount: 0,
+        lastReplyAt: null,
+        lastReplyAuthor: null,
+        version,
+      });
+      continue;
+    }
+    const latest = latestByRoot.get(rootMessageId);
+    if (latest === undefined) {
+      throw new Error("Thread reply count without a newest Reply.");
+    }
+    summaries.set(rootMessageId, {
+      replyCount,
+      lastReplyAt: latest.created_at,
+      lastReplyAuthor: toMessageAuthor(latest),
+      version,
+    });
+  }
+  return summaries;
+}
+
+/** Reads the derived Thread summary for one root Message inside `conversationId`. */
 export function readThreadSummary(
   sql: SqlStorage,
   conversationId: string,
   rootMessageId: string,
 ): ThreadSummary {
-  const versionRow = sql
-    .exec<{ thread_version: number }>(
-      "SELECT thread_version FROM messages WHERE id = ? AND conversation_id = ?",
-      rootMessageId,
-      conversationId,
-    )
-    .toArray()[0];
-  const version = Number(versionRow?.thread_version ?? 0);
-  const countRow = sql
-    .exec<ReplyCountRow>(
-      `SELECT COUNT(*) AS reply_count
-         FROM messages
-        WHERE conversation_id = ? AND root_message_id = ? AND deleted_at IS NULL`,
-      conversationId,
-      rootMessageId,
-    )
-    .toArray()[0];
-  const replyCount = Number(countRow?.reply_count ?? 0);
-  if (replyCount === 0) {
-    return { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null, version };
-  }
-  const latest = sql
-    .exec<LatestReplyRow>(
-      `SELECT
-         m.created_at,
-         m.author_id,
-         u.handle AS author_handle,
-         u.display_name AS author_display_name
-       FROM messages m
-       JOIN users u ON u.id = m.author_id
-      WHERE m.conversation_id = ? AND m.root_message_id = ? AND m.deleted_at IS NULL
-      ORDER BY m.sequence DESC
-      LIMIT 1`,
-      conversationId,
-      rootMessageId,
-    )
-    .toArray()[0];
-  if (latest === undefined) {
-    throw new Error("Thread reply count without a newest Reply.");
-  }
-  return {
-    replyCount,
-    lastReplyAt: latest.created_at,
-    lastReplyAuthor: toMessageAuthor(latest),
-    version,
-  };
+  return (
+    readThreadSummaries(sql, conversationId, [rootMessageId]).get(rootMessageId) ?? {
+      replyCount: 0,
+      lastReplyAt: null,
+      lastReplyAuthor: null,
+      version: 0,
+    }
+  );
 }
 
 type ReactionJoinRow = {
@@ -210,69 +277,54 @@ type ReactionJoinRow = {
 };
 
 /**
- * Reads Reaction rows for a set of Messages in one query and aggregates them
- * into deterministic viewer-aware summaries. Rows for Tombstones are absent
- * (deletion clears them); callers still pass `[]` for Tombstones explicitly.
- *
- * Queries are chunked because the Workspace DO's SQLite binding caps bound
- * parameters per query at 100; a 100-Message page with its lookahead row needs
- * 101 IDs, so batches stay comfortably below that limit.
+ * Reads Reaction rows for a set of Messages in batched queries and aggregates
+ * them into deterministic viewer-aware summaries. Rows for Tombstones are
+ * absent (deletion clears them); callers still pass `[]` for Tombstones.
  */
 function readReactionsByMessage(
   sql: SqlStorage,
   messageIds: readonly string[],
   viewerUserId: string,
 ): Map<string, ReactionSummary[]> {
-  const summaries = new Map<string, ReactionSummary[]>();
-  if (messageIds.length === 0) {
-    return summaries;
-  }
-  const batchSize = 50;
-  for (let start = 0; start < messageIds.length; start += batchSize) {
-    const batch = messageIds.slice(start, start + batchSize);
-    const placeholders = batch.map(() => "?").join(", ");
-    const rows = sql
-      .exec<ReactionJoinRow>(
-        `SELECT r.message_id, r.user_id, r.emoji, r.created_at, u.handle, u.display_name
-           FROM message_reactions r
-           JOIN users u ON u.id = r.user_id
-          WHERE r.message_id IN (${placeholders})`,
-        ...batch,
-      )
-      .toArray();
-    const batchSummaries = buildReactionsByMessage(
-      rows.map((row) => ({
-        messageId: row.message_id,
-        userId: row.user_id,
-        emoji: row.emoji,
-        createdAt: row.created_at,
-        handle: row.handle,
-        displayName: row.display_name,
-      })),
-      viewerUserId,
-    );
-    for (const [messageId, batchList] of batchSummaries) {
-      summaries.set(messageId, batchList);
-    }
-  }
-  return summaries;
+  const rows = queryInBatches<ReactionJoinRow, string>(sql, messageIds, (placeholders, batch) => ({
+    query: `SELECT r.message_id, r.user_id, r.emoji, r.created_at, u.handle, u.display_name
+              FROM message_reactions r
+              JOIN users u ON u.id = r.user_id
+             WHERE r.message_id IN (${placeholders})`,
+    params: batch,
+  }));
+  return buildReactionsByMessage(
+    rows.map((row) => ({
+      messageId: row.message_id,
+      userId: row.user_id,
+      emoji: row.emoji,
+      createdAt: row.created_at,
+      handle: row.handle,
+      displayName: row.display_name,
+    })),
+    viewerUserId,
+  );
 }
 
+const EMPTY_THREAD_SUMMARY: ThreadSummary = {
+  replyCount: 0,
+  lastReplyAt: null,
+  lastReplyAuthor: null,
+  version: 0,
+};
+
 /**
- * Maps a selected Message row and its already-computed Reaction summary,
- * structured Mentions, and viewer-specific Thread fields to its canonical DTO,
- * attaching Thread metadata for roots. Tombstones always expose
- * `attachments: []`, `reactions: []`, and `mentions: []`, and keep their last
- * `reactionsVersion`. Viewer-specific Thread fields are populated on roots from
- * `viewerThreadState`; Replies always carry `threadParticipant: false` and
- * `unreadReplyCount: 0` (their parent Thread state is exposed by
- * `ThreadResponse.threadState`).
+ * Maps a selected Message row and its already-batched Attachments, Reactions,
+ * structured Mentions, Thread summary, and viewer-specific Thread fields to
+ * its canonical DTO. Tombstones always expose `attachments: []`,
+ * `reactions: []`, and `mentions: []`, and keep their last `reactionsVersion`.
  */
 function buildMessageDto(
-  sql: SqlStorage,
   row: MessageRow,
+  attachments: Attachment[],
   reactions: ReactionSummary[],
   mentions: MessageMention[],
+  threadSummary: ThreadSummary | null,
   viewerThreadState: ThreadViewerState,
 ): Message {
   return {
@@ -281,15 +333,11 @@ function buildMessageDto(
     sequence: Number(row.sequence),
     author: toMessageAuthor(row),
     body: row.body,
-    attachments:
-      row.deleted_at === null ? listMessageAttachments(sql, row.id) : [],
+    attachments: row.deleted_at === null ? attachments : [],
     mentions: row.deleted_at === null ? mentions : [],
     clientMessageId: row.client_message_id,
     rootMessageId: row.root_message_id,
-    thread:
-      row.root_message_id === null
-        ? readThreadSummary(sql, row.conversation_id, row.id)
-        : null,
+    thread: row.root_message_id === null ? (threadSummary ?? EMPTY_THREAD_SUMMARY) : null,
     reactions: row.deleted_at === null ? reactions : [],
     reactionsVersion: Number(row.reactions_version),
     threadParticipant:
@@ -304,41 +352,36 @@ function buildMessageDto(
 
 /**
  * Maps one selected Message row to its canonical DTO for `viewerUserId`,
- * reading its Reaction summary (`reactedByMe` is viewer-specific; reactors are
- * always email-free).
+ * delegating to the same batched hydration path used for pages.
  */
 export function toMessage(
   sql: SqlStorage,
   row: MessageRow,
   viewerUserId: string,
 ): Message {
-  const reactions =
-    row.deleted_at === null
-      ? (readReactionsByMessage(sql, [row.id], viewerUserId).get(row.id) ?? [])
-      : [];
-  const mentions = row.deleted_at === null ? readMentionsForMessage(sql, row.id) : [];
-  const viewerThreadState =
-    row.root_message_id === null
-      ? (readThreadViewerStates(sql, row.conversation_id, [row.id], viewerUserId).get(row.id) ??
-        NO_THREAD_VIEWER_STATE)
-      : NO_THREAD_VIEWER_STATE;
-  return buildMessageDto(sql, row, reactions, mentions, viewerThreadState);
+  return toMessages(sql, [row], viewerUserId)[0]!;
 }
 
 /**
  * Maps a page of selected Message rows to canonical DTOs for `viewerUserId`,
- * loading all Reaction rows for the page in one query.
+ * loading Attachments, Reactions, Mentions, Thread summaries, and viewer
+ * Thread states in batched queries instead of per-row N+1 queries.
  */
 export function toMessages(
   sql: SqlStorage,
   rows: readonly MessageRow[],
   viewerUserId: string,
 ): Message[] {
+  if (rows.length === 0) {
+    return [];
+  }
   const liveIds = rows
     .filter((row) => row.deleted_at === null)
     .map((row) => row.id);
+  const attachmentsByMessage = listAttachmentsByMessage(sql, liveIds);
   const reactionsByMessage = readReactionsByMessage(sql, liveIds, viewerUserId);
   const mentionsByMessage = readMentionsByMessage(sql, liveIds);
+  const threadSummaries = new Map<string, ThreadSummary>();
   const viewerStates = new Map<string, ThreadViewerState>();
   const rootsByConversation = new Map<string, string[]>();
   for (const row of rows) {
@@ -353,6 +396,9 @@ export function toMessages(
     }
   }
   for (const [conversationId, rootIds] of rootsByConversation) {
+    for (const [rootMessageId, summary] of readThreadSummaries(sql, conversationId, rootIds)) {
+      threadSummaries.set(rootMessageId, summary);
+    }
     for (const [rootMessageId, state] of readThreadViewerStates(
       sql,
       conversationId,
@@ -364,10 +410,11 @@ export function toMessages(
   }
   return rows.map((row) =>
     buildMessageDto(
-      sql,
       row,
+      row.deleted_at === null ? (attachmentsByMessage.get(row.id) ?? []) : [],
       row.deleted_at === null ? (reactionsByMessage.get(row.id) ?? []) : [],
       row.deleted_at === null ? (mentionsByMessage.get(row.id) ?? []) : [],
+      row.root_message_id === null ? (threadSummaries.get(row.id) ?? EMPTY_THREAD_SUMMARY) : null,
       viewerStates.get(row.id) ?? NO_THREAD_VIEWER_STATE,
     ),
   );
@@ -535,26 +582,54 @@ export function findMessageByClientKey(
   return row === undefined ? null : toMessage(sql, row, authorId);
 }
 
-/**
- * Sends one root Message as the acting Member. In one transaction: re-check
- * access, resolve an existing Message for `(author, client key)` as an
- * idempotent replay or conflict, validate and claim every referenced pending
- * Attachment owned by the sender, then assign the next sequence, insert, link
- * the Attachments, and resolve/store structured Mentions from the body. Any
- * claim failure returns before any write, so failed attempts are atomic.
- * The returned DTO carries the root's derived Thread metadata, which is empty
- * for a new root and current for an idempotent replay.
- */
-export function sendMessage(
-  sql: SqlStorage,
-  input: SendMessageInput,
-  nowMs: number = Date.now(),
-): SendMessageResult {
-  const access = checkConversationAccess(sql, input.conversationId, input.actingUserId);
-  if (access.status !== "allowed") {
-    return access;
-  }
+export interface InsertMessageInConversationInput {
+  actingUserId: string;
+  conversationId: string;
+  /** Target Thread root ID for a Reply, or null for a root Message. */
+  rootMessageId: string | null;
+  /**
+   * Optional hook invoked only when creating a brand-new Message (after
+   * idempotency and pending-Attachment checks pass) to lazily insert a new
+   * Conversation row (used by first-DM sends so rejected sends never leave an
+   * empty DM behind).
+   */
+  ensureConversation?: (createdAt: string) => void;
+  /**
+   * Whether the targeted Thread root is already Tombstoned. Evaluated after
+   * idempotent replay so retries of existing Replies still replay while new
+   * Replies are rejected with `message_deleted`.
+   */
+  rootDeleted?: boolean;
+  /** Opaque Message ID generated by the Worker for a new Message. */
+  messageId: string;
+  body: string;
+  /** Ordered pending Attachment IDs to claim atomically with this Message. */
+  attachmentIds: string[];
+  clientMessageId: string;
+}
 
+export type InsertMessageInConversationResult =
+  | { status: "created"; message: Message }
+  | { status: "replayed"; message: Message }
+  | { status: "invalid_attachments"; reason: AttachmentClaimError }
+  | { status: "conflict" }
+  | { status: "not_found" }
+  | { status: "message_deleted" };
+
+/**
+ * Shared atomic Message insertion engine for root Messages, Replies, and
+ * first/subsequent DMs. Callers have already verified Conversation access and
+ * target validity; this function performs the single idempotency lookup,
+ * pending-Attachment validation, optional lazy Conversation creation, sequence
+ * assignment, Message insert, Attachment claim, Mention resolution, Thread
+ * version bump (for Replies), and Thread participant registration inside the
+ * caller's Workspace DO transaction.
+ */
+export function insertMessageInConversation(
+  sql: SqlStorage,
+  input: InsertMessageInConversationInput,
+  nowMs: number = Date.now(),
+): InsertMessageInConversationResult {
   const existing = findMessageByClientKey(sql, input.actingUserId, input.clientMessageId);
   if (existing !== null) {
     if (
@@ -568,7 +643,7 @@ export function sendMessage(
         {
           conversationId: input.conversationId,
           body: input.body,
-          rootMessageId: null,
+          rootMessageId: input.rootMessageId,
           attachmentIds: input.attachmentIds,
         },
       )
@@ -576,6 +651,10 @@ export function sendMessage(
       return { status: "replayed", message: existing };
     }
     return { status: "conflict" };
+  }
+
+  if (input.rootDeleted) {
+    return { status: "message_deleted" };
   }
 
   const claim = checkPendingAttachmentsForClaim(sql, {
@@ -587,22 +666,25 @@ export function sendMessage(
     return { status: "invalid_attachments", reason: claim.reason };
   }
 
+  const createdAt = new Date(nowMs).toISOString();
+  input.ensureConversation?.(createdAt);
+
   const sequence = assignNextSequence(sql, input.conversationId);
   if (sequence === null) {
     return { status: "not_found" };
   }
-  const createdAt = new Date(nowMs).toISOString();
   sql.exec(
     `INSERT INTO messages (
        id, conversation_id, author_id, sequence, body, client_message_id,
        root_message_id, created_at, edited_at, deleted_at
-     ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL)`,
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
     input.messageId,
     input.conversationId,
     input.actingUserId,
     sequence,
     input.body,
     input.clientMessageId,
+    input.rootMessageId,
     createdAt,
   );
   claimPendingAttachments(sql, {
@@ -618,21 +700,28 @@ export function sendMessage(
     body: input.body,
     at: createdAt,
   });
-  // A root author becomes a Thread participant starting at the root sequence;
-  // the root is a new row, so this always inserts.
+  if (input.rootMessageId !== null) {
+    sql.exec(
+      "UPDATE messages SET thread_version = thread_version + 1 WHERE id = ?",
+      input.rootMessageId,
+    );
+  }
+  const threadRootId = input.rootMessageId ?? input.messageId;
+  // A root or Reply author becomes a Thread participant at their own sequence;
+  // existing participants keep their current read position and never move back.
   registerThreadParticipant(sql, {
-    rootMessageId: input.messageId,
+    rootMessageId: threadRootId,
     conversationId: input.conversationId,
     userId: input.actingUserId,
-    source: "root_author",
+    source: input.rootMessageId === null ? "root_author" : "reply_author",
     readSequence: sequence,
     nowMs,
   });
-  // Members mentioned in the root become Thread participants immediately
-  // before the root (position root - 1); the root author registered above keeps
-  // the root sequence even when they mention themselves.
+  // Mentioned Members become Thread participants immediately before the
+  // mentioning Message (sequence - 1); the author registered above keeps their
+  // sequence even on self-mentions.
   registerMentionThreadParticipants(sql, {
-    rootMessageId: input.messageId,
+    rootMessageId: threadRootId,
     conversationId: input.conversationId,
     mentioningSequence: sequence,
     userIds: resolvedMentions.map((mention) => mention.userId),
@@ -646,6 +735,41 @@ export function sendMessage(
     throw new Error("Message insert did not produce a readable row.");
   }
   return { status: "created", message: toMessage(sql, insertedRow, input.actingUserId) };
+}
+
+/**
+ * Sends one root Message as the acting Member. In one transaction: re-check
+ * access, then delegate to `insertMessageInConversation` for idempotency,
+ * pending-Attachment claiming, sequence assignment, Mention resolution, and
+ * Thread participant registration.
+ */
+export function sendMessage(
+  sql: SqlStorage,
+  input: SendMessageInput,
+  nowMs: number = Date.now(),
+): SendMessageResult {
+  const access = checkConversationAccess(sql, input.conversationId, input.actingUserId);
+  if (access.status !== "allowed") {
+    return access;
+  }
+
+  const inserted = insertMessageInConversation(
+    sql,
+    {
+      actingUserId: input.actingUserId,
+      conversationId: input.conversationId,
+      rootMessageId: null,
+      messageId: input.messageId,
+      body: input.body,
+      attachmentIds: input.attachmentIds,
+      clientMessageId: input.clientMessageId,
+    },
+    nowMs,
+  );
+  if (inserted.status === "message_deleted") {
+    throw new Error("Root Message insertion unexpectedly returned message_deleted.");
+  }
+  return inserted;
 }
 
 /**

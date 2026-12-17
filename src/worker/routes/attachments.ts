@@ -18,9 +18,7 @@ import {
   ATTACHMENT_FILENAME_HEADER,
   ATTACHMENT_MAX_BYTES,
   ATTACHMENT_SIZE_ERROR,
-  attachmentContentDisposition,
   decodeAttachmentFilenameHeader,
-  isInlinePreviewContentType,
   resolveUploadContentType,
 } from "../../shared/attachments";
 import type { UploadAttachmentResponse } from "../../shared/api";
@@ -31,10 +29,16 @@ import {
   applyBaselineSecurityHeaders,
   errorResponse,
   jsonResponse,
+  rateLimitedResponse,
   validationErrorResponse,
   withAuth,
 } from "../http";
 import { generateId } from "../security/tokens";
+import {
+  deleteAttachmentObject,
+  getAttachmentDownload,
+  putAttachmentStream,
+} from "../storage/attachments";
 import type { Workspace } from "../workspace";
 
 /**
@@ -76,7 +80,7 @@ async function discardFailedUpload(
     await workspace.discardPendingAttachment({ attachmentId, actingUserId });
   } catch {
     try {
-      await env.FILES.delete(objectKey);
+      await deleteAttachmentObject(env.FILES, objectKey);
     } catch {
       // Cleanup stays best-effort if both the DO and R2 are unavailable; the
       // pending row (if still present) expires through the maintenance sweep.
@@ -146,52 +150,39 @@ export function handleAttachmentUpload(
       byteSize: declaredLength,
     });
     if (pending.status !== "created") {
-      return activeMembershipRequiredResponse();
+      switch (pending.status) {
+        case "forbidden":
+          return activeMembershipRequiredResponse();
+        case "rate_limited":
+          return rateLimitedResponse(
+            pending.retryAfterSeconds,
+            "Too many Attachment uploads. Please wait and try again.",
+          );
+        case "pending_limit_exceeded":
+          return errorResponse(
+            413,
+            "pending_attachment_limit_exceeded",
+            "You have reached your pending Attachment limit. Send or remove pending Attachments before uploading more.",
+          );
+        case "workspace_quota_exceeded":
+          return errorResponse(
+            507,
+            "attachment_quota_exceeded",
+            "The Workspace Attachment storage quota has been reached.",
+          );
+      }
     }
 
-    let countedBytes = 0;
-    let exceededLimit = false;
-    let streamFailed = false;
+    const putResult = await putAttachmentStream(env.FILES, {
+      objectKey,
+      body: requestBody,
+      declaredLength,
+      maxBytes: ATTACHMENT_MAX_BYTES,
+    });
 
-    const fixedLength = new FixedLengthStream(declaredLength);
-    const pump = requestBody
-      .pipeThrough(
-        new TransformStream<Uint8Array, Uint8Array>({
-          transform(chunk, controller) {
-            countedBytes += chunk.byteLength;
-            if (countedBytes > ATTACHMENT_MAX_BYTES || countedBytes > declaredLength) {
-              exceededLimit = true;
-              controller.error(new Error("Attachment upload exceeded its declared size."));
-              return;
-            }
-            controller.enqueue(chunk);
-          },
-        }),
-      )
-      .pipeTo(fixedLength.writable)
-      .catch(() => {
-        streamFailed = true;
-      });
-
-    let stored: R2Object | null = null;
-    try {
-      stored = await env.FILES.put(objectKey, fixedLength.readable);
-    } catch {
-      streamFailed = true;
-    }
-    await pump;
-
-    const storedComplete =
-      !streamFailed &&
-      !exceededLimit &&
-      stored !== null &&
-      stored.size === declaredLength &&
-      countedBytes === declaredLength &&
-      declaredLength > 0;
-
-    if (!storedComplete) {
+    if (putResult.status !== "stored") {
       await discardFailedUpload(workspace, env, attachmentId, actingUserId, objectKey);
-      if (exceededLimit) {
+      if (putResult.status === "exceeded_limit") {
         return errorResponse(413, "attachment_too_large", ATTACHMENT_SIZE_ERROR);
       }
       return errorResponse(
@@ -225,22 +216,15 @@ export function handleAttachmentDownload(
       return attachmentNotFoundResponse();
     }
 
-    const object = await env.FILES.get(resolved.objectKey);
-    if (object === null) {
+    const download = await getAttachmentDownload(env.FILES, {
+      objectKey: resolved.objectKey,
+      filename: resolved.filename,
+      contentType: resolved.contentType,
+    });
+    if (download === null) {
       return attachmentNotFoundResponse();
     }
-
-    const inline = isInlinePreviewContentType(resolved.contentType);
-    const headers = new Headers({
-      "content-type": resolved.contentType,
-      "content-length": String(object.size),
-      "content-disposition": attachmentContentDisposition(resolved.filename, inline),
-      "cache-control": "private, no-store",
-      // Defense in depth: even if a browser were tricked into rendering a
-      // downloaded HTML/SVG response, scripts and subresources stay disabled.
-      "content-security-policy": "default-src 'none'; sandbox",
-    });
-    applyBaselineSecurityHeaders(headers);
-    return new Response(object.body, { status: 200, headers });
+    applyBaselineSecurityHeaders(download.headers);
+    return new Response(download.body, { status: 200, headers: download.headers });
   });
 }

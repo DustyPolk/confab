@@ -147,6 +147,11 @@ export function channelCreateRateLimitBucket(userId: string): string {
   return `channel_create:${userId}`;
 }
 
+/** Attachment uploads are throttled per Member to protect the shared local R2 volume. */
+export function attachmentUploadRateLimitBucket(userId: string): string {
+  return `attachment_upload:${userId}`;
+}
+
 const BUCKET_PREFIX_POLICY: ReadonlyArray<readonly [string, RateLimitPolicyName]> = [
   ["setup:", "setup"],
   ["sign_in_ip:", "signInIp"],
@@ -160,6 +165,7 @@ const BUCKET_PREFIX_POLICY: ReadonlyArray<readonly [string, RateLimitPolicyName]
   ["admin_member:", "adminMember"],
   ["admin_workspace:", "adminWorkspace"],
   ["channel_create:", "channelCreate"],
+  ["attachment_upload:", "attachmentUpload"],
 ];
 
 const LEGACY_EXACT_BUCKET_POLICY: Readonly<Record<string, RateLimitPolicyName>> = {

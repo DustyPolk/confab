@@ -50,9 +50,8 @@ const FENCE_CLOSING = /^ {0,3}(`{3,}|~{3,})\s*$/;
 const BLOCKQUOTE_LINE = /^ {0,3}> ?(.*)$/;
 const CODE_LANGUAGE = /^[A-Za-z0-9_+-]{1,32}/;
 
-const HTML_COMMENT = /^<!--[\s\S]*?-->/;
-const HTML_DECLARATION = /^<![A-Za-z][^<>]*>/;
-const HTML_TAG = /^<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*?)?\/?>/;
+const HTML_DECLARATION = /<![A-Za-z][^<>]*>/y;
+const HTML_TAG = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*?)?\/?>/y;
 
 export type InlineNode =
   | { type: "text"; text: string }
@@ -248,6 +247,36 @@ function parseBlocks(source: string, depth: number): BlockNode[] {
   return blocks;
 }
 
+interface LinkScanIndex {
+  matchingCloseBracket: Map<number, number>;
+  matchingCloseParen: Map<number, number>;
+  nextNonWs: Int32Array;
+  prevNonWs: Int32Array;
+  nextWs: Int32Array;
+}
+
+/**
+ * Per-pass memoization and lazy structural indexes keeping inline scanning
+ * strictly linear `O(N)` even on adversarial unclosed-delimiter inputs.
+ */
+interface InlineScanState {
+  nextGtPos: number;
+  noHtmlCommentCloseFrom: number;
+  failedEmphasisCloseFrom: Map<string, number>;
+  backtickRuns: Map<number, number[]> | null;
+  linkIndex: LinkScanIndex | null;
+}
+
+function createInlineScanState(): InlineScanState {
+  return {
+    nextGtPos: -2,
+    noHtmlCommentCloseFrom: Number.POSITIVE_INFINITY,
+    failedEmphasisCloseFrom: new Map(),
+    backtickRuns: null,
+    linkIndex: null,
+  };
+}
+
 function countRun(source: string, start: number, char: string): number {
   let end = start;
   while (end < source.length && source[end] === char) {
@@ -256,44 +285,95 @@ function countRun(source: string, start: number, char: string): number {
   return end - start;
 }
 
-/**
- * Finds the closing backtick run of exactly `length` backticks at or after
- * `from`. Code spans treat backslashes literally, so escaped backticks do not
- * exist here. Returns the run's start or -1.
- */
-function findBacktickClose(source: string, from: number, length: number): number {
-  let index = from;
+function getBacktickRuns(source: string, state: InlineScanState): Map<number, number[]> {
+  if (state.backtickRuns !== null) {
+    return state.backtickRuns;
+  }
+  const runs = new Map<number, number[]>();
+  let index = 0;
   while (index < source.length) {
     if (source[index] === "`") {
       const run = countRun(source, index, "`");
-      if (run === length) {
-        return index;
+      const positions = runs.get(run);
+      if (positions === undefined) {
+        runs.set(run, [index]);
+      } else {
+        positions.push(index);
       }
       index += run;
       continue;
     }
     index += 1;
   }
-  return -1;
+  state.backtickRuns = runs;
+  return runs;
+}
+
+/**
+ * Finds the closing backtick run of exactly `length` backticks at or after
+ * `from`. Code spans treat backslashes literally, so escaped backticks do not
+ * exist here. Returns the run's start or -1.
+ */
+function findBacktickClose(
+  source: string,
+  from: number,
+  length: number,
+  state: InlineScanState,
+): number {
+  const positions = getBacktickRuns(source, state).get(length);
+  if (positions === undefined || positions.length === 0) {
+    return -1;
+  }
+  let low = 0;
+  let high = positions.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (positions[mid]! < from) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  return low < positions.length ? positions[low]! : -1;
 }
 
 function isAsciiPunctuation(char: string | undefined): boolean {
   return char !== undefined && ASCII_PUNCTUATION.test(char);
 }
 
-function tryMatchHtml(source: string, start: number): string | null {
-  const rest = source.slice(start);
-  const comment = HTML_COMMENT.exec(rest);
-  if (comment !== null) {
-    return comment[0];
+function tryMatchHtml(source: string, start: number, state: InlineScanState): string | null {
+  if (state.nextGtPos === -1) {
+    return null;
   }
-  const declaration = HTML_DECLARATION.exec(rest);
-  if (declaration !== null) {
-    return declaration[0];
+  if (state.nextGtPos <= start) {
+    state.nextGtPos = source.indexOf(">", start + 1);
+    if (state.nextGtPos === -1) {
+      return null;
+    }
   }
-  const tag = HTML_TAG.exec(rest);
-  if (tag !== null) {
-    return tag[0];
+  if (source.startsWith("<!--", start)) {
+    if (start >= state.noHtmlCommentCloseFrom) {
+      return null;
+    }
+    const close = source.indexOf("-->", start + 4);
+    if (close === -1) {
+      state.noHtmlCommentCloseFrom = Math.min(state.noHtmlCommentCloseFrom, start);
+      return null;
+    }
+    return source.slice(start, close + 3);
+  }
+  if (source[start + 1] === "!") {
+    HTML_DECLARATION.lastIndex = start;
+    const declaration = HTML_DECLARATION.exec(source);
+    if (declaration !== null) {
+      return declaration[0];
+    }
+  } else {
+    HTML_TAG.lastIndex = start;
+    const tag = HTML_TAG.exec(source);
+    if (tag !== null) {
+      return tag[0];
+    }
   }
   return null;
 }
@@ -304,15 +384,14 @@ interface ParsedLink {
   end: number;
 }
 
-/**
- * Attempts to parse `[label](url)` starting at `start` (`source[start] === "["`).
- * Brackets in the label may nest, code spans in the label are skipped, and
- * parentheses in the destination balance. Returns null for malformed syntax so
- * the caller can keep the source literal.
- */
-function tryParseLink(source: string, start: number): ParsedLink | null {
-  let index = start + 1;
-  let bracketDepth = 1;
+function getLinkScanIndex(source: string, state: InlineScanState): LinkScanIndex {
+  if (state.linkIndex !== null) {
+    return state.linkIndex;
+  }
+
+  const matchingCloseBracket = new Map<number, number>();
+  const openBrackets: number[] = [];
+  let index = 0;
   while (index < source.length) {
     const char = source[index];
     if (char === "\\") {
@@ -321,34 +400,29 @@ function tryParseLink(source: string, start: number): ParsedLink | null {
     }
     if (char === "`") {
       const run = countRun(source, index, "`");
-      const close = findBacktickClose(source, index + run, run);
+      const close = findBacktickClose(source, index + run, run, state);
       index = close === -1 ? index + run : close + run;
       continue;
     }
     if (char === "[") {
-      bracketDepth += 1;
+      openBrackets.push(index);
       index += 1;
       continue;
     }
     if (char === "]") {
-      bracketDepth -= 1;
-      if (bracketDepth === 0) {
-        break;
+      const open = openBrackets.pop();
+      if (open !== undefined) {
+        matchingCloseBracket.set(open, index);
       }
       index += 1;
       continue;
     }
     index += 1;
   }
-  if (bracketDepth !== 0 || source[index] !== "]") {
-    return null;
-  }
-  const labelEnd = index;
-  if (source[labelEnd + 1] !== "(") {
-    return null;
-  }
-  let cursor = labelEnd + 2;
-  let parenDepth = 1;
+
+  const matchingCloseParen = new Map<number, number>();
+  const openParens: number[] = [];
+  let cursor = 0;
   while (cursor < source.length) {
     const char = source[cursor];
     if (char === "\\" && cursor + 1 < source.length) {
@@ -356,35 +430,94 @@ function tryParseLink(source: string, start: number): ParsedLink | null {
       continue;
     }
     if (char === "\n") {
-      return null;
+      openParens.length = 0;
+      cursor += 1;
+      continue;
     }
     if (char === "(") {
-      parenDepth += 1;
+      openParens.push(cursor);
       cursor += 1;
       continue;
     }
     if (char === ")") {
-      parenDepth -= 1;
-      if (parenDepth === 0) {
-        break;
+      const open = openParens.pop();
+      if (open !== undefined) {
+        matchingCloseParen.set(open, cursor);
       }
       cursor += 1;
       continue;
     }
     cursor += 1;
   }
-  if (parenDepth !== 0 || source[cursor] !== ")") {
+
+  const len = source.length;
+  const nextNonWs = new Int32Array(len + 1);
+  const nextWs = new Int32Array(len + 1);
+  const prevNonWs = new Int32Array(len);
+  nextNonWs[len] = len;
+  nextWs[len] = len;
+  let lastNonWs = -1;
+  for (let i = 0; i < len; i += 1) {
+    if (!isWhitespaceChar(source[i])) {
+      lastNonWs = i;
+    }
+    prevNonWs[i] = lastNonWs;
+  }
+  for (let i = len - 1; i >= 0; i -= 1) {
+    if (isWhitespaceChar(source[i])) {
+      nextNonWs[i] = nextNonWs[i + 1]!;
+      nextWs[i] = i;
+    } else {
+      nextNonWs[i] = i;
+      nextWs[i] = nextWs[i + 1]!;
+    }
+  }
+
+  const linkIndex: LinkScanIndex = {
+    matchingCloseBracket,
+    matchingCloseParen,
+    nextNonWs,
+    prevNonWs,
+    nextWs,
+  };
+  state.linkIndex = linkIndex;
+  return linkIndex;
+}
+
+/**
+ * Attempts to parse `[label](url)` starting at `start` (`source[start] === "["`).
+ * Brackets in the label may nest, code spans in the label are skipped, and
+ * parentheses in the destination balance. Returns null for malformed syntax so
+ * the caller can keep the source literal.
+ */
+function tryParseLink(source: string, start: number, state: InlineScanState): ParsedLink | null {
+  const linkIndex = getLinkScanIndex(source, state);
+  const labelEnd = linkIndex.matchingCloseBracket.get(start);
+  if (labelEnd === undefined || labelEnd === start + 1) {
     return null;
   }
-  const label = source.slice(start + 1, labelEnd);
-  if (label.length === 0) {
+  const openParen = labelEnd + 1;
+  if (source[openParen] !== "(") {
     return null;
   }
-  const url = source.slice(labelEnd + 2, cursor).trim();
-  if (url.length === 0 || /\s/.test(url)) {
+  const closeParen = linkIndex.matchingCloseParen.get(openParen);
+  if (closeParen === undefined) {
     return null;
   }
-  return { label, url, end: cursor + 1 };
+  const urlStart = openParen + 1;
+  if (urlStart >= closeParen) {
+    return null;
+  }
+  const firstNonWs = linkIndex.nextNonWs[urlStart]!;
+  const lastNonWs = linkIndex.prevNonWs[closeParen - 1]!;
+  if (firstNonWs > lastNonWs || linkIndex.nextWs[firstNonWs]! <= lastNonWs) {
+    return null;
+  }
+  return {
+    label: source.slice(start + 1, labelEnd),
+    url: source.slice(firstNonWs, lastNonWs + 1),
+    end: closeParen + 1,
+  };
 }
 
 interface ParsedMention {
@@ -456,7 +589,13 @@ function findClosingEmphasis(
   from: number,
   char: "*" | "_" | "~",
   count: number,
+  state: InlineScanState,
 ): number {
+  const cacheKey = `${char}${count}`;
+  const failedFrom = state.failedEmphasisCloseFrom.get(cacheKey);
+  if (failedFrom !== undefined && from >= failedFrom) {
+    return -1;
+  }
   let index = from;
   while (index < source.length) {
     const current = source[index];
@@ -466,7 +605,7 @@ function findClosingEmphasis(
     }
     if (current === "`") {
       const run = countRun(source, index, "`");
-      const close = findBacktickClose(source, index + run, run);
+      const close = findBacktickClose(source, index + run, run, state);
       index = close === -1 ? index + run : close + run;
       continue;
     }
@@ -488,6 +627,10 @@ function findClosingEmphasis(
     }
     index += 1;
   }
+  state.failedEmphasisCloseFrom.set(
+    cacheKey,
+    failedFrom === undefined ? from : Math.min(failedFrom, from),
+  );
   return -1;
 }
 
@@ -496,6 +639,7 @@ function parseEmphasis(
   start: number,
   char: "*" | "_",
   options: InlineOptions,
+  state: InlineScanState,
 ): { node: InlineNode; end: number } | null {
   const run = countRun(source, start, char);
   if (run === 0) {
@@ -515,7 +659,7 @@ function parseEmphasis(
     if (!canOpenEmphasis(source, start, char, count)) {
       continue;
     }
-    const close = findClosingEmphasis(source, start + count, char, count);
+    const close = findClosingEmphasis(source, start + count, char, count, state);
     if (close === -1) {
       continue;
     }
@@ -536,6 +680,7 @@ function parseStrike(
   source: string,
   start: number,
   options: InlineOptions,
+  state: InlineScanState,
 ): { node: InlineNode; end: number } | null {
   const run = countRun(source, start, "~");
   if (run !== 2) {
@@ -545,7 +690,7 @@ function parseStrike(
   if (after === undefined || isWhitespaceChar(after)) {
     return null;
   }
-  const close = findClosingEmphasis(source, start + 2, "~", 2);
+  const close = findClosingEmphasis(source, start + 2, "~", 2, state);
   if (close === -1) {
     return null;
   }
@@ -558,6 +703,7 @@ function parseStrike(
 
 function parseInline(source: string, options: InlineOptions): InlineNode[] {
   const nodes: InlineNode[] = [];
+  const state = createInlineScanState();
   let text = "";
   const flushText = (): void => {
     if (text.length > 0) {
@@ -578,7 +724,7 @@ function parseInline(source: string, options: InlineOptions): InlineNode[] {
 
     if (char === "`") {
       const run = countRun(source, index, "`");
-      const close = findBacktickClose(source, index + run, run);
+      const close = findBacktickClose(source, index + run, run, state);
       if (close !== -1) {
         flushText();
         let code = source.slice(index + run, close);
@@ -609,7 +755,7 @@ function parseInline(source: string, options: InlineOptions): InlineNode[] {
     }
 
     if (char === "[" && options.allowLinks) {
-      const link = tryParseLink(source, index);
+      const link = tryParseLink(source, index, state);
       if (link !== null) {
         flushText();
         const labelNodes = parseInline(link.label, {
@@ -631,7 +777,7 @@ function parseInline(source: string, options: InlineOptions): InlineNode[] {
     }
 
     if (char === "<") {
-      const html = tryMatchHtml(source, index);
+      const html = tryMatchHtml(source, index, state);
       if (html !== null) {
         flushText();
         nodes.push({ type: "html", text: html });
@@ -644,7 +790,7 @@ function parseInline(source: string, options: InlineOptions): InlineNode[] {
     }
 
     if (char === "*" || char === "_") {
-      const emphasis = parseEmphasis(source, index, char, options);
+      const emphasis = parseEmphasis(source, index, char, options, state);
       if (emphasis !== null) {
         flushText();
         nodes.push(emphasis.node);
@@ -658,7 +804,7 @@ function parseInline(source: string, options: InlineOptions): InlineNode[] {
     }
 
     if (char === "~") {
-      const strike = parseStrike(source, index, options);
+      const strike = parseStrike(source, index, options, state);
       if (strike !== null) {
         flushText();
         nodes.push(strike.node);

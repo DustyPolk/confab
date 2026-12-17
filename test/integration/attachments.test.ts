@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -30,6 +33,7 @@ import {
   type MemberSession,
 } from "./attachment-helpers";
 import type { ApiErrorBody, UploadAttachmentBody } from "./api-types";
+import { findDataDirBytes } from "./data-dir";
 
 const ATTACHMENT_KEYS = ["byteSize", "contentType", "filename", "id"];
 const UPLOAD_RESPONSE_KEYS = ["attachment", "expiresAt"];
@@ -700,5 +704,233 @@ describe("Attachment 25 MB boundary", () => {
       expect(defaultDownloaded.headers.get("content-disposition")).toMatch(/^attachment; /);
     });
   });
+});
+
+describe("Attachment upload throttling, per-Member pending caps, and Workspace byte quota", () => {
+  it("enforces per-Member upload rate limiting (429 rate_limited) without blocking other Members", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-att-rate-"));
+    try {
+      const acceptedCanary = "ACCEPTED_ATTACHMENT_CANARY_RATE";
+      const rejectedCanary = "RATE_LIMITED_ATTACHMENT_CANARY_429";
+      await withApp(
+        async (app) => {
+          const admin = await setupAdmin(app);
+          const alice = await joinMember(app, admin, "alice-rate");
+          const bob = await joinMember(app, admin, "bob-rate");
+
+          for (let index = 0; index < 3; index += 1) {
+            const uploaded = await uploadPendingAttachment(alice.client, {
+              filename: `ok-${index}.txt`,
+              contentType: "text/plain",
+              bytes: testBytes(16, index),
+            });
+            expect(uploaded.attachment.byteSize).toBe(16);
+          }
+
+          const throttled = await uploadAttachment(alice.client, {
+            filename: "blocked.txt",
+            contentType: "text/plain",
+            bytes: new TextEncoder().encode(rejectedCanary),
+          });
+          expectError(throttled, 429, "rate_limited");
+          const retryAfter = Number(throttled.headers.get("retry-after"));
+          expect(Number.isInteger(retryAfter) && retryAfter >= 1).toBe(true);
+
+          // Another Member has an independent upload bucket.
+          const bobUpload = await uploadPendingAttachment(bob.client, {
+            filename: "bob-ok.txt",
+            contentType: "text/plain",
+            bytes: new TextEncoder().encode(acceptedCanary),
+          });
+          expect(bobUpload.attachment.byteSize).toBe(acceptedCanary.length);
+        },
+        {
+          dataDir,
+          env: {
+            ATTACHMENT_UPLOAD_RATE_LIMIT_MAX: "3",
+            ATTACHMENT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS: "60",
+          },
+        },
+      );
+      expect(findDataDirBytes(dataDir, acceptedCanary)).toBe(true);
+      expect(findDataDirBytes(dataDir, rejectedCanary)).toBe(false);
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces per-Member pending Attachment count and byte caps and frees them on claim", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-att-cap-"));
+    try {
+      const acceptedCanary = "ACCEPTED_PENDING_CANARY_BYTES";
+      const overBytesCanary = "PENDING_BYTES_CAP_CANARY_413_A";
+      const overCountCanary = "PENDING_COUNT_CAP_CANARY";
+      await withApp(
+        async (app) => {
+          const admin = await setupAdmin(app);
+          const alice = await joinMember(app, admin, "alice-cap");
+          const bob = await joinMember(app, admin, "bob-cap");
+          const room = await createRoom(admin.client, "pending-cap-room");
+          expect((await alice.client.post(`/api/channels/${room}/join`)).status).toBe(200);
+          expect((await bob.client.post(`/api/channels/${room}/join`)).status).toBe(200);
+
+          const first = await uploadPendingAttachment(alice.client, {
+            filename: "one.bin",
+            contentType: "application/octet-stream",
+            bytes: new TextEncoder().encode(acceptedCanary.padEnd(60, "a")),
+          });
+          // Exceeding pending byte cap (60 + 60 > 100) is rejected with 413.
+          const overBytes = await uploadAttachment(alice.client, {
+            filename: "too-many-pending-bytes.bin",
+            contentType: "application/octet-stream",
+            bytes: new TextEncoder().encode(overBytesCanary.padEnd(60, "x")),
+          });
+          expectError(overBytes, 413, "pending_attachment_limit_exceeded");
+
+          // Reaching exact byte cap (60 + 40 === 100) and count cap (2 === 2) succeeds.
+          const second = await uploadPendingAttachment(alice.client, {
+            filename: "two.bin",
+            contentType: "application/octet-stream",
+            bytes: testBytes(40, 2),
+          });
+          expect(second.attachment.byteSize).toBe(40);
+
+          // Exceeding pending count cap (3 > 2) is rejected even for a tiny upload.
+          const overCount = await uploadAttachment(alice.client, {
+            filename: "third.txt",
+            contentType: "text/plain",
+            bytes: new TextEncoder().encode(overCountCanary),
+          });
+          expectError(overCount, 413, "pending_attachment_limit_exceeded");
+
+          // Bob has his own independent pending caps.
+          const bobUpload = await uploadPendingAttachment(bob.client, {
+            filename: "bob-one.bin",
+            contentType: "application/octet-stream",
+            bytes: testBytes(80, 3),
+          });
+          expect(bobUpload.attachment.byteSize).toBe(80);
+
+          // Claiming Alice's first pending Attachment frees both pending count and pending bytes.
+          await sendMessage(alice.client, room, {
+            body: "Claim first",
+            attachmentIds: [first.attachment.id],
+          });
+          const afterClaim = await uploadPendingAttachment(alice.client, {
+            filename: "after-claim.bin",
+            contentType: "application/octet-stream",
+            bytes: testBytes(60, 4),
+          });
+          expect(afterClaim.attachment.byteSize).toBe(60);
+        },
+        {
+          dataDir,
+          env: {
+            ATTACHMENT_PENDING_MAX_COUNT: "2",
+            ATTACHMENT_PENDING_MAX_BYTES: "100",
+          },
+        },
+      );
+      expect(findDataDirBytes(dataDir, acceptedCanary)).toBe(true);
+      expect(findDataDirBytes(dataDir, overBytesCanary)).toBe(false);
+      expect(findDataDirBytes(dataDir, overCountCanary)).toBe(false);
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces the Workspace total Attachment byte quota across pending + claimed files and recovers quota on delete and expiry", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-att-quota-"));
+    try {
+      const recoveredCanary = "RECOVERED_AFTER_EXPIRY_CANARY";
+      const quotaCanary = "WORKSPACE_QUOTA_CANARY_507_REJECTED_PAYLOAD_000000";
+      await withApp(
+        async (app) => {
+          const admin = await setupAdmin(app);
+          const alice = await joinMember(app, admin, "alice-quota");
+          const bob = await joinMember(app, admin, "bob-quota");
+          const room = await createRoom(admin.client, "quota-room");
+          expect((await alice.client.post(`/api/channels/${room}/join`)).status).toBe(200);
+          expect((await bob.client.post(`/api/channels/${room}/join`)).status).toBe(200);
+
+          // Alice uploads 100 bytes and attaches them (100 attached bytes in Workspace).
+          const attached = await uploadPendingAttachment(alice.client, {
+            filename: "claimed.bin",
+            contentType: "application/octet-stream",
+            bytes: testBytes(100, 1),
+          });
+          const sent = await sendMessage(alice.client, room, {
+            body: "Claimed file",
+            attachmentIds: [attached.attachment.id],
+          });
+
+          // Bob uploads 80 pending bytes (Workspace total = 180 / 200).
+          const bobPending = await uploadPendingAttachment(bob.client, {
+            filename: "pending.bin",
+            contentType: "application/octet-stream",
+            bytes: testBytes(80, 2),
+          });
+          expect(bobPending.attachment.byteSize).toBe(80);
+
+          // Another 50 bytes pushes Workspace total to 230 > 200 -> 507 without writing R2 bytes.
+          const overQuota = await uploadAttachment(bob.client, {
+            filename: "over-quota.bin",
+            contentType: "application/octet-stream",
+            bytes: new TextEncoder().encode(quotaCanary),
+          });
+          expectError(overQuota, 507, "attachment_quota_exceeded");
+
+          // Deleting Alice's Message immediately frees its 100 attached bytes (total = 80 / 200).
+          const deleted = await alice.client.delete(`/api/messages/${sent.message.id}`);
+          expect(deleted.status).toBe(200);
+
+          const afterDelete = await uploadPendingAttachment(bob.client, {
+            filename: "fits-after-delete.bin",
+            contentType: "application/octet-stream",
+            bytes: testBytes(110, 3),
+          });
+          expect(afterDelete.attachment.byteSize).toBe(110);
+
+          // Total is now 80 + 110 = 190 pending bytes -> a 20-byte upload fails with 507.
+          const fullAgain = await uploadAttachment(alice.client, {
+            filename: "full-again.bin",
+            contentType: "application/octet-stream",
+            bytes: testBytes(20, 4),
+          });
+          expectError(fullAgain, 507, "attachment_quota_exceeded");
+
+          // Once pending uploads expire and the maintenance alarm sweeps them, Workspace quota recovers.
+          const recovered = await pollUntil(
+            async () => {
+              const response = await uploadAttachment(alice.client, {
+                filename: "recovered-after-expiry.bin",
+                contentType: "application/octet-stream",
+                bytes: new TextEncoder().encode(recoveredCanary.padEnd(150, "r")),
+              });
+              return response.status === 201 ? response : undefined;
+            },
+            {
+              timeoutMs: 12_000,
+              intervalMs: 250,
+              description: "Workspace Attachment byte quota to recover after pending expiry sweep",
+            },
+          );
+          expect(recovered.status).toBe(201);
+        },
+        {
+          dataDir,
+          env: {
+            ATTACHMENT_WORKSPACE_MAX_BYTES: "200",
+            ATTACHMENT_PENDING_TTL_SECONDS: "1",
+            ATTACHMENT_CLEANUP_SWEEP_SECONDS: "2",
+          },
+        },
+      );
+      expect(findDataDirBytes(dataDir, recoveredCanary)).toBe(true);
+      expect(findDataDirBytes(dataDir, quotaCanary)).toBe(false);
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  }, 25_000);
 });
 

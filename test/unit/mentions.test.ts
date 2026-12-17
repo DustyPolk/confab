@@ -113,6 +113,26 @@ describe("mention handle extraction", () => {
     expect(extractMentionHandles("<span>@ada</span>")).toEqual(["ada"]);
     expect(extractMentionHandles("**@ada** and > @bob")).toEqual(["ada", "bob"]);
   });
+
+  it("extracts mentions in linear time on 10,000-code-point adversarial unclosed-delimiter bodies", () => {
+    const payloads = [
+      `${"<!--".repeat(2_490)} @ada`,
+      `${"[".repeat(9_980)} @ada`,
+      `${"*a ".repeat(3_320)} @ada`,
+      `${"_a ".repeat(3_320)} @ada`,
+      `${"~~a ".repeat(2_490)} @ada`,
+      `${"[a](".repeat(2_490)} @ada`,
+    ];
+
+    for (const payload of payloads) {
+      const start = performance.now();
+      const handles = extractMentionHandles(payload);
+      const elapsedMs = performance.now() - start;
+
+      expect(handles).toEqual(["ada"]);
+      expect(elapsedMs, `elapsed ${elapsedMs.toFixed(1)}ms`).toBeLessThan(100);
+    }
+  });
 });
 
 describe("composer mention query detection", () => {

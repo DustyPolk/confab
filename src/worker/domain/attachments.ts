@@ -30,9 +30,12 @@ import {
   attachmentExpiresAt,
   isAttachmentExpired,
 } from "../../shared/attachments";
+import type { AttachmentQuotas, RateLimitConfig } from "../config";
 import { isActiveMember } from "./auth";
-import type { AttachmentCleanupRow } from "./attachment-cleanup";
+import type { AttachmentCleanupRow } from "../storage/attachments";
 import { checkConversationAccess } from "./conversation-access";
+import { attachmentUploadRateLimitBucket, consumeRateLimit } from "./rate-limit";
+import { queryInBatches } from "./sql-batch";
 
 export type AttachmentRow = {
   id: string;
@@ -81,15 +84,41 @@ export function toAttachment(row: AttachmentMetadataRow): Attachment {
   };
 }
 
+type MessageAttachmentMetadataRow = AttachmentMetadataRow & {
+  message_id: string;
+};
+
+/** Loads attached Attachments for a set of Messages in batched queries, preserving display order per Message. */
+export function listAttachmentsByMessage(
+  sql: SqlStorage,
+  messageIds: readonly string[],
+): Map<string, Attachment[]> {
+  const attachmentsByMessage = new Map<string, Attachment[]>();
+  const rows = queryInBatches<MessageAttachmentMetadataRow, string>(
+    sql,
+    messageIds,
+    (placeholders, batch) => ({
+      query: `SELECT id, message_id, filename, content_type, byte_size
+                FROM attachments
+               WHERE message_id IN (${placeholders})
+               ORDER BY position ASC`,
+      params: batch,
+    }),
+  );
+  for (const row of rows) {
+    const list = attachmentsByMessage.get(row.message_id);
+    if (list === undefined) {
+      attachmentsByMessage.set(row.message_id, [toAttachment(row)]);
+    } else {
+      list.push(toAttachment(row));
+    }
+  }
+  return attachmentsByMessage;
+}
+
 /** Loads one Message's attached Attachments in display order. */
 export function listMessageAttachments(sql: SqlStorage, messageId: string): Attachment[] {
-  return sql
-    .exec<AttachmentMetadataRow>(
-      `${ATTACHMENT_SELECT} WHERE message_id = ? ORDER BY position ASC`,
-      messageId,
-    )
-    .toArray()
-    .map(toAttachment);
+  return listAttachmentsByMessage(sql, [messageId]).get(messageId) ?? [];
 }
 
 /** Whether a Message currently has at least one Attachment (used by edit body rules). */
@@ -112,19 +141,30 @@ export interface CreatePendingAttachmentInput {
   byteSize: number;
 }
 
+export interface CreatePendingAttachmentLimits {
+  pendingTtlSeconds: number;
+  uploadRateLimit: RateLimitConfig;
+  quotas: AttachmentQuotas;
+}
+
 export type CreatePendingAttachmentResult =
   | { status: "created"; attachment: Attachment; expiresAt: string }
-  | { status: "forbidden" };
+  | { status: "forbidden" }
+  | { status: "rate_limited"; retryAfterSeconds: number }
+  | { status: "pending_limit_exceeded" }
+  | { status: "workspace_quota_exceeded" };
 
 /**
- * Creates an uploader-owned pending Attachment row with a pending expiry. The
- * caller has already validated filename, media type, and byte bounds; the table
- * CHECK constraints enforce them again. Only an active Member may upload.
+ * Atomically checks active Membership, consumes the uploader's upload
+ * rate-limit bucket, enforces per-Member pending count/byte caps and the
+ * Workspace-wide total Attachment byte quota, and reserves a pending
+ * Attachment row before the Worker streams bytes into R2. Because this runs in
+ * one serialized DO transaction, concurrent uploads cannot race past any cap.
  */
 export function createPendingAttachment(
   sql: SqlStorage,
   input: CreatePendingAttachmentInput,
-  ttlSeconds: number,
+  limits: CreatePendingAttachmentLimits,
   nowMs: number,
 ): CreatePendingAttachmentResult {
   if (!isActiveMember(sql, input.uploaderId)) {
@@ -137,8 +177,46 @@ export function createPendingAttachment(
   ) {
     throw new RangeError("Attachment byte size is outside the allowed range.");
   }
+
+  const rateLimit = consumeRateLimit(
+    sql,
+    {
+      bucket: attachmentUploadRateLimitBucket(input.uploaderId),
+      maxAttempts: limits.uploadRateLimit.maxAttempts,
+      windowSeconds: limits.uploadRateLimit.windowSeconds,
+    },
+    nowMs,
+  );
+  if (!rateLimit.allowed) {
+    return { status: "rate_limited", retryAfterSeconds: rateLimit.retryAfterSeconds };
+  }
+
+  const pendingTotals = sql
+    .exec<{ pending_count: number; pending_bytes: number }>(
+      `SELECT COUNT(*) AS pending_count, COALESCE(SUM(byte_size), 0) AS pending_bytes
+         FROM attachments
+        WHERE uploader_id = ? AND status = 'pending'`,
+      input.uploaderId,
+    )
+    .one();
+  if (
+    Number(pendingTotals.pending_count) + 1 > limits.quotas.maxPendingCount ||
+    Number(pendingTotals.pending_bytes) + input.byteSize > limits.quotas.maxPendingBytes
+  ) {
+    return { status: "pending_limit_exceeded" };
+  }
+
+  const workspaceTotals = sql
+    .exec<{ total_bytes: number }>(
+      "SELECT COALESCE(SUM(byte_size), 0) AS total_bytes FROM attachments",
+    )
+    .one();
+  if (Number(workspaceTotals.total_bytes) + input.byteSize > limits.quotas.maxWorkspaceBytes) {
+    return { status: "workspace_quota_exceeded" };
+  }
+
   const createdAt = new Date(nowMs).toISOString();
-  const expiresAt = attachmentExpiresAt(nowMs, ttlSeconds);
+  const expiresAt = attachmentExpiresAt(nowMs, limits.pendingTtlSeconds);
   sql.exec(
     `INSERT INTO attachments (
        id, uploader_id, object_key, filename, content_type, byte_size, status,

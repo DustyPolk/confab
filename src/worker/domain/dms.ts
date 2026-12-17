@@ -30,11 +30,10 @@
 import type { ConversationSummary, Message } from "../../shared/api";
 import { resolveDirectMessagePair } from "../../shared/dm";
 import type { AttachmentClaimError } from "./attachments";
-import { checkPendingAttachmentsForClaim } from "./attachments";
 import { isActiveMember } from "./auth";
 import { checkConversationAccess } from "./conversation-access";
 import { buildDirectMessageSummary } from "./conversations";
-import { findMessageByClientKey, sendMessage } from "./messages";
+import { insertMessageInConversation } from "./messages";
 import { initializeConversationReadPosition } from "./read-state";
 
 type RecipientRow = {
@@ -140,85 +139,35 @@ export function sendDirectMessage(
     if (access.status !== "allowed" || access.kind !== "dm") {
       return access.status === "forbidden" ? { status: "forbidden" } : { status: "not_found" };
     }
-    const sent = sendMessage(
-      sql,
-      {
-        actingUserId: input.actingUserId,
-        conversationId: existingConversationId,
-        messageId: input.messageId,
-        body: input.body,
-        attachmentIds: input.attachmentIds,
-        clientMessageId: input.clientMessageId,
-      },
-      nowMs,
-    );
-    switch (sent.status) {
-      case "created":
-      case "replayed": {
-        const conversation = buildDirectMessageSummary(
-          sql,
-          existingConversationId,
-          input.actingUserId,
-        );
-        if (conversation === null) {
-          return { status: "not_found" };
-        }
-        return {
-          status: sent.status,
-          conversation,
-          message: sent.message,
-          createdConversation: false,
-        };
-      }
-      case "conflict":
-        return { status: "conflict" };
-      case "invalid_attachments":
-        return { status: "invalid_attachments", reason: sent.reason };
-      case "forbidden":
-        return { status: "forbidden" };
-      case "not_found":
-      case "member_required":
-        return { status: "not_found" };
-    }
   }
 
-  // No DM exists for the pair yet. A client key already used by this author in
-  // any other Conversation is a conflict; reject it before creating an empty DM.
-  if (findMessageByClientKey(sql, input.actingUserId, input.clientMessageId) !== null) {
-    return { status: "conflict" };
-  }
-
-  // Validate Attachments before creating the DM Conversation so a rejected
-  // claim never commits an empty DM. The same check passes again inside
-  // sendMessage, which claims the rows atomically with the first Message.
-  const claim = checkPendingAttachmentsForClaim(sql, {
-    uploaderId: input.actingUserId,
-    attachmentIds: input.attachmentIds,
-    nowMs,
-  });
-  if (!claim.ok) {
-    return { status: "invalid_attachments", reason: claim.reason };
-  }
-
-  const createdAt = new Date(nowMs).toISOString();
-  sql.exec(
-    "INSERT INTO conversations (id, kind, last_sequence, created_at) VALUES (?, 'dm', 0, ?)",
-    input.conversationId,
-    createdAt,
-  );
-  sql.exec(
-    `INSERT INTO dm_conversations (conversation_id, user_low_id, user_high_id, created_at)
-     VALUES (?, ?, ?, ?)`,
-    input.conversationId,
-    pair.userLowId,
-    pair.userHighId,
-    createdAt,
-  );
-  const sent = sendMessage(
+  const targetConversationId = existingConversationId ?? input.conversationId;
+  let createdConversation = false;
+  const sent = insertMessageInConversation(
     sql,
     {
       actingUserId: input.actingUserId,
-      conversationId: input.conversationId,
+      conversationId: targetConversationId,
+      rootMessageId: null,
+      ensureConversation:
+        existingConversationId === null
+          ? (createdAt) => {
+              sql.exec(
+                "INSERT INTO conversations (id, kind, last_sequence, created_at) VALUES (?, 'dm', 0, ?)",
+                targetConversationId,
+                createdAt,
+              );
+              sql.exec(
+                `INSERT INTO dm_conversations (conversation_id, user_low_id, user_high_id, created_at)
+                 VALUES (?, ?, ?, ?)`,
+                targetConversationId,
+                pair.userLowId,
+                pair.userHighId,
+                createdAt,
+              );
+              createdConversation = true;
+            }
+          : undefined,
       messageId: input.messageId,
       body: input.body,
       attachmentIds: input.attachmentIds,
@@ -226,17 +175,37 @@ export function sendDirectMessage(
     },
     nowMs,
   );
-  if (sent.status !== "created") {
-    // The transaction must not commit a DM Conversation without its first Message.
-    throw new Error(`Direct Message creation failed with status ${sent.status}.`);
+
+  switch (sent.status) {
+    case "created":
+    case "replayed": {
+      if (createdConversation) {
+        // A newly created DM starts with the creator's read position at its
+        // first Message; the recipient has no position (0), so that first
+        // Message is Unread for them. Later sends never auto-advance either.
+        initializeConversationReadPosition(sql, targetConversationId, input.actingUserId, nowMs);
+      }
+      const conversation = buildDirectMessageSummary(sql, targetConversationId, input.actingUserId);
+      if (conversation === null) {
+        if (createdConversation) {
+          throw new Error("Direct Message summary unavailable after creation.");
+        }
+        return { status: "not_found" };
+      }
+      return {
+        status: sent.status,
+        conversation,
+        message: sent.message,
+        createdConversation,
+      };
+    }
+    case "conflict":
+      return { status: "conflict" };
+    case "invalid_attachments":
+      return { status: "invalid_attachments", reason: sent.reason };
+    case "not_found":
+      return { status: "not_found" };
+    case "message_deleted":
+      throw new Error("Direct Message creation unexpectedly returned message_deleted.");
   }
-  // A newly created DM starts with the creator's read position at its first
-  // Message; the recipient has no position (0), so that first Message is
-  // Unread for them. Later sends never auto-advance either participant.
-  initializeConversationReadPosition(sql, input.conversationId, input.actingUserId, nowMs);
-  const conversation = buildDirectMessageSummary(sql, input.conversationId, input.actingUserId);
-  if (conversation === null) {
-    throw new Error("Direct Message summary unavailable after creation.");
-  }
-  return { status: "created", conversation, message: sent.message, createdConversation: true };
 }
