@@ -341,6 +341,11 @@ describe("local-R2 storage module (ADR-0005)", () => {
       );
       expect(download!.headers.get("cache-control")).toBe("private, no-store");
       expect(download!.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(download!.headers.get("x-frame-options")).toBe("DENY");
+      expect(download!.headers.get("referrer-policy")).toBe("no-referrer");
+      expect(download!.headers.get("permissions-policy")).toBe(
+        "camera=(), geolocation=(), microphone=(), payment=(), usb=()",
+      );
       expect(download!.headers.get("content-security-policy")).toBe(
         "default-src 'none'; sandbox",
       );
@@ -362,6 +367,11 @@ describe("local-R2 storage module (ADR-0005)", () => {
       expect(download!.headers.get("content-disposition")).toMatch(/^attachment; /);
       expect(download!.headers.get("cache-control")).toBe("private, no-store");
       expect(download!.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(download!.headers.get("x-frame-options")).toBe("DENY");
+      expect(download!.headers.get("referrer-policy")).toBe("no-referrer");
+      expect(download!.headers.get("permissions-policy")).toBe(
+        "camera=(), geolocation=(), microphone=(), payment=(), usb=()",
+      );
       expect(download!.headers.get("content-security-policy")).toBe(
         "default-src 'none'; sandbox",
       );
@@ -398,6 +408,11 @@ describe("local-R2 storage module (ADR-0005)", () => {
         "private, max-age=31536000, immutable",
       );
       expect(download!.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(download!.headers.get("x-frame-options")).toBe("DENY");
+      expect(download!.headers.get("referrer-policy")).toBe("no-referrer");
+      expect(download!.headers.get("permissions-policy")).toBe(
+        "camera=(), geolocation=(), microphone=(), payment=(), usb=()",
+      );
       expect(download!.headers.get("content-security-policy")).toBe(
         "default-src 'none'; sandbox",
       );

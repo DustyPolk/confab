@@ -6,6 +6,12 @@
  */
 import type { ApiErrorBody } from "../shared/api";
 import { isOriginAllowed, type ConfigEnv } from "./config";
+import {
+  BASELINE_SECURITY_HEADERS,
+  applyBaselineSecurityHeaders,
+} from "./http-security";
+
+export { BASELINE_SECURITY_HEADERS, applyBaselineSecurityHeaders };
 
 export interface JsonResponseOptions {
   status?: number;
@@ -128,20 +134,6 @@ function isHttpMethod(method: string): method is HttpMethod {
 }
 
 const SAFE_HTTP_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"]);
-
-/** Baseline browser defense-in-depth headers applied across Worker responses. */
-export const BASELINE_SECURITY_HEADERS = {
-  "x-content-type-options": "nosniff",
-  "x-frame-options": "DENY",
-  "referrer-policy": "no-referrer",
-} as const;
-
-/** Applies baseline security headers without weakening stricter per-route headers such as Attachment sandbox CSP. */
-export function applyBaselineSecurityHeaders(headers: Headers): void {
-  headers.set("x-content-type-options", BASELINE_SECURITY_HEADERS["x-content-type-options"]);
-  headers.set("x-frame-options", BASELINE_SECURITY_HEADERS["x-frame-options"]);
-  headers.set("referrer-policy", BASELINE_SECURITY_HEADERS["referrer-policy"]);
-}
 
 /** JSON response for API endpoints; API responses are never cached by default. */
 export function jsonResponse(body: unknown, options: JsonResponseOptions = {}): Response {
