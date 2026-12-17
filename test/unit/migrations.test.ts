@@ -99,4 +99,21 @@ describe("application migrations", () => {
     expect(sql).toContain("attachment_cleanup_queued_at_idx");
     expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(8);
   });
+
+  it("include the Reaction column, table, indexes, and triggers at version 9", () => {
+    // Ticket 14 appends Reaction storage after ticket 13's migration 8; later
+    // tickets append higher versions without rewriting it.
+    const reactionsMigration = MIGRATIONS.find((migration) => migration.version === 9);
+    expect(reactionsMigration?.name).toBe("message_reactions");
+    const sql = reactionsMigration?.statements.join("\n") ?? "";
+    expect(sql).toContain("ALTER TABLE messages ADD COLUMN reactions_version");
+    expect(sql).toContain("CREATE TABLE message_reactions");
+    expect(sql).toContain("PRIMARY KEY (message_id, user_id, emoji)");
+    expect(sql).toContain("message_reactions_conversation_idx");
+    expect(sql).toContain("message_reactions_user_id_idx");
+    expect(sql).toContain("message_reactions_require_live_message");
+    expect(sql).toContain("message_reactions_conversation_matches");
+    expect(sql).toContain("message_reactions_immutable");
+    expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(9);
+  });
 });

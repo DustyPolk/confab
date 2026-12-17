@@ -18,7 +18,10 @@
     "test:integration": "vitest run test/integration",
     "test:e2e": "playwright test",
     "test:all": "pnpm test && pnpm test:e2e",
-    "smoke:production": "node scripts/smoke-production.mjs"
+    "smoke:production": "node scripts/smoke-production.mjs",
+    "backup": "node scripts/backup.mjs",
+    "restore": "node scripts/restore.mjs",
+    "test:backup-restore": "node scripts/test-backup-restore.mjs"
   },
   "dependencies": {
     "react": "19.3.1",

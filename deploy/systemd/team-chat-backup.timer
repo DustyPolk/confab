@@ -1,0 +1,22 @@
+# systemd timer for the Team Chat quiesced nightly backup.
+#
+# Runs daily at 03:00 host local time (the documented off-hours default). The
+# backup briefly stops workerd while /data is copied, so Caddy returns 503 for
+# a short maintenance window. Persistent=true runs a missed backup after host
+# downtime. Adjust OnCalendar if 03:00 is not off-hours for your team.
+#
+# Enable with:
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now team-chat-backup.timer
+#   systemctl list-timers team-chat-backup.timer
+[Unit]
+Description=Daily off-hours Team Chat quiesced backup
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+AccuracySec=1min
+Unit=team-chat-backup.service
+
+[Install]
+WantedBy=timers.target

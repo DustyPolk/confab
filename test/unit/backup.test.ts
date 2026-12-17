@@ -1,0 +1,776 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  BACKUP_LOCK_FILE,
+  DEFAULT_BACKUP_DIR,
+  DEFAULT_RETENTION,
+  DEFAULT_WEEKLY_PROMOTION_WEEKDAY,
+  RESTORE_SAFETY_DIR_NAME,
+  SNAPSHOT_SCHEMA_VERSION,
+  backupDateFromDate,
+  extractWorkerStateLayout,
+  formatBackupDate,
+  isSafeSnapshotRelativePath,
+  isSha256Hex,
+  isoWeekIdFor,
+  isoWeekOfDate,
+  isoWeeksInYear,
+  isValidBackupDate,
+  isValidIsoWeek,
+  nightlySnapshotId,
+  parseBackupDate,
+  parseJsonc,
+  parsePromotionWeekday,
+  parseSnapshotId,
+  planBackup,
+  planRetention,
+  promoteManifestToWeekly,
+  shouldPromoteToWeekly,
+  snapshotRelativePath,
+  validateManifest,
+  weekdayName,
+  weekdayOfDate,
+  weeklySnapshotId,
+  weeklySnapshotIdForDate,
+} from "../../scripts/lib/backup.mjs";
+
+const SHA_A = "a".repeat(64);
+const SHA_B = "b".repeat(64);
+const SHA_C = "c".repeat(64);
+
+type Json = Record<string, any>;
+
+/** A complete, internally consistent nightly manifest fixture. */
+function sampleManifest(): Json {
+  return {
+    schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+    complete: true,
+    kind: "nightly",
+    id: "nightly-2026-12-13",
+    backupDate: "2026-12-13",
+    weekday: 7,
+    week: "2026-W50",
+    createdAt: "2026-12-13T08:00:05.123Z",
+    promotedFrom: null,
+    promotedAt: null,
+    tool: { name: "team-chat-backup", version: "1" },
+    deployment: {
+      projectName: "team-chat",
+      composeFile: "compose.yaml",
+      envFile: "/etc/team-chat/production.env",
+      services: ["caddy", "workerd"],
+      dataMount: {
+        type: "volume",
+        name: "team-chat_data",
+        source: "team-chat_data",
+        target: "/data",
+      },
+      excludedVolumes: [
+        { name: "caddy-data", target: "/data", reason: "reissuable Caddy certificate state" },
+        { name: "caddy-config", target: "/config", reason: "reissuable Caddy config state" },
+      ],
+      composeEnv: { TEAM_CHAT_ENV_FILE: "/etc/team-chat/production.env" },
+    },
+    worker: {
+      name: "team-chat",
+      durableObjectClass: "Workspace",
+      storage: "sqlite",
+      sqliteDir: "team-chat-Workspace",
+      r2Binding: "FILES",
+      r2Bucket: "team-chat-attachments",
+      r2Dir: "r2",
+      assetsDir: "./dist/web",
+    },
+    image: {
+      app: {
+        ref: "team-chat:production",
+        id: `sha256:${"1".repeat(64)}`,
+        created: "2026-12-13T07:00:00.000Z",
+        labels: { "org.team-chat.workerd-version": "1.20261214.1" },
+      },
+      pinned: {
+        workerd: "1.20261214.1",
+        workerdImage: "cloudflare/workerd:1.20261214.1",
+        caddy: "2.11.9",
+        caddyImage: "caddy:2.11.9",
+        nodeBuildImage: "node:26.12.1-trixie-slim",
+      },
+      workerdBase: { ref: "cloudflare/workerd:1.20261214.1", id: `sha256:${"2".repeat(64)}` },
+      caddy: { ref: "caddy:2.11.9", id: `sha256:${"3".repeat(64)}` },
+      git: { commit: "73b0b26", dirty: false, branch: "main" },
+      packageVersion: "0.1.0",
+    },
+    quiescence: {
+      workerdWasRunning: true,
+      workerdStopped: true,
+      stopExitCode: 0,
+      stopDurationMs: 412,
+      sqliteWalFiles: 0,
+      sqliteShmFiles: 0,
+    },
+    data: {
+      path: "data",
+      topLevel: ["cache", "r2", "team-chat-Workspace"],
+      fileCount: 4,
+      totalBytes: 4096 + 100 + 0,
+      files: [
+        { path: "r2/lock", size: 0, sha256: SHA_A },
+        { path: "r2/objects/attachment-1", size: 100, sha256: SHA_B },
+        { path: "team-chat-Workspace/metadata.sqlite", size: 2048, sha256: SHA_C },
+        { path: "team-chat-Workspace/workspace.sqlite", size: 2048, sha256: SHA_A },
+      ],
+    },
+    config: {
+      files: [
+        {
+          name: "compose",
+          originalPath: "compose.yaml",
+          scope: "repo",
+          storage: "config/files/compose.yaml",
+          size: 2846,
+          sha256: SHA_A,
+          mode: "0644",
+        },
+        {
+          name: "env",
+          originalPath: "/etc/team-chat/production.env",
+          scope: "external",
+          storage: "config/files/env",
+          size: 512,
+          sha256: SHA_B,
+          mode: "0644",
+        },
+        {
+          name: "caddyfile",
+          originalPath: "docker/Caddyfile",
+          scope: "repo",
+          storage: "config/files/docker/Caddyfile",
+          size: 2333,
+          sha256: SHA_C,
+          mode: "0644",
+        },
+      ],
+      renderedCompose: {
+        storage: "config/compose.rendered.json",
+        size: 8192,
+        sha256: SHA_A,
+      },
+      excludedVolumes: ["caddy-data", "caddy-config"],
+    },
+    retention: {
+      keepNightly: DEFAULT_RETENTION.nightly,
+      keepWeekly: DEFAULT_RETENTION.weekly,
+      weeklyPromotionWeekday: DEFAULT_WEEKLY_PROMOTION_WEEKDAY,
+    },
+  };
+}
+
+describe("backup dates", () => {
+  it("parses, validates, and formats real calendar dates only", () => {
+    expect(parseBackupDate("2026-12-13")).toEqual({
+      date: "2026-12-13",
+      year: 2026,
+      month: 12,
+      day: 13,
+    });
+    expect(parseBackupDate("2028-02-29").date).toBe("2028-02-29");
+    expect(formatBackupDate(2026, 1, 5)).toBe("2026-01-05");
+
+    for (const invalid of [
+      "2026-2-3",
+      "2026-13-01",
+      "2026-00-10",
+      "2026-02-30",
+      "2027-02-29",
+      "2026-12-13T00:00:00Z",
+      "not-a-date",
+      "",
+      " 2026-12-13",
+      20261213,
+      null,
+      undefined,
+    ]) {
+      expect(isValidBackupDate(invalid), `isValidBackupDate(${String(invalid)})`).toBe(false);
+      expect(() => parseBackupDate(invalid as string)).toThrow();
+    }
+    expect(() => formatBackupDate(2026, 2, 30)).toThrow();
+  });
+
+  it("derives the default backup date from the host-local calendar date", () => {
+    // 03:00 on Monday 2026-12-14 local time is the backup date 2026-12-14.
+    expect(backupDateFromDate(new Date(2026, 11, 14, 3, 0, 0))).toBe("2026-12-14");
+    // 23:30 local still names the local date, not a UTC date that rolled over.
+    expect(backupDateFromDate(new Date(2026, 11, 14, 23, 30, 0))).toBe("2026-12-14");
+    expect(() => backupDateFromDate(new Date("not a date"))).toThrow();
+  });
+});
+
+describe("ISO weekdays and weeks", () => {
+  it("maps calendar dates to ISO weekdays (Monday=1 .. Sunday=7)", () => {
+    expect(weekdayOfDate("2026-12-07")).toBe(1);
+    expect(weekdayOfDate("2026-12-13")).toBe(7);
+    expect(weekdayOfDate("2026-11-15")).toBe(7);
+    expect(weekdayName(7)).toBe("sunday");
+    expect(weekdayName(1)).toBe("monday");
+    expect(() => weekdayName(8)).toThrow();
+  });
+
+  it("computes ISO-8601 week numbers across year boundaries", () => {
+    const cases: Array<[string, string]> = [
+      ["2025-12-29", "2026-W01"],
+      ["2026-01-01", "2026-W01"],
+      ["2026-11-15", "2026-W46"],
+      ["2026-11-22", "2026-W47"],
+      ["2026-11-29", "2026-W48"],
+      ["2026-12-06", "2026-W49"],
+      ["2026-12-07", "2026-W50"],
+      ["2026-12-13", "2026-W50"],
+      ["2026-12-14", "2026-W51"],
+      ["2026-12-31", "2026-W53"],
+      ["2027-01-01", "2026-W53"],
+      ["2027-01-03", "2026-W53"],
+      ["2027-01-04", "2027-W01"],
+    ];
+    for (const [date, expected] of cases) {
+      const week = isoWeekOfDate(date);
+      expect(week.id, date).toBe(expected);
+      expect(isoWeekIdFor(week.year, week.week)).toBe(expected);
+    }
+    expect(isoWeeksInYear(2026)).toBe(53);
+    expect(isoWeeksInYear(2025)).toBe(52);
+    expect(isValidIsoWeek(2026, 53)).toBe(true);
+    expect(isValidIsoWeek(2025, 53)).toBe(false);
+    expect(isValidIsoWeek(2026, 0)).toBe(false);
+    expect(isValidIsoWeek(2026, 54)).toBe(false);
+    expect(() => isoWeekIdFor(2026, 54)).toThrow();
+  });
+
+  it("parses the weekly promotion weekday from names, numbers, or the default", () => {
+    expect(parsePromotionWeekday(undefined)).toBe(7);
+    expect(parsePromotionWeekday("")).toBe(7);
+    expect(parsePromotionWeekday("sunday")).toBe(7);
+    expect(parsePromotionWeekday("SUN")).toBe(7);
+    expect(parsePromotionWeekday("monday")).toBe(1);
+    expect(parsePromotionWeekday("wed")).toBe(3);
+    expect(parsePromotionWeekday(1)).toBe(1);
+    expect(parsePromotionWeekday("7")).toBe(7);
+    for (const invalid of ["funday", "0", "8", "sunny", 0, 8, 1.5]) {
+      expect(() => parsePromotionWeekday(invalid as any)).toThrow();
+    }
+  });
+});
+
+describe("snapshot naming", () => {
+  it("builds canonical nightly and weekly snapshot ids", () => {
+    expect(nightlySnapshotId("2026-12-13")).toBe("nightly-2026-12-13");
+    expect(weeklySnapshotId("2026-W50")).toBe("weekly-2026-W50");
+    expect(weeklySnapshotId({ year: 2026, week: 50 })).toBe("weekly-2026-W50");
+    expect(weeklySnapshotIdForDate("2026-12-13")).toBe("weekly-2026-W50");
+    expect(weeklySnapshotIdForDate("2027-01-01")).toBe("weekly-2026-W53");
+    expect(() => weeklySnapshotId("2025-W53")).toThrow();
+  });
+
+  it("parses only canonical ids with real dates and ISO weeks", () => {
+    expect(parseSnapshotId("nightly-2026-12-13")).toEqual({
+      kind: "nightly",
+      id: "nightly-2026-12-13",
+      date: "2026-12-13",
+      week: "2026-W50",
+    });
+    expect(parseSnapshotId("weekly-2026-W50")).toEqual({
+      kind: "weekly",
+      id: "weekly-2026-W50",
+      week: "2026-W50",
+    });
+    for (const invalid of [
+      "2026-12-13",
+      "nightly-2026-02-30",
+      "nightly-2026-W50",
+      "weekly-2025-W53",
+      "weekly-2026-W54",
+      "weekly-2026-W00",
+      "nightly/2026-12-13",
+      "nightly-2026-12-13/",
+      "Team",
+      "",
+      null,
+      undefined,
+      42,
+    ]) {
+      expect(parseSnapshotId(invalid), `parseSnapshotId(${String(invalid)})`).toBeNull();
+    }
+  });
+
+  it("maps snapshots to backup-root-relative directories", () => {
+    expect(snapshotRelativePath("nightly", "nightly-2026-12-13")).toBe(
+      "nightly/nightly-2026-12-13",
+    );
+    expect(snapshotRelativePath("weekly", "weekly-2026-W50")).toBe("weekly/weekly-2026-W50");
+    expect(() => snapshotRelativePath("nightly", "weekly-2026-W50")).toThrow();
+    expect(() => snapshotRelativePath("weekly", "nightly-2026-12-13")).toThrow();
+    expect(() => parseSnapshotId("nightly-2026-12-13")?.kind).not.toBe("weekly");
+  });
+});
+
+describe("backup planning and weekly promotion", () => {
+  it("plans nightly ids and promotes Sunday backups to that ISO week", () => {
+    expect(planBackup({ backupDate: "2026-12-13" })).toEqual({
+      date: "2026-12-13",
+      weekday: 7,
+      week: "2026-W50",
+      nightlyId: "nightly-2026-12-13",
+      weeklyId: "weekly-2026-W50",
+      promoted: true,
+    });
+    expect(planBackup({ backupDate: "2026-12-14" })).toEqual({
+      date: "2026-12-14",
+      weekday: 1,
+      week: "2026-W51",
+      nightlyId: "nightly-2026-12-14",
+      weeklyId: null,
+      promoted: false,
+    });
+    expect(planBackup({ backupDate: "2026-12-14", promotionWeekday: "monday" })).toEqual({
+      date: "2026-12-14",
+      weekday: 1,
+      week: "2026-W51",
+      nightlyId: "nightly-2026-12-14",
+      weeklyId: "weekly-2026-W51",
+      promoted: true,
+    });
+    expect(planBackup({ backupDate: "2026-12-13", promotionWeekday: 1 }).promoted).toBe(false);
+    expect(shouldPromoteToWeekly("2026-12-13")).toBe(true);
+    expect(shouldPromoteToWeekly("2026-12-12")).toBe(false);
+    expect(shouldPromoteToWeekly("2026-12-12", 6)).toBe(true);
+    expect(() => planBackup({ backupDate: "2026-02-30" })).toThrow();
+    expect(() => planBackup({ backupDate: "2026-12-13", promotionWeekday: "funday" })).toThrow();
+  });
+
+  it("uses the host-local date when no backup date is injected", () => {
+    const planned = planBackup({ now: new Date(2026, 11, 14, 3, 0, 0) });
+    expect(planned.date).toBe("2026-12-14");
+    expect(planned.nightlyId).toBe("nightly-2026-12-14");
+    expect(planned.promoted).toBe(false);
+  });
+});
+
+describe("retention planning", () => {
+  const nightlyDates = [
+    "2026-11-15",
+    "2026-11-22",
+    "2026-11-29",
+    "2026-12-06",
+    "2026-12-07",
+    "2026-12-08",
+    "2026-12-09",
+    "2026-12-10",
+    "2026-12-11",
+    "2026-12-12",
+    "2026-12-13",
+  ];
+  const nightlyIds = nightlyDates.map((date) => nightlySnapshotId(date));
+  const weeklyIds = [
+    "weekly-2026-W46",
+    "weekly-2026-W47",
+    "weekly-2026-W48",
+    "weekly-2026-W49",
+    "weekly-2026-W50",
+  ];
+
+  it("keeps 7 nightly and 4 weekly snapshots and prunes the oldest", () => {
+    const plan = planRetention({ nightly: nightlyIds, weekly: weeklyIds });
+    expect(plan.keepNightly).toEqual([
+      "nightly-2026-12-13",
+      "nightly-2026-12-12",
+      "nightly-2026-12-11",
+      "nightly-2026-12-10",
+      "nightly-2026-12-09",
+      "nightly-2026-12-08",
+      "nightly-2026-12-07",
+    ]);
+    expect(plan.pruneNightly).toEqual([
+      "nightly-2026-11-15",
+      "nightly-2026-11-22",
+      "nightly-2026-11-29",
+      "nightly-2026-12-06",
+    ]);
+    expect(plan.keepWeekly).toEqual([
+      "weekly-2026-W50",
+      "weekly-2026-W49",
+      "weekly-2026-W48",
+      "weekly-2026-W47",
+    ]);
+    expect(plan.pruneWeekly).toEqual(["weekly-2026-W46"]);
+  });
+
+  it("is independent of input order and retains protected snapshots", () => {
+    const shuffled = [...nightlyIds].reverse();
+    const plan = planRetention({
+      nightly: shuffled,
+      weekly: [...weeklyIds].reverse(),
+      protect: ["nightly-2026-11-15", "weekly-2026-W46"],
+    });
+    expect(plan.keepNightly).toHaveLength(8);
+    expect(plan.keepNightly).toContain("nightly-2026-11-15");
+    expect(plan.pruneNightly).toEqual([
+      "nightly-2026-11-22",
+      "nightly-2026-11-29",
+      "nightly-2026-12-06",
+    ]);
+    expect(plan.keepWeekly).toContain("weekly-2026-W46");
+    expect(plan.pruneWeekly).toEqual([]);
+  });
+
+  it("does not prune while at or below the limits", () => {
+    const plan = planRetention({
+      nightly: nightlyIds.slice(0, 7),
+      weekly: weeklyIds.slice(0, 4),
+    });
+    expect(plan.pruneNightly).toEqual([]);
+    expect(plan.pruneWeekly).toEqual([]);
+    expect(plan.keepNightly).toHaveLength(7);
+    expect(plan.keepWeekly).toHaveLength(4);
+    expect(planRetention()).toEqual({
+      keepNightly: [],
+      pruneNightly: [],
+      keepWeekly: [],
+      pruneWeekly: [],
+    });
+  });
+
+  it("sorts ISO weeks across year boundaries and honours custom limits", () => {
+    const plan = planRetention({
+      nightly: ["nightly-2026-12-31", "nightly-2027-01-01", "nightly-2027-01-02"],
+      weekly: ["weekly-2026-W52", "weekly-2026-W53", "weekly-2027-W01", "weekly-2027-W02"],
+      keepNightly: 2,
+      keepWeekly: 2,
+    });
+    expect(plan.keepNightly).toEqual(["nightly-2027-01-02", "nightly-2027-01-01"]);
+    expect(plan.pruneNightly).toEqual(["nightly-2026-12-31"]);
+    expect(plan.keepWeekly).toEqual(["weekly-2027-W02", "weekly-2027-W01"]);
+    expect(plan.pruneWeekly).toEqual(["weekly-2026-W52", "weekly-2026-W53"]);
+  });
+
+  it("rejects malformed snapshot ids and invalid limits", () => {
+    expect(() => planRetention({ nightly: ["2026-12-13"] })).toThrow();
+    expect(() => planRetention({ nightly: ["weekly-2026-W50"] })).toThrow();
+    expect(() => planRetention({ weekly: ["nightly-2026-12-13"] })).toThrow();
+    expect(() => planRetention({ nightly: ["nightly-2026-02-30"] })).toThrow();
+    expect(() =>
+      planRetention({ nightly: ["nightly-2026-12-13", "nightly-2026-12-13"] }),
+    ).toThrow();
+    expect(() => planRetention({ keepNightly: 0 })).toThrow();
+    expect(() => planRetention({ keepWeekly: -1 })).toThrow();
+    expect(() => planRetention({ keepNightly: 1.5 })).toThrow();
+    expect(() => planRetention({ protect: [1 as any] })).toThrow();
+  });
+});
+
+describe("snapshot path safety and hashes", () => {
+  it("accepts only safe snapshot-relative POSIX paths", () => {
+    for (const value of [
+      "r2/lock",
+      "r2/objects/attachment-1",
+      "team-chat-Workspace/metadata.sqlite",
+      "config/files/docker/Caddyfile",
+    ]) {
+      expect(isSafeSnapshotRelativePath(value), value).toBe(true);
+    }
+    for (const value of [
+      "",
+      "/etc/passwd",
+      "../escape",
+      "r2/../../escape",
+      "r2/./lock",
+      "r2//lock",
+      "r2\\lock",
+      "r2/lock/",
+      "C:/windows",
+      "bad\0name",
+      null,
+      undefined,
+      42,
+    ]) {
+      expect(isSafeSnapshotRelativePath(value), String(value)).toBe(false);
+    }
+  });
+
+  it("recognizes lowercase SHA-256 hex digests", () => {
+    expect(isSha256Hex(SHA_A)).toBe(true);
+    expect(isSha256Hex("A".repeat(64))).toBe(false);
+    expect(isSha256Hex("a".repeat(63))).toBe(false);
+    expect(isSha256Hex("g".repeat(64))).toBe(false);
+    expect(isSha256Hex(null)).toBe(false);
+  });
+});
+
+describe("JSONC parsing", () => {
+  it("parses comments, URLs in strings, escapes, and trailing commas", () => {
+    const text = `{
+      // line comment
+      "name": "team-chat", // trailing line comment
+      "url": "https://example.test/path//not-a-comment",
+      /* block comment
+         spanning lines */
+      "list": [1, 2, 3,],
+      "nested": { "a": "quote \\" // still a string", },
+      "escapedSlash": "a\\\\b",
+    }`;
+    expect(parseJsonc(text)).toEqual({
+      name: "team-chat",
+      url: "https://example.test/path//not-a-comment",
+      list: [1, 2, 3],
+      nested: { a: 'quote " // still a string' },
+      escapedSlash: "a\\b",
+    });
+  });
+
+  it("rejects unterminated comments and invalid JSON", () => {
+    expect(() => parseJsonc('{ "a": 1 /* never closed }')).toThrow(/block comment/);
+    expect(() => parseJsonc('{ "a": }')).toThrow(/Invalid JSONC/);
+    expect(() => parseJsonc(42 as any)).toThrow();
+  });
+});
+
+describe("worker state layout", () => {
+  it("extracts the stable Worker name, DO class, SQLite directory, and R2 binding", () => {
+    expect(
+      extractWorkerStateLayout({
+        name: "team-chat",
+        exports: { Workspace: { type: "durable-object", storage: "sqlite" } },
+        r2_buckets: [{ binding: "FILES", bucket_name: "team-chat-attachments" }],
+        assets: { directory: "./dist/web" },
+      }),
+    ).toEqual({
+      name: "team-chat",
+      durableObjectClass: "Workspace",
+      storage: "sqlite",
+      sqliteDir: "team-chat-Workspace",
+      r2Binding: "FILES",
+      r2Bucket: "team-chat-attachments",
+      r2Dir: "r2",
+      assetsDir: "./dist/web",
+    });
+  });
+
+  it("rejects layouts that would invalidate existing state", () => {
+    const base = {
+      name: "team-chat",
+      exports: { Workspace: { type: "durable-object", storage: "sqlite" } },
+      r2_buckets: [{ binding: "FILES", bucket_name: "team-chat-attachments" }],
+    };
+    expect(() => extractWorkerStateLayout(null)).toThrow();
+    expect(() => extractWorkerStateLayout({ ...base, name: "team/chat" })).toThrow(/Worker name/);
+    expect(() => extractWorkerStateLayout({ ...base, name: "" })).toThrow(/Worker name/);
+    expect(() => extractWorkerStateLayout({ ...base, exports: {} })).toThrow(/durable-object/);
+    expect(() =>
+      extractWorkerStateLayout({ ...base, exports: { Workspace: { type: "durable-object", storage: "kv" } } }),
+    ).toThrow(/sqlite/);
+    expect(() =>
+      extractWorkerStateLayout({ ...base, r2_buckets: [] }),
+    ).toThrow(/R2 bucket/);
+    expect(() =>
+      extractWorkerStateLayout({
+        ...base,
+        r2_buckets: [
+          { binding: "FILES", bucket_name: "a" },
+          { binding: "OTHER", bucket_name: "b" },
+        ],
+      }),
+    ).toThrow(/R2 bucket/);
+  });
+});
+
+describe("manifest validation", () => {
+  it("accepts a complete nightly manifest and rejects none/empty", () => {
+    expect(validateManifest(sampleManifest())).toEqual({ ok: true, problems: [] });
+    expect(validateManifest(sampleManifest(), { kind: "nightly", id: "nightly-2026-12-13" }).ok).toBe(
+      true,
+    );
+    const missing = validateManifest(null);
+    expect(missing.ok).toBe(false);
+    expect(missing.problems.length).toBeGreaterThan(0);
+  });
+
+  it("accepts a promoted weekly manifest and checks promotion consistency", () => {
+    const weekly = promoteManifestToWeekly(sampleManifest(), {
+      promotedAt: "2026-12-14T03:05:00.000Z",
+    }) as Json;
+    expect(weekly.kind).toBe("weekly");
+    expect(weekly.id).toBe("weekly-2026-W50");
+    expect(weekly.promotedFrom).toBe("nightly-2026-12-13");
+    expect(weekly.promotedAt).toBe("2026-12-14T03:05:00.000Z");
+    expect(weekly.createdAt).toBe("2026-12-14T03:05:00.000Z");
+    expect(validateManifest(weekly, { kind: "weekly", id: "weekly-2026-W50" })).toEqual({
+      ok: true,
+      problems: [],
+    });
+
+    const wrongSource = structuredClone(weekly);
+    wrongSource.promotedFrom = "nightly-2026-12-06";
+    expect(validateManifest(wrongSource).ok).toBe(false);
+    const nightlyWithPromotion = sampleManifest();
+    nightlyWithPromotion.promotedFrom = "nightly-2026-12-13";
+    expect(validateManifest(nightlyWithPromotion).ok).toBe(false);
+  });
+
+  it("does not mutate the nightly manifest during promotion and refuses invalid inputs", () => {
+    const nightly = sampleManifest();
+    const before = JSON.stringify(nightly);
+    const weekly = promoteManifestToWeekly(nightly, { promotedAt: "2026-12-14T03:05:00.000Z" });
+    expect(JSON.stringify(nightly)).toBe(before);
+    expect(weekly).not.toBe(nightly);
+
+    const alreadyWeekly = promoteManifestToWeekly(nightly, {
+      promotedAt: "2026-12-14T03:05:00.000Z",
+    });
+    expect(() => promoteManifestToWeekly(alreadyWeekly)).toThrow(/invalid nightly manifest/);
+    expect(() =>
+      promoteManifestToWeekly(sampleManifest(), { promotedAt: "not-a-timestamp" }),
+    ).toThrow(/promotedAt/);
+    const broken = sampleManifest();
+    broken.data.files[0].sha256 = "nope";
+    expect(() => promoteManifestToWeekly(broken)).toThrow(/invalid nightly manifest/);
+  });
+
+  it("reports identity, quiescence, and schema problems", () => {
+    const cases: Array<[string, (m: Json) => void]> = [
+      ["schemaVersion", (m) => (m.schemaVersion = 2)],
+      ["complete", (m) => (m.complete = false)],
+      ["kind", (m) => (m.kind = "monthly")],
+      ["id", (m) => (m.id = "nightly-2026-02-30")],
+      ["id mismatch", (m) => (m.kind = "weekly")],
+      ["backupDate", (m) => (m.backupDate = "2026-12-12")],
+      ["weekday", (m) => (m.weekday = 1)],
+      ["week", (m) => (m.week = "2026-W51")],
+      ["createdAt", (m) => (m.createdAt = "yesterday")],
+      ["tool", (m) => delete m.tool],
+      ["workerdStopped", (m) => (m.quiescence.workerdStopped = false)],
+      ["stopExitCode", (m) => (m.quiescence.stopExitCode = 137)],
+      ["wal", (m) => (m.quiescence.sqliteWalFiles = 1)],
+    ];
+    for (const [label, mutate] of cases) {
+      const manifest = sampleManifest();
+      mutate(manifest);
+      const result = validateManifest(manifest);
+      expect(result.ok, label).toBe(false);
+      expect(result.problems.length, label).toBeGreaterThan(0);
+    }
+  });
+
+  it("reports data-section problems including missing SQLite/R2 and unsafe paths", () => {
+    const cases: Array<[string, (m: Json) => void]> = [
+      [
+        "unsafe path",
+        (m) => {
+          m.data.files[0].path = "../escape";
+          m.data.topLevel = ["cache", "r2", "team-chat-Workspace"];
+        },
+      ],
+      [
+        "bad hash",
+        (m) => {
+          m.data.files[0].sha256 = "A".repeat(64);
+        },
+      ],
+      [
+        "fileCount",
+        (m) => {
+          m.data.fileCount = 99;
+        },
+      ],
+      [
+        "totalBytes",
+        (m) => {
+          m.data.totalBytes = 1;
+        },
+      ],
+      [
+        "topLevel missing r2",
+        (m) => {
+          m.data.topLevel = ["cache", "team-chat-Workspace"];
+        },
+      ],
+      [
+        "no sqlite",
+        (m) => {
+          m.data.files = m.data.files.filter((f: Json) => !f.path.endsWith(".sqlite"));
+          m.data.fileCount = m.data.files.length;
+          m.data.totalBytes = m.data.files.reduce((sum: number, f: Json) => sum + f.size, 0);
+        },
+      ],
+      [
+        "no r2",
+        (m) => {
+          m.data.files = m.data.files.filter((f: Json) => !f.path.startsWith("r2/"));
+          m.data.fileCount = m.data.files.length;
+          m.data.totalBytes = m.data.files.reduce((sum: number, f: Json) => sum + f.size, 0);
+        },
+      ],
+      [
+        "wal leaked into snapshot",
+        (m) => {
+          m.data.files.push({
+            path: "team-chat-Workspace/workspace.sqlite-wal",
+            size: 0,
+            sha256: SHA_A,
+          });
+          m.data.fileCount = m.data.files.length;
+        },
+      ],
+      [
+        "duplicate path",
+        (m) => {
+          m.data.files.push({ ...m.data.files[0] });
+          m.data.fileCount = m.data.files.length;
+          m.data.totalBytes = m.data.files.reduce((sum: number, f: Json) => sum + f.size, 0);
+        },
+      ],
+    ];
+    for (const [label, mutate] of cases) {
+      const manifest = sampleManifest();
+      mutate(manifest);
+      const result = validateManifest(manifest);
+      expect(result.ok, label).toBe(false);
+    }
+  });
+
+  it("reports config, image, and worker problems", () => {
+    const cases: Array<[string, (m: Json) => void]> = [
+      ["missing env", (m) => (m.config.files = m.config.files.filter((f: Json) => f.name !== "env"))],
+      ["missing compose", (m) => (m.config.files = m.config.files.filter((f: Json) => f.name !== "compose"))],
+      ["unsafe config storage", (m) => (m.config.files[0].storage = "config/../../etc/passwd")],
+      ["bad mode", (m) => (m.config.files[0].mode = "999")],
+      ["repo traversal", (m) => {
+        m.config.files[0].scope = "repo";
+        m.config.files[0].originalPath = "../outside.yaml";
+      }],
+      ["external relative", (m) => (m.config.files[1].originalPath = "relative.env")],
+      ["rendered compose missing", (m) => delete m.config.renderedCompose],
+      ["image id", (m) => (m.image.app.id = "team-chat:production")],
+      ["pinned workerd", (m) => (m.image.pinned.workerd = "")],
+      ["pinned caddy", (m) => delete m.image.pinned.caddy],
+      ["worker name", (m) => (m.worker.name = "other-chat")],
+      ["sqliteDir", (m) => (m.worker.sqliteDir = "wrong-Workspace")],
+      ["r2Dir", (m) => (m.worker.r2Dir = "files")],
+      ["retention counts", (m) => (m.retention.keepNightly = 0)],
+      ["retention weekday", (m) => (m.retention.weeklyPromotionWeekday = 8)],
+    ];
+    for (const [label, mutate] of cases) {
+      const manifest = sampleManifest();
+      mutate(manifest);
+      const result = validateManifest(manifest);
+      expect(result.ok, label).toBe(false);
+    }
+  });
+});
+
+describe("backup constants", () => {
+  it("exposes the documented defaults and on-disk names", () => {
+    expect(DEFAULT_RETENTION).toEqual({ nightly: 7, weekly: 4 });
+    expect(DEFAULT_WEEKLY_PROMOTION_WEEKDAY).toBe(7);
+    expect(DEFAULT_BACKUP_DIR).toBe("/var/backups/team-chat");
+    expect(BACKUP_LOCK_FILE.startsWith(".")).toBe(true);
+    expect(RESTORE_SAFETY_DIR_NAME.startsWith(".")).toBe(true);
+  });
+});
