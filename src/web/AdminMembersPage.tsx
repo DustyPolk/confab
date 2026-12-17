@@ -82,8 +82,11 @@ function ResetStatus({
     <>
       <span className={`status-badge status-badge--${reset.status}`}>
         {RESET_STATUS_LABELS[reset.status]}
-      </span>{" "}
-      {describeResetTiming(reset)}
+      </span>
+      <span>
+        issued by {reset.createdBy.displayName} (@{reset.createdBy.handle}) ·{" "}
+        {describeResetTiming(reset)}
+      </span>
     </>
   );
 }

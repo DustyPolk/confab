@@ -1,4 +1,4 @@
-import { parseResetTokenFromFragment } from "../../src/shared/reset-link";
+import { parseOneTimeTokenFromFragment } from "../../src/shared/one-time-token-link";
 import type { HttpClient, HttpResponse } from "./http";
 
 export interface CreatePasswordResetResult {
@@ -14,7 +14,7 @@ export interface CreatePasswordResetResult {
  */
 export function extractResetToken(resetUrl: string): string {
   const parsed = new URL(resetUrl);
-  const token = parseResetTokenFromFragment(parsed.hash);
+  const token = parseOneTimeTokenFromFragment(parsed.hash);
   if (token === null) {
     throw new Error(`Reset URL does not carry a token in its fragment: ${resetUrl}`);
   }

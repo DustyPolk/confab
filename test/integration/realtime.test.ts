@@ -2311,3 +2311,119 @@ describe("conversation.updated fanout", () => {
     });
   });
 });
+
+describe("per-User WebSocket connection quota", () => {
+  it("rejects excess upgrades per User with 429 rate_limited without disrupting active tabs or other Users", async () => {
+    const app = await startApp({
+      env: { MAX_WEBSOCKETS_PER_USER: "2" },
+    });
+    const sockets: AppWebSocket[] = [];
+    try {
+      const admin = await setupAdmin(app);
+      const bobPassword = uniquePassword("bob-quota");
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-quota@example.test",
+        handle: "bob-quota",
+        displayName: "Bob Quota",
+        password: bobPassword,
+      });
+
+      // Sign Bob in from a second browser session to prove the quota is per User,
+      // not merely per session.
+      const bobSecondClient = app.client();
+      const secondSignIn = await bobSecondClient.post("/api/auth/login", {
+        json: { email: "bob-quota@example.test", password: bobPassword },
+      });
+      expect(secondSignIn.status).toBe(200);
+
+      // Bob opens 2 sockets (reaching the configured per-User cap of 2).
+      const bobTab1 = await connectRealtime(app, bob.client);
+      sockets.push(bobTab1);
+      const bobTab2 = await connectRealtime(app, bob.client);
+      sockets.push(bobTab2);
+
+      // A 3rd upgrade for Bob on either the same session or a second session fails with 429.
+      const sameSessionExcess = await rejection(
+        connectWebSocket(app.baseUrl, "/ws", { jar: bob.client.jar }),
+      );
+      expectErrorBody(sameSessionExcess, 429, "rate_limited");
+
+      const secondSessionExcess = await rejection(
+        connectWebSocket(app.baseUrl, "/ws", { jar: bobSecondClient.jar }),
+      );
+      expectErrorBody(secondSessionExcess, 429, "rate_limited");
+
+      // Another User's quota is independent: Admin can still open up to 2 sockets,
+      // and Admin's 3rd upgrade is rejected with 429.
+      const adminTab1 = await connectRealtime(app, admin.client);
+      sockets.push(adminTab1);
+      const adminTab2 = await connectRealtime(app, admin.client);
+      sockets.push(adminTab2);
+      const adminExcess = await rejection(
+        connectWebSocket(app.baseUrl, "/ws", { jar: admin.client.jar }),
+      );
+      expectErrorBody(adminExcess, 429, "rate_limited");
+
+      // Active sockets are completely unaffected by rejected excess upgrades and
+      // continue receiving live Message and Read-position events.
+      const firstMessage = await sendMessage(admin.client, admin.session.generalChannel.id, {
+        body: "Still live after quota rejection",
+      });
+      for (const tab of [bobTab1, bobTab2, adminTab1, adminTab2]) {
+        await waitForRealtimeEvent(
+          tab,
+          "message.created",
+          (candidate) => candidate.payload.message.id === firstMessage.message.id,
+        );
+      }
+      for (const tab of [bobTab1, bobTab2]) {
+        await waitForRealtimeEvent(
+          tab,
+          "read-state.updated",
+          (candidate) =>
+            candidate.payload.conversationId === admin.session.generalChannel.id &&
+            candidate.payload.conversationReadState?.latestSequence === 1,
+        );
+      }
+
+      // Closing one of Bob's tabs frees a slot so a replacement connection succeeds
+      // once the server processes the close handshake.
+      await bobTab1.close();
+      const bobTab3 = await pollUntil(
+        async () => {
+          try {
+            return await connectRealtime(app, bobSecondClient);
+          } catch (error) {
+            if (error instanceof WebSocketUpgradeError && error.status === 429) {
+              return null;
+            }
+            throw error;
+          }
+        },
+        { timeoutMs: 5_000, intervalMs: 25, description: "Bob's freed WebSocket slot" },
+      );
+      sockets.push(bobTab3);
+
+      // Reaching 2 again rejects a new excess connection cleanly.
+      const overCapAgain = await rejection(
+        connectWebSocket(app.baseUrl, "/ws", { jar: bob.client.jar }),
+      );
+      expectErrorBody(overCapAgain, 429, "rate_limited");
+
+      // Both remaining active tabs (across two sessions of Bob) receive new events.
+      const secondMessage = await sendMessage(admin.client, admin.session.generalChannel.id, {
+        body: "Live on replacement tab",
+      });
+      for (const tab of [bobTab2, bobTab3]) {
+        await waitForRealtimeEvent(
+          tab,
+          "message.created",
+          (candidate) => candidate.payload.message.id === secondMessage.message.id,
+        );
+      }
+    } finally {
+      await closeAll(sockets);
+      await app.stop();
+    }
+  });
+});

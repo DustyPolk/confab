@@ -4,6 +4,9 @@ import {
   buildHealthCheckErrorLogEvent,
   buildRequestErrorLogEvent,
   buildRequestLogEvent,
+  logSetupCompleted,
+  logSetupRequired,
+  logWorkspaceError,
   withRequestLogging,
   type AppLogEvent,
 } from "../../src/worker/logging";
@@ -154,6 +157,82 @@ describe("application log events", () => {
         at: FIXED_TIME,
       });
       expect(unsafeCheck.check).toBe("unknown");
+    });
+
+    it("sanitizes Workspace DO error logs through SAFE_ERROR_NAME and emits allowlisted setup events", () => {
+      const events: AppLogEvent[] = [];
+      const write = (event: AppLogEvent): void => {
+        events.push(event);
+      };
+
+      const unsafeError = new Error("secret message BODY_SECRET");
+      unsafeError.name = "Evil\nError SECRET";
+      logWorkspaceError({ msg: "workspace startup failed", error: unsafeError, at: FIXED_TIME }, write);
+      logWorkspaceError({ msg: "attachment maintenance failed", error: "THROWN_SECRET", at: FIXED_TIME }, write);
+      logWorkspaceError(
+        { msg: "attachment cleanup retry scheduled", errorName: "AttachmentCleanupError", at: FIXED_TIME },
+        write,
+      );
+      logWorkspaceError(
+        { msg: "first-run setup URL unavailable", errorName: "ConfigurationError", at: FIXED_TIME },
+        write,
+      );
+      logSetupRequired(
+        { setupUrl: "https://chat.example.com/setup", setupToken: "tok_abc", at: FIXED_TIME },
+        write,
+      );
+      logSetupCompleted(
+        { workspaceId: "ws_1", adminUserId: "usr_1", at: FIXED_TIME },
+        write,
+      );
+
+      expect(events).toEqual([
+        {
+          ts: "2026-12-16T12:00:00.000Z",
+          level: "error",
+          event: "error",
+          msg: "workspace startup failed",
+          errorName: "Error",
+        },
+        {
+          ts: "2026-12-16T12:00:00.000Z",
+          level: "error",
+          event: "error",
+          msg: "attachment maintenance failed",
+          errorName: "UnknownError",
+        },
+        {
+          ts: "2026-12-16T12:00:00.000Z",
+          level: "error",
+          event: "error",
+          msg: "attachment cleanup retry scheduled",
+          errorName: "AttachmentCleanupError",
+        },
+        {
+          ts: "2026-12-16T12:00:00.000Z",
+          level: "error",
+          event: "error",
+          msg: "first-run setup URL unavailable",
+          errorName: "ConfigurationError",
+        },
+        {
+          ts: "2026-12-16T12:00:00.000Z",
+          level: "info",
+          event: "setup",
+          msg: "first-run setup required",
+          setupUrl: "https://chat.example.com/setup",
+          setupToken: "tok_abc",
+        },
+        {
+          ts: "2026-12-16T12:00:00.000Z",
+          level: "info",
+          event: "setup",
+          msg: "workspace setup completed",
+          workspaceId: "ws_1",
+          adminUserId: "usr_1",
+        },
+      ]);
+      expect(JSON.stringify(events)).not.toContain("SECRET");
     });
   });
 

@@ -2,8 +2,11 @@
  * Deployment configuration defaults. These are ordinary deployment settings
  * read from the workerd env file, not test-only switches.
  */
-import { INVITE_PATH, inviteLinkFragment } from "../shared/invite-link";
-import { RESET_PATH, resetLinkFragment } from "../shared/reset-link";
+import {
+  buildOneTimeTokenLink,
+  INVITE_PATH,
+  RESET_PATH,
+} from "../shared/one-time-token-link";
 
 /**
  * Pending Attachment lifetime in seconds (deployment default: 24 hours).
@@ -33,6 +36,13 @@ export interface AttachmentQuotas {
   readonly maxPendingBytes: number;
   readonly maxWorkspaceBytes: number;
 }
+
+/**
+ * Maximum concurrent `/ws` WebSocket connections allowed per User (deployment
+ * default: 16). Excess upgrades are rejected with `429 rate_limited` without
+ * disrupting existing active sockets.
+ */
+export const DEFAULT_MAX_WEBSOCKETS_PER_USER = 16;
 
 /**
  * Header overwritten by Caddy production ingress with `{remote_host}` on every
@@ -137,6 +147,11 @@ export interface ConfigEnv {
   ATTACHMENT_PENDING_MAX_BYTES?: string;
   /** Workspace-wide total Attachment byte quota across pending + attached rows (positive integer; default 5 GB). */
   ATTACHMENT_WORKSPACE_MAX_BYTES?: string;
+  /**
+   * Maximum concurrent WebSocket connections allowed per User (positive
+   * integer; default 16).
+   */
+  MAX_WEBSOCKETS_PER_USER?: string;
 }
 
 export interface RateLimitPolicyDefinition {
@@ -276,7 +291,7 @@ export function resolveSetupUrl(env: ConfigEnv): string | null {
  */
 export function resolveInviteUrl(env: ConfigEnv, rawToken: string): string | null {
   const origin = resolveAppOrigin(env);
-  return origin === null ? null : `${origin}${INVITE_PATH}${inviteLinkFragment(rawToken)}`;
+  return origin === null ? null : buildOneTimeTokenLink(origin, INVITE_PATH, rawToken);
 }
 
 /**
@@ -286,7 +301,7 @@ export function resolveInviteUrl(env: ConfigEnv, rawToken: string): string | nul
  */
 export function resolveResetUrl(env: ConfigEnv, rawToken: string): string | null {
   const origin = resolveAppOrigin(env);
-  return origin === null ? null : `${origin}${RESET_PATH}${resetLinkFragment(rawToken)}`;
+  return origin === null ? null : buildOneTimeTokenLink(origin, RESET_PATH, rawToken);
 }
 
 /**
@@ -438,4 +453,12 @@ export function resolveAttachmentQuotas(env: ConfigEnv): AttachmentQuotas {
       DEFAULT_ATTACHMENT_WORKSPACE_MAX_BYTES,
     ),
   };
+}
+
+/**
+ * Reads the maximum concurrent WebSocket connections allowed per User from
+ * deployment configuration (default 16).
+ */
+export function resolveMaxWebSocketsPerUser(env: ConfigEnv): number {
+  return positiveInteger(env.MAX_WEBSOCKETS_PER_USER, DEFAULT_MAX_WEBSOCKETS_PER_USER);
 }

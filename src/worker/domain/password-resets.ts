@@ -10,12 +10,11 @@
  */
 import type { PasswordResetSummary } from "../../shared/api";
 import {
-  computePasswordResetExpiry,
-  derivePasswordResetStatus,
-  isPasswordResetPending,
-  type PasswordResetTiming,
-} from "../auth/password-reset";
-import { isActiveAdmin, revokeSessionsForUser } from "./auth";
+  computeOneTimeTokenExpiry,
+  isOneTimeTokenPending,
+  type OneTimeTokenTiming,
+} from "../auth/one-time-token";
+import { revokeSessionsForUser } from "./auth";
 import {
   adminMemberRateLimitBucket,
   consumeRateLimit,
@@ -23,17 +22,6 @@ import {
   passwordResetInspectRateLimitBucket,
   resetRateLimitBucket,
 } from "./rate-limit";
-
-type PasswordResetRow = {
-  id: string;
-  user_id: string;
-  created_by: string;
-  created_at: string;
-  expires_at: string;
-  used_at: string | null;
-  revoked_at: string | null;
-  revoked_by: string | null;
-};
 
 type PasswordResetLookupRow = {
   id: string;
@@ -49,20 +37,8 @@ function timingFromRow(row: {
   expires_at: string;
   used_at: string | null;
   revoked_at: string | null;
-}): PasswordResetTiming {
+}): OneTimeTokenTiming {
   return { expiresAt: row.expires_at, usedAt: row.used_at, revokedAt: row.revoked_at };
-}
-
-function toPasswordResetSummary(row: PasswordResetRow, nowMs: number): PasswordResetSummary {
-  return {
-    id: row.id,
-    userId: row.user_id,
-    status: derivePasswordResetStatus(timingFromRow(row), nowMs),
-    createdAt: row.created_at,
-    expiresAt: row.expires_at,
-    usedAt: row.used_at,
-    revokedAt: row.revoked_at,
-  };
 }
 
 function readResetByTokenHash(
@@ -92,7 +68,7 @@ function readResetByTokenHash(
 function isUsableLookup(row: PasswordResetLookupRow | undefined, nowMs: number): row is PasswordResetLookupRow {
   return (
     row !== undefined &&
-    isPasswordResetPending(timingFromRow(row), nowMs) &&
+    isOneTimeTokenPending(timingFromRow(row), nowMs) &&
     row.membership_status === "active"
   );
 }
@@ -126,7 +102,16 @@ export function createPasswordReset(
   input: CreatePasswordResetInput,
   nowMs: number = Date.now(),
 ): CreatePasswordResetResult {
-  if (!isActiveAdmin(sql, input.actingUserId)) {
+  const creator = sql
+    .exec<{ id: string; handle: string; display_name: string }>(
+      `SELECT u.id, u.handle, u.display_name
+         FROM users u
+         JOIN memberships m ON m.user_id = u.id
+        WHERE u.id = ? AND m.role = 'admin' AND m.status = 'active'`,
+      input.actingUserId,
+    )
+    .toArray()[0];
+  if (creator === undefined) {
     return { status: "forbidden" };
   }
 
@@ -161,7 +146,7 @@ export function createPasswordReset(
   }
 
   const now = new Date(nowMs).toISOString();
-  const expiresAt = computePasswordResetExpiry(nowMs);
+  const expiresAt = computeOneTimeTokenExpiry(nowMs);
   sql.exec(
     `UPDATE password_resets
         SET revoked_at = ?, revoked_by = ?
@@ -190,6 +175,11 @@ export function createPasswordReset(
       id: input.resetId,
       userId: input.targetUserId,
       status: "pending",
+      createdBy: {
+        id: creator.id,
+        handle: creator.handle,
+        displayName: creator.display_name,
+      },
       createdAt: now,
       expiresAt,
       usedAt: null,

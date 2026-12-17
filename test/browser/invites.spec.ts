@@ -386,6 +386,21 @@ test("denies Admin invites to Members and shows generic errors for bad, used, an
       await invitePage.goto(`${app.baseUrl}/invite`);
       await assertUnavailable();
 
+      // Fragment-only hashchange while already on /invite captures the new
+      // token, scrubs the address bar, and re-inspects cleanly.
+      const freshInvite = await createInvite(setup.client, "hashchange-browser@example.test");
+      await invitePage.evaluate((token) => {
+        window.location.hash = `#${token}`;
+      }, freshInvite.token);
+      await expect(
+        invitePage.getByRole("heading", { level: 1, name: `Join ${workspaceName}` }),
+      ).toBeVisible();
+      await expect(invitePage.getByTestId("invite-bound-email")).toHaveText(
+        "hashchange-browser@example.test",
+      );
+      expect(await invitePage.evaluate(() => window.location.hash)).toBe("");
+      await expect(invitePage.locator("body")).not.toContainText(freshInvite.token);
+
       expect(inviteMonitor.externalRequests).toEqual([]);
       expect(inviteMonitor.failedRequests).toEqual([]);
       expect(inviteMonitor.consoleErrors).toEqual([]);

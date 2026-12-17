@@ -1,41 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 
-import { parseResetTokenFromFragment } from "../shared/reset-link";
 import { validatePasswordResetAcceptInput } from "../shared/validation";
 import { acceptPasswordReset, ApiRequestError, inspectPasswordReset } from "./api";
 import { HOME_PATH, SIGN_IN_PATH } from "./router";
+import { useFragmentTokenInspection } from "./use-fragment-token-inspection";
 
 interface ResetPageProps {
   /** True when the visitor arrived with an active session; used only for links. */
   signedIn: boolean;
   /** Called after a successful reset so the app can send the User to sign-in. */
   onResetComplete: () => void;
-}
-
-type ResetPhase =
-  | { phase: "checking" }
-  | { phase: "unavailable" }
-  | { phase: "error"; message: string }
-  | { phase: "ready"; email: string; workspaceName: string; expiresAt: string };
-
-/** Reads the raw reset token from the URL fragment on first render. */
-function readTokenFromLocation(): string | null {
-  return parseResetTokenFromFragment(window.location.hash);
-}
-
-/**
- * Removes the raw token from the address bar once it has been captured in
- * memory, so it does not linger in history. The token is never placed in a
- * query string or path, and is sent to the API only in POST bodies.
- */
-function clearFragmentFromAddress(): void {
-  if (window.location.hash !== "") {
-    window.history.replaceState(
-      window.history.state,
-      "",
-      window.location.pathname + window.location.search,
-    );
-  }
 }
 
 /**
@@ -46,83 +20,16 @@ function clearFragmentFromAddress(): void {
  * password; all of their existing sessions have been revoked.
  */
 export function ResetPage({ signedIn, onResetComplete }: ResetPageProps): React.JSX.Element {
-  const [token, setToken] = useState<string | null>(() => readTokenFromLocation());
-  const [phase, setPhase] = useState<ResetPhase>(() =>
-    token === null ? { phase: "unavailable" } : { phase: "checking" },
-  );
-  const [inspectAttempt, setInspectAttempt] = useState(0);
+  const { token, phase, retry, markUnavailable } = useFragmentTokenInspection({
+    inspect: inspectPasswordReset,
+    unavailableCode: "password_reset_unavailable",
+    fallbackErrorMessage: "Could not check this reset link. Please try again.",
+  });
   const [password, setPassword] = useState("");
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const passwordRef = useRef<HTMLInputElement>(null);
-
-  // A fragment-only navigation (for example pasting a second reset link while
-  // already on /reset) does not remount the page. Capture the new token from
-  // the hashchange, clear it from the address, and re-inspect.
-  useEffect(() => {
-    const onHashChange = (): void => {
-      const nextToken = readTokenFromLocation();
-      clearFragmentFromAddress();
-      if (nextToken !== null) {
-        setPhase({ phase: "checking" });
-      }
-      setToken(nextToken);
-      setInspectAttempt((attempt) => attempt + 1);
-    };
-    window.addEventListener("hashchange", onHashChange);
-    return () => {
-      window.removeEventListener("hashchange", onHashChange);
-    };
-  }, []);
-
-  useEffect(() => {
-    clearFragmentFromAddress();
-    if (token === null) {
-      setPhase({ phase: "unavailable" });
-      return;
-    }
-    const controller = new AbortController();
-    setPhase({ phase: "checking" });
-
-    async function inspect(): Promise<void> {
-      try {
-        const result = await inspectPasswordReset(token ?? "", controller.signal);
-        if (controller.signal.aborted) {
-          return;
-        }
-        setPhase({
-          phase: "ready",
-          email: result.email,
-          workspaceName: result.workspaceName,
-          expiresAt: result.expiresAt,
-        });
-      } catch (error) {
-        if (controller.signal.aborted) {
-          return;
-        }
-        if (
-          error instanceof ApiRequestError &&
-          (error.code === "password_reset_unavailable" || error.status === 404)
-        ) {
-          setPhase({ phase: "unavailable" });
-          return;
-        }
-        setPhase({
-          phase: "error",
-          message:
-            error instanceof Error
-              ? error.message
-              : "Could not check this reset link. Please try again.",
-        });
-      }
-    }
-
-    void inspect();
-    return () => {
-      controller.abort();
-    };
-  }, [token, inspectAttempt]);
 
   useEffect(() => {
     if (phase.phase === "ready") {
@@ -164,7 +71,7 @@ export function ResetPage({ signedIn, onResetComplete }: ResetPageProps): React.
     } catch (error) {
       if (error instanceof ApiRequestError) {
         if (error.code === "password_reset_unavailable" || error.status === 404) {
-          setPhase({ phase: "unavailable" });
+          markUnavailable();
           return;
         }
         if (error.fields?.password !== undefined) {
@@ -245,11 +152,7 @@ export function ResetPage({ signedIn, onResetComplete }: ResetPageProps): React.
               {phase.message}
             </div>
             <div className="form-actions">
-              <button
-                className="button button--primary"
-                type="button"
-                onClick={() => setInspectAttempt((attempt) => attempt + 1)}
-              >
+              <button className="button button--primary" type="button" onClick={retry}>
                 Try again
               </button>
               <a className="button button--ghost" href={fallbackHref}>
