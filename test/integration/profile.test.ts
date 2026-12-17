@@ -6,7 +6,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   completeFirstRunSetup,
+  joinViaInvite,
   parseSetCookie,
+  pollUntil,
   startApp,
   uniquePassword,
   type RunningApp,
@@ -699,6 +701,62 @@ describe("password change", () => {
         expect(login.status).toBe(200);
       },
       { env },
+    );
+  });
+
+  it("rate-limits Display name updates per Member with 429 and Retry-After", async () => {
+    await withApp(
+      async (app) => {
+        const setup = await completeFirstRunSetup(app, setupInput());
+        expect(setup.response.status).toBe(201);
+        const bob = await joinViaInvite(app, setup.client, {
+          email: "bob-profile-rate@example.test",
+          handle: "bob-profile-rate",
+          displayName: "Bob Profile",
+        });
+
+        // Two updates exhaust Admin's configured profileUpdate window.
+        expect(
+          (await setup.client.patch("/api/auth/me", { json: { displayName: "Admin One" } })).status,
+        ).toBe(200);
+        expect(
+          (await setup.client.patch("/api/auth/me", { json: { displayName: "Admin Two" } })).status,
+        ).toBe(200);
+
+        const limited = await setup.client.patch("/api/auth/me", {
+          json: { displayName: "Admin Throttled" },
+        });
+        expect(limited.status).toBe(429);
+        expect(limited.headers.get("cache-control")).toBe("no-store");
+        expect(limited.json<ApiErrorBody>().error.code).toBe("rate_limited");
+        const retryAfter = Number(limited.headers.get("retry-after"));
+        expect(Number.isInteger(retryAfter)).toBe(true);
+        expect(retryAfter).toBeGreaterThan(0);
+
+        // Bob's independent bucket is unaffected.
+        expect(
+          (await bob.client.patch("/api/auth/me", { json: { displayName: "Bob Updated" } })).status,
+        ).toBe(200);
+
+        // After the 1-second window expires, Admin can update Display name again.
+        const recovered = await pollUntil(
+          async () => {
+            const response = await setup.client.patch("/api/auth/me", {
+              json: { displayName: "Admin Recovered" },
+            });
+            return response.status === 200 ? response : null;
+          },
+          { timeoutMs: 5_000, intervalMs: 100, description: "Admin profileUpdate window recovery" },
+        );
+        expect(recovered.status).toBe(200);
+        expect(recovered.json<AuthSessionResponse>().user.displayName).toBe("Admin Recovered");
+      },
+      {
+        env: {
+          PROFILE_UPDATE_RATE_LIMIT_MAX: "2",
+          PROFILE_UPDATE_RATE_LIMIT_WINDOW_SECONDS: "1",
+        },
+      },
     );
   });
 });

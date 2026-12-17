@@ -29,12 +29,17 @@
  * `validateReactionEmoji` rule before this module runs.
  */
 import type { Message } from "../../shared/api";
+import { MAX_DISTINCT_REACTIONS_PER_MESSAGE } from "../../shared/reactions";
+import type { RateLimitConfig } from "../config";
+import { isActiveMember } from "./auth";
 import { checkConversationAccess } from "./conversation-access";
 import {
   findMessageAccessRow,
   findMessageById,
   type MessageAccessRow,
 } from "./messages";
+import { consumeRateLimit, reactionToggleRateLimitBucket } from "./rate-limit";
+import type { DomainSqlStorage } from "./sql-storage";
 
 export interface AddReactionInput {
   actingUserId: string;
@@ -60,9 +65,10 @@ export type ReactionMutationResult =
   | { status: "not_found" }
   | { status: "member_required" }
   | { status: "message_not_found" }
-  | { status: "message_deleted" };
+  | { status: "message_deleted" }
+  | { status: "rate_limited"; retryAfterSeconds: number };
 
-export type AddReactionResult = ReactionMutationResult;
+export type AddReactionResult = ReactionMutationResult | { status: "reaction_limit_reached" };
 export type RemoveReactionResult = ReactionMutationResult;
 
 type TargetResolution =
@@ -79,7 +85,7 @@ type TargetResolution =
  * Conversation cannot be mutated across the access boundary.
  */
 function resolveReactionTarget(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   messageId: string,
   actingUserId: string,
 ): TargetResolution {
@@ -98,7 +104,7 @@ function resolveReactionTarget(
 }
 
 function reactionExists(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   messageId: string,
   userId: string,
   emoji: string,
@@ -117,7 +123,38 @@ function reactionExists(
   );
 }
 
-function bumpReactionsVersion(sql: SqlStorage, messageId: string): void {
+function emojiPresentOnMessage(
+  sql: DomainSqlStorage,
+  messageId: string,
+  emoji: string,
+): boolean {
+  return (
+    sql
+      .exec<{ present: number }>(
+        `SELECT 1 AS present
+           FROM message_reactions
+          WHERE message_id = ? AND emoji = ?
+          LIMIT 1`,
+        messageId,
+        emoji,
+      )
+      .toArray().length > 0
+  );
+}
+
+function distinctReactionEmojiCount(sql: DomainSqlStorage, messageId: string): number {
+  const row = sql
+    .exec<{ count: number }>(
+      `SELECT COUNT(DISTINCT emoji) AS count
+         FROM message_reactions
+        WHERE message_id = ?`,
+      messageId,
+    )
+    .one();
+  return Number(row.count);
+}
+
+function bumpReactionsVersion(sql: DomainSqlStorage, messageId: string): void {
   sql.exec(
     "UPDATE messages SET reactions_version = reactions_version + 1 WHERE id = ?",
     messageId,
@@ -125,7 +162,7 @@ function bumpReactionsVersion(sql: SqlStorage, messageId: string): void {
 }
 
 function readableMessageForViewer(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   messageId: string,
   viewerUserId: string,
 ): Message {
@@ -138,16 +175,37 @@ function readableMessageForViewer(
 
 /**
  * Adds the acting Member's Reaction for `emoji` on a non-Tombstone Message.
- * Adding an existing `(Message, Member, emoji)` tuple is an idempotent no-op
- * with `changed: false`; a new tuple inserts the row and bumps the Message's
+ * Enforces the per-Member `reactionToggle` rate limit and the per-Message cap
+ * of `MAX_DISTINCT_REACTIONS_PER_MESSAGE` (50) distinct emoji (backed by
+ * Migration 15's SQLite trigger); reacting with an already-present emoji by
+ * another Member remains allowed at 50 distinct emoji. Adding an existing
+ * `(Message, Member, emoji)` tuple is an idempotent no-op with
+ * `changed: false`; a new tuple inserts the row and bumps the Message's
  * `reactions_version` inside the caller's transaction. Callers fan out
  * `reaction.updated` after commit only when `changed` is true.
  */
 export function addReaction(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: AddReactionInput,
+  rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): AddReactionResult {
+  if (!isActiveMember(sql, input.actingUserId)) {
+    return { status: "forbidden" };
+  }
+  const rate = consumeRateLimit(
+    sql,
+    {
+      bucket: reactionToggleRateLimitBucket(input.actingUserId),
+      maxAttempts: rateLimit.maxAttempts,
+      windowSeconds: rateLimit.windowSeconds,
+    },
+    nowMs,
+  );
+  if (!rate.allowed) {
+    return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
+  }
+
   const target = resolveReactionTarget(sql, input.messageId, input.actingUserId);
   if (!target.ok) {
     return { status: target.status };
@@ -158,6 +216,12 @@ export function addReaction(
       changed: false,
       message: readableMessageForViewer(sql, input.messageId, input.actingUserId),
     };
+  }
+  if (
+    !emojiPresentOnMessage(sql, input.messageId, input.emoji) &&
+    distinctReactionEmojiCount(sql, input.messageId) >= MAX_DISTINCT_REACTIONS_PER_MESSAGE
+  ) {
+    return { status: "reaction_limit_reached" };
   }
   sql.exec(
     `INSERT INTO message_reactions (message_id, conversation_id, user_id, emoji, created_at)
@@ -178,15 +242,34 @@ export function addReaction(
 
 /**
  * Removes the acting Member's own Reaction for `emoji` from a non-Tombstone
- * Message. Only the `(Message, acting Member, emoji)` tuple is deleted; other
- * Members' rows for the same emoji stay, and Admins get no removal override.
- * Removing a missing own tuple is an idempotent no-op with `changed: false`.
- * Callers fan out `reaction.updated` after commit only when `changed` is true.
+ * Message. Enforces the shared per-Member `reactionToggle` rate limit. Only
+ * the `(Message, acting Member, emoji)` tuple is deleted; other Members' rows
+ * for the same emoji stay, and Admins get no removal override. Removing a
+ * missing own tuple is an idempotent no-op with `changed: false`. Callers fan
+ * out `reaction.updated` after commit only when `changed` is true.
  */
 export function removeReaction(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: RemoveReactionInput,
+  rateLimit: RateLimitConfig,
+  nowMs: number = Date.now(),
 ): RemoveReactionResult {
+  if (!isActiveMember(sql, input.actingUserId)) {
+    return { status: "forbidden" };
+  }
+  const rate = consumeRateLimit(
+    sql,
+    {
+      bucket: reactionToggleRateLimitBucket(input.actingUserId),
+      maxAttempts: rateLimit.maxAttempts,
+      windowSeconds: rateLimit.windowSeconds,
+    },
+    nowMs,
+  );
+  if (!rate.allowed) {
+    return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
+  }
+
   const target = resolveReactionTarget(sql, input.messageId, input.actingUserId);
   if (!target.ok) {
     return { status: target.status };

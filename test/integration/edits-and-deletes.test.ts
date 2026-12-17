@@ -1133,4 +1133,57 @@ describe("edit/delete persistence and logging", () => {
       await rm(dataDir, { recursive: true, force: true });
     }
   });
+
+  it("rate-limits Message edits per Member with 429 and Retry-After", async () => {
+    await withApp(
+      async (app) => {
+        const admin = await setupAdmin(app);
+        const bob = await joinViaInvite(app, admin.client, {
+          email: "bob-edit-rate@example.test",
+          handle: "bob-edit-rate",
+          displayName: "Bob Edit Rate",
+        });
+        const room = await createChannel(admin.client, {
+          slug: "edit-rate-room",
+          visibility: "public",
+        });
+        expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+
+        const adminMsg = await sendMessage(admin.client, room.channel.id, { body: "Admin orig" });
+        const bobMsg = await sendMessage(bob.client, room.channel.id, { body: "Bob orig" });
+
+        expect((await patchMessage(admin.client, adminMsg.message.id, { body: "Edit 1" })).status).toBe(200);
+        expect((await patchMessage(admin.client, adminMsg.message.id, { body: "Edit 2" })).status).toBe(200);
+
+        const limited = await patchMessage(admin.client, adminMsg.message.id, {
+          body: "Edit 3 throttled",
+        });
+        expectStructuredError(limited, 429, "rate_limited");
+        const retryAfter = Number(limited.headers.get("retry-after"));
+        expect(Number.isInteger(retryAfter)).toBe(true);
+        expect(retryAfter).toBeGreaterThan(0);
+
+        // Bob has his own edit bucket and is unaffected.
+        expect((await patchMessage(bob.client, bobMsg.message.id, { body: "Bob edit" })).status).toBe(200);
+
+        // After the 1-second window expires, Admin can edit again.
+        const recovered = await pollUntil(
+          async () => {
+            const response = await patchMessage(admin.client, adminMsg.message.id, {
+              body: "Edit recovered",
+            });
+            return response.status === 200 ? response : null;
+          },
+          { timeoutMs: 5_000, intervalMs: 100, description: "Admin messageEdit window recovery" },
+        );
+        expect(recovered.status).toBe(200);
+      },
+      {
+        env: {
+          MESSAGE_EDIT_RATE_LIMIT_MAX: "2",
+          MESSAGE_EDIT_RATE_LIMIT_WINDOW_SECONDS: "1",
+        },
+      },
+    );
+  });
 });

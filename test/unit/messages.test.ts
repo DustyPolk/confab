@@ -1,3 +1,5 @@
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -11,6 +13,10 @@ import {
   parseSequenceCursor,
 } from "../../src/shared/messages";
 import { validateClientMessageId } from "../../src/shared/validation";
+import { sendDirectMessage } from "../../src/worker/domain/dms";
+import { editMessage, sendMessage } from "../../src/worker/domain/messages";
+import type { DomainSqlStorage, DomainSqlValue } from "../../src/worker/domain/sql-storage";
+import { MIGRATIONS } from "../../src/worker/migrations";
 
 describe("Message pagination query parsing", () => {
   it("defaults to 50 Messages and accepts an optional sequence cursor and limit", () => {
@@ -185,5 +191,311 @@ describe("client-generated idempotency keys", () => {
     expect(first).not.toBe(second);
     expect(validateClientMessageId(first).ok).toBe(true);
     expect(validateClientMessageId(second).ok).toBe(true);
+  });
+});
+
+function createMessagesSqliteWorkspace(): { db: DatabaseSync; sql: DomainSqlStorage } {
+  const t0 = new Date(Date.UTC(2026, 11, 17, 12, 0, 0)).toISOString();
+  const db = new DatabaseSync(":memory:");
+  db.exec("PRAGMA foreign_keys = ON");
+  for (const migration of MIGRATIONS) {
+    for (const statement of migration.statements) {
+      db.exec(statement);
+    }
+  }
+  db.exec(`
+    INSERT INTO workspace (singleton, id, name, created_at, updated_at)
+    VALUES (1, 'wsp_1', 'Messages Unit Workspace', '${t0}', '${t0}');
+
+    INSERT INTO users (id, email, handle, display_name, password_hash, created_at, updated_at) VALUES
+      ('usr_ada', 'ada@example.test', 'ada', 'Ada Lovelace', 'hash', '${t0}', '${t0}'),
+      ('usr_bob', 'bob@example.test', 'bob', 'Bob Builder', 'hash', '${t0}', '${t0}'),
+      ('usr_deactivated', 'off@example.test', 'off', 'Deactivated User', 'hash', '${t0}', '${t0}');
+
+    INSERT INTO memberships (user_id, workspace_id, role, status, created_at, updated_at) VALUES
+      ('usr_ada', 'wsp_1', 'admin', 'active', '${t0}', '${t0}'),
+      ('usr_bob', 'wsp_1', 'member', 'active', '${t0}', '${t0}'),
+      ('usr_deactivated', 'wsp_1', 'member', 'deactivated', '${t0}', '${t0}');
+
+    INSERT INTO conversations (id, kind, last_sequence, created_at)
+    VALUES ('cnv_general', 'channel', 0, '${t0}');
+
+    INSERT INTO channels (conversation_id, slug, visibility, is_general, created_at)
+    VALUES ('cnv_general', 'general', 'public', 1, '${t0}');
+
+    INSERT INTO channel_members (conversation_id, user_id, joined_at) VALUES
+      ('cnv_general', 'usr_ada', '${t0}'),
+      ('cnv_general', 'usr_bob', '${t0}'),
+      ('cnv_general', 'usr_deactivated', '${t0}');
+  `);
+
+  const sql: DomainSqlStorage = {
+    exec<T extends Record<string, DomainSqlValue>>(query: string, ...bindings: unknown[]) {
+      const statement = db.prepare(query);
+      const params = bindings as SQLInputValue[];
+      if (/^\s*SELECT\b/i.test(query)) {
+        const rows = statement.all(...params) as T[];
+        return {
+          toArray: () => rows,
+          one: () => {
+            if (rows.length !== 1) {
+              throw new Error(`Expected 1 row, got ${rows.length}`);
+            }
+            return rows[0]!;
+          },
+        };
+      }
+      statement.run(...params);
+      return {
+        toArray: () => [] as T[],
+        one: () => {
+          throw new Error("No rows returned");
+        },
+      };
+    },
+  };
+
+  return { db, sql };
+}
+
+describe("Message send per-Member rate limit", () => {
+  const T0 = Date.UTC(2026, 11, 17, 12, 0, 0);
+  const TIGHT_LIMIT = { maxAttempts: 2, windowSeconds: 60 } as const;
+
+  it("shares the per-Member messageSend window across Channel and DM sends without blocking other Members", () => {
+    const { db, sql } = createMessagesSqliteWorkspace();
+
+    // Deactivated User is rejected before writing any rate-limit bucket.
+    expect(
+      sendMessage(
+        sql,
+        {
+          actingUserId: "usr_deactivated",
+          conversationId: "cnv_general",
+          messageId: "msg_off",
+          body: "Blocked",
+          attachmentIds: [],
+          clientMessageId: "cmid_off",
+        },
+        TIGHT_LIMIT,
+        T0,
+      ),
+    ).toEqual({ status: "forbidden" });
+    expect(db.prepare("SELECT COUNT(*) AS count FROM rate_limit_buckets").get()).toEqual({
+      count: 0,
+    });
+
+    // 1st attempt: Channel Message succeeds.
+    const first = sendMessage(
+      sql,
+      {
+        actingUserId: "usr_ada",
+        conversationId: "cnv_general",
+        messageId: "msg_1",
+        body: "First",
+        attachmentIds: [],
+        clientMessageId: "cmid_1",
+      },
+      TIGHT_LIMIT,
+      T0,
+    );
+    expect(first.status).toBe("created");
+
+    // 2nd attempt: DM send shares Ada's messageSend bucket and succeeds.
+    const second = sendDirectMessage(
+      sql,
+      {
+        actingUserId: "usr_ada",
+        recipientUserId: "usr_bob",
+        conversationId: "cnv_dm_1",
+        messageId: "msg_2",
+        body: "Hello Bob",
+        attachmentIds: [],
+        clientMessageId: "cmid_2",
+      },
+      TIGHT_LIMIT,
+      T0 + 5_000,
+    );
+    expect(second.status).toBe("created");
+
+    // 3rd attempt in the same window is throttled on both Channel and DM sends.
+    expect(
+      sendMessage(
+        sql,
+        {
+          actingUserId: "usr_ada",
+          conversationId: "cnv_general",
+          messageId: "msg_3",
+          body: "Throttled channel",
+          attachmentIds: [],
+          clientMessageId: "cmid_3",
+        },
+        TIGHT_LIMIT,
+        T0 + 10_000,
+      ),
+    ).toEqual({ status: "rate_limited", retryAfterSeconds: 50 });
+
+    expect(
+      sendDirectMessage(
+        sql,
+        {
+          actingUserId: "usr_ada",
+          recipientUserId: "usr_bob",
+          conversationId: "cnv_dm_2",
+          messageId: "msg_4",
+          body: "Throttled DM",
+          attachmentIds: [],
+          clientMessageId: "cmid_4",
+        },
+        TIGHT_LIMIT,
+        T0 + 10_000,
+      ),
+    ).toEqual({ status: "rate_limited", retryAfterSeconds: 50 });
+
+    // Bob's independent bucket is unaffected.
+    const bobMsg = sendMessage(
+      sql,
+      {
+        actingUserId: "usr_bob",
+        conversationId: "cnv_general",
+        messageId: "msg_bob_1",
+        body: "Bob still sends",
+        attachmentIds: [],
+        clientMessageId: "cmid_bob_1",
+      },
+      TIGHT_LIMIT,
+      T0 + 10_000,
+    );
+    expect(bobMsg.status).toBe("created");
+
+    // After the window expires, Ada can send again.
+    const afterWindow = sendMessage(
+      sql,
+      {
+        actingUserId: "usr_ada",
+        conversationId: "cnv_general",
+        messageId: "msg_5",
+        body: "Recovered",
+        attachmentIds: [],
+        clientMessageId: "cmid_5",
+      },
+      TIGHT_LIMIT,
+      T0 + 60_000,
+    );
+    expect(afterWindow.status).toBe("created");
+  });
+
+  it("throttles Message edits per Member independently from Message sends and other Members", () => {
+    const { db, sql } = createMessagesSqliteWorkspace();
+    const editLimit = { maxAttempts: 2, windowSeconds: 60 } as const;
+    const sendLimit = { maxAttempts: 10, windowSeconds: 60 } as const;
+
+    const adaRoot = sendMessage(
+      sql,
+      {
+        actingUserId: "usr_ada",
+        conversationId: "cnv_general",
+        messageId: "msg_ada",
+        body: "Original Ada",
+        attachmentIds: [],
+        clientMessageId: "cmid_ada",
+      },
+      sendLimit,
+      T0,
+    );
+    expect(adaRoot.status).toBe("created");
+
+    const bobRoot = sendMessage(
+      sql,
+      {
+        actingUserId: "usr_bob",
+        conversationId: "cnv_general",
+        messageId: "msg_bob",
+        body: "Original Bob",
+        attachmentIds: [],
+        clientMessageId: "cmid_bob",
+      },
+      sendLimit,
+      T0,
+    );
+    expect(bobRoot.status).toBe("created");
+
+    // Deactivated User gets forbidden without creating an edit rate-limit bucket.
+    expect(
+      editMessage(
+        sql,
+        { actingUserId: "usr_deactivated", messageId: "msg_ada", body: "Nope" },
+        editLimit,
+        T0,
+      ),
+    ).toEqual({ status: "forbidden" });
+    expect(
+      db
+        .prepare("SELECT COUNT(*) AS count FROM rate_limit_buckets WHERE bucket LIKE 'message_edit:%'")
+        .get(),
+    ).toEqual({ count: 0 });
+
+    // Ada's first 2 edits succeed.
+    expect(
+      editMessage(
+        sql,
+        { actingUserId: "usr_ada", messageId: "msg_ada", body: "Edit 1" },
+        editLimit,
+        T0,
+      ).status,
+    ).toBe("edited");
+    expect(
+      editMessage(
+        sql,
+        { actingUserId: "usr_ada", messageId: "msg_ada", body: "Edit 2" },
+        editLimit,
+        T0 + 5_000,
+      ).status,
+    ).toBe("edited");
+
+    // 3rd edit inside the window is rate-limited.
+    expect(
+      editMessage(
+        sql,
+        { actingUserId: "usr_ada", messageId: "msg_ada", body: "Edit 3 throttled" },
+        editLimit,
+        T0 + 15_000,
+      ),
+    ).toEqual({ status: "rate_limited", retryAfterSeconds: 45 });
+
+    // Ada can still send Messages (separate bucket) and Bob can still edit (separate Member).
+    expect(
+      sendMessage(
+        sql,
+        {
+          actingUserId: "usr_ada",
+          conversationId: "cnv_general",
+          messageId: "msg_ada_2",
+          body: "Still sends",
+          attachmentIds: [],
+          clientMessageId: "cmid_ada_2",
+        },
+        sendLimit,
+        T0 + 15_000,
+      ).status,
+    ).toBe("created");
+    expect(
+      editMessage(
+        sql,
+        { actingUserId: "usr_bob", messageId: "msg_bob", body: "Bob edit" },
+        editLimit,
+        T0 + 15_000,
+      ).status,
+    ).toBe("edited");
+
+    // Once the edit window expires, Ada can edit again.
+    expect(
+      editMessage(
+        sql,
+        { actingUserId: "usr_ada", messageId: "msg_ada", body: "Edit 3 recovered" },
+        editLimit,
+        T0 + 60_000,
+      ).status,
+    ).toBe("edited");
   });
 });

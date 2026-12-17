@@ -1,3 +1,5 @@
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+
 import { describe, expect, it } from "vitest";
 
 import type { MessageAuthor, ThreadSummary } from "../../src/shared/api";
@@ -10,6 +12,10 @@ import {
   mergeThreadSummaries,
 } from "../../src/shared/threads";
 import { validateSendReplyInput } from "../../src/shared/validation";
+import { sendMessage } from "../../src/worker/domain/messages";
+import type { DomainSqlStorage, DomainSqlValue } from "../../src/worker/domain/sql-storage";
+import { sendReply } from "../../src/worker/domain/threads";
+import { MIGRATIONS } from "../../src/worker/migrations";
 
 function author(id: string, handle: string, displayName: string): MessageAuthor {
   return {
@@ -315,5 +321,160 @@ describe("Reply send validation", () => {
       expect(JSON.stringify(unsupported.fields)).not.toContain("SECRET_BODY_CANARY");
       expect(JSON.stringify(unsupported.fields)).not.toContain("msg_other_root");
     }
+  });
+});
+
+function createThreadSqliteWorkspace(): { db: DatabaseSync; sql: DomainSqlStorage } {
+  const t0 = new Date(Date.UTC(2026, 11, 17, 12, 0, 0)).toISOString();
+  const db = new DatabaseSync(":memory:");
+  db.exec("PRAGMA foreign_keys = ON");
+  for (const migration of MIGRATIONS) {
+    for (const statement of migration.statements) {
+      db.exec(statement);
+    }
+  }
+  db.exec(`
+    INSERT INTO workspace (singleton, id, name, created_at, updated_at)
+    VALUES (1, 'wsp_1', 'Threads Unit Workspace', '${t0}', '${t0}');
+
+    INSERT INTO users (id, email, handle, display_name, password_hash, created_at, updated_at) VALUES
+      ('usr_ada', 'ada@example.test', 'ada', 'Ada Lovelace', 'hash', '${t0}', '${t0}'),
+      ('usr_bob', 'bob@example.test', 'bob', 'Bob Builder', 'hash', '${t0}', '${t0}');
+
+    INSERT INTO memberships (user_id, workspace_id, role, status, created_at, updated_at) VALUES
+      ('usr_ada', 'wsp_1', 'admin', 'active', '${t0}', '${t0}'),
+      ('usr_bob', 'wsp_1', 'member', 'active', '${t0}', '${t0}');
+
+    INSERT INTO conversations (id, kind, last_sequence, created_at)
+    VALUES ('cnv_general', 'channel', 0, '${t0}');
+
+    INSERT INTO channels (conversation_id, slug, visibility, is_general, created_at)
+    VALUES ('cnv_general', 'general', 'public', 1, '${t0}');
+
+    INSERT INTO channel_members (conversation_id, user_id, joined_at) VALUES
+      ('cnv_general', 'usr_ada', '${t0}'),
+      ('cnv_general', 'usr_bob', '${t0}');
+  `);
+
+  const sql: DomainSqlStorage = {
+    exec<T extends Record<string, DomainSqlValue>>(query: string, ...bindings: unknown[]) {
+      const statement = db.prepare(query);
+      const params = bindings as SQLInputValue[];
+      if (/^\s*SELECT\b/i.test(query)) {
+        const rows = statement.all(...params) as T[];
+        return {
+          toArray: () => rows,
+          one: () => {
+            if (rows.length !== 1) {
+              throw new Error(`Expected 1 row, got ${rows.length}`);
+            }
+            return rows[0]!;
+          },
+        };
+      }
+      statement.run(...params);
+      return {
+        toArray: () => [] as T[],
+        one: () => {
+          throw new Error("No rows returned");
+        },
+      };
+    },
+  };
+
+  return { db, sql };
+}
+
+describe("Thread Reply per-Member messageSend rate limit", () => {
+  const T0 = Date.UTC(2026, 11, 17, 12, 0, 0);
+  const TIGHT_LIMIT = { maxAttempts: 2, windowSeconds: 60 } as const;
+
+  it("shares the per-Member messageSend window between root Messages and Replies", () => {
+    const { sql } = createThreadSqliteWorkspace();
+
+    // 1st attempt: Ada posts a root Message.
+    const root = sendMessage(
+      sql,
+      {
+        actingUserId: "usr_ada",
+        conversationId: "cnv_general",
+        messageId: "msg_root",
+        body: "Root",
+        attachmentIds: [],
+        clientMessageId: "cmid_root",
+      },
+      TIGHT_LIMIT,
+      T0,
+    );
+    expect(root.status).toBe("created");
+
+    // 2nd attempt: Ada posts a Reply in that Thread, consuming the same bucket.
+    const firstReply = sendReply(
+      sql,
+      {
+        actingUserId: "usr_ada",
+        conversationId: "cnv_general",
+        rootMessageId: "msg_root",
+        messageId: "msg_reply_1",
+        body: "Reply 1",
+        attachmentIds: [],
+        clientMessageId: "cmid_reply_1",
+      },
+      TIGHT_LIMIT,
+      T0 + 5_000,
+    );
+    expect(firstReply.status).toBe("created");
+
+    // 3rd attempt: Ada is rate-limited on Replies until the window elapses.
+    expect(
+      sendReply(
+        sql,
+        {
+          actingUserId: "usr_ada",
+          conversationId: "cnv_general",
+          rootMessageId: "msg_root",
+          messageId: "msg_reply_2",
+          body: "Reply 2 throttled",
+          attachmentIds: [],
+          clientMessageId: "cmid_reply_2",
+        },
+        TIGHT_LIMIT,
+        T0 + 15_000,
+      ),
+    ).toEqual({ status: "rate_limited", retryAfterSeconds: 45 });
+
+    // Bob's bucket is independent and unaffected.
+    const bobReply = sendReply(
+      sql,
+      {
+        actingUserId: "usr_bob",
+        conversationId: "cnv_general",
+        rootMessageId: "msg_root",
+        messageId: "msg_bob_reply",
+        body: "Bob reply",
+        attachmentIds: [],
+        clientMessageId: "cmid_bob_reply",
+      },
+      TIGHT_LIMIT,
+      T0 + 15_000,
+    );
+    expect(bobReply.status).toBe("created");
+
+    // Once the window expires, Ada can reply again.
+    const recovered = sendReply(
+      sql,
+      {
+        actingUserId: "usr_ada",
+        conversationId: "cnv_general",
+        rootMessageId: "msg_root",
+        messageId: "msg_reply_3",
+        body: "Reply after window",
+        attachmentIds: [],
+        clientMessageId: "cmid_reply_3",
+      },
+      TIGHT_LIMIT,
+      T0 + 60_000,
+    );
+    expect(recovered.status).toBe("created");
   });
 });

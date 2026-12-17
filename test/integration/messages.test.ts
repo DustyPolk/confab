@@ -1462,4 +1462,61 @@ describe("Batched hydration, unified ingestion, and linear-time server Mention s
       }
     });
   });
+
+  it("rate-limits Message sends per Member with 429 and Retry-After without blocking other Members", async () => {
+    await withApp(
+      async (app) => {
+        const admin = await setupAdmin(app);
+        const bob = await joinViaInvite(app, admin.client, {
+          email: "bob-msg-rate@example.test",
+          handle: "bob-msg-rate",
+          displayName: "Bob Rate",
+        });
+        const room = await createChannel(admin.client, {
+          slug: "rate-limit-room",
+          visibility: "public",
+        });
+        expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+
+        // Two sends exhaust Admin's configured messageSend window.
+        expect(
+          (await postMessage(admin.client, room.channel.id, { body: "One" })).status,
+        ).toBe(201);
+        expect(
+          (await postMessage(admin.client, room.channel.id, { body: "Two" })).status,
+        ).toBe(201);
+
+        const limited = await postMessage(admin.client, room.channel.id, { body: "Three" });
+        expect(limited.status).toBe(429);
+        expect(limited.headers.get("cache-control")).toBe("no-store");
+        expect(limited.json<ApiErrorBody>().error.code).toBe("rate_limited");
+        const retryAfter = Number(limited.headers.get("retry-after"));
+        expect(Number.isInteger(retryAfter)).toBe(true);
+        expect(retryAfter).toBeGreaterThan(0);
+
+        // Bob has his own per-Member bucket and can still send.
+        expect(
+          (await postMessage(bob.client, room.channel.id, { body: "Bob sends" })).status,
+        ).toBe(201);
+
+        // Once the 1-second window elapses, Admin can send again.
+        const recovered = await pollUntil(
+          async () => {
+            const response = await postMessage(admin.client, room.channel.id, {
+              body: "After window",
+            });
+            return response.status === 201 ? response : null;
+          },
+          { timeoutMs: 5_000, intervalMs: 100, description: "Admin messageSend window recovery" },
+        );
+        expect(recovered.status).toBe(201);
+      },
+      {
+        env: {
+          MESSAGE_SEND_RATE_LIMIT_MAX: "2",
+          MESSAGE_SEND_RATE_LIMIT_WINDOW_SECONDS: "1",
+        },
+      },
+    );
+  });
 });

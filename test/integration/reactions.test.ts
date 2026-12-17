@@ -12,6 +12,7 @@ import {
   messageReactionPath,
   messageReactionsPath,
   patchMessage,
+  pollUntil,
   postMessage,
   postReaction,
   postReply,
@@ -29,7 +30,12 @@ import {
   type HttpClient,
   type HttpResponse,
   type RunningApp,
+  type StartAppOptions,
 } from "../harness";
+import {
+  MAX_DISTINCT_REACTIONS_PER_MESSAGE,
+  REACTION_PICKER_EMOJIS,
+} from "../../src/shared/reactions";
 import type {
   ApiErrorBody,
   AuthSessionResponse,
@@ -86,8 +92,11 @@ const EMOJI_CASES = {
   shrugMediumWoman: "🤷🏽‍♀️",
 } as const;
 
-async function withApp<T>(fn: (app: RunningApp) => Promise<T>): Promise<T> {
-  const app = await startApp();
+async function withApp<T>(
+  fn: (app: RunningApp) => Promise<T>,
+  options?: StartAppOptions,
+): Promise<T> {
+  const app = await startApp(options);
   try {
     return await fn(app);
   } finally {
@@ -1631,5 +1640,86 @@ describe("Reaction realtime delivery", () => {
         await Promise.all([aliceSocket.close(), bobSocket.close()]);
       }
     });
+  });
+});
+
+describe("Reaction distinct-emoji cap and per-Member toggle rate limiting", () => {
+  it("enforces the 50-distinct-emoji per-Message cap with 422 reaction_limit_reached while allowing shared emoji and removal", async () => {
+    await withApp(async (app) => {
+      const fixture = await setupReactionRoom(app);
+      const { alice, bob, root } = fixture;
+
+      const firstFifty = REACTION_PICKER_EMOJIS.slice(0, MAX_DISTINCT_REACTIONS_PER_MESSAGE);
+      const fiftyFirst = REACTION_PICKER_EMOJIS[MAX_DISTINCT_REACTIONS_PER_MESSAGE]!;
+      const fiftySecond = REACTION_PICKER_EMOJIS[MAX_DISTINCT_REACTIONS_PER_MESSAGE + 1]!;
+
+      for (const emoji of firstFifty) {
+        const added = await addReaction(alice.client, root.id, emoji);
+        expect(added.response.status).toBe(200);
+      }
+
+      // Adding a 51st distinct emoji fails with 422 reaction_limit_reached.
+      const rejected = await postReaction(alice.client, root.id, { emoji: fiftyFirst });
+      expectStructuredError(rejected, 422, "reaction_limit_reached");
+
+      // Another Member reacting with an already-present emoji still succeeds at 50 distinct emoji.
+      const shared = await addReaction(bob.client, root.id, firstFifty[0]!);
+      expect(shared.response.status).toBe(200);
+      expect(shared.message.reactions).toHaveLength(MAX_DISTINCT_REACTIONS_PER_MESSAGE);
+      expect(expectReaction(shared.message, firstFifty[0]!).count).toBe(2);
+
+      // Removing an existing Reaction (sole reactor) remains permitted and frees a slot.
+      const removed = await removeReaction(alice.client, root.id, firstFifty[1]!);
+      expect(removed.response.status).toBe(200);
+      expect(removed.message.reactions).toHaveLength(MAX_DISTINCT_REACTIONS_PER_MESSAGE - 1);
+
+      const replacement = await addReaction(bob.client, root.id, fiftySecond);
+      expect(replacement.response.status).toBe(200);
+      expect(replacement.message.reactions).toHaveLength(MAX_DISTINCT_REACTIONS_PER_MESSAGE);
+      expect(expectReaction(replacement.message, fiftySecond).count).toBe(1);
+    });
+  });
+
+  it("rate-limits Reaction adds and removes per Member with 429 and Retry-After", async () => {
+    await withApp(
+      async (app) => {
+        const fixture = await setupReactionRoom(app);
+        const { alice, bob, root } = fixture;
+
+        // 2 toggles (add + remove) exhaust Alice's shared per-Member window.
+        expect((await postReaction(alice.client, root.id, { emoji: EMOJI_CASES.grin })).status).toBe(200);
+        expect(
+          (await requestDeleteReaction(alice.client, root.id, EMOJI_CASES.grin)).status,
+        ).toBe(200);
+
+        const limitedAdd = await postReaction(alice.client, root.id, { emoji: EMOJI_CASES.fire });
+        expectStructuredError(limitedAdd, 429, "rate_limited");
+        const retryAfter = Number(limitedAdd.headers.get("retry-after"));
+        expect(Number.isInteger(retryAfter)).toBe(true);
+        expect(retryAfter).toBeGreaterThan(0);
+
+        const limitedRemove = await requestDeleteReaction(alice.client, root.id, EMOJI_CASES.fire);
+        expectStructuredError(limitedRemove, 429, "rate_limited");
+
+        // Bob's independent bucket is unaffected.
+        expect((await postReaction(bob.client, root.id, { emoji: EMOJI_CASES.fire })).status).toBe(200);
+
+        // Once the 1-second window expires, Alice can react again.
+        const recovered = await pollUntil(
+          async () => {
+            const response = await postReaction(alice.client, root.id, { emoji: EMOJI_CASES.heart });
+            return response.status === 200 ? response : null;
+          },
+          { timeoutMs: 5_000, intervalMs: 100, description: "Alice reactionToggle window recovery" },
+        );
+        expect(recovered.status).toBe(200);
+      },
+      {
+        env: {
+          REACTION_TOGGLE_RATE_LIMIT_MAX: "2",
+          REACTION_TOGGLE_RATE_LIMIT_WINDOW_SECONDS: "1",
+        },
+      },
+    );
   });
 });

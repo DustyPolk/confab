@@ -39,6 +39,7 @@ import {
   removeMentionsForMessage,
   type MentionReconciliationDelta,
 } from "./mentions";
+import type { DomainSqlStorage } from "./sql-storage";
 
 export interface MessageRelationContext {
   messageId: string;
@@ -72,7 +73,7 @@ function threadRootMessageId(context: Pick<MessageRelationContext, "messageId" |
  * Conversation and Thread unread state.
  */
 export function removeMessageRelations(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   context: MessageRelationContext,
 ): string[] {
   removeMessageAttachments(sql, { messageId: context.messageId, at: context.at });
@@ -101,7 +102,7 @@ export function removeMessageRelations(
  * added/removed Mentioned User IDs for live delivery.
  */
 export function reconcileMessageRelations(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   context: MessageRelationContext,
   body: string,
 ): MentionReconciliationDelta {

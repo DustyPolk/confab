@@ -10,10 +10,12 @@ import {
   rollSession,
   shouldRollSession,
 } from "../auth/session";
+import type { RateLimitConfig } from "../config";
 import {
   consumeRateLimit,
   consumeRateLimits,
   passwordChangeRateLimitBucket,
+  profileUpdateRateLimitBucket,
   realtimeUpgradeIpRateLimitBucket,
   realtimeUpgradeRateLimitBucket,
   resetRateLimitBucketIfConfigured,
@@ -540,16 +542,19 @@ export interface UpdateDisplayNameInput {
 
 export type UpdateDisplayNameResult =
   | { status: "updated"; identity: SessionIdentity }
-  | { status: "inactive" };
+  | { status: "inactive" }
+  | { status: "rate_limited"; retryAfterSeconds: number };
 
 /**
  * Updates a User's editable display name. Handle and email are immutable and
- * have no update path here. Re-checks that the Membership is still active and
- * returns the refreshed identity for the response.
+ * have no update path here. Re-checks that the Membership is still active,
+ * enforces the per-Member `profileUpdate` rate limit (never reset on success),
+ * and returns the refreshed identity for the response.
  */
 export function updateDisplayName(
   sql: DomainSqlStorage,
   input: UpdateDisplayNameInput,
+  rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): UpdateDisplayNameResult {
   const memberships = sql
@@ -558,6 +563,18 @@ export function updateDisplayName(
   const membership = memberships[0];
   if (membership === undefined || membership.status !== "active") {
     return { status: "inactive" };
+  }
+  const rate = consumeRateLimit(
+    sql,
+    {
+      bucket: profileUpdateRateLimitBucket(input.userId),
+      maxAttempts: rateLimit.maxAttempts,
+      windowSeconds: rateLimit.windowSeconds,
+    },
+    nowMs,
+  );
+  if (!rate.allowed) {
+    return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
   }
   sql.exec(
     "UPDATE users SET display_name = ?, updated_at = ? WHERE id = ?",
