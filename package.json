@@ -12,6 +12,7 @@
     "dev:web": "vite",
     "dev:worker": "workerd serve wrangler.dev.jsonc --watch --experimental --data-dir=.data --env-file=env/development.env --socket-addr=http=127.0.0.1:8787",
     "dev:check": "node scripts/check-dev-stack.mjs",
+    "seed:dev": "node scripts/seed-dev.mjs",
     "typecheck": "tsc -p tsconfig.worker.json && tsc -p tsconfig.web.json && tsc -p tsconfig.json && tsc -p tsconfig.browser.json",
     "test": "vitest run",
     "test:unit": "TEAM_CHAT_SKIP_BUILD=1 vitest run test/unit",
