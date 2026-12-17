@@ -99,7 +99,8 @@ application is one Worker, one Durable Object, and static assets served by worke
 > creation/Tombstone; explicit read responses; never to other Users), live sidebar unread badges
 > with a mention-indicator slot, unread Reply indicators on Thread roots for participants only, and
 > visibility-gated, coalesced, monotonic auto-read marking for the open Conversation and Thread
-> panel, including multi-tab sync and reconnect/re-fetch. The Mentions view arrives in ticket 17. Ticket 16 adds safe Markdown formatting and
+> panel, including multi-tab sync and reconnect/re-fetch. The Mentions view arrives in ticket 17.
+> Ticket 16 adds safe Markdown formatting and
 > structured direct Mentions: migration 11 (`message_mentions` keyed by `(message_id,
 > mentioned_user_id)` with Conversation/Message/User references, indexes, live-Message,
 > Conversation-match, active-Member, and immutable-row triggers), a dependency-free safe Markdown
@@ -3646,7 +3647,7 @@ naming/promotion/retention/manifest/JSONC/Worker-layout logic.
 
 Deliberately not implemented yet:
 
-- Ticket 17: the Mentions view (with unread Mentions and mention-based Thread participation), a
+- Ticket 17: the Mentions view (with unread Mentions and mention-based Thread participation); a
   standalone Threads inbox/follow remains out of v1. Channel and DM timelines and Thread panels
   cover roots and Replies with safe Markdown rendering, structured mention chips, live creation,
   edit, Tombstone push, Unicode Reactions, and read/unread indicators; the Mentions view is still
