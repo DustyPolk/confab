@@ -45,6 +45,7 @@ import type { AttachmentClaimError } from "./attachments";
 import { checkPendingAttachmentsForClaim, claimPendingAttachments } from "./attachments";
 import { checkConversationAccess } from "./conversation-access";
 import { insertMentionsForBody } from "./mentions";
+import { registerMentionThreadParticipants } from "./mention-participation";
 import {
   MESSAGE_SELECT,
   assignNextSequence,
@@ -308,7 +309,7 @@ export function sendReply(
     attachmentIds: input.attachmentIds,
     nowMs,
   });
-  insertMentionsForBody(sql, {
+  const resolvedMentions = insertMentionsForBody(sql, {
     messageId: input.messageId,
     conversationId: input.conversationId,
     body: input.body,
@@ -327,6 +328,17 @@ export function sendReply(
     userId: input.actingUserId,
     source: "reply_author",
     readSequence: sequence,
+    nowMs,
+  });
+  // Members mentioned in this Reply become Thread participants immediately
+  // before the Reply (position sequence - 1), so the mentioning Reply and later
+  // Replies are unread while earlier Replies are not newly unread. The Reply
+  // author registered above keeps their position, including on self-mentions.
+  registerMentionThreadParticipants(sql, {
+    rootMessageId: input.rootMessageId,
+    conversationId: input.conversationId,
+    mentioningSequence: sequence,
+    userIds: resolvedMentions.map((mention) => mention.userId),
     nowMs,
   });
 

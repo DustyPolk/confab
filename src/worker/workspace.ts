@@ -111,6 +111,11 @@ import {
   type MarkThreadReadResult,
 } from "./domain/read-state";
 import {
+  listMentions as listMentionsInTransaction,
+  type ListMentionsInput,
+  type ListMentionsResult,
+} from "./domain/mention-view";
+import {
   deleteMessage as deleteMessageInTransaction,
   editMessage as editMessageInTransaction,
   listMessages as listMessagesInTransaction,
@@ -658,6 +663,17 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
+   * Lists one cursor-paged page of the acting Member's direct Mentions
+   * newest-first. Conversation access, Tombstone state, and Mention deletion
+   * are re-checked inside the read transaction; this read has no side effects.
+   */
+  async listMentions(input: ListMentionsInput): Promise<ListMentionsResult> {
+    return this.ctx.storage.transactionSync(() =>
+      listMentionsInTransaction(this.ctx.storage.sql, input),
+    );
+  }
+
+  /**
    * Atomically advances the acting Member's Conversation read position
    * monotonically, capped at the newest Message, and returns the updated
    * Conversation read state. An older or equal submission is a safe no-op that
@@ -691,9 +707,12 @@ export class Workspace extends DurableObject<Env> {
     );
     if (result.status === "ok" && result.threadState.participant) {
       // Participant tabs (including the requester's other tabs) receive the
-      // updated Thread read state; a non-participant no-op emits nothing.
+      // updated Thread read state; when the Thread read also cleared Reply
+      // Mention unread, the same event carries the updated Conversation read
+      // state so sidebar mention badges update atomically. A non-participant
+      // no-op emits nothing.
       fanoutReadStateToUser(this.ctx, input.actingUserId, {
-        conversationReadState: null,
+        conversationReadState: result.conversationReadState,
         threadReadState: result.threadState,
       });
     }
@@ -729,9 +748,15 @@ export class Workspace extends DurableObject<Env> {
     );
     if (result.status === "created") {
       fanoutMessageCreated(this.ctx, result.message, null);
-      // Root creation changes Conversation unread for other current members.
+      // Root creation changes Conversation unread and Mention counts for other
+      // current members. A self-Mention can also change the author's own
+      // unread Mention count, so the author is included only in that case.
+      const authorId = result.message.author.id;
+      const authorSelfMentioned = result.message.mentions.some(
+        (mention) => mention.id === authorId,
+      );
       fanoutConversationReadState(this.ctx, result.message.conversationId, {
-        excludeUserIds: [result.message.author.id],
+        excludeUserIds: authorSelfMentioned ? [] : [authorId],
       });
     }
     return result;
@@ -749,6 +774,31 @@ export class Workspace extends DurableObject<Env> {
     );
     if (result.status === "edited") {
       fanoutMessageUpdated(this.ctx, result.message, result.rootThread);
+      // Mention changes alter only the affected Members' derived Conversation
+      // mention counts and Thread participation/unread state. Deliver targeted
+      // updates to those Members (and only them), including non-participants so
+      // a Member whose mention-only participation was released clears their
+      // indicator live.
+      const affectedUserIds = [
+        ...new Set([
+          ...result.mentionChanges.addedUserIds,
+          ...result.mentionChanges.removedUserIds,
+        ]),
+      ];
+      if (affectedUserIds.length > 0) {
+        const authorId = result.message.author.id;
+        const authorAffected = affectedUserIds.includes(authorId);
+        fanoutConversationReadState(this.ctx, result.message.conversationId, {
+          onlyUserIds: affectedUserIds,
+          excludeUserIds: authorAffected ? [] : [authorId],
+        });
+        fanoutThreadReadState(
+          this.ctx,
+          result.message.conversationId,
+          result.message.rootMessageId ?? result.message.id,
+          { onlyUserIds: affectedUserIds },
+        );
+      }
     }
     return result;
   }
@@ -771,19 +821,48 @@ export class Workspace extends DurableObject<Env> {
       // retrying via the alarm if any delete fails.
       await this.runAttachmentMaintenance();
       fanoutMessageDeleted(this.ctx, result.message, result.rootThread);
+      const authorId = result.message.author.id;
+      const removedMentionUserIds = result.removedMentionUserIds;
+      const authorSelfMentioned = removedMentionUserIds.includes(authorId);
       if (result.message.rootMessageId === null) {
-        // A root Tombstone stops counting toward other members' Conversation unread.
+        // A root Tombstone stops counting toward other members' Conversation
+        // unread and removes its root Mentions from their mention counts.
         fanoutConversationReadState(this.ctx, result.message.conversationId, {
-          excludeUserIds: [result.message.author.id],
+          excludeUserIds: authorSelfMentioned ? [] : [authorId],
         });
+        // A Member whose only Thread link was a Mention in this root loses
+        // their participation (or keeps a surviving position); update only the
+        // affected Members' Thread state.
+        if (removedMentionUserIds.length > 0) {
+          fanoutThreadReadState(
+            this.ctx,
+            result.message.conversationId,
+            result.message.id,
+            { onlyUserIds: removedMentionUserIds },
+          );
+        }
       } else {
-        // A Reply Tombstone stops counting toward other participants' Thread unread.
+        // A Reply Tombstone stops counting toward other participants' Thread
+        // unread and releases mention-only participation for the removed
+        // Mentions; non-participant affected Members are included so their
+        // indicator clears.
         fanoutThreadReadState(
           this.ctx,
           result.message.conversationId,
           result.message.rootMessageId,
-          { excludeUserIds: [result.message.author.id] },
+          {
+            excludeUserIds: authorSelfMentioned ? [] : [authorId],
+            extraUserIds: removedMentionUserIds,
+          },
         );
+        // Only the Members whose Mentions were removed have a changed
+        // Conversation mention count (Reply creation never changes root unread).
+        if (removedMentionUserIds.length > 0) {
+          fanoutConversationReadState(this.ctx, result.message.conversationId, {
+            onlyUserIds: removedMentionUserIds,
+            excludeUserIds: authorSelfMentioned ? [] : [authorId],
+          });
+        }
       }
     }
     return result;
@@ -846,14 +925,29 @@ export class Workspace extends DurableObject<Env> {
       // Conversation socket can update root reply counts monotonically.
       fanoutMessageCreated(this.ctx, result.message, result.thread);
       if (result.message.rootMessageId !== null) {
-        // Reply creation changes Thread unread for other participants only;
-        // Conversation unread never counts Replies.
+        const authorId = result.message.author.id;
+        const mentionedUserIds = [
+          ...new Set(result.message.mentions.map((mention) => mention.id)),
+        ];
+        const authorSelfMentioned = mentionedUserIds.includes(authorId);
+        // Reply creation changes Thread unread for other participants
+        // (including newly mention-created participants); Conversation unread
+        // root counts never count Replies.
         fanoutThreadReadState(
           this.ctx,
           result.message.conversationId,
           result.message.rootMessageId,
-          { excludeUserIds: [result.message.author.id] },
+          { excludeUserIds: authorSelfMentioned ? [] : [authorId] },
         );
+        // A Reply Mention adds to the mentioned Members' Conversation unread
+        // mention count, so deliver their updated Conversation state to only
+        // those Members' tabs.
+        if (mentionedUserIds.length > 0) {
+          fanoutConversationReadState(this.ctx, result.message.conversationId, {
+            onlyUserIds: mentionedUserIds,
+            excludeUserIds: authorSelfMentioned ? [] : [authorId],
+          });
+        }
       }
     }
     return result;
@@ -879,8 +973,11 @@ export class Workspace extends DurableObject<Env> {
         ]);
       }
       fanoutMessageCreated(this.ctx, result.message, null);
+      const authorSelfMentioned = result.message.mentions.some(
+        (mention) => mention.id === input.actingUserId,
+      );
       fanoutConversationReadState(this.ctx, result.conversation.id, {
-        excludeUserIds: [input.actingUserId],
+        excludeUserIds: authorSelfMentioned ? [] : [input.actingUserId],
       });
     }
     return result;

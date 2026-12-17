@@ -382,6 +382,66 @@ export interface ThreadResponse {
 }
 
 /**
+ * Conversation context attached to one Mentions-view item. Channel entries
+ * carry the joined Channel's summary (`joined` is always true) and `dm: null`;
+ * DM entries carry `channel: null` and the acting Member's email-free
+ * counterpart. Inaccessible Conversations never appear as Mention items.
+ */
+export interface MentionConversationContext {
+  id: string;
+  kind: ConversationKind;
+  channel: ChannelSummary | null;
+  dm: DirectMessageSummary | null;
+}
+
+/**
+ * Thread context for a Reply Mention: the root Message's ID, email-free author,
+ * a single-line plain-text excerpt of the root body (empty for a Tombstoned or
+ * Attachment-only root), and whether the root is a Tombstone. Root Mentions
+ * carry `thread: null`.
+ */
+export interface MentionThreadContext {
+  rootMessageId: string;
+  rootAuthor: MessageAuthor;
+  rootExcerpt: string;
+  rootDeleted: boolean;
+}
+
+/**
+ * One direct Mention of the acting Member in GET /api/mentions. `message` is
+ * the canonical viewer-specific Message DTO (with its `mentions`, attachments,
+ * reactions, Thread metadata, and Tombstone state as applicable). Tombstoned
+ * Messages and deleted Mentions never appear. `mentionedAt` is when the Mention
+ * row was written (the Message send or the edit that added the Mention), and
+ * items are ordered newest-first by `(mentionedAt, messageId)`.
+ *
+ * `unread` is derived from read positions: a root Mention is unread while its
+ * Message is after the member's Conversation read position; a Reply Mention is
+ * unread while its Message is after the member's Thread read position for that
+ * root. Reading the Conversation clears only root Mentions, and reading the
+ * Thread clears only Reply Mentions.
+ */
+export interface MentionItem {
+  messageId: string;
+  mentionedAt: string;
+  unread: boolean;
+  conversation: MentionConversationContext;
+  thread: MentionThreadContext | null;
+  message: Message;
+}
+
+/**
+ * Response of GET /api/mentions: the acting Member's direct Mentions
+ * newest-first, one page at a time. `nextCursor` is an opaque cursor passed
+ * back as `?before=` for the next older page (null when the oldest Mention has
+ * been reached). Pages default to 50 items and cap at 100.
+ */
+export interface MentionListResponse {
+  mentions: MentionItem[];
+  nextCursor: string | null;
+}
+
+/**
  * Response of POST /api/conversations/:conversationId/threads/:rootMessageId/replies:
  * the canonical Reply and the root's current Thread summary. A new Reply is
  * `201`; a compatible idempotent retry returns the original Reply with `200`.

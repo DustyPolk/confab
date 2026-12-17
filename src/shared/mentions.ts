@@ -192,3 +192,137 @@ export function applyMentionSelection(
     before.length + inserted.length + (trailingSpace.length > 0 ? 1 : existingWhitespace.length);
   return { value, caret };
 }
+
+/** Mention-page size defaults and bounds, matching the Message/Thread pager. */
+export const MENTION_PAGE_DEFAULT_LIMIT = 50;
+export const MENTION_PAGE_MAX_LIMIT = 100;
+
+/** Longest root-Message excerpt carried as Thread context on a Reply Mention. */
+export const MENTION_ROOT_EXCERPT_LENGTH = 140;
+
+/**
+ * Total ordering key for one Member's Mentions: the Mention creation instant
+ * (when the Mention row was written by the send or by the edit that added it)
+ * descending, then Message ID descending as a deterministic tiebreak. Because
+ * a Message mentions one Member at most once, `(mentionedAt, messageId)` is
+ * unique per Member and can drive a gap-free, duplicate-free cursor.
+ */
+export interface MentionCursor {
+  mentionedAt: string;
+  messageId: string;
+}
+
+const POSITIVE_INTEGER_PATTERN = /^[1-9]\d*$/;
+
+function isCanonicalInstant(value: string): boolean {
+  return value.length > 0 && Number.isFinite(Date.parse(value));
+}
+
+function parsePositiveSafeInteger(raw: string): number | null {
+  if (!POSITIVE_INTEGER_PATTERN.test(raw)) {
+    return null;
+  }
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value >= 1 ? value : null;
+}
+
+/** Formats a Mention ordering key as the opaque cursor returned to clients. */
+export function formatMentionCursor(cursor: MentionCursor): string {
+  if (!isCanonicalInstant(cursor.mentionedAt) || cursor.mentionedAt.includes("|")) {
+    throw new RangeError("A mention cursor requires a valid Mention timestamp.");
+  }
+  if (
+    cursor.messageId.length === 0 ||
+    cursor.messageId.includes("|") ||
+    /\s/.test(cursor.messageId)
+  ) {
+    throw new RangeError("A mention cursor requires a non-empty Message ID without separators.");
+  }
+  return `${cursor.mentionedAt}|${cursor.messageId}`;
+}
+
+/** Parses an opaque Mention cursor, returning null for malformed values. */
+export function parseMentionCursor(raw: string): MentionCursor | null {
+  const separator = raw.indexOf("|");
+  if (separator <= 0 || separator === raw.length - 1) {
+    return null;
+  }
+  const mentionedAt = raw.slice(0, separator);
+  const messageId = raw.slice(separator + 1);
+  if (!isCanonicalInstant(mentionedAt) || mentionedAt.includes("|")) {
+    return null;
+  }
+  if (messageId.length === 0 || messageId.includes("|") || /\s/.test(messageId)) {
+    return null;
+  }
+  return { mentionedAt, messageId };
+}
+
+export interface MentionPageQueryInput {
+  before?: string | null;
+  limit?: string | null;
+}
+
+export type MentionPageQueryField = "before" | "limit";
+export type MentionPageQueryErrors = Partial<Record<MentionPageQueryField, string>>;
+
+export type MentionPageQueryResult =
+  | { ok: true; values: { before: MentionCursor | null; limit: number } }
+  | { ok: false; fields: MentionPageQueryErrors };
+
+/**
+ * Parses `before` (opaque Mention cursor) and `limit` query parameters for a
+ * newest-first Mentions page. Limits default to 50 and cap at 100; malformed
+ * values are rejected with field errors.
+ */
+export function parseMentionPageQuery(input: MentionPageQueryInput): MentionPageQueryResult {
+  const fields: MentionPageQueryErrors = {};
+  let before: MentionCursor | null = null;
+  let limit = MENTION_PAGE_DEFAULT_LIMIT;
+
+  if (input.before !== undefined && input.before !== null) {
+    const parsedBefore = parseMentionCursor(input.before);
+    if (parsedBefore === null) {
+      fields.before = "Cursor must be a valid mention cursor.";
+    } else {
+      before = parsedBefore;
+    }
+  }
+
+  if (input.limit !== undefined && input.limit !== null) {
+    const parsedLimit = parsePositiveSafeInteger(input.limit);
+    if (parsedLimit === null) {
+      fields.limit = "Limit must be a positive integer.";
+    } else {
+      limit = Math.min(parsedLimit, MENTION_PAGE_MAX_LIMIT);
+    }
+  }
+
+  if (Object.keys(fields).length > 0) {
+    return { ok: false, fields };
+  }
+  return { ok: true, values: { before, limit } };
+}
+
+/**
+ * Builds a single-line plain-text excerpt of a Thread root's body for Reply
+ * Mention context. Whitespace runs collapse to one space, and text longer than
+ * `maxLength` Unicode code points is truncated with an ellipsis. The result is
+ * safe display text (the client renders it as text, never HTML); an empty or
+ * Attachment-only root yields the empty string.
+ */
+export function mentionRootExcerpt(
+  body: string,
+  maxLength: number = MENTION_ROOT_EXCERPT_LENGTH,
+): string {
+  const limit = Number.isFinite(maxLength) && maxLength > 0 ? Math.floor(maxLength) : 0;
+  const normalized = body.replace(/\s+/g, " ").trim();
+  if (normalized.length === 0 || limit === 0) {
+    return "";
+  }
+  const points = Array.from(normalized);
+  if (points.length <= limit) {
+    return normalized;
+  }
+  return `${points.slice(0, limit).join("")}…`;
+}

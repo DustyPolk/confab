@@ -14,20 +14,32 @@
  *   deletes via the Workspace DO alarm because object storage cannot participate
  *   in the SQL transaction. Reaction rows (ticket 14) and structured Mention
  *   rows (ticket 16) are deleted here too, so a Tombstone exposes neither.
+ *   Ticket 17 also releases mention-created Thread participation for the
+ *   removed Mentions (root/Reply authors and Members with another Mention in
+ *   the Thread keep participating).
  * - `reconcileMessageRelations` is called after an edit overwrites the body.
- *   Mention records (ticket 16) are replaced from the edited body inside the
+ *   Mention records (ticket 16) are reconciled from the edited body inside the
  *   same transaction: handles added by the edit gain rows, removed handles lose
- *   them, and access changes are re-evaluated. Edits keep no history, so there
- *   is nothing else to preserve. Attachments are immutable after claim and are
- *   never changed by an edit.
+ *   them, unchanged Mentions keep their creation timestamps, and access changes
+ *   are re-evaluated. Ticket 17 reconciles mention-based Thread participation
+ *   from the added/removed Mention sets in the same transaction, and the delta
+ *   is returned so callers can deliver live Mention-count and Thread updates to
+ *   only the affected Members. Edits keep no history, so there is nothing else
+ *   to preserve. Attachments are immutable after claim and are never changed by
+ *   an edit.
  *
  * This module is the single seam for those later tickets: no other Message
  * code needs to know which relation tables exist.
  */
 import { removeMessageAttachments } from "./attachments";
 import {
+  reconcileMentionThreadParticipation,
+  releaseMentionThreadParticipants,
+} from "./mention-participation";
+import {
   reconcileMentionsForBody,
   removeMentionsForMessage,
+  type MentionReconciliationDelta,
 } from "./mentions";
 
 export interface MessageRelationContext {
@@ -35,8 +47,15 @@ export interface MessageRelationContext {
   conversationId: string;
   /** The root this Message replies to, or null when it is a root Message. */
   rootMessageId: string | null;
+  /** The Message's stable per-Conversation sequence (root or Reply). */
+  sequence: number;
   /** ISO instant of the edit or Tombstone, used to timestamp cleanup queue rows. */
   at: string;
+}
+
+/** The Thread root for a Message: itself for roots, its root for Replies. */
+function threadRootMessageId(context: Pick<MessageRelationContext, "messageId" | "rootMessageId">): string {
+  return context.rootMessageId ?? context.messageId;
 }
 
 /**
@@ -49,12 +68,15 @@ export interface MessageRelationContext {
  * the Tombstone), so a deleted Message never exposes stale Reactions and
  * `reaction.updated` never targets a Tombstone; the Reaction route also rejects
  * adds/removes for Tombstoned Messages (`409 message_deleted`). Mentions
- * (ticket 16) add their cleanup here as well.
+ * (ticket 16) add their cleanup here as well, and ticket 17 releases
+ * mention-created Thread participation for the removed Mentions. Returns the
+ * Mentioned User IDs whose Mentions were removed so the caller can update their
+ * Conversation and Thread unread state.
  */
 export function removeMessageRelations(
   sql: SqlStorage,
   context: MessageRelationContext,
-): void {
+): string[] {
   removeMessageAttachments(sql, { messageId: context.messageId, at: context.at });
   // Reaction rows are keyed by Message; deleting them here leaves the
   // Tombstone content-free and inert for Reactions. `messages.reactions_version`
@@ -63,23 +85,41 @@ export function removeMessageRelations(
   sql.exec("DELETE FROM message_reactions WHERE message_id = ?", context.messageId);
   // Mention rows are deleted in the same transaction so a Tombstone exposes no
   // Mentions to reads, Thread views, or realtime events.
-  removeMentionsForMessage(sql, context.messageId);
+  const removedMentionUserIds = removeMentionsForMessage(sql, context.messageId);
+  releaseMentionThreadParticipants(sql, {
+    rootMessageId: threadRootMessageId(context),
+    conversationId: context.conversationId,
+    userIds: removedMentionUserIds,
+  });
+  return removedMentionUserIds;
 }
 
 /**
  * Reconciles relation rows after a Message body edit. Attachments are not
- * editable, so only structured Mention records change: every row for the
- * Message is replaced from the edited body inside the caller's transaction.
+ * editable, so only structured Mention records and the Thread participation
+ * they create change. Removed Mentions release mention-only participants,
+ * added Mentions register participants immediately before this Message, and
+ * unchanged participants keep their advanced read positions. Returns the
+ * added/removed Mentioned User IDs for live delivery.
  */
 export function reconcileMessageRelations(
   sql: SqlStorage,
   context: MessageRelationContext,
   body: string,
-): void {
-  reconcileMentionsForBody(sql, {
+): MentionReconciliationDelta {
+  const delta = reconcileMentionsForBody(sql, {
     messageId: context.messageId,
     conversationId: context.conversationId,
     body,
     at: context.at,
   });
+  reconcileMentionThreadParticipation(sql, {
+    rootMessageId: threadRootMessageId(context),
+    conversationId: context.conversationId,
+    messageId: context.messageId,
+    sequence: context.sequence,
+    addedUserIds: delta.addedUserIds,
+    removedUserIds: delta.removedUserIds,
+  });
+  return delta;
 }

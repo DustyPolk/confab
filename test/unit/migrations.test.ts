@@ -106,6 +106,20 @@ describe("application migrations", () => {
     expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(mentionsMigration?.version ?? 0);
   });
 
+  it("include mention-based Thread participation backfill and ordering index at version 12", () => {
+    // Ticket 17 appends the Mention ordering index and Thread-participant
+    // backfill additively after ticket 16's migration 11; later tickets append
+    // higher versions without rewriting it.
+    const migration = MIGRATIONS.find((candidate) => candidate.name === "mention_thread_participation");
+    expect(migration).toBeDefined();
+    expect(migration?.version).toBe(12);
+    const sql = migration?.statements.join("\n") ?? "";
+    expect(sql).toContain("CREATE INDEX message_mentions_user_created_idx");
+    expect(sql).toContain("INSERT OR IGNORE INTO thread_participants");
+    expect(sql).toContain("'mention'");
+    expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(migration?.version ?? 0);
+  });
+
   it("include the Attachment metadata and pending-cleanup schema at version 8", () => {
     // Ticket 13 adds the Attachment tables additively after ticket 12's
     // migration 7; later tickets append higher versions without rewriting it.

@@ -66,6 +66,13 @@ export function replaceRootThreadViewerStatesFromMessages(
  * `(latestSequence, readSequence)` so a stale event or late HTTP response never
  * regresses a newer read position or unread count; ties accept the incoming
  * state so replayed events stay idempotent.
+ *
+ * A non-participant state removes participation: it clears any existing
+ * participant overlay when its `latestSequence` is not older than the known
+ * frontier (a stale snapshot from an older frontier is ignored). This is how a
+ * mention-only participant's root indicator disappears live after an edit or
+ * Tombstone releases their participation, and it also lets a later
+ * re-mention restore a participant state at the same frontier.
  */
 export function applyThreadReadStateToViewerStates(
   states: RootThreadViewerStates,
@@ -76,6 +83,28 @@ export function applyThreadReadStateToViewerStates(
     readSequence: state.readSequence,
     latestSequence: state.latestSequence,
   };
+  if (state.participant === false) {
+    if (existing !== undefined && existing.order !== null) {
+      if (incomingOrder.latestSequence < existing.order.latestSequence) {
+        return states;
+      }
+      if (
+        existing.threadParticipant === false &&
+        existing.order.latestSequence === incomingOrder.latestSequence &&
+        existing.order.readSequence === null
+      ) {
+        return states;
+      }
+    }
+    return {
+      ...states,
+      [state.rootMessageId]: {
+        threadParticipant: false,
+        unreadReplyCount: 0,
+        order: incomingOrder,
+      },
+    };
+  }
   if (existing !== undefined && existing.order !== null && !isNewerReadState(existing.order, incomingOrder)) {
     return states;
   }

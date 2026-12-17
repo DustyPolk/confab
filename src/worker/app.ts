@@ -25,6 +25,7 @@ import { handleDirectMessageSend } from "./routes/dms";
 import { handleHealth } from "./routes/health";
 import { handleInviteAccept, handleInviteInspect } from "./routes/invites";
 import { handleConversationMessages, handleMessageItem } from "./routes/messages";
+import { handleMentions } from "./routes/mentions";
 import { handlePasswordResetAccept, handlePasswordResetInspect } from "./routes/password-resets";
 import { handleConversationRead, handleThreadRead } from "./routes/read-state";
 import { handleMessageReactionItem, handleMessageReactions } from "./routes/reactions";
@@ -236,6 +237,10 @@ async function handleApi(
 
   if (pathname === "/api/conversations") {
     return handleConversations(request, env, ctx);
+  }
+
+  if (pathname === "/api/mentions") {
+    return handleMentions(request, env, ctx);
   }
 
   if (pathname.startsWith("/api/messages/")) {

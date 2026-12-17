@@ -172,4 +172,75 @@ describe("thread viewer state helpers", () => {
       msg_b: { threadParticipant: true, unreadReplyCount: 0, order: null },
     });
   });
+
+  it("clears participation when a targeted non-participant state releases a mention-created participant", () => {
+    const participant = applyThreadReadStateToViewerStates(
+      {},
+      threadState({ readSequence: 2, latestSequence: 3, unreadReplyCount: 1, unreadMentionCount: 1 }),
+    );
+    // A stale non-participant snapshot from an older frontier never clears a
+    // newer participant state.
+    expect(
+      applyThreadReadStateToViewerStates(
+        participant,
+        threadState({ participant: false, readSequence: null, latestSequence: 2, unreadReplyCount: 0 }),
+      ),
+    ).toBe(participant);
+
+    // A non-participant state at the same or newer frontier is the authoritative
+    // removal emitted when an edit removes the last Mention.
+    const released = applyThreadReadStateToViewerStates(
+      participant,
+      threadState({
+        participant: false,
+        readSequence: null,
+        latestSequence: 3,
+        unreadReplyCount: 0,
+        unreadMentionCount: 0,
+      }),
+    );
+    expect(released.msg_root).toEqual({
+      threadParticipant: false,
+      unreadReplyCount: 0,
+      order: { readSequence: null, latestSequence: 3 },
+    });
+    expect(viewerThreadStateForRoot(released, rootMessage({ threadParticipant: false }))).toEqual({
+      threadParticipant: false,
+      unreadReplyCount: 0,
+    });
+
+    // Re-mentioning later at the same frontier restores participation, even
+    // with an initial read position of 0.
+    const rementioned = applyThreadReadStateToViewerStates(
+      released,
+      threadState({
+        participant: true,
+        readSequence: 0,
+        latestSequence: 3,
+        unreadReplyCount: 1,
+        unreadMentionCount: 0,
+      }),
+    );
+    expect(rementioned.msg_root).toEqual({
+      threadParticipant: true,
+      unreadReplyCount: 1,
+      order: { readSequence: 0, latestSequence: 3 },
+    });
+
+    // A non-participant state clears a snapshot-seeded participant entry too.
+    const seeded = seedRootThreadViewerStates({}, [
+      rootMessage({ threadParticipant: true, unreadReplyCount: 2 }),
+    ]);
+    const clearedSeed = applyThreadReadStateToViewerStates(
+      seeded,
+      threadState({
+        participant: false,
+        readSequence: null,
+        latestSequence: 5,
+        unreadReplyCount: 0,
+        unreadMentionCount: 0,
+      }),
+    );
+    expect(clearedSeed.msg_root?.threadParticipant).toBe(false);
+  });
 });

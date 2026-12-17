@@ -14,6 +14,13 @@
  *   which includes Replies). An older or equal submission is a safe no-op.
  * - Conversation unread counts root Messages after the read position that the
  *   Member did not author and that are not Tombstones; Replies never count.
+ * - Unread Mention counts are derived from the same read positions: a root
+ *   Mention counts while its Message is after the Conversation read position,
+ *   and a Reply Mention counts while its Message is after the participant's
+ *   Thread read position. Tombstones carry no Mentions, and Mention unread
+ *   derivation never excludes the acting Member's own Messages. Reading a
+ *   Conversation clears only root Mentions; reading a Thread clears only Reply
+ *   Mentions.
  * - Joining or being added to a Channel (and Channel creation auto-join,
  *   `#general` auto-join, invite acceptance, and DM creation's creator)
  *   initializes the position at the newest sequence so prior history is
@@ -97,10 +104,84 @@ export function countUnreadConversationMessages(
 }
 
 /**
+ * Counts unread direct Mentions for one Member in one Conversation: root
+ * Mentions whose Message is after the Conversation read position, plus Reply
+ * Mentions whose Message is after that Thread participant's read position.
+ * Tombstoned Messages never count. A Reply Mention whose participant row is
+ * missing counts as unread (position 0) rather than silently disappearing.
+ */
+export function countUnreadConversationMentions(
+  sql: SqlStorage,
+  conversationId: string,
+  viewerUserId: string,
+  readSequence: number,
+): number {
+  const row = sql
+    .exec<CountRow>(
+      `SELECT COUNT(*) AS count
+         FROM message_mentions mm
+         JOIN messages m ON m.id = mm.message_id
+        WHERE mm.conversation_id = ?
+          AND mm.mentioned_user_id = ?
+          AND m.deleted_at IS NULL
+          AND (
+            (m.root_message_id IS NULL AND m.sequence > ?)
+            OR (
+              m.root_message_id IS NOT NULL
+              AND NOT EXISTS (
+                SELECT 1
+                  FROM thread_participants tp
+                 WHERE tp.root_message_id = m.root_message_id
+                   AND tp.user_id = mm.mentioned_user_id
+                   AND m.sequence <= tp.read_sequence
+              )
+            )
+          )`,
+      conversationId,
+      viewerUserId,
+      readSequence,
+    )
+    .toArray()[0];
+  return Number(row?.count ?? 0);
+}
+
+/**
+ * Counts unread Reply Mentions in one Thread for a participating Member:
+ * Reply Mentions of that root after the participant's Thread read position.
+ * Root Mentions belong to the Conversation and are never counted here.
+ */
+export function countUnreadThreadMentions(
+  sql: SqlStorage,
+  conversationId: string,
+  rootMessageId: string,
+  viewerUserId: string,
+  readSequence: number,
+): number {
+  const row = sql
+    .exec<CountRow>(
+      `SELECT COUNT(*) AS count
+         FROM message_mentions mm
+         JOIN messages m ON m.id = mm.message_id
+        WHERE mm.mentioned_user_id = ?
+          AND m.conversation_id = ?
+          AND m.root_message_id = ?
+          AND m.deleted_at IS NULL
+          AND m.sequence > ?`,
+      viewerUserId,
+      conversationId,
+      rootMessageId,
+      readSequence,
+    )
+    .toArray()[0];
+  return Number(row?.count ?? 0);
+}
+
+/**
  * Reads one Member's derived Conversation read state. `latestSequence` is the
  * Conversation's sequence counter (including Replies); `unreadCount` counts
  * root Messages after `readSequence` excluding the Member's own Messages and
- * Tombstones. Mention counts are 0 until ticket 17.
+ * Tombstones; `unreadMentionCount` counts root Mentions after `readSequence`
+ * plus Reply Mentions after their Thread's participant read position.
  */
 export function readConversationReadState(
   sql: SqlStorage,
@@ -119,7 +200,12 @@ export function readConversationReadState(
       viewerUserId,
       readSequence,
     ),
-    unreadMentionCount: 0,
+    unreadMentionCount: countUnreadConversationMentions(
+      sql,
+      conversationId,
+      viewerUserId,
+      readSequence,
+    ),
   };
 }
 
@@ -194,8 +280,9 @@ export function countUnreadThreadReplies(
 /**
  * Reads one Member's viewer-specific Thread read state for a root Message.
  * Non-participants get `participant: false`, `readSequence: null`, and
- * `unreadReplyCount: 0`; participants get their stored position and derived
- * unread Reply count. Mention counts are 0 until ticket 17.
+ * `unreadReplyCount: 0` and `unreadMentionCount: 0`; participants get their
+ * stored position, derived unread Reply count, and derived unread Reply Mention
+ * count.
  */
 export function readThreadReadState(
   sql: SqlStorage,
@@ -229,7 +316,13 @@ export function readThreadReadState(
       viewerUserId,
       readSequence,
     ),
-    unreadMentionCount: 0,
+    unreadMentionCount: countUnreadThreadMentions(
+      sql,
+      conversationId,
+      rootMessageId,
+      viewerUserId,
+      readSequence,
+    ),
   };
 }
 
@@ -385,7 +478,17 @@ export interface MarkThreadReadInput {
 }
 
 export type MarkThreadReadResult =
-  | { status: "ok"; threadState: ThreadReadState; changed: boolean }
+  | {
+      status: "ok";
+      threadState: ThreadReadState;
+      changed: boolean;
+      /**
+       * Updated Conversation read state when reading the Thread cleared Reply
+       * Mention unread (its `unreadMentionCount` changed), so the Member's other
+       * tabs can update sidebar mention badges; otherwise null.
+       */
+      conversationReadState: ConversationReadState | null;
+    }
   | { status: "forbidden" }
   | { status: "not_found" }
   | { status: "member_required" }
@@ -431,8 +534,14 @@ export function markThreadRead(
         input.actingUserId,
       ),
       changed: false,
+      conversationReadState: null,
     };
   }
+  const conversationBefore = readConversationReadState(
+    sql,
+    input.conversationId,
+    input.actingUserId,
+  );
   const advance = resolveReadAdvance({
     current,
     requested: input.requestedSequence,
@@ -449,6 +558,10 @@ export function markThreadRead(
       input.actingUserId,
     );
   }
+  const conversationAfter =
+    advance.changed
+      ? readConversationReadState(sql, input.conversationId, input.actingUserId)
+      : conversationBefore;
   return {
     status: "ok",
     threadState: readThreadReadState(
@@ -458,6 +571,10 @@ export function markThreadRead(
       input.actingUserId,
     ),
     changed: advance.changed,
+    conversationReadState:
+      conversationAfter.unreadMentionCount !== conversationBefore.unreadMentionCount
+        ? conversationAfter
+        : null,
   };
 }
 

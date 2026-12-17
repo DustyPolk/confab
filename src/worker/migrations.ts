@@ -882,6 +882,63 @@ export const MIGRATIONS: readonly Migration[] = [
       END`,
     ],
   },
+  {
+    version: 12,
+    name: "mention_thread_participation",
+    statements: [
+      // Mentions view ordering index: one Member's Mentions are paged
+      // newest-first by Mention creation time and then Message ID. Message
+      // Mentions are unique per (Message, Member), so this index also backs the
+      // stable, gap-free cursor used by `GET /api/mentions`.
+      `CREATE INDEX message_mentions_user_created_idx
+        ON message_mentions(mentioned_user_id, created_at DESC, message_id DESC)`,
+      // Backfill mention-created Thread participants for T16 Mention rows that
+      // already exist when upgrading. A Member mentioned in a Thread root or
+      // Reply becomes a participant whose Thread read position starts
+      // immediately before the earliest mentioning Message in that Thread, so
+      // that mentioning Message and later Replies are unread while earlier
+      // Replies are not newly unread. Root and Reply authors and any existing
+      // participant rows keep their advanced positions (`INSERT OR IGNORE`
+      // skips the primary-key conflict); Tombstoned Messages are skipped, and
+      // the window function picks exactly one row per (Thread root, Member).
+      // Access and activity are enforced at Mention write time and re-checked
+      // when Mentions and Thread unread are read, so rows retained for Members
+      // who later lost access or were deactivated are still backfilled.
+      `INSERT OR IGNORE INTO thread_participants (
+         root_message_id,
+         conversation_id,
+         user_id,
+         source,
+         read_sequence,
+         joined_at,
+         updated_at
+       )
+       SELECT
+         mention.root_message_id,
+         mention.conversation_id,
+         mention.user_id,
+         'mention',
+         CASE WHEN mention.sequence > 0 THEN mention.sequence - 1 ELSE 0 END,
+         mention.first_mentioned_at,
+         strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+       FROM (
+         SELECT
+           COALESCE(m.root_message_id, m.id) AS root_message_id,
+           m.conversation_id AS conversation_id,
+           mm.mentioned_user_id AS user_id,
+           m.sequence AS sequence,
+           mm.created_at AS first_mentioned_at,
+           ROW_NUMBER() OVER (
+             PARTITION BY COALESCE(m.root_message_id, m.id), mm.mentioned_user_id
+             ORDER BY m.sequence ASC, mm.created_at ASC, m.id ASC
+           ) AS mention_rank
+         FROM message_mentions mm
+         JOIN messages m ON m.id = mm.message_id
+         WHERE m.deleted_at IS NULL
+       ) mention
+       WHERE mention.mention_rank = 1`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
