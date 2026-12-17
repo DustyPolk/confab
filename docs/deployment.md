@@ -1829,7 +1829,7 @@ returns `503` and WebSockets reconnect), and the application owns all schema mig
 | Build stage Node | `node:26.12.1-trixie-slim` | `docker/production.Dockerfile`, snapshot `image.pinned.nodeBuildImage` |
 | Application image | `team-chat:production` with an exact image ID per build | snapshot `image.app.id` and `image.app.ref` |
 | Worker name / state layout | Worker `team-chat`; Durable Object `Workspace` (`storage: sqlite`) in `team-chat-Workspace/`; local R2 binding `FILES` in `r2/` | `wrangler.jsonc`, snapshot `worker` |
-| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. Tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 15 adds migration 10 (`conversation_read_positions`/`thread_participants`, with backfill); ticket 16 adds migration 11 (`message_mentions`); ticket 17 adds migration 12 (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill); later tickets append migrations 13+, listed in the README and `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, README |
+| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. V1 ships migrations 1–12: tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 15 adds migration 10 (`conversation_read_positions`/`thread_participants`, with backfill); ticket 16 adds migration 11 (`message_mentions`); ticket 17 adds migration 12 (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). The next free migration number is **13**; later changes append migrations 13+, listed in the README and `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, README |
 
 Keep the Worker name, `Workspace` Durable Object class, SQLite storage layout, local R2 binding
 (`FILES`), and `/data` path stable across upgrades and restores. workerd does not migrate stored
@@ -1891,8 +1891,8 @@ Do not upgrade without a recent verified backup and a preserved previous image.
   backfill for existing Channel memberships, DM participants, and Thread authors, and ticket 16
   adds migration 11 (`message_mentions`) for structured Message Mentions, and ticket 17 adds
   migration 12 (`message_mentions_user_created_idx` and the mention-created Thread-participant
-  backfill); later tickets append migrations 13+. Confirm the new commit's migration numbers and
-  tests before deploying.
+  backfill). V1 ships migrations 1–12 and the next free migration number is **13**; later changes
+  append migrations 13+. Confirm the new commit's migration numbers and tests before deploying.
 - Back up before upgrading: an upgrade runs migrations in place and there are no down migrations.
   Rollback therefore restores the pre-upgrade data directory and the previous pinned image, not
   merely the old image against migrated data.
@@ -1933,15 +1933,36 @@ rolls back on failure.
 
 ### Release verification checklist
 
-Before deploying a new commit, run the local checks on a test host:
+Before deploying a new commit, run the local checks on a test host. The latest V1 release evidence
+and known deferred items are recorded in [docs/release-notes.md](release-notes.md).
 
 ```sh
+pnpm install --frozen-lockfile
+pnpm exec playwright install chromium   # one-time per host
 pnpm typecheck
 pnpm test
-pnpm test:e2e                # Chromium smoke, where Playwright Chromium is installed
-pnpm smoke:production        # real production image + Caddy stack smoke (free loopback 80/443)
+pnpm test:e2e                # all Chromium specs, including test/browser/release-smoke.spec.ts
+pnpm smoke:production        # 10-check production image + Caddy stack smoke (free loopback 80/443)
 pnpm test:backup-restore     # real backup/restore/retention/failure drill (free loopback 80/443)
 ```
+
+- `pnpm typecheck` covers the Worker, web client, Node/test, and browser-test TypeScript projects.
+- `pnpm test` runs the pure-function unit tests, harness self-tests, and running-app integration
+  tests against the built app under the pinned workerd binary.
+- `pnpm test:e2e` runs every Chromium spec against the built SPA served by workerd, including the
+  cross-feature `release-smoke.spec.ts` journey (setup, invite, Channel, live Messages, Thread,
+  Reaction, Mention/Mentions, Attachment, mobile width, DM/home deep links, and reconnect).
+- `pnpm smoke:production` builds and runs the real production image with Caddy on loopback 80/443
+  and verifies image/container hardening, TLS/ingress, WebSockets, JSON logs, Attachments,
+  cross-feature chat, active health checks, and failover/persistence.
+- `pnpm test:backup-restore` drives the real quiesced backup/restore scripts against the production
+  stack on loopback 80/443, including retention pruning, rollback, corrupt/pinned-image preflight
+  rejection, and restoration of Messages, Thread Reply, Attachment, read state, Reactions,
+  Mentions, and mention-based Thread participation (migrations 9–12 data).
+- Run the two Docker suites **sequentially** with free loopback 80/443; both build/tag
+  `team-chat:production` and create uniquely named Compose projects. Do not run them concurrently
+  with another worktree's smoke or backup/restore run. Confirm no `team-chat-smoke-*` or
+  `team-chat-backup-test-*` containers, volumes, or networks remain afterwards.
 
 See [Verification](#verification) for details, including the operational backup/restore test.
 
@@ -1955,7 +1976,7 @@ pnpm smoke:production
 
 The smoke (`scripts/smoke-production.mjs`) requires Docker and free loopback ports 80/443. It uses a
 unique Compose project `team-chat-smoke-*`, builds the real production image, runs workerd and Caddy
-with `TEAM_CHAT_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and verifies:
+with `TEAM_CHAT_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and runs ten checks:
 
 1. Production image: pinned workerd version, non-root user `65532:65532`, runtime command/args, and
    that `/bin/sh`, Node, and pnpm are absent from the runtime image.
@@ -1976,14 +1997,23 @@ with `TEAM_CHAT_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and 
    requests, claims both on a Message, verifies inline PNG and `attachment`-disposition HTML
    downloads with `nosniff`, exact byte round-trips through local R2, unauthenticated download
    `401`, foreign-Origin upload `403`, and no Attachment filename/body canaries in logs.
-6. Caddy JSON access/runtime logs: JSON-only, TLS metadata, statuses/duration, no request/response
+6. Cross-feature chat through Caddy: creates an Admin invite, accepts it as a second Member
+   (auto-joined to `#general`), and opens an authenticated WebSocket for that Member. An Admin root
+   Message carries Markdown, raw HTML source, and a direct `@handle` Mention; the smoke verifies the
+   verbatim source, structured Mention resolution, and live `message.created`. It then adds and
+   removes a Reaction (viewer-specific counts, who-reacted, `reaction.updated`), reads the
+   Conversation (`read-state.updated` and Mention clearing), adds a Thread Reply Mention
+   (mention-based Thread participation, unread Reply, live Reply event), reads the Thread (combined
+   Thread/Conversation read state), and verifies a private Channel created by Admin is absent from
+   the second Member's directory and returns `404` for non-member Message reads.
+7. Caddy JSON access/runtime logs: JSON-only, TLS metadata, statuses/duration, no request/response
    headers, and no canary cookies, `Authorization` headers, or bodies in any log, including
    Attachment upload/download entries.
-7. Application logs: JSON request events on stdout with expected levels and fields (including
+8. Application logs: JSON request events on stdout with expected levels and fields (including
    `/ws` `401`/`403`/`101` and Attachment upload/download), plain-text workerd runtime line on
    stderr, no canary secrets or Attachment filenames/bytes, and periodic Caddy active health-check
    requests observed at the configured ~5s interval with no client traffic.
-8. Failover and persistence: graceful `docker compose stop workerd` (SIGTERM, exit 0), Caddy
+9. Failover and persistence: graceful `docker compose stop workerd` (SIGTERM, exit 0), Caddy
    returning `503` after its health check fails and recording it, workerd restart with health
    recovering to `200`, Workspace SQLite files and local R2 Attachment files persisting in `/data`
    across the restart, and the seeded Attachment still streaming successfully after the restart.
@@ -2005,8 +2035,14 @@ Docker + Compose and free loopback ports 80/443, uses a unique Compose project
 reuse an existing `team-chat:production`), and runs the stack with Caddy on plain HTTP at
 `http://127.0.0.1` (no public DNS or TLS needed). It verifies:
 
-1. **Seeded state through the public boundary:** first-run setup, two root Messages in `#general`
-   (the second claiming an uploaded Attachment), and a Thread Reply.
+1. **Seeded state through the public boundary:** first-run setup; an Admin invite accepted by a
+   second Member (auto-joined to `#general`) with a fresh session; two root Messages in `#general`
+   (the second claiming an uploaded Attachment); a Thread Reply; and, in a second public Channel
+   joined by both Members, two roots, a Reaction on the first root, a partial read position for the
+   second Member (first root read, second unread), and a Thread Reply Mention on the first root
+   that creates a Mention and mention-based Thread participation with one unread Reply. This seeds
+   the migration 9–12 data (Reactions, read positions, Mentions, and mention-created Thread
+   participants) that must survive backup and restore, isolated from `#general` rollback markers.
 2. **Destination separation:** a backup destination inside the live `/data` volume is refused
    before `workerd` is stopped; health and the service are untouched.
 3. **Already-stopped workerd:** after a clean `docker compose stop workerd`, a backup for
@@ -2029,12 +2065,15 @@ reuse an existing `team-chat:production`), and runs the stack with Caddy on plai
    removed with `docker compose down -v`; `scripts/restore.mjs` restores `nightly-2026-12-13` from
    the snapshot, replaces the drifted env file, leaves repository configuration byte-identical,
    reports `/data` entries owned `65532:65532`, starts the same recorded image ID, and passes
-   health, fresh sign-in, Workspace identity, `#general` history, Thread Reply, and Attachment
-   byte/header checks through Caddy.
+   health, fresh sign-in, Workspace identity, `#general` history, Thread Reply, Attachment
+   byte/header checks, and (as the second Member) restored read state, Reaction summaries and
+   who-reacted, unread Mentions with Thread context, and mention-based Thread participation
+   through Caddy.
 7. **Failed-restore rollback:** a new live Message and a drifted env file are created, then a
    restore with an unreachable health URL fails after data replacement. The script exits non-zero
-   and rolls back: the pre-restore data (including the live Message and Attachment), the drifted
-   env file, and the previous stack are restored; health and ownership are verified.
+   and rolls back: the pre-restore data (including the live Message, Attachment, and the second
+   Member's read-state/Mention/Thread state), the drifted env file, and the previous stack are
+   restored; health, ownership, and seeded state are verified.
 8. **Preflight rejection:** a snapshot copy with a corrupted data byte is rejected on checksum
    verification, and a snapshot copy recording a different pinned image ID is rejected on image
    mismatch; both exit non-zero without changing live state, health, or history.
@@ -2042,7 +2081,9 @@ reuse an existing `team-chat:production`), and runs the stack with Caddy on plai
 The test tears down its containers, volumes, networks, and temporary directories before exiting
 and verifies no labeled Compose resources remain. Set `BACKUP_TEST_KEEP=1` to leave the stack,
 env file, and backup directory for debugging, and print the teardown command. With a cached image
-the run takes roughly 25-45 seconds; the first production image build adds build time.
+the run takes roughly 30-50 seconds; the first production image build adds build time. The
+test exercises no direct SQLite, R2, or schema inspection: migrations 9–12 data is verified only
+through the public API and Caddy after restore and rollback.
 
 ### Local HTTPS verification by hand
 
@@ -2129,6 +2170,25 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
   `pnpm test:backup-restore` covers the real quiesced backup, retention with injected dates,
   copy-failure safety, destination separation, full restore after wiping live data, pinned-image
   enforcement, corrupt-snapshot rejection, and failed-restore rollback described above.
+- Ticket 19's cross-feature release coverage: `test/browser/release-smoke.spec.ts` runs three
+  Chromium tests against the built SPA served by workerd: (1) the complete V1 journey in two
+  browser contexts — first-run setup from the startup-log setup token, Admin invite creation and
+  second-context acceptance, public Channel creation/join, live Messages, Thread/Reply with root
+  metadata, Reaction add/remove with counts/who-reacted, composer-autocomplete `@handle` Mention
+  with Markdown rendering, unread/mention sidebar indicators, the Mentions view with Conversation
+  and `?thread=` deep links, image/file Attachment upload/download (preview, filenames, exact
+  bytes), private-Channel non-member isolation, and a mobile-width shell/composer check with no
+  horizontal overflow; (2) DM parity and Thread deep links on `/dm/:conversationId` and `/` —
+  DM/`#general` Reply Mentions, read/unread clearing, shareable/reloadable `?thread=` URLs,
+  closing clearing the query, and browser Back/Forward restoring Thread state; and (3) reconnect
+  reconciliation after a forced offline drop — another session's read, an edit, a delete, a
+  Reaction, a root Mention, and a Reply Mention are all reflected after reconnect with correct
+  unread/mention/Thread indicators. Existing focused suites cover DM parity (Messages, Threads,
+  Reactions, Attachments, Mentions, read state, edits/deletes, privacy), privacy boundaries,
+  reconnect after edits/deletes/reactions/threads/messages/mentions, and Attachment access; the
+  release audit and any fixes are recorded in [docs/release-notes.md](release-notes.md).
+  `pnpm smoke:production` adds the cross-feature chat check through Caddy described above, and
+  `pnpm test:backup-restore` additionally verifies restoration of the migration 9–12 data.
 
 ## Troubleshooting
 
@@ -2204,7 +2264,7 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 
 - Standalone Threads inbox/follow, mark-unread, per-Message read receipts, typing/presence,
   group/`@channel`/`@here` mentions, and mention notifications outside the Mentions view/derived
-  indicators remain out of v1. Tickets 01–18 are complete, including Channel Messages and the
+  indicators remain out of v1. Tickets 01–19 are complete (V1), including Channel Messages and the
   timeline/composer (tickets 08–16), Attachments on local R2 with streamed uploads/downloads,
   pending expiry/cleanup alarms, atomic claim, previews/download cards, and deletion cleanup,
   Unicode emoji Reactions on non-Tombstone Messages and Replies (migration 9:
@@ -2235,8 +2295,12 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
   deletes, new Replies, Attachment claims, Reactions, and Mentions, and
   `src/worker/domain/message-relations.ts` is the single hook where Attachments, Reactions, and
   Mentions (plus mention-based Thread participation) are cleaned up inside the Tombstone
-  transaction. DMs have no group, self, hide, leave, or close behavior. The next migration number
-  is **13**.
-- Ticket 19: full cross-feature Playwright smoke and release verification. Ticket 18's operational
-  backup/restore drill (`pnpm test:backup-restore`) and the release verification checklist under
-  [Upgrade procedure](#upgrade-procedure) are available for the release pass.
+  transaction. DMs have no group, self, hide, leave, or close behavior. V1 ships migrations 1–12;
+  the next migration number is **13**.
+- Ticket 19's release verification is complete: the cross-feature Chromium journey
+  (`test/browser/release-smoke.spec.ts`), the ten-check production smoke (`pnpm smoke:production`),
+  and the operational backup/restore drill (`pnpm test:backup-restore`, including migration 9–12
+  data) passed on the release tree. Exact commands, results, test counts, pinned versions,
+  cross-feature audit/fixes, and the known deferred/out-of-scope list are recorded in
+  [docs/release-notes.md](release-notes.md). The deferred list above remains out of V1; no
+  out-of-scope capability was added.

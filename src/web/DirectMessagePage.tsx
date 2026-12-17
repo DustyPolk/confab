@@ -20,6 +20,8 @@ interface DirectMessagePageProps {
   onConversationReadState?: (state: ConversationReadState) => void;
   /** Thread root from a `?thread=` deep link; opens the Thread panel on load. */
   initialThreadRootId?: string | null;
+  /** Mirrors Thread open/close into the `?thread=` route query. */
+  onThreadRouteChange?: (rootMessageId: string | null) => void;
   onNavigate: (path: string) => void;
   onSignedOut: () => void;
 }
@@ -47,6 +49,7 @@ export function DirectMessagePage({
   onRefreshConversations,
   onConversationReadState,
   initialThreadRootId = null,
+  onThreadRouteChange,
   onNavigate,
   onSignedOut,
 }: DirectMessagePageProps): React.JSX.Element {
@@ -94,6 +97,7 @@ export function DirectMessagePage({
           mentionScope={{ kind: "dm", counterpart }}
           onConversationReadState={onConversationReadState}
           initialThreadRootId={initialThreadRootId}
+          onThreadRouteChange={onThreadRouteChange}
         />
       </div>
     );

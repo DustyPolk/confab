@@ -5,7 +5,7 @@ A self-hosted, single-Workspace, Slack-style team chat for a small team, built o
 React + Vite single-page app. There is no Postgres, MinIO, S3, SMTP, or external CDN; the whole
 application is one Worker, one Durable Object, and static assets served by workerd.
 
-> **Current state: tickets 01–18.** The containerized development stack, pinned workerd runtime with
+> **Current state: Team Chat V1 (tickets 01–19).** The containerized development stack, pinned workerd runtime with
 > the Workspace Durable Object and versioned schema migrations, `/api/health`, built SPA serving with
 > fallback, black-box test harness, multi-stage production image, hardened production Compose stack
 > with Caddy TLS ingress, and safe JSON application logging come from tickets 01–02. Ticket 03 adds
@@ -125,7 +125,13 @@ application is one Worker, one Durable Object, and static assets served by worke
 > styling, Conversation links and `?thread=` Reply deep links) with sidebar mention-count badges
 > and a Mentions navigation indicator, and unit, running-app, and Chromium coverage. Ticket 18 adds host-side quiesced backups with 7 nightly + 4
 > weekly retention, a tested restore procedure with rollback, the pinned-version upgrade runbook, and
-> an operational backup/restore test (`pnpm test:backup-restore`).
+> an operational backup/restore test (`pnpm test:backup-restore`). Ticket 19 completes the V1
+> release pass: a cross-feature Chromium journey (`test/browser/release-smoke.spec.ts`), a
+> cross-feature production-smoke check through Caddy, backup/restore evidence for migrations 9–12
+> data (read state, Reactions, Mentions, and mention-created Thread participation), a Thread
+> deep-link URL-sync fix (closing a Thread clears `?thread=`; opening records it; Back/Forward
+> restores it), and [docs/release-notes.md](docs/release-notes.md) with the verified commands,
+> results, pinned versions, audit, and known deferred/out-of-scope items.
 
 ## Pinned toolchain
 
@@ -2755,25 +2761,32 @@ redirect, SPA and asset compression, Worker-first routing, `/ws` rejection throu
 application JSON logs (including `/ws` 101/401/403 request events), streamed Attachment uploads
 and an Attachment-bearing Message plus inline-image and attachment-download checks through Caddy
 (bytes round-tripped through local R2 with `nosniff` and disposition checks, unauthenticated `401`
-and cross-origin upload `403`), active health checks with 503 failover/recovery, and `/data`
-persistence across a graceful restart (SQLite, local R2 files, and a post-restart Attachment
-download), then removes all containers, volumes, networks, and temporary files.
+and cross-origin upload `403`), a cross-feature chat check through Caddy (Admin invite and
+second-Member acceptance, Markdown/mention source plus structured Mention, live
+`message.created`/`reaction.updated`/`read-state.updated` events, Reaction add/remove with
+counts/who-reacted, Conversation and Thread read/mention clearing, and private-Channel
+non-member isolation), active health checks with 503 failover/recovery, and `/data` persistence
+across a graceful restart (SQLite, local R2 files, and a post-restart Attachment download), then
+removes all containers, volumes, networks, and temporary files.
 
 `pnpm test:backup-restore` builds the same production image, runs workerd + Caddy on loopback plain
 HTTP at `http://127.0.0.1` with a unique Compose project, seeds Workspace/Messages/Thread
-Reply/Attachment through the public API, and then drives the real host-side scripts: a backup
-destination inside the live data volume is refused; an already-stopped `workerd` backup succeeds
-and leaves the service stopped; an injected `docker cp` failure exits non-zero while restarting
-workerd and preserving prior snapshots; 12 injected-date backups (an already-stopped day plus five
-Sundays and six other days) prune to exactly 7 nightly + 4 weekly snapshots (including a weekly
-snapshot that survives pruning of its source nightly) with every retained snapshot checksum-verified;
-the live stack and volume are wiped with `docker compose down -v` and restored from the latest nightly,
-verifying restored configuration, `65532:65532` ownership, the same pinned image ID, and health,
-fresh sign-in, history, Thread Reply, and Attachment bytes through Caddy; a deliberately failing
-restore is rolled back (data, configuration, and stack); and corrupt-snapshot and pinned-image
-mismatch preflights are rejected before touching live state. It cleans up all containers, volumes,
-networks, and temporary files (set `BACKUP_TEST_KEEP=1` to keep the stack for debugging; set
-`BACKUP_TEST_SKIP_BUILD=1` to reuse an existing image).
+Reply/Attachment plus an invited second Member and a second Channel carrying a Reaction, a partial
+read position, a Reply Mention, and mention-created Thread participation (migrations 9–12 data)
+through the public API, and then drives the real host-side scripts: a backup destination inside the
+live data volume is refused; an already-stopped `workerd` backup succeeds and leaves the service
+stopped; an injected `docker cp` failure exits non-zero while restarting workerd and preserving
+prior snapshots; 12 injected-date backups (an already-stopped day plus five Sundays and six other
+days) prune to exactly 7 nightly + 4 weekly snapshots (including a weekly snapshot that survives
+pruning of its source nightly) with every retained snapshot checksum-verified; the live stack and
+volume are wiped with `docker compose down -v` and restored from the latest nightly, verifying
+restored configuration, `65532:65532` ownership, the same pinned image ID, health, fresh sign-in,
+history, Thread Reply, Attachment bytes, and the second Member's read state, Reactions, Mentions,
+and Thread participation through Caddy; a deliberately failing restore is rolled back (data,
+configuration, and stack); and corrupt-snapshot and pinned-image mismatch preflights are rejected
+before touching live state. It cleans up all containers, volumes, networks, and temporary files
+(set `BACKUP_TEST_KEEP=1` to keep the stack for debugging; set `BACKUP_TEST_SKIP_BUILD=1` to reuse
+an existing image).
 
 ### Test seams and the black-box harness
 
@@ -3558,19 +3571,40 @@ Coverage in these tickets:
   mentioning Reply unread) clearing when the Thread opens and syncing read state to the other tab
   still on Mentions; DM Mentions (context, badges, opening clears across tabs); and reconnect
   recovery of Mentions, badges, and DM creation missed while offline.
+- `test/browser/release-smoke.spec.ts` — Chromium coverage for ticket 19's cross-feature V1
+  journey and release gaps: (1) the complete journey in two browser contexts — first-run setup
+  from the startup-log setup token, Admin invite creation and second-context acceptance, public
+  Channel creation and directory join, live Messages between contexts without reload,
+  Thread/Reply with root reply-count/last-reply metadata, Reaction picker add/remove with counts
+  and who-reacted, composer Handle autocomplete plus Markdown/mention rendering, unread and
+  Mention sidebar badges, the Mentions view unread/read states and Conversation/`?thread=` deep
+  links clearing indicators, image/file Attachment upload with inline preview and real downloads
+  (filenames and exact bytes), private-Channel non-member isolation (including an unresolved
+  non-member `@handle`), and a mobile-width shell/composer send with no horizontal overflow; (2)
+  DM parity and Thread deep links on `/dm/:conversationId` and `/` — DM and `#general` Reply
+  Mentions, read/unread clearing, shareable/reloadable `?thread=` URLs, closing clearing the
+  query, and browser Back/Forward restoring open/closed Thread state; and (3) reconnect
+  reconciliation after a forced offline drop — another session's read, an edit, a delete, a
+  Reaction, a root Mention, and a Reply Mention are reconciled on reconnect with correct unread,
+  Mention, and Thread-root indicators. All runs assert no third-party requests, failed requests,
+  or unexpected console errors.
 - `scripts/smoke-production.mjs` — production image, Compose/container hardening, Caddy TLS/ingress,
   compression, `/ws` rejection and authenticated realtime delivery through Caddy, streamed
   Attachment uploads and inline-image/attachment downloads through Caddy with bytes round-tripped
   through local R2 and `nosniff`/disposition checks, unauthenticated download `401` and
-  cross-origin upload `403`, JSON logs and header stripping with no Attachment filename/body
-  canaries, active health checks and failover, and `/data` persistence across a graceful restart
-  including local R2 files and a post-restart Attachment download (run with
-  `pnpm smoke:production`).
+  cross-origin upload `403`, cross-feature chat through Caddy (invite/second Member, Markdown and
+  Mention source plus structured Mention, live Message/Reaction/read-state events, Reaction
+  counts/who-reacted, Conversation and Thread read/mention clearing, private-Channel non-member
+  isolation), JSON logs and header stripping with no Attachment filename/body canaries, active
+  health checks and failover, and `/data` persistence across a graceful restart including local R2
+  files and a post-restart Attachment download (run with `pnpm smoke:production`).
 - `scripts/backup.mjs`, `scripts/restore.mjs`, `scripts/lib/backup.mjs`, `scripts/lib/ops.mjs`, and
   `scripts/test-backup-restore.mjs` — host-side quiesced backup, restore with rollback, pure
-  backup/retention/manifest helpers, and the operational backup/restore test (run with
-  `pnpm test:backup-restore`; see [Backups, restore, and upgrades](#backups-restore-and-upgrades)
-  and [docs/deployment.md](docs/deployment.md#backups)).
+  backup/retention/manifest helpers, and the operational backup/restore test (including a second
+  Member's restored read state, Reactions, Mentions, and mention-created Thread participation
+  from migrations 9–12; run with `pnpm test:backup-restore`; see
+  [Backups, restore, and upgrades](#backups-restore-and-upgrades) and
+  [docs/deployment.md](docs/deployment.md#backups)).
 
 ## Project layout
 
@@ -3695,15 +3729,15 @@ test/
   harness/                   black-box app harness (app lifecycle incl. fixed-port restart, HTTP, WS, realtime event helpers, logs, polling, IDs, setup, invites, members/resets, channels, messages with Mention validation, reactions, edits/deletes, threads, dms, read-state boundaries, Mentions view helpers, attachments upload/download helpers)
   unit/                      pure-function unit tests (including markdown, mentions, mention cursors/excerpts/unread derivation, Mentions live read-state, read/unread arithmetic, read-state ordering/formatting, viewer indicator overlay, and in-memory SQLite migration backfill evidence for migrations 10 and 12)
   integration/               running-app boundary tests (+ api-types, data-dir scan helpers)
-  browser/                   Playwright Chromium smoke, setup/shell, sign-in/profile, invites, members/reset, channels, messages, dms, realtime, threads, edits/deletes, attachments, reactions, formatting/mentions, read-state, mentions tests
+  browser/                   Playwright Chromium smoke, setup/shell, sign-in/profile, invites, members/reset, channels, messages, dms, realtime, threads, edits/deletes, attachments, reactions, formatting/mentions, read-state, mentions, and cross-feature release-smoke tests
   global-setup.ts            builds the app before Vitest runs
 scripts/
   build.mjs                  Vite SPA build + esbuild Worker bundle
   check-dev-stack.mjs        verifies a running Compose dev stack through the Vite port
-  smoke-production.mjs       production image/Compose/TLS/logs/health smoke
+  smoke-production.mjs       production image/Compose/TLS/logs/health + cross-feature chat smoke
   backup.mjs                 host-side quiesced backup: stop workerd, copy /data + config + image metadata, restart, promote weekly, retain 7 nightly + 4 weekly
   restore.mjs                host-side restore: verify snapshot, restore config + /data (65532:65532), start pinned image, verify health, roll back on failure
-  test-backup-restore.mjs    operational backup/restore/retention/failure drill against the real production stack
+  test-backup-restore.mjs    operational backup/restore/retention/failure drill against the real production stack (including migration 9–12 read-state/Reaction/Mention/Thread data)
   lib/backup.mjs             pure backup date/ISO-week/naming/promotion/retention/manifest/JSONC/Worker-layout helpers
   lib/backup.d.mts           type declarations for scripts/lib/backup.mjs used by the unit tests
   lib/ops.mjs                host operations helpers (Docker/Compose, config capture, snapshot verification, restore helper, health)
@@ -3719,11 +3753,12 @@ env/production.env.example   production configuration template (copy to gitignor
 env/backup.env.example       host-side backup/restore settings template (copy to /etc/team-chat/backup.env)
 deploy/systemd/              team-chat-backup.service + team-chat-backup.timer templates (daily 03:00 host time)
 docs/deployment.md           production deployment, TLS, hardening, logging, backups, restore, and upgrades
+docs/release-notes.md        V1 release notes: verified commands/results, pinned versions, migration state, cross-feature audit/fixes, limitations, and deferred/out-of-scope list
 ```
 
-## Development status and next tickets
+## Development status and V1 release
 
-In scope for tickets 01–18 and done here: containerized Vite HMR + workerd watch development stack,
+Team Chat V1 (tickets 01–19) is complete. In scope for tickets 01–19 and done here: containerized Vite HMR + workerd watch development stack,
 pinned workerd with fixed Worker name and SQLite Workspace DO, migration runner foundation, built
 SPA served by workerd with SPA fallback, `/api/health`, black-box test harness, Vitest and Playwright
 configuration with unit/integration/browser tests, multi-stage production image, hardened production
@@ -3950,11 +3985,34 @@ image; failed-restore rollback with a post-restore live Message; corrupt-snapsho
 mismatch rejection; and complete cleanup. `test/unit/backup.test.ts` covers the pure date/ISO-week/
 naming/promotion/retention/manifest/JSONC/Worker-layout logic.
 
-Deliberately not implemented yet:
+Ticket 19 delivers the cross-feature release pass. `test/browser/release-smoke.spec.ts` adds three
+Chromium tests against the built SPA served by workerd: the complete V1 journey in two browser
+contexts (setup from the startup-log token, Admin invite creation and second-context acceptance,
+public Channel creation/join, live Messages, Thread/Reply and root metadata, Reaction add/remove
+with counts/who-reacted, composer-autocomplete `@handle` Mention with Markdown rendering,
+unread/mention sidebar badges, the Mentions view with Conversation/Thread deep links and
+read/unread clearing, image/file Attachment upload and downloads with exact bytes/filenames,
+private-Channel non-member isolation, and a mobile-width shell/composer check with no horizontal
+overflow); DM parity and Thread deep links on `/dm/:conversationId` and `/` including closing
+clearing the query and Back/Forward restoration; and reconnect reconciliation after a forced
+offline drop (another session's read, an edit, a delete, a Reaction, a root Mention, and a Reply
+Mention). Closing a Thread now clears the `?thread=` query, opening records it, and the router
+restores it on Back/Forward; this fixes stale deep-link state after closing a Thread opened from a
+Reply Mention. `pnpm smoke:production` gains a tenth cross-feature check through Caddy
+(invite/second Member, Markdown/mention source and structured Mention, live
+Message/Reaction/read-state WebSocket events, Reaction counts/who-reacted, Conversation and Thread
+read/mention clearing, and private-Channel non-member isolation), and `pnpm test:backup-restore`
+now seeds a second Member and a second Channel with a Reaction, partial read position, Reply
+Mention, and mention-created Thread participation and verifies all of it after restore and
+rollback (migrations 9–12 data). Release evidence, pinned versions, migration state (1–12; next
+13), cross-feature audit/fixes, known limitations, and the approved deferred list are recorded in
+[docs/release-notes.md](docs/release-notes.md).
+
+Deliberately not implemented in V1:
 
 - Standalone Threads inbox/follow, mark-unread, per-Message read receipts, typing/presence,
   group/`@channel`/`@here` mentions, and mention notifications beyond the Mentions view and derived
-  indicators remain out of v1. Tickets 01–18 are complete: Channel and DM timelines and Thread
+  indicators remain out of v1. Tickets 01–19 are complete (V1): Channel and DM timelines and Thread
   panels cover roots and Replies with safe Markdown, structured mention chips, live creation, edit,
   Tombstone push, Unicode Reactions, read/unread indicators, and the `/mentions` view; Tombstones
   are inert for edits, deletes, new Replies, Attachment claims, Reactions, and Mentions;
@@ -3969,4 +4027,7 @@ Deliberately not implemented yet:
   and the profile surface covers only the signed-in User's display name and password. The
   MemberPicker is reused by Channel member adds and DM start; Mention autocomplete uses the same
   active-Member/Conversation-access rules and email-free directory data.
-- Ticket 19: full cross-feature Playwright smoke and release verification.
+- The full V1 deferred/out-of-scope list (search, email/push notifications, presence/typing,
+  huddles, bots/workflows, external guests, native clients, multi-workspace tenancy, read receipts,
+  mark-unread, and the other deferred product/operations items from the spec) and the release
+  verification evidence are recorded in [docs/release-notes.md](docs/release-notes.md).

@@ -12,7 +12,7 @@ import {
   formatUnreadMentionCount,
   formatUnreadMessageCount,
 } from "../shared/read-state";
-import { parseThreadRootQuery } from "../shared/threads";
+import { buildConversationThreadPath, parseThreadRootQuery } from "../shared/threads";
 import { AdminInvitesPage } from "./AdminInvitesPage";
 import { AdminMembersPage } from "./AdminMembersPage";
 import { AdminWorkspacePage } from "./AdminWorkspacePage";
@@ -52,7 +52,7 @@ interface AppShellProps {
   /** Current SPA query string, including a Thread deep-link `?thread=` when present. */
   search: string;
   /** Client-side navigation used by shell links. */
-  onNavigate: (path: string) => void;
+  onNavigate: (path: string, options?: { replace?: boolean }) => void;
   onSessionChange: (session: AuthSessionResponse) => void;
   onSignedOut: () => void;
 }
@@ -122,6 +122,20 @@ export function AppShell({
   // Conversation with that Thread panel open (used by Reply Mention links and
   // direct/fresh loads).
   const initialThreadRootId = parseThreadRootQuery(search);
+  // Keeps the `?thread=` query in step with the open Thread: opening a Thread
+  // navigates to a shareable/reloadable deep link, and closing it clears the
+  // query so a reload does not reopen the closed Thread. Browser Back/Forward
+  // then restore the open Thread context through the router.
+  const handleThreadRouteChange = useCallback(
+    (rootMessageId: string | null): void => {
+      if (rootMessageId === null) {
+        onNavigate(pathname, { replace: true });
+        return;
+      }
+      onNavigate(buildConversationThreadPath(pathname, rootMessageId));
+    },
+    [onNavigate, pathname],
+  );
 
   const [conversations, setConversations] = useState<ConversationSummary[] | null>(null);
   const [conversationsError, setConversationsError] = useState<string | null>(null);
@@ -791,6 +805,7 @@ export function AppShell({
               onRefreshConversations={refreshConversations}
               onConversationReadState={handleConversationReadState}
               initialThreadRootId={initialThreadRootId}
+              onThreadRouteChange={handleThreadRouteChange}
               onNavigate={onNavigate}
               onSignedOut={onSignedOut}
             />
@@ -804,6 +819,7 @@ export function AppShell({
               onRefreshConversations={refreshConversations}
               onConversationReadState={handleConversationReadState}
               initialThreadRootId={initialThreadRootId}
+              onThreadRouteChange={handleThreadRouteChange}
               onNavigate={onNavigate}
               onSignedOut={onSignedOut}
             />
