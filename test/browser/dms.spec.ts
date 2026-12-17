@@ -1,11 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import type { ConversationSummary } from "../../src/shared/api";
 import {
   completeFirstRunSetup,
   joinViaInvite,
   sendDirectMessage,
   uniquePassword,
-  type ConversationSummaryEntry,
 } from "../harness";
 import {
   ensureMobileNavOpen,
@@ -29,10 +29,10 @@ function dmItems(page: Page, counterpartName: string) {
     .getByRole("listitem");
 }
 
-async function readConversationEntries(page: Page, baseUrl: string): Promise<ConversationSummaryEntry[]> {
+async function readConversationEntries(page: Page, baseUrl: string): Promise<ConversationSummary[]> {
   const response = await page.request.get(`${baseUrl}/api/conversations`);
   expect(response.status()).toBe(200);
-  const body = (await response.json()) as { conversations: ConversationSummaryEntry[] };
+  const body = (await response.json()) as { conversations: ConversationSummary[] };
   return body.conversations;
 }
 

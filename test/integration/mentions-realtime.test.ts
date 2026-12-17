@@ -27,7 +27,7 @@ import {
   inviteMentionMember,
   setupMentionAdmin,
 } from "./mention-fixtures";
-import type { SessionBody } from "./api-types";
+import type { AuthSessionResponse } from "../../src/shared/api";
 
 async function withApp<T>(fn: (app: RunningApp) => Promise<T>): Promise<T> {
   const app = await startApp();
@@ -781,7 +781,7 @@ describe("live mention counts, participation, and read-state delivery", () => {
           json: { email: bobEmail, password: bobPassword },
         });
         expect(bobLogin.status).toBe(200);
-        const bobSession = bobLogin.json<SessionBody>();
+        const bobSession = bobLogin.json<AuthSessionResponse>();
 
         // Mentions, participation, and derived read/unread state survived the
         // restart.

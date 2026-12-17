@@ -25,12 +25,12 @@ import {
 } from "../harness";
 import type {
   ApiErrorBody,
-  ConversationListBody,
-  MessageBody,
-  MessageListBody,
-  SendMessageBody,
-  SessionBody,
-} from "./api-types";
+  AuthSessionResponse,
+  ConversationListResponse,
+  Message,
+  MessageListResponse,
+  SendMessageResponse,
+} from "../../src/shared/api";
 
 const ADMIN_INPUT = {
   workspaceName: "Messages Workspace",
@@ -83,7 +83,7 @@ async function withApp<T>(
 
 interface AdminSession {
   client: HttpClient;
-  session: SessionBody;
+  session: AuthSessionResponse;
 }
 
 async function setupAdmin(
@@ -92,7 +92,7 @@ async function setupAdmin(
 ): Promise<AdminSession> {
   const setup = await completeFirstRunSetup(app, { ...ADMIN_INPUT, ...input });
   expect(setup.response.status).toBe(201);
-  return { client: setup.client, session: setup.response.json<SessionBody>() };
+  return { client: setup.client, session: setup.response.json<AuthSessionResponse>() };
 }
 
 function messagePath(conversationId: string): string {
@@ -103,11 +103,11 @@ async function listMessages(
   client: HttpClient,
   conversationId: string,
   query = "",
-): Promise<{ status: number; body: MessageListBody; bodyText: string }> {
+): Promise<{ status: number; body: MessageListResponse; bodyText: string }> {
   const response = await client.get(`${messagePath(conversationId)}${query}`);
   return {
     status: response.status,
-    body: response.json<MessageListBody>(),
+    body: response.json<MessageListResponse>(),
     bodyText: response.bodyText,
   };
 }
@@ -136,8 +136,8 @@ function messagesAsViewedBy<T extends { author: { id: string }; threadParticipan
 }
 
 function expectMessageAuthor(
-  message: MessageBody,
-  user: SessionBody["user"],
+  message: Message,
+  user: AuthSessionResponse["user"],
 ): void {
   expect(Object.keys(message.author).sort()).toEqual(AUTHOR_KEYS);
   expect(Object.keys(message.author.avatar).sort()).toEqual(AVATAR_KEYS);
@@ -149,7 +149,7 @@ function expectMessageAuthor(
   });
 }
 
-function assertCanonicalMessageShape(message: MessageBody): void {
+function assertCanonicalMessageShape(message: Message): void {
   expect(Object.keys(message).sort()).toEqual(MESSAGE_KEYS);
   expect(message.id).toMatch(/^msg_[A-Za-z0-9_-]{16}$/);
   expect(Number.isInteger(message.sequence)).toBe(true);
@@ -173,7 +173,7 @@ describe("Sending and reading root Messages in a Channel", () => {
         handle: "alice-messages",
         displayName: "Alice Messages",
       });
-      const aliceSession = alice.response.json<SessionBody>();
+      const aliceSession = alice.response.json<AuthSessionResponse>();
 
       const room = await createChannel(alice.client, { slug: "messaging-room", visibility: "public" });
 
@@ -183,7 +183,7 @@ describe("Sending and reading root Messages in a Channel", () => {
       expect(sent.response.status).toBe(201);
       expect(sent.response.headers.get("content-type")).toContain("application/json");
       expect(sent.response.headers.get("cache-control")).toBe("no-store");
-      const sentBody = sent.response.json<SendMessageBody>();
+      const sentBody = sent.response.json<SendMessageResponse>();
       expect(Object.keys(sentBody)).toEqual(["message"]);
       const message = sentBody.message;
       assertCanonicalMessageShape(message);
@@ -210,7 +210,7 @@ describe("Sending and reading root Messages in a Channel", () => {
         createdAt: message.createdAt,
         editedAt: null,
         deletedAt: null,
-      } satisfies MessageBody);
+      } satisfies Message);
       expectMessageAuthor(message, aliceSession.user);
       expectEmailFree(sent.response.bodyText, [ADMIN_INPUT.email, alice.email]);
 
@@ -239,7 +239,7 @@ describe("Sending and reading root Messages in a Channel", () => {
       const adminReadAfter = await admin.client.get(messagePath(room.channel.id));
       expect(adminReadAfter.status).toBe(200);
       // The Admin is not the root author, so Alice's root is not their Thread participation.
-      expect(adminReadAfter.json<MessageListBody>().messages).toEqual(
+      expect(adminReadAfter.json<MessageListResponse>().messages).toEqual(
         messagesAsViewedBy([message], admin.session.user.id),
       );
       const adminSend = await sendMessage(admin.client, room.channel.id, { body: "Admin joined" });
@@ -264,7 +264,7 @@ describe("Sending and reading root Messages in a Channel", () => {
         handle: "bob-authz",
         displayName: "Bob Authz",
       });
-      const bobSession = bob.response.json<SessionBody>();
+      const bobSession = bob.response.json<AuthSessionResponse>();
       const publicRoom = await createChannel(alice.client, { slug: "open-messages", visibility: "public" });
       const privateRoom = await createChannel(alice.client, { slug: "private-messages", visibility: "private" });
       await sendMessage(alice.client, publicRoom.channel.id, { body: "PUBLIC_MESSAGE_TEXT" });
@@ -338,7 +338,7 @@ describe("Sending and reading root Messages in a Channel", () => {
       expect((await bob.client.post(`/api/channels/${publicRoom.channel.id}/join`)).status).toBe(200);
       const bobRead = await bob.client.get(messagePath(publicRoom.channel.id));
       expect(bobRead.status).toBe(200);
-      expect(bobRead.json<MessageListBody>().messages.map((entry) => entry.body)).toEqual([
+      expect(bobRead.json<MessageListResponse>().messages.map((entry) => entry.body)).toEqual([
         "PUBLIC_MESSAGE_TEXT",
       ]);
       const bobSend = await sendMessage(bob.client, publicRoom.channel.id, { body: "Bob joined" });
@@ -554,8 +554,8 @@ describe("Idempotent sends", () => {
       const retry = await postMessage(alice.client, roomA.channel.id, { body, clientMessageId: key });
       expect(retry.status).toBe(200);
       expect(retry.headers.get("cache-control")).toBe("no-store");
-      expect(Object.keys(retry.json<SendMessageBody>())).toEqual(["message"]);
-      expect(retry.json<SendMessageBody>().message).toEqual(first.message);
+      expect(Object.keys(retry.json<SendMessageResponse>())).toEqual(["message"]);
+      expect(retry.json<SendMessageResponse>().message).toEqual(first.message);
       expect((await listMessages(alice.client, roomA.channel.id)).body.messages).toHaveLength(1);
 
       const second = await sendMessage(alice.client, roomA.channel.id, { body: "Second message" });
@@ -565,7 +565,7 @@ describe("Idempotent sends", () => {
         clientMessageId: key,
       });
       expect(retryAfterLater.status).toBe(200);
-      expect(retryAfterLater.json<SendMessageBody>().message).toEqual(first.message);
+      expect(retryAfterLater.json<SendMessageResponse>().message).toEqual(first.message);
       const afterRetry = await listMessages(alice.client, roomA.channel.id);
       expect(afterRetry.body.messages.map((entry) => entry.sequence)).toEqual([2, 1]);
 
@@ -619,7 +619,7 @@ describe("Idempotent sends", () => {
         clientMessageId: key,
       });
       expect(bobRetry.status).toBe(200);
-      expect(bobRetry.json<SendMessageBody>().message).toEqual(bobFirst.message);
+      expect(bobRetry.json<SendMessageResponse>().message).toEqual(bobFirst.message);
       const roomATimeline = await listMessages(bob.client, roomA.channel.id);
       expect(roomATimeline.body.messages.map((entry) => entry.sequence)).toEqual([3, 2, 1]);
       expect(roomATimeline.body.messages.map((entry) => entry.body)).toEqual([
@@ -664,7 +664,7 @@ describe("Idempotent sends", () => {
       );
       expect(sameKeyResponses.map((response) => response.status).sort()).toEqual([200, 200, 200, 201]);
       const sameKeyMessages = sameKeyResponses.map(
-        (response) => response.json<SendMessageBody>().message,
+        (response) => response.json<SendMessageResponse>().message,
       );
       for (const message of sameKeyMessages) {
         expect(message).toEqual(sameKeyMessages[0]);
@@ -680,7 +680,7 @@ describe("Idempotent sends", () => {
       expect(conflictResponses.map((response) => response.status).sort()).toEqual([201, 409]);
       const winner = conflictResponses.find((response) => response.status === 201)!;
       const loser = conflictResponses.find((response) => response.status === 409)!;
-      expect(winner.json<SendMessageBody>().message.sequence).toBe(12);
+      expect(winner.json<SendMessageResponse>().message.sequence).toBe(12);
       expect(loser.json<ApiErrorBody>().error.code).toBe("client_message_id_conflict");
 
       const timeline = await listMessages(alice.client, room.channel.id);
@@ -859,10 +859,10 @@ describe("Sidebar Conversation last-activity metadata", () => {
       const alpha = await createChannel(admin.client, { slug: "alpha-room", visibility: "public" });
       expect((await alice.client.post(`/api/channels/${zebra.channel.id}/join`)).status).toBe(200);
 
-      const readSummaries = async (client: HttpClient): Promise<ConversationListBody> => {
+      const readSummaries = async (client: HttpClient): Promise<ConversationListResponse> => {
         const response = await client.get("/api/conversations");
         expect(response.status).toBe(200);
-        return response.json<ConversationListBody>();
+        return response.json<ConversationListResponse>();
       };
 
       const adminBefore = await readSummaries(admin.client);
@@ -963,8 +963,8 @@ describe("Message preservation and attribution", () => {
         handle: "bob-preserve",
         displayName: "Bob Preserve",
       });
-      const aliceSession = alice.response.json<SessionBody>();
-      const bobSession = bob.response.json<SessionBody>();
+      const aliceSession = alice.response.json<AuthSessionResponse>();
+      const bobSession = bob.response.json<AuthSessionResponse>();
       const adminSession = admin.session;
       const generalId = adminSession.generalChannel.id;
       const unknownId = "cnv_unknown_preserve";
@@ -1168,11 +1168,11 @@ describe("Message persistence and logging", () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-messages-"));
     try {
       let channelId = "";
-      let messagesBefore: MessageBody[] = [];
+      let messagesBefore: Message[] = [];
       let lastActivityBefore: string | null = null;
       let firstKey = "";
       let firstBody = "";
-      let firstMessage: MessageBody | undefined;
+      let firstMessage: Message | undefined;
       const first = await startApp({ dataDir });
       try {
         const admin = await setupAdmin(first);
@@ -1185,7 +1185,7 @@ describe("Message persistence and logging", () => {
         ).message;
         await sendMessage(admin.client, channelId, { body: "Persisted Message two" });
         messagesBefore = (await listMessages(admin.client, channelId)).body.messages;
-        const summaries = (await admin.client.get("/api/conversations")).json<ConversationListBody>();
+        const summaries = (await admin.client.get("/api/conversations")).json<ConversationListResponse>();
         lastActivityBefore =
           summaries.conversations.find((entry) => entry.id === channelId)?.lastActivityAt ?? null;
         expect(lastActivityBefore).toBe(messagesBefore[0]?.createdAt ?? null);
@@ -1205,7 +1205,7 @@ describe("Message persistence and logging", () => {
         ).toBe(200);
         const afterRestart = await listMessages(adminClient, channelId);
         expect(afterRestart.body.messages).toEqual(messagesBefore);
-        const summaries = (await adminClient.get("/api/conversations")).json<ConversationListBody>();
+        const summaries = (await adminClient.get("/api/conversations")).json<ConversationListResponse>();
         expect(summaries.conversations.find((entry) => entry.id === channelId)?.lastActivityAt).toBe(
           lastActivityBefore,
         );
@@ -1216,7 +1216,7 @@ describe("Message persistence and logging", () => {
           clientMessageId: firstKey,
         });
         expect(retry.status).toBe(200);
-        expect(retry.json<SendMessageBody>().message).toEqual(firstMessage);
+        expect(retry.json<SendMessageResponse>().message).toEqual(firstMessage);
         const next = await sendMessage(adminClient, channelId, { body: "After restart" });
         expect(next.message.sequence).toBe(3);
         const finalTimeline = await listMessages(adminClient, channelId);
@@ -1297,7 +1297,7 @@ describe("Batched hydration, unified ingestion, and linear-time server Mention s
         handle: "bob-hydrate",
         displayName: "Bob Hydrate",
       });
-      const bobId = bob.response.json<SessionBody>().user.id;
+      const bobId = bob.response.json<AuthSessionResponse>().user.id;
       const room = await createChannel(admin.client, { slug: "hydrate-room", visibility: "public" });
       expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
 
@@ -1318,7 +1318,7 @@ describe("Batched hydration, unified ingestion, and linear-time server Mention s
         bytes: new TextEncoder().encode("late"),
       });
 
-      const roots: MessageBody[] = [];
+      const roots: Message[] = [];
       const root1 = await sendMessage(admin.client, room.channel.id, {
         body: "Root 1 for @bob-hydrate",
         attachmentIds: [earlyFileA.attachment.id, earlyFileB.attachment.id],
@@ -1407,7 +1407,7 @@ describe("Batched hydration, unified ingestion, and linear-time server Mention s
       const conversationsBeforeDm = await admin.client.get("/api/conversations");
       expect(
         conversationsBeforeDm
-          .json<ConversationListBody>()
+          .json<ConversationListResponse>()
           .conversations.some((entry) => entry.kind === "dm"),
       ).toBe(false);
 
@@ -1430,7 +1430,7 @@ describe("Batched hydration, unified ingestion, and linear-time server Mention s
         attachmentIds: [dmFile.attachment.id],
       });
       expect(dmReplay.status).toBe(200);
-      expect(dmReplay.json<SendMessageBody>().message).toEqual(dmFirst.message);
+      expect(dmReplay.json<SendMessageResponse>().message).toEqual(dmFirst.message);
     });
   }, 20_000);
 
