@@ -16,9 +16,10 @@ import type {
   Role,
 } from "../../shared/api";
 import { deriveOneTimeTokenStatus } from "../auth/one-time-token";
-import { isActiveAdmin, revokeSessionsForUser } from "./auth";
+import { isActiveAdmin, isActiveMember, revokeSessionsForUser } from "./auth";
 import { ensureConversationReadPosition } from "./read-state";
 import { adminMemberRateLimitBucket, consumeRateLimit, resetRateLimitBucket } from "./rate-limit";
+import type { DomainSqlStorage } from "./sql-storage";
 
 type MemberSummaryRow = {
   id: string;
@@ -135,7 +136,7 @@ function toMemberSummary(row: MemberSummaryRow, nowMs: number): MemberSummary {
 
 /** Reads one Admin-facing Member summary, including latest reset metadata. */
 function readMemberSummary(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   userId: string,
   nowMs: number = Date.now(),
 ): MemberSummary | null {
@@ -159,7 +160,7 @@ export type ListAdminMembersResult =
  * Admin-only; this is the only email-bearing member surface.
  */
 export function listAdminMembers(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: ListAdminMembersInput,
   nowMs: number = Date.now(),
 ): ListAdminMembersResult {
@@ -172,12 +173,27 @@ export function listAdminMembers(
   return { status: "ok", members: rows.map((row) => toMemberSummary(row, nowMs)) };
 }
 
+export interface ListDirectoryMembersInput {
+  actingUserId: string;
+}
+
+export type ListDirectoryMembersResult =
+  | { status: "ok"; members: MemberDirectoryEntry[] }
+  | { status: "forbidden" };
+
 /**
  * Lists active Members for pickers: ID, Handle, display name, and derived
  * Avatar only, sorted case-insensitively by display name then Handle. Emails
- * are never selected, so they cannot leak through picker responses.
+ * are never selected, so they cannot leak through picker responses. Requires
+ * an active Membership for `actingUserId` inside the DO transaction.
  */
-export function listDirectoryMembers(sql: SqlStorage): MemberDirectoryEntry[] {
+export function listDirectoryMembers(
+  sql: DomainSqlStorage,
+  input: ListDirectoryMembersInput,
+): ListDirectoryMembersResult {
+  if (!isActiveMember(sql, input.actingUserId)) {
+    return { status: "forbidden" };
+  }
   const rows = sql
     .exec<{ id: string; handle: string; display_name: string; avatar_id: string | null }>(
       `SELECT u.id, u.handle, u.display_name, u.avatar_id
@@ -187,12 +203,15 @@ export function listDirectoryMembers(sql: SqlStorage): MemberDirectoryEntry[] {
         ORDER BY u.display_name COLLATE NOCASE ASC, u.handle ASC`,
     )
     .toArray();
-  return rows.map((row) => ({
-    id: row.id,
-    handle: row.handle,
-    displayName: row.display_name,
-    avatar: deriveAvatar(row.handle, row.display_name, row.avatar_id),
-  }));
+  return {
+    status: "ok",
+    members: rows.map((row) => ({
+      id: row.id,
+      handle: row.handle,
+      displayName: row.display_name,
+      avatar: deriveAvatar(row.handle, row.display_name, row.avatar_id),
+    })),
+  };
 }
 
 export interface UpdateMemberInput {
@@ -229,7 +248,7 @@ export type UpdateMemberResult =
  *   rejected origins and validation errors never reach this function.
  */
 export function updateMember(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: UpdateMemberInput,
   nowMs: number = Date.now(),
 ): UpdateMemberResult {

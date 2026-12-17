@@ -8,12 +8,17 @@ import {
   completeFirstRunSetup,
   createChannel,
   dmMessagePath,
+  fetchThread,
   joinViaInvite,
+  markConversationRead,
+  markThreadRead,
   pollUntil,
   postDirectMessage,
   postMessage,
+  postReply,
   sendDirectMessage,
   sendMessage,
+  sendReply,
   startApp,
   uniqueClientMessageId,
   type HttpClient,
@@ -1129,7 +1134,7 @@ describe("DM participant-only access and deactivation", () => {
     });
   });
 
-  it("keeps DM history and access for the active participant when the other participant is deactivated, and restores access on reactivation", async () => {
+  it("keeps DM history, Thread reads, and Read positions working when the other participant is deactivated, blocks new posts across every DM posting route with 409, and restores posting on reactivation", async () => {
     await withApp(async (app) => {
       const admin = await setupAdmin(app);
       const alice = await joinViaInvite(app, admin.client, {
@@ -1155,17 +1160,25 @@ describe("DM participant-only access and deactivation", () => {
         body: "Alice before deactivation",
       });
       const dmId = dm.conversation.id;
-      const bobReply = await sendMessage(bob.client, dmId, {
+      const rootMessageId = dm.message.id;
+      const bobRoot = await sendMessage(bob.client, dmId, {
         body: "Bob before deactivation",
       });
+      const bobThreadReply = await sendReply(bob.client, dmId, rootMessageId, {
+        body: "Bob thread reply before deactivation",
+      });
+      expect(bobThreadReply.message.sequence).toBe(3);
+
       const before = await listMessages(alice.client, dmId);
       expect(before.body.messages.map((entry) => entry.sequence)).toEqual([2, 1]);
-      // Alice views Bob's root as a non-participant; Bob's own root is not in this list's viewer.
+      // Alice views Bob's root as a non-participant; Alice's own root reflects Bob's unread Reply.
       expect(before.body.messages[0]).toEqual({
-        ...bobReply.message,
+        ...bobRoot.message,
         threadParticipant: false,
       });
-      expect(before.body.messages[1]).toEqual(dm.message);
+      expect(before.body.messages[1]?.id).toBe(rootMessageId);
+      expect(before.body.messages[1]?.thread?.replyCount).toBe(1);
+      expect(before.body.messages[1]?.unreadReplyCount).toBe(1);
 
       // Deactivate Bob: his session and sign-in stop working immediately.
       expect(
@@ -1188,59 +1201,96 @@ describe("DM participant-only access and deactivation", () => {
       expect(bobLogin.status).toBe(401);
       expect(bobLogin.json<ApiErrorBody>().error.code).toBe("invalid_credentials");
 
-      // Alice keeps full readability, history, and the sidebar entry with Bob's display data.
+      // Alice keeps full Message/Thread readability, sidebar history, and Read position updates.
       const aliceRead = await listMessages(alice.client, dmId);
       expect(aliceRead.status).toBe(200);
       expect(aliceRead.body.messages).toEqual(before.body.messages);
       expect(aliceRead.body.messages[0]?.author.id).toBe(bobUserId);
       expect(aliceRead.body.messages[1]?.author.id).toBe(aliceSession.user.id);
-      const aliceConversations = await listConversations(alice.client);
-      const aliceDm = findDm(aliceConversations.conversations, bobUserId);
-      expect(aliceDm).toBeDefined();
-      expect(aliceDm?.id).toBe(dmId);
-      expect(aliceDm?.dm?.counterpart).toEqual(publicMember(bobSession.user));
-      expect(aliceDm?.lastActivityAt).toBe(bobReply.message.createdAt);
-      expectEmailFree(aliceConversations.bodyText, [
+
+      const aliceThreadBeforeRead = await fetchThread(alice.client, dmId, rootMessageId);
+      expect(aliceThreadBeforeRead.root.id).toBe(rootMessageId);
+      expect(aliceThreadBeforeRead.replies.map((reply) => reply.body)).toEqual([
+        "Bob thread reply before deactivation",
+      ]);
+      expect(aliceThreadBeforeRead.threadState.unreadReplyCount).toBe(1);
+
+      const aliceConversationsBeforeRead = await listConversations(alice.client);
+      const aliceDmBeforeRead = findDm(aliceConversationsBeforeRead.conversations, bobUserId);
+      expect(aliceDmBeforeRead).toBeDefined();
+      expect(aliceDmBeforeRead?.id).toBe(dmId);
+      expect(aliceDmBeforeRead?.dm?.counterpart).toEqual(publicMember(bobSession.user));
+      expect(aliceDmBeforeRead?.lastActivityAt).toBe(bobRoot.message.createdAt);
+      expect(aliceDmBeforeRead?.unreadCount).toBe(1);
+      expectEmailFree(aliceConversationsBeforeRead.bodyText, [
         ADMIN_INPUT.email,
         alice.email,
         bob.email,
         carol.email,
       ]);
 
-      // The deactivated Member disappears from pickers and cannot be messaged through the DM route.
+      // Clearing Unread state via Conversation and Thread Read positions remains permitted.
+      const conversationRead = await markConversationRead(alice.client, dmId);
+      expect(conversationRead.readState.unreadCount).toBe(0);
+      expect(conversationRead.readState.readSequence).toBe(3);
+
+      const threadRead = await markThreadRead(alice.client, dmId, rootMessageId);
+      expect(threadRead.threadState.unreadReplyCount).toBe(0);
+      expect(threadRead.threadState.readSequence).toBe(3);
+
+      const aliceConversationsAfterRead = await listConversations(alice.client);
+      expect(findDm(aliceConversationsAfterRead.conversations, bobUserId)?.unreadCount).toBe(0);
+
+      // The deactivated Member disappears from pickers and cannot be messaged via any DM posting route.
       const members = (await alice.client.get("/api/members")).json<{
         members: Array<{ id: string }>;
       }>();
       expect(members.members.some((member) => member.id === bobUserId)).toBe(false);
+
       const startToInactive = await postDirectMessage(alice.client, bobUserId, {
         body: "DM to deactivated recipient",
       });
+      const expectedError = startToInactive.json<ApiErrorBody>();
       expect(startToInactive.status).toBe(409);
-      expect(startToInactive.json<ApiErrorBody>().error.code).toBe("member_not_active");
-      const afterRejected = await listMessages(alice.client, dmId);
-      expect(afterRejected.body.messages).toEqual(before.body.messages);
+      expect(expectedError.error.code).toBe("member_not_active");
+      expect(expectedError.error.message).toBe("Deactivated Members cannot be messaged.");
 
-      // Non-participants remain denied; existing DM history is not deleted.
-      expect((await admin.client.get(messagePath(dmId))).status).toBe(404);
-      expect((await carol.client.get(messagePath(dmId))).status).toBe(404);
-      expect(await dmEntries(admin.client)).toEqual([]);
-      expect(await dmEntries(carol.client)).toEqual([]);
-
-      // The active participant can continue posting in the existing DM via the Conversation route.
-      const aliceAfter = await sendMessage(alice.client, dmId, {
-        body: "Alice after Bob deactivated",
+      const conversationPostToInactive = await postMessage(alice.client, dmId, {
+        body: "Alice via conversation route after Bob deactivated",
       });
-      expect(aliceAfter.message.sequence).toBe(3);
-      const aliceReadAfter = await listMessages(alice.client, dmId);
-      expect(aliceReadAfter.body.messages.map((entry) => entry.sequence)).toEqual([3, 2, 1]);
-      expect(aliceReadAfter.body.messages.map((entry) => entry.body)).toEqual([
-        "Alice after Bob deactivated",
+      expect(conversationPostToInactive.status).toBe(409);
+      expect(conversationPostToInactive.json<ApiErrorBody>()).toEqual(expectedError);
+
+      const replyPostToInactive = await postReply(alice.client, dmId, rootMessageId, {
+        body: "Alice thread reply after Bob deactivated",
+      });
+      expect(replyPostToInactive.status).toBe(409);
+      expect(replyPostToInactive.json<ApiErrorBody>()).toEqual(expectedError);
+
+      // None of the rejected posts altered DM Messages or Thread Replies.
+      const afterRejected = await listMessages(alice.client, dmId);
+      expect(afterRejected.body.messages.map((entry) => entry.sequence)).toEqual([2, 1]);
+      expect(afterRejected.body.messages.map((entry) => entry.body)).toEqual([
         "Bob before deactivation",
         "Alice before deactivation",
       ]);
-      expectMessageAuthor(aliceReadAfter.body.messages[1]!, bobSession.user);
+      const threadAfterRejected = await fetchThread(alice.client, dmId, rootMessageId);
+      expect(threadAfterRejected.replies.map((reply) => reply.body)).toEqual([
+        "Bob thread reply before deactivation",
+      ]);
+      expectMessageAuthor(afterRejected.body.messages[0]!, bobSession.user);
 
-      // Reactivation restores Bob's access to the same DM pair and retained history.
+      // Non-participants remain denied with 404 (never leaking deactivation); existing DM history is not deleted.
+      expect((await admin.client.get(messagePath(dmId))).status).toBe(404);
+      expect((await carol.client.get(messagePath(dmId))).status).toBe(404);
+      expect((await postMessage(admin.client, dmId, { body: "Admin probe" })).status).toBe(404);
+      expect((await postReply(carol.client, dmId, rootMessageId, { body: "Carol probe" })).status).toBe(
+        404,
+      );
+      expect(await dmEntries(admin.client)).toEqual([]);
+      expect(await dmEntries(carol.client)).toEqual([]);
+
+      // Reactivation restores Bob's access and re-enables posting and replying for both participants.
       expect(
         (
           await admin.client.patch(`/api/admin/members/${bobUserId}`, {
@@ -1257,18 +1307,30 @@ describe("DM participant-only access and deactivation", () => {
       const bobDm = findDm(bobReturnConversations.conversations, aliceSession.user.id);
       expect(bobDm?.id).toBe(dmId);
       expect(bobDm?.dm?.counterpart).toEqual(publicMember(aliceSession.user));
-      expect(bobDm?.lastActivityAt).toBe(aliceAfter.message.createdAt);
-      const bobTimeline = await listMessages(bobReturn, dmId);
-      expect(bobTimeline.body.messages.map((entry) => entry.sequence)).toEqual([3, 2, 1]);
-      expect(bobTimeline.body.messages[0]?.author.id).toBe(aliceSession.user.id);
+      expect(bobDm?.lastActivityAt).toBe(bobRoot.message.createdAt);
+
+      const aliceAfterReactivation = await sendMessage(alice.client, dmId, {
+        body: "Alice after Bob reactivated",
+      });
+      expect(aliceAfterReactivation.message.sequence).toBe(4);
+      const aliceReplyAfterReactivation = await sendReply(alice.client, dmId, rootMessageId, {
+        body: "Alice reply after Bob reactivated",
+      });
+      expect(aliceReplyAfterReactivation.message.sequence).toBe(5);
       const bobBack = await sendMessage(bobReturn, dmId, { body: "Bob back" });
-      expect(bobBack.message.sequence).toBe(4);
+      expect(bobBack.message.sequence).toBe(6);
+
       const aliceFinal = await listMessages(alice.client, dmId);
       expect(aliceFinal.body.messages.map((entry) => entry.body)).toEqual([
         "Bob back",
-        "Alice after Bob deactivated",
+        "Alice after Bob reactivated",
         "Bob before deactivation",
         "Alice before deactivation",
+      ]);
+      const finalThread = await fetchThread(bobReturn, dmId, rootMessageId);
+      expect(finalThread.replies.map((reply) => reply.body)).toEqual([
+        "Alice reply after Bob reactivated",
+        "Bob thread reply before deactivation",
       ]);
       expect(await dmEntries(alice.client)).toHaveLength(1);
       expect(await dmEntries(bobReturn)).toHaveLength(1);

@@ -1,3 +1,5 @@
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -12,6 +14,12 @@ import {
 } from "../../src/shared/routes";
 import { isCompatibleMessageReplay } from "../../src/shared/messages";
 import { validateSendDirectMessageInput } from "../../src/shared/validation";
+import {
+  checkConversationAccess,
+  checkConversationPostAccess,
+} from "../../src/worker/domain/conversation-access";
+import type { DomainSqlStorage, DomainSqlValue } from "../../src/worker/domain/sql-storage";
+import { MIGRATIONS } from "../../src/worker/migrations";
 
 describe("1:1 DM participant pairs", () => {
   it("canonicalizes an unordered pair regardless of which participant acts", () => {
@@ -259,5 +267,132 @@ describe("DM send idempotency compatibility", () => {
     expect(
       isCompatibleMessageReplay(existing, { ...existing, attachmentIds: ["att_one"] }),
     ).toBe(false);
+  });
+});
+
+function createSqliteWorkspace(): { db: DatabaseSync; sql: DomainSqlStorage } {
+  const db = new DatabaseSync(":memory:");
+  db.exec("PRAGMA foreign_keys = ON");
+  for (const migration of MIGRATIONS) {
+    for (const statement of migration.statements) {
+      db.exec(statement);
+    }
+  }
+  const at = "2026-12-17T12:00:00.000Z";
+  db.exec(`
+    INSERT INTO workspace (singleton, id, name, created_at, updated_at)
+    VALUES (1, 'wsp_1', 'DM Access Workspace', '${at}', '${at}');
+
+    INSERT INTO users (id, email, handle, display_name, password_hash, created_at, updated_at) VALUES
+      ('usr_admin', 'admin@example.test', 'admin', 'Admin', 'hash', '${at}', '${at}'),
+      ('usr_alice', 'alice@example.test', 'alice', 'Alice', 'hash', '${at}', '${at}'),
+      ('usr_bob', 'bob@example.test', 'bob', 'Bob', 'hash', '${at}', '${at}');
+
+    INSERT INTO memberships (user_id, workspace_id, role, status, created_at, updated_at) VALUES
+      ('usr_admin', 'wsp_1', 'admin', 'active', '${at}', '${at}'),
+      ('usr_alice', 'wsp_1', 'member', 'active', '${at}', '${at}'),
+      ('usr_bob', 'wsp_1', 'member', 'active', '${at}', '${at}');
+
+    INSERT INTO conversations (id, kind, last_sequence, created_at) VALUES
+      ('cnv_general', 'channel', 0, '${at}'),
+      ('cnv_private', 'channel', 0, '${at}'),
+      ('cnv_dm', 'dm', 0, '${at}');
+
+    INSERT INTO channels (conversation_id, slug, visibility, is_general, created_at) VALUES
+      ('cnv_general', 'general', 'public', 1, '${at}'),
+      ('cnv_private', 'secret', 'private', 0, '${at}');
+
+    INSERT INTO channel_members (conversation_id, user_id, joined_at) VALUES
+      ('cnv_general', 'usr_alice', '${at}'),
+      ('cnv_private', 'usr_alice', '${at}');
+
+    INSERT INTO dm_conversations (conversation_id, user_low_id, user_high_id, created_at)
+    VALUES ('cnv_dm', 'usr_alice', 'usr_bob', '${at}');
+  `);
+
+  const sql: DomainSqlStorage = {
+    exec<T extends Record<string, DomainSqlValue>>(query: string, ...bindings: unknown[]) {
+      const statement = db.prepare(query);
+      const params = bindings as SQLInputValue[];
+      if (/^\s*SELECT\b/i.test(query)) {
+        const rows = statement.all(...params) as T[];
+        return {
+          toArray: () => rows,
+          one: () => {
+            if (rows.length !== 1) {
+              throw new Error(`Expected 1 row, got ${rows.length}`);
+            }
+            return rows[0]!;
+          },
+        };
+      }
+      statement.run(...params);
+      return {
+        toArray: () => [] as T[],
+        one: () => {
+          throw new Error("No rows returned");
+        },
+      };
+    },
+  };
+
+  return { db, sql };
+}
+
+describe("DM Conversation read vs post access when a DM participant is deactivated", () => {
+  it("allows reading and posting while both DM participants are active, then blocks only posting on deactivation", () => {
+    const { db, sql } = createSqliteWorkspace();
+
+    expect(checkConversationAccess(sql, "cnv_dm", "usr_alice")).toEqual({
+      status: "allowed",
+      conversationId: "cnv_dm",
+      kind: "dm",
+      visibility: null,
+      counterpartUserId: "usr_bob",
+    });
+    expect(checkConversationPostAccess(sql, "cnv_dm", "usr_alice")).toEqual({
+      status: "allowed",
+      conversationId: "cnv_dm",
+      kind: "dm",
+      visibility: null,
+      counterpartUserId: "usr_bob",
+    });
+
+    // Deactivate Bob: Alice keeps read access, loses post access.
+    db.exec("UPDATE memberships SET status = 'deactivated' WHERE user_id = 'usr_bob'");
+    expect(checkConversationAccess(sql, "cnv_dm", "usr_alice")).toEqual({
+      status: "allowed",
+      conversationId: "cnv_dm",
+      kind: "dm",
+      visibility: null,
+      counterpartUserId: "usr_bob",
+    });
+    expect(checkConversationPostAccess(sql, "cnv_dm", "usr_alice")).toEqual({
+      status: "dm_participant_not_active",
+    });
+
+    // Non-participants (including Admins) still receive not_found — never leaking deactivation.
+    expect(checkConversationAccess(sql, "cnv_dm", "usr_admin")).toEqual({ status: "not_found" });
+    expect(checkConversationPostAccess(sql, "cnv_dm", "usr_admin")).toEqual({
+      status: "not_found",
+    });
+
+    // Deactivated acting caller receives forbidden.
+    expect(checkConversationAccess(sql, "cnv_dm", "usr_bob")).toEqual({ status: "forbidden" });
+    expect(checkConversationPostAccess(sql, "cnv_dm", "usr_bob")).toEqual({ status: "forbidden" });
+
+    // Channel access semantics are unchanged for posting.
+    expect(checkConversationPostAccess(sql, "cnv_general", "usr_alice")).toEqual({
+      status: "allowed",
+      conversationId: "cnv_general",
+      kind: "channel",
+      visibility: "public",
+    });
+    expect(checkConversationPostAccess(sql, "cnv_general", "usr_admin")).toEqual({
+      status: "member_required",
+    });
+    expect(checkConversationPostAccess(sql, "cnv_private", "usr_admin")).toEqual({
+      status: "not_found",
+    });
   });
 });
