@@ -1,6 +1,5 @@
 import type { ApiErrorBody } from "../shared/api";
 import { readSessionToken } from "./auth/session";
-import { isOriginAllowed } from "./config";
 import type { SessionIdentity } from "./domain/auth";
 import { WORKSPACE_INSTANCE_NAME, type Env } from "./env";
 import {
@@ -10,23 +9,40 @@ import {
   readBoundedJsonObject,
   type ReadBoundedBytesResult,
 } from "./http-body";
+import {
+  BASELINE_SECURITY_HEADERS,
+  applyBaselineSecurityHeaders,
+  decodePathSegment,
+  errorResponse,
+  isSafeHttpMethod,
+  jsonResponse,
+  methodNotAllowedResponse,
+  notFoundResponse,
+  rejectDisallowedOrigin,
+  type AuthOutcome,
+  type AuthenticatedRouteContext,
+  type HttpMethod,
+  type JsonResponseOptions,
+  type PublicRouteContext,
+} from "./router";
 import { hashSessionToken } from "./security/tokens";
 import type { Workspace } from "./workspace";
 
-export type { ApiErrorBody, ReadBoundedBytesResult };
-export { MAX_JSON_BODY_BYTES, MAX_MESSAGE_JSON_BODY_BYTES, readBoundedBytes };
-
-export interface JsonResponseOptions {
-  status?: number;
-  headers?: Record<string, string>;
-  cacheControl?: string;
-}
-
-export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-
-export type MethodHandlers = Partial<
-  Record<HttpMethod, () => Promise<Response> | Response>
->;
+export type { ApiErrorBody, HttpMethod, JsonResponseOptions, ReadBoundedBytesResult };
+export {
+  BASELINE_SECURITY_HEADERS,
+  MAX_JSON_BODY_BYTES,
+  MAX_MESSAGE_JSON_BODY_BYTES,
+  applyBaselineSecurityHeaders,
+  decodePathSegment,
+  errorResponse,
+  isSafeHttpMethod,
+  jsonResponse,
+  methodNotAllowedResponse,
+  notFoundResponse,
+  readBoundedBytes,
+  rejectDisallowedOrigin,
+};
 
 export interface AuthenticatedRequest {
   identity: SessionIdentity;
@@ -41,58 +57,21 @@ export type AuthenticationOutcome =
   | { ok: false; response: Response };
 
 export interface AuthContext {
-  auth: AuthenticatedRequest;
-  workspace: DurableObjectStub<Workspace>;
+  readonly auth: AuthenticatedRequest;
+  readonly workspace: DurableObjectStub<Workspace>;
 }
 
-const SAFE_HTTP_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"]);
+export type ApiPublicContext<
+  TParams extends Readonly<Record<string, string>> = Readonly<Record<never, never>>,
+> = PublicRouteContext<Env, ExecutionContext, TParams>;
 
-/** Baseline browser defense-in-depth headers applied across Worker responses. */
-export const BASELINE_SECURITY_HEADERS = {
-  "x-content-type-options": "nosniff",
-  "x-frame-options": "DENY",
-  "referrer-policy": "no-referrer",
-} as const;
+export type ApiAuthContext<
+  TParams extends Readonly<Record<string, string>> = Readonly<Record<never, never>>,
+> = AuthenticatedRouteContext<Env, ExecutionContext, AuthContext, TParams>;
 
 /** Strict SPA Content-Security-Policy matching Caddy production ingress. */
 export const SPA_CONTENT_SECURITY_POLICY =
   "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
-
-/** Applies baseline security headers without weakening stricter per-route headers such as Attachment sandbox CSP. */
-export function applyBaselineSecurityHeaders(headers: Headers): void {
-  headers.set("x-content-type-options", BASELINE_SECURITY_HEADERS["x-content-type-options"]);
-  headers.set("x-frame-options", BASELINE_SECURITY_HEADERS["x-frame-options"]);
-  headers.set("referrer-policy", BASELINE_SECURITY_HEADERS["referrer-policy"]);
-}
-
-/** JSON response for API endpoints; API responses are never cached by default. */
-export function jsonResponse(body: unknown, options: JsonResponseOptions = {}): Response {
-  const headers = new Headers(options.headers);
-  headers.set("content-type", "application/json; charset=utf-8");
-  headers.set("cache-control", options.cacheControl ?? "no-store");
-  applyBaselineSecurityHeaders(headers);
-  return new Response(JSON.stringify(body), {
-    status: options.status ?? 200,
-    headers,
-  });
-}
-
-/**
- * Structured API error shared by every endpoint:
- * `{ "error": { "code": "machine_code", "message": "Human readable message" } }`.
- */
-export function errorResponse(
-  status: number,
-  code: string,
-  message: string,
-  headers?: Record<string, string>,
-  fields?: Record<string, string>,
-): Response {
-  const body: ApiErrorBody = {
-    error: fields === undefined ? { code, message } : { code, message, fields },
-  };
-  return jsonResponse(body, { status, headers });
-}
 
 /** 422 response carrying per-field validation messages. */
 export function validationErrorResponse(
@@ -100,16 +79,6 @@ export function validationErrorResponse(
   message = "Please correct the highlighted fields.",
 ): Response {
   return errorResponse(422, "validation_failed", message, undefined, fields);
-}
-
-export function methodNotAllowedResponse(allowed: readonly HttpMethod[]): Response {
-  return errorResponse(405, "method_not_allowed", "Method not allowed", {
-    allow: allowed.join(", "),
-  });
-}
-
-export function notFoundResponse(message = "Not found"): Response {
-  return errorResponse(404, "not_found", message);
 }
 
 export function unauthenticatedResponse(): Response {
@@ -211,84 +180,6 @@ export function messageAccessErrorResponse(
   }
 }
 
-/**
- * Decodes one URL path segment for an ID or token parameter: rejects empty
- * values, malformed percent-encoding, and decoded values containing `/`.
- */
-export function decodePathSegment(segment: string | undefined): string | null {
-  if (segment === undefined || segment.length === 0) {
-    return null;
-  }
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(segment);
-  } catch {
-    return null;
-  }
-  if (decoded.length === 0 || decoded.includes("/")) {
-    return null;
-  }
-  return decoded;
-}
-
-/** Whether an HTTP method is safe (read-only) and exempt from Origin CSRF checks. */
-export function isSafeHttpMethod(method: string): boolean {
-  return SAFE_HTTP_METHODS.has(method.toUpperCase());
-}
-
-/**
- * Same-origin guard for state-changing requests and WebSocket upgrades. Returns
- * a 403 response when the Origin header is missing or does not match the
- * configured APP_URL origin; returns null when the request may proceed. No CORS
- * headers are ever added: the API is same-origin only.
- */
-export function rejectDisallowedOrigin(request: Request, env: Env): Response | null {
-  if (isOriginAllowed(request.headers.get("origin"), env)) {
-    return null;
-  }
-  return errorResponse(
-    403,
-    "origin_not_allowed",
-    "Requests must come from the configured application origin.",
-  );
-}
-
-function isHandledHttpMethod(
-  method: string,
-  handlers: MethodHandlers,
-): method is HttpMethod {
-  return Object.prototype.hasOwnProperty.call(handlers, method);
-}
-
-/**
- * Central API route dispatcher: validates the HTTP method against the route's
- * declared method map (returning 405 with `Allow`), enforces allowed `Origin`
- * centrally for every non-safe method before invoking any route handler, and
- * delegates to the matched handler.
- */
-export async function dispatchRoute(
-  request: Request,
-  env: Env,
-  handlers: MethodHandlers,
-): Promise<Response> {
-  const allowed = Object.keys(handlers) as HttpMethod[];
-  const method = request.method.toUpperCase();
-  if (!isHandledHttpMethod(method, handlers)) {
-    return methodNotAllowedResponse(allowed);
-  }
-  const handler = handlers[method];
-  if (handler === undefined) {
-    return methodNotAllowedResponse(allowed);
-  }
-  if (!isSafeHttpMethod(method)) {
-    const originRejection = rejectDisallowedOrigin(request, env);
-    if (originRejection !== null) {
-      return originRejection;
-    }
-  }
-  return handler();
-}
-
 /** Resolves the singleton Workspace Durable Object stub for this deployment. */
 export function getWorkspace(ctx: ExecutionContext): DurableObjectStub<Workspace> {
   return ctx.exports.Workspace.getByName(WORKSPACE_INSTANCE_NAME);
@@ -346,6 +237,38 @@ export async function authenticateAdminRequest(
   return authentication;
 }
 
+/** Router auth adapter for `member`-gated API endpoints. */
+export async function authenticateMemberContext(
+  request: Request,
+  _env: Env,
+  ctx: ExecutionContext,
+): Promise<AuthOutcome<AuthContext>> {
+  const authentication = await authenticateRequest(request, ctx);
+  if (!authentication.ok) {
+    return authentication;
+  }
+  return {
+    ok: true,
+    context: { auth: authentication.auth, workspace: getWorkspace(ctx) },
+  };
+}
+
+/** Router auth adapter for `admin`-gated API endpoints. */
+export async function authenticateAdminContext(
+  request: Request,
+  _env: Env,
+  ctx: ExecutionContext,
+): Promise<AuthOutcome<AuthContext>> {
+  const authentication = await authenticateAdminRequest(request, ctx);
+  if (!authentication.ok) {
+    return authentication;
+  }
+  return {
+    ok: true,
+    context: { auth: authentication.auth, workspace: getWorkspace(ctx) },
+  };
+}
+
 /** Runs an authenticated route handler with the verified session and Workspace DO stub. */
 export async function withAuth(
   request: Request,
@@ -353,19 +276,6 @@ export async function withAuth(
   handler: (context: AuthContext) => Promise<Response> | Response,
 ): Promise<Response> {
   const authentication = await authenticateRequest(request, ctx);
-  if (!authentication.ok) {
-    return authentication.response;
-  }
-  return handler({ auth: authentication.auth, workspace: getWorkspace(ctx) });
-}
-
-/** Runs an Admin-only route handler with the verified Admin session and Workspace DO stub. */
-export async function withAdmin(
-  request: Request,
-  ctx: ExecutionContext,
-  handler: (context: AuthContext) => Promise<Response> | Response,
-): Promise<Response> {
-  const authentication = await authenticateAdminRequest(request, ctx);
   if (!authentication.ok) {
     return authentication.response;
   }

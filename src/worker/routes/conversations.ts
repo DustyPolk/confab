@@ -1,23 +1,396 @@
-import { activeMembershipRequiredResponse, jsonResponse, withAuth } from "../http";
-import type { ConversationListResponse } from "../../shared/api";
+/**
+ * Channels, Conversation sidebar summaries, Read positions, and Mentions routes.
+ */
+import type {
+  AddChannelMemberResponse,
+  ChannelDirectoryResponse,
+  ChannelMemberListResponse,
+  ConversationListResponse,
+  ConversationReadResponse,
+  CreateChannelResponse,
+  JoinChannelResponse,
+  LeaveChannelResponse,
+  MentionListResponse,
+  RemoveChannelMemberResponse,
+  ThreadReadResponse,
+} from "../../shared/api";
+import { parseMentionPageQuery } from "../../shared/mentions";
+import {
+  validateAddChannelMemberInput,
+  validateCreateChannelInput,
+  validateReadPositionInput,
+} from "../../shared/validation";
+import { resolveRateLimit } from "../config";
+import {
+  MAX_JSON_BODY_BYTES,
+  activeMembershipRequiredResponse,
+  channelNotFoundResponse,
+  conversationAccessErrorResponse,
+  errorResponse,
+  jsonResponse,
+  memberNotFoundResponse,
+  rateLimitedResponse,
+  readJsonObject,
+  threadNotFoundResponse,
+  validationErrorResponse,
+  type ApiAuthContext,
+} from "../http";
+import { generateId } from "../security/tokens";
+
+function generalFixedResponse(): Response {
+  return errorResponse(
+    403,
+    "general_channel_fixed",
+    "Membership of #general is automatic and cannot be changed.",
+  );
+}
+
+function memberNotActiveResponse(): Response {
+  return errorResponse(
+    409,
+    "member_not_active",
+    "Deactivated Members cannot be added to a Channel.",
+  );
+}
+
+function slugTakenResponse(): Response {
+  const message = "That Channel name is already in use.";
+  return errorResponse(409, "slug_taken", message, undefined, { slug: message });
+}
+
+/**
+ * Reads and validates an optional read-position body for a POST read request:
+ * `{}` (or an empty body) advances to the newest Message, while
+ * `{ "sequence": <non-negative integer> }` advances to that sequence.
+ */
+async function readReadPositionRequest(
+  request: Request,
+): Promise<{ ok: true; sequence: number | null } | { ok: false; response: Response }> {
+  const body = await readJsonObject(request, MAX_JSON_BODY_BYTES, { allowEmpty: true });
+  if (!body.ok) {
+    return { ok: false, response: body.response };
+  }
+  const validation = validateReadPositionInput(body.value);
+  if (!validation.ok) {
+    return { ok: false, response: validationErrorResponse(validation.fields) };
+  }
+  return { ok: true, sequence: validation.values.sequence };
+}
+
+/** GET /api/channels — lists public Channels (including `#general`) with joined status. */
+export async function handleChannelsList({
+  auth,
+  workspace,
+}: ApiAuthContext): Promise<Response> {
+  const result = await workspace.listPublicChannels({
+    actingUserId: auth.identity.user.id,
+  });
+  if (result.status === "forbidden") {
+    return activeMembershipRequiredResponse();
+  }
+  const body: ChannelDirectoryResponse = { channels: result.channels };
+  return jsonResponse(body);
+}
+
+/** POST /api/channels — creates a public or private Channel and auto-joins its creator. */
+export async function handleChannelCreate({
+  request,
+  env,
+  auth,
+  workspace,
+}: ApiAuthContext): Promise<Response> {
+  const body = await readJsonObject(request);
+  if (!body.ok) {
+    return body.response;
+  }
+
+  const validation = validateCreateChannelInput(body.value);
+  if (!validation.ok) {
+    return validationErrorResponse(validation.fields);
+  }
+
+  const limits = resolveRateLimit(env, "channelCreate");
+  const result = await workspace.createChannel({
+    actingUserId: auth.identity.user.id,
+    channelId: generateId("cnv"),
+    slug: validation.values.slug,
+    visibility: validation.values.visibility,
+    maxAttempts: limits.maxAttempts,
+    windowSeconds: limits.windowSeconds,
+  });
+
+  switch (result.status) {
+    case "created": {
+      const responseBody: CreateChannelResponse = { channel: result.channel };
+      return jsonResponse(responseBody, { status: 201 });
+    }
+    case "forbidden":
+      return activeMembershipRequiredResponse();
+    case "slug_taken":
+      return slugTakenResponse();
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many Channel creation attempts. Try again later.",
+      );
+  }
+}
+
+/** POST /api/channels/:channelId/join — joins a public Channel (idempotent). */
+export async function handleChannelJoin({
+  auth,
+  workspace,
+  params,
+}: ApiAuthContext<{ readonly channelId: string }>): Promise<Response> {
+  const result = await workspace.joinChannel({
+    actingUserId: auth.identity.user.id,
+    channelId: params.channelId,
+  });
+  switch (result.status) {
+    case "joined": {
+      const body: JoinChannelResponse = { channel: result.channel };
+      return jsonResponse(body);
+    }
+    case "forbidden":
+      return activeMembershipRequiredResponse();
+    case "not_found":
+      return channelNotFoundResponse();
+    case "general_fixed":
+      return generalFixedResponse();
+  }
+}
+
+/** POST /api/channels/:channelId/leave — leaves a Channel and drops access immediately. */
+export async function handleChannelLeave({
+  auth,
+  workspace,
+  params,
+}: ApiAuthContext<{ readonly channelId: string }>): Promise<Response> {
+  const result = await workspace.leaveChannel({
+    actingUserId: auth.identity.user.id,
+    channelId: params.channelId,
+  });
+  switch (result.status) {
+    case "left": {
+      const body: LeaveChannelResponse = { channel: result.channel };
+      return jsonResponse(body);
+    }
+    case "forbidden":
+      return activeMembershipRequiredResponse();
+    case "not_found":
+      return channelNotFoundResponse();
+    case "general_fixed":
+      return generalFixedResponse();
+  }
+}
+
+/** GET /api/channels/:channelId/members — lists active Members of a Channel. */
+export async function handleChannelMembersList({
+  auth,
+  workspace,
+  params,
+}: ApiAuthContext<{ readonly channelId: string }>): Promise<Response> {
+  const result = await workspace.listChannelMembers({
+    actingUserId: auth.identity.user.id,
+    channelId: params.channelId,
+  });
+  switch (result.status) {
+    case "ok": {
+      const body: ChannelMemberListResponse = { members: result.members };
+      return jsonResponse(body);
+    }
+    case "forbidden":
+    case "not_found":
+    case "member_required":
+      return conversationAccessErrorResponse(result.status);
+  }
+}
+
+/** POST /api/channels/:channelId/members — adds an active Member to a Channel (idempotent). */
+export async function handleChannelMemberAdd({
+  request,
+  auth,
+  workspace,
+  params,
+}: ApiAuthContext<{ readonly channelId: string }>): Promise<Response> {
+  const body = await readJsonObject(request);
+  if (!body.ok) {
+    return body.response;
+  }
+
+  const validation = validateAddChannelMemberInput(body.value);
+  if (!validation.ok) {
+    return validationErrorResponse(validation.fields);
+  }
+
+  const result = await workspace.addChannelMember({
+    actingUserId: auth.identity.user.id,
+    channelId: params.channelId,
+    targetUserId: validation.values.userId,
+  });
+  switch (result.status) {
+    case "added": {
+      const responseBody: AddChannelMemberResponse = { member: result.member };
+      return jsonResponse(responseBody);
+    }
+    case "forbidden":
+    case "not_found":
+    case "member_required":
+      return conversationAccessErrorResponse(result.status);
+    case "general_fixed":
+      return generalFixedResponse();
+    case "member_not_found":
+      return memberNotFoundResponse();
+    case "member_not_active":
+      return memberNotActiveResponse();
+  }
+}
+
+/** DELETE /api/channels/:channelId/members/:userId — removes a Member from a Channel. */
+export async function handleChannelMemberRemove({
+  auth,
+  workspace,
+  params,
+}: ApiAuthContext<{ readonly channelId: string; readonly userId: string }>): Promise<Response> {
+  const result = await workspace.removeChannelMember({
+    actingUserId: auth.identity.user.id,
+    channelId: params.channelId,
+    targetUserId: params.userId,
+  });
+  switch (result.status) {
+    case "removed": {
+      const body: RemoveChannelMemberResponse = { removed: result.removed };
+      return jsonResponse(body);
+    }
+    case "forbidden":
+    case "not_found":
+    case "member_required":
+      return conversationAccessErrorResponse(result.status);
+    case "general_fixed":
+      return generalFixedResponse();
+    case "member_not_found":
+      return memberNotFoundResponse();
+  }
+}
 
 /**
  * GET /api/conversations — sidebar summaries for the acting Member's joined
  * Channels (including `#general` and private Channels they belong to) followed
  * by existing DMs, with last-activity metadata and derived unread/mention counts.
  */
-export function handleConversationsList(
-  request: Request,
-  ctx: ExecutionContext,
-): Promise<Response> {
-  return withAuth(request, ctx, async ({ auth, workspace }) => {
-    const result = await workspace.listConversations({
-      actingUserId: auth.identity.user.id,
-    });
-    if (result.status === "forbidden") {
-      return activeMembershipRequiredResponse();
-    }
-    const body: ConversationListResponse = { conversations: result.conversations };
-    return jsonResponse(body);
+export async function handleConversationsList({
+  auth,
+  workspace,
+}: ApiAuthContext): Promise<Response> {
+  const result = await workspace.listConversations({
+    actingUserId: auth.identity.user.id,
   });
+  if (result.status === "forbidden") {
+    return activeMembershipRequiredResponse();
+  }
+  const body: ConversationListResponse = { conversations: result.conversations };
+  return jsonResponse(body);
+}
+
+/**
+ * POST /api/conversations/:conversationId/read — advances the acting Member's
+ * Conversation read position monotonically, capped at the newest Message.
+ */
+export async function handleConversationRead({
+  request,
+  auth,
+  workspace,
+  params,
+}: ApiAuthContext<{ readonly conversationId: string }>): Promise<Response> {
+  const parsed = await readReadPositionRequest(request);
+  if (!parsed.ok) {
+    return parsed.response;
+  }
+
+  const result = await workspace.markConversationRead({
+    actingUserId: auth.identity.user.id,
+    conversationId: params.conversationId,
+    requestedSequence: parsed.sequence,
+  });
+  switch (result.status) {
+    case "ok": {
+      const body: ConversationReadResponse = { readState: result.readState };
+      return jsonResponse(body);
+    }
+    case "forbidden":
+    case "not_found":
+    case "member_required":
+      return conversationAccessErrorResponse(result.status);
+  }
+}
+
+/**
+ * POST /api/conversations/:conversationId/threads/:rootMessageId/read —
+ * advances the acting Member's Thread read position monotonically.
+ */
+export async function handleThreadRead({
+  request,
+  auth,
+  workspace,
+  params,
+}: ApiAuthContext<{
+  readonly conversationId: string;
+  readonly rootMessageId: string;
+}>): Promise<Response> {
+  const parsed = await readReadPositionRequest(request);
+  if (!parsed.ok) {
+    return parsed.response;
+  }
+
+  const result = await workspace.markThreadRead({
+    actingUserId: auth.identity.user.id,
+    conversationId: params.conversationId,
+    rootMessageId: params.rootMessageId,
+    requestedSequence: parsed.sequence,
+  });
+  switch (result.status) {
+    case "ok": {
+      const body: ThreadReadResponse = { threadState: result.threadState };
+      return jsonResponse(body);
+    }
+    case "forbidden":
+    case "not_found":
+    case "member_required":
+      return conversationAccessErrorResponse(result.status);
+    case "thread_not_found":
+      return threadNotFoundResponse();
+  }
+}
+
+/**
+ * GET /api/mentions — returns the acting Member's direct Mentions newest-first,
+ * one cursor-paged page at a time, filtered to currently accessible live Messages.
+ */
+export async function handleMentionsList({
+  request,
+  auth,
+  workspace,
+}: ApiAuthContext): Promise<Response> {
+  const { searchParams } = new URL(request.url);
+  const page = parseMentionPageQuery({
+    before: searchParams.get("before"),
+    limit: searchParams.get("limit"),
+  });
+  if (!page.ok) {
+    return validationErrorResponse(page.fields);
+  }
+
+  const result = await workspace.listMentions({
+    actingUserId: auth.identity.user.id,
+    before: page.values.before,
+    limit: page.values.limit,
+  });
+  if (result.status === "forbidden") {
+    return activeMembershipRequiredResponse();
+  }
+  const body: MentionListResponse = {
+    mentions: result.mentions,
+    nextCursor: result.nextCursor,
+  };
+  return jsonResponse(body);
 }
