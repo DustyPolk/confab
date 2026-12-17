@@ -30,7 +30,6 @@
 //
 // Usage: pnpm smoke:production
 //        SMOKE_KEEP=1 pnpm smoke:production   # leave stack running for debugging
-import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import {
   chmodSync,
@@ -42,21 +41,20 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import http from "node:http";
-import https from "node:https";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { checkServerIdentity } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
 import WebSocket from "ws";
 
+import * as ops from "./lib/ops.mjs";
+
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const COMPOSE_FILE = path.join(PROJECT_ROOT, "compose.yaml");
-const IMAGE = "team-chat:production";
-const WORKERD_IMAGE = "cloudflare/workerd:1.20261214.1";
-const CADDY_IMAGE = "caddy:2.11.9";
-const NODE_IMAGE = "node:26.12.1-trixie-slim";
+const IMAGE = ops.PINNED_IMAGES.app;
+const WORKERD_IMAGE = ops.PINNED_IMAGES.workerd;
+const CADDY_IMAGE = ops.PINNED_IMAGES.caddy;
+const NODE_IMAGE = ops.PINNED_IMAGES.nodeBuild;
 const LOCAL_HOST = "localhost";
 const CANARIES = {
   cookie: "SMOKE_COOKIE_CANARY_7f1c2a",
@@ -77,8 +75,12 @@ const tmpDir = mkdtempSync(path.join(tmpdir(), "team-chat-production-smoke-"));
 const localEnvFile = path.join(tmpDir, "production.env");
 const rootCaFile = path.join(tmpDir, "caddy-root-ca.crt");
 
+const composeConfig = {
+  composeFile: COMPOSE_FILE,
+  envFile: localEnvFile,
+};
+
 const composeEnv = {
-  ...process.env,
   TEAM_CHAT_ENV_FILE: localEnvFile,
   TEAM_CHAT_HTTP_BIND: "127.0.0.1",
   TEAM_CHAT_HTTPS_BIND: "127.0.0.1",
@@ -91,71 +93,35 @@ function assert(condition, message) {
 }
 
 function run(command, args, options = {}) {
-  const result = spawnSync(command, args, {
+  return ops.run(command, args, {
     cwd: PROJECT_ROOT,
+    ...options,
     env: { ...composeEnv, ...options.env },
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-    timeout: options.timeoutMs ?? 300_000,
   });
-  if (result.error) {
-    throw new Error(`Failed to run ${command} ${args.join(" ")}: ${result.error.message}`);
-  }
-  if (result.status !== 0 && options.allowFailure !== true) {
-    throw new Error(
-      `Command failed (exit ${String(result.status)}): ${command} ${args.join(" ")}\n--- stdout ---\n${result.stdout}\n--- stderr ---\n${result.stderr}`,
-    );
-  }
-  return result;
 }
 
 function compose(...args) {
-  return run("docker", ["compose", "-p", projectName, "-f", COMPOSE_FILE, ...args]);
+  return ops.runCompose(composeConfig, projectName, args, {
+    cwd: PROJECT_ROOT,
+    env: composeEnv,
+  });
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function poll(check, description, timeoutMs = 30_000, intervalMs = 250) {
-  const deadline = Date.now() + timeoutMs;
-  let lastError;
-  for (;;) {
-    try {
-      const result = await check();
-      if (result) {
-        return result;
-      }
-      lastError = undefined;
-    } catch (error) {
-      lastError = error;
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `Timed out after ${timeoutMs}ms waiting for ${description}${lastError ? `: ${lastError.message}` : ""}`,
-      );
-    }
-    await sleep(intervalMs);
-  }
-}
+const poll = ops.poll;
 
 function containerId(service) {
-  const id = compose("ps", "-aq", service).stdout.trim();
-  assert(id.length > 0, `No running container for service ${service}`);
-  return id.split(/\r?\n/)[0];
+  const ids = ops.listComposeContainers(projectName, service);
+  assert(ids.length > 0, `No running container for service ${service}`);
+  return ids[0];
 }
 
-function inspectContainer(id) {
-  return JSON.parse(run("docker", ["inspect", id]).stdout)[0];
-}
+const inspectContainer = ops.inspectContainer;
 
 function serviceLogStreams(service) {
-  const id = containerId(service);
   // `docker logs` keeps the container streams separate: stdout (application
   // JSON logs / Caddy access logs) stays on stdout, stderr (workerd plain-text
   // runtime logs / Caddy runtime logs) stays on stderr.
-  const result = run("docker", ["logs", id]);
-  return { stdout: result.stdout, stderr: result.stderr, combined: `${result.stdout}\n${result.stderr}` };
+  return ops.getContainerLogs(containerId(service), { cwd: PROJECT_ROOT, env: composeEnv });
 }
 
 function parseJsonLines(text) {
@@ -193,64 +159,17 @@ function request({
   timeoutMs = 15_000,
 }) {
   assert(Number.isInteger(port) && port > 0 && port <= 65_535, `Unexpected port ${port}`);
-  return new Promise((resolve, reject) => {
-    const transport = scheme === "https" ? https : http;
-    const requestHeaders = { Host: LOCAL_HOST, ...headers };
-    if (body !== undefined && requestHeaders["Content-Length"] === undefined && requestHeaders["content-length"] === undefined) {
-      requestHeaders["Content-Length"] = String(Buffer.byteLength(body));
-    }
-    const options = {
-      host: "127.0.0.1",
-      port,
-      path: requestPath,
-      method,
-      headers: requestHeaders,
-      timeout: timeoutMs,
-    };
-    if (scheme === "https") {
-      options.ca = ca;
-      options.servername = LOCAL_HOST;
-      options.rejectUnauthorized = true;
-      options.checkServerIdentity = (_hostname, cert) => checkServerIdentity(LOCAL_HOST, cert);
-    }
-
-    const req = transport.request(options, (res) => {
-      const chunks = [];
-      let tls = null;
-      if (scheme === "https") {
-        const socket = res.socket;
-        const cert = socket.getPeerCertificate?.();
-        tls = {
-          authorized: socket.authorized === true,
-          authorizationError: socket.authorizationError ?? null,
-          protocol: socket.getProtocol?.() ?? null,
-          cert: cert
-            ? {
-                subject: cert.subject,
-                issuer: cert.issuer,
-                validTo: cert.valid_to,
-              }
-            : null,
-        };
-      }
-      res.on("data", (chunk) => chunks.push(chunk));
-      res.on("end", () => {
-        const rawBody = Buffer.concat(chunks);
-        resolve({
-          status: res.statusCode ?? 0,
-          headers: res.headers,
-          rawBody,
-          text: rawBody.toString("utf8"),
-          tls,
-        });
-      });
-    });
-    req.on("timeout", () => req.destroy(new Error(`Timed out after ${timeoutMs}ms: ${method} ${requestPath}`)));
-    req.on("error", reject);
-    if (body !== undefined) {
-      req.write(body);
-    }
-    req.end();
+  return ops.requestHttp({
+    scheme,
+    host: "127.0.0.1",
+    port,
+    path: requestPath,
+    method,
+    headers: { Host: LOCAL_HOST, ...headers },
+    body,
+    ca,
+    servername: LOCAL_HOST,
+    timeoutMs,
   });
 }
 
@@ -407,7 +326,8 @@ async function waitForStackReady() {
 // ---------------------------------------------------------------------------
 
 async function checkProductionImage() {
-  const image = JSON.parse(run("docker", ["image", "inspect", IMAGE]).stdout)[0];
+  const image = ops.inspectImage(IMAGE);
+  assert(image !== null, `runtime image ${IMAGE} not found locally`);
   assert(
     image.Config.User === "65532:65532" || image.Config.User === "65532",
     `runtime image user was ${JSON.stringify(image.Config.User)}`,
@@ -423,8 +343,8 @@ async function checkProductionImage() {
     assert(args.includes(flag), `runtime image command is missing ${flag}: ${JSON.stringify(args)}`);
   }
   assert(
-    image.Config.Labels?.["org.team-chat.workerd-version"] === "1.20261214.1",
-    "runtime image label org.team-chat.workerd-version is not 1.20261214.1",
+    image.Config.Labels?.[ops.WORKERD_VERSION_LABEL] === ops.PINNED_IMAGES.workerdVersion,
+    `runtime image label ${ops.WORKERD_VERSION_LABEL} is not ${ops.PINNED_IMAGES.workerdVersion}`,
   );
 
   const version = run("docker", ["run", "--rm", "--entrypoint", "/usr/local/bin/workerd", IMAGE, "--version"]);
@@ -451,7 +371,11 @@ async function checkProductionImage() {
 }
 
 async function checkComposeConfiguration() {
-  const config = JSON.parse(compose("config", "--format", "json").stdout);
+  const { rendered: config } = ops.renderCompose(composeConfig, {
+    projectName,
+    cwd: PROJECT_ROOT,
+    env: composeEnv,
+  });
   const services = Object.keys(config.services ?? {}).sort();
   assert(
     services.join(",") === "caddy,workerd",
@@ -1814,13 +1738,9 @@ async function cleanup() {
   try {
     compose("down", "-v", "--remove-orphans", "--timeout", "30");
   } catch (error) {
-    console.error(`Warning: cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`Warning: cleanup failed: ${ops.formatError(error)}`);
   }
-  const containers = run(
-    "docker",
-    ["ps", "-aq", "--filter", `label=com.docker.compose.project=${projectName}`],
-    { allowFailure: true },
-  ).stdout.trim();
+  const containers = ops.listComposeContainers(projectName).join("\n");
   const volumes = run(
     "docker",
     ["volume", "ls", "-q", "--filter", `label=com.docker.compose.project=${projectName}`],
@@ -1885,7 +1805,7 @@ async function main() {
     console.log("Production stack smoke passed.");
     return results;
   } catch (error) {
-    console.error(`\nProduction stack smoke failed: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`\nProduction stack smoke failed: ${ops.formatError(error)}`);
     await captureLogsOnFailure();
     process.exitCode = 1;
     return [];
@@ -1893,7 +1813,7 @@ async function main() {
     try {
       await cleanup();
     } catch (cleanupError) {
-      console.error(cleanupError instanceof Error ? cleanupError.message : String(cleanupError));
+      console.error(ops.formatError(cleanupError));
       process.exitCode = 1;
     }
   }

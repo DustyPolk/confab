@@ -1,0 +1,603 @@
+import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  PINNED_IMAGES,
+  SNAPSHOT_SCHEMA_VERSION,
+  WORKERD_VERSION_LABEL,
+} from "../../scripts/lib/backup.mjs";
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const RESTORE_SCRIPT = path.join(REPO_ROOT, "scripts", "restore.mjs");
+const REAL_COMPOSE_YAML = fs.readFileSync(path.join(REPO_ROOT, "compose.yaml"), "utf8");
+const REAL_WRANGLER_JSONC = fs.readFileSync(path.join(REPO_ROOT, "wrangler.jsonc"), "utf8");
+const REAL_CADDYFILE = fs.readFileSync(path.join(REPO_ROOT, "docker", "Caddyfile"), "utf8");
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function mkTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function sha256(bytes: Buffer | string): string {
+  return crypto.createHash("sha256").update(bytes).digest("hex");
+}
+
+function writeSnapshotFile(snapshotDir: string, storage: string, content: Buffer | string): { size: number; sha256: string } {
+  const buf = typeof content === "string" ? Buffer.from(content, "utf8") : content;
+  const fullPath = path.join(snapshotDir, ...storage.split("/"));
+  fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+  fs.writeFileSync(fullPath, buf);
+  return { size: buf.length, sha256: sha256(buf) };
+}
+
+interface FixtureOptions {
+  snapshotId?: string;
+  composeYaml?: string;
+  envContent?: string;
+  envMode?: string;
+  composeMode?: string;
+  caddyfileMode?: string;
+  caddyfileScope?: "repo" | "external";
+  caddyfileOriginalPath?: string;
+  extraConfigFiles?: Array<{
+    name: string;
+    originalPath: string;
+    scope: "repo" | "external";
+    storage: string;
+    content: string;
+    mode: string;
+  }>;
+  mutateRenderedCompose?: (rendered: Record<string, any>) => void;
+}
+
+function buildSnapshotFixture(options: FixtureOptions = {}) {
+  const root = mkTempDir("team-chat-restore-proc-");
+  const backupDir = path.join(root, "backups");
+  const fakeRepoRoot = path.join(root, "repo");
+  const externalDir = path.join(root, "external");
+  fs.mkdirSync(fakeRepoRoot, { recursive: true });
+  fs.mkdirSync(externalDir, { recursive: true });
+
+  const snapshotId = options.snapshotId ?? "nightly-2026-12-13";
+  const snapshotDir = path.join(backupDir, "nightly", snapshotId);
+  fs.mkdirSync(snapshotDir, { recursive: true });
+
+  const envTarget = path.join(externalDir, "production.env");
+  const composeTarget = path.join(fakeRepoRoot, "compose.yaml");
+
+  // Data files
+  const sqliteMeta = writeSnapshotFile(snapshotDir, "data/team-chat-Workspace/metadata.sqlite", "sqlite-meta");
+  const sqliteDb = writeSnapshotFile(snapshotDir, "data/team-chat-Workspace/workspace.sqlite", "sqlite-data");
+  const r2Lock = writeSnapshotFile(snapshotDir, "data/r2/lock", "");
+  const r2Obj = writeSnapshotFile(snapshotDir, "data/r2/objects/att-1", "attachment-bytes");
+
+  const composeText = options.composeYaml ?? REAL_COMPOSE_YAML;
+  const envText = options.envContent ?? "APP_URL=https://chat.example.test\nENVIRONMENT=production\nTEAM_CHAT_DOMAIN=chat.example.test\nTEAM_CHAT_ACME_EMAIL=ops@example.test\n";
+
+  const composeMeta = writeSnapshotFile(snapshotDir, "config/files/compose.yaml", composeText);
+  const envMeta = writeSnapshotFile(snapshotDir, "config/files/env", envText);
+  const caddyMeta = writeSnapshotFile(snapshotDir, "config/files/docker/Caddyfile", REAL_CADDYFILE);
+  const wranglerMeta = writeSnapshotFile(snapshotDir, "config/files/wrangler.jsonc", REAL_WRANGLER_JSONC);
+
+  const renderedCompose: Record<string, any> = {
+    name: "team-chat",
+    services: {
+      workerd: {
+        image: PINNED_IMAGES.app,
+        user: "65532:65532",
+        read_only: true,
+        cap_drop: ["ALL"],
+        security_opt: ["no-new-privileges:true"],
+        stop_grace_period: 30_000_000_000,
+        volumes: [
+          { type: "volume", source: "data", target: "/data" },
+          {
+            type: "bind",
+            source: envTarget,
+            target: "/etc/team-chat/production.env",
+            read_only: true,
+          },
+        ],
+        networks: { backend: null },
+      },
+      caddy: {
+        image: PINNED_IMAGES.caddy,
+        read_only: true,
+        cap_drop: ["ALL"],
+        cap_add: ["NET_BIND_SERVICE"],
+        security_opt: ["no-new-privileges:true"],
+        volumes: [
+          {
+            type: "bind",
+            source: path.join(fakeRepoRoot, "docker", "Caddyfile"),
+            target: "/etc/caddy/Caddyfile",
+            read_only: true,
+          },
+          { type: "volume", source: "caddy-data", target: "/data" },
+          { type: "volume", source: "caddy-config", target: "/config" },
+        ],
+        networks: { edge: null, backend: null },
+      },
+    },
+    networks: {
+      edge: { driver: "bridge" },
+      backend: { driver: "bridge", internal: true },
+    },
+    volumes: {
+      data: {},
+      "caddy-data": {},
+      "caddy-config": {},
+    },
+  };
+  options.mutateRenderedCompose?.(renderedCompose);
+  const renderedMeta = writeSnapshotFile(
+    snapshotDir,
+    "config/compose.rendered.json",
+    `${JSON.stringify(renderedCompose, null, 2)}\n`,
+  );
+
+  const configFiles: Array<Record<string, unknown>> = [
+    {
+      name: "compose",
+      originalPath: "compose.yaml",
+      scope: "repo",
+      storage: "config/files/compose.yaml",
+      size: composeMeta.size,
+      sha256: composeMeta.sha256,
+      mode: options.composeMode ?? "0644",
+    },
+    {
+      name: "env",
+      originalPath: envTarget,
+      scope: "external",
+      storage: "config/files/env",
+      size: envMeta.size,
+      sha256: envMeta.sha256,
+      mode: options.envMode ?? "0640",
+    },
+    {
+      name: "caddyfile",
+      originalPath: options.caddyfileOriginalPath ?? "docker/Caddyfile",
+      scope: options.caddyfileScope ?? "repo",
+      storage: "config/files/docker/Caddyfile",
+      size: caddyMeta.size,
+      sha256: caddyMeta.sha256,
+      mode: options.caddyfileMode ?? "0644",
+    },
+    {
+      name: "wrangler",
+      originalPath: "wrangler.jsonc",
+      scope: "repo",
+      storage: "config/files/wrangler.jsonc",
+      size: wranglerMeta.size,
+      sha256: wranglerMeta.sha256,
+      mode: "0644",
+    },
+  ];
+
+  for (const extra of options.extraConfigFiles ?? []) {
+    const meta = writeSnapshotFile(snapshotDir, extra.storage, extra.content);
+    configFiles.push({
+      name: extra.name,
+      originalPath: extra.originalPath,
+      scope: extra.scope,
+      storage: extra.storage,
+      size: meta.size,
+      sha256: meta.sha256,
+      mode: extra.mode,
+    });
+  }
+
+  const appImageId = `sha256:${"1".repeat(64)}`;
+  const caddyImageId = `sha256:${"3".repeat(64)}`;
+  const manifest = {
+    schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+    complete: true,
+    kind: "nightly",
+    id: snapshotId,
+    backupDate: "2026-12-13",
+    weekday: 7,
+    week: "2026-W50",
+    createdAt: "2026-12-13T08:00:05.123Z",
+    promotedFrom: null,
+    promotedAt: null,
+    tool: { name: "team-chat-backup", version: "1" },
+    deployment: {
+      projectName: "team-chat",
+      composeFile: "compose.yaml",
+      envFile: envTarget,
+      services: ["caddy", "workerd"],
+      dataMount: {
+        type: "volume",
+        name: "team-chat_data",
+        source: "team-chat_data",
+        target: "/data",
+      },
+      excludedVolumes: [],
+      composeEnv: { TEAM_CHAT_ENV_FILE: envTarget },
+    },
+    worker: {
+      name: "team-chat",
+      durableObjectClass: "Workspace",
+      storage: "sqlite",
+      sqliteDir: "team-chat-Workspace",
+      r2Binding: "FILES",
+      r2Bucket: "team-chat-attachments",
+      r2Dir: "r2",
+      assetsDir: "./dist/web",
+    },
+    image: {
+      app: {
+        ref: PINNED_IMAGES.app,
+        id: appImageId,
+        created: "2026-12-13T07:00:00.000Z",
+        labels: { [WORKERD_VERSION_LABEL]: PINNED_IMAGES.workerdVersion },
+      },
+      pinned: {
+        workerd: PINNED_IMAGES.workerdVersion,
+        workerdImage: PINNED_IMAGES.workerd,
+        caddy: PINNED_IMAGES.caddyVersion,
+        caddyImage: PINNED_IMAGES.caddy,
+        nodeBuildImage: PINNED_IMAGES.nodeBuild,
+      },
+      workerdBase: { ref: PINNED_IMAGES.workerd, id: `sha256:${"2".repeat(64)}` },
+      caddy: { ref: PINNED_IMAGES.caddy, id: caddyImageId },
+      git: { commit: "73b0b26", dirty: false, branch: "main" },
+      packageVersion: "0.1.0",
+    },
+    quiescence: {
+      workerdWasRunning: true,
+      workerdStopped: true,
+      stopExitCode: 0,
+      stopDurationMs: 100,
+      sqliteWalFiles: 0,
+      sqliteShmFiles: 0,
+    },
+    data: {
+      path: "data",
+      topLevel: ["r2", "team-chat-Workspace"],
+      fileCount: 4,
+      totalBytes: sqliteMeta.size + sqliteDb.size + r2Lock.size + r2Obj.size,
+      files: [
+        { path: "r2/lock", size: r2Lock.size, sha256: r2Lock.sha256 },
+        { path: "r2/objects/att-1", size: r2Obj.size, sha256: r2Obj.sha256 },
+        { path: "team-chat-Workspace/metadata.sqlite", size: sqliteMeta.size, sha256: sqliteMeta.sha256 },
+        { path: "team-chat-Workspace/workspace.sqlite", size: sqliteDb.size, sha256: sqliteDb.sha256 },
+      ],
+    },
+    config: {
+      files: configFiles,
+      renderedCompose: {
+        storage: "config/compose.rendered.json",
+        size: renderedMeta.size,
+        sha256: renderedMeta.sha256,
+      },
+      excludedVolumes: [],
+    },
+  };
+
+  fs.writeFileSync(path.join(snapshotDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+
+  return {
+    root,
+    backupDir,
+    fakeRepoRoot,
+    externalDir,
+    envTarget,
+    composeTarget,
+    snapshotId,
+    snapshotDir,
+    renderedCompose,
+    appImageId,
+    caddyImageId,
+  };
+}
+
+function runRestore(
+  fixture: ReturnType<typeof buildSnapshotFixture>,
+  extraEnv: Record<string, string> = {},
+) {
+  const result = spawnSync(
+    process.execPath,
+    [RESTORE_SCRIPT, "--snapshot", fixture.snapshotId],
+    {
+      cwd: REPO_ROOT,
+      env: {
+        ...process.env,
+        TEAM_CHAT_REPO_ROOT: fixture.fakeRepoRoot,
+        TEAM_CHAT_BACKUP_DIR: fixture.backupDir,
+        TEAM_CHAT_COMPOSE_FILE: fixture.composeTarget,
+        TEAM_CHAT_ENV_FILE: fixture.envTarget,
+        ...extraEnv,
+      },
+      encoding: "utf8",
+      timeout: 30_000,
+    },
+  );
+  return {
+    status: result.status ?? 1,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+    output: `${result.stdout ?? ""}\n${result.stderr ?? ""}`,
+  };
+}
+
+/** Creates a fake docker binary on PATH that satisfies preflight checks and fails at a chosen compose subcommand. */
+function installFakeDocker(
+  fixture: ReturnType<typeof buildSnapshotFixture>,
+  {
+    failOnComposeCreate = true,
+    recordEnvModeFile,
+  }: { failOnComposeCreate?: boolean; recordEnvModeFile?: string } = {},
+) {
+  const binDir = path.join(fixture.root, "fake-bin");
+  fs.mkdirSync(binDir, { recursive: true });
+  const renderedPath = path.join(fixture.root, "fake-rendered.json");
+  fs.writeFileSync(renderedPath, JSON.stringify(fixture.renderedCompose));
+  const dockerPath = path.join(binDir, "docker");
+
+  const script = `#!/usr/bin/env node
+import fs from "node:fs";
+const args = process.argv.slice(2);
+const cmd = args[0];
+if (cmd === "version") {
+  process.stdout.write("28.0.0\\n");
+  process.exit(0);
+}
+if (cmd === "compose" && args[1] === "version") {
+  process.stdout.write("Docker Compose version v2.32.0\\n");
+  process.exit(0);
+}
+if (cmd === "image" && args[1] === "inspect") {
+  const ref = args[2];
+  if (ref === ${JSON.stringify(PINNED_IMAGES.app)}) {
+    process.stdout.write(JSON.stringify([{
+      Id: ${JSON.stringify(fixture.appImageId)},
+      Created: "2026-12-13T07:00:00.000Z",
+      Config: { Labels: { ${JSON.stringify(WORKERD_VERSION_LABEL)}: ${JSON.stringify(PINNED_IMAGES.workerdVersion)} } },
+      RepoDigests: [],
+    }]));
+    process.exit(0);
+  }
+  if (ref === ${JSON.stringify(PINNED_IMAGES.caddy)}) {
+    process.stdout.write(JSON.stringify([{
+      Id: ${JSON.stringify(fixture.caddyImageId)},
+      Created: "2026-12-13T07:00:00.000Z",
+      Config: { Labels: {} },
+      RepoDigests: [],
+    }]));
+    process.exit(0);
+  }
+  process.exit(1);
+}
+if (cmd === "ps") {
+  process.stdout.write("");
+  process.exit(0);
+}
+if (cmd === "compose" && args.includes("config")) {
+  const recordPath = ${JSON.stringify(recordEnvModeFile ?? null)};
+  if (recordPath && fs.existsSync(${JSON.stringify(fixture.envTarget)})) {
+    const mode = (fs.statSync(${JSON.stringify(fixture.envTarget)}).mode & 0o7777).toString(8).padStart(4, "0");
+    fs.writeFileSync(recordPath, mode);
+  }
+  process.stdout.write(fs.readFileSync(${JSON.stringify(renderedPath)}, "utf8"));
+  process.exit(0);
+}
+if (cmd === "compose" && args.includes("create")) {
+  if (${JSON.stringify(failOnComposeCreate)}) {
+    process.stderr.write("injected compose create failure after config write\\n");
+    process.exit(1);
+  }
+  process.exit(0);
+}
+if (cmd === "compose" && args.includes("down")) {
+  process.exit(0);
+}
+process.stderr.write("unexpected fake docker invocation: " + JSON.stringify(args) + "\\n");
+process.exit(1);
+`;
+  fs.writeFileSync(dockerPath, script, { mode: 0o755 });
+  return `${binDir}:${process.env.PATH ?? ""}`;
+}
+
+describe("restore.mjs security & rollback process seam", () => {
+  it("rejects tampered manifests (unknown name, external non-env/compose, setuid mode, world-readable env) before any disk write", () => {
+    // 1. Unknown config file name
+    {
+      const fixture = buildSnapshotFixture({
+        extraConfigFiles: [
+          {
+            name: "cronJob",
+            originalPath: "scripts/pwn.sh",
+            scope: "repo",
+            storage: "config/files/pwn.sh",
+            content: "#!/bin/sh\necho pwn\n",
+            mode: "0644",
+          },
+        ],
+      });
+      fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
+      const res = runRestore(fixture);
+      expect(res.status).not.toBe(0);
+      expect(res.output).toMatch(/allowlist/i);
+      expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
+      expect(fs.existsSync(fixture.envTarget)).toBe(false);
+      expect(fs.existsSync(path.join(fixture.fakeRepoRoot, "scripts", "pwn.sh"))).toBe(false);
+    }
+
+    // 2. External scope on caddyfile targeting arbitrary host path
+    {
+      const outsideTarget = path.join(mkTempDir("team-chat-outside-"), "pwn-cron");
+      const fixture = buildSnapshotFixture({
+        caddyfileScope: "external",
+        caddyfileOriginalPath: outsideTarget,
+      });
+      const res = runRestore(fixture);
+      expect(res.status).not.toBe(0);
+      expect(res.output).toMatch(/external/i);
+      expect(fs.existsSync(outsideTarget)).toBe(false);
+      expect(fs.existsSync(fixture.envTarget)).toBe(false);
+    }
+
+    // 3. Setuid/setgid/sticky modes
+    for (const mode of ["4755", "2755", "1777"]) {
+      const fixture = buildSnapshotFixture({ composeMode: mode });
+      fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
+      const res = runRestore(fixture);
+      expect(res.status, `mode ${mode}`).not.toBe(0);
+      expect(res.output, `mode ${mode}`).toMatch(/setuid|setgid|sticky|special/i);
+      expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
+      expect(fs.existsSync(fixture.envTarget)).toBe(false);
+    }
+
+    // 4. World-readable env mode (0644)
+    {
+      const fixture = buildSnapshotFixture({ envMode: "0644" });
+      const res = runRestore(fixture);
+      expect(res.status).not.toBe(0);
+      expect(res.output).toMatch(/0640|ceiling/i);
+      expect(fs.existsSync(fixture.envTarget)).toBe(false);
+    }
+  });
+
+  it("validates compose.yaml in memory before writing any file to disk", () => {
+    // Tampered raw compose.yaml with privileged: true while compose.rendered.json looks clean
+    {
+      const tamperedCompose = REAL_COMPOSE_YAML.replace(
+        "    read_only: true",
+        "    privileged: true\n    read_only: true",
+      );
+      const fixture = buildSnapshotFixture({ composeYaml: tamperedCompose });
+      fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
+      const res = runRestore(fixture);
+      expect(res.status).not.toBe(0);
+      expect(res.output).toMatch(/privileged/i);
+      expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
+      expect(fs.existsSync(fixture.envTarget)).toBe(false);
+    }
+
+    // Tampered raw compose.yaml with extra rogue service and host bind mount
+    {
+      const tamperedCompose = `${REAL_COMPOSE_YAML.replace(
+        "services:\n",
+        "services:\n  rogue:\n    image: alpine:3.20\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n",
+      )}`;
+      const fixture = buildSnapshotFixture({ composeYaml: tamperedCompose });
+      fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
+      const res = runRestore(fixture);
+      expect(res.status).not.toBe(0);
+      expect(res.output).toMatch(/caddy and workerd/i);
+      expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
+      expect(fs.existsSync(fixture.envTarget)).toBe(false);
+    }
+  });
+
+  it("rejects symlink escape inside repository root before writing any file", () => {
+    const fixture = buildSnapshotFixture();
+    const escapeDir = mkTempDir("team-chat-symlink-escape-");
+    // Replace repo/docker with a symlink pointing outside repoRoot
+    fs.symlinkSync(escapeDir, path.join(fixture.fakeRepoRoot, "docker"));
+    fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
+
+    const res = runRestore(fixture);
+    expect(res.status).not.toBe(0);
+    expect(res.output).toMatch(/symlink|symbolic link|outside/i);
+    expect(fs.existsSync(path.join(escapeDir, "Caddyfile"))).toBe(false);
+    expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
+    expect(fs.existsSync(fixture.envTarget)).toBe(false);
+  });
+
+  it("deletes newly created config files on rollback, restores overwritten files, and enforces 0640 env permissions", () => {
+    const fixture = buildSnapshotFixture();
+    // compose.yaml pre-exists (should be restored on rollback);
+    // envTarget, docker/Caddyfile, and wrangler.jsonc do NOT exist (must be DELETED on rollback).
+    const sentinelCompose = "# pre-restore compose sentinel\n";
+    fs.writeFileSync(fixture.composeTarget, sentinelCompose, { mode: 0o644 });
+
+    const observedEnvModeFile = path.join(fixture.root, "observed-env-mode.txt");
+    const fakePath = installFakeDocker(fixture, {
+      failOnComposeCreate: true,
+      recordEnvModeFile: observedEnvModeFile,
+    });
+
+    const res = runRestore(fixture, { PATH: fakePath });
+    expect(res.status).not.toBe(0);
+    expect(res.output).toMatch(/injected compose create failure/i);
+
+    // Env file was created at mode 0640 (non-world-readable) before rollback
+    expect(fs.existsSync(observedEnvModeFile)).toBe(true);
+    expect(fs.readFileSync(observedEnvModeFile, "utf8")).toBe("0640");
+    // Guidance prefers 0640 / group 65532 and never recommends chmod 644
+    expect(res.output).not.toMatch(/chmod 644/i);
+    expect(res.output).toMatch(/640/);
+
+    // Rollback restored pre-existing compose.yaml
+    expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe(sentinelCompose);
+
+    // Rollback DELETED newly created files (!previous.existed)
+    expect(fs.existsSync(fixture.envTarget)).toBe(false);
+    expect(fs.existsSync(path.join(fixture.fakeRepoRoot, "docker", "Caddyfile"))).toBe(false);
+    expect(fs.existsSync(path.join(fixture.fakeRepoRoot, "wrangler.jsonc"))).toBe(false);
+  });
+
+  it("ignores untrusted manifest originalPath for env and compose and restores only to operator-supplied CLI/env targets", () => {
+    const untrustedDir = mkTempDir("team-chat-untrusted-orig-");
+    const untrustedEnvOrig = path.join(untrustedDir, "untrusted.env");
+    const untrustedComposeOrig = path.join(untrustedDir, "untrusted-compose.yaml");
+
+    const fixture = buildSnapshotFixture();
+    // Rewrite manifest so env and compose record untrusted external originalPath values,
+    // while the operator points TEAM_CHAT_ENV_FILE and TEAM_CHAT_COMPOSE_FILE at operator targets.
+    const manifestPath = path.join(fixture.snapshotDir, "manifest.json");
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    const composeEntry = manifest.config.files.find((f: any) => f.name === "compose");
+    const envEntry = manifest.config.files.find((f: any) => f.name === "env");
+    composeEntry.scope = "external";
+    composeEntry.originalPath = untrustedComposeOrig;
+    envEntry.scope = "external";
+    envEntry.originalPath = untrustedEnvOrig;
+    manifest.deployment.composeFile = untrustedComposeOrig;
+    manifest.deployment.envFile = untrustedEnvOrig;
+    fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+
+    // Update snapshot renderedCompose so its recorded env bind matches manifest.deployment.envFile
+    // (simulating a snapshot captured on another host), while live fake docker renders the operator's envTarget.
+    const snapshotRendered = structuredClone(fixture.renderedCompose);
+    snapshotRendered.services.workerd.volumes[1].source = untrustedEnvOrig;
+    const renderedBytes = Buffer.from(`${JSON.stringify(snapshotRendered, null, 2)}\n`, "utf8");
+    fs.writeFileSync(path.join(fixture.snapshotDir, "config", "compose.rendered.json"), renderedBytes);
+    manifest.config.renderedCompose.size = renderedBytes.length;
+    manifest.config.renderedCompose.sha256 = sha256(renderedBytes);
+    fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+
+    const observedEnvModeFile = path.join(fixture.root, "observed-operator-env.txt");
+    const fakePath = installFakeDocker(fixture, {
+      failOnComposeCreate: true,
+      recordEnvModeFile: observedEnvModeFile,
+    });
+
+    const res = runRestore(fixture, { PATH: fakePath });
+    expect(res.status).not.toBe(0);
+    // Operator's envTarget was written (mode 0640) before failing on compose create and rolled back.
+    expect(fs.readFileSync(observedEnvModeFile, "utf8")).toBe("0640");
+    // Untrusted originalPath locations were NEVER touched!
+    expect(fs.existsSync(untrustedEnvOrig)).toBe(false);
+    expect(fs.existsSync(untrustedComposeOrig)).toBe(false);
+  });
+});
