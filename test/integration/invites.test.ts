@@ -566,7 +566,7 @@ describe("Public invite inspection", () => {
     );
   });
 
-  it("enforces same-origin Origin and throttles inspection by deployment config, clearing on success", async () => {
+  it("enforces same-origin Origin and throttles inspection per client IP without clearing failed-guess budgets", async () => {
     const env = {
       INVITE_INSPECT_RATE_LIMIT_MAX: "2",
       INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS: "1",
@@ -628,18 +628,35 @@ describe("Public invite inspection", () => {
       { env },
     );
 
-    // A valid inspection clears the window.
+    // Partitioned by trusted client IP; a valid inspection never clears prior
+    // failed-guess budgets on the same IP, and one throttled IP never blocks another IP.
     await withApp(
       async (app) => {
         const admin = await setupAdmin(app);
         const invited = await createInvite(admin.client, "reset-inspect@example.test");
-        const anonymous = app.client();
-        expect((await inspectInvite(anonymous, `inv_${"R".repeat(43)}`)).status).toBe(404);
-        expect((await inspectInvite(anonymous, invited.token)).status).toBe(200);
-        expect((await inspectInvite(anonymous, `inv_${"R".repeat(43)}`)).status).toBe(404);
-        expect((await inspectInvite(anonymous, invited.token)).status).toBe(200);
+        const ipA = app.client({
+          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.31" },
+        });
+        const ipB = app.client({
+          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.32" },
+        });
+
+        expect((await inspectInvite(ipA, `inv_${"R".repeat(43)}`)).status).toBe(404);
+        expect((await inspectInvite(ipA, invited.token)).status).toBe(200);
+        // Valid inspection did not clear IP A's budget: the 3rd attempt is throttled.
+        const blockedA = await inspectInvite(ipA, `inv_${"R".repeat(43)}`);
+        expect(blockedA.status).toBe(429);
+        expect(blockedA.json<ApiErrorBody>().error.code).toBe("rate_limited");
+        // Another IP retains its own independent budget.
+        expect((await inspectInvite(ipB, invited.token)).status).toBe(200);
       },
-      { env: { ...env, INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS: "60" } },
+      {
+        env: {
+          ...env,
+          TRUST_PROXY_CLIENT_IP: "true",
+          INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS: "60",
+        },
+      },
     );
   });
 
@@ -1264,7 +1281,7 @@ describe("Invite acceptance", () => {
     );
   });
 
-  it("throttles invite acceptance by deployment config, resets on success, and ignores validation/origin failures", async () => {
+  it("throttles invite acceptance per client IP without clearing failed-guess budgets, ignoring validation/origin failures", async () => {
     const env = {
       INVITE_ACCEPT_RATE_LIMIT_MAX: "2",
       INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS: "60",
@@ -1348,7 +1365,8 @@ describe("Invite acceptance", () => {
       { env: { ...env, INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS: "1" } },
     );
 
-    // Successful acceptance clears the window.
+    // Partitioned by trusted client IP; accepting one invite does not clear
+    // prior failed guesses on the same IP, and one throttled IP never blocks another IP.
     await withApp(
       async (app) => {
         const admin = await setupAdmin(app);
@@ -1356,39 +1374,53 @@ describe("Invite acceptance", () => {
         const second = await createInvite(admin.client, "accept-reset-two@example.test");
         const firstPassword = uniquePassword("reset-one");
         const secondPassword = uniquePassword("reset-two");
+        const ipA = app.client({
+          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.41" },
+        });
+        const ipB = app.client({
+          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.42" },
+        });
 
         expect(
-          (await acceptInvite(app.client(), `inv_${"X".repeat(43)}`, {
-            handle: "accept-reset-one",
-            displayName: "Reset One",
-            password: firstPassword,
-          })).status,
+          (
+            await acceptInvite(ipA, `inv_${"X".repeat(43)}`, {
+              handle: "accept-reset-one",
+              displayName: "Reset One",
+              password: firstPassword,
+            })
+          ).status,
         ).toBe(404);
         expect(
-          (await acceptInvite(app.client(), first.token, {
-            handle: "accept-reset-one",
-            displayName: "Reset One",
-            password: firstPassword,
-          })).status,
+          (
+            await acceptInvite(ipA, first.token, {
+              handle: "accept-reset-one",
+              displayName: "Reset One",
+              password: firstPassword,
+            })
+          ).status,
         ).toBe(201);
 
-        // Window was cleared by success: another failure plus success still fits.
+        // Accepting did not reset IP A's budget: a 3rd attempt from IP A hits 429.
+        const blockedA = await acceptInvite(ipA, `inv_${"X".repeat(43)}`, {
+          handle: "accept-reset-two",
+          displayName: "Reset Two",
+          password: secondPassword,
+        });
+        expect(blockedA.status).toBe(429);
+        expect(blockedA.json<ApiErrorBody>().error.code).toBe("rate_limited");
+
+        // Another IP retains its own independent budget and accepts cleanly.
         expect(
-          (await acceptInvite(app.client(), `inv_${"X".repeat(43)}`, {
-            handle: "accept-reset-two",
-            displayName: "Reset Two",
-            password: secondPassword,
-          })).status,
-        ).toBe(404);
-        expect(
-          (await acceptInvite(app.client(), second.token, {
-            handle: "accept-reset-two",
-            displayName: "Reset Two",
-            password: secondPassword,
-          })).status,
+          (
+            await acceptInvite(ipB, second.token, {
+              handle: "accept-reset-two",
+              displayName: "Reset Two",
+              password: secondPassword,
+            })
+          ).status,
         ).toBe(201);
       },
-      { env },
+      { env: { ...env, TRUST_PROXY_CLIENT_IP: "true" } },
     );
   });
 

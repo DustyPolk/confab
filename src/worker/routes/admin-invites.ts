@@ -1,4 +1,4 @@
-import { resolveAdminInviteRateLimit, resolveInviteUrl } from "../config";
+import { resolveInviteUrl, resolveRateLimit } from "../config";
 import type { Env } from "../env";
 import {
   adminRequiredResponse,
@@ -75,7 +75,7 @@ export function handleAdminInviteCreate(
     }
     const tokenHash = await hashInviteToken(rawToken);
 
-    const limits = resolveAdminInviteRateLimit(env);
+    const limits = resolveRateLimit(env, "adminInvite");
     const result = await workspace.createInvite({
       inviteId: generateId("inv"),
       tokenHash,
@@ -114,7 +114,7 @@ export function handleAdminInviteRevoke(
   inviteId: string,
 ): Promise<Response> {
   return withAdmin(request, ctx, async ({ auth, workspace }) => {
-    const limits = resolveAdminInviteRateLimit(env);
+    const limits = resolveRateLimit(env, "adminInvite");
     const result = await workspace.revokeInvite({
       inviteId,
       actingUserId: auth.identity.user.id,

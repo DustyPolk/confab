@@ -1,6 +1,6 @@
 import { toAuthSessionResponse } from "../auth/presentation";
 import { buildSessionCookie, issueSessionToken } from "../auth/session";
-import { resolveCookieSecure, resolveSetupRateLimit } from "../config";
+import { resolveClientIpKey, resolveCookieSecure, resolveRateLimit } from "../config";
 import type { Env } from "../env";
 import {
   emailTakenResponse,
@@ -61,10 +61,12 @@ export async function handleSetupComplete(
   const submittedToken = typeof raw.setupToken === "string" ? raw.setupToken.trim() : "";
   const tokenHash = submittedToken.length > 0 ? await hashSetupToken(submittedToken) : null;
 
-  const limits = resolveSetupRateLimit(env);
+  const limits = resolveRateLimit(env, "setup");
+  const clientIp = resolveClientIpKey(request, env);
   const workspace = getWorkspace(ctx);
   const attempt = await workspace.beginSetupAttempt({
     tokenHash,
+    clientIp,
     maxAttempts: limits.maxAttempts,
     windowSeconds: limits.windowSeconds,
   });

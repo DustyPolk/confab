@@ -8,7 +8,7 @@ import { computeSessionExpiry } from "../auth/session";
 import { constantTimeEqualStrings } from "../security/tokens";
 import type { SessionIdentity } from "./auth";
 import { ensureConversationReadPosition } from "./read-state";
-import { consumeRateLimit, SETUP_RATE_LIMIT_BUCKET } from "./rate-limit";
+import { consumeRateLimit, setupRateLimitBucket } from "./rate-limit";
 
 export interface SetupStatus {
   setupRequired: boolean;
@@ -65,6 +65,8 @@ export function clearSetupTokenIfPresent(sql: SqlStorage, now: string): void {
 export interface SetupAttemptInput {
   /** SHA-256 hash of the submitted setup token, or null when none was submitted. */
   tokenHash: string | null;
+  /** Trusted client IP key (or "direct" when proxy IP forwarding is disabled). */
+  clientIp: string;
   maxAttempts: number;
   windowSeconds: number;
 }
@@ -96,7 +98,7 @@ export function beginSetupAttempt(
   const rate = consumeRateLimit(
     sql,
     {
-      bucket: SETUP_RATE_LIMIT_BUCKET,
+      bucket: setupRateLimitBucket(input.clientIp),
       maxAttempts: input.maxAttempts,
       windowSeconds: input.windowSeconds,
     },

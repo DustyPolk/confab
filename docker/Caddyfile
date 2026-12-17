@@ -75,6 +75,9 @@
 	}
 
 	reverse_proxy workerd:8787 {
+		# Overwrite any client-supplied forwarded-IP header with Caddy's verified
+		# peer address so clients cannot spoof per-IP rate-limit buckets.
+		header_up X-Team-Chat-Client-Ip {remote_host}
 		# Active health probe of the application health endpoint. workerd is
 		# distroless, so there is no in-container Docker healthcheck.
 		health_uri /api/health

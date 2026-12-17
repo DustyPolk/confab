@@ -1,4 +1,4 @@
-import { resolveAdminWorkspaceRateLimit } from "../config";
+import { resolveRateLimit } from "../config";
 import type { Env } from "../env";
 import {
   adminRequiredResponse,
@@ -45,7 +45,7 @@ export function handleWorkspacePatch(
       return validationErrorResponse(validation.fields);
     }
 
-    const limits = resolveAdminWorkspaceRateLimit(env);
+    const limits = resolveRateLimit(env, "adminWorkspace");
     const result = await workspace.renameWorkspace({
       actingUserId: auth.identity.user.id,
       name: validation.values.name,

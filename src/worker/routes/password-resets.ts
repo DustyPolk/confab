@@ -1,9 +1,5 @@
 import { buildClearSessionCookie, readSessionToken } from "../auth/session";
-import {
-  resolveCookieSecure,
-  resolvePasswordResetAcceptRateLimit,
-  resolvePasswordResetInspectRateLimit,
-} from "../config";
+import { resolveClientIpKey, resolveCookieSecure, resolveRateLimit } from "../config";
 import type { Env } from "../env";
 import {
   errorResponse,
@@ -54,9 +50,11 @@ export async function handlePasswordResetInspect(
   }
 
   const tokenHash = await hashPasswordResetToken(validation.values.token);
-  const limits = resolvePasswordResetInspectRateLimit(env);
+  const limits = resolveRateLimit(env, "passwordResetInspect");
+  const clientIp = resolveClientIpKey(request, env);
   const result = await getWorkspace(ctx).inspectPasswordReset({
     tokenHash,
+    clientIp,
     maxAttempts: limits.maxAttempts,
     windowSeconds: limits.windowSeconds,
   });
@@ -104,10 +102,12 @@ export async function handlePasswordResetAccept(
   const { token, password } = validation.values;
   const tokenHash = await hashPasswordResetToken(token);
 
-  const limits = resolvePasswordResetAcceptRateLimit(env);
+  const limits = resolveRateLimit(env, "passwordResetAccept");
+  const clientIp = resolveClientIpKey(request, env);
   const workspace = getWorkspace(ctx);
   const attempt = await workspace.beginPasswordResetAccept({
     tokenHash,
+    clientIp,
     maxAttempts: limits.maxAttempts,
     windowSeconds: limits.windowSeconds,
   });

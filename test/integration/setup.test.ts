@@ -469,6 +469,56 @@ describe("setup throttling", () => {
       });
     });
   });
+
+  it("partitions setup throttling by trusted client IP and ignores spoofed headers when untrusted", async () => {
+    await withApp(
+      async (app) => {
+        const info = await waitForSetupInfo(app);
+        const attackerIpA = app.client({
+          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.10" },
+        });
+        const adminIpB = app.client({
+          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.20" },
+        });
+
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          expect((await postSetup(attackerIpA, setupPayload(wrongToken("F")))).status).toBe(403);
+        }
+        expect((await postSetup(attackerIpA, setupPayload(info.setupToken))).status).toBe(429);
+
+        // Another client IP is unaffected and can complete first-run setup.
+        const completed = await postSetup(adminIpB, setupPayload(info.setupToken));
+        expect(completed.status).toBe(201);
+      },
+      {
+        env: {
+          TRUST_PROXY_CLIENT_IP: "true",
+          SETUP_RATE_LIMIT_MAX: "2",
+          SETUP_RATE_LIMIT_WINDOW_SECONDS: "60",
+        },
+      },
+    );
+
+    // Without TRUST_PROXY_CLIENT_IP=true, changing X-Team-Chat-Client-Ip cannot evade throttling.
+    await withApp(
+      async (app) => {
+        const info = await waitForSetupInfo(app);
+        for (let attempt = 1; attempt <= 2; attempt += 1) {
+          const spoofed = app.client({
+            defaultHeaders: { "x-team-chat-client-ip": `198.51.100.${attempt}` },
+          });
+          const response = await postSetup(spoofed, setupPayload(wrongToken("G")));
+          expect(response.status).toBe(403);
+        }
+        const spoofedFinal = app.client({
+          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.99" },
+        });
+        const limited = await postSetup(spoofedFinal, setupPayload(info.setupToken));
+        expect(limited.status).toBe(429);
+      },
+      { env: { SETUP_RATE_LIMIT_MAX: "2", SETUP_RATE_LIMIT_WINDOW_SECONDS: "60" } },
+    );
+  });
 });
 
 describe("setup completion", () => {

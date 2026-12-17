@@ -27,6 +27,9 @@ import {
   beginPasswordChange as beginPasswordChangeInTransaction,
   completeSignIn as completeSignInInTransaction,
   completePasswordChange as completePasswordChangeInTransaction,
+  hasPrunableSessions as hasPrunableSessionsInTransaction,
+  nextActiveSessionExpiryMs as nextActiveSessionExpiryMsInTransaction,
+  pruneSessions as pruneSessionsInTransaction,
   revokeSessionById as revokeSessionRecord,
   updateDisplayName as updateDisplayNameInTransaction,
   type AuthenticatedSession,
@@ -41,6 +44,10 @@ import {
   type UpdateDisplayNameInput,
   type UpdateDisplayNameResult,
 } from "./domain/auth";
+import {
+  hasRateLimitBuckets as hasRateLimitBucketsInTransaction,
+  pruneExpiredRateLimitBuckets as pruneExpiredRateLimitBucketsInTransaction,
+} from "./domain/rate-limit";
 import {
   beginSetupAttempt as evaluateSetupAttempt,
   clearSetupTokenIfPresent,
@@ -256,7 +263,7 @@ export class Workspace extends DurableObject<Env> {
       try {
         this.migrate();
         await this.initializeSetupState();
-        await this.ensureAttachmentMaintenanceAlarm();
+        await this.ensureMaintenanceAlarm();
       } catch (error) {
         writeAppLog("error", "error", "workspace startup failed", {
           errorName: safeErrorName(error),
@@ -305,31 +312,50 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Durable Object alarm for Attachment maintenance: sweeps expired pending
-   * Attachments and retries queued R2 object deletions (including failed ones
-   * from Message deletion), then reschedules if work remains. A failed R2
-   * cleanup is retried on the next sweep instead of waiting for the pending TTL.
+   * Durable Object maintenance alarm: sweeps expired pending Attachments,
+   * prunes expired/revoked sessions and expired rate-limit buckets, and retries
+   * queued R2 object deletions, then reschedules if work remains.
    */
   override async alarm(): Promise<void> {
-    await this.runAttachmentMaintenance();
+    await this.runMaintenance();
   }
 
   /**
-   * Ensures an alarm is scheduled while pending expiry or queued R2 cleanup
-   * work exists. Uses the configured sweep cadence and never moves an earlier
-   * existing alarm later.
+   * Computes the next maintenance alarm timestamp in ms, or null when nothing
+   * requires future cleanup. Cadence work (pending Attachments, queued R2
+   * deletes, prunable sessions, or rate-limit buckets) runs on the configured
+   * sweep cadence; otherwise, active sessions schedule a wake-up at their
+   * earliest expiry.
    */
-  private async ensureAttachmentMaintenanceAlarm(): Promise<void> {
-    const hasWork = this.ctx.storage.transactionSync(() =>
-      hasAttachmentMaintenanceWorkInTransaction(this.ctx.storage.sql),
+  private computeNextMaintenanceAlarmAt(nowMs: number): number | null {
+    const sql = this.ctx.storage.sql;
+    const sweepSeconds = resolveAttachmentCleanupSweepSeconds(this.env);
+    const hasCadenceWork =
+      hasAttachmentMaintenanceWorkInTransaction(sql) ||
+      hasPrunableSessionsInTransaction(sql, nowMs) ||
+      hasRateLimitBucketsInTransaction(sql);
+    if (hasCadenceWork) {
+      return attachmentMaintenanceAt(nowMs, sweepSeconds);
+    }
+    const nextSessionExpiry = nextActiveSessionExpiryMsInTransaction(sql);
+    if (nextSessionExpiry === null) {
+      return null;
+    }
+    return Math.max(attachmentMaintenanceAt(nowMs, sweepSeconds), nextSessionExpiry);
+  }
+
+  /**
+   * Ensures a maintenance alarm is scheduled while pending Attachment expiry,
+   * queued R2 cleanup, sessions, or rate-limit buckets exist. Never pushes an
+   * earlier existing alarm later.
+   */
+  private async ensureMaintenanceAlarm(): Promise<void> {
+    const nextAt = this.ctx.storage.transactionSync(() =>
+      this.computeNextMaintenanceAlarmAt(Date.now()),
     );
-    if (!hasWork) {
+    if (nextAt === null) {
       return;
     }
-    const nextAt = attachmentMaintenanceAt(
-      Date.now(),
-      resolveAttachmentCleanupSweepSeconds(this.env),
-    );
     const existing = await this.ctx.storage.getAlarm();
     if (existing === null || existing > nextAt) {
       await this.ctx.storage.setAlarm(nextAt);
@@ -337,18 +363,21 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Runs one Attachment maintenance pass: removes expired pending metadata and
+   * Runs one maintenance pass: removes expired pending Attachment metadata,
+   * prunes expired/revoked sessions and expired rate-limit buckets, and
    * attempts queued R2 object deletions. Successfully deleted queue rows are
    * removed; failed keys remain queued and an alarm is scheduled for the next
-   * sweep. Runs on DO alarm and immediately after Message deletion so deleted
-   * bytes are removed without waiting for an alarm when R2 is healthy.
+   * sweep.
    */
-  private async runAttachmentMaintenance(): Promise<void> {
+  private async runMaintenance(): Promise<void> {
     try {
       const nowMs = Date.now();
-      this.ctx.storage.transactionSync(() =>
-        expirePendingAttachmentsInTransaction(this.ctx.storage.sql, nowMs),
-      );
+      this.ctx.storage.transactionSync(() => {
+        const sql = this.ctx.storage.sql;
+        expirePendingAttachmentsInTransaction(sql, nowMs);
+        pruneSessionsInTransaction(sql, nowMs);
+        pruneExpiredRateLimitBucketsInTransaction(sql, this.env, nowMs);
+      });
       const queuedRows = this.ctx.storage.transactionSync(() =>
         listAttachmentCleanupRowsInTransaction(this.ctx.storage.sql),
       );
@@ -371,16 +400,11 @@ export class Workspace extends DurableObject<Env> {
           });
         }
       }
-      const hasWork = this.ctx.storage.transactionSync(() =>
-        hasAttachmentMaintenanceWorkInTransaction(this.ctx.storage.sql),
+      const nextAt = this.ctx.storage.transactionSync(() =>
+        this.computeNextMaintenanceAlarmAt(Date.now()),
       );
-      if (hasWork) {
-        await this.ctx.storage.setAlarm(
-          attachmentMaintenanceAt(
-            Date.now(),
-            resolveAttachmentCleanupSweepSeconds(this.env),
-          ),
-        );
+      if (nextAt !== null) {
+        await this.ctx.storage.setAlarm(nextAt);
       }
     } catch (error) {
       writeAppLog("error", "error", "attachment maintenance failed", {
@@ -394,7 +418,7 @@ export class Workspace extends DurableObject<Env> {
           ),
         );
       } catch {
-        // The next Attachment mutation or DO restart schedules maintenance again.
+        // The next mutation or DO restart schedules maintenance again.
       }
     }
   }
@@ -463,9 +487,11 @@ export class Workspace extends DurableObject<Env> {
 
   /** Atomically checks setup state, applies throttling, and verifies the setup token hash. */
   async beginSetupAttempt(input: SetupAttemptInput): Promise<SetupAttemptResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       evaluateSetupAttempt(this.ctx.storage.sql, input, Date.now()),
     );
+    await this.ensureMaintenanceAlarm();
+    return result;
   }
 
   /**
@@ -481,6 +507,7 @@ export class Workspace extends DurableObject<Env> {
         workspaceId: input.workspaceId,
         adminUserId: input.userId,
       });
+      await this.ensureMaintenanceAlarm();
     }
     return result;
   }
@@ -501,9 +528,11 @@ export class Workspace extends DurableObject<Env> {
    * User's stored password hash and Membership status by normalized email.
    */
   async beginSignIn(input: BeginSignInInput): Promise<BeginSignInResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       evaluateSignInAttempt(this.ctx.storage.sql, input, Date.now()),
     );
+    await this.ensureMaintenanceAlarm();
+    return result;
   }
 
   /**
@@ -514,10 +543,13 @@ export class Workspace extends DurableObject<Env> {
     const result = this.ctx.storage.transactionSync(() =>
       completeSignInInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
-    if (result.status === "created" && result.revokedSessionId !== null) {
-      // Signing in from a shared device rotates the presented session out; any
-      // socket authenticated by that session must stop receiving events.
-      closeSocketsForSession(this.ctx, result.revokedSessionId);
+    if (result.status === "created") {
+      if (result.revokedSessionId !== null) {
+        // Signing in from a shared device rotates the presented session out; any
+        // socket authenticated by that session must stop receiving events.
+        closeSocketsForSession(this.ctx, result.revokedSessionId);
+      }
+      await this.ensureMaintenanceAlarm();
     }
     return result;
   }
@@ -533,6 +565,7 @@ export class Workspace extends DurableObject<Env> {
     );
     if (revoked) {
       closeSocketsForSession(this.ctx, input.sessionId);
+      await this.ensureMaintenanceAlarm();
     }
     return revoked;
   }
@@ -549,14 +582,17 @@ export class Workspace extends DurableObject<Env> {
    * change throttling, and returns the stored hash for the Worker to verify.
    */
   async beginPasswordChange(input: BeginPasswordChangeInput): Promise<BeginPasswordChangeResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       beginPasswordChangeInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
+    await this.ensureMaintenanceAlarm();
+    return result;
   }
 
   /**
-   * Atomically installs a verified new password hash, revokes the User's other
-   * sessions, retains the current session, and clears the throttle window.
+   * Atomically installs a verified new password hash, rotates to a fresh
+   * session, revokes every prior session for the User, closes stale sockets
+   * bound to revoked sessions, and clears the throttle window.
    */
   async completePasswordChange(
     input: CompletePasswordChangeInput,
@@ -565,9 +601,10 @@ export class Workspace extends DurableObject<Env> {
       completePasswordChangeInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
     if (result.status === "changed") {
-      // Every other session for this Member was revoked; retain only the socket
-      // of the session that performed the Password change.
-      closeSocketsForUser(this.ctx, input.userId, { exceptSessionId: input.sessionId });
+      // Every prior session for this Member (including the pre-rotation session)
+      // was revoked; close all sockets bound to revoked sessions.
+      closeSocketsForUser(this.ctx, input.userId, { exceptSessionId: input.newSessionId });
+      await this.ensureMaintenanceAlarm();
     }
     return result;
   }
@@ -577,9 +614,11 @@ export class Workspace extends DurableObject<Env> {
    * emails already owned by a User, and stores a new hashed invite.
    */
   async createInvite(input: CreateInviteInput): Promise<CreateInviteResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       createInviteInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
+    await this.ensureMaintenanceAlarm();
+    return result;
   }
 
   /** Lists invite metadata and derived statuses for an active Admin. */
@@ -591,9 +630,11 @@ export class Workspace extends DurableObject<Env> {
 
   /** Revokes a pending invite for an active Admin. */
   async revokeInvite(input: RevokeInviteInput): Promise<RevokeInviteResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       revokeInviteInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
+    await this.ensureMaintenanceAlarm();
+    return result;
   }
 
   /**
@@ -601,9 +642,11 @@ export class Workspace extends DurableObject<Env> {
    * invite details only when the token hash matches a valid pending invite.
    */
   async inspectInvite(input: InspectInviteInput): Promise<InspectInviteResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       inspectInviteInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
+    await this.ensureMaintenanceAlarm();
+    return result;
   }
 
   /**
@@ -611,16 +654,18 @@ export class Workspace extends DurableObject<Env> {
    * bound email, and Handle availability before the Worker spends KDF work.
    */
   async beginInviteAccept(input: BeginInviteAcceptInput): Promise<BeginInviteAcceptResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       beginInviteAcceptInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
+    await this.ensureMaintenanceAlarm();
+    return result;
   }
 
   /**
    * Atomically creates the invitee's User, Member Membership, #general
-   * membership, and session, consumes the invite, and clears the throttle.
-   * Accepting while presenting an existing session rotates that session out;
-   * any socket authenticated by it is closed so it stops receiving events.
+   * membership, and session, and consumes the invite. Accepting while
+   * presenting an existing session rotates that session out; any socket
+   * authenticated by it is closed so it stops receiving events.
    */
   async completeInviteAccept(
     input: CompleteInviteAcceptInput,
@@ -628,12 +673,15 @@ export class Workspace extends DurableObject<Env> {
     const result = this.ctx.storage.transactionSync(() =>
       completeInviteAcceptInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
-    if (result.status === "created" && result.revokedSessionId !== null) {
-      // Accepting an invite from an existing browser rotates the presented
-      // session out; any socket authenticated by that session must stop
-      // receiving events. A presented token matching no active session revokes
-      // nothing and closes nothing.
-      closeSocketsForSession(this.ctx, result.revokedSessionId);
+    if (result.status === "created") {
+      if (result.revokedSessionId !== null) {
+        // Accepting an invite from an existing browser rotates the presented
+        // session out; any socket authenticated by that session must stop
+        // receiving events. A presented token matching no active session revokes
+        // nothing and closes nothing.
+        closeSocketsForSession(this.ctx, result.revokedSessionId);
+      }
+      await this.ensureMaintenanceAlarm();
     }
     return result;
   }
@@ -671,6 +719,7 @@ export class Workspace extends DurableObject<Env> {
     if (result.status === "created") {
       fanoutConversationUpdated(this.ctx, result.channel.id, [input.actingUserId]);
     }
+    await this.ensureMaintenanceAlarm();
     return result;
   }
 
@@ -838,7 +887,7 @@ export class Workspace extends DurableObject<Env> {
       // Metadata was removed and R2 object keys were queued in the Tombstone
       // transaction; remove the bytes immediately when R2 is healthy, and keep
       // retrying via the alarm if any delete fails.
-      await this.runAttachmentMaintenance();
+      await this.runMaintenance();
       fanoutMessageDeleted(this.ctx, result.message, result.rootThread);
       const authorId = result.message.author.id;
       const removedMentionUserIds = result.removedMentionUserIds;
@@ -1088,14 +1137,17 @@ export class Workspace extends DurableObject<Env> {
         reason: REALTIME_CLOSE_REASONS.membershipDeactivated,
       });
     }
+    await this.ensureMaintenanceAlarm();
     return result;
   }
 
   /** Atomically re-checks Admin authority and throttling, then renames the Workspace. */
   async renameWorkspace(input: RenameWorkspaceInput): Promise<RenameWorkspaceResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       renameWorkspaceInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
+    await this.ensureMaintenanceAlarm();
+    return result;
   }
 
   /**
@@ -1104,9 +1156,11 @@ export class Workspace extends DurableObject<Env> {
    * pending reset link for that Member, and stores a new hashed reset link.
    */
   async createPasswordReset(input: CreatePasswordResetInput): Promise<CreatePasswordResetResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       createPasswordResetInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
+    await this.ensureMaintenanceAlarm();
+    return result;
   }
 
   /**
@@ -1114,9 +1168,11 @@ export class Workspace extends DurableObject<Env> {
    * Member email, Workspace name, and expiry only for a valid pending reset.
    */
   async inspectPasswordReset(input: InspectPasswordResetInput): Promise<InspectPasswordResetResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       inspectPasswordResetInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
+    await this.ensureMaintenanceAlarm();
+    return result;
   }
 
   /**
@@ -1126,14 +1182,16 @@ export class Workspace extends DurableObject<Env> {
   async beginPasswordResetAccept(
     input: BeginPasswordResetAcceptInput,
   ): Promise<BeginPasswordResetAcceptResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       beginPasswordResetAcceptInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
+    await this.ensureMaintenanceAlarm();
+    return result;
   }
 
   /**
    * Atomically installs the new salted password hash, consumes the reset link,
-   * revokes every session for the User, and clears the throttle window.
+   * and revokes every session for the User.
    */
   async completePasswordResetAccept(
     input: CompletePasswordResetAcceptInput,
@@ -1144,6 +1202,7 @@ export class Workspace extends DurableObject<Env> {
     if (result.status === "changed") {
       // Accepting a reset revokes every session for the Member.
       closeSocketsForUser(this.ctx, result.userId);
+      await this.ensureMaintenanceAlarm();
     }
     return result;
   }
@@ -1200,7 +1259,7 @@ export class Workspace extends DurableObject<Env> {
       ),
     );
     if (result.status === "created") {
-      await this.ensureAttachmentMaintenanceAlarm();
+      await this.ensureMaintenanceAlarm();
     }
     return result;
   }
@@ -1217,7 +1276,7 @@ export class Workspace extends DurableObject<Env> {
       discardPendingAttachmentInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
     if (result.status === "discarded") {
-      await this.runAttachmentMaintenance();
+      await this.runMaintenance();
     }
     return result;
   }

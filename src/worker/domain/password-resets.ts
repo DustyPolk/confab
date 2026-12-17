@@ -19,8 +19,8 @@ import { isActiveAdmin, revokeSessionsForUser } from "./auth";
 import {
   adminMemberRateLimitBucket,
   consumeRateLimit,
-  PASSWORD_RESET_ACCEPT_RATE_LIMIT_BUCKET,
-  PASSWORD_RESET_INSPECT_RATE_LIMIT_BUCKET,
+  passwordResetAcceptRateLimitBucket,
+  passwordResetInspectRateLimitBucket,
   resetRateLimitBucket,
 } from "./rate-limit";
 
@@ -201,6 +201,8 @@ export function createPasswordReset(
 export interface InspectPasswordResetInput {
   /** SHA-256 hash of the raw token submitted in the inspection body. */
   tokenHash: string;
+  /** Trusted client IP key (or "direct" when proxy IP forwarding is disabled). */
+  clientIp: string;
   maxAttempts: number;
   windowSeconds: number;
 }
@@ -211,11 +213,11 @@ export type InspectPasswordResetResult =
   | { status: "rate_limited"; retryAfterSeconds: number };
 
 /**
- * Gate for POST /api/password-resets/inspect: consumes an inspection attempt
- * and returns the bound email, Workspace name, and expiry only for a pending
- * link whose Member is active. Unknown, malformed, used, revoked, expired, and
- * deactivated-Member links all share the same `unavailable` outcome. A valid
- * inspection clears the throttle window.
+ * Gate for POST /api/password-resets/inspect: consumes a per-IP inspection
+ * attempt and returns the bound email, Workspace name, and expiry only for a
+ * pending link whose Member is active. Unknown, malformed, used, revoked,
+ * expired, and deactivated-Member links all share the same `unavailable`
+ * outcome, and valid inspections never reset the IP bucket.
  */
 export function inspectPasswordReset(
   sql: SqlStorage,
@@ -225,7 +227,7 @@ export function inspectPasswordReset(
   const rate = consumeRateLimit(
     sql,
     {
-      bucket: PASSWORD_RESET_INSPECT_RATE_LIMIT_BUCKET,
+      bucket: passwordResetInspectRateLimitBucket(input.clientIp),
       maxAttempts: input.maxAttempts,
       windowSeconds: input.windowSeconds,
     },
@@ -246,7 +248,6 @@ export function inspectPasswordReset(
     return { status: "unavailable" };
   }
 
-  resetRateLimitBucket(sql, PASSWORD_RESET_INSPECT_RATE_LIMIT_BUCKET);
   return {
     status: "valid",
     email: reset.email,
@@ -258,6 +259,8 @@ export function inspectPasswordReset(
 export interface BeginPasswordResetAcceptInput {
   /** SHA-256 hash of the raw token submitted in the acceptance body. */
   tokenHash: string;
+  /** Trusted client IP key (or "direct" when proxy IP forwarding is disabled). */
+  clientIp: string;
   maxAttempts: number;
   windowSeconds: number;
 }
@@ -281,7 +284,7 @@ export function beginPasswordResetAccept(
   const rate = consumeRateLimit(
     sql,
     {
-      bucket: PASSWORD_RESET_ACCEPT_RATE_LIMIT_BUCKET,
+      bucket: passwordResetAcceptRateLimitBucket(input.clientIp),
       maxAttempts: input.maxAttempts,
       windowSeconds: input.windowSeconds,
     },
@@ -355,6 +358,5 @@ export function completePasswordResetAccept(
       .toArray();
     clearSessionCookie = matching.length > 0;
   }
-  resetRateLimitBucket(sql, PASSWORD_RESET_ACCEPT_RATE_LIMIT_BUCKET);
   return { status: "changed", clearSessionCookie, userId: reset.user_id };
 }

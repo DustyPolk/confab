@@ -19,8 +19,8 @@ import { ensureConversationReadPosition } from "./read-state";
 import {
   adminInviteRateLimitBucket,
   consumeRateLimit,
-  INVITE_ACCEPT_RATE_LIMIT_BUCKET,
-  INVITE_INSPECT_RATE_LIMIT_BUCKET,
+  inviteAcceptRateLimitBucket,
+  inviteInspectRateLimitBucket,
   resetRateLimitBucket,
 } from "./rate-limit";
 
@@ -310,6 +310,8 @@ function readInviteByTokenHash(sql: SqlStorage, tokenHash: string): InviteTokenR
 export interface InspectInviteInput {
   /** SHA-256 hash of the raw token submitted in the inspection body. */
   tokenHash: string;
+  /** Trusted client IP key (or "direct" when proxy IP forwarding is disabled). */
+  clientIp: string;
   maxAttempts: number;
   windowSeconds: number;
 }
@@ -321,10 +323,11 @@ export type InspectInviteResult =
 
 /**
  * Gate for POST /api/invites/inspect, executed in one DO transaction: consumes
- * a fixed-window inspection attempt, then returns the bound email, Workspace
- * name, and expiry only for a valid pending invite. Unknown, used, revoked,
- * and expired tokens all produce the same `unavailable` outcome, and a valid
- * inspection clears the throttle window.
+ * a per-IP fixed-window inspection attempt, then returns the bound email,
+ * Workspace name, and expiry only for a valid pending invite. Unknown, used,
+ * revoked, and expired tokens all produce the same `unavailable` outcome, and
+ * valid inspections never reset the IP bucket so a known token cannot clear
+ * failed-guess budgets.
  */
 export function inspectInvite(
   sql: SqlStorage,
@@ -334,7 +337,7 @@ export function inspectInvite(
   const rate = consumeRateLimit(
     sql,
     {
-      bucket: INVITE_INSPECT_RATE_LIMIT_BUCKET,
+      bucket: inviteInspectRateLimitBucket(input.clientIp),
       maxAttempts: input.maxAttempts,
       windowSeconds: input.windowSeconds,
     },
@@ -355,7 +358,6 @@ export function inspectInvite(
     return { status: "unavailable" };
   }
 
-  resetRateLimitBucket(sql, INVITE_INSPECT_RATE_LIMIT_BUCKET);
   return {
     status: "valid",
     email: invite.email,
@@ -369,6 +371,8 @@ export interface BeginInviteAcceptInput {
   tokenHash: string;
   /** Chosen lowercase Handle, validated by the Worker before this call. */
   handle: string;
+  /** Trusted client IP key (or "direct" when proxy IP forwarding is disabled). */
+  clientIp: string;
   maxAttempts: number;
   windowSeconds: number;
 }
@@ -396,7 +400,7 @@ export function beginInviteAccept(
   const rate = consumeRateLimit(
     sql,
     {
-      bucket: INVITE_ACCEPT_RATE_LIMIT_BUCKET,
+      bucket: inviteAcceptRateLimitBucket(input.clientIp),
       maxAttempts: input.maxAttempts,
       windowSeconds: input.windowSeconds,
     },
@@ -540,7 +544,6 @@ export function completeInviteAccept(
     input.userId,
     invite.id,
   );
-  resetRateLimitBucket(sql, INVITE_ACCEPT_RATE_LIMIT_BUCKET);
 
   const identity = readUserIdentity(sql, input.userId);
   if (identity === null) {

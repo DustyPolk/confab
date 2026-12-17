@@ -1,8 +1,4 @@
-import {
-  resolveCookieSecure,
-  resolvePasswordChangeRateLimit,
-  resolveSignInRateLimit,
-} from "../config";
+import { resolveClientIpKey, resolveCookieSecure, resolveRateLimit } from "../config";
 import type { Env } from "../env";
 import {
   errorResponse,
@@ -71,12 +67,17 @@ export async function handleAuthLogin(
     return validationErrorResponse(validation.fields);
   }
 
-  const limits = resolveSignInRateLimit(env);
+  const emailLimits = resolveRateLimit(env, "signIn");
+  const ipLimits = resolveRateLimit(env, "signInIp");
+  const clientIp = resolveClientIpKey(request, env);
   const workspace = getWorkspace(ctx);
   const attempt = await workspace.beginSignIn({
     email: validation.values.email,
-    maxAttempts: limits.maxAttempts,
-    windowSeconds: limits.windowSeconds,
+    clientIp,
+    maxAttempts: emailLimits.maxAttempts,
+    windowSeconds: emailLimits.windowSeconds,
+    ipMaxAttempts: ipLimits.maxAttempts,
+    ipWindowSeconds: ipLimits.windowSeconds,
   });
   if (!attempt.allowed) {
     return rateLimitedResponse(
@@ -204,8 +205,8 @@ export function handleAuthLogout(
 
 /**
  * POST /api/auth/me/password — verifies the signed-in User's current password,
- * installs a new salted hash, revokes the User's other sessions, and retains
- * the current session. Throttled per User by deployment config.
+ * installs a new salted hash, mints a rotated session token/cookie, and revokes
+ * every prior session for that User. Throttled per User by deployment config.
  */
 export function handleChangePassword(
   request: Request,
@@ -223,8 +224,8 @@ export function handleChangePassword(
       return validationErrorResponse(validation.fields);
     }
 
-    const limits = resolvePasswordChangeRateLimit(env);
-    const { identity, sessionToken, sessionId } = auth;
+    const limits = resolveRateLimit(env, "passwordChange");
+    const { identity, sessionId } = auth;
     const attempt = await workspace.beginPasswordChange({
       userId: identity.user.id,
       sessionId,
@@ -249,13 +250,17 @@ export function handleChangePassword(
       return invalidCurrentPasswordResponse();
     }
 
-    // Only now, after the current password is verified, do we hash the new one.
+    // Only now, after the current password is verified, do we hash the new one
+    // and mint the rotated replacement session.
     const newPasswordHash = await hashPassword(validation.values.newPassword);
+    const newSession = await issueSessionToken();
     const completion = await workspace.completePasswordChange({
       userId: identity.user.id,
       sessionId,
       expectedPasswordHash: attempt.passwordHash,
       newPasswordHash,
+      newSessionId: generateId("ses"),
+      newSessionTokenHash: newSession.tokenHash,
     });
     if (completion.status === "unauthenticated") {
       return unauthenticatedResponse();
@@ -267,7 +272,7 @@ export function handleChangePassword(
     const responseBody: PasswordChangeResponse = { passwordChanged: true };
     return jsonResponse(responseBody, {
       headers: {
-        "set-cookie": buildSessionCookie(sessionToken, {
+        "set-cookie": buildSessionCookie(newSession.token, {
           secure: resolveCookieSecure(env),
         }),
       },

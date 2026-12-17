@@ -1,7 +1,13 @@
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
 import { describe, expect, it } from "vitest";
 
 import {
   completeFirstRunSetup,
+  joinViaInvite,
   parseSetCookie,
   startApp,
   uniquePassword,
@@ -476,7 +482,17 @@ describe("sign-in", () => {
         expect(retryAfter).toBeLessThanOrEqual(60);
         expect(limited.json<ApiErrorBody>().error.code).toBe("rate_limited");
 
-        // Throttling is generic and does not reveal whether the email exists.
+        // Throttling is generic and does not reveal whether an unknown email exists:
+        // exhausting the unknown email's own bucket produces the same 429 shape.
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          expect(
+            (
+              await client.post("/api/auth/login", {
+                json: { email: "nobody-here@example.test", password: credentials.password },
+              })
+            ).status,
+          ).toBe(401);
+        }
         const unknownLimited = await client.post("/api/auth/login", {
           json: { email: "nobody-here@example.test", password: credentials.password },
         });
@@ -495,8 +511,8 @@ describe("sign-in", () => {
         const credentials = { email: setup.input.email, password: setup.input.password };
         const wrongPassword = uniquePassword("wrong");
 
-        // One failed attempt plus a successful sign-in clears the window, so a
-        // second failure and sign-in pair still fits within the two attempts.
+        // One failed attempt plus a successful sign-in clears that User's email
+        // window, so a second failure and sign-in pair still fits within the limit.
         expect(
           (await client.post("/api/auth/login", { json: { ...credentials, password: wrongPassword } }))
             .status,
@@ -511,6 +527,148 @@ describe("sign-in", () => {
         expect(second.setCookies).toHaveLength(1);
       },
       { env },
+    );
+  });
+
+  it("partitions sign-in limits by client IP and target email so attacks cannot lock out other Users or bypass throttling via success", async () => {
+    // 1. Cross-User / cross-IP isolation + no reset-on-success bypass + IP spray ceiling.
+    await withApp(
+      async (app) => {
+        const setup = await completeFirstRunSetup(app, setupInput());
+        expect(setup.response.status).toBe(201);
+        const alice = await joinViaInvite(app, setup.client, {
+          email: "alice-ratelimit@example.test",
+          handle: "alice-rl",
+          displayName: "Alice RL",
+        });
+        const bob = await joinViaInvite(app, setup.client, {
+          email: "bob-ratelimit@example.test",
+          handle: "bob-rl",
+          displayName: "Bob RL",
+        });
+        const wrongPassword = uniquePassword("wrong");
+
+        const attackerIpA = app.client({
+          defaultHeaders: { "x-team-chat-client-ip": "203.0.113.10" },
+        });
+        const legitimateIpB = app.client({
+          defaultHeaders: { "x-team-chat-client-ip": "203.0.113.20" },
+        });
+
+        // Attacker on IP A spends 2 of 3 attempts guessing Admin's password.
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          expect(
+            (
+              await attackerIpA.post("/api/auth/login", {
+                json: { email: setup.input.email, password: wrongPassword },
+              })
+            ).status,
+          ).toBe(401);
+        }
+
+        // Attacker signs in validly as Alice from IP A: resets ONLY Alice's email
+        // bucket, NEVER Admin's email bucket and NEVER IP A's spraying bucket.
+        expect(
+          (
+            await attackerIpA.post("/api/auth/login", {
+              json: { email: alice.email, password: alice.password },
+            })
+          ).status,
+        ).toBe(200);
+
+        // One more wrong guess against Admin exhausts Admin's 3-attempt email budget.
+        expect(
+          (
+            await attackerIpA.post("/api/auth/login", {
+              json: { email: setup.input.email, password: wrongPassword },
+            })
+          ).status,
+        ).toBe(401);
+        const adminBlockedFromA = await attackerIpA.post("/api/auth/login", {
+          json: { email: setup.input.email, password: setup.input.password },
+        });
+        expect(adminBlockedFromA.status).toBe(429);
+        expect(adminBlockedFromA.json<ApiErrorBody>().error.code).toBe("rate_limited");
+
+        // Admin's email bucket also blocks distributed guesses from IP B.
+        const adminBlockedFromB = await legitimateIpB.post("/api/auth/login", {
+          json: { email: setup.input.email, password: wrongPassword },
+        });
+        expect(adminBlockedFromB.status).toBe(429);
+
+        // Meanwhile, Alice and Bob are NOT locked out on IP B (no workspace-wide DoS).
+        expect(
+          (
+            await legitimateIpB.post("/api/auth/login", {
+              json: { email: alice.email, password: alice.password },
+            })
+          ).status,
+        ).toBe(200);
+
+        // IP A has already consumed 4 allowed attempts (2 bad Admin + 1 good Alice + 1 bad Admin;
+        // the denied Admin attempt did not consume IP A's budget). One more allowed attempt
+        // hits IP A's 5-attempt spraying cap, and the next attempt from IP A for Bob gets 429.
+        expect(
+          (
+            await attackerIpA.post("/api/auth/login", {
+              json: { email: "spray-1@example.test", password: wrongPassword },
+            })
+          ).status,
+        ).toBe(401);
+        const ipASprayBlocked = await attackerIpA.post("/api/auth/login", {
+          json: { email: bob.email, password: bob.password },
+        });
+        expect(ipASprayBlocked.status).toBe(429);
+        expect(ipASprayBlocked.json<ApiErrorBody>().error.code).toBe("rate_limited");
+
+        // IP A being IP-throttled did NOT burn Bob's email bucket: Bob signs in from IP B.
+        expect(
+          (
+            await legitimateIpB.post("/api/auth/login", {
+              json: { email: bob.email, password: bob.password },
+            })
+          ).status,
+        ).toBe(200);
+      },
+      {
+        env: {
+          TRUST_PROXY_CLIENT_IP: "true",
+          SIGN_IN_RATE_LIMIT_MAX: "3",
+          SIGN_IN_RATE_LIMIT_WINDOW_SECONDS: "60",
+          SIGN_IN_IP_RATE_LIMIT_MAX: "5",
+          SIGN_IN_IP_RATE_LIMIT_WINDOW_SECONDS: "60",
+        },
+      },
+    );
+
+    // 2. When TRUST_PROXY_CLIENT_IP is disabled, spoofed client-IP headers are ignored.
+    await withApp(
+      async (app) => {
+        const setup = await completeFirstRunSetup(app, setupInput());
+        expect(setup.response.status).toBe(201);
+        const wrongPassword = uniquePassword("wrong");
+
+        for (let attempt = 1; attempt <= 2; attempt += 1) {
+          const response = await app.client().post("/api/auth/login", {
+            json: { email: `spoof-${attempt}@example.test`, password: wrongPassword },
+            headers: { "x-team-chat-client-ip": `203.0.113.${attempt}` },
+          });
+          expect(response.status).toBe(401);
+        }
+        const blocked = await app.client().post("/api/auth/login", {
+          json: { email: "spoof-3@example.test", password: wrongPassword },
+          headers: { "x-team-chat-client-ip": "203.0.113.99" },
+        });
+        expect(blocked.status).toBe(429);
+        expect(blocked.json<ApiErrorBody>().error.code).toBe("rate_limited");
+      },
+      {
+        env: {
+          SIGN_IN_RATE_LIMIT_MAX: "10",
+          SIGN_IN_IP_RATE_LIMIT_MAX: "2",
+          SIGN_IN_IP_RATE_LIMIT_WINDOW_SECONDS: "60",
+        },
+      },
     );
   });
 
@@ -715,4 +873,184 @@ describe("sign-out", () => {
       { env },
     );
   });
+});
+
+async function findWorkspaceSqlitePath(dataDir: string): Promise<string> {
+  const doDir = path.join(dataDir, "team-chat-Workspace");
+  const entries = await readdir(doDir);
+  for (const entry of entries) {
+    if (!entry.endsWith(".sqlite")) {
+      continue;
+    }
+    const candidate = path.join(doDir, entry);
+    const db = new DatabaseSync(candidate, { readOnly: true });
+    try {
+      const table = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sessions'")
+        .get() as { name?: string } | undefined;
+      if (table?.name === "sessions") {
+        return candidate;
+      }
+    } finally {
+      db.close();
+    }
+  }
+  throw new Error(`Could not locate Workspace SQLite database under ${doDir}.`);
+}
+
+describe("maintenance alarm pruning", () => {
+  it("prunes expired/revoked sessions and expired rate-limit buckets without disturbing active state", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-alarm-prune-"));
+    const env = {
+      TRUST_PROXY_CLIENT_IP: "true",
+      ATTACHMENT_CLEANUP_SWEEP_SECONDS: "1",
+      SIGN_IN_RATE_LIMIT_MAX: "2",
+      SIGN_IN_RATE_LIMIT_WINDOW_SECONDS: "1",
+      SIGN_IN_IP_RATE_LIMIT_MAX: "10",
+      SIGN_IN_IP_RATE_LIMIT_WINDOW_SECONDS: "1",
+      INVITE_INSPECT_RATE_LIMIT_MAX: "2",
+      INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS: "60",
+    };
+
+    try {
+      let activeToken = "";
+      let revokedToken = "";
+      let activeUserId = "";
+
+      const first = await startApp({ dataDir, env });
+      try {
+        const setup = await completeFirstRunSetup(first, setupInput());
+        expect(setup.response.status).toBe(201);
+        activeToken = setup.client.jar.get("team_chat_session") ?? "";
+        activeUserId = setup.response.json<SessionBody>().user.id;
+
+        // Create and revoke a second session via sign-in + logout.
+        const secondDevice = first.client();
+        expect(
+          (
+            await secondDevice.post("/api/auth/login", {
+              json: { email: setup.input.email, password: setup.input.password },
+            })
+          ).status,
+        ).toBe(200);
+        revokedToken = secondDevice.jar.get("team_chat_session") ?? "";
+        expect((await secondDevice.post("/api/auth/logout")).status).toBe(200);
+
+        // Create short-lived (1s) sign-in buckets that will expire before the sweep.
+        const shortWindowClient = first.client({
+          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.70" },
+        });
+        expect(
+          (
+            await shortWindowClient.post("/api/auth/login", {
+              json: { email: "prune-me@example.test", password: uniquePassword("wrong") },
+            })
+          ).status,
+        ).toBe(401);
+
+        // Create a long-lived (60s) invite-inspect bucket that must survive the sweep.
+        const longWindowClient = first.client({
+          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.71" },
+        });
+        expect(
+          (
+            await longWindowClient.post("/api/invites/inspect", {
+              json: { token: `inv_${"P".repeat(43)}` },
+            })
+          ).status,
+        ).toBe(404);
+
+        // Wait past the 1s rate-limit window and 1s maintenance sweep cadence.
+        await new Promise((resolve) => setTimeout(resolve, 2_500));
+
+        // Active session still authenticates; revoked session still fails.
+        expect((await setup.client.get("/api/auth/me")).status).toBe(200);
+        const revokedReplay = first.client({
+          defaultHeaders: { cookie: `team_chat_session=${revokedToken}` },
+        });
+        expect((await revokedReplay.get("/api/auth/me")).status).toBe(401);
+
+        // The 60s invite-inspect window was NOT pruned: 1 more attempt hits the 2-attempt cap,
+        // so the 3rd total attempt returns 429 rate_limited.
+        expect(
+          (
+            await longWindowClient.post("/api/invites/inspect", {
+              json: { token: `inv_${"P".repeat(43)}` },
+            })
+          ).status,
+        ).toBe(404);
+        expect(
+          (
+            await longWindowClient.post("/api/invites/inspect", {
+              json: { token: `inv_${"P".repeat(43)}` },
+            })
+          ).status,
+        ).toBe(429);
+      } finally {
+        await first.stop();
+      }
+
+      const sqlitePath = await findWorkspaceSqlitePath(dataDir);
+      {
+        const db = new DatabaseSync(sqlitePath);
+        try {
+          const sessions = db
+            .prepare("SELECT id, revoked_at FROM sessions")
+            .all() as Array<{ id: string; revoked_at: string | null }>;
+          expect(sessions).toHaveLength(1);
+          expect(sessions[0]?.revoked_at).toBeNull();
+
+          const buckets = (
+            db.prepare("SELECT bucket FROM rate_limit_buckets ORDER BY bucket ASC").all() as Array<{
+              bucket: string;
+            }>
+          ).map((row) => row.bucket);
+          expect(buckets).not.toContain("sign_in_email:prune-me@example.test");
+          expect(buckets).not.toContain("sign_in_ip:198.51.100.70");
+          expect(buckets).toContain("invite_inspect:198.51.100.71");
+
+          // Insert an already-expired unrevoked session to prove expiry pruning on the next sweep.
+          db.prepare(
+            `INSERT INTO sessions (id, user_id, token_hash, created_at, last_used_at, expires_at, revoked_at)
+             VALUES (?, ?, ?, ?, ?, ?, NULL)`,
+          ).run(
+            "ses_expired_prune_test",
+            activeUserId,
+            "0".repeat(64),
+            "2020-01-01T00:00:00.000Z",
+            "2020-01-01T00:00:00.000Z",
+            "2020-01-02T00:00:00.000Z",
+          );
+        } finally {
+          db.close();
+        }
+      }
+
+      const second = await startApp({ dataDir, env });
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 1_800));
+        const activeClient = second.client({
+          defaultHeaders: { cookie: `team_chat_session=${activeToken}` },
+        });
+        expect((await activeClient.get("/api/auth/me")).status).toBe(200);
+      } finally {
+        await second.stop();
+      }
+
+      {
+        const db = new DatabaseSync(sqlitePath, { readOnly: true });
+        try {
+          const sessions = db
+            .prepare("SELECT id FROM sessions")
+            .all() as Array<{ id: string }>;
+          expect(sessions).toHaveLength(1);
+          expect(sessions[0]?.id).not.toBe("ses_expired_prune_test");
+        } finally {
+          db.close();
+        }
+      }
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  }, 20_000);
 });
