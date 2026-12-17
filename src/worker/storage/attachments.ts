@@ -1,11 +1,14 @@
 /**
- * Concrete local-R2 storage containment module for Attachment bytes (ADR-0005).
+ * Concrete local-R2 storage containment module for Attachment and Avatar bytes
+ * (ADR-0005).
  *
  * Every interaction with workerd's `FILES` R2 binding lives here:
- * - known-length streamed upload (`putAttachmentStream`),
- * - access-checked streamed download + response header translation (`getAttachmentDownload`),
- * - single-object delete (`deleteAttachmentObject`) and deterministic queued
- *   cleanup retries (`deleteQueuedAttachmentObjects`), and
+ * - known-length streamed Attachment upload (`putAttachmentStream`),
+ * - bounded Avatar byte upload (`putAvatarBytes`),
+ * - sandboxed Attachment and Avatar downloads + HTTP header translation
+ *   (`getAttachmentDownload`, `getAvatarDownload`),
+ * - single-object delete (`deleteAttachmentObject`) and generic deterministic
+ *   queued cleanup retries (`deleteQueuedObjectKeys`), and
  * - the non-mutating `_health/probe` `head` check (`probeAttachmentStorage`).
  *
  * All metadata, ownership, quotas, expiry, and cleanup-queue state remain in
@@ -16,13 +19,17 @@ import {
   attachmentContentDisposition,
   isInlinePreviewContentType,
 } from "../../shared/attachments";
+import { MAX_AVATAR_BYTES } from "../../shared/avatar";
 
 /**
- * Sentinel object key probed with R2 `head` during health checks. Attachment
- * keys are always `obj_…` values, so this key is never created or read by any
- * application flow; the probe never writes, lists, or deletes objects.
+ * Sentinel object key probed with R2 `head` during health checks. Application
+ * object keys are always `obj_…` or `avtobj_…`, so this key is never created
+ * or read by any application flow; the probe never writes, lists, or deletes
+ * objects.
  */
 const HEALTH_PROBE_OBJECT_KEY = "_health/probe";
+
+const SANDBOX_CONTENT_SECURITY_POLICY = "default-src 'none'; sandbox";
 
 /** Structural view of `R2Bucket` operations used by this module. */
 export interface AttachmentR2Object {
@@ -59,6 +66,24 @@ export type PutAttachmentStreamResult =
   | { status: "exceeded_limit" }
   | { status: "incomplete" };
 
+function buildSandboxedDownloadHeaders(input: {
+  contentType: string;
+  contentLength: number;
+  contentDisposition: string;
+  cacheControl: string;
+}): Headers {
+  return new Headers({
+    "content-type": input.contentType,
+    "content-length": String(input.contentLength),
+    "content-disposition": input.contentDisposition,
+    "cache-control": input.cacheControl,
+    "x-content-type-options": "nosniff",
+    // Defense in depth: even if a browser were tricked into rendering a
+    // downloaded file response, scripts and subresources stay disabled.
+    "content-security-policy": SANDBOX_CONTENT_SECURITY_POLICY,
+  });
+}
+
 /**
  * Streams a known-length request body into local R2 under `objectKey` via
  * `FixedLengthStream`, counting bytes incrementally so oversized or truncated
@@ -68,6 +93,15 @@ export async function putAttachmentStream(
   bucket: Pick<AttachmentR2Bucket, "put">,
   input: PutAttachmentStreamInput,
 ): Promise<PutAttachmentStreamResult> {
+  if (!Number.isSafeInteger(input.declaredLength) || input.declaredLength <= 0) {
+    await input.body.cancel().catch(() => {});
+    return { status: "incomplete" };
+  }
+  if (input.declaredLength > input.maxBytes) {
+    await input.body.cancel().catch(() => {});
+    return { status: "exceeded_limit" };
+  }
+
   const FixedLength = (
     globalThis as { FixedLengthStream?: FixedLengthStreamConstructor }
   ).FixedLengthStream;
@@ -104,6 +138,9 @@ export async function putAttachmentStream(
     stored = await bucket.put(input.objectKey, fixedLength.readable);
   } catch {
     streamFailed = true;
+    if (!fixedLength.readable.locked) {
+      await fixedLength.readable.cancel().catch(() => {});
+    }
   }
   await pump;
 
@@ -112,8 +149,7 @@ export async function putAttachmentStream(
     !exceededLimit &&
     stored !== null &&
     stored.size === input.declaredLength &&
-    countedBytes === input.declaredLength &&
-    input.declaredLength > 0;
+    countedBytes === input.declaredLength;
 
   if (!storedComplete) {
     return exceededLimit ? { status: "exceeded_limit" } : { status: "incomplete" };
@@ -148,31 +184,52 @@ export async function getAttachmentDownload(
   }
 
   const inline = isInlinePreviewContentType(input.contentType);
-  const headers = new Headers({
-    "content-type": input.contentType,
-    "content-length": String(object.size),
-    "content-disposition": attachmentContentDisposition(input.filename, inline),
-    "cache-control": "private, no-store",
-    // Defense in depth: even if a browser were tricked into rendering a
-    // downloaded HTML/SVG response, scripts and subresources stay disabled.
-    "content-security-policy": "default-src 'none'; sandbox",
+  const headers = buildSandboxedDownloadHeaders({
+    contentType: input.contentType,
+    contentLength: object.size,
+    contentDisposition: attachmentContentDisposition(input.filename, inline),
+    cacheControl: "private, no-store",
   });
   return { body: object.body, headers };
 }
 
+export interface PutAvatarBytesInput {
+  objectKey: string;
+  bytes: Uint8Array;
+  maxBytes?: number;
+}
+
+export type PutAvatarBytesResult =
+  | { status: "stored" }
+  | { status: "empty" }
+  | { status: "exceeded_limit" }
+  | { status: "failed" };
+
 /**
- * Stores validated Avatar bytes (already bounded at <= 5 MiB and magic-byte
- * checked) into local R2 under an opaque key.
+ * Stores validated Avatar bytes (bounded at <= `maxBytes`, defaulting to 5 MiB)
+ * into local R2 under an opaque key. Rejects empty or oversized inputs before
+ * touching R2 and catches transport errors so callers can clean up reservations.
  */
 export async function putAvatarBytes(
   bucket: Pick<AttachmentR2Bucket, "put">,
-  input: { objectKey: string; bytes: Uint8Array },
-): Promise<boolean> {
+  input: PutAvatarBytesInput,
+): Promise<PutAvatarBytesResult> {
+  const maxBytes = input.maxBytes ?? MAX_AVATAR_BYTES;
   if (input.bytes.byteLength <= 0) {
-    return false;
+    return { status: "empty" };
   }
-  const stored = await bucket.put(input.objectKey, input.bytes);
-  return stored !== null && stored.size === input.bytes.byteLength;
+  if (input.bytes.byteLength > maxBytes) {
+    return { status: "exceeded_limit" };
+  }
+  try {
+    const stored = await bucket.put(input.objectKey, input.bytes);
+    if (stored === null || stored.size !== input.bytes.byteLength) {
+      return { status: "failed" };
+    }
+    return { status: "stored" };
+  } catch {
+    return { status: "failed" };
+  }
 }
 
 export interface GetAvatarDownloadInput {
@@ -193,12 +250,11 @@ export async function getAvatarDownload(
     return null;
   }
 
-  const headers = new Headers({
-    "content-type": input.contentType,
-    "content-length": String(object.size),
-    "content-disposition": "inline",
-    "cache-control": "private, max-age=31536000, immutable",
-    "content-security-policy": "default-src 'none'; sandbox",
+  const headers = buildSandboxedDownloadHeaders({
+    contentType: input.contentType,
+    contentLength: object.size,
+    contentDisposition: "inline",
+    cacheControl: "private, max-age=31536000, immutable",
   });
   return { body: object.body, headers };
 }
@@ -210,13 +266,6 @@ export async function deleteAttachmentObject(
 ): Promise<void> {
   await bucket.delete(objectKey);
 }
-
-export type AttachmentCleanupRow = {
-  object_key: string;
-  attachment_id: string;
-  reason: string;
-  queued_at: string;
-};
 
 export interface AttachmentCleanupAttemptResult {
   /** Object keys whose R2 delete succeeded; their queue rows may be removed. */
@@ -246,16 +295,6 @@ export async function deleteQueuedObjectKeys(
     }
   }
   return { deletedKeys, failedKeys };
-}
-
-export async function deleteQueuedAttachmentObjects(
-  bucket: Pick<AttachmentR2Bucket, "delete">,
-  rows: readonly AttachmentCleanupRow[],
-): Promise<AttachmentCleanupAttemptResult> {
-  return deleteQueuedObjectKeys(
-    bucket,
-    rows.map((row) => row.object_key),
-  );
 }
 
 export type AttachmentStorageProbeResult =

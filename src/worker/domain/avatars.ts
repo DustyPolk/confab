@@ -1,14 +1,46 @@
 /**
- * User Avatar metadata updates, authenticated download resolution, and async
- * R2 cleanup bookkeeping against the Workspace DO SQLite database.
+ * User Avatar upload reservations, metadata updates, authenticated download
+ * resolution, expiry, and async R2 cleanup bookkeeping against the Workspace
+ * DO SQLite database.
  *
  * Avatar bytes live in local R2 (`FILES`) under an opaque `avatar_object_key`;
- * SQLite holds only metadata and an async `avatar_cleanup` queue so no R2 I/O
- * ever runs inside a SQLite transaction.
+ * SQLite holds only metadata, in-flight reservations (`pending_avatars`), and
+ * an async `avatar_cleanup` queue so no R2 I/O ever runs inside a SQLite
+ * transaction and interrupted uploads cannot leak permanent R2 orphans.
  */
-import type { AvatarContentType } from "../../shared/avatar";
+import { MAX_AVATAR_BYTES, type AvatarContentType } from "../../shared/avatar";
+import type { RateLimitConfig } from "../config";
 import { isActiveMember, readUserIdentity, type SessionIdentity } from "./auth";
+import { avatarUploadRateLimitBucket, consumeRateLimit } from "./rate-limit";
 import { queryInBatches } from "./sql-batch";
+import type { DomainSqlStorage } from "./sql-storage";
+
+export interface BeginAvatarUploadInput {
+  userId: string;
+  avatarId: string;
+  objectKey: string;
+  contentType: AvatarContentType;
+  byteSize: number;
+}
+
+export interface BeginAvatarUploadLimits {
+  pendingTtlSeconds: number;
+  uploadRateLimit: RateLimitConfig;
+}
+
+export type BeginAvatarUploadResult =
+  | { status: "reserved"; expiresAt: string }
+  | { status: "unauthenticated" }
+  | { status: "rate_limited"; retryAfterSeconds: number };
+
+export interface DiscardPendingAvatarInput {
+  avatarId: string;
+  userId: string;
+}
+
+export type DiscardPendingAvatarResult =
+  | { status: "discarded" }
+  | { status: "not_found" };
 
 export interface SetUserAvatarInput {
   userId: string;
@@ -20,7 +52,8 @@ export interface SetUserAvatarInput {
 
 export type SetUserAvatarResult =
   | { status: "updated"; identity: SessionIdentity; queuedCleanup: boolean }
-  | { status: "unauthenticated" };
+  | { status: "expired"; queuedCleanup: boolean }
+  | { status: "unauthenticated"; queuedCleanup: boolean };
 
 export interface RemoveUserAvatarInput {
   userId: string;
@@ -52,17 +85,137 @@ type ExistingAvatarRow = {
   avatar_object_key: string | null;
 };
 
+function queueAvatarCleanup(
+  sql: DomainSqlStorage,
+  objectKey: string,
+  avatarId: string,
+  reason: "replaced" | "removed" | "abandoned",
+  queuedAtIso: string,
+): void {
+  sql.exec(
+    `INSERT OR IGNORE INTO avatar_cleanup (object_key, avatar_id, reason, queued_at)
+     VALUES (?, ?, ?, ?)`,
+    objectKey,
+    avatarId,
+    reason,
+    queuedAtIso,
+  );
+}
+
 /**
- * Installs a newly uploaded Avatar for an active Member and queues any
- * superseded R2 object key for asynchronous cleanup.
+ * Atomically checks active Membership, consumes the Member's Avatar upload
+ * rate-limit bucket, and records a `pending_avatars` reservation before the
+ * Worker writes any bytes to local R2.
+ */
+export function beginAvatarUpload(
+  sql: DomainSqlStorage,
+  input: BeginAvatarUploadInput,
+  limits: BeginAvatarUploadLimits,
+  nowMs: number = Date.now(),
+): BeginAvatarUploadResult {
+  if (!isActiveMember(sql, input.userId)) {
+    return { status: "unauthenticated" };
+  }
+  if (
+    !Number.isInteger(input.byteSize) ||
+    input.byteSize <= 0 ||
+    input.byteSize > MAX_AVATAR_BYTES
+  ) {
+    throw new RangeError("Avatar byte size is outside the allowed range.");
+  }
+
+  const rateLimit = consumeRateLimit(
+    sql,
+    {
+      bucket: avatarUploadRateLimitBucket(input.userId),
+      maxAttempts: limits.uploadRateLimit.maxAttempts,
+      windowSeconds: limits.uploadRateLimit.windowSeconds,
+    },
+    nowMs,
+  );
+  if (!rateLimit.allowed) {
+    return { status: "rate_limited", retryAfterSeconds: rateLimit.retryAfterSeconds };
+  }
+
+  const createdAt = new Date(nowMs).toISOString();
+  const expiresAt = new Date(nowMs + limits.pendingTtlSeconds * 1000).toISOString();
+  sql.exec(
+    `INSERT INTO pending_avatars (
+       avatar_id, user_id, object_key, content_type, byte_size, created_at, expires_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    input.avatarId,
+    input.userId,
+    input.objectKey,
+    input.contentType,
+    input.byteSize,
+    createdAt,
+    expiresAt,
+  );
+  return { status: "reserved", expiresAt };
+}
+
+/**
+ * Removes an in-flight `pending_avatars` reservation after a failed R2 write
+ * or aborted upload and queues its R2 object key for cleanup.
+ */
+export function discardPendingAvatar(
+  sql: DomainSqlStorage,
+  input: DiscardPendingAvatarInput,
+  nowMs: number = Date.now(),
+): DiscardPendingAvatarResult {
+  const row = sql
+    .exec<{ object_key: string }>(
+      `SELECT object_key
+         FROM pending_avatars
+        WHERE avatar_id = ? AND user_id = ?`,
+      input.avatarId,
+      input.userId,
+    )
+    .toArray()[0];
+  if (row === undefined) {
+    return { status: "not_found" };
+  }
+  const nowIso = new Date(nowMs).toISOString();
+  queueAvatarCleanup(sql, row.object_key, input.avatarId, "abandoned", nowIso);
+  sql.exec("DELETE FROM pending_avatars WHERE avatar_id = ?", input.avatarId);
+  return { status: "discarded" };
+}
+
+/**
+ * Promotes a reserved Avatar upload onto an active Member's `users` row,
+ * removes its `pending_avatars` reservation, and queues any superseded R2
+ * object key for asynchronous cleanup. If the Member was deactivated or the
+ * reservation expired while the R2 write was in flight, refuses to activate
+ * the Avatar and queues the candidate object key as `abandoned`.
  */
 export function setUserAvatar(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: SetUserAvatarInput,
   nowMs: number = Date.now(),
 ): SetUserAvatarResult {
+  const now = new Date(nowMs).toISOString();
+  const pending = sql
+    .exec<{ avatar_id: string }>(
+      `SELECT avatar_id
+         FROM pending_avatars
+        WHERE avatar_id = ? AND user_id = ? AND object_key = ?`,
+      input.avatarId,
+      input.userId,
+      input.objectKey,
+    )
+    .toArray()[0];
+
   if (!isActiveMember(sql, input.userId)) {
-    return { status: "unauthenticated" };
+    if (pending !== undefined) {
+      sql.exec("DELETE FROM pending_avatars WHERE avatar_id = ?", input.avatarId);
+    }
+    queueAvatarCleanup(sql, input.objectKey, input.avatarId, "abandoned", now);
+    return { status: "unauthenticated", queuedCleanup: true };
+  }
+
+  if (pending === undefined) {
+    queueAvatarCleanup(sql, input.objectKey, input.avatarId, "abandoned", now);
+    return { status: "expired", queuedCleanup: true };
   }
 
   const existing = sql
@@ -72,10 +225,12 @@ export function setUserAvatar(
     )
     .toArray()[0];
   if (existing === undefined) {
-    return { status: "unauthenticated" };
+    sql.exec("DELETE FROM pending_avatars WHERE avatar_id = ?", input.avatarId);
+    queueAvatarCleanup(sql, input.objectKey, input.avatarId, "abandoned", now);
+    return { status: "unauthenticated", queuedCleanup: true };
   }
 
-  const now = new Date(nowMs).toISOString();
+  sql.exec("DELETE FROM pending_avatars WHERE avatar_id = ?", input.avatarId);
   sql.exec(
     `UPDATE users
         SET avatar_id = ?,
@@ -100,19 +255,13 @@ export function setUserAvatar(
     existing.avatar_id !== null &&
     existing.avatar_object_key !== input.objectKey
   ) {
-    sql.exec(
-      `INSERT OR IGNORE INTO avatar_cleanup (object_key, avatar_id, reason, queued_at)
-       VALUES (?, ?, 'replaced', ?)`,
-      existing.avatar_object_key,
-      existing.avatar_id,
-      now,
-    );
+    queueAvatarCleanup(sql, existing.avatar_object_key, existing.avatar_id, "replaced", now);
     queuedCleanup = true;
   }
 
   const identity = readUserIdentity(sql, input.userId);
   if (identity === null) {
-    return { status: "unauthenticated" };
+    return { status: "unauthenticated", queuedCleanup };
   }
   return { status: "updated", identity, queuedCleanup };
 }
@@ -122,7 +271,7 @@ export function setUserAvatar(
  * initials, queueing the removed R2 object key for asynchronous cleanup.
  */
 export function removeUserAvatar(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: RemoveUserAvatarInput,
   nowMs: number = Date.now(),
 ): RemoveUserAvatarResult {
@@ -155,13 +304,7 @@ export function removeUserAvatar(
       now,
       input.userId,
     );
-    sql.exec(
-      `INSERT OR IGNORE INTO avatar_cleanup (object_key, avatar_id, reason, queued_at)
-       VALUES (?, ?, 'removed', ?)`,
-      existing.avatar_object_key,
-      existing.avatar_id,
-      now,
-    );
+    queueAvatarCleanup(sql, existing.avatar_object_key, existing.avatar_id, "removed", now);
     queuedCleanup = true;
   }
 
@@ -179,7 +322,7 @@ export function removeUserAvatar(
  * the requesting Member must be active.
  */
 export function resolveAvatarDownload(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: ResolveAvatarDownloadInput,
 ): ResolveAvatarDownloadResult {
   if (!isActiveMember(sql, input.actingUserId)) {
@@ -207,14 +350,44 @@ export function resolveAvatarDownload(
   };
 }
 
-/** Whether any superseded or removed Avatar objects await R2 deletion. */
-export function hasAvatarCleanupWork(sql: SqlStorage): boolean {
-  const rows = sql.exec<{ present: number }>("SELECT 1 AS present FROM avatar_cleanup LIMIT 1").toArray();
-  return rows.length > 0;
+/**
+ * Moves expired `pending_avatars` reservations into `avatar_cleanup` with
+ * reason `abandoned` and deletes the pending rows. Returns the number of
+ * expired reservations swept.
+ */
+export function expirePendingAvatars(sql: DomainSqlStorage, nowMs: number): number {
+  const nowIso = new Date(nowMs).toISOString();
+  const expired = sql
+    .exec<{ avatar_id: string; object_key: string }>(
+      `SELECT avatar_id, object_key
+         FROM pending_avatars
+        WHERE expires_at <= ?`,
+      nowIso,
+    )
+    .toArray();
+  for (const row of expired) {
+    queueAvatarCleanup(sql, row.object_key, row.avatar_id, "abandoned", nowIso);
+    sql.exec("DELETE FROM pending_avatars WHERE avatar_id = ?", row.avatar_id);
+  }
+  return expired.length;
+}
+
+/** Whether any pending Avatar reservation or queued Avatar cleanup awaits maintenance. */
+export function hasAvatarMaintenanceWork(sql: DomainSqlStorage): boolean {
+  const pending = sql
+    .exec<{ present: number }>("SELECT 1 AS present FROM pending_avatars LIMIT 1")
+    .toArray();
+  if (pending.length > 0) {
+    return true;
+  }
+  const cleanup = sql
+    .exec<{ present: number }>("SELECT 1 AS present FROM avatar_cleanup LIMIT 1")
+    .toArray();
+  return cleanup.length > 0;
 }
 
 /** Lists up to `limit` queued Avatar object keys oldest-first for R2 deletion. */
-export function listAvatarCleanupRows(sql: SqlStorage, limit: number = 100): AvatarCleanupRow[] {
+export function listAvatarCleanupRows(sql: DomainSqlStorage, limit: number = 100): AvatarCleanupRow[] {
   return sql
     .exec<AvatarCleanupRow>(
       `SELECT object_key, avatar_id, reason, queued_at
@@ -227,7 +400,7 @@ export function listAvatarCleanupRows(sql: SqlStorage, limit: number = 100): Ava
 }
 
 /** Removes successfully deleted Avatar object keys from the cleanup queue. */
-export function removeAvatarCleanupRows(sql: SqlStorage, objectKeys: readonly string[]): void {
+export function removeAvatarCleanupRows(sql: DomainSqlStorage, objectKeys: readonly string[]): void {
   if (objectKeys.length === 0) {
     return;
   }

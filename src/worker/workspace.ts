@@ -4,6 +4,7 @@ import {
   resolveAttachmentCleanupSweepSeconds,
   resolveAttachmentPendingTtlSeconds,
   resolveAttachmentQuotas,
+  resolveAvatarPendingTtlSeconds,
   resolveRateLimit,
   resolveSetupUrl,
 } from "./config";
@@ -23,17 +24,23 @@ import {
   type ResolveAttachmentDownloadResult,
 } from "./domain/attachments";
 import {
-  deleteQueuedAttachmentObjects,
   deleteQueuedObjectKeys,
   probeAttachmentStorage,
 } from "./storage/attachments";
 import {
-  hasAvatarCleanupWork as hasAvatarCleanupWorkInTransaction,
+  beginAvatarUpload as beginAvatarUploadInTransaction,
+  discardPendingAvatar as discardPendingAvatarInTransaction,
+  expirePendingAvatars as expirePendingAvatarsInTransaction,
+  hasAvatarMaintenanceWork as hasAvatarMaintenanceWorkInTransaction,
   listAvatarCleanupRows as listAvatarCleanupRowsInTransaction,
   removeAvatarCleanupRows as removeAvatarCleanupRowsInTransaction,
   removeUserAvatar as removeUserAvatarInTransaction,
   resolveAvatarDownload as resolveAvatarDownloadInTransaction,
   setUserAvatar as setUserAvatarInTransaction,
+  type BeginAvatarUploadInput,
+  type BeginAvatarUploadResult,
+  type DiscardPendingAvatarInput,
+  type DiscardPendingAvatarResult,
   type RemoveUserAvatarInput,
   type RemoveUserAvatarResult,
   type ResolveAvatarDownloadInput,
@@ -211,6 +218,8 @@ import {
   logSetupCompleted,
   logSetupRequired,
   logWorkspaceError,
+  type WorkspaceErrorMessage,
+  type WorkspaceNamedError,
 } from "./logging";
 import { LATEST_SCHEMA_VERSION, MIGRATIONS, planMigrations } from "./migrations";
 import {
@@ -326,7 +335,7 @@ export class Workspace extends DurableObject<Env> {
     const sweepSeconds = resolveAttachmentCleanupSweepSeconds(this.env);
     const hasCadenceWork =
       hasAttachmentMaintenanceWorkInTransaction(sql) ||
-      hasAvatarCleanupWorkInTransaction(sql) ||
+      hasAvatarMaintenanceWorkInTransaction(sql) ||
       hasPrunableSessionsInTransaction(sql, nowMs) ||
       hasRateLimitBucketsInTransaction(sql);
     if (hasCadenceWork) {
@@ -358,11 +367,43 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Runs one maintenance pass: removes expired pending Attachment metadata,
-   * prunes expired/revoked sessions and expired rate-limit buckets, and
-   * attempts queued R2 object deletions. Successfully deleted queue rows are
-   * removed; failed keys remain queued and an alarm is scheduled for the next
-   * sweep.
+   * Drains one SQLite R2 cleanup queue (`attachment_cleanup` or
+   * `avatar_cleanup`): deletes queued objects one key at a time, removes only
+   * succeeded rows, and logs a safe retry notice if any delete failed.
+   */
+  private async drainCleanupQueue(queue: {
+    listObjectKeys: (sql: SqlStorage) => string[];
+    removeObjectKeys: (sql: SqlStorage, objectKeys: readonly string[]) => void;
+    retryMessage: WorkspaceErrorMessage;
+    retryErrorName: WorkspaceNamedError;
+  }): Promise<void> {
+    const objectKeys = this.ctx.storage.transactionSync(() =>
+      queue.listObjectKeys(this.ctx.storage.sql),
+    );
+    if (objectKeys.length === 0) {
+      return;
+    }
+    const outcome = await deleteQueuedObjectKeys(this.env.FILES, objectKeys);
+    if (outcome.deletedKeys.length > 0) {
+      this.ctx.storage.transactionSync(() =>
+        queue.removeObjectKeys(this.ctx.storage.sql, outcome.deletedKeys),
+      );
+    }
+    if (outcome.failedKeys.length > 0) {
+      // No filenames, keys, or bytes in logs: only that a retry is pending.
+      logWorkspaceError({
+        msg: queue.retryMessage,
+        errorName: queue.retryErrorName,
+      });
+    }
+  }
+
+  /**
+   * Runs one maintenance pass: removes expired pending Attachments and expired
+   * pending Avatar reservations, prunes expired/revoked sessions and expired
+   * rate-limit buckets, and attempts queued R2 object deletions across both
+   * cleanup queues. Successfully deleted queue rows are removed; failed keys
+   * remain queued and an alarm is scheduled for the next sweep.
    */
   private async runMaintenance(): Promise<void> {
     try {
@@ -370,53 +411,24 @@ export class Workspace extends DurableObject<Env> {
       this.ctx.storage.transactionSync(() => {
         const sql = this.ctx.storage.sql;
         expirePendingAttachmentsInTransaction(sql, nowMs);
+        expirePendingAvatarsInTransaction(sql, nowMs);
         pruneSessionsInTransaction(sql, nowMs);
         pruneExpiredRateLimitBucketsInTransaction(sql, this.env, nowMs);
       });
-      const queuedRows = this.ctx.storage.transactionSync(() =>
-        listAttachmentCleanupRowsInTransaction(this.ctx.storage.sql),
-      );
-      if (queuedRows.length > 0) {
-        const outcome = await deleteQueuedAttachmentObjects(this.env.FILES, queuedRows);
-        if (outcome.deletedKeys.length > 0) {
-          this.ctx.storage.transactionSync(() =>
-            removeAttachmentCleanupRowsInTransaction(
-              this.ctx.storage.sql,
-              outcome.deletedKeys,
-            ),
-          );
-        }
-        if (outcome.failedKeys.length > 0) {
-          // No filenames, keys, or bytes in logs: only that a retry is pending.
-          logWorkspaceError({
-            msg: "attachment cleanup retry scheduled",
-            errorName: "AttachmentCleanupError",
-          });
-        }
-      }
-      const queuedAvatarRows = this.ctx.storage.transactionSync(() =>
-        listAvatarCleanupRowsInTransaction(this.ctx.storage.sql),
-      );
-      if (queuedAvatarRows.length > 0) {
-        const outcome = await deleteQueuedObjectKeys(
-          this.env.FILES,
-          queuedAvatarRows.map((row) => row.object_key),
-        );
-        if (outcome.deletedKeys.length > 0) {
-          this.ctx.storage.transactionSync(() =>
-            removeAvatarCleanupRowsInTransaction(
-              this.ctx.storage.sql,
-              outcome.deletedKeys,
-            ),
-          );
-        }
-        if (outcome.failedKeys.length > 0) {
-          logWorkspaceError({
-            msg: "avatar cleanup retry scheduled",
-            errorName: "AvatarCleanupError",
-          });
-        }
-      }
+      await this.drainCleanupQueue({
+        listObjectKeys: (sql) =>
+          listAttachmentCleanupRowsInTransaction(sql).map((row) => row.object_key),
+        removeObjectKeys: removeAttachmentCleanupRowsInTransaction,
+        retryMessage: "attachment cleanup retry scheduled",
+        retryErrorName: "AttachmentCleanupError",
+      });
+      await this.drainCleanupQueue({
+        listObjectKeys: (sql) =>
+          listAvatarCleanupRowsInTransaction(sql).map((row) => row.object_key),
+        removeObjectKeys: removeAvatarCleanupRowsInTransaction,
+        retryMessage: "avatar cleanup retry scheduled",
+        retryErrorName: "AvatarCleanupError",
+      });
       const nextAt = this.ctx.storage.transactionSync(() =>
         this.computeNextMaintenanceAlarmAt(Date.now()),
       );
@@ -594,31 +606,67 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Installs a newly uploaded Avatar for an active User and triggers async
-   * cleanup of any superseded R2 object key after commit.
+   * Reserves an in-flight Avatar upload in SQLite and enforces per-Member
+   * Avatar upload rate limiting before any bytes are written to local R2.
+   */
+  async beginAvatarUpload(input: BeginAvatarUploadInput): Promise<BeginAvatarUploadResult> {
+    const result = this.ctx.storage.transactionSync(() =>
+      beginAvatarUploadInTransaction(
+        this.ctx.storage.sql,
+        input,
+        {
+          pendingTtlSeconds: resolveAvatarPendingTtlSeconds(this.env),
+          uploadRateLimit: resolveRateLimit(this.env, "avatarUpload"),
+        },
+        Date.now(),
+      ),
+    );
+    if (result.status !== "unauthenticated") {
+      await this.ensureMaintenanceAlarm();
+    }
+    return result;
+  }
+
+  /**
+   * Discards an in-flight pending Avatar reservation after a failed upload,
+   * queues its R2 object key for cleanup, and awaits immediate maintenance.
+   */
+  async discardPendingAvatar(
+    input: DiscardPendingAvatarInput,
+  ): Promise<DiscardPendingAvatarResult> {
+    const result = this.ctx.storage.transactionSync(() =>
+      discardPendingAvatarInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+    if (result.status === "discarded") {
+      await this.runMaintenance();
+    }
+    return result;
+  }
+
+  /**
+   * Promotes a reserved Avatar upload for an active User and awaits cleanup of
+   * any superseded or abandoned R2 object key after commit.
    */
   async setUserAvatar(input: SetUserAvatarInput): Promise<SetUserAvatarResult> {
     const result = this.ctx.storage.transactionSync(() =>
       setUserAvatarInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
-    if (result.status === "updated" && result.queuedCleanup) {
-      await this.ensureMaintenanceAlarm();
-      void this.runMaintenance();
+    if (result.queuedCleanup) {
+      await this.runMaintenance();
     }
     return result;
   }
 
   /**
    * Removes an active User's custom Avatar so they fall back to generated
-   * initials, and triggers async cleanup of the removed R2 object key.
+   * initials, and awaits cleanup of the removed R2 object key after commit.
    */
   async removeUserAvatar(input: RemoveUserAvatarInput): Promise<RemoveUserAvatarResult> {
     const result = this.ctx.storage.transactionSync(() =>
       removeUserAvatarInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
     if (result.status === "updated" && result.queuedCleanup) {
-      await this.ensureMaintenanceAlarm();
-      void this.runMaintenance();
+      await this.runMaintenance();
     }
     return result;
   }

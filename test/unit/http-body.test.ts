@@ -1,0 +1,190 @@
+import { describe, expect, it } from "vitest";
+
+import { readBoundedBytes, readBoundedJsonObject } from "../../src/worker/http-body";
+
+function streamRequest(
+  chunks: readonly Uint8Array[],
+  options: {
+    headers?: Record<string, string>;
+    errorAfterChunks?: Error;
+    keepOpen?: boolean;
+    onCancel?: () => void;
+  } = {},
+): Request {
+  let index = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (index < chunks.length) {
+        controller.enqueue(chunks[index]!);
+        index += 1;
+        return;
+      }
+      if (options.errorAfterChunks !== undefined) {
+        controller.error(options.errorAfterChunks);
+        return;
+      }
+      if (!options.keepOpen) {
+        controller.close();
+      }
+    },
+    cancel() {
+      options.onCancel?.();
+    },
+  });
+  return new Request("https://chat.example.test/api/test", {
+    method: "POST",
+    headers: options.headers,
+    body,
+    duplex: "half",
+  });
+}
+
+describe("readBoundedBytes", () => {
+  it("reads single-chunk and multi-chunk bodies up to the exact maxBytes boundary", async () => {
+    const req = streamRequest([new Uint8Array([1, 2, 3]), new Uint8Array([4, 5])], {
+      headers: { "content-length": "5" },
+    });
+    expect(await readBoundedBytes(req, 5)).toEqual({
+      status: "ok",
+      bytes: new Uint8Array([1, 2, 3, 4, 5]),
+    });
+
+    const chunked = streamRequest([new Uint8Array([9, 8])]);
+    expect(await readBoundedBytes(chunked, 2)).toEqual({
+      status: "ok",
+      bytes: new Uint8Array([9, 8]),
+    });
+  });
+
+  it("returns empty for null bodies, empty streams, and Content-Length: 0", async () => {
+    const noBody = new Request("https://chat.example.test/api/test", { method: "POST" });
+    expect(await readBoundedBytes(noBody, 16)).toEqual({ status: "empty" });
+
+    const zeroHeader = streamRequest([], { headers: { "content-length": "0" } });
+    expect(await readBoundedBytes(zeroHeader, 16)).toEqual({ status: "empty" });
+
+    const emptyChunked = streamRequest([new Uint8Array(0)]);
+    expect(await readBoundedBytes(emptyChunked, 16)).toEqual({ status: "empty" });
+  });
+
+  it("rejects declared Content-Length exceeding maxBytes as too_large", async () => {
+    const req = streamRequest([new Uint8Array(4)], {
+      headers: { "content-length": "100" },
+    });
+    expect(await readBoundedBytes(req, 50)).toEqual({ status: "too_large" });
+  });
+
+  it("cancels an open chunked stream immediately once bytes exceed maxBytes without waiting for EOF", async () => {
+    let cancelled = false;
+    const req = streamRequest([new Uint8Array(4), new Uint8Array(4)], {
+      keepOpen: true,
+      onCancel() {
+        cancelled = true;
+      },
+    });
+    expect(await readBoundedBytes(req, 6)).toEqual({ status: "too_large" });
+    expect(cancelled).toBe(true);
+  });
+
+  it("rejects malformed Content-Length headers as invalid", async () => {
+    for (const badHeader of ["-1", "1.5", "abc", "", "9007199254740993"]) {
+      const req = streamRequest([new Uint8Array([1])], {
+        headers: { "content-length": badHeader },
+      });
+      expect(await readBoundedBytes(req, 100), `header=${JSON.stringify(badHeader)}`).toEqual({
+        status: "invalid",
+      });
+    }
+  });
+
+  it("rejects truncated and over-delivered streams whose byte count disagrees with Content-Length", async () => {
+    const truncated = streamRequest([new Uint8Array([1, 2, 3])], {
+      headers: { "content-length": "10" },
+    });
+    expect(await readBoundedBytes(truncated, 100)).toEqual({ status: "invalid" });
+
+    const nullWithDeclared = new Request("https://chat.example.test/api/test", {
+      method: "POST",
+      headers: { "content-length": "5" },
+    });
+    expect(await readBoundedBytes(nullWithDeclared, 100)).toEqual({ status: "invalid" });
+
+    const overDelivered = streamRequest([new Uint8Array(4), new Uint8Array(4)], {
+      headers: { "content-length": "5" },
+    });
+    expect(await readBoundedBytes(overDelivered, 100)).toEqual({ status: "invalid" });
+  });
+
+  it("returns invalid when the request stream errors mid-read", async () => {
+    const errored = streamRequest([new Uint8Array([1, 2])], {
+      errorAfterChunks: new Error("connection reset"),
+    });
+    expect(await readBoundedBytes(errored, 100)).toEqual({ status: "invalid" });
+  });
+});
+
+describe("readBoundedJsonObject", () => {
+  it("decodes split multi-byte UTF-8 chunks and enforces raw UTF-8 byte limits", async () => {
+    const encoded = new TextEncoder().encode(JSON.stringify({ body: "Hello 😀 world" }));
+    const emojiOffset = encoded.indexOf(0xf0);
+    expect(emojiOffset).toBeGreaterThan(0);
+
+    const splitReq = streamRequest([
+      encoded.subarray(0, emojiOffset + 2),
+      encoded.subarray(emojiOffset + 2),
+    ]);
+    const okResult = await readBoundedJsonObject(splitReq, 1024);
+    expect(okResult).toEqual({ ok: true, value: { body: "Hello 😀 world" } });
+
+    // 10 '€' chars = 10 UTF-16 code units but 30 UTF-8 bytes; total JSON is > 32 bytes.
+    const utf8Encoded = new TextEncoder().encode(JSON.stringify({ x: "€".repeat(10) }));
+    expect(utf8Encoded.byteLength).toBeGreaterThan(32);
+    const overUtf8 = await readBoundedJsonObject(streamRequest([utf8Encoded]), 32);
+    expect(overUtf8.ok).toBe(false);
+    if (!overUtf8.ok) {
+      expect(overUtf8.status).toBe(413);
+      expect(overUtf8.code).toBe("payload_too_large");
+    }
+  });
+
+  it("handles allowEmpty, non-object JSON, malformed JSON, and truncated streams cleanly", async () => {
+    const emptyAllowed = await readBoundedJsonObject(
+      new Request("https://chat.example.test/api/test", { method: "POST" }),
+      1024,
+      { allowEmpty: true },
+    );
+    expect(emptyAllowed).toEqual({ ok: true, value: {} });
+
+    const emptyRejected = await readBoundedJsonObject(
+      new Request("https://chat.example.test/api/test", { method: "POST" }),
+      1024,
+    );
+    expect(emptyRejected.ok).toBe(false);
+    if (!emptyRejected.ok) {
+      expect(emptyRejected.status).toBe(400);
+      expect(emptyRejected.code).toBe("invalid_json");
+    }
+
+    const arrayJson = await readBoundedJsonObject(
+      streamRequest([new TextEncoder().encode("[1, 2, 3]")]),
+      1024,
+    );
+    expect(arrayJson.ok).toBe(false);
+    if (!arrayJson.ok) {
+      expect(arrayJson.status).toBe(400);
+      expect(arrayJson.code).toBe("invalid_json");
+    }
+
+    const truncatedJson = await readBoundedJsonObject(
+      streamRequest([new TextEncoder().encode('{"a":1}')], {
+        headers: { "content-length": "20" },
+      }),
+      1024,
+    );
+    expect(truncatedJson.ok).toBe(false);
+    if (!truncatedJson.ok) {
+      expect(truncatedJson.status).toBe(400);
+      expect(truncatedJson.code).toBe("invalid_json");
+    }
+  });
+});

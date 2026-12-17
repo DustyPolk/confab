@@ -6,6 +6,7 @@ import {
   DEFAULT_ATTACHMENT_PENDING_MAX_COUNT,
   DEFAULT_ATTACHMENT_PENDING_TTL_SECONDS,
   DEFAULT_ATTACHMENT_WORKSPACE_MAX_BYTES,
+  DEFAULT_AVATAR_PENDING_TTL_SECONDS,
   DEFAULT_MAX_WEBSOCKETS_PER_USER,
   DIRECT_CLIENT_IP_KEY,
   RATE_LIMIT_POLICIES,
@@ -15,6 +16,7 @@ import {
   resolveAttachmentCleanupSweepSeconds,
   resolveAttachmentPendingTtlSeconds,
   resolveAttachmentQuotas,
+  resolveAvatarPendingTtlSeconds,
   resolveClientIpKey,
   resolveCookieSecure,
   resolveInviteUrl,
@@ -352,6 +354,13 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       defaultMaxAttempts: 60,
       defaultWindowSeconds: 900,
     },
+    {
+      policy: "avatarUpload",
+      maxEnvVar: "AVATAR_UPLOAD_RATE_LIMIT_MAX",
+      windowEnvVar: "AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 60,
+      defaultWindowSeconds: 900,
+    },
   ];
 
   it("preserves every documented environment variable name and deployment default", () => {
@@ -493,6 +502,20 @@ describe("attachment pending caps and Workspace byte quota configuration", () =>
         maxPendingBytes: DEFAULT_ATTACHMENT_PENDING_MAX_BYTES,
         maxWorkspaceBytes: DEFAULT_ATTACHMENT_WORKSPACE_MAX_BYTES,
       });
+    }
+  });
+});
+
+describe("pending Avatar TTL configuration", () => {
+  it("defaults to a 15-minute pending TTL and reads positive integer overrides", () => {
+    expect(DEFAULT_AVATAR_PENDING_TTL_SECONDS).toBe(15 * 60);
+    expect(resolveAvatarPendingTtlSeconds({})).toBe(DEFAULT_AVATAR_PENDING_TTL_SECONDS);
+    expect(resolveAvatarPendingTtlSeconds({ AVATAR_PENDING_TTL_SECONDS: "30" })).toBe(30);
+    expect(resolveAvatarPendingTtlSeconds({ AVATAR_PENDING_TTL_SECONDS: " 1 " })).toBe(1);
+    for (const invalid of ["", "0", "-5", "1.5", "abc", " "]) {
+      expect(resolveAvatarPendingTtlSeconds({ AVATAR_PENDING_TTL_SECONDS: invalid })).toBe(
+        DEFAULT_AVATAR_PENDING_TTL_SECONDS,
+      );
     }
   });
 });

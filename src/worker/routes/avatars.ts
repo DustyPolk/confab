@@ -2,12 +2,14 @@
  * Authenticated User Avatar upload, removal, and download endpoints.
  *
  * - `PUT /api/auth/me/avatar`: accepts a raw static raster image (PNG, JPEG, or
- *   WebP, <= 5 MiB), validates magic bytes on the server, stores bytes in local
- *   R2 (`FILES`), records metadata on the signed-in User, queues any replaced
- *   object for async cleanup, and returns the refreshed `AuthSessionResponse`.
+ *   WebP, <= 5 MiB), validates magic bytes on the server, enforces per-Member
+ *   Avatar upload throttling and records a pre-write SQLite reservation before
+ *   writing bytes to local R2 (`FILES`), promotes metadata on the signed-in
+ *   User, awaits cleanup of any superseded object, and returns the refreshed
+ *   `AuthSessionResponse`.
  * - `DELETE /api/auth/me/avatar`: clears the signed-in User's uploaded Avatar
- *   (reverting to generated initials), queues the removed object for async
- *   cleanup, and returns the refreshed `AuthSessionResponse`.
+ *   (reverting to generated initials), awaits cleanup of the removed object,
+ *   and returns the refreshed `AuthSessionResponse`.
  * - `GET /api/avatars/:avatarId`: serves an Avatar image only to authenticated
  *   active Workspace Members, with immutable private caching and sandboxed
  *   security headers.
@@ -24,6 +26,8 @@ import {
   applyBaselineSecurityHeaders,
   errorResponse,
   jsonResponse,
+  rateLimitedResponse,
+  readBoundedBytes,
   unauthenticatedResponse,
   withAuth,
 } from "../http";
@@ -33,79 +37,29 @@ import {
   getAvatarDownload,
   putAvatarBytes,
 } from "../storage/attachments";
-
-type ReadBoundedBytesResult =
-  | { status: "ok"; bytes: Uint8Array }
-  | { status: "empty" }
-  | { status: "too_large" }
-  | { status: "invalid" };
-
-async function readBoundedBytes(
-  request: Request,
-  maxBytes: number,
-): Promise<ReadBoundedBytesResult> {
-  const contentLengthHeader = request.headers.get("content-length");
-  if (contentLengthHeader !== null) {
-    const trimmed = contentLengthHeader.trim();
-    if (!/^[0-9]+$/.test(trimmed)) {
-      return { status: "invalid" };
-    }
-    const declared = Number(trimmed);
-    if (!Number.isSafeInteger(declared)) {
-      return { status: "invalid" };
-    }
-    if (declared === 0) {
-      return { status: "empty" };
-    }
-    if (declared > maxBytes) {
-      return { status: "too_large" };
-    }
-  }
-
-  const body = request.body;
-  if (body === null) {
-    return { status: "empty" };
-  }
-
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      if (value === undefined || value.byteLength === 0) {
-        continue;
-      }
-      totalBytes += value.byteLength;
-      if (totalBytes > maxBytes) {
-        await reader.cancel().catch(() => {});
-        return { status: "too_large" };
-      }
-      chunks.push(value);
-    }
-  } catch {
-    return { status: "invalid" };
-  }
-
-  if (totalBytes === 0) {
-    return { status: "empty" };
-  }
-
-  const combined = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { status: "ok", bytes: combined };
-}
+import type { Workspace } from "../workspace";
 
 function avatarNotFoundResponse(): Response {
   return errorResponse(404, "avatar_not_found", "Avatar not found.");
+}
+
+async function discardFailedAvatarUpload(
+  workspace: DurableObjectStub<Workspace>,
+  env: Env,
+  avatarId: string,
+  userId: string,
+  objectKey: string,
+): Promise<void> {
+  try {
+    await workspace.discardPendingAvatar({ avatarId, userId });
+  } catch {
+    try {
+      await deleteAttachmentObject(env.FILES, objectKey);
+    } catch {
+      // Cleanup stays best-effort if both the DO and R2 are unavailable; the
+      // pending_avatars row guarantees expiry cleanup through the DO alarm.
+    }
+  }
 }
 
 /** PUT /api/auth/me/avatar — uploads and activates a new Avatar for the signed-in User. */
@@ -139,14 +93,35 @@ export function handleAvatarUpload(
       );
     }
 
+    const userId = auth.identity.user.id;
     const avatarId = generateId("avt");
     const objectKey = generateId("avtobj");
-    const stored = await putAvatarBytes(env.FILES, {
+
+    // Reserve pending metadata and check per-Member throttling before writing
+    // any bytes to R2 so interrupted uploads cannot leak permanent orphans.
+    const reservation = await workspace.beginAvatarUpload({
+      userId,
+      avatarId,
+      objectKey,
+      contentType: detectedContentType,
+      byteSize: read.bytes.byteLength,
+    });
+    if (reservation.status === "unauthenticated") {
+      return unauthenticatedResponse();
+    }
+    if (reservation.status === "rate_limited") {
+      return rateLimitedResponse(
+        reservation.retryAfterSeconds,
+        "Too many Avatar uploads. Please wait and try again.",
+      );
+    }
+
+    const putResult = await putAvatarBytes(env.FILES, {
       objectKey,
       bytes: read.bytes,
     });
-    if (!stored) {
-      await deleteAttachmentObject(env.FILES, objectKey).catch(() => {});
+    if (putResult.status !== "stored") {
+      await discardFailedAvatarUpload(workspace, env, avatarId, userId, objectKey);
       return errorResponse(
         500,
         "avatar_storage_failed",
@@ -157,20 +132,26 @@ export function handleAvatarUpload(
     let result;
     try {
       result = await workspace.setUserAvatar({
-        userId: auth.identity.user.id,
+        userId,
         avatarId,
         objectKey,
         contentType: detectedContentType,
         byteSize: read.bytes.byteLength,
       });
     } catch (error) {
-      await deleteAttachmentObject(env.FILES, objectKey).catch(() => {});
+      await discardFailedAvatarUpload(workspace, env, avatarId, userId, objectKey);
       throw error;
     }
 
-    if (result.status !== "updated") {
-      await deleteAttachmentObject(env.FILES, objectKey).catch(() => {});
+    if (result.status === "unauthenticated") {
       return unauthenticatedResponse();
+    }
+    if (result.status === "expired") {
+      return errorResponse(
+        409,
+        "avatar_upload_expired",
+        "Avatar upload expired before it completed. Please try again.",
+      );
     }
 
     return jsonResponse(toAuthSessionResponse(result.identity), {
