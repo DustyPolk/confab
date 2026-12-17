@@ -1015,6 +1015,28 @@ export const MIGRATIONS: readonly Migration[] = [
       `CREATE INDEX avatar_cleanup_queued_idx ON avatar_cleanup(queued_at)`,
     ],
   },
+  {
+    version: 14,
+    name: "pending_avatars",
+    statements: [
+      // Pre-write reservation table for in-flight User Avatar uploads. Every
+      // upload records its opaque R2 object key here before any bytes are
+      // written to local R2 so a Worker crash, disconnect, or failed commit
+      // never leaks an untracked orphan object on disk. Expired reservations
+      // are swept into `avatar_cleanup` by the Workspace DO maintenance pass.
+      `CREATE TABLE pending_avatars (
+        avatar_id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        object_key TEXT NOT NULL UNIQUE,
+        content_type TEXT NOT NULL CHECK (content_type IN ('image/png', 'image/jpeg', 'image/webp')),
+        byte_size INTEGER NOT NULL CHECK (byte_size BETWEEN 1 AND 5242880),
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX pending_avatars_expires_idx ON pending_avatars(expires_at)`,
+      `CREATE INDEX pending_avatars_user_idx ON pending_avatars(user_id)`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

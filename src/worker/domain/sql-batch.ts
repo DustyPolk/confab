@@ -6,6 +6,8 @@
  * fixed parameters before or after the list while keeping page hydration to a
  * small constant number of queries.
  */
+import type { DomainSqlStorage, DomainSqlValue } from "./sql-storage";
+
 export const SQL_IN_BATCH_SIZE = 50;
 
 /**
@@ -13,8 +15,8 @@ export const SQL_IN_BATCH_SIZE = 50;
  * generated `?, ?, ...` placeholder string and current chunk to `buildQuery`,
  * and returns all matched rows concatenated in batch order.
  */
-export function queryInBatches<TRow extends Record<string, SqlStorageValue>, TValue>(
-  sql: SqlStorage,
+export function queryInBatches<TRow extends Record<string, DomainSqlValue>, TValue>(
+  sql: DomainSqlStorage,
   values: readonly TValue[],
   buildQuery: (
     placeholders: string,

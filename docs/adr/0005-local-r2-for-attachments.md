@@ -31,13 +31,15 @@ V1 originally reached the `FILES` R2 binding from two separate transport seams (
   - `src/worker/migrations.ts` (migration 8) — `attachments` and `attachment_cleanup` schema,
     constraints, and triggers.
 - **The single local-R2 containment module (`src/worker/storage/attachments.ts`):**
-  - `putAttachmentStream` — known-length streamed upload (`FixedLengthStream` + byte counting) into
-    `FILES.put`, invoked by `src/worker/routes/attachments.ts`.
-  - `getAttachmentDownload` — access-checked streamed download from `FILES.get` plus sandboxed HTTP
-    download header translation, invoked by `src/worker/routes/attachments.ts`.
-  - `deleteAttachmentObject` and `deleteQueuedAttachmentObjects` — single-object fallback delete
-    (from `src/worker/routes/attachments.ts`) and deterministic queued-cleanup retry loop (from
-    `src/worker/workspace.ts` maintenance sweeps).
+  - `putAttachmentStream` and `putAvatarBytes` — known-length streamed Attachment upload
+    (`FixedLengthStream` + byte counting) and bounded Avatar byte upload into `FILES.put`.
+  - `getAttachmentDownload` and `getAvatarDownload` — access-checked streamed download from
+    `FILES.get` plus sandboxed HTTP download header translation (`nosniff`, `default-src 'none';
+    sandbox`, `private, no-store` for Attachments and `private, max-age=31536000, immutable` for
+    Avatars).
+  - `deleteAttachmentObject` and `deleteQueuedObjectKeys` — single-object fallback delete
+    and generic deterministic queued-cleanup retry loop (from `src/worker/workspace.ts`
+    maintenance sweeps across Attachments and Avatars).
   - `probeAttachmentStorage` — non-mutating `FILES.head` of the never-created `_health/probe`
     sentinel key for the `/api/health` `files` check (from `src/worker/workspace.ts`).
 - **Containment boundary for a future store swap:** replacing local R2 means reimplementing
