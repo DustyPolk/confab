@@ -2470,6 +2470,112 @@ describe("per-User WebSocket connection quota", () => {
       await app.stop();
     }
   });
+
+  it("enforces per-User and per-IP /ws upgrade rate limits with Retry-After and rejects missing cookies at the edge", async () => {
+    const app = await startApp({
+      env: {
+        TRUST_PROXY_CLIENT_IP: "true",
+        REALTIME_UPGRADE_RATE_LIMIT_MAX: "2",
+        REALTIME_UPGRADE_RATE_LIMIT_WINDOW_SECONDS: "60",
+        REALTIME_UPGRADE_IP_RATE_LIMIT_MAX: "2",
+        REALTIME_UPGRADE_IP_RATE_LIMIT_WINDOW_SECONDS: "60",
+      },
+    });
+    const sockets: AppWebSocket[] = [];
+    try {
+      const admin = await setupAdmin(app);
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-ws-rl@example.test",
+        handle: "bob-ws-rl",
+        displayName: "Bob WS RL",
+      });
+
+      // 1. Per-User /ws upgrade throttle applies even when sockets are closed (not concurrent cap).
+      const bob1 = await connectRealtime(app, bob.client);
+      await bob1.close();
+      const bob2 = await connectRealtime(app, bob.client);
+      await bob2.close();
+
+      const bobThrottled = await rejection(
+        connectWebSocket(app.baseUrl, "/ws", { jar: bob.client.jar }),
+      );
+      expectErrorBody(bobThrottled, 429, "rate_limited");
+      const bobRetryAfter = Number(bobThrottled.headers.get("retry-after"));
+      expect(Number.isInteger(bobRetryAfter)).toBe(true);
+      expect(bobRetryAfter).toBeGreaterThan(0);
+      expect(bobRetryAfter).toBeLessThanOrEqual(60);
+
+      // Admin's per-User upgrade bucket is unaffected.
+      const adminSocket = await connectRealtime(app, admin.client);
+      sockets.push(adminSocket);
+
+      // 2. Missing-cookie /ws handshakes fail at the Worker edge without consuming the per-IP DO bucket.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const missingCookie = await rejection(
+          connectWebSocket(app.baseUrl, "/ws", {
+            headers: { "x-team-chat-client-ip": "2001:db8:abcd:1::1" },
+          }),
+        );
+        expectErrorBody(missingCookie, 401, "unauthenticated");
+      }
+
+      // 3. Invalid-cookie /ws handshakes share the IPv6 /64 per-IP throttle bucket.
+      const bad1 = await rejection(
+        connectWebSocket(app.baseUrl, "/ws", {
+          headers: {
+            cookie: "team_chat_session=sess_invalid_1",
+            "x-team-chat-client-ip": "2001:db8:abcd:1::1",
+          },
+        }),
+      );
+      expectErrorBody(bad1, 401, "unauthenticated");
+
+      const bad2 = await rejection(
+        connectWebSocket(app.baseUrl, "/ws", {
+          headers: {
+            cookie: "team_chat_session=sess_invalid_2",
+            "x-team-chat-client-ip": "2001:db8:abcd:1::ffff",
+          },
+        }),
+      );
+      expectErrorBody(bad2, 401, "unauthenticated");
+
+      const ipThrottled = await rejection(
+        connectWebSocket(app.baseUrl, "/ws", {
+          headers: {
+            cookie: "team_chat_session=sess_invalid_3",
+            "x-team-chat-client-ip": "2001:db8:abcd:1:1234::5",
+          },
+        }),
+      );
+      expectErrorBody(ipThrottled, 429, "rate_limited");
+      const ipRetryAfter = Number(ipThrottled.headers.get("retry-after"));
+      expect(Number.isInteger(ipRetryAfter)).toBe(true);
+      expect(ipRetryAfter).toBeGreaterThan(0);
+      expect(ipRetryAfter).toBeLessThanOrEqual(60);
+
+      // A different IPv6 /64 prefix retains an independent unauthenticated bucket.
+      const otherPrefix = await rejection(
+        connectWebSocket(app.baseUrl, "/ws", {
+          headers: {
+            cookie: "team_chat_session=sess_invalid_4",
+            "x-team-chat-client-ip": "2001:db8:abcd:2::1",
+          },
+        }),
+      );
+      expectErrorBody(otherPrefix, 401, "unauthenticated");
+
+      // An authenticated User from the throttled /64 still upgrades cleanly.
+      const adminFromSamePrefix = await connectWebSocket(app.baseUrl, "/ws", {
+        jar: admin.client.jar,
+        headers: { "x-team-chat-client-ip": "2001:db8:abcd:1::99" },
+      });
+      sockets.push(adminFromSamePrefix);
+    } finally {
+      await closeAll(sockets);
+      await app.stop();
+    }
+  });
 });
 
 describe("realtime user.updated broadcasts", () => {

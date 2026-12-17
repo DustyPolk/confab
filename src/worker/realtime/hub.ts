@@ -36,14 +36,18 @@ import {
   type RealtimeRevocationReason,
 } from "../../shared/realtime";
 import { readSessionToken } from "../auth/session";
-import { resolveMaxWebSocketsPerUser } from "../config";
-import { authenticateSession, checkSessionUsability } from "../domain/auth";
+import {
+  resolveClientIpKey,
+  resolveMaxWebSocketsPerUser,
+  resolveRateLimit,
+} from "../config";
+import { authenticateRealtimeUpgrade, checkSessionUsability } from "../domain/auth";
 import { buildConversationSummaryForUser } from "../domain/conversations";
 import { checkConversationAccess } from "../domain/conversation-access";
 import { findMessageById } from "../domain/messages";
 import { readConversationReadState, readThreadReadState } from "../domain/read-state";
 import type { Env } from "../env";
-import { errorResponse, unauthenticatedResponse } from "../http";
+import { errorResponse, rateLimitedResponse, unauthenticatedResponse } from "../http";
 import { hashSessionToken } from "../security/tokens";
 import { validateRealtimeUpgradeRequest } from "./upgrade";
 
@@ -311,41 +315,72 @@ function buildConversationSummaryEventJson(
   return JSON.stringify(event);
 }
 
+export interface RealtimeUpgradeOutcome {
+  readonly response: Response;
+  /** Whether session rolling or rate-limit writes mutated SQLite state. */
+  readonly stateChanged: boolean;
+}
+
 /**
  * Upgrades an authenticated `/ws` request to a hibernatable WebSocket owned by
- * the Workspace DO. Re-validates Origin, Method, session cookie, and the
- * per-User concurrent WebSocket cap (default 16); excess connections are
- * rejected with `429 rate_limited` without disrupting active sockets.
+ * the Workspace DO in a single pass. Re-validates path, HTTP shape, Origin,
+ * session cookie, per-IP unauthenticated / per-User authenticated upgrade
+ * throttling, and the per-User concurrent WebSocket cap (default 16); excess
+ * connections are rejected with `429 rate_limited` without disrupting active
+ * sockets.
  */
 export async function acceptRealtimeUpgrade(
   state: DurableObjectState,
   env: Env,
   request: Request,
-): Promise<Response> {
+): Promise<RealtimeUpgradeOutcome> {
   const { pathname } = new URL(request.url);
   if (pathname !== "/ws") {
-    return errorResponse(404, "not_found", "Not found");
+    return { response: errorResponse(404, "not_found", "Not found"), stateChanged: false };
   }
 
   const rejection = validateRealtimeUpgradeRequest(request, env);
   if (rejection !== null) {
-    return rejection;
+    return { response: rejection, stateChanged: false };
   }
 
   const sessionToken = readSessionToken(request);
   if (sessionToken === null) {
-    return unauthenticatedResponse();
+    return { response: unauthenticatedResponse(), stateChanged: false };
   }
   const tokenHash = await hashSessionToken(sessionToken);
+  const clientIp = resolveClientIpKey(request, env);
+  const userUpgradeLimit = resolveRateLimit(env, "realtimeUpgrade");
+  const ipUpgradeLimit = resolveRateLimit(env, "realtimeUpgradeIp");
   const maxSockets = resolveMaxWebSocketsPerUser(env);
   const staleRevocations: Array<{ webSocket: WebSocket; reason: RealtimeRevocationReason }> = [];
   const authOutcome = state.storage.transactionSync(() => {
     const sql = state.storage.sql;
     const now = Date.now();
-    const session = authenticateSession(sql, tokenHash, now);
-    if (session === null) {
-      return { status: "unauthenticated" as const };
+    const auth = authenticateRealtimeUpgrade(
+      sql,
+      {
+        tokenHash,
+        clientIp,
+        userMaxAttempts: userUpgradeLimit.maxAttempts,
+        userWindowSeconds: userUpgradeLimit.windowSeconds,
+        ipMaxAttempts: ipUpgradeLimit.maxAttempts,
+        ipWindowSeconds: ipUpgradeLimit.windowSeconds,
+      },
+      now,
+    );
+    if (auth.status === "unauthenticated") {
+      return { status: "unauthenticated" as const, stateChanged: auth.stateChanged };
     }
+    if (auth.status === "rate_limited") {
+      return {
+        status: "rate_limited" as const,
+        retryAfterSeconds: auth.retryAfterSeconds,
+        stateChanged: auth.stateChanged,
+      };
+    }
+
+    const { session } = auth;
     const userId = session.identity.user.id;
     const userSockets = state.getWebSockets(userSocketTag(userId));
     if (userSockets.length >= maxSockets) {
@@ -381,23 +416,35 @@ export async function acceptRealtimeUpgrade(
         activeCount += 1;
       }
       if (activeCount >= maxSockets) {
-        return { status: "rate_limited" as const };
+        return { status: "too_many_sockets" as const, stateChanged: auth.stateChanged };
       }
     }
-    return { status: "allowed" as const, session };
+    return { status: "allowed" as const, session, stateChanged: auth.stateChanged };
   });
   for (const { webSocket, reason } of staleRevocations) {
     revokeSocket(webSocket, reason);
   }
   if (authOutcome.status === "unauthenticated") {
-    return unauthenticatedResponse();
+    return { response: unauthenticatedResponse(), stateChanged: authOutcome.stateChanged };
   }
   if (authOutcome.status === "rate_limited") {
-    return errorResponse(
-      429,
-      "rate_limited",
-      "Too many concurrent realtime connections. Close another tab and try again.",
-    );
+    return {
+      response: rateLimitedResponse(
+        authOutcome.retryAfterSeconds,
+        "Too many realtime connection attempts. Try again later.",
+      ),
+      stateChanged: authOutcome.stateChanged,
+    };
+  }
+  if (authOutcome.status === "too_many_sockets") {
+    return {
+      response: errorResponse(
+        429,
+        "rate_limited",
+        "Too many concurrent realtime connections. Close another tab and try again.",
+      ),
+      stateChanged: authOutcome.stateChanged,
+    };
   }
   const { session } = authOutcome;
 
@@ -409,7 +456,10 @@ export async function acceptRealtimeUpgrade(
       sessionId: session.sessionId,
     }),
   );
-  return new Response(null, { status: 101, webSocket: pair[0] });
+  return {
+    response: new Response(null, { status: 101, webSocket: pair[0] }),
+    stateChanged: authOutcome.stateChanged,
+  };
 }
 
 /**
