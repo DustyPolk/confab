@@ -18,22 +18,22 @@ import {
   type RealtimeEvent,
 } from "../shared/realtime";
 import { fetchSession } from "./api";
+import type { RealtimeConnectionStatus, WebRealtimePort } from "./transport";
 
-export type RealtimeStatus = "connecting" | "open" | "reconnecting";
+export type RealtimeStatus = RealtimeConnectionStatus;
 
 /**
  * One authenticated realtime connection per tab. The provider owns the
  * WebSocket lifecycle; consumers read the connection status, subscribe to
- * server-pushed events, and observe `reconnectCount` to re-fetch active
- * Conversation history after a reconnect. Conversation summaries are refreshed
- * by the shell in response to events and reconnects.
+ * server-pushed events, and observe `reconnectCount` (or `onReconnect`) to
+ * reconcile active Conversation history and live User identity after a
+ * reconnect. Conversation summaries are refreshed by the shell in response to
+ * events and reconnects.
  */
-export interface RealtimeClient {
+export interface RealtimeClient extends WebRealtimePort {
   readonly status: RealtimeStatus;
   /** Increments after every successful reconnect (never for the initial connect). */
   readonly reconnectCount: number;
-  /** Subscribes to parsed server-pushed events; returns an unsubscribe function. */
-  subscribe(listener: (event: RealtimeEvent) => void): () => void;
 }
 
 const noopSubscribe = (): (() => void) => () => {};
@@ -42,6 +42,7 @@ const RealtimeContext = createContext<RealtimeClient>({
   status: "open",
   reconnectCount: 0,
   subscribe: noopSubscribe,
+  onReconnect: noopSubscribe,
 });
 
 export function useRealtime(): RealtimeClient {
@@ -93,6 +94,7 @@ export function RealtimeProvider({
   const [status, setStatus] = useState<RealtimeStatus>("connecting");
   const [reconnectCount, setReconnectCount] = useState(0);
   const listenersRef = useRef<Set<(event: RealtimeEvent) => void>>(new Set());
+  const reconnectListenersRef = useRef<Set<() => void>>(new Set());
   const callbacksRef = useRef({ onSessionRefreshed, onSignedOut });
   callbacksRef.current = { onSessionRefreshed, onSignedOut };
 
@@ -100,6 +102,13 @@ export function RealtimeProvider({
     listenersRef.current.add(listener);
     return () => {
       listenersRef.current.delete(listener);
+    };
+  }, []);
+
+  const onReconnect = useCallback((listener: () => void): (() => void) => {
+    reconnectListenersRef.current.add(listener);
+    return () => {
+      reconnectListenersRef.current.delete(listener);
     };
   }, []);
 
@@ -176,6 +185,13 @@ export function RealtimeProvider({
         }
         // Even if the auth re-check failed transiently, re-fetching state lets
         // the shell/timeline surface a 401 or recover.
+        for (const listener of [...reconnectListenersRef.current]) {
+          try {
+            listener();
+          } catch {
+            // A reconnect subscriber must never break recovery for other subscribers.
+          }
+        }
         setReconnectCount((count) => count + 1);
       } finally {
         reconnectRefreshInFlight = false;
@@ -302,8 +318,8 @@ export function RealtimeProvider({
   }, []);
 
   const client = useMemo<RealtimeClient>(
-    () => ({ status, reconnectCount, subscribe }),
-    [status, reconnectCount, subscribe],
+    () => ({ status, reconnectCount, subscribe, onReconnect }),
+    [status, reconnectCount, subscribe, onReconnect],
   );
 
   return <RealtimeContext.Provider value={client}>{children}</RealtimeContext.Provider>;

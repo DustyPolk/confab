@@ -2,6 +2,7 @@ import { Fragment, useMemo, type ReactNode } from "react";
 
 import type { MessageMention } from "../shared/api";
 import { parseMarkdown, type BlockNode, type InlineNode } from "../shared/markdown";
+import { useUserIdentity } from "./user-identity";
 
 export interface MarkdownBodyProps {
   /** Canonical Message source text. Never interpreted as HTML. */
@@ -28,13 +29,14 @@ export function MarkdownBody({
   mentions,
   currentUserId,
 }: MarkdownBodyProps): React.JSX.Element {
+  const { resolveUser } = useUserIdentity();
   const mentionByHandle = useMemo(() => {
     const map = new Map<string, MessageMention>();
     for (const mention of mentions) {
-      map.set(mention.handle.toLowerCase(), mention);
+      map.set(mention.handle.toLowerCase(), resolveUser(mention));
     }
     return map;
-  }, [mentions]);
+  }, [mentions, resolveUser]);
   const blocks = useMemo(() => parseMarkdown(body), [body]);
 
   return <>{renderBlocks(blocks, mentionByHandle, currentUserId)}</>;

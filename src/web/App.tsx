@@ -15,7 +15,8 @@ import {
 import { SetupPage } from "./SetupPage";
 import { SignInPage } from "./SignInPage";
 import { RealtimeProvider } from "./realtime";
-import type { AuthSessionResponse } from "../shared/api";
+import { UserIdentityProvider } from "./user-identity";
+import type { AuthSessionResponse, MemberDirectoryEntry } from "../shared/api";
 
 type AppState =
   | { phase: "loading" }
@@ -172,6 +173,34 @@ export function App(): React.JSX.Element {
     setState({ phase: "authenticated", session });
   }, []);
 
+  const handleCurrentUserUpdated = useCallback((updated: MemberDirectoryEntry): void => {
+    setState((current) => {
+      if (current.phase !== "authenticated" || current.session.user.id !== updated.id) {
+        return current;
+      }
+      const existing = current.session.user;
+      if (
+        existing.displayName === updated.displayName &&
+        existing.avatar.initials === updated.avatar.initials &&
+        existing.avatar.color === updated.avatar.color &&
+        existing.avatar.imageUrl === updated.avatar.imageUrl
+      ) {
+        return current;
+      }
+      return {
+        phase: "authenticated",
+        session: {
+          ...current.session,
+          user: {
+            ...existing,
+            displayName: updated.displayName,
+            avatar: updated.avatar,
+          },
+        },
+      };
+    });
+  }, []);
+
   const recheckSetup = useCallback((): void => {
     setBootAttempt((attempt) => attempt + 1);
   }, []);
@@ -262,14 +291,19 @@ export function App(): React.JSX.Element {
       onSessionRefreshed={handleSessionChange}
       onSignedOut={handleSignedOut}
     >
-      <AppShell
+      <UserIdentityProvider
         session={state.session}
-        pathname={pathname}
-        search={search}
-        onNavigate={navigate}
-        onSessionChange={handleSessionChange}
-        onSignedOut={handleSignedOut}
-      />
+        onCurrentUserUpdated={handleCurrentUserUpdated}
+      >
+        <AppShell
+          session={state.session}
+          pathname={pathname}
+          search={search}
+          onNavigate={navigate}
+          onSessionChange={handleSessionChange}
+          onSignedOut={handleSignedOut}
+        />
+      </UserIdentityProvider>
     </RealtimeProvider>
   );
 }

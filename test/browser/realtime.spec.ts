@@ -8,14 +8,18 @@ import {
   completeFirstRunSetup,
   createChannel,
   joinViaInvite,
+  sendDirectMessage,
   sendMessage,
+  sendReply,
   startApp,
   uniquePassword,
   type RunningApp,
 } from "../harness";
 import {
+  expectSignedInIdentity,
   monitorPage,
   openChannelMembers,
+  openProfileDialog,
   signInThroughUi,
   signOutThroughUi,
   waitForRealtimeConnected,
@@ -576,5 +580,213 @@ test("returns a deactivated Member to sign-in live and blocks sign-in until reac
     expect(monitor.externalRequests, "SPA must make no third-party requests").toEqual([]);
     expect(monitor.failedRequests, "no requests should fail during deactivation flow").toEqual([]);
     expect(monitor.consoleErrors, "no unexpected console errors during deactivation flow").toEqual([]);
+  });
+});
+
+test("propagates live Display name and Avatar changes across open tabs and teammates without reload", async ({
+  page,
+  browser,
+}) => {
+  await withApp(async (app) => {
+    const adminEmail = "live-identity-admin@example.test";
+    const adminPassword = uniquePassword("live-identity-admin");
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "Live Identity Workspace",
+      email: adminEmail,
+      handle: "live-id-admin",
+      displayName: "Admin Identity",
+      password: adminPassword,
+    });
+    expect(setup.response.status).toBe(201);
+
+    const bob = await joinViaInvite(app, setup.client, {
+      email: "bob-live-identity@example.test",
+      handle: "bob-live-id",
+      displayName: "Bob Original",
+    });
+    const bobUserId = bob.response.json<{ user: { id: string } }>().user.id;
+
+    // Seed a shared Channel, a root Message by Bob mentioning Admin, a Reply by Bob, and a DM.
+    const room = await createChannel(setup.client, { slug: "team-live", visibility: "public" });
+    expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+    const rootMsg = await sendMessage(bob.client, room.channel.id, {
+      body: "Hey @live-id-admin check this thread!",
+    });
+    await sendReply(bob.client, room.channel.id, rootMsg.message.id, {
+      body: "Follow-up reply from Bob",
+    });
+    const dmSeed = await sendDirectMessage(setup.client, bobUserId, {
+      body: "Quick DM hello",
+    });
+
+    const adminMonitor = monitorPage(page, app, [401]);
+    const bobContext = await browser.newContext();
+    const bobTab1 = await bobContext.newPage();
+    const bobTab2 = await bobContext.newPage();
+    const bobMonitor1 = monitorPage(bobTab1, app, [401]);
+    const bobMonitor2 = monitorPage(bobTab2, app, [401]);
+
+    try {
+      await signInThroughUi(page, app, adminEmail, adminPassword);
+      await signInThroughUi(bobTab1, app, bob.email, bob.password);
+      await bobTab2.goto(`${app.baseUrl}/channels/team-live`);
+
+      await channelsNav(page).getByRole("link", { name: "#team-live" }).click();
+      await channelsNav(bobTab1).getByRole("link", { name: "#team-live" }).click();
+      await waitForRealtimeConnected(page);
+      await waitForRealtimeConnected(bobTab1);
+      await waitForRealtimeConnected(bobTab2);
+
+      // Admin opens the Channel Members panel before Bob edits anything so we prove in-place updates.
+      const membersPanel = await openChannelMembers(page);
+      await expect(
+        membersPanel.getByRole("button", { name: "Remove Bob Original from #team-live" }),
+      ).toBeVisible();
+      await expect(
+        messageItems(page, "team-live").first().getByTestId("thread-last-reply"),
+      ).toContainText("Last reply by Bob Original (@bob-live-id)");
+
+      // Bob updates his Display name and uploads an Avatar in Tab 1.
+      const dialog = await openProfileDialog(bobTab1);
+      await dialog.getByLabel("Display name").fill("Robert Zephyr");
+      await dialog.getByRole("button", { name: "Save display name" }).click();
+      await expect(dialog.getByText("Display name updated.")).toBeVisible();
+
+      const pngBase64 = await bobTab1.evaluate(() => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 48;
+        canvas.height = 48;
+        const ctx = canvas.getContext("2d")!;
+        ctx.fillStyle = "#1d9bd1";
+        ctx.fillRect(0, 0, 48, 48);
+        return canvas.toDataURL("image/png").split(",")[1]!;
+      });
+      await dialog.getByTestId("avatar-file-input").setInputFiles({
+        name: "bob.png",
+        mimeType: "image/png",
+        buffer: Buffer.from(pngBase64, "base64"),
+      });
+      await dialog.getByRole("button", { name: "Save avatar" }).click();
+      await expect(dialog.getByText("Avatar updated.")).toBeVisible();
+
+      // 1. Bob's second open tab updates live without reload (rail, Message, Thread last-reply).
+      await expectSignedInIdentity(bobTab2, "Robert Zephyr", "bob-live-id");
+      await expect(bobTab2.getByTestId("avatar-initials")).toHaveAttribute("data-has-image", "true");
+      const bobTab2Row = messageItems(bobTab2, "team-live").first();
+      await expect(bobTab2Row.locator(".message-author")).toHaveText("Robert Zephyr");
+      await expect(bobTab2Row.getByTestId("message-author-avatar")).toHaveAttribute(
+        "data-has-image",
+        "true",
+      );
+      await expect(bobTab2Row.getByTestId("thread-last-reply")).toContainText(
+        "Last reply by Robert Zephyr (@bob-live-id)",
+      );
+
+      // 2. Admin's open #team-live view updates live without reload across every surface.
+      const adminRow = messageItems(page, "team-live").first();
+      await expect(adminRow.locator(".message-author")).toHaveText("Robert Zephyr");
+      await expect(adminRow.getByTestId("message-author-avatar")).toHaveAttribute(
+        "data-has-image",
+        "true",
+      );
+      await expect(adminRow.getByTestId("thread-last-reply")).toContainText(
+        "Last reply by Robert Zephyr (@bob-live-id)",
+      );
+      await expect(
+        membersPanel.getByRole("button", { name: "Remove Robert Zephyr from #team-live" }),
+      ).toBeVisible();
+      await expect(
+        membersPanel.locator(".channel-member-row", { hasText: "@bob-live-id" }).locator(".avatar"),
+      ).toHaveAttribute("data-has-image", "true");
+      await expect(
+        page.getByTestId("channel-members-toggle").locator('.avatar[data-has-image="true"]'),
+      ).toHaveCount(1);
+
+      // DM sidebar entry updates live.
+      const adminDmLink = directMessagesNav(page).getByRole("link", { name: /Robert Zephyr/ });
+      await expect(adminDmLink).toBeVisible();
+      await expect(adminDmLink.locator(".avatar")).toHaveAttribute("data-has-image", "true");
+
+      // @mention autocomplete finds Bob by his NEW Display name immediately with his new Avatar.
+      const composer = page.getByLabel("Message text");
+      await composer.click();
+      await composer.fill("@Zephyr");
+      const mentionList = page.getByRole("listbox", { name: "Mention suggestions" });
+      await expect(mentionList.getByRole("option", { name: /Robert Zephyr/ })).toBeVisible();
+      await expect(
+        mentionList.getByRole("option", { name: /Robert Zephyr/ }).locator(".avatar"),
+      ).toHaveAttribute("data-has-image", "true");
+      await composer.fill("");
+
+      // Open Thread panel and verify Reply placeholder updates live on another rename!
+      await adminRow.getByTestId("thread-reply-count").click();
+      const threadPanel = page.getByTestId("thread-panel");
+      await expect(threadPanel.getByPlaceholder("Reply to Robert Zephyr")).toBeVisible();
+
+      // Quick Switcher searches by the updated Display name and renders the updated Avatar.
+      await page.getByTestId("quick-switcher-trigger").click();
+      const quickSwitcher = page.getByTestId("quick-switcher");
+      await quickSwitcher.getByRole("combobox").fill("Zephyr");
+      await expect(quickSwitcher.getByRole("option", { name: /Robert Zephyr/ })).toBeVisible();
+      await expect(
+        quickSwitcher.getByRole("option", { name: /Robert Zephyr/ }).locator(".avatar"),
+      ).toHaveAttribute("data-has-image", "true");
+      await quickSwitcher.getByRole("combobox").press("Escape");
+
+      // Navigate Admin to DM header and verify live identity.
+      await adminDmLink.click();
+      await expect(page).toHaveURL(`${app.baseUrl}/dm/${dmSeed.conversation.id}`);
+      await expect(page.getByRole("main").getByRole("heading", { level: 2, name: "Robert Zephyr" })).toBeVisible();
+      await expect(page.getByTestId("dm-counterpart-avatar")).toHaveAttribute("data-has-image", "true");
+
+      // Navigate Admin to Mentions page, then rename Bob AGAIN and remove his Avatar in Tab 1 ->
+      // verify Mentions feed updates live IN PLACE without reload!
+      await page.getByRole("navigation", { name: "Mentions" }).getByRole("link", { name: "Mentions" }).click();
+      const mentionCard = page.getByTestId("mention-item").first();
+      await expect(mentionCard.locator(".mention-author")).toHaveText("Robert Zephyr");
+      await expect(mentionCard.locator(".mention-avatar")).toHaveAttribute("data-has-image", "true");
+
+      await dialog.getByLabel("Display name").fill("Bobby Nova");
+      await dialog.getByRole("button", { name: "Save display name" }).click();
+      await expect(dialog.getByText("Display name updated.")).toBeVisible();
+      await dialog.getByTestId("remove-avatar-button").click();
+      await expect(dialog.getByText("Avatar removed.")).toBeVisible();
+
+      // Mentions feed updates author Display name and reverts Avatar live in place.
+      await expect(mentionCard.locator(".mention-author")).toHaveText("Bobby Nova");
+      await expect(mentionCard.locator(".mention-avatar")).toHaveAttribute("data-has-image", "false");
+      await expect(mentionCard.locator(".mention-avatar")).toHaveText("BN");
+
+      // Bob's Tab 2 also reverts Avatar to initials and updates Display name live.
+      await expectSignedInIdentity(bobTab2, "Bobby Nova", "bob-live-id");
+      await expect(bobTab2.getByTestId("avatar-initials")).toHaveAttribute("data-has-image", "false");
+      await expect(bobTab2.getByTestId("avatar-initials")).toHaveText("BN");
+
+      // Navigate Admin to Admin Members page, then rename Bob once more ->
+      // verify Admin Members card & Promote/Deactivate accessible button labels update live IN PLACE!
+      await page.getByRole("navigation", { name: "Administration" }).getByRole("link", { name: "Members" }).click();
+      await expect(page.getByRole("button", { name: "Promote Bobby Nova to Admin" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Deactivate Bobby Nova" })).toBeVisible();
+
+      await dialog.getByLabel("Display name").fill("Bob Final");
+      await dialog.getByRole("button", { name: "Save display name" }).click();
+      await expect(dialog.getByText("Display name updated.")).toBeVisible();
+
+      await expect(page.getByRole("button", { name: "Promote Bob Final to Admin" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Deactivate Bob Final" })).toBeVisible();
+      await expect(page.locator(".member-card", { hasText: "@bob-live-id" }).locator(".member-card-name")).toHaveText("Bob Final");
+
+      expect(adminMonitor.externalRequests, "SPA must make no third-party requests").toEqual([]);
+      expect(adminMonitor.failedRequests, "no requests should fail during live identity flow").toEqual([]);
+      expect(adminMonitor.consoleErrors, "no unexpected console errors during live identity flow").toEqual([]);
+      expect(bobMonitor1.externalRequests, "SPA must make no third-party requests").toEqual([]);
+      expect(bobMonitor1.failedRequests, "no requests should fail during live identity flow").toEqual([]);
+      expect(bobMonitor1.consoleErrors, "no unexpected console errors during live identity flow").toEqual([]);
+      expect(bobMonitor2.externalRequests, "SPA must make no third-party requests").toEqual([]);
+      expect(bobMonitor2.failedRequests, "no requests should fail during live identity flow").toEqual([]);
+      expect(bobMonitor2.consoleErrors, "no unexpected console errors during live identity flow").toEqual([]);
+    } finally {
+      await bobContext.close();
+    }
   });
 });

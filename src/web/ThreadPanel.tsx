@@ -16,6 +16,7 @@ import {
   MessageStreamOlderPagination,
   useMessageStream,
 } from "./MessageStream";
+import { useUserIdentity } from "./user-identity";
 
 export interface ThreadPanelProps {
   conversationId: string;
@@ -49,6 +50,7 @@ export function ThreadPanel({
   onThreadReadState,
 }: ThreadPanelProps): React.JSX.Element {
   const userId = session.user.id;
+  const { resolveUser } = useUserIdentity();
   const stream = useMessageStream({
     scope: {
       kind: "thread",
@@ -120,7 +122,6 @@ export function ThreadPanel({
               <MessageItem
                 entry={rootEntry}
                 currentUserId={userId}
-                currentUser={session.user}
                 canModeratePublicChannel={canModeratePublicChannel}
                 onEditMessage={stream.editMessage}
                 onDeleteMessage={stream.deleteMessage}
@@ -155,7 +156,6 @@ export function ThreadPanel({
                     }
                     entry={entry}
                     currentUserId={userId}
-                    currentUser={session.user}
                     compact={compact}
                     canModeratePublicChannel={canModeratePublicChannel}
                     onRetry={stream.retry}
@@ -191,7 +191,7 @@ export function ThreadPanel({
           hintId="thread-reply-hint"
           ariaLabel="Reply text"
           placeholder={
-            root !== null ? `Reply to ${root.author.displayName}` : "Reply in thread"
+            root !== null ? `Reply to ${resolveUser(root.author).displayName}` : "Reply in thread"
           }
           submitLabel="Send reply"
         />

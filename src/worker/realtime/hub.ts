@@ -14,6 +14,7 @@
  */
 import type {
   ConversationReadState,
+  MemberDirectoryEntry,
   Message,
   ThreadReadState,
   ThreadSummary,
@@ -31,6 +32,7 @@ import {
   buildReadStateUpdatedEvent,
   buildSessionRevokedEvent,
   buildThreadReadStateUpdatedEvent,
+  buildUserUpdatedEvent,
   type RealtimeRevocationReason,
 } from "../../shared/realtime";
 import { readSessionToken } from "../auth/session";
@@ -698,4 +700,19 @@ export function publishReadStateUpdated(
   deliverToSockets(state, (_ctx, candidateUserId) =>
     candidateUserId === userId ? [payload] : [],
   );
+}
+
+/**
+ * Publishes one email-free `user.updated` event to every active Workspace
+ * WebSocket connection (including all tabs of the acting User and all active
+ * teammates). `deliverToSockets` re-validates each socket's active session and
+ * Membership inside one snapshot transaction so deactivated Users and revoked
+ * sessions never receive the event.
+ */
+export function publishUserUpdated(
+  state: DurableObjectState,
+  user: MemberDirectoryEntry,
+): void {
+  const payload = JSON.stringify(buildUserUpdatedEvent(user));
+  deliverToSockets(state, () => [payload]);
 }
