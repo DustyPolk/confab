@@ -15,6 +15,8 @@ interface ChannelTimelineProps {
   onAccessLost: () => Promise<void>;
   /** Reports updated Conversation read state so the sidebar badge clears. */
   onConversationReadState?: (state: ConversationReadState) => void;
+  /** Thread root from a `?thread=` deep link; opens the Thread panel on load. */
+  initialThreadRootId?: string | null;
 }
 
 /**
@@ -31,6 +33,7 @@ export function ChannelTimeline({
   onRefreshConversations,
   onAccessLost,
   onConversationReadState,
+  initialThreadRootId = null,
 }: ChannelTimelineProps): React.JSX.Element {
   // Admins may delete any Message in a public Channel (public-Channel
   // moderation); private Channels and DMs are author-only.
@@ -49,6 +52,7 @@ export function ChannelTimeline({
       onAccessLost={onAccessLost}
       mentionScope={{ kind: "channel", channelId: channel.id }}
       onConversationReadState={onConversationReadState}
+      initialThreadRootId={initialThreadRootId}
     />
   );
 }

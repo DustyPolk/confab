@@ -26,6 +26,7 @@ import {
   buildMessageDeletedEvent,
   buildMessageUpdatedEvent,
   buildReactionUpdatedEvent,
+  buildReadStateUpdatedEvent,
   buildSessionRevokedEvent,
   buildThreadReadStateUpdatedEvent,
   type RealtimeRevocationReason,
@@ -430,18 +431,17 @@ export function fanoutConversationUpdated(
   sendDeliveries(plan);
 }
 
-/** Builds the JSON frame for one Member's read-state update. */
+/**
+ * Builds the JSON frame for one Member's read-state update. Both states may be
+ * present in one frame (for example a Thread read that also clears Reply Mention
+ * unread from the Conversation's derived mention count).
+ */
 function readStateEventJson(
   conversationReadState: ConversationReadState | null,
   threadReadState: ThreadReadState | null,
 ): string | null {
-  if (conversationReadState !== null) {
-    return JSON.stringify(buildConversationReadStateUpdatedEvent(conversationReadState));
-  }
-  if (threadReadState !== null) {
-    return JSON.stringify(buildThreadReadStateUpdatedEvent(threadReadState));
-  }
-  return null;
+  const event = buildReadStateUpdatedEvent(conversationReadState, threadReadState);
+  return event === null ? null : JSON.stringify(event);
 }
 
 /**
@@ -487,21 +487,34 @@ export function fanoutReadStateToUser(
   sendDeliveries(plan);
 }
 
+export interface FanoutConversationReadStateOptions {
+  /** User IDs skipped entirely (for example the author whose state is unchanged). */
+  excludeUserIds?: readonly string[];
+  /**
+   * When set, deliver only to these User IDs (targeted Mention-count updates
+   * for affected Members) instead of every authorized Member with a socket.
+   */
+  onlyUserIds?: readonly string[];
+}
+
 /**
  * Derives and delivers each affected Member's Conversation read state after a
- * root Message is created or Tombstoned. Every currently authorized Member
- * with a connected socket receives their own `read-state.updated` payload
- * (read position, latest sequence, unread/mention counts) on all their tabs;
- * `excludeUserIds` skips the Message author, whose own unread state cannot
- * change. Non-members, removed Members, and other Users' sockets receive
- * nothing. Best-effort after commit.
+ * root Message is created or Tombstoned, or to only the Members whose Mention
+ * counts changed after an edit or Reply deletion. Every targeted currently
+ * authorized Member with a connected socket receives their own
+ * `read-state.updated` payload (read position, latest sequence, unread/mention
+ * counts) on all their tabs; `excludeUserIds` skips the Message author, whose
+ * own unread state is normally unchanged, and `onlyUserIds` restricts delivery
+ * to a targeted set. Non-members, removed Members, and other Users' sockets
+ * receive nothing. Best-effort after commit.
  */
 export function fanoutConversationReadState(
   state: DurableObjectState,
   conversationId: string,
-  options: { excludeUserIds?: readonly string[] } = {},
+  options: FanoutConversationReadStateOptions = {},
 ): void {
   const excluded = new Set(options.excludeUserIds ?? []);
+  const only = options.onlyUserIds === undefined ? null : new Set(options.onlyUserIds);
   const plan = state.storage.transactionSync((): DeliveryPlan => {
     const sql = state.storage.sql;
     const now = Date.now();
@@ -520,6 +533,9 @@ export function fanoutConversationReadState(
       if (excluded.has(identity.userId)) {
         continue;
       }
+      if (only !== null && !only.has(identity.userId)) {
+        continue;
+      }
       if (checkConversationAccess(sql, conversationId, identity.userId).status !== "allowed") {
         continue;
       }
@@ -536,22 +552,46 @@ export function fanoutConversationReadState(
   sendDeliveries(plan);
 }
 
+export interface FanoutThreadReadStateOptions {
+  /** User IDs skipped entirely (for example the Reply author). */
+  excludeUserIds?: readonly string[];
+  /**
+   * When set, deliver only to these User IDs and include their state even when
+   * they are not participants (used when an edit adds or removes a Mention so
+   * a released participant can clear their Thread indicator live).
+   */
+  onlyUserIds?: readonly string[];
+  /**
+   * Additional User IDs to include beyond current participants; unlike
+   * `onlyUserIds`, participants still receive their state. Used when a
+   * Tombstone removes Mentions from some Members while other participants keep
+   * their normal Thread update.
+   */
+  extraUserIds?: readonly string[];
+}
+
 /**
  * Derives and delivers each affected Thread participant's read state after a
- * Reply is created or Tombstoned. Every currently authorized participant with
- * a connected socket receives their own `read-state.updated` payload (read
- * position, Thread sequence frontier, unread Reply/mention counts) on all
- * their tabs; `excludeUserIds` skips the Reply author, whose own unread state
- * cannot change. Non-participants, non-members, and other Users' sockets
- * receive nothing. Best-effort after commit.
+ * Reply is created or Tombstoned, or to targeted Members when Mentions change
+ * on an edit. Every currently authorized included Member with a connected
+ * socket receives their own `read-state.updated` payload (read position, Thread
+ * sequence frontier, unread Reply/mention counts) on all their tabs.
+ * `excludeUserIds` skips the Reply author (unless they are an affected Mention
+ * user); `onlyUserIds` restricts delivery to a targeted set (including
+ * non-participants so released participants clear their indicator), and
+ * `extraUserIds` adds non-participant Mention targets while participants keep
+ * receiving normal updates. Non-members and other Users' sockets receive
+ * nothing. Best-effort after commit.
  */
 export function fanoutThreadReadState(
   state: DurableObjectState,
   conversationId: string,
   rootMessageId: string,
-  options: { excludeUserIds?: readonly string[] } = {},
+  options: FanoutThreadReadStateOptions = {},
 ): void {
   const excluded = new Set(options.excludeUserIds ?? []);
+  const only = options.onlyUserIds === undefined ? null : new Set(options.onlyUserIds);
+  const extra = new Set(options.extraUserIds ?? []);
   const plan = state.storage.transactionSync((): DeliveryPlan => {
     const sql = state.storage.sql;
     const now = Date.now();
@@ -570,15 +610,18 @@ export function fanoutThreadReadState(
       if (excluded.has(identity.userId)) {
         continue;
       }
+      if (only !== null && !only.has(identity.userId)) {
+        continue;
+      }
       if (checkConversationAccess(sql, conversationId, identity.userId).status !== "allowed") {
         continue;
       }
       let payload = payloadByUser.get(identity.userId);
       if (payload === undefined) {
         const threadState = readThreadReadState(sql, conversationId, rootMessageId, identity.userId);
-        payload = threadState.participant
-          ? JSON.stringify(buildThreadReadStateUpdatedEvent(threadState))
-          : null;
+        const included =
+          threadState.participant || only !== null || extra.has(identity.userId);
+        payload = included ? JSON.stringify(buildThreadReadStateUpdatedEvent(threadState)) : null;
         payloadByUser.set(identity.userId, payload);
       }
       if (payload === null) {

@@ -74,10 +74,9 @@ export interface DirectMessageSummary {
 /**
  * Sidebar entry for one Conversation the acting Member can access. Channel
  * entries carry their Channel summary and `dm: null`; DM entries carry
- * `channel: null` and their counterpart's email-free display data. The
- * last-activity, unread, and mention fields are part of the stable summary
- * shape; `unreadCount` is derived from read positions and Message state, while
- * `unreadMentionCount` stays 0 until structured Mentions arrive in ticket 17.
+ * `channel: null` and their counterpart's email-free display data.
+ * `lastActivityAt` and the derived unread counts are computed on every read
+ * (never stored counters).
  */
 export interface ConversationSummary {
   /** Conversation ID; equal to the Channel ID for Channel conversations. */
@@ -95,7 +94,12 @@ export interface ConversationSummary {
    * that are not Tombstones. Replies never contribute.
    */
   unreadCount: number;
-  /** Unread direct-mention count for the acting Member (ticket 17; 0 until then). */
+  /**
+   * Derived unread direct-Mention count for the acting Member in this
+   * Conversation: root Mentions after the Conversation read position plus Reply
+   * Mentions after their Thread participant read position, excluding
+   * Tombstones. Replies and Mentions never inflate `unreadCount`.
+   */
   unreadMentionCount: number;
 }
 
@@ -112,7 +116,10 @@ export interface ConversationListResponse {
  * the Conversation's sequence counter (including Replies). `unreadCount`
  * counts root Messages after `readSequence` excluding the Member's own
  * Messages and Tombstones; Replies never contribute. `unreadMentionCount` is
- * reserved for structured Mentions (ticket 17) and is `0` for now.
+ * the Member's derived unread direct-Mention count: root Mentions after
+ * `readSequence` plus Reply Mentions after their Thread participant read
+ * position, excluding Tombstones. Reading the Conversation clears only root
+ * Mentions; reading a Thread clears only Reply Mentions.
  */
 export interface ConversationReadState {
   conversationId: string;
@@ -132,7 +139,10 @@ export interface ConversationReadState {
  * did not author and that are not Tombstones. Non-participants can read the
  * Thread but have `readSequence: null`, `unreadReplyCount: 0`, and no Thread
  * unread indicator; marking a non-participant's Thread read is a no-op.
- * `unreadMentionCount` is reserved for ticket 17 and is `0` for now.
+ * `unreadMentionCount` counts unread Reply Mentions in this Thread for the
+ * participant (Reply Mentions after the participant's Thread read position);
+ * root Mentions belong to the Conversation and never count here.
+ * Non-participants always have `unreadMentionCount: 0`.
  */
 export interface ThreadReadState {
   conversationId: string;
@@ -379,6 +389,66 @@ export interface ThreadResponse {
   replyCount: number;
   latestSequence: number;
   threadState: ThreadReadState;
+}
+
+/**
+ * Conversation context attached to one Mentions-view item. Channel entries
+ * carry the joined Channel's summary (`joined` is always true) and `dm: null`;
+ * DM entries carry `channel: null` and the acting Member's email-free
+ * counterpart. Inaccessible Conversations never appear as Mention items.
+ */
+export interface MentionConversationContext {
+  id: string;
+  kind: ConversationKind;
+  channel: ChannelSummary | null;
+  dm: DirectMessageSummary | null;
+}
+
+/**
+ * Thread context for a Reply Mention: the root Message's ID, email-free author,
+ * a single-line plain-text excerpt of the root body (empty for a Tombstoned or
+ * Attachment-only root), and whether the root is a Tombstone. Root Mentions
+ * carry `thread: null`.
+ */
+export interface MentionThreadContext {
+  rootMessageId: string;
+  rootAuthor: MessageAuthor;
+  rootExcerpt: string;
+  rootDeleted: boolean;
+}
+
+/**
+ * One direct Mention of the acting Member in GET /api/mentions. `message` is
+ * the canonical viewer-specific Message DTO (with its `mentions`, attachments,
+ * reactions, Thread metadata, and Tombstone state as applicable). Tombstoned
+ * Messages and deleted Mentions never appear. `mentionedAt` is when the Mention
+ * row was written (the Message send or the edit that added the Mention), and
+ * items are ordered newest-first by `(mentionedAt, messageId)`.
+ *
+ * `unread` is derived from read positions: a root Mention is unread while its
+ * Message is after the member's Conversation read position; a Reply Mention is
+ * unread while its Message is after the member's Thread read position for that
+ * root. Reading the Conversation clears only root Mentions, and reading the
+ * Thread clears only Reply Mentions.
+ */
+export interface MentionItem {
+  messageId: string;
+  mentionedAt: string;
+  unread: boolean;
+  conversation: MentionConversationContext;
+  thread: MentionThreadContext | null;
+  message: Message;
+}
+
+/**
+ * Response of GET /api/mentions: the acting Member's direct Mentions
+ * newest-first, one page at a time. `nextCursor` is an opaque cursor passed
+ * back as `?before=` for the next older page (null when the oldest Mention has
+ * been reached). Pages default to 50 items and cap at 100.
+ */
+export interface MentionListResponse {
+  mentions: MentionItem[];
+  nextCursor: string | null;
 }
 
 /**

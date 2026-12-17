@@ -23,6 +23,7 @@ import {
   buildMessageUpdatedEvent,
   buildReactionUpdatedEvent,
   buildRealtimeUrl,
+  buildReadStateUpdatedEvent,
   buildSessionRevokedEvent,
   buildThreadReadStateUpdatedEvent,
   computeReconnectDelay,
@@ -928,6 +929,32 @@ describe("read-state.updated events", () => {
       },
     };
     expect(parseRealtimeEvent(JSON.parse(JSON.stringify(event)))).toEqual(event);
+  });
+
+  it("builds combined Conversation and Thread read-state events and refuses mismatched Conversations", () => {
+    expect(buildReadStateUpdatedEvent(null, null)).toBeNull();
+    expect(buildReadStateUpdatedEvent(conversationReadState, null)).toEqual(
+      buildConversationReadStateUpdatedEvent(conversationReadState),
+    );
+    expect(buildReadStateUpdatedEvent(null, threadReadState)).toEqual(
+      buildThreadReadStateUpdatedEvent(threadReadState),
+    );
+    const combined = buildReadStateUpdatedEvent(conversationReadState, threadReadState);
+    expect(combined).toEqual({
+      type: "read-state.updated",
+      payload: {
+        conversationId: "cnv_room",
+        conversationReadState,
+        threadReadState,
+      },
+    });
+    expect(parseRealtimeEvent(JSON.parse(JSON.stringify(combined)))).toEqual(combined);
+    expect(() =>
+      buildReadStateUpdatedEvent(conversationReadState, {
+        ...threadReadState,
+        conversationId: "cnv_other",
+      }),
+    ).toThrow(RangeError);
   });
 
   it("rejects malformed read-state.updated payloads", () => {

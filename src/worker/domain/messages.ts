@@ -61,6 +61,7 @@ import {
   readMentionsByMessage,
   readMentionsForMessage,
 } from "./mentions";
+import { registerMentionThreadParticipants } from "./mention-participation";
 import {
   reconcileMessageRelations,
   removeMessageRelations,
@@ -611,7 +612,7 @@ export function sendMessage(
     attachmentIds: input.attachmentIds,
     nowMs,
   });
-  insertMentionsForBody(sql, {
+  const resolvedMentions = insertMentionsForBody(sql, {
     messageId: input.messageId,
     conversationId: input.conversationId,
     body: input.body,
@@ -625,6 +626,16 @@ export function sendMessage(
     userId: input.actingUserId,
     source: "root_author",
     readSequence: sequence,
+    nowMs,
+  });
+  // Members mentioned in the root become Thread participants immediately
+  // before the root (position root - 1); the root author registered above keeps
+  // the root sequence even when they mention themselves.
+  registerMentionThreadParticipants(sql, {
+    rootMessageId: input.messageId,
+    conversationId: input.conversationId,
+    mentioningSequence: sequence,
+    userIds: resolvedMentions.map((mention) => mention.userId),
     nowMs,
   });
 
@@ -667,6 +678,7 @@ export type MessageAccessRow = {
   id: string;
   conversation_id: string;
   author_id: string;
+  sequence: number;
   root_message_id: string | null;
   deleted_at: string | null;
 };
@@ -677,7 +689,7 @@ export function findMessageAccessRow(
 ): MessageAccessRow | null {
   const row = sql
     .exec<MessageAccessRow>(
-      `SELECT id, conversation_id, author_id, root_message_id, deleted_at
+      `SELECT id, conversation_id, author_id, sequence, root_message_id, deleted_at
          FROM messages
         WHERE id = ?`,
       messageId,
@@ -689,12 +701,14 @@ export function findMessageAccessRow(
 function relationContext(row: {
   id: string;
   conversation_id: string;
+  sequence: number;
   root_message_id: string | null;
 }, at: string): MessageRelationContext {
   return {
     messageId: row.id,
     conversationId: row.conversation_id,
     rootMessageId: row.root_message_id,
+    sequence: Number(row.sequence),
     at,
   };
 }
@@ -723,6 +737,14 @@ export type EditMessageResult =
       message: Message;
       /** Root's current Thread summary for an edited Reply; null for an edited root. */
       rootThread: ThreadSummary | null;
+      /**
+       * Mentioned Users added and removed by this edit, for targeted live
+       * Mention-count and Thread participation updates.
+       */
+      mentionChanges: {
+        addedUserIds: string[];
+        removedUserIds: string[];
+      };
     }
   | { status: "body_required" }
   | { status: "forbidden" }
@@ -779,12 +801,17 @@ export function editMessage(
     editedAt,
     input.messageId,
   );
-  reconcileMessageRelations(sql, relationContext(row, editedAt), normalizedBody);
+  const mentionChanges = reconcileMessageRelations(
+    sql,
+    relationContext(row, editedAt),
+    normalizedBody,
+  );
 
   const message = requireMessageById(sql, input.messageId, input.actingUserId);
   return {
     status: "edited",
     message,
+    mentionChanges,
     rootThread:
       row.root_message_id === null
         ? null
@@ -803,6 +830,11 @@ export type DeleteMessageResult =
       message: Message;
       /** Root's updated Thread summary when a Reply was deleted; null for a deleted root. */
       rootThread: ThreadSummary | null;
+      /**
+       * Mentioned Users whose Mentions were removed with the Message, for
+       * targeted live Mention-count and Thread participation updates.
+       */
+      removedMentionUserIds: string[];
     }
   | { status: "forbidden" }
   | { status: "not_found" }
@@ -868,7 +900,7 @@ export function deleteMessage(
     deletedAt,
     input.messageId,
   );
-  removeMessageRelations(sql, relationContext(row, deletedAt));
+  const removedMentionUserIds = removeMessageRelations(sql, relationContext(row, deletedAt));
 
   let rootThread: ThreadSummary | null = null;
   if (row.root_message_id !== null) {
@@ -883,5 +915,6 @@ export function deleteMessage(
     status: "deleted",
     message: requireMessageById(sql, input.messageId, input.actingUserId),
     rootThread,
+    removedMentionUserIds,
   };
 }

@@ -299,6 +299,47 @@ export interface ConversationReadBody {
   readState: ConversationReadStateBody;
 }
 
+/** Channel context carried by one Mentions-view item (email-free). */
+export interface MentionChannelContextBody {
+  id: string;
+  slug: string;
+  visibility: "public" | "private";
+  isGeneral: boolean;
+  joined: boolean;
+}
+
+/** Conversation context carried by one Mentions-view item. */
+export interface MentionConversationContextBody {
+  id: string;
+  kind: "channel" | "dm";
+  channel: MentionChannelContextBody | null;
+  dm: DirectMessageSummaryBody | null;
+}
+
+/** Thread root context carried by Reply Mentions; null for root Mentions. */
+export interface MentionThreadContextBody {
+  rootMessageId: string;
+  rootAuthor: MessageAuthorBody;
+  rootExcerpt: string;
+  rootDeleted: boolean;
+}
+
+/** One direct Mention as returned by GET /api/mentions. */
+export interface MentionItemBody {
+  messageId: string;
+  mentionedAt: string;
+  unread: boolean;
+  conversation: MentionConversationContextBody;
+  thread: MentionThreadContextBody | null;
+  message: MessageBody;
+}
+
+/** Response of GET /api/mentions. */
+export interface MentionListBody {
+  mentions: MentionItemBody[];
+  nextCursor: string | null;
+}
+
 /** Response of POST /api/conversations/:conversationId/threads/:rootMessageId/read. */
 export interface ThreadReadBody {
   threadState: ThreadReadStateBody;

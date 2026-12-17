@@ -11,6 +11,7 @@ import {
   CHANNEL_DIRECTORY_PATH,
   HOME_PATH,
   INVITE_PATH,
+  MENTIONS_PATH,
   RESET_PATH,
   SETUP_PATH,
   SIGN_IN_PATH,
@@ -75,7 +76,7 @@ function ErrorScreen({ message, onRetry }: { message: string; onRetry: () => voi
  * comes first on an unconfigured deployment.
  */
 export function App(): React.JSX.Element {
-  const { pathname, navigate } = useAppRouter();
+  const { pathname, search, navigate } = useAppRouter();
   const [state, setState] = useState<AppState>({ phase: "loading" });
   const [bootAttempt, setBootAttempt] = useState(0);
   const [signInNotice, setSignInNotice] = useState<string | null>(null);
@@ -166,6 +167,7 @@ export function App(): React.JSX.Element {
   const isChannelRoute =
     pathname === CHANNEL_DIRECTORY_PATH || parseChannelPath(pathname) !== null;
   const isDirectMessageRoute = parseDirectMessagePath(pathname) !== null;
+  const isMentionsRoute = pathname === MENTIONS_PATH;
 
   useEffect(() => {
     if (state.phase === "setup") {
@@ -185,6 +187,7 @@ export function App(): React.JSX.Element {
         pathname !== RESET_PATH &&
         !isChannelRoute &&
         !isDirectMessageRoute &&
+        !isMentionsRoute &&
         !canViewAdminInvites &&
         !canViewAdminMembers &&
         !canViewAdminWorkspace
@@ -199,6 +202,7 @@ export function App(): React.JSX.Element {
     canManageWorkspace,
     isChannelRoute,
     isDirectMessageRoute,
+    isMentionsRoute,
     pathname,
     navigate,
   ]);
@@ -235,6 +239,7 @@ export function App(): React.JSX.Element {
     pathname !== HOME_PATH &&
     !isChannelRoute &&
     !isDirectMessageRoute &&
+    !isMentionsRoute &&
     !canViewAdminRoute
   ) {
     return <LoadingScreen />;
@@ -250,6 +255,7 @@ export function App(): React.JSX.Element {
       <AppShell
         session={state.session}
         pathname={pathname}
+        search={search}
         onNavigate={navigate}
         onSessionChange={handleSessionChange}
         onSignedOut={handleSignedOut}

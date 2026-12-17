@@ -159,8 +159,12 @@ export interface ConversationUpdatedPayload {
  * least one of the two states is non-null. The payload carries the read
  * positions (`readSequence`) and derived counts (`unreadCount`,
  * `unreadMentionCount`, `unreadReplyCount`) sufficient for sidebars and
- * Thread-root indicators to reconcile without another HTTP fetch; mention
- * counts stay 0 until ticket 17.
+ * Thread-root indicators to reconcile without another HTTP fetch.
+ *
+ * Both states can be present in one event when a Thread read also changes the
+ * Member's derived Conversation `unreadMentionCount` (reading a Thread clears
+ * only Reply Mentions, which are included in that Conversation's unread Mention
+ * count), so sidebars and Thread indicators update atomically from one frame.
  */
 export interface ReadStateUpdatedPayload {
   conversationId: string;
@@ -333,6 +337,42 @@ export function buildThreadReadStateUpdatedEvent(
       conversationId: threadState.conversationId,
       conversationReadState: null,
       threadReadState: threadState,
+    },
+  };
+}
+
+/**
+ * Builds one `read-state.updated` envelope from any combination of derived
+ * Conversation and Thread read states. Returns null when both are null. Used
+ * when one Membership change affects both surfaces, for example a Thread read
+ * that clears Reply Mention unread and therefore lowers the Conversation's
+ * `unreadMentionCount`. The caller must deliver it only to the affected
+ * Member's connections.
+ */
+export function buildReadStateUpdatedEvent(
+  conversationReadState: ConversationReadState | null,
+  threadReadState: ThreadReadState | null,
+): ReadStateUpdatedEvent | null {
+  if (conversationReadState === null && threadReadState === null) {
+    return null;
+  }
+  if (
+    conversationReadState !== null &&
+    threadReadState !== null &&
+    conversationReadState.conversationId !== threadReadState.conversationId
+  ) {
+    throw new RangeError(
+      "Conversation and Thread read states must belong to the same Conversation.",
+    );
+  }
+  const conversationId =
+    conversationReadState?.conversationId ?? (threadReadState as ThreadReadState).conversationId;
+  return {
+    type: "read-state.updated",
+    payload: {
+      conversationId,
+      conversationReadState,
+      threadReadState,
     },
   };
 }

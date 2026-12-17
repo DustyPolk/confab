@@ -95,3 +95,49 @@ export function formatThreadReplyCount(replyCount: number): string {
   const count = Number.isFinite(replyCount) && replyCount > 0 ? Math.floor(replyCount) : 0;
   return count === 1 ? "1 reply" : `${count} replies`;
 }
+
+/** Query parameter that deep-links a Conversation route to an open Thread root. */
+export const THREAD_QUERY_PARAM = "thread";
+
+/**
+ * Builds a Conversation route path that opens a Thread root directly, used by
+ * Reply Mention links and Thread deep links. Existing query parameters are
+ * preserved and the `thread` value is URL-encoded.
+ */
+export function buildConversationThreadPath(
+  conversationPath: string,
+  rootMessageId: string,
+): string {
+  const hashIndex = conversationPath.indexOf("#");
+  const withoutHash = hashIndex === -1 ? conversationPath : conversationPath.slice(0, hashIndex);
+  const hash = hashIndex === -1 ? "" : conversationPath.slice(hashIndex);
+  const queryIndex = withoutHash.indexOf("?");
+  const base = queryIndex === -1 ? withoutHash : withoutHash.slice(0, queryIndex);
+  const existing =
+    queryIndex === -1
+      ? []
+      : withoutHash
+          .slice(queryIndex + 1)
+          .split("&")
+          .filter((pair) => pair.length > 0 && pair.split("=")[0] !== THREAD_QUERY_PARAM);
+  existing.push(`${THREAD_QUERY_PARAM}=${encodeURIComponent(rootMessageId)}`);
+  return `${base}?${existing.join("&")}${hash}`;
+}
+
+/**
+ * Parses the Thread root ID from a location search string (`?thread=...` or
+ * `thread=...`). Returns null when the parameter is absent, empty, or blank so
+ * malformed deep links fall back to the plain Conversation view.
+ */
+export function parseThreadRootQuery(search: string): string | null {
+  const query = search.startsWith("?") ? search.slice(1) : search;
+  if (query.length === 0) {
+    return null;
+  }
+  const value = new URLSearchParams(query).get(THREAD_QUERY_PARAM);
+  if (value === null) {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length === 0 ? null : trimmed;
+}
