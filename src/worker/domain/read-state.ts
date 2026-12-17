@@ -51,7 +51,7 @@ type RootRow = { id: string };
 type ThreadLatestRow = { latest_sequence: number | null };
 
 /** Reads the Conversation's newest Message sequence, or null when it is unknown. */
-export function readConversationLatestSequence(
+function readConversationLatestSequence(
   sql: SqlStorage,
   conversationId: string,
 ): number | null {
@@ -62,7 +62,7 @@ export function readConversationLatestSequence(
 }
 
 /** Reads a Member's stored Conversation read position, or 0 when none exists. */
-export function readConversationReadSequence(
+function readConversationReadSequence(
   sql: SqlStorage,
   conversationId: string,
   userId: string,
@@ -80,7 +80,7 @@ export function readConversationReadSequence(
 }
 
 /** Counts unread root Messages after `readSequence`, excluding own Messages and Tombstones. */
-export function countUnreadConversationMessages(
+function countUnreadConversationMessages(
   sql: SqlStorage,
   conversationId: string,
   viewerUserId: string,
@@ -110,7 +110,7 @@ export function countUnreadConversationMessages(
  * Tombstoned Messages never count. A Reply Mention whose participant row is
  * missing counts as unread (position 0) rather than silently disappearing.
  */
-export function countUnreadConversationMentions(
+function countUnreadConversationMentions(
   sql: SqlStorage,
   conversationId: string,
   viewerUserId: string,
@@ -150,7 +150,7 @@ export function countUnreadConversationMentions(
  * Reply Mentions of that root after the participant's Thread read position.
  * Root Mentions belong to the Conversation and are never counted here.
  */
-export function countUnreadThreadMentions(
+function countUnreadThreadMentions(
   sql: SqlStorage,
   conversationId: string,
   rootMessageId: string,
@@ -214,7 +214,7 @@ export function readConversationReadState(
  * are no Replies, including Tombstoned Replies for ordering/capping), or 0 when
  * the root does not exist in the Conversation.
  */
-export function readThreadLatestSequence(
+function readThreadLatestSequence(
   sql: SqlStorage,
   conversationId: string,
   rootMessageId: string,
@@ -234,7 +234,7 @@ export function readThreadLatestSequence(
 }
 
 /** Reads a Member's Thread read position, or null when they are not a participant. */
-export function readThreadParticipantReadSequence(
+function readThreadParticipantReadSequence(
   sql: SqlStorage,
   rootMessageId: string,
   userId: string,
@@ -252,7 +252,7 @@ export function readThreadParticipantReadSequence(
 }
 
 /** Counts unread Replies for a participant after `readSequence`. */
-export function countUnreadThreadReplies(
+function countUnreadThreadReplies(
   sql: SqlStorage,
   conversationId: string,
   rootMessageId: string,

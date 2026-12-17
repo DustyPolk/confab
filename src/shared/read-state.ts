@@ -1,34 +1,15 @@
 /**
- * Pure read-state and unread arithmetic shared by the Worker, the web client,
- * and unit tests.
+ * Pure read-state helpers shared by the Worker, the web client, and unit tests.
  *
- * Unread state is always derived from sequences, read positions, authorship,
- * and Tombstone state — never stored as mutable counters. The Worker applies
- * the same rules in SQL over the Workspace DO database; these helpers are the
- * executable specification used by the client and covered by unit tests with
- * explicit sequence, author, and Tombstone inputs.
- *
- * Rules:
- * - Conversation unread counts root Messages with a sequence after the
- *   Member's Conversation read position, excluding the Member's own Messages
- *   and Tombstones. Replies never count toward Conversation unread.
- * - Thread unread counts Replies of one root with a sequence after the
- *   participant's Thread read position, excluding the participant's own
- *   Replies and Tombstones. Only Thread participants have Thread unread; a
- *   non-participant has no read position and no unread count.
- * - Marking read advances monotonically (never backward) and is capped at the
- *   newest Message sequence; an older or equal submission is a safe no-op.
+ * Unread counts are derived directly in SQL over the Workspace DO database
+ * (`src/worker/domain/read-state.ts`). This module holds only the shared
+ * pure rules and formatting helpers used by both the Worker and the web client:
+ * - direct Mention unread evaluation (`isMentionUnread`),
+ * - monotonic, capped read-position advance (`resolveReadAdvance`),
+ * - mention-created Thread participant initial position (`mentionParticipantReadSequence`),
+ * - client read-state ordering (`isNewerReadState`), and
+ * - unread label and badge formatting.
  */
-
-/** Sequence, author, root relation, and Tombstone state needed to count unread. */
-export interface ReadableMessage {
-  sequence: number;
-  authorId: string;
-  /** Root Message ID for a Reply; null for a root Message. */
-  rootMessageId: string | null;
-  /** ISO deletion instant for a Tombstone; null for a live Message. */
-  deletedAt: string | null;
-}
 
 function normalizeSequence(value: number | null | undefined): number {
   if (value === null || value === undefined || !Number.isFinite(value)) {
@@ -36,74 +17,6 @@ function normalizeSequence(value: number | null | undefined): number {
   }
   const truncated = Math.trunc(value);
   return truncated > 0 ? truncated : 0;
-}
-
-/**
- * Counts unread root Messages for one viewer: root Messages with a sequence
- * strictly after `readSequence`, authored by someone else, and not Tombstoned.
- * Replies never contribute to Conversation unread.
- */
-export function countUnreadConversationMessages(
-  messages: readonly ReadableMessage[],
-  input: { viewerUserId: string; readSequence: number | null | undefined },
-): number {
-  const readSequence = normalizeSequence(input.readSequence);
-  let count = 0;
-  for (const message of messages) {
-    if (
-      message.rootMessageId === null &&
-      message.deletedAt === null &&
-      message.authorId !== input.viewerUserId &&
-      message.sequence > readSequence
-    ) {
-      count += 1;
-    }
-  }
-  return count;
-}
-
-/**
- * Counts unread Replies of one Thread root for one viewer: Replies with that
- * root, a sequence strictly after `readSequence`, authored by someone else,
- * and not Tombstoned. Callers pass the participant's Thread read position;
- * non-participants have no Thread unread count.
- */
-export function countUnreadThreadReplies(
-  messages: readonly ReadableMessage[],
-  input: {
-    viewerUserId: string;
-    rootMessageId: string;
-    readSequence: number | null | undefined;
-  },
-): number {
-  const readSequence = normalizeSequence(input.readSequence);
-  let count = 0;
-  for (const message of messages) {
-    if (
-      message.rootMessageId === input.rootMessageId &&
-      message.deletedAt === null &&
-      message.authorId !== input.viewerUserId &&
-      message.sequence > readSequence
-    ) {
-      count += 1;
-    }
-  }
-  return count;
-}
-
-/**
- * One direct Mention as needed to derive read/unread state. Unlike Conversation
- * and Thread unread counts, Mention unread derivation never excludes the
- * acting Member's own Messages: a direct Mention is unread purely by position.
- * Tombstoned Messages never carry Mentions and are always read.
- */
-export interface MentionReadableMessage {
-  messageId: string;
-  sequence: number;
-  /** Root Message ID for a Reply; null for a root Message. */
-  rootMessageId: string | null;
-  /** ISO deletion instant for a Tombstone; null for a live Message. */
-  deletedAt: string | null;
 }
 
 export interface MentionReadContext {
@@ -140,77 +53,6 @@ export function isMentionUnread(context: MentionReadContext): boolean {
   return sequence > normalizeSequence(context.threadReadSequence);
 }
 
-export interface ConversationMentionUnreadInput {
-  conversationReadSequence: number | null | undefined;
-  /**
-   * Thread read positions keyed by root Message ID. Root IDs that are absent
-   * have no participation row (counted as position 0).
-   */
-  threadReadSequences: Readonly<Record<string, number | null | undefined>>;
-}
-
-/**
- * Counts unread Conversation Mentions for one Member: root Mentions after the
- * Conversation read position plus Reply Mentions after the matching Thread read
- * position. Tombstoned Messages never count. This is the executable
- * specification the Worker's derived Conversation read state mirrors.
- */
-export function countUnreadConversationMentionsForViewer(
-  mentions: readonly MentionReadableMessage[],
-  input: ConversationMentionUnreadInput,
-): number {
-  let count = 0;
-  for (const mention of mentions) {
-    if (
-      isMentionUnread({
-        sequence: mention.sequence,
-        rootMessageId: mention.rootMessageId,
-        deletedAt: mention.deletedAt,
-        conversationReadSequence: input.conversationReadSequence,
-        threadReadSequence:
-          mention.rootMessageId === null
-            ? null
-            : input.threadReadSequences[mention.rootMessageId],
-      })
-    ) {
-      count += 1;
-    }
-  }
-  return count;
-}
-
-/**
- * Counts unread Reply Mentions in one Thread for a participating Member:
- * Reply Mentions of that root after the Thread read position. Root Mentions
- * belong to the Conversation, not the Thread, so they never count here.
- */
-export function countUnreadThreadMentionsForViewer(
-  mentions: readonly MentionReadableMessage[],
-  input: {
-    rootMessageId: string;
-    threadReadSequence: number | null | undefined;
-  },
-): number {
-  let count = 0;
-  for (const mention of mentions) {
-    if (mention.rootMessageId !== input.rootMessageId) {
-      continue;
-    }
-    if (
-      isMentionUnread({
-        sequence: mention.sequence,
-        rootMessageId: mention.rootMessageId,
-        deletedAt: mention.deletedAt,
-        conversationReadSequence: 0,
-        threadReadSequence: input.threadReadSequence,
-      })
-    ) {
-      count += 1;
-    }
-  }
-  return count;
-}
-
 export interface ResolveReadAdvanceInput {
   /** Current stored read position, or null/undefined when no position exists yet. */
   current: number | null | undefined;
@@ -244,20 +86,10 @@ export function resolveReadAdvance(input: ResolveReadAdvanceInput): ReadAdvance 
   return { sequence, changed: sequence > current };
 }
 
-/** Read position for a Member who authored a Thread root: the root's sequence. */
-export function initialRootParticipantReadSequence(rootSequence: number): number {
-  return normalizeSequence(rootSequence);
-}
-
-/** Read position for a Member who authored a Reply: their own Reply's sequence. */
-export function initialReplyParticipantReadSequence(replySequence: number): number {
-  return normalizeSequence(replySequence);
-}
-
 /**
- * Read position for a Member made a participant by a mention (ticket 17): the
- * sequence immediately before the mentioning Message, so the mentioning
- * Message and later Replies count as unread. Never below zero.
+ * Read position for a Member made a participant by a mention: the sequence
+ * immediately before the mentioning Message, so the mentioning Message and
+ * later Replies count as unread. Never below zero.
  */
 export function mentionParticipantReadSequence(mentioningSequence: number): number {
   return Math.max(0, normalizeSequence(mentioningSequence) - 1);

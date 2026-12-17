@@ -67,7 +67,7 @@ export type AppLogEvent = RequestLogEvent | ErrorLogEvent | SetupLogEvent;
 
 export type LogWriter = (event: AppLogEvent) => void;
 
-export interface RequestLogInput {
+interface RequestLogInput {
   method: string;
   url: string | URL;
   status: number;
@@ -75,13 +75,13 @@ export interface RequestLogInput {
   at?: Date;
 }
 
-export interface RequestErrorLogInput {
+interface RequestErrorLogInput {
   method: string;
   url: string | URL;
   at?: Date;
 }
 
-export interface HealthCheckErrorLogInput {
+interface HealthCheckErrorLogInput {
   check: string;
   at?: Date;
 }
@@ -137,7 +137,7 @@ function isoTime(at: Date | undefined): string {
 }
 
 /** Logs the HTTP verb only when it is a standard method; never an arbitrary token. */
-export function safeRequestMethod(method: string): string {
+function safeRequestMethod(method: string): string {
   const upper = method.trim().toUpperCase();
   return SAFE_METHODS.has(upper) ? upper : "OTHER";
 }
@@ -148,7 +148,7 @@ export function safeRequestMethod(method: string): string {
  * must keep tokens out of the path (invite/reset tokens live in fragments and
  * are submitted in request bodies).
  */
-export function safeRequestPath(url: string | URL): string {
+function safeRequestPath(url: string | URL): string {
   let pathname: string;
   try {
     const parsed = new URL(url instanceof URL ? url.href : url, "http://localhost");
@@ -164,7 +164,7 @@ export function safeRequestPath(url: string | URL): string {
 }
 
 /** Logs the error class name only; error messages and stacks may carry user data. */
-export function safeErrorName(error: unknown): string {
+function safeErrorName(error: unknown): string {
   if (error instanceof Error) {
     const name = error.name.trim();
     return SAFE_ERROR_NAME.test(name) ? name : "Error";
@@ -187,7 +187,7 @@ function safeDurationMs(durationMs: number): number {
   return Math.round(durationMs * 1000) / 1000;
 }
 
-export function buildRequestLogEvent(input: RequestLogInput): RequestLogEvent {
+function buildRequestLogEvent(input: RequestLogInput): RequestLogEvent {
   const status = safeStatus(input.status);
   const level: LogLevel = status >= 500 ? "error" : status >= 400 ? "warn" : "info";
   return {
@@ -202,7 +202,7 @@ export function buildRequestLogEvent(input: RequestLogInput): RequestLogEvent {
   };
 }
 
-export function buildRequestErrorLogEvent(
+function buildRequestErrorLogEvent(
   error: unknown,
   input: RequestErrorLogInput,
 ): ErrorLogEvent {
@@ -217,7 +217,7 @@ export function buildRequestErrorLogEvent(
   };
 }
 
-export function buildHealthCheckErrorLogEvent(
+function buildHealthCheckErrorLogEvent(
   error: unknown,
   input: HealthCheckErrorLogInput,
 ): ErrorLogEvent {
@@ -241,11 +241,6 @@ function writeSafely(event: AppLogEvent, write: LogWriter): void {
   } catch {
     // Logging must never take down request handling.
   }
-}
-
-/** Writes one application log event as a JSON line on stdout. */
-export function writeLogEvent(event: AppLogEvent): void {
-  writeSafely(event, defaultLogWriter);
 }
 
 /**
@@ -303,9 +298,21 @@ export async function withRequestLogging(
   }
 }
 
+export interface HealthCheckLogOptions {
+  at?: Date;
+  write?: LogWriter;
+}
+
 /** Logs a failed health check without exposing error details or configuration. */
-export function logHealthCheckFailure(error: unknown, check: string): void {
-  writeSafely(buildHealthCheckErrorLogEvent(error, { check }), defaultLogWriter);
+export function logHealthCheckFailure(
+  error: unknown,
+  check: string,
+  options: HealthCheckLogOptions = {},
+): void {
+  writeSafely(
+    buildHealthCheckErrorLogEvent(error, { check, at: options.at }),
+    options.write ?? defaultLogWriter,
+  );
 }
 
 /**

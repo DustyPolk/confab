@@ -60,8 +60,8 @@ import {
 import {
   insertMentionsForBody,
   readMentionsByMessage,
+  registerMentionThreadParticipants,
 } from "./mentions";
-import { registerMentionThreadParticipants } from "./mention-participation";
 import {
   reconcileMessageRelations,
   removeMessageRelations,

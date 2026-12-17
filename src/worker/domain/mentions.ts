@@ -1,6 +1,6 @@
 /**
- * Structured Message Mention persistence and reads against the Workspace DO
- * database.
+ * Structured Message Mention persistence, reads, and mention-based Thread
+ * participation lifecycle against the Workspace DO database.
  *
  * Rules enforced here:
  * - Mentions resolve only from direct `@handle` tokens found by the shared
@@ -15,22 +15,31 @@
  *   unknown, inactive, and non-member Handles create no row and stay plain text;
  * - each Message mentions a Member at most once, ordered by Handle ascending in
  *   reads, and every Mention reference carries email-free Member display data;
- * - resolution, insertion, edit reconciliation, and Tombstone cleanup run inside
- *   the same DO transaction as the Message write, so a Message can never commit
- *   with stale or partial Mention records;
+ * - resolution, insertion, edit reconciliation, Tombstone cleanup, and
+ *   mention-based Thread participation updates run inside the same DO
+ *   transaction as the Message write, so Mention rows and participation rows
+ *   can never commit out of sync;
  * - edit reconciliation preserves unchanged Mention rows (and their creation
  *   timestamps, which order the Mentions view and act as the "mention
  *   timestamp") while adding/removing only the changed rows, and returns the
  *   added/removed User IDs so mention-based Thread participation can be
  *   reconciled atomically;
  * - Mention rows are retained if a Member later loses access or is deactivated,
- *   because resolves happen at write time; read views (tickets 15/17) must
- *   re-check current access when exposing Mentions and unread state.
+ *   because resolves happen at write time; read views re-check current access
+ *   when exposing Mentions and unread state;
+ * - mention-created Thread participants start at
+ *   `mentionParticipantReadSequence(mentioningSequence)` (immediately before
+ *   the mentioning Message) without moving existing participants backward, and
+ *   are released on edit/Tombstone only when the row has `source: "mention"`,
+ *   the Member has no remaining live Mention in that Thread, and the Member
+ *   never authored a Message in that Thread.
  */
 import { deriveAvatar } from "../../shared/avatar";
 import type { MessageMention } from "../../shared/api";
 import { extractMentionHandles } from "../../shared/mentions";
+import { mentionParticipantReadSequence } from "../../shared/read-state";
 import { checkConversationAccess } from "./conversation-access";
+import { registerThreadParticipant } from "./read-state";
 import { queryInBatches } from "./sql-batch";
 
 /** Rows per multi-row Mention insert: 4 bind parameters each, 80 total. */
@@ -65,7 +74,7 @@ export interface MessageMentionWriteContext {
  * with the same helper that guards Message reads and writes, so private
  * Channels, DMs, and non-members follow the Conversation boundary exactly.
  */
-export function resolveMentionsForBody(
+function resolveMentionsForBody(
   sql: SqlStorage,
   conversationId: string,
   body: string,
@@ -149,7 +158,7 @@ export interface MentionReconciliationDelta {
 }
 
 /** Reads the Mentioned User IDs for one Message ordered by User ID. */
-export function readMentionUserIdsForMessage(sql: SqlStorage, messageId: string): string[] {
+function readMentionUserIdsForMessage(sql: SqlStorage, messageId: string): string[] {
   return sql
     .exec<{ mentioned_user_id: string }>(
       `SELECT mentioned_user_id
@@ -253,10 +262,155 @@ export function readMentionsByMessage(
   return mentionsByMessage;
 }
 
+interface RegisterMentionThreadParticipantsInput {
+  rootMessageId: string;
+  conversationId: string;
+  /** Sequence of the Message containing the Mentions (root or Reply). */
+  mentioningSequence: number;
+  /** Mentioned User IDs (may include an existing participant or the author). */
+  userIds: readonly string[];
+  nowMs?: number;
+}
+
 /**
- * Reads one live Message's structured Mentions ordered by Handle ascending.
- * Used for single-Message reads and realtime payloads.
+ * Registers mention-created Thread participants at the position immediately
+ * before the mentioning Message. Existing participant rows are preserved
+ * unchanged (including root/Reply authors and advanced Thread read positions).
  */
-export function readMentionsForMessage(sql: SqlStorage, messageId: string): MessageMention[] {
-  return readMentionsByMessage(sql, [messageId]).get(messageId) ?? [];
+export function registerMentionThreadParticipants(
+  sql: SqlStorage,
+  input: RegisterMentionThreadParticipantsInput,
+): void {
+  if (input.userIds.length === 0) {
+    return;
+  }
+  const readSequence = mentionParticipantReadSequence(input.mentioningSequence);
+  const nowMs = input.nowMs ?? Date.now();
+  for (const userId of new Set(input.userIds)) {
+    registerThreadParticipant(sql, {
+      rootMessageId: input.rootMessageId,
+      conversationId: input.conversationId,
+      userId,
+      source: "mention",
+      readSequence,
+      nowMs,
+    });
+  }
+}
+
+interface ReleaseMentionThreadParticipantsInput {
+  rootMessageId: string;
+  conversationId: string;
+  /** Users whose Mentions were removed (or whose mentioning Message was deleted). */
+  userIds: readonly string[];
+}
+
+function hasAuthoredMessageInThread(
+  sql: SqlStorage,
+  conversationId: string,
+  rootMessageId: string,
+  userId: string,
+): boolean {
+  const row = sql
+    .exec<{ present: number }>(
+      `SELECT 1 AS present
+         FROM messages
+        WHERE conversation_id = ?
+          AND (id = ? OR root_message_id = ?)
+          AND author_id = ?
+        LIMIT 1`,
+      conversationId,
+      rootMessageId,
+      rootMessageId,
+      userId,
+    )
+    .toArray()[0];
+  return row !== undefined;
+}
+
+function hasAnotherMentionInThread(
+  sql: SqlStorage,
+  conversationId: string,
+  rootMessageId: string,
+  userId: string,
+): boolean {
+  const row = sql
+    .exec<{ present: number }>(
+      `SELECT 1 AS present
+         FROM message_mentions mm
+         JOIN messages m ON m.id = mm.message_id
+        WHERE mm.mentioned_user_id = ?
+          AND m.conversation_id = ?
+          AND (m.id = ? OR m.root_message_id = ?)
+          AND m.deleted_at IS NULL
+        LIMIT 1`,
+      userId,
+      conversationId,
+      rootMessageId,
+      rootMessageId,
+    )
+    .toArray()[0];
+  return row !== undefined;
+}
+
+/**
+ * Releases mention-based participation for Users whose Mentions were removed
+ * from one Message. A Member keeps their participant row when they authored a
+ * Message in the Thread (root or Reply) or still have another live Mention
+ * there; only mention-only rows are deleted. Root and Reply author rows are
+ * never deleted because those Members authored a Message in the Thread.
+ */
+export function releaseMentionThreadParticipants(
+  sql: SqlStorage,
+  input: ReleaseMentionThreadParticipantsInput,
+): void {
+  for (const userId of new Set(input.userIds)) {
+    if (
+      hasAuthoredMessageInThread(sql, input.conversationId, input.rootMessageId, userId) ||
+      hasAnotherMentionInThread(sql, input.conversationId, input.rootMessageId, userId)
+    ) {
+      continue;
+    }
+    sql.exec(
+      `DELETE FROM thread_participants
+        WHERE root_message_id = ? AND user_id = ? AND source = 'mention'`,
+      input.rootMessageId,
+      userId,
+    );
+  }
+}
+
+interface ReconcileMentionThreadParticipationInput {
+  rootMessageId: string;
+  conversationId: string;
+  messageId: string;
+  /** Sequence of the edited Message (root or Reply). */
+  sequence: number;
+  addedUserIds: readonly string[];
+  removedUserIds: readonly string[];
+  nowMs?: number;
+}
+
+/**
+ * Reconciles participation after a Message edit: releases removed Mentions
+ * first, then registers newly added Mentions at the edited Message's position.
+ * Unchanged Mentions are untouched, so surviving participants keep their
+ * advanced read positions.
+ */
+export function reconcileMentionThreadParticipation(
+  sql: SqlStorage,
+  input: ReconcileMentionThreadParticipationInput,
+): void {
+  releaseMentionThreadParticipants(sql, {
+    rootMessageId: input.rootMessageId,
+    conversationId: input.conversationId,
+    userIds: input.removedUserIds,
+  });
+  registerMentionThreadParticipants(sql, {
+    rootMessageId: input.rootMessageId,
+    conversationId: input.conversationId,
+    mentioningSequence: input.sequence,
+    userIds: input.addedUserIds,
+    ...(input.nowMs !== undefined ? { nowMs: input.nowMs } : {}),
+  });
 }
