@@ -153,8 +153,13 @@ After setup, Users sign in at `APP_URL/signin` with their email and password. A 
 starts a fresh server-side session carried in the `team_chat_session` cookie: `HttpOnly`,
 `SameSite=Lax`, `Path=/`, `Max-Age=2592000`, and `Secure` by default in production (see
 `SESSION_COOKIE_SECURE` above). Sessions last 30 rolling days from the latest authenticated request;
-every authenticated response refreshes the expiry and re-issues the cookie. The raw session token
-exists only in the cookie, and only its SHA-256 hash is stored.
+every authenticated request (any protected HTTP route or `/ws` upgrade) rolls the server-side
+expiry and `last_used_at` 30 days forward. The browser cookie itself is re-issued/refreshed only by
+setup completion, sign-in, invite acceptance, password change, and `GET`/`PATCH /api/auth/me`; the
+SPA calls `GET /api/auth/me` on load and on realtime reconnect, so an active browser session keeps a
+fresh 30-day cookie without re-issuing it on every API response. Logout clears the cookie, and
+sign-in/invite acceptance replace it with the new session. The raw session token exists only in the
+cookie, and only its SHA-256 hash is stored.
 
 - **Sign-out:** `POST /api/auth/logout` revokes the current session, clears the cookie, and makes that
   token unusable immediately. Other sessions for the same User on other devices are unaffected.
@@ -225,9 +230,10 @@ also revoke a pending invite from the same screen.
   create/revoke clear the relevant window.
 - **Acceptance session:** the new Member receives the same `team_chat_session` cookie
   (`HttpOnly`, `SameSite=Lax`, `Secure` in production, 30 rolling days); any session presented on
-  the accepting request is rotated out. A successful acceptance returns `201` with the standard
-  session response, with role `member` and `capabilities.manageInvites`/`manageMembers`/
-  `manageWorkspace` false.
+  the accepting request is rotated out and any WebSocket authenticated by it is closed with
+  `session.revoked`/`4001 session_revoked` (a presented cookie matching no active session closes
+  nothing). A successful acceptance returns `201` with the standard session response, with role
+  `member` and `capabilities.manageInvites`/`manageMembers`/`manageWorkspace` false.
 
 ### Members, roles, and Workspace settings in production
 
@@ -432,7 +438,7 @@ starts on upgrade and are safe on an existing data directory.
   inline safe-raster previews and download cards (see
   [Attachments and local R2 in production](#attachments-and-local-r2-in-production)); live
   Messages also render a Reaction bar with emoji-grouped counts, accessible who-reacted names, an
-  own-Reaction toggle, and a built-in Unicode emoji picker (see
+  own-Reaction toggle, and a built-in Unicode emoji picker with grid plus any-emoji free entry (see
   [Reactions in production](#reactions-in-production)). Ticket 15 adds sidebar unread badges
   and root `1 unread reply`/`N unread replies` indicators for
   Thread participants; an open, visible Conversation advances the Member's read position to the
@@ -533,7 +539,8 @@ is always by sequence.
   participants (including mention-created participants) and `Reply` Mention deep links are
   described under [Read state and unread counts in production](#read-state-and-unread-counts-in-production)
   and [Mentions in production](#mentions-in-production). Panel roots and Replies render the same Reaction bar as the main timeline (counts, who
-  reacted, own toggle, built-in Unicode picker), with live `reaction.updated` updates for the
+  reacted, own toggle, built-in Unicode picker with grid plus any-emoji entry), with live
+  `reaction.updated` updates for the
   panel's root and Replies; see [Reactions in production](#reactions-in-production). They also
   render the safe Markdown subset and structured mention chips, and the Reply composer offers the
   same Handle autocomplete as the main composer; see
@@ -691,8 +698,9 @@ is introduced.
   participation lifecycle, unread counts/read clearing, the Mentions API/authz/pagination/access
   filtering, live targeted fanout, and restart persistence; `test/browser/mentions.spec.ts` covers
   the Mentions UI, badges, links/deep links, pagination, multi-tab live updates, DM Mentions, and
-  reconnect. After upgrading an existing deployment, verify `/api/health` (schema version 12),
-  sign-in, an existing Mentions view with backfilled participation, sidebar mention counts, and
+  reconnect. After upgrading an existing deployment, verify `/api/health` (`storage` ok on schema
+  version 12, plus `worker`/`workspace`/`files`), sign-in, an existing Mentions view with backfilled
+  participation, sidebar mention counts, and
   `GET /api/mentions` over HTTPS; the production smoke continues to cover health, ingress,
   WebSocket, and restart persistence. Logs never contain Mention bodies, emails, or tokens.
 
@@ -710,7 +718,8 @@ existing data directory. No env bindings are added.
   surrounding whitespace, control/invisible characters, and overlong values are rejected with
   `422 validation_failed`; multi-codepoint emoji such as `❤️`, `👍🏽`, `👨‍👩‍👧‍👦`, `🏳️‍🌈`, and `🇺🇸`
   are accepted. Custom emoji, images, shortcodes, and external emoji services/libraries are absent.
-  The exact code-point sequence is the key, so `❤` and `❤️` are distinct.
+  The exact code-point sequence is the key, so `❤` and `❤️` are distinct. The picker's free-entry
+  field trims surrounding whitespace before applying the same rule; the API itself never trims.
 - **Endpoints:** `POST /api/messages/:messageId/reactions` with exactly `{ "emoji": "…" }` adds the
   acting Member's Reaction; `DELETE /api/messages/:messageId/reactions/:emoji` (URL-encoded emoji
   path segment) removes only the acting Member's own tuple. Both require an active session, a
@@ -747,10 +756,13 @@ existing data directory. No env bindings are added.
   with emoji-grouped chips (count, pressed state for the acting Member, accessible who-reacted
   names and tooltip), own-Reaction toggle (clicking someone else's chip adds the acting Member's
   Reaction, never removes theirs), and an `Add reaction` button opening a built-in Unicode picker
-  (fixed bundled grid including multi-codepoint emoji; native text; no CDN, custom emoji, images,
-  or search; any valid emoji is still accepted by the API). The picker focuses its first emoji,
-  closes on Escape (restoring focus) or outside click, and fits mobile viewports without
-  horizontal overflow. Pending requests disable controls and show `Saving…`; failures show an
+  (fixed bundled grid including multi-codepoint emoji, plus a labelled `Enter any emoji` field with
+  an `Add` button/Enter that validates with the shared rule and shows an inline error for invalid
+  input; native text; no CDN, custom emoji, images, or search; the API accepts any valid emoji).
+  Choosing from the grid or free entry uses the same add/toggle path. The picker focuses its first
+  emoji, closes on Escape (restoring focus) or outside click, and fits mobile viewports without
+  horizontal overflow, with the free-entry field usable at mobile widths. Pending requests disable
+  controls and show `Saving…`; failures show an
   inline alert with `Retry`; Tombstones and optimistic local Messages render no Reaction controls;
   `409 message_deleted` re-fetches so the Tombstone replaces the Message. Non-members never see the
   timeline or Reaction UI. See [Reactions](../README.md#reactions) in the README for the full contract.
@@ -959,9 +971,11 @@ mention-participant backfill; all run automatically on upgrade and the next migr
   is added: Message events carry the same `attachments` metadata, delivered only to sockets with
   current Conversation access. Clients reconnect and re-fetch history as before, recovering
   Attachment metadata with the Messages.
-- **Health, logging, and backup implications:** `/api/health` keeps its established
-  Worker/DO/SQLite contract; Attachment storage failures surface through upload/download responses
-  and retried cleanup rather than health probes. Application logs never include Attachment
+- **Health, logging, and backup implications:** `/api/health` reports the Worker, Workspace DO, and
+  SQLite checks plus a `files` check that `head`s a sentinel key in the `FILES` binding without
+  creating an object; an unavailable object store marks `files` as `error` and the endpoint returns
+  structured `503`, alongside upload/download failures and retried cleanup.
+  Application logs never include Attachment
   filenames, bytes, request headers, or bodies; request events show only `/api/attachments` and
   `/api/attachments/<opaque id>`. `/data` now contains both `team-chat-Workspace/` (SQLite) and
   `r2/` (Attachment bytes): backups must copy the whole data directory while workerd is stopped;
@@ -1073,7 +1087,9 @@ keeps no replay log. Quick reference:
 - **Revocation and close codes:** logout closes the current session's sockets; password change
   closes the User's other sessions' sockets while retaining the changing session; password reset and
   Membership deactivation close all of the User's sockets; signing in while presenting an existing
-  session cookie rotates it out and closes its sockets. Revoked sessions and deactivated Members
+  session cookie rotates it out and closes its sockets; accepting an invite while presenting an
+  existing session cookie rotates that session out and closes its sockets too (a stale cookie that
+  matches no active session closes nothing). Revoked sessions and deactivated Members
   cannot reconnect (`401`; deactivated Members also cannot sign in). Close frames carry
   `4001 session_revoked` or `4002 membership_deactivated`. Each affected socket first receives the
   `session.revoked` notice so the UI can re-check auth and return to sign-in immediately; workerd's
@@ -1237,9 +1253,10 @@ daemon or the services.
 ## Health checks and monitoring
 
 `GET /api/health` is public and lightweight: it checks the Worker, the Workspace Durable Object, and
-its SQLite store, returning `{ "status": "ok", "checks": { "worker": "ok", "workspace": "ok",
-"storage": "ok" } }` with `200`, or `503` when unhealthy. It exposes no configuration, paths, token,
-or error details.
+its SQLite store, and probes the local R2 `FILES` binding with a non-mutating `head` of a sentinel
+key, returning `{ "status": "ok", "checks": { "worker": "ok", "workspace": "ok", "storage": "ok",
+"files": "ok" } }` with `200`, or structured `503` with `status: "error"` and the failing check
+marked `error` when any check fails. It exposes no configuration, paths, token, or error details.
 
 Caddy is the in-stack active prober. There is intentionally no in-container Docker healthcheck
 (the workerd image is distroless). For external alerting, point an uptime probe at
@@ -1257,7 +1274,8 @@ All three streams are JSON except workerd's own runtime lines:
   - Unhandled request errors: `event":"error"`, fixed `msg":"request failed"`, sanitized `errorName`,
     and method/path; the response is a structured `500 internal_error` with no error details.
   - Health-check failures: `event":"error"`, fixed `msg":"health check failed"`, sanitized
-    `errorName`, and a safe check label (`workspace`).
+    `errorName`, and a safe check label (`workspace` for a DO RPC failure, `files` for an R2 probe
+    failure).
 - **workerd runtime logs:** plain text on **stderr** (for example `Listening on http://localhost:8787`).
 - **Caddy logs:** JSON access logs on stdout and JSON runtime/error logs on stderr.
 
@@ -1737,8 +1755,8 @@ snapshot are not present after restore; Users sign in again with the restored cr
 After a successful restore (and whenever verifying a drill), confirm through the public boundary:
 
 1. **Health:** `curl -fsS "$APP_URL/api/health"` returns `200` with
-   `{"status":"ok","checks":{"worker":"ok","workspace":"ok","storage":"ok"}}`. Caddy's active
-   health check recovers to `200`.
+   `{"status":"ok","checks":{"worker":"ok","workspace":"ok","storage":"ok","files":"ok"}}`. Caddy's
+   active health check recovers to `200`.
 2. **Sign-in:** open `$APP_URL/signin` (or `POST /api/auth/login`) with a restored account and
    confirm the Workspace name, sidebar, and role. `GET /api/auth/me` returns the account.
 3. **History:** open `#general` and other Channels/DMs; older Messages page in, Threads and Replies
@@ -1987,7 +2005,8 @@ with `TEAM_CHAT_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and 
 3. TLS and ingress: HTTPS health with Caddy's internal CA (TLS 1.3, Caddy issuer), HTTP→HTTPS 308,
    SPA and SPA fallback served by workerd through Caddy, hashed assets with immutable caching and
    gzip + zstd compression, Worker-first JSON 404s, and `/ws` rejection through Caddy
-   (unauthenticated `401`, foreign Origin `403`, structured JSON).
+   (unauthenticated `401`, foreign Origin `403`, structured JSON); the health body includes
+   `worker`/`workspace`/`storage`/`files` all `ok`.
 4. Authenticated realtime through Caddy: reads the setup token from workerd logs, completes
    first-run setup through HTTPS, opens a WebSocket to `wss://localhost/ws` with the session cookie
    and `Origin`, posts a Message to `#general`, and asserts the pushed `message.created` event
@@ -2107,7 +2126,8 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 
 ### Related checks
 
-- `pnpm typecheck`, `pnpm test`, `pnpm test:e2e` cover the app, built SPA, health endpoint, browser
+- `pnpm typecheck`, `pnpm test`, `pnpm test:e2e` cover the app, built SPA, health endpoint
+  (including the R2 `files` check), browser
   smoke, and application JSON logging (including stdout/stderr separation and secret-free request
   logs), plus ticket 06's Admin Members, roles/status, Workspace rename, Member picker, and
   password-reset coverage and ticket 07/08 Channel and Message coverage at the running-app and
@@ -2137,12 +2157,14 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
   matrix, realtime Attachment metadata and non-member isolation, log hygiene, and Chromium upload
   progress/retry/remove, inline preview, download card, size/count errors, Thread/DM Attachments,
   deletion, and access flows), plus ticket 14 Reaction coverage at the same seams (emoji
-  validation for astral/multi-codepoint and rejected values, root and Reply Reactions in Channels
+  validation for astral/multi-codepoint and rejected values, picker free-entry trim/validation,
+  root and Reply Reactions in Channels
   and DMs, idempotency/multiplicity/own-only removal and no Admin removal, the full access matrix
   with byte-identical not-found responses, Tombstone rejection and clearing on delete, duplicate
   and deterministic summaries, `reaction.updated` per-viewer fanout/isolation/no-op suppression
-  and reconnect refetch, viewer-specific `message.updated`, logging privacy, and Chromium picker/
-  toggle/counts/who-reacted/Tombstone/non-member/Admin/retry/reconnect flows), plus ticket 15
+  and reconnect refetch, viewer-specific `message.updated`, logging privacy, and Chromium
+  picker/free-entry-any-emoji/toggle/counts/who-reacted/Tombstone/non-member/Admin/retry/reconnect
+  flows), plus ticket 15
   read-state coverage at the same seams (derived Conversation unread excluding own Messages,
   Tombstones, and Replies; monotonic/capped read advances with older submissions as no-ops;
   join/add/create/`#general`/DM initialization and reactivation behavior; Thread participation,
@@ -2230,7 +2252,7 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 | A Channel slug is rejected as already in use | Slugs are globally unique case-insensitively across public and private Channels and are immutable once created. Choose another slug; a private Channel's slug is still reserved even though the Channel is not listed. |
 | A removed Member's sidebar still shows the Channel, or a new DM is missing from the sidebar | Removal and DM creation are pushed live as `conversation.updated` events; if the event is missed (for example during a connection drop), reloading or the next Conversations refresh removes/adds it. Removal drops access immediately at the API regardless. |
 | The header shows “Reconnecting…” | The WebSocket dropped (network change, workerd/Caddy restart) and the tab is retrying with bounded backoff. On reconnect the client re-fetches auth, Conversations, and active history; if the session was revoked or the Membership deactivated it returns to sign-in instead. Check `docker compose logs workerd caddy` if retries persist. |
-| A tab returns to sign-in unexpectedly | Logout, a password change from another session, a password reset, Membership deactivation, or session rotation revokes the session and closes its WebSockets. Sign in again with the current credentials (or ask an Admin to reactivate a deactivated Membership). |
+| A tab returns to sign-in unexpectedly | Logout, a password change from another session, a password reset, Membership deactivation, or session rotation (sign-in or invite acceptance presenting that session's cookie) revokes the session and closes its WebSockets. Sign in again with the current credentials (or ask an Admin to reactivate a deactivated Membership). |
 | A Member's open Channel view moves to the join affordance or “Channel unavailable” while reading | Another Member removed them from the Channel, or they left. `conversation.updated` removed the Channel from their sidebar and the view moved to its access-lost state. |
 | “Direct message unavailable” on `/dm/:conversationId` | The DM does not exist, or the signed-in Member is not one of its two participants (Admins have no override). The same generic state appears for unknown and inaccessible IDs. Start a new DM from `New message`; an existing DM appears in the sidebar for its participants. |
 | A DM send to a Member fails with “Deactivated Members cannot be messaged” | The recipient’s Membership is deactivated and the DM route requires an active recipient. Reactivate the Member from `/admin/members`; an active participant can still read and post in an already-existing DM through its Conversation view. |
@@ -2252,7 +2274,7 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 | A Reply shows “Failed to send” | The Reply request failed (network drop or server error). The Reply stays local to the tab; click `Retry` to resend it with the same idempotency key. A retry after a lost response returns the original Reply and current root Thread metadata. |
 | A Thread root or Reply link returns `404 thread_not_found` | The ID is not a root Message in that Conversation (unknown, a Reply, or from another Conversation) or the Conversation is inaccessible. Replies are single-level: open the root and use the Thread panel instead of replying to a Reply. |
 | A Reaction add or remove returns `409 message_deleted` | The Message was deleted (it is a Tombstone). Tombstones are inert: Reactions are cleared on deletion and rejected afterwards; the UI re-fetches so the Tombstone replaces the Message and controls disappear. |
-| A Reaction is rejected with `422 validation_failed` | The value is not one valid Unicode emoji sequence (for example text, a shortcode, multiple adjacent emoji, surrounding whitespace, an invisible/control character, or an overlong chain). Choose a single Unicode emoji; any valid emoji is accepted, not only the built-in picker grid. Custom emoji and images do not exist. |
+| A Reaction is rejected with `422 validation_failed` | The value is not one valid Unicode emoji sequence (for example text, a shortcode, multiple adjacent emoji, surrounding whitespace, an invisible/control character, or an overlong chain). Choose a single Unicode emoji; any valid emoji is accepted, not only the built-in picker grid, and the picker's `Enter any emoji` field trims surrounding whitespace before validating. Custom emoji and images do not exist. |
 | A Member cannot remove someone else's Reaction, or an Admin cannot remove another Member's Reaction | Reactions are own-only by design: every Member toggles only their own `(Message, Member, emoji)` tuple, and Admins have no reaction-removal override in any Conversation. A Member can remove only the Reaction they added. |
 | A `@handle` in a Message stays plain text instead of becoming a chip | Mentions resolve only for active Members who currently have access to the Conversation: Channel members for Channels, the two active participants for DMs. Unknown, deactivated, non-member, non-participant, and reserved `@channel`/`@here`/`@everyone` tokens stay plain text; email-like text, tokens inside code spans/fences/links/HTML tags, overlong runs, and `\@handle` are also not Mentions. Add the Member to the Channel (or check they are active) and edit the Message if needed; the author must save an edit to reconcile. |
 | Raw HTML, scripts, iframes, or images appear as literal text in a Message | This is the intended safe behavior: Messages render a Markdown subset and never interpret raw HTML, embeds, images, or iframes. Bold, italic, strikethrough, inline/fenced code, blockquotes, and safe `http:`/`https:`/`mailto:` links render; unsafe schemes such as `javascript:` and `data:` show only their label text. |
@@ -2300,7 +2322,11 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 - Ticket 19's release verification is complete: the cross-feature Chromium journey
   (`test/browser/release-smoke.spec.ts`), the ten-check production smoke (`pnpm smoke:production`),
   and the operational backup/restore drill (`pnpm test:backup-restore`, including migration 9–12
-  data) passed on the release tree. Exact commands, results, test counts, pinned versions,
-  cross-feature audit/fixes, and the known deferred/out-of-scope list are recorded in
-  [docs/release-notes.md](release-notes.md). The deferred list above remains out of V1; no
-  out-of-scope capability was added.
+  data) passed on the release tree. The post-V1 code-review follow-up is also verified on the final
+  `review/v1-fixes` tree (based on `integration/team-chat-v1` tip `3b5a960`): 60 Vitest files / 769
+  tests, 67 Chromium tests, the ten-check smoke, and the backup/restore drill all passed, covering
+  invite-acceptance socket rotation, the R2 `files` health check, arbitrary-Unicode emoji picker
+  entry, and the documentation/ADR reconciliation. Exact commands, results, test counts, pinned
+  versions, cross-feature audit/fixes, review follow-ups, accepted test-seam exceptions, and the
+  known deferred/out-of-scope list are recorded in [docs/release-notes.md](release-notes.md). The
+  deferred list above remains out of V1; no out-of-scope capability was added.

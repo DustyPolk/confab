@@ -49,7 +49,8 @@ application is one Worker, one Durable Object, and static assets served by worke
 > hibernatable, tagged sockets; access-checked `message.created` fanout to current Channel members
 > and DM participants; per-User `conversation.updated` events for DM creation and Channel
 > membership changes; socket closure on logout, password change/reset, sign-in rotation, and
-> Membership deactivation; one WebSocket per tab with bounded exponential-backoff and jitter
+> Membership deactivation (and, after the review follow-up, invite-acceptance rotation); one
+> WebSocket per tab with bounded exponential-backoff and jitter
 > reconnect, auth/session/Conversations/active-history re-fetch, prompt sign-out on revocation, and
 > live sidebar/timeline updates that reconcile with optimistic sends; plus unit, running-app, and
 > Chromium coverage and an authenticated WebSocket check through Caddy. Ticket 11 adds single-level
@@ -83,9 +84,10 @@ application is one Worker, one Durable Object, and static assets served by worke
 > no Admin removal, `409 message_deleted` for Tombstones), viewer-aware deterministic Reaction
 > summaries (`reactions`, `reactionsVersion`) on every Message surface and rendering path, the
 > viewer-specific `reaction.updated` event with access-checked per-User fanout, Reaction clearing
-> in the Tombstone transaction, the built-in Unicode picker and permission-aware Reaction controls
-> in the main timeline and Thread panel (counts, who reacted, own toggle, pending/error/Retry
-> states), and unit, running-app, and Chromium coverage. Ticket 15 adds server-side read state and
+> in the Tombstone transaction, the built-in Unicode picker (fixed grid plus a validated free-entry
+> field for any valid Unicode emoji) and permission-aware Reaction controls in the main timeline and
+> Thread panel (counts, who reacted, own toggle, pending/error/Retry states), and unit,
+> running-app, and Chromium coverage. Ticket 15 adds server-side read state and
 > derived unread counts: migration 10 (`conversation_read_positions`, `thread_participants`, indexes,
 > monotonic/capped/root-bound triggers, and backfill for existing Channel memberships, DM
 > participants, and Thread authors), pure read/unread arithmetic helpers, `POST
@@ -131,7 +133,11 @@ application is one Worker, one Durable Object, and static assets served by worke
 > data (read state, Reactions, Mentions, and mention-created Thread participation), a Thread
 > deep-link URL-sync fix (closing a Thread clears `?thread=`; opening records it; Back/Forward
 > restores it), and [docs/release-notes.md](docs/release-notes.md) with the verified commands,
-> results, pinned versions, audit, and known deferred/out-of-scope items.
+> results, pinned versions, audit, and known deferred/out-of-scope items. Review follow-up fixes
+> after ticket 19 close the rotated-out session's socket on invite acceptance, report the R2 `files`
+> binding in `/api/health`, allow any valid Unicode emoji through the Reactions picker, and reconcile
+> the session-cookie, storage-containment, and test-seam documentation with the implemented and
+> tested behavior.
 
 ## Pinned toolchain
 
@@ -283,7 +289,7 @@ are ever sent.
 | `PATCH /api/auth/me` | Active session | Requires a same-origin `Origin`; updates `displayName` (1–80 characters); rejects `email`, `handle`, and `password` attempts with per-field `422` errors; returns the refreshed session state and re-issues the rolling cookie. |
 | `POST /api/auth/me/password` | Active session | Requires a same-origin `Origin`; is throttled per User; validates `currentPassword` and `newPassword` (12–256 characters), verifies the current password, installs a new salted hash, revokes the User's other sessions, retains and refreshes the current session, and returns `{ "passwordChanged": true }`. |
 | `POST /api/invites/inspect` | Public | Requires a same-origin `Origin` and is throttled; accepts `token` only in the JSON body; returns `{ "valid": true, "email", "workspaceName", "expiresAt" }` for a valid pending invite, and the generic `404 invite_unavailable` for every other token. |
-| `POST /api/invites/accept` | Public | Requires a same-origin `Origin` and is throttled; accepts `token`, `handle`, `displayName`, and `password` in the body (never an email); creates the User with the invite's bound email, an active Member Membership, `#general` membership, and a fresh session; consumes the invite; returns `201` with the session state and `Set-Cookie`. |
+| `POST /api/invites/accept` | Public | Requires a same-origin `Origin` and is throttled; accepts `token`, `handle`, `displayName`, and `password` in the body (never an email); creates the User with the invite's bound email, an active Member Membership, `#general` membership, and a fresh session (rotating out and closing the WebSockets of any session cookie presented on the request); consumes the invite; returns `201` with the session state and `Set-Cookie`. |
 | `GET /api/admin/invites` | Admin | Lists invite metadata and derived status (`pending`, `used`, `revoked`, `expired`) newest-first; never returns raw tokens, token hashes, or invite URLs. |
 | `POST /api/admin/invites` | Admin | Requires a same-origin `Origin` and is throttled per Admin; accepts `email`, rejects emails already belonging to a User (`409 email_taken`), and returns `201` with invite metadata plus the one-time `inviteUrl` whose raw token is in the URL fragment. |
 | `DELETE /api/admin/invites/:inviteId` | Admin | Requires a same-origin `Origin` and is throttled per Admin; revokes a pending invite (`409 invite_not_pending` for used, revoked, or expired invites; `404 invite_not_found` for unknown ids) and returns the updated metadata. |
@@ -318,7 +324,7 @@ non-participants, with both fields always `false`/`0` on Replies). Tombstoned ro
 | `POST /api/password-resets/accept` | Public | Requires a same-origin `Origin` and is throttled per deployment; accepts `token` and `password` in the body (rejecting `email`, `handle`, or `displayName`), validates the password policy, installs a new salted hash, consumes the link, revokes every session for the User, and returns `{ "passwordReset": true }`. Starts no session; a stale cookie belonging to the reset User is cleared. |
 | `POST /api/attachments` | Active session | Requires a same-origin `Origin`. Accepts one raw file stream as the request body with a required `Content-Length` (bounded at 25 MB before reading and counted while streamed to local R2 through a known-length stream, never buffered whole), a required UTF-8 percent-encoded `X-Team-Chat-Filename` header, and a `Content-Type` (any valid media type; missing/blank defaults to `application/octet-stream`). Rejects unauthenticated (`401`), cross-origin (`403`), missing/invalid length (`400 invalid_upload`), empty (`400 empty_attachment`), over 25 MB (`413 attachment_too_large`), missing/malformed/path-like filename (`400 invalid_filename`), malformed Content-Type (`400 invalid_content_type`), incomplete/malformed streams (`400 invalid_upload`), and non-POST methods (`405`). Stores uploader-owned pending Attachment metadata with the configured pending expiry (default 24 hours) and an opaque random R2 object key (never the filename) and returns `201 { "attachment": { "id", "filename", "contentType", "byteSize" }, "expiresAt" }`. Pending Attachments are invisible to other Members and not downloadable; failed uploads are discarded and queued for R2 cleanup. Filenames, bodies, and file bytes are never logged. |
 | `GET /api/attachments/:attachmentId` | Active Member with current access to the Attachment's Conversation | Streams one attached Attachment's bytes from local R2 with its stored `Content-Type`, original filename (`Content-Disposition` ASCII fallback plus RFC 5987 `filename*`), `Content-Length`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, and a sandboxing CSP. PNG/JPEG/GIF/WebP (safe raster images only) use `inline` disposition; every other type, including SVG and HTML, uses `attachment` disposition. Requires an active session (`401` on missing/revoked/deactivated) and current Channel membership or DM participation; non-members, non-participant Admins, removed/left Members, pending/expired/deleted/unknown Attachments, and malformed IDs receive one byte-identical `404 attachment_not_found`, so nothing about existence or storage leaks. There are no public or presigned URLs. Non-GET methods are `405`. |
-| `GET /api/health` | Public | Lightweight liveness check of Worker, Workspace DO, and SQLite storage; the established health contract intentionally stays Worker/DO/SQLite-only, while R2 Attachment availability is surfaced by upload/download responses and the DO's retried maintenance alarm. No sensitive details. |
+| `GET /api/health` | Public | Lightweight liveness check of the Worker, Workspace DO, SQLite storage, and the local R2 `FILES` binding (a non-mutating `head` probe of a sentinel key that never creates an object); returns `200 { "status": "ok", "checks": { "worker": "ok", "workspace": "ok", "storage": "ok", "files": "ok" } }` only when all four checks pass, or structured `503` with `status: "error"` and the failing check marked `error`. No sensitive details. |
 | `GET /ws` | Active session, allowed `Origin` | Upgrades to the server-push realtime WebSocket. Non-GET is `405 method_not_allowed`; a non-upgrade request is `426 upgrade_required`; a missing or disallowed `Origin` is `403 origin_not_allowed` (checked before authentication); missing, invalid, revoked, or deactivated sessions are `401 unauthenticated`. All rejections are structured JSON before any upgrade. See [Realtime WebSocket events and reconnect](#realtime-websocket-events-and-reconnect). |
 
 `POST /api/setup`, `POST /api/auth/login`, `GET /api/auth/me`, `PATCH /api/auth/me`, and
@@ -432,7 +438,9 @@ self-signup, email delivery, or SMTP: an Admin copies the one-time link and shar
   transaction re-checks the pending invite, bound email, and Handle atomically, then creates the
   User with the bound email, an active `member` Membership, `#general` membership, and a fresh
   session (rotating out any session cookie presented on the request), consumes the invite, and
-  clears the acceptance throttle window. It returns `201` with the session response (role `member`,
+  clears the acceptance throttle window. Any WebSocket authenticated by the rotated-out session is
+  closed with `session.revoked` and `4001 session_revoked`; a presented cookie matching no active
+  session revokes and closes nothing. It returns `201` with the session response (role `member`,
   Admin capabilities false) and `Set-Cookie`.
 - **Conflicts and single use:** a taken Handle or email returns `409 handle_taken` or
   `409 email_taken` with a per-field message and leaves the invite pending and usable; concurrent
@@ -1004,7 +1012,7 @@ not contiguous; ordering is always by Conversation sequence and timestamps are i
   mention-based participation is covered under
   [Mentions view, unread mentions, and mention-based Thread participation](#mentions-view-unread-mentions-and-mention-based-thread-participation).
   Panel roots and Replies share the same Reaction bar as the main timeline (counts, who reacted,
-  own toggle, built-in Unicode picker); see [Reactions](#reactions). They also render the safe
+  own toggle, built-in Unicode picker with grid plus any-emoji entry); see [Reactions](#reactions). They also render the safe
   Markdown subset and structured mention chips, and the Reply composer offers the same accessible
   Handle autocomplete as the main composer; see
   [Formatting and structured mentions](#formatting-and-structured-mentions).
@@ -1275,7 +1283,9 @@ their Message is deleted. Migration 9 appends `messages.reactions_version` and t
   `🏳️‍🌈`, `🇺🇸`, `1️⃣`, and `🤷🏽‍♀️` are accepted. The exact code-point sequence is the storage key, so
   `❤` and `❤️` are distinct Reactions; clients submit the exact emoji returned in summaries. The
   rule lives in `src/shared/reactions.ts` and is shared by the Worker and the web client; no custom
-  emoji, images, external services, or third-party emoji libraries are used.
+  emoji, images, external services, or third-party emoji libraries are used. The picker's
+  free-entry field trims surrounding whitespace for entry convenience before applying this exact
+  rule (`validateReactionEmojiEntry`); the API itself never trims or normalizes.
 - **Adding (`POST /api/messages/:messageId/reactions`):** requires an active session, a same-origin
   `Origin`, and Conversation membership (Channel member or DM participant) for the Message's
   Conversation. The JSON body is exactly `{ "emoji": "…" }`; invalid emoji, missing `emoji`, or any
@@ -1337,14 +1347,19 @@ their Message is deleted. Migration 9 appends `messages.reactions_version` and t
   the acting Member's own tuple: it adds their Reaction when absent (including on someone else's
   Reaction, never removing theirs) and removes only their own when present; there is no
   Admin-specific removal control. An `Add reaction` button opens a built-in Unicode emoji picker
-  (`src/web/EmojiPicker.tsx`): a bundled fixed grid of common Unicode emoji
+  (`src/web/EmojiPicker.tsx`) containing a bundled fixed grid of common Unicode emoji
   (`REACTION_PICKER_EMOJIS`, including multi-codepoint sequences such as `❤️`) rendered as native
-  text, with no custom emoji, images, shortcodes, skin-tone variants, search, or external CDN
-  requests. The picker is a convenience only — the server accepts any emoji passing the validation
-  rule, including ones not in the grid. Choosing an emoji from the picker adds it, or toggles the
+  text, plus a small labelled free-entry field (`Enter any emoji` with an `Add` button or Enter) so
+  any valid Unicode emoji outside the grid is reachable in the browser. Free entry is validated
+  with the shared Unicode rule, trims surrounding whitespace from the typed/pasted value, shows a
+  clear inline error for invalid input (for example text, multiple emoji, or shortcodes), and then
+  calls the same selection path as a grid button; the API still accepts any emoji passing the
+  validation rule. There are no custom emoji, images, shortcodes, skin-tone variants, search, or
+  external CDN requests. Choosing an emoji from the grid or free entry adds it, or toggles the
   acting Member's existing Reaction with that emoji off. The picker opens as a labelled dialog,
   focuses its first emoji, closes on Escape (returning focus to the trigger) or an outside click,
-  and stays within mobile viewports without horizontal overflow. While a Reaction request is
+  and stays within mobile viewports without horizontal overflow, with the free-entry field usable
+  at mobile widths. While a Reaction request is
   pending, chips and the picker trigger are disabled and a `Saving…` status is shown; a failed
   request shows an inline alert and a `Retry` button that repeats the same operation. Tombstones and
   optimistic local entries render no Reaction controls; a Message that becomes a Tombstone while a
@@ -1680,12 +1695,18 @@ next migration number is **13**.
 - **Operations and health:** local R2 bytes and Workspace SQLite state live together under the same
   `/data` volume, so backups and restores must copy the whole directory; restoring only SQLite
   loses Attachment bytes and restoring only R2 loses metadata, and the pinned workerd version,
-  Worker name, and R2 binding name must remain stable. `/api/health` keeps its established
-  Worker/DO/SQLite contract; object-store availability is surfaced by upload/download errors and
-  retried cleanup rather than health probes. Caddy's `request_body` limit is 30 MB (25 MB file plus
-  protocol headroom) and request/response headers are stripped from Caddy logs; application logs
-  keep only safe request metadata (including the opaque Attachment ID in the download path) and a
-  safe retry notice when R2 cleanup fails.
+  Worker name, and R2 binding name must remain stable. `/api/health` reports the Worker, Workspace
+  DO, SQLite storage, and R2 `files` checks; the `files` check is a cheap non-mutating `head` of a
+  sentinel key (`_health/probe`) that is never created, so Caddy's active checks detect an
+  unavailable object store without writing data. Storage policy, limits, validation, object keys,
+  metadata, expiry, and the cleanup queue live in `src/shared/attachments.ts` and
+  `src/worker/domain/attachments.ts`/`attachment-cleanup.ts`; only the Worker streaming routes
+  (`src/worker/routes/attachments.ts`: `put`, `get`, and the DO-unreachable `delete` fallback) and
+  the Workspace DO (`src/worker/workspace.ts`: maintenance `delete` and the health `head` probe)
+  touch the R2 binding (see the ADR-0005 addendum). Caddy's `request_body` limit is 30 MB (25 MB
+  file plus protocol headroom) and request/response headers are stripped from Caddy logs;
+  application logs keep only safe request metadata (including the opaque Attachment ID in the
+  download path) and a safe retry notice when R2 cleanup fails.
 
 ### Realtime WebSocket events and reconnect
 
@@ -1958,14 +1979,16 @@ replay log and mutations remain HTTP-only.
   logout closes the current session's sockets; password change closes the User's other sessions'
   sockets while retaining the changing session; password reset and Membership deactivation close all
   of the User's sockets; signing in while presenting an existing session cookie rotates that session
-  out and closes its sockets. Deactivation and revocation also block reconnection because the next
-  upgrade is `401` and the deactivated Member cannot sign in. Before closing, the server sends a
-  best-effort `session.revoked` notice
+  out and closes its sockets; accepting an invite while presenting an existing session cookie
+  rotates that session out and closes its sockets too (a presented cookie that matches no active
+  session revokes nothing and closes nothing). Deactivation and revocation also block reconnection
+  because the next upgrade is `401` and the deactivated Member cannot sign in. Before closing, the
+  server sends a best-effort `session.revoked` notice
   `{ "type": "session.revoked", "payload": { "reason": "session_revoked" | "membership_deactivated" } }`
   (no identity or secret material) so the UI can re-check auth and return to sign-in
   immediately. The close frame also carries an application close code and reason:
-  - `4001 session_revoked` — logout, other-session password change, password reset, sign-in
-    rotation, or a stale socket whose session is no longer active.
+  - `4001 session_revoked` — logout, other-session password change, password reset, sign-in or
+    invite-acceptance rotation, or a stale socket whose session is no longer active.
   - `4002 membership_deactivated` — Membership deactivation or a stale socket whose Membership is
     inactive.
 
@@ -2128,16 +2151,23 @@ email, SMTP, or self-service signup.
   (30 days), plus `Secure` when `ENVIRONMENT=production`, when `APP_URL` is `https`, or when
   `SESSION_COOKIE_SECURE=true`; `SESSION_COOKIE_SECURE=false` overrides it for local HTTP
   production-like setups. Sessions are server-side records with `created_at`, `last_used_at`,
-  `expires_at`, and `revoked_at`. Every authenticated request rolls `last_used_at`/`expires_at`
-  30 days forward and re-issues the cookie; expired, revoked, unknown, or deactivated-Membership
-  sessions receive `401 unauthenticated`. The raw session token is accepted only from the cookie,
-  never from an `Authorization` header.
+  `expires_at`, and `revoked_at`. Every authenticated request (any protected HTTP route or a `/ws`
+  upgrade) rolls server-side `last_used_at`/`expires_at` 30 days forward. The `Secure` cookie
+  itself is refreshed/re-issued only by the responses that establish or confirm a session: setup
+  completion, sign-in, invite acceptance, password change, and `GET`/`PATCH /api/auth/me`; the SPA
+  calls `GET /api/auth/me` on load and on realtime reconnect, so an active browser session keeps a
+  fresh 30-day cookie without re-issuing it on every API response. Logout clears the cookie, and
+  sign-in/invite acceptance replace it with the new session token. Expired, revoked, unknown, or
+  deactivated-Membership sessions receive `401 unauthenticated`. The raw session token is accepted
+  only from the cookie, never from an `Authorization` header.
 - **Sign-in and sign-out:** `POST /api/auth/login` verifies email and password for an active
   Membership and creates a **fresh** server-side session, rotated out of any session cookie
   presented on the sign-in request. Wrong passwords, unknown emails, and deactivated Memberships all
   return the same generic `401 invalid_credentials` with no cookie; the dummy PBKDF2 derivation
   keeps unknown-email timing comparable. `POST /api/auth/logout` revokes the current session,
   returns `{ "loggedOut": true }`, and clears the cookie; the old token fails every later request.
+  Accepting an invite while presenting an existing session cookie rotates that session out the same
+  way, closes its WebSockets, and issues the new Member's fresh session cookie.
 - **Profile and password change:** `PATCH /api/auth/me` changes the display name only; Handle and
   email are immutable and rejected if supplied. `POST /api/auth/me/password` verifies the current
   password, installs a new salted hash, revokes all of that User's other sessions immediately, and
@@ -2483,7 +2513,8 @@ sudo env TEAM_CHAT_BACKUP_DIR=/var/backups/team-chat \
   development in the `dev-data` volume. The binding needs workerd's `--experimental` flag (already
   passed in development and production commands) and no S3, MinIO, Cloudflare account, or other
   service. The `FILES` binding is present in the production image, the test harness, and the
-  development stack alike.
+  development stack alike, and `GET /api/health` probes it with a non-mutating `head` of the
+  never-created `_health/probe` sentinel key.
 - **Static caching:** `/assets/*` is Worker-first so hashed Vite assets get
   `Cache-Control: public, max-age=31536000, immutable` and a missing asset returns 404 instead of the
   SPA fallback HTML. `index.html` and SPA fallback responses are served by workerd with revalidation
@@ -2671,7 +2702,7 @@ sudo env TEAM_CHAT_BACKUP_DIR=/var/backups/team-chat \
   loading/empty/error states, optimistic Reply send/Retry, Reply edit/delete, a closed-Replies
   note for Tombstoned roots, and live updates), Reaction bars on live roots and Replies with
   emoji-grouped counts, accessible who-reacted names, own toggle, and the built-in Unicode picker
-  (see [Reactions](#reactions)); see [Channel Messages](#channel-messages) and
+  with grid plus any-emoji free entry (see [Reactions](#reactions)); see [Channel Messages](#channel-messages) and
   [Threads and Replies](#threads-and-replies)), and a Members section (`#general` read-only; other
   Channels add active Members through the reusable `MemberPicker` and remove Members including
   self), while public Channels the Member has not joined show a join
@@ -2762,7 +2793,8 @@ redirect, SPA and asset compression, Worker-first routing, `/ws` rejection throu
 application JSON logs (including `/ws` 101/401/403 request events), streamed Attachment uploads
 and an Attachment-bearing Message plus inline-image and attachment-download checks through Caddy
 (bytes round-tripped through local R2 with `nosniff` and disposition checks, unauthenticated `401`
-and cross-origin upload `403`), a cross-feature chat check through Caddy (Admin invite and
+and cross-origin upload `403`), the health response's `worker`/`workspace`/`storage`/`files`
+checks, a cross-feature chat check through Caddy (Admin invite and
 second-Member acceptance, Markdown/mention source plus structured Mention, live
 `message.created`/`reaction.updated`/`read-state.updated` events, Reaction add/remove with
 counts/who-reacted, Conversation and Thread read/mention clearing, and private-Channel
@@ -2770,10 +2802,11 @@ non-member isolation), active health checks with 503 failover/recovery, and `/da
 across a graceful restart (SQLite, local R2 files, and a post-restart Attachment download), then
 removes all containers, volumes, networks, and temporary files.
 
-At the V1 release tree, the automated inventory is **60 Vitest files / 766 tests** (~16s),
-**66 Chromium Playwright tests** (17 spec files, ~8.9m), the **10-check** production smoke, and the
-operational backup/restore drill (~31s with the production image build); exact commands, results,
-and timings are recorded in [docs/release-notes.md](docs/release-notes.md).
+At the final V1 review-fix tree (`review/v1-fixes`, based on `integration/team-chat-v1` tip
+`3b5a960`), the automated inventory is **60 Vitest files / 769 tests** (~26s), **67 Chromium
+Playwright tests** (17 spec files, ~9.0m), the **10-check** production smoke, and the operational
+backup/restore drill (~37s with the production image build); exact commands, results, and timings
+are recorded in [docs/release-notes.md](docs/release-notes.md).
 
 `pnpm test:backup-restore` builds the same production image, runs workerd + Caddy on loopback plain
 HTTP at `http://127.0.0.1` with a unique Compose project, seeds Workspace/Messages/Thread
@@ -2855,8 +2888,8 @@ Only two seams are tested:
    rename, member role/status update, Channel slug/create/add-member, Message body/client-key/send,
    Message edit body/immutable-field validation, Reply body/client-key/unsupported-field
    validation, DM pair/routes/group-field/body validation,
-   and reset token/accept validation), the Reaction emoji validation rule and add-body
-   validation/picker invariants, Reaction summary aggregation/ordering/formatting and strict
+   and reset token/accept validation), the Reaction emoji validation rule, free-entry trimming
+   helper, and add-body validation/picker invariants, Reaction summary aggregation/ordering/formatting and strict
    summary shape validation (email-free reactors, counts, duplicate rejection), Message
    pagination-cursor/limit parsing and sequence pagination, Thread summary formatting/validation and
    versioned merging, idempotent-replay compatibility
@@ -2889,6 +2922,21 @@ Only two seams are tested:
 
 `test/harness/*.test.ts` also self-tests the harness against local test servers and processes (cookie
 jar round-trips, WebSocket headers/messages, log capture, polling, isolation and cleanup).
+
+**Accepted test-seam exceptions (review reconciliation).** The running application boundary remains
+the primary seam and the bulk of API, authorization, realtime, and persistence coverage runs there
+with real workerd, real local R2, and real cookies. Two narrow, accepted exceptions are recorded so
+this README matches the actual suite: (1) migration SQL/backfill tests
+(`test/unit/read-state-migration.test.ts`, `test/unit/mention-participation-migration.test.ts`) run
+the real migration SQL against synthetic in-memory `node:sqlite` datasets to prove migration 10/12
+backfills and triggers that the running-app boundary cannot construct; no running-app or browser
+test reads Durable Object, SQLite, or R2 application state directly. (2) A small number of
+failure-path/fallback browser tests use Playwright `page.route`/`routeWebSocket` interception for
+controlled failures, a held upload response for progress, and silencing live `/ws` events to
+exercise fallback paths; the running-app harness itself has no storage or network mocks. The
+Chromium Playwright suite is broader than a thin smoke (it covers user-visible journeys, boundary
+failures, and reconnect behavior across 17 spec files), while the running-app black-box seam remains
+primary.
 
 Coverage in these tickets:
 
@@ -2977,8 +3025,10 @@ Coverage in these tickets:
    presentation-selected, skin-tone, ZWJ family/kiss/gender/rainbow sequences, regional-indicator
    flags, keycaps, and tag-sequence flags; rejected missing/non-string/empty/whitespace/control/
    invisible/text/ASCII/multiple-emoji/malformed/lone-modifier/lone-regional/overlong values; no
-   value echo; the 16-code-point cap), the built-in picker list (unique, valid, multi-codepoint
-   coverage), add-body validation (exact `emoji` field, explicit extra-field rejection without
+   value echo; the 16-code-point cap), the picker free-entry helper (surrounding whitespace trimmed,
+   emoji sequence not normalized so `❤`/`❤️` stay distinct, blank/text/multiple-emoji rejection with
+   shared messages), the built-in picker list (unique, valid, multi-codepoint coverage), add-body
+   validation (exact `emoji` field, explicit extra-field rejection without
    value echo), Reaction summary aggregation (grouping, counts, deterministic group ordering by
    count then code point, reactor ordering by reaction time then User ID, viewer-specific
    `reactedByMe`, multiple distinct emoji, email-free derived-Avatar reactors, input
@@ -3379,8 +3429,10 @@ Coverage in these tickets:
   (multi-tab), password change (other sessions closed, current retained), password reset,
   deactivation (including reconnect/sign-in blocking and reactivation), and sign-in rotation closing
   sockets with `4001`/`4002`, prompt `session.revoked` notices, reconnection rejection, and no events
-  to revoked sockets; and WebSocket request logging without Message bodies, emails, or session
-  tokens.
+  to revoked sockets; invite acceptance from a signed-in browser rotating out the presented session
+  and closing its socket (`session.revoked`/`4001`, old cookie rejected on reconnect) while the new
+  invitee session works and a stale presented cookie closes nothing; and WebSocket request logging
+  without Message bodies, emails, or session tokens.
 - `test/integration/password-resets.test.ts` — Admin reset-link creation (one-time fragment link,
   7-day expiry, `pwr_`/`rst_` formats, metadata-only Admin list, superseding prior pending links,
   deactivated/unknown targets, Origin/Admin/method/path bounds); public inspect (bound email +
@@ -3394,10 +3446,11 @@ Coverage in these tickets:
 - `test/integration/logging.test.ts` — application JSON request logs on stdout with workerd runtime
   logs remaining plain text on stderr, and no query strings, cookies, Authorization headers, or
   request bodies (canary values) in any log stream.
-- `test/integration/health-and-spa.test.ts` — `/api/health` liveness through the real Workspace DO and
-  SQLite, no sensitive details in responses, fixed Worker name / SQLite state under the fresh data
-  directory, SPA index + fallback, hashed-asset caching and missing-asset 404, Worker-first `/api`
-  and `/ws` routing, method handling (unchanged from ticket 01).
+- `test/integration/health-and-spa.test.ts` — `/api/health` liveness through the real Workspace DO,
+  SQLite store, and local R2 `files` probe (exact `worker`/`workspace`/`storage`/`files` shape), no
+  sensitive details in responses, fixed Worker name / SQLite state under the fresh data directory,
+  SPA index + fallback, hashed-asset caching and missing-asset 404, Worker-first `/api` and `/ws`
+  routing, method handling (unchanged from ticket 01).
 - `test/harness/app.test.ts`, `test/harness/helpers.test.ts`, `test/harness/clients.test.ts` —
   harness self-tests (startup/stop/restarts, polling, log capture, IDs, cookie jar, HTTP/WS clients;
   unchanged from ticket 01).
@@ -3526,8 +3579,11 @@ Coverage in these tickets:
   boundaries across browser contexts; all with no third-party requests, failed requests, or
   unexpected console errors.
 - `test/browser/reactions.spec.ts` — Chromium coverage for ticket 14: built-in Unicode picker
-  open/Escape/focus-return and mobile-viewport containment; adding reactions from the picker and
-  by clicking chips; counts, pressed state, accessible who-reacted names/tooltips, and
+  open/Escape/focus-return and mobile-viewport containment; adding reactions from the picker grid
+  and by clicking chips; free-entry validation for arbitrary Unicode emoji outside the grid (clear
+  inline error and no chip on invalid text, error clearing on edit, Enter and `Add` submission,
+  whitespace trim, live cross-context chip/count/who-reacted, toggle-off through the same path,
+  Escape focus return, and mobile layout); counts, pressed state, accessible who-reacted names/tooltips, and
   viewer-specific presentation; multiple distinct emoji including multi-codepoint `❤️`; picker
   toggle-off; own-removal leaving another Member's same-emoji Reaction; live cross-context updates
   and reload persistence; DM root and Thread-panel Reply Reactions with live two-context updates,
@@ -3602,8 +3658,9 @@ Coverage in these tickets:
   Mention source plus structured Mention, live Message/Reaction/read-state events, Reaction
   counts/who-reacted, Conversation and Thread read/mention clearing, private-Channel non-member
   isolation), JSON logs and header stripping with no Attachment filename/body canaries, active
-  health checks and failover, and `/data` persistence across a graceful restart including local R2
-  files and a post-restart Attachment download (run with `pnpm smoke:production`).
+  health checks and failover (including the `files` check in `/api/health`), and `/data` persistence
+  across a graceful restart including local R2 files and a post-restart Attachment download (run
+  with `pnpm smoke:production`).
 - `scripts/backup.mjs`, `scripts/restore.mjs`, `scripts/lib/backup.mjs`, `scripts/lib/ops.mjs`, and
   `scripts/test-backup-restore.mjs` — host-side quiesced backup, restore with rollback, pure
   backup/retention/manifest helpers, and the operational backup/restore test (including a second
@@ -3623,7 +3680,7 @@ src/
     mentions.ts              reserved mention words, direct-mention extraction from parsed Markdown, composer query detection, eligible-candidate filtering, plain-text @handle insertion, Mentions-view cursor/page-query parsing, and root-excerpt formatting
     messages.ts              Message pagination cursor/limit parsing, sequence slicing, idempotency compatibility (including ordered Attachment lists), client key generation
     threads.ts               Thread summary helpers (empty summary, strict shape validation, versioned merge, reply-count formatting), Conversation Thread deep-link path/query helpers
-    reactions.ts             Unicode Reaction emoji validation rule, add-body validation, Reaction summary aggregation/ordering/formatting, strict summary validation, built-in picker emoji grid
+    reactions.ts             Unicode Reaction emoji validation rule, picker free-entry trim/validation helper, add-body validation, Reaction summary aggregation/ordering/formatting, strict summary validation, built-in picker emoji grid
     read-state.ts            pure unread arithmetic, monotonic/capped read-position advance, root/Reply/mention Thread participant initial positions, Mention unread derivation and Conversation/Thread Mention counts, read-state ordering, unread label/mention/badge formatting
     realtime.ts              realtime event envelope/parsers/builders (including reaction.updated and single/combined read-state.updated), strict Mention reference validation, close codes/reasons, reconnect backoff, WebSocket URL/upgrade helpers
     dm.ts                    canonical unordered DM participant pairs, participation/counterpart helpers
@@ -3637,7 +3694,7 @@ src/
   worker/                    Worker + Workspace Durable Object (TypeScript)
     index.ts                 Worker entry; exports default fetch and Workspace DO class
     app.ts                   Worker-first routing (/api, /ws, /assets)
-    routes/health.ts         GET /api/health (Worker, Workspace DO, SQLite)
+    routes/health.ts         GET /api/health (Worker, Workspace DO, SQLite, R2 files probe)
     routes/setup.ts          GET/POST /api/setup
     routes/auth.ts           login, logout, GET/PATCH /api/auth/me, password change
     routes/invites.ts        POST /api/invites/inspect and /api/invites/accept
@@ -3713,7 +3770,8 @@ src/
     Tombstone placeholders, safe Markdown/mention-chips rendering, Reaction bar placement,
     Attachment previews/cards), ReactionBar.tsx (Reaction
     chips/counts/who-reacted, own toggle, pending/error/Retry states), EmojiPicker.tsx (built-in
-    Unicode emoji picker dialog), MessageAttachments.tsx (inline safe-raster previews with
+    Unicode emoji picker dialog with fixed grid plus labelled any-emoji free entry and inline
+    validation), MessageAttachments.tsx (inline safe-raster previews with
     loading/error fallback and download cards), AttachmentComposer.tsx (Attach files picker,
     per-file progress, Retry/Remove, and limit errors), use-attachment-drafts.ts (client upload
     queue, validation, progress, retry, remove, reset), ThreadPanel.tsx (root + Replies, older-Reply
@@ -3903,8 +3961,9 @@ own-only removal with no Admin removal, `409 message_deleted` on Tombstones), vi
 deterministic Reaction summaries (`reactions`, `reactionsVersion`) on every Message surface and
 rendering path, the viewer-specific `reaction.updated` event with access-checked per-User fanout
 and per-viewer `message.updated` rebuilds, Reaction clearing in the Tombstone transaction, and
-the built-in Unicode picker plus permission-aware Reaction bar in the main timeline and Thread
-panel (counts, accessible who-reacted names, own toggle, pending/error/Retry states, inert
+the built-in Unicode picker (fixed grid plus validated any-emoji free entry) plus permission-aware
+Reaction bar in the main timeline and Thread panel (counts, accessible who-reacted names, own
+toggle, pending/error/Retry states, inert
 Tombstones and optimistic entries, no non-member or Admin-removal controls). Unit, running-app,
 and Chromium coverage is included. Ticket 15 adds server-side read state and derived unread counts:
 migration 10 (`conversation_read_positions`, `thread_participants`, indexes,
@@ -4013,6 +4072,14 @@ Mention, and mention-created Thread participation and verifies all of it after r
 rollback (migrations 9–12 data). Release evidence, pinned versions, migration state (1–12; next
 13), cross-feature audit/fixes, known limitations, and the approved deferred list are recorded in
 [docs/release-notes.md](docs/release-notes.md).
+
+Post-release code review produced a bounded follow-up pass, now included on the V1 branch:
+invite acceptance closes the WebSocket(s) authenticated by a session it rotates out (with an
+integration test); `/api/health` reports the R2 `FILES` binding as a fourth check (`files`) using a
+non-mutating sentinel `head` probe; the Reactions picker accepts any valid Unicode emoji through a
+labelled free-entry field (with inline validation and Chromium coverage); and README/deployment/ADR
+documentation is reconciled with the implemented session-cookie rolling contract, the two R2
+transport seams, the accepted test-seam exceptions, and the final V1 verification results.
 
 Deliberately not implemented in V1:
 

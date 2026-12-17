@@ -12,6 +12,7 @@ import {
   isReactionSummaryList,
   validateAddReactionInput,
   validateReactionEmoji,
+  validateReactionEmojiEntry,
   type ReactionAggregateRow,
 } from "../../src/shared/reactions";
 
@@ -198,6 +199,38 @@ describe("validateReactionEmoji", () => {
     // documented Unicode scope is represented, not just single code points.
     expect(REACTION_PICKER_EMOJIS.some((emoji) => Array.from(emoji).length > 1)).toBe(true);
     expect(REACTION_PICKER_EMOJIS).toContain("❤️");
+  });
+});
+
+describe("validateReactionEmojiEntry", () => {
+  it("trims surrounding whitespace, then applies the shared Unicode emoji rule", () => {
+    expect(validateReactionEmojiEntry("🦄")).toEqual({ ok: true, value: "🦄" });
+    expect(validateReactionEmojiEntry("  🦄  ")).toEqual({ ok: true, value: "🦄" });
+    expect(validateReactionEmojiEntry("\t👩🏽‍💻\n")).toEqual({
+      ok: true,
+      value: "👩🏽‍💻",
+    });
+    // Whitespace is only trimmed around the value, never normalized inside the
+    // emoji sequence itself: ❤️ and ❤ remain distinct Reactions.
+    expect(validateReactionEmojiEntry(" ❤️ ")).toEqual({ ok: true, value: "❤️" });
+    expect(validateReactionEmojiEntry(" ❤ ")).toEqual({ ok: true, value: "❤" });
+  });
+
+  it("rejects blank, arbitrary text, and multiple emoji with the shared messages", () => {
+    expect(validateReactionEmojiEntry("")).toEqual({
+      ok: false,
+      message: "Reaction emoji is required.",
+    });
+    expect(validateReactionEmojiEntry("   \t\n")).toEqual({
+      ok: false,
+      message: "Reaction emoji is required.",
+    });
+    for (const value of ["hello", "like", "😀 😀", "😀😀", "<b>😀</b>", "SECRET-TEXT"]) {
+      expect(validateReactionEmojiEntry(value)).toEqual({
+        ok: false,
+        message: "Reaction must be a single Unicode emoji.",
+      });
+    }
   });
 });
 

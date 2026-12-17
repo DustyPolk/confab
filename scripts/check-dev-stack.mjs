@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Verifies a running development stack (compose.dev.yaml) through the Vite port:
-//   - Vite proxies /api to workerd, whose health check reaches the Workspace DO
+//   - Vite proxies /api to workerd, whose health check reaches the Workspace DO,
+//     SQLite store, and local R2 FILES binding
 //   - Vite serves the SPA shell with its HMR client
 //   - Worker-first API routing works through the proxy
 //   - /ws traffic is proxied to workerd: plain HTTP requires an upgrade,
@@ -47,7 +48,7 @@ async function checkHealth() {
   assert(response.status === 200, `GET /api/health returned ${response.status}`);
   const body = await response.json();
   assert(body.status === "ok", `health status was ${JSON.stringify(body.status)}`);
-  for (const check of ["worker", "workspace", "storage"]) {
+  for (const check of ["worker", "workspace", "storage", "files"]) {
     assert(body.checks?.[check] === "ok", `health check ${check} was ${JSON.stringify(body.checks?.[check])}`);
   }
   return `health ok: ${JSON.stringify(body.checks)}`;

@@ -638,7 +638,8 @@ async function checkTlsAndIngress(ca) {
     healthBody.status === "ok" &&
       healthBody.checks?.worker === "ok" &&
       healthBody.checks?.workspace === "ok" &&
-      healthBody.checks?.storage === "ok",
+      healthBody.checks?.storage === "ok" &&
+      healthBody.checks?.files === "ok",
     `unexpected health body: ${health.text}`,
   );
 

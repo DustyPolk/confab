@@ -206,7 +206,16 @@ export interface WorkspaceHealth {
   workspace: boolean;
   /** The DO's SQLite store is readable and migrated to this build's schema. */
   storage: boolean;
+  /** The local R2 `FILES` binding is reachable (non-mutating `head` probe). */
+  files: boolean;
 }
+
+/**
+ * Sentinel object key probed with R2 `head` during health checks. Attachment
+ * keys are always `obj_…` values, so this key is never created or read by any
+ * application flow; the probe never writes, lists, or deletes objects.
+ */
+const HEALTH_PROBE_OBJECT_KEY = "_health/probe";
 
 const CREATE_SCHEMA_MIGRATIONS_TABLE = `CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,
@@ -610,13 +619,23 @@ export class Workspace extends DurableObject<Env> {
   /**
    * Atomically creates the invitee's User, Member Membership, #general
    * membership, and session, consumes the invite, and clears the throttle.
+   * Accepting while presenting an existing session rotates that session out;
+   * any socket authenticated by it is closed so it stops receiving events.
    */
   async completeInviteAccept(
     input: CompleteInviteAcceptInput,
   ): Promise<CompleteInviteAcceptResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       completeInviteAcceptInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
+    if (result.status === "created" && result.revokedSessionId !== null) {
+      // Accepting an invite from an existing browser rotates the presented
+      // session out; any socket authenticated by that session must stop
+      // receiving events. A presented token matching no active session revokes
+      // nothing and closes nothing.
+      closeSocketsForSession(this.ctx, result.revokedSessionId);
+    }
+    return result;
   }
 
   /** Lists every Member with email, role, status, timestamps, Avatar, and reset metadata for an active Admin. */
@@ -1140,7 +1159,27 @@ export class Workspace extends DurableObject<Env> {
     return {
       workspace: true,
       storage: Number(probe.ok) === 1 && Number(versionRow.version) === LATEST_SCHEMA_VERSION,
+      files: await this.probeFilesBinding(),
     };
+  }
+
+  /**
+   * Checks the R2 `FILES` binding with a minimal non-mutating `head` of the
+   * sentinel key. A missing object is healthy (the binding answered); any
+   * binding or transport failure marks the check unhealthy and logs only a
+   * safe error event. `head` is cheap enough for Caddy's active checks.
+   */
+  private async probeFilesBinding(): Promise<boolean> {
+    try {
+      await this.env.FILES.head(HEALTH_PROBE_OBJECT_KEY);
+      return true;
+    } catch (error) {
+      writeAppLog("error", "error", "health check failed", {
+        errorName: safeErrorName(error),
+        check: "files",
+      });
+      return false;
+    }
   }
 
   /**

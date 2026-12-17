@@ -26,7 +26,7 @@ describe("production-style app under pinned workerd", () => {
   });
 
   describe("GET /api/health", () => {
-    it("reports Worker, Workspace DO, and storage liveness", async () => {
+    it("reports Worker, Workspace DO, SQLite storage, and R2 files liveness", async () => {
       const response = await app.client().get("/api/health");
 
       expect(response.status).toBe(200);
@@ -34,7 +34,7 @@ describe("production-style app under pinned workerd", () => {
       expect(response.headers.get("cache-control")).toBe("no-store");
       expect(response.json<HealthBody>()).toEqual({
         status: "ok",
-        checks: { worker: "ok", workspace: "ok", storage: "ok" },
+        checks: { worker: "ok", workspace: "ok", storage: "ok", files: "ok" },
       });
     });
 
@@ -43,7 +43,7 @@ describe("production-style app under pinned workerd", () => {
       const body = response.json<HealthBody>();
 
       expect(Object.keys(body).sort()).toEqual(["checks", "status"]);
-      expect(Object.keys(body.checks).sort()).toEqual(["storage", "worker", "workspace"]);
+      expect(Object.keys(body.checks).sort()).toEqual(["files", "storage", "worker", "workspace"]);
       expect(response.bodyText).not.toContain(app.tempDir);
       expect(response.bodyText).not.toContain(app.dataDir);
       expect(response.bodyText).not.toContain(app.baseUrl);
