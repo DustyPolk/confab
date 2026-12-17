@@ -35,11 +35,15 @@ import { fileURLToPath } from "node:url";
 
 import {
   MANIFEST_FILE_NAME,
+  PINNED_IMAGES,
   RESTORE_SAFETY_DIR_NAME,
   extractWorkerStateLayout,
   parseJsonc,
   parseSnapshotId,
   snapshotRelativePath,
+  validateComposeConfig,
+  validateComposeYaml,
+  validateConfigFileMode,
   validateManifest,
 } from "./lib/backup.mjs";
 import * as ops from "./lib/ops.mjs";
@@ -76,9 +80,9 @@ Environment:
 
 The restore requires the snapshot's recorded pinned app image (team-chat:production)
 and pinned Caddy image to be available locally. Configuration is restored to
-the paths selected by TEAM_CHAT_COMPOSE_FILE and TEAM_CHAT_ENV_FILE; other files
-return to their recorded repository/absolute paths. The whole data directory
-(SQLite and local R2 together) is restored with 65532:65532 ownership.
+the paths selected by TEAM_CHAT_COMPOSE_FILE and TEAM_CHAT_ENV_FILE; other
+allowlisted files return to their recorded repository paths. The whole data
+directory (SQLite and local R2 together) is restored with 65532:65532 ownership.
 `;
 
 function parseArgs(argv) {
@@ -267,7 +271,43 @@ async function restoreSnapshot({ config, info }) {
     }
   }
 
-  // Snapshot rendered Compose must agree with the recorded pinned images.
+  // Validate every config restore target (containment & no symlink escape) and
+  // mode completely in memory before touching Docker or writing any host file.
+  const resolvedTargets = new Map();
+  for (const entry of manifest.config.files) {
+    const modeCheck = validateConfigFileMode(entry.name, entry.mode);
+    if (!modeCheck.ok) {
+      throw new Error(
+        `Snapshot configuration ${entry.name} has an unsafe mode; no live state was changed:\n- ${modeCheck.problems.join("\n- ")}`,
+      );
+    }
+    const target = ops.resolveConfigRestoreTarget(entry, config);
+    if (resolvedTargets.has(target)) {
+      throw new Error(
+        `Two snapshot configuration files map to the same restore target ${target}; no live state was changed.`,
+      );
+    }
+    resolvedTargets.set(target, entry.name);
+  }
+
+  // Validate both raw compose.yaml and rendered Compose metadata completely in
+  // memory BEFORE writing any configuration file to disk.
+  const recordedCaddyImage =
+    typeof manifest.image.pinned.caddyImage === "string" && manifest.image.pinned.caddyImage !== "not-configured"
+      ? manifest.image.pinned.caddyImage
+      : null;
+
+  const composeEntry = requireConfigEntry("compose");
+  const composeYamlValidation = validateComposeYaml(readSnapshotFile(composeEntry).toString("utf8"), {
+    expectedWorkerdImage: manifest.image.app.ref,
+    expectedCaddyImage: recordedCaddyImage,
+  });
+  if (!composeYamlValidation.ok) {
+    throw new Error(
+      `Snapshot Compose configuration (${composeEntry.storage}) failed in-memory security validation; no live state was changed:\n- ${composeYamlValidation.problems.join("\n- ")}`,
+    );
+  }
+
   let snapshotRendered;
   try {
     snapshotRendered = JSON.parse(readSnapshotFile(manifest.config.renderedCompose).toString("utf8"));
@@ -282,10 +322,6 @@ async function restoreSnapshot({ config, info }) {
       `Snapshot rendered Compose image ${JSON.stringify(snapshotWorkerdImage)} does not match manifest image ${JSON.stringify(manifest.image.app.ref)}; refusing to restore.`,
     );
   }
-  const recordedCaddyImage =
-    typeof manifest.image.pinned.caddyImage === "string" && manifest.image.pinned.caddyImage !== "not-configured"
-      ? manifest.image.pinned.caddyImage
-      : null;
   const snapshotCaddyImage =
     typeof snapshotRendered?.services?.caddy?.image === "string"
       ? snapshotRendered.services.caddy.image
@@ -293,6 +329,17 @@ async function restoreSnapshot({ config, info }) {
   if (recordedCaddyImage !== null && snapshotCaddyImage !== recordedCaddyImage) {
     throw new Error(
       `Snapshot rendered Compose Caddy image ${JSON.stringify(snapshotCaddyImage)} does not match the recorded pinned Caddy image ${JSON.stringify(recordedCaddyImage)}; refusing to restore.`,
+    );
+  }
+  const snapshotRenderedValidation = validateComposeConfig(snapshotRendered, {
+    mode: "rendered",
+    expectedWorkerdImage: manifest.image.app.ref,
+    expectedCaddyImage: snapshotCaddyImage,
+    expectedEnvFile: manifest.deployment.envFile,
+  });
+  if (!snapshotRenderedValidation.ok) {
+    throw new Error(
+      `Snapshot rendered Compose metadata failed in-memory security validation; no live state was changed:\n- ${snapshotRenderedValidation.problems.join("\n- ")}`,
     );
   }
 
@@ -320,9 +367,9 @@ async function restoreSnapshot({ config, info }) {
   let helperImage =
     config.helperImageOverride ??
     snapshotCaddyImage ??
-    (recordedCaddyImage ?? "caddy:2.11.9");
+    (recordedCaddyImage ?? PINNED_IMAGES.caddy);
   if (helperImage === null || helperImage === "not-configured") {
-    helperImage = "caddy:2.11.9";
+    helperImage = PINNED_IMAGES.caddy;
   }
   if (ops.imageInfo(helperImage) === null) {
     throw new Error(
@@ -371,8 +418,17 @@ async function restoreSnapshot({ config, info }) {
           `Two snapshot configuration files map to the same restore target ${target}; refusing to restore.`,
         );
       }
-      if (fs.existsSync(target)) {
-        const stats = fs.statSync(target);
+      let stats = null;
+      try {
+        stats = fs.lstatSync(target);
+      } catch (error) {
+        if (error && error.code === "ENOENT") {
+          stats = null;
+        } else {
+          throw error;
+        }
+      }
+      if (stats !== null) {
         if (!stats.isFile()) {
           throw new Error(`Restore target ${target} exists but is not a regular file.`);
         }
@@ -380,29 +436,51 @@ async function restoreSnapshot({ config, info }) {
           existed: true,
           bytes: fs.readFileSync(target),
           mode: stats.mode & 0o7777,
+          uid: stats.uid,
+          gid: stats.gid,
         });
       } else {
-        previousConfig.set(target, { existed: false, bytes: null, mode: 0o644 });
+        previousConfig.set(target, { existed: false, bytes: null, mode: null, uid: null, gid: null });
       }
     }
   };
 
   const restorePreviousConfig = () => {
+    const errors = [];
     for (const [target, previous] of previousConfig) {
-      if (previous.existed) {
-        ops.writeFileAtomic(target, previous.bytes, previous.mode);
-      } else {
-        logger.info(
-          `Keeping restored configuration at ${target} in place (no previous file existed to restore).`,
-        );
+      try {
+        if (previous.existed) {
+          ops.writeFileAtomic(target, previous.bytes, previous.mode);
+          if (
+            typeof process.getuid === "function" &&
+            process.getuid() === 0 &&
+            typeof previous.uid === "number" &&
+            typeof previous.gid === "number"
+          ) {
+            try {
+              fs.chownSync(target, previous.uid, previous.gid);
+            } catch {
+              // Best-effort ownership restore on rollback.
+            }
+          }
+        } else if (fs.existsSync(target)) {
+          fs.rmSync(target, { force: true });
+          logger.info(`Removed newly created configuration file ${target} during rollback.`);
+        }
+      } catch (error) {
+        errors.push(`${target}: ${ops.formatError(error)}`);
       }
+    }
+    if (errors.length > 0) {
+      throw new Error(`Failed to roll back configuration files: ${errors.join("; ")}`);
     }
   };
 
   const writeRestoredConfig = () => {
     // Mark configuration as touched before the first write so any partial
-    // failure restores the previous files.
+    // failure restores previous files and deletes newly created files.
     configTouched = true;
+    const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
     for (const entry of manifest.config.files) {
       const target = targetFor(entry);
       const bytes = readSnapshotFile(entry);
@@ -411,8 +489,22 @@ async function restoreSnapshot({ config, info }) {
           `Configuration file ${entry.name} changed after integrity verification; refusing to restore.`,
         );
       }
-      const mode = Number.parseInt(entry.mode, 8);
-      ops.writeFileAtomic(target, bytes, mode);
+      const modeCheck = validateConfigFileMode(entry.name, entry.mode);
+      if (!modeCheck.ok || modeCheck.mode === null) {
+        throw new Error(
+          `Configuration file ${entry.name} mode ${JSON.stringify(entry.mode)} is unsafe: ${modeCheck.problems.join(" ")}`,
+        );
+      }
+      ops.writeFileAtomic(target, bytes, modeCheck.mode);
+      if (entry.name === "env" && isRoot) {
+        const previous = previousConfig.get(target);
+        const ownerUid = previous?.existed && typeof previous.uid === "number" ? previous.uid : 0;
+        try {
+          fs.chownSync(target, ownerUid, 65532);
+        } catch {
+          // Best-effort group ownership; checked and warned below.
+        }
+      }
     }
   };
 
@@ -512,6 +604,21 @@ async function restoreSnapshot({ config, info }) {
 
     const restoredRender = ops.renderCompose(config, { projectName });
     const restoredRendered = restoredRender.rendered;
+    const restoredComposeValidation = validateComposeConfig(restoredRendered, {
+      mode: "rendered",
+      expectedWorkerdImage: manifest.image.app.ref,
+      expectedCaddyImage: snapshotCaddyImage,
+      expectedEnvFile: [path.resolve(config.envFile), ops.realOrResolved(config.envFile)],
+      expectedCaddyfile: [
+        path.resolve(config.repoRoot, "docker", "Caddyfile"),
+        ops.realOrResolved(path.join(config.repoRoot, "docker", "Caddyfile")),
+      ],
+    });
+    if (!restoredComposeValidation.ok) {
+      throw new Error(
+        `Restored Compose configuration failed security validation:\n- ${restoredComposeValidation.problems.join("\n- ")}`,
+      );
+    }
     const restoredWorkerdImage = restoredRendered?.services?.workerd?.image;
     if (restoredWorkerdImage !== manifest.image.app.ref) {
       throw new Error(
@@ -565,10 +672,15 @@ async function restoreSnapshot({ config, info }) {
       );
     }
     const envTarget = targetFor(requireConfigEntry("env"));
-    const envMode = fs.statSync(envTarget).mode & 0o777;
-    if ((envMode & 0o004) === 0) {
+    const envStats = fs.statSync(envTarget);
+    const envMode = envStats.mode & 0o777;
+    if ((envMode & 0o007) !== 0) {
       logger.warn(
-        `Restored env file ${envTarget} (mode ${envMode.toString(8)}) is not world-readable; workerd runs as UID 65532 and may fail to read it. chmod 644 is recommended.`,
+        `Restored env file ${envTarget} (mode 0${envMode.toString(8)}) is world-accessible; prefer chown root:65532 ${envTarget} && chmod 640 ${envTarget}.`,
+      );
+    } else if ((envMode & 0o040) === 0 || (envStats.uid !== 65532 && envStats.gid !== 65532)) {
+      logger.warn(
+        `Restored env file ${envTarget} (mode 0${envMode.toString(8)}, owner ${envStats.uid}:${envStats.gid}) may not be readable by workerd (UID/GID 65532); prefer chown root:65532 ${envTarget} && chmod 640 ${envTarget}.`,
       );
     }
     logger.info(
