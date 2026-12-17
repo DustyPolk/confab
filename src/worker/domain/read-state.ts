@@ -42,6 +42,7 @@ import type { ConversationReadState, ThreadReadState } from "../../shared/api";
 import { resolveReadAdvance } from "../../shared/read-state";
 import { checkConversationAccess } from "./conversation-access";
 import { queryInBatches } from "./sql-batch";
+import type { DomainSqlStorage } from "./sql-storage";
 
 type CountRow = { count: number };
 type SequenceRow = { last_sequence: number };
@@ -52,7 +53,7 @@ type ThreadLatestRow = { latest_sequence: number | null };
 
 /** Reads the Conversation's newest Message sequence, or null when it is unknown. */
 function readConversationLatestSequence(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
 ): number | null {
   const row = sql
@@ -63,7 +64,7 @@ function readConversationLatestSequence(
 
 /** Reads a Member's stored Conversation read position, or 0 when none exists. */
 function readConversationReadSequence(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
   userId: string,
 ): number {
@@ -81,7 +82,7 @@ function readConversationReadSequence(
 
 /** Counts unread root Messages after `readSequence`, excluding own Messages and Tombstones. */
 function countUnreadConversationMessages(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
   viewerUserId: string,
   readSequence: number,
@@ -111,7 +112,7 @@ function countUnreadConversationMessages(
  * missing counts as unread (position 0) rather than silently disappearing.
  */
 function countUnreadConversationMentions(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
   viewerUserId: string,
   readSequence: number,
@@ -151,7 +152,7 @@ function countUnreadConversationMentions(
  * Root Mentions belong to the Conversation and are never counted here.
  */
 function countUnreadThreadMentions(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
   rootMessageId: string,
   viewerUserId: string,
@@ -184,7 +185,7 @@ function countUnreadThreadMentions(
  * plus Reply Mentions after their Thread's participant read position.
  */
 export function readConversationReadState(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
   viewerUserId: string,
 ): ConversationReadState {
@@ -215,7 +216,7 @@ export function readConversationReadState(
  * the root does not exist in the Conversation.
  */
 function readThreadLatestSequence(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
   rootMessageId: string,
 ): number {
@@ -235,7 +236,7 @@ function readThreadLatestSequence(
 
 /** Reads a Member's Thread read position, or null when they are not a participant. */
 function readThreadParticipantReadSequence(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   rootMessageId: string,
   userId: string,
 ): number | null {
@@ -253,7 +254,7 @@ function readThreadParticipantReadSequence(
 
 /** Counts unread Replies for a participant after `readSequence`. */
 function countUnreadThreadReplies(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
   rootMessageId: string,
   viewerUserId: string,
@@ -285,7 +286,7 @@ function countUnreadThreadReplies(
  * count.
  */
 export function readThreadReadState(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
   rootMessageId: string,
   viewerUserId: string,
@@ -338,7 +339,7 @@ export interface ThreadViewerState {
  * `threadParticipant: false, unreadReplyCount: 0`.
  */
 export function readThreadViewerStates(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
   rootMessageIds: readonly string[],
   viewerUserId: string,
@@ -420,7 +421,7 @@ export type MarkConversationReadResult =
  * transaction, so the position advance and its derived unread count are atomic.
  */
 export function markConversationRead(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: MarkConversationReadInput,
   nowMs: number = Date.now(),
 ): MarkConversationReadResult {
@@ -492,7 +493,7 @@ export type MarkThreadReadResult =
  * Conversations are all `thread_not_found`, matching Thread reads.
  */
 export function markThreadRead(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: MarkThreadReadInput,
   nowMs: number = Date.now(),
 ): MarkThreadReadResult {
@@ -576,7 +577,7 @@ export function markThreadRead(
  * previously left. The caller must have already written the membership row.
  */
 export function initializeConversationReadPosition(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
   userId: string,
   nowMs: number = Date.now(),
@@ -607,7 +608,7 @@ export function initializeConversationReadPosition(
  * visible but not Unread.
  */
 export function ensureConversationReadPosition(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
   userId: string,
   nowMs: number = Date.now(),
@@ -651,7 +652,7 @@ export interface RegisterThreadParticipantInput {
  * transaction as the Message write.
  */
 export function registerThreadParticipant(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: RegisterThreadParticipantInput,
 ): boolean {
   const existing = readThreadParticipantReadSequence(sql, input.rootMessageId, input.userId);

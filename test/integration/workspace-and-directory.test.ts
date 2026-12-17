@@ -524,6 +524,7 @@ describe("Member directory for pickers", () => {
 
       // A deactivated Member's own account cannot read the Admin list or picker.
       expect((await alice.client.get("/api/admin/members")).status).toBe(401);
+      expect((await alice.client.get("/api/members")).status).toBe(401);
     });
   });
 });

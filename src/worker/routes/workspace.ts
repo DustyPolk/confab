@@ -24,6 +24,7 @@ import {
   resolveResetUrl,
 } from "../config";
 import {
+  activeMembershipRequiredResponse,
   adminRequiredResponse,
   emailTakenResponse,
   errorResponse,
@@ -217,9 +218,14 @@ export async function handleWorkspacePatch({
  * GET /api/members — active Members only, for pickers: ID, Handle, display
  * name, and derived Avatar, never emails.
  */
-export async function handleMembersList({ workspace }: ApiAuthContext): Promise<Response> {
-  const members = await workspace.listMemberDirectory();
-  const body: MemberDirectoryResponse = { members };
+export async function handleMembersList({ auth, workspace }: ApiAuthContext): Promise<Response> {
+  const result = await workspace.listMemberDirectory({
+    actingUserId: auth.identity.user.id,
+  });
+  if (result.status === "forbidden") {
+    return activeMembershipRequiredResponse();
+  }
+  const body: MemberDirectoryResponse = { members: result.members };
   return jsonResponse(body);
 }
 

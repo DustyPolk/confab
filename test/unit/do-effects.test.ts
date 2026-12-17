@@ -20,6 +20,7 @@ import {
   removeUserAvatar,
   setUserAvatar,
 } from "../../src/worker/domain/avatars";
+import { listDirectoryMembers } from "../../src/worker/domain/members";
 import type { DomainSqlStorage, DomainSqlValue } from "../../src/worker/domain/sql-storage";
 import { MIGRATIONS } from "../../src/worker/migrations";
 
@@ -651,5 +652,59 @@ describe("Maintenance alarm computation and scheduling", () => {
     );
     expect(events).toEqual(["maintenance:start", "maintenance:drained:avtobj_3"]);
     expect(deletedR2Keys).toEqual(["avtobj_1", "avtobj_2", "avtobj_3"]);
+  });
+});
+
+describe("Workspace DO Member directory authorization", () => {
+  it("enforces active Membership inside the Workspace DO transaction for listDirectoryMembers", async () => {
+    const { db, transactionSync } = createTransactionalSqlite();
+    for (const migration of MIGRATIONS) {
+      for (const statement of migration.statements) {
+        db.exec(statement);
+      }
+    }
+    const createdAt = "2026-12-17T12:00:00.000Z";
+    db.exec(`
+      INSERT INTO workspace (singleton, id, name, created_at, updated_at)
+      VALUES (1, 'wsp_1', 'Test Workspace', '${createdAt}', '${createdAt}');
+
+      INSERT INTO users (id, email, handle, display_name, password_hash, created_at, updated_at) VALUES
+        ('usr_alice', 'alice@example.test', 'alice', 'Alice Active', 'hash', '${createdAt}', '${createdAt}'),
+        ('usr_bob', 'bob@example.test', 'bob', 'Bob Active', 'hash', '${createdAt}', '${createdAt}'),
+        ('usr_carol', 'carol@example.test', 'carol', 'Carol Inactive', 'hash', '${createdAt}', '${createdAt}');
+
+      INSERT INTO memberships (user_id, workspace_id, role, status, created_at, updated_at) VALUES
+        ('usr_alice', 'wsp_1', 'admin', 'active', '${createdAt}', '${createdAt}'),
+        ('usr_bob', 'wsp_1', 'member', 'active', '${createdAt}', '${createdAt}'),
+        ('usr_carol', 'wsp_1', 'member', 'deactivated', '${createdAt}', '${createdAt}');
+    `);
+
+    const runner = createWorkspaceTransactionRunner<DomainSqlStorage>({
+      transactionSync,
+      closeSockets: () => {},
+      publishRealtime: () => {},
+      log: () => {},
+      runMaintenance: async () => {},
+      ensureAlarm: async () => {},
+    });
+
+    const activeResult = await runner.run((sql) =>
+      listDirectoryMembers(sql, { actingUserId: "usr_bob" }),
+    );
+    expect(activeResult.status).toBe("ok");
+    if (activeResult.status === "ok") {
+      expect(activeResult.members.map((member) => member.handle)).toEqual(["alice", "bob"]);
+      expect(JSON.stringify(activeResult.members)).not.toContain("@example.test");
+    }
+
+    const deactivatedResult = await runner.run((sql) =>
+      listDirectoryMembers(sql, { actingUserId: "usr_carol" }),
+    );
+    expect(deactivatedResult).toEqual({ status: "forbidden" });
+
+    const unknownResult = await runner.run((sql) =>
+      listDirectoryMembers(sql, { actingUserId: "usr_missing" }),
+    );
+    expect(unknownResult).toEqual({ status: "forbidden" });
   });
 });
