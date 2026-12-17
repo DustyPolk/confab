@@ -1,14 +1,16 @@
 /**
- * Workspace DO realtime hub: authenticated `/ws` upgrades, hibernatable socket
- * management, access-checked fanout, and revocation closes.
+ * Workspace DO realtime hub: authenticated `/ws` upgrades with per-User socket
+ * quotas, hibernatable socket management, single-pass memoized fanout, and
+ * revocation closes.
  *
  * Sockets are accepted with `ctx.acceptWebSocket` and tagged with their User
  * and session id, so they survive DO hibernation/eviction without an in-memory
- * registry. Every fanout re-reads current Conversation access from SQLite and
- * every affected socket's session/Membership state before sending, and closes
- * sockets whose session or Membership is no longer active. Events are
- * best-effort after commit with no replay log; reconnecting clients re-fetch
- * authoritative state over HTTP.
+ * registry. Every publish runs inside one post-commit SQLite transaction,
+ * memoizes session/Membership revocation per `(sessionId, userId)` and
+ * Conversation access per `(conversationId, userId)`, and delivers both
+ * Conversation/Message frames and affected-User `read-state.updated` frames in
+ * a single snapshot pass. Events are best-effort after commit with no replay
+ * log; reconnecting clients re-fetch authoritative state over HTTP.
  */
 import type {
   ConversationReadState,
@@ -32,6 +34,7 @@ import {
   type RealtimeRevocationReason,
 } from "../../shared/realtime";
 import { readSessionToken } from "../auth/session";
+import { resolveMaxWebSocketsPerUser } from "../config";
 import { authenticateSession, checkSessionUsability } from "../domain/auth";
 import { buildConversationSummaryForUser } from "../domain/conversations";
 import { checkConversationAccess } from "../domain/conversation-access";
@@ -40,17 +43,105 @@ import { readConversationReadState, readThreadReadState } from "../domain/read-s
 import type { Env } from "../env";
 import { errorResponse, unauthenticatedResponse } from "../http";
 import { hashSessionToken } from "../security/tokens";
-import {
-  buildSocketTags,
-  parseSocketTags,
-  type SocketIdentity,
-} from "./socket-tags";
 import { validateRealtimeUpgradeRequest } from "./upgrade";
+
+const SOCKET_USER_TAG_PREFIX = "user:";
+const SOCKET_SESSION_TAG_PREFIX = "session:";
+
+interface SocketIdentity {
+  userId: string;
+  sessionId: string;
+}
 
 interface SocketEntry {
   webSocket: WebSocket;
   /** Null when the socket's tags are missing or malformed; such sockets are never authorized. */
   identity: SocketIdentity | null;
+}
+
+interface DeliveryPlan {
+  deliveries: Array<{ webSocket: WebSocket; payload: string }>;
+  revocations: Array<{ webSocket: WebSocket; reason: RealtimeRevocationReason }>;
+}
+
+interface DeliveryContext {
+  readonly sql: SqlStorage;
+  /** Memoized Conversation access check per `(conversationId, userId)` for this pass. */
+  hasConversationAccess(conversationId: string, userId: string): boolean;
+}
+
+export interface PublishMessageCreatedInput {
+  message: Message;
+  /**
+   * When a DM Conversation was created alongside its first Message, deliver
+   * each participant's `conversation.updated` summary before `message.created`
+   * within the same snapshot pass.
+   */
+  createdConversationUserIds?: readonly string[];
+}
+
+export interface PublishMessageEditedInput {
+  message: Message;
+  rootThread: ThreadSummary | null;
+  mentionChanges: {
+    readonly addedUserIds: readonly string[];
+    readonly removedUserIds: readonly string[];
+  };
+}
+
+export interface PublishMessageDeletedInput {
+  message: Message;
+  rootThread: ThreadSummary | null;
+  removedMentionUserIds: readonly string[];
+}
+
+export interface PublishReplyCreatedInput {
+  message: Message;
+  rootThread: ThreadSummary;
+}
+
+export interface PublishReadStateUpdatedInput {
+  conversationReadState: ConversationReadState | null;
+  threadReadState: ThreadReadState | null;
+}
+
+function userSocketTag(userId: string): string {
+  return `${SOCKET_USER_TAG_PREFIX}${userId}`;
+}
+
+function sessionSocketTag(sessionId: string): string {
+  return `${SOCKET_SESSION_TAG_PREFIX}${sessionId}`;
+}
+
+function buildSocketTags(identity: SocketIdentity): string[] {
+  return [userSocketTag(identity.userId), sessionSocketTag(identity.sessionId)];
+}
+
+/**
+ * Reads the User and session identity back from hibernatable socket tags.
+ * Returns null when either tag is missing, duplicated, or empty so malformed
+ * sockets are never treated as authorized.
+ */
+function parseSocketTags(tags: readonly string[]): SocketIdentity | null {
+  let userId: string | null = null;
+  let sessionId: string | null = null;
+  for (const tag of tags) {
+    if (tag.startsWith(SOCKET_USER_TAG_PREFIX)) {
+      if (userId !== null) {
+        return null;
+      }
+      userId = tag.slice(SOCKET_USER_TAG_PREFIX.length);
+    } else if (tag.startsWith(SOCKET_SESSION_TAG_PREFIX)) {
+      if (sessionId !== null) {
+        return null;
+      }
+      sessionId = tag.slice(SOCKET_SESSION_TAG_PREFIX.length);
+    }
+  }
+  if (userId === null || sessionId === null || userId.length === 0 || sessionId.length === 0) {
+    return null;
+  }
+  return { userId, sessionId };
 }
 
 function closeSocket(webSocket: WebSocket, code: number, reason: string): void {
@@ -83,22 +174,134 @@ function revokeSocket(webSocket: WebSocket, reason: RealtimeRevocationReason): v
   closeSocket(webSocket, closeCodeForReason(reason), reason);
 }
 
-/** Snapshot of the DO's accepted sockets with their parsed User/session identity. */
-export function listSockets(state: DurableObjectState): SocketEntry[] {
-  return state.getWebSockets().map((webSocket) => ({
+function listSockets(state: DurableObjectState, tag?: string): SocketEntry[] {
+  const webSockets = tag === undefined ? state.getWebSockets() : state.getWebSockets(tag);
+  return webSockets.map((webSocket) => ({
     webSocket,
     identity: parseSocketTags(state.getTags(webSocket)),
   }));
 }
 
 /**
+ * Classifies a socket's User/session against current state; null when the
+ * socket may still receive events.
+ */
+function socketRevocationReason(
+  sql: SqlStorage,
+  identity: SocketIdentity,
+  nowMs: number,
+): RealtimeRevocationReason | null {
+  const usability = checkSessionUsability(sql, identity.sessionId, identity.userId, nowMs);
+  if (usability === "active") {
+    return null;
+  }
+  return usability === "membership_deactivated"
+    ? REALTIME_CLOSE_REASONS.membershipDeactivated
+    : REALTIME_CLOSE_REASONS.sessionRevoked;
+}
+
+function sendDeliveries(plan: DeliveryPlan): void {
+  for (const { webSocket, reason } of plan.revocations) {
+    revokeSocket(webSocket, reason);
+  }
+  for (const { webSocket, payload } of plan.deliveries) {
+    try {
+      webSocket.send(payload);
+    } catch {
+      // The socket closed between the access snapshot and the send; the client
+      // reconnects and re-fetches state over HTTP.
+    }
+  }
+}
+
+/**
+ * Single-pass post-commit delivery engine shared by every Realtime Hub
+ * publisher. Opens one SQLite `transactionSync`, scans accepted sockets once,
+ * memoizes session/Membership revocation per `(sessionId, userId)` and
+ * Conversation access per `(conversationId, userId)`, and memoizes serialized
+ * JSON frames per `userId` so multiple tabs of the same User share one
+ * computation and one frame set.
+ */
+function deliverToSockets(
+  state: DurableObjectState,
+  buildPayloadsForUser: (ctx: DeliveryContext, userId: string) => readonly string[],
+): void {
+  const sockets = listSockets(state);
+  if (sockets.length === 0) {
+    return;
+  }
+
+  const plan = state.storage.transactionSync((): DeliveryPlan => {
+    const sql = state.storage.sql;
+    const now = Date.now();
+    const result: DeliveryPlan = { deliveries: [], revocations: [] };
+    const revocationBySessionUser = new Map<string, RealtimeRevocationReason | null>();
+    const accessByConversationUser = new Map<string, boolean>();
+    const payloadsByUser = new Map<string, readonly string[]>();
+
+    const ctx: DeliveryContext = {
+      sql,
+      hasConversationAccess(conversationId: string, userId: string): boolean {
+        const key = `${conversationId}\0${userId}`;
+        const cached = accessByConversationUser.get(key);
+        if (cached !== undefined) {
+          return cached;
+        }
+        const allowed = checkConversationAccess(sql, conversationId, userId).status === "allowed";
+        accessByConversationUser.set(key, allowed);
+        return allowed;
+      },
+    };
+
+    for (const { webSocket, identity } of sockets) {
+      if (identity === null) {
+        result.revocations.push({ webSocket, reason: REALTIME_CLOSE_REASONS.sessionRevoked });
+        continue;
+      }
+      const sessionKey = `${identity.sessionId}\0${identity.userId}`;
+      let revocation = revocationBySessionUser.get(sessionKey);
+      if (revocation === undefined) {
+        revocation = socketRevocationReason(sql, identity, now);
+        revocationBySessionUser.set(sessionKey, revocation);
+      }
+      if (revocation !== null) {
+        result.revocations.push({ webSocket, reason: revocation });
+        continue;
+      }
+      let payloads = payloadsByUser.get(identity.userId);
+      if (payloads === undefined) {
+        payloads = buildPayloadsForUser(ctx, identity.userId);
+        payloadsByUser.set(identity.userId, payloads);
+      }
+      for (const payload of payloads) {
+        result.deliveries.push({ webSocket, payload });
+      }
+    }
+
+    return result;
+  });
+
+  sendDeliveries(plan);
+}
+
+function buildConversationSummaryEventJson(
+  sql: SqlStorage,
+  conversationId: string,
+  userId: string,
+): string {
+  const summary = buildConversationSummaryForUser(sql, conversationId, userId);
+  const event =
+    summary === null
+      ? buildConversationRemovedEvent(conversationId)
+      : buildConversationUpdatedEvent(summary);
+  return JSON.stringify(event);
+}
+
+/**
  * Upgrades an authenticated `/ws` request to a hibernatable WebSocket owned by
- * the Workspace DO. The Worker has already rejected obvious bad requests; the
- * DO re-validates Origin, Method, and the session cookie itself so it never
- * trusts a forwarded request without checking, and so a session revoked between
- * the Worker check and the upgrade is rejected. The socket is tagged with the
- * verified User and session id; the response returns the client half of the
- * pair to the caller with `101 Switching Protocols`.
+ * the Workspace DO. Re-validates Origin, Method, session cookie, and the
+ * per-User concurrent WebSocket cap (default 16); excess connections are
+ * rejected with `429 rate_limited` without disrupting active sockets.
  */
 export async function acceptRealtimeUpgrade(
   state: DurableObjectState,
@@ -120,12 +323,69 @@ export async function acceptRealtimeUpgrade(
     return unauthenticatedResponse();
   }
   const tokenHash = await hashSessionToken(sessionToken);
-  const session = state.storage.transactionSync(() =>
-    authenticateSession(state.storage.sql, tokenHash, Date.now()),
-  );
-  if (session === null) {
+  const maxSockets = resolveMaxWebSocketsPerUser(env);
+  const staleRevocations: Array<{ webSocket: WebSocket; reason: RealtimeRevocationReason }> = [];
+  const authOutcome = state.storage.transactionSync(() => {
+    const sql = state.storage.sql;
+    const now = Date.now();
+    const session = authenticateSession(sql, tokenHash, now);
+    if (session === null) {
+      return { status: "unauthenticated" as const };
+    }
+    const userId = session.identity.user.id;
+    const userSockets = state.getWebSockets(userSocketTag(userId));
+    if (userSockets.length >= maxSockets) {
+      const revocationBySession = new Map<string, RealtimeRevocationReason | null>();
+      let activeCount = 0;
+      for (const webSocket of userSockets) {
+        if (
+          webSocket.readyState === WebSocket.CLOSING ||
+          webSocket.readyState === WebSocket.CLOSED
+        ) {
+          continue;
+        }
+        const identity = parseSocketTags(state.getTags(webSocket));
+        if (identity === null) {
+          staleRevocations.push({
+            webSocket,
+            reason: REALTIME_CLOSE_REASONS.sessionRevoked,
+          });
+          continue;
+        }
+        let revocation = revocationBySession.get(identity.sessionId);
+        if (revocation === undefined) {
+          revocation =
+            identity.sessionId === session.sessionId
+              ? null
+              : socketRevocationReason(sql, identity, now);
+          revocationBySession.set(identity.sessionId, revocation);
+        }
+        if (revocation !== null) {
+          staleRevocations.push({ webSocket, reason: revocation });
+          continue;
+        }
+        activeCount += 1;
+      }
+      if (activeCount >= maxSockets) {
+        return { status: "rate_limited" as const };
+      }
+    }
+    return { status: "allowed" as const, session };
+  });
+  for (const { webSocket, reason } of staleRevocations) {
+    revokeSocket(webSocket, reason);
+  }
+  if (authOutcome.status === "unauthenticated") {
     return unauthenticatedResponse();
   }
+  if (authOutcome.status === "rate_limited") {
+    return errorResponse(
+      429,
+      "rate_limited",
+      "Too many concurrent realtime connections. Close another tab and try again.",
+    );
+  }
+  const { session } = authOutcome;
 
   const pair = new WebSocketPair();
   state.acceptWebSocket(
@@ -149,7 +409,7 @@ export function closeSocketsForSession(
   sessionId: string,
   reason: RealtimeRevocationReason = REALTIME_CLOSE_REASONS.sessionRevoked,
 ): void {
-  for (const { webSocket, identity } of listSockets(state)) {
+  for (const { webSocket, identity } of listSockets(state, sessionSocketTag(sessionId))) {
     if (identity?.sessionId === sessionId) {
       revokeSocket(webSocket, reason);
     }
@@ -158,7 +418,7 @@ export function closeSocketsForSession(
 
 /**
  * Closes every socket belonging to one User, optionally retaining the current
- * session (for a password change that keeps the changing session signed in).
+ * session.
  */
 export function closeSocketsForUser(
   state: DurableObjectState,
@@ -169,7 +429,7 @@ export function closeSocketsForUser(
   } = {},
 ): void {
   const reason = options.reason ?? REALTIME_CLOSE_REASONS.sessionRevoked;
-  for (const { webSocket, identity } of listSockets(state)) {
+  for (const { webSocket, identity } of listSockets(state, userSocketTag(userId))) {
     if (identity?.userId !== userId) {
       continue;
     }
@@ -181,455 +441,239 @@ export function closeSocketsForUser(
 }
 
 /**
- * Classifies a socket's User/session against current state; null when the
- * socket may still receive events. Used by every fanout before delivery.
+ * Publishes a newly created root Message (Channel or DM) in one snapshot pass:
+ * optional `conversation.updated` for a newly created DM, `message.created`
+ * for every currently authorized Member, and `read-state.updated` for every
+ * affected Member (including the author only on a self-Mention).
  */
-function socketRevocationReason(
-  sql: SqlStorage,
-  identity: SocketIdentity,
-  nowMs: number,
-): RealtimeRevocationReason | null {
-  const usability = checkSessionUsability(sql, identity.sessionId, identity.userId, nowMs);
-  if (usability === "active") {
-    return null;
-  }
-  return usability === "membership_deactivated"
-    ? REALTIME_CLOSE_REASONS.membershipDeactivated
-    : REALTIME_CLOSE_REASONS.sessionRevoked;
-}
-
-interface DeliveryPlan {
-  deliveries: Array<{ webSocket: WebSocket; payload: string }>;
-  revocations: Array<{ webSocket: WebSocket; reason: RealtimeRevocationReason }>;
-}
-
-function sendDeliveries(plan: DeliveryPlan): void {
-  for (const { webSocket, reason } of plan.revocations) {
-    revokeSocket(webSocket, reason);
-  }
-  for (const { webSocket, payload } of plan.deliveries) {
-    try {
-      webSocket.send(payload);
-    } catch {
-      // The socket closed between the access snapshot and the send; the client
-      // reconnects and re-fetches state over HTTP.
-    }
-  }
-}
-
-/**
- * Fans a Conversation-scoped event out to every connected socket whose User
- * currently has access to the Conversation. Access and session state are
- * re-read inside one DO transaction at fanout time, so non-members,
- * non-participants, Admins without access, removed Members, deactivated
- * Members, and revoked sessions never receive the event. Sockets of revoked or
- * deactivated identities are closed instead. Best-effort after commit: no
- * replay log exists, and failures never affect the already-committed write.
- *
- * `buildPayload` runs inside the fanout transaction for each receiving User and
- * must return the JSON payload (or null to skip that User); results are cached
- * per User across that User's tabs. Viewer-neutral events simply ignore its
- * arguments, while viewer-specific events (`reaction.updated`, and edited
- * Messages whose Reaction summaries carry `reactedByMe`) build one payload per
- * User when they first need it.
- */
-function fanoutConversationEvent(
+export function publishMessageCreated(
   state: DurableObjectState,
-  conversationId: string,
-  buildPayload: (sql: SqlStorage, userId: string) => string | null,
+  input: PublishMessageCreatedInput,
 ): void {
-  const plan = state.storage.transactionSync((): DeliveryPlan => {
-    const sql = state.storage.sql;
-    const now = Date.now();
-    const result: DeliveryPlan = { deliveries: [], revocations: [] };
-    const payloadByUser = new Map<string, string | null>();
-    for (const { webSocket, identity } of listSockets(state)) {
-      if (identity === null) {
-        result.revocations.push({ webSocket, reason: REALTIME_CLOSE_REASONS.sessionRevoked });
-        continue;
-      }
-      const revocation = socketRevocationReason(sql, identity, now);
-      if (revocation !== null) {
-        result.revocations.push({ webSocket, reason: revocation });
-        continue;
-      }
-      if (checkConversationAccess(sql, conversationId, identity.userId).status !== "allowed") {
-        continue;
-      }
-      let payload: string | null;
-      if (payloadByUser.has(identity.userId)) {
-        payload = payloadByUser.get(identity.userId) ?? null;
-      } else {
-        payload = buildPayload(sql, identity.userId);
-        payloadByUser.set(identity.userId, payload);
-      }
-      if (payload === null) {
-        continue;
-      }
-      result.deliveries.push({ webSocket, payload });
-    }
-    return result;
-  });
-  sendDeliveries(plan);
-}
+  const { message } = input;
+  const conversationId = message.conversationId;
+  const authorId = message.author.id;
+  const authorSelfMentioned = message.mentions.some((mention) => mention.id === authorId);
+  const createdConversationUsers =
+    input.createdConversationUserIds === undefined
+      ? null
+      : new Set(input.createdConversationUserIds);
 
-/**
- * Fans a newly created root or Reply Message out to every connected socket
- * whose User currently has access to the Conversation.
- * `rootThread` is the root's Thread metadata after a Reply (null for a root).
- * `message` already carries its resolved structured Mentions and Attachment metadata.
- *
- * The Message's viewer-specific fields (`reactions` for edits, and the
- * `threadParticipant`/`unreadReplyCount` pair on roots) are computed per
- * receiving User inside the fanout transaction, so every socket receives its
- * own Member's perspective; multiple tabs of one User share one payload.
- */
-export function fanoutMessageCreated(
-  state: DurableObjectState,
-  message: Message,
-  rootThread: ThreadSummary | null = null,
-): void {
-  fanoutConversationEvent(state, message.conversationId, (sql, userId) => {
-    const viewerMessage = findMessageById(sql, message.id, userId);
-    if (viewerMessage === null) {
-      return null;
+  deliverToSockets(state, (ctx, userId) => {
+    const payloads: string[] = [];
+    if (createdConversationUsers !== null && createdConversationUsers.has(userId)) {
+      payloads.push(buildConversationSummaryEventJson(ctx.sql, conversationId, userId));
     }
-    return JSON.stringify(buildMessageCreatedEvent(viewerMessage, rootThread));
+    if (!ctx.hasConversationAccess(conversationId, userId)) {
+      return payloads;
+    }
+    const viewerMessage = findMessageById(ctx.sql, message.id, userId);
+    if (viewerMessage !== null) {
+      payloads.push(JSON.stringify(buildMessageCreatedEvent(viewerMessage, null)));
+    }
+    if (userId !== authorId || authorSelfMentioned) {
+      const readState = readConversationReadState(ctx.sql, conversationId, userId);
+      payloads.push(JSON.stringify(buildConversationReadStateUpdatedEvent(readState)));
+    }
+    return payloads;
   });
 }
 
 /**
- * Fans an edited Message out to every connected socket whose User currently
- * has access to the Conversation. For an edited Reply, `rootThread` carries
- * the root's current Thread summary; for an edited root it is null. Sockets
- * are re-authorized exactly like `message.created`, so a removed Member, an
- * Admin without access, a DM non-participant, or a revoked session never
- * receives the edit.
- *
- * The Message's Reaction summary is viewer-specific (`reactedByMe`), so each
- * receiving User gets the canonical Message recomputed for them inside the
- * fanout transaction; the recomputed Message also carries the reconciled
- * Mentions and Attachments. A Message that became a Tombstone concurrently
- * emits no edit event.
+ * Publishes an edited root or Reply Message in one snapshot pass:
+ * `message.updated` for every currently authorized Member (omitted if the
+ * Message became a Tombstone concurrently), plus targeted Conversation and
+ * Thread `read-state.updated` frames for Members whose Mentions changed
+ * (including released mention-only Thread participants).
  */
-export function fanoutMessageUpdated(
+export function publishMessageEdited(
   state: DurableObjectState,
-  message: Message,
-  rootThread: ThreadSummary | null = null,
+  input: PublishMessageEditedInput,
 ): void {
-  fanoutConversationEvent(state, message.conversationId, (sql, userId) => {
-    const viewerMessage = findMessageById(sql, message.id, userId);
-    if (viewerMessage === null || viewerMessage.deletedAt !== null) {
-      return null;
+  const { message, rootThread, mentionChanges } = input;
+  const conversationId = message.conversationId;
+  const threadRootId = message.rootMessageId ?? message.id;
+  const affectedUserIds = new Set([
+    ...mentionChanges.addedUserIds,
+    ...mentionChanges.removedUserIds,
+  ]);
+
+  deliverToSockets(state, (ctx, userId) => {
+    if (!ctx.hasConversationAccess(conversationId, userId)) {
+      return [];
     }
-    return JSON.stringify(buildMessageUpdatedEvent(viewerMessage, rootThread));
+    const payloads: string[] = [];
+    const viewerMessage = findMessageById(ctx.sql, message.id, userId);
+    if (viewerMessage !== null && viewerMessage.deletedAt === null) {
+      payloads.push(JSON.stringify(buildMessageUpdatedEvent(viewerMessage, rootThread)));
+    }
+    if (affectedUserIds.has(userId)) {
+      const readState = readConversationReadState(ctx.sql, conversationId, userId);
+      payloads.push(JSON.stringify(buildConversationReadStateUpdatedEvent(readState)));
+      const threadState = readThreadReadState(ctx.sql, conversationId, threadRootId, userId);
+      payloads.push(JSON.stringify(buildThreadReadStateUpdatedEvent(threadState)));
+    }
+    return payloads;
   });
 }
 
 /**
- * Fans a Tombstone out to every connected socket whose User currently has
- * access to the Conversation. For a deleted Reply, `rootThread` is the root's
- * updated summary (reply count and last-reply metadata can decrease); for a
- * deleted root it is null and the Tombstone carries its preserved Thread
- * summary on `message.thread`. Sockets are re-authorized exactly like
- * `message.created`. A Tombstone is viewer-neutral: its body is empty, its
- * Attachments, Reactions, and Mentions are cleared to `[]`, and
- * `reactionsVersion` is the same for every viewer, so one payload serves every
- * authorized socket.
+ * Publishes a Tombstoned root or Reply Message in one snapshot pass:
+ * `message.deleted` for every currently authorized Member plus affected
+ * Conversation and Thread `read-state.updated` frames (including released
+ * mention-only Thread participants and self-Mention authors).
  */
-export function fanoutMessageDeleted(
+export function publishMessageDeleted(
   state: DurableObjectState,
-  message: Message,
-  rootThread: ThreadSummary | null = null,
+  input: PublishMessageDeletedInput,
 ): void {
-  fanoutConversationEvent(state, message.conversationId, (sql, userId) => {
-    const viewerMessage = findMessageById(sql, message.id, userId);
-    if (viewerMessage === null) {
-      return null;
+  const { message, rootThread, removedMentionUserIds } = input;
+  const conversationId = message.conversationId;
+  const rootMessageId = message.rootMessageId;
+  const authorId = message.author.id;
+  const removedMentions = new Set(removedMentionUserIds);
+  const authorSelfMentioned = removedMentions.has(authorId);
+
+  deliverToSockets(state, (ctx, userId) => {
+    if (!ctx.hasConversationAccess(conversationId, userId)) {
+      return [];
     }
-    return JSON.stringify(buildMessageDeletedEvent(viewerMessage, rootThread));
+    const payloads: string[] = [];
+    const viewerMessage = findMessageById(ctx.sql, message.id, userId);
+    if (viewerMessage !== null) {
+      payloads.push(JSON.stringify(buildMessageDeletedEvent(viewerMessage, rootThread)));
+    }
+    if (rootMessageId === null) {
+      if (userId !== authorId || authorSelfMentioned) {
+        const readState = readConversationReadState(ctx.sql, conversationId, userId);
+        payloads.push(JSON.stringify(buildConversationReadStateUpdatedEvent(readState)));
+      }
+      if (removedMentions.has(userId)) {
+        const threadState = readThreadReadState(ctx.sql, conversationId, message.id, userId);
+        payloads.push(JSON.stringify(buildThreadReadStateUpdatedEvent(threadState)));
+      }
+    } else {
+      if (userId !== authorId || authorSelfMentioned) {
+        const threadState = readThreadReadState(ctx.sql, conversationId, rootMessageId, userId);
+        if (threadState.participant || removedMentions.has(userId)) {
+          payloads.push(JSON.stringify(buildThreadReadStateUpdatedEvent(threadState)));
+        }
+      }
+      if (removedMentions.has(userId)) {
+        const readState = readConversationReadState(ctx.sql, conversationId, userId);
+        payloads.push(JSON.stringify(buildConversationReadStateUpdatedEvent(readState)));
+      }
+    }
+    return payloads;
   });
 }
 
 /**
- * Fans `reaction.updated` for one live Message out to every connected socket
- * whose User currently has access to the Conversation. Each receiving User gets
- * the canonical Message recomputed for them inside the fanout transaction, so
- * `reactions[].reactedByMe` is correct for that socket's Member (multiple tabs
- * of the same User share one payload). The Message is re-read after commit: if
- * it no longer exists or has become a Tombstone, nothing is sent so a stale
- * reaction can never resurrect content or Reactions on a deleted Message.
- * Sockets are re-authorized exactly like `message.created`.
+ * Publishes a newly created Reply in one snapshot pass: `message.created` with
+ * updated `rootThread` for every currently authorized Member, Thread
+ * `read-state.updated` for participating Members (excluding the author unless
+ * self-mentioned), and Conversation `read-state.updated` for mentioned Members
+ * whose derived Conversation mention count increased.
  */
-export function fanoutReactionUpdated(
+export function publishReplyCreated(
+  state: DurableObjectState,
+  input: PublishReplyCreatedInput,
+): void {
+  const { message, rootThread } = input;
+  const conversationId = message.conversationId;
+  const rootMessageId = message.rootMessageId;
+  const authorId = message.author.id;
+  const mentionedUserIds = new Set(message.mentions.map((mention) => mention.id));
+  const authorSelfMentioned = mentionedUserIds.has(authorId);
+
+  deliverToSockets(state, (ctx, userId) => {
+    if (!ctx.hasConversationAccess(conversationId, userId)) {
+      return [];
+    }
+    const payloads: string[] = [];
+    const viewerMessage = findMessageById(ctx.sql, message.id, userId);
+    if (viewerMessage !== null) {
+      payloads.push(JSON.stringify(buildMessageCreatedEvent(viewerMessage, rootThread)));
+    }
+    if (rootMessageId !== null && (userId !== authorId || authorSelfMentioned)) {
+      const threadState = readThreadReadState(ctx.sql, conversationId, rootMessageId, userId);
+      if (threadState.participant) {
+        payloads.push(JSON.stringify(buildThreadReadStateUpdatedEvent(threadState)));
+      }
+      if (mentionedUserIds.has(userId)) {
+        const readState = readConversationReadState(ctx.sql, conversationId, userId);
+        payloads.push(JSON.stringify(buildConversationReadStateUpdatedEvent(readState)));
+      }
+    }
+    return payloads;
+  });
+}
+
+/**
+ * Publishes `reaction.updated` for one live Message in one snapshot pass,
+ * recomputing `reactions[].reactedByMe` per receiving Member and skipping
+ * Tombstones.
+ */
+export function publishReactionUpdated(
   state: DurableObjectState,
   conversationId: string,
   messageId: string,
 ): void {
-  fanoutConversationEvent(state, conversationId, (sql, userId) => {
-    const message = findMessageById(sql, messageId, userId);
+  deliverToSockets(state, (ctx, userId) => {
+    if (!ctx.hasConversationAccess(conversationId, userId)) {
+      return [];
+    }
+    const message = findMessageById(ctx.sql, messageId, userId);
     if (
       message === null ||
       message.deletedAt !== null ||
       message.conversationId !== conversationId
     ) {
-      return null;
+      return [];
     }
-    return JSON.stringify(buildReactionUpdatedEvent(message));
+    return [JSON.stringify(buildReactionUpdatedEvent(message))];
   });
 }
 
 /**
- * Fans `conversation.updated` to the sockets of the affected active Members
- * only. Each recipient receives their own Conversation summary (so DM
- * counterparts and Channel summaries are per-User); when the Member no longer
- * has access to the Conversation, the event is an explicit removal indication
- * instead. Channel creation, joins, leaves, adds, removals, and DM creation use
- * this; unaffected Members and non-participants (including Admins) receive
- * nothing.
+ * Publishes `conversation.updated` (or removal when access was lost) to the
+ * sockets of the affected active Members only.
  */
-export function fanoutConversationUpdated(
+export function publishConversationUpdated(
   state: DurableObjectState,
   conversationId: string,
   affectedUserIds: readonly string[],
 ): void {
-  const affected = [...new Set(affectedUserIds)];
-  if (affected.length === 0) {
+  const affected = new Set(affectedUserIds);
+  if (affected.size === 0) {
     return;
   }
-  const plan = state.storage.transactionSync((): DeliveryPlan => {
-    const sql = state.storage.sql;
-    const now = Date.now();
-    const result: DeliveryPlan = { deliveries: [], revocations: [] };
-    const payloadByUser = new Map<string, string>();
-    for (const userId of affected) {
-      const summary = buildConversationSummaryForUser(sql, conversationId, userId);
-      const event =
-        summary === null
-          ? buildConversationRemovedEvent(conversationId)
-          : buildConversationUpdatedEvent(summary);
-      payloadByUser.set(userId, JSON.stringify(event));
+  deliverToSockets(state, (ctx, userId) => {
+    if (!affected.has(userId)) {
+      return [];
     }
-    for (const { webSocket, identity } of listSockets(state)) {
-      if (identity === null) {
-        result.revocations.push({ webSocket, reason: REALTIME_CLOSE_REASONS.sessionRevoked });
-        continue;
-      }
-      const revocation = socketRevocationReason(sql, identity, now);
-      if (revocation !== null) {
-        result.revocations.push({ webSocket, reason: revocation });
-        continue;
-      }
-      const payload = payloadByUser.get(identity.userId);
-      if (payload === undefined) {
-        continue;
-      }
-      result.deliveries.push({ webSocket, payload });
-    }
-    return result;
+    return [buildConversationSummaryEventJson(ctx.sql, conversationId, userId)];
   });
-  sendDeliveries(plan);
 }
 
 /**
- * Builds the JSON frame for one Member's read-state update. Both states may be
- * present in one frame (for example a Thread read that also clears Reply Mention
- * unread from the Conversation's derived mention count).
+ * Publishes an explicit Conversation and/or Thread `read-state.updated` frame
+ * to every socket of one User (all their tabs) and to no other User.
  */
-function readStateEventJson(
-  conversationReadState: ConversationReadState | null,
-  threadReadState: ThreadReadState | null,
-): string | null {
-  const event = buildReadStateUpdatedEvent(conversationReadState, threadReadState);
-  return event === null ? null : JSON.stringify(event);
-}
-
-/**
- * Delivers one `read-state.updated` payload to every socket of a single User
- * (all their tabs) and to no other User's sockets. Used for explicit
- * Conversation and Thread read requests, where the acting Member's own
- * connections must stay in sync. Revoked/deactivated sockets are closed like
- * every other fanout; best-effort after commit.
- */
-export function fanoutReadStateToUser(
+export function publishReadStateUpdated(
   state: DurableObjectState,
   userId: string,
-  readState: {
-    conversationReadState: ConversationReadState | null;
-    threadReadState: ThreadReadState | null;
-  },
+  readState: PublishReadStateUpdatedInput,
 ): void {
-  const payload = readStateEventJson(readState.conversationReadState, readState.threadReadState);
-  if (payload === null) {
+  const event = buildReadStateUpdatedEvent(
+    readState.conversationReadState,
+    readState.threadReadState,
+  );
+  if (event === null) {
     return;
   }
-  const plan = state.storage.transactionSync((): DeliveryPlan => {
-    const sql = state.storage.sql;
-    const now = Date.now();
-    const result: DeliveryPlan = { deliveries: [], revocations: [] };
-    for (const { webSocket, identity } of listSockets(state)) {
-      if (identity === null) {
-        result.revocations.push({ webSocket, reason: REALTIME_CLOSE_REASONS.sessionRevoked });
-        continue;
-      }
-      const revocation = socketRevocationReason(sql, identity, now);
-      if (revocation !== null) {
-        result.revocations.push({ webSocket, reason: revocation });
-        continue;
-      }
-      if (identity.userId !== userId) {
-        continue;
-      }
-      result.deliveries.push({ webSocket, payload });
-    }
-    return result;
-  });
-  sendDeliveries(plan);
-}
-
-export interface FanoutConversationReadStateOptions {
-  /** User IDs skipped entirely (for example the author whose state is unchanged). */
-  excludeUserIds?: readonly string[];
-  /**
-   * When set, deliver only to these User IDs (targeted Mention-count updates
-   * for affected Members) instead of every authorized Member with a socket.
-   */
-  onlyUserIds?: readonly string[];
-}
-
-/**
- * Derives and delivers each affected Member's Conversation read state after a
- * root Message is created or Tombstoned, or to only the Members whose Mention
- * counts changed after an edit or Reply deletion. Every targeted currently
- * authorized Member with a connected socket receives their own
- * `read-state.updated` payload (read position, latest sequence, unread/mention
- * counts) on all their tabs; `excludeUserIds` skips the Message author, whose
- * own unread state is normally unchanged, and `onlyUserIds` restricts delivery
- * to a targeted set. Non-members, removed Members, and other Users' sockets
- * receive nothing. Best-effort after commit.
- */
-export function fanoutConversationReadState(
-  state: DurableObjectState,
-  conversationId: string,
-  options: FanoutConversationReadStateOptions = {},
-): void {
-  const excluded = new Set(options.excludeUserIds ?? []);
-  const only = options.onlyUserIds === undefined ? null : new Set(options.onlyUserIds);
-  const plan = state.storage.transactionSync((): DeliveryPlan => {
-    const sql = state.storage.sql;
-    const now = Date.now();
-    const result: DeliveryPlan = { deliveries: [], revocations: [] };
-    const payloadByUser = new Map<string, string>();
-    for (const { webSocket, identity } of listSockets(state)) {
-      if (identity === null) {
-        result.revocations.push({ webSocket, reason: REALTIME_CLOSE_REASONS.sessionRevoked });
-        continue;
-      }
-      const revocation = socketRevocationReason(sql, identity, now);
-      if (revocation !== null) {
-        result.revocations.push({ webSocket, reason: revocation });
-        continue;
-      }
-      if (excluded.has(identity.userId)) {
-        continue;
-      }
-      if (only !== null && !only.has(identity.userId)) {
-        continue;
-      }
-      if (checkConversationAccess(sql, conversationId, identity.userId).status !== "allowed") {
-        continue;
-      }
-      let payload = payloadByUser.get(identity.userId);
-      if (payload === undefined) {
-        const readState = readConversationReadState(sql, conversationId, identity.userId);
-        payload = JSON.stringify(buildConversationReadStateUpdatedEvent(readState));
-        payloadByUser.set(identity.userId, payload);
-      }
-      result.deliveries.push({ webSocket, payload });
-    }
-    return result;
-  });
-  sendDeliveries(plan);
-}
-
-export interface FanoutThreadReadStateOptions {
-  /** User IDs skipped entirely (for example the Reply author). */
-  excludeUserIds?: readonly string[];
-  /**
-   * When set, deliver only to these User IDs and include their state even when
-   * they are not participants (used when an edit adds or removes a Mention so
-   * a released participant can clear their Thread indicator live).
-   */
-  onlyUserIds?: readonly string[];
-  /**
-   * Additional User IDs to include beyond current participants; unlike
-   * `onlyUserIds`, participants still receive their state. Used when a
-   * Tombstone removes Mentions from some Members while other participants keep
-   * their normal Thread update.
-   */
-  extraUserIds?: readonly string[];
-}
-
-/**
- * Derives and delivers each affected Thread participant's read state after a
- * Reply is created or Tombstoned, or to targeted Members when Mentions change
- * on an edit. Every currently authorized included Member with a connected
- * socket receives their own `read-state.updated` payload (read position, Thread
- * sequence frontier, unread Reply/mention counts) on all their tabs.
- * `excludeUserIds` skips the Reply author (unless they are an affected Mention
- * user); `onlyUserIds` restricts delivery to a targeted set (including
- * non-participants so released participants clear their indicator), and
- * `extraUserIds` adds non-participant Mention targets while participants keep
- * receiving normal updates. Non-members and other Users' sockets receive
- * nothing. Best-effort after commit.
- */
-export function fanoutThreadReadState(
-  state: DurableObjectState,
-  conversationId: string,
-  rootMessageId: string,
-  options: FanoutThreadReadStateOptions = {},
-): void {
-  const excluded = new Set(options.excludeUserIds ?? []);
-  const only = options.onlyUserIds === undefined ? null : new Set(options.onlyUserIds);
-  const extra = new Set(options.extraUserIds ?? []);
-  const plan = state.storage.transactionSync((): DeliveryPlan => {
-    const sql = state.storage.sql;
-    const now = Date.now();
-    const result: DeliveryPlan = { deliveries: [], revocations: [] };
-    const payloadByUser = new Map<string, string | null>();
-    for (const { webSocket, identity } of listSockets(state)) {
-      if (identity === null) {
-        result.revocations.push({ webSocket, reason: REALTIME_CLOSE_REASONS.sessionRevoked });
-        continue;
-      }
-      const revocation = socketRevocationReason(sql, identity, now);
-      if (revocation !== null) {
-        result.revocations.push({ webSocket, reason: revocation });
-        continue;
-      }
-      if (excluded.has(identity.userId)) {
-        continue;
-      }
-      if (only !== null && !only.has(identity.userId)) {
-        continue;
-      }
-      if (checkConversationAccess(sql, conversationId, identity.userId).status !== "allowed") {
-        continue;
-      }
-      let payload = payloadByUser.get(identity.userId);
-      if (payload === undefined) {
-        const threadState = readThreadReadState(sql, conversationId, rootMessageId, identity.userId);
-        const included =
-          threadState.participant || only !== null || extra.has(identity.userId);
-        payload = included ? JSON.stringify(buildThreadReadStateUpdatedEvent(threadState)) : null;
-        payloadByUser.set(identity.userId, payload);
-      }
-      if (payload === null) {
-        continue;
-      }
-      result.deliveries.push({ webSocket, payload });
-    }
-    return result;
-  });
-  sendDeliveries(plan);
+  const payload = JSON.stringify(event);
+  deliverToSockets(state, (_ctx, candidateUserId) =>
+    candidateUserId === userId ? [payload] : [],
+  );
 }

@@ -31,12 +31,6 @@ import {
   parseRealtimeEvent,
   parseRealtimeEventJson,
 } from "../../src/shared/realtime";
-import {
-  buildSocketTags,
-  parseSocketTags,
-  sessionSocketTag,
-  userSocketTag,
-} from "../../src/worker/realtime/socket-tags";
 
 const EMPTY_THREAD: ThreadSummary = {
   replyCount: 0,
@@ -1155,27 +1149,5 @@ describe("buildRealtimeUrl and upgrade checks", () => {
     expect(isWebSocketUpgradeRequest(new Headers())).toBe(false);
     expect(isWebSocketUpgradeRequest(new Headers({ upgrade: "h2c" }))).toBe(false);
     expect(isWebSocketUpgradeRequest(new Headers({ connection: "Upgrade" }))).toBe(false);
-  });
-});
-
-describe("socket tags", () => {
-  it("round-trips User and session identity through hibernatable socket tags", () => {
-    const identity = { userId: "usr_abc-123", sessionId: "ses_xyz_789" };
-    const tags = buildSocketTags(identity);
-    expect(tags).toEqual([userSocketTag(identity.userId), sessionSocketTag(identity.sessionId)]);
-    expect(parseSocketTags(tags)).toEqual(identity);
-    expect(parseSocketTags(["unrelated", ...tags])).toEqual(identity);
-    expect(parseSocketTags([...tags].reverse())).toEqual(identity);
-  });
-
-  it("rejects missing, empty, duplicate, or malformed identity tags", () => {
-    expect(parseSocketTags([])).toBeNull();
-    expect(parseSocketTags(["user:usr_abc"])).toBeNull();
-    expect(parseSocketTags(["session:ses_abc"])).toBeNull();
-    expect(parseSocketTags(["user:", "session:ses_abc"])).toBeNull();
-    expect(parseSocketTags(["user:usr_abc", "session:"])).toBeNull();
-    expect(parseSocketTags(["user:usr_a", "user:usr_b", "session:ses_abc"])).toBeNull();
-    expect(parseSocketTags(["user:usr_abc", "session:ses_a", "session:ses_b"])).toBeNull();
-    expect(parseSocketTags(["user", "session:ses_abc"])).toBeNull();
   });
 });

@@ -20,6 +20,13 @@ export const DEFAULT_ATTACHMENT_PENDING_TTL_SECONDS = 24 * 60 * 60;
 export const DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS = 60;
 
 /**
+ * Maximum concurrent `/ws` WebSocket connections allowed per User (deployment
+ * default: 16). Excess upgrades are rejected with `429 rate_limited` without
+ * disrupting existing active sockets.
+ */
+export const DEFAULT_MAX_WEBSOCKETS_PER_USER = 16;
+
+/**
  * Header overwritten by Caddy production ingress with `{remote_host}` on every
  * proxied request. Ignored by the Worker unless `TRUST_PROXY_CLIENT_IP=true`.
  */
@@ -112,6 +119,11 @@ export interface ConfigEnv {
    * lifecycle rows run through the DO alarm.
    */
   ATTACHMENT_CLEANUP_SWEEP_SECONDS?: string;
+  /**
+   * Maximum concurrent WebSocket connections allowed per User (positive
+   * integer; default 16).
+   */
+  MAX_WEBSOCKETS_PER_USER?: string;
 }
 
 export interface RateLimitPolicyDefinition {
@@ -386,4 +398,12 @@ export function resolveAttachmentCleanupSweepSeconds(env: ConfigEnv): number {
     env.ATTACHMENT_CLEANUP_SWEEP_SECONDS,
     DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS,
   );
+}
+
+/**
+ * Reads the maximum concurrent WebSocket connections allowed per User from
+ * deployment configuration (default 16).
+ */
+export function resolveMaxWebSocketsPerUser(env: ConfigEnv): number {
+  return positiveInteger(env.MAX_WEBSOCKETS_PER_USER, DEFAULT_MAX_WEBSOCKETS_PER_USER);
 }

@@ -186,26 +186,28 @@ import {
   type RenameWorkspaceResult,
 } from "./domain/workspace";
 import type { Env } from "./env";
+import {
+  logHealthCheckFailure,
+  logSetupCompleted,
+  logSetupRequired,
+  logWorkspaceError,
+} from "./logging";
 import { LATEST_SCHEMA_VERSION, MIGRATIONS, planMigrations } from "./migrations";
 import {
   acceptRealtimeUpgrade,
   closeSocketsForSession,
   closeSocketsForUser,
-  fanoutConversationReadState,
-  fanoutConversationUpdated,
-  fanoutMessageCreated,
-  fanoutMessageDeleted,
-  fanoutMessageUpdated,
-  fanoutReactionUpdated,
-  fanoutReadStateToUser,
-  fanoutThreadReadState,
+  publishConversationUpdated,
+  publishMessageCreated,
+  publishMessageDeleted,
+  publishMessageEdited,
+  publishReactionUpdated,
+  publishReadStateUpdated,
+  publishReplyCreated,
 } from "./realtime/hub";
 import { generateSetupToken, hashSetupToken } from "./security/tokens";
 import { attachmentMaintenanceAt } from "../shared/attachments";
-import {
-  REALTIME_CLOSE_CODES,
-  REALTIME_CLOSE_REASONS,
-} from "../shared/realtime";
+import { REALTIME_CLOSE_REASONS } from "../shared/realtime";
 import type { MemberDirectoryEntry } from "../shared/api";
 
 export interface WorkspaceHealth {
@@ -231,25 +233,6 @@ const CREATE_SCHEMA_MIGRATIONS_TABLE = `CREATE TABLE IF NOT EXISTS schema_migrat
 )`;
 
 /**
- * Application log lines are JSON on stdout with a timestamp, level, event, and
- * message. Only allowlisted metadata is attached: no passwords, session tokens,
- * request bodies, or error messages. The first-run setup token is the single
- * deliberate secret, logged only while setup is still required.
- */
-function writeAppLog(
-  level: "info" | "error",
-  event: "setup" | "error",
-  msg: string,
-  fields: Record<string, unknown> = {},
-): void {
-  console.log(JSON.stringify({ ts: new Date().toISOString(), level, event, msg, ...fields }));
-}
-
-function safeErrorName(error: unknown): string {
-  return error instanceof Error && error.name.length > 0 ? error.name : "UnknownError";
-}
-
-/**
  * The single Workspace Durable Object: the transaction boundary and single
  * writer for all Workspace state, including SQLite schema migrations.
  */
@@ -265,9 +248,7 @@ export class Workspace extends DurableObject<Env> {
         await this.initializeSetupState();
         await this.ensureMaintenanceAlarm();
       } catch (error) {
-        writeAppLog("error", "error", "workspace startup failed", {
-          errorName: safeErrorName(error),
-        });
+        logWorkspaceError({ msg: "workspace startup failed", error });
         throw error;
       }
     });
@@ -395,7 +376,8 @@ export class Workspace extends DurableObject<Env> {
         }
         if (outcome.failedKeys.length > 0) {
           // No filenames, keys, or bytes in logs: only that a retry is pending.
-          writeAppLog("error", "error", "attachment cleanup retry scheduled", {
+          logWorkspaceError({
+            msg: "attachment cleanup retry scheduled",
             errorName: "AttachmentCleanupError",
           });
         }
@@ -407,9 +389,7 @@ export class Workspace extends DurableObject<Env> {
         await this.ctx.storage.setAlarm(nextAt);
       }
     } catch (error) {
-      writeAppLog("error", "error", "attachment maintenance failed", {
-        errorName: safeErrorName(error),
-      });
+      logWorkspaceError({ msg: "attachment maintenance failed", error });
       try {
         await this.ctx.storage.setAlarm(
           attachmentMaintenanceAt(
@@ -473,11 +453,12 @@ export class Workspace extends DurableObject<Env> {
 
     const setupUrl = resolveSetupUrl(this.env);
     if (setupUrl === null) {
-      writeAppLog("error", "error", "first-run setup URL unavailable", {
+      logWorkspaceError({
+        msg: "first-run setup URL unavailable",
         errorName: "ConfigurationError",
       });
     }
-    writeAppLog("info", "setup", "first-run setup required", { setupUrl, setupToken });
+    logSetupRequired({ setupUrl, setupToken });
   }
 
   /** Reports whether first-run setup is still required. */
@@ -503,7 +484,7 @@ export class Workspace extends DurableObject<Env> {
       completeSetupInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
     if (result.status === "created") {
-      writeAppLog("info", "setup", "workspace setup completed", {
+      logSetupCompleted({
         workspaceId: input.workspaceId,
         adminUserId: input.userId,
       });
@@ -717,7 +698,7 @@ export class Workspace extends DurableObject<Env> {
       createChannelInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
     if (result.status === "created") {
-      fanoutConversationUpdated(this.ctx, result.channel.id, [input.actingUserId]);
+      publishConversationUpdated(this.ctx, result.channel.id, [input.actingUserId]);
     }
     await this.ensureMaintenanceAlarm();
     return result;
@@ -755,7 +736,7 @@ export class Workspace extends DurableObject<Env> {
     if (result.status === "ok") {
       // Every tab of the requesting Member stays in sync, including safe no-op
       // submissions; no other User's sockets receive this event.
-      fanoutReadStateToUser(this.ctx, input.actingUserId, {
+      publishReadStateUpdated(this.ctx, input.actingUserId, {
         conversationReadState: result.readState,
         threadReadState: null,
       });
@@ -779,7 +760,7 @@ export class Workspace extends DurableObject<Env> {
       // Mention unread, the same event carries the updated Conversation read
       // state so sidebar mention badges update atomically. A non-participant
       // no-op emits nothing.
-      fanoutReadStateToUser(this.ctx, input.actingUserId, {
+      publishReadStateUpdated(this.ctx, input.actingUserId, {
         conversationReadState: result.conversationReadState,
         threadReadState: result.threadState,
       });
@@ -815,69 +796,39 @@ export class Workspace extends DurableObject<Env> {
       sendMessageInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
     if (result.status === "created") {
-      fanoutMessageCreated(this.ctx, result.message, null);
-      // Root creation changes Conversation unread and Mention counts for other
-      // current members. A self-Mention can also change the author's own
-      // unread Mention count, so the author is included only in that case.
-      const authorId = result.message.author.id;
-      const authorSelfMentioned = result.message.mentions.some(
-        (mention) => mention.id === authorId,
-      );
-      fanoutConversationReadState(this.ctx, result.message.conversationId, {
-        excludeUserIds: authorSelfMentioned ? [] : [authorId],
-      });
+      publishMessageCreated(this.ctx, { message: result.message });
     }
     return result;
   }
 
   /**
    * Atomically edits a Message in place as its author (rejecting non-authors,
-   * Tombstones, and lost Conversation access), then fans `message.updated` out
-   * to currently authorized Conversation sockets. Message bodies are never
-   * logged. An idempotent edit produces one event per successful request.
+   * Tombstones, and lost Conversation access), then publishes `message.updated`
+   * and any Mention-affected read-state updates in one snapshot pass. Message
+   * bodies are never logged. An idempotent edit produces one event per
+   * successful request.
    */
   async editMessage(input: EditMessageInput): Promise<EditMessageResult> {
     const result = this.ctx.storage.transactionSync(() =>
       editMessageInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
     if (result.status === "edited") {
-      fanoutMessageUpdated(this.ctx, result.message, result.rootThread);
-      // Mention changes alter only the affected Members' derived Conversation
-      // mention counts and Thread participation/unread state. Deliver targeted
-      // updates to those Members (and only them), including non-participants so
-      // a Member whose mention-only participation was released clears their
-      // indicator live.
-      const affectedUserIds = [
-        ...new Set([
-          ...result.mentionChanges.addedUserIds,
-          ...result.mentionChanges.removedUserIds,
-        ]),
-      ];
-      if (affectedUserIds.length > 0) {
-        const authorId = result.message.author.id;
-        const authorAffected = affectedUserIds.includes(authorId);
-        fanoutConversationReadState(this.ctx, result.message.conversationId, {
-          onlyUserIds: affectedUserIds,
-          excludeUserIds: authorAffected ? [] : [authorId],
-        });
-        fanoutThreadReadState(
-          this.ctx,
-          result.message.conversationId,
-          result.message.rootMessageId ?? result.message.id,
-          { onlyUserIds: affectedUserIds },
-        );
-      }
+      publishMessageEdited(this.ctx, {
+        message: result.message,
+        rootThread: result.rootThread,
+        mentionChanges: result.mentionChanges,
+      });
     }
     return result;
   }
 
   /**
    * Atomically Tombstones a Message in place (author, or Admin for a public
-   * Channel Message), then fans `message.deleted` out to currently authorized
-   * Conversation sockets. Deleting a Reply delivers the root's updated Thread
-   * summary so counts and last-reply metadata can decrease everywhere; deleting
-   * a root keeps its Replies and Thread readable. Message bodies are never
-   * logged.
+   * Channel Message), then publishes `message.deleted` and affected read-state
+   * updates in one snapshot pass. Deleting a Reply delivers the root's updated
+   * Thread summary so counts and last-reply metadata can decrease everywhere;
+   * deleting a root keeps its Replies and Thread readable. Message bodies are
+   * never logged.
    */
   async deleteMessage(input: DeleteMessageInput): Promise<DeleteMessageResult> {
     const result = this.ctx.storage.transactionSync(() =>
@@ -888,50 +839,11 @@ export class Workspace extends DurableObject<Env> {
       // transaction; remove the bytes immediately when R2 is healthy, and keep
       // retrying via the alarm if any delete fails.
       await this.runMaintenance();
-      fanoutMessageDeleted(this.ctx, result.message, result.rootThread);
-      const authorId = result.message.author.id;
-      const removedMentionUserIds = result.removedMentionUserIds;
-      const authorSelfMentioned = removedMentionUserIds.includes(authorId);
-      if (result.message.rootMessageId === null) {
-        // A root Tombstone stops counting toward other members' Conversation
-        // unread and removes its root Mentions from their mention counts.
-        fanoutConversationReadState(this.ctx, result.message.conversationId, {
-          excludeUserIds: authorSelfMentioned ? [] : [authorId],
-        });
-        // A Member whose only Thread link was a Mention in this root loses
-        // their participation (or keeps a surviving position); update only the
-        // affected Members' Thread state.
-        if (removedMentionUserIds.length > 0) {
-          fanoutThreadReadState(
-            this.ctx,
-            result.message.conversationId,
-            result.message.id,
-            { onlyUserIds: removedMentionUserIds },
-          );
-        }
-      } else {
-        // A Reply Tombstone stops counting toward other participants' Thread
-        // unread and releases mention-only participation for the removed
-        // Mentions; non-participant affected Members are included so their
-        // indicator clears.
-        fanoutThreadReadState(
-          this.ctx,
-          result.message.conversationId,
-          result.message.rootMessageId,
-          {
-            excludeUserIds: authorSelfMentioned ? [] : [authorId],
-            extraUserIds: removedMentionUserIds,
-          },
-        );
-        // Only the Members whose Mentions were removed have a changed
-        // Conversation mention count (Reply creation never changes root unread).
-        if (removedMentionUserIds.length > 0) {
-          fanoutConversationReadState(this.ctx, result.message.conversationId, {
-            onlyUserIds: removedMentionUserIds,
-            excludeUserIds: authorSelfMentioned ? [] : [authorId],
-          });
-        }
-      }
+      publishMessageDeleted(this.ctx, {
+        message: result.message,
+        rootThread: result.rootThread,
+        removedMentionUserIds: result.removedMentionUserIds,
+      });
     }
     return result;
   }
@@ -939,7 +851,7 @@ export class Workspace extends DurableObject<Env> {
   /**
    * Atomically adds the acting Member's Reaction for one Unicode emoji on a
    * non-Tombstone Message, re-checking Conversation access and rejecting
-   * Tombstones, then fans `reaction.updated` out to currently authorized
+   * Tombstones, then publishes `reaction.updated` to currently authorized
    * Conversation sockets only when the tuple actually changed. Idempotent
    * no-ops emit no event.
    */
@@ -948,7 +860,7 @@ export class Workspace extends DurableObject<Env> {
       addReactionInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
     if (result.status === "ok" && result.changed) {
-      fanoutReactionUpdated(
+      publishReactionUpdated(
         this.ctx,
         result.message.conversationId,
         result.message.id,
@@ -959,7 +871,7 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * Atomically removes only the acting Member's own Reaction tuple for one
-   * emoji on a non-Tombstone Message, then fans `reaction.updated` out to
+   * emoji on a non-Tombstone Message, then publishes `reaction.updated` to
    * currently authorized Conversation sockets only when a row was removed.
    * Removing an absent own Reaction is an idempotent no-op with no event, and
    * Admins cannot remove other Members' Reactions.
@@ -969,7 +881,7 @@ export class Workspace extends DurableObject<Env> {
       removeReactionInTransaction(this.ctx.storage.sql, input),
     );
     if (result.status === "ok" && result.changed) {
-      fanoutReactionUpdated(
+      publishReactionUpdated(
         this.ctx,
         result.message.conversationId,
         result.message.id,
@@ -989,34 +901,10 @@ export class Workspace extends DurableObject<Env> {
       sendReplyInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
     if (result.status === "created") {
-      // Reply events carry the root's updated Thread metadata so every
-      // Conversation socket can update root reply counts monotonically.
-      fanoutMessageCreated(this.ctx, result.message, result.thread);
-      if (result.message.rootMessageId !== null) {
-        const authorId = result.message.author.id;
-        const mentionedUserIds = [
-          ...new Set(result.message.mentions.map((mention) => mention.id)),
-        ];
-        const authorSelfMentioned = mentionedUserIds.includes(authorId);
-        // Reply creation changes Thread unread for other participants
-        // (including newly mention-created participants); Conversation unread
-        // root counts never count Replies.
-        fanoutThreadReadState(
-          this.ctx,
-          result.message.conversationId,
-          result.message.rootMessageId,
-          { excludeUserIds: authorSelfMentioned ? [] : [authorId] },
-        );
-        // A Reply Mention adds to the mentioned Members' Conversation unread
-        // mention count, so deliver their updated Conversation state to only
-        // those Members' tabs.
-        if (mentionedUserIds.length > 0) {
-          fanoutConversationReadState(this.ctx, result.message.conversationId, {
-            onlyUserIds: mentionedUserIds,
-            excludeUserIds: authorSelfMentioned ? [] : [authorId],
-          });
-        }
-      }
+      publishReplyCreated(this.ctx, {
+        message: result.message,
+        rootThread: result.thread,
+      });
     }
     return result;
   }
@@ -1032,20 +920,11 @@ export class Workspace extends DurableObject<Env> {
       sendDirectMessageInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
     if (result.status === "created") {
-      if (result.createdConversation) {
-        // New DMs reach both participants (and all their tabs) with their own
-        // per-User summary; the first Message is pushed after the Conversation.
-        fanoutConversationUpdated(this.ctx, result.conversation.id, [
-          input.actingUserId,
-          input.recipientUserId,
-        ]);
-      }
-      fanoutMessageCreated(this.ctx, result.message, null);
-      const authorSelfMentioned = result.message.mentions.some(
-        (mention) => mention.id === input.actingUserId,
-      );
-      fanoutConversationReadState(this.ctx, result.conversation.id, {
-        excludeUserIds: authorSelfMentioned ? [] : [input.actingUserId],
+      publishMessageCreated(this.ctx, {
+        message: result.message,
+        createdConversationUserIds: result.createdConversation
+          ? [input.actingUserId, input.recipientUserId]
+          : undefined,
       });
     }
     return result;
@@ -1061,7 +940,7 @@ export class Workspace extends DurableObject<Env> {
       joinChannelInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
     if (result.status === "joined" && result.changed) {
-      fanoutConversationUpdated(this.ctx, input.channelId, [input.actingUserId]);
+      publishConversationUpdated(this.ctx, input.channelId, [input.actingUserId]);
     }
     return result;
   }
@@ -1076,7 +955,7 @@ export class Workspace extends DurableObject<Env> {
       leaveChannelInTransaction(this.ctx.storage.sql, input),
     );
     if (result.status === "left" && result.changed) {
-      fanoutConversationUpdated(this.ctx, input.channelId, [input.actingUserId]);
+      publishConversationUpdated(this.ctx, input.channelId, [input.actingUserId]);
     }
     return result;
   }
@@ -1098,7 +977,7 @@ export class Workspace extends DurableObject<Env> {
       addChannelMemberInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
     if (result.status === "added" && result.changed) {
-      fanoutConversationUpdated(this.ctx, input.channelId, [input.targetUserId]);
+      publishConversationUpdated(this.ctx, input.channelId, [input.targetUserId]);
     }
     return result;
   }
@@ -1113,7 +992,7 @@ export class Workspace extends DurableObject<Env> {
       removeChannelMemberInTransaction(this.ctx.storage.sql, input),
     );
     if (result.status === "removed" && result.removed) {
-      fanoutConversationUpdated(this.ctx, input.channelId, [input.targetUserId]);
+      publishConversationUpdated(this.ctx, input.channelId, [input.targetUserId]);
     }
     return result;
   }
@@ -1233,10 +1112,7 @@ export class Workspace extends DurableObject<Env> {
       await this.env.FILES.head(HEALTH_PROBE_OBJECT_KEY);
       return true;
     } catch (error) {
-      writeAppLog("error", "error", "health check failed", {
-        errorName: safeErrorName(error),
-        check: "files",
-      });
+      logHealthCheckFailure(error, "files");
       return false;
     }
   }
