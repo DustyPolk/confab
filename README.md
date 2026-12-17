@@ -994,7 +994,7 @@ not contiguous; ordering is always by Conversation sequence and timestamps are i
   unavailable state. Opening a Thread while the page is visible advances the participant's Thread
   read position to the newest loaded Reply (or root), clears the root's unread Reply indicator, and
   reports the state to the main timeline; new Replies while the panel is visible are marked read as
-  they arrive, and other tabs sync from `read-state.updated`. There is no Threads inbox, follow, or
+  they arrive, and other tabs sync from `read-state.updated`. There is no Threads inbox or follow;
   mention-based participation is covered under
   [Mentions view, unread mentions, and mention-based Thread participation](#mentions-view-unread-mentions-and-mention-based-thread-participation).
   Panel roots and Replies share the same Reaction bar as the main timeline (counts, who reacted,
@@ -1571,10 +1571,11 @@ Messages and Replies. Attachment bytes live in workerd's local R2 bucket through
 binding under `<data-dir>/r2/`; metadata lives in the Workspace DO's SQLite database. No file bytes
 are stored in SQLite, and there are no public or presigned URLs. Ticket 13 adds migration **8**
 (`attachments` and `attachment_cleanup`), ticket 14 adds migration **9** (`message_reactions`),
-ticket 15 adds migration **10** (`conversation_read_positions` and `thread_participants`), and
-ticket 16 adds migration **11** (`message_mentions`), all listed under **Migrations** in
-[Runtime configuration and routing](#runtime-configuration-and-routing); the next migration
-number is **12**.
+ticket 15 adds migration **10** (`conversation_read_positions` and `thread_participants`),
+ticket 16 adds migration **11** (`message_mentions`), and ticket 17 adds migration **12**
+(`message_mentions_user_created_idx` and mention-participant backfill), all listed under
+**Migrations** in [Runtime configuration and routing](#runtime-configuration-and-routing); the
+next migration number is **13**.
 
 - **Upload (`POST /api/attachments`):** requires an active session, a same-origin `Origin`, a
   `Content-Length` header, `X-Team-Chat-Filename` (UTF-8 percent-encoded original filename via
