@@ -356,10 +356,8 @@ export function resolveOpsConfig({ env = process.env, defaultRepoRoot } = {}) {
     typeof env.TEAM_CHAT_PROJECT === "string" && env.TEAM_CHAT_PROJECT.trim() !== ""
       ? env.TEAM_CHAT_PROJECT.trim()
       : null;
-  if (projectOverride !== null && !isValidComposeProjectName(projectOverride)) {
-    throw new Error(
-      `Invalid TEAM_CHAT_PROJECT ${JSON.stringify(projectOverride)}: must match Docker Compose's safe project-name pattern (${COMPOSE_PROJECT_NAME_PATTERN.source}).`,
-    );
+  if (projectOverride !== null) {
+    assertValidComposeProjectName(projectOverride, "TEAM_CHAT_PROJECT");
   }
   return {
     repoRoot,
@@ -416,7 +414,7 @@ export function composeEnvFor(config, extra = {}) {
   };
 }
 
-function assertValidComposeProjectName(projectName, label = "Compose project name") {
+export function assertValidComposeProjectName(projectName, label = "Compose project name") {
   if (!isValidComposeProjectName(projectName)) {
     throw new Error(
       `Invalid ${label} ${JSON.stringify(projectName)}: must match Docker Compose's safe project-name pattern (${COMPOSE_PROJECT_NAME_PATTERN.source}).`,
@@ -470,11 +468,7 @@ export function renderCompose(config, { projectName = config.projectOverride, cw
     typeof rendered.name === "string" && rendered.name.length > 0
       ? rendered.name
       : projectName;
-  if (!isValidComposeProjectName(resolvedProject)) {
-    throw new Error(
-      `Invalid Compose project name ${JSON.stringify(resolvedProject)}: must match Docker Compose's safe project-name pattern (${COMPOSE_PROJECT_NAME_PATTERN.source}).`,
-    );
-  }
+  assertValidComposeProjectName(resolvedProject);
   return { rendered, projectName: resolvedProject, rawText: result.stdout };
 }
 

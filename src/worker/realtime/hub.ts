@@ -35,9 +35,10 @@ import {
   buildUserUpdatedEvent,
   type RealtimeRevocationReason,
 } from "../../shared/realtime";
-import { readSessionToken } from "../auth/session";
+import { buildSessionCookie, readSessionToken } from "../auth/session";
 import {
   resolveClientIpKey,
+  resolveCookieSecure,
   resolveMaxWebSocketsPerUser,
   resolveRateLimit,
 } from "../config";
@@ -357,7 +358,7 @@ export async function acceptRealtimeUpgrade(
   const authOutcome = state.storage.transactionSync(() => {
     const sql = state.storage.sql;
     const now = Date.now();
-    const auth = authenticateRealtimeUpgrade(
+    return authenticateRealtimeUpgrade(
       sql,
       {
         tokenHash,
@@ -366,60 +367,47 @@ export async function acceptRealtimeUpgrade(
         userWindowSeconds: userUpgradeLimit.windowSeconds,
         ipMaxAttempts: ipUpgradeLimit.maxAttempts,
         ipWindowSeconds: ipUpgradeLimit.windowSeconds,
+        canAcceptSocket: ({ userId, sessionId }) => {
+          const userSockets = state.getWebSockets(userSocketTag(userId));
+          if (userSockets.length < maxSockets) {
+            return true;
+          }
+          const revocationBySession = new Map<string, RealtimeRevocationReason | null>();
+          let activeCount = 0;
+          for (const webSocket of userSockets) {
+            if (
+              webSocket.readyState === WebSocket.CLOSING ||
+              webSocket.readyState === WebSocket.CLOSED
+            ) {
+              continue;
+            }
+            const identity = parseSocketTags(state.getTags(webSocket));
+            if (identity === null) {
+              staleRevocations.push({
+                webSocket,
+                reason: REALTIME_CLOSE_REASONS.sessionRevoked,
+              });
+              continue;
+            }
+            let revocation = revocationBySession.get(identity.sessionId);
+            if (revocation === undefined) {
+              revocation =
+                identity.sessionId === sessionId
+                  ? null
+                  : socketRevocationReason(sql, identity, now);
+              revocationBySession.set(identity.sessionId, revocation);
+            }
+            if (revocation !== null) {
+              staleRevocations.push({ webSocket, reason: revocation });
+              continue;
+            }
+            activeCount += 1;
+          }
+          return activeCount < maxSockets;
+        },
       },
       now,
     );
-    if (auth.status === "unauthenticated") {
-      return { status: "unauthenticated" as const, stateChanged: auth.stateChanged };
-    }
-    if (auth.status === "rate_limited") {
-      return {
-        status: "rate_limited" as const,
-        retryAfterSeconds: auth.retryAfterSeconds,
-        stateChanged: auth.stateChanged,
-      };
-    }
-
-    const { session } = auth;
-    const userId = session.identity.user.id;
-    const userSockets = state.getWebSockets(userSocketTag(userId));
-    if (userSockets.length >= maxSockets) {
-      const revocationBySession = new Map<string, RealtimeRevocationReason | null>();
-      let activeCount = 0;
-      for (const webSocket of userSockets) {
-        if (
-          webSocket.readyState === WebSocket.CLOSING ||
-          webSocket.readyState === WebSocket.CLOSED
-        ) {
-          continue;
-        }
-        const identity = parseSocketTags(state.getTags(webSocket));
-        if (identity === null) {
-          staleRevocations.push({
-            webSocket,
-            reason: REALTIME_CLOSE_REASONS.sessionRevoked,
-          });
-          continue;
-        }
-        let revocation = revocationBySession.get(identity.sessionId);
-        if (revocation === undefined) {
-          revocation =
-            identity.sessionId === session.sessionId
-              ? null
-              : socketRevocationReason(sql, identity, now);
-          revocationBySession.set(identity.sessionId, revocation);
-        }
-        if (revocation !== null) {
-          staleRevocations.push({ webSocket, reason: revocation });
-          continue;
-        }
-        activeCount += 1;
-      }
-      if (activeCount >= maxSockets) {
-        return { status: "too_many_sockets" as const, stateChanged: auth.stateChanged };
-      }
-    }
-    return { status: "allowed" as const, session, stateChanged: auth.stateChanged };
   });
   for (const { webSocket, reason } of staleRevocations) {
     revokeSocket(webSocket, reason);
@@ -456,8 +444,15 @@ export async function acceptRealtimeUpgrade(
       sessionId: session.sessionId,
     }),
   );
+  const headers = session.rolled
+    ? {
+        "set-cookie": buildSessionCookie(sessionToken, {
+          secure: resolveCookieSecure(env),
+        }),
+      }
+    : undefined;
   return {
-    response: new Response(null, { status: 101, webSocket: pair[0] }),
+    response: new Response(null, { status: 101, webSocket: pair[0], headers }),
     stateChanged: authOutcome.stateChanged,
   };
 }

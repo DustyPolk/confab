@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { readBoundedBytes, readBoundedJsonObject } from "../../src/worker/http-body";
+import {
+  parseContentLengthHeader,
+  readBoundedBytes,
+  readBoundedJsonObject,
+} from "../../src/worker/http-body";
 
 function streamRequest(
   chunks: readonly Uint8Array[],
@@ -38,6 +42,23 @@ function streamRequest(
     duplex: "half",
   });
 }
+
+describe("parseContentLengthHeader", () => {
+  it("distinguishes absent, valid non-negative safe integers, and malformed values", () => {
+    expect(parseContentLengthHeader(null)).toEqual({ status: "absent" });
+    expect(parseContentLengthHeader("0")).toEqual({ status: "ok", bytes: 0 });
+    expect(parseContentLengthHeader("  42  ")).toEqual({ status: "ok", bytes: 42 });
+    expect(parseContentLengthHeader(String(Number.MAX_SAFE_INTEGER))).toEqual({
+      status: "ok",
+      bytes: Number.MAX_SAFE_INTEGER,
+    });
+    for (const invalid of ["", "   ", "-1", "+5", "1.5", "10, 10", "abc", "9007199254740993"]) {
+      expect(parseContentLengthHeader(invalid), `raw=${JSON.stringify(invalid)}`).toEqual({
+        status: "invalid",
+      });
+    }
+  });
+});
 
 describe("readBoundedBytes", () => {
   it("reads single-chunk and multi-chunk bodies up to the exact maxBytes boundary", async () => {

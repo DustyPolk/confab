@@ -5,8 +5,10 @@ import { WORKSPACE_INSTANCE_NAME, type Env } from "./env";
 import {
   MAX_JSON_BODY_BYTES,
   MAX_MESSAGE_JSON_BODY_BYTES,
+  parseContentLengthHeader,
   readBoundedBytes,
   readBoundedJsonObject,
+  type ParseContentLengthResult,
   type ReadBoundedBytesResult,
 } from "./http-body";
 import {
@@ -34,7 +36,13 @@ import {
 import { hashSessionToken } from "./security/tokens";
 import type { Workspace } from "./workspace";
 
-export type { ApiErrorBody, HttpMethod, JsonResponseOptions, ReadBoundedBytesResult };
+export type {
+  ApiErrorBody,
+  HttpMethod,
+  JsonResponseOptions,
+  ParseContentLengthResult,
+  ReadBoundedBytesResult,
+};
 export {
   BASELINE_SECURITY_HEADERS,
   MAX_JSON_BODY_BYTES,
@@ -50,6 +58,7 @@ export {
   jsonResponse,
   methodNotAllowedResponse,
   notFoundResponse,
+  parseContentLengthHeader,
   readBoundedBytes,
   rejectDisallowedOrigin,
 };

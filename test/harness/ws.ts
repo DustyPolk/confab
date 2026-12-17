@@ -94,6 +94,7 @@ interface MessageWaiter {
  */
 export class AppWebSocket {
   readonly url: string;
+  readonly upgradeHeaders: Headers;
   readonly messages: unknown[] = [];
   readonly rawMessages: string[] = [];
   readonly closed: Promise<{ code: number; reason: string }>;
@@ -103,9 +104,10 @@ export class AppWebSocket {
   private readonly waiters = new Set<MessageWaiter>();
   private lastError: Error | undefined;
 
-  constructor(url: string, socket: WebSocket) {
+  constructor(url: string, socket: WebSocket, upgradeHeaders: Headers = new Headers()) {
     this.url = url;
     this.socket = socket;
+    this.upgradeHeaders = upgradeHeaders;
 
     this.closed = new Promise((resolve) => {
       socket.on("close", (code, reason) => {
@@ -278,6 +280,7 @@ export function connectWebSocket(
       handshakeTimeout: timeoutMs,
     });
     let settled = false;
+    let upgradeHeaders = new Headers();
 
     const fail = (error: Error): void => {
       if (settled) {
@@ -287,13 +290,17 @@ export function connectWebSocket(
       reject(error);
     };
 
+    socket.on("upgrade", (response: IncomingMessage) => {
+      upgradeHeaders = headersFromIncoming(response.headers);
+    });
+
     socket.on("open", () => {
       if (settled) {
         socket.terminate();
         return;
       }
       settled = true;
-      resolve(new AppWebSocket(target, socket));
+      resolve(new AppWebSocket(target, socket, upgradeHeaders));
     });
 
     socket.on("unexpected-response", (request, response: IncomingMessage) => {

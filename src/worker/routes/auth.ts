@@ -24,6 +24,7 @@ import {
   errorResponse,
   getWorkspace,
   jsonResponse,
+  parseContentLengthHeader,
   rateLimitedResponse,
   readBoundedBytes,
   readJsonObject,
@@ -96,29 +97,21 @@ async function discardFailedAvatarUpload(
 function resolveAvatarUploadReservationSize(
   request: Request,
 ): { ok: true; reservedByteSize: number } | { ok: false; response: Response } {
-  const declaredRaw = request.headers.get("content-length");
-  if (declaredRaw !== null) {
-    const declaredTrimmed = declaredRaw.trim();
-    if (!/^[0-9]+$/.test(declaredTrimmed)) {
-      return {
-        ok: false,
-        response: errorResponse(400, "invalid_upload", "Avatar upload is invalid."),
-      };
-    }
-    const declaredLength = Number(declaredTrimmed);
-    if (!Number.isSafeInteger(declaredLength)) {
-      return {
-        ok: false,
-        response: errorResponse(400, "invalid_upload", "Avatar upload is invalid."),
-      };
-    }
-    if (declaredLength <= 0) {
+  const contentLength = parseContentLengthHeader(request.headers.get("content-length"));
+  if (contentLength.status === "invalid") {
+    return {
+      ok: false,
+      response: errorResponse(400, "invalid_upload", "Avatar upload is invalid."),
+    };
+  }
+  if (contentLength.status === "ok") {
+    if (contentLength.bytes <= 0) {
       return {
         ok: false,
         response: errorResponse(400, "empty_avatar", "Avatar image is empty."),
       };
     }
-    if (declaredLength > MAX_AVATAR_BYTES) {
+    if (contentLength.bytes > MAX_AVATAR_BYTES) {
       return {
         ok: false,
         response: errorResponse(
@@ -134,7 +127,7 @@ function resolveAvatarUploadReservationSize(
         response: errorResponse(400, "invalid_upload", "Avatar upload is invalid."),
       };
     }
-    return { ok: true, reservedByteSize: declaredLength };
+    return { ok: true, reservedByteSize: contentLength.bytes };
   }
 
   if (request.body === null) {

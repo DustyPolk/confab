@@ -26,6 +26,31 @@ export const MAX_MESSAGE_JSON_BODY_BYTES = 128 * 1024;
  */
 const MAX_DRAINED_OVERSIZED_BODY_BYTES = 1024 * 1024;
 
+export type ParseContentLengthResult =
+  | { readonly status: "absent" }
+  | { readonly status: "ok"; readonly bytes: number }
+  | { readonly status: "invalid" };
+
+/**
+ * Parses a raw `Content-Length` header value into a non-negative safe integer
+ * byte count. Returns `absent` when the header is missing, `invalid` for empty,
+ * negative, non-numeric, or unsafe-integer values, and `ok` otherwise.
+ */
+export function parseContentLengthHeader(raw: string | null): ParseContentLengthResult {
+  if (raw === null) {
+    return { status: "absent" };
+  }
+  const trimmed = raw.trim();
+  if (!/^[0-9]+$/.test(trimmed)) {
+    return { status: "invalid" };
+  }
+  const bytes = Number(trimmed);
+  if (!Number.isSafeInteger(bytes)) {
+    return { status: "invalid" };
+  }
+  return { status: "ok", bytes };
+}
+
 export type ReadBoundedBytesResult =
   | { status: "ok"; bytes: Uint8Array }
   | { status: "empty" }
@@ -77,22 +102,17 @@ export async function readBoundedBytes(
   request: Request,
   maxBytes: number,
 ): Promise<ReadBoundedBytesResult> {
+  const contentLength = parseContentLengthHeader(request.headers.get("content-length"));
+  if (contentLength.status === "invalid") {
+    return { status: "invalid" };
+  }
   let declaredLength: number | null = null;
-  const contentLengthHeader = request.headers.get("content-length");
-  if (contentLengthHeader !== null) {
-    const trimmed = contentLengthHeader.trim();
-    if (!/^[0-9]+$/.test(trimmed)) {
-      return { status: "invalid" };
-    }
-    const declared = Number(trimmed);
-    if (!Number.isSafeInteger(declared)) {
-      return { status: "invalid" };
-    }
-    if (declared > maxBytes) {
-      await drainOversizedBody(request, declared);
+  if (contentLength.status === "ok") {
+    if (contentLength.bytes > maxBytes) {
+      await drainOversizedBody(request, contentLength.bytes);
       return { status: "too_large" };
     }
-    declaredLength = declared;
+    declaredLength = contentLength.bytes;
   }
 
   const body = request.body;

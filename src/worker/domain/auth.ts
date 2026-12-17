@@ -198,19 +198,22 @@ export function readUserIdentity(sql: DomainSqlStorage, userId: string): Session
   return row === undefined ? null : identityFromRow(sql, row);
 }
 
+interface ActiveSessionRecord {
+  readonly sessionId: string;
+  readonly lastUsedAt: string;
+  readonly identity: SessionIdentity;
+}
+
 /**
- * Validates an opaque session token hash, checks the Membership is active,
- * rolls the session's 30-day expiry forward when at least
- * `SESSION_ROLL_INTERVAL_MS` has elapsed since `last_used_at` (or when
- * `last_used_at` is unparseable), and returns the acting identity, session id,
- * and whether rolling wrote to SQLite. Unrolled reads execute zero SQLite
- * writes. Returns null for unknown, expired, revoked, or deactivated sessions.
+ * Validates an opaque session token hash and active Membership strictly
+ * read-only (zero SQLite writes). Returns null for unknown, expired, revoked,
+ * or deactivated sessions.
  */
-export function authenticateSession(
+function readActiveSession(
   sql: DomainSqlStorage,
   tokenHash: string,
-  nowMs: number = Date.now(),
-): AuthenticatedSession | null {
+  nowMs: number,
+): ActiveSessionRecord | null {
   const rows = sql
     .exec<{
       session_id: string;
@@ -234,19 +237,55 @@ export function authenticateSession(
   if (identity === null) {
     return null;
   }
+  return {
+    sessionId: session.session_id,
+    lastUsedAt: session.last_used_at,
+    identity,
+  };
+}
 
-  const rolled = shouldRollSession(session.last_used_at, nowMs);
+/**
+ * Rolls a validated session's `last_used_at` and 30-day `expires_at` forward
+ * only when at least `SESSION_ROLL_INTERVAL_MS` has elapsed (or `last_used_at`
+ * is unparseable). Returns whether SQLite was updated.
+ */
+function rollSessionRecordIfDue(
+  sql: DomainSqlStorage,
+  session: ActiveSessionRecord,
+  nowMs: number,
+): boolean {
+  const rolled = shouldRollSession(session.lastUsedAt, nowMs);
   if (rolled) {
     const nextTiming = rollSession(nowMs);
     sql.exec(
       "UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE id = ?",
       nextTiming.lastUsedAt,
       nextTiming.expiresAt,
-      session.session_id,
+      session.sessionId,
     );
   }
+  return rolled;
+}
 
-  return { identity, sessionId: session.session_id, rolled };
+/**
+ * Validates an opaque session token hash, checks the Membership is active,
+ * rolls the session's 30-day expiry forward when at least
+ * `SESSION_ROLL_INTERVAL_MS` has elapsed since `last_used_at` (or when
+ * `last_used_at` is unparseable), and returns the acting identity, session id,
+ * and whether rolling wrote to SQLite. Unrolled reads execute zero SQLite
+ * writes. Returns null for unknown, expired, revoked, or deactivated sessions.
+ */
+export function authenticateSession(
+  sql: DomainSqlStorage,
+  tokenHash: string,
+  nowMs: number = Date.now(),
+): AuthenticatedSession | null {
+  const active = readActiveSession(sql, tokenHash, nowMs);
+  if (active === null) {
+    return null;
+  }
+  const rolled = rollSessionRecordIfDue(sql, active, nowMs);
+  return { identity: active.identity, sessionId: active.sessionId, rolled };
 }
 
 export interface AuthenticateRealtimeUpgradeInput {
@@ -257,6 +296,16 @@ export interface AuthenticateRealtimeUpgradeInput {
   readonly userWindowSeconds: number;
   readonly ipMaxAttempts: number;
   readonly ipWindowSeconds: number;
+  /**
+   * Optional per-User concurrent socket capacity check run inside the same
+   * transaction after rate-limit admission and before rolling the session.
+   * When it returns false, the upgrade is rejected as `too_many_sockets`
+   * without rolling `sessions.last_used_at` or `sessions.expires_at`.
+   */
+  readonly canAcceptSocket?: (session: {
+    readonly userId: string;
+    readonly sessionId: string;
+  }) => boolean;
 }
 
 export type AuthenticateRealtimeUpgradeResult =
@@ -274,22 +323,29 @@ export type AuthenticateRealtimeUpgradeResult =
       readonly status: "rate_limited";
       readonly retryAfterSeconds: number;
       readonly stateChanged: boolean;
+    }
+  | {
+      readonly status: "too_many_sockets";
+      readonly stateChanged: boolean;
     };
 
 /**
  * Single-pass Workspace DO session authentication and upgrade throttling for
- * `/ws`. Invalid/revoked/deactivated tokens consume the per-IP unauthenticated
- * bucket (`realtimeUpgradeIp`); active sessions consume the per-User bucket
- * (`realtimeUpgrade`). Reports `stateChanged` accurately so the DO only runs
- * maintenance alarm scheduling when session or rate-limit rows changed.
+ * `/ws`. Validates session usability read-only first: invalid/revoked/
+ * deactivated tokens consume the per-IP unauthenticated bucket
+ * (`realtimeUpgradeIp`); active sessions check the per-User bucket
+ * (`realtimeUpgrade`) and optional concurrent-socket capacity before rolling
+ * `sessions.last_used_at` / `sessions.expires_at`, so rejected `429` upgrades
+ * never roll the session. Reports `stateChanged` accurately so the DO only
+ * runs maintenance alarm scheduling when session or rate-limit rows changed.
  */
 export function authenticateRealtimeUpgrade(
   sql: DomainSqlStorage,
   input: AuthenticateRealtimeUpgradeInput,
   nowMs: number = Date.now(),
 ): AuthenticateRealtimeUpgradeResult {
-  const session = authenticateSession(sql, input.tokenHash, nowMs);
-  if (session === null) {
+  const active = readActiveSession(sql, input.tokenHash, nowMs);
+  if (active === null) {
     const ipRate = consumeRateLimit(
       sql,
       {
@@ -312,7 +368,7 @@ export function authenticateRealtimeUpgrade(
   const userRate = consumeRateLimit(
     sql,
     {
-      bucket: realtimeUpgradeRateLimitBucket(session.identity.user.id),
+      bucket: realtimeUpgradeRateLimitBucket(active.identity.user.id),
       maxAttempts: input.userMaxAttempts,
       windowSeconds: input.userWindowSeconds,
     },
@@ -322,11 +378,23 @@ export function authenticateRealtimeUpgrade(
     return {
       status: "rate_limited",
       retryAfterSeconds: userRate.retryAfterSeconds,
-      stateChanged: session.rolled,
+      stateChanged: false,
     };
   }
 
-  return { status: "authenticated", session, stateChanged: true };
+  if (
+    input.canAcceptSocket !== undefined &&
+    !input.canAcceptSocket({ userId: active.identity.user.id, sessionId: active.sessionId })
+  ) {
+    return { status: "too_many_sockets", stateChanged: true };
+  }
+
+  const rolled = rollSessionRecordIfDue(sql, active, nowMs);
+  return {
+    status: "authenticated",
+    session: { identity: active.identity, sessionId: active.sessionId, rolled },
+    stateChanged: true,
+  };
 }
 
 export interface SignInCandidate {

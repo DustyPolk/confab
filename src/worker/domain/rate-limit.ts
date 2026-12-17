@@ -11,7 +11,8 @@ import {
   type ConfigEnv,
   type RateLimitPolicyName,
 } from "../config";
-import { SQL_IN_BATCH_SIZE } from "./sql-batch";
+import { queryInBatches } from "./sql-batch";
+import type { DomainSqlStorage } from "./sql-storage";
 
 /** Maximum expired or legacy rate-limit rows processed in one maintenance sweep. */
 export const RATE_LIMIT_PRUNE_BATCH_SIZE = 500;
@@ -164,7 +165,7 @@ export function passwordChangeRateLimitBucket(userId: string): string {
 
 /**
  * Admin invite creation and revocation are throttled per Admin so one Admin's
- * attempts cannot lock another Admin out of managing invitations.
+ * attempts cannot lock another Admin out of managing Invites.
  */
 export function adminInviteRateLimitBucket(userId: string): string {
   return `${POLICY_BUCKET_PREFIX.adminInvite}${userId}`;
@@ -294,17 +295,7 @@ export interface RateLimitOutcome {
   retryAfterSeconds: number;
 }
 
-type SqlValue = ArrayBuffer | string | number | null;
-
-/** Structural subset of Durable Object `SqlStorage` so unit tests do not require Workers globals. */
-export interface RateLimitSqlStorage {
-  exec<T extends Record<string, SqlValue> = Record<string, SqlValue>>(
-    query: string,
-    ...bindings: unknown[]
-  ): { toArray(): T[] };
-}
-
-function readBucketWindow(sql: RateLimitSqlStorage, bucket: string): RateLimitWindow | null {
+function readBucketWindow(sql: DomainSqlStorage, bucket: string): RateLimitWindow | null {
   const row = sql
     .exec<{ window_started_at: string; attempts: number }>(
       "SELECT window_started_at, attempts FROM rate_limit_buckets WHERE bucket = ?",
@@ -317,7 +308,7 @@ function readBucketWindow(sql: RateLimitSqlStorage, bucket: string): RateLimitWi
 }
 
 function persistBucketDecision(
-  sql: RateLimitSqlStorage,
+  sql: DomainSqlStorage,
   options: RateLimitOptions,
   decision: RateLimitDecision,
   nowIso: string,
@@ -345,7 +336,7 @@ function persistBucketDecision(
  * inside the Workspace DO transaction so concurrent attempts serialize.
  */
 export function consumeRateLimit(
-  sql: RateLimitSqlStorage,
+  sql: DomainSqlStorage,
   options: RateLimitOptions,
   nowMs: number = Date.now(),
 ): RateLimitOutcome {
@@ -359,7 +350,7 @@ export function consumeRateLimit(
  * `Retry-After` without incrementing any other bucket.
  */
 export function consumeRateLimits(
-  sql: RateLimitSqlStorage,
+  sql: DomainSqlStorage,
   entries: readonly RateLimitOptions[],
   nowMs: number = Date.now(),
 ): RateLimitOutcome {
@@ -393,7 +384,7 @@ export function consumeRateLimits(
  * not accumulate against the guessing budget. Must run inside the Workspace DO
  * transaction that completes the operation.
  */
-export function resetRateLimitBucket(sql: RateLimitSqlStorage, bucket: string): void {
+export function resetRateLimitBucket(sql: DomainSqlStorage, bucket: string): void {
   sql.exec("DELETE FROM rate_limit_buckets WHERE bucket = ?", bucket);
 }
 
@@ -403,7 +394,7 @@ export function resetRateLimitBucket(sql: RateLimitSqlStorage, bucket: string): 
  * the bucket was cleared.
  */
 export function resetRateLimitBucketIfConfigured(
-  sql: RateLimitSqlStorage,
+  sql: DomainSqlStorage,
   policy: RateLimitPolicyName,
   bucket: string,
 ): boolean {
@@ -414,15 +405,11 @@ export function resetRateLimitBucketIfConfigured(
   return true;
 }
 
-function deleteBucketsInBatches(
-  sql: RateLimitSqlStorage,
-  buckets: readonly string[],
-): void {
-  for (let start = 0; start < buckets.length; start += SQL_IN_BATCH_SIZE) {
-    const batch = buckets.slice(start, start + SQL_IN_BATCH_SIZE);
-    const placeholders = batch.map(() => "?").join(", ");
-    sql.exec(`DELETE FROM rate_limit_buckets WHERE bucket IN (${placeholders})`, ...batch);
-  }
+function deleteBucketsInBatches(sql: DomainSqlStorage, buckets: readonly string[]): void {
+  queryInBatches<Record<string, never>, string>(sql, buckets, (placeholders, batch) => ({
+    query: `DELETE FROM rate_limit_buckets WHERE bucket IN (${placeholders})`,
+    params: batch,
+  }));
 }
 
 /**
@@ -433,7 +420,7 @@ function deleteBucketsInBatches(
  * sweeps never scan unboundedly or starve. Returns the number of deleted rows.
  */
 export function pruneExpiredRateLimitBuckets(
-  sql: RateLimitSqlStorage,
+  sql: DomainSqlStorage,
   env: ConfigEnv,
   nowMs: number,
   batchSize: number = RATE_LIMIT_PRUNE_BATCH_SIZE,
@@ -499,7 +486,7 @@ export function pruneExpiredRateLimitBuckets(
 }
 
 /** Whether any rate-limit bucket row currently exists and will eventually need pruning. */
-export function hasRateLimitBuckets(sql: RateLimitSqlStorage): boolean {
+export function hasRateLimitBuckets(sql: DomainSqlStorage): boolean {
   return (
     sql
       .exec<{ present: number }>("SELECT 1 AS present FROM rate_limit_buckets LIMIT 1")

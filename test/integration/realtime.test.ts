@@ -1,3 +1,8 @@
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
 import { describe, expect, it } from "vitest";
 
 import { isAvatar } from "../../src/shared/avatar";
@@ -15,6 +20,7 @@ import {
   fetchThread,
   joinViaInvite,
   minimalPngBytes,
+  parseSetCookie,
   patchMessage,
   pollUntil,
   postMessage,
@@ -2576,6 +2582,200 @@ describe("per-User WebSocket connection quota", () => {
       await app.stop();
     }
   });
+
+  it("refreshes Set-Cookie on a rolled /ws 101 upgrade and does not roll sessions on rejected 429 upgrades", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-ws-session-roll-"));
+    const findWorkspaceSqlitePath = async (): Promise<string> => {
+      const doDir = path.join(dataDir, "team-chat-Workspace");
+      for (const entry of await readdir(doDir)) {
+        if (!entry.endsWith(".sqlite")) {
+          continue;
+        }
+        const candidate = path.join(doDir, entry);
+        const db = new DatabaseSync(candidate, { readOnly: true });
+        try {
+          const table = db
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sessions'")
+            .get() as { name?: string } | undefined;
+          if (table?.name === "sessions") {
+            return candidate;
+          }
+        } finally {
+          db.close();
+        }
+      }
+      throw new Error(`No Workspace SQLite database found under ${doDir}`);
+    };
+
+    try {
+      let token = "";
+      let sessionId = "";
+      let initialExpiresAt = "";
+
+      // 1. Setup + immediate /ws upgrade inside the 1-hour interval:
+      //    no Set-Cookie on 101, and timestamps stay untouched.
+      const first = await startApp({ dataDir });
+      try {
+        const admin = await setupAdmin(first);
+        token = admin.client.jar.get("team_chat_session") ?? "";
+        expect(token).toMatch(/^sess_/);
+
+        const initialSocket = await connectWebSocket(first.baseUrl, "/ws", {
+          headers: { cookie: `team_chat_session=${token}` },
+        });
+        try {
+          expect(initialSocket.upgradeHeaders.getSetCookie()).toEqual([]);
+        } finally {
+          await initialSocket.close();
+        }
+      } finally {
+        await first.stop();
+      }
+
+      const sqlitePath = await findWorkspaceSqlitePath();
+      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+      {
+        const db = new DatabaseSync(sqlitePath);
+        try {
+          const row = db
+            .prepare("SELECT id, created_at, last_used_at, expires_at FROM sessions")
+            .get() as {
+            id: string;
+            created_at: string;
+            last_used_at: string;
+            expires_at: string;
+          };
+          sessionId = row.id;
+          initialExpiresAt = row.expires_at;
+          expect(row.last_used_at).toBe(row.created_at);
+
+          // Backdate last_used_at past SESSION_ROLL_INTERVAL_MS.
+          db.prepare("UPDATE sessions SET last_used_at = ? WHERE id = ?").run(
+            twoHoursAgo,
+            sessionId,
+          );
+        } finally {
+          db.close();
+        }
+      }
+
+      // 2. Restart with MAX_WEBSOCKETS_PER_USER=1 and REALTIME_UPGRADE_RATE_LIMIT_MAX=10:
+      //    First /ws upgrade rolls the session and emits Set-Cookie on the 101 response.
+      //    Follow-up /ws upgrade within the new 1-hour interval emits NO Set-Cookie.
+      const second = await startApp({
+        dataDir,
+        env: {
+          MAX_WEBSOCKETS_PER_USER: "1",
+          REALTIME_UPGRADE_RATE_LIMIT_MAX: "10",
+          REALTIME_UPGRADE_RATE_LIMIT_WINDOW_SECONDS: "60",
+        },
+      });
+      try {
+        const rolledSocket = await connectWebSocket(second.baseUrl, "/ws", {
+          headers: { cookie: `team_chat_session=${token}` },
+        });
+        try {
+          const setCookies = rolledSocket.upgradeHeaders.getSetCookie();
+          expect(setCookies).toHaveLength(1);
+          expect(parseSetCookie(setCookies[0] ?? "")).toMatchObject({
+            name: "team_chat_session",
+            value: token,
+            path: "/",
+            httpOnly: true,
+            sameSite: "lax",
+            secure: false,
+            maxAge: 2_592_000,
+          });
+        } finally {
+          await rolledSocket.close();
+        }
+
+        const unrolledSocket = await connectWebSocket(second.baseUrl, "/ws", {
+          headers: { cookie: `team_chat_session=${token}` },
+        });
+        try {
+          expect(unrolledSocket.upgradeHeaders.getSetCookie()).toEqual([]);
+        } finally {
+          await unrolledSocket.close();
+        }
+      } finally {
+        await second.stop();
+      }
+
+      // Confirm SQLite actually rolled forward, then backdate again to verify a
+      // rejected 429 /ws upgrade does NOT roll the session.
+      let rolledExpiresAt = "";
+      {
+        const db = new DatabaseSync(sqlitePath);
+        try {
+          const rolledRow = db
+            .prepare("SELECT last_used_at, expires_at FROM sessions WHERE id = ?")
+            .get(sessionId) as { last_used_at: string; expires_at: string };
+          expect(Date.parse(rolledRow.last_used_at)).toBeGreaterThan(Date.parse(twoHoursAgo));
+          expect(Date.parse(rolledRow.expires_at)).toBeGreaterThan(Date.parse(initialExpiresAt));
+          rolledExpiresAt = rolledRow.expires_at;
+
+          db.prepare("UPDATE sessions SET last_used_at = ? WHERE id = ?").run(
+            twoHoursAgo,
+            sessionId,
+          );
+          // Seed an exhausted per-User upgrade bucket so the next /ws upgrade gets 429.
+          const userRow = db
+            .prepare("SELECT user_id FROM sessions WHERE id = ?")
+            .get(sessionId) as { user_id: string };
+          const nowIso = new Date().toISOString();
+          const futureIso = new Date(Date.now() + 60_000).toISOString();
+          db.prepare(
+            `INSERT INTO rate_limit_buckets (bucket, window_started_at, attempts, updated_at, expires_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(bucket) DO UPDATE SET
+               window_started_at = excluded.window_started_at,
+               attempts = excluded.attempts,
+               updated_at = excluded.updated_at,
+               expires_at = excluded.expires_at`,
+          ).run(`realtime_upgrade:${userRow.user_id}`, nowIso, 1, nowIso, futureIso);
+        } finally {
+          db.close();
+        }
+      }
+
+      const third = await startApp({
+        dataDir,
+        env: {
+          REALTIME_UPGRADE_RATE_LIMIT_MAX: "1",
+          REALTIME_UPGRADE_RATE_LIMIT_WINDOW_SECONDS: "60",
+        },
+      });
+      try {
+        const throttled = await rejection(
+          connectWebSocket(third.baseUrl, "/ws", {
+            headers: { cookie: `team_chat_session=${token}` },
+          }),
+        );
+        expectErrorBody(throttled, 429, "rate_limited");
+        expect(throttled.headers.getSetCookie()).toEqual([]);
+      } finally {
+        await third.stop();
+      }
+
+      {
+        const db = new DatabaseSync(sqlitePath, { readOnly: true });
+        try {
+          const after429 = db
+            .prepare("SELECT last_used_at, expires_at FROM sessions WHERE id = ?")
+            .get(sessionId) as { last_used_at: string; expires_at: string };
+          expect(after429).toEqual({
+            last_used_at: twoHoursAgo,
+            expires_at: rolledExpiresAt,
+          });
+        } finally {
+          db.close();
+        }
+      }
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
 
 describe("realtime user.updated broadcasts", () => {

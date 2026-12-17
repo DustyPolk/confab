@@ -1424,19 +1424,85 @@ describe("authenticateRealtimeUpgrade (single-pass WS auth & upgrade throttling)
     expect(writeQueries).toEqual([]);
 
     // If Alice presents a second stale (>1h) session while already rate-limited,
-    // session rolling still reports stateChanged=true accurately.
+    // the rejected upgrade must NOT roll sessions.last_used_at / expires_at and
+    // must execute zero SQLite writes.
+    const staleLastUsedAt = new Date(nowMs - SESSION_ROLL_INTERVAL_MS).toISOString();
+    const initialAlice2 = db
+      .prepare("SELECT expires_at FROM sessions WHERE id = 'ses_alice_2'")
+      .get() as { expires_at: string };
     db.prepare("UPDATE sessions SET last_used_at = ? WHERE id = 'ses_alice_2'").run(
-      new Date(nowMs - SESSION_ROLL_INTERVAL_MS).toISOString(),
+      staleLastUsedAt,
     );
-    const limitedRolled = authenticateRealtimeUpgrade(
+    writeQueries.length = 0;
+    const limitedStale = authenticateRealtimeUpgrade(
       sql,
       { tokenHash: "hash_alice_2", clientIp: "direct", ...limits },
       nowMs + 12_000,
     );
-    expect(limitedRolled).toEqual({
+    expect(limitedStale).toEqual({
       status: "rate_limited",
       retryAfterSeconds: 49,
+      stateChanged: false,
+    });
+    expect(writeQueries).toEqual([]);
+    expect(
+      db.prepare("SELECT last_used_at, expires_at FROM sessions WHERE id = 'ses_alice_2'").get(),
+    ).toEqual({
+      last_used_at: staleLastUsedAt,
+      expires_at: initialAlice2.expires_at,
+    });
+
+    // When a stale (>1h) session passes rate limiting but is rejected by the
+    // per-User concurrent socket cap (`canAcceptSocket` returns false), the
+    // session must also NOT roll its timestamps.
+    writeQueries.length = 0;
+    const afterWindowMs = nowMs + 65_000;
+    const cappedStale = authenticateRealtimeUpgrade(
+      sql,
+      {
+        tokenHash: "hash_alice_2",
+        clientIp: "direct",
+        ...limits,
+        canAcceptSocket: () => false,
+      },
+      afterWindowMs,
+    );
+    expect(cappedStale).toEqual({
+      status: "too_many_sockets",
       stateChanged: true,
+    });
+    expect(writeQueries.filter((q) => q.includes("UPDATE sessions"))).toEqual([]);
+    expect(
+      db.prepare("SELECT last_used_at, expires_at FROM sessions WHERE id = 'ses_alice_2'").get(),
+    ).toEqual({
+      last_used_at: staleLastUsedAt,
+      expires_at: initialAlice2.expires_at,
+    });
+
+    // Once allowed (within rate limits and under socket cap), the stale session
+    // rolls forward and reports rolled=true.
+    const allowedRolledMs = afterWindowMs + 1_000;
+    const allowedRolled = authenticateRealtimeUpgrade(
+      sql,
+      {
+        tokenHash: "hash_alice_2",
+        clientIp: "direct",
+        ...limits,
+        canAcceptSocket: () => true,
+      },
+      allowedRolledMs,
+    );
+    expect(allowedRolled.status).toBe("authenticated");
+    if (allowedRolled.status === "authenticated") {
+      expect(allowedRolled.session.sessionId).toBe("ses_alice_2");
+      expect(allowedRolled.session.rolled).toBe(true);
+      expect(allowedRolled.stateChanged).toBe(true);
+    }
+    expect(
+      db.prepare("SELECT last_used_at, expires_at FROM sessions WHERE id = 'ses_alice_2'").get(),
+    ).toEqual({
+      last_used_at: new Date(allowedRolledMs).toISOString(),
+      expires_at: new Date(allowedRolledMs + 30 * 86_400_000).toISOString(),
     });
 
     // Bob's per-User upgrade bucket is completely independent.

@@ -35,7 +35,6 @@ import {
   signInEmailGlobalRateLimitBucket,
   signInIpRateLimitBucket,
   signInRateLimitBucket,
-  type RateLimitSqlStorage,
   type RateLimitWindow,
 } from "../../src/worker/domain/rate-limit";
 import { MIGRATIONS } from "../../src/worker/migrations";
@@ -213,7 +212,7 @@ describe("partitioned rate-limit bucket keys and expiry math", () => {
 
 function createRateLimitDb(): {
   db: DatabaseSync;
-  sql: DomainSqlStorage & RateLimitSqlStorage;
+  sql: DomainSqlStorage;
 } {
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys = ON");

@@ -28,6 +28,7 @@ import {
   activeMembershipRequiredResponse,
   errorResponse,
   jsonResponse,
+  parseContentLengthHeader,
   rateLimitedResponse,
   validationErrorResponse,
   type ApiAuthContext,
@@ -94,22 +95,18 @@ export async function handleAttachmentUpload({
   auth,
   workspace,
 }: ApiAuthContext): Promise<Response> {
-  const declaredRaw = request.headers.get("content-length");
-  if (declaredRaw === null) {
+  const contentLength = parseContentLengthHeader(request.headers.get("content-length"));
+  if (contentLength.status === "absent") {
     return errorResponse(
       400,
       "invalid_upload",
       "Content-Length is required for Attachment uploads.",
     );
   }
-  const declaredTrimmed = declaredRaw.trim();
-  if (!/^[0-9]+$/.test(declaredTrimmed)) {
+  if (contentLength.status === "invalid") {
     return errorResponse(400, "invalid_upload", "Content-Length is invalid.");
   }
-  const declaredLength = Number(declaredTrimmed);
-  if (!Number.isSafeInteger(declaredLength)) {
-    return errorResponse(400, "invalid_upload", "Content-Length is invalid.");
-  }
+  const declaredLength = contentLength.bytes;
   if (declaredLength <= 0) {
     return errorResponse(400, "empty_attachment", "Attachment is empty.");
   }
