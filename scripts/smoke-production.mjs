@@ -21,6 +21,9 @@
 //     live message.created/reaction.updated/read-state.updated WebSocket
 //     events, Reaction add/remove counts and who-reacted, Conversation and
 //     Thread read/mention clearing, and private-Channel non-member isolation
+//   - User Avatar upload/download through Caddy: real PNG Avatar upload,
+//     authenticated Member fetch (200, exact bytes, immutable private cache,
+//     nosniff, sandbox CSP), unauthenticated 401, and persistence across restart
 //   - Caddy active health checks against /api/health and 503 failover/recovery
 //   - graceful workerd stop, /data volume ownership, and data persistence
 //     across a workerd restart (backups/restores are verified in ticket 18)
@@ -48,6 +51,14 @@ import { gunzipSync, zstdDecompressSync } from "node:zlib";
 import WebSocket from "ws";
 
 import * as ops from "./lib/ops.mjs";
+import {
+  AVATAR_CACHE_CONTROL,
+  SANDBOX_CONTENT_SECURITY_POLICY,
+  StackClient,
+  assertAvatarDownloadResponse,
+  makeAvatarPng,
+  waitForSetupToken,
+} from "./lib/stack-client.mjs";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const COMPOSE_FILE = path.join(PROJECT_ROOT, "compose.yaml");
@@ -68,12 +79,14 @@ const EXPECTED_PERMISSIONS_POLICY =
   "camera=(), geolocation=(), microphone=(), payment=(), usb=()";
 const EXPECTED_SPA_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
-const EXPECTED_ATTACHMENT_CSP = "default-src 'none'; sandbox";
+const EXPECTED_ATTACHMENT_CSP = SANDBOX_CONTENT_SECURITY_POLICY;
 
 // State captured by earlier checks and re-verified after the workerd restart.
-let smokeSessionCookie;
+let smokeAdminClient;
+let smokeBobClient;
 let smokeGeneralChannelId;
 let smokeAttachment;
+let smokeAvatar;
 
 const projectName = process.env.SMOKE_PROJECT ?? `team-chat-smoke-${Date.now().toString(36)}-${process.pid}`;
 const keepStack = process.env.SMOKE_KEEP === "1";
@@ -202,28 +215,15 @@ function isRequestEvent(event) {
   );
 }
 
-function request({
-  scheme = "https",
-  port,
-  path: requestPath = "/",
-  method = "GET",
-  headers = {},
-  body,
-  ca,
-  timeoutMs = 15_000,
-}) {
-  assert(Number.isInteger(port) && port > 0 && port <= 65_535, `Unexpected port ${port}`);
-  return ops.requestHttp({
-    scheme,
-    host: "127.0.0.1",
-    port,
-    path: requestPath,
-    method,
-    headers: { Host: LOCAL_HOST, ...headers },
-    body,
+function createCaddyClient(ca, options = {}) {
+  return new StackClient({
+    baseUrl: `https://${LOCAL_HOST}`,
+    connectHost: "127.0.0.1",
+    connectPort: 443,
     ca,
     servername: LOCAL_HOST,
-    timeoutMs,
+    timeoutMs: 15_000,
+    ...options,
   });
 }
 
@@ -239,33 +239,6 @@ function decodeBody(response) {
     return zstdDecompressSync(response.rawBody);
   }
   throw new Error(`Unsupported Content-Encoding: ${encoding}`);
-}
-
-function setCookieHeader(response) {
-  const raw = response.headers["set-cookie"];
-  if (raw === undefined) {
-    return undefined;
-  }
-  const values = Array.isArray(raw) ? raw : [raw];
-  return values[0];
-}
-
-async function readSetupTokenFromLogs() {
-  const streams = await poll(
-    async () => {
-      const candidate = serviceLogStreams("workerd");
-      return candidate.stdout.includes("first-run setup required") ? candidate : undefined;
-    },
-    "the first-run setup log line",
-    15_000,
-    250,
-  );
-  for (const { json } of parseJsonLines(streams.stdout)) {
-    if (json !== null && json.event === "setup" && typeof json.setupToken === "string") {
-      return json.setupToken;
-    }
-  }
-  throw new Error("first-run setup token was not found in the workerd logs");
 }
 
 function openCaddyWebSocket(ca, cookie) {
@@ -362,7 +335,7 @@ async function waitForStackReady() {
         return undefined;
       }
       try {
-        const response = await request({ port: 443, path: "/api/health", ca: candidate, timeoutMs: 3_000 });
+        const response = await createCaddyClient(candidate).get("/api/health", { timeoutMs: 3_000 });
         return response.status === 200 ? candidate : undefined;
       } catch {
         return undefined;
@@ -596,12 +569,11 @@ async function checkContainerHardening() {
 }
 
 async function checkTlsAndIngress(ca) {
+  const client = createCaddyClient(ca);
+
   // TLS with Caddy's internal CA for localhost.
-  const health = await request({
-    port: 443,
-    path: "/api/health",
-    ca,
-    headers: { "Accept": "application/json" },
+  const health = await client.get("/api/health", {
+    headers: { Accept: "application/json" },
   });
   assert(health.status === 200, `HTTPS /api/health returned ${health.status}`);
   assert(health.tls?.authorized === true, "TLS certificate was not authorized by the extracted Caddy root CA");
@@ -611,7 +583,7 @@ async function checkTlsAndIngress(ca) {
   );
   const issuer = health.tls.cert?.issuer?.CN ?? "";
   assert(/caddy/i.test(issuer), `TLS certificate issuer was not Caddy's internal CA: ${JSON.stringify(issuer)}`);
-  const healthBody = JSON.parse(health.text);
+  const healthBody = health.json();
   assert(
     healthBody.status === "ok" &&
       healthBody.checks?.worker === "ok" &&
@@ -623,7 +595,7 @@ async function checkTlsAndIngress(ca) {
   assertCaddySecurityHeaders(health, "HTTPS /api/health");
 
   // Caddy's automatic HTTP -> HTTPS redirect must not emit HSTS over plain HTTP.
-  const redirect = await request({ scheme: "http", port: 80, path: "/api/health" });
+  const redirect = await client.get("/api/health", { scheme: "http", port: 80 });
   assert(redirect.status === 308, `HTTP /api/health returned ${redirect.status} instead of 308 redirect`);
   assert(
     String(redirect.headers.location ?? "") === `https://${LOCAL_HOST}/api/health`,
@@ -635,7 +607,7 @@ async function checkTlsAndIngress(ca) {
   );
 
   // SPA at the root and SPA fallback through Caddy (Caddy never serves the SPA).
-  const index = await request({ port: 443, path: "/", ca });
+  const index = await client.get("/");
   assert(index.status === 200, `HTTPS / returned ${index.status}`);
   assert(String(index.headers["content-type"] ?? "").includes("text/html"), "GET / was not HTML");
   assert(index.text.includes('<div id="root">'), "SPA shell is missing #root");
@@ -646,14 +618,14 @@ async function checkTlsAndIngress(ca) {
     `SPA cache-control was ${JSON.stringify(index.headers["cache-control"])}`,
   );
   assertCaddySecurityHeaders(index, "HTTPS /", { expectSpaCsp: true });
-  const fallback = await request({ port: 443, path: "/channels/general/threads/42", ca });
+  const fallback = await client.get("/channels/general/threads/42");
   assert(fallback.status === 200 && fallback.text === index.text, "SPA fallback did not return index.html");
   assertCaddySecurityHeaders(fallback, "HTTPS SPA fallback", { expectSpaCsp: true });
 
   // Hashed assets: immutable caching and compression through Caddy.
   const scriptPath = /<script[^>]+src="([^"]+\.js)"/.exec(index.text)?.[1];
   assert(scriptPath !== undefined && /^\/assets\/.+\.js$/.test(scriptPath), `could not find hashed SPA script in index: ${index.text}`);
-  const identity = await request({ port: 443, path: scriptPath, ca });
+  const identity = await client.get(scriptPath);
   assert(identity.status === 200, `hashed asset ${scriptPath} returned ${identity.status}`);
   assert(String(identity.headers["content-type"] ?? "").includes("javascript"), "hashed asset is not JavaScript");
   assert(
@@ -664,10 +636,7 @@ async function checkTlsAndIngress(ca) {
   assert(identity.rawBody.length > 1_000, "hashed asset body is unexpectedly small");
   assert(identity.headers["content-encoding"] === undefined, "identity request unexpectedly compressed");
 
-  const gzip = await request({
-    port: 443,
-    path: scriptPath,
-    ca,
+  const gzip = await client.get(scriptPath, {
     headers: { "Accept-Encoding": "gzip" },
   });
   assert(gzip.status === 200, `gzip asset request returned ${gzip.status}`);
@@ -676,10 +645,7 @@ async function checkTlsAndIngress(ca) {
   assert(decodeBody(gzip).equals(identity.rawBody), "gzip-decoded asset does not match the identity response");
   assert(gzip.rawBody.length < identity.rawBody.length, "gzip response was not smaller than identity");
 
-  const zstd = await request({
-    port: 443,
-    path: scriptPath,
-    ca,
+  const zstd = await client.get(scriptPath, {
     headers: { "Accept-Encoding": "zstd, gzip" },
   });
   assert(zstd.status === 200, `zstd asset request returned ${zstd.status}`);
@@ -687,11 +653,11 @@ async function checkTlsAndIngress(ca) {
   assert(decodeBody(zstd).equals(identity.rawBody), "zstd-decoded asset does not match the identity response");
 
   // Worker-first API (never SPA HTML) and missing hashed asset 404 through Caddy.
-  const notFound = await request({ port: 443, path: "/api/does-not-exist", ca });
+  const notFound = await client.get("/api/does-not-exist");
   assert(notFound.status === 404, `GET /api/does-not-exist returned ${notFound.status}`);
   assert(String(notFound.headers["content-type"] ?? "").includes("application/json"), "unknown API route did not return JSON");
   assert(
-    JSON.stringify(JSON.parse(notFound.text)) === JSON.stringify({ error: { code: "not_found", message: "Not found" } }),
+    JSON.stringify(notFound.json()) === JSON.stringify({ error: { code: "not_found", message: "Not found" } }),
     `unexpected API 404 body: ${notFound.text}`,
   );
   assertCaddySecurityHeaders(notFound, "HTTPS /api/does-not-exist");
@@ -700,44 +666,28 @@ async function checkTlsAndIngress(ca) {
   // values from the same client must NOT bypass per-IP rate limiting because
   // Caddy overwrites X-Team-Chat-Client-Ip with {remote_host}.
   for (let attempt = 1; attempt <= 10; attempt += 1) {
-    const inspect = await request({
-      port: 443,
-      path: "/api/invites/inspect",
-      method: "POST",
-      ca,
-      headers: {
-        "Content-Type": "application/json",
-        Origin: `https://${LOCAL_HOST}`,
-        "X-Team-Chat-Client-Ip": `203.0.113.${attempt}`,
-      },
-      body: JSON.stringify({ token: "inv_smoke-spoof-ip-check-token" }),
+    const inspect = await client.post("/api/invites/inspect", {
+      headers: { "X-Team-Chat-Client-Ip": `203.0.113.${attempt}` },
+      json: { token: "inv_smoke-spoof-ip-check-token" },
     });
     assert(
       inspect.status === 404,
       `spoofed-IP invite inspect attempt ${attempt} returned ${inspect.status} (expected 404): ${inspect.text.slice(0, 200)}`,
     );
   }
-  const throttled = await request({
-    port: 443,
-    path: "/api/invites/inspect",
-    method: "POST",
-    ca,
-    headers: {
-      "Content-Type": "application/json",
-      Origin: `https://${LOCAL_HOST}`,
-      "X-Team-Chat-Client-Ip": "203.0.113.11",
-    },
-    body: JSON.stringify({ token: "inv_smoke-spoof-ip-check-token" }),
+  const throttled = await client.post("/api/invites/inspect", {
+    headers: { "X-Team-Chat-Client-Ip": "203.0.113.11" },
+    json: { token: "inv_smoke-spoof-ip-check-token" },
   });
   assert(
-    throttled.status === 429 && JSON.parse(throttled.text).error?.code === "rate_limited",
+    throttled.status === 429 && throttled.json().error?.code === "rate_limited",
     `spoofed X-Team-Chat-Client-Ip bypassed per-IP rate limit through Caddy: ${throttled.status} ${throttled.text.slice(0, 200)}`,
   );
   assert(
     Number(throttled.headers["retry-after"]) > 0,
     `429 invite inspect missing Retry-After header: ${JSON.stringify(throttled.headers["retry-after"])}`,
   );
-  const missingAsset = await request({ port: 443, path: "/assets/missing-00000000.js", ca });
+  const missingAsset = await client.get("/assets/missing-00000000.js");
   assert(missingAsset.status === 404, `missing hashed asset returned ${missingAsset.status}`);
   assert(!String(missingAsset.headers["content-type"] ?? "").includes("text/html"), "missing asset fell through to SPA HTML");
 
@@ -746,10 +696,7 @@ async function checkTlsAndIngress(ca) {
   // rejected with 403 before any upgrade. Authenticated WS traffic is verified
   // in the next check.
   const wsKey = crypto.randomBytes(16).toString("base64");
-  const unauthenticatedWs = await request({
-    port: 443,
-    path: "/ws",
-    ca,
+  const unauthenticatedWs = await client.get("/ws", {
     headers: {
       Connection: "Upgrade",
       Upgrade: "websocket",
@@ -764,13 +711,10 @@ async function checkTlsAndIngress(ca) {
     "/ws unauthenticated upgrade through Caddy did not return JSON",
   );
   assert(
-    JSON.parse(unauthenticatedWs.text).error?.code === "unauthenticated",
+    unauthenticatedWs.json().error?.code === "unauthenticated",
     `unexpected /ws 401 body through Caddy: ${unauthenticatedWs.text}`,
   );
-  const foreignOriginWs = await request({
-    port: 443,
-    path: "/ws",
-    ca,
+  const foreignOriginWs = await client.get("/ws", {
     headers: {
       Connection: "Upgrade",
       Upgrade: "websocket",
@@ -781,37 +725,29 @@ async function checkTlsAndIngress(ca) {
   });
   assert(foreignOriginWs.status === 403, `/ws foreign-Origin upgrade through Caddy returned ${foreignOriginWs.status}`);
   assert(
-    JSON.parse(foreignOriginWs.text).error?.code === "origin_not_allowed",
+    foreignOriginWs.json().error?.code === "origin_not_allowed",
     `unexpected /ws 403 body through Caddy: ${foreignOriginWs.text}`,
   );
 
   // Sensitive values that must never reach logs (headers/body).
-  const canaryGet = await request({
-    port: 443,
-    path: "/api/health",
-    ca,
+  const canaryGet = await client.get("/api/health", {
     headers: {
       Cookie: `session=${CANARIES.cookie}`,
       Authorization: `Bearer ${CANARIES.authorization}`,
     },
   });
   assert(canaryGet.status === 200, `canary GET /api/health returned ${canaryGet.status}`);
-  const canaryPost = await request({
-    port: 443,
-    path: "/api/health",
-    method: "POST",
-    ca,
+  const canaryPost = await client.post("/api/health", {
     headers: {
-      "Content-Type": "application/json",
       Cookie: `session=${CANARIES.cookie}`,
       Authorization: `Bearer ${CANARIES.authorization}`,
     },
-    body: JSON.stringify({
+    json: {
       password: CANARIES.body,
       token: CANARIES.body,
       message: CANARIES.body,
       attachment: CANARIES.body,
-    }),
+    },
   });
   assert(canaryPost.status === 405, `canary POST /api/health returned ${canaryPost.status}`);
 
@@ -820,56 +756,37 @@ async function checkTlsAndIngress(ca) {
 
 async function checkRealtimeThroughCaddy(ca) {
   // Complete first-run setup through Caddy using the token from startup logs.
-  const setupToken = await readSetupTokenFromLogs();
-  const adminPassword = "smoke-admin-password-123";
-  const setup = await request({
-    port: 443,
-    path: "/api/setup",
-    method: "POST",
-    ca,
-    headers: {
-      "Content-Type": "application/json",
-      Origin: `https://${LOCAL_HOST}`,
-    },
-    body: JSON.stringify({
-      setupToken,
-      workspaceName: "Production Smoke Workspace",
-      email: "smoke-admin@example.test",
-      handle: "smoke-admin",
-      displayName: "Smoke Admin",
-      password: adminPassword,
-    }),
+  const adminClient = createCaddyClient(ca);
+  const setupToken = await waitForSetupToken(() => serviceLogStreams("workerd").stdout, {
+    timeoutMs: 15_000,
+    intervalMs: 250,
+    description: "the first-run setup log line",
   });
-  assert(setup.status === 201, `POST /api/setup through Caddy returned ${setup.status}: ${setup.text.slice(0, 300)}`);
-  const setupCookie = setCookieHeader(setup);
-  assert(setupCookie !== undefined && setupCookie.startsWith("team_chat_session="), "setup response did not set a session cookie");
-  const cookie = setupCookie.split(";")[0];
-  const session = JSON.parse(setup.text);
+  const adminPassword = "smoke-admin-password-123";
+  const session = await adminClient.setupWorkspace({
+    setupToken,
+    workspaceName: "Production Smoke Workspace",
+    email: "smoke-admin@example.test",
+    handle: "smoke-admin",
+    displayName: "Smoke Admin",
+    password: adminPassword,
+  });
   const generalChannelId = session.generalChannel?.id;
-  assert(typeof generalChannelId === "string", `setup response is missing generalChannel.id: ${setup.text.slice(0, 300)}`);
-  // Later checks (Attachments, post-restart persistence) reuse this session.
-  smokeSessionCookie = cookie;
+  assert(typeof generalChannelId === "string", `setup response is missing generalChannel.id: ${JSON.stringify(session)}`);
+  // Later checks (Attachments, cross-feature chat, Avatars, post-restart persistence) reuse this client.
+  smokeAdminClient = adminClient;
   smokeGeneralChannelId = generalChannelId;
 
   // Open an authenticated WebSocket through Caddy with the session cookie.
-  const realtime = await openCaddyWebSocket(ca, cookie);
+  const realtime = await openCaddyWebSocket(ca, adminClient.cookieHeader());
   try {
     const clientMessageId = "smoke-realtime-message-1";
     const body = "Realtime smoke message through Caddy";
-    const sent = await request({
-      port: 443,
-      path: `/api/conversations/${generalChannelId}/messages`,
-      method: "POST",
-      ca,
-      headers: {
-        "Content-Type": "application/json",
-        Origin: `https://${LOCAL_HOST}`,
-        Cookie: cookie,
-      },
-      body: JSON.stringify({ body, clientMessageId }),
+    const sentMessage = await adminClient.sendMessage(generalChannelId, {
+      body,
+      clientMessageId,
+      expectedStatus: 201,
     });
-    assert(sent.status === 201, `POST Message through Caddy returned ${sent.status}: ${sent.text.slice(0, 300)}`);
-    const sentMessage = JSON.parse(sent.text).message;
     assert(typeof sentMessage?.id === "string", "Message send response is missing the canonical Message");
 
     const event = await waitForWebSocketEvent(
@@ -923,12 +840,11 @@ async function checkRealtimeThroughCaddy(ca) {
   return `setup + authenticated WebSocket through Caddy (101, session cookie, Origin), live message.created event received; /ws 101 recorded in Caddy access logs`;
 }
 
-async function checkAttachmentsThroughCaddy(ca) {
+async function checkAttachmentsThroughCaddy() {
   assert(
-    typeof smokeSessionCookie === "string" && typeof smokeGeneralChannelId === "string",
+    smokeAdminClient !== undefined && typeof smokeGeneralChannelId === "string",
     "Attachment smoke requires the earlier setup session",
   );
-  const origin = `https://${LOCAL_HOST}`;
   const pngBytes = Buffer.from("smoke-png-attachment-bytes");
   const htmlBytes = Buffer.from(`<!doctype html><p>${CANARIES.attachmentBody}</p>`);
   const filenameCanary = `${CANARIES.attachmentFilename}.html`;
@@ -936,30 +852,17 @@ async function checkAttachmentsThroughCaddy(ca) {
   // Stream two raw files through Caddy: a safe raster image and an HTML download.
   const uploads = [];
   for (const file of [
-    { headerFilename: "smoke%20image.png", expectedFilename: "smoke image.png", bytes: pngBytes, contentType: "image/png" },
-    { headerFilename: encodeURIComponent(filenameCanary), expectedFilename: filenameCanary, bytes: htmlBytes, contentType: "text/html" },
+    { encodedFilename: "smoke%20image.png", expectedFilename: "smoke image.png", bytes: pngBytes, contentType: "image/png" },
+    { encodedFilename: encodeURIComponent(filenameCanary), expectedFilename: filenameCanary, bytes: htmlBytes, contentType: "text/html" },
   ]) {
-    const response = await request({
-      port: 443,
-      path: "/api/attachments",
-      method: "POST",
-      ca,
-      headers: {
-        "Content-Type": file.contentType,
-        "X-Team-Chat-Filename": file.headerFilename,
-        Origin: origin,
-        Cookie: smokeSessionCookie,
-      },
-      body: file.bytes,
+    const body = await smokeAdminClient.uploadAttachment({
+      bytes: file.bytes,
+      encodedFilename: file.encodedFilename,
+      contentType: file.contentType,
     });
     assert(
-      response.status === 201,
-      `POST /api/attachments through Caddy returned ${response.status}: ${response.text.slice(0, 300)}`,
-    );
-    const body = JSON.parse(response.text);
-    assert(
       typeof body?.attachment?.id === "string" && body.attachment.id.startsWith("att_"),
-      `upload response is missing an opaque Attachment ID: ${response.text.slice(0, 200)}`,
+      `upload response is missing an opaque Attachment ID: ${JSON.stringify(body)}`,
     );
     assert(typeof body.expiresAt === "string", "upload response is missing expiresAt");
     assert(
@@ -974,30 +877,15 @@ async function checkAttachmentsThroughCaddy(ca) {
   }
 
   // Claim both Attachments on one Message.
-  const sent = await request({
-    port: 443,
-    path: `/api/conversations/${smokeGeneralChannelId}/messages`,
-    method: "POST",
-    ca,
-    headers: {
-      "Content-Type": "application/json",
-      Origin: origin,
-      Cookie: smokeSessionCookie,
-    },
-    body: JSON.stringify({
-      body: "Attachment smoke message",
-      clientMessageId: "smoke-attachment-message-1",
-      attachmentIds: uploads.map((upload) => upload.id),
-    }),
+  const message = await smokeAdminClient.sendMessage(smokeGeneralChannelId, {
+    body: "Attachment smoke message",
+    clientMessageId: "smoke-attachment-message-1",
+    attachmentIds: uploads.map((upload) => upload.id),
+    expectedStatus: 201,
   });
   assert(
-    sent.status === 201,
-    `Attachment Message send through Caddy returned ${sent.status}: ${sent.text.slice(0, 300)}`,
-  );
-  const message = JSON.parse(sent.text).message;
-  assert(
     Array.isArray(message?.attachments) && message.attachments.length === 2,
-    `Message response is missing Attachment metadata: ${sent.text.slice(0, 300)}`,
+    `Message response is missing Attachment metadata: ${JSON.stringify(message)}`,
   );
   assert(
     message.attachments[0].id === uploads[0].id && message.attachments[1].id === uploads[1].id,
@@ -1005,12 +893,7 @@ async function checkAttachmentsThroughCaddy(ca) {
   );
 
   // Safe raster images stream inline; HTML downloads with attachment disposition and nosniff.
-  const pngDownload = await request({
-    port: 443,
-    path: `/api/attachments/${uploads[0].id}`,
-    ca,
-    headers: { Cookie: smokeSessionCookie },
-  });
+  const pngDownload = await smokeAdminClient.downloadAttachment(uploads[0].id);
   assert(pngDownload.status === 200, `PNG Attachment download returned ${pngDownload.status}`);
   assert(
     pngDownload.rawBody.equals(pngBytes),
@@ -1020,12 +903,7 @@ async function checkAttachmentsThroughCaddy(ca) {
   assert(String(pngDownload.headers["content-disposition"] ?? "").startsWith("inline; "), `PNG disposition was ${JSON.stringify(pngDownload.headers["content-disposition"])}`);
   assertCaddySecurityHeaders(pngDownload, "PNG Attachment download", { expectAttachmentSandboxCsp: true });
 
-  const htmlDownload = await request({
-    port: 443,
-    path: `/api/attachments/${uploads[1].id}`,
-    ca,
-    headers: { Cookie: smokeSessionCookie },
-  });
+  const htmlDownload = await smokeAdminClient.downloadAttachment(uploads[1].id);
   assert(htmlDownload.status === 200, `HTML Attachment download returned ${htmlDownload.status}`);
   assert(
     htmlDownload.rawBody.equals(htmlBytes),
@@ -1036,27 +914,18 @@ async function checkAttachmentsThroughCaddy(ca) {
   assertCaddySecurityHeaders(htmlDownload, "HTML Attachment download", { expectAttachmentSandboxCsp: true });
 
   // Unauthenticated downloads are rejected; cross-origin uploads are rejected.
-  const anonymousDownload = await request({
-    port: 443,
-    path: `/api/attachments/${uploads[0].id}`,
-    ca,
-  });
+  const anonymousDownload = await smokeAdminClient.fork().downloadAttachment(uploads[0].id);
   assert(anonymousDownload.status === 401, `unauthenticated Attachment download returned ${anonymousDownload.status}`);
-  const crossOriginUpload = await request({
-    port: 443,
-    path: "/api/attachments",
-    method: "POST",
-    ca,
+  const crossOriginUpload = await smokeAdminClient.post("/api/attachments", {
     headers: {
       "Content-Type": "text/plain",
       "X-Team-Chat-Filename": "cross-origin.txt",
       Origin: "https://evil.example",
-      Cookie: smokeSessionCookie,
     },
     body: Buffer.from("blocked"),
   });
   assert(crossOriginUpload.status === 403, `cross-origin Attachment upload returned ${crossOriginUpload.status}`);
-  assert(JSON.parse(crossOriginUpload.text).error?.code === "origin_not_allowed", `unexpected cross-origin upload body: ${crossOriginUpload.text}`);
+  assert(crossOriginUpload.json().error?.code === "origin_not_allowed", `unexpected cross-origin upload body: ${crossOriginUpload.text}`);
 
   smokeAttachment = { id: uploads[0].id, filename: uploads[0].filename, bytes: pngBytes };
   return `2 streamed uploads + Attachment Message + inline PNG and attachment HTML downloads through Caddy; bytes round-tripped through local R2; unauthenticated 401 and cross-origin upload 403`;
@@ -1064,20 +933,10 @@ async function checkAttachmentsThroughCaddy(ca) {
 
 async function checkCrossFeatureChatThroughCaddy(ca) {
   assert(
-    typeof smokeSessionCookie === "string" && typeof smokeGeneralChannelId === "string",
+    smokeAdminClient !== undefined && typeof smokeGeneralChannelId === "string",
     "Cross-feature chat smoke requires the earlier setup session",
   );
-  const origin = `https://${LOCAL_HOST}`;
-  const adminCookie = smokeSessionCookie;
-  const jsonHeaders = { "Content-Type": "application/json", Origin: origin };
-  const sessionCookieFrom = (response, label) => {
-    const header = setCookieHeader(response);
-    assert(
-      header !== undefined && header.startsWith("team_chat_session="),
-      `${label} did not set a session cookie`,
-    );
-    return header.split(";")[0];
-  };
+  const adminClient = smokeAdminClient;
 
   // Admin invites a second Member over Caddy; the raw token travels only in
   // the returned link fragment and the acceptance POST body.
@@ -1085,93 +944,34 @@ async function checkCrossFeatureChatThroughCaddy(ca) {
   const bobHandle = "smoke-member";
   const bobDisplayName = "Smoke Member";
   const bobPassword = "smoke-member-password-123";
-  const inviteResponse = await request({
-    port: 443,
-    path: "/api/admin/invites",
-    method: "POST",
-    ca,
-    headers: { ...jsonHeaders, Cookie: adminCookie },
-    body: JSON.stringify({ email: bobEmail }),
+  const { client: bobClient, session: bobSession } = await adminClient.inviteAndAccept({
+    email: bobEmail,
+    handle: bobHandle,
+    displayName: bobDisplayName,
+    password: bobPassword,
   });
-  assert(
-    inviteResponse.status === 201,
-    `POST /api/admin/invites through Caddy returned ${inviteResponse.status}: ${inviteResponse.text.slice(0, 300)}`,
-  );
-  const inviteUrl = JSON.parse(inviteResponse.text).inviteUrl;
-  assert(typeof inviteUrl === "string", "invite creation response is missing inviteUrl");
-  const parsedInvite = new URL(inviteUrl);
-  assert(parsedInvite.search === "", `invite link carried a query string: ${inviteUrl}`);
-  const inviteToken = parsedInvite.hash.replace(/^#/, "");
-  assert(inviteToken.startsWith("inv_"), `invite link did not carry a raw token in the fragment: ${inviteUrl}`);
-
-  const acceptResponse = await request({
-    port: 443,
-    path: "/api/invites/accept",
-    method: "POST",
-    ca,
-    headers: jsonHeaders,
-    body: JSON.stringify({
-      token: inviteToken,
-      handle: bobHandle,
-      displayName: bobDisplayName,
-      password: bobPassword,
-    }),
-  });
-  assert(
-    acceptResponse.status === 201,
-    `POST /api/invites/accept through Caddy returned ${acceptResponse.status}: ${acceptResponse.text.slice(0, 300)}`,
-  );
-  const bobCookie = sessionCookieFrom(acceptResponse, "invite acceptance");
-  const bobSession = JSON.parse(acceptResponse.text);
   const bobUserId = bobSession.user?.id;
   assert(typeof bobUserId === "string", "invite acceptance response is missing the new Member id");
+  smokeBobClient = bobClient;
 
-  const bobRealtime = await openCaddyWebSocket(ca, bobCookie);
+  const bobRealtime = await openCaddyWebSocket(ca, bobClient.cookieHeader());
   try {
     const getConversations = async () => {
-      const response = await request({
-        port: 443,
-        path: "/api/conversations",
-        ca,
-        headers: { Cookie: bobCookie },
-      });
-      assert(response.status === 200, `GET /api/conversations through Caddy returned ${response.status}`);
-      const general = JSON.parse(response.text).conversations?.find(
-        (conversation) => conversation.id === smokeGeneralChannelId,
-      );
+      const conversations = await bobClient.listConversations();
+      const general = conversations.find((conversation) => conversation.id === smokeGeneralChannelId);
       assert(general !== undefined, "Bob's sidebar is missing #general");
       return general;
     };
-    const getMentions = async () => {
-      const response = await request({
-        port: 443,
-        path: "/api/mentions",
-        ca,
-        headers: { Cookie: bobCookie },
-      });
-      assert(response.status === 200, `GET /api/mentions through Caddy returned ${response.status}`);
-      return JSON.parse(response.text).mentions ?? [];
-    };
+    const getMentions = () => bobClient.listMentions();
 
     // An Admin root Message carries Markdown, raw HTML (source preserved), and
     // a direct @handle Mention. The Mention resolves only for the active Member.
     const mentionBody = `Cross-feature **Markdown** check for @${bobHandle} with \`inline code\` and <script>alert(1)</script>`;
-    const sent = await request({
-      port: 443,
-      path: `/api/conversations/${smokeGeneralChannelId}/messages`,
-      method: "POST",
-      ca,
-      headers: { ...jsonHeaders, Cookie: adminCookie },
-      body: JSON.stringify({
-        body: mentionBody,
-        clientMessageId: "smoke-cross-feature-mention-1",
-      }),
+    const root = await adminClient.sendMessage(smokeGeneralChannelId, {
+      body: mentionBody,
+      clientMessageId: "smoke-cross-feature-mention-1",
+      expectedStatus: 201,
     });
-    assert(
-      sent.status === 201,
-      `mention Message send through Caddy returned ${sent.status}: ${sent.text.slice(0, 300)}`,
-    );
-    const root = JSON.parse(sent.text).message;
     assert(root.body === mentionBody, "Message source (Markdown/raw HTML/mention) did not round-trip verbatim through Caddy");
     assert(
       Array.isArray(root.mentions) &&
@@ -1220,19 +1020,8 @@ async function checkCrossFeatureChatThroughCaddy(ca) {
 
     // Bob adds and removes a Reaction: viewer-specific counts and who-reacted
     // are correct for both Members, and Bob's socket receives both updates.
-    const reactionAdd = await request({
-      port: 443,
-      path: `/api/messages/${root.id}/reactions`,
-      method: "POST",
-      ca,
-      headers: { ...jsonHeaders, Cookie: bobCookie },
-      body: JSON.stringify({ emoji: "🚀" }),
-    });
-    assert(
-      reactionAdd.status === 200,
-      `Reaction add through Caddy returned ${reactionAdd.status}: ${reactionAdd.text.slice(0, 300)}`,
-    );
-    const addedReaction = JSON.parse(reactionAdd.text).message?.reactions?.[0];
+    const reactionAdd = await bobClient.addReaction(root.id, "🚀");
+    const addedReaction = reactionAdd.message?.reactions?.[0];
     assert(
       addedReaction?.emoji === "🚀" &&
         addedReaction.count === 1 &&
@@ -1256,14 +1045,8 @@ async function checkCrossFeatureChatThroughCaddy(ca) {
     );
     assert(!JSON.stringify(reactionAddedEvent).includes(bobEmail), "live reaction.updated leaked the Member email");
 
-    const adminMessages = await request({
-      port: 443,
-      path: `/api/conversations/${smokeGeneralChannelId}/messages`,
-      ca,
-      headers: { Cookie: adminCookie },
-    });
-    assert(adminMessages.status === 200, `Admin GET messages through Caddy returned ${adminMessages.status}`);
-    const adminRoot = JSON.parse(adminMessages.text).messages?.find((message) => message.id === root.id);
+    const adminMessages = await adminClient.listMessages(smokeGeneralChannelId);
+    const adminRoot = adminMessages.messages?.find((message) => message.id === root.id);
     const adminReaction = adminRoot?.reactions?.[0];
     assert(
       adminReaction?.emoji === "🚀" &&
@@ -1273,19 +1056,9 @@ async function checkCrossFeatureChatThroughCaddy(ca) {
       `Admin did not see Bob's Reaction as who-reacted: ${JSON.stringify(adminReaction)}`,
     );
 
-    const reactionRemove = await request({
-      port: 443,
-      path: `/api/messages/${root.id}/reactions/${encodeURIComponent("🚀")}`,
-      method: "DELETE",
-      ca,
-      headers: { Origin: origin, Cookie: bobCookie },
-    });
+    const reactionRemove = await bobClient.removeReaction(root.id, "🚀");
     assert(
-      reactionRemove.status === 200,
-      `Reaction remove through Caddy returned ${reactionRemove.status}: ${reactionRemove.text.slice(0, 300)}`,
-    );
-    assert(
-      JSON.parse(reactionRemove.text).message?.reactions?.length === 0,
+      reactionRemove.message?.reactions?.length === 0,
       "Reaction remove did not clear Bob's Reaction",
     );
     await waitForWebSocketEvent(
@@ -1300,19 +1073,8 @@ async function checkCrossFeatureChatThroughCaddy(ca) {
 
     // Bob reads the Conversation: unread and Mention counts clear, the read is
     // pushed to Bob's socket, and the root Mention turns read.
-    const readResponse = await request({
-      port: 443,
-      path: `/api/conversations/${smokeGeneralChannelId}/read`,
-      method: "POST",
-      ca,
-      headers: { ...jsonHeaders, Cookie: bobCookie },
-      body: JSON.stringify({}),
-    });
-    assert(
-      readResponse.status === 200,
-      `Conversation read through Caddy returned ${readResponse.status}: ${readResponse.text.slice(0, 300)}`,
-    );
-    const readState = JSON.parse(readResponse.text).readState;
+    const readResponse = await bobClient.markConversationRead(smokeGeneralChannelId);
+    const readState = readResponse.readState;
     assert(
       readState?.unreadCount === 0 && readState?.unreadMentionCount === 0,
       `unexpected Conversation read state: ${JSON.stringify(readState)}`,
@@ -1338,22 +1100,11 @@ async function checkCrossFeatureChatThroughCaddy(ca) {
     // An Admin Thread Reply Mention makes Bob a Thread participant: the Reply
     // arrives live with root Thread metadata, Bob's root shows an unread Reply,
     // and reading the Thread clears the Reply Mention and Thread state.
-    const replyResponse = await request({
-      port: 443,
-      path: `/api/conversations/${smokeGeneralChannelId}/threads/${root.id}/replies`,
-      method: "POST",
-      ca,
-      headers: { ...jsonHeaders, Cookie: adminCookie },
-      body: JSON.stringify({
-        body: `Thread reply for @${bobHandle}`,
-        clientMessageId: "smoke-cross-feature-reply-1",
-      }),
+    const reply = await adminClient.sendReply(smokeGeneralChannelId, root.id, {
+      body: `Thread reply for @${bobHandle}`,
+      clientMessageId: "smoke-cross-feature-reply-1",
+      expectedStatus: 201,
     });
-    assert(
-      replyResponse.status === 201,
-      `Thread Reply through Caddy returned ${replyResponse.status}: ${replyResponse.text.slice(0, 300)}`,
-    );
-    const reply = JSON.parse(replyResponse.text).message;
     assert(
       reply.rootMessageId === root.id &&
         reply.mentions?.[0]?.id === bobUserId &&
@@ -1380,14 +1131,8 @@ async function checkCrossFeatureChatThroughCaddy(ca) {
       general.unreadCount === 0 && general.unreadMentionCount === 1,
       `unexpected #general counts after the Reply Mention: ${general.unreadCount}/${general.unreadMentionCount}`,
     );
-    const bobMessages = await request({
-      port: 443,
-      path: `/api/conversations/${smokeGeneralChannelId}/messages`,
-      ca,
-      headers: { Cookie: bobCookie },
-    });
-    assert(bobMessages.status === 200, `Bob GET messages through Caddy returned ${bobMessages.status}`);
-    const bobRoot = JSON.parse(bobMessages.text).messages?.find((message) => message.id === root.id);
+    const bobMessages = await bobClient.listMessages(smokeGeneralChannelId);
+    const bobRoot = bobMessages.messages?.find((message) => message.id === root.id);
     assert(
       bobRoot?.threadParticipant === true &&
         bobRoot.unreadReplyCount === 1 &&
@@ -1408,19 +1153,8 @@ async function checkCrossFeatureChatThroughCaddy(ca) {
       `Reply Mention was not listed as unread with Thread context: ${JSON.stringify(replyMention)}`,
     );
 
-    const threadReadResponse = await request({
-      port: 443,
-      path: `/api/conversations/${smokeGeneralChannelId}/threads/${root.id}/read`,
-      method: "POST",
-      ca,
-      headers: { ...jsonHeaders, Cookie: bobCookie },
-      body: JSON.stringify({}),
-    });
-    assert(
-      threadReadResponse.status === 200,
-      `Thread read through Caddy returned ${threadReadResponse.status}: ${threadReadResponse.text.slice(0, 300)}`,
-    );
-    const threadState = JSON.parse(threadReadResponse.text).threadState;
+    const threadReadResponse = await bobClient.markThreadRead(smokeGeneralChannelId, root.id);
+    const threadState = threadReadResponse.threadState;
     assert(
       threadState?.participant === true &&
         threadState?.unreadReplyCount === 0 &&
@@ -1445,48 +1179,21 @@ async function checkCrossFeatureChatThroughCaddy(ca) {
 
     // Privacy boundary through Caddy: a private Channel is absent from Bob's
     // directory and its Messages are not readable by the non-member.
-    const privateCreate = await request({
-      port: 443,
-      path: "/api/channels",
-      method: "POST",
-      ca,
-      headers: { ...jsonHeaders, Cookie: adminCookie },
-      body: JSON.stringify({ slug: "smoke-private", visibility: "private" }),
+    const privateChannel = await adminClient.createChannel({
+      slug: "smoke-private",
+      visibility: "private",
     });
+    await adminClient.sendMessage(privateChannel.id, {
+      body: "Private smoke canary for non-members",
+      clientMessageId: "smoke-private-message-1",
+      expectedStatus: 201,
+    });
+    const bobDirectory = await bobClient.listChannels();
     assert(
-      privateCreate.status === 201,
-      `private Channel creation through Caddy returned ${privateCreate.status}: ${privateCreate.text.slice(0, 300)}`,
+      !bobDirectory.some((channel) => channel.slug === "smoke-private"),
+      "private Channel leaked into Bob's directory",
     );
-    const privateChannel = JSON.parse(privateCreate.text).channel;
-    const privateMessage = await request({
-      port: 443,
-      path: `/api/conversations/${privateChannel.id}/messages`,
-      method: "POST",
-      ca,
-      headers: { ...jsonHeaders, Cookie: adminCookie },
-      body: JSON.stringify({
-        body: "Private smoke canary for non-members",
-        clientMessageId: "smoke-private-message-1",
-      }),
-    });
-    assert(
-      privateMessage.status === 201,
-      `private Channel Message send through Caddy returned ${privateMessage.status}`,
-    );
-    const bobDirectory = await request({
-      port: 443,
-      path: "/api/channels",
-      ca,
-      headers: { Cookie: bobCookie },
-    });
-    assert(bobDirectory.status === 200, `Bob GET /api/channels through Caddy returned ${bobDirectory.status}`);
-    assert(!bobDirectory.text.includes("smoke-private"), "private Channel leaked into Bob's directory");
-    const bobPrivateRead = await request({
-      port: 443,
-      path: `/api/conversations/${privateChannel.id}/messages`,
-      ca,
-      headers: { Cookie: bobCookie },
-    });
+    const bobPrivateRead = await bobClient.get(`/api/conversations/${privateChannel.id}/messages`);
     assert(
       bobPrivateRead.status === 404 && !bobPrivateRead.text.includes("Private smoke canary"),
       `private Channel Messages leaked to a non-member through Caddy: ${bobPrivateRead.status} ${bobPrivateRead.text.slice(0, 200)}`,
@@ -1496,6 +1203,43 @@ async function checkCrossFeatureChatThroughCaddy(ca) {
   }
 
   return `invite + second-Member acceptance, Markdown/mention source + structured Mention, live message.created/reaction.updated/read-state.updated (Conversation + Thread), Reaction add/remove counts/who-reacted, Mention unread/read clearing, and private-Channel non-member isolation through Caddy`;
+}
+
+async function checkAvatarsThroughCaddy() {
+  assert(
+    smokeAdminClient !== undefined && smokeBobClient !== undefined,
+    "Avatar smoke requires authenticated Admin and Member sessions",
+  );
+  const avatarBytes = makeAvatarPng(
+    { top: [91, 33, 182], bottom: [29, 155, 209], accent: [248, 250, 252] },
+    64,
+  );
+  const uploaded = await smokeAdminClient.uploadAvatar(avatarBytes);
+  const imageUrl = uploaded.user?.avatar?.imageUrl;
+  assert(
+    typeof imageUrl === "string" && imageUrl.startsWith("/api/avatars/avt_"),
+    `Avatar upload did not return an opaque /api/avatars/avt_... imageUrl: ${JSON.stringify(uploaded.user?.avatar)}`,
+  );
+
+  // Authenticated Member fetches the Avatar through Caddy and verifies exact
+  // bytes plus immutable private cache, nosniff, sandbox CSP, and Caddy headers.
+  const memberDownload = await smokeBobClient.downloadAvatar(imageUrl);
+  assertAvatarDownloadResponse(memberDownload, avatarBytes, {
+    label: "Avatar download through Caddy as Member",
+  });
+  assertCaddySecurityHeaders(memberDownload, "Avatar download through Caddy", {
+    expectAttachmentSandboxCsp: true,
+  });
+
+  // Unauthenticated Avatar fetches are rejected with 401.
+  const anonymousDownload = await smokeAdminClient.fork().downloadAvatar(imageUrl);
+  assert(
+    anonymousDownload.status === 401 && anonymousDownload.json().error?.code === "unauthenticated",
+    `unauthenticated Avatar download through Caddy returned ${anonymousDownload.status}: ${anonymousDownload.text.slice(0, 200)}`,
+  );
+
+  smokeAvatar = { imageUrl, bytes: avatarBytes };
+  return `uploaded PNG User Avatar (${avatarBytes.length} bytes), authenticated Member fetch 200 through Caddy with exact bytes + Cache-Control "${AVATAR_CACHE_CONTROL}" + nosniff + sandbox CSP, unauthenticated 401`;
 }
 
 async function checkCaddyAccessLogs() {
@@ -1563,6 +1307,19 @@ async function checkCaddyAccessLogs() {
         entry.status === 200,
     ),
     "Caddy access log has no Attachment download 200 entry",
+  );
+  assert(
+    findAccess("PUT", "/api/auth/me/avatar", 200) !== undefined,
+    "Caddy access log has no PUT /api/auth/me/avatar 200 entry",
+  );
+  assert(
+    accessLogs.some(
+      (entry) =>
+        entry.request?.method === "GET" &&
+        String(entry.request?.uri ?? "").startsWith("/api/avatars/avt_") &&
+        entry.status === 200,
+    ),
+    "Caddy access log has no Avatar download 200 entry",
   );
 
   for (const entry of accessLogs) {
@@ -1655,6 +1412,22 @@ async function checkAppLogsAndActiveHealthChecks() {
     ),
     "no JSON request log for Attachment download 200",
   );
+  assert(
+    appEvents.some(
+      (event) => isRequestEvent(event) && event.method === "PUT" && event.path === "/api/auth/me/avatar" && event.status === 200,
+    ),
+    "no JSON request log for Avatar upload 200",
+  );
+  assert(
+    appEvents.some(
+      (event) =>
+        isRequestEvent(event) &&
+        event.method === "GET" &&
+        String(event.path ?? "").startsWith("/api/avatars/avt_") &&
+        event.status === 200,
+    ),
+    "no JSON request log for Avatar download 200",
+  );
   for (const event of appEvents) {
     if (typeof event.path === "string") {
       assert(!event.path.includes("?"), `application log path contains a query string: ${event.path}`);
@@ -1720,9 +1493,11 @@ async function checkHealthFailoverAndDataPersistence() {
   assert(stopElapsedMs < 30_000, `workerd graceful stop took ${stopElapsedMs}ms`);
 
   // Once Caddy's active health check fails, it stops routing to workerd.
+  const ca = readFileSync(rootCaFile, "utf8");
+  const probeClient = createCaddyClient(ca);
   const unavailable = await poll(
     async () => {
-      const response = await request({ port: 443, path: "/api/health", ca: readFileSync(rootCaFile, "utf8") });
+      const response = await probeClient.get("/api/health");
       return response.status === 503 ? response : undefined;
     },
     "Caddy to return 503 after its active health check marks workerd unhealthy",
@@ -1749,7 +1524,7 @@ async function checkHealthFailoverAndDataPersistence() {
   compose("start", "workerd");
   await poll(
     async () => {
-      const response = await request({ port: 443, path: "/api/health", ca: readFileSync(rootCaFile, "utf8") });
+      const response = await probeClient.get("/api/health");
       return response.status === 200;
     },
     "Caddy health checks and HTTPS /api/health to recover after workerd restart",
@@ -1767,15 +1542,10 @@ async function checkHealthFailoverAndDataPersistence() {
     assert(afterFiles.includes(file), `local R2 Attachment file ${file} did not survive the restart`);
   }
 
-  // The Attachment uploaded before the restart still streams from local R2 with
-  // its SQLite metadata intact after workerd recovers.
+  // The Attachment and User Avatar uploaded before the restart still stream
+  // from local R2 with their SQLite metadata intact after workerd recovers.
   assert(smokeAttachment !== undefined, "Attachment smoke state is missing before the restart check");
-  const attachmentAfterRestart = await request({
-    port: 443,
-    path: `/api/attachments/${smokeAttachment.id}`,
-    ca: readFileSync(rootCaFile, "utf8"),
-    headers: { Cookie: smokeSessionCookie },
-  });
+  const attachmentAfterRestart = await smokeAdminClient.downloadAttachment(smokeAttachment.id);
   assert(
     attachmentAfterRestart.status === 200,
     `Attachment download after workerd restart returned ${attachmentAfterRestart.status}`,
@@ -1783,6 +1553,25 @@ async function checkHealthFailoverAndDataPersistence() {
   assert(
     attachmentAfterRestart.rawBody.equals(smokeAttachment.bytes),
     "Attachment bytes changed or were lost across a workerd restart",
+  );
+
+  assert(smokeAvatar !== undefined, "Avatar smoke state is missing before the restart check");
+  const adminMeAfterRestart = await smokeAdminClient.getMe();
+  assert(
+    adminMeAfterRestart.user?.avatar?.imageUrl === smokeAvatar.imageUrl,
+    `Admin Avatar metadata changed or was lost across restart: ${JSON.stringify(adminMeAfterRestart.user?.avatar)}`,
+  );
+  const avatarAfterRestart = await smokeBobClient.downloadAvatar(smokeAvatar.imageUrl);
+  assertAvatarDownloadResponse(avatarAfterRestart, smokeAvatar.bytes, {
+    label: "Avatar download after workerd restart",
+  });
+  assertCaddySecurityHeaders(avatarAfterRestart, "Avatar download after workerd restart", {
+    expectAttachmentSandboxCsp: true,
+  });
+  const unauthenticatedAvatarAfterRestart = await smokeAdminClient.fork().downloadAvatar(smokeAvatar.imageUrl);
+  assert(
+    unauthenticatedAvatarAfterRestart.status === 401,
+    `unauthenticated Avatar download after workerd restart returned ${unauthenticatedAvatarAfterRestart.status}`,
   );
 
   await poll(
@@ -1814,7 +1603,7 @@ async function checkHealthFailoverAndDataPersistence() {
     assert(!caddyAfter.combined.includes(canary), `Caddy logs leaked canary ${canary} during failover`);
   }
 
-  return `graceful SIGTERM exit 0 in ${stopElapsedMs}ms; Caddy returned 503 while down and recovered to 200; ${afterSqlite.length} Workspace SQLite files and ${afterR2.length} local R2 files persisted in /data volume across restart; seeded Attachment still streamed after restart`;
+  return `graceful SIGTERM exit 0 in ${stopElapsedMs}ms; Caddy returned 503 while down and recovered to 200; ${afterSqlite.length} Workspace SQLite files and ${afterR2.length} local R2 files persisted in /data volume across restart; seeded Attachment and User Avatar still streamed after restart`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1896,8 +1685,9 @@ async function main() {
     checks.push(["container hardening", () => checkContainerHardening()]);
     checks.push(["TLS and ingress", () => checkTlsAndIngress(ca)]);
     checks.push(["authenticated realtime through Caddy", () => checkRealtimeThroughCaddy(ca)]);
-    checks.push(["Attachment upload/download through Caddy", () => checkAttachmentsThroughCaddy(ca)]);
+    checks.push(["Attachment upload/download through Caddy", () => checkAttachmentsThroughCaddy()]);
     checks.push(["cross-feature chat through Caddy", () => checkCrossFeatureChatThroughCaddy(ca)]);
+    checks.push(["User Avatar upload/download through Caddy", () => checkAvatarsThroughCaddy()]);
     checks.push(["Caddy JSON access logs", () => checkCaddyAccessLogs()]);
     checks.push(["application logs and active health checks", () => checkAppLogsAndActiveHealthChecks()]);
     checks.push(["health failover, recovery, data persistence", () => checkHealthFailoverAndDataPersistence()]);
