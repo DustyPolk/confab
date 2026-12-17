@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   deleteQueuedAttachmentObjects,
   type AttachmentCleanupRow,
-  type AttachmentObjectDeleter,
-} from "../../src/worker/domain/attachment-cleanup";
+  type AttachmentR2Bucket,
+} from "../../src/worker/storage/attachments";
 
 function queuedRow(objectKey: string, reason = "expired"): AttachmentCleanupRow {
   return {
@@ -18,16 +18,16 @@ function queuedRow(objectKey: string, reason = "expired"): AttachmentCleanupRow 
 describe("attachment cleanup object deletion", () => {
   it("deletes every queued object and reports the keys that succeeded", async () => {
     const attempts: string[] = [];
-    const deleter: AttachmentObjectDeleter = {
-      async deleteObject(key) {
+    const bucket: Pick<AttachmentR2Bucket, "delete"> = {
+      async delete(key) {
         attempts.push(key);
       },
     };
 
-    const result = await deleteQueuedAttachmentObjects(
-      [queuedRow("obj_a"), queuedRow("obj_b", "message_deleted")],
-      deleter,
-    );
+    const result = await deleteQueuedAttachmentObjects(bucket, [
+      queuedRow("obj_a"),
+      queuedRow("obj_b", "message_deleted"),
+    ]);
 
     expect(result).toEqual({ deletedKeys: ["obj_a", "obj_b"], failedKeys: [] });
     expect(attempts).toEqual(["obj_a", "obj_b"]);
@@ -37,8 +37,8 @@ describe("attachment cleanup object deletion", () => {
     const queue = [queuedRow("obj_a"), queuedRow("obj_b"), queuedRow("obj_c")];
     const attempts: string[] = [];
     let failFirstAttemptAtB = true;
-    const deleter: AttachmentObjectDeleter = {
-      async deleteObject(key) {
+    const bucket: Pick<AttachmentR2Bucket, "delete"> = {
+      async delete(key) {
         attempts.push(key);
         if (key === "obj_b" && failFirstAttemptAtB) {
           failFirstAttemptAtB = false;
@@ -49,7 +49,7 @@ describe("attachment cleanup object deletion", () => {
 
     // First sweep: obj_b fails, but the other objects are still deleted and the
     // sweep does not throw, so the DO keeps serving requests and schedules a retry.
-    const first = await deleteQueuedAttachmentObjects(queue, deleter);
+    const first = await deleteQueuedAttachmentObjects(bucket, queue);
     expect(first).toEqual({ deletedKeys: ["obj_a", "obj_c"], failedKeys: ["obj_b"] });
 
     // The caller removes only successfully deleted rows; the failed row stays in
@@ -58,7 +58,7 @@ describe("attachment cleanup object deletion", () => {
     expect(remainingRows).toEqual([queuedRow("obj_b")]);
 
     // Next alarm sweep retries only the remaining key and clears the queue row.
-    const second = await deleteQueuedAttachmentObjects(remainingRows, deleter);
+    const second = await deleteQueuedAttachmentObjects(bucket, remainingRows);
     expect(second).toEqual({ deletedKeys: ["obj_b"], failedKeys: [] });
     expect(attempts).toEqual(["obj_a", "obj_b", "obj_c", "obj_b"]);
     expect(remainingRows.filter((row) => !second.deletedKeys.includes(row.object_key))).toEqual([]);
@@ -68,8 +68,8 @@ describe("attachment cleanup object deletion", () => {
     const row = queuedRow("obj_stuck", "message_deleted");
     let failuresRemaining = 2;
     const attempts: string[] = [];
-    const deleter: AttachmentObjectDeleter = {
-      async deleteObject(key) {
+    const bucket: Pick<AttachmentR2Bucket, "delete"> = {
+      async delete(key) {
         attempts.push(key);
         if (failuresRemaining > 0) {
           failuresRemaining -= 1;
@@ -80,7 +80,7 @@ describe("attachment cleanup object deletion", () => {
 
     let queue = [row];
     for (let sweep = 0; sweep < 3; sweep += 1) {
-      const result = await deleteQueuedAttachmentObjects(queue, deleter);
+      const result = await deleteQueuedAttachmentObjects(bucket, queue);
       if (sweep < 2) {
         expect(result).toEqual({ deletedKeys: [], failedKeys: ["obj_stuck"] });
         queue = queue.filter((entry) => result.failedKeys.includes(entry.object_key));
@@ -94,29 +94,29 @@ describe("attachment cleanup object deletion", () => {
   });
 
   it("treats non-Error rejections as failures without aborting the sweep", async () => {
-    const deleter: AttachmentObjectDeleter = {
-      async deleteObject(key) {
+    const bucket: Pick<AttachmentR2Bucket, "delete"> = {
+      async delete(key) {
         if (key === "obj_bad") {
           throw "not an Error";
         }
       },
     };
 
-    const result = await deleteQueuedAttachmentObjects(
-      [queuedRow("obj_bad"), queuedRow("obj_good")],
-      deleter,
-    );
+    const result = await deleteQueuedAttachmentObjects(bucket, [
+      queuedRow("obj_bad"),
+      queuedRow("obj_good"),
+    ]);
     expect(result).toEqual({ deletedKeys: ["obj_good"], failedKeys: ["obj_bad"] });
   });
 
   it("handles an empty queue without touching the object store", async () => {
     let called = false;
-    const deleter: AttachmentObjectDeleter = {
-      async deleteObject() {
+    const bucket: Pick<AttachmentR2Bucket, "delete"> = {
+      async delete() {
         called = true;
       },
     };
-    expect(await deleteQueuedAttachmentObjects([], deleter)).toEqual({
+    expect(await deleteQueuedAttachmentObjects(bucket, [])).toEqual({
       deletedKeys: [],
       failedKeys: [],
     });

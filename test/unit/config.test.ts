@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS,
+  DEFAULT_ATTACHMENT_PENDING_MAX_BYTES,
+  DEFAULT_ATTACHMENT_PENDING_MAX_COUNT,
   DEFAULT_ATTACHMENT_PENDING_TTL_SECONDS,
+  DEFAULT_ATTACHMENT_WORKSPACE_MAX_BYTES,
   DIRECT_CLIENT_IP_KEY,
   RATE_LIMIT_POLICIES,
   TRUSTED_CLIENT_IP_HEADER,
@@ -10,6 +13,7 @@ import {
   resolveAppOrigin,
   resolveAttachmentCleanupSweepSeconds,
   resolveAttachmentPendingTtlSeconds,
+  resolveAttachmentQuotas,
   resolveClientIpKey,
   resolveCookieSecure,
   resolveInviteUrl,
@@ -339,6 +343,13 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       defaultMaxAttempts: 10,
       defaultWindowSeconds: 900,
     },
+    {
+      policy: "attachmentUpload",
+      maxEnvVar: "ATTACHMENT_UPLOAD_RATE_LIMIT_MAX",
+      windowEnvVar: "ATTACHMENT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 60,
+      defaultWindowSeconds: 900,
+    },
   ];
 
   it("preserves every documented environment variable name and deployment default", () => {
@@ -439,6 +450,47 @@ describe("attachment expiry and cleanup configuration", () => {
       expect(resolveAttachmentCleanupSweepSeconds({ ATTACHMENT_CLEANUP_SWEEP_SECONDS: value })).toBe(
         DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS,
       );
+    }
+  });
+});
+
+describe("attachment pending caps and Workspace byte quota configuration", () => {
+  it("defaults to 20 pending files, 250 MB pending bytes per Member, and 5 GB Workspace bytes", () => {
+    expect(DEFAULT_ATTACHMENT_PENDING_MAX_COUNT).toBe(20);
+    expect(DEFAULT_ATTACHMENT_PENDING_MAX_BYTES).toBe(250 * 1024 * 1024);
+    expect(DEFAULT_ATTACHMENT_WORKSPACE_MAX_BYTES).toBe(5 * 1024 * 1024 * 1024);
+    expect(resolveAttachmentQuotas({})).toEqual({
+      maxPendingCount: 20,
+      maxPendingBytes: 250 * 1024 * 1024,
+      maxWorkspaceBytes: 5 * 1024 * 1024 * 1024,
+    });
+  });
+
+  it("reads positive integer overrides and falls back to defaults for invalid values", () => {
+    expect(
+      resolveAttachmentQuotas({
+        ATTACHMENT_PENDING_MAX_COUNT: "3",
+        ATTACHMENT_PENDING_MAX_BYTES: "4096",
+        ATTACHMENT_WORKSPACE_MAX_BYTES: "16384",
+      }),
+    ).toEqual({
+      maxPendingCount: 3,
+      maxPendingBytes: 4096,
+      maxWorkspaceBytes: 16384,
+    });
+
+    for (const invalid of ["", "0", "-10", "1.5", "abc", " "]) {
+      expect(
+        resolveAttachmentQuotas({
+          ATTACHMENT_PENDING_MAX_COUNT: invalid,
+          ATTACHMENT_PENDING_MAX_BYTES: invalid,
+          ATTACHMENT_WORKSPACE_MAX_BYTES: invalid,
+        }),
+      ).toEqual({
+        maxPendingCount: DEFAULT_ATTACHMENT_PENDING_MAX_COUNT,
+        maxPendingBytes: DEFAULT_ATTACHMENT_PENDING_MAX_BYTES,
+        maxWorkspaceBytes: DEFAULT_ATTACHMENT_WORKSPACE_MAX_BYTES,
+      });
     }
   });
 });

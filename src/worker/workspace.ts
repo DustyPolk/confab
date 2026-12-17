@@ -3,6 +3,8 @@ import { DurableObject } from "cloudflare:workers";
 import {
   resolveAttachmentCleanupSweepSeconds,
   resolveAttachmentPendingTtlSeconds,
+  resolveAttachmentQuotas,
+  resolveRateLimit,
   resolveSetupUrl,
 } from "./config";
 import {
@@ -20,7 +22,10 @@ import {
   type ResolveAttachmentDownloadInput,
   type ResolveAttachmentDownloadResult,
 } from "./domain/attachments";
-import { deleteQueuedAttachmentObjects } from "./domain/attachment-cleanup";
+import {
+  deleteQueuedAttachmentObjects,
+  probeAttachmentStorage,
+} from "./storage/attachments";
 import {
   authenticateSession as readAuthenticatedSession,
   beginSignIn as evaluateSignInAttempt,
@@ -217,13 +222,6 @@ export interface WorkspaceHealth {
   files: boolean;
 }
 
-/**
- * Sentinel object key probed with R2 `head` during health checks. Attachment
- * keys are always `obj_…` values, so this key is never created or read by any
- * application flow; the probe never writes, lists, or deletes objects.
- */
-const HEALTH_PROBE_OBJECT_KEY = "_health/probe";
-
 const CREATE_SCHEMA_MIGRATIONS_TABLE = `CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,
   name TEXT NOT NULL,
@@ -382,9 +380,7 @@ export class Workspace extends DurableObject<Env> {
         listAttachmentCleanupRowsInTransaction(this.ctx.storage.sql),
       );
       if (queuedRows.length > 0) {
-        const outcome = await deleteQueuedAttachmentObjects(queuedRows, {
-          deleteObject: (objectKey) => this.env.FILES.delete(objectKey),
-        });
+        const outcome = await deleteQueuedAttachmentObjects(this.env.FILES, queuedRows);
         if (outcome.deletedKeys.length > 0) {
           this.ctx.storage.transactionSync(() =>
             removeAttachmentCleanupRowsInTransaction(
@@ -1229,16 +1225,15 @@ export class Workspace extends DurableObject<Env> {
    * safe error event. `head` is cheap enough for Caddy's active checks.
    */
   private async probeFilesBinding(): Promise<boolean> {
-    try {
-      await this.env.FILES.head(HEALTH_PROBE_OBJECT_KEY);
-      return true;
-    } catch (error) {
+    const result = await probeAttachmentStorage(this.env.FILES);
+    if (!result.ok) {
       writeAppLog("error", "error", "health check failed", {
-        errorName: safeErrorName(error),
+        errorName: safeErrorName(result.error),
         check: "files",
       });
       return false;
     }
+    return true;
   }
 
   /**
@@ -1254,11 +1249,15 @@ export class Workspace extends DurableObject<Env> {
       createPendingAttachmentInTransaction(
         this.ctx.storage.sql,
         input,
-        resolveAttachmentPendingTtlSeconds(this.env),
+        {
+          pendingTtlSeconds: resolveAttachmentPendingTtlSeconds(this.env),
+          uploadRateLimit: resolveRateLimit(this.env, "attachmentUpload"),
+          quotas: resolveAttachmentQuotas(this.env),
+        },
         Date.now(),
       ),
     );
-    if (result.status === "created") {
+    if (result.status !== "forbidden") {
       await this.ensureMaintenanceAlarm();
     }
     return result;

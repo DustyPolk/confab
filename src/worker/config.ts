@@ -19,6 +19,21 @@ export const DEFAULT_ATTACHMENT_PENDING_TTL_SECONDS = 24 * 60 * 60;
  */
 export const DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS = 60;
 
+/** Default per-Member cap on unclaimed pending Attachments (20 files). */
+export const DEFAULT_ATTACHMENT_PENDING_MAX_COUNT = 20;
+
+/** Default per-Member cap on unclaimed pending Attachment bytes (250 MB). */
+export const DEFAULT_ATTACHMENT_PENDING_MAX_BYTES = 250 * 1024 * 1024;
+
+/** Default Workspace-wide total Attachment byte quota across pending + attached rows (5 GB). */
+export const DEFAULT_ATTACHMENT_WORKSPACE_MAX_BYTES = 5 * 1024 * 1024 * 1024;
+
+export interface AttachmentQuotas {
+  readonly maxPendingCount: number;
+  readonly maxPendingBytes: number;
+  readonly maxWorkspaceBytes: number;
+}
+
 /**
  * Header overwritten by Caddy production ingress with `{remote_host}` on every
  * proxied request. Ignored by the Worker unless `TRUST_PROXY_CLIENT_IP=true`.
@@ -101,6 +116,10 @@ export interface ConfigEnv {
   CHANNEL_CREATE_RATE_LIMIT_MAX?: string;
   /** Channel creation throttling: window length in seconds (positive integer). */
   CHANNEL_CREATE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Attachment upload throttling: maximum attempts per window, per Member (positive integer). */
+  ATTACHMENT_UPLOAD_RATE_LIMIT_MAX?: string;
+  /** Attachment upload throttling: window length in seconds (positive integer). */
+  ATTACHMENT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS?: string;
   /**
    * Pending Attachment lifetime in seconds (positive integer; default 86400).
    * Unclaimed uploads are rejected after this and swept by the DO alarm.
@@ -112,6 +131,12 @@ export interface ConfigEnv {
    * lifecycle rows run through the DO alarm.
    */
   ATTACHMENT_CLEANUP_SWEEP_SECONDS?: string;
+  /** Per-Member cap on unclaimed pending Attachment count (positive integer; default 20). */
+  ATTACHMENT_PENDING_MAX_COUNT?: string;
+  /** Per-Member cap on unclaimed pending Attachment bytes (positive integer; default 250 MB). */
+  ATTACHMENT_PENDING_MAX_BYTES?: string;
+  /** Workspace-wide total Attachment byte quota across pending + attached rows (positive integer; default 5 GB). */
+  ATTACHMENT_WORKSPACE_MAX_BYTES?: string;
 }
 
 export interface RateLimitPolicyDefinition {
@@ -197,6 +222,12 @@ export const RATE_LIMIT_POLICIES = {
     maxEnvVar: "CHANNEL_CREATE_RATE_LIMIT_MAX",
     windowEnvVar: "CHANNEL_CREATE_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 10,
+    defaultWindowSeconds: 900,
+  },
+  attachmentUpload: {
+    maxEnvVar: "ATTACHMENT_UPLOAD_RATE_LIMIT_MAX",
+    windowEnvVar: "ATTACHMENT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
     defaultWindowSeconds: 900,
   },
 } as const satisfies Record<string, RateLimitPolicyDefinition>;
@@ -386,4 +417,25 @@ export function resolveAttachmentCleanupSweepSeconds(env: ConfigEnv): number {
     env.ATTACHMENT_CLEANUP_SWEEP_SECONDS,
     DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS,
   );
+}
+
+/**
+ * Reads per-Member pending Attachment caps and the Workspace-wide total
+ * Attachment byte quota from deployment configuration.
+ */
+export function resolveAttachmentQuotas(env: ConfigEnv): AttachmentQuotas {
+  return {
+    maxPendingCount: positiveInteger(
+      env.ATTACHMENT_PENDING_MAX_COUNT,
+      DEFAULT_ATTACHMENT_PENDING_MAX_COUNT,
+    ),
+    maxPendingBytes: positiveInteger(
+      env.ATTACHMENT_PENDING_MAX_BYTES,
+      DEFAULT_ATTACHMENT_PENDING_MAX_BYTES,
+    ),
+    maxWorkspaceBytes: positiveInteger(
+      env.ATTACHMENT_WORKSPACE_MAX_BYTES,
+      DEFAULT_ATTACHMENT_WORKSPACE_MAX_BYTES,
+    ),
+  };
 }

@@ -41,6 +41,7 @@
 import type { ConversationReadState, ThreadReadState } from "../../shared/api";
 import { resolveReadAdvance } from "../../shared/read-state";
 import { checkConversationAccess } from "./conversation-access";
+import { queryInBatches } from "./sql-batch";
 
 type CountRow = { count: number };
 type SequenceRow = { last_sequence: number };
@@ -48,8 +49,6 @@ type ReadPositionRow = { read_sequence: number };
 type ParticipantRow = { read_sequence: number };
 type RootRow = { id: string };
 type ThreadLatestRow = { latest_sequence: number | null };
-
-const BATCH_SIZE = 50;
 
 /** Reads the Conversation's newest Message sequence, or null when it is unknown. */
 export function readConversationLatestSequence(
@@ -354,55 +353,45 @@ export function readThreadViewerStates(
   }
 
   const participantReads = new Map<string, number>();
-  for (let start = 0; start < uniqueIds.length; start += BATCH_SIZE) {
-    const batch = uniqueIds.slice(start, start + BATCH_SIZE);
-    const placeholders = batch.map(() => "?").join(", ");
-    const rows = sql
-      .exec<{ root_message_id: string; read_sequence: number }>(
-        `SELECT root_message_id, read_sequence
-           FROM thread_participants
-          WHERE user_id = ? AND root_message_id IN (${placeholders})`,
-        viewerUserId,
-        ...batch,
-      )
-      .toArray();
-    for (const row of rows) {
-      participantReads.set(row.root_message_id, Number(row.read_sequence));
-    }
+  for (const row of queryInBatches<{ root_message_id: string; read_sequence: number }, string>(
+    sql,
+    uniqueIds,
+    (placeholders, batch) => ({
+      query: `SELECT root_message_id, read_sequence
+                FROM thread_participants
+               WHERE user_id = ? AND root_message_id IN (${placeholders})`,
+      params: [viewerUserId, ...batch],
+    }),
+  )) {
+    participantReads.set(row.root_message_id, Number(row.read_sequence));
   }
   if (participantReads.size === 0) {
     return states;
   }
 
   const unreadByRoot = new Map<string, number>();
-  for (let start = 0; start < uniqueIds.length; start += BATCH_SIZE) {
-    const batch = uniqueIds.slice(start, start + BATCH_SIZE);
-    const placeholders = batch.map(() => "?").join(", ");
-    const rows = sql
-      .exec<{ root_message_id: string; unread_count: number }>(
-        `SELECT m.root_message_id AS root_message_id, COUNT(*) AS unread_count
-           FROM messages m
-           JOIN thread_participants tp
-             ON tp.root_message_id = m.root_message_id
-            AND tp.user_id = ?
-          WHERE m.conversation_id = ?
-            AND m.root_message_id IN (${placeholders})
-            AND m.deleted_at IS NULL
-            AND m.author_id != ?
-            AND m.sequence > tp.read_sequence
-          GROUP BY m.root_message_id`,
-        viewerUserId,
-        conversationId,
-        ...batch,
-        viewerUserId,
-      )
-      .toArray();
-    for (const row of rows) {
-      unreadByRoot.set(row.root_message_id, Number(row.unread_count));
-    }
+  for (const row of queryInBatches<{ root_message_id: string; unread_count: number }, string>(
+    sql,
+    [...participantReads.keys()],
+    (placeholders, batch) => ({
+      query: `SELECT m.root_message_id AS root_message_id, COUNT(*) AS unread_count
+                FROM messages m
+                JOIN thread_participants tp
+                  ON tp.root_message_id = m.root_message_id
+                 AND tp.user_id = ?
+               WHERE m.conversation_id = ?
+                 AND m.root_message_id IN (${placeholders})
+                 AND m.deleted_at IS NULL
+                 AND m.author_id != ?
+                 AND m.sequence > tp.read_sequence
+               GROUP BY m.root_message_id`,
+      params: [viewerUserId, conversationId, ...batch, viewerUserId],
+    }),
+  )) {
+    unreadByRoot.set(row.root_message_id, Number(row.unread_count));
   }
 
-  for (const [rootMessageId, readSequence] of participantReads) {
+  for (const [rootMessageId] of participantReads) {
     states.set(rootMessageId, {
       threadParticipant: true,
       unreadReplyCount: unreadByRoot.get(rootMessageId) ?? 0,

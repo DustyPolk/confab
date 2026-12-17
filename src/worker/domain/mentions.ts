@@ -31,9 +31,8 @@ import { deriveAvatar } from "../../shared/avatar";
 import type { MessageMention } from "../../shared/api";
 import { extractMentionHandles } from "../../shared/mentions";
 import { checkConversationAccess } from "./conversation-access";
+import { queryInBatches } from "./sql-batch";
 
-/** Bound on SQLite bind parameters per statement (the DO limit is 100). */
-const PARAMETER_BATCH_SIZE = 50;
 /** Rows per multi-row Mention insert: 4 bind parameters each, 80 total. */
 const INSERT_BATCH_ROWS = 20;
 
@@ -77,21 +76,15 @@ export function resolveMentionsForBody(
   }
 
   const activeByHandle = new Map<string, DirectoryUserRow>();
-  for (let start = 0; start < handles.length; start += PARAMETER_BATCH_SIZE) {
-    const batch = handles.slice(start, start + PARAMETER_BATCH_SIZE);
-    const placeholders = batch.map(() => "?").join(", ");
-    const rows = sql
-      .exec<DirectoryUserRow>(
-        `SELECT u.id, u.handle, u.display_name
-           FROM users u
-           JOIN memberships m ON m.user_id = u.id
-          WHERE u.handle IN (${placeholders}) AND m.status = 'active'`,
-        ...batch,
-      )
-      .toArray();
-    for (const row of rows) {
-      activeByHandle.set(row.handle, row);
-    }
+  const rows = queryInBatches<DirectoryUserRow, string>(sql, handles, (placeholders, batch) => ({
+    query: `SELECT u.id, u.handle, u.display_name
+              FROM users u
+              JOIN memberships m ON m.user_id = u.id
+             WHERE u.handle IN (${placeholders}) AND m.status = 'active'`,
+    params: batch,
+  }));
+  for (const row of rows) {
+    activeByHandle.set(row.handle, row);
   }
 
   const resolved: ResolvedMention[] = [];
@@ -244,28 +237,18 @@ export function readMentionsByMessage(
   messageIds: readonly string[],
 ): Map<string, MessageMention[]> {
   const mentionsByMessage = new Map<string, MessageMention[]>();
-  const uniqueIds = [...new Set(messageIds)];
-  if (uniqueIds.length === 0) {
-    return mentionsByMessage;
-  }
-  for (let start = 0; start < uniqueIds.length; start += PARAMETER_BATCH_SIZE) {
-    const batch = uniqueIds.slice(start, start + PARAMETER_BATCH_SIZE);
-    const placeholders = batch.map(() => "?").join(", ");
-    const rows = sql
-      .exec<MentionJoinRow>(
-        `SELECT mm.message_id, u.id AS user_id, u.handle, u.display_name
-           FROM message_mentions mm
-           JOIN users u ON u.id = mm.mentioned_user_id
-          WHERE mm.message_id IN (${placeholders})
-          ORDER BY u.handle ASC, u.id ASC`,
-        ...batch,
-      )
-      .toArray();
-    for (const row of rows) {
-      const list = mentionsByMessage.get(row.message_id) ?? [];
-      list.push(toMessageMention(row));
-      mentionsByMessage.set(row.message_id, list);
-    }
+  const rows = queryInBatches<MentionJoinRow, string>(sql, messageIds, (placeholders, batch) => ({
+    query: `SELECT mm.message_id, u.id AS user_id, u.handle, u.display_name
+              FROM message_mentions mm
+              JOIN users u ON u.id = mm.mentioned_user_id
+             WHERE mm.message_id IN (${placeholders})
+             ORDER BY u.handle ASC, u.id ASC`,
+    params: batch,
+  }));
+  for (const row of rows) {
+    const list = mentionsByMessage.get(row.message_id) ?? [];
+    list.push(toMessageMention(row));
+    mentionsByMessage.set(row.message_id, list);
   }
   return mentionsByMessage;
 }

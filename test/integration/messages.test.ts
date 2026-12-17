@@ -5,14 +5,20 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+  addReaction,
   completeFirstRunSetup,
   createChannel,
+  fetchThread,
   joinViaInvite,
   pollUntil,
+  postDirectMessage,
   postMessage,
+  sendDirectMessage,
   sendMessage,
+  sendReply,
   startApp,
   uniqueClientMessageId,
+  uploadPendingAttachment,
   type HttpClient,
   type RunningApp,
   type StartAppOptions,
@@ -1277,6 +1283,182 @@ describe("Message persistence and logging", () => {
         expect(app.logs.stdout.text, `stdout leaked ${canary}`).not.toContain(canary);
         expect(app.logs.stderr.text, `stderr leaked ${canary}`).not.toContain(canary);
         expect(app.logs.combined.text, `combined logs leaked ${canary}`).not.toContain(canary);
+      }
+    });
+  });
+});
+
+describe("Batched hydration, unified ingestion, and linear-time server Mention scanning", () => {
+  it("hydrates >50-Message pages with Attachments, Thread summaries, Mentions, Reactions, and DM/Thread consistency across SQLite IN batches", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-hydrate@example.test",
+        handle: "bob-hydrate",
+        displayName: "Bob Hydrate",
+      });
+      const bobId = bob.response.json<SessionBody>().user.id;
+      const room = await createChannel(admin.client, { slug: "hydrate-room", visibility: "public" });
+      expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+
+      // Upload Attachments for messages that will land in both 50-item SQLite IN batches.
+      const earlyFileA = await uploadPendingAttachment(admin.client, {
+        filename: "early-a.txt",
+        contentType: "text/plain",
+        bytes: new TextEncoder().encode("early-a"),
+      });
+      const earlyFileB = await uploadPendingAttachment(admin.client, {
+        filename: "early-b.txt",
+        contentType: "text/plain",
+        bytes: new TextEncoder().encode("early-b"),
+      });
+      const lateFile = await uploadPendingAttachment(bob.client, {
+        filename: "late.txt",
+        contentType: "text/plain",
+        bytes: new TextEncoder().encode("late"),
+      });
+
+      const roots: MessageBody[] = [];
+      const root1 = await sendMessage(admin.client, room.channel.id, {
+        body: "Root 1 for @bob-hydrate",
+        attachmentIds: [earlyFileA.attachment.id, earlyFileB.attachment.id],
+      });
+      roots.push(root1.message);
+
+      // Fill past the 50-item SQLite IN-clause chunk boundary (60 roots total).
+      for (let index = 2; index <= 59; index += 1) {
+        const sent = await sendMessage(admin.client, room.channel.id, {
+          body: `Root ${index}`,
+        });
+        roots.push(sent.message);
+      }
+
+      const root60 = await sendMessage(bob.client, room.channel.id, {
+        body: "Root 60 for @admin-messages",
+        attachmentIds: [lateFile.attachment.id],
+      });
+      roots.push(root60.message);
+
+      // Add Replies to roots in both batches, then Tombstone the newest Reply on root1
+      // to verify batched Thread summaries exclude Tombstones while keeping monotonic version.
+      const reply1a = await sendReply(bob.client, room.channel.id, root1.message.id, {
+        body: "Live reply from Bob",
+      });
+      const reply1b = await sendReply(admin.client, room.channel.id, root1.message.id, {
+        body: "Soon deleted reply",
+      });
+      expect((await admin.client.delete(`/api/messages/${reply1b.message.id}`)).status).toBe(200);
+
+      const reply60 = await sendReply(admin.client, room.channel.id, root60.message.id, {
+        body: "Reply on root 60",
+      });
+
+      await addReaction(bob.client, root1.message.id, "👍");
+      await addReaction(admin.client, root60.message.id, "🔥");
+
+      // Hydrate all 60 roots in one 100-Message page (spans 2 SQLite IN batches of 50).
+      const bobPage = await listMessages(bob.client, room.channel.id, "?limit=100");
+      expect(bobPage.status).toBe(200);
+      expect(bobPage.body.messages).toHaveLength(60);
+      expect(bobPage.body.nextCursor).toBeNull();
+
+      const byId = new Map(bobPage.body.messages.map((message) => [message.id, message]));
+      const hydrated1 = byId.get(root1.message.id)!;
+      expect(hydrated1.attachments).toEqual([earlyFileA.attachment, earlyFileB.attachment]);
+      expect(hydrated1.mentions.map((mention) => mention.handle)).toEqual(["bob-hydrate"]);
+      expect(hydrated1.reactions).toEqual([
+        expect.objectContaining({ emoji: "👍", count: 1, reactedByMe: true }),
+      ]);
+      expect(hydrated1.thread).toEqual({
+        replyCount: 1,
+        lastReplyAt: reply1a.message.createdAt,
+        lastReplyAuthor: expect.objectContaining({ handle: "bob-hydrate" }),
+        version: 3,
+      });
+      expect(hydrated1.threadParticipant).toBe(true);
+
+      const hydrated60 = byId.get(root60.message.id)!;
+      expect(hydrated60.attachments).toEqual([lateFile.attachment]);
+      expect(hydrated60.mentions.map((mention) => mention.handle)).toEqual(["admin-messages"]);
+      expect(hydrated60.reactions).toEqual([
+        expect.objectContaining({ emoji: "🔥", count: 1, reactedByMe: false }),
+      ]);
+      expect(hydrated60.thread).toEqual({
+        replyCount: 1,
+        lastReplyAt: reply60.message.createdAt,
+        lastReplyAuthor: expect.objectContaining({ handle: "admin-messages" }),
+        version: 1,
+      });
+      expect(hydrated60.threadParticipant).toBe(true);
+      expect(hydrated60.unreadReplyCount).toBe(1);
+
+      // Thread view hydrates the same root summary and Replies accurately.
+      const thread1 = await fetchThread(bob.client, room.channel.id, root1.message.id);
+      expect(thread1.replyCount).toBe(1);
+      expect(thread1.root.attachments).toEqual([earlyFileA.attachment, earlyFileB.attachment]);
+      expect(thread1.replies).toHaveLength(2);
+
+      // Unified first-DM creation + idempotent replay + conflict rejection without empty DM leak.
+      const conflictingFirstDm = await postDirectMessage(admin.client, bobId, {
+        body: "Conflicting key before DM exists",
+        clientMessageId: root1.message.clientMessageId,
+      });
+      expect(conflictingFirstDm.status).toBe(409);
+      const conversationsBeforeDm = await admin.client.get("/api/conversations");
+      expect(
+        conversationsBeforeDm
+          .json<ConversationListBody>()
+          .conversations.some((entry) => entry.kind === "dm"),
+      ).toBe(false);
+
+      const dmKey = uniqueClientMessageId();
+      const dmFile = await uploadPendingAttachment(admin.client, {
+        filename: "dm.txt",
+        contentType: "text/plain",
+        bytes: new TextEncoder().encode("dm-file"),
+      });
+      const dmFirst = await sendDirectMessage(admin.client, bobId, {
+        body: "Hello @bob-hydrate",
+        clientMessageId: dmKey,
+        attachmentIds: [dmFile.attachment.id],
+      });
+      expect(dmFirst.message.attachments).toEqual([dmFile.attachment]);
+      expect(dmFirst.message.mentions.map((mention) => mention.handle)).toEqual(["bob-hydrate"]);
+      const dmReplay = await postDirectMessage(admin.client, bobId, {
+        body: "Hello @bob-hydrate",
+        clientMessageId: dmKey,
+        attachmentIds: [dmFile.attachment.id],
+      });
+      expect(dmReplay.status).toBe(200);
+      expect(dmReplay.json<SendMessageBody>().message).toEqual(dmFirst.message);
+    });
+  }, 20_000);
+
+  it("handles 10,000-code-point adversarial unclosed-delimiter Messages promptly on the server", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-md@example.test",
+        handle: "bob-md",
+        displayName: "Bob Md",
+      });
+      const room = await createChannel(admin.client, { slug: "md-room", visibility: "public" });
+      expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+
+      const payloads = [
+        `${"<!--".repeat(2_490)} @bob-md`,
+        `${"*a ".repeat(3_320)} @bob-md`,
+        `${"[a](".repeat(2_490)} @bob-md`,
+      ];
+
+      for (const body of payloads) {
+        const start = performance.now();
+        const sent = await sendMessage(admin.client, room.channel.id, { body });
+        const elapsedMs = performance.now() - start;
+
+        expect(elapsedMs).toBeLessThan(2_000);
+        expect(sent.message.body).toBe(body);
+        expect(sent.message.mentions.map((mention) => mention.handle)).toEqual(["bob-md"]);
       }
     });
   });

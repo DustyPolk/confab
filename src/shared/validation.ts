@@ -949,14 +949,15 @@ export type SendMessageValidationResult =
  * is rejected explicitly rather than silently creating a root. Error messages
  * never echo submitted values.
  */
-export function validateSendMessageInput(
+function validateMessageSend(
   raw: Record<string, unknown> | SendMessageFormValues,
+  rootMessageIdError: string,
 ): SendMessageValidationResult {
   const record = raw as Record<string, unknown>;
   const fields: SendMessageFieldErrors = {};
 
   if (record.rootMessageId !== undefined) {
-    fields.rootMessageId = "Thread replies are sent through the Thread replies endpoint.";
+    fields.rootMessageId = rootMessageIdError;
   }
 
   const attachmentIds = validateAttachmentIds(record.attachmentIds);
@@ -987,6 +988,12 @@ export function validateSendMessageInput(
   };
 }
 
+export function validateSendMessageInput(
+  raw: Record<string, unknown> | SendMessageFormValues,
+): SendMessageValidationResult {
+  return validateMessageSend(raw, "Thread replies are sent through the Thread replies endpoint.");
+}
+
 export type SendReplyField = SendMessageField;
 export type SendReplyFieldErrors = Partial<Record<SendReplyField, string>>;
 export type SendReplyValidationResult =
@@ -1002,39 +1009,10 @@ export type SendReplyValidationResult =
 export function validateSendReplyInput(
   raw: Record<string, unknown> | SendMessageFormValues,
 ): SendReplyValidationResult {
-  const record = raw as Record<string, unknown>;
-  const fields: SendReplyFieldErrors = {};
-
-  if (record.rootMessageId !== undefined) {
-    fields.rootMessageId = "The thread root is set by the replies route and cannot be changed in the body.";
-  }
-
-  const attachmentIds = validateAttachmentIds(record.attachmentIds);
-  if (!attachmentIds.ok) {
-    fields.attachmentIds = attachmentIds.message;
-  }
-  const attachmentCount = attachmentIds.ok ? attachmentIds.value.length : 0;
-
-  const body = validateMessageComposition(record.body, attachmentCount);
-  if (!body.ok) {
-    fields.body = body.message;
-  }
-  const clientMessageId = validateClientMessageId(record.clientMessageId);
-  if (!clientMessageId.ok) {
-    fields.clientMessageId = clientMessageId.message;
-  }
-
-  if (!body.ok || !clientMessageId.ok || !attachmentIds.ok || Object.keys(fields).length > 0) {
-    return { ok: false, fields };
-  }
-  return {
-    ok: true,
-    values: {
-      body: body.value,
-      clientMessageId: clientMessageId.value,
-      attachmentIds: attachmentIds.value,
-    },
-  };
+  return validateMessageSend(
+    raw,
+    "The thread root is set by the replies route and cannot be changed in the body.",
+  );
 }
 
 export interface EditMessageFormValues {

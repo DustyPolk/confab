@@ -472,3 +472,65 @@ describe("raw HTML and embeds are never interpreted", () => {
     expect(blockText(blocks)).toContain("quote");
   });
 });
+
+describe("linear-time worst-case inline parsing on 10,000-code-point adversarial inputs", () => {
+  it("parses repeated unclosed delimiters in linear time without losing literal text", () => {
+    const cases: Array<{ name: string; input: string }> = [
+      { name: "unclosed HTML comments", input: "<!--".repeat(2_500) },
+      { name: "unclosed HTML tags", input: "<a ".repeat(3_333) },
+      { name: "unclosed angle brackets with trailing gt", input: "<".repeat(9_999) + ">" },
+      { name: "unclosed open brackets", input: "[".repeat(10_000) },
+      { name: "nested brackets without destination", input: "[".repeat(5_000) + "]".repeat(5_000) },
+      { name: "unclosed link destinations", input: "[a](".repeat(2_500) },
+      {
+        name: "nested link destinations with whitespace",
+        input: "[a](".repeat(2_000) + " " + ")".repeat(2_000),
+      },
+      { name: "unclosed single asterisks", input: "*a ".repeat(3_333) },
+      { name: "unclosed double asterisks", input: "**a ".repeat(2_500) },
+      { name: "unclosed triple asterisks", input: "***a ".repeat(2_000) },
+      { name: "unclosed single underscores", input: "_a ".repeat(3_333) },
+      { name: "unclosed double underscores", input: "__a ".repeat(2_500) },
+      { name: "unclosed strikethrough", input: "~~a ".repeat(2_500) },
+      {
+        name: "unclosed varying backtick runs",
+        input: Array.from({ length: 130 }, (_, index) => "`".repeat(index + 1) + " ").join(""),
+      },
+      { name: "unclosed single backtick before doubles", input: "` " + "``".repeat(4_999) },
+    ];
+
+    for (const { name, input } of cases) {
+      const start = performance.now();
+      const blocks = parseMarkdown(input);
+      const elapsedMs = performance.now() - start;
+
+      expect(elapsedMs, `${name} took ${elapsedMs.toFixed(1)}ms`).toBeLessThan(100);
+      expect(blocks, name).toHaveLength(1);
+      expect(blocks[0]?.type, name).toBe("paragraph");
+      expect(blockText(blocks), name).toBe(input);
+    }
+  });
+
+  it("preserves exact link and emphasis semantics alongside unclosed prefixes", () => {
+    expect(paragraphNodes("[[a](https://example.com)")).toEqual([
+      { type: "text", text: "[" },
+      {
+        type: "link",
+        url: "https://example.com/",
+        children: [{ type: "text", text: "a" }],
+      },
+    ]);
+    expect(paragraphNodes("*a *b*")).toEqual([
+      { type: "em", children: [{ type: "text", text: "a *b" }] },
+    ]);
+    expect(paragraphNodes("<!-- unclosed <!--closed-->")).toEqual([
+      { type: "html", text: "<!-- unclosed <!--closed-->" },
+    ]);
+    expect(paragraphNodes("<!-- still unclosed <script>x</script>")).toEqual([
+      { type: "text", text: "<!-- still unclosed " },
+      { type: "html", text: "<script>" },
+      { type: "text", text: "x" },
+      { type: "html", text: "</script>" },
+    ]);
+  });
+});

@@ -37,25 +37,18 @@
  *   requester's viewer-specific `threadState`.
  */
 import type { Message, ThreadReadState, ThreadSummary } from "../../shared/api";
-import {
-  isCompatibleMessageReplay,
-  paginateBySequence,
-} from "../../shared/messages";
+import { paginateBySequence } from "../../shared/messages";
 import type { AttachmentClaimError } from "./attachments";
-import { checkPendingAttachmentsForClaim, claimPendingAttachments } from "./attachments";
 import { checkConversationAccess } from "./conversation-access";
-import { insertMentionsForBody } from "./mentions";
-import { registerMentionThreadParticipants } from "./mention-participation";
 import {
   MESSAGE_SELECT,
-  assignNextSequence,
-  findMessageByClientKey,
+  insertMessageInConversation,
   readThreadSummary,
   toMessage,
   toMessages,
   type MessageRow,
 } from "./messages";
-import { readThreadReadState, registerThreadParticipant } from "./read-state";
+import { readThreadReadState } from "./read-state";
 
 type RootLookupRow = {
   id: string;
@@ -241,116 +234,26 @@ export function sendReply(
     return { status: "thread_not_found" };
   }
 
-  const existing = findMessageByClientKey(sql, input.actingUserId, input.clientMessageId);
-  if (existing !== null) {
-    if (
-      isCompatibleMessageReplay(
-        {
-          conversationId: existing.conversationId,
-          body: existing.body,
-          rootMessageId: existing.rootMessageId,
-          attachmentIds: existing.attachments.map((attachment) => attachment.id),
-        },
-        {
-          conversationId: input.conversationId,
-          body: input.body,
-          rootMessageId: input.rootMessageId,
-          attachmentIds: input.attachmentIds,
-        },
-      )
-    ) {
-      return {
-        status: "replayed",
-        message: existing,
-        thread: readThreadSummary(sql, input.conversationId, input.rootMessageId),
-      };
-    }
-    return { status: "conflict" };
-  }
-
-  // A Tombstone accepts no new Replies; the read path stays available so the
-  // Thread's existing Replies remain viewable.
-  if (root.deleted_at !== null) {
-    return { status: "message_deleted" };
-  }
-
-  const claim = checkPendingAttachmentsForClaim(sql, {
-    uploaderId: input.actingUserId,
-    attachmentIds: input.attachmentIds,
+  const inserted = insertMessageInConversation(
+    sql,
+    {
+      actingUserId: input.actingUserId,
+      conversationId: input.conversationId,
+      rootMessageId: input.rootMessageId,
+      rootDeleted: root.deleted_at !== null,
+      messageId: input.messageId,
+      body: input.body,
+      attachmentIds: input.attachmentIds,
+      clientMessageId: input.clientMessageId,
+    },
     nowMs,
-  });
-  if (!claim.ok) {
-    return { status: "invalid_attachments", reason: claim.reason };
-  }
-
-  const sequence = assignNextSequence(sql, input.conversationId);
-  if (sequence === null) {
-    return { status: "not_found" };
-  }
-  const createdAt = new Date(nowMs).toISOString();
-  sql.exec(
-    `INSERT INTO messages (
-       id, conversation_id, author_id, sequence, body, client_message_id,
-       root_message_id, created_at, edited_at, deleted_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
-    input.messageId,
-    input.conversationId,
-    input.actingUserId,
-    sequence,
-    input.body,
-    input.clientMessageId,
-    input.rootMessageId,
-    createdAt,
   );
-  claimPendingAttachments(sql, {
-    uploaderId: input.actingUserId,
-    conversationId: input.conversationId,
-    messageId: input.messageId,
-    attachmentIds: input.attachmentIds,
-    nowMs,
-  });
-  const resolvedMentions = insertMentionsForBody(sql, {
-    messageId: input.messageId,
-    conversationId: input.conversationId,
-    body: input.body,
-    at: createdAt,
-  });
-  sql.exec(
-    "UPDATE messages SET thread_version = thread_version + 1 WHERE id = ?",
-    input.rootMessageId,
-  );
-  // A Reply author becomes a Thread participant starting at their own Reply
-  // sequence; an existing participant (for example the root author) keeps their
-  // current read position and is never moved backward.
-  registerThreadParticipant(sql, {
-    rootMessageId: input.rootMessageId,
-    conversationId: input.conversationId,
-    userId: input.actingUserId,
-    source: "reply_author",
-    readSequence: sequence,
-    nowMs,
-  });
-  // Members mentioned in this Reply become Thread participants immediately
-  // before the Reply (position sequence - 1), so the mentioning Reply and later
-  // Replies are unread while earlier Replies are not newly unread. The Reply
-  // author registered above keeps their position, including on self-mentions.
-  registerMentionThreadParticipants(sql, {
-    rootMessageId: input.rootMessageId,
-    conversationId: input.conversationId,
-    mentioningSequence: sequence,
-    userIds: resolvedMentions.map((mention) => mention.userId),
-    nowMs,
-  });
-
-  const insertedRow = sql
-    .exec<MessageRow>(`${MESSAGE_SELECT} WHERE m.id = ?`, input.messageId)
-    .toArray()[0];
-  if (insertedRow === undefined) {
-    throw new Error("Reply insert did not produce a readable row.");
+  if (inserted.status === "created" || inserted.status === "replayed") {
+    return {
+      status: inserted.status,
+      message: inserted.message,
+      thread: readThreadSummary(sql, input.conversationId, input.rootMessageId),
+    };
   }
-  return {
-    status: "created",
-    message: toMessage(sql, insertedRow, input.actingUserId),
-    thread: readThreadSummary(sql, input.conversationId, input.rootMessageId),
-  };
+  return inserted;
 }

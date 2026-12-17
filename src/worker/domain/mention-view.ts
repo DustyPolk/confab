@@ -44,9 +44,7 @@ import {
 import { isMentionUnread } from "../../shared/read-state";
 import { isActiveMember } from "./auth";
 import { MESSAGE_SELECT, toMessages, type MessageRow } from "./messages";
-
-/** Below the Workspace DO's 100 bound-parameter cap for IN lists. */
-const QUERY_BATCH_SIZE = 50;
+import { queryInBatches } from "./sql-batch";
 
 export interface ListMentionsInput {
   actingUserId: string;
@@ -87,18 +85,6 @@ type ThreadRootRow = {
   author_handle: string;
   author_display_name: string;
 };
-
-function chunks<T>(values: readonly T[], size: number): T[][] {
-  const result: T[][] = [];
-  for (let start = 0; start < values.length; start += size) {
-    result.push(values.slice(start, start + size));
-  }
-  return result;
-}
-
-function placeholders(count: number): string {
-  return Array.from({ length: count }, () => "?").join(", ");
-}
 
 function toAuthor(row: CounterpartRow): MessageAuthor {
   return {
@@ -168,16 +154,11 @@ function readMentionPage(
 
 function readMessageRows(sql: SqlStorage, messageIds: readonly string[]): Map<string, MessageRow> {
   const rows = new Map<string, MessageRow>();
-  for (const batch of chunks([...new Set(messageIds)], QUERY_BATCH_SIZE)) {
-    const results = sql
-      .exec<MessageRow>(
-        `${MESSAGE_SELECT} WHERE m.id IN (${placeholders(batch.length)})`,
-        ...batch,
-      )
-      .toArray();
-    for (const row of results) {
-      rows.set(row.id, row);
-    }
+  for (const row of queryInBatches<MessageRow, string>(sql, messageIds, (placeholders, batch) => ({
+    query: `${MESSAGE_SELECT} WHERE m.id IN (${placeholders})`,
+    params: batch,
+  }))) {
+    rows.set(row.id, row);
   }
   return rows;
 }
@@ -187,25 +168,24 @@ function readThreadRootRows(
   rootMessageIds: readonly string[],
 ): Map<string, ThreadRootRow> {
   const rows = new Map<string, ThreadRootRow>();
-  for (const batch of chunks([...new Set(rootMessageIds)], QUERY_BATCH_SIZE)) {
-    const results = sql
-      .exec<ThreadRootRow>(
-        `SELECT
-           m.id AS id,
-           m.body AS body,
-           m.deleted_at AS deleted_at,
-           m.author_id AS author_id,
-           u.handle AS author_handle,
-           u.display_name AS author_display_name
-         FROM messages m
-         JOIN users u ON u.id = m.author_id
-        WHERE m.id IN (${placeholders(batch.length)})`,
-        ...batch,
-      )
-      .toArray();
-    for (const row of results) {
-      rows.set(row.id, row);
-    }
+  for (const row of queryInBatches<ThreadRootRow, string>(
+    sql,
+    rootMessageIds,
+    (placeholders, batch) => ({
+      query: `SELECT
+         m.id AS id,
+         m.body AS body,
+         m.deleted_at AS deleted_at,
+         m.author_id AS author_id,
+         u.handle AS author_handle,
+         u.display_name AS author_display_name
+       FROM messages m
+       JOIN users u ON u.id = m.author_id
+      WHERE m.id IN (${placeholders})`,
+      params: batch,
+    }),
+  )) {
+    rows.set(row.id, row);
   }
   return rows;
 }
@@ -215,16 +195,11 @@ function readCounterparts(
   userIds: readonly string[],
 ): Map<string, CounterpartRow> {
   const rows = new Map<string, CounterpartRow>();
-  for (const batch of chunks([...new Set(userIds)], QUERY_BATCH_SIZE)) {
-    const results = sql
-      .exec<CounterpartRow>(
-        `SELECT id, handle, display_name FROM users WHERE id IN (${placeholders(batch.length)})`,
-        ...batch,
-      )
-      .toArray();
-    for (const row of results) {
-      rows.set(row.id, row);
-    }
+  for (const row of queryInBatches<CounterpartRow, string>(sql, userIds, (placeholders, batch) => ({
+    query: `SELECT id, handle, display_name FROM users WHERE id IN (${placeholders})`,
+    params: batch,
+  }))) {
+    rows.set(row.id, row);
   }
   return rows;
 }
@@ -235,19 +210,17 @@ function readConversationReadSequences(
   conversationIds: readonly string[],
 ): Map<string, number> {
   const rows = new Map<string, number>();
-  for (const batch of chunks([...new Set(conversationIds)], QUERY_BATCH_SIZE)) {
-    const results = sql
-      .exec<{ conversation_id: string; read_sequence: number }>(
-        `SELECT conversation_id, read_sequence
-           FROM conversation_read_positions
-          WHERE user_id = ? AND conversation_id IN (${placeholders(batch.length)})`,
-        actingUserId,
-        ...batch,
-      )
-      .toArray();
-    for (const row of results) {
-      rows.set(row.conversation_id, Number(row.read_sequence));
-    }
+  for (const row of queryInBatches<{ conversation_id: string; read_sequence: number }, string>(
+    sql,
+    conversationIds,
+    (placeholders, batch) => ({
+      query: `SELECT conversation_id, read_sequence
+                FROM conversation_read_positions
+               WHERE user_id = ? AND conversation_id IN (${placeholders})`,
+      params: [actingUserId, ...batch],
+    }),
+  )) {
+    rows.set(row.conversation_id, Number(row.read_sequence));
   }
   return rows;
 }
@@ -258,19 +231,17 @@ function readThreadReadSequences(
   rootMessageIds: readonly string[],
 ): Map<string, number> {
   const rows = new Map<string, number>();
-  for (const batch of chunks([...new Set(rootMessageIds)], QUERY_BATCH_SIZE)) {
-    const results = sql
-      .exec<{ root_message_id: string; read_sequence: number }>(
-        `SELECT root_message_id, read_sequence
-           FROM thread_participants
-          WHERE user_id = ? AND root_message_id IN (${placeholders(batch.length)})`,
-        actingUserId,
-        ...batch,
-      )
-      .toArray();
-    for (const row of results) {
-      rows.set(row.root_message_id, Number(row.read_sequence));
-    }
+  for (const row of queryInBatches<{ root_message_id: string; read_sequence: number }, string>(
+    sql,
+    rootMessageIds,
+    (placeholders, batch) => ({
+      query: `SELECT root_message_id, read_sequence
+                FROM thread_participants
+               WHERE user_id = ? AND root_message_id IN (${placeholders})`,
+      params: [actingUserId, ...batch],
+    }),
+  )) {
+    rows.set(row.root_message_id, Number(row.read_sequence));
   }
   return rows;
 }

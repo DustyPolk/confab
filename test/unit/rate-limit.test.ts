@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  attachmentUploadRateLimitBucket,
   channelCreateRateLimitBucket,
   evaluateRateLimit,
   inviteAcceptRateLimitBucket,
@@ -118,6 +119,7 @@ describe("partitioned rate-limit bucket keys and expiry math", () => {
       "password_reset_accept:203.0.113.10",
     );
     expect(channelCreateRateLimitBucket("usr_123")).toBe("channel_create:usr_123");
+    expect(attachmentUploadRateLimitBucket("usr_123")).toBe("attachment_upload:usr_123");
   });
 
   it("resolves per-bucket expiry windows from configuration and falls back safely for legacy/unknown keys", () => {
@@ -126,12 +128,14 @@ describe("partitioned rate-limit bucket keys and expiry math", () => {
       SIGN_IN_RATE_LIMIT_WINDOW_SECONDS: "60",
       SIGN_IN_IP_RATE_LIMIT_WINDOW_SECONDS: "300",
       CHANNEL_CREATE_RATE_LIMIT_WINDOW_SECONDS: "180",
+      ATTACHMENT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS: "240",
     };
 
     expect(resolveRateLimitBucketWindowSeconds("setup:203.0.113.1", env)).toBe(120);
     expect(resolveRateLimitBucketWindowSeconds("sign_in_email:a@b.test", env)).toBe(60);
     expect(resolveRateLimitBucketWindowSeconds("sign_in_ip:203.0.113.1", env)).toBe(300);
     expect(resolveRateLimitBucketWindowSeconds("channel_create:usr_1", env)).toBe(180);
+    expect(resolveRateLimitBucketWindowSeconds("attachment_upload:usr_1", env)).toBe(240);
     // Legacy V1 unpartitioned bucket names map to their matching policy or max window.
     expect(resolveRateLimitBucketWindowSeconds("setup", env)).toBe(120);
     expect(resolveRateLimitBucketWindowSeconds("sign_in", env)).toBe(60);
