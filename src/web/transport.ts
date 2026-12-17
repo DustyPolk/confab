@@ -1,14 +1,42 @@
 /**
  * Shared Web transport-and-realtime port seam.
  *
- * Keeps presentation-free Web state modules (User identity projection, and in
- * Ticket 07 the Conversation, Thread, and Sidebar sync engine) decoupled from
- * browser `WebSocket` and `fetch` globals so production wires the live browser
- * adapters while Vitest runs deterministic tests against in-memory adapters.
+ * Keeps presentation-free Web state modules (User identity projection,
+ * Sidebar sync, and Conversation/Thread sync) decoupled from browser
+ * `WebSocket`, `fetch`, and `XMLHttpRequest` globals so production wires the
+ * live HTTP+WebSocket adapter (`src/web/api.ts` + `RealtimeProvider`) while
+ * Vitest runs deterministic tests against an in-memory adapter.
  */
+import type {
+  ConversationListResponse,
+  ConversationReadResponse,
+  MessageListResponse,
+  MessageMutationResponse,
+  ReactionMutationResponse,
+  SendDirectMessageResponse,
+  SendMessageResponse,
+  SendReplyResponse,
+  ThreadReadResponse,
+  ThreadResponse,
+} from "../shared/api";
 import type { RealtimeEvent } from "../shared/realtime";
 
 export type RealtimeConnectionStatus = "connecting" | "open" | "reconnecting";
+
+/** Structured API error with machine-readable code and optional field messages. */
+export class ApiRequestError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly fields: Record<string, string> | undefined;
+
+  constructor(status: number, code: string, message: string, fields?: Record<string, string>) {
+    super(message);
+    this.name = "ApiRequestError";
+    this.status = status;
+    this.code = code;
+    this.fields = fields;
+  }
+}
 
 /** Narrow realtime subscription seam consumed by Web state stores. */
 export interface WebRealtimePort {
@@ -21,11 +49,62 @@ export interface WebRealtimePort {
   onReconnect(listener: () => void): () => void;
 }
 
+export interface SendMessageTransportInput {
+  body: string;
+  clientMessageId: string;
+  attachmentIds?: string[];
+}
+
+export interface FetchPageTransportOptions {
+  before?: string | null;
+  signal?: AbortSignal;
+}
+
+export interface MarkReadTransportInput {
+  sequence?: number | null;
+}
+
 /**
- * Top-level Web transport seam wrapping the realtime port. Designed so HTTP
- * Conversation, Thread, and Sidebar transport methods can be added alongside
- * `realtime` without changing existing consumers.
+ * Shared Web transport-and-realtime port seam backing User identity
+ * projection, Sidebar Conversation synchronization, and Conversation/Thread
+ * synchronization.
  */
 export interface WebTransportPort {
   readonly realtime: WebRealtimePort;
+  fetchConversations(signal?: AbortSignal): Promise<ConversationListResponse>;
+  fetchMessages(
+    conversationId: string,
+    options?: FetchPageTransportOptions,
+  ): Promise<MessageListResponse>;
+  markConversationRead(
+    conversationId: string,
+    input?: MarkReadTransportInput,
+  ): Promise<ConversationReadResponse>;
+  sendMessage(
+    conversationId: string,
+    input: SendMessageTransportInput,
+  ): Promise<SendMessageResponse>;
+  sendDirectMessage(
+    recipientUserId: string,
+    input: SendMessageTransportInput,
+  ): Promise<SendDirectMessageResponse>;
+  fetchThread(
+    conversationId: string,
+    rootMessageId: string,
+    options?: FetchPageTransportOptions,
+  ): Promise<ThreadResponse>;
+  markThreadRead(
+    conversationId: string,
+    rootMessageId: string,
+    input?: MarkReadTransportInput,
+  ): Promise<ThreadReadResponse>;
+  sendReply(
+    conversationId: string,
+    rootMessageId: string,
+    input: SendMessageTransportInput,
+  ): Promise<SendReplyResponse>;
+  editMessage(messageId: string, body: string): Promise<MessageMutationResponse>;
+  deleteMessage(messageId: string): Promise<MessageMutationResponse>;
+  addReaction(messageId: string, emoji: string): Promise<ReactionMutationResponse>;
+  removeReaction(messageId: string, emoji: string): Promise<ReactionMutationResponse>;
 }

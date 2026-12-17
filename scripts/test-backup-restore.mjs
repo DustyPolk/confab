@@ -5,12 +5,13 @@
 // on loopback (Caddy on plain HTTP at http://127.0.0.1):
 //   1. Builds the pinned production image and starts compose.yaml on loopback
 //      with Caddy in front of workerd (same image, stack, and boundary).
-//   2. Completes first-run setup, invites and accepts a second Member, sends
-//      root Messages, a Thread Reply, and an Attachment in #general, plus two
-//      roots, a partial read position, a Reaction, and a Reply Mention in a
-//      second Channel through the public HTTP API. The second-Channel state
-//      proves migrations 9–12 data (Reactions, read positions, Mentions, and
-//      mention-created Thread participation) restores with the rest of /data.
+//   2. Completes first-run setup, invites and accepts a second Member, uploads a
+//      User Avatar (migration 13 metadata + local R2 bytes), sends root
+//      Messages, a Thread Reply, and an Attachment in #general, plus two roots,
+//      a partial read position, a Reaction, and a Reply Mention in a second
+//      Channel through the public HTTP API. Together these prove migrations
+//      9–13 data (Reactions, read positions, Mentions, mention-created Thread
+//      participation, and uploaded User Avatars) restore with the rest of /data.
 //   3. Runs the real backup script for 11 injected backup dates (5 Sundays and
 //      6 other days), verifying 7 nightly + 4 weekly retention, weekly
 //      promotion independence, and integrity of every retained snapshot. It
@@ -21,12 +22,13 @@
 //      and runs the real restore script from the latest nightly snapshot. It
 //      verifies restored configuration, 65532:65532 /data ownership, the same
 //      pinned image ID, and health, sign-in, Message history, Thread Reply,
-//      Attachment bytes, read state, Reactions, and Mentions through the
-//      public boundary.
-//   5. Sends a post-restore live Message, drifts the env file, and runs a
-//      deliberately failing restore (unreachable health URL) to verify rollback
-//      restores the pre-restore data, configuration, and stack; the live Message
-//      and Attachment survive and health recovers.
+//      Attachment bytes, User Avatar metadata and bytes, read state, Reactions,
+//      and Mentions through the public boundary.
+//   5. Sends a post-restore live Message and uploads a post-restore live User
+//      Avatar, drifts the env file, and runs a deliberately failing restore
+//      (unreachable health URL) to verify rollback restores the pre-restore
+//      data, configuration, and stack; the live Message, Attachment, and User
+//      Avatars survive and health recovers.
 //   6. Copies a snapshot, corrupts a data byte, and verifies restore rejects it
 //      before touching live state.
 //   7. Removes all containers, volumes, networks, and temporary files.
@@ -41,7 +43,6 @@
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -54,6 +55,12 @@ import {
   snapshotRelativePath,
 } from "./lib/backup.mjs";
 import * as ops from "./lib/ops.mjs";
+import {
+  StackClient,
+  assertAvatarDownloadResponse,
+  makeAvatarPng,
+  waitForSetupToken,
+} from "./lib/stack-client.mjs";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const COMPOSE_FILE = path.join(PROJECT_ROOT, "compose.yaml");
@@ -319,136 +326,22 @@ async function assertLoopbackPortsFree() {
 }
 
 // ---------------------------------------------------------------------------
-// Minimal HTTP client for the public boundary (plain HTTP through Caddy)
-// ---------------------------------------------------------------------------
-
-class TestResponse {
-  constructor(status, headers, body) {
-    this.status = status;
-    this.headers = headers;
-    this.body = body;
-  }
-
-  get text() {
-    return this.body.toString("utf8");
-  }
-
-  json() {
-    try {
-      return JSON.parse(this.text);
-    } catch (error) {
-      throw new Error(
-        `Response (status ${this.status}) is not valid JSON: ${this.text.slice(0, 500)}`,
-        { cause: error },
-      );
-    }
-  }
-}
-
-class TestClient {
-  constructor() {
-    this.cookies = new Map();
-  }
-
-  cookieHeader() {
-    return [...this.cookies.entries()].map(([name, value]) => `${name}=${value}`).join("; ");
-  }
-
-  request(method, requestPath, { json, body, headers = {}, timeoutMs = 20_000 } = {}) {
-    return new Promise((resolve, reject) => {
-      const payload =
-        json !== undefined
-          ? Buffer.from(JSON.stringify(json), "utf8")
-          : body !== undefined
-            ? Buffer.from(body)
-            : null;
-      const requestHeaders = { Host: LOCAL_HOST, ...headers };
-      if (json !== undefined && !Object.keys(requestHeaders).some((name) => name.toLowerCase() === "content-type")) {
-        requestHeaders["Content-Type"] = "application/json";
-      }
-      if (payload !== null && !Object.keys(requestHeaders).some((name) => name.toLowerCase() === "content-length")) {
-        requestHeaders["Content-Length"] = String(payload.length);
-      }
-      if (!Object.keys(requestHeaders).some((name) => name.toLowerCase() === "cookie") && this.cookies.size > 0) {
-        requestHeaders.Cookie = this.cookieHeader();
-      }
-      if (!["GET", "HEAD", "OPTIONS"].includes(method) && !Object.keys(requestHeaders).some((name) => name.toLowerCase() === "origin")) {
-        requestHeaders.Origin = `http://${LOCAL_HOST}`;
-      }
-      const request = http.request(
-        {
-          host: LOCAL_HOST,
-          port: 80,
-          path: requestPath,
-          method,
-          headers: requestHeaders,
-          timeout: timeoutMs,
-        },
-        (response) => {
-          const chunks = [];
-          response.on("data", (chunk) => chunks.push(chunk));
-          response.on("end", () => {
-            for (const header of response.headers["set-cookie"] ?? []) {
-              const pair = header.split(";")[0] ?? "";
-              const equals = pair.indexOf("=");
-              if (equals > 0) {
-                this.cookies.set(pair.slice(0, equals).trim(), pair.slice(equals + 1).trim());
-              }
-            }
-            resolve(new TestResponse(response.statusCode ?? 0, response.headers, Buffer.concat(chunks)));
-          });
-        },
-      );
-      request.on("timeout", () => request.destroy(new Error(`HTTP ${method} ${requestPath} timed out after ${timeoutMs}ms`)));
-      request.on("error", reject);
-      if (payload !== null) {
-        request.write(payload);
-      }
-      request.end();
-    });
-  }
-
-  get(requestPath, options) {
-    return this.request("GET", requestPath, options);
-  }
-
-  post(requestPath, options) {
-    return this.request("POST", requestPath, options);
-  }
-}
-
-function assertStatus(response, expected, label) {
-  assert(
-    response.status === expected,
-    `${label}: expected HTTP ${expected}, got ${response.status}: ${response.text.slice(0, 600)}`,
-  );
-  return response;
-}
-
-// ---------------------------------------------------------------------------
 // Stack startup, setup, and seeding
 // ---------------------------------------------------------------------------
 
-async function waitForSetupToken() {
-  return poll(
-    async () => {
-      const container = workerdContainer();
-      if (container === null) {
-        return undefined;
-      }
-      const logs = runDocker(["logs", container.id], { allowFailure: true });
-      const match = /"setupToken":"(setup_[A-Za-z0-9_-]{43})"/.exec(`${logs.stdout}\n${logs.stderr}`);
-      return match ? match[1] : undefined;
-    },
-    "first-run setup token in workerd logs",
-    20_000,
-    200,
-  );
+function createPublicClient() {
+  return new StackClient({ baseUrl: `http://${LOCAL_HOST}` });
 }
 
 async function seedState() {
-  const client = new TestClient();
-  const setupToken = await waitForSetupToken();
+  const client = createPublicClient();
+  const setupToken = await waitForSetupToken(() => {
+    const container = workerdContainer();
+    if (container === null) {
+      return null;
+    }
+    return ops.getContainerLogs(container.id, { allowFailure: true });
+  });
   const state = {
     workspaceName: "Backup Restore Test Workspace",
     email: `admin-${suffix}@example.test`,
@@ -462,6 +355,11 @@ async function seedState() {
     attachmentBytes: null,
     attachmentFilename: `restore-canary-${suffix}.bin`,
     attachmentContentType: "application/octet-stream",
+    avatarBytes: makeAvatarPng(
+      { top: [91, 33, 182], bottom: [29, 155, 209], accent: [248, 250, 252] },
+      64,
+    ),
+    avatarImageUrl: null,
     bob: null,
     room: null,
     roomRoot1: null,
@@ -478,27 +376,28 @@ async function seedState() {
   state.clientMessageId2 = crypto.randomUUID();
   state.replyClientMessageId = crypto.randomUUID();
 
-  const setupResponse = assertStatus(
-    await client.post("/api/setup", {
-      json: {
-        setupToken,
-        workspaceName: state.workspaceName,
-        email: state.email,
-        handle: state.handle,
-        displayName: state.displayName,
-        password: state.password,
-      },
-    }),
-    201,
-    "first-run setup",
-  );
-  assert(client.cookies.has("team_chat_session"), "setup did not issue a session cookie");
+  await client.setupWorkspace({
+    setupToken,
+    workspaceName: state.workspaceName,
+    email: state.email,
+    handle: state.handle,
+    displayName: state.displayName,
+    password: state.password,
+  });
 
-  const meResponse = assertStatus(await client.get("/api/auth/me"), 200, "GET /api/auth/me after setup");
-  const me = meResponse.json();
+  const me = await client.getMe();
   assert(me.workspace?.name === state.workspaceName, `unexpected Workspace name after setup: ${JSON.stringify(me.workspace)}`);
   assert(me.user?.email === state.email, `unexpected setup user: ${JSON.stringify(me.user)}`);
   note(`setup complete for ${state.email} in Workspace "${state.workspaceName}"`);
+
+  // Upload a real PNG User Avatar (migration 13 SQLite metadata + local R2 bytes).
+  const avatarSession = await client.uploadAvatar(state.avatarBytes);
+  state.avatarImageUrl = avatarSession.user?.avatar?.imageUrl ?? null;
+  assert(
+    typeof state.avatarImageUrl === "string" && state.avatarImageUrl.startsWith("/api/avatars/avt_"),
+    `unexpected Avatar upload response: ${JSON.stringify(avatarSession.user?.avatar)}`,
+  );
+  note(`uploaded Admin User Avatar ${state.avatarImageUrl} (${state.avatarBytes.length} bytes)`);
 
   // Second Member through the real invite flow. Bob auto-joins #general and
   // later joins a second Channel that carries the read-state, Reaction, and
@@ -510,169 +409,110 @@ async function seedState() {
     password: `bob-backup-restore-${suffix}-password`,
   };
   state.roomReplyText = `Room reply mention for @${state.bob.handle} ${suffix}`;
-  const inviteResponse = assertStatus(
-    await client.post("/api/admin/invites", { json: { email: state.bob.email } }),
-    201,
-    "Admin invite for second Member",
-  );
-  const inviteUrl = inviteResponse.json().inviteUrl;
-  assert(typeof inviteUrl === "string", `invite response is missing inviteUrl: ${inviteResponse.text}`);
-  const parsedInvite = new URL(inviteUrl);
-  assert(parsedInvite.search === "", `invite link carried a query string: ${inviteUrl}`);
-  const inviteToken = parsedInvite.hash.replace(/^#/, "");
-  assert(inviteToken.startsWith("inv_"), `invite link did not carry a raw token in the fragment: ${inviteUrl}`);
-  const bobClient = new TestClient();
-  assertStatus(
-    await bobClient.post("/api/invites/accept", {
-      json: {
-        token: inviteToken,
-        handle: state.bob.handle,
-        displayName: state.bob.displayName,
-        password: state.bob.password,
-      },
-    }),
-    201,
-    "second Member invite acceptance",
-  );
-  assert(bobClient.cookies.has("team_chat_session"), "invite acceptance did not issue a session cookie");
+  const { client: bobClient } = await client.inviteAndAccept({
+    email: state.bob.email,
+    handle: state.bob.handle,
+    displayName: state.bob.displayName,
+    password: state.bob.password,
+  });
   note(`second Member ${state.bob.email} (@${state.bob.handle}) accepted an invite`);
 
-  const channelsResponse = assertStatus(await client.get("/api/channels"), 200, "GET /api/channels");
-  const general = channelsResponse.json().channels?.find((channel) => channel.isGeneral === true);
-  assert(general !== undefined && typeof general.id === "string", "no #general Channel in directory");
+  assertAvatarDownloadResponse(
+    await bobClient.downloadAvatar(state.avatarImageUrl),
+    state.avatarBytes,
+    { label: "seeded Admin User Avatar download as Bob" },
+  );
+  (await client.fork().downloadAvatar(state.avatarImageUrl)).assertStatus(
+    401,
+    "unauthenticated seeded User Avatar download",
+  );
+
+  const general = await client.getGeneralChannel();
   state.conversationId = general.id;
   note(`#general conversation id: ${state.conversationId}`);
 
   // Root Message 1.
-  const message1Response = assertStatus(
-    await client.post(`/api/conversations/${state.conversationId}/messages`, {
-      json: { body: state.message1Text, clientMessageId: state.clientMessageId1 },
-    }),
-    201,
-    "send root Message 1",
-  );
-  state.messages.message1 = message1Response.json().message;
-  assert(state.messages.message1?.id, `Message 1 response has no id: ${message1Response.text}`);
+  state.messages.message1 = await client.sendMessage(state.conversationId, {
+    body: state.message1Text,
+    clientMessageId: state.clientMessageId1,
+    expectedStatus: 201,
+  });
+  assert(state.messages.message1?.id, `Message 1 response has no id: ${JSON.stringify(state.messages.message1)}`);
 
   // Upload one Attachment (binary bytes) and claim it on root Message 2.
   state.attachmentBytes = Buffer.concat([
     Buffer.from(`TEAM_CHAT_BACKUP_RESTORE_ATTACHMENT_CANARY_${suffix}:`, "utf8"),
     Buffer.from(Array.from({ length: 4096 }, (_, index) => (index * 37 + 11) & 0xff)),
   ]);
-  const uploadResponse = assertStatus(
-    await client.post("/api/attachments", {
-      body: state.attachmentBytes,
-      headers: {
-        "Content-Type": state.attachmentContentType,
-        "X-Team-Chat-Filename": encodeURIComponent(state.attachmentFilename),
-      },
-    }),
-    201,
-    "upload Attachment",
-  );
-  const uploadBody = uploadResponse.json();
+  const uploadBody = await client.uploadAttachment({
+    bytes: state.attachmentBytes,
+    filename: state.attachmentFilename,
+    contentType: state.attachmentContentType,
+  });
   state.attachment = uploadBody.attachment;
   assert(
     state.attachment?.id &&
       state.attachment.filename === state.attachmentFilename &&
       state.attachment.contentType === state.attachmentContentType &&
       state.attachment.byteSize === state.attachmentBytes.length,
-    `unexpected upload response: ${uploadResponse.text}`,
+    `unexpected upload response: ${JSON.stringify(uploadBody)}`,
   );
   note(`uploaded Attachment ${state.attachment.id} (${state.attachment.byteSize} bytes, ${state.attachmentFilename})`);
 
-  const message2Response = assertStatus(
-    await client.post(`/api/conversations/${state.conversationId}/messages`, {
-      json: {
-        body: state.message2Text,
-        clientMessageId: state.clientMessageId2,
-        attachmentIds: [state.attachment.id],
-      },
-    }),
-    201,
-    "send root Message 2 with Attachment",
-  );
-  state.messages.message2 = message2Response.json().message;
+  state.messages.message2 = await client.sendMessage(state.conversationId, {
+    body: state.message2Text,
+    clientMessageId: state.clientMessageId2,
+    attachmentIds: [state.attachment.id],
+    expectedStatus: 201,
+  });
   const attached = state.messages.message2?.attachments?.find((entry) => entry.id === state.attachment.id);
-  assert(attached !== undefined, `Message 2 did not carry the Attachment: ${message2Response.text}`);
+  assert(attached !== undefined, `Message 2 did not carry the Attachment: ${JSON.stringify(state.messages.message2)}`);
 
   // One Thread Reply on root Message 1.
-  const replyResponse = assertStatus(
-    await client.post(
-      `/api/conversations/${state.conversationId}/threads/${state.messages.message1.id}/replies`,
-      { json: { body: state.replyText, clientMessageId: state.replyClientMessageId } },
-    ),
-    201,
-    "send Thread Reply",
-  );
-  state.reply = replyResponse.json().message;
-  assert(state.reply?.id && state.reply.rootMessageId === state.messages.message1.id, `unexpected Reply response: ${replyResponse.text}`);
+  state.reply = await client.sendReply(state.conversationId, state.messages.message1.id, {
+    body: state.replyText,
+    clientMessageId: state.replyClientMessageId,
+    expectedStatus: 201,
+  });
+  assert(state.reply?.id && state.reply.rootMessageId === state.messages.message1.id, `unexpected Reply response: ${JSON.stringify(state.reply)}`);
 
   // Second Channel: two roots, a Reaction, a partial read position (root 1 read,
   // root 2 unread), and a Reply Mention on root 1 that also creates mention-based
   // Thread participation for Bob with one unread Reply.
-  const roomResponse = assertStatus(
-    await client.post("/api/channels", {
-      json: { slug: `backup-room-${suffix}`, visibility: "public" },
-    }),
-    201,
-    "create Room for read-state/Mention evidence",
-  );
-  state.room = roomResponse.json().channel;
-  assert(state.room?.id && state.room.slug, `unexpected Room creation response: ${roomResponse.text}`);
-  assertStatus(
-    await bobClient.post(`/api/channels/${state.room.id}/join`),
-    200,
-    "second Member joins the public Room",
-  );
-  state.roomRoot1 = assertStatus(
-    await client.post(`/api/conversations/${state.room.id}/messages`, {
-      json: { body: state.roomRoot1Text, clientMessageId: crypto.randomUUID() },
-    }),
-    201,
-    "send Room root 1",
-  ).json().message;
-  state.roomRoot2 = assertStatus(
-    await client.post(`/api/conversations/${state.room.id}/messages`, {
-      json: { body: state.roomRoot2Text, clientMessageId: crypto.randomUUID() },
-    }),
-    201,
-    "send Room root 2",
-  ).json().message;
+  state.room = await client.createChannel({
+    slug: `backup-room-${suffix}`,
+    visibility: "public",
+  });
+  assert(state.room?.id && state.room.slug, `unexpected Room creation response: ${JSON.stringify(state.room)}`);
+  await bobClient.joinChannel(state.room.id);
+  state.roomRoot1 = await client.sendMessage(state.room.id, {
+    body: state.roomRoot1Text,
+    expectedStatus: 201,
+  });
+  state.roomRoot2 = await client.sendMessage(state.room.id, {
+    body: state.roomRoot2Text,
+    expectedStatus: 201,
+  });
   assert(state.roomRoot1?.id && state.roomRoot2?.id, "Room root responses are missing Message ids");
   assert(state.roomRoot1.sequence < state.roomRoot2.sequence, "Room root ordering is unexpected");
-  const reactionResponse = assertStatus(
-    await client.post(`/api/messages/${state.roomRoot1.id}/reactions`, {
-      json: { emoji: state.roomReactionEmoji },
-    }),
-    200,
-    "react to Room root 1",
-  );
+  const reactionBody = await client.addReaction(state.roomRoot1.id, state.roomReactionEmoji);
   assert(
-    reactionResponse.json().message?.reactions?.some(
+    reactionBody.message?.reactions?.some(
       (reaction) => reaction.emoji === state.roomReactionEmoji && reaction.count === 1,
     ),
-    `unexpected Reaction response: ${reactionResponse.text}`,
+    `unexpected Reaction response: ${JSON.stringify(reactionBody)}`,
   );
-  const partialRead = assertStatus(
-    await bobClient.post(`/api/conversations/${state.room.id}/read`, {
-      json: { sequence: state.roomRoot1.sequence },
-    }),
-    200,
-    "second Member partially reads the Room",
-  );
+  const partialRead = await bobClient.markConversationRead(state.room.id, {
+    sequence: state.roomRoot1.sequence,
+  });
   assert(
-    partialRead.json().readState?.unreadCount === 1,
-    `unexpected partial read state: ${partialRead.text}`,
+    partialRead.readState?.unreadCount === 1,
+    `unexpected partial read state: ${JSON.stringify(partialRead)}`,
   );
-  state.roomReply = assertStatus(
-    await client.post(
-      `/api/conversations/${state.room.id}/threads/${state.roomRoot1.id}/replies`,
-      { json: { body: state.roomReplyText, clientMessageId: crypto.randomUUID() } },
-    ),
-    201,
-    "send Room Thread Reply mention",
-  ).json().message;
+  state.roomReply = await client.sendReply(state.room.id, state.roomRoot1.id, {
+    body: state.roomReplyText,
+    expectedStatus: 201,
+  });
   assert(
     state.roomReply?.id && state.roomReply.rootMessageId === state.roomRoot1.id,
     `unexpected Room Reply response: ${JSON.stringify(state.roomReply)}`,
@@ -681,21 +521,17 @@ async function seedState() {
     state.roomReply.mentions?.some((mention) => mention.handle === state.bob.handle),
     `Room Reply Mention did not resolve to Bob: ${JSON.stringify(state.roomReply.mentions)}`,
   );
-  const seedConversations = assertStatus(
-    await bobClient.get("/api/conversations"),
-    200,
-    "Bob GET /api/conversations after seeding",
-  ).json();
-  const seedRoom = seedConversations.conversations?.find((conversation) => conversation.id === state.room.id);
+  const seedConversations = await bobClient.listConversations();
+  const seedRoom = seedConversations.find((conversation) => conversation.id === state.room.id);
   assert(seedRoom?.unreadCount === 1, `seeded Room unreadCount was ${seedRoom?.unreadCount}`);
   assert(seedRoom?.unreadMentionCount === 1, `seeded Room unreadMentionCount was ${seedRoom?.unreadMentionCount}`);
-  const seedMentions = assertStatus(await bobClient.get("/api/mentions"), 200, "Bob GET /api/mentions after seeding").json();
+  const seedMentions = await bobClient.listMentions();
   assert(
-    seedMentions.mentions?.length === 1 &&
-      seedMentions.mentions[0].messageId === state.roomReply.id &&
-      seedMentions.mentions[0].unread === true &&
-      seedMentions.mentions[0].thread?.rootMessageId === state.roomRoot1.id,
-    `unexpected seeded Mentions: ${JSON.stringify(seedMentions.mentions)}`,
+    seedMentions.length === 1 &&
+      seedMentions[0].messageId === state.roomReply.id &&
+      seedMentions[0].unread === true &&
+      seedMentions[0].thread?.rootMessageId === state.roomRoot1.id,
+    `unexpected seeded Mentions: ${JSON.stringify(seedMentions)}`,
   );
   note(
     `seeded second-Channel read state (partial read), Reaction, Reply Mention, and mention-based Thread participation for @${state.bob.handle}`,
@@ -708,10 +544,11 @@ async function seedState() {
 
 /**
  * Verifies seeded Workspace state through the public boundary: health, fresh
- * sign-in, Workspace identity, #general history, Thread Reply, Attachment
- * bytes, and (as a second Member) restored read state, Reaction summaries,
- * Mentions, and mention-created Thread participation. Optionally requires extra
- * live Message bodies (e.g. rollback canary).
+ * sign-in, Workspace identity, User Avatar metadata & local R2 bytes, #general
+ * history, Thread Reply, Attachment bytes, and (as a second Member) restored
+ * read state, Reaction summaries, Mentions, and mention-created Thread
+ * participation. Optionally requires extra live Message bodies (e.g. rollback
+ * canary).
  */
 async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodies = [] } = {}) {
   const health = await waitForPublicHealth(30_000);
@@ -724,33 +561,25 @@ async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodie
     `${label}: unexpected health body ${health.raw}`,
   );
 
-  const client = new TestClient();
-  const loginResponse = assertStatus(
-    await client.post("/api/auth/login", {
-      json: { email: seeded.email, password: seeded.password },
-    }),
-    200,
-    `${label}: sign-in with restored credentials`,
-  );
-  assert(client.cookies.has("team_chat_session"), `${label}: sign-in did not set a session cookie`);
+  const client = createPublicClient();
+  await client.signIn({ email: seeded.email, password: seeded.password });
 
-  const me = assertStatus(await client.get("/api/auth/me"), 200, `${label}: GET /api/auth/me`).json();
+  const me = await client.getMe();
   assert(me.user?.email === seeded.email, `${label}: wrong signed-in user: ${JSON.stringify(me.user)}`);
   assert(me.workspace?.name === seeded.workspaceName, `${label}: wrong Workspace name: ${JSON.stringify(me.workspace)}`);
+  assert(
+    me.user?.avatar?.imageUrl === seeded.avatarImageUrl,
+    `${label}: restored User Avatar metadata mismatch: ${JSON.stringify(me.user?.avatar)}`,
+  );
 
-  const setupStatus = assertStatus(await client.get("/api/setup"), 200, `${label}: GET /api/setup`).json();
+  const setupStatus = await client.getSetupStatus();
   assert(setupStatus.setupRequired === false, `${label}: setup unexpectedly re-opened after restore`);
 
-  const conversations = assertStatus(await client.get("/api/conversations"), 200, `${label}: GET /api/conversations`).json();
-  const general = conversations.conversations?.find((conversation) => conversation.id === seeded.conversationId);
+  const conversations = await client.listConversations();
+  const general = conversations.find((conversation) => conversation.id === seeded.conversationId);
   assert(general !== undefined, `${label}: restored #general Conversation missing from sidebar`);
 
-  const messagesResponse = assertStatus(
-    await client.get(`/api/conversations/${seeded.conversationId}/messages?limit=50`),
-    200,
-    `${label}: GET #general messages`,
-  );
-  const timeline = messagesResponse.json();
+  const timeline = await client.listMessages(seeded.conversationId, { limit: 50 });
   assert(Array.isArray(timeline.messages), `${label}: Message list response has no messages array`);
   const byId = new Map(timeline.messages.map((message) => [message.id, message]));
 
@@ -760,6 +589,10 @@ async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodie
   assert(root2 !== undefined, `${label}: root Message 2 is missing from restored history`);
   assert(root1.body === seeded.message1Text, `${label}: root Message 1 body changed`);
   assert(root2.body === seeded.message2Text, `${label}: root Message 2 body changed`);
+  assert(
+    root1.author?.avatar?.imageUrl === seeded.avatarImageUrl,
+    `${label}: root Message 1 author lost restored Avatar metadata: ${JSON.stringify(root1.author?.avatar)}`,
+  );
   assert(
     root1.sequence < root2.sequence,
     `${label}: restored ordering is wrong (root1 seq ${root1.sequence}, root2 seq ${root2.sequence})`,
@@ -778,14 +611,7 @@ async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodie
     `${label}: restored Attachment metadata changed: ${JSON.stringify(attachmentMeta)}`,
   );
 
-  const threadResponse = assertStatus(
-    await client.get(
-      `/api/conversations/${seeded.conversationId}/threads/${seeded.messages.message1.id}`,
-    ),
-    200,
-    `${label}: GET Thread`,
-  );
-  const thread = threadResponse.json();
+  const thread = await client.getThread(seeded.conversationId, seeded.messages.message1.id);
   assert(thread.root?.id === seeded.messages.message1.id, `${label}: Thread root mismatch`);
   assert(thread.replyCount === 1, `${label}: Thread replyCount is ${String(thread.replyCount)}`);
   const restoredReply = thread.replies?.find((reply) => reply.id === seeded.reply.id);
@@ -799,48 +625,47 @@ async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodie
     );
   }
 
-  const downloadResponse = assertStatus(
-    await client.get(`/api/attachments/${seeded.attachment.id}`),
-    200,
-    `${label}: download restored Attachment`,
-  );
+  const downloadResponse = (
+    await client.downloadAttachment(seeded.attachment.id)
+  ).assertStatus(200, `${label}: download restored Attachment`);
   assert(
-    downloadResponse.body.equals(seeded.attachmentBytes),
+    downloadResponse.rawBody.equals(seeded.attachmentBytes),
     `${label}: restored Attachment bytes differ from the original upload`,
   );
   assert(
-    downloadResponse.headers["content-type"] === seeded.attachmentContentType,
-    `${label}: restored Attachment content-type is ${JSON.stringify(downloadResponse.headers["content-type"])}`,
+    downloadResponse.header("content-type") === seeded.attachmentContentType,
+    `${label}: restored Attachment content-type is ${JSON.stringify(downloadResponse.header("content-type"))}`,
   );
   assert(
-    String(downloadResponse.headers["content-disposition"] ?? "").startsWith("attachment") &&
-      String(downloadResponse.headers["content-disposition"] ?? "").includes(seeded.attachmentFilename),
-    `${label}: restored Attachment content-disposition is ${JSON.stringify(downloadResponse.headers["content-disposition"])}`,
+    String(downloadResponse.header("content-disposition") ?? "").startsWith("attachment") &&
+      String(downloadResponse.header("content-disposition") ?? "").includes(seeded.attachmentFilename),
+    `${label}: restored Attachment content-disposition is ${JSON.stringify(downloadResponse.header("content-disposition"))}`,
   );
   assert(
-    downloadResponse.headers["x-content-type-options"] === "nosniff",
+    downloadResponse.header("x-content-type-options") === "nosniff",
     `${label}: restored Attachment is missing nosniff`,
   );
 
   // Second Member: a persisted partial read position (migration 10), a Reaction
-  // (migration 9), a Reply Mention (migration 11), and mention-created Thread
-  // participation (migration 12) must all survive backup/restore with the same
-  // viewer-specific derived state.
-  const bobClient = new TestClient();
-  assertStatus(
-    await bobClient.post("/api/auth/login", {
-      json: { email: seeded.bob.email, password: seeded.bob.password },
-    }),
-    200,
-    `${label}: Bob sign-in with restored credentials`,
+  // (migration 9), a Reply Mention (migration 11), mention-created Thread
+  // participation (migration 12), and the uploaded User Avatar (migration 13
+  // SQLite metadata + local R2 bytes) must all survive backup/restore with the
+  // same viewer-specific derived state.
+  const bobClient = createPublicClient();
+  await bobClient.signIn({ email: seeded.bob.email, password: seeded.bob.password });
+
+  const avatarDownload = assertAvatarDownloadResponse(
+    await bobClient.downloadAvatar(seeded.avatarImageUrl),
+    seeded.avatarBytes,
+    { label: `${label}: download restored User Avatar as Bob` },
   );
-  assert(bobClient.cookies.has("team_chat_session"), `${label}: Bob sign-in did not set a session cookie`);
-  const bobConversations = assertStatus(
-    await bobClient.get("/api/conversations"),
-    200,
-    `${label}: Bob GET /api/conversations`,
-  ).json();
-  const bobRoom = bobConversations.conversations?.find((conversation) => conversation.id === seeded.room.id);
+  (await client.fork().downloadAvatar(seeded.avatarImageUrl)).assertStatus(
+    401,
+    `${label}: unauthenticated User Avatar download`,
+  );
+
+  const bobConversations = await bobClient.listConversations();
+  const bobRoom = bobConversations.find((conversation) => conversation.id === seeded.room.id);
   assert(bobRoom !== undefined, `${label}: Bob's Room is missing from the restored sidebar`);
   assert(
     bobRoom.unreadCount === 1,
@@ -850,12 +675,7 @@ async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodie
     bobRoom.unreadMentionCount === 1,
     `${label}: Bob's restored Room unreadMentionCount was ${bobRoom.unreadMentionCount}`,
   );
-  const bobMessagesResponse = assertStatus(
-    await bobClient.get(`/api/conversations/${seeded.room.id}/messages?limit=50`),
-    200,
-    `${label}: Bob GET Room messages`,
-  );
-  const bobTimeline = bobMessagesResponse.json();
+  const bobTimeline = await bobClient.listMessages(seeded.room.id, { limit: 50 });
   const roomRoot1 = bobTimeline.messages?.find((message) => message.id === seeded.roomRoot1.id);
   const roomRoot2 = bobTimeline.messages?.find((message) => message.id === seeded.roomRoot2.id);
   assert(
@@ -885,11 +705,7 @@ async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodie
     roomRoot1.threadParticipant === true && roomRoot1.unreadReplyCount === 1,
     `${label}: restored mention-based Thread participation was lost (participant=${String(roomRoot1.threadParticipant)}, unreadReplies=${String(roomRoot1.unreadReplyCount)})`,
   );
-  const bobThread = assertStatus(
-    await bobClient.get(`/api/conversations/${seeded.room.id}/threads/${seeded.roomRoot1.id}`),
-    200,
-    `${label}: Bob GET Room Thread`,
-  ).json();
+  const bobThread = await bobClient.getThread(seeded.room.id, seeded.roomRoot1.id);
   const roomReply = bobThread.replies?.find((reply) => reply.id === seeded.roomReply.id);
   assert(
     roomReply !== undefined && roomReply.body === seeded.roomReplyText,
@@ -905,8 +721,7 @@ async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodie
       bobThread.threadState?.unreadMentionCount === 1,
     `${label}: restored Thread state was unexpected: ${JSON.stringify(bobThread.threadState)}`,
   );
-  const bobMentionsResponse = assertStatus(
-    await bobClient.get("/api/mentions"),
+  const bobMentionsResponse = (await bobClient.get("/api/mentions")).assertStatus(
     200,
     `${label}: Bob GET /api/mentions`,
   );
@@ -917,7 +732,8 @@ async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodie
       bobMentions.mentions[0].messageId === seeded.roomReply.id &&
       bobMentions.mentions[0].unread === true &&
       bobMentions.mentions[0].thread?.rootMessageId === seeded.roomRoot1.id &&
-      bobMentions.mentions[0].conversation.id === seeded.room.id,
+      bobMentions.mentions[0].conversation.id === seeded.room.id &&
+      bobMentions.mentions[0].message?.author?.avatar?.imageUrl === seeded.avatarImageUrl,
     `${label}: restored Mentions view mismatch: ${JSON.stringify(bobMentions.mentions)}`,
   );
   assert(
@@ -926,9 +742,9 @@ async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodie
   );
 
   note(
-    `${label}: health 200, sign-in ok, history (2 roots + 1 Reply) ok, Attachment ${seeded.attachmentBytes.length} bytes round-tripped, second-Member partial read/Reaction/Mention/Thread participation ok`,
+    `${label}: health 200, sign-in ok, history (2 roots + 1 Reply) ok, Attachment ${seeded.attachmentBytes.length} bytes and User Avatar ${seeded.avatarBytes.length} bytes round-tripped, second-Member partial read/Reaction/Mention/Thread participation ok`,
   );
-  return { client, timeline, thread, downloadResponse, bobClient, bobRoom, bobMentions };
+  return { client, timeline, thread, downloadResponse, avatarDownload, bobClient, bobRoom, bobMentions };
 }
 
 async function verifyRestoredDataVolume(label, expectedImageId) {
@@ -1273,23 +1089,31 @@ async function runRestoreSuccessPhase() {
   const ownership = await verifyRestoredDataVolume("post-restore", manifest.image.app.id);
   const boundary = await verifySeededStateThroughPublicBoundary("post-restore");
   checkSummaries.push(
-    `restore after wiping live data: config restored, /data ${ownership.checked} entries owned 65532:65532, pinned image ${manifest.image.app.id}, health/sign-in/history/Reply/Attachment plus migrations 9–12 read-state/Reaction/Mention/Thread-participation data verified`,
+    `restore after wiping live data: config restored, /data ${ownership.checked} entries owned 65532:65532, pinned image ${manifest.image.app.id}, health/sign-in/history/Reply/Attachment plus migrations 9–13 read-state/Reaction/Mention/Thread-participation/User-Avatar data verified`,
   );
   return { boundary, manifest, ownership };
 }
 
 async function runRollbackFailurePhase(restored) {
   const markerText = `post-restore live marker ${suffix}`;
-  const markerResponse = assertStatus(
-    await restored.boundary.client.post(`/api/conversations/${seeded.conversationId}/messages`, {
-      json: { body: markerText, clientMessageId: crypto.randomUUID() },
-    }),
-    201,
-    "send post-restore live marker Message",
-  );
-  const marker = markerResponse.json().message;
+  const marker = await restored.boundary.client.sendMessage(seeded.conversationId, {
+    body: markerText,
+    expectedStatus: 201,
+  });
   assert(marker?.id, "marker Message response is missing an id");
   note(`created live marker Message ${marker.id} not present in the snapshot`);
+
+  const liveBobAvatarBytes = makeAvatarPng(
+    { top: [190, 18, 60], bottom: [234, 88, 12], accent: [255, 247, 237] },
+    64,
+  );
+  const liveBobAvatarSession = await restored.boundary.bobClient.uploadAvatar(liveBobAvatarBytes);
+  const liveBobAvatarUrl = liveBobAvatarSession.user?.avatar?.imageUrl ?? null;
+  assert(
+    typeof liveBobAvatarUrl === "string" && liveBobAvatarUrl.startsWith("/api/avatars/avt_"),
+    `unexpected live Bob Avatar upload response: ${JSON.stringify(liveBobAvatarSession.user?.avatar)}`,
+  );
+  note(`uploaded post-restore live User Avatar ${liveBobAvatarUrl} for Bob not present in the snapshot`);
 
   const envWithCanary = Buffer.concat([
     originalEnvContent,
@@ -1326,12 +1150,22 @@ async function runRollbackFailurePhase(restored) {
   });
   const markerStillPresent = afterRollback.timeline.messages.some((message) => message.id === marker.id && message.body === markerText);
   assert(markerStillPresent, "rollback lost the pre-restore live marker Message");
+  const bobMeAfterRollback = await afterRollback.bobClient.getMe();
+  assert(
+    bobMeAfterRollback.user?.avatar?.imageUrl === liveBobAvatarUrl,
+    `rollback lost Bob's pre-restore live Avatar metadata: ${JSON.stringify(bobMeAfterRollback.user?.avatar)}`,
+  );
+  assertAvatarDownloadResponse(
+    await afterRollback.client.downloadAvatar(liveBobAvatarUrl),
+    liveBobAvatarBytes,
+    { label: "post-rollback live Bob User Avatar download" },
+  );
   await verifyRestoredDataVolume("post-rollback", restored.manifest.image.app.id);
   note(
-    `failed restore exited ${failure.status}; rolled back data, configuration, and stack; health 200, pre-restore live Message ${marker.id} and Attachment still intact`,
+    `failed restore exited ${failure.status}; rolled back data, configuration, and stack; health 200, pre-restore live Message ${marker.id}, Attachment, and both seeded & live User Avatars still intact`,
   );
   checkSummaries.push(
-    "failed restore rollback: non-zero exit, pre-restore data (live marker Message + Attachment + read-state/Mention state), env configuration, and prior stack restored",
+    "failed restore rollback: non-zero exit, pre-restore data (live marker Message + Attachment + seeded & live User Avatars + read-state/Mention state), env configuration, and prior stack restored",
   );
 }
 

@@ -7,16 +7,19 @@ import type {
   MemberDirectoryEntry,
   Message,
 } from "../shared/api";
+import type { ConversationSyncTarget } from "./conversation-sync";
 import { useMentionCandidates } from "./MentionAutocomplete";
 import { groupTimelineEntries } from "./message-grouping";
 import { MessageItem } from "./MessageItem";
 import {
   MessageStreamComposer,
   MessageStreamOlderPagination,
-  useMessageStream,
-  type MessageStreamScope,
+  useConversationSync,
+  useMessageComposer,
 } from "./MessageStream";
 import { ThreadPanel } from "./ThreadPanel";
+import type { LocalEntry } from "./timeline-state";
+import { useReadMarker } from "./use-read-marker";
 
 /**
  * What this timeline is attached to. An existing Conversation (Channel or DM)
@@ -24,9 +27,7 @@ import { ThreadPanel } from "./ThreadPanel";
  * target has no Conversation yet, shows an empty composer, and creates the DM
  * only when its first Message is sent through `POST /api/dm/:recipient/messages`.
  */
-export type ConversationTimelineTarget =
-  | { kind: "conversation"; conversationId: string }
-  | { kind: "new_dm"; recipient: MemberDirectoryEntry };
+export type ConversationTimelineTarget = ConversationSyncTarget;
 
 /**
  * Which active Members are eligible for Handle autocomplete in this
@@ -84,6 +85,10 @@ export function ConversationTimeline({
   rightPane = null,
 }: ConversationTimelineProps): React.JSX.Element {
   const conversationId = target.kind === "conversation" ? target.conversationId : null;
+  const resetKey =
+    target.kind === "conversation"
+      ? `conversation:${target.conversationId}`
+      : `new_dm:${target.recipient.id}`;
   const userId = session.user.id;
   const [selectedRootId, setSelectedRootId] = useState<string | null>(
     initialThreadRootId ?? null,
@@ -92,6 +97,10 @@ export function ConversationTimeline({
   const pinnedToBottomRef = useRef(true);
   const prevConversationIdRef = useRef<string | null>(null);
   const prevLastKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    setSelectedRootId(initialThreadRootId ?? null);
+  }, [conversationId, initialThreadRootId]);
 
   const mentionCandidates = useMentionCandidates({
     kind:
@@ -109,49 +118,80 @@ export function ConversationTimeline({
     onUnauthorized: onSignedOut,
   });
 
-  const streamScope: MessageStreamScope =
-    target.kind === "conversation"
-      ? {
-          kind: "conversation",
-          conversationId: target.conversationId,
-          onRefreshConversations,
-          onConversationReadState,
-        }
-      : {
-          kind: "new_dm",
-          recipient: target.recipient,
-          onRefreshConversations,
-          onDirectMessageSent,
-        };
+  const syncCallbacks = useMemo(
+    () => ({
+      onSignedOut,
+      onAccessLost,
+      onRefreshConversations,
+      onConversationReadState,
+      onDirectMessageSent,
+    }),
+    [
+      onSignedOut,
+      onAccessLost,
+      onRefreshConversations,
+      onConversationReadState,
+      onDirectMessageSent,
+    ],
+  );
 
-  const stream = useMessageStream({
-    scope: streamScope,
+  const { engine, snapshot } = useConversationSync({
+    target,
     session,
-    mentionCandidates,
-    mentionListboxId: "message-mention-listbox",
-    onSignedOut,
-    onAccessLost,
+    selectedThreadRootId: conversationId !== null ? selectedRootId : null,
+    callbacks: syncCallbacks,
   });
 
-  useEffect(() => {
-    setSelectedRootId(initialThreadRootId ?? null);
-  }, [conversationId, initialThreadRootId]);
+  const { timeline, thread } = snapshot;
 
-  const groupedEntries = useMemo(() => groupTimelineEntries(stream.entries), [stream.entries]);
+  useReadMarker({
+    resetKey,
+    enabled: conversationId !== null,
+    newestSequence: timeline.newestReadableSequence,
+    knownReadSequence: timeline.knownReadSequence,
+    advance: engine.markConversationRead,
+    onAdvanced: engine.recordConversationReadSequence,
+  });
+
+  const composer = useMessageComposer({
+    resetKey,
+    sending: timeline.sending,
+    disabled: !timeline.loaded,
+    mentionCandidates,
+    mentionListboxId: "message-mention-listbox",
+    onUnauthorized: onSignedOut,
+    onSend: engine.send,
+  });
+
+  const handleLoadOlder = useCallback((): void => {
+    void engine.loadOlder();
+  }, [engine]);
+
+  const handleRetry = useCallback(
+    (entry: LocalEntry): void => {
+      void engine.retry(entry);
+    },
+    [engine],
+  );
+
+  const groupedEntries = useMemo(
+    () => groupTimelineEntries(timeline.entries),
+    [timeline.entries],
+  );
 
   const lastEntryKey = useMemo(() => {
-    const last = stream.entries[stream.entries.length - 1];
+    const last = timeline.entries[timeline.entries.length - 1];
     if (last === undefined) {
       return null;
     }
     return last.kind === "sent" ? last.message.id : `local:${last.clientMessageId}`;
-  }, [stream.entries]);
+  }, [timeline.entries]);
 
   // Auto-scroll to bottom on initial load of a Conversation and when new
   // messages arrive while near the bottom; never yank scroll when reading history.
   useEffect(() => {
     const container = scrollRef.current;
-    if (container === null || stream.loading) {
+    if (container === null || timeline.loading) {
       return;
     }
     const conversationChanged = prevConversationIdRef.current !== conversationId;
@@ -163,7 +203,7 @@ export function ConversationTimeline({
       container.scrollTop = container.scrollHeight;
       pinnedToBottomRef.current = true;
     }
-  }, [conversationId, lastEntryKey, stream.loading]);
+  }, [conversationId, lastEntryKey, timeline.loading]);
 
   const handleScroll = useCallback((): void => {
     const container = scrollRef.current;
@@ -188,7 +228,7 @@ export function ConversationTimeline({
     onThreadRouteChange?.(null);
   }, [onThreadRouteChange]);
 
-  const threadOpen = conversationId !== null && selectedRootId !== null;
+  const threadOpen = conversationId !== null && thread !== null;
   const hasRightPane = threadOpen || rightPane !== null;
 
   return (
@@ -197,22 +237,26 @@ export function ConversationTimeline({
     >
       <section className="channel-timeline" aria-label={regionLabel}>
         <div className="timeline-scroll" ref={scrollRef} onScroll={handleScroll}>
-          {stream.loadError !== null ? (
+          {timeline.loadError !== null ? (
             <div className="channel-list-state">
               <div className="alert alert--error" role="alert">
-                {stream.loadError}
+                {timeline.loadError}
               </div>
-              <button className="button button--ghost" type="button" onClick={stream.retryLoad}>
+              <button className="button button--ghost" type="button" onClick={engine.retryLoad}>
                 Try again
               </button>
             </div>
-          ) : stream.loading ? (
+          ) : timeline.loading ? (
             <p className="muted timeline-loading" role="status">
               Loading messages…
             </p>
           ) : (
             <>
-              <MessageStreamOlderPagination older={stream.older} noun="messages" />
+              <MessageStreamOlderPagination
+                older={timeline.older}
+                onLoad={handleLoadOlder}
+                noun="messages"
+              />
 
               {groupedEntries.length === 0 ? (
                 <div className="conversation-empty">
@@ -242,17 +286,12 @@ export function ConversationTimeline({
                           compact={compact}
                           canModeratePublicChannel={canModeratePublicChannel}
                           onOpenThread={conversationId !== null ? handleOpenThread : undefined}
-                          onRetry={stream.retry}
-                          retryDisabled={stream.sending}
-                          viewerThreadState={
-                            entry.kind === "sent"
-                              ? stream.viewerThreadStateFor(entry.message)
-                              : null
-                          }
-                          onEditMessage={stream.editMessage}
-                          onDeleteMessage={stream.deleteMessage}
-                          onAddReaction={stream.addReaction}
-                          onRemoveReaction={stream.removeReaction}
+                          onRetry={handleRetry}
+                          retryDisabled={timeline.sending}
+                          onEditMessage={engine.editMessage}
+                          onDeleteMessage={engine.deleteMessage}
+                          onAddReaction={engine.addReaction}
+                          onRemoveReaction={engine.removeReaction}
                         />
                       </Fragment>
                     );
@@ -264,7 +303,7 @@ export function ConversationTimeline({
         </div>
 
         <MessageStreamComposer
-          controller={stream.composer}
+          controller={composer}
           className="message-composer"
           inputId="message-composer-input"
           attachmentsInputId="message-composer-attachments"
@@ -276,20 +315,17 @@ export function ConversationTimeline({
         />
       </section>
 
-      {threadOpen && conversationId !== null && selectedRootId !== null ? (
+      {threadOpen && conversationId !== null && thread !== null ? (
         <ThreadPanel
-          key={`${conversationId}:${selectedRootId}`}
+          key={`${conversationId}:${thread.rootMessageId}`}
           conversationId={conversationId}
-          rootMessageId={selectedRootId}
+          engine={engine}
+          thread={thread}
           session={session}
           canModeratePublicChannel={canModeratePublicChannel}
           onClose={handleCloseThread}
           onSignedOut={onSignedOut}
-          onAccessLost={onAccessLost}
-          onRootUpdated={stream.handleRootUpdated}
-          onRootMessageChanged={stream.handleRootMessageChanged}
           mentionCandidates={mentionCandidates}
-          onThreadReadState={stream.handleThreadReadState}
         />
       ) : rightPane !== null ? (
         rightPane

@@ -17,8 +17,12 @@ import {
   parseRealtimeEventJson,
   type RealtimeEvent,
 } from "../shared/realtime";
-import { fetchSession } from "./api";
-import type { RealtimeConnectionStatus, WebRealtimePort } from "./transport";
+import { createBrowserWebTransport, fetchSession } from "./api";
+import type {
+  RealtimeConnectionStatus,
+  WebRealtimePort,
+  WebTransportPort,
+} from "./transport";
 
 export type RealtimeStatus = RealtimeConnectionStatus;
 
@@ -38,6 +42,11 @@ export interface RealtimeClient extends WebRealtimePort {
 
 const noopSubscribe = (): (() => void) => () => {};
 
+const DEFAULT_REALTIME_PORT: WebRealtimePort = {
+  subscribe: noopSubscribe,
+  onReconnect: noopSubscribe,
+};
+
 const RealtimeContext = createContext<RealtimeClient>({
   status: "open",
   reconnectCount: 0,
@@ -45,8 +54,20 @@ const RealtimeContext = createContext<RealtimeClient>({
   onReconnect: noopSubscribe,
 });
 
+const WebTransportContext = createContext<WebTransportPort>(
+  createBrowserWebTransport(DEFAULT_REALTIME_PORT),
+);
+
 export function useRealtime(): RealtimeClient {
   return useContext(RealtimeContext);
+}
+
+/**
+ * Returns the stable shared Web transport-and-realtime port seam for the active
+ * authenticated shell (backed by the browser HTTP client and live WebSocket).
+ */
+export function useWebTransport(): WebTransportPort {
+  return useContext(WebTransportContext);
 }
 
 export interface RealtimeProviderProps {
@@ -317,10 +338,24 @@ export function RealtimeProvider({
     };
   }, []);
 
+  const realtimePort = useMemo<WebRealtimePort>(
+    () => ({ subscribe, onReconnect }),
+    [subscribe, onReconnect],
+  );
+
+  const transport = useMemo<WebTransportPort>(
+    () => createBrowserWebTransport(realtimePort),
+    [realtimePort],
+  );
+
   const client = useMemo<RealtimeClient>(
     () => ({ status, reconnectCount, subscribe, onReconnect }),
     [status, reconnectCount, subscribe, onReconnect],
   );
 
-  return <RealtimeContext.Provider value={client}>{children}</RealtimeContext.Provider>;
+  return (
+    <WebTransportContext.Provider value={transport}>
+      <RealtimeContext.Provider value={client}>{children}</RealtimeContext.Provider>
+    </WebTransportContext.Provider>
+  );
 }

@@ -1,75 +1,83 @@
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 
-import type {
-  AuthSessionResponse,
-  MemberDirectoryEntry,
-  Message,
-  ThreadReadState,
-  ThreadSummary,
-} from "../shared/api";
+import type { AuthSessionResponse, MemberDirectoryEntry } from "../shared/api";
 import { formatThreadReplyCount } from "../shared/threads";
+import type { ConversationSyncEngine, ThreadSyncSnapshot } from "./conversation-sync";
 import { CloseIcon } from "./Icons";
 import { groupTimelineEntries } from "./message-grouping";
 import { MessageItem } from "./MessageItem";
 import {
   MessageStreamComposer,
   MessageStreamOlderPagination,
-  useMessageStream,
+  useMessageComposer,
 } from "./MessageStream";
+import type { LocalEntry } from "./timeline-state";
+import { useReadMarker } from "./use-read-marker";
 import { useUserIdentity } from "./user-identity";
 
 export interface ThreadPanelProps {
   conversationId: string;
-  rootMessageId: string;
+  engine: ConversationSyncEngine;
+  thread: ThreadSyncSnapshot;
   session: AuthSessionResponse;
   canModeratePublicChannel?: boolean;
   onClose: () => void;
   onSignedOut: () => void;
-  onAccessLost: () => Promise<void>;
-  onRootUpdated: (rootMessageId: string, summary: ThreadSummary) => void;
-  onRootMessageChanged: (message: Message) => void;
   mentionCandidates: readonly MemberDirectoryEntry[];
-  onThreadReadState?: (state: ThreadReadState) => void;
 }
 
 /**
- * Slack-style docked right-hand Thread pane for one root Message, backed by the
- * shared `MessageStream` controller and composer.
+ * Slack-style docked right-hand Thread pane for one root Message, reading
+ * directly from the shared `ConversationSyncEngine` without drilling root
+ * synchronization callbacks through parent views.
  */
 export function ThreadPanel({
   conversationId,
-  rootMessageId,
+  engine,
+  thread,
   session,
   canModeratePublicChannel = false,
   onClose,
   onSignedOut,
-  onAccessLost,
-  onRootUpdated,
-  onRootMessageChanged,
   mentionCandidates,
-  onThreadReadState,
 }: ThreadPanelProps): React.JSX.Element {
   const userId = session.user.id;
   const { resolveUser } = useUserIdentity();
-  const stream = useMessageStream({
-    scope: {
-      kind: "thread",
-      conversationId,
-      rootMessageId,
-      onRootUpdated,
-      onRootMessageChanged,
-      onThreadReadState,
-    },
-    session,
-    mentionCandidates,
-    mentionListboxId: "thread-mention-listbox",
-    onSignedOut,
-    onAccessLost,
+  const resetKey = `thread:${conversationId}:${thread.rootMessageId}`;
+
+  useReadMarker({
+    resetKey,
+    enabled: thread.root !== null,
+    newestSequence: thread.newestReadableSequence,
+    knownReadSequence: thread.knownReadSequence,
+    advance: engine.markThreadRead,
+    onAdvanced: engine.recordThreadReadSequence,
   });
 
-  const { root, rootEntry, rootTombstoned } = stream;
+  const composer = useMessageComposer({
+    resetKey,
+    sending: thread.sending,
+    disabled: !thread.loaded || thread.root === null || thread.rootTombstoned,
+    mentionCandidates,
+    mentionListboxId: "thread-mention-listbox",
+    onUnauthorized: onSignedOut,
+    onSend: engine.sendReply,
+  });
+
+  const handleLoadOlder = useCallback((): void => {
+    void engine.loadOlderReplies();
+  }, [engine]);
+
+  const handleRetryReply = useCallback(
+    (entry: LocalEntry): void => {
+      void engine.retryReply(entry);
+    },
+    [engine],
+  );
+
+  const { root, rootEntry, rootTombstoned } = thread;
   const replyCount = root?.thread?.replyCount ?? 0;
-  const groupedReplies = useMemo(() => groupTimelineEntries(stream.entries), [stream.entries]);
+  const groupedReplies = useMemo(() => groupTimelineEntries(thread.entries), [thread.entries]);
 
   return (
     <aside className="thread-panel" data-testid="thread-panel" role="region" aria-label="Thread">
@@ -94,16 +102,20 @@ export function ThreadPanel({
       </header>
 
       <div className="thread-panel-scroll">
-        {stream.loadError !== null && root === null ? (
+        {thread.loadError !== null && root === null ? (
           <div className="channel-list-state">
             <div className="alert alert--error" role="alert">
-              {stream.loadError}
+              {thread.loadError}
             </div>
-            <button className="button button--ghost" type="button" onClick={stream.retryLoad}>
+            <button
+              className="button button--ghost"
+              type="button"
+              onClick={engine.retryThreadLoad}
+            >
               Try again
             </button>
           </div>
-        ) : stream.loading ? (
+        ) : thread.loading ? (
           <p className="muted timeline-loading" role="status">
             Loading thread…
           </p>
@@ -112,7 +124,11 @@ export function ThreadPanel({
             <div className="alert alert--error" role="alert">
               This Thread is unavailable.
             </div>
-            <button className="button button--ghost" type="button" onClick={stream.retryLoad}>
+            <button
+              className="button button--ghost"
+              type="button"
+              onClick={engine.retryThreadLoad}
+            >
               Try again
             </button>
           </div>
@@ -123,10 +139,10 @@ export function ThreadPanel({
                 entry={rootEntry}
                 currentUserId={userId}
                 canModeratePublicChannel={canModeratePublicChannel}
-                onEditMessage={stream.editMessage}
-                onDeleteMessage={stream.deleteMessage}
-                onAddReaction={stream.addReaction}
-                onRemoveReaction={stream.removeReaction}
+                onEditMessage={engine.editMessage}
+                onDeleteMessage={engine.deleteMessage}
+                onAddReaction={engine.addReaction}
+                onRemoveReaction={engine.removeReaction}
               />
             </ol>
 
@@ -136,7 +152,11 @@ export function ThreadPanel({
               </div>
             ) : null}
 
-            <MessageStreamOlderPagination older={stream.older} noun="replies" />
+            <MessageStreamOlderPagination
+              older={thread.older}
+              onLoad={handleLoadOlder}
+              noun="replies"
+            />
 
             {groupedReplies.length === 0 ? (
               <div className="conversation-empty thread-empty">
@@ -158,12 +178,12 @@ export function ThreadPanel({
                     currentUserId={userId}
                     compact={compact}
                     canModeratePublicChannel={canModeratePublicChannel}
-                    onRetry={stream.retry}
-                    retryDisabled={stream.sending}
-                    onEditMessage={stream.editMessage}
-                    onDeleteMessage={stream.deleteMessage}
-                    onAddReaction={stream.addReaction}
-                    onRemoveReaction={stream.removeReaction}
+                    onRetry={handleRetryReply}
+                    retryDisabled={thread.sending}
+                    onEditMessage={engine.editMessage}
+                    onDeleteMessage={engine.deleteMessage}
+                    onAddReaction={engine.addReaction}
+                    onRemoveReaction={engine.removeReaction}
                   />
                 ))}
               </ol>
@@ -183,7 +203,7 @@ export function ThreadPanel({
         </p>
       ) : (
         <MessageStreamComposer
-          controller={stream.composer}
+          controller={composer}
           className="message-composer thread-composer"
           inputId="thread-reply-input"
           attachmentsInputId="thread-reply-attachments"

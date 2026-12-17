@@ -55,6 +55,8 @@ export function usePageActivity(): PageActivity {
 }
 
 export interface ReadMarkerOptions {
+  /** Optional scope identifier; changing it resets tracked read/in-flight state. */
+  resetKey?: string;
   /** Whether marking is enabled while this hook is mounted (a loaded view exists). */
   enabled: boolean;
   /** Newest loaded Message/Reply sequence to mark read; null when nothing is loaded. */
@@ -83,6 +85,7 @@ export const DEFAULT_READ_MARK_DELAY_MS = 100;
  */
 export function useReadMarker(options: ReadMarkerOptions): void {
   const {
+    resetKey,
     enabled,
     newestSequence,
     knownReadSequence,
@@ -103,15 +106,27 @@ export function useReadMarker(options: ReadMarkerOptions): void {
   const onAdvancedRef = useRef(onAdvanced);
   onAdvancedRef.current = onAdvanced;
 
+  const prevResetKeyRef = useRef<string | undefined>(resetKey);
   const knownRef = useRef<number>(knownReadSequence ?? 0);
-  if (knownReadSequence !== null && knownReadSequence > knownRef.current) {
-    knownRef.current = knownReadSequence;
-  }
   const lastRequestedRef = useRef(0);
   const inFlightRef = useRef<number | null>(null);
   const retryPendingRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
+
+  if (prevResetKeyRef.current !== resetKey) {
+    prevResetKeyRef.current = resetKey;
+    knownRef.current = knownReadSequence ?? 0;
+    lastRequestedRef.current = 0;
+    inFlightRef.current = null;
+    retryPendingRef.current = false;
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  } else if (knownReadSequence !== null && knownReadSequence > knownRef.current) {
+    knownRef.current = knownReadSequence;
+  }
 
   const clearTimer = useCallback((): void => {
     if (timerRef.current !== null) {
@@ -189,6 +204,7 @@ export function useReadMarker(options: ReadMarkerOptions): void {
     }, delayMs);
     return clearTimer;
   }, [
+    resetKey,
     enabled,
     visible,
     newestSequence,
