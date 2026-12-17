@@ -270,13 +270,13 @@ describe("profile display name", () => {
 });
 
 describe("password change", () => {
-  it("changes the password, keeps the current session, and revokes the User's other sessions", async () => {
+  it("changes the password, rotates the current session cookie, and revokes all prior sessions", async () => {
     await withApp(async (app) => {
       const setup = await completeFirstRunSetup(app, setupInput());
       expect(setup.response.status).toBe(201);
       const oldPassword = setup.input.password;
       const newPassword = uniquePassword("new-password");
-      const currentToken = setup.client.jar.get("team_chat_session") ?? "";
+      const previousToken = setup.client.jar.get("team_chat_session") ?? "";
 
       // Two other devices hold separate sessions for the same User.
       const otherDevice = app.client();
@@ -285,7 +285,7 @@ describe("password change", () => {
       });
       expect(otherSignIn.status).toBe(200);
       const otherToken = otherDevice.jar.get("team_chat_session") ?? "";
-      expect(otherToken).not.toBe(currentToken);
+      expect(otherToken).not.toBe(previousToken);
 
       const response = await setup.client.post("/api/auth/me/password", {
         json: { currentPassword: oldPassword, newPassword },
@@ -299,10 +299,10 @@ describe("password change", () => {
       expect(response.bodyText).not.toContain(newPassword);
       expect(response.bodyText).not.toContain("pbkdf2");
 
-      // The current session is retained and its rolling cookie is re-issued.
+      // The current session is rotated to a fresh opaque 256-bit token in Set-Cookie.
       expect(response.setCookies).toHaveLength(1);
-      const refreshed = parseSetCookie(response.setCookies[0] ?? "");
-      expect(refreshed).toMatchObject({
+      const rotated = parseSetCookie(response.setCookies[0] ?? "");
+      expect(rotated).toMatchObject({
         name: "team_chat_session",
         path: "/",
         httpOnly: true,
@@ -310,12 +310,24 @@ describe("password change", () => {
         secure: false,
         maxAge: 2_592_000,
       });
-      expect(refreshed?.value).toBe(currentToken);
+      expect(rotated?.value).toMatch(/^sess_[A-Za-z0-9_-]{43}$/);
+      expect(rotated?.value).not.toBe(previousToken);
+      expect(setup.client.jar.get("team_chat_session")).toBe(rotated?.value);
+
+      // The rotated session works immediately.
       const me = await setup.client.get("/api/auth/me");
       expect(me.status).toBe(200);
       expect(me.json<SessionBody>().user.email).toBe(setup.input.email);
 
-      // The other session is revoked immediately.
+      // The pre-rotation session token is revoked immediately even if replayed.
+      const replayOldCurrent = app.client({
+        defaultHeaders: { cookie: `team_chat_session=${previousToken}` },
+      });
+      const oldCurrentMe = await replayOldCurrent.get("/api/auth/me");
+      expect(oldCurrentMe.status).toBe(401);
+      expect(oldCurrentMe.json<ApiErrorBody>().error.code).toBe("unauthenticated");
+
+      // The other session is revoked immediately as well.
       const otherMe = await otherDevice.get("/api/auth/me");
       expect(otherMe.status).toBe(401);
       expect(otherMe.json<ApiErrorBody>().error.code).toBe("unauthenticated");
@@ -333,19 +345,21 @@ describe("password change", () => {
       expect(newLogin.status).toBe(200);
       expect((await newLoginClient.get("/api/auth/me")).status).toBe(200);
 
-      // Neither old nor new passwords appear in any log stream.
+      // Neither old/new passwords nor old/new raw session tokens appear in logs.
       expect(app.logs.combined.text).not.toContain(oldPassword);
       expect(app.logs.combined.text).not.toContain(newPassword);
-      expect(app.logs.combined.text).not.toContain(currentToken);
+      expect(app.logs.combined.text).not.toContain(previousToken);
+      expect(app.logs.combined.text).not.toContain(rotated?.value ?? "");
     });
   });
 
-  it("stores only the new salted hash, persists the change, and revokes other sessions across restart", async () => {
+  it("stores only the new salted hash, persists the rotated session, and revokes prior sessions across restart", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-password-persist-"));
     try {
       const oldPassword = uniquePassword("old-password");
       const newPassword = uniquePassword("new-password");
-      let currentToken = "";
+      let previousToken = "";
+      let rotatedToken = "";
       let otherToken = "";
       const first = await startApp({ dataDir });
       try {
@@ -354,7 +368,7 @@ describe("password change", () => {
           password: oldPassword,
         });
         expect(setup.response.status).toBe(201);
-        currentToken = setup.client.jar.get("team_chat_session") ?? "";
+        previousToken = setup.client.jar.get("team_chat_session") ?? "";
         const other = first.client();
         expect(
           (
@@ -368,15 +382,19 @@ describe("password change", () => {
           json: { currentPassword: oldPassword, newPassword },
         });
         expect(changed.status).toBe(200);
+        rotatedToken = setup.client.jar.get("team_chat_session") ?? "";
+        expect(rotatedToken).toBeTruthy();
+        expect(rotatedToken).not.toBe(previousToken);
       } finally {
         await first.stop();
       }
 
-      // Plaintext passwords never reach the data directory; only PBKDF2 hashes do.
+      // Plaintext passwords and raw session tokens never reach the data directory.
       expect(findDataDirBytes(dataDir, oldPassword)).toBe(false);
       expect(findDataDirBytes(dataDir, newPassword)).toBe(false);
       expect(findDataDirBytes(dataDir, "pbkdf2-sha256$600000$")).toBe(true);
-      expect(findDataDirBytes(dataDir, currentToken)).toBe(false);
+      expect(findDataDirBytes(dataDir, previousToken)).toBe(false);
+      expect(findDataDirBytes(dataDir, rotatedToken)).toBe(false);
       expect(findDataDirBytes(dataDir, otherToken)).toBe(false);
 
       const second = await startApp({ dataDir });
@@ -391,9 +409,11 @@ describe("password change", () => {
         });
         expect(newLogin.status).toBe(200);
 
-        // The retained session and the revoked session state survive the restart.
-        const retained = second.client({ defaultHeaders: { cookie: `team_chat_session=${currentToken}` } });
+        // The rotated session survives restart while both prior sessions remain revoked.
+        const retained = second.client({ defaultHeaders: { cookie: `team_chat_session=${rotatedToken}` } });
         expect((await retained.get("/api/auth/me")).status).toBe(200);
+        const oldCurrent = second.client({ defaultHeaders: { cookie: `team_chat_session=${previousToken}` } });
+        expect((await oldCurrent.get("/api/auth/me")).status).toBe(401);
         const revoked = second.client({ defaultHeaders: { cookie: `team_chat_session=${otherToken}` } });
         expect((await revoked.get("/api/auth/me")).status).toBe(401);
       } finally {

@@ -165,7 +165,7 @@ async function handleApi(
   if (pathname === "/api/channels") {
     return dispatchRoute(request, env, {
       GET: () => handleChannelsList(request, ctx),
-      POST: () => handleChannelCreate(request, ctx),
+      POST: () => handleChannelCreate(request, env, ctx),
     });
   }
 

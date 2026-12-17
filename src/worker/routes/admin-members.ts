@@ -1,4 +1,4 @@
-import { resolveAdminMemberRateLimit, resolveResetUrl } from "../config";
+import { resolveRateLimit, resolveResetUrl } from "../config";
 import type { Env } from "../env";
 import {
   adminRequiredResponse,
@@ -66,7 +66,7 @@ export function handleAdminMemberUpdate(
       return validationErrorResponse(validation.fields);
     }
 
-    const limits = resolveAdminMemberRateLimit(env);
+    const limits = resolveRateLimit(env, "adminMember");
     const result = await workspace.updateMember({
       actingUserId: auth.identity.user.id,
       targetUserId: userId,
@@ -125,7 +125,7 @@ export function handleAdminMemberPasswordReset(
     }
     const tokenHash = await hashPasswordResetToken(rawToken);
 
-    const limits = resolveAdminMemberRateLimit(env);
+    const limits = resolveRateLimit(env, "adminMember");
     const result = await workspace.createPasswordReset({
       actingUserId: auth.identity.user.id,
       targetUserId: userId,

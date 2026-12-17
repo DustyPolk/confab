@@ -5,120 +5,203 @@
 import { INVITE_PATH, inviteLinkFragment } from "../shared/invite-link";
 import { RESET_PATH, resetLinkFragment } from "../shared/reset-link";
 
-/** Maximum setup attempts allowed per rate-limit window (deployment default). */
-export const DEFAULT_SETUP_RATE_LIMIT_MAX = 10;
-
-/** Length of the setup rate-limit window in seconds (deployment default). */
-export const DEFAULT_SETUP_RATE_LIMIT_WINDOW_SECONDS = 900;
-
-/** Maximum sign-in attempts allowed per rate-limit window (deployment default). */
-export const DEFAULT_SIGN_IN_RATE_LIMIT_MAX = 10;
-
-/** Length of the sign-in rate-limit window in seconds (deployment default). */
-export const DEFAULT_SIGN_IN_RATE_LIMIT_WINDOW_SECONDS = 900;
-
-/** Maximum password-change attempts allowed per rate-limit window (deployment default). */
-export const DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_MAX = 10;
-
-/** Length of the password-change rate-limit window in seconds (deployment default). */
-export const DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS = 900;
-
-/** Maximum invite-inspection attempts allowed per rate-limit window (deployment default). */
-export const DEFAULT_INVITE_INSPECT_RATE_LIMIT_MAX = 10;
-
-/** Length of the invite-inspection rate-limit window in seconds (deployment default). */
-export const DEFAULT_INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS = 900;
-
-/** Maximum invite-acceptance attempts allowed per rate-limit window (deployment default). */
-export const DEFAULT_INVITE_ACCEPT_RATE_LIMIT_MAX = 10;
-
-/** Length of the invite-acceptance rate-limit window in seconds (deployment default). */
-export const DEFAULT_INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS = 900;
-
-/** Maximum Admin invite mutations allowed per Admin per rate-limit window (deployment default). */
-export const DEFAULT_ADMIN_INVITE_RATE_LIMIT_MAX = 10;
-
-/** Length of the Admin invite rate-limit window in seconds (deployment default). */
-export const DEFAULT_ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS = 900;
-
-/** Maximum password-reset inspection attempts allowed per rate-limit window (deployment default). */
-export const DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX = 10;
-
-/** Length of the password-reset inspection rate-limit window in seconds (deployment default). */
-export const DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS = 900;
-
-/** Maximum password-reset acceptance attempts allowed per rate-limit window (deployment default). */
-export const DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX = 10;
-
-/** Length of the password-reset acceptance rate-limit window in seconds (deployment default). */
-export const DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS = 900;
-
-/** Maximum Admin Member-management mutations allowed per Admin per window (deployment default). */
-export const DEFAULT_ADMIN_MEMBER_RATE_LIMIT_MAX = 10;
-
-/** Length of the Admin Member-management rate-limit window in seconds (deployment default). */
-export const DEFAULT_ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS = 900;
-
-/** Maximum Admin Workspace mutations allowed per Admin per window (deployment default). */
-export const DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_MAX = 10;
-
-/** Length of the Admin Workspace rate-limit window in seconds (deployment default). */
-export const DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS = 900;
-
 /**
  * Pending Attachment lifetime in seconds (deployment default: 24 hours).
  * Unclaimed uploads older than this are rejected on claim/download and removed
- * by the Workspace DO's attachment maintenance sweep.
+ * by the Workspace DO's maintenance sweep.
  */
 export const DEFAULT_ATTACHMENT_PENDING_TTL_SECONDS = 24 * 60 * 60;
 
 /**
- * Attachment maintenance cadence in seconds (deployment default: 60). The DO
- * alarm sweeps expired pending Attachments and retries failed R2 cleanup on
- * this cadence, so a failed object delete is retried within a minute rather
- * than waiting for the 24-hour pending expiry.
+ * Maintenance sweep cadence in seconds (deployment default: 60). The DO alarm
+ * sweeps expired pending Attachments, retries failed R2 cleanup, and prunes
+ * expired/revoked sessions and expired rate-limit buckets on this cadence.
  */
 export const DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS = 60;
+
+/**
+ * Header overwritten by Caddy production ingress with `{remote_host}` on every
+ * proxied request. Ignored by the Worker unless `TRUST_PROXY_CLIENT_IP=true`.
+ */
+export const TRUSTED_CLIENT_IP_HEADER = "x-team-chat-client-ip";
+
+/** Non-spoofable fallback client key when trusted-proxy forwarding is disabled or absent. */
+export const DIRECT_CLIENT_IP_KEY = "direct";
+
+const MAX_CLIENT_IP_LENGTH = 128;
 
 export interface RateLimitConfig {
   readonly maxAttempts: number;
   readonly windowSeconds: number;
 }
 
-/** Setup throttling configuration (same shape as every throttled endpoint). */
-export type SetupRateLimitConfig = RateLimitConfig;
-
 /**
  * Deployment configuration fields this module reads. Kept structural so the
- * pure config helpers do not depend on Workers runtime globals.
+ * pure config helpers do not depend on Workers runtime globals. Worker `Env`
+ * extends this interface directly so bindings stay defined in one place.
  */
 export interface ConfigEnv {
+  /** Public application URL; sole source of absolute links and the allowed Origin. */
   APP_URL?: string;
+  /** Deployment environment name; "production" enables Secure session cookies. */
   ENVIRONMENT?: string;
+  /** Optional explicit override for the session cookie Secure attribute ("true" | "false"). */
   SESSION_COOKIE_SECURE?: string;
+  /**
+   * Explicit opt-in flag ("true") enabling trusted client IP extraction from
+   * `X-Team-Chat-Client-Ip` set by Caddy production ingress. Defaults to false
+   * so direct deployments never trust client-supplied headers.
+   */
+  TRUST_PROXY_CLIENT_IP?: string;
+  /** Setup throttling: maximum attempts per window (positive integer). */
   SETUP_RATE_LIMIT_MAX?: string;
+  /** Setup throttling: window length in seconds (positive integer). */
   SETUP_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Sign-in per-email throttling: maximum attempts per window (positive integer). */
   SIGN_IN_RATE_LIMIT_MAX?: string;
+  /** Sign-in per-email throttling: window length in seconds (positive integer). */
   SIGN_IN_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Sign-in per-IP throttling: maximum attempts per window (positive integer). */
+  SIGN_IN_IP_RATE_LIMIT_MAX?: string;
+  /** Sign-in per-IP throttling: window length in seconds (positive integer). */
+  SIGN_IN_IP_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Password-change throttling: maximum attempts per window, per User (positive integer). */
   PASSWORD_CHANGE_RATE_LIMIT_MAX?: string;
+  /** Password-change throttling: window length in seconds (positive integer). */
   PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Invite inspection throttling: maximum attempts per window, per client IP (positive integer). */
   INVITE_INSPECT_RATE_LIMIT_MAX?: string;
+  /** Invite inspection throttling: window length in seconds (positive integer). */
   INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Invite acceptance throttling: maximum attempts per window, per client IP (positive integer). */
   INVITE_ACCEPT_RATE_LIMIT_MAX?: string;
+  /** Invite acceptance throttling: window length in seconds (positive integer). */
   INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Admin invite mutation throttling: maximum attempts per window, per Admin (positive integer). */
   ADMIN_INVITE_RATE_LIMIT_MAX?: string;
+  /** Admin invite mutation throttling: window length in seconds (positive integer). */
   ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Password-reset inspection throttling: maximum attempts per window, per client IP (positive integer). */
   PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX?: string;
+  /** Password-reset inspection throttling: window length in seconds (positive integer). */
   PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Password-reset acceptance throttling: maximum attempts per window, per client IP (positive integer). */
   PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX?: string;
+  /** Password-reset acceptance throttling: window length in seconds (positive integer). */
   PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Admin Member-management throttling: maximum attempts per window, per Admin (positive integer). */
   ADMIN_MEMBER_RATE_LIMIT_MAX?: string;
+  /** Admin Member-management throttling: window length in seconds (positive integer). */
   ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Admin Workspace throttling: maximum attempts per window, per Admin (positive integer). */
   ADMIN_WORKSPACE_RATE_LIMIT_MAX?: string;
+  /** Admin Workspace throttling: window length in seconds (positive integer). */
   ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Channel creation throttling: maximum attempts per window, per Member (positive integer). */
+  CHANNEL_CREATE_RATE_LIMIT_MAX?: string;
+  /** Channel creation throttling: window length in seconds (positive integer). */
+  CHANNEL_CREATE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /**
+   * Pending Attachment lifetime in seconds (positive integer; default 86400).
+   * Unclaimed uploads are rejected after this and swept by the DO alarm.
+   */
   ATTACHMENT_PENDING_TTL_SECONDS?: string;
+  /**
+   * Maintenance sweep cadence in seconds (positive integer; default 60).
+   * Bounds how quickly expired uploads, failed R2 cleanup retries, and pruned
+   * lifecycle rows run through the DO alarm.
+   */
   ATTACHMENT_CLEANUP_SWEEP_SECONDS?: string;
 }
+
+export interface RateLimitPolicyDefinition {
+  readonly maxEnvVar: keyof ConfigEnv;
+  readonly windowEnvVar: keyof ConfigEnv;
+  readonly defaultMaxAttempts: number;
+  readonly defaultWindowSeconds: number;
+}
+
+/**
+ * Authoritative policy table for every rate-limited endpoint. Preserves every
+ * V1 environment variable name and default while driving `resolveRateLimit`
+ * and maintenance expiry pruning from one source of truth.
+ */
+export const RATE_LIMIT_POLICIES = {
+  setup: {
+    maxEnvVar: "SETUP_RATE_LIMIT_MAX",
+    windowEnvVar: "SETUP_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 10,
+    defaultWindowSeconds: 900,
+  },
+  signIn: {
+    maxEnvVar: "SIGN_IN_RATE_LIMIT_MAX",
+    windowEnvVar: "SIGN_IN_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 10,
+    defaultWindowSeconds: 900,
+  },
+  signInIp: {
+    maxEnvVar: "SIGN_IN_IP_RATE_LIMIT_MAX",
+    windowEnvVar: "SIGN_IN_IP_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 50,
+    defaultWindowSeconds: 900,
+  },
+  passwordChange: {
+    maxEnvVar: "PASSWORD_CHANGE_RATE_LIMIT_MAX",
+    windowEnvVar: "PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 10,
+    defaultWindowSeconds: 900,
+  },
+  inviteInspect: {
+    maxEnvVar: "INVITE_INSPECT_RATE_LIMIT_MAX",
+    windowEnvVar: "INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 10,
+    defaultWindowSeconds: 900,
+  },
+  inviteAccept: {
+    maxEnvVar: "INVITE_ACCEPT_RATE_LIMIT_MAX",
+    windowEnvVar: "INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 10,
+    defaultWindowSeconds: 900,
+  },
+  adminInvite: {
+    maxEnvVar: "ADMIN_INVITE_RATE_LIMIT_MAX",
+    windowEnvVar: "ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 10,
+    defaultWindowSeconds: 900,
+  },
+  passwordResetInspect: {
+    maxEnvVar: "PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX",
+    windowEnvVar: "PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 10,
+    defaultWindowSeconds: 900,
+  },
+  passwordResetAccept: {
+    maxEnvVar: "PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX",
+    windowEnvVar: "PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 10,
+    defaultWindowSeconds: 900,
+  },
+  adminMember: {
+    maxEnvVar: "ADMIN_MEMBER_RATE_LIMIT_MAX",
+    windowEnvVar: "ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 10,
+    defaultWindowSeconds: 900,
+  },
+  adminWorkspace: {
+    maxEnvVar: "ADMIN_WORKSPACE_RATE_LIMIT_MAX",
+    windowEnvVar: "ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 10,
+    defaultWindowSeconds: 900,
+  },
+  channelCreate: {
+    maxEnvVar: "CHANNEL_CREATE_RATE_LIMIT_MAX",
+    windowEnvVar: "CHANNEL_CREATE_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 10,
+    defaultWindowSeconds: 900,
+  },
+} as const satisfies Record<string, RateLimitPolicyDefinition>;
+
+export type RateLimitPolicyName = keyof typeof RATE_LIMIT_POLICIES;
 
 /**
  * Resolves the configured public application origin from APP_URL. The request
@@ -219,6 +302,44 @@ export function resolveCookieSecure(env: ConfigEnv): boolean {
   return resolveAppOrigin(env)?.startsWith("https://") ?? false;
 }
 
+/**
+ * Whether the Worker trusts the dedicated proxy-overwritten client IP header
+ * (`X-Team-Chat-Client-Ip`). Must be explicitly opted in via
+ * `TRUST_PROXY_CLIENT_IP=true` (enabled in production behind Caddy).
+ */
+export function resolveTrustProxyClientIp(env: ConfigEnv): boolean {
+  return env.TRUST_PROXY_CLIENT_IP?.trim().toLowerCase() === "true";
+}
+
+/**
+ * Resolves the client IP key used to partition unauthenticated rate-limit
+ * buckets. When `TRUST_PROXY_CLIENT_IP` is not enabled, ignores any request
+ * header and returns `"direct"` so clients cannot spoof bucket keys.
+ */
+export function resolveClientIpKey(request: Request, env: ConfigEnv): string {
+  if (!resolveTrustProxyClientIp(env)) {
+    return DIRECT_CLIENT_IP_KEY;
+  }
+  const raw = request.headers.get(TRUSTED_CLIENT_IP_HEADER);
+  if (raw === null) {
+    return DIRECT_CLIENT_IP_KEY;
+  }
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_CLIENT_IP_LENGTH ||
+    /[\s,\u0000-\u001f\u007f]/.test(trimmed)
+  ) {
+    return DIRECT_CLIENT_IP_KEY;
+  }
+  const unwrapped =
+    trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
+  if (unwrapped.length === 0) {
+    return DIRECT_CLIENT_IP_KEY;
+  }
+  return unwrapped.toLowerCase();
+}
+
 function positiveInteger(raw: string | undefined, fallback: number): number {
   if (typeof raw !== "string") {
     return fallback;
@@ -234,137 +355,12 @@ function positiveInteger(raw: string | undefined, fallback: number): number {
   return value;
 }
 
-/** Reads setup throttling limits from deployment configuration. */
-export function resolveSetupRateLimit(env: ConfigEnv): SetupRateLimitConfig {
+/** Reads throttling limits for one named policy from deployment configuration. */
+export function resolveRateLimit(env: ConfigEnv, policy: RateLimitPolicyName): RateLimitConfig {
+  const definition = RATE_LIMIT_POLICIES[policy];
   return {
-    maxAttempts: positiveInteger(env.SETUP_RATE_LIMIT_MAX, DEFAULT_SETUP_RATE_LIMIT_MAX),
-    windowSeconds: positiveInteger(
-      env.SETUP_RATE_LIMIT_WINDOW_SECONDS,
-      DEFAULT_SETUP_RATE_LIMIT_WINDOW_SECONDS,
-    ),
-  };
-}
-
-/** Reads sign-in throttling limits from deployment configuration. */
-export function resolveSignInRateLimit(env: ConfigEnv): RateLimitConfig {
-  return {
-    maxAttempts: positiveInteger(env.SIGN_IN_RATE_LIMIT_MAX, DEFAULT_SIGN_IN_RATE_LIMIT_MAX),
-    windowSeconds: positiveInteger(
-      env.SIGN_IN_RATE_LIMIT_WINDOW_SECONDS,
-      DEFAULT_SIGN_IN_RATE_LIMIT_WINDOW_SECONDS,
-    ),
-  };
-}
-
-/** Reads password-change throttling limits from deployment configuration. */
-export function resolvePasswordChangeRateLimit(env: ConfigEnv): RateLimitConfig {
-  return {
-    maxAttempts: positiveInteger(
-      env.PASSWORD_CHANGE_RATE_LIMIT_MAX,
-      DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_MAX,
-    ),
-    windowSeconds: positiveInteger(
-      env.PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS,
-      DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS,
-    ),
-  };
-}
-
-/** Reads invite-inspection throttling limits from deployment configuration. */
-export function resolveInviteInspectRateLimit(env: ConfigEnv): RateLimitConfig {
-  return {
-    maxAttempts: positiveInteger(
-      env.INVITE_INSPECT_RATE_LIMIT_MAX,
-      DEFAULT_INVITE_INSPECT_RATE_LIMIT_MAX,
-    ),
-    windowSeconds: positiveInteger(
-      env.INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
-      DEFAULT_INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
-    ),
-  };
-}
-
-/** Reads invite-acceptance throttling limits from deployment configuration. */
-export function resolveInviteAcceptRateLimit(env: ConfigEnv): RateLimitConfig {
-  return {
-    maxAttempts: positiveInteger(
-      env.INVITE_ACCEPT_RATE_LIMIT_MAX,
-      DEFAULT_INVITE_ACCEPT_RATE_LIMIT_MAX,
-    ),
-    windowSeconds: positiveInteger(
-      env.INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
-      DEFAULT_INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
-    ),
-  };
-}
-
-/** Reads Admin invite-mutation throttling limits from deployment configuration. */
-export function resolveAdminInviteRateLimit(env: ConfigEnv): RateLimitConfig {
-  return {
-    maxAttempts: positiveInteger(
-      env.ADMIN_INVITE_RATE_LIMIT_MAX,
-      DEFAULT_ADMIN_INVITE_RATE_LIMIT_MAX,
-    ),
-    windowSeconds: positiveInteger(
-      env.ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS,
-      DEFAULT_ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS,
-    ),
-  };
-}
-
-/** Reads password-reset inspection throttling limits from deployment configuration. */
-export function resolvePasswordResetInspectRateLimit(env: ConfigEnv): RateLimitConfig {
-  return {
-    maxAttempts: positiveInteger(
-      env.PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX,
-      DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX,
-    ),
-    windowSeconds: positiveInteger(
-      env.PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
-      DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
-    ),
-  };
-}
-
-/** Reads password-reset acceptance throttling limits from deployment configuration. */
-export function resolvePasswordResetAcceptRateLimit(env: ConfigEnv): RateLimitConfig {
-  return {
-    maxAttempts: positiveInteger(
-      env.PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX,
-      DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX,
-    ),
-    windowSeconds: positiveInteger(
-      env.PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
-      DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
-    ),
-  };
-}
-
-/** Reads Admin Member-management throttling limits from deployment configuration. */
-export function resolveAdminMemberRateLimit(env: ConfigEnv): RateLimitConfig {
-  return {
-    maxAttempts: positiveInteger(
-      env.ADMIN_MEMBER_RATE_LIMIT_MAX,
-      DEFAULT_ADMIN_MEMBER_RATE_LIMIT_MAX,
-    ),
-    windowSeconds: positiveInteger(
-      env.ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS,
-      DEFAULT_ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS,
-    ),
-  };
-}
-
-/** Reads Admin Workspace throttling limits from deployment configuration. */
-export function resolveAdminWorkspaceRateLimit(env: ConfigEnv): RateLimitConfig {
-  return {
-    maxAttempts: positiveInteger(
-      env.ADMIN_WORKSPACE_RATE_LIMIT_MAX,
-      DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_MAX,
-    ),
-    windowSeconds: positiveInteger(
-      env.ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS,
-      DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS,
-    ),
+    maxAttempts: positiveInteger(env[definition.maxEnvVar], definition.defaultMaxAttempts),
+    windowSeconds: positiveInteger(env[definition.windowEnvVar], definition.defaultWindowSeconds),
   };
 }
 
@@ -381,9 +377,9 @@ export function resolveAttachmentPendingTtlSeconds(env: ConfigEnv): number {
 }
 
 /**
- * Reads the Attachment maintenance sweep cadence in seconds from deployment
+ * Reads the maintenance sweep cadence in seconds from deployment
  * configuration. The same cadence bounds how quickly failed R2 object cleanup
- * is retried through the DO alarm.
+ * retries and lifecycle pruning run through the DO alarm.
  */
 export function resolveAttachmentCleanupSweepSeconds(env: ConfigEnv): number {
   return positiveInteger(

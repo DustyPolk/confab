@@ -1,3 +1,5 @@
+import { resolveRateLimit } from "../config";
+import type { Env } from "../env";
 import {
   activeMembershipRequiredResponse,
   channelNotFoundResponse,
@@ -5,6 +7,7 @@ import {
   errorResponse,
   jsonResponse,
   memberNotFoundResponse,
+  rateLimitedResponse,
   readJsonObject,
   validationErrorResponse,
   withAuth,
@@ -65,6 +68,7 @@ export function handleChannelsList(
 /** POST /api/channels — creates a public or private Channel and auto-joins its creator. */
 export function handleChannelCreate(
   request: Request,
+  env: Env,
   ctx: ExecutionContext,
 ): Promise<Response> {
   return withAuth(request, ctx, async ({ auth, workspace }) => {
@@ -78,11 +82,14 @@ export function handleChannelCreate(
       return validationErrorResponse(validation.fields);
     }
 
+    const limits = resolveRateLimit(env, "channelCreate");
     const result = await workspace.createChannel({
       actingUserId: auth.identity.user.id,
       channelId: generateId("cnv"),
       slug: validation.values.slug,
       visibility: validation.values.visibility,
+      maxAttempts: limits.maxAttempts,
+      windowSeconds: limits.windowSeconds,
     });
 
     switch (result.status) {
@@ -94,6 +101,11 @@ export function handleChannelCreate(
         return activeMembershipRequiredResponse();
       case "slug_taken":
         return slugTakenResponse();
+      case "rate_limited":
+        return rateLimitedResponse(
+          result.retryAfterSeconds,
+          "Too many Channel creation attempts. Try again later.",
+        );
     }
   });
 }

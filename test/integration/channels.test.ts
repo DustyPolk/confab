@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   completeFirstRunSetup,
   joinViaInvite,
+  pollUntil,
   startApp,
   type HttpClient,
   type RunningApp,
@@ -458,6 +459,112 @@ describe("Channel creation", () => {
       expect((await admin.client.get("/api/channels")).json<ChannelDirectoryBody>()).toEqual(before);
       expect(app.logs.combined.text).not.toContain("evil.example");
     });
+  });
+
+  it("throttles Channel creation per Member without clearing on success or affecting other Members", async () => {
+    await withApp(
+      async (app) => {
+        const admin = await setupAdmin(app);
+        const alice = await joinViaInvite(app, admin.client, {
+          email: "alice-throttle-ch@example.test",
+          handle: "alice-throttle-ch",
+          displayName: "Alice Throttle",
+        });
+        const bob = await joinViaInvite(app, admin.client, {
+          email: "bob-throttle-ch@example.test",
+          handle: "bob-throttle-ch",
+          displayName: "Bob Throttle",
+        });
+
+        // Create a private Channel as Bob so Alice can also exercise slug probing.
+        expect(
+          (
+            await bob.client.post("/api/channels", {
+              json: { slug: "secret-probe", visibility: "private" },
+            })
+          ).status,
+        ).toBe(201);
+
+        // Origin rejections and validation errors do not consume Alice's budget.
+        expect(
+          (
+            await alice.client.post("/api/channels", {
+              json: { slug: "valid-room", visibility: "public" },
+              origin: "http://evil.example",
+            })
+          ).status,
+        ).toBe(403);
+        expect(
+          (
+            await alice.client.post("/api/channels", {
+              json: { slug: "general", visibility: "public" },
+            })
+          ).status,
+        ).toBe(422);
+
+        // Both successful creation (201) and slug-taken probes (409) count against Alice's 2-attempt budget.
+        expect(
+          (
+            await alice.client.post("/api/channels", {
+              json: { slug: "alice-room-1", visibility: "public" },
+            })
+          ).status,
+        ).toBe(201);
+        expect(
+          (
+            await alice.client.post("/api/channels", {
+              json: { slug: "secret-probe", visibility: "public" },
+            })
+          ).status,
+        ).toBe(409);
+
+        // Alice's 3rd attempt in the window is throttled with 429 rate_limited.
+        const limited = await alice.client.post("/api/channels", {
+          json: { slug: "alice-room-2", visibility: "public" },
+        });
+        expect(limited.status).toBe(429);
+        expect(limited.headers.get("cache-control")).toBe("no-store");
+        expect(limited.json<ApiErrorBody>().error.code).toBe("rate_limited");
+        const retryAfter = Number(limited.headers.get("retry-after"));
+        expect(Number.isInteger(retryAfter)).toBe(true);
+        expect(retryAfter).toBeGreaterThanOrEqual(1);
+        expect(retryAfter).toBeLessThanOrEqual(2);
+
+        // Bob is unaffected by Alice's per-Member bucket.
+        expect(
+          (
+            await bob.client.post("/api/channels", {
+              json: { slug: "bob-room-2", visibility: "public" },
+            })
+          ).status,
+        ).toBe(201);
+
+        // Once the window expires, Alice can create Channels again.
+        const recovered = await pollUntil(
+          async () => {
+            const response = await alice.client.post("/api/channels", {
+              json: { slug: "alice-room-2", visibility: "public" },
+            });
+            return response.status === 429 ? false : response;
+          },
+          {
+            timeoutMs: 5_000,
+            intervalMs: 50,
+            description: "Alice's Channel creation throttle window to reset",
+          },
+        );
+        if (recovered === false) {
+          throw new Error("Alice's Channel creation throttle did not reset in time.");
+        }
+        expect(recovered.status).toBe(201);
+      },
+      {
+        env: {
+          CHANNEL_CREATE_RATE_LIMIT_MAX: "2",
+          CHANNEL_CREATE_RATE_LIMIT_WINDOW_SECONDS: "1",
+        },
+      },
+    );
   });
 });
 

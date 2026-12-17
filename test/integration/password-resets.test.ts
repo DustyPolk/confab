@@ -884,7 +884,7 @@ describe("Password-reset acceptance", () => {
     );
   });
 
-  it("throttles reset inspection and acceptance by deployment config and clears windows on success", async () => {
+  it("throttles reset inspection and acceptance per client IP without clearing failed-guess budgets", async () => {
     // Inspection throttling: configurable window, recovery, and reset on success.
     await withApp(
       async (app) => {
@@ -938,21 +938,47 @@ describe("Password-reset acceptance", () => {
           throw new Error("The reset inspection throttle did not reset in time.");
         }
         expect(recovered.status).toBe(200);
-
-        // A valid inspection clears the window (run with a long window).
-        expect(
-          (await inspectPasswordReset(anonymous, `rst_${"R".repeat(43)}`)).status,
-        ).toBe(404);
-        expect((await inspectPasswordReset(anonymous, created.token)).status).toBe(200);
-        expect(
-          (await inspectPasswordReset(anonymous, `rst_${"R".repeat(43)}`)).status,
-        ).toBe(404);
-        expect((await inspectPasswordReset(anonymous, created.token)).status).toBe(200);
       },
       {
         env: {
           PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX: "2",
           PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS: "1",
+          PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX: "100",
+        },
+      },
+    );
+
+    // Inspection is partitioned by trusted client IP and valid inspection never
+    // clears prior failed-guess budgets on the same IP.
+    await withApp(
+      async (app) => {
+        const admin = await setupAdmin(app);
+        const alice = await joinViaInvite(app, admin.client, {
+          email: "alice-inspect-partition@example.test",
+          handle: "alice-inspect-part",
+          displayName: "Alice Inspect Part",
+        });
+        const aliceId = alice.response.json<SessionBody>().user.id;
+        const created = await createPasswordReset(admin.client, aliceId);
+        const ipA = app.client({
+          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.51" },
+        });
+        const ipB = app.client({
+          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.52" },
+        });
+
+        expect((await inspectPasswordReset(ipA, `rst_${"R".repeat(43)}`)).status).toBe(404);
+        expect((await inspectPasswordReset(ipA, created.token)).status).toBe(200);
+        // Valid inspection did not clear IP A's budget: 3rd attempt hits 429.
+        expect((await inspectPasswordReset(ipA, `rst_${"R".repeat(43)}`)).status).toBe(429);
+        // Another IP retains its own independent budget.
+        expect((await inspectPasswordReset(ipB, created.token)).status).toBe(200);
+      },
+      {
+        env: {
+          TRUST_PROXY_CLIENT_IP: "true",
+          PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX: "2",
+          PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS: "60",
           PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX: "100",
         },
       },
@@ -1032,7 +1058,8 @@ describe("Password-reset acceptance", () => {
       },
     );
 
-    // Successful acceptance clears the acceptance window.
+    // Acceptance is partitioned by trusted client IP and does not clear prior
+    // failed guesses on the same IP.
     await withApp(
       async (app) => {
         const admin = await setupAdmin(app);
@@ -1050,23 +1077,32 @@ describe("Password-reset acceptance", () => {
         const bobId = bob.response.json<SessionBody>().user.id;
         const aliceReset = await createPasswordReset(admin.client, aliceId);
         const bobReset = await createPasswordReset(admin.client, bobId);
+        const ipA = app.client({
+          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.61" },
+        });
+        const ipB = app.client({
+          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.62" },
+        });
 
-        // Failure then success clears the window; the next failure+success pair fits.
+        // Failure then success exhausts IP A's 2-attempt budget without resetting it.
         expect(
-          (await acceptReset(app.client(), `rst_${"X".repeat(43)}`, uniquePassword("x"))).status,
+          (await acceptReset(ipA, `rst_${"X".repeat(43)}`, uniquePassword("x"))).status,
         ).toBe(404);
         expect(
-          (await acceptReset(app.client(), aliceReset.token, uniquePassword("alice-clear"))).status,
+          (await acceptReset(ipA, aliceReset.token, uniquePassword("alice-clear"))).status,
         ).toBe(200);
         expect(
-          (await acceptReset(app.client(), `rst_${"X".repeat(43)}`, uniquePassword("x"))).status,
-        ).toBe(404);
+          (await acceptReset(ipA, `rst_${"X".repeat(43)}`, uniquePassword("x"))).status,
+        ).toBe(429);
+
+        // Another IP retains its own independent budget and accepts cleanly.
         expect(
-          (await acceptReset(app.client(), bobReset.token, uniquePassword("bob-clear"))).status,
+          (await acceptReset(ipB, bobReset.token, uniquePassword("bob-clear"))).status,
         ).toBe(200);
       },
       {
         env: {
+          TRUST_PROXY_CLIENT_IP: "true",
           PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX: "2",
           PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS: "60",
           PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX: "100",

@@ -1,10 +1,6 @@
 import { toAuthSessionResponse } from "../auth/presentation";
 import { buildSessionCookie, issueSessionToken, readSessionToken } from "../auth/session";
-import {
-  resolveCookieSecure,
-  resolveInviteAcceptRateLimit,
-  resolveInviteInspectRateLimit,
-} from "../config";
+import { resolveClientIpKey, resolveCookieSecure, resolveRateLimit } from "../config";
 import type { Env } from "../env";
 import {
   emailTakenResponse,
@@ -54,9 +50,11 @@ export async function handleInviteInspect(
   }
 
   const tokenHash = await hashInviteToken(validation.values.token);
-  const limits = resolveInviteInspectRateLimit(env);
+  const limits = resolveRateLimit(env, "inviteInspect");
+  const clientIp = resolveClientIpKey(request, env);
   const result = await getWorkspace(ctx).inspectInvite({
     tokenHash,
+    clientIp,
     maxAttempts: limits.maxAttempts,
     windowSeconds: limits.windowSeconds,
   });
@@ -105,11 +103,13 @@ export async function handleInviteAccept(
   const { token, handle, displayName, password } = validation.values;
   const tokenHash = await hashInviteToken(token);
 
-  const limits = resolveInviteAcceptRateLimit(env);
+  const limits = resolveRateLimit(env, "inviteAccept");
+  const clientIp = resolveClientIpKey(request, env);
   const workspace = getWorkspace(ctx);
   const attempt = await workspace.beginInviteAccept({
     tokenHash,
     handle,
+    clientIp,
     maxAttempts: limits.maxAttempts,
     windowSeconds: limits.windowSeconds,
   });

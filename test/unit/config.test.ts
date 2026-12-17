@@ -1,52 +1,32 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  DEFAULT_ADMIN_INVITE_RATE_LIMIT_MAX,
-  DEFAULT_ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS,
-  DEFAULT_ADMIN_MEMBER_RATE_LIMIT_MAX,
-  DEFAULT_ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS,
-  DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_MAX,
-  DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS,
   DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS,
   DEFAULT_ATTACHMENT_PENDING_TTL_SECONDS,
-  DEFAULT_INVITE_ACCEPT_RATE_LIMIT_MAX,
-  DEFAULT_INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
-  DEFAULT_INVITE_INSPECT_RATE_LIMIT_MAX,
-  DEFAULT_INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
-  DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_MAX,
-  DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS,
-  DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX,
-  DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
-  DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX,
-  DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
-  DEFAULT_SETUP_RATE_LIMIT_MAX,
-  DEFAULT_SETUP_RATE_LIMIT_WINDOW_SECONDS,
-  DEFAULT_SIGN_IN_RATE_LIMIT_MAX,
-  DEFAULT_SIGN_IN_RATE_LIMIT_WINDOW_SECONDS,
+  DIRECT_CLIENT_IP_KEY,
+  RATE_LIMIT_POLICIES,
+  TRUSTED_CLIENT_IP_HEADER,
   isOriginAllowed,
-  resolveAdminInviteRateLimit,
-  resolveAdminMemberRateLimit,
-  resolveAdminWorkspaceRateLimit,
   resolveAppOrigin,
   resolveAttachmentCleanupSweepSeconds,
   resolveAttachmentPendingTtlSeconds,
+  resolveClientIpKey,
   resolveCookieSecure,
-  resolveInviteAcceptRateLimit,
-  resolveInviteInspectRateLimit,
   resolveInviteUrl,
-  resolvePasswordChangeRateLimit,
-  resolvePasswordResetAcceptRateLimit,
-  resolvePasswordResetInspectRateLimit,
+  resolveRateLimit,
   resolveResetUrl,
-  resolveSetupRateLimit,
   resolveSetupUrl,
-  resolveSignInRateLimit,
+  resolveTrustProxyClientIp,
+  type ConfigEnv,
+  type RateLimitPolicyName,
 } from "../../src/worker/config";
 
 describe("resolveAppOrigin", () => {
   it("normalizes a configured http(s) application URL to its origin", () => {
     expect(resolveAppOrigin({ APP_URL: "http://localhost:5173" })).toBe("http://localhost:5173");
-    expect(resolveAppOrigin({ APP_URL: "https://chat.example.test/" })).toBe("https://chat.example.test");
+    expect(resolveAppOrigin({ APP_URL: "https://chat.example.test/" })).toBe(
+      "https://chat.example.test",
+    );
     expect(resolveAppOrigin({ APP_URL: "https://chat.example.test/some/path" })).toBe(
       "https://chat.example.test",
     );
@@ -64,7 +44,9 @@ describe("resolveAppOrigin", () => {
 
 describe("resolveSetupUrl", () => {
   it("builds the setup URL from APP_URL, never from request headers", () => {
-    expect(resolveSetupUrl({ APP_URL: "http://localhost:5173" })).toBe("http://localhost:5173/setup");
+    expect(resolveSetupUrl({ APP_URL: "http://localhost:5173" })).toBe(
+      "http://localhost:5173/setup",
+    );
     expect(resolveSetupUrl({ APP_URL: "https://chat.example.test/" })).toBe(
       "https://chat.example.test/setup",
     );
@@ -103,6 +85,33 @@ describe("resolveInviteUrl", () => {
   });
 });
 
+describe("resolveResetUrl", () => {
+  it("builds a /reset link with the raw token in the URL fragment from APP_URL", () => {
+    expect(resolveResetUrl({ APP_URL: "http://localhost:5173" }, "rst_abc")).toBe(
+      "http://localhost:5173/reset#rst_abc",
+    );
+    expect(resolveResetUrl({ APP_URL: "https://chat.example.test/" }, "rst_abc")).toBe(
+      "https://chat.example.test/reset#rst_abc",
+    );
+  });
+
+  it("keeps the token out of the path, query, and origin", () => {
+    const resetUrl = resolveResetUrl({ APP_URL: "https://chat.example.test" }, "rst_secret");
+    expect(resetUrl).not.toBeNull();
+    const parsed = new URL(resetUrl ?? "");
+    expect(parsed.origin).toBe("https://chat.example.test");
+    expect(parsed.pathname).toBe("/reset");
+    expect(parsed.search).toBe("");
+    expect(parsed.hash).toBe("#rst_secret");
+  });
+
+  it("returns null when APP_URL is unusable", () => {
+    expect(resolveResetUrl({}, "rst_abc")).toBeNull();
+    expect(resolveResetUrl({ APP_URL: "nonsense" }, "rst_abc")).toBeNull();
+    expect(resolveResetUrl({ APP_URL: "ftp://chat.example.test" }, "rst_abc")).toBeNull();
+  });
+});
+
 describe("isOriginAllowed", () => {
   it("accepts only the exact configured origin", () => {
     const env = { APP_URL: "http://localhost:5173" };
@@ -131,17 +140,21 @@ describe("isOriginAllowed", () => {
 
 describe("resolveCookieSecure", () => {
   it("is false outside production over plain HTTP", () => {
-    expect(resolveCookieSecure({ ENVIRONMENT: "test", APP_URL: "http://127.0.0.1:4000" })).toBe(false);
-    expect(resolveCookieSecure({ ENVIRONMENT: "development", APP_URL: "http://localhost:5173" })).toBe(
+    expect(resolveCookieSecure({ ENVIRONMENT: "test", APP_URL: "http://127.0.0.1:4000" })).toBe(
       false,
     );
+    expect(
+      resolveCookieSecure({ ENVIRONMENT: "development", APP_URL: "http://localhost:5173" }),
+    ).toBe(false);
   });
 
   it("is true in production and when APP_URL is https", () => {
-    expect(resolveCookieSecure({ ENVIRONMENT: "production", APP_URL: "https://chat.example.test" })).toBe(
-      true,
-    );
-    expect(resolveCookieSecure({ ENVIRONMENT: "test", APP_URL: "https://chat.example.test" })).toBe(true);
+    expect(
+      resolveCookieSecure({ ENVIRONMENT: "production", APP_URL: "https://chat.example.test" }),
+    ).toBe(true);
+    expect(
+      resolveCookieSecure({ ENVIRONMENT: "test", APP_URL: "https://chat.example.test" }),
+    ).toBe(true);
   });
 
   it("honors an explicit SESSION_COOKIE_SECURE override", () => {
@@ -179,405 +192,214 @@ describe("resolveCookieSecure", () => {
   });
 });
 
-describe("resolveSetupRateLimit", () => {
-  it("uses documented deployment defaults", () => {
-    expect(resolveSetupRateLimit({})).toEqual({
-      maxAttempts: DEFAULT_SETUP_RATE_LIMIT_MAX,
-      windowSeconds: DEFAULT_SETUP_RATE_LIMIT_WINDOW_SECONDS,
+describe("trusted client IP forwarding configuration", () => {
+  it("defaults to untrusted and enables only on explicit TRUST_PROXY_CLIENT_IP=true", () => {
+    expect(TRUSTED_CLIENT_IP_HEADER).toBe("x-team-chat-client-ip");
+    expect(DIRECT_CLIENT_IP_KEY).toBe("direct");
+    expect(resolveTrustProxyClientIp({})).toBe(false);
+    expect(resolveTrustProxyClientIp({ ENVIRONMENT: "production" })).toBe(false);
+    expect(resolveTrustProxyClientIp({ TRUST_PROXY_CLIENT_IP: "false" })).toBe(false);
+    expect(resolveTrustProxyClientIp({ TRUST_PROXY_CLIENT_IP: "1" })).toBe(false);
+    expect(resolveTrustProxyClientIp({ TRUST_PROXY_CLIENT_IP: "yes" })).toBe(false);
+    expect(resolveTrustProxyClientIp({ TRUST_PROXY_CLIENT_IP: "true" })).toBe(true);
+    expect(resolveTrustProxyClientIp({ TRUST_PROXY_CLIENT_IP: " TRUE " })).toBe(true);
+  });
+
+  it("ignores the forwarded header when trust is disabled", () => {
+    const request = new Request("https://chat.example.test/api/auth/login", {
+      headers: { [TRUSTED_CLIENT_IP_HEADER]: "203.0.113.10" },
     });
-    expect(DEFAULT_SETUP_RATE_LIMIT_MAX).toBe(10);
-    expect(DEFAULT_SETUP_RATE_LIMIT_WINDOW_SECONDS).toBe(900);
+    expect(resolveClientIpKey(request, {})).toBe("direct");
+    expect(resolveClientIpKey(request, { TRUST_PROXY_CLIENT_IP: "false" })).toBe("direct");
   });
 
-  it("reads positive integer overrides from environment configuration", () => {
+  it("extracts and normalizes IPv4 and IPv6 addresses when trust is enabled", () => {
+    const env: ConfigEnv = { TRUST_PROXY_CLIENT_IP: "true" };
     expect(
-      resolveSetupRateLimit({
-        SETUP_RATE_LIMIT_MAX: "3",
-        SETUP_RATE_LIMIT_WINDOW_SECONDS: "60",
-      }),
-    ).toEqual({ maxAttempts: 3, windowSeconds: 60 });
-  });
-
-  it("falls back to defaults for missing, zero, negative, or non-integer values", () => {
-    for (const value of ["", "0", "-5", "1.5", "abc", " "]) {
-      expect(resolveSetupRateLimit({ SETUP_RATE_LIMIT_MAX: value })).toEqual({
-        maxAttempts: DEFAULT_SETUP_RATE_LIMIT_MAX,
-        windowSeconds: DEFAULT_SETUP_RATE_LIMIT_WINDOW_SECONDS,
-      });
-      expect(resolveSetupRateLimit({ SETUP_RATE_LIMIT_WINDOW_SECONDS: value })).toEqual({
-        maxAttempts: DEFAULT_SETUP_RATE_LIMIT_MAX,
-        windowSeconds: DEFAULT_SETUP_RATE_LIMIT_WINDOW_SECONDS,
-      });
-    }
-  });
-});
-
-describe("resolveSignInRateLimit", () => {
-  it("uses documented deployment defaults", () => {
-    expect(resolveSignInRateLimit({})).toEqual({
-      maxAttempts: DEFAULT_SIGN_IN_RATE_LIMIT_MAX,
-      windowSeconds: DEFAULT_SIGN_IN_RATE_LIMIT_WINDOW_SECONDS,
-    });
-    expect(DEFAULT_SIGN_IN_RATE_LIMIT_MAX).toBe(10);
-    expect(DEFAULT_SIGN_IN_RATE_LIMIT_WINDOW_SECONDS).toBe(900);
-  });
-
-  it("reads positive integer overrides from environment configuration", () => {
+      resolveClientIpKey(
+        new Request("https://chat.example.test/api/auth/login", {
+          headers: { [TRUSTED_CLIENT_IP_HEADER]: "  203.0.113.42  " },
+        }),
+        env,
+      ),
+    ).toBe("203.0.113.42");
     expect(
-      resolveSignInRateLimit({
-        SIGN_IN_RATE_LIMIT_MAX: "4",
-        SIGN_IN_RATE_LIMIT_WINDOW_SECONDS: "120",
-      }),
-    ).toEqual({ maxAttempts: 4, windowSeconds: 120 });
+      resolveClientIpKey(
+        new Request("https://chat.example.test/api/auth/login", {
+          headers: { [TRUSTED_CLIENT_IP_HEADER]: "[2001:DB8::1]" },
+        }),
+        env,
+      ),
+    ).toBe("2001:db8::1");
   });
 
-  it("falls back to defaults for missing, zero, negative, or non-integer values", () => {
-    for (const value of ["", "0", "-5", "1.5", "abc", " "]) {
-      expect(resolveSignInRateLimit({ SIGN_IN_RATE_LIMIT_MAX: value })).toEqual({
-        maxAttempts: DEFAULT_SIGN_IN_RATE_LIMIT_MAX,
-        windowSeconds: DEFAULT_SIGN_IN_RATE_LIMIT_WINDOW_SECONDS,
-      });
-      expect(resolveSignInRateLimit({ SIGN_IN_RATE_LIMIT_WINDOW_SECONDS: value })).toEqual({
-        maxAttempts: DEFAULT_SIGN_IN_RATE_LIMIT_MAX,
-        windowSeconds: DEFAULT_SIGN_IN_RATE_LIMIT_WINDOW_SECONDS,
-      });
-    }
-  });
-
-  it("is independent of setup throttling settings", () => {
-    expect(
-      resolveSignInRateLimit({
-        SETUP_RATE_LIMIT_MAX: "1",
-        SETUP_RATE_LIMIT_WINDOW_SECONDS: "1",
-      }),
-    ).toEqual({
-      maxAttempts: DEFAULT_SIGN_IN_RATE_LIMIT_MAX,
-      windowSeconds: DEFAULT_SIGN_IN_RATE_LIMIT_WINDOW_SECONDS,
-    });
-  });
-});
-
-describe("resolvePasswordChangeRateLimit", () => {
-  it("uses documented deployment defaults", () => {
-    expect(resolvePasswordChangeRateLimit({})).toEqual({
-      maxAttempts: DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_MAX,
-      windowSeconds: DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS,
-    });
-    expect(DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_MAX).toBe(10);
-    expect(DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS).toBe(900);
-  });
-
-  it("reads positive integer overrides from environment configuration", () => {
-    expect(
-      resolvePasswordChangeRateLimit({
-        PASSWORD_CHANGE_RATE_LIMIT_MAX: "3",
-        PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS: "60",
-      }),
-    ).toEqual({ maxAttempts: 3, windowSeconds: 60 });
-  });
-
-  it("falls back to defaults for missing, zero, negative, or non-integer values", () => {
-    for (const value of ["", "0", "-5", "1.5", "abc", " "]) {
-      expect(resolvePasswordChangeRateLimit({ PASSWORD_CHANGE_RATE_LIMIT_MAX: value })).toEqual({
-        maxAttempts: DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_MAX,
-        windowSeconds: DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS,
-      });
-      expect(
-        resolvePasswordChangeRateLimit({ PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS: value }),
-      ).toEqual({
-        maxAttempts: DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_MAX,
-        windowSeconds: DEFAULT_PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS,
-      });
-    }
-  });
-});
-
-describe("resolveInviteInspectRateLimit", () => {
-  it("uses documented deployment defaults", () => {
-    expect(resolveInviteInspectRateLimit({})).toEqual({
-      maxAttempts: DEFAULT_INVITE_INSPECT_RATE_LIMIT_MAX,
-      windowSeconds: DEFAULT_INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
-    });
-    expect(DEFAULT_INVITE_INSPECT_RATE_LIMIT_MAX).toBe(10);
-    expect(DEFAULT_INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS).toBe(900);
-  });
-
-  it("reads positive integer overrides from environment configuration", () => {
-    expect(
-      resolveInviteInspectRateLimit({
-        INVITE_INSPECT_RATE_LIMIT_MAX: "3",
-        INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS: "60",
-      }),
-    ).toEqual({ maxAttempts: 3, windowSeconds: 60 });
-  });
-
-  it("falls back to defaults for missing, zero, negative, or non-integer values", () => {
-    for (const value of ["", "0", "-5", "1.5", "abc", " "]) {
-      expect(resolveInviteInspectRateLimit({ INVITE_INSPECT_RATE_LIMIT_MAX: value })).toEqual({
-        maxAttempts: DEFAULT_INVITE_INSPECT_RATE_LIMIT_MAX,
-        windowSeconds: DEFAULT_INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
-      });
-      expect(
-        resolveInviteInspectRateLimit({ INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS: value }),
-      ).toEqual({
-        maxAttempts: DEFAULT_INVITE_INSPECT_RATE_LIMIT_MAX,
-        windowSeconds: DEFAULT_INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
-      });
-    }
-  });
-});
-
-describe("resolveInviteAcceptRateLimit", () => {
-  it("uses documented deployment defaults", () => {
-    expect(resolveInviteAcceptRateLimit({})).toEqual({
-      maxAttempts: DEFAULT_INVITE_ACCEPT_RATE_LIMIT_MAX,
-      windowSeconds: DEFAULT_INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
-    });
-    expect(DEFAULT_INVITE_ACCEPT_RATE_LIMIT_MAX).toBe(10);
-    expect(DEFAULT_INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS).toBe(900);
-  });
-
-  it("reads positive integer overrides from environment configuration", () => {
-    expect(
-      resolveInviteAcceptRateLimit({
-        INVITE_ACCEPT_RATE_LIMIT_MAX: "4",
-        INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS: "120",
-      }),
-    ).toEqual({ maxAttempts: 4, windowSeconds: 120 });
-  });
-
-  it("is independent of invite inspection and admin invite throttling", () => {
-    expect(
-      resolveInviteAcceptRateLimit({
-        INVITE_INSPECT_RATE_LIMIT_MAX: "1",
-        INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS: "1",
-        ADMIN_INVITE_RATE_LIMIT_MAX: "1",
-        ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS: "1",
-      }),
-    ).toEqual({
-      maxAttempts: DEFAULT_INVITE_ACCEPT_RATE_LIMIT_MAX,
-      windowSeconds: DEFAULT_INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
-    });
-  });
-
-  it("falls back to defaults for invalid values", () => {
-    for (const value of ["", "0", "-5", "1.5", "abc", " "]) {
-      expect(resolveInviteAcceptRateLimit({ INVITE_ACCEPT_RATE_LIMIT_MAX: value })).toEqual({
-        maxAttempts: DEFAULT_INVITE_ACCEPT_RATE_LIMIT_MAX,
-        windowSeconds: DEFAULT_INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
-      });
-      expect(
-        resolveInviteAcceptRateLimit({ INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS: value }),
-      ).toEqual({
-        maxAttempts: DEFAULT_INVITE_ACCEPT_RATE_LIMIT_MAX,
-        windowSeconds: DEFAULT_INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
-      });
-    }
-  });
-});
-
-describe("resolveAdminInviteRateLimit", () => {
-  it("uses documented deployment defaults", () => {
-    expect(resolveAdminInviteRateLimit({})).toEqual({
-      maxAttempts: DEFAULT_ADMIN_INVITE_RATE_LIMIT_MAX,
-      windowSeconds: DEFAULT_ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS,
-    });
-    expect(DEFAULT_ADMIN_INVITE_RATE_LIMIT_MAX).toBe(10);
-    expect(DEFAULT_ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS).toBe(900);
-  });
-
-  it("reads positive integer overrides and ignores unrelated throttle settings", () => {
-    expect(
-      resolveAdminInviteRateLimit({
-        ADMIN_INVITE_RATE_LIMIT_MAX: "5",
-        ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS: "300",
-        INVITE_ACCEPT_RATE_LIMIT_MAX: "99",
-      }),
-    ).toEqual({ maxAttempts: 5, windowSeconds: 300 });
-  });
-
-  it("falls back to defaults for invalid values", () => {
-    for (const value of ["", "0", "-5", "1.5", "abc", " "]) {
-      expect(resolveAdminInviteRateLimit({ ADMIN_INVITE_RATE_LIMIT_MAX: value })).toEqual({
-        maxAttempts: DEFAULT_ADMIN_INVITE_RATE_LIMIT_MAX,
-        windowSeconds: DEFAULT_ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS,
-      });
-      expect(
-        resolveAdminInviteRateLimit({ ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS: value }),
-      ).toEqual({
-        maxAttempts: DEFAULT_ADMIN_INVITE_RATE_LIMIT_MAX,
-        windowSeconds: DEFAULT_ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS,
-      });
-    }
-  });
-});
-
-describe("resolveResetUrl", () => {
-  it("builds a /reset link with the raw token in the URL fragment from APP_URL", () => {
-    expect(resolveResetUrl({ APP_URL: "http://localhost:5173" }, "rst_abc")).toBe(
-      "http://localhost:5173/reset#rst_abc",
+  it("falls back to direct when the header is missing, empty, multi-valued, or malformed", () => {
+    const env: ConfigEnv = { TRUST_PROXY_CLIENT_IP: "true" };
+    expect(resolveClientIpKey(new Request("https://chat.example.test/api/auth/login"), env)).toBe(
+      "direct",
     );
-    expect(resolveResetUrl({ APP_URL: "https://chat.example.test/" }, "rst_abc")).toBe(
-      "https://chat.example.test/reset#rst_abc",
+    for (const invalid of ["", "   ", "203.0.113.1, 203.0.113.2", "203.0.113.1 extra", "a".repeat(129)]) {
+      const request = new Request("https://chat.example.test/api/auth/login", {
+        headers: { [TRUSTED_CLIENT_IP_HEADER]: invalid },
+      });
+      expect(resolveClientIpKey(request, env), JSON.stringify(invalid)).toBe("direct");
+    }
+  });
+});
+
+describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
+  const EXPECTED_POLICIES: ReadonlyArray<{
+    policy: RateLimitPolicyName;
+    maxEnvVar: keyof ConfigEnv;
+    windowEnvVar: keyof ConfigEnv;
+    defaultMaxAttempts: number;
+    defaultWindowSeconds: number;
+  }> = [
+    {
+      policy: "setup",
+      maxEnvVar: "SETUP_RATE_LIMIT_MAX",
+      windowEnvVar: "SETUP_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 10,
+      defaultWindowSeconds: 900,
+    },
+    {
+      policy: "signIn",
+      maxEnvVar: "SIGN_IN_RATE_LIMIT_MAX",
+      windowEnvVar: "SIGN_IN_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 10,
+      defaultWindowSeconds: 900,
+    },
+    {
+      policy: "signInIp",
+      maxEnvVar: "SIGN_IN_IP_RATE_LIMIT_MAX",
+      windowEnvVar: "SIGN_IN_IP_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 50,
+      defaultWindowSeconds: 900,
+    },
+    {
+      policy: "passwordChange",
+      maxEnvVar: "PASSWORD_CHANGE_RATE_LIMIT_MAX",
+      windowEnvVar: "PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 10,
+      defaultWindowSeconds: 900,
+    },
+    {
+      policy: "inviteInspect",
+      maxEnvVar: "INVITE_INSPECT_RATE_LIMIT_MAX",
+      windowEnvVar: "INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 10,
+      defaultWindowSeconds: 900,
+    },
+    {
+      policy: "inviteAccept",
+      maxEnvVar: "INVITE_ACCEPT_RATE_LIMIT_MAX",
+      windowEnvVar: "INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 10,
+      defaultWindowSeconds: 900,
+    },
+    {
+      policy: "adminInvite",
+      maxEnvVar: "ADMIN_INVITE_RATE_LIMIT_MAX",
+      windowEnvVar: "ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 10,
+      defaultWindowSeconds: 900,
+    },
+    {
+      policy: "passwordResetInspect",
+      maxEnvVar: "PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX",
+      windowEnvVar: "PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 10,
+      defaultWindowSeconds: 900,
+    },
+    {
+      policy: "passwordResetAccept",
+      maxEnvVar: "PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX",
+      windowEnvVar: "PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 10,
+      defaultWindowSeconds: 900,
+    },
+    {
+      policy: "adminMember",
+      maxEnvVar: "ADMIN_MEMBER_RATE_LIMIT_MAX",
+      windowEnvVar: "ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 10,
+      defaultWindowSeconds: 900,
+    },
+    {
+      policy: "adminWorkspace",
+      maxEnvVar: "ADMIN_WORKSPACE_RATE_LIMIT_MAX",
+      windowEnvVar: "ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 10,
+      defaultWindowSeconds: 900,
+    },
+    {
+      policy: "channelCreate",
+      maxEnvVar: "CHANNEL_CREATE_RATE_LIMIT_MAX",
+      windowEnvVar: "CHANNEL_CREATE_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 10,
+      defaultWindowSeconds: 900,
+    },
+  ];
+
+  it("preserves every documented environment variable name and deployment default", () => {
+    expect(Object.keys(RATE_LIMIT_POLICIES).sort()).toEqual(
+      EXPECTED_POLICIES.map((entry) => entry.policy).sort(),
     );
-  });
 
-  it("keeps the token out of the path, query, and origin", () => {
-    const resetUrl = resolveResetUrl({ APP_URL: "https://chat.example.test" }, "rst_secret");
-    expect(resetUrl).not.toBeNull();
-    const parsed = new URL(resetUrl ?? "");
-    expect(parsed.origin).toBe("https://chat.example.test");
-    expect(parsed.pathname).toBe("/reset");
-    expect(parsed.search).toBe("");
-    expect(parsed.hash).toBe("#rst_secret");
-  });
-
-  it("returns null when APP_URL is unusable", () => {
-    expect(resolveResetUrl({}, "rst_abc")).toBeNull();
-    expect(resolveResetUrl({ APP_URL: "nonsense" }, "rst_abc")).toBeNull();
-    expect(resolveResetUrl({ APP_URL: "ftp://chat.example.test" }, "rst_abc")).toBeNull();
-  });
-});
-
-describe("resolvePasswordResetInspectRateLimit", () => {
-  it("uses documented deployment defaults", () => {
-    expect(resolvePasswordResetInspectRateLimit({})).toEqual({
-      maxAttempts: DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX,
-      windowSeconds: DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
-    });
-    expect(DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX).toBe(10);
-    expect(DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS).toBe(900);
-  });
-
-  it("reads positive integer overrides and ignores unrelated throttles", () => {
-    expect(
-      resolvePasswordResetInspectRateLimit({
-        PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX: "4",
-        PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS: "120",
-        INVITE_INSPECT_RATE_LIMIT_MAX: "99",
-        PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX: "99",
-      }),
-    ).toEqual({ maxAttempts: 4, windowSeconds: 120 });
-  });
-
-  it("falls back to defaults for invalid values", () => {
-    for (const value of ["", "0", "-5", "1.5", "abc", " "]) {
-      expect(resolvePasswordResetInspectRateLimit({ PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX: value })).toEqual({
-        maxAttempts: DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX,
-        windowSeconds: DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
+    for (const entry of EXPECTED_POLICIES) {
+      expect(RATE_LIMIT_POLICIES[entry.policy]).toEqual({
+        maxEnvVar: entry.maxEnvVar,
+        windowEnvVar: entry.windowEnvVar,
+        defaultMaxAttempts: entry.defaultMaxAttempts,
+        defaultWindowSeconds: entry.defaultWindowSeconds,
       });
-      expect(
-        resolvePasswordResetInspectRateLimit({ PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS: value }),
-      ).toEqual({
-        maxAttempts: DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX,
-        windowSeconds: DEFAULT_PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS,
+      expect(resolveRateLimit({}, entry.policy), entry.policy).toEqual({
+        maxAttempts: entry.defaultMaxAttempts,
+        windowSeconds: entry.defaultWindowSeconds,
       });
     }
   });
-});
 
-describe("resolvePasswordResetAcceptRateLimit", () => {
-  it("uses documented deployment defaults", () => {
-    expect(resolvePasswordResetAcceptRateLimit({})).toEqual({
-      maxAttempts: DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX,
-      windowSeconds: DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
-    });
-    expect(DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX).toBe(10);
-    expect(DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS).toBe(900);
-  });
-
-  it("reads positive integer overrides and ignores unrelated throttles", () => {
-    expect(
-      resolvePasswordResetAcceptRateLimit({
-        PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX: "3",
-        PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS: "60",
-        PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX: "99",
-        ADMIN_MEMBER_RATE_LIMIT_MAX: "99",
-      }),
-    ).toEqual({ maxAttempts: 3, windowSeconds: 60 });
-  });
-
-  it("falls back to defaults for invalid values", () => {
-    for (const value of ["", "0", "-5", "1.5", "abc", " "]) {
-      expect(resolvePasswordResetAcceptRateLimit({ PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX: value })).toEqual({
-        maxAttempts: DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX,
-        windowSeconds: DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
+  it("reads positive integer overrides per policy without cross-talk", () => {
+    for (const entry of EXPECTED_POLICIES) {
+      const overrideEnv: ConfigEnv = {
+        [entry.maxEnvVar]: "4",
+        [entry.windowEnvVar]: "120",
+      };
+      expect(resolveRateLimit(overrideEnv, entry.policy), entry.policy).toEqual({
+        maxAttempts: 4,
+        windowSeconds: 120,
       });
-      expect(
-        resolvePasswordResetAcceptRateLimit({ PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS: value }),
-      ).toEqual({
-        maxAttempts: DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX,
-        windowSeconds: DEFAULT_PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS,
-      });
+      for (const other of EXPECTED_POLICIES) {
+        if (other.policy === entry.policy) {
+          continue;
+        }
+        expect(resolveRateLimit(overrideEnv, other.policy), `${entry.policy} -> ${other.policy}`).toEqual({
+          maxAttempts: other.defaultMaxAttempts,
+          windowSeconds: other.defaultWindowSeconds,
+        });
+      }
     }
   });
-});
 
-describe("resolveAdminMemberRateLimit", () => {
-  it("uses documented deployment defaults", () => {
-    expect(resolveAdminMemberRateLimit({})).toEqual({
-      maxAttempts: DEFAULT_ADMIN_MEMBER_RATE_LIMIT_MAX,
-      windowSeconds: DEFAULT_ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS,
-    });
-    expect(DEFAULT_ADMIN_MEMBER_RATE_LIMIT_MAX).toBe(10);
-    expect(DEFAULT_ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS).toBe(900);
-  });
-
-  it("reads positive integer overrides and ignores unrelated throttles", () => {
-    expect(
-      resolveAdminMemberRateLimit({
-        ADMIN_MEMBER_RATE_LIMIT_MAX: "5",
-        ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS: "300",
-        ADMIN_INVITE_RATE_LIMIT_MAX: "99",
-        ADMIN_WORKSPACE_RATE_LIMIT_MAX: "99",
-      }),
-    ).toEqual({ maxAttempts: 5, windowSeconds: 300 });
-  });
-
-  it("falls back to defaults for invalid values", () => {
-    for (const value of ["", "0", "-5", "1.5", "abc", " "]) {
-      expect(resolveAdminMemberRateLimit({ ADMIN_MEMBER_RATE_LIMIT_MAX: value })).toEqual({
-        maxAttempts: DEFAULT_ADMIN_MEMBER_RATE_LIMIT_MAX,
-        windowSeconds: DEFAULT_ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS,
-      });
-      expect(resolveAdminMemberRateLimit({ ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS: value })).toEqual({
-        maxAttempts: DEFAULT_ADMIN_MEMBER_RATE_LIMIT_MAX,
-        windowSeconds: DEFAULT_ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS,
-      });
-    }
-  });
-});
-
-describe("resolveAdminWorkspaceRateLimit", () => {
-  it("uses documented deployment defaults", () => {
-    expect(resolveAdminWorkspaceRateLimit({})).toEqual({
-      maxAttempts: DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_MAX,
-      windowSeconds: DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS,
-    });
-    expect(DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_MAX).toBe(10);
-    expect(DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS).toBe(900);
-  });
-
-  it("reads positive integer overrides and ignores unrelated throttles", () => {
-    expect(
-      resolveAdminWorkspaceRateLimit({
-        ADMIN_WORKSPACE_RATE_LIMIT_MAX: "2",
-        ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS: "30",
-        ADMIN_MEMBER_RATE_LIMIT_MAX: "99",
-      }),
-    ).toEqual({ maxAttempts: 2, windowSeconds: 30 });
-  });
-
-  it("falls back to defaults for invalid values", () => {
-    for (const value of ["", "0", "-5", "1.5", "abc", " "]) {
-      expect(resolveAdminWorkspaceRateLimit({ ADMIN_WORKSPACE_RATE_LIMIT_MAX: value })).toEqual({
-        maxAttempts: DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_MAX,
-        windowSeconds: DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS,
-      });
-      expect(resolveAdminWorkspaceRateLimit({ ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS: value })).toEqual({
-        maxAttempts: DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_MAX,
-        windowSeconds: DEFAULT_ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS,
-      });
+  it("falls back to defaults for missing, zero, negative, or non-integer values", () => {
+    for (const entry of EXPECTED_POLICIES) {
+      for (const value of ["", "0", "-5", "1.5", "abc", " "]) {
+        expect(
+          resolveRateLimit({ [entry.maxEnvVar]: value }, entry.policy),
+          `${entry.policy} max=${JSON.stringify(value)}`,
+        ).toEqual({
+          maxAttempts: entry.defaultMaxAttempts,
+          windowSeconds: entry.defaultWindowSeconds,
+        });
+        expect(
+          resolveRateLimit({ [entry.windowEnvVar]: value }, entry.policy),
+          `${entry.policy} window=${JSON.stringify(value)}`,
+        ).toEqual({
+          maxAttempts: entry.defaultMaxAttempts,
+          windowSeconds: entry.defaultWindowSeconds,
+        });
+      }
     }
   });
 });
@@ -587,7 +409,9 @@ describe("attachment expiry and cleanup configuration", () => {
     expect(DEFAULT_ATTACHMENT_PENDING_TTL_SECONDS).toBe(24 * 60 * 60);
     expect(DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS).toBe(60);
     expect(resolveAttachmentPendingTtlSeconds({})).toBe(DEFAULT_ATTACHMENT_PENDING_TTL_SECONDS);
-    expect(resolveAttachmentCleanupSweepSeconds({})).toBe(DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS);
+    expect(resolveAttachmentCleanupSweepSeconds({})).toBe(
+      DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS,
+    );
   });
 
   it("reads positive integer deployment overrides without cross-talk", () => {

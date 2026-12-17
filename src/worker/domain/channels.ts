@@ -16,6 +16,7 @@ import type {
   MemberDirectoryEntry,
 } from "../../shared/api";
 import { isActiveMember } from "./auth";
+import { channelCreateRateLimitBucket, consumeRateLimit } from "./rate-limit";
 import { initializeConversationReadPosition } from "./read-state";
 
 type ChannelRow = {
@@ -182,20 +183,24 @@ export interface CreateChannelInput {
   /** Validated lowercase slug. */
   slug: string;
   visibility: ChannelVisibility;
+  maxAttempts: number;
+  windowSeconds: number;
 }
 
 export type CreateChannelResult =
   | { status: "created"; channel: ChannelSummary }
   | { status: "forbidden" }
-  | { status: "slug_taken" };
+  | { status: "slug_taken" }
+  | { status: "rate_limited"; retryAfterSeconds: number };
 
 /**
  * Atomically creates a public or private Channel (Conversation + Channel +
- * creator membership) for an active Member. Slugs are globally unique,
- * case-insensitively (the caller normalizes and the database stores
- * lowercase); `#general` and malformed slugs are refused before this call.
- * The creator is auto-joined to the new Channel and starts at the newest
- * sequence (0), like every other Channel join.
+ * creator membership) for an active Member. Throttled per Member without
+ * clearing on success to curb private-slug probing and immutable Channel spam.
+ * Slugs are globally unique, case-insensitively (the caller normalizes and the
+ * database stores lowercase); `#general` and malformed slugs are refused before
+ * this call. The creator is auto-joined to the new Channel and starts at the
+ * newest sequence (0), like every other Channel join.
  */
 export function createChannel(
   sql: SqlStorage,
@@ -204,6 +209,18 @@ export function createChannel(
 ): CreateChannelResult {
   if (!isActiveMember(sql, input.actingUserId)) {
     return { status: "forbidden" };
+  }
+  const rate = consumeRateLimit(
+    sql,
+    {
+      bucket: channelCreateRateLimitBucket(input.actingUserId),
+      maxAttempts: input.maxAttempts,
+      windowSeconds: input.windowSeconds,
+    },
+    nowMs,
+  );
+  if (!rate.allowed) {
+    return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
   }
   const existing = sql
     .exec<{ present: number }>("SELECT 1 AS present FROM channels WHERE slug = ?", input.slug)

@@ -7,9 +7,11 @@ import type { ChannelVisibility, MembershipStatus, Role } from "../../shared/api
 import { computeSessionExpiry, isSessionActive, rollSession } from "../auth/session";
 import {
   consumeRateLimit,
+  consumeRateLimits,
   passwordChangeRateLimitBucket,
   resetRateLimitBucket,
-  SIGN_IN_RATE_LIMIT_BUCKET,
+  signInEmailRateLimitBucket,
+  signInIpRateLimitBucket,
 } from "./rate-limit";
 
 export interface SessionIdentity {
@@ -228,8 +230,12 @@ export interface SignInCandidate {
 export interface BeginSignInInput {
   /** Normalized lowercase email submitted on the sign-in form. */
   email: string;
+  /** Trusted client IP key (or "direct" when proxy IP forwarding is disabled). */
+  clientIp: string;
   maxAttempts: number;
   windowSeconds: number;
+  ipMaxAttempts: number;
+  ipWindowSeconds: number;
 }
 
 export interface BeginSignInResult {
@@ -252,13 +258,20 @@ export function beginSignIn(
   input: BeginSignInInput,
   nowMs: number = Date.now(),
 ): BeginSignInResult {
-  const rate = consumeRateLimit(
+  const rate = consumeRateLimits(
     sql,
-    {
-      bucket: SIGN_IN_RATE_LIMIT_BUCKET,
-      maxAttempts: input.maxAttempts,
-      windowSeconds: input.windowSeconds,
-    },
+    [
+      {
+        bucket: signInIpRateLimitBucket(input.clientIp),
+        maxAttempts: input.ipMaxAttempts,
+        windowSeconds: input.ipWindowSeconds,
+      },
+      {
+        bucket: signInEmailRateLimitBucket(input.email),
+        maxAttempts: input.maxAttempts,
+        windowSeconds: input.windowSeconds,
+      },
+    ],
     nowMs,
   );
   if (!rate.allowed) {
@@ -367,9 +380,10 @@ export function completeSignIn(
     now,
     computeSessionExpiry(nowMs),
   );
-  // Successful sign-in resets the guessing budget so ordinary sign-ins do not
-  // consume the window for everyone on the deployment.
-  resetRateLimitBucket(sql, SIGN_IN_RATE_LIMIT_BUCKET);
+  // Successful sign-in resets only this User's email bucket so normal sign-ins
+  // do not accumulate against their own budget, while never clearing another
+  // User's email bucket or the IP-wide spraying budget.
+  resetRateLimitBucket(sql, signInEmailRateLimitBucket(identity.user.email));
 
   return { status: "created", identity, revokedSessionId };
 }
@@ -576,6 +590,10 @@ export interface CompletePasswordChangeInput {
   /** The password hash the Worker just verified; re-checked so a concurrent change wins. */
   expectedPasswordHash: string;
   newPasswordHash: string;
+  /** Newly minted session ID replacing the prior current session on rotation. */
+  newSessionId: string;
+  /** SHA-256 hash of the newly minted 256-bit session token. */
+  newSessionTokenHash: string;
 }
 
 export type CompletePasswordChangeResult =
@@ -584,9 +602,9 @@ export type CompletePasswordChangeResult =
   | { status: "unauthenticated" };
 
 /**
- * Atomically installs the new salted password hash, revokes every other session
- * for the User while retaining the current one, rolls the current session, and
- * clears the password-change throttling window after the successful change.
+ * Atomically installs the new salted password hash, revokes every prior session
+ * for the User (including the old current session), inserts a freshly minted
+ * rotated session, and clears the password-change throttling window.
  */
 export function completePasswordChange(
   sql: SqlStorage,
@@ -611,14 +629,69 @@ export function completePasswordChange(
     now,
     input.userId,
   );
-  revokeSessionsForUser(sql, input.userId, { exceptSessionId: input.sessionId, nowMs });
-  const rolled = rollSession(nowMs);
+  revokeSessionsForUser(sql, input.userId, { nowMs });
   sql.exec(
-    "UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE id = ?",
-    rolled.lastUsedAt,
-    rolled.expiresAt,
-    input.sessionId,
+    `INSERT INTO sessions (id, user_id, token_hash, created_at, last_used_at, expires_at, revoked_at)
+     VALUES (?, ?, ?, ?, ?, ?, NULL)`,
+    input.newSessionId,
+    input.userId,
+    input.newSessionTokenHash,
+    now,
+    now,
+    computeSessionExpiry(nowMs),
   );
   resetRateLimitBucket(sql, passwordChangeRateLimitBucket(input.userId));
   return { status: "changed" };
+}
+
+/**
+ * Deletes expired or revoked session rows without touching active sessions.
+ * Returns the number of pruned rows.
+ */
+export function pruneSessions(sql: SqlStorage, nowMs: number = Date.now()): number {
+  const nowIso = new Date(nowMs).toISOString();
+  const rows = sql
+    .exec<{ id: string }>(
+      "SELECT id FROM sessions WHERE revoked_at IS NOT NULL OR expires_at <= ?",
+      nowIso,
+    )
+    .toArray();
+  if (rows.length > 0) {
+    sql.exec(
+      "DELETE FROM sessions WHERE revoked_at IS NOT NULL OR expires_at <= ?",
+      nowIso,
+    );
+  }
+  return rows.length;
+}
+
+/** Whether any revoked or already-expired session row is ready for maintenance pruning. */
+export function hasPrunableSessions(sql: SqlStorage, nowMs: number = Date.now()): boolean {
+  const nowIso = new Date(nowMs).toISOString();
+  return (
+    sql
+      .exec<{ present: number }>(
+        "SELECT 1 AS present FROM sessions WHERE revoked_at IS NOT NULL OR expires_at <= ? LIMIT 1",
+        nowIso,
+      )
+      .toArray().length > 0
+  );
+}
+
+/**
+ * Earliest expiry timestamp (ms) among currently active sessions, or null when
+ * no active sessions exist. Lets the DO alarm wake at session expiry when no
+ * shorter-cadence maintenance work is pending.
+ */
+export function nextActiveSessionExpiryMs(sql: SqlStorage): number | null {
+  const row = sql
+    .exec<{ next_expires_at: string | null }>(
+      "SELECT MIN(expires_at) AS next_expires_at FROM sessions WHERE revoked_at IS NULL",
+    )
+    .toArray()[0];
+  if (row === undefined || row.next_expires_at === null) {
+    return null;
+  }
+  const ms = Date.parse(row.next_expires_at);
+  return Number.isFinite(ms) ? ms : null;
 }

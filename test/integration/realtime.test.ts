@@ -181,7 +181,7 @@ describe("realtime WebSocket authentication and Origin checks", () => {
     });
   });
 
-  it("closes every socket for revoked sessions and deactivated Members, while retaining the current password-change session", async () => {
+  it("closes every socket for revoked sessions (including rotated password-change sessions) and deactivated Members", async () => {
     await withApp(async (app) => {
       const admin = await setupAdmin(app);
       const bob = await joinViaInvite(app, admin.client, {
@@ -228,17 +228,25 @@ describe("realtime WebSocket authentication and Origin checks", () => {
       ).toBe(200);
 
       const bobToken = bob.client.jar.get("team_chat_session");
+      const carolOldToken = carol.client.jar.get("team_chat_session");
       const carolOtherToken = carolOther.jar.get("team_chat_session");
       const daveToken = dave.client.jar.get("team_chat_session");
       const erinToken = erin.client.jar.get("team_chat_session");
       const frankOldToken = frank.client.jar.get("team_chat_session");
-      for (const token of [bobToken, carolOtherToken, daveToken, erinToken, frankOldToken]) {
+      for (const token of [
+        bobToken,
+        carolOldToken,
+        carolOtherToken,
+        daveToken,
+        erinToken,
+        frankOldToken,
+      ]) {
         expect(typeof token).toBe("string");
       }
 
       const bobTabA = await connectRealtime(app, bob.client);
       const bobTabB = await connectRealtime(app, bob.client);
-      const carolCurrentSocket = await connectRealtime(app, carol.client);
+      const carolOldSocket = await connectRealtime(app, carol.client);
       const carolOtherSocket = await connectRealtime(app, carolOther);
       const daveSocket = await connectRealtime(app, dave.client);
       const erinSocket = await connectRealtime(app, erin.client);
@@ -249,16 +257,17 @@ describe("realtime WebSocket authentication and Origin checks", () => {
       const revokedSockets = [
         bobTabA,
         bobTabB,
+        carolOldSocket,
         carolOtherSocket,
         daveSocket,
         erinSocket,
         frankOldSocket,
       ];
-      const retainedSockets = [carolCurrentSocket, graceSocket];
+      const retainedSockets = [graceSocket];
 
       // 1. Logout revokes the current session on every tab.
       expect((await bob.client.post("/api/auth/logout")).status).toBe(200);
-      // 2. Password change revokes other sessions but retains the changing session.
+      // 2. Password change rotates the current session and revokes all prior sessions.
       const newCarolPassword = "carol-new-password-123";
       expect(
         (
@@ -267,6 +276,9 @@ describe("realtime WebSocket authentication and Origin checks", () => {
           })
         ).status,
       ).toBe(200);
+      const carolNewToken = carol.client.jar.get("team_chat_session");
+      expect(carolNewToken).toBeTruthy();
+      expect(carolNewToken).not.toBe(carolOldToken);
       // 3. Password reset revokes every session for the Member.
       const reset = await createPasswordReset(admin.client, daveId);
       const newDavePassword = "dave-new-password-123";
@@ -298,6 +310,7 @@ describe("realtime WebSocket authentication and Origin checks", () => {
       }> = [
         { socket: bobTabA, reason: "session_revoked" },
         { socket: bobTabB, reason: "session_revoked" },
+        { socket: carolOldSocket, reason: "session_revoked" },
         { socket: carolOtherSocket, reason: "session_revoked" },
         { socket: daveSocket, reason: "session_revoked" },
         { socket: erinSocket, reason: "membership_deactivated" },
@@ -308,7 +321,6 @@ describe("realtime WebSocket authentication and Origin checks", () => {
         expect(notice).toEqual({ type: "session.revoked", payload: { reason } });
         expect(JSON.stringify(notice)).not.toContain("@example.test");
       }
-      expect(realtimeEventsOfType(carolCurrentSocket, "session.revoked")).toEqual([]);
       expect(realtimeEventsOfType(graceSocket, "session.revoked")).toEqual([]);
 
       // Retained sessions keep receiving events; revoked sockets receive nothing further.
@@ -330,8 +342,16 @@ describe("realtime WebSocket authentication and Origin checks", () => {
         ).toEqual([]);
       }
 
-      // Revoked cookies can never upgrade again; retained and rotated-in sessions can.
-      for (const token of [bobToken, carolOtherToken, daveToken, erinToken, frankOldToken]) {
+      // Revoked cookies (including Carol's pre-rotation cookie) can never upgrade again;
+      // retained and rotated-in sessions can.
+      for (const token of [
+        bobToken,
+        carolOldToken,
+        carolOtherToken,
+        daveToken,
+        erinToken,
+        frankOldToken,
+      ]) {
         const reconnect = await rejection(
           connectWebSocket(app.baseUrl, "/ws", {
             headers: { cookie: `team_chat_session=${token}` },
@@ -342,8 +362,9 @@ describe("realtime WebSocket authentication and Origin checks", () => {
       expect((await carol.client.get("/api/auth/me")).status).toBe(200);
       expect((await grace.client.get("/api/auth/me")).status).toBe(200);
       expect((await frank.client.get("/api/auth/me")).status).toBe(200);
+      const carolNewSocket = await connectRealtime(app, carol.client);
       const frankNewSocket = await connectRealtime(app, frank.client);
-      await closeAll([frankNewSocket]);
+      await closeAll([carolNewSocket, frankNewSocket]);
 
       // Deactivated Members cannot sign in; changed/reset passwords do not revive old sessions.
       expect(
@@ -407,6 +428,7 @@ describe("realtime WebSocket authentication and Origin checks", () => {
       // The server closes every revoked socket with the matching application code and reason.
       const closed = await Promise.all(revokedSockets.map((socket) => socket.closed));
       expect(closed.map((entry) => [entry.code, entry.reason])).toEqual([
+        [4001, "session_revoked"],
         [4001, "session_revoked"],
         [4001, "session_revoked"],
         [4001, "session_revoked"],
