@@ -3,6 +3,8 @@
 //   - Vite proxies /api to workerd, whose health check reaches the Workspace DO,
 //     SQLite store, and local R2 FILES binding
 //   - Vite serves the SPA shell with its HMR client
+//   - Vite serves its own source modules (for example the SPA's `/api.ts`
+//     module) instead of the `/api` proxy forwarding them to workerd
 //   - Worker-first API routing works through the proxy
 //   - /ws traffic is proxied to workerd: plain HTTP requires an upgrade,
 //     unauthenticated upgrades are rejected with 401, and foreign Origins with 403
@@ -65,6 +67,27 @@ async function checkSpa() {
   assert(html.includes('<div id="root">'), "SPA shell is missing #root");
   assert(html.includes("/@vite/client"), "SPA shell is missing the Vite HMR client");
   return "SPA shell served by Vite with HMR client";
+}
+
+async function checkViteModules() {
+  // `/api.ts` is a Vite source module (`src/web/api.ts`) whose URL starts with
+  // `/api`; it must be served as JavaScript by Vite, never forwarded to the
+  // Worker as an API request (which would return JSON 404 and break the SPA).
+  for (const modulePath of ["/api.ts", "/App.tsx"]) {
+    const response = await fetch(`${baseUrl}${modulePath}`);
+    assert(response.status === 200, `GET ${modulePath} returned ${response.status}`);
+    const contentType = response.headers.get("content-type") ?? "";
+    assert(
+      contentType.includes("javascript"),
+      `GET ${modulePath} was not served as JavaScript (content-type ${contentType})`,
+    );
+    const body = await response.text();
+    assert(
+      !body.includes('"error"') || body.includes("export "),
+      `GET ${modulePath} looked like an API error body instead of a Vite module`,
+    );
+  }
+  return "Vite source modules (/api.ts, /App.tsx) served as JavaScript rather than proxied to workerd";
 }
 
 async function checkWorkerFirstApi() {
@@ -178,6 +201,7 @@ async function checkWebSocketProxy() {
 const checks = [
   ["API proxy and health", checkHealth],
   ["SPA shell", checkSpa],
+  ["Vite module serving", checkViteModules],
   ["Worker-first API routing", checkWorkerFirstApi],
   ["WebSocket proxy", checkWebSocketProxy],
 ];

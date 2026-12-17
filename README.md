@@ -200,9 +200,11 @@ Things to know:
   the setup log line appears on stdout.
 
 `scripts/check-dev-stack.mjs` verifies the running stack end-to-end through the Vite port: health
-(reaching the Workspace DO), the Vite SPA shell with its HMR client, Worker-first JSON routing for
-unknown `/api` paths, and that `/ws` traffic is proxied to workerd (plain GET asks for an upgrade,
-an unauthenticated upgrade returns `401`, and a foreign `Origin` returns `403`, all as JSON).
+(reaching the Workspace DO and R2 binding), the Vite SPA shell with its HMR client, Vite serving its
+own source modules such as `src/web/api.ts` at `/api.ts` (the `/api` proxy is anchored to `/api` and
+`/api/*`, so module URLs are not mistaken for API calls), Worker-first JSON routing for unknown
+`/api` paths, and that `/ws` traffic is proxied to workerd (plain GET asks for an upgrade, an
+unauthenticated upgrade returns `401`, and a foreign `Origin` returns `403`, all as JSON).
 
 ## First-run setup
 
