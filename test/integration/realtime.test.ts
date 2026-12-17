@@ -34,14 +34,14 @@ import {
   type RunningApp,
 } from "../harness";
 import type {
-  AdminMemberListBody,
+  AdminMemberListResponse,
   ApiErrorBody,
-  ConversationListBody,
-  ConversationSummaryBody,
-  InviteListBody,
-  MessageBody,
-  SessionBody,
-} from "./api-types";
+  AuthSessionResponse,
+  ConversationListResponse,
+  ConversationSummary,
+  InviteListResponse,
+  Message,
+} from "../../src/shared/api";
 
 const ADMIN_INPUT = {
   workspaceName: "Realtime Workspace",
@@ -62,13 +62,13 @@ async function withApp<T>(fn: (app: RunningApp) => Promise<T>): Promise<T> {
 
 interface AdminSession {
   client: HttpClient;
-  session: SessionBody;
+  session: AuthSessionResponse;
 }
 
 async function setupAdmin(app: RunningApp): Promise<AdminSession> {
   const setup = await completeFirstRunSetup(app, ADMIN_INPUT);
   expect(setup.response.status).toBe(201);
-  return { client: setup.client, session: setup.response.json<SessionBody>() };
+  return { client: setup.client, session: setup.response.json<AuthSessionResponse>() };
 }
 
 async function rejection(promise: Promise<unknown>): Promise<WebSocketUpgradeError> {
@@ -87,10 +87,10 @@ async function closeAll(sockets: readonly AppWebSocket[]): Promise<void> {
 async function readConversationEntry(
   client: HttpClient,
   conversationId: string,
-): Promise<ConversationSummaryBody> {
+): Promise<ConversationSummary> {
   const response = await client.get("/api/conversations");
   expect(response.status).toBe(200);
-  const entry = response.json<ConversationListBody>().conversations.find(
+  const entry = response.json<ConversationListResponse>().conversations.find(
     (candidate) => candidate.id === conversationId,
   );
   if (entry === undefined) {
@@ -214,8 +214,8 @@ describe("realtime WebSocket authentication and Origin checks", () => {
         handle: "grace-revoke",
         displayName: "Grace Revoke",
       });
-      const daveId = dave.response.json<SessionBody>().user.id;
-      const erinId = erin.response.json<SessionBody>().user.id;
+      const daveId = dave.response.json<AuthSessionResponse>().user.id;
+      const erinId = erin.response.json<AuthSessionResponse>().user.id;
 
       // Carol has a second device signed in with a different session.
       const carolOther = app.client();
@@ -494,8 +494,8 @@ describe("realtime WebSocket authentication and Origin checks", () => {
       expectErrorBody(reconnect, 401, "unauthenticated");
       const me = await bob.client.get("/api/auth/me");
       expect(me.status).toBe(200);
-      expect(me.json<SessionBody>().user.email).toBe("rotated-invitee@example.test");
-      expect(me.json<SessionBody>().membership.role).toBe("member");
+      expect(me.json<AuthSessionResponse>().user.email).toBe("rotated-invitee@example.test");
+      expect(me.json<AuthSessionResponse>().membership.role).toBe("member");
       const inviteeSocket = await connectRealtime(app, bob.client);
       const fence = await sendMessage(admin.client, admin.session.generalChannel.id, {
         body: "Fence after invite acceptance rotation",
@@ -511,7 +511,7 @@ describe("realtime WebSocket authentication and Origin checks", () => {
       const inviteList = await admin.client.get("/api/admin/invites");
       expect(inviteList.status).toBe(200);
       const consumedInvite = inviteList
-        .json<InviteListBody>()
+        .json<InviteListResponse>()
         .invites.find((candidate) => candidate.email === "rotated-invitee@example.test");
       expect(consumedInvite?.status).toBe("used");
       expect(consumedInvite?.usedBy?.handle).toBe("rotated-invitee");
@@ -519,7 +519,7 @@ describe("realtime WebSocket authentication and Origin checks", () => {
       expect(members.status).toBe(200);
       expect(
         members
-          .json<AdminMemberListBody>()
+          .json<AdminMemberListResponse>()
           .members.some(
             (member) =>
               member.email === "rotated-invitee@example.test" &&
@@ -594,7 +594,7 @@ describe("realtime delivery semantics", () => {
         const history = await bob.client.get(`/api/conversations/${room.channel.id}/messages`);
         expect(history.status).toBe(200);
         expect(
-          history.json<{ messages: MessageBody[] }>().messages.map((message) => message.id),
+          history.json<{ messages: Message[] }>().messages.map((message) => message.id),
         ).toEqual([fresh.message.id, old.message.id]);
       } finally {
         await secondSocket.close();
@@ -662,7 +662,7 @@ describe("message.created fanout", () => {
         handle: "dave-channel",
         displayName: "Dave Channel",
       });
-      const daveId = dave.response.json<SessionBody>().user.id;
+      const daveId = dave.response.json<AuthSessionResponse>().user.id;
       const promote = await admin.client.patch(`/api/admin/members/${daveId}`, {
         json: { role: "admin" },
       });
@@ -760,8 +760,8 @@ describe("message.created fanout", () => {
         handle: "carol-dm-rt",
         displayName: "Carol DM",
       });
-      const bobId = bob.response.json<SessionBody>().user.id;
-      const carolId = carol.response.json<SessionBody>().user.id;
+      const bobId = bob.response.json<AuthSessionResponse>().user.id;
+      const carolId = carol.response.json<AuthSessionResponse>().user.id;
       expect(
         (
           await admin.client.patch(`/api/admin/members/${carolId}`, {
@@ -840,7 +840,7 @@ describe("message.created fanout", () => {
         handle: "bob-removed",
         displayName: "Bob Removed",
       });
-      const bobId = bob.response.json<SessionBody>().user.id;
+      const bobId = bob.response.json<AuthSessionResponse>().user.id;
       const room = await createChannel(admin.client, { slug: "realtime-remove", visibility: "public" });
       expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
 
@@ -925,7 +925,7 @@ describe("message.created fanout", () => {
           clientMessageId,
         });
         expect(retry.status).toBe(200);
-        expect(retry.json<{ message: MessageBody }>().message.id).toBe(sent.message.id);
+        expect(retry.json<{ message: Message }>().message.id).toBe(sent.message.id);
 
         const fence = await sendMessage(admin.client, room.channel.id, { body: "Fence after replay" });
         await waitForRealtimeEvent(
@@ -1005,7 +1005,7 @@ describe("message.created fanout", () => {
 
         const history = await admin.client.get(`/api/conversations/${room.channel.id}/messages`);
         expect(history.status).toBe(200);
-        expect(history.json<{ messages: MessageBody[] }>().messages.map((message) => message.id)).toEqual([
+        expect(history.json<{ messages: Message[] }>().messages.map((message) => message.id)).toEqual([
           real.message.id,
         ]);
       } finally {
@@ -1123,7 +1123,7 @@ describe("message.created fanout", () => {
           clientMessageId: replyKey,
         });
         expect(retry.status).toBe(200);
-        expect(retry.json<{ message: MessageBody }>().message.id).toBe(reply.message.id);
+        expect(retry.json<{ message: Message }>().message.id).toBe(reply.message.id);
 
         // A rejected Reply-to-Reply attempt emits nothing.
         const rejected = await postReply(admin.client, room.channel.id, reply.message.id, {
@@ -1140,7 +1140,7 @@ describe("message.created fanout", () => {
           reply.message.id,
         ]);
         const timeline = await admin.client.get(`/api/conversations/${room.channel.id}/messages`);
-        expect(timeline.json<{ messages: MessageBody[] }>().messages.map((entry) => entry.id)).toEqual([
+        expect(timeline.json<{ messages: Message[] }>().messages.map((entry) => entry.id)).toEqual([
           root.message.id,
         ]);
 
@@ -1194,8 +1194,8 @@ describe("message.created fanout", () => {
         handle: "carol-dm-reply-rt",
         displayName: "Carol DM Reply RT",
       });
-      const bobId = bob.response.json<SessionBody>().user.id;
-      const carolId = carol.response.json<SessionBody>().user.id;
+      const bobId = bob.response.json<AuthSessionResponse>().user.id;
+      const carolId = carol.response.json<AuthSessionResponse>().user.id;
       expect(
         (
           await admin.client.patch(`/api/admin/members/${carolId}`, {
@@ -1417,7 +1417,7 @@ describe("message.updated and message.deleted fanout", () => {
         expect(
           (
             await admin.client.delete(
-              `/api/channels/${room.channel.id}/members/${bob.response.json<SessionBody>().user.id}`,
+              `/api/channels/${room.channel.id}/members/${bob.response.json<AuthSessionResponse>().user.id}`,
             )
           ).status,
         ).toBe(200);
@@ -1629,8 +1629,8 @@ describe("message.updated and message.deleted fanout", () => {
         handle: "carol-isolation-rt",
         displayName: "Carol Isolation RT",
       });
-      const bobSession = bob.response.json<SessionBody>();
-      const carolSession = carol.response.json<SessionBody>();
+      const bobSession = bob.response.json<AuthSessionResponse>();
+      const carolSession = carol.response.json<AuthSessionResponse>();
       const adminSocket = await connectRealtime(app, admin.client);
       const bobSocket = await connectRealtime(app, bob.client);
       const carolSocket = await connectRealtime(app, carol.client);
@@ -1872,7 +1872,7 @@ describe("message.updated and message.deleted fanout", () => {
           `/api/conversations/${room.channel.id}/messages`,
         );
         expect(timeline.status).toBe(200);
-        const timelineMessages = timeline.json<{ messages: MessageBody[] }>().messages;
+        const timelineMessages = timeline.json<{ messages: Message[] }>().messages;
         expect(timelineMessages).toHaveLength(1);
         expect(timelineMessages[0]?.body).toBe("Root edited while Bob was offline");
         expect(timelineMessages[0]?.editedAt).not.toBeNull();
@@ -1926,8 +1926,8 @@ describe("conversation.updated fanout", () => {
         handle: "carol-dm-events",
         displayName: "Carol DM Events",
       });
-      const bobId = bob.response.json<SessionBody>().user.id;
-      const carolId = carol.response.json<SessionBody>().user.id;
+      const bobId = bob.response.json<AuthSessionResponse>().user.id;
+      const carolId = carol.response.json<AuthSessionResponse>().user.id;
       expect(
         (
           await admin.client.patch(`/api/admin/members/${carolId}`, {
@@ -2044,9 +2044,9 @@ describe("conversation.updated fanout", () => {
         handle: "dave-membership",
         displayName: "Dave Membership",
       });
-      const bobId = bob.response.json<SessionBody>().user.id;
-      const carolId = carol.response.json<SessionBody>().user.id;
-      const daveId = dave.response.json<SessionBody>().user.id;
+      const bobId = bob.response.json<AuthSessionResponse>().user.id;
+      const carolId = carol.response.json<AuthSessionResponse>().user.id;
+      const daveId = dave.response.json<AuthSessionResponse>().user.id;
       expect(
         (
           await admin.client.patch(`/api/admin/members/${daveId}`, {
@@ -2250,7 +2250,7 @@ describe("conversation.updated fanout", () => {
         handle: "bob-idempotent",
         displayName: "Bob Idempotent",
       });
-      const bobId = bob.response.json<SessionBody>().user.id;
+      const bobId = bob.response.json<AuthSessionResponse>().user.id;
       const room = await createChannel(admin.client, { slug: "idempotent-events", visibility: "public" });
 
       const bobSocket = await connectRealtime(app, bob.client);

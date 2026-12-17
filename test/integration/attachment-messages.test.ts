@@ -37,10 +37,10 @@ import {
 } from "./attachment-helpers";
 import type {
   ApiErrorBody,
-  ConversationListBody,
-  SendMessageBody,
-  UploadAttachmentBody,
-} from "./api-types";
+  ConversationListResponse,
+  SendMessageResponse,
+  UploadAttachmentResponse,
+} from "../../src/shared/api";
 
 async function createPublicRoom(
   admin: AdminSession,
@@ -59,7 +59,7 @@ async function uploadTiny(
   client: HttpClient,
   filename: string,
   seed = 0,
-): Promise<UploadAttachmentBody["attachment"]> {
+): Promise<UploadAttachmentResponse["attachment"]> {
   const uploaded = await uploadPendingAttachment(client, {
     filename,
     contentType: "application/octet-stream",
@@ -167,7 +167,7 @@ describe("Attachment Messages across roots, Replies, and DMs", () => {
           // Both participants read the DM with Attachment metadata.
           const bobConversations = await bob.client.get("/api/conversations");
           const bobDm = bobConversations
-            .json<ConversationListBody>()
+            .json<ConversationListResponse>()
             .conversations.find((entry) => entry.id === dmSent.conversation.id);
           expect(bobDm?.kind).toBe("dm");
           const bobTimeline = await listMessages(bob.client, dmSent.conversation.id);
@@ -414,7 +414,7 @@ describe("Attachment claim limits, atomicity, concurrency, and idempotency", () 
       expect(statuses).toEqual([201, 422]);
       const winner = firstAttempt.status === 201 ? firstAttempt : secondAttempt;
       const loser = firstAttempt.status === 201 ? secondAttempt : firstAttempt;
-      const winnerMessage = winner.json<SendMessageBody>().message;
+      const winnerMessage = winner.json<SendMessageResponse>().message;
       expect(winnerMessage.attachments).toEqual([contested]);
       expectAttachmentFields(loser, "One or more Attachments are already attached to another Message.");
       const afterRace = await listMessages(alice.client, room);
@@ -436,8 +436,8 @@ describe("Attachment claim limits, atomicity, concurrency, and idempotency", () 
         }),
       ]);
       expect([idemFirst.status, idemSecond.status].sort()).toEqual([200, 201]);
-      const idemA = idemFirst.json<SendMessageBody>().message;
-      const idemB = idemSecond.json<SendMessageBody>().message;
+      const idemA = idemFirst.json<SendMessageResponse>().message;
+      const idemB = idemSecond.json<SendMessageResponse>().message;
       expect(idemA.id).toBe(idemB.id);
       expect(idemA.attachments).toEqual([idemFile]);
       expect(idemB.attachments).toEqual([idemFile]);
@@ -465,7 +465,7 @@ describe("Attachment claim limits, atomicity, concurrency, and idempotency", () 
         attachmentIds: [replayFileA.id, replayFileB.id],
       });
       expect(replay.status).toBe(200);
-      expect(replay.json<SendMessageBody>().message).toEqual(original.message);
+      expect(replay.json<SendMessageResponse>().message).toEqual(original.message);
 
       // Same key, different Attachment set or order: conflict, nothing claimed.
       const pendingC = await uploadTiny(alice.client, "replay-c.bin", 8);
@@ -510,7 +510,7 @@ describe("Attachment claim limits, atomicity, concurrency, and idempotency", () 
       // A rejected DM Attachment claim creates no empty DM Conversation.
       const carolBefore = await carol.client.get("/api/conversations");
       const carolBeforeDms = carolBefore
-        .json<ConversationListBody>()
+        .json<ConversationListResponse>()
         .conversations.filter((entry) => entry.kind === "dm");
       expect(carolBeforeDms).toEqual([]);
       const carolForeign = await postDirectMessage(carol.client, alice.userId, {
@@ -518,7 +518,7 @@ describe("Attachment claim limits, atomicity, concurrency, and idempotency", () 
         attachmentIds: [pendingC.id],
       });
       expectAttachmentFields(carolForeign, "One or more Attachments are unavailable.");
-      const carolAfter = (await carol.client.get("/api/conversations")).json<ConversationListBody>();
+      const carolAfter = (await carol.client.get("/api/conversations")).json<ConversationListResponse>();
       expect(carolAfter.conversations.filter((entry) => entry.kind === "dm")).toEqual([]);
     });
   });

@@ -16,7 +16,7 @@ import {
   type SetupInfo,
   type StartAppOptions,
 } from "../harness";
-import type { ApiErrorBody, SessionBody, SetupStatusBody } from "./api-types";
+import type { ApiErrorBody, AuthSessionResponse, SetupStatusResponse } from "../../src/shared/api";
 import { findDataDirBytes } from "./data-dir";
 
 const VALID_SETUP = {
@@ -81,7 +81,7 @@ describe("first-run setup state", () => {
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toContain("application/json");
       expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(response.json<SetupStatusBody>()).toEqual({ setupRequired: true });
+      expect(response.json<SetupStatusResponse>()).toEqual({ setupRequired: true });
       // The status endpoint never reveals the token or its hash.
       expect(response.bodyText).not.toContain(info.setupToken);
       expect(response.bodyText).not.toContain("setupToken");
@@ -96,7 +96,7 @@ describe("first-run setup state", () => {
       const first = await startApp({ dataDir });
       try {
         firstInfo = await waitForSetupInfo(first);
-        expect((await first.client().get("/api/setup")).json<SetupStatusBody>()).toEqual({
+        expect((await first.client().get("/api/setup")).json<SetupStatusResponse>()).toEqual({
           setupRequired: true,
         });
       } finally {
@@ -113,7 +113,7 @@ describe("first-run setup state", () => {
         expect(secondInfo.setupToken).not.toBe(firstInfo.setupToken);
         expect(secondInfo.setupUrl).toBe(`${second.baseUrl}/setup`);
         expect(second.logs.stdout.text).not.toContain(firstInfo.setupToken);
-        expect((await second.client().get("/api/setup")).json<SetupStatusBody>()).toEqual({
+        expect((await second.client().get("/api/setup")).json<SetupStatusResponse>()).toEqual({
           setupRequired: true,
         });
       } finally {
@@ -165,7 +165,7 @@ describe("setup request protection", () => {
       }
 
       expect((await client.get("/api/setup")).headers.get("access-control-allow-origin")).toBeNull();
-      expect((await client.get("/api/setup")).json<SetupStatusBody>()).toEqual({ setupRequired: true });
+      expect((await client.get("/api/setup")).json<SetupStatusResponse>()).toEqual({ setupRequired: true });
       expect(app.logs.stdout.text).not.toContain("evil.example");
     });
   });
@@ -226,7 +226,7 @@ describe("setup token and input validation", () => {
       expect(nonString.status).toBe(422);
       expect(nonString.json<ApiErrorBody>().error.fields?.setupToken).toMatch(/required/i);
 
-      expect((await client.get("/api/setup")).json<SetupStatusBody>()).toEqual({ setupRequired: true });
+      expect((await client.get("/api/setup")).json<SetupStatusResponse>()).toEqual({ setupRequired: true });
     });
   });
 
@@ -271,7 +271,7 @@ describe("setup token and input validation", () => {
         expect(rotated.json<ApiErrorBody>().error.code).toBe("validation_failed");
         expect(rotated.json<ApiErrorBody>().error.fields?.password).toMatch(/at least 12/i);
 
-        expect((await client.get("/api/setup")).json<SetupStatusBody>()).toEqual({
+        expect((await client.get("/api/setup")).json<SetupStatusResponse>()).toEqual({
           setupRequired: true,
         });
       } finally {
@@ -338,7 +338,7 @@ describe("setup token and input validation", () => {
         ]);
 
         // Failed validation leaves setup open.
-        expect((await client.get("/api/setup")).json<SetupStatusBody>()).toEqual({
+        expect((await client.get("/api/setup")).json<SetupStatusResponse>()).toEqual({
           setupRequired: true,
         });
       },
@@ -382,7 +382,7 @@ describe("setup token and input validation", () => {
       expect(crossOriginMalformed.status).toBe(403);
       expect(crossOriginMalformed.json<ApiErrorBody>().error.code).toBe("origin_not_allowed");
 
-      expect((await client.get("/api/setup")).json<SetupStatusBody>()).toEqual({
+      expect((await client.get("/api/setup")).json<SetupStatusResponse>()).toEqual({
         setupRequired: true,
       });
     });
@@ -439,7 +439,7 @@ describe("setup throttling", () => {
         }
         expect(recovered.status).toBe(403);
         expect(recovered.json<ApiErrorBody>().error.code).toBe("invalid_setup_token");
-        expect((await client.get("/api/setup")).json<SetupStatusBody>()).toEqual({
+        expect((await client.get("/api/setup")).json<SetupStatusResponse>()).toEqual({
           setupRequired: true,
         });
       },
@@ -464,7 +464,7 @@ describe("setup throttling", () => {
       expect(Number.isInteger(retryAfter)).toBe(true);
       expect(retryAfter).toBeGreaterThan(0);
       expect(retryAfter).toBeLessThanOrEqual(900);
-      expect((await client.get("/api/setup")).json<SetupStatusBody>()).toEqual({
+      expect((await client.get("/api/setup")).json<SetupStatusResponse>()).toEqual({
         setupRequired: true,
       });
     });
@@ -558,7 +558,7 @@ describe("setup completion", () => {
       expect(sessionToken).toMatch(/^sess_[A-Za-z0-9_-]{43}$/);
       expect(client.jar.get("team_chat_session")).toBe(sessionToken);
 
-      const body = response.json<SessionBody>();
+      const body = response.json<AuthSessionResponse>();
       expect(Object.keys(body).sort()).toEqual([
         "capabilities",
         "generalChannel",
@@ -621,7 +621,7 @@ describe("setup completion", () => {
       }
 
       // Setup is closed and cannot be replayed, with the old token or any other.
-      expect((await client.get("/api/setup")).json<SetupStatusBody>()).toEqual({
+      expect((await client.get("/api/setup")).json<SetupStatusResponse>()).toEqual({
         setupRequired: false,
       });
       const replay = await postSetup(
@@ -643,7 +643,7 @@ describe("setup completion", () => {
       // The Admin is signed in: the session cookie authenticates /api/auth/me.
       const me = await client.get("/api/auth/me");
       expect(me.status).toBe(200);
-      expect(me.json<SessionBody>()).toEqual(body);
+      expect(me.json<AuthSessionResponse>()).toEqual(body);
     });
   });
 
@@ -679,7 +679,7 @@ describe("setup completion", () => {
       expect(loser.setCookies).toEqual([]);
       expect(loser.json<ApiErrorBody>().error.code).toBe("setup_already_completed");
 
-      const winnerBody = winner.json<SessionBody>();
+      const winnerBody = winner.json<AuthSessionResponse>();
       const winnerClient = clients[winnerIndex];
       const loserClient = clients[1 - winnerIndex];
       if (winnerClient === undefined || loserClient === undefined) {
@@ -688,7 +688,7 @@ describe("setup completion", () => {
 
       const me = await winnerClient.get("/api/auth/me");
       expect(me.status).toBe(200);
-      expect(me.json<SessionBody>()).toEqual(winnerBody);
+      expect(me.json<AuthSessionResponse>()).toEqual(winnerBody);
       expect((await loserClient.get("/api/auth/me")).status).toBe(401);
 
       // Only the winning Workspace/Admin exists: one completion log, closed setup.
@@ -705,7 +705,7 @@ describe("setup completion", () => {
         workspaceId: winnerBody.workspace.id,
       });
       expect(Number.isFinite(Date.parse(String(completionLog.ts)))).toBe(true);
-      expect((await app.client().get("/api/setup")).json<SetupStatusBody>()).toEqual({
+      expect((await app.client().get("/api/setup")).json<SetupStatusResponse>()).toEqual({
         setupRequired: false,
       });
     });
@@ -725,7 +725,7 @@ describe("setup completion", () => {
           password: uniquePassword("persist-pass"),
         });
         expect(setup.response.status).toBe(201);
-        expect(setup.response.json<SessionBody>().generalChannel).toMatchObject({
+        expect(setup.response.json<AuthSessionResponse>().generalChannel).toMatchObject({
           slug: "general",
           visibility: "public",
           isGeneral: true,
@@ -737,7 +737,7 @@ describe("setup completion", () => {
       if (setup === undefined) {
         throw new Error("Setup did not complete.");
       }
-      const setupBody = setup.response.json<SessionBody>();
+      const setupBody = setup.response.json<AuthSessionResponse>();
 
       const second = await startApp({ dataDir });
       try {
@@ -747,7 +747,7 @@ describe("setup completion", () => {
         expect(second.logs.combined.text).not.toContain(setup.info.setupToken);
 
         const client = second.client({ jar: setup.client.jar });
-        expect((await client.get("/api/setup")).json<SetupStatusBody>()).toEqual({
+        expect((await client.get("/api/setup")).json<SetupStatusResponse>()).toEqual({
           setupRequired: false,
         });
 
@@ -758,7 +758,7 @@ describe("setup completion", () => {
         // The persisted session, Workspace, Admin, and #general survive the restart.
         const me = await client.get("/api/auth/me");
         expect(me.status).toBe(200);
-        expect(me.json<SessionBody>()).toEqual(setupBody);
+        expect(me.json<AuthSessionResponse>()).toEqual(setupBody);
         expect(me.setCookies[0]).toContain("team_chat_session=");
       } finally {
         await second.stop();
@@ -783,7 +783,7 @@ describe("setup completion", () => {
       );
 
       expect(response.status).toBe(201);
-      const body = response.json<SessionBody>();
+      const body = response.json<AuthSessionResponse>();
       expect(body.workspace.name).toBe(workspaceName);
       expect(body.user.displayName).toBe(displayName);
       expect(body.user.handle).toBe(handle);

@@ -28,14 +28,14 @@ import {
 } from "../harness";
 import type {
   ApiErrorBody,
-  ConversationListBody,
-  MessageBody,
-  MessageListBody,
-  MessageMutationBody,
-  SendMessageBody,
-  SessionBody,
-  ThreadBody,
-} from "./api-types";
+  AuthSessionResponse,
+  ConversationListResponse,
+  Message,
+  MessageListResponse,
+  MessageMutationResponse,
+  SendMessageResponse,
+  ThreadResponse,
+} from "../../src/shared/api";
 
 const ADMIN_INPUT = {
   workspaceName: "Edits Workspace",
@@ -86,7 +86,7 @@ async function withApp<T>(
 
 interface AdminSession {
   client: HttpClient;
-  session: SessionBody;
+  session: AuthSessionResponse;
 }
 
 async function setupAdmin(
@@ -95,7 +95,7 @@ async function setupAdmin(
 ): Promise<AdminSession> {
   const setup = await completeFirstRunSetup(app, { ...ADMIN_INPUT, ...input });
   expect(setup.response.status).toBe(201);
-  return { client: setup.client, session: setup.response.json<SessionBody>() };
+  return { client: setup.client, session: setup.response.json<AuthSessionResponse>() };
 }
 
 function messagePath(conversationId: string): string {
@@ -105,11 +105,11 @@ function messagePath(conversationId: string): string {
 async function listMessages(
   client: HttpClient,
   conversationId: string,
-): Promise<{ status: number; body: MessageListBody; bodyText: string }> {
+): Promise<{ status: number; body: MessageListResponse; bodyText: string }> {
   const response = await client.get(messagePath(conversationId));
   return {
     status: response.status,
-    body: response.json<MessageListBody>(),
+    body: response.json<MessageListResponse>(),
     bodyText: response.bodyText,
   };
 }
@@ -124,7 +124,7 @@ function expectStructuredError(response: HttpResponse, status: number, code: str
   expect(error.message.length).toBeGreaterThan(0);
 }
 
-function expectCanonicalMessageShape(message: MessageBody): void {
+function expectCanonicalMessageShape(message: Message): void {
   expect(Object.keys(message).sort()).toEqual(MESSAGE_KEYS);
   expect(message.id).toMatch(/^msg_[A-Za-z0-9_-]{16}$/);
   expect(Number.isInteger(message.sequence)).toBe(true);
@@ -132,7 +132,7 @@ function expectCanonicalMessageShape(message: MessageBody): void {
   expect(Number.isNaN(Date.parse(message.createdAt))).toBe(false);
 }
 
-function expectMutationEnvelope(body: MessageMutationBody): MessageMutationBody {
+function expectMutationEnvelope(body: MessageMutationResponse): MessageMutationResponse {
   expect(Object.keys(body).sort()).toEqual(["message", "rootThread"]);
   return body;
 }
@@ -141,7 +141,7 @@ async function inviteMember(
   app: RunningApp,
   admin: HttpClient,
   label: string,
-): Promise<{ client: HttpClient; user: SessionBody["user"]; email: string }> {
+): Promise<{ client: HttpClient; user: AuthSessionResponse["user"]; email: string }> {
   const joined = await joinViaInvite(app, admin, {
     email: `${label}@example.test`,
     handle: label,
@@ -149,7 +149,7 @@ async function inviteMember(
   });
   return {
     client: joined.client,
-    user: joined.response.json<SessionBody>().user,
+    user: joined.response.json<AuthSessionResponse>().user,
     email: joined.email,
   };
 }
@@ -190,7 +190,7 @@ describe("editing Messages", () => {
       expect(editedRoot.response.status).toBe(200);
       expect(editedRoot.response.headers.get("cache-control")).toBe("no-store");
       const editedRootBody = expectMutationEnvelope(
-        editedRoot.response.json<MessageMutationBody>(),
+        editedRoot.response.json<MessageMutationResponse>(),
       );
       expect(editedRootBody.rootThread).toBeNull();
       expect(editedRoot.rootThread).toBeNull();
@@ -483,7 +483,7 @@ describe("deleting Messages and Tombstones", () => {
       const deleted = await deleteMessage(alice.client, root.message.id);
       expect(deleted.response.status).toBe(200);
       const deletedBody = expectMutationEnvelope(
-        deleted.response.json<MessageMutationBody>(),
+        deleted.response.json<MessageMutationResponse>(),
       );
       expect(deletedBody.rootThread).toBeNull();
       expectCanonicalMessageShape(deleted.message);
@@ -969,7 +969,7 @@ describe("edit/delete persistence and logging", () => {
       const readSidebar = async (client: HttpClient) => {
         const response = await client.get("/api/conversations");
         expect(response.status).toBe(200);
-        return response.json<ConversationListBody>().conversations;
+        return response.json<ConversationListResponse>().conversations;
       };
       const channelEntryBefore = (await readSidebar(alice.client)).find(
         (entry) => entry.id === room.channel.id,
@@ -1090,7 +1090,7 @@ describe("edit/delete persistence and logging", () => {
       let channelId = "";
       let editedId = "";
       let deletedId = "";
-      let before: MessageBody[] = [];
+      let before: Message[] = [];
       const first = await startApp({ dataDir });
       try {
         const admin = await setupAdmin(first);

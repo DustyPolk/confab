@@ -1,30 +1,23 @@
+import type { Message, ThreadReadState, ThreadSummary } from "../../src/shared/api";
+import { assertMessageSummary, assertThreadReadState, assertThreadSummary } from "./contracts";
 import type { HttpClient, HttpResponse } from "./http";
-import {
-  assertMessageSummary,
-  uniqueClientMessageId,
-  type MessageSummary,
-  type ThreadSummaryShape,
-} from "./messages";
-import {
-  assertThreadReadState,
-  type ThreadReadStateShape,
-} from "./read-state";
+import { uniqueClientMessageId } from "./messages";
 
 export interface ThreadResult {
   response: HttpResponse;
-  root: MessageSummary;
-  replies: MessageSummary[];
+  root: Message;
+  replies: Message[];
   nextCursor: string | null;
   replyCount: number;
   latestSequence: number;
   /** Viewer-specific Thread participation and unread reply state for the requester. */
-  threadState: ThreadReadStateShape;
+  threadState: ThreadReadState;
 }
 
 export interface ReplySendResult {
   response: HttpResponse;
-  message: MessageSummary;
-  thread: ThreadSummaryShape;
+  message: Message;
+  thread: ThreadSummary;
 }
 
 /** Builds the API path for one Thread: its root plus paginated Replies. */
@@ -55,39 +48,12 @@ export function threadQuery(options: ThreadQueryOptions = {}): string {
   return query.length > 0 ? `?${query}` : "";
 }
 
-function assertThreadSummary(
-  response: HttpResponse,
-  thread: Partial<ThreadSummaryShape> | undefined,
-): ThreadSummaryShape {
-  if (
-    thread === undefined ||
-    typeof thread.replyCount !== "number" ||
-    typeof thread.version !== "number" ||
-    !Number.isInteger(thread.version) ||
-    thread.version < 0 ||
-    (thread.lastReplyAt !== null && typeof thread.lastReplyAt !== "string") ||
-    (thread.lastReplyAuthor !== null &&
-      (thread.lastReplyAuthor === undefined ||
-        typeof thread.lastReplyAuthor.id !== "string" ||
-        typeof thread.lastReplyAuthor.handle !== "string" ||
-        typeof thread.lastReplyAuthor.displayName !== "string" ||
-        typeof thread.lastReplyAuthor.avatar?.initials !== "string" ||
-        typeof thread.lastReplyAuthor.avatar?.color !== "string"))
-  ) {
-    throw new Error(`Response is missing Thread metadata: ${response.bodyText}`);
-  }
-  return thread as ThreadSummaryShape;
-}
-
 /** Parses and validates a `{ message, thread }` Reply-send response body. */
 export function parseReplyResponse(response: HttpResponse): {
-  message: MessageSummary;
-  thread: ThreadSummaryShape;
+  message: Message;
+  thread: ThreadSummary;
 } {
-  const body = response.json<{
-    message?: Partial<MessageSummary>;
-    thread?: Partial<ThreadSummaryShape>;
-  }>();
+  const body = response.json<{ message?: unknown; thread?: unknown }>();
   return {
     message: assertMessageSummary(response, body.message),
     thread: assertThreadSummary(response, body.thread),
@@ -105,21 +71,24 @@ export async function fetchThread(
   rootMessageId: string,
   options: ThreadQueryOptions & { signal?: AbortSignal } = {},
 ): Promise<ThreadResult> {
-  const response = await client.get(`${threadPath(conversationId, rootMessageId)}${threadQuery(options)}`, {
-    signal: options.signal,
-  });
+  const response = await client.get(
+    `${threadPath(conversationId, rootMessageId)}${threadQuery(options)}`,
+    {
+      signal: options.signal,
+    },
+  );
   if (response.status !== 200) {
     throw new Error(
       `Thread fetch for ${rootMessageId} failed with HTTP ${response.status}: ${response.bodyText}`,
     );
   }
   const body = response.json<{
-    root?: Partial<MessageSummary>;
-    replies?: Array<Partial<MessageSummary>>;
-    nextCursor?: string | null;
-    replyCount?: number;
-    latestSequence?: number;
-    threadState?: Partial<ThreadReadStateShape>;
+    root?: unknown;
+    replies?: unknown;
+    nextCursor?: unknown;
+    replyCount?: unknown;
+    latestSequence?: unknown;
+    threadState?: unknown;
   }>();
   if (
     !Array.isArray(body.replies) ||

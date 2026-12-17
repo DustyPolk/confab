@@ -28,18 +28,17 @@ import {
   type AppWebSocket,
   type HttpClient,
   type HttpResponse,
-  type MessageAuthorSummary,
-  type MessageSummary,
-  type ReactionSummaryShape,
   type RunningApp,
 } from "../harness";
 import type {
   ApiErrorBody,
-  MessageBody,
-  MessageListBody,
-  ReactionMutationBody,
-  SessionBody,
-} from "./api-types";
+  AuthSessionResponse,
+  Message,
+  MessageAuthor,
+  MessageListResponse,
+  ReactionMutationResponse,
+  ReactionSummary,
+} from "../../src/shared/api";
 
 const ADMIN_INPUT = {
   workspaceName: "Reactions Workspace",
@@ -98,20 +97,20 @@ async function withApp<T>(fn: (app: RunningApp) => Promise<T>): Promise<T> {
 
 interface AdminSession {
   client: HttpClient;
-  session: SessionBody;
+  session: AuthSessionResponse;
 }
 
 async function setupAdmin(app: RunningApp): Promise<AdminSession> {
   const setup = await completeFirstRunSetup(app, ADMIN_INPUT);
   expect(setup.response.status).toBe(201);
-  return { client: setup.client, session: setup.response.json<SessionBody>() };
+  return { client: setup.client, session: setup.response.json<AuthSessionResponse>() };
 }
 
 interface MemberFixture {
   client: HttpClient;
-  user: SessionBody["user"];
+  user: AuthSessionResponse["user"];
   /** Email-free author reference, matching how reactors are exposed on Messages. */
-  author: MessageAuthorSummary;
+  author: MessageAuthor;
   email: string;
 }
 
@@ -125,7 +124,7 @@ async function inviteMember(
     handle: label,
     displayName: `Member ${label}`,
   });
-  const user = joined.response.json<SessionBody>().user;
+  const user = joined.response.json<AuthSessionResponse>().user;
   return {
     client: joined.client,
     user,
@@ -146,11 +145,11 @@ function messagePath(conversationId: string): string {
 async function listMessages(
   client: HttpClient,
   conversationId: string,
-): Promise<{ status: number; body: MessageListBody; bodyText: string }> {
+): Promise<{ status: number; body: MessageListResponse; bodyText: string }> {
   const response = await client.get(messagePath(conversationId));
   return {
     status: response.status,
-    body: response.json<MessageListBody>(),
+    body: response.json<MessageListResponse>(),
     bodyText: response.bodyText,
   };
 }
@@ -165,7 +164,7 @@ function expectStructuredError(response: HttpResponse, status: number, code: str
   expect(error.message.length).toBeGreaterThan(0);
 }
 
-function expectCanonicalMessageShape(message: MessageBody | MessageSummary): void {
+function expectCanonicalMessageShape(message: Message): void {
   expect(Object.keys(message).sort()).toEqual(MESSAGE_KEYS);
   expect(message.id).toMatch(/^msg_[A-Za-z0-9_-]{16}$/);
   expect(Number.isInteger(message.sequence)).toBe(true);
@@ -179,7 +178,7 @@ function expectCanonicalMessageShape(message: MessageBody | MessageSummary): voi
   }
 }
 
-function expectReactionSummaryShape(summary: ReactionSummaryShape): void {
+function expectReactionSummaryShape(summary: ReactionSummary): void {
   expect(Object.keys(summary).sort()).toEqual(REACTION_SUMMARY_KEYS);
   expect(typeof summary.emoji).toBe("string");
   expect(Number.isInteger(summary.count)).toBe(true);
@@ -199,16 +198,16 @@ function expectReactionSummaryShape(summary: ReactionSummaryShape): void {
 
 /** Finds one emoji group on a Message summary, failing with a useful message. */
 function reactionOf(
-  message: { reactions: ReactionSummaryShape[] },
+  message: { reactions: ReactionSummary[] },
   emoji: string,
-): ReactionSummaryShape | undefined {
+): ReactionSummary | undefined {
   return message.reactions.find((summary) => summary.emoji === emoji);
 }
 
 function expectReaction(
-  message: { reactions: ReactionSummaryShape[] },
+  message: { reactions: ReactionSummary[] },
   emoji: string,
-): ReactionSummaryShape {
+): ReactionSummary {
   const summary = reactionOf(message, emoji);
   if (summary === undefined) {
     throw new Error(
@@ -222,7 +221,7 @@ function expectReaction(
 }
 
 /** Asserts the exact set of reactors (order can depend on reaction timestamps). */
-function expectReactors(summary: ReactionSummaryShape, expected: readonly string[]): void {
+function expectReactors(summary: ReactionSummary, expected: readonly string[]): void {
   expect([...summary.reactors.map((reactor) => reactor.id)].sort()).toEqual([...expected].sort());
   expect(summary.count).toBe(expected.length);
 }
@@ -275,7 +274,7 @@ async function timelineMessage(
   client: HttpClient,
   conversationId: string,
   messageId: string,
-): Promise<MessageBody> {
+): Promise<Message> {
   const timeline = await listMessages(client, conversationId);
   const message = timeline.body.messages.find((entry) => entry.id === messageId);
   if (message === undefined) {
@@ -290,7 +289,7 @@ interface ReactionFixture {
   alice: MemberFixture;
   bob: MemberFixture;
   room: { id: string; slug: string };
-  root: MessageSummary;
+  root: Message;
 }
 
 async function setupReactionRoom(app: RunningApp): Promise<ReactionFixture> {
@@ -323,7 +322,7 @@ describe("adding and removing Reactions", () => {
       const bobFirst = await addReaction(bob.client, root.id, EMOJI_CASES.grin);
       expect(bobFirst.response.status).toBe(200);
       expect(bobFirst.response.headers.get("cache-control")).toBe("no-store");
-      const mutationBody = bobFirst.response.json<ReactionMutationBody>();
+      const mutationBody = bobFirst.response.json<ReactionMutationResponse>();
       expect(Object.keys(mutationBody)).toEqual(["message"]);
       expectCanonicalMessageShape(bobFirst.message);
       // Bob is not a participant in the root's Thread, so his viewer-specific

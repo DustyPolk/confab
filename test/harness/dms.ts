@@ -1,50 +1,12 @@
+import type { ConversationSummary, Message } from "../../src/shared/api";
+import { assertDmConversationSummary, assertMessageSummary } from "./contracts";
 import type { HttpClient, HttpResponse } from "./http";
-import {
-  assertMessageSummary,
-  uniqueClientMessageId,
-  type MessageSummary,
-} from "./messages";
-
-/** Email-free display data for the other participant in a 1:1 DM. */
-export interface DmCounterpartSummary {
-  id: string;
-  handle: string;
-  displayName: string;
-  avatar: { initials: string; color: string; imageUrl: string | null };
-}
-
-export interface DmConversationSummary {
-  id: string;
-  kind: "dm";
-  channel: null;
-  dm: { counterpart: DmCounterpartSummary };
-  lastActivityAt: string | null;
-  unreadCount: number;
-  unreadMentionCount: number;
-}
+import { uniqueClientMessageId } from "./messages";
 
 export interface DmConversationSummaryResult {
   response: HttpResponse;
-  conversation: DmConversationSummary;
-  message: MessageSummary;
-}
-
-export interface ChannelSummaryShape {
-  id: string;
-  slug: string;
-  visibility: "public" | "private";
-  isGeneral: boolean;
-  joined: boolean;
-}
-
-export interface ConversationSummaryEntry {
-  id: string;
-  kind: "channel" | "dm";
-  channel: ChannelSummaryShape | null;
-  dm: { counterpart: DmCounterpartSummary } | null;
-  lastActivityAt: string | null;
-  unreadCount: number;
-  unreadMentionCount: number;
+  conversation: ConversationSummary;
+  message: Message;
 }
 
 /** Builds the API path for sending to a 1:1 DM with one recipient. */
@@ -81,39 +43,6 @@ export function postDirectMessage(
   });
 }
 
-function assertDmConversationSummary(
-  response: HttpResponse,
-  conversation: Partial<DmConversationSummary> | undefined,
-): DmConversationSummary {
-  if (
-    conversation === undefined ||
-    typeof conversation.id !== "string" ||
-    conversation.kind !== "dm" ||
-    conversation.channel !== null ||
-    conversation.dm === undefined ||
-    conversation.dm === null ||
-    typeof conversation.dm !== "object" ||
-    typeof conversation.dm.counterpart?.id !== "string" ||
-    typeof conversation.dm.counterpart?.handle !== "string" ||
-    typeof conversation.dm.counterpart?.displayName !== "string" ||
-    typeof conversation.dm.counterpart?.avatar?.initials !== "string" ||
-    typeof conversation.dm.counterpart?.avatar?.color !== "string" ||
-    (conversation.lastActivityAt !== null && typeof conversation.lastActivityAt !== "string") ||
-    typeof conversation.unreadCount !== "number" ||
-    typeof conversation.unreadMentionCount !== "number"
-  ) {
-    throw new Error(`DM send response is missing a DM Conversation summary: ${response.bodyText}`);
-  }
-  return conversation as DmConversationSummary;
-}
-
-function assertCanonicalMessage(
-  response: HttpResponse,
-  message: Partial<MessageSummary> | undefined,
-): MessageSummary {
-  return assertMessageSummary(response, message);
-}
-
 /**
  * Sends one DM Message as a fixture and returns the canonical Conversation
  * summary and Message. Fails loudly unless the server answers 201; retries,
@@ -130,13 +59,10 @@ export async function sendDirectMessage(
       `DM send to ${recipientUserId} failed with HTTP ${response.status}: ${response.bodyText}`,
     );
   }
-  const body = response.json<{
-    conversation?: Partial<DmConversationSummary>;
-    message?: Partial<MessageSummary>;
-  }>();
+  const body = response.json<{ conversation?: unknown; message?: unknown }>();
   return {
     response,
     conversation: assertDmConversationSummary(response, body.conversation),
-    message: assertCanonicalMessage(response, body.message),
+    message: assertMessageSummary(response, body.message),
   };
 }

@@ -22,12 +22,12 @@ import {
 } from "../harness";
 import type {
   ApiErrorBody,
-  ConversationSummaryBody,
-  MessageBody,
-  MessageListBody,
-  SendDirectMessageBody,
-  SessionBody,
-} from "./api-types";
+  AuthSessionResponse,
+  ConversationSummary,
+  Message,
+  MessageListResponse,
+  SendDirectMessageResponse,
+} from "../../src/shared/api";
 
 const ADMIN_INPUT = {
   workspaceName: "DM Workspace",
@@ -92,7 +92,7 @@ async function withApp<T>(
 
 interface AdminSession {
   client: HttpClient;
-  session: SessionBody;
+  session: AuthSessionResponse;
 }
 
 async function setupAdmin(
@@ -101,7 +101,7 @@ async function setupAdmin(
 ): Promise<AdminSession> {
   const setup = await completeFirstRunSetup(app, { ...ADMIN_INPUT, ...input });
   expect(setup.response.status).toBe(201);
-  return { client: setup.client, session: setup.response.json<SessionBody>() };
+  return { client: setup.client, session: setup.response.json<AuthSessionResponse>() };
 }
 
 function messagePath(conversationId: string): string {
@@ -112,11 +112,11 @@ async function listMessages(
   client: HttpClient,
   conversationId: string,
   query = "",
-): Promise<{ status: number; body: MessageListBody; bodyText: string }> {
+): Promise<{ status: number; body: MessageListResponse; bodyText: string }> {
   const response = await client.get(`${messagePath(conversationId)}${query}`);
   return {
     status: response.status,
-    body: response.json<MessageListBody>(),
+    body: response.json<MessageListResponse>(),
     bodyText: response.bodyText,
   };
 }
@@ -129,7 +129,7 @@ function expectEmailFree(bodyText: string, emails: readonly string[]): void {
 }
 
 /** Email-free public display data for a Member, as expected in DTOs. */
-function publicMember(user: SessionBody["user"]): {
+function publicMember(user: AuthSessionResponse["user"]): {
   id: string;
   handle: string;
   displayName: string;
@@ -143,7 +143,7 @@ function publicMember(user: SessionBody["user"]): {
   };
 }
 
-function assertCanonicalMessageShape(message: MessageBody): void {
+function assertCanonicalMessageShape(message: Message): void {
   expect(Object.keys(message).sort()).toEqual(MESSAGE_KEYS);
   expect(message.id).toMatch(/^msg_[A-Za-z0-9_-]{16}$/);
   expect(Number.isInteger(message.sequence)).toBe(true);
@@ -158,13 +158,13 @@ function assertCanonicalMessageShape(message: MessageBody): void {
   expect(message.deletedAt).toBeNull();
 }
 
-function expectMessageAuthor(message: MessageBody, user: SessionBody["user"]): void {
+function expectMessageAuthor(message: Message, user: AuthSessionResponse["user"]): void {
   expect(Object.keys(message.author).sort()).toEqual(AUTHOR_KEYS);
   expect(Object.keys(message.author.avatar).sort()).toEqual(AVATAR_KEYS);
   expect(message.author).toEqual(publicMember(user));
 }
 
-function assertDmSummaryShape(summary: ConversationSummaryBody): void {
+function assertDmSummaryShape(summary: ConversationSummary): void {
   expect(Object.keys(summary).sort()).toEqual(CONVERSATION_SUMMARY_KEYS);
   expect(summary.kind).toBe("dm");
   expect(summary.channel).toBeNull();
@@ -175,9 +175,9 @@ function assertDmSummaryShape(summary: ConversationSummaryBody): void {
 }
 
 function findDm(
-  conversations: readonly ConversationSummaryBody[],
+  conversations: readonly ConversationSummary[],
   counterpartId: string,
-): ConversationSummaryBody | undefined {
+): ConversationSummary | undefined {
   return conversations.find(
     (conversation) =>
       conversation.kind === "dm" && conversation.dm?.counterpart.id === counterpartId,
@@ -185,18 +185,18 @@ function findDm(
 }
 
 async function listConversations(client: HttpClient): Promise<{
-  conversations: ConversationSummaryBody[];
+  conversations: ConversationSummary[];
   bodyText: string;
 }> {
   const response = await client.get("/api/conversations");
   expect(response.status).toBe(200);
   return {
-    conversations: response.json<{ conversations: ConversationSummaryBody[] }>().conversations,
+    conversations: response.json<{ conversations: ConversationSummary[] }>().conversations,
     bodyText: response.bodyText,
   };
 }
 
-async function dmEntries(client: HttpClient): Promise<ConversationSummaryBody[]> {
+async function dmEntries(client: HttpClient): Promise<ConversationSummary[]> {
   return (await listConversations(client)).conversations.filter(
     (conversation) => conversation.kind === "dm",
   );
@@ -231,9 +231,9 @@ describe("1:1 DM creation with the first Message", () => {
         handle: "carol-dm",
         displayName: "Carol DM",
       });
-      const aliceSession = alice.response.json<SessionBody>();
-      const bobSession = bob.response.json<SessionBody>();
-      const carolSession = carol.response.json<SessionBody>();
+      const aliceSession = alice.response.json<AuthSessionResponse>();
+      const bobSession = bob.response.json<AuthSessionResponse>();
+      const carolSession = carol.response.json<AuthSessionResponse>();
 
       // Opening the picker or an empty compose pane creates nothing: no DM exists for anyone yet.
       for (const client of [alice.client, bob.client, carol.client, admin.client]) {
@@ -258,7 +258,7 @@ describe("1:1 DM creation with the first Message", () => {
       expect(sent.response.status).toBe(201);
       expect(sent.response.headers.get("content-type")).toContain("application/json");
       expect(sent.response.headers.get("cache-control")).toBe("no-store");
-      const responseBody = sent.response.json<SendDirectMessageBody>();
+      const responseBody = sent.response.json<SendDirectMessageResponse>();
       expect(Object.keys(responseBody).sort()).toEqual(["conversation", "message"]);
       expect(Object.keys(responseBody.conversation).sort()).toEqual(CONVERSATION_SUMMARY_KEYS);
 
@@ -290,7 +290,7 @@ describe("1:1 DM creation with the first Message", () => {
         createdAt: message.createdAt,
         editedAt: null,
         deletedAt: null,
-      } satisfies MessageBody);
+      } satisfies Message);
       expectMessageAuthor(message, aliceSession.user);
       expectEmailFree(sent.response.bodyText, [
         ADMIN_INPUT.email,
@@ -431,8 +431,8 @@ describe("DM send validation and rejections", () => {
         handle: "bob-dm-reject",
         displayName: "Bob Reject",
       });
-      const aliceSession = alice.response.json<SessionBody>();
-      const bobSession = bob.response.json<SessionBody>();
+      const aliceSession = alice.response.json<AuthSessionResponse>();
+      const bobSession = bob.response.json<AuthSessionResponse>();
       const bobId = bobSession.user.id;
 
       // Message body and client-key rules are exactly the ticket 08 rules.
@@ -594,7 +594,7 @@ describe("DM send validation and rejections", () => {
         handle: "bob-dm-http",
         displayName: "Bob HTTP",
       });
-      const bobId = bob.response.json<SessionBody>().user.id;
+      const bobId = bob.response.json<AuthSessionResponse>().user.id;
       const anonymous = app.client();
 
       // Origin is required and checked before authentication; no CORS headers.
@@ -770,8 +770,8 @@ describe("DM idempotency, existing-DM sends, and concurrent first Messages", () 
         handle: "carol-dm-idem",
         displayName: "Carol Idem",
       });
-      const bobSession = bob.response.json<SessionBody>();
-      const carolSession = carol.response.json<SessionBody>();
+      const bobSession = bob.response.json<AuthSessionResponse>();
+      const carolSession = carol.response.json<AuthSessionResponse>();
       const bobId = bobSession.user.id;
       const carolId = carolSession.user.id;
 
@@ -785,11 +785,11 @@ describe("DM idempotency, existing-DM sends, and concurrent first Messages", () 
       const retry = await postDirectMessage(alice.client, bobId, { body, clientMessageId: key });
       expect(retry.status).toBe(200);
       expect(retry.headers.get("cache-control")).toBe("no-store");
-      expect(Object.keys(retry.json<SendDirectMessageBody>()).sort()).toEqual([
+      expect(Object.keys(retry.json<SendDirectMessageResponse>()).sort()).toEqual([
         "conversation",
         "message",
       ]);
-      const retryBody = retry.json<SendDirectMessageBody>();
+      const retryBody = retry.json<SendDirectMessageResponse>();
       expect(retryBody.message).toEqual(first.message);
       expect(retryBody.conversation.id).toBe(dmId);
       expect(retryBody.conversation.dm?.counterpart).toEqual(
@@ -806,7 +806,7 @@ describe("DM idempotency, existing-DM sends, and concurrent first Messages", () 
         clientMessageId: key,
       });
       expect(retryAfterLater.status).toBe(200);
-      expect(retryAfterLater.json<SendDirectMessageBody>().message).toEqual(first.message);
+      expect(retryAfterLater.json<SendDirectMessageResponse>().message).toEqual(first.message);
       expect((await listMessages(alice.client, dmId)).body.messages).toHaveLength(2);
 
       // Reusing the key for different content in the same DM is a conflict, not a replay.
@@ -842,7 +842,7 @@ describe("DM idempotency, existing-DM sends, and concurrent first Messages", () 
       expect((await listMessages(alice.client, channel.channel.id)).body.messages).toEqual([]);
 
       // Keys are per author: Bob can use the same key independently.
-      const bobSameKey = await sendDirectMessage(bob.client, alice.response.json<SessionBody>().user.id, {
+      const bobSameKey = await sendDirectMessage(bob.client, alice.response.json<AuthSessionResponse>().user.id, {
         body: "Bob same key",
         clientMessageId: key,
       });
@@ -851,11 +851,11 @@ describe("DM idempotency, existing-DM sends, and concurrent first Messages", () 
       expect(bobSameKey.message.author.id).toBe(bobSession.user.id);
       const bobRetry = await postDirectMessage(
         bob.client,
-        alice.response.json<SessionBody>().user.id,
+        alice.response.json<AuthSessionResponse>().user.id,
         { body: "Bob same key", clientMessageId: key },
       );
       expect(bobRetry.status).toBe(200);
-      expect(bobRetry.json<SendDirectMessageBody>().message).toEqual(bobSameKey.message);
+      expect(bobRetry.json<SendDirectMessageResponse>().message).toEqual(bobSameKey.message);
       const timeline = await listMessages(bob.client, dmId);
       expect(timeline.body.messages.map((entry) => entry.sequence)).toEqual([3, 2, 1]);
       expect(timeline.body.messages.map((entry) => entry.body)).toEqual([
@@ -890,11 +890,11 @@ describe("DM idempotency, existing-DM sends, and concurrent first Messages", () 
       expect(viaConversation.message.sequence).toBe(4);
       const dmRouteReplay = await postDirectMessage(
         bob.client,
-        alice.response.json<SessionBody>().user.id,
+        alice.response.json<AuthSessionResponse>().user.id,
         { body: "Sent via conversation route", clientMessageId: routeKey },
       );
       expect(dmRouteReplay.status).toBe(200);
-      expect(dmRouteReplay.json<SendDirectMessageBody>().message).toEqual(viaConversation.message);
+      expect(dmRouteReplay.json<SendDirectMessageResponse>().message).toEqual(viaConversation.message);
       expect((await listMessages(alice.client, dmId)).body.messages.map((entry) => entry.sequence)).toEqual([
         4, 3, 2, 1,
       ]);
@@ -931,9 +931,9 @@ describe("DM idempotency, existing-DM sends, and concurrent first Messages", () 
         handle: "carol-dm-race",
         displayName: "Carol Race",
       });
-      const aliceSession = alice.response.json<SessionBody>();
-      const bobSession = bob.response.json<SessionBody>();
-      const carolSession = carol.response.json<SessionBody>();
+      const aliceSession = alice.response.json<AuthSessionResponse>();
+      const bobSession = bob.response.json<AuthSessionResponse>();
+      const carolSession = carol.response.json<AuthSessionResponse>();
 
       // Alice and Bob race a first Message to each other: one DM, two sequences, both 201.
       const [aliceFirst, bobFirst] = await Promise.all([
@@ -976,7 +976,7 @@ describe("DM idempotency, existing-DM sends, and concurrent first Messages", () 
         200, 200, 200, 201,
       ]);
       const sameKeyBodies = sameKeyResponses.map(
-        (response) => response.json<SendDirectMessageBody>(),
+        (response) => response.json<SendDirectMessageResponse>(),
       );
       const sameConversationId = sameKeyBodies[0]?.conversation.id;
       expect(sameConversationId).toBeTruthy();
@@ -1005,7 +1005,7 @@ describe("DM idempotency, existing-DM sends, and concurrent first Messages", () 
       expect(conflictResponses.map((response) => response.status).sort()).toEqual([201, 409]);
       const winner = conflictResponses.find((response) => response.status === 201)!;
       const loser = conflictResponses.find((response) => response.status === 409)!;
-      expect(winner.json<SendDirectMessageBody>().message.sequence).toBe(1);
+      expect(winner.json<SendDirectMessageResponse>().message.sequence).toBe(1);
       expect(loser.json<ApiErrorBody>().error.code).toBe("client_message_id_conflict");
       const bobCarol = await dmEntries(bob.client);
       expect(bobCarol.filter((entry) => entry.dm?.counterpart.id === carolSession.user.id)).toHaveLength(1);
@@ -1013,7 +1013,7 @@ describe("DM idempotency, existing-DM sends, and concurrent first Messages", () 
       const bobCarolTimeline = await listMessages(bob.client, carolDm.id);
       expect(bobCarolTimeline.body.messages).toHaveLength(1);
       expect(bobCarolTimeline.body.messages[0]?.body).toBe(
-        conflictResponses.find((response) => response.status === 201)!.json<SendDirectMessageBody>()
+        conflictResponses.find((response) => response.status === 201)!.json<SendDirectMessageResponse>()
           .message.body,
       );
 
@@ -1054,9 +1054,9 @@ describe("DM participant-only access and deactivation", () => {
         handle: "carol-dm-access",
         displayName: "Carol Access",
       });
-      const aliceSession = alice.response.json<SessionBody>();
-      const bobSession = bob.response.json<SessionBody>();
-      const carolSession = carol.response.json<SessionBody>();
+      const aliceSession = alice.response.json<AuthSessionResponse>();
+      const bobSession = bob.response.json<AuthSessionResponse>();
+      const carolSession = carol.response.json<AuthSessionResponse>();
 
       const dm = await sendDirectMessage(alice.client, bobSession.user.id, {
         body: "DM_PRIVATE_BODY_ONE",
@@ -1147,8 +1147,8 @@ describe("DM participant-only access and deactivation", () => {
         handle: "carol-dm-deactivate",
         displayName: "Carol Deactivate",
       });
-      const aliceSession = alice.response.json<SessionBody>();
-      const bobSession = bob.response.json<SessionBody>();
+      const aliceSession = alice.response.json<AuthSessionResponse>();
+      const bobSession = bob.response.json<AuthSessionResponse>();
       const bobUserId = bobSession.user.id;
 
       const dm = await sendDirectMessage(alice.client, bobUserId, {
@@ -1291,7 +1291,7 @@ describe("DM Message history, bounds, and Conversation sidebar order", () => {
         handle: "bob-dm-bounds",
         displayName: "Bob Bounds",
       });
-      const bobId = bob.response.json<SessionBody>().user.id;
+      const bobId = bob.response.json<AuthSessionResponse>().user.id;
 
       const asciiLimit = "a".repeat(10_000);
       const first = await sendDirectMessage(alice.client, bobId, { body: asciiLimit });
@@ -1353,7 +1353,7 @@ describe("DM Message history, bounds, and Conversation sidebar order", () => {
         handle: "bob-dm-pages",
         displayName: "Bob Pages",
       });
-      const bobId = bob.response.json<SessionBody>().user.id;
+      const bobId = bob.response.json<AuthSessionResponse>().user.id;
       const first = await sendDirectMessage(alice.client, bobId, { body: "seed" });
       const dmId = first.conversation.id;
 
@@ -1467,9 +1467,9 @@ describe("DM Message history, bounds, and Conversation sidebar order", () => {
         handle: "carol-dm-order",
         displayName: "Carol Order",
       });
-      const aliceSession = alice.response.json<SessionBody>();
-      const bobSession = bob.response.json<SessionBody>();
-      const carolSession = carol.response.json<SessionBody>();
+      const aliceSession = alice.response.json<AuthSessionResponse>();
+      const bobSession = bob.response.json<AuthSessionResponse>();
+      const carolSession = carol.response.json<AuthSessionResponse>();
 
       const zebra = await createChannel(admin.client, {
         slug: "zebra-dm-order",
@@ -1496,7 +1496,7 @@ describe("DM Message history, bounds, and Conversation sidebar order", () => {
       const readState = async (): Promise<{
         channels: string[];
         dmIds: string[];
-        entries: ConversationSummaryBody[];
+        entries: ConversationSummary[];
         bodyText: string;
       }> => {
         const { conversations, bodyText } = await listConversations(alice.client);
@@ -1604,8 +1604,8 @@ describe("DM persistence", () => {
       let bobPassword = "";
       let firstKey = "";
       let firstBody = "";
-      let firstMessage: MessageBody | undefined;
-      let messagesBefore: MessageBody[] = [];
+      let firstMessage: Message | undefined;
+      let messagesBefore: Message[] = [];
       let lastActivityBefore: string | null = null;
 
       const first = await startApp({ dataDir });
@@ -1621,7 +1621,7 @@ describe("DM persistence", () => {
           handle: "bob-dm-persist",
           displayName: "Bob Persist",
         });
-        const bobSession = bob.response.json<SessionBody>();
+        const bobSession = bob.response.json<AuthSessionResponse>();
         bobUserId = bobSession.user.id;
         aliceEmail = alice.email;
         alicePassword = alice.password;
@@ -1666,7 +1666,7 @@ describe("DM persistence", () => {
           clientMessageId: firstKey,
         });
         expect(retry.status).toBe(200);
-        const retryBody = retry.json<SendDirectMessageBody>();
+        const retryBody = retry.json<SendDirectMessageResponse>();
         expect(retryBody.message).toEqual(firstMessage);
         expect(retryBody.conversation.id).toBe(dmId);
         expect(retryBody.conversation.dm?.counterpart.id).toBe(bobUserId);

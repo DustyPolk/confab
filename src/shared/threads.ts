@@ -26,15 +26,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Narrows an unknown value to a MessageAuthor reference (never email-bearing). */
+const MESSAGE_AUTHOR_KEYS = ["avatar", "displayName", "handle", "id"] as const;
+const THREAD_SUMMARY_KEYS = ["lastReplyAt", "lastReplyAuthor", "replyCount", "version"] as const;
+
+function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  const ownKeys = Object.keys(value);
+  return ownKeys.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+}
+
+/** Narrows an unknown value to a MessageAuthor reference (exact keys, never email-bearing). */
 export function isMessageAuthorReference(value: unknown): value is MessageAuthor {
-  if (!isRecord(value) || !isAvatar(value.avatar)) {
+  if (!isRecord(value) || !hasExactKeys(value, MESSAGE_AUTHOR_KEYS) || !isAvatar(value.avatar)) {
     return false;
   }
   return (
     typeof value.id === "string" &&
+    value.id.length > 0 &&
     typeof value.handle === "string" &&
-    typeof value.displayName === "string"
+    value.handle.length > 0 &&
+    typeof value.displayName === "string" &&
+    value.displayName.length > 0
   );
 }
 
@@ -46,7 +57,7 @@ export function isMessageAuthorReference(value: unknown): value is MessageAuthor
  * is deleted a summary can have `replyCount: 0` at a non-zero version.
  */
 export function isThreadSummary(value: unknown): value is ThreadSummary {
-  if (!isRecord(value)) {
+  if (!isRecord(value) || !hasExactKeys(value, THREAD_SUMMARY_KEYS)) {
     return false;
   }
   const { replyCount, lastReplyAt, lastReplyAuthor, version } = value;

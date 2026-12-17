@@ -13,7 +13,7 @@ import {
   type SetupInput,
   type StartAppOptions,
 } from "../harness";
-import type { ApiErrorBody, PasswordChangeBody, SessionBody } from "./api-types";
+import type { ApiErrorBody, AuthSessionResponse, PasswordChangeResponse } from "../../src/shared/api";
 import { findDataDirBytes } from "./data-dir";
 
 async function withApp<T>(
@@ -44,7 +44,7 @@ describe("profile display name", () => {
     await withApp(async (app) => {
       const setup = await completeFirstRunSetup(app, setupInput());
       expect(setup.response.status).toBe(201);
-      const before = setup.response.json<SessionBody>();
+      const before = setup.response.json<AuthSessionResponse>();
       const tokenBefore = setup.client.jar.get("team_chat_session") ?? "";
 
       const response = await setup.client.patch("/api/auth/me", {
@@ -54,7 +54,7 @@ describe("profile display name", () => {
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toContain("application/json");
       expect(response.headers.get("cache-control")).toBe("no-store");
-      const updated = response.json<SessionBody>();
+      const updated = response.json<AuthSessionResponse>();
       expect(updated.user.displayName).toBe("Ada Byron");
       // The derived Avatar initials follow the new display name; the color still comes from the Handle.
       expect(updated.user.avatar).toEqual({
@@ -88,7 +88,7 @@ describe("profile display name", () => {
       // The change is read back through the same session.
       const me = await setup.client.get("/api/auth/me");
       expect(me.status).toBe(200);
-      expect(me.json<SessionBody>()).toEqual(updated);
+      expect(me.json<AuthSessionResponse>()).toEqual(updated);
 
       // Secrets are never echoed or logged.
       const logs = app.logs.combined.text;
@@ -108,8 +108,8 @@ describe("profile display name", () => {
       for (const displayName of ["A", `${"D".repeat(79)}🙂`, "🙂".repeat(80), "Ada  Lovelace"]) {
         const response = await setup.client.patch("/api/auth/me", { json: { displayName } });
         expect(response.status, displayName).toBe(200);
-        expect(response.json<SessionBody>().user.displayName, displayName).toBe(displayName);
-        expect(response.json<SessionBody>().user.handle).toBe(setup.input.handle);
+        expect(response.json<AuthSessionResponse>().user.displayName, displayName).toBe(displayName);
+        expect(response.json<AuthSessionResponse>().user.handle).toBe(setup.input.handle);
       }
     });
   });
@@ -127,7 +127,7 @@ describe("profile display name", () => {
           json: { displayName: "Persisted Name" },
         });
         expect(patched.status).toBe(200);
-        expect(patched.json<SessionBody>().user.displayName).toBe("Persisted Name");
+        expect(patched.json<AuthSessionResponse>().user.displayName).toBe("Persisted Name");
       } finally {
         await first.stop();
       }
@@ -137,7 +137,7 @@ describe("profile display name", () => {
         const client = second.client({ defaultHeaders: { cookie: `team_chat_session=${cookie}` } });
         const me = await client.get("/api/auth/me");
         expect(me.status).toBe(200);
-        expect(me.json<SessionBody>().user.displayName).toBe("Persisted Name");
+        expect(me.json<AuthSessionResponse>().user.displayName).toBe("Persisted Name");
       } finally {
         await second.stop();
       }
@@ -150,7 +150,7 @@ describe("profile display name", () => {
     await withApp(async (app) => {
       const setup = await completeFirstRunSetup(app, setupInput());
       expect(setup.response.status).toBe(201);
-      const before = setup.response.json<SessionBody>();
+      const before = setup.response.json<AuthSessionResponse>();
 
       const attempts: Array<Record<string, unknown>> = [
         { displayName: "New Name", email: "hijack@example.test" },
@@ -176,7 +176,7 @@ describe("profile display name", () => {
       // None of the rejected attempts changed anything.
       const me = await setup.client.get("/api/auth/me");
       expect(me.status).toBe(200);
-      expect(me.json<SessionBody>()).toEqual(before);
+      expect(me.json<AuthSessionResponse>()).toEqual(before);
     });
   });
 
@@ -184,7 +184,7 @@ describe("profile display name", () => {
     await withApp(async (app) => {
       const setup = await completeFirstRunSetup(app, setupInput());
       expect(setup.response.status).toBe(201);
-      const before = setup.response.json<SessionBody>();
+      const before = setup.response.json<AuthSessionResponse>();
 
       const cases: Array<Record<string, unknown>> = [
         {},
@@ -211,7 +211,7 @@ describe("profile display name", () => {
       }
 
       const me = await setup.client.get("/api/auth/me");
-      expect(me.json<SessionBody>()).toEqual(before);
+      expect(me.json<AuthSessionResponse>()).toEqual(before);
     });
   });
 
@@ -219,7 +219,7 @@ describe("profile display name", () => {
     await withApp(async (app) => {
       const setup = await completeFirstRunSetup(app, setupInput());
       expect(setup.response.status).toBe(201);
-      const before = setup.response.json<SessionBody>();
+      const before = setup.response.json<AuthSessionResponse>();
 
       // No session: 401 with no cookie and no mutation.
       const anonymous = await app.client().patch("/api/auth/me", { json: { displayName: "Anonymous" } });
@@ -268,7 +268,7 @@ describe("profile display name", () => {
       // Nothing above changed the profile; the session is still valid.
       const me = await setup.client.get("/api/auth/me");
       expect(me.status).toBe(200);
-      expect(me.json<SessionBody>()).toEqual(before);
+      expect(me.json<AuthSessionResponse>()).toEqual(before);
     });
   });
 });
@@ -298,7 +298,7 @@ describe("password change", () => {
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toContain("application/json");
       expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(response.json<PasswordChangeBody>()).toEqual({ passwordChanged: true });
+      expect(response.json<PasswordChangeResponse>()).toEqual({ passwordChanged: true });
       expect(response.bodyText).not.toContain(oldPassword);
       expect(response.bodyText).not.toContain(newPassword);
       expect(response.bodyText).not.toContain("pbkdf2");
@@ -321,7 +321,7 @@ describe("password change", () => {
       // The rotated session works immediately.
       const me = await setup.client.get("/api/auth/me");
       expect(me.status).toBe(200);
-      expect(me.json<SessionBody>().user.email).toBe(setup.input.email);
+      expect(me.json<AuthSessionResponse>().user.email).toBe(setup.input.email);
 
       // The pre-rotation session token is revoked immediately even if replayed.
       const replayOldCurrent = app.client({

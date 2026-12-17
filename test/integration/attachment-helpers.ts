@@ -9,7 +9,12 @@ import {
   type RunningApp,
   type StartAppOptions,
 } from "../harness";
-import type { ApiErrorBody, MessageBody, MessageListBody, SessionBody } from "./api-types";
+import type {
+  ApiErrorBody,
+  AuthSessionResponse,
+  Message,
+  MessageListResponse,
+} from "../../src/shared/api";
 
 export const ADMIN_INPUT = {
   workspaceName: "Attachments Workspace",
@@ -33,7 +38,7 @@ export async function withApp<T>(
 
 export interface AdminSession {
   client: HttpClient;
-  session: SessionBody;
+  session: AuthSessionResponse;
 }
 
 export async function setupAdmin(
@@ -42,12 +47,12 @@ export async function setupAdmin(
 ): Promise<AdminSession> {
   const setup = await completeFirstRunSetup(app, { ...ADMIN_INPUT, ...input });
   expect(setup.response.status).toBe(201);
-  return { client: setup.client, session: setup.response.json<SessionBody>() };
+  return { client: setup.client, session: setup.response.json<AuthSessionResponse>() };
 }
 
 export interface MemberSession extends JoinedMember {
   client: HttpClient;
-  session: SessionBody;
+  session: AuthSessionResponse;
   userId: string;
 }
 
@@ -62,7 +67,7 @@ export async function joinMember(
     handle: suffix,
     displayName: displayName ?? suffix,
   });
-  const session = joined.response.json<SessionBody>();
+  const session = joined.response.json<AuthSessionResponse>();
   return { ...joined, session, userId: session.user.id };
 }
 
@@ -73,11 +78,11 @@ export function messagePath(conversationId: string): string {
 export async function listMessages(
   client: HttpClient,
   conversationId: string,
-): Promise<{ status: number; body: MessageListBody; bodyText: string }> {
+): Promise<{ status: number; body: MessageListResponse; bodyText: string }> {
   const response = await client.get(messagePath(conversationId));
   return {
     status: response.status,
-    body: response.json<MessageListBody>(),
+    body: response.json<MessageListResponse>(),
     bodyText: response.bodyText,
   };
 }
@@ -138,7 +143,7 @@ export function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
 
 /** Asserts that a Message carries exactly the expected Attachment metadata. */
 export function expectMessageAttachments(
-  message: MessageBody,
+  message: Message,
   expected: readonly { id: string; filename: string; contentType: string; byteSize: number }[],
 ): void {
   expect(message.attachments).toEqual(expected);

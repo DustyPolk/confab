@@ -19,11 +19,14 @@ import {
   waitForRealtimeEvent,
   type AppWebSocket,
   type HttpClient,
-  type MessageAuthorSummary,
-  type MessageSummary,
   type RunningApp,
 } from "../harness";
-import type { MessageBody, MessageListBody, SessionBody } from "./api-types";
+import type {
+  AuthSessionResponse,
+  Message,
+  MessageAuthor,
+  MessageListResponse,
+} from "../../src/shared/api";
 
 const ADMIN_INPUT = {
   workspaceName: "Mentions Workspace",
@@ -74,16 +77,16 @@ async function withApp<T>(fn: (app: RunningApp) => Promise<T>): Promise<T> {
 
 interface MemberFixture {
   client: HttpClient;
-  user: SessionBody["user"];
-  author: MessageAuthorSummary;
+  user: AuthSessionResponse["user"];
+  author: MessageAuthor;
   email: string;
   handle: string;
 }
 
-async function setupAdmin(app: RunningApp): Promise<{ client: HttpClient; session: SessionBody }> {
+async function setupAdmin(app: RunningApp): Promise<{ client: HttpClient; session: AuthSessionResponse }> {
   const setup = await completeFirstRunSetup(app, ADMIN_INPUT);
   expect(setup.response.status).toBe(201);
-  return { client: setup.client, session: setup.response.json<SessionBody>() };
+  return { client: setup.client, session: setup.response.json<AuthSessionResponse>() };
 }
 
 async function inviteMember(
@@ -99,7 +102,7 @@ async function inviteMember(
     handle,
     displayName: overrides.displayName ?? `Member ${label}`,
   });
-  const user = joined.response.json<SessionBody>().user;
+  const user = joined.response.json<AuthSessionResponse>().user;
   return {
     client: joined.client,
     user,
@@ -109,7 +112,7 @@ async function inviteMember(
   };
 }
 
-function publicMember(user: SessionBody["user"]): MessageAuthorSummary {
+function publicMember(user: AuthSessionResponse["user"]): MessageAuthor {
   return {
     id: user.id,
     handle: user.handle,
@@ -125,11 +128,11 @@ function messagePath(conversationId: string): string {
 async function listMessages(
   client: HttpClient,
   conversationId: string,
-): Promise<{ status: number; body: MessageListBody; bodyText: string }> {
+): Promise<{ status: number; body: MessageListResponse; bodyText: string }> {
   const response = await client.get(messagePath(conversationId));
   return {
     status: response.status,
-    body: response.json<MessageListBody>(),
+    body: response.json<MessageListResponse>(),
     bodyText: response.bodyText,
   };
 }
@@ -163,7 +166,7 @@ async function deactivateMember(client: HttpClient, userId: string): Promise<voi
   expect(response.status).toBe(200);
 }
 
-function expectMentionShape(mention: MessageAuthorSummary, responseText: string): void {
+function expectMentionShape(mention: MessageAuthor, responseText: string): void {
   expect(Object.keys(mention).sort()).toEqual(MENTION_KEYS);
   expect(mention.id).toMatch(/^usr_[A-Za-z0-9_-]{16}$/);
   expect(mention.handle).toMatch(/^[a-z0-9_-]{2,32}$/);
@@ -179,7 +182,7 @@ function mentionHandles(message: { mentions: Array<{ handle: string }> }): strin
   return message.mentions.map((mention) => mention.handle);
 }
 
-function expectMessageKeys(message: MessageBody | MessageSummary): void {
+function expectMessageKeys(message: Message): void {
   expect(Object.keys(message).sort()).toEqual(MESSAGE_KEYS);
 }
 

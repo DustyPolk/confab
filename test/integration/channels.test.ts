@@ -14,20 +14,20 @@ import {
   type StartAppOptions,
 } from "../harness";
 import type {
-  AddChannelMemberBody,
+  AddChannelMemberResponse,
   ApiErrorBody,
-  ChannelMemberListBody,
-  ChannelDirectoryBody,
-  ChannelSummaryBody,
-  ConversationListBody,
-  CreateChannelBody,
-  JoinChannelBody,
-  LeaveChannelBody,
-  MemberDirectoryBody,
-  MemberDirectoryEntryBody,
-  RemoveChannelMemberBody,
-  SessionBody,
-} from "./api-types";
+  AuthSessionResponse,
+  ChannelDirectoryResponse,
+  ChannelMemberListResponse,
+  ChannelSummary,
+  ConversationListResponse,
+  CreateChannelResponse,
+  JoinChannelResponse,
+  LeaveChannelResponse,
+  MemberDirectoryEntry,
+  MemberDirectoryResponse,
+  RemoveChannelMemberResponse,
+} from "../../src/shared/api";
 
 const ADMIN_INPUT = {
   workspaceName: "Channels Workspace",
@@ -51,7 +51,7 @@ async function withApp<T>(
 
 interface AdminSession {
   client: HttpClient;
-  session: SessionBody;
+  session: AuthSessionResponse;
 }
 
 async function setupAdmin(
@@ -60,17 +60,17 @@ async function setupAdmin(
 ): Promise<AdminSession> {
   const setup = await completeFirstRunSetup(app, { ...ADMIN_INPUT, ...input });
   expect(setup.response.status).toBe(201);
-  return { client: setup.client, session: setup.response.json<SessionBody>() };
+  return { client: setup.client, session: setup.response.json<AuthSessionResponse>() };
 }
 
 /** Reads the active-Member picker directory once so tests can compare email-free entries. */
-async function readMemberEntries(client: HttpClient): Promise<MemberDirectoryEntryBody[]> {
+async function readMemberEntries(client: HttpClient): Promise<MemberDirectoryEntry[]> {
   const response = await client.get("/api/members");
   expect(response.status).toBe(200);
-  return response.json<MemberDirectoryBody>().members;
+  return response.json<MemberDirectoryResponse>().members;
 }
 
-function entryFor(entries: readonly MemberDirectoryEntryBody[], session: SessionBody): MemberDirectoryEntryBody {
+function entryFor(entries: readonly MemberDirectoryEntry[], session: AuthSessionResponse): MemberDirectoryEntry {
   const entry = entries.find((candidate) => candidate.id === session.user.id);
   if (entry === undefined) {
     throw new Error(`Member entry not found for @${session.user.handle}`);
@@ -81,7 +81,7 @@ function entryFor(entries: readonly MemberDirectoryEntryBody[], session: Session
 async function conversationIds(client: HttpClient): Promise<string[]> {
   const response = await client.get("/api/conversations");
   expect(response.status).toBe(200);
-  return response.json<ConversationListBody>().conversations.map((conversation) => conversation.id);
+  return response.json<ConversationListResponse>().conversations.map((conversation) => conversation.id);
 }
 
 describe("Public Channel directory", () => {
@@ -93,13 +93,13 @@ describe("Public Channel directory", () => {
         handle: "alice-directory",
         displayName: "Alice Directory",
       });
-      const aliceSession = alice.response.json<SessionBody>();
+      const aliceSession = alice.response.json<AuthSessionResponse>();
 
       const response = await admin.client.get("/api/channels");
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toContain("application/json");
       expect(response.headers.get("cache-control")).toBe("no-store");
-      const body = response.json<ChannelDirectoryBody>();
+      const body = response.json<ChannelDirectoryResponse>();
       expect(Object.keys(body)).toEqual(["channels"]);
       expect(body.channels).toEqual([
         {
@@ -123,7 +123,7 @@ describe("Public Channel directory", () => {
       // Every active Member sees the same public directory and joined state.
       const memberResponse = await alice.client.get("/api/channels");
       expect(memberResponse.status).toBe(200);
-      expect(memberResponse.json<ChannelDirectoryBody>()).toEqual(body);
+      expect(memberResponse.json<ChannelDirectoryResponse>()).toEqual(body);
       expect(aliceSession.generalChannel.joined).toBe(true);
 
       // Unauthenticated and deactivated callers are rejected before any data is read.
@@ -166,8 +166,8 @@ describe("Channel creation", () => {
         handle: "bob-channels",
         displayName: "Bob Channels",
       });
-      const aliceSession = alice.response.json<SessionBody>();
-      const bobSession = bob.response.json<SessionBody>();
+      const aliceSession = alice.response.json<AuthSessionResponse>();
+      const bobSession = bob.response.json<AuthSessionResponse>();
 
       // An Admin creates like any Member; slug is trimmed and lowercased.
       const publicCreate = await admin.client.post("/api/channels", {
@@ -176,7 +176,7 @@ describe("Channel creation", () => {
       expect(publicCreate.status).toBe(201);
       expect(publicCreate.headers.get("content-type")).toContain("application/json");
       expect(publicCreate.headers.get("cache-control")).toBe("no-store");
-      const publicBody = publicCreate.json<CreateChannelBody>();
+      const publicBody = publicCreate.json<CreateChannelResponse>();
       expect(Object.keys(publicBody)).toEqual(["channel"]);
       expect(Object.keys(publicBody.channel).sort()).toEqual([
         "id",
@@ -192,14 +192,14 @@ describe("Channel creation", () => {
         visibility: "public",
         isGeneral: false,
         joined: true,
-      } satisfies ChannelSummaryBody);
+      } satisfies ChannelSummary);
 
       // A second public Channel by an ordinary Member sorts by slug after #general.
       const alphaCreate = await alice.client.post("/api/channels", {
         json: { slug: "alpha", visibility: "public" },
       });
       expect(alphaCreate.status).toBe(201);
-      const alpha = alphaCreate.json<CreateChannelBody>().channel;
+      const alpha = alphaCreate.json<CreateChannelResponse>().channel;
       expect(alpha.slug).toBe("alpha");
       expect(alpha.joined).toBe(true);
 
@@ -208,7 +208,7 @@ describe("Channel creation", () => {
         json: { slug: "Leadership", visibility: "private" },
       });
       expect(privateCreate.status).toBe(201);
-      const privateChannel = privateCreate.json<CreateChannelBody>().channel;
+      const privateChannel = privateCreate.json<CreateChannelResponse>().channel;
       expect(privateChannel).toEqual({
         id: privateChannel.id,
         slug: "leadership",
@@ -220,7 +220,7 @@ describe("Channel creation", () => {
       // The public directory lists public Channels only, with per-Member joined state.
       const adminDirectory = await admin.client.get("/api/channels");
       expect(adminDirectory.status).toBe(200);
-      expect(adminDirectory.json<ChannelDirectoryBody>().channels).toEqual([
+      expect(adminDirectory.json<ChannelDirectoryResponse>().channels).toEqual([
         admin.session.generalChannel,
         { ...alpha, joined: false },
         { ...publicBody.channel, joined: true },
@@ -228,7 +228,7 @@ describe("Channel creation", () => {
       expect(adminDirectory.bodyText).not.toContain("leadership");
 
       const aliceDirectory = await alice.client.get("/api/channels");
-      const aliceChannels = aliceDirectory.json<ChannelDirectoryBody>().channels;
+      const aliceChannels = aliceDirectory.json<ChannelDirectoryResponse>().channels;
       expect(aliceChannels).toEqual([
         aliceSession.generalChannel,
         { ...alpha, joined: true },
@@ -237,7 +237,7 @@ describe("Channel creation", () => {
       expect(aliceDirectory.bodyText).not.toContain("leadership");
 
       const bobDirectory = await bob.client.get("/api/channels");
-      expect(bobDirectory.json<ChannelDirectoryBody>().channels).toEqual([
+      expect(bobDirectory.json<ChannelDirectoryResponse>().channels).toEqual([
         bobSession.generalChannel,
         { ...alpha, joined: false },
         { ...publicBody.channel, joined: false },
@@ -249,13 +249,13 @@ describe("Channel creation", () => {
         json: { slug: "q", visibility: "public" },
       });
       expect(shortest.status).toBe(201);
-      expect(shortest.json<CreateChannelBody>().channel.slug).toBe("q");
+      expect(shortest.json<CreateChannelResponse>().channel.slug).toBe("q");
       const longestSlug = "z".repeat(50);
       const longest = await alice.client.post("/api/channels", {
         json: { slug: longestSlug, visibility: "public" },
       });
       expect(longest.status).toBe(201);
-      expect(longest.json<CreateChannelBody>().channel.slug).toBe(longestSlug);
+      expect(longest.json<CreateChannelResponse>().channel.slug).toBe(longestSlug);
     });
   });
 
@@ -271,13 +271,13 @@ describe("Channel creation", () => {
         json: { slug: "existing-room", visibility: "public" },
       });
       expect(created.status).toBe(201);
-      const existingId = created.json<CreateChannelBody>().channel.id;
+      const existingId = created.json<CreateChannelResponse>().channel.id;
       const privateCreated = await alice.client.post("/api/channels", {
         json: { slug: "hidden-room", visibility: "private" },
       });
       expect(privateCreated.status).toBe(201);
 
-      const before = (await admin.client.get("/api/channels")).json<ChannelDirectoryBody>();
+      const before = (await admin.client.get("/api/channels")).json<ChannelDirectoryResponse>();
 
       // Reserved `general` (case-insensitively) is a validation failure.
       for (const slug of ["general", "GENERAL", "  General  "]) {
@@ -370,7 +370,7 @@ describe("Channel creation", () => {
       expect(unsupported.bodyText).not.toContain("usr_attacker");
 
       // Nothing was created by any rejected request.
-      expect((await admin.client.get("/api/channels")).json<ChannelDirectoryBody>()).toEqual(before);
+      expect((await admin.client.get("/api/channels")).json<ChannelDirectoryResponse>()).toEqual(before);
       expect(before.channels.map((channel) => channel.slug)).toEqual(["general", "existing-room"]);
 
       // Malformed JSON and oversized bodies are rejected before any creation.
@@ -399,7 +399,7 @@ describe("Channel creation", () => {
         expect(response.status, `${method} ${path}`).toBe(404);
         expect(response.json<ApiErrorBody>().error.code, `${method} ${path}`).toBe("not_found");
       }
-      expect((await admin.client.get("/api/channels")).json<ChannelDirectoryBody>()).toEqual(before);
+      expect((await admin.client.get("/api/channels")).json<ChannelDirectoryResponse>()).toEqual(before);
     });
   });
 
@@ -411,7 +411,7 @@ describe("Channel creation", () => {
         handle: "alice-origin",
         displayName: "Alice Origin",
       });
-      const before = (await admin.client.get("/api/channels")).json<ChannelDirectoryBody>();
+      const before = (await admin.client.get("/api/channels")).json<ChannelDirectoryResponse>();
 
       const anonymous = app.client();
       const unauthenticated = await anonymous.post("/api/channels", {
@@ -443,7 +443,7 @@ describe("Channel creation", () => {
       expect(anonNoOrigin.json<ApiErrorBody>().error.code).toBe("origin_not_allowed");
 
       // Deactivated Members cannot create Channels with an existing session.
-      const aliceId = alice.response.json<SessionBody>().user.id;
+      const aliceId = alice.response.json<AuthSessionResponse>().user.id;
       expect(
         (
           await admin.client.patch(`/api/admin/members/${aliceId}`, {
@@ -456,7 +456,7 @@ describe("Channel creation", () => {
       });
       expect(deactivated.status).toBe(401);
 
-      expect((await admin.client.get("/api/channels")).json<ChannelDirectoryBody>()).toEqual(before);
+      expect((await admin.client.get("/api/channels")).json<ChannelDirectoryResponse>()).toEqual(before);
       expect(app.logs.combined.text).not.toContain("evil.example");
     });
   });
@@ -582,29 +582,29 @@ describe("Conversation summaries for the sidebar", () => {
         handle: "bob-sidebar",
         displayName: "Bob Sidebar",
       });
-      const aliceSession = alice.response.json<SessionBody>();
+      const aliceSession = alice.response.json<AuthSessionResponse>();
 
       const publicCreate = await admin.client.post("/api/channels", {
         json: { slug: "project-news", visibility: "public" },
       });
       expect(publicCreate.status).toBe(201);
-      const projectNews = publicCreate.json<CreateChannelBody>().channel;
+      const projectNews = publicCreate.json<CreateChannelResponse>().channel;
       const privateCreate = await admin.client.post("/api/channels", {
         json: { slug: "leadership", visibility: "private" },
       });
       expect(privateCreate.status).toBe(201);
-      const leadership = privateCreate.json<CreateChannelBody>().channel;
+      const leadership = privateCreate.json<CreateChannelResponse>().channel;
       const alphaCreate = await alice.client.post("/api/channels", {
         json: { slug: "alpha", visibility: "public" },
       });
       expect(alphaCreate.status).toBe(201);
-      const alpha = alphaCreate.json<CreateChannelBody>().channel;
+      const alpha = alphaCreate.json<CreateChannelResponse>().channel;
 
       const adminResponse = await admin.client.get("/api/conversations");
       expect(adminResponse.status).toBe(200);
       expect(adminResponse.headers.get("content-type")).toContain("application/json");
       expect(adminResponse.headers.get("cache-control")).toBe("no-store");
-      const adminBody = adminResponse.json<ConversationListBody>();
+      const adminBody = adminResponse.json<ConversationListResponse>();
       expect(Object.keys(adminBody)).toEqual(["conversations"]);
       // #general first, then joined Channels by slug; private Channels appear only in members' sidebars.
       expect(adminBody.conversations).toEqual([
@@ -652,7 +652,7 @@ describe("Conversation summaries for the sidebar", () => {
       // Alice sees only Channels she belongs to; the Admin's private Channel is absent.
       const aliceResponse = await alice.client.get("/api/conversations");
       expect(aliceResponse.status).toBe(200);
-      expect(aliceResponse.json<ConversationListBody>().conversations).toEqual([
+      expect(aliceResponse.json<ConversationListResponse>().conversations).toEqual([
         {
           id: aliceSession.generalChannel.id,
           kind: "channel",
@@ -679,11 +679,11 @@ describe("Conversation summaries for the sidebar", () => {
       // Bob belongs only to #general.
       const bobResponse = await bob.client.get("/api/conversations");
       expect(bobResponse.status).toBe(200);
-      expect(bobResponse.json<ConversationListBody>().conversations).toEqual([
+      expect(bobResponse.json<ConversationListResponse>().conversations).toEqual([
         {
-          id: bob.response.json<SessionBody>().generalChannel.id,
+          id: bob.response.json<AuthSessionResponse>().generalChannel.id,
           kind: "channel",
-          channel: bob.response.json<SessionBody>().generalChannel,
+          channel: bob.response.json<AuthSessionResponse>().generalChannel,
           dm: null,
           lastActivityAt: null,
           unreadCount: 0,
@@ -732,19 +732,19 @@ describe("Joining and leaving public Channels", () => {
         handle: "bob-join",
         displayName: "Bob Join",
       });
-      const aliceSession = alice.response.json<SessionBody>();
+      const aliceSession = alice.response.json<AuthSessionResponse>();
 
       const created = await admin.client.post("/api/channels", {
         json: { slug: "project-news", visibility: "public" },
       });
       expect(created.status).toBe(201);
-      const channel = created.json<CreateChannelBody>().channel;
+      const channel = created.json<CreateChannelResponse>().channel;
 
       // A public Channel the Member has not joined shows as not joined and is absent from their sidebar.
-      const aliceDirectoryBefore = (await alice.client.get("/api/channels")).json<ChannelDirectoryBody>();
+      const aliceDirectoryBefore = (await alice.client.get("/api/channels")).json<ChannelDirectoryResponse>();
       expect(aliceDirectoryBefore.channels.find((entry) => entry.id === channel.id)?.joined).toBe(false);
       expect(
-        (await alice.client.get("/api/conversations")).json<ConversationListBody>().conversations
+        (await alice.client.get("/api/conversations")).json<ConversationListResponse>().conversations
           .map((conversation) => conversation.id),
       ).toEqual([aliceSession.generalChannel.id]);
 
@@ -752,23 +752,23 @@ describe("Joining and leaving public Channels", () => {
       const join = await alice.client.post(`/api/channels/${channel.id}/join`);
       expect(join.status).toBe(200);
       expect(join.headers.get("cache-control")).toBe("no-store");
-      const joinBody = join.json<JoinChannelBody>();
+      const joinBody = join.json<JoinChannelResponse>();
       expect(Object.keys(joinBody)).toEqual(["channel"]);
       expect(joinBody.channel).toEqual({ ...channel, joined: true });
 
       // Joining again is idempotent: no duplicate membership or sidebar entry.
       const joinAgain = await alice.client.post(`/api/channels/${channel.id}/join`);
       expect(joinAgain.status).toBe(200);
-      expect(joinAgain.json<JoinChannelBody>().channel).toEqual({ ...channel, joined: true });
+      expect(joinAgain.json<JoinChannelResponse>().channel).toEqual({ ...channel, joined: true });
       expect(
-        (await alice.client.get("/api/conversations")).json<ConversationListBody>().conversations
+        (await alice.client.get("/api/conversations")).json<ConversationListResponse>().conversations
           .map((conversation) => conversation.id),
       ).toEqual([aliceSession.generalChannel.id, channel.id]);
 
       // Directory state reflects membership for each Member.
-      const aliceDirectory = (await alice.client.get("/api/channels")).json<ChannelDirectoryBody>();
+      const aliceDirectory = (await alice.client.get("/api/channels")).json<ChannelDirectoryResponse>();
       expect(aliceDirectory.channels.find((entry) => entry.id === channel.id)?.joined).toBe(true);
-      const bobDirectory = (await bob.client.get("/api/channels")).json<ChannelDirectoryBody>();
+      const bobDirectory = (await bob.client.get("/api/channels")).json<ChannelDirectoryResponse>();
       expect(bobDirectory.channels.find((entry) => entry.id === channel.id)?.joined).toBe(false);
 
       // Any active Member (including an Admin) can join a public Channel; another Member's join does not affect Alice.
@@ -776,9 +776,9 @@ describe("Joining and leaving public Channels", () => {
       expect(adminJoin.status).toBe(200);
       const bobJoin = await bob.client.post(`/api/channels/${channel.id}/join`);
       expect(bobJoin.status).toBe(200);
-      expect(bobJoin.json<JoinChannelBody>().channel).toEqual({ ...channel, joined: true });
+      expect(bobJoin.json<JoinChannelResponse>().channel).toEqual({ ...channel, joined: true });
       expect(
-        (await admin.client.get("/api/conversations")).json<ConversationListBody>().conversations
+        (await admin.client.get("/api/conversations")).json<ConversationListResponse>().conversations
           .map((conversation) => conversation.id),
       ).toEqual([admin.session.generalChannel.id, channel.id]);
 
@@ -786,41 +786,41 @@ describe("Joining and leaving public Channels", () => {
       const leave = await alice.client.post(`/api/channels/${channel.id}/leave`);
       expect(leave.status).toBe(200);
       expect(leave.headers.get("cache-control")).toBe("no-store");
-      const leaveBody = leave.json<LeaveChannelBody>();
+      const leaveBody = leave.json<LeaveChannelResponse>();
       expect(Object.keys(leaveBody)).toEqual(["channel"]);
       expect(leaveBody.channel).toEqual({ ...channel, joined: false });
       expect(
-        (await alice.client.get("/api/conversations")).json<ConversationListBody>().conversations
+        (await alice.client.get("/api/conversations")).json<ConversationListResponse>().conversations
           .map((conversation) => conversation.id),
       ).toEqual([aliceSession.generalChannel.id]);
-      const aliceDirectoryAfter = (await alice.client.get("/api/channels")).json<ChannelDirectoryBody>();
+      const aliceDirectoryAfter = (await alice.client.get("/api/channels")).json<ChannelDirectoryResponse>();
       expect(aliceDirectoryAfter.channels.find((entry) => entry.id === channel.id)?.joined).toBe(false);
 
       // Other Members keep their access.
       expect(
-        (await admin.client.get("/api/conversations")).json<ConversationListBody>().conversations
+        (await admin.client.get("/api/conversations")).json<ConversationListResponse>().conversations
           .map((conversation) => conversation.id),
       ).toEqual([admin.session.generalChannel.id, channel.id]);
       expect(
-        (await bob.client.get("/api/conversations")).json<ConversationListBody>().conversations
+        (await bob.client.get("/api/conversations")).json<ConversationListResponse>().conversations
           .map((conversation) => conversation.id),
-      ).toEqual([bob.response.json<SessionBody>().generalChannel.id, channel.id]);
+      ).toEqual([bob.response.json<AuthSessionResponse>().generalChannel.id, channel.id]);
 
       // Leaving again (and leaving a public Channel never joined) is an idempotent no-op.
       const leaveAgain = await alice.client.post(`/api/channels/${channel.id}/leave`);
       expect(leaveAgain.status).toBe(200);
-      expect(leaveAgain.json<LeaveChannelBody>().channel).toEqual({ ...channel, joined: false });
+      expect(leaveAgain.json<LeaveChannelResponse>().channel).toEqual({ ...channel, joined: false });
       const bobLeave = await bob.client.post(`/api/channels/${channel.id}/leave`);
       expect(bobLeave.status).toBe(200);
-      expect(bobLeave.json<LeaveChannelBody>().channel).toEqual({ ...channel, joined: false });
+      expect(bobLeave.json<LeaveChannelResponse>().channel).toEqual({ ...channel, joined: false });
       const neverJoined = await bob.client.post(`/api/channels/${channel.id}/leave`);
       expect(neverJoined.status).toBe(200);
-      expect(neverJoined.json<LeaveChannelBody>().channel).toEqual({ ...channel, joined: false });
+      expect(neverJoined.json<LeaveChannelResponse>().channel).toEqual({ ...channel, joined: false });
 
       // A Member who left can join a public Channel again.
       const rejoin = await alice.client.post(`/api/channels/${channel.id}/join`);
       expect(rejoin.status).toBe(200);
-      expect(rejoin.json<JoinChannelBody>().channel).toEqual({ ...channel, joined: true });
+      expect(rejoin.json<JoinChannelResponse>().channel).toEqual({ ...channel, joined: true });
     });
   });
 
@@ -837,20 +837,20 @@ describe("Joining and leaving public Channels", () => {
         handle: "bob-private",
         displayName: "Bob Private",
       });
-      const aliceSession = alice.response.json<SessionBody>();
-      const bobSession = bob.response.json<SessionBody>();
+      const aliceSession = alice.response.json<AuthSessionResponse>();
+      const bobSession = bob.response.json<AuthSessionResponse>();
       const generalId = admin.session.generalChannel.id;
 
       const publicCreate = await alice.client.post("/api/channels", {
         json: { slug: "open-room", visibility: "public" },
       });
       expect(publicCreate.status).toBe(201);
-      const openRoom = publicCreate.json<CreateChannelBody>().channel;
+      const openRoom = publicCreate.json<CreateChannelResponse>().channel;
       const privateCreate = await alice.client.post("/api/channels", {
         json: { slug: "alice-private-room", visibility: "private" },
       });
       expect(privateCreate.status).toBe(201);
-      const privateRoom = privateCreate.json<CreateChannelBody>().channel;
+      const privateRoom = privateCreate.json<CreateChannelResponse>().channel;
 
       // #general join and leave are always refused, and membership is unchanged.
       for (const [client, label] of [
@@ -870,10 +870,10 @@ describe("Joining and leaving public Channels", () => {
         );
       }
       expect(
-        (await alice.client.get("/api/conversations")).json<ConversationListBody>().conversations
+        (await alice.client.get("/api/conversations")).json<ConversationListResponse>().conversations
           .map((conversation) => conversation.id),
       ).toContain(generalId);
-      const generalRow = (await alice.client.get("/api/channels")).json<ChannelDirectoryBody>()
+      const generalRow = (await alice.client.get("/api/channels")).json<ChannelDirectoryResponse>()
         .channels.find((entry) => entry.id === generalId);
       expect(generalRow?.joined).toBe(true);
 
@@ -894,11 +894,11 @@ describe("Joining and leaving public Channels", () => {
       expect(privateJoinByBob.bodyText).toBe(unknownJoin.bodyText);
       expect(privateJoinByAdmin.bodyText).toBe(unknownJoin.bodyText);
       expect(
-        (await bob.client.get("/api/conversations")).json<ConversationListBody>().conversations
+        (await bob.client.get("/api/conversations")).json<ConversationListResponse>().conversations
           .map((conversation) => conversation.id),
       ).toEqual([bobSession.generalChannel.id]);
       expect(
-        (await admin.client.get("/api/conversations")).json<ConversationListBody>().conversations
+        (await admin.client.get("/api/conversations")).json<ConversationListResponse>().conversations
           .map((conversation) => conversation.id),
       ).toEqual([admin.session.generalChannel.id]);
 
@@ -913,26 +913,26 @@ describe("Joining and leaving public Channels", () => {
       // An existing private Channel member gets an idempotent no-op from join.
       const memberJoin = await alice.client.post(`/api/channels/${privateRoom.id}/join`);
       expect(memberJoin.status).toBe(200);
-      expect(memberJoin.json<JoinChannelBody>().channel).toEqual({ ...privateRoom, joined: true });
+      expect(memberJoin.json<JoinChannelResponse>().channel).toEqual({ ...privateRoom, joined: true });
 
       // Admins join public Channels like any Member but have no private-Channel override.
       const adminJoinPublic = await admin.client.post(`/api/channels/${openRoom.id}/join`);
       expect(adminJoinPublic.status).toBe(200);
-      expect(adminJoinPublic.json<JoinChannelBody>().channel).toEqual({ ...openRoom, joined: true });
+      expect(adminJoinPublic.json<JoinChannelResponse>().channel).toEqual({ ...openRoom, joined: true });
       expect(
-        (await admin.client.get("/api/conversations")).json<ConversationListBody>().conversations
+        (await admin.client.get("/api/conversations")).json<ConversationListResponse>().conversations
           .map((conversation) => conversation.id),
       ).toEqual([admin.session.generalChannel.id, openRoom.id]);
 
       // Alice leaves her private Channel: membership and sidebar access end, and she can no longer rejoin it.
       const aliceLeavePrivate = await alice.client.post(`/api/channels/${privateRoom.id}/leave`);
       expect(aliceLeavePrivate.status).toBe(200);
-      expect(aliceLeavePrivate.json<LeaveChannelBody>().channel).toEqual({
+      expect(aliceLeavePrivate.json<LeaveChannelResponse>().channel).toEqual({
         ...privateRoom,
         joined: false,
       });
       expect(
-        (await alice.client.get("/api/conversations")).json<ConversationListBody>().conversations
+        (await alice.client.get("/api/conversations")).json<ConversationListResponse>().conversations
           .map((conversation) => conversation.id),
       ).toEqual([aliceSession.generalChannel.id, openRoom.id]);
       const aliceRejoinPrivate = await alice.client.post(`/api/channels/${privateRoom.id}/join`);
@@ -940,7 +940,7 @@ describe("Joining and leaving public Channels", () => {
       expect(aliceRejoinPrivate.json<ApiErrorBody>().error.code).toBe("channel_not_found");
 
       // Origin is required on mutations, and is checked before authentication.
-      const aliceDirectoryBefore = (await alice.client.get("/api/channels")).json<ChannelDirectoryBody>();
+      const aliceDirectoryBefore = (await alice.client.get("/api/channels")).json<ChannelDirectoryResponse>();
       for (const origin of [null, "http://evil.example", "null", `${app.baseUrl}:1`]) {
         const joinRejected = await alice.client.post(`/api/channels/${openRoom.id}/join`, {
           origin,
@@ -958,7 +958,7 @@ describe("Joining and leaving public Channels", () => {
           "origin_not_allowed",
         );
       }
-      expect((await alice.client.get("/api/channels")).json<ChannelDirectoryBody>()).toEqual(
+      expect((await alice.client.get("/api/channels")).json<ChannelDirectoryResponse>()).toEqual(
         aliceDirectoryBefore,
       );
 
@@ -1028,11 +1028,11 @@ describe("Channel Members", () => {
         displayName: "Eve Member",
       });
       const adminId = admin.session.user.id;
-      const aliceSession = alice.response.json<SessionBody>();
-      const bobSession = bob.response.json<SessionBody>();
-      const carolSession = carol.response.json<SessionBody>();
-      const daveSession = dave.response.json<SessionBody>();
-      const eveSession = eve.response.json<SessionBody>();
+      const aliceSession = alice.response.json<AuthSessionResponse>();
+      const bobSession = bob.response.json<AuthSessionResponse>();
+      const carolSession = carol.response.json<AuthSessionResponse>();
+      const daveSession = dave.response.json<AuthSessionResponse>();
+      const eveSession = eve.response.json<AuthSessionResponse>();
       const emails = [
         ADMIN_INPUT.email,
         "alice-members@example.test",
@@ -1054,7 +1054,7 @@ describe("Channel Members", () => {
         json: { slug: "project-news", visibility: "public" },
       });
       expect(created.status).toBe(201);
-      const channel = created.json<CreateChannelBody>().channel;
+      const channel = created.json<CreateChannelResponse>().channel;
       const bobJoin = await bob.client.post(`/api/channels/${channel.id}/join`);
       expect(bobJoin.status).toBe(200);
 
@@ -1062,7 +1062,7 @@ describe("Channel Members", () => {
       const aliceList = await alice.client.get(`/api/channels/${channel.id}/members`);
       expect(aliceList.status).toBe(200);
       expect(aliceList.headers.get("cache-control")).toBe("no-store");
-      const aliceListBody = aliceList.json<ChannelMemberListBody>();
+      const aliceListBody = aliceList.json<ChannelMemberListResponse>();
       expect(Object.keys(aliceListBody)).toEqual(["members"]);
       expect(aliceListBody.members).toEqual([aliceEntry, bobEntry]);
       for (const entry of aliceListBody.members) {
@@ -1073,7 +1073,7 @@ describe("Channel Members", () => {
       }
       const bobList = await bob.client.get(`/api/channels/${channel.id}/members`);
       expect(bobList.status).toBe(200);
-      expect(bobList.json<ChannelMemberListBody>()).toEqual(aliceListBody);
+      expect(bobList.json<ChannelMemberListResponse>()).toEqual(aliceListBody);
 
       // Non-members of a public Channel cannot see its Members or manage membership.
       for (const [client, label] of [
@@ -1100,7 +1100,7 @@ describe("Channel Members", () => {
           "channel_member_required",
         );
       }
-      expect((await alice.client.get(`/api/channels/${channel.id}/members`)).json<ChannelMemberListBody>().members).toEqual([
+      expect((await alice.client.get(`/api/channels/${channel.id}/members`)).json<ChannelMemberListResponse>().members).toEqual([
         aliceEntry,
         bobEntry,
       ]);
@@ -1111,7 +1111,7 @@ describe("Channel Members", () => {
       });
       expect(addCarol.status).toBe(200);
       expect(addCarol.headers.get("cache-control")).toBe("no-store");
-      const addCarolBody = addCarol.json<AddChannelMemberBody>();
+      const addCarolBody = addCarol.json<AddChannelMemberResponse>();
       expect(Object.keys(addCarolBody)).toEqual(["member"]);
       expect(addCarolBody.member).toEqual(carolEntry);
       expect(await conversationIds(carol.client)).toEqual([
@@ -1122,9 +1122,9 @@ describe("Channel Members", () => {
         json: { userId: carolSession.user.id },
       });
       expect(addCarolAgain.status).toBe(200);
-      expect(addCarolAgain.json<AddChannelMemberBody>().member).toEqual(carolEntry);
+      expect(addCarolAgain.json<AddChannelMemberResponse>().member).toEqual(carolEntry);
       expect(
-        (await alice.client.get(`/api/channels/${channel.id}/members`)).json<ChannelMemberListBody>()
+        (await alice.client.get(`/api/channels/${channel.id}/members`)).json<ChannelMemberListResponse>()
           .members,
       ).toEqual([aliceEntry, bobEntry, carolEntry]);
 
@@ -1133,14 +1133,14 @@ describe("Channel Members", () => {
         json: { userId: adminId },
       });
       expect(bobAddsAdmin.status).toBe(200);
-      expect(bobAddsAdmin.json<AddChannelMemberBody>().member).toEqual(adminEntry);
+      expect(bobAddsAdmin.json<AddChannelMemberResponse>().member).toEqual(adminEntry);
       expect(await conversationIds(admin.client)).toEqual([
         admin.session.generalChannel.id,
         channel.id,
       ]);
       const adminList = await admin.client.get(`/api/channels/${channel.id}/members`);
       expect(adminList.status).toBe(200);
-      expect(adminList.json<ChannelMemberListBody>().members).toEqual([
+      expect(adminList.json<ChannelMemberListResponse>().members).toEqual([
         adminEntry,
         aliceEntry,
         bobEntry,
@@ -1166,7 +1166,7 @@ describe("Channel Members", () => {
       expect(addUnknown.status).toBe(404);
       expect(addUnknown.json<ApiErrorBody>().error.code).toBe("member_not_found");
       expect(
-        (await alice.client.get(`/api/channels/${channel.id}/members`)).json<ChannelMemberListBody>()
+        (await alice.client.get(`/api/channels/${channel.id}/members`)).json<ChannelMemberListResponse>()
           .members,
       ).toEqual([adminEntry, aliceEntry, bobEntry, carolEntry]);
 
@@ -1200,7 +1200,7 @@ describe("Channel Members", () => {
       });
       expect(oversized.status).toBe(413);
       expect(
-        (await alice.client.get(`/api/channels/${channel.id}/members`)).json<ChannelMemberListBody>()
+        (await alice.client.get(`/api/channels/${channel.id}/members`)).json<ChannelMemberListResponse>()
           .members,
       ).toEqual([adminEntry, aliceEntry, bobEntry, carolEntry]);
 
@@ -1210,11 +1210,11 @@ describe("Channel Members", () => {
       );
       expect(removeBob.status).toBe(200);
       expect(removeBob.headers.get("cache-control")).toBe("no-store");
-      const removeBobBody = removeBob.json<RemoveChannelMemberBody>();
+      const removeBobBody = removeBob.json<RemoveChannelMemberResponse>();
       expect(Object.keys(removeBobBody)).toEqual(["removed"]);
       expect(removeBobBody.removed).toBe(true);
       expect(
-        (await alice.client.get(`/api/channels/${channel.id}/members`)).json<ChannelMemberListBody>()
+        (await alice.client.get(`/api/channels/${channel.id}/members`)).json<ChannelMemberListResponse>()
           .members,
       ).toEqual([adminEntry, aliceEntry, carolEntry]);
       expect(await conversationIds(bob.client)).toEqual([bobSession.generalChannel.id]);
@@ -1227,7 +1227,7 @@ describe("Channel Members", () => {
       expect(
         (await bob.client.delete(`/api/channels/${channel.id}/members/${aliceSession.user.id}`)).status,
       ).toBe(403);
-      const bobDirectory = (await bob.client.get("/api/channels")).json<ChannelDirectoryBody>();
+      const bobDirectory = (await bob.client.get("/api/channels")).json<ChannelDirectoryResponse>();
       expect(bobDirectory.channels.find((entry) => entry.id === channel.id)?.joined).toBe(false);
 
       // Removing is idempotent for existing Users and rejects unknown Users.
@@ -1235,12 +1235,12 @@ describe("Channel Members", () => {
         `/api/channels/${channel.id}/members/${bobSession.user.id}`,
       );
       expect(removeBobAgain.status).toBe(200);
-      expect(removeBobAgain.json<RemoveChannelMemberBody>().removed).toBe(false);
+      expect(removeBobAgain.json<RemoveChannelMemberResponse>().removed).toBe(false);
       const removeNeverMember = await alice.client.delete(
         `/api/channels/${channel.id}/members/${eveSession.user.id}`,
       );
       expect(removeNeverMember.status).toBe(200);
-      expect(removeNeverMember.json<RemoveChannelMemberBody>().removed).toBe(false);
+      expect(removeNeverMember.json<RemoveChannelMemberResponse>().removed).toBe(false);
       const removeUnknown = await alice.client.delete(
         `/api/channels/${channel.id}/members/usr_missing_member`,
       );
@@ -1252,11 +1252,11 @@ describe("Channel Members", () => {
         `/api/channels/${channel.id}/members/${carolSession.user.id}`,
       );
       expect(carolSelfRemove.status).toBe(200);
-      expect(carolSelfRemove.json<RemoveChannelMemberBody>().removed).toBe(true);
+      expect(carolSelfRemove.json<RemoveChannelMemberResponse>().removed).toBe(true);
       expect(await conversationIds(carol.client)).toEqual([carolSession.generalChannel.id]);
       expect((await carol.client.get(`/api/channels/${channel.id}/members`)).status).toBe(403);
       expect(
-        (await alice.client.get(`/api/channels/${channel.id}/members`)).json<ChannelMemberListBody>()
+        (await alice.client.get(`/api/channels/${channel.id}/members`)).json<ChannelMemberListResponse>()
           .members,
       ).toEqual([adminEntry, aliceEntry]);
 
@@ -1265,11 +1265,11 @@ describe("Channel Members", () => {
         `/api/channels/${channel.id}/members/${adminId}`,
       );
       expect(adminSelfRemove.status).toBe(200);
-      expect(adminSelfRemove.json<RemoveChannelMemberBody>().removed).toBe(true);
+      expect(adminSelfRemove.json<RemoveChannelMemberResponse>().removed).toBe(true);
       expect(await conversationIds(admin.client)).toEqual([admin.session.generalChannel.id]);
       expect((await admin.client.get(`/api/channels/${channel.id}/members`)).status).toBe(403);
       expect(
-        (await alice.client.get(`/api/channels/${channel.id}/members`)).json<ChannelMemberListBody>()
+        (await alice.client.get(`/api/channels/${channel.id}/members`)).json<ChannelMemberListResponse>()
           .members,
       ).toEqual([aliceEntry]);
 
@@ -1316,8 +1316,8 @@ describe("Channel Members", () => {
         displayName: "Bob Hidden",
       });
       const adminId = admin.session.user.id;
-      const aliceSession = alice.response.json<SessionBody>();
-      const bobSession = bob.response.json<SessionBody>();
+      const aliceSession = alice.response.json<AuthSessionResponse>();
+      const bobSession = bob.response.json<AuthSessionResponse>();
       const bobEmail = "bob-hidden@example.test";
       const bobPassword = bob.password;
       const entries = await readMemberEntries(admin.client);
@@ -1329,7 +1329,7 @@ describe("Channel Members", () => {
         json: { slug: "leadership", visibility: "private" },
       });
       expect(created.status).toBe(201);
-      const privateChannel = created.json<CreateChannelBody>().channel;
+      const privateChannel = created.json<CreateChannelResponse>().channel;
       expect(privateChannel.visibility).toBe("private");
 
       // Unknown and private-Channel member requests are byte-identical for non-members.
@@ -1380,14 +1380,14 @@ describe("Channel Members", () => {
       // Non-members (including an Admin) cannot discover or list the private Channel.
       expect(await conversationIds(admin.client)).toEqual([admin.session.generalChannel.id]);
       expect(await conversationIds(bob.client)).toEqual([bobSession.generalChannel.id]);
-      const adminDirectory = (await admin.client.get("/api/channels")).json<ChannelDirectoryBody>();
+      const adminDirectory = (await admin.client.get("/api/channels")).json<ChannelDirectoryResponse>();
       expect(adminDirectory.channels.map((entry) => entry.slug)).toEqual(["general"]);
       expect(await conversationIds(alice.client)).toEqual([
         aliceSession.generalChannel.id,
         privateChannel.id,
       ]);
       expect(
-        (await alice.client.get(`/api/channels/${privateChannel.id}/members`)).json<ChannelMemberListBody>()
+        (await alice.client.get(`/api/channels/${privateChannel.id}/members`)).json<ChannelMemberListResponse>()
           .members,
       ).toEqual([aliceEntry]);
 
@@ -1396,13 +1396,13 @@ describe("Channel Members", () => {
         json: { userId: bobSession.user.id },
       });
       expect(aliceAddsBob.status).toBe(200);
-      expect(aliceAddsBob.json<AddChannelMemberBody>().member).toEqual(bobEntry);
+      expect(aliceAddsBob.json<AddChannelMemberResponse>().member).toEqual(bobEntry);
       expect(await conversationIds(bob.client)).toEqual([
         bobSession.generalChannel.id,
         privateChannel.id,
       ]);
       expect(
-        (await bob.client.get(`/api/channels/${privateChannel.id}/members`)).json<ChannelMemberListBody>()
+        (await bob.client.get(`/api/channels/${privateChannel.id}/members`)).json<ChannelMemberListResponse>()
           .members,
       ).toEqual([aliceEntry, bobEntry]);
 
@@ -1411,13 +1411,13 @@ describe("Channel Members", () => {
         json: { userId: adminId },
       });
       expect(bobAddsAdmin.status).toBe(200);
-      expect(bobAddsAdmin.json<AddChannelMemberBody>().member).toEqual(adminEntry);
+      expect(bobAddsAdmin.json<AddChannelMemberResponse>().member).toEqual(adminEntry);
       expect(await conversationIds(admin.client)).toEqual([
         admin.session.generalChannel.id,
         privateChannel.id,
       ]);
       expect(
-        (await admin.client.get(`/api/channels/${privateChannel.id}/members`)).json<ChannelMemberListBody>()
+        (await admin.client.get(`/api/channels/${privateChannel.id}/members`)).json<ChannelMemberListResponse>()
           .members,
       ).toEqual([adminEntry, aliceEntry, bobEntry]);
 
@@ -1426,14 +1426,14 @@ describe("Channel Members", () => {
         `/api/channels/${privateChannel.id}/members/${adminId}`,
       );
       expect(removeAdmin.status).toBe(200);
-      expect(removeAdmin.json<RemoveChannelMemberBody>().removed).toBe(true);
+      expect(removeAdmin.json<RemoveChannelMemberResponse>().removed).toBe(true);
       expect(await conversationIds(admin.client)).toEqual([admin.session.generalChannel.id]);
       const adminAfterRemoval = await admin.client.get(
         `/api/channels/${privateChannel.id}/members`,
       );
       expect(adminAfterRemoval.status).toBe(404);
       expect(adminAfterRemoval.bodyText).toBe(unknownGet.bodyText);
-      const adminDirectoryAfter = (await admin.client.get("/api/channels")).json<ChannelDirectoryBody>();
+      const adminDirectoryAfter = (await admin.client.get("/api/channels")).json<ChannelDirectoryResponse>();
       expect(adminDirectoryAfter.channels.map((entry) => entry.slug)).toEqual(["general"]);
 
       // Removing an ordinary Member drops access immediately; they cannot re-enter or manage the Channel.
@@ -1441,7 +1441,7 @@ describe("Channel Members", () => {
         `/api/channels/${privateChannel.id}/members/${bobSession.user.id}`,
       );
       expect(removeBob.status).toBe(200);
-      expect(removeBob.json<RemoveChannelMemberBody>().removed).toBe(true);
+      expect(removeBob.json<RemoveChannelMemberResponse>().removed).toBe(true);
       expect(await conversationIds(bob.client)).toEqual([bobSession.generalChannel.id]);
       expect((await bob.client.get(`/api/channels/${privateChannel.id}/members`)).status).toBe(404);
       expect(
@@ -1455,7 +1455,7 @@ describe("Channel Members", () => {
       ).toBe(404);
       expect((await bob.client.post(`/api/channels/${privateChannel.id}/join`)).status).toBe(404);
       expect(
-        (await alice.client.get(`/api/channels/${privateChannel.id}/members`)).json<ChannelMemberListBody>()
+        (await alice.client.get(`/api/channels/${privateChannel.id}/members`)).json<ChannelMemberListResponse>()
           .members,
       ).toEqual([aliceEntry]);
 
@@ -1475,7 +1475,7 @@ describe("Channel Members", () => {
         ).status,
       ).toBe(200);
       expect(
-        (await alice.client.get(`/api/channels/${privateChannel.id}/members`)).json<ChannelMemberListBody>()
+        (await alice.client.get(`/api/channels/${privateChannel.id}/members`)).json<ChannelMemberListResponse>()
           .members,
       ).toEqual([aliceEntry]);
       expect((await bob.client.get(`/api/channels/${privateChannel.id}/members`)).status).toBe(401);
@@ -1497,7 +1497,7 @@ describe("Channel Members", () => {
         privateChannel.id,
       ]);
       expect(
-        (await bobNewClient.get(`/api/channels/${privateChannel.id}/members`)).json<ChannelMemberListBody>()
+        (await bobNewClient.get(`/api/channels/${privateChannel.id}/members`)).json<ChannelMemberListResponse>()
           .members,
       ).toEqual([aliceEntry, bobEntry]);
       expect(
@@ -1512,7 +1512,7 @@ describe("Channel Members", () => {
       const generalId = admin.session.generalChannel.id;
       const generalList = await admin.client.get(`/api/channels/${generalId}/members`);
       expect(generalList.status).toBe(200);
-      expect(generalList.json<ChannelMemberListBody>().members).toEqual([
+      expect(generalList.json<ChannelMemberListResponse>().members).toEqual([
         adminEntry,
         aliceEntry,
         bobEntry,
@@ -1531,7 +1531,7 @@ describe("Channel Members", () => {
         privateChannel.id,
       ]);
       expect(
-        (await admin.client.get(`/api/channels/${generalId}/members`)).json<ChannelMemberListBody>()
+        (await admin.client.get(`/api/channels/${generalId}/members`)).json<ChannelMemberListResponse>()
           .members,
       ).toEqual([adminEntry, aliceEntry, bobEntry]);
     });
@@ -1555,15 +1555,15 @@ describe("Channel Members", () => {
         handle: "carol-member-auth",
         displayName: "Carol Member Auth",
       });
-      const aliceSession = alice.response.json<SessionBody>();
-      const bobSession = bob.response.json<SessionBody>();
-      const carolSession = carol.response.json<SessionBody>();
+      const aliceSession = alice.response.json<AuthSessionResponse>();
+      const bobSession = bob.response.json<AuthSessionResponse>();
+      const carolSession = carol.response.json<AuthSessionResponse>();
 
       const created = await alice.client.post("/api/channels", {
         json: { slug: "member-bounds", visibility: "public" },
       });
       expect(created.status).toBe(201);
-      const channel = created.json<CreateChannelBody>().channel;
+      const channel = created.json<CreateChannelResponse>().channel;
       expect((await bob.client.post(`/api/channels/${channel.id}/join`)).status).toBe(200);
 
       // GET needs no Origin; unauthenticated callers get 401 even for unknown ids.
@@ -1599,7 +1599,7 @@ describe("Channel Members", () => {
         );
       }
       expect(
-        (await alice.client.get(`/api/channels/${channel.id}/members`)).json<ChannelMemberListBody>()
+        (await alice.client.get(`/api/channels/${channel.id}/members`)).json<ChannelMemberListResponse>()
           .members.map((entry) => entry.handle),
       ).toEqual(["alice-member-auth", "bob-member-auth"]);
       const anonNoOrigin = await anonymous.post(`/api/channels/${channel.id}/members`, {
@@ -1728,13 +1728,13 @@ describe("Channel persistence and concurrency", () => {
       let adminPassword = "";
       let alice: { email: string; password: string };
       let bob: { email: string; password: string };
-      let directoryBefore: ChannelDirectoryBody;
+      let directoryBefore: ChannelDirectoryResponse;
       let adminConversationsBefore: string[];
       let aliceConversationsBefore: string[];
       let bobConversationsBefore: string[];
       let publicChannelId = "";
       let privateChannelId = "";
-      let projectMembersBefore: ChannelMemberListBody;
+      let projectMembersBefore: ChannelMemberListResponse;
       try {
         const setup = await completeFirstRunSetup(first, ADMIN_INPUT);
         expect(setup.response.status).toBe(201);
@@ -1757,24 +1757,24 @@ describe("Channel persistence and concurrency", () => {
           json: { slug: "project-news", visibility: "public" },
         });
         expect(publicCreate.status).toBe(201);
-        publicChannelId = publicCreate.json<CreateChannelBody>().channel.id;
+        publicChannelId = publicCreate.json<CreateChannelResponse>().channel.id;
         const privateCreate = await bobJoined.client.post("/api/channels", {
           json: { slug: "leadership", visibility: "private" },
         });
         expect(privateCreate.status).toBe(201);
-        privateChannelId = privateCreate.json<CreateChannelBody>().channel.id;
+        privateChannelId = privateCreate.json<CreateChannelResponse>().channel.id;
         expect((await aliceJoined.client.post(`/api/channels/${publicChannelId}/join`)).status).toBe(200);
         expect(
           (
             await bobJoined.client.post(`/api/channels/${privateChannelId}/members`, {
-              json: { userId: aliceJoined.response.json<SessionBody>().user.id },
+              json: { userId: aliceJoined.response.json<AuthSessionResponse>().user.id },
             })
           ).status,
         ).toBe(200);
         expect(
           (
             await bobJoined.client.delete(
-              `/api/channels/${privateChannelId}/members/${aliceJoined.response.json<SessionBody>().user.id}`,
+              `/api/channels/${privateChannelId}/members/${aliceJoined.response.json<AuthSessionResponse>().user.id}`,
             )
           ).status,
         ).toBe(200);
@@ -1788,14 +1788,14 @@ describe("Channel persistence and concurrency", () => {
         expect([adminRace.status, aliceRace.status].sort()).toEqual([201, 409]);
         const loser = adminRace.status === 409 ? adminRace : aliceRace;
         expect(loser.json<ApiErrorBody>().error.code).toBe("slug_taken");
-        const raceDirectory = (await admin.get("/api/channels")).json<ChannelDirectoryBody>();
+        const raceDirectory = (await admin.get("/api/channels")).json<ChannelDirectoryResponse>();
         expect(raceDirectory.channels.filter((entry) => entry.slug === raceSlug)).toHaveLength(1);
 
-        directoryBefore = (await admin.get("/api/channels")).json<ChannelDirectoryBody>();
+        directoryBefore = (await admin.get("/api/channels")).json<ChannelDirectoryResponse>();
         adminConversationsBefore = await conversationIds(admin);
         aliceConversationsBefore = await conversationIds(aliceJoined.client);
         bobConversationsBefore = await conversationIds(bobJoined.client);
-        projectMembersBefore = (await admin.get(`/api/channels/${publicChannelId}/members`)).json<ChannelMemberListBody>();
+        projectMembersBefore = (await admin.get(`/api/channels/${publicChannelId}/members`)).json<ChannelMemberListResponse>();
         expect(projectMembersBefore.members.map((entry) => entry.handle)).toEqual([
           "admin",
           "alice-restart",
@@ -1832,17 +1832,17 @@ describe("Channel persistence and concurrency", () => {
         ).toBe(200);
 
         // Directory, sidebar membership, and member lists survive the restart unchanged.
-        expect((await adminClient.get("/api/channels")).json<ChannelDirectoryBody>()).toEqual(
+        expect((await adminClient.get("/api/channels")).json<ChannelDirectoryResponse>()).toEqual(
           directoryBefore,
         );
         expect(await conversationIds(adminClient)).toEqual(adminConversationsBefore);
         expect(await conversationIds(aliceClient)).toEqual(aliceConversationsBefore);
         expect(await conversationIds(bobClient)).toEqual(bobConversationsBefore);
         expect(
-          (await adminClient.get(`/api/channels/${publicChannelId}/members`)).json<ChannelMemberListBody>(),
+          (await adminClient.get(`/api/channels/${publicChannelId}/members`)).json<ChannelMemberListResponse>(),
         ).toEqual(projectMembersBefore);
         expect(
-          (await bobClient.get(`/api/channels/${privateChannelId}/members`)).json<ChannelMemberListBody>()
+          (await bobClient.get(`/api/channels/${privateChannelId}/members`)).json<ChannelMemberListResponse>()
             .members.map((entry) => entry.handle),
         ).toEqual(["bob-restart"]);
         expect((await adminClient.get(`/api/channels/${privateChannelId}/members`)).status).toBe(404);
@@ -1863,22 +1863,22 @@ describe("Channel persistence and concurrency", () => {
           json: { slug: "after-restart", visibility: "public" },
         });
         expect(fresh.status).toBe(201);
-        const freshChannel = fresh.json<CreateChannelBody>().channel;
+        const freshChannel = fresh.json<CreateChannelResponse>().channel;
         expect(freshChannel.joined).toBe(true);
-        expect((await adminClient.get(`/api/channels/${freshChannel.id}/members`)).json<ChannelMemberListBody>().members.map((entry) => entry.handle)).toEqual(["admin"]);
+        expect((await adminClient.get(`/api/channels/${freshChannel.id}/members`)).json<ChannelMemberListResponse>().members.map((entry) => entry.handle)).toEqual(["admin"]);
 
         // #general remains automatic for active Members and excludes deactivated Members.
-        const bobId = (await bobClient.get("/api/auth/me")).json<SessionBody>().user.id;
+        const bobId = (await bobClient.get("/api/auth/me")).json<AuthSessionResponse>().user.id;
         expect(
           (await adminClient.patch(`/api/admin/members/${bobId}`, { json: { status: "deactivated" } })).status,
         ).toBe(200);
-        const adminGeneral = (await adminClient.get(`/api/channels/${(adminLogin.json<SessionBody>()).generalChannel.id}/members`)).json<ChannelMemberListBody>();
+        const adminGeneral = (await adminClient.get(`/api/channels/${(adminLogin.json<AuthSessionResponse>()).generalChannel.id}/members`)).json<ChannelMemberListResponse>();
         expect(adminGeneral.members.map((entry) => entry.handle)).toEqual(["admin", "alice-restart"]);
         expect(
           (await adminClient.patch(`/api/admin/members/${bobId}`, { json: { status: "active" } })).status,
         ).toBe(200);
         expect(
-          (await adminClient.get(`/api/channels/${(adminLogin.json<SessionBody>()).generalChannel.id}/members`)).json<ChannelMemberListBody>()
+          (await adminClient.get(`/api/channels/${(adminLogin.json<AuthSessionResponse>()).generalChannel.id}/members`)).json<ChannelMemberListResponse>()
             .members.map((entry) => entry.handle),
         ).toEqual(["admin", "alice-restart", "bob-restart"]);
       } finally {

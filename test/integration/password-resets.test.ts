@@ -23,13 +23,13 @@ import {
 } from "../harness";
 import { findDataDirBytes } from "./data-dir";
 import type {
-  AdminMemberListBody,
+  AdminMemberListResponse,
   ApiErrorBody,
-  CreatePasswordResetBody,
-  PasswordResetAcceptBody,
-  PasswordResetInspectBody,
-  SessionBody,
-} from "./api-types";
+  AuthSessionResponse,
+  CreatePasswordResetResponse,
+  PasswordResetAcceptResponse,
+  PasswordResetInspectResponse,
+} from "../../src/shared/api";
 
 const RESET_TOKEN_PATTERN = /^rst_[A-Za-z0-9_-]{43}$/;
 const RESET_ID_PATTERN = /^pwr_[A-Za-z0-9_-]{16}$/;
@@ -57,13 +57,13 @@ async function withApp<T>(
 
 interface AdminSession {
   client: HttpClient;
-  session: SessionBody;
+  session: AuthSessionResponse;
 }
 
 async function setupAdmin(app: RunningApp): Promise<AdminSession> {
   const setup = await completeFirstRunSetup(app, ADMIN_INPUT);
   expect(setup.response.status).toBe(201);
-  return { client: setup.client, session: setup.response.json<SessionBody>() };
+  return { client: setup.client, session: setup.response.json<AuthSessionResponse>() };
 }
 
 function sha256Hex(value: string): string {
@@ -100,7 +100,7 @@ describe("Admin password-reset link creation", () => {
         handle: "alice-reset",
         displayName: "Alice Reset",
       });
-      const aliceSession = alice.response.json<SessionBody>();
+      const aliceSession = alice.response.json<AuthSessionResponse>();
       const aliceId = aliceSession.user.id;
 
       const created = await admin.client.post(resetPath(aliceId));
@@ -109,7 +109,7 @@ describe("Admin password-reset link creation", () => {
       expect(created.headers.get("cache-control")).toBe("no-store");
       expect(created.setCookies).toEqual([]);
 
-      const body = created.json<CreatePasswordResetBody>();
+      const body = created.json<CreatePasswordResetResponse>();
       expect(Object.keys(body).sort()).toEqual(["reset", "resetUrl"]);
       expect(Object.keys(body.reset).sort()).toEqual([
         "createdAt",
@@ -165,7 +165,7 @@ describe("Admin password-reset link creation", () => {
       // token, hash, or one-time link.
       const list = await admin.client.get("/api/admin/members");
       expect(list.status).toBe(200);
-      const members = list.json<AdminMemberListBody>().members;
+      const members = list.json<AdminMemberListResponse>().members;
       const aliceListed = members.find((member) => member.id === aliceId);
       expect(aliceListed?.passwordReset).toEqual(body.reset);
       expect(members.find((member) => member.id === admin.session.user.id)?.passwordReset).toBeNull();
@@ -185,10 +185,10 @@ describe("Admin password-reset link creation", () => {
       expect(secondInspect.status).toBe(200);
       const listAfterSecond = await admin.client.get("/api/admin/members");
       const aliceAfterSecond = listAfterSecond
-        .json<AdminMemberListBody>()
+        .json<AdminMemberListResponse>()
         .members.find((member) => member.id === aliceId);
       expect(aliceAfterSecond?.passwordReset).toMatchObject({
-        id: second.response.json<CreatePasswordResetBody>().reset.id,
+        id: second.response.json<CreatePasswordResetResponse>().reset.id,
         status: "pending",
       });
       expect(listAfterSecond.bodyText).not.toContain(second.token);
@@ -217,8 +217,8 @@ describe("Admin password-reset link creation", () => {
         handle: "bob-peer-admin",
         displayName: "Bob Peer Admin",
       });
-      const aliceId = alice.response.json<SessionBody>().user.id;
-      const bobSession = bob.response.json<SessionBody>();
+      const aliceId = alice.response.json<AuthSessionResponse>().user.id;
+      const bobSession = bob.response.json<AuthSessionResponse>();
       const bobId = bobSession.user.id;
 
       // Promote Bob so two peer Admins exist.
@@ -229,7 +229,7 @@ describe("Admin password-reset link creation", () => {
 
       // Peer Admin Bob creates a reset link for Alice.
       const createdByBob = await createPasswordReset(bob.client, aliceId);
-      const bobReset = createdByBob.response.json<CreatePasswordResetBody>().reset;
+      const bobReset = createdByBob.response.json<CreatePasswordResetResponse>().reset;
       expect(bobReset.createdBy).toEqual({
         id: bobId,
         handle: "bob-peer-admin",
@@ -241,14 +241,14 @@ describe("Admin password-reset link creation", () => {
       const adminAList = await adminA.client.get("/api/admin/members");
       expect(adminAList.status).toBe(200);
       const aliceSeenByAdminA = adminAList
-        .json<AdminMemberListBody>()
+        .json<AdminMemberListResponse>()
         .members.find((member) => member.id === aliceId);
       expect(aliceSeenByAdminA?.passwordReset).toEqual(bobReset);
 
       // Admin A supersedes the link; Bob sees Admin A as the new issuer,
       // and attribution persists once Alice consumes the link.
       const createdByAdminA = await createPasswordReset(adminA.client, aliceId);
-      const adminAReset = createdByAdminA.response.json<CreatePasswordResetBody>().reset;
+      const adminAReset = createdByAdminA.response.json<CreatePasswordResetResponse>().reset;
       expect(adminAReset.createdBy).toEqual({
         id: adminA.session.user.id,
         handle: adminA.session.user.handle,
@@ -259,7 +259,7 @@ describe("Admin password-reset link creation", () => {
       expect(bobListBeforeUse.status).toBe(200);
       expect(
         bobListBeforeUse
-          .json<AdminMemberListBody>()
+          .json<AdminMemberListResponse>()
           .members.find((member) => member.id === aliceId)?.passwordReset,
       ).toEqual(adminAReset);
 
@@ -274,7 +274,7 @@ describe("Admin password-reset link creation", () => {
       expect(bobListAfterUse.status).toBe(200);
       expect(
         bobListAfterUse
-          .json<AdminMemberListBody>()
+          .json<AdminMemberListResponse>()
           .members.find((member) => member.id === aliceId)?.passwordReset,
       ).toMatchObject({
         id: adminAReset.id,
@@ -297,7 +297,7 @@ describe("Admin password-reset link creation", () => {
           handle: "alice-reset-authz",
           displayName: "Alice Reset Authz",
         });
-        const aliceId = alice.response.json<SessionBody>().user.id;
+        const aliceId = alice.response.json<AuthSessionResponse>().user.id;
         const pathForAlice = resetPath(aliceId);
 
         // Unauthenticated and non-Admin callers cannot create reset links.
@@ -334,7 +334,7 @@ describe("Admin password-reset link creation", () => {
         expect(app.logs.combined.text).not.toContain("evil.example");
         expect(
           (await admin.client.get("/api/admin/members"))
-            .json<AdminMemberListBody>()
+            .json<AdminMemberListResponse>()
             .members.find((memberEntry) => memberEntry.id === aliceId)?.passwordReset,
         ).toBeNull();
 
@@ -379,7 +379,7 @@ describe("Admin password-reset link creation", () => {
         expect(deactivatedAttempt.bodyText).not.toContain("alice-reset-authz@example.test");
         expect(
           (await admin.client.get("/api/admin/members"))
-            .json<AdminMemberListBody>()
+            .json<AdminMemberListResponse>()
             .members.find((memberEntry) => memberEntry.id === aliceId)?.passwordReset,
         ).toBeNull();
 
@@ -409,9 +409,9 @@ describe("Public password-reset inspection", () => {
         handle: "alice-inspect-reset",
         displayName: "Alice Inspect Reset",
       });
-      const aliceId = alice.response.json<SessionBody>().user.id;
+      const aliceId = alice.response.json<AuthSessionResponse>().user.id;
       const created = await createPasswordReset(admin.client, aliceId);
-      const reset = created.response.json<CreatePasswordResetBody>().reset;
+      const reset = created.response.json<CreatePasswordResetResponse>().reset;
       const anonymous = app.client();
 
       const response = await inspectPasswordReset(anonymous, `  ${created.token}  `);
@@ -419,13 +419,13 @@ describe("Public password-reset inspection", () => {
       expect(response.headers.get("content-type")).toContain("application/json");
       expect(response.headers.get("cache-control")).toBe("no-store");
       expect(response.setCookies).toEqual([]);
-      expect(response.json<PasswordResetInspectBody>()).toEqual({
+      expect(response.json<PasswordResetInspectResponse>()).toEqual({
         valid: true,
         email: aliceEmail,
         workspaceName: ADMIN_INPUT.workspaceName,
         expiresAt: reset.expiresAt,
       });
-      expect(Object.keys(response.json<PasswordResetInspectBody>()).sort()).toEqual([
+      expect(Object.keys(response.json<PasswordResetInspectResponse>()).sort()).toEqual([
         "email",
         "expiresAt",
         "valid",
@@ -481,8 +481,8 @@ describe("Public password-reset inspection", () => {
           handle: "bob-unavailable",
           displayName: "Bob Unavailable",
         });
-        const aliceId = alice.response.json<SessionBody>().user.id;
-        const bobId = bob.response.json<SessionBody>().user.id;
+        const aliceId = alice.response.json<AuthSessionResponse>().user.id;
+        const bobId = bob.response.json<AuthSessionResponse>().user.id;
 
         // Superseded link: creating a new link revokes the previous pending one.
         const superseded = await createPasswordReset(admin.client, aliceId);
@@ -563,7 +563,7 @@ describe("Public password-reset inspection", () => {
         // No account was created or changed by the rejected attempts; the
         // previously used reset link stays spent and the Workspace is unchanged.
         const list = await admin.client.get("/api/admin/members");
-        const listed = list.json<AdminMemberListBody>().members;
+        const listed = list.json<AdminMemberListResponse>().members;
         expect(listed.map((member) => member.handle)).toEqual([
           "admin",
           "alice-unavailable",
@@ -618,7 +618,7 @@ describe("Password-reset acceptance", () => {
         displayName: "Alice Accept Reset",
         password: oldPassword,
       });
-      const aliceId = alice.response.json<SessionBody>().user.id;
+      const aliceId = alice.response.json<AuthSessionResponse>().user.id;
       const secondDevice = app.client();
       expect(
         (
@@ -630,7 +630,7 @@ describe("Password-reset acceptance", () => {
       const oldAdminToken = admin.client.jar.get("team_chat_session") ?? "";
 
       const created = await createPasswordReset(admin.client, aliceId);
-      const reset = created.response.json<CreatePasswordResetBody>().reset;
+      const reset = created.response.json<CreatePasswordResetResponse>().reset;
 
       // Accepting is public and starts no new session.
       const accepter = app.client();
@@ -639,7 +639,7 @@ describe("Password-reset acceptance", () => {
       expect(accepted.headers.get("content-type")).toContain("application/json");
       expect(accepted.headers.get("cache-control")).toBe("no-store");
       expect(accepted.setCookies).toEqual([]);
-      const body = accepted.json<PasswordResetAcceptBody>();
+      const body = accepted.json<PasswordResetAcceptResponse>();
       expect(Object.keys(body)).toEqual(["passwordReset"]);
       expect(body.passwordReset).toBe(true);
       expect((await accepter.get("/api/auth/me")).status).toBe(401);
@@ -666,7 +666,7 @@ describe("Password-reset acceptance", () => {
         json: { email: aliceEmail, password: newPassword },
       });
       expect(newLogin.status).toBe(200);
-      const session = newLogin.json<SessionBody>();
+      const session = newLogin.json<AuthSessionResponse>();
       expect(session.user).toMatchObject({
         id: aliceId,
         email: aliceEmail,
@@ -699,7 +699,7 @@ describe("Password-reset acceptance", () => {
       // The Admin list shows the reset link as used with metadata only.
       const list = await admin.client.get("/api/admin/members");
       const aliceListed = list
-        .json<AdminMemberListBody>()
+        .json<AdminMemberListResponse>()
         .members.find((member) => member.id === aliceId);
       expect(aliceListed?.passwordReset).toMatchObject({
         id: reset.id,
@@ -739,7 +739,7 @@ describe("Password-reset acceptance", () => {
         displayName: "Alice Race Reset",
         password: uniquePassword("alice-race-old"),
       });
-      const aliceId = alice.response.json<SessionBody>().user.id;
+      const aliceId = alice.response.json<AuthSessionResponse>().user.id;
       const created = await createPasswordReset(admin.client, aliceId);
       const passwordA = uniquePassword("race-a");
       const passwordB = uniquePassword("race-b");
@@ -782,7 +782,7 @@ describe("Password-reset acceptance", () => {
         displayName: "Alice Signed In Reset",
         password: alicePassword,
       });
-      const aliceId = alice.response.json<SessionBody>().user.id;
+      const aliceId = alice.response.json<AuthSessionResponse>().user.id;
       const newPassword = uniquePassword("alice-signed-in-new");
 
       // The target accepts the link from a browser that currently holds their
@@ -828,7 +828,7 @@ describe("Password-reset acceptance", () => {
           handle: "alice-input-reset",
           displayName: "Alice Input Reset",
         });
-        const aliceId = alice.response.json<SessionBody>().user.id;
+        const aliceId = alice.response.json<AuthSessionResponse>().user.id;
         const created = await createPasswordReset(admin.client, aliceId);
         const anonymous = app.client();
         const validPassword = uniquePassword("valid-input");
@@ -984,7 +984,7 @@ describe("Password-reset acceptance", () => {
           handle: "alice-inspect-throttle",
           displayName: "Alice Inspect Throttle",
         });
-        const aliceId = alice.response.json<SessionBody>().user.id;
+        const aliceId = alice.response.json<AuthSessionResponse>().user.id;
         const created = await createPasswordReset(admin.client, aliceId);
         const anonymous = app.client();
 
@@ -1048,7 +1048,7 @@ describe("Password-reset acceptance", () => {
           handle: "alice-inspect-part",
           displayName: "Alice Inspect Part",
         });
-        const aliceId = alice.response.json<SessionBody>().user.id;
+        const aliceId = alice.response.json<AuthSessionResponse>().user.id;
         const created = await createPasswordReset(admin.client, aliceId);
         const ipA = app.client({
           defaultHeaders: { "x-team-chat-client-ip": "198.51.100.51" },
@@ -1083,7 +1083,7 @@ describe("Password-reset acceptance", () => {
           handle: "alice-accept-throttle",
           displayName: "Alice Accept Throttle",
         });
-        const aliceId = alice.response.json<SessionBody>().user.id;
+        const aliceId = alice.response.json<AuthSessionResponse>().user.id;
         const created = await createPasswordReset(admin.client, aliceId);
         const anonymous = app.client();
         const password = uniquePassword("accept-throttle");
@@ -1129,7 +1129,7 @@ describe("Password-reset acceptance", () => {
           throw new Error("The reset acceptance throttle did not reset in time.");
         }
         expect(recovered.status).toBe(200);
-        expect(recovered.json<PasswordResetAcceptBody>().passwordReset).toBe(true);
+        expect(recovered.json<PasswordResetAcceptResponse>().passwordReset).toBe(true);
         expect(
           (
             await app.client().post("/api/auth/login", {
@@ -1163,8 +1163,8 @@ describe("Password-reset acceptance", () => {
           handle: "bob-accept-clear",
           displayName: "Bob Accept Clear",
         });
-        const aliceId = alice.response.json<SessionBody>().user.id;
-        const bobId = bob.response.json<SessionBody>().user.id;
+        const aliceId = alice.response.json<AuthSessionResponse>().user.id;
+        const bobId = bob.response.json<AuthSessionResponse>().user.id;
         const aliceReset = await createPasswordReset(admin.client, aliceId);
         const bobReset = await createPasswordReset(admin.client, bobId);
         const ipA = app.client({
@@ -1209,7 +1209,7 @@ describe("Password-reset acceptance", () => {
         handle: "alice-default-reset",
         displayName: "Alice Default Reset",
       });
-      const aliceId = alice.response.json<SessionBody>().user.id;
+      const aliceId = alice.response.json<AuthSessionResponse>().user.id;
       const created = await createPasswordReset(admin.client, aliceId);
       const anonymous = app.client();
 
@@ -1240,7 +1240,7 @@ describe("Password-reset acceptance", () => {
       // The throttled link remains pending in metadata.
       const list = await admin.client.get("/api/admin/members");
       expect(
-        list.json<AdminMemberListBody>().members.find((member) => member.id === aliceId)
+        list.json<AdminMemberListResponse>().members.find((member) => member.id === aliceId)
           ?.passwordReset?.status,
       ).toBe("pending");
     });
@@ -1261,8 +1261,8 @@ describe("Password-reset acceptance", () => {
           handle: "bob-create-throttle",
           displayName: "Bob Create Throttle",
         });
-        const aliceId = alice.response.json<SessionBody>().user.id;
-        const bobId = bob.response.json<SessionBody>().user.id;
+        const aliceId = alice.response.json<AuthSessionResponse>().user.id;
+        const bobId = bob.response.json<AuthSessionResponse>().user.id;
 
         // Sequential successes each clear the one-attempt window.
         expect((await createPasswordReset(admin.client, aliceId)).response.status).toBe(201);
@@ -1304,7 +1304,7 @@ describe("Password-reset token privacy", () => {
           displayName: "Privacy Reset",
           password: oldPassword,
         });
-        const memberId = member.response.json<SessionBody>().user.id;
+        const memberId = member.response.json<AuthSessionResponse>().user.id;
         memberToken = member.client.jar.get("team_chat_session") ?? "";
         const created = await createPasswordReset(admin.client, memberId);
         token = created.token;

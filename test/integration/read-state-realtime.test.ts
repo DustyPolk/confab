@@ -26,12 +26,12 @@ import {
 } from "../harness";
 import type { ReadStateUpdatedEvent } from "../../src/shared/realtime";
 import type {
-  ConversationListBody,
-  ConversationReadStateBody,
-  MessageListBody,
-  SessionBody,
-  ThreadReadStateBody,
-} from "./api-types";
+  AuthSessionResponse,
+  ConversationListResponse,
+  ConversationReadState,
+  MessageListResponse,
+  ThreadReadState,
+} from "../../src/shared/api";
 
 const ADMIN_INPUT = {
   workspaceName: "Read State Realtime Workspace",
@@ -52,18 +52,18 @@ async function withApp<T>(fn: (app: RunningApp) => Promise<T>): Promise<T> {
 
 interface AdminSession {
   client: HttpClient;
-  session: SessionBody;
+  session: AuthSessionResponse;
 }
 
 async function setupAdmin(app: RunningApp): Promise<AdminSession> {
   const setup = await completeFirstRunSetup(app, ADMIN_INPUT);
   expect(setup.response.status).toBe(201);
-  return { client: setup.client, session: setup.response.json<SessionBody>() };
+  return { client: setup.client, session: setup.response.json<AuthSessionResponse>() };
 }
 
 interface MemberSession {
   client: HttpClient;
-  session: SessionBody;
+  session: AuthSessionResponse;
   email: string;
   password: string;
 }
@@ -82,7 +82,7 @@ async function joinMember(
   });
   return {
     client: joined.client,
-    session: joined.response.json<SessionBody>(),
+    session: joined.response.json<AuthSessionResponse>(),
     email: joined.email,
     password: joined.password,
   };
@@ -96,10 +96,10 @@ async function joinRoom(client: HttpClient, channelId: string): Promise<void> {
 async function readConversationEntry(
   client: HttpClient,
   conversationId: string,
-): Promise<ConversationListBody["conversations"][number]> {
+): Promise<ConversationListResponse["conversations"][number]> {
   const response = await client.get("/api/conversations");
   expect(response.status).toBe(200);
-  const entry = response.json<ConversationListBody>().conversations.find(
+  const entry = response.json<ConversationListResponse>().conversations.find(
     (candidate) => candidate.id === conversationId,
   );
   if (entry === undefined) {
@@ -134,11 +134,11 @@ function expectReadStateEventKeys(event: ReadStateUpdatedEvent): void {
   expect(Object.keys(event.payload).sort()).toEqual(PAYLOAD_KEYS);
 }
 
-function conversationState(event: ReadStateUpdatedEvent): ConversationReadStateBody | null {
+function conversationState(event: ReadStateUpdatedEvent): ConversationReadState | null {
   return event.payload.conversationReadState;
 }
 
-function threadState(event: ReadStateUpdatedEvent): ThreadReadStateBody | null {
+function threadState(event: ReadStateUpdatedEvent): ThreadReadState | null {
   return event.payload.threadReadState;
 }
 
@@ -766,7 +766,7 @@ describe("read-state.updated realtime delivery", () => {
           const messages = await admin.client.get(
             `/api/conversations/${room.channel.id}/messages`,
           );
-          expect(messages.json<MessageListBody>().messages).toHaveLength(2);
+          expect(messages.json<MessageListResponse>().messages).toHaveLength(2);
 
           // Reading again from the reconnected tab updates both sockets.
           await markConversationRead(admin.client, room.channel.id, { sequence: 2 });
@@ -814,14 +814,14 @@ describe("read-state.updated realtime delivery", () => {
           json: { email: ADMIN_INPUT.email, password: ADMIN_INPUT.password },
         });
         expect(adminSignIn.status).toBe(200);
-        const adminSession = adminSignIn.json<SessionBody>();
+        const adminSession = adminSignIn.json<AuthSessionResponse>();
 
         // Admin's Conversation read position (2) and Thread read position (4)
         // survived the restart; the Thread's own Reply is not unread.
         expect((await readConversationEntry(adminLogin, roomId)).unreadCount).toBe(0);
         const timeline = await adminLogin.get(`/api/conversations/${roomId}/messages`);
         expect(timeline.status).toBe(200);
-        const roots = timeline.json<MessageListBody>().messages;
+        const roots = timeline.json<MessageListResponse>().messages;
         const root = roots.find((message) => message.body === "Thread root persist");
         expect(root).toBeDefined();
         expect(root?.unreadReplyCount).toBe(0);
