@@ -28,6 +28,24 @@ services:
       - --socket-addr=http=*:8787
     environment:
       WORKERD_ESBUILD: /app/node_modules/.bin/esbuild
+    # Keep the Workspace DO warm while the dev stack is running. workerd can
+    # evict an idle Durable Object instance; the DO's startup hook rotates the
+    # first-run setup token before a Workspace exists, so an idle eviction
+    # would make the setup token change between reading it and submitting it.
+    # Production Caddy already probes /api/health every 5s; this mirrors that
+    # behavior in development. The dev image includes Node for this probe.
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8787/api/health').then((r)=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
     volumes:
       - ./src:/app/src
       - ./env:/app/env:ro

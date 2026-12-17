@@ -193,6 +193,12 @@ Things to know:
   after changing `package.json` or `pnpm-lock.yaml`.
 - **Development data** lives in the `dev-data` Docker volume. Reset it with
   `docker compose -f compose.dev.yaml down -v` to return to first-run setup.
+- **Setup token stability:** the dev `workerd` service has a Docker healthcheck that probes
+  `/api/health` every 5 seconds, keeping the Workspace DO instance warm while the stack is
+  running. Without that probe, workerd can evict an idle DO before setup, which reruns the DO
+  startup hook and rotates the first-run setup token; production Caddy's active health checks
+  provide the same keepalive. Using the token from the latest `first-run setup required` log line
+  after the stack is healthy avoids a stale token.
 - **Stop** the stack with `docker compose -f compose.dev.yaml down` (SIGTERM, graceful workerd exit).
 - The development image is not the hardened production image; see
   [Production deployment](#production-deployment-self-hosted) for the multi-stage production image,
