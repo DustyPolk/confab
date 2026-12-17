@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS,
   DEFAULT_ATTACHMENT_PENDING_TTL_SECONDS,
+  DEFAULT_MAX_WEBSOCKETS_PER_USER,
   DIRECT_CLIENT_IP_KEY,
   RATE_LIMIT_POLICIES,
   TRUSTED_CLIENT_IP_HEADER,
@@ -13,6 +14,7 @@ import {
   resolveClientIpKey,
   resolveCookieSecure,
   resolveInviteUrl,
+  resolveMaxWebSocketsPerUser,
   resolveRateLimit,
   resolveResetUrl,
   resolveSetupUrl,
@@ -438,6 +440,23 @@ describe("attachment expiry and cleanup configuration", () => {
       );
       expect(resolveAttachmentCleanupSweepSeconds({ ATTACHMENT_CLEANUP_SWEEP_SECONDS: value })).toBe(
         DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS,
+      );
+    }
+  });
+});
+
+describe("realtime WebSocket quota configuration", () => {
+  it("defaults to 16 concurrent WebSockets per User", () => {
+    expect(DEFAULT_MAX_WEBSOCKETS_PER_USER).toBe(16);
+    expect(resolveMaxWebSocketsPerUser({})).toBe(16);
+  });
+
+  it("reads positive integer overrides and falls back for invalid values", () => {
+    expect(resolveMaxWebSocketsPerUser({ MAX_WEBSOCKETS_PER_USER: "4" })).toBe(4);
+    expect(resolveMaxWebSocketsPerUser({ MAX_WEBSOCKETS_PER_USER: " 1 " })).toBe(1);
+    for (const value of ["", "0", "-3", "2.5", "abc", " "]) {
+      expect(resolveMaxWebSocketsPerUser({ MAX_WEBSOCKETS_PER_USER: value })).toBe(
+        DEFAULT_MAX_WEBSOCKETS_PER_USER,
       );
     }
   });

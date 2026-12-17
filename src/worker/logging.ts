@@ -24,18 +24,46 @@ export interface RequestLogEvent {
   durationMs: number;
 }
 
+export type WorkspaceErrorMessage =
+  | "workspace startup failed"
+  | "attachment cleanup retry scheduled"
+  | "attachment maintenance failed"
+  | "first-run setup URL unavailable";
+
+export type WorkspaceNamedError = "AttachmentCleanupError" | "ConfigurationError";
+
 export interface ErrorLogEvent {
   ts: string;
   level: "error";
   event: "error";
-  msg: "request failed" | "health check failed";
+  msg: "request failed" | "health check failed" | WorkspaceErrorMessage;
   errorName: string;
   method?: string;
   path?: string;
   check?: string;
 }
 
-export type AppLogEvent = RequestLogEvent | ErrorLogEvent;
+export interface SetupRequiredLogEvent {
+  ts: string;
+  level: "info";
+  event: "setup";
+  msg: "first-run setup required";
+  setupUrl: string | null;
+  setupToken: string;
+}
+
+export interface SetupCompletedLogEvent {
+  ts: string;
+  level: "info";
+  event: "setup";
+  msg: "workspace setup completed";
+  workspaceId: string;
+  adminUserId: string;
+}
+
+export type SetupLogEvent = SetupRequiredLogEvent | SetupCompletedLogEvent;
+
+export type AppLogEvent = RequestLogEvent | ErrorLogEvent | SetupLogEvent;
 
 export type LogWriter = (event: AppLogEvent) => void;
 
@@ -55,6 +83,22 @@ export interface RequestErrorLogInput {
 
 export interface HealthCheckErrorLogInput {
   check: string;
+  at?: Date;
+}
+
+export type WorkspaceErrorLogInput =
+  | { msg: WorkspaceErrorMessage; error: unknown; at?: Date }
+  | { msg: WorkspaceErrorMessage; errorName: WorkspaceNamedError; at?: Date };
+
+export interface SetupRequiredLogInput {
+  setupUrl: string | null;
+  setupToken: string;
+  at?: Date;
+}
+
+export interface SetupCompletedLogInput {
+  workspaceId: string;
+  adminUserId: string;
   at?: Date;
 }
 
@@ -262,4 +306,70 @@ export async function withRequestLogging(
 /** Logs a failed health check without exposing error details or configuration. */
 export function logHealthCheckFailure(error: unknown, check: string): void {
   writeSafely(buildHealthCheckErrorLogEvent(error, { check }), defaultLogWriter);
+}
+
+/**
+ * Logs a Workspace DO startup, setup-config, or maintenance error using the
+ * same `SAFE_ERROR_NAME` sanitization as Worker request errors.
+ */
+export function logWorkspaceError(
+  input: WorkspaceErrorLogInput,
+  write: LogWriter = defaultLogWriter,
+): void {
+  const errorName =
+    "error" in input
+      ? safeErrorName(input.error)
+      : SAFE_ERROR_NAME.test(input.errorName)
+        ? input.errorName
+        : "Error";
+  writeSafely(
+    {
+      ts: isoTime(input.at),
+      level: "error",
+      event: "error",
+      msg: input.msg,
+      errorName,
+    },
+    write,
+  );
+}
+
+/**
+ * Logs the first-run setup URL and setup token while setup is still required.
+ * The setup token is the single deliberate secret written to stdout so the
+ * self-hoster can complete first-run setup from container logs.
+ */
+export function logSetupRequired(
+  input: SetupRequiredLogInput,
+  write: LogWriter = defaultLogWriter,
+): void {
+  writeSafely(
+    {
+      ts: isoTime(input.at),
+      level: "info",
+      event: "setup",
+      msg: "first-run setup required",
+      setupUrl: input.setupUrl,
+      setupToken: input.setupToken,
+    },
+    write,
+  );
+}
+
+/** Logs completion of first-run Workspace setup with non-sensitive IDs only. */
+export function logSetupCompleted(
+  input: SetupCompletedLogInput,
+  write: LogWriter = defaultLogWriter,
+): void {
+  writeSafely(
+    {
+      ts: isoTime(input.at),
+      level: "info",
+      event: "setup",
+      msg: "workspace setup completed",
+      workspaceId: input.workspaceId,
+      adminUserId: input.adminUserId,
+    },
+    write,
+  );
 }
