@@ -1,64 +1,64 @@
 import type { Env } from "./env";
-import { errorResponse } from "./http";
+import { decodePathSegment, dispatchRoute, notFoundResponse } from "./http";
 import {
-  handleAdminMemberItem,
+  handleAdminInviteCreate,
+  handleAdminInviteRevoke,
+  handleAdminInvitesList,
+} from "./routes/admin-invites";
+import {
   handleAdminMemberPasswordReset,
-  handleAdminMembers,
+  handleAdminMemberUpdate,
+  handleAdminMembersList,
 } from "./routes/admin-members";
-import { handleAdminInviteItem, handleAdminInvites } from "./routes/admin-invites";
+import { handleAttachmentDownload, handleAttachmentUpload } from "./routes/attachments";
 import {
   handleAuthLogin,
   handleAuthLogout,
-  handleAuthMe,
+  handleAuthMeGet,
+  handleAuthMePatch,
   handleChangePassword,
 } from "./routes/auth";
-import { handleAttachmentItem, handleAttachmentsCollection } from "./routes/attachments";
 import {
+  handleChannelCreate,
   handleChannelJoin,
   handleChannelLeave,
-  handleChannelMemberItem,
-  handleChannelMembers,
-  handleChannels,
+  handleChannelMemberAdd,
+  handleChannelMemberRemove,
+  handleChannelMembersList,
+  handleChannelsList,
 } from "./routes/channels";
-import { handleConversations } from "./routes/conversations";
+import { handleConversationsList } from "./routes/conversations";
 import { handleDirectMessageSend } from "./routes/dms";
 import { handleHealth } from "./routes/health";
 import { handleInviteAccept, handleInviteInspect } from "./routes/invites";
-import { handleConversationMessages, handleMessageItem } from "./routes/messages";
-import { handleMentions } from "./routes/mentions";
-import { handlePasswordResetAccept, handlePasswordResetInspect } from "./routes/password-resets";
-import { handleConversationRead, handleThreadRead } from "./routes/read-state";
-import { handleMessageReactionItem, handleMessageReactions } from "./routes/reactions";
-import { handleRealtime } from "./routes/realtime";
-import { handleSetup } from "./routes/setup";
+import { handleMentionsList } from "./routes/mentions";
 import {
-  handleConversationThread,
-  handleConversationThreadReplies,
+  handleConversationMessageSend,
+  handleConversationMessagesList,
+  handleMessageDelete,
+  handleMessageEdit,
+} from "./routes/messages";
+import {
+  handlePasswordResetAccept,
+  handlePasswordResetInspect,
+} from "./routes/password-resets";
+import {
+  handleMessageReactionAdd,
+  handleMessageReactionRemove,
+} from "./routes/reactions";
+import { handleConversationRead, handleThreadRead } from "./routes/read-state";
+import { handleRealtime } from "./routes/realtime";
+import { handleSetupComplete, handleSetupStatus } from "./routes/setup";
+import {
+  handleConversationThreadGet,
+  handleConversationThreadReplySend,
 } from "./routes/threads";
-import { handleMembers, handleWorkspace } from "./routes/workspace";
-import { handleStaticAsset } from "./static-assets";
-
-const ALLOWED_HEALTH_METHODS = "GET";
-
-/**
- * Decodes one path segment for an ID: rejects empty values, malformed
- * percent-encoding, and decoded values that would introduce extra segments.
- */
-function decodePathSegment(segment: string | undefined): string | null {
-  if (segment === undefined || segment.length === 0) {
-    return null;
-  }
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(segment);
-  } catch {
-    return null;
-  }
-  if (decoded.length === 0 || decoded.includes("/")) {
-    return null;
-  }
-  return decoded;
-}
+import {
+  handleMembersList,
+  handleWorkspaceGet,
+  handleWorkspacePatch,
+} from "./routes/workspace";
+import { handleSpaAsset, handleStaticAsset } from "./static-assets";
 
 async function handleApi(
   request: Request,
@@ -67,80 +67,126 @@ async function handleApi(
   pathname: string,
 ): Promise<Response> {
   if (pathname === "/api/health") {
-    if (request.method !== "GET") {
-      return errorResponse(405, "method_not_allowed", "Method not allowed", {
-        allow: ALLOWED_HEALTH_METHODS,
-      });
-    }
-    return handleHealth(ctx);
+    return dispatchRoute(request, env, {
+      GET: () => handleHealth(ctx),
+    });
   }
 
   if (pathname === "/api/setup") {
-    return handleSetup(request, env, ctx);
+    return dispatchRoute(request, env, {
+      GET: () => handleSetupStatus(ctx),
+      POST: () => handleSetupComplete(request, env, ctx),
+    });
   }
 
   if (pathname === "/api/auth/me") {
-    return handleAuthMe(request, env, ctx);
+    return dispatchRoute(request, env, {
+      GET: () => handleAuthMeGet(request, env, ctx),
+      PATCH: () => handleAuthMePatch(request, env, ctx),
+    });
   }
 
   if (pathname === "/api/auth/me/password") {
-    return handleChangePassword(request, env, ctx);
+    return dispatchRoute(request, env, {
+      POST: () => handleChangePassword(request, env, ctx),
+    });
   }
 
   if (pathname === "/api/auth/login") {
-    return handleAuthLogin(request, env, ctx);
+    return dispatchRoute(request, env, {
+      POST: () => handleAuthLogin(request, env, ctx),
+    });
   }
 
   if (pathname === "/api/auth/logout") {
-    return handleAuthLogout(request, env, ctx);
+    return dispatchRoute(request, env, {
+      POST: () => handleAuthLogout(request, env, ctx),
+    });
   }
 
   if (pathname === "/api/invites/inspect") {
-    return handleInviteInspect(request, env, ctx);
+    return dispatchRoute(request, env, {
+      POST: () => handleInviteInspect(request, env, ctx),
+    });
   }
 
   if (pathname === "/api/invites/accept") {
-    return handleInviteAccept(request, env, ctx);
+    return dispatchRoute(request, env, {
+      POST: () => handleInviteAccept(request, env, ctx),
+    });
   }
 
   if (pathname === "/api/password-resets/inspect") {
-    return handlePasswordResetInspect(request, env, ctx);
+    return dispatchRoute(request, env, {
+      POST: () => handlePasswordResetInspect(request, env, ctx),
+    });
   }
 
   if (pathname === "/api/password-resets/accept") {
-    return handlePasswordResetAccept(request, env, ctx);
+    return dispatchRoute(request, env, {
+      POST: () => handlePasswordResetAccept(request, env, ctx),
+    });
   }
 
   if (pathname === "/api/admin/invites") {
-    return handleAdminInvites(request, env, ctx);
+    return dispatchRoute(request, env, {
+      GET: () => handleAdminInvitesList(request, ctx),
+      POST: () => handleAdminInviteCreate(request, env, ctx),
+    });
+  }
+
+  if (pathname.startsWith("/api/admin/invites/")) {
+    const rest = pathname.slice("/api/admin/invites/".length);
+    const segments = rest.split("/");
+    if (segments.length === 1) {
+      const inviteId = decodePathSegment(segments[0]);
+      if (inviteId !== null) {
+        return dispatchRoute(request, env, {
+          DELETE: () => handleAdminInviteRevoke(request, env, ctx, inviteId),
+        });
+      }
+    }
+    return notFoundResponse();
   }
 
   if (pathname === "/api/workspace") {
-    return handleWorkspace(request, env, ctx);
+    return dispatchRoute(request, env, {
+      GET: () => handleWorkspaceGet(request, ctx),
+      PATCH: () => handleWorkspacePatch(request, env, ctx),
+    });
   }
 
   if (pathname === "/api/members") {
-    return handleMembers(request, env, ctx);
+    return dispatchRoute(request, env, {
+      GET: () => handleMembersList(request, ctx),
+    });
   }
 
   if (pathname === "/api/channels") {
-    return handleChannels(request, env, ctx);
+    return dispatchRoute(request, env, {
+      GET: () => handleChannelsList(request, ctx),
+      POST: () => handleChannelCreate(request, ctx),
+    });
   }
 
   if (pathname === "/api/attachments") {
-    return handleAttachmentsCollection(request, env, ctx);
+    return dispatchRoute(request, env, {
+      POST: () => handleAttachmentUpload(request, env, ctx),
+    });
   }
 
   if (pathname.startsWith("/api/attachments/")) {
-    const encodedAttachmentId = pathname.slice("/api/attachments/".length);
-    if (encodedAttachmentId.length === 0 || encodedAttachmentId.includes("/")) {
-      return errorResponse(404, "not_found", "Not found");
+    const rest = pathname.slice("/api/attachments/".length);
+    const segments = rest.split("/");
+    if (segments.length === 1) {
+      const attachmentId = decodePathSegment(segments[0]);
+      if (attachmentId !== null) {
+        return dispatchRoute(request, env, {
+          GET: () => handleAttachmentDownload(request, env, ctx, attachmentId),
+        });
+      }
     }
-    const attachmentId = decodePathSegment(encodedAttachmentId);
-    if (attachmentId === null) {
-      return errorResponse(404, "not_found", "Not found");
-    }
-    return handleAttachmentItem(request, env, ctx, attachmentId);
+    return notFoundResponse();
   }
 
   if (pathname.startsWith("/api/dm/")) {
@@ -148,12 +194,13 @@ async function handleApi(
     const segments = rest.split("/");
     if (segments.length === 2 && segments[1] === "messages") {
       const recipientUserId = decodePathSegment(segments[0]);
-      if (recipientUserId === null) {
-        return errorResponse(404, "not_found", "Not found");
+      if (recipientUserId !== null) {
+        return dispatchRoute(request, env, {
+          POST: () => handleDirectMessageSend(request, ctx, recipientUserId),
+        });
       }
-      return handleDirectMessageSend(request, env, ctx, recipientUserId);
     }
-    return errorResponse(404, "not_found", "Not found");
+    return notFoundResponse();
   }
 
   if (pathname.startsWith("/api/channels/")) {
@@ -161,34 +208,39 @@ async function handleApi(
     const segments = rest.split("/");
     if (segments.length === 2 && segments[1] === "join") {
       const channelId = decodePathSegment(segments[0]);
-      if (channelId === null) {
-        return errorResponse(404, "not_found", "Not found");
+      if (channelId !== null) {
+        return dispatchRoute(request, env, {
+          POST: () => handleChannelJoin(request, ctx, channelId),
+        });
       }
-      return handleChannelJoin(request, env, ctx, channelId);
     }
     if (segments.length === 2 && segments[1] === "leave") {
       const channelId = decodePathSegment(segments[0]);
-      if (channelId === null) {
-        return errorResponse(404, "not_found", "Not found");
+      if (channelId !== null) {
+        return dispatchRoute(request, env, {
+          POST: () => handleChannelLeave(request, ctx, channelId),
+        });
       }
-      return handleChannelLeave(request, env, ctx, channelId);
     }
     if (segments.length === 2 && segments[1] === "members") {
       const channelId = decodePathSegment(segments[0]);
-      if (channelId === null) {
-        return errorResponse(404, "not_found", "Not found");
+      if (channelId !== null) {
+        return dispatchRoute(request, env, {
+          GET: () => handleChannelMembersList(request, ctx, channelId),
+          POST: () => handleChannelMemberAdd(request, ctx, channelId),
+        });
       }
-      return handleChannelMembers(request, env, ctx, channelId);
     }
     if (segments.length === 3 && segments[1] === "members") {
       const channelId = decodePathSegment(segments[0]);
       const userId = decodePathSegment(segments[2]);
-      if (channelId === null || userId === null) {
-        return errorResponse(404, "not_found", "Not found");
+      if (channelId !== null && userId !== null) {
+        return dispatchRoute(request, env, {
+          DELETE: () => handleChannelMemberRemove(request, ctx, channelId, userId),
+        });
       }
-      return handleChannelMemberItem(request, env, ctx, channelId, userId);
     }
-    return errorResponse(404, "not_found", "Not found");
+    return notFoundResponse();
   }
 
   if (pathname.startsWith("/api/conversations/")) {
@@ -196,87 +248,100 @@ async function handleApi(
     const segments = rest.split("/");
     if (segments.length === 2 && segments[1] === "messages") {
       const conversationId = decodePathSegment(segments[0]);
-      if (conversationId === null) {
-        return errorResponse(404, "not_found", "Not found");
+      if (conversationId !== null) {
+        return dispatchRoute(request, env, {
+          GET: () => handleConversationMessagesList(request, ctx, conversationId),
+          POST: () => handleConversationMessageSend(request, ctx, conversationId),
+        });
       }
-      return handleConversationMessages(request, env, ctx, conversationId);
     }
     if (segments.length === 3 && segments[1] === "threads") {
       const conversationId = decodePathSegment(segments[0]);
       const rootMessageId = decodePathSegment(segments[2]);
-      if (conversationId === null || rootMessageId === null) {
-        return errorResponse(404, "not_found", "Not found");
+      if (conversationId !== null && rootMessageId !== null) {
+        return dispatchRoute(request, env, {
+          GET: () => handleConversationThreadGet(request, ctx, conversationId, rootMessageId),
+        });
       }
-      return handleConversationThread(request, env, ctx, conversationId, rootMessageId);
     }
     if (segments.length === 4 && segments[1] === "threads" && segments[3] === "replies") {
       const conversationId = decodePathSegment(segments[0]);
       const rootMessageId = decodePathSegment(segments[2]);
-      if (conversationId === null || rootMessageId === null) {
-        return errorResponse(404, "not_found", "Not found");
+      if (conversationId !== null && rootMessageId !== null) {
+        return dispatchRoute(request, env, {
+          POST: () =>
+            handleConversationThreadReplySend(request, ctx, conversationId, rootMessageId),
+        });
       }
-      return handleConversationThreadReplies(request, env, ctx, conversationId, rootMessageId);
     }
     if (segments.length === 2 && segments[1] === "read") {
       const conversationId = decodePathSegment(segments[0]);
-      if (conversationId === null) {
-        return errorResponse(404, "not_found", "Not found");
+      if (conversationId !== null) {
+        return dispatchRoute(request, env, {
+          POST: () => handleConversationRead(request, ctx, conversationId),
+        });
       }
-      return handleConversationRead(request, env, ctx, conversationId);
     }
     if (segments.length === 4 && segments[1] === "threads" && segments[3] === "read") {
       const conversationId = decodePathSegment(segments[0]);
       const rootMessageId = decodePathSegment(segments[2]);
-      if (conversationId === null || rootMessageId === null) {
-        return errorResponse(404, "not_found", "Not found");
+      if (conversationId !== null && rootMessageId !== null) {
+        return dispatchRoute(request, env, {
+          POST: () => handleThreadRead(request, ctx, conversationId, rootMessageId),
+        });
       }
-      return handleThreadRead(request, env, ctx, conversationId, rootMessageId);
     }
-    return errorResponse(404, "not_found", "Not found");
+    return notFoundResponse();
   }
 
   if (pathname === "/api/conversations") {
-    return handleConversations(request, env, ctx);
+    return dispatchRoute(request, env, {
+      GET: () => handleConversationsList(request, ctx),
+    });
   }
 
   if (pathname === "/api/mentions") {
-    return handleMentions(request, env, ctx);
+    return dispatchRoute(request, env, {
+      GET: () => handleMentionsList(request, ctx),
+    });
   }
 
   if (pathname.startsWith("/api/messages/")) {
     const rest = pathname.slice("/api/messages/".length);
     const segments = rest.split("/");
     if (segments.length === 3 && segments[1] === "reactions") {
-      // /api/messages/:messageId/reactions/:emoji — the emoji is a decoded path
-      // segment; the router only rejects malformed/empty/extra-segment paths so
-      // the reaction route can return its structured validation error.
       const messageId = decodePathSegment(segments[0]);
       const emoji = decodePathSegment(segments[2]);
-      if (messageId === null || emoji === null) {
-        return errorResponse(404, "not_found", "Not found");
+      if (messageId !== null && emoji !== null) {
+        return dispatchRoute(request, env, {
+          DELETE: () => handleMessageReactionRemove(request, ctx, messageId, emoji),
+        });
       }
-      return handleMessageReactionItem(request, env, ctx, messageId, emoji);
     }
     if (segments.length === 2 && segments[1] === "reactions") {
-      // /api/messages/:messageId/reactions
       const messageId = decodePathSegment(segments[0]);
-      if (messageId === null) {
-        return errorResponse(404, "not_found", "Not found");
+      if (messageId !== null) {
+        return dispatchRoute(request, env, {
+          POST: () => handleMessageReactionAdd(request, ctx, messageId),
+        });
       }
-      return handleMessageReactions(request, env, ctx, messageId);
     }
-    if (segments.length !== 1) {
-      return errorResponse(404, "not_found", "Not found");
+    if (segments.length === 1) {
+      const messageId = decodePathSegment(segments[0]);
+      if (messageId !== null) {
+        return dispatchRoute(request, env, {
+          PATCH: () => handleMessageEdit(request, ctx, messageId),
+          DELETE: () => handleMessageDelete(request, ctx, messageId),
+        });
+      }
     }
-    const messageId = decodePathSegment(segments[0]);
-    if (messageId === null) {
-      return errorResponse(404, "not_found", "Not found");
-    }
-    return handleMessageItem(request, env, ctx, messageId);
+    return notFoundResponse();
   }
 
   if (pathname === "/api/admin/members") {
-    return handleAdminMembers(request, env, ctx);
+    return dispatchRoute(request, env, {
+      GET: () => handleAdminMembersList(request, ctx),
+    });
   }
 
   if (pathname.startsWith("/api/admin/members/")) {
@@ -284,47 +349,36 @@ async function handleApi(
     const segments = rest.split("/");
     if (segments.length === 1) {
       const userId = decodePathSegment(segments[0]);
-      if (userId === null) {
-        return errorResponse(404, "not_found", "Not found");
+      if (userId !== null) {
+        return dispatchRoute(request, env, {
+          PATCH: () => handleAdminMemberUpdate(request, env, ctx, userId),
+        });
       }
-      return handleAdminMemberItem(request, env, ctx, userId);
     }
     if (segments.length === 2 && segments[1] === "password-resets") {
       const userId = decodePathSegment(segments[0]);
-      if (userId === null) {
-        return errorResponse(404, "not_found", "Not found");
+      if (userId !== null) {
+        return dispatchRoute(request, env, {
+          POST: () => handleAdminMemberPasswordReset(request, env, ctx, userId),
+        });
       }
-      return handleAdminMemberPasswordReset(request, env, ctx, userId);
     }
-    return errorResponse(404, "not_found", "Not found");
+    return notFoundResponse();
   }
 
-  if (pathname.startsWith("/api/admin/invites/")) {
-    const encodedInviteId = pathname.slice("/api/admin/invites/".length);
-    if (encodedInviteId.length === 0 || encodedInviteId.includes("/")) {
-      return errorResponse(404, "not_found", "Not found");
-    }
-    let inviteId: string;
-    try {
-      inviteId = decodeURIComponent(encodedInviteId);
-    } catch {
-      return errorResponse(404, "not_found", "Not found");
-    }
-    if (inviteId.length === 0 || inviteId.includes("/")) {
-      return errorResponse(404, "not_found", "Not found");
-    }
-    return handleAdminInviteItem(request, env, ctx, inviteId);
-  }
-
-  return errorResponse(404, "not_found", "Not found");
+  return notFoundResponse();
 }
 
 /**
  * Worker entry routing. In the production-style config, workerd runs the
- * Worker first for /api, /api/*, /ws, /ws/*, and /assets/*; everything else is
- * served from the built SPA with single-page-application fallback.
+ * Worker first so every API, WebSocket, static-asset, and SPA response
+ * receives consistent routing and baseline security headers.
  */
-export async function handleRequest(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+export async function handleRequest(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+): Promise<Response> {
   const { pathname } = new URL(request.url);
 
   if (pathname === "/api" || pathname.startsWith("/api/")) {
@@ -336,7 +390,7 @@ export async function handleRequest(request: Request, env: Env, ctx: ExecutionCo
   }
 
   if (pathname.startsWith("/ws/")) {
-    return errorResponse(404, "not_found", "Not found");
+    return notFoundResponse();
   }
 
   if (pathname.startsWith("/assets/")) {
@@ -344,8 +398,8 @@ export async function handleRequest(request: Request, env: Env, ctx: ExecutionCo
   }
 
   if (env.ASSETS !== undefined) {
-    return env.ASSETS.fetch(request);
+    return handleSpaAsset(request, env);
   }
 
-  return errorResponse(404, "not_found", "Not found");
+  return notFoundResponse();
 }

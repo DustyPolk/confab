@@ -31,7 +31,6 @@ import {
   buildThreadReadStateUpdatedEvent,
   type RealtimeRevocationReason,
 } from "../../shared/realtime";
-import { unauthenticatedResponse } from "../auth/request";
 import { readSessionToken } from "../auth/session";
 import { authenticateSession, checkSessionUsability } from "../domain/auth";
 import { buildConversationSummaryForUser } from "../domain/conversations";
@@ -39,7 +38,7 @@ import { checkConversationAccess } from "../domain/conversation-access";
 import { findMessageById } from "../domain/messages";
 import { readConversationReadState, readThreadReadState } from "../domain/read-state";
 import type { Env } from "../env";
-import { errorResponse } from "../http";
+import { errorResponse, unauthenticatedResponse } from "../http";
 import { hashSessionToken } from "../security/tokens";
 import {
   buildSocketTags,

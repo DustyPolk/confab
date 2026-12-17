@@ -57,6 +57,23 @@
 		}
 	}
 
+	# Baseline defense-in-depth headers for every proxied response. HSTS is sent
+	# only over HTTPS so plain-HTTP local smoke setups do not poison localhost.
+	# Deferred `?Content-Security-Policy` sets the strict SPA CSP only when the
+	# upstream Worker has not already supplied a stricter policy (preserving
+	# `/api/attachments/*`'s `default-src 'none'; sandbox` without duplication).
+	@https protocol https
+	header @https Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+	header {
+		defer
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), geolocation=(), microphone=(), payment=(), usb=()"
+		?Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
+	}
+
 	reverse_proxy workerd:8787 {
 		# Active health probe of the application health endpoint. workerd is
 		# distroless, so there is no in-container Docker healthcheck.

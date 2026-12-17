@@ -10,7 +10,6 @@
  * content, so passwords, session tokens, invite/reset tokens, and Message
  * bodies cannot reach the application logs by construction.
  */
-import { errorResponse } from "./http";
 
 export type LogLevel = "info" | "warn" | "error";
 
@@ -242,7 +241,21 @@ export async function withRequestLogging(
       }),
       write,
     );
-    return errorResponse(500, "internal_error", "Internal server error");
+    return new Response(
+      JSON.stringify({
+        error: { code: "internal_error", message: "Internal server error" },
+      }),
+      {
+        status: 500,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          "x-frame-options": "DENY",
+          "referrer-policy": "no-referrer",
+        },
+      },
+    );
   }
 }
 

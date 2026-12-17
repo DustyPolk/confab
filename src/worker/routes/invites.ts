@@ -1,9 +1,21 @@
-import { rejectDisallowedOrigin } from "../auth/origin";
 import { toAuthSessionResponse } from "../auth/presentation";
 import { buildSessionCookie, issueSessionToken, readSessionToken } from "../auth/session";
-import { resolveCookieSecure, resolveInviteAcceptRateLimit, resolveInviteInspectRateLimit } from "../config";
-import { WORKSPACE_INSTANCE_NAME, type Env } from "../env";
-import { errorResponse, jsonResponse, readJsonObject, validationErrorResponse } from "../http";
+import {
+  resolveCookieSecure,
+  resolveInviteAcceptRateLimit,
+  resolveInviteInspectRateLimit,
+} from "../config";
+import type { Env } from "../env";
+import {
+  emailTakenResponse,
+  errorResponse,
+  getWorkspace,
+  handleTakenResponse,
+  jsonResponse,
+  rateLimitedResponse,
+  readJsonObject,
+  validationErrorResponse,
+} from "../http";
 import { hashPassword } from "../security/password";
 import { generateId, hashInviteToken, hashSessionToken } from "../security/tokens";
 import {
@@ -12,53 +24,25 @@ import {
 } from "../../shared/validation";
 import type { InviteInspectResponse } from "../../shared/api";
 
-const ALLOWED_INVITE_METHODS = "POST";
-
 /** Generic failure shared by unknown, malformed, used, revoked, and expired invites. */
 function inviteUnavailableResponse(): Response {
   return errorResponse(404, "invite_unavailable", "This invite link is invalid or has expired.");
 }
 
-function emailTakenResponse(): Response {
-  return errorResponse(
-    409,
-    "email_taken",
-    "An account already exists for this email address.",
-    undefined,
-    { email: "An account already exists for this email address." },
-  );
-}
-
-function handleTakenResponse(): Response {
-  return errorResponse(409, "handle_taken", "That handle is already in use.", undefined, {
-    handle: "That handle is already in use.",
-  });
+function inviteEmailTakenResponse(): Response {
+  return emailTakenResponse("An account already exists for this email address.");
 }
 
 /**
  * POST /api/invites/inspect — public inspection of a single-use invite. The
  * raw token arrives only in the JSON body (never in paths or queries) and is
- * hashed before lookup. A valid pending invite returns its bound email,
- * Workspace name, and expiry; every unavailable state shares one generic
- * failure that leaks no email or Workspace. Same-origin Origin is required and
- * inspection is throttled by deployment config.
+ * hashed before lookup.
  */
 export async function handleInviteInspect(
   request: Request,
   env: Env,
   ctx: ExecutionContext,
 ): Promise<Response> {
-  if (request.method !== "POST") {
-    return errorResponse(405, "method_not_allowed", "Method not allowed", {
-      allow: ALLOWED_INVITE_METHODS,
-    });
-  }
-
-  const originRejection = rejectDisallowedOrigin(request, env);
-  if (originRejection !== null) {
-    return originRejection;
-  }
-
   const body = await readJsonObject(request);
   if (!body.ok) {
     return body.response;
@@ -71,8 +55,7 @@ export async function handleInviteInspect(
 
   const tokenHash = await hashInviteToken(validation.values.token);
   const limits = resolveInviteInspectRateLimit(env);
-  const workspace = ctx.exports.Workspace.getByName(WORKSPACE_INSTANCE_NAME);
-  const result = await workspace.inspectInvite({
+  const result = await getWorkspace(ctx).inspectInvite({
     tokenHash,
     maxAttempts: limits.maxAttempts,
     windowSeconds: limits.windowSeconds,
@@ -91,42 +74,25 @@ export async function handleInviteInspect(
     case "unavailable":
       return inviteUnavailableResponse();
     case "rate_limited":
-      return errorResponse(
-        429,
-        "rate_limited",
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
         "Too many invite checks. Try again later.",
-        { "retry-after": String(result.retryAfterSeconds) },
       );
   }
 }
 
 /**
- * POST /api/invites/accept — public acceptance of a single-use invite. The raw
- * token, chosen Handle, display name, and password arrive only in the JSON
- * body; the bound email comes from the invite and may not be supplied or
- * changed. The route follows Origin → parse/validate → throttle → KDF → DO
- * transaction: the DO consumes the acceptance attempt and validates the invite,
- * bound email, and Handle before the Worker spends PBKDF2 work; the final
- * transaction re-checks everything atomically, creates the User and active
- * Member Membership, joins `#general`, consumes the invite, and starts a fresh
- * session in an HttpOnly/SameSite/Lax cookie.
+ * POST /api/invites/accept — public acceptance of a single-use invite. The DO
+ * consumes the acceptance attempt and validates the invite, bound email, and
+ * Handle before the Worker spends PBKDF2 work; the final transaction re-checks
+ * everything atomically, creates the User and active Member Membership, joins
+ * `#general`, consumes the invite, and starts a fresh session.
  */
 export async function handleInviteAccept(
   request: Request,
   env: Env,
   ctx: ExecutionContext,
 ): Promise<Response> {
-  if (request.method !== "POST") {
-    return errorResponse(405, "method_not_allowed", "Method not allowed", {
-      allow: ALLOWED_INVITE_METHODS,
-    });
-  }
-
-  const originRejection = rejectDisallowedOrigin(request, env);
-  if (originRejection !== null) {
-    return originRejection;
-  }
-
   const body = await readJsonObject(request);
   if (!body.ok) {
     return body.response;
@@ -140,7 +106,7 @@ export async function handleInviteAccept(
   const tokenHash = await hashInviteToken(token);
 
   const limits = resolveInviteAcceptRateLimit(env);
-  const workspace = ctx.exports.Workspace.getByName(WORKSPACE_INSTANCE_NAME);
+  const workspace = getWorkspace(ctx);
   const attempt = await workspace.beginInviteAccept({
     tokenHash,
     handle,
@@ -153,15 +119,13 @@ export async function handleInviteAccept(
     case "unavailable":
       return inviteUnavailableResponse();
     case "email_taken":
-      return emailTakenResponse();
+      return inviteEmailTakenResponse();
     case "handle_taken":
       return handleTakenResponse();
     case "rate_limited":
-      return errorResponse(
-        429,
-        "rate_limited",
+      return rateLimitedResponse(
+        attempt.retryAfterSeconds,
         "Too many invite attempts. Try again later.",
-        { "retry-after": String(attempt.retryAfterSeconds) },
       );
   }
 
@@ -195,7 +159,7 @@ export async function handleInviteAccept(
     case "unavailable":
       return inviteUnavailableResponse();
     case "email_taken":
-      return emailTakenResponse();
+      return inviteEmailTakenResponse();
     case "handle_taken":
       return handleTakenResponse();
   }
