@@ -1,0 +1,462 @@
+import { describe, expect, it } from "vitest";
+
+import type { ConfigEnv } from "../../src/worker/config";
+import {
+  createRouter,
+  decodePathSegment,
+  defineRoutes,
+  errorResponse,
+  jsonResponse,
+  type RouterAuthHandlers,
+} from "../../src/worker/router";
+
+interface TestAuth {
+  readonly userId: string;
+  readonly role: "member" | "admin";
+}
+
+const APP_ORIGIN = "https://chat.example.test";
+const TEST_ENV: ConfigEnv = { APP_URL: APP_ORIGIN };
+
+const ALLOW_ALL_AUTH: RouterAuthHandlers<ConfigEnv, null, TestAuth> = {
+  authenticateMember: () => ({ ok: true, context: { userId: "usr_1", role: "member" } }),
+  authenticateAdmin: () => ({ ok: true, context: { userId: "usr_1", role: "admin" } }),
+};
+
+function makeRequest(
+  path: string,
+  options: { method?: string; origin?: string | null; headers?: Record<string, string> } = {},
+): Request {
+  const headers = new Headers(options.headers);
+  if (options.origin !== undefined && options.origin !== null) {
+    headers.set("origin", options.origin);
+  }
+  return new Request(`${APP_ORIGIN}${path}`, {
+    method: options.method ?? "GET",
+    headers,
+  });
+}
+
+function expectBaselineHeaders(response: Response): void {
+  expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(response.headers.get("x-frame-options")).toBe("DENY");
+  expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(response.headers.get("content-type")).toBe("application/json; charset=utf-8");
+}
+
+describe("decodePathSegment", () => {
+  it("decodes valid plain, percent-encoded, and multi-byte UTF-8 segments", () => {
+    expect(decodePathSegment("cnv_123")).toBe("cnv_123");
+    expect(decodePathSegment("hello%20world")).toBe("hello world");
+    expect(decodePathSegment("%F0%9F%91%8D")).toBe("👍");
+    expect(decodePathSegment("%E2%9D%A4%EF%B8%8F")).toBe("❤️");
+  });
+
+  it("rejects undefined, empty, malformed percent-encoding, and encoded slashes", () => {
+    expect(decodePathSegment(undefined)).toBeNull();
+    expect(decodePathSegment("")).toBeNull();
+    expect(decodePathSegment("%E0%A4%A")).toBeNull();
+    expect(decodePathSegment("%ZZ")).toBeNull();
+    expect(decodePathSegment("abc%")).toBeNull();
+    expect(decodePathSegment("%2F")).toBeNull();
+    expect(decodePathSegment("%2f")).toBeNull();
+    expect(decodePathSegment("a%2Fb")).toBeNull();
+  });
+});
+
+describe("createRouter — path matching and decoding", () => {
+  it("matches static and multi-parameter routes, decodes params, and prefers static over :param", async () => {
+    const routes = defineRoutes<ConfigEnv, null, TestAuth>((r) => [
+      r.public("GET", "/api/health", () => jsonResponse({ route: "health" })),
+      r.public("GET", "/api/items/special", () => jsonResponse({ route: "special" })),
+      r.public("GET", "/api/items/:itemId", ({ params }) =>
+        jsonResponse({ route: "item", itemId: params.itemId }),
+      ),
+      r.public("GET", "/api/conversations/:conversationId/threads/:rootMessageId", ({ params }) =>
+        jsonResponse({
+          route: "thread",
+          conversationId: params.conversationId,
+          rootMessageId: params.rootMessageId,
+        }),
+      ),
+    ]);
+    const router = createRouter({ routes, auth: ALLOW_ALL_AUTH });
+
+    const health = await router.handle(makeRequest("/api/health"), TEST_ENV, null);
+    expect(health.status).toBe(200);
+    expect(await health.json()).toEqual({ route: "health" });
+
+    const special = await router.handle(makeRequest("/api/items/special"), TEST_ENV, null);
+    expect(special.status).toBe(200);
+    expect(await special.json()).toEqual({ route: "special" });
+
+    const item = await router.handle(makeRequest("/api/items/item%2042"), TEST_ENV, null);
+    expect(item.status).toBe(200);
+    expect(await item.json()).toEqual({ route: "item", itemId: "item 42" });
+
+    const thread = await router.handle(
+      makeRequest("/api/conversations/cnv_1/threads/msg_%F0%9F%91%8D"),
+      TEST_ENV,
+      null,
+    );
+    expect(thread.status).toBe(200);
+    expect(await thread.json()).toEqual({
+      route: "thread",
+      conversationId: "cnv_1",
+      rootMessageId: "msg_👍",
+    });
+  });
+
+  it("returns 404 with baseline security headers for unknown, trailing-slash, empty-segment, and malformed URLs", async () => {
+    const routes = defineRoutes<ConfigEnv, null, TestAuth>((r) => [
+      r.public("GET", "/api/health", () => jsonResponse({ ok: true })),
+      r.public("GET", "/api/avatars/:avatarId", ({ params }) =>
+        jsonResponse({ id: params.avatarId }),
+      ),
+      r.public("POST", "/api/channels/:channelId/join", ({ params }) =>
+        jsonResponse({ id: params.channelId }),
+      ),
+    ]);
+    const router = createRouter({ routes, auth: ALLOW_ALL_AUTH });
+
+    for (const badPath of [
+      "/api",
+      "/api/unknown",
+      "/api/health/",
+      "/api/health/extra",
+      "/api/avatars/",
+      "/api/avatars//abc",
+      "/api/avatars/%E0%A4%A",
+      "/api/avatars/a%2Fb",
+      "/api/avatars/a%2fb",
+      "/api/channels//join",
+      "/api/channels/ch_1/%6aoin",
+    ]) {
+      const response = await router.handle(makeRequest(badPath), TEST_ENV, null);
+      expect(response.status, badPath).toBe(404);
+      expectBaselineHeaders(response);
+      expect(await response.json(), badPath).toEqual({
+        error: { code: "not_found", message: "Not found" },
+      });
+    }
+  });
+
+  it("throws at router creation time on malformed, duplicate, or conflicting route definitions", () => {
+    const invalidPaths = [
+      "",
+      "api/health",
+      "/api/health/",
+      "/api//health",
+      "/api/health?foo=1",
+      "/api/health#frag",
+      "/api/:",
+      "/api/:123bad",
+      "/api/:id/sub/:id",
+    ];
+    for (const badPath of invalidPaths) {
+      const routes = defineRoutes<ConfigEnv, null, TestAuth>((r) => [
+        r.public("GET", badPath, () => jsonResponse({ ok: true })),
+      ]);
+      expect(() => createRouter({ routes, auth: ALLOW_ALL_AUTH }), `path=${badPath}`).toThrow();
+    }
+
+    const duplicateMethod = defineRoutes<ConfigEnv, null, TestAuth>((r) => [
+      r.public("GET", "/api/health", () => jsonResponse({ a: 1 })),
+      r.public("GET", "/api/health", () => jsonResponse({ a: 2 })),
+    ]);
+    expect(() => createRouter({ routes: duplicateMethod, auth: ALLOW_ALL_AUTH })).toThrow();
+
+    const conflictingParamNames = defineRoutes<ConfigEnv, null, TestAuth>((r) => [
+      r.public("GET", "/api/items/:itemId", () => jsonResponse({ a: 1 })),
+      r.public("DELETE", "/api/items/:id", () => jsonResponse({ a: 2 })),
+    ]);
+    expect(() => createRouter({ routes: conflictingParamNames, auth: ALLOW_ALL_AUTH })).toThrow();
+  });
+});
+
+describe("createRouter — method allowlists (405)", () => {
+  it("returns 405 with exact Allow header in registration order before checking Origin or auth", async () => {
+    let authCalls = 0;
+    let handlerCalls = 0;
+    const routes = defineRoutes<ConfigEnv, null, TestAuth>((r) => [
+      r.member("GET", "/api/workspace", () => {
+        handlerCalls += 1;
+        return jsonResponse({ ok: true });
+      }),
+      r.admin("PATCH", "/api/workspace", () => {
+        handlerCalls += 1;
+        return jsonResponse({ ok: true });
+      }),
+      r.member("PUT", "/api/auth/me/avatar", () => {
+        handlerCalls += 1;
+        return jsonResponse({ ok: true });
+      }),
+      r.member("DELETE", "/api/auth/me/avatar", () => {
+        handlerCalls += 1;
+        return jsonResponse({ ok: true });
+      }),
+    ]);
+    const auth: RouterAuthHandlers<ConfigEnv, null, TestAuth> = {
+      authenticateMember: () => {
+        authCalls += 1;
+        return { ok: true, context: { userId: "usr_1", role: "member" } };
+      },
+      authenticateAdmin: () => {
+        authCalls += 1;
+        return { ok: true, context: { userId: "usr_1", role: "admin" } };
+      },
+    };
+    const router = createRouter({ routes, auth });
+
+    for (const method of ["POST", "PUT", "DELETE", "HEAD", "OPTIONS"]) {
+      const response = await router.handle(
+        makeRequest("/api/workspace", { method, origin: "https://evil.example" }),
+        TEST_ENV,
+        null,
+      );
+      expect(response.status, method).toBe(405);
+      expect(response.headers.get("allow"), method).toBe("GET, PATCH");
+      expectBaselineHeaders(response);
+      expect(await response.json(), method).toEqual({
+        error: { code: "method_not_allowed", message: "Method not allowed" },
+      });
+    }
+
+    const avatarPost = await router.handle(
+      makeRequest("/api/auth/me/avatar", { method: "POST" }),
+      TEST_ENV,
+      null,
+    );
+    expect(avatarPost.status).toBe(405);
+    expect(avatarPost.headers.get("allow")).toBe("PUT, DELETE");
+    expect(authCalls).toBe(0);
+    expect(handlerCalls).toBe(0);
+  });
+});
+
+describe("createRouter — CSRF Origin enforcement", () => {
+  it("allows safe GET requests regardless of Origin while enforcing same-origin on POST/PUT/PATCH/DELETE before auth", async () => {
+    let authCalls = 0;
+    let handlerCalls = 0;
+    const routes = defineRoutes<ConfigEnv, null, TestAuth>((r) => [
+      r.public("GET", "/api/thing", () => {
+        handlerCalls += 1;
+        return jsonResponse({ method: "GET" });
+      }),
+      r.public("POST", "/api/thing", () => {
+        handlerCalls += 1;
+        return jsonResponse({ method: "POST" });
+      }),
+      r.member("PUT", "/api/thing", () => {
+        handlerCalls += 1;
+        return jsonResponse({ method: "PUT" });
+      }),
+      r.admin("PATCH", "/api/thing", () => {
+        handlerCalls += 1;
+        return jsonResponse({ method: "PATCH" });
+      }),
+      r.member("DELETE", "/api/thing", () => {
+        handlerCalls += 1;
+        return jsonResponse({ method: "DELETE" });
+      }),
+    ]);
+    const auth: RouterAuthHandlers<ConfigEnv, null, TestAuth> = {
+      authenticateMember: () => {
+        authCalls += 1;
+        return { ok: true, context: { userId: "usr_1", role: "member" } };
+      },
+      authenticateAdmin: () => {
+        authCalls += 1;
+        return { ok: true, context: { userId: "usr_1", role: "admin" } };
+      },
+    };
+    const router = createRouter({ routes, auth });
+
+    // Safe GET works with missing, cross-origin, or opaque null Origin, and never sets CORS headers.
+    for (const origin of [null, "https://evil.example", "null"]) {
+      const response = await router.handle(
+        makeRequest("/api/thing", { method: "GET", origin }),
+        TEST_ENV,
+        null,
+      );
+      expect(response.status, String(origin)).toBe(200);
+      expect(response.headers.get("access-control-allow-origin"), String(origin)).toBeNull();
+    }
+
+    // Non-safe methods reject missing, cross-origin, opaque null, and different-port/scheme origins BEFORE auth.
+    const badOrigins: (string | null)[] = [
+      null,
+      "https://evil.example",
+      "http://chat.example.test",
+      "https://chat.example.test:8443",
+      "null",
+      "not-a-url",
+    ];
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      for (const origin of badOrigins) {
+        const response = await router.handle(
+          makeRequest("/api/thing", { method, origin }),
+          TEST_ENV,
+          null,
+        );
+        expect(response.status, `${method} origin=${String(origin)}`).toBe(403);
+        expect(response.headers.get("access-control-allow-origin")).toBeNull();
+        expectBaselineHeaders(response);
+        expect(await response.json()).toEqual({
+          error: {
+            code: "origin_not_allowed",
+            message: "Requests must come from the configured application origin.",
+          },
+        });
+      }
+    }
+    expect(authCalls).toBe(0);
+    expect(handlerCalls).toBe(3);
+
+    // Same-origin POST succeeds and never adds CORS headers.
+    const sameOriginPost = await router.handle(
+      makeRequest("/api/thing", { method: "POST", origin: APP_ORIGIN }),
+      TEST_ENV,
+      null,
+    );
+    expect(sameOriginPost.status).toBe(200);
+    expect(sameOriginPost.headers.get("access-control-allow-origin")).toBeNull();
+    expect(await sameOriginPost.json()).toEqual({ method: "POST" });
+  });
+});
+
+describe("createRouter — declarative auth gating (public, member, admin)", () => {
+  it("gates public, member, and admin routes independently, including mixed-auth methods on one path", async () => {
+    const calls: string[] = [];
+    const routes = defineRoutes<ConfigEnv, null, TestAuth>((r) => [
+      r.public("GET", "/api/health", () => {
+        calls.push("health");
+        return jsonResponse({ ok: true });
+      }),
+      r.member("GET", "/api/workspace", ({ userId, role }) => {
+        calls.push(`workspace:get:${userId}`);
+        return jsonResponse({ userId, role });
+      }),
+      r.admin("PATCH", "/api/workspace", ({ userId, role }) => {
+        calls.push(`workspace:patch:${userId}`);
+        return jsonResponse({ userId, role, updated: true });
+      }),
+      r.admin("DELETE", "/api/admin/invites/:inviteId", ({ userId, params }) => {
+        calls.push(`invite:delete:${userId}:${params.inviteId}`);
+        return jsonResponse({ revoked: params.inviteId });
+      }),
+    ]);
+
+    const auth: RouterAuthHandlers<ConfigEnv, null, TestAuth> = {
+      authenticateMember(request) {
+        const token = request.headers.get("x-test-auth");
+        if (token === "member") {
+          return { ok: true, context: { userId: "usr_member", role: "member" } };
+        }
+        if (token === "admin") {
+          return { ok: true, context: { userId: "usr_admin", role: "admin" } };
+        }
+        return {
+          ok: false,
+          response: errorResponse(401, "unauthenticated", "Sign in to continue."),
+        };
+      },
+      authenticateAdmin(request) {
+        const token = request.headers.get("x-test-auth");
+        if (token === "admin") {
+          return { ok: true, context: { userId: "usr_admin", role: "admin" } };
+        }
+        if (token === "member") {
+          return {
+            ok: false,
+            response: errorResponse(403, "forbidden", "Admin access is required."),
+          };
+        }
+        return {
+          ok: false,
+          response: errorResponse(401, "unauthenticated", "Sign in to continue."),
+        };
+      },
+    };
+    const router = createRouter({ routes, auth });
+
+    // Public route skips auth completely.
+    const health = await router.handle(makeRequest("/api/health"), TEST_ENV, null);
+    expect(health.status).toBe(200);
+    expect(await health.json()).toEqual({ ok: true });
+
+    // Member route rejects unauthenticated, allows member and admin.
+    const anonWorkspace = await router.handle(makeRequest("/api/workspace"), TEST_ENV, null);
+    expect(anonWorkspace.status).toBe(401);
+    expect(await anonWorkspace.json()).toEqual({
+      error: { code: "unauthenticated", message: "Sign in to continue." },
+    });
+
+    const memberWorkspace = await router.handle(
+      makeRequest("/api/workspace", { headers: { "x-test-auth": "member" } }),
+      TEST_ENV,
+      null,
+    );
+    expect(memberWorkspace.status).toBe(200);
+    expect(await memberWorkspace.json()).toEqual({ userId: "usr_member", role: "member" });
+
+    // Admin method on the same path rejects unauthenticated (401) and ordinary member (403), allows admin.
+    const anonPatch = await router.handle(
+      makeRequest("/api/workspace", { method: "PATCH", origin: APP_ORIGIN }),
+      TEST_ENV,
+      null,
+    );
+    expect(anonPatch.status).toBe(401);
+
+    const memberPatch = await router.handle(
+      makeRequest("/api/workspace", {
+        method: "PATCH",
+        origin: APP_ORIGIN,
+        headers: { "x-test-auth": "member" },
+      }),
+      TEST_ENV,
+      null,
+    );
+    expect(memberPatch.status).toBe(403);
+    expect(await memberPatch.json()).toEqual({
+      error: { code: "forbidden", message: "Admin access is required." },
+    });
+
+    const adminPatch = await router.handle(
+      makeRequest("/api/workspace", {
+        method: "PATCH",
+        origin: APP_ORIGIN,
+        headers: { "x-test-auth": "admin" },
+      }),
+      TEST_ENV,
+      null,
+    );
+    expect(adminPatch.status).toBe(200);
+    expect(await adminPatch.json()).toEqual({
+      userId: "usr_admin",
+      role: "admin",
+      updated: true,
+    });
+
+    // Parameterized admin route receives decoded params and verified admin context.
+    const adminDelete = await router.handle(
+      makeRequest("/api/admin/invites/inv_abc%201", {
+        method: "DELETE",
+        origin: APP_ORIGIN,
+        headers: { "x-test-auth": "admin" },
+      }),
+      TEST_ENV,
+      null,
+    );
+    expect(adminDelete.status).toBe(200);
+    expect(await adminDelete.json()).toEqual({ revoked: "inv_abc 1" });
+
+    expect(calls).toEqual([
+      "health",
+      "workspace:get:usr_member",
+      "workspace:patch:usr_admin",
+      "invite:delete:usr_admin:inv_abc 1",
+    ]);
+  });
+});

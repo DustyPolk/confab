@@ -187,4 +187,110 @@ describe("readBoundedJsonObject", () => {
       expect(truncatedJson.code).toBe("invalid_json");
     }
   });
+
+  it("cancels an open oversized chunked JSON stream immediately and returns 413", async () => {
+    let cancelled = false;
+    const req = streamRequest(
+      [
+        new TextEncoder().encode('{"body":"' + "a".repeat(20)),
+        new TextEncoder().encode("b".repeat(20) + '"}'),
+      ],
+      {
+        keepOpen: true,
+        onCancel() {
+          cancelled = true;
+        },
+      },
+    );
+    const result = await readBoundedJsonObject(req, 32);
+    expect(result).toEqual({
+      ok: false,
+      status: 413,
+      code: "payload_too_large",
+      message: "Request body is too large.",
+    });
+    expect(cancelled).toBe(true);
+  });
+
+  it("handles whitespace-only JSON with allowEmpty and rejects primitive/null/malformed JSON", async () => {
+    const whitespaceAllowed = await readBoundedJsonObject(
+      streamRequest([new TextEncoder().encode("   \n\t  ")]),
+      1024,
+      { allowEmpty: true },
+    );
+    expect(whitespaceAllowed).toEqual({ ok: true, value: {} });
+
+    const whitespaceRejected = await readBoundedJsonObject(
+      streamRequest([new TextEncoder().encode("   \n\t  ")]),
+      1024,
+    );
+    expect(whitespaceRejected).toEqual({
+      ok: false,
+      status: 400,
+      code: "invalid_json",
+      message: "Request body must be valid JSON.",
+    });
+
+    for (const nonObject of ["null", "42", '"hello"', "true"]) {
+      const result = await readBoundedJsonObject(
+        streamRequest([new TextEncoder().encode(nonObject)]),
+        1024,
+      );
+      expect(result, nonObject).toEqual({
+        ok: false,
+        status: 400,
+        code: "invalid_json",
+        message: "Request body must be a JSON object.",
+      });
+    }
+
+    const malformed = await readBoundedJsonObject(
+      streamRequest([new TextEncoder().encode('{"unterminated": ')]),
+      1024,
+    );
+    expect(malformed).toEqual({
+      ok: false,
+      status: 400,
+      code: "invalid_json",
+      message: "Request body must be valid JSON.",
+    });
+  });
+
+  it("drains moderately oversized declared payloads before returning too_large, but skips draining abusive multi-MB declarations", async () => {
+    let chunksRead = 0;
+    const moderateBody = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (chunksRead < 2) {
+          chunksRead += 1;
+          controller.enqueue(new Uint8Array(32));
+        } else {
+          controller.close();
+        }
+      },
+    });
+    const moderateReq = new Request("https://chat.example.test/api/test", {
+      method: "POST",
+      headers: { "content-length": "64" },
+      body: moderateBody,
+      duplex: "half",
+    });
+    expect(await readBoundedBytes(moderateReq, 32)).toEqual({ status: "too_large" });
+    expect(moderateReq.bodyUsed).toBe(true);
+    expect(chunksRead).toBe(2);
+
+    const hugeBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(64));
+      },
+    });
+    const hugeReq = new Request("https://chat.example.test/api/test", {
+      method: "POST",
+      headers: { "content-length": String(10 * 1024 * 1024) },
+      body: hugeBody,
+      duplex: "half",
+    });
+    expect(await readBoundedBytes(hugeReq, 32)).toEqual({ status: "too_large" });
+    expect(hugeReq.bodyUsed).toBe(false);
+    await hugeBody.cancel();
+  });
 });
