@@ -1759,3 +1759,72 @@ describe("DM persistence", () => {
     }
   });
 });
+
+describe("DM messageSend rate limiting", () => {
+  it("enforces the shared per-Member messageSend rate limit on DM sends with 429 and Retry-After", async () => {
+    await withApp(
+      async (app) => {
+        const admin = await setupAdmin(app);
+        const alice = await joinViaInvite(app, admin.client, {
+          email: "alice-dm-rate@example.test",
+          handle: "alice-dm-rate",
+          displayName: "Alice DM Rate",
+        });
+        const bob = await joinViaInvite(app, admin.client, {
+          email: "bob-dm-rate@example.test",
+          handle: "bob-dm-rate",
+          displayName: "Bob DM Rate",
+        });
+        const aliceSession = alice.response.json<AuthSessionResponse>();
+        const bobSession = bob.response.json<AuthSessionResponse>();
+
+        // 1st attempt: Channel Message in #general; 2nd attempt: first DM to Bob.
+        expect(
+          (
+            await postMessage(alice.client, aliceSession.generalChannel.id, {
+              body: "Channel one",
+            })
+          ).status,
+        ).toBe(201);
+        expect(
+          (await postDirectMessage(alice.client, bobSession.user.id, { body: "DM two" })).status,
+        ).toBe(201);
+
+        // 3rd attempt via DM route is throttled with 429 rate_limited + Retry-After.
+        const limited = await postDirectMessage(alice.client, bobSession.user.id, {
+          body: "DM three throttled",
+        });
+        expect(limited.status).toBe(429);
+        expect(limited.headers.get("cache-control")).toBe("no-store");
+        expect(limited.json<ApiErrorBody>().error.code).toBe("rate_limited");
+        const retryAfter = Number(limited.headers.get("retry-after"));
+        expect(Number.isInteger(retryAfter)).toBe(true);
+        expect(retryAfter).toBeGreaterThan(0);
+
+        // Bob is unaffected and can DM Alice back immediately.
+        expect(
+          (await postDirectMessage(bob.client, aliceSession.user.id, { body: "Bob replies" }))
+            .status,
+        ).toBe(201);
+
+        // After the 1-second window expires, Alice can DM again.
+        const recovered = await pollUntil(
+          async () => {
+            const response = await postDirectMessage(alice.client, bobSession.user.id, {
+              body: "DM recovered",
+            });
+            return response.status === 201 ? response : null;
+          },
+          { timeoutMs: 5_000, intervalMs: 100, description: "Alice DM messageSend window recovery" },
+        );
+        expect(recovered.status).toBe(201);
+      },
+      {
+        env: {
+          MESSAGE_SEND_RATE_LIMIT_MAX: "2",
+          MESSAGE_SEND_RATE_LIMIT_WINDOW_SECONDS: "1",
+        },
+      },
+    );
+  });
+});

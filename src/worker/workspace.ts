@@ -696,18 +696,28 @@ export class Workspace extends DurableObject<Env> {
    */
   async updateDisplayName(input: UpdateDisplayNameInput): Promise<UpdateDisplayNameResult> {
     return this.runner.run(
-      (sql, nowMs) => updateDisplayNameInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        updateDisplayNameInTransaction(
+          sql,
+          input,
+          resolveRateLimit(this.env, "profileUpdate"),
+          nowMs,
+        ),
       (result) =>
-        result.status === "updated"
-          ? {
-              publishRealtime: [
-                {
-                  kind: "user.updated",
-                  user: toUserDirectoryIdentity(result.identity.user),
-                },
-              ],
-            }
-          : undefined,
+        result.status === "inactive"
+          ? undefined
+          : {
+              publishRealtime:
+                result.status === "updated"
+                  ? [
+                      {
+                        kind: "user.updated",
+                        user: toUserDirectoryIdentity(result.identity.user),
+                      },
+                    ]
+                  : undefined,
+              maintenance: "ensure_alarm",
+            },
     );
   }
 
@@ -1049,13 +1059,18 @@ export class Workspace extends DurableObject<Env> {
    */
   async sendMessage(input: SendMessageInput): Promise<SendMessageResult> {
     return this.runner.run(
-      (sql, nowMs) => sendMessageInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        sendMessageInTransaction(sql, input, resolveRateLimit(this.env, "messageSend"), nowMs),
       (result) =>
-        result.status === "created"
-          ? {
-              publishRealtime: [{ kind: "message.created", input: { message: result.message } }],
-            }
-          : undefined,
+        result.status === "forbidden"
+          ? undefined
+          : {
+              publishRealtime:
+                result.status === "created"
+                  ? [{ kind: "message.created", input: { message: result.message } }]
+                  : undefined,
+              maintenance: "ensure_alarm",
+            },
     );
   }
 
@@ -1068,22 +1083,27 @@ export class Workspace extends DurableObject<Env> {
    */
   async editMessage(input: EditMessageInput): Promise<EditMessageResult> {
     return this.runner.run(
-      (sql, nowMs) => editMessageInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        editMessageInTransaction(sql, input, resolveRateLimit(this.env, "messageEdit"), nowMs),
       (result) =>
-        result.status === "edited"
-          ? {
-              publishRealtime: [
-                {
-                  kind: "message.edited",
-                  input: {
-                    message: result.message,
-                    rootThread: result.rootThread,
-                    mentionChanges: result.mentionChanges,
-                  },
-                },
-              ],
-            }
-          : undefined,
+        result.status === "forbidden"
+          ? undefined
+          : {
+              publishRealtime:
+                result.status === "edited"
+                  ? [
+                      {
+                        kind: "message.edited",
+                        input: {
+                          message: result.message,
+                          rootThread: result.rootThread,
+                          mentionChanges: result.mentionChanges,
+                        },
+                      },
+                    ]
+                  : undefined,
+              maintenance: "ensure_alarm",
+            },
     );
   }
 
@@ -1129,19 +1149,24 @@ export class Workspace extends DurableObject<Env> {
    */
   async addReaction(input: AddReactionInput): Promise<AddReactionResult> {
     return this.runner.run(
-      (sql, nowMs) => addReactionInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        addReactionInTransaction(sql, input, resolveRateLimit(this.env, "reactionToggle"), nowMs),
       (result) =>
-        result.status === "ok" && result.changed
-          ? {
-              publishRealtime: [
-                {
-                  kind: "reaction.updated",
-                  conversationId: result.message.conversationId,
-                  messageId: result.message.id,
-                },
-              ],
-            }
-          : undefined,
+        result.status === "forbidden"
+          ? undefined
+          : {
+              publishRealtime:
+                result.status === "ok" && result.changed
+                  ? [
+                      {
+                        kind: "reaction.updated",
+                        conversationId: result.message.conversationId,
+                        messageId: result.message.id,
+                      },
+                    ]
+                  : undefined,
+              maintenance: "ensure_alarm",
+            },
     );
   }
 
@@ -1154,19 +1179,29 @@ export class Workspace extends DurableObject<Env> {
    */
   async removeReaction(input: RemoveReactionInput): Promise<RemoveReactionResult> {
     return this.runner.run(
-      (sql) => removeReactionInTransaction(sql, input),
+      (sql, nowMs) =>
+        removeReactionInTransaction(
+          sql,
+          input,
+          resolveRateLimit(this.env, "reactionToggle"),
+          nowMs,
+        ),
       (result) =>
-        result.status === "ok" && result.changed
-          ? {
-              publishRealtime: [
-                {
-                  kind: "reaction.updated",
-                  conversationId: result.message.conversationId,
-                  messageId: result.message.id,
-                },
-              ],
-            }
-          : undefined,
+        result.status === "forbidden"
+          ? undefined
+          : {
+              publishRealtime:
+                result.status === "ok" && result.changed
+                  ? [
+                      {
+                        kind: "reaction.updated",
+                        conversationId: result.message.conversationId,
+                        messageId: result.message.id,
+                      },
+                    ]
+                  : undefined,
+              maintenance: "ensure_alarm",
+            },
     );
   }
 
@@ -1178,21 +1213,26 @@ export class Workspace extends DurableObject<Env> {
    */
   async sendReply(input: SendReplyInput): Promise<SendReplyResult> {
     return this.runner.run(
-      (sql, nowMs) => sendReplyInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        sendReplyInTransaction(sql, input, resolveRateLimit(this.env, "messageSend"), nowMs),
       (result) =>
-        result.status === "created"
-          ? {
-              publishRealtime: [
-                {
-                  kind: "reply.created",
-                  input: {
-                    message: result.message,
-                    rootThread: result.thread,
-                  },
-                },
-              ],
-            }
-          : undefined,
+        result.status === "forbidden"
+          ? undefined
+          : {
+              publishRealtime:
+                result.status === "created"
+                  ? [
+                      {
+                        kind: "reply.created",
+                        input: {
+                          message: result.message,
+                          rootThread: result.thread,
+                        },
+                      },
+                    ]
+                  : undefined,
+              maintenance: "ensure_alarm",
+            },
     );
   }
 
@@ -1204,23 +1244,33 @@ export class Workspace extends DurableObject<Env> {
    */
   async sendDirectMessage(input: SendDirectMessageInput): Promise<SendDirectMessageResult> {
     return this.runner.run(
-      (sql, nowMs) => sendDirectMessageInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        sendDirectMessageInTransaction(
+          sql,
+          input,
+          resolveRateLimit(this.env, "messageSend"),
+          nowMs,
+        ),
       (result) =>
-        result.status === "created"
-          ? {
-              publishRealtime: [
-                {
-                  kind: "message.created",
-                  input: {
-                    message: result.message,
-                    createdConversationUserIds: result.createdConversation
-                      ? [input.actingUserId, input.recipientUserId]
-                      : undefined,
-                  },
-                },
-              ],
-            }
-          : undefined,
+        result.status === "forbidden"
+          ? undefined
+          : {
+              publishRealtime:
+                result.status === "created"
+                  ? [
+                      {
+                        kind: "message.created",
+                        input: {
+                          message: result.message,
+                          createdConversationUserIds: result.createdConversation
+                            ? [input.actingUserId, input.recipientUserId]
+                            : undefined,
+                        },
+                      },
+                    ]
+                  : undefined,
+              maintenance: "ensure_alarm",
+            },
     );
   }
 

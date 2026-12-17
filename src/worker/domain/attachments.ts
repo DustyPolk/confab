@@ -35,6 +35,7 @@ import { isActiveMember } from "./auth";
 import { checkConversationAccess } from "./conversation-access";
 import { attachmentUploadRateLimitBucket, consumeRateLimit } from "./rate-limit";
 import { queryInBatches } from "./sql-batch";
+import type { DomainSqlStorage } from "./sql-storage";
 
 export type AttachmentRow = {
   id: string;
@@ -89,7 +90,7 @@ type MessageAttachmentMetadataRow = AttachmentMetadataRow & {
 
 /** Loads attached Attachments for a set of Messages in batched queries, preserving display order per Message. */
 export function listAttachmentsByMessage(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   messageIds: readonly string[],
 ): Map<string, Attachment[]> {
   const attachmentsByMessage = new Map<string, Attachment[]>();
@@ -116,12 +117,12 @@ export function listAttachmentsByMessage(
 }
 
 /** Loads one Message's attached Attachments in display order. */
-export function listMessageAttachments(sql: SqlStorage, messageId: string): Attachment[] {
+export function listMessageAttachments(sql: DomainSqlStorage, messageId: string): Attachment[] {
   return listAttachmentsByMessage(sql, [messageId]).get(messageId) ?? [];
 }
 
 /** Whether a Message currently has at least one Attachment (used by edit body rules). */
-export function messageHasAttachments(sql: SqlStorage, messageId: string): boolean {
+export function messageHasAttachments(sql: DomainSqlStorage, messageId: string): boolean {
   const rows = sql
     .exec<{ present: number }>(
       "SELECT 1 AS present FROM attachments WHERE message_id = ? LIMIT 1",
@@ -161,7 +162,7 @@ export type CreatePendingAttachmentResult =
  * one serialized DO transaction, concurrent uploads cannot race past any cap.
  */
 export function createPendingAttachment(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: CreatePendingAttachmentInput,
   limits: CreatePendingAttachmentLimits,
   nowMs: number,
@@ -257,7 +258,7 @@ export type DiscardPendingAttachmentResult =
  * deletion in the same transaction so cleanup retries through the alarm.
  */
 export function discardPendingAttachment(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: DiscardPendingAttachmentInput,
   nowMs: number,
 ): DiscardPendingAttachmentResult {
@@ -306,7 +307,7 @@ export interface PendingAttachmentClaimInput {
  * any Message or sequence write so failed claims are atomic.
  */
 export function checkPendingAttachmentsForClaim(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: PendingAttachmentClaimInput,
 ): PendingAttachmentClaimCheck {
   const ids = input.attachmentIds;
@@ -351,7 +352,7 @@ export interface ClaimPendingAttachmentsInput {
  * live-Message targets, immutability, and the 10-per-Message cap as a backstop.
  */
 export function claimPendingAttachments(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: ClaimPendingAttachmentsInput,
 ): void {
   const attachedAt = new Date(input.nowMs).toISOString();
@@ -417,7 +418,7 @@ export type ResolveAttachmentDownloadResult =
  * existence leaks, and Admins receive no override.
  */
 export function resolveAttachmentDownload(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: ResolveAttachmentDownloadInput,
 ): ResolveAttachmentDownloadResult {
   const row = sql
@@ -475,7 +476,7 @@ export function resolveAttachmentDownload(
  * after commit and retries failures through the maintenance alarm.
  */
 export function removeMessageAttachments(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   context: { messageId: string; at: string },
 ): void {
   const rows = sql
@@ -501,7 +502,7 @@ export function removeMessageAttachments(
  * one transaction. Returns the number of expired rows removed. Attached rows
  * never expire and are untouched by maintenance sweeps.
  */
-export function expirePendingAttachments(sql: SqlStorage, nowMs: number): number {
+export function expirePendingAttachments(sql: DomainSqlStorage, nowMs: number): number {
   const nowIso = new Date(nowMs).toISOString();
   const expired = sql
     .exec<{ id: string; object_key: string }>(
@@ -532,7 +533,7 @@ export type AttachmentCleanupRow = {
 };
 
 /** Reads every queued R2 object deletion in deterministic order. */
-export function listAttachmentCleanupRows(sql: SqlStorage): AttachmentCleanupRow[] {
+export function listAttachmentCleanupRows(sql: DomainSqlStorage): AttachmentCleanupRow[] {
   return sql
     .exec<AttachmentCleanupRow>(
       `SELECT object_key, attachment_id, reason, queued_at
@@ -543,14 +544,14 @@ export function listAttachmentCleanupRows(sql: SqlStorage): AttachmentCleanupRow
 }
 
 /** Removes queue rows for object keys whose R2 deletion succeeded. */
-export function removeAttachmentCleanupRows(sql: SqlStorage, objectKeys: readonly string[]): void {
+export function removeAttachmentCleanupRows(sql: DomainSqlStorage, objectKeys: readonly string[]): void {
   for (const objectKey of objectKeys) {
     sql.exec("DELETE FROM attachment_cleanup WHERE object_key = ?", objectKey);
   }
 }
 
 /** Whether any pending expiry or queued R2 cleanup still needs an alarm wake-up. */
-export function hasAttachmentMaintenanceWork(sql: SqlStorage): boolean {
+export function hasAttachmentMaintenanceWork(sql: DomainSqlStorage): boolean {
   const pending = sql
     .exec<{ present: number }>(
       "SELECT 1 AS present FROM attachments WHERE status = 'pending' LIMIT 1",

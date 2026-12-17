@@ -38,7 +38,9 @@
  */
 import type { Message, ThreadReadState, ThreadSummary } from "../../shared/api";
 import { paginateBySequence } from "../../shared/messages";
+import type { RateLimitConfig } from "../config";
 import type { AttachmentClaimError } from "./attachments";
+import { isActiveMember } from "./auth";
 import {
   checkConversationAccess,
   checkConversationPostAccess,
@@ -51,7 +53,9 @@ import {
   toMessages,
   type MessageRow,
 } from "./messages";
+import { consumeRateLimit, messageSendRateLimitBucket } from "./rate-limit";
 import { readThreadReadState } from "./read-state";
+import type { DomainSqlStorage } from "./sql-storage";
 
 type RootLookupRow = {
   id: string;
@@ -67,7 +71,7 @@ type RootLookupRow = {
  * allowing reads and idempotent replays.
  */
 function findRootRow(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
   rootMessageId: string,
 ): RootLookupRow | null {
@@ -121,7 +125,7 @@ export type GetThreadResult =
  * oldest Reply sequence on the page, so the next page begins strictly before
  * it with no gaps or duplicates even though Reply sequences are non-contiguous.
  */
-export function getThread(sql: SqlStorage, input: GetThreadInput): GetThreadResult {
+export function getThread(sql: DomainSqlStorage, input: GetThreadInput): GetThreadResult {
   const access = checkConversationAccess(sql, input.conversationId, input.actingUserId);
   if (access.status !== "allowed") {
     return access;
@@ -213,22 +217,41 @@ export type SendReplyResult =
   | { status: "member_required" }
   | { status: "dm_participant_not_active" }
   | { status: "thread_not_found" }
-  | { status: "message_deleted" };
+  | { status: "message_deleted" }
+  | { status: "rate_limited"; retryAfterSeconds: number };
 
 /**
  * Sends one Reply to a root Message as the acting Conversation member. In one
- * transaction: re-check access, require a root in this Conversation, resolve an
- * existing Reply for `(author, client key)` as a replay or conflict, reject a
- * new Reply to a Tombstoned root, assign the next Conversation sequence, insert
- * the Reply with `root_message_id` set, and advance the root's Thread version.
- * The result carries the canonical Reply (`thread: null`) and the root's
- * updated Thread summary (current for a replay).
+ * transaction: re-check active Membership, consume the shared per-Member
+ * `messageSend` rate limit, re-check Conversation post access, require a root
+ * in this Conversation, resolve an existing Reply for `(author, client key)`
+ * as a replay or conflict, reject a new Reply to a Tombstoned root, assign the
+ * next Conversation sequence, insert the Reply with `root_message_id` set, and
+ * advance the root's Thread version. The result carries the canonical Reply
+ * (`thread: null`) and the root's updated Thread summary (current for a replay).
  */
 export function sendReply(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: SendReplyInput,
+  rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): SendReplyResult {
+  if (!isActiveMember(sql, input.actingUserId)) {
+    return { status: "forbidden" };
+  }
+  const rate = consumeRateLimit(
+    sql,
+    {
+      bucket: messageSendRateLimitBucket(input.actingUserId),
+      maxAttempts: rateLimit.maxAttempts,
+      windowSeconds: rateLimit.windowSeconds,
+    },
+    nowMs,
+  );
+  if (!rate.allowed) {
+    return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
+  }
+
   const access = checkConversationPostAccess(sql, input.conversationId, input.actingUserId);
   if (access.status !== "allowed") {
     return access;

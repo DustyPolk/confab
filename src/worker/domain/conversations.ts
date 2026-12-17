@@ -27,6 +27,7 @@ import { isActiveMember } from "./auth";
 import { listJoinedChannels } from "./channels";
 import { latestRootMessageCreatedAt } from "./messages";
 import { readConversationReadState } from "./read-state";
+import type { DomainSqlStorage } from "./sql-storage";
 
 export interface ListConversationsInput {
   actingUserId: string;
@@ -54,7 +55,7 @@ function dmPairFromRow(row: DmRow): DirectMessagePair {
 }
 
 /** Reads a counterpart's email-free picker-shaped display data, or null. */
-function readCounterpartEntry(sql: SqlStorage, counterpartId: string): MemberDirectoryEntry | null {
+function readCounterpartEntry(sql: DomainSqlStorage, counterpartId: string): MemberDirectoryEntry | null {
   const row = sql
     .exec<CounterpartRow>(
       "SELECT id, handle, display_name, avatar_id FROM users WHERE id = ?",
@@ -80,7 +81,7 @@ function readCounterpartEntry(sql: SqlStorage, counterpartId: string): MemberDir
  * DM and its history.
  */
 export function buildDirectMessageSummary(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
   actingUserId: string,
 ): ConversationSummary | null {
@@ -115,7 +116,7 @@ export function buildDirectMessageSummary(
   };
 }
 
-function listDmConversationIdsForUser(sql: SqlStorage, userId: string): string[] {
+function listDmConversationIdsForUser(sql: DomainSqlStorage, userId: string): string[] {
   return sql
     .exec<{ conversation_id: string }>(
       `SELECT conversation_id
@@ -134,7 +135,7 @@ function compareText(left: string, right: string): number {
 }
 
 function channelConversationSummary(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   channel: ChannelSummary,
   actingUserId: string,
 ): ConversationSummary {
@@ -159,7 +160,7 @@ function channelConversationSummary(
  * own summary, including their own DM counterpart.
  */
 export function buildConversationSummaryForUser(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
   userId: string,
 ): ConversationSummary | null {
@@ -209,7 +210,7 @@ export function buildConversationSummaryForUser(
  * timestamps can tie, so equal-activity DMs fall back to counterpart Handle
  * and then Conversation ID for deterministic order.
  */
-function listDirectMessageSummaries(sql: SqlStorage, actingUserId: string): ConversationSummary[] {
+function listDirectMessageSummaries(sql: DomainSqlStorage, actingUserId: string): ConversationSummary[] {
   return listDmConversationIdsForUser(sql, actingUserId)
     .map((conversationId) => buildDirectMessageSummary(sql, conversationId, actingUserId))
     .filter((summary): summary is ConversationSummary => summary !== null)
@@ -234,7 +235,7 @@ function listDirectMessageSummaries(sql: SqlStorage, actingUserId: string): Conv
  * fixed participants once a first Message exists.
  */
 export function listConversations(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: ListConversationsInput,
 ): ListConversationsResult {
   if (!isActiveMember(sql, input.actingUserId)) {

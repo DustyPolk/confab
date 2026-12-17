@@ -45,6 +45,7 @@ import {
   paginateBySequence,
 } from "../../shared/messages";
 import { buildReactionsByMessage } from "../../shared/reactions";
+import type { RateLimitConfig } from "../config";
 import type { AttachmentClaimError } from "./attachments";
 import {
   checkPendingAttachmentsForClaim,
@@ -52,7 +53,7 @@ import {
   listAttachmentsByMessage,
   messageHasAttachments,
 } from "./attachments";
-import { isActiveAdmin } from "./auth";
+import { isActiveAdmin, isActiveMember } from "./auth";
 import {
   checkConversationAccess,
   checkConversationPostAccess,
@@ -73,7 +74,13 @@ import {
   registerThreadParticipant,
   type ThreadViewerState,
 } from "./read-state";
+import {
+  consumeRateLimit,
+  messageEditRateLimitBucket,
+  messageSendRateLimitBucket,
+} from "./rate-limit";
 import { queryInBatches } from "./sql-batch";
+import type { DomainSqlStorage } from "./sql-storage";
 
 /** Viewer-specific Thread fields for Replies: always non-participant with no unread Replies. */
 const NO_THREAD_VIEWER_STATE: ThreadViewerState = {
@@ -161,7 +168,7 @@ type LatestReplyRow = {
  * `version` is the root's monotonic `thread_version`.
  */
 export function readThreadSummaries(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
   rootMessageIds: readonly string[],
 ): Map<string, ThreadSummary> {
@@ -259,7 +266,7 @@ export function readThreadSummaries(
 
 /** Reads the derived Thread summary for one root Message inside `conversationId`. */
 export function readThreadSummary(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
   rootMessageId: string,
 ): ThreadSummary {
@@ -289,7 +296,7 @@ type ReactionJoinRow = {
  * absent (deletion clears them); callers still pass `[]` for Tombstones.
  */
 function readReactionsByMessage(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   messageIds: readonly string[],
   viewerUserId: string,
 ): Map<string, ReactionSummary[]> {
@@ -363,7 +370,7 @@ function buildMessageDto(
  * delegating to the same batched hydration path used for pages.
  */
 export function toMessage(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   row: MessageRow,
   viewerUserId: string,
 ): Message {
@@ -376,7 +383,7 @@ export function toMessage(
  * Thread states in batched queries instead of per-row N+1 queries.
  */
 export function toMessages(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   rows: readonly MessageRow[],
   viewerUserId: string,
 ): Message[] {
@@ -433,7 +440,7 @@ export function toMessages(
  * when it does not exist. Reaction summaries are viewer-specific.
  */
 export function findMessageById(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   messageId: string,
   viewerUserId: string,
 ): Message | null {
@@ -447,7 +454,7 @@ export function findMessageById(
  * Assigns and persists the next per-Conversation sequence inside the caller's
  * transaction. Returns null when the Conversation row does not exist.
  */
-export function assignNextSequence(sql: SqlStorage, conversationId: string): number | null {
+export function assignNextSequence(sql: DomainSqlStorage, conversationId: string): number | null {
   const conversation = sql
     .exec<{ last_sequence: number }>(
       "SELECT last_sequence FROM conversations WHERE id = ?",
@@ -495,7 +502,7 @@ export type ListMessagesResult =
  * Conversation sequences, so root sequences are not contiguous; `latestSequence`
  * exposes the Conversation frontier for client gap detection.
  */
-export function listMessages(sql: SqlStorage, input: ListMessagesInput): ListMessagesResult {
+export function listMessages(sql: DomainSqlStorage, input: ListMessagesInput): ListMessagesResult {
   const access = checkConversationAccess(sql, input.conversationId, input.actingUserId);
   if (access.status !== "allowed") {
     return access;
@@ -563,7 +570,8 @@ export type SendMessageResult =
   | { status: "forbidden" }
   | { status: "not_found" }
   | { status: "member_required" }
-  | { status: "dm_participant_not_active" };
+  | { status: "dm_participant_not_active" }
+  | { status: "rate_limited"; retryAfterSeconds: number };
 
 /**
  * Returns the stored Message for an author's client idempotency key, across
@@ -573,7 +581,7 @@ export type SendMessageResult =
  * Thread metadata; Replies carry `thread: null`.
  */
 export function findMessageByClientKey(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   authorId: string,
   clientMessageId: string,
 ): Message | null {
@@ -635,7 +643,7 @@ export type InsertMessageInConversationResult =
  * caller's Workspace DO transaction.
  */
 export function insertMessageInConversation(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: InsertMessageInConversationInput,
   nowMs: number = Date.now(),
 ): InsertMessageInConversationResult {
@@ -748,15 +756,33 @@ export function insertMessageInConversation(
 
 /**
  * Sends one root Message as the acting Member. In one transaction: re-check
- * access, then delegate to `insertMessageInConversation` for idempotency,
- * pending-Attachment claiming, sequence assignment, Mention resolution, and
- * Thread participant registration.
+ * active Membership, consume the per-Member `messageSend` rate limit, re-check
+ * Conversation post access, then delegate to `insertMessageInConversation` for
+ * idempotency, pending-Attachment claiming, sequence assignment, Mention
+ * resolution, and Thread participant registration.
  */
 export function sendMessage(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: SendMessageInput,
+  rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): SendMessageResult {
+  if (!isActiveMember(sql, input.actingUserId)) {
+    return { status: "forbidden" };
+  }
+  const rate = consumeRateLimit(
+    sql,
+    {
+      bucket: messageSendRateLimitBucket(input.actingUserId),
+      maxAttempts: rateLimit.maxAttempts,
+      windowSeconds: rateLimit.windowSeconds,
+    },
+    nowMs,
+  );
+  if (!rate.allowed) {
+    return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
+  }
+
   const access = checkConversationPostAccess(sql, input.conversationId, input.actingUserId);
   if (access.status !== "allowed") {
     return access;
@@ -788,7 +814,7 @@ export function sendMessage(
  * or counts as Conversation activity; ticket 15/17 add root/thread unread
  * indicators instead.
  */
-export function latestRootMessageCreatedAt(sql: SqlStorage, conversationId: string): string | null {
+export function latestRootMessageCreatedAt(sql: DomainSqlStorage, conversationId: string): string | null {
   const row = sql
     .exec<{ created_at: string }>(
       `SELECT created_at
@@ -817,7 +843,7 @@ export type MessageAccessRow = {
 };
 
 export function findMessageAccessRow(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   messageId: string,
 ): MessageAccessRow | null {
   const row = sql
@@ -847,7 +873,7 @@ function relationContext(row: {
 }
 
 function requireMessageById(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   messageId: string,
   viewerUserId: string,
 ): Message {
@@ -885,10 +911,12 @@ export type EditMessageResult =
   | { status: "member_required" }
   | { status: "message_not_found" }
   | { status: "not_author" }
-  | { status: "message_deleted" };
+  | { status: "message_deleted" }
+  | { status: "rate_limited"; retryAfterSeconds: number };
 
 /**
- * Edits one Message in place as its author. The acting Member must still have
+ * Edits one Message in place as its author. The acting Member must still be
+ * active, consumes the per-Member `messageEdit` rate limit, must still have
  * access to the Conversation, must be the Message's author, and the Message
  * must not be a Tombstone. The body is overwritten and `edited_at` moves to
  * now; no revision history is stored and the Message's id, sequence, author,
@@ -903,10 +931,27 @@ export type EditMessageResult =
  * transaction and fan out `message.updated` after commit.
  */
 export function editMessage(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: EditMessageInput,
+  rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): EditMessageResult {
+  if (!isActiveMember(sql, input.actingUserId)) {
+    return { status: "forbidden" };
+  }
+  const rate = consumeRateLimit(
+    sql,
+    {
+      bucket: messageEditRateLimitBucket(input.actingUserId),
+      maxAttempts: rateLimit.maxAttempts,
+      windowSeconds: rateLimit.windowSeconds,
+    },
+    nowMs,
+  );
+  if (!rate.allowed) {
+    return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
+  }
+
   const row = findMessageAccessRow(sql, input.messageId);
   if (row === null) {
     return { status: "message_not_found" };
@@ -998,7 +1043,7 @@ export type DeleteMessageResult =
  * `message.deleted` after commit.
  */
 export function deleteMessage(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: DeleteMessageInput,
   nowMs: number = Date.now(),
 ): DeleteMessageResult {

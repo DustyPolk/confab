@@ -29,12 +29,15 @@
  */
 import type { ConversationSummary, Message } from "../../shared/api";
 import { resolveDirectMessagePair } from "../../shared/dm";
+import type { RateLimitConfig } from "../config";
 import type { AttachmentClaimError } from "./attachments";
 import { isActiveMember } from "./auth";
 import { checkConversationAccess } from "./conversation-access";
 import { buildDirectMessageSummary } from "./conversations";
 import { insertMessageInConversation } from "./messages";
+import { consumeRateLimit, messageSendRateLimitBucket } from "./rate-limit";
 import { initializeConversationReadPosition } from "./read-state";
+import type { DomainSqlStorage } from "./sql-storage";
 
 type RecipientRow = {
   id: string;
@@ -46,7 +49,7 @@ type DmRow = {
 };
 
 function findDmConversationId(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   userLowId: string,
   userHighId: string,
 ): string | null {
@@ -95,20 +98,35 @@ export type SendDirectMessageResult =
   | { status: "self_dm" }
   | { status: "recipient_not_found" }
   | { status: "recipient_not_active" }
-  | { status: "not_found" };
+  | { status: "not_found" }
+  | { status: "rate_limited"; retryAfterSeconds: number };
 
 /**
  * Sends one root Message to the 1:1 DM with `recipientUserId`, creating the
  * fixed two-participant DM Conversation and its first Message atomically when
- * no DM exists yet. Existing DMs send through the shared Conversation rules.
+ * no DM exists yet. Existing DMs send through the shared Conversation rules
+ * and share the per-Member `messageSend` rate limit.
  */
 export function sendDirectMessage(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: SendDirectMessageInput,
+  rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): SendDirectMessageResult {
   if (!isActiveMember(sql, input.actingUserId)) {
     return { status: "forbidden" };
+  }
+  const rate = consumeRateLimit(
+    sql,
+    {
+      bucket: messageSendRateLimitBucket(input.actingUserId),
+      maxAttempts: rateLimit.maxAttempts,
+      windowSeconds: rateLimit.windowSeconds,
+    },
+    nowMs,
+  );
+  if (!rate.allowed) {
+    return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
   }
 
   const pairResult = resolveDirectMessagePair(input.actingUserId, input.recipientUserId);

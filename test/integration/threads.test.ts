@@ -1551,4 +1551,70 @@ describe("Thread persistence and logging", () => {
       }
     });
   });
+
+  it("enforces the shared per-Member messageSend rate limit on Thread Replies with 429 and Retry-After", async () => {
+    await withApp(
+      async (app) => {
+        const admin = await setupAdmin(app);
+        const bob = await joinViaInvite(app, admin.client, {
+          email: "bob-thread-rate@example.test",
+          handle: "bob-thread-rate",
+          displayName: "Bob Thread Rate",
+        });
+        const room = await createChannel(admin.client, {
+          slug: "thread-rate-room",
+          visibility: "public",
+        });
+        expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+
+        // 1st attempt: root Message; 2nd attempt: first Reply in that Thread.
+        const root = await sendMessage(admin.client, room.channel.id, { body: "Thread root" });
+        expect(
+          (
+            await postReply(admin.client, room.channel.id, root.message.id, {
+              body: "Reply one",
+            })
+          ).status,
+        ).toBe(201);
+
+        // 3rd attempt in the same window is throttled with 429 rate_limited + Retry-After.
+        const limited = await postReply(admin.client, room.channel.id, root.message.id, {
+          body: "Reply two throttled",
+        });
+        expect(limited.status).toBe(429);
+        expect(limited.headers.get("cache-control")).toBe("no-store");
+        expect(limited.json<ApiErrorBody>().error.code).toBe("rate_limited");
+        const retryAfter = Number(limited.headers.get("retry-after"));
+        expect(Number.isInteger(retryAfter)).toBe(true);
+        expect(retryAfter).toBeGreaterThan(0);
+
+        // Bob is unaffected and can reply immediately.
+        expect(
+          (
+            await postReply(bob.client, room.channel.id, root.message.id, {
+              body: "Bob reply",
+            })
+          ).status,
+        ).toBe(201);
+
+        // After the 1-second window expires, Admin can reply again.
+        const recovered = await pollUntil(
+          async () => {
+            const response = await postReply(admin.client, room.channel.id, root.message.id, {
+              body: "Reply recovered",
+            });
+            return response.status === 201 ? response : null;
+          },
+          { timeoutMs: 5_000, intervalMs: 100, description: "Admin Reply messageSend window recovery" },
+        );
+        expect(recovered.status).toBe(201);
+      },
+      {
+        env: {
+          MESSAGE_SEND_RATE_LIMIT_MAX: "2",
+          MESSAGE_SEND_RATE_LIMIT_WINDOW_SECONDS: "1",
+        },
+      },
+    );
+  });
 });

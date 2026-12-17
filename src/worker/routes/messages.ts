@@ -11,7 +11,11 @@ import type {
   ThreadResponse,
 } from "../../shared/api";
 import { parseMessagePageQuery } from "../../shared/messages";
-import { validateAddReactionInput, validateReactionEmoji } from "../../shared/reactions";
+import {
+  MAX_DISTINCT_REACTIONS_PER_MESSAGE,
+  validateAddReactionInput,
+  validateReactionEmoji,
+} from "../../shared/reactions";
 import {
   validateEditMessageInput,
   validateSendDirectMessageInput,
@@ -29,6 +33,7 @@ import {
   memberNotFoundResponse,
   messageAccessErrorResponse,
   notFoundResponse,
+  rateLimitedResponse,
   readJsonObject,
   threadNotFoundResponse,
   validationErrorResponse,
@@ -64,18 +69,43 @@ function messageDeletedResponse(action: "edit" | "delete" | "reply" | "reaction"
   }
 }
 
+function reactionLimitReachedResponse(): Response {
+  return errorResponse(
+    422,
+    "reaction_limit_reached",
+    `A Message can have at most ${MAX_DISTINCT_REACTIONS_PER_MESSAGE} distinct Reactions.`,
+  );
+}
+
 function reactionFailureResponse(
-  status:
-    | "forbidden"
-    | "not_found"
-    | "member_required"
-    | "message_not_found"
-    | "message_deleted",
+  result:
+    | {
+        status:
+          | "forbidden"
+          | "not_found"
+          | "member_required"
+          | "message_not_found"
+          | "message_deleted"
+          | "reaction_limit_reached";
+      }
+    | { status: "rate_limited"; retryAfterSeconds: number },
 ): Response {
-  if (status === "message_deleted") {
-    return messageDeletedResponse("reaction");
+  switch (result.status) {
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many Reaction attempts. Try again later.",
+      );
+    case "reaction_limit_reached":
+      return reactionLimitReachedResponse();
+    case "message_deleted":
+      return messageDeletedResponse("reaction");
+    case "forbidden":
+    case "not_found":
+    case "member_required":
+    case "message_not_found":
+      return messageAccessErrorResponse(result.status);
   }
-  return messageAccessErrorResponse(status);
 }
 
 function dmParticipantNotActiveResponse(): Response {
@@ -176,6 +206,11 @@ export async function handleConversationMessageSend({
       return conversationAccessErrorResponse(result.status);
     case "dm_participant_not_active":
       return dmParticipantNotActiveResponse();
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many Messages sent. Try again later.",
+      );
   }
 }
 
@@ -239,6 +274,11 @@ export async function handleDirectMessageSend({
       return dmParticipantNotActiveResponse();
     case "not_found":
       return notFoundResponse();
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many Messages sent. Try again later.",
+      );
   }
 
   throw new Error("Unhandled DM send status.");
@@ -287,6 +327,11 @@ export async function handleMessageEdit({
       return messageDeletedResponse("edit");
     case "body_required":
       return validationErrorResponse({ body: "Enter a message." });
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many Message edit attempts. Try again later.",
+      );
   }
 }
 
@@ -435,6 +480,11 @@ export async function handleConversationThreadReplySend({
       return threadNotFoundResponse();
     case "message_deleted":
       return messageDeletedResponse("reply");
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many Messages sent. Try again later.",
+      );
   }
 }
 
@@ -463,7 +513,7 @@ export async function handleMessageReactionAdd({
     emoji: validation.values.emoji,
   });
   if (result.status !== "ok") {
-    return reactionFailureResponse(result.status);
+    return reactionFailureResponse(result);
   }
   const responseBody: ReactionMutationResponse = { message: result.message };
   return jsonResponse(responseBody);
@@ -489,7 +539,7 @@ export async function handleMessageReactionRemove({
     emoji: validation.value,
   });
   if (result.status !== "ok") {
-    return reactionFailureResponse(result.status);
+    return reactionFailureResponse(result);
   }
   const responseBody: ReactionMutationResponse = { message: result.message };
   return jsonResponse(responseBody);

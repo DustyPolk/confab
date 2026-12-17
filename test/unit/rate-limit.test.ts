@@ -3,7 +3,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 
 import { computeNextMaintenanceAlarmAt } from "../../src/worker/do-effects";
-import { beginSignIn, completeSignIn } from "../../src/worker/domain/auth";
+import { beginSignIn, completeSignIn, updateDisplayName } from "../../src/worker/domain/auth";
 import type { DomainSqlStorage, DomainSqlValue } from "../../src/worker/domain/sql-storage";
 import {
   RATE_LIMIT_PRUNE_BATCH_SIZE,
@@ -583,6 +583,90 @@ describe("sign-in three-bucket throttling isolation and global circuit breaker",
       );
       expect(globalBlocked.allowed).toBe(false);
       expect(globalBlocked.retryAfterSeconds).toBe(53);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("Display name update per-Member profileUpdate rate limit", () => {
+  it("throttles Display name updates per Member without blocking other Members or resetting on success", () => {
+    const { db, sql } = createRateLimitDb();
+    try {
+      db.exec(`
+        INSERT INTO workspace (singleton, id, name, created_at, updated_at)
+        VALUES (1, 'wsp_1', 'Profile Unit Workspace', '${WINDOW_START_ISO}', '${WINDOW_START_ISO}');
+        INSERT INTO users (id, email, handle, display_name, password_hash, created_at, updated_at) VALUES
+          ('usr_alice', 'alice@example.test', 'alice', 'Alice', 'hash_alice', '${WINDOW_START_ISO}', '${WINDOW_START_ISO}'),
+          ('usr_bob', 'bob@example.test', 'bob', 'Bob', 'hash_bob', '${WINDOW_START_ISO}', '${WINDOW_START_ISO}'),
+          ('usr_off', 'off@example.test', 'off', 'Off', 'hash_off', '${WINDOW_START_ISO}', '${WINDOW_START_ISO}');
+        INSERT INTO memberships (user_id, workspace_id, role, status, created_at, updated_at) VALUES
+          ('usr_alice', 'wsp_1', 'admin', 'active', '${WINDOW_START_ISO}', '${WINDOW_START_ISO}'),
+          ('usr_bob', 'wsp_1', 'member', 'active', '${WINDOW_START_ISO}', '${WINDOW_START_ISO}'),
+          ('usr_off', 'wsp_1', 'member', 'deactivated', '${WINDOW_START_ISO}', '${WINDOW_START_ISO}');
+        INSERT INTO conversations (id, kind, last_sequence, created_at)
+        VALUES ('cnv_general', 'channel', 0, '${WINDOW_START_ISO}');
+        INSERT INTO channels (conversation_id, slug, visibility, is_general, created_at)
+        VALUES ('cnv_general', 'general', 'public', 1, '${WINDOW_START_ISO}');
+        INSERT INTO channel_members (conversation_id, user_id, joined_at) VALUES
+          ('cnv_general', 'usr_alice', '${WINDOW_START_ISO}'),
+          ('cnv_general', 'usr_bob', '${WINDOW_START_ISO}'),
+          ('cnv_general', 'usr_off', '${WINDOW_START_ISO}');
+      `);
+
+      const tightLimit = { maxAttempts: 2, windowSeconds: 60 } as const;
+
+      // Deactivated User returns inactive without writing a rate-limit bucket.
+      expect(
+        updateDisplayName(sql, { userId: "usr_off", displayName: "Should Not Update" }, tightLimit, WINDOW_START),
+      ).toEqual({ status: "inactive" });
+      expect(db.prepare("SELECT COUNT(*) AS count FROM rate_limit_buckets").get()).toEqual({
+        count: 0,
+      });
+
+      // Alice's first two updates succeed.
+      const first = updateDisplayName(
+        sql,
+        { userId: "usr_alice", displayName: "Alice One" },
+        tightLimit,
+        WINDOW_START,
+      );
+      expect(first.status).toBe("updated");
+      const second = updateDisplayName(
+        sql,
+        { userId: "usr_alice", displayName: "Alice Two" },
+        tightLimit,
+        WINDOW_START + 5_000,
+      );
+      expect(second.status).toBe("updated");
+
+      // Third update in the same window is throttled with Retry-After.
+      expect(
+        updateDisplayName(
+          sql,
+          { userId: "usr_alice", displayName: "Alice Three" },
+          tightLimit,
+          WINDOW_START + 20_000,
+        ),
+      ).toEqual({ status: "rate_limited", retryAfterSeconds: 40 });
+
+      // Bob's independent bucket is unaffected.
+      const bobUpdate = updateDisplayName(
+        sql,
+        { userId: "usr_bob", displayName: "Bob One" },
+        tightLimit,
+        WINDOW_START + 20_000,
+      );
+      expect(bobUpdate.status).toBe("updated");
+
+      // After window expiry, Alice can update again.
+      const recovered = updateDisplayName(
+        sql,
+        { userId: "usr_alice", displayName: "Alice Recovered" },
+        tightLimit,
+        WINDOW_START + 60_000,
+      );
+      expect(recovered.status).toBe("updated");
     } finally {
       db.close();
     }

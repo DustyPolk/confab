@@ -18,6 +18,7 @@ import type {
 import { isActiveMember } from "./auth";
 import { channelCreateRateLimitBucket, consumeRateLimit } from "./rate-limit";
 import { initializeConversationReadPosition } from "./read-state";
+import type { DomainSqlStorage } from "./sql-storage";
 
 type ChannelRow = {
   id: string;
@@ -94,11 +95,11 @@ function channelSummaryFromRow(
   };
 }
 
-function readChannelRow(sql: SqlStorage, channelId: string): ChannelLookupRow | undefined {
+function readChannelRow(sql: DomainSqlStorage, channelId: string): ChannelLookupRow | undefined {
   return sql.exec<ChannelLookupRow>(CHANNEL_LOOKUP_SELECT, channelId).toArray()[0];
 }
 
-function isChannelMember(sql: SqlStorage, channelId: string, userId: string): boolean {
+function isChannelMember(sql: DomainSqlStorage, channelId: string, userId: string): boolean {
   const rows = sql
     .exec<{ present: number }>(
       "SELECT 1 AS present FROM channel_members WHERE conversation_id = ? AND user_id = ?",
@@ -127,7 +128,7 @@ function toMemberEntry(row: MemberRow): MemberDirectoryEntry {
 
 /** Active Members of one Channel, email-free and sorted like the picker directory. */
 function listActiveChannelMemberEntries(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   channelId: string,
 ): MemberDirectoryEntry[] {
   return sql
@@ -159,7 +160,7 @@ export type ListPublicChannelsResult =
  * only through `/api/conversations`.
  */
 export function listPublicChannels(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: ListPublicChannelsInput,
 ): ListPublicChannelsResult {
   if (!isActiveMember(sql, input.actingUserId)) {
@@ -170,7 +171,7 @@ export function listPublicChannels(
 }
 
 /** Lists every Channel the given User belongs to, including private Channels. */
-export function listJoinedChannels(sql: SqlStorage, userId: string): ChannelSummary[] {
+export function listJoinedChannels(sql: DomainSqlStorage, userId: string): ChannelSummary[] {
   return sql
     .exec<ChannelRow>(JOINED_CHANNEL_SELECT, userId)
     .toArray()
@@ -204,7 +205,7 @@ export type CreateChannelResult =
  * newest sequence (0), like every other Channel join.
  */
 export function createChannel(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: CreateChannelInput,
   nowMs: number = Date.now(),
 ): CreateChannelResult {
@@ -286,7 +287,7 @@ export type JoinChannelResult =
  * Channels are never revealed.
  */
 export function joinChannel(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: JoinChannelInput,
   nowMs: number = Date.now(),
 ): JoinChannelResult {
@@ -337,7 +338,7 @@ export type LeaveChannelResult =
  * `joined: false` and no change is written. Non-members of a private Channel
  * receive the same not-found outcome as an unknown Channel.
  */
-export function leaveChannel(sql: SqlStorage, input: LeaveChannelInput): LeaveChannelResult {
+export function leaveChannel(sql: DomainSqlStorage, input: LeaveChannelInput): LeaveChannelResult {
   if (!isActiveMember(sql, input.actingUserId)) {
     return { status: "forbidden" };
   }
@@ -380,7 +381,7 @@ export type ListChannelMembersResult =
  * Emails are never selected, so they cannot leak through this surface.
  */
 export function listChannelMembers(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: ListChannelMembersInput,
 ): ListChannelMembersResult {
   if (!isActiveMember(sql, input.actingUserId)) {
@@ -418,7 +419,7 @@ export type AddChannelMemberResult =
  * private Channel receive `not_found` rather than any membership detail.
  */
 export function addChannelMember(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: AddChannelMemberInput,
   nowMs: number = Date.now(),
 ): AddChannelMemberResult {
@@ -491,7 +492,7 @@ export type RemoveChannelMemberResult =
  * deleted, so an unknown target User is `member_not_found`.
  */
 export function removeChannelMember(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: RemoveChannelMemberInput,
 ): RemoveChannelMemberResult {
   if (!isActiveMember(sql, input.actingUserId)) {

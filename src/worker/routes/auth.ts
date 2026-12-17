@@ -204,6 +204,12 @@ export async function handleAuthMePatch({
     userId: auth.identity.user.id,
     displayName: validation.values.displayName,
   });
+  if (result.status === "rate_limited") {
+    return rateLimitedResponse(
+      result.retryAfterSeconds,
+      "Too many profile update attempts. Try again later.",
+    );
+  }
   if (result.status !== "updated") {
     return unauthenticatedResponse();
   }

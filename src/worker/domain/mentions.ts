@@ -41,6 +41,7 @@ import { mentionParticipantReadSequence } from "../../shared/read-state";
 import { checkConversationAccess } from "./conversation-access";
 import { registerThreadParticipant } from "./read-state";
 import { queryInBatches } from "./sql-batch";
+import type { DomainSqlStorage } from "./sql-storage";
 
 /** Rows per multi-row Mention insert: 4 bind parameters each, 80 total. */
 const INSERT_BATCH_ROWS = 20;
@@ -75,7 +76,7 @@ export interface MessageMentionWriteContext {
  * Channels, DMs, and non-members follow the Conversation boundary exactly.
  */
 function resolveMentionsForBody(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
   body: string,
 ): ResolvedMention[] {
@@ -115,7 +116,7 @@ function resolveMentionsForBody(
 }
 
 function insertMentionRows(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   context: Pick<MessageMentionWriteContext, "messageId" | "conversationId" | "at">,
   mentions: readonly ResolvedMention[],
 ): void {
@@ -143,7 +144,7 @@ function insertMentionRows(
  * register mention-based Thread participation from the same list.
  */
 export function insertMentionsForBody(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   context: MessageMentionWriteContext,
 ): ResolvedMention[] {
   const mentions = resolveMentionsForBody(sql, context.conversationId, context.body);
@@ -158,7 +159,7 @@ export interface MentionReconciliationDelta {
 }
 
 /** Reads the Mentioned User IDs for one Message ordered by User ID. */
-function readMentionUserIdsForMessage(sql: SqlStorage, messageId: string): string[] {
+function readMentionUserIdsForMessage(sql: DomainSqlStorage, messageId: string): string[] {
   return sql
     .exec<{ mentioned_user_id: string }>(
       `SELECT mentioned_user_id
@@ -183,7 +184,7 @@ function readMentionUserIdsForMessage(sql: SqlStorage, messageId: string): strin
  * reconciled.
  */
 export function reconcileMentionsForBody(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   context: MessageMentionWriteContext,
 ): MentionReconciliationDelta {
   const mentions = resolveMentionsForBody(sql, context.conversationId, context.body);
@@ -213,7 +214,7 @@ export function reconcileMentionsForBody(
  * removed so mention-based Thread participation and unread Mention counts can
  * be reconciled.
  */
-export function removeMentionsForMessage(sql: SqlStorage, messageId: string): string[] {
+export function removeMentionsForMessage(sql: DomainSqlStorage, messageId: string): string[] {
   const removedUserIds = readMentionUserIdsForMessage(sql, messageId);
   sql.exec("DELETE FROM message_mentions WHERE message_id = ?", messageId);
   return removedUserIds;
@@ -243,7 +244,7 @@ function toMessageMention(row: MentionJoinRow): MessageMention {
  * explicitly. Batches stay below the SQLite bind-parameter cap.
  */
 export function readMentionsByMessage(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   messageIds: readonly string[],
 ): Map<string, MessageMention[]> {
   const mentionsByMessage = new Map<string, MessageMention[]>();
@@ -279,7 +280,7 @@ interface RegisterMentionThreadParticipantsInput {
  * unchanged (including root/Reply authors and advanced Thread read positions).
  */
 export function registerMentionThreadParticipants(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: RegisterMentionThreadParticipantsInput,
 ): void {
   if (input.userIds.length === 0) {
@@ -307,7 +308,7 @@ interface ReleaseMentionThreadParticipantsInput {
 }
 
 function hasAuthoredMessageInThread(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
   rootMessageId: string,
   userId: string,
@@ -330,7 +331,7 @@ function hasAuthoredMessageInThread(
 }
 
 function hasAnotherMentionInThread(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
   rootMessageId: string,
   userId: string,
@@ -362,7 +363,7 @@ function hasAnotherMentionInThread(
  * never deleted because those Members authored a Message in the Thread.
  */
 export function releaseMentionThreadParticipants(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: ReleaseMentionThreadParticipantsInput,
 ): void {
   for (const userId of new Set(input.userIds)) {
@@ -399,7 +400,7 @@ interface ReconcileMentionThreadParticipationInput {
  * advanced read positions.
  */
 export function reconcileMentionThreadParticipation(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: ReconcileMentionThreadParticipationInput,
 ): void {
   releaseMentionThreadParticipants(sql, {

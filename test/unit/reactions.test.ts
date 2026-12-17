@@ -1,3 +1,5 @@
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+
 import { describe, expect, it } from "vitest";
 
 import { deriveAvatar } from "../../src/shared/avatar";
@@ -16,6 +18,9 @@ import {
   validateReactionEmojiEntry,
   type ReactionAggregateRow,
 } from "../../src/shared/reactions";
+import { addReaction, removeReaction } from "../../src/worker/domain/reactions";
+import type { DomainSqlStorage, DomainSqlValue } from "../../src/worker/domain/sql-storage";
+import { MIGRATIONS } from "../../src/worker/migrations";
 
 const ADA: MessageAuthor = {
   id: "usr_ada",
@@ -441,5 +446,249 @@ describe("isReactionSummary and isReactionSummaryList", () => {
     expect(isReactionSummaryList("😀")).toBe(false);
     expect(isReactionSummaryList([summary(), { emoji: "😀" }])).toBe(false);
     expect(isReactionSummaryList([summary(), summary()])).toBe(false);
+  });
+});
+
+function createReactionSqliteWorkspace(): { db: DatabaseSync; sql: DomainSqlStorage } {
+  const t0 = new Date(Date.UTC(2026, 11, 17, 12, 0, 0)).toISOString();
+  const db = new DatabaseSync(":memory:");
+  db.exec("PRAGMA foreign_keys = ON");
+  for (const migration of MIGRATIONS) {
+    for (const statement of migration.statements) {
+      db.exec(statement);
+    }
+  }
+  db.exec(`
+    INSERT INTO workspace (singleton, id, name, created_at, updated_at)
+    VALUES (1, 'wsp_1', 'Reactions Unit Workspace', '${t0}', '${t0}');
+
+    INSERT INTO users (id, email, handle, display_name, password_hash, created_at, updated_at) VALUES
+      ('usr_ada', 'ada@example.test', 'ada', 'Ada Lovelace', 'hash', '${t0}', '${t0}'),
+      ('usr_bob', 'bob@example.test', 'bob', 'Bob Builder', 'hash', '${t0}', '${t0}'),
+      ('usr_deactivated', 'off@example.test', 'off', 'Deactivated User', 'hash', '${t0}', '${t0}');
+
+    INSERT INTO memberships (user_id, workspace_id, role, status, created_at, updated_at) VALUES
+      ('usr_ada', 'wsp_1', 'admin', 'active', '${t0}', '${t0}'),
+      ('usr_bob', 'wsp_1', 'member', 'active', '${t0}', '${t0}'),
+      ('usr_deactivated', 'wsp_1', 'member', 'deactivated', '${t0}', '${t0}');
+
+    INSERT INTO conversations (id, kind, last_sequence, created_at)
+    VALUES ('cnv_general', 'channel', 1, '${t0}');
+
+    INSERT INTO channels (conversation_id, slug, visibility, is_general, created_at)
+    VALUES ('cnv_general', 'general', 'public', 1, '${t0}');
+
+    INSERT INTO channel_members (conversation_id, user_id, joined_at) VALUES
+      ('cnv_general', 'usr_ada', '${t0}'),
+      ('cnv_general', 'usr_bob', '${t0}'),
+      ('cnv_general', 'usr_deactivated', '${t0}');
+
+    INSERT INTO messages (
+      id, conversation_id, author_id, sequence, body, client_message_id,
+      root_message_id, created_at, edited_at, deleted_at
+    ) VALUES (
+      'msg_root', 'cnv_general', 'usr_ada', 1, 'Hello reactions', 'cmid_root',
+      NULL, '${t0}', NULL, NULL
+    );
+  `);
+
+  const sql: DomainSqlStorage = {
+    exec<T extends Record<string, DomainSqlValue>>(query: string, ...bindings: unknown[]) {
+      const statement = db.prepare(query);
+      const params = bindings as SQLInputValue[];
+      if (/^\s*SELECT\b/i.test(query)) {
+        const rows = statement.all(...params) as T[];
+        return {
+          toArray: () => rows,
+          one: () => {
+            if (rows.length !== 1) {
+              throw new Error(`Expected 1 row, got ${rows.length}`);
+            }
+            return rows[0]!;
+          },
+        };
+      }
+      statement.run(...params);
+      return {
+        toArray: () => [] as T[],
+        one: () => {
+          throw new Error("No rows returned");
+        },
+      };
+    },
+  };
+
+  return { db, sql };
+}
+
+describe("Reaction domain cap and per-Member toggle rate limit", () => {
+  const T0 = Date.UTC(2026, 11, 17, 12, 0, 0);
+  const GENEROUS_LIMIT = { maxAttempts: 120, windowSeconds: 60 } as const;
+
+  it("enforces MAX_DISTINCT_REACTIONS_PER_MESSAGE (50) while allowing shared emoji and removals", () => {
+    const { sql } = createReactionSqliteWorkspace();
+    expect(REACTION_PICKER_EMOJIS.length).toBeGreaterThanOrEqual(MAX_DISTINCT_REACTIONS_PER_MESSAGE + 2);
+
+    const firstFifty = REACTION_PICKER_EMOJIS.slice(0, MAX_DISTINCT_REACTIONS_PER_MESSAGE);
+    const fiftyFirst = REACTION_PICKER_EMOJIS[MAX_DISTINCT_REACTIONS_PER_MESSAGE]!;
+    const fiftySecond = REACTION_PICKER_EMOJIS[MAX_DISTINCT_REACTIONS_PER_MESSAGE + 1]!;
+
+    for (let index = 0; index < firstFifty.length; index += 1) {
+      const added = addReaction(
+        sql,
+        { actingUserId: "usr_ada", messageId: "msg_root", emoji: firstFifty[index]! },
+        GENEROUS_LIMIT,
+        T0 + index,
+      );
+      expect(added.status).toBe("ok");
+      if (added.status === "ok") {
+        expect(added.changed).toBe(true);
+        expect(added.message.reactions).toHaveLength(index + 1);
+      }
+    }
+
+    // Adding a 51st distinct emoji is rejected with reaction_limit_reached.
+    const rejected = addReaction(
+      sql,
+      { actingUserId: "usr_ada", messageId: "msg_root", emoji: fiftyFirst },
+      GENEROUS_LIMIT,
+      T0 + 100,
+    );
+    expect(rejected).toEqual({ status: "reaction_limit_reached" });
+
+    // Re-adding an already-present own Reaction stays an idempotent no-op.
+    const repeatOwn = addReaction(
+      sql,
+      { actingUserId: "usr_ada", messageId: "msg_root", emoji: firstFifty[0]! },
+      GENEROUS_LIMIT,
+      T0 + 101,
+    );
+    expect(repeatOwn.status).toBe("ok");
+    if (repeatOwn.status === "ok") {
+      expect(repeatOwn.changed).toBe(false);
+      expect(repeatOwn.message.reactionsVersion).toBe(50);
+    }
+
+    // Another Member reacting with an already-present emoji still succeeds at 50 distinct emoji.
+    const sharedEmoji = addReaction(
+      sql,
+      { actingUserId: "usr_bob", messageId: "msg_root", emoji: firstFifty[0]! },
+      GENEROUS_LIMIT,
+      T0 + 102,
+    );
+    expect(sharedEmoji.status).toBe("ok");
+    if (sharedEmoji.status === "ok") {
+      expect(sharedEmoji.changed).toBe(true);
+      expect(sharedEmoji.message.reactions).toHaveLength(50);
+      expect(sharedEmoji.message.reactions.find((entry) => entry.emoji === firstFifty[0])?.count).toBe(2);
+    }
+
+    // Bob still cannot add a 51st distinct emoji.
+    expect(
+      addReaction(
+        sql,
+        { actingUserId: "usr_bob", messageId: "msg_root", emoji: fiftyFirst },
+        GENEROUS_LIMIT,
+        T0 + 103,
+      ),
+    ).toEqual({ status: "reaction_limit_reached" });
+
+    // Removing the sole reactor's emoji frees a slot for a new distinct emoji.
+    const removed = removeReaction(
+      sql,
+      { actingUserId: "usr_ada", messageId: "msg_root", emoji: firstFifty[1]! },
+      GENEROUS_LIMIT,
+      T0 + 104,
+    );
+    expect(removed.status).toBe("ok");
+    if (removed.status === "ok") {
+      expect(removed.changed).toBe(true);
+      expect(removed.message.reactions).toHaveLength(49);
+    }
+
+    const replacement = addReaction(
+      sql,
+      { actingUserId: "usr_bob", messageId: "msg_root", emoji: fiftySecond },
+      GENEROUS_LIMIT,
+      T0 + 105,
+    );
+    expect(replacement.status).toBe("ok");
+    if (replacement.status === "ok") {
+      expect(replacement.changed).toBe(true);
+      expect(replacement.message.reactions).toHaveLength(50);
+      expect(replacement.message.reactions.some((entry) => entry.emoji === fiftySecond)).toBe(true);
+    }
+  });
+
+  it("throttles Reaction adds and removes per Member in one shared window without resetting on success", () => {
+    const { db, sql } = createReactionSqliteWorkspace();
+    const tightLimit = { maxAttempts: 2, windowSeconds: 60 } as const;
+
+    // Inactive Member is rejected before consuming any rate-limit bucket.
+    expect(
+      addReaction(
+        sql,
+        { actingUserId: "usr_deactivated", messageId: "msg_root", emoji: "😀" },
+        tightLimit,
+        T0,
+      ),
+    ).toEqual({ status: "forbidden" });
+    expect(
+      db.prepare("SELECT COUNT(*) AS count FROM rate_limit_buckets").get(),
+    ).toEqual({ count: 0 });
+
+    // 1st attempt: add 😀 succeeds.
+    const first = addReaction(
+      sql,
+      { actingUserId: "usr_ada", messageId: "msg_root", emoji: "😀" },
+      tightLimit,
+      T0,
+    );
+    expect(first.status).toBe("ok");
+
+    // 2nd attempt: remove 😀 consumes the same per-Member bucket and succeeds.
+    const second = removeReaction(
+      sql,
+      { actingUserId: "usr_ada", messageId: "msg_root", emoji: "😀" },
+      tightLimit,
+      T0 + 5_000,
+    );
+    expect(second.status).toBe("ok");
+
+    // 3rd attempt inside the window is rate-limited for both add and remove.
+    expect(
+      addReaction(
+        sql,
+        { actingUserId: "usr_ada", messageId: "msg_root", emoji: "🔥" },
+        tightLimit,
+        T0 + 10_000,
+      ),
+    ).toEqual({ status: "rate_limited", retryAfterSeconds: 50 });
+    expect(
+      removeReaction(
+        sql,
+        { actingUserId: "usr_ada", messageId: "msg_root", emoji: "🔥" },
+        tightLimit,
+        T0 + 10_000,
+      ),
+    ).toEqual({ status: "rate_limited", retryAfterSeconds: 50 });
+
+    // Another Member has an independent bucket and is unaffected.
+    const bobAdd = addReaction(
+      sql,
+      { actingUserId: "usr_bob", messageId: "msg_root", emoji: "🔥" },
+      tightLimit,
+      T0 + 10_000,
+    );
+    expect(bobAdd.status).toBe("ok");
+
+    // After the window expires, Ada can react again.
+    const afterWindow = addReaction(
+      sql,
+      { actingUserId: "usr_ada", messageId: "msg_root", emoji: "👍" },
+      tightLimit,
+      T0 + 60_000,
+    );
+    expect(afterWindow.status).toBe("ok");
   });
 });
