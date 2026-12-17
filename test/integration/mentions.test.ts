@@ -666,3 +666,88 @@ describe("mention realtime delivery and reconnect", () => {
     });
   }, 30_000);
 });
+
+describe("formatting source and raw-HTML safety inputs", () => {
+  it("stores and returns Markdown, raw HTML, embeds, and unsafe-link source verbatim while resolving only visible Mentions", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await inviteMember(app, admin.client, "bob");
+      const room = await createChannel(admin.client, {
+        slug: "format-source",
+        visibility: "public",
+      });
+      await addToChannel(admin.client, room.channel.id, bob.user.id);
+
+      // Rendering safety itself is verified in the Chromium suite (no injected
+      // script/img/iframe, no unsafe hrefs). This running-app test proves the
+      // server treats Message bodies as inert canonical source: Markdown, raw
+      // HTML, embeds, and unsafe link schemes round-trip byte-for-byte through
+      // sends, timeline reads, Thread reads, and realtime events, and only the
+      // visible blockquote token becomes a structured Mention. The same Handle
+      // inside inline code, fenced code, a link label/URL, or a raw HTML
+      // attribute is never parsed as a Mention and creates no duplicate row.
+      const body = [
+        "Hello **bold** and *italic* and ~~strike~~ and `@bob-mentions`.",
+        "",
+        "```ts",
+        'const html = "<script>alert(1)</script>"; // @bob-mentions',
+        "```",
+        "",
+        "> quoted **line** for @bob-mentions",
+        "",
+        '<script>window.__pwned = true</script> <img src="https://evil.example/p.png" onerror="window.__pwned = true"> <iframe src="https://evil.example/e"></iframe>',
+        '<a href="@bob-mentions">not a mention</a> and [@bob-mentions](https://example.com/@bob-mentions)',
+        "Unsafe [click](javascript:alert(1)) and [data](data:text/html,<script>alert(1)</script>) and safe [docs](https://example.com/docs).",
+      ].join("\n");
+      expect(body.length).toBeLessThan(10_000);
+
+      const bobSocket = await connectRealtime(app, bob.client);
+      try {
+        const sent = await sendMessage(admin.client, room.channel.id, { body });
+        expect(sent.response.status).toBe(201);
+        expect(sent.message.body).toBe(body);
+        expect(sent.message.mentions).toEqual([bob.author]);
+        expectNoEmail(sent.response.bodyText, [ADMIN_INPUT.email, bob.email]);
+
+        const listed = await listMessages(admin.client, room.channel.id);
+        expect(listed.status).toBe(200);
+        expect(listed.body.messages.find((message) => message.id === sent.message.id)?.body).toBe(
+          body,
+        );
+        expect(
+          listed.body.messages.find((message) => message.id === sent.message.id)?.mentions,
+        ).toEqual([bob.author]);
+
+        const thread = await fetchThread(admin.client, room.channel.id, sent.message.id);
+        expect(thread.root.body).toBe(body);
+        expect(thread.root.mentions).toEqual([bob.author]);
+
+        // Every authorized tab receives the same uninterpreted source and
+        // structured Mention data; the client renderer is the only place the
+        // Markdown subset is applied.
+        const event = await waitForRealtimeEvent(
+          bobSocket,
+          "message.created",
+          (candidate) => candidate.payload.message.id === sent.message.id,
+        );
+        expect(event.payload.message.body).toBe(body);
+        expect(event.payload.message.mentions).toEqual([bob.author]);
+        const serialized = JSON.stringify(event);
+        expect(serialized).toContain("window.__pwned");
+        expect(serialized).toContain("javascript:alert(1)");
+
+        // The authored source is plain text to the server: editing to Markdown
+        // without Mentions keeps the raw markup and clears the structured list.
+        const edited = await editMessage(admin.client, sent.message.id, {
+          body: "Edited **bold** and <script>window.__pwned = true</script>",
+        });
+        expect(edited.message.body).toBe(
+          "Edited **bold** and <script>window.__pwned = true</script>",
+        );
+        expect(edited.message.mentions).toEqual([]);
+      } finally {
+        await bobSocket.close().catch(() => undefined);
+      }
+    });
+  }, 30_000);
+});

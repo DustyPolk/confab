@@ -643,11 +643,11 @@ existing data directory. No env bindings are added.
 ### Formatting and mentions in production
 
 Ticket 16 adds a safe Markdown subset and structured direct `@handle` Mentions to Messages in
-Channels and DMs, on roots and Replies. Migration 10 adds `message_mentions` (see
-[Message Mentions](#message-mentions-in-production)); formatting is rendered in the browser from
-canonical source text, so no rich-text markup is stored and no jobs, external services, or env
-bindings are added. The Mentions view, unread Mention counts, and mention-based Thread
-participation remain ticket 17 work on top of these records.
+Channels and DMs, on roots and Replies. Migration 11 adds `message_mentions` (see
+[Formatting and structured mentions](../README.md#formatting-and-structured-mentions)); formatting
+is rendered in the browser from canonical source text, so no rich-text markup is stored and no
+jobs, external services, or env bindings are added. The Mentions view, unread Mention counts, and
+mention-based Thread participation remain ticket 17 work on top of these records.
 
 - **Rendering safety:** the browser renders bold, italic, strikethrough, inline code, fenced code
   blocks, blockquotes, and links through a bundled dependency-free parser and React renderer with
@@ -703,12 +703,13 @@ participation remain ticket 17 work on top of these records.
   Unit tests cover the parser, sanitizer, Mention token boundaries, and composer helpers (including
   unsafe schemes, raw HTML/scripts/embeds, code/link/escape exclusions, and reserved tokens);
   running-app integration tests cover Channel/DM/root/Reply resolution, unknown/inactive/
-  non-member/reserved/email/boundary cases, edit reconciliation, Tombstone cleanup, access
-  changes, realtime Mention payloads, reconnect recovery, and log/email privacy; Chromium tests
-  cover rendered formatting, DOM safety (no injected elements or unsafe hrefs), chips versus plain
-  Handles, inline/live edit reconciliation, content-free Tombstones, and autocomplete insertion in
-  Channel, DM, and Thread Reply composers. The production smoke continues to exercise Messages and
-  the realtime stream through Caddy with the extended Message DTO.
+  non-member/reserved/email/boundary cases, Markdown/raw-HTML/unsafe-link source preservation,
+  edit reconciliation, Tombstone cleanup, access changes, realtime Mention payloads, reconnect
+  recovery, and log/email privacy; Chromium tests cover rendered formatting, DOM safety (no
+  injected elements or unsafe hrefs), chips versus plain Handles, inline/live edit reconciliation,
+  content-free Tombstones, and autocomplete insertion in Channel, DM, and Thread Reply composers.
+  The production smoke continues to exercise Messages and the realtime stream through Caddy with
+  the extended Message DTO.
 
 ### Direct messages in production
 
