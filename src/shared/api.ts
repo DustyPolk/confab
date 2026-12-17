@@ -507,7 +507,7 @@ export interface PasswordChangeResponse {
 }
 
 /** Admin-visible actor reference attached to Invite and password-reset metadata. */
-export interface InviteActor {
+export interface AdminActor {
   id: string;
   handle: string;
   displayName: string;
@@ -521,11 +521,11 @@ export interface InviteSummary {
   id: string;
   email: string;
   status: InviteStatus;
-  createdBy: InviteActor;
+  createdBy: AdminActor;
   createdAt: string;
   expiresAt: string;
   usedAt: string | null;
-  usedBy: InviteActor | null;
+  usedBy: AdminActor | null;
   revokedAt: string | null;
 }
 
@@ -598,7 +598,7 @@ export interface PasswordResetSummary {
   id: string;
   userId: string;
   status: PasswordResetStatus;
-  createdBy: InviteActor;
+  createdBy: AdminActor;
   createdAt: string;
   expiresAt: string;
   usedAt: string | null;

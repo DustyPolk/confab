@@ -95,9 +95,3 @@ export function formatThreadReplyCount(replyCount: number): string {
   const count = Number.isFinite(replyCount) && replyCount > 0 ? Math.floor(replyCount) : 0;
   return count === 1 ? "1 reply" : `${count} replies`;
 }
-
-export {
-  THREAD_QUERY_PARAM,
-  buildConversationThreadPath,
-  parseThreadRootQuery,
-} from "./routes";

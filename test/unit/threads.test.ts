@@ -3,12 +3,10 @@ import { describe, expect, it } from "vitest";
 import type { MessageAuthor, ThreadSummary } from "../../src/shared/api";
 import { paginateBySequence, parseMessagePageQuery } from "../../src/shared/messages";
 import {
-  buildConversationThreadPath,
   emptyThreadSummary,
   formatThreadReplyCount,
   isThreadSummary,
   mergeThreadSummaries,
-  parseThreadRootQuery,
 } from "../../src/shared/threads";
 import { validateSendReplyInput } from "../../src/shared/validation";
 
@@ -280,30 +278,5 @@ describe("Reply send validation", () => {
       expect(JSON.stringify(unsupported.fields)).not.toContain("SECRET_BODY_CANARY");
       expect(JSON.stringify(unsupported.fields)).not.toContain("msg_other_root");
     }
-  });
-});
-
-describe("Conversation Thread deep-link helpers", () => {
-  it("builds a Conversation path carrying an encoded Thread root query", () => {
-    expect(buildConversationThreadPath("/channels/room", "msg_abc")).toBe(
-      "/channels/room?thread=msg_abc",
-    );
-    expect(buildConversationThreadPath("/", "msg_abc")).toBe("/?thread=msg_abc");
-    expect(buildConversationThreadPath("/dm/cnv_1", "msg_a b")).toBe(
-      "/dm/cnv_1?thread=msg_a%20b",
-    );
-    expect(buildConversationThreadPath("/channels/room?foo=1", "msg_abc")).toBe(
-      "/channels/room?foo=1&thread=msg_abc",
-    );
-  });
-
-  it("parses the Thread root query parameter and rejects empty or blank values", () => {
-    expect(parseThreadRootQuery("?thread=msg_abc")).toBe("msg_abc");
-    expect(parseThreadRootQuery("thread=msg_abc")).toBe("msg_abc");
-    expect(parseThreadRootQuery("?foo=1&thread=msg_abc&thread=msg_other")).toBe("msg_abc");
-    expect(parseThreadRootQuery("?thread=")).toBeNull();
-    expect(parseThreadRootQuery("?thread=%20%20")).toBeNull();
-    expect(parseThreadRootQuery("")).toBeNull();
-    expect(parseThreadRootQuery("?foo=bar")).toBeNull();
   });
 });

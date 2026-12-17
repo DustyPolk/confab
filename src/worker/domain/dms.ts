@@ -188,7 +188,7 @@ export function sendDirectMessage(
       const conversation = buildDirectMessageSummary(sql, targetConversationId, input.actingUserId);
       if (conversation === null) {
         if (createdConversation) {
-          throw new Error("Direct Message summary unavailable after creation.");
+          throw new Error("DM summary unavailable after creation.");
         }
         return { status: "not_found" };
       }
@@ -206,6 +206,6 @@ export function sendDirectMessage(
     case "not_found":
       return { status: "not_found" };
     case "message_deleted":
-      throw new Error("Direct Message creation unexpectedly returned message_deleted.");
+      throw new Error("DM creation unexpectedly returned message_deleted.");
   }
 }

@@ -47,6 +47,8 @@ import { validateRealtimeUpgradeRequest } from "./upgrade";
 
 const SOCKET_USER_TAG_PREFIX = "user:";
 const SOCKET_SESSION_TAG_PREFIX = "session:";
+const SESSION_ROTATED_CLOSE_CODE = 1000;
+const SESSION_ROTATED_CLOSE_REASON = "session_rotated";
 
 interface SocketIdentity {
   userId: string;
@@ -176,10 +178,20 @@ function revokeSocket(webSocket: WebSocket, reason: RealtimeRevocationReason): v
 
 function listSockets(state: DurableObjectState, tag?: string): SocketEntry[] {
   const webSockets = tag === undefined ? state.getWebSockets() : state.getWebSockets(tag);
-  return webSockets.map((webSocket) => ({
-    webSocket,
-    identity: parseSocketTags(state.getTags(webSocket)),
-  }));
+  const entries: SocketEntry[] = [];
+  for (const webSocket of webSockets) {
+    if (
+      webSocket.readyState === WebSocket.CLOSING ||
+      webSocket.readyState === WebSocket.CLOSED
+    ) {
+      continue;
+    }
+    entries.push({
+      webSocket,
+      identity: parseSocketTags(state.getTags(webSocket)),
+    });
+  }
+  return entries;
 }
 
 /**
@@ -418,13 +430,16 @@ export function closeSocketsForSession(
 
 /**
  * Closes every socket belonging to one User, optionally retaining the current
- * session.
+ * session or closing a rotated-in-place current session cleanly without
+ * emitting `session.revoked` (so the active browser reconnects with its
+ * rotated `Set-Cookie` instead of racing an auth check with the old cookie).
  */
 export function closeSocketsForUser(
   state: DurableObjectState,
   userId: string,
   options: {
     exceptSessionId?: string;
+    rotatedSessionId?: string;
     reason?: RealtimeRevocationReason;
   } = {},
 ): void {
@@ -434,6 +449,13 @@ export function closeSocketsForUser(
       continue;
     }
     if (options.exceptSessionId !== undefined && identity.sessionId === options.exceptSessionId) {
+      continue;
+    }
+    if (
+      options.rotatedSessionId !== undefined &&
+      identity.sessionId === options.rotatedSessionId
+    ) {
+      closeSocket(webSocket, SESSION_ROTATED_CLOSE_CODE, SESSION_ROTATED_CLOSE_REASON);
       continue;
     }
     revokeSocket(webSocket, reason);

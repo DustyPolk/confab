@@ -87,6 +87,6 @@ export function handleDirectMessageSend(
         return notFoundResponse();
     }
 
-    throw new Error("Unhandled Direct Message send status.");
+    throw new Error("Unhandled DM send status.");
   });
 }

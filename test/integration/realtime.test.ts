@@ -257,12 +257,12 @@ describe("realtime WebSocket authentication and Origin checks", () => {
       const revokedSockets = [
         bobTabA,
         bobTabB,
-        carolOldSocket,
         carolOtherSocket,
         daveSocket,
         erinSocket,
         frankOldSocket,
       ];
+      const closedSockets = [...revokedSockets, carolOldSocket];
       const retainedSockets = [graceSocket];
 
       // 1. Logout revokes the current session on every tab.
@@ -303,14 +303,16 @@ describe("realtime WebSocket authentication and Origin checks", () => {
       expect(frankNewToken).toBeTruthy();
       expect(frankNewToken).not.toBe(frankOldToken);
 
-      // Every revoked socket receives a prompt best-effort notice containing no secrets.
+      // Every revoked socket (including Carol's other device) receives a prompt
+      // best-effort notice containing no secrets. Carol's active rotated
+      // session closes cleanly without `session.revoked` so the browser tab
+      // reconnects with its rotated cookie rather than racing an auth check.
       const expectationList: Array<{
         socket: AppWebSocket;
         reason: "session_revoked" | "membership_deactivated";
       }> = [
         { socket: bobTabA, reason: "session_revoked" },
         { socket: bobTabB, reason: "session_revoked" },
-        { socket: carolOldSocket, reason: "session_revoked" },
         { socket: carolOtherSocket, reason: "session_revoked" },
         { socket: daveSocket, reason: "session_revoked" },
         { socket: erinSocket, reason: "membership_deactivated" },
@@ -321,9 +323,12 @@ describe("realtime WebSocket authentication and Origin checks", () => {
         expect(notice).toEqual({ type: "session.revoked", payload: { reason } });
         expect(JSON.stringify(notice)).not.toContain("@example.test");
       }
+      const carolRotatedClose = await carolOldSocket.closed;
+      expect([carolRotatedClose.code, carolRotatedClose.reason]).toEqual([1000, "session_rotated"]);
+      expect(realtimeEventsOfType(carolOldSocket, "session.revoked")).toEqual([]);
       expect(realtimeEventsOfType(graceSocket, "session.revoked")).toEqual([]);
 
-      // Retained sessions keep receiving events; revoked sockets receive nothing further.
+      // Retained sessions keep receiving events; revoked and rotated-out sockets receive nothing further.
       const fence = await sendMessage(admin.client, admin.session.generalChannel.id, {
         body: "Fence after revocations",
       });
@@ -334,7 +339,7 @@ describe("realtime WebSocket authentication and Origin checks", () => {
           (event) => event.payload.message.id === fence.message.id,
         );
       }
-      for (const socket of revokedSockets) {
+      for (const socket of closedSockets) {
         expect(
           realtimeEventsOfType(socket, "message.created").filter(
             (event) => event.payload.message.id === fence.message.id,
@@ -363,6 +368,14 @@ describe("realtime WebSocket authentication and Origin checks", () => {
       expect((await grace.client.get("/api/auth/me")).status).toBe(200);
       expect((await frank.client.get("/api/auth/me")).status).toBe(200);
       const carolNewSocket = await connectRealtime(app, carol.client);
+      const afterReconnect = await sendMessage(admin.client, admin.session.generalChannel.id, {
+        body: "Live event after password-change rotation",
+      });
+      await waitForRealtimeEvent(
+        carolNewSocket,
+        "message.created",
+        (event) => event.payload.message.id === afterReconnect.message.id,
+      );
       const frankNewSocket = await connectRealtime(app, frank.client);
       await closeAll([carolNewSocket, frankNewSocket]);
 
@@ -428,7 +441,6 @@ describe("realtime WebSocket authentication and Origin checks", () => {
       // The server closes every revoked socket with the matching application code and reason.
       const closed = await Promise.all(revokedSockets.map((socket) => socket.closed));
       expect(closed.map((entry) => [entry.code, entry.reason])).toEqual([
-        [4001, "session_revoked"],
         [4001, "session_revoked"],
         [4001, "session_revoked"],
         [4001, "session_revoked"],

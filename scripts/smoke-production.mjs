@@ -63,6 +63,12 @@ const CANARIES = {
   attachmentFilename: "SMOKE_ATTACHMENT_FILENAME_CANARY_5a7d",
   attachmentBody: "SMOKE_ATTACHMENT_BODY_CANARY_2f9c",
 };
+const EXPECTED_HSTS = "max-age=31536000; includeSubDomains";
+const EXPECTED_PERMISSIONS_POLICY =
+  "camera=(), geolocation=(), microphone=(), payment=(), usb=()";
+const EXPECTED_SPA_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
+const EXPECTED_ATTACHMENT_CSP = "default-src 'none'; sandbox";
 
 // State captured by earlier checks and re-verified after the workerd restart.
 let smokeSessionCookie;
@@ -89,6 +95,54 @@ const composeEnv = {
 function assert(condition, message) {
   if (!condition) {
     throw new Error(message);
+  }
+}
+
+function assertCaddySecurityHeaders(
+  response,
+  label,
+  { expectHsts = true, expectSpaCsp = false, expectAttachmentSandboxCsp = false } = {},
+) {
+  const hsts = response.headers["strict-transport-security"];
+  if (expectHsts) {
+    assert(
+      hsts === EXPECTED_HSTS,
+      `${label} Strict-Transport-Security was ${JSON.stringify(hsts)}`,
+    );
+  } else {
+    assert(
+      hsts === undefined,
+      `${label} unexpectedly sent Strict-Transport-Security over HTTP: ${JSON.stringify(hsts)}`,
+    );
+  }
+  assert(
+    response.headers["x-frame-options"] === "DENY",
+    `${label} X-Frame-Options was ${JSON.stringify(response.headers["x-frame-options"])}`,
+  );
+  assert(
+    response.headers["x-content-type-options"] === "nosniff",
+    `${label} X-Content-Type-Options was ${JSON.stringify(response.headers["x-content-type-options"])}`,
+  );
+  assert(
+    response.headers["referrer-policy"] === "no-referrer",
+    `${label} Referrer-Policy was ${JSON.stringify(response.headers["referrer-policy"])}`,
+  );
+  assert(
+    response.headers["permissions-policy"] === EXPECTED_PERMISSIONS_POLICY,
+    `${label} Permissions-Policy was ${JSON.stringify(response.headers["permissions-policy"])}`,
+  );
+  const csp = response.headers["content-security-policy"];
+  if (expectSpaCsp) {
+    assert(
+      typeof csp === "string" && csp === EXPECTED_SPA_CSP,
+      `${label} SPA Content-Security-Policy was ${JSON.stringify(csp)}`,
+    );
+  }
+  if (expectAttachmentSandboxCsp) {
+    assert(
+      typeof csp === "string" && csp === EXPECTED_ATTACHMENT_CSP,
+      `${label} Attachment Content-Security-Policy was ${JSON.stringify(csp)}`,
+    );
   }
 }
 
@@ -566,13 +620,18 @@ async function checkTlsAndIngress(ca) {
       healthBody.checks?.files === "ok",
     `unexpected health body: ${health.text}`,
   );
+  assertCaddySecurityHeaders(health, "HTTPS /api/health");
 
-  // Caddy's automatic HTTP -> HTTPS redirect.
+  // Caddy's automatic HTTP -> HTTPS redirect must not emit HSTS over plain HTTP.
   const redirect = await request({ scheme: "http", port: 80, path: "/api/health" });
   assert(redirect.status === 308, `HTTP /api/health returned ${redirect.status} instead of 308 redirect`);
   assert(
     String(redirect.headers.location ?? "") === `https://${LOCAL_HOST}/api/health`,
     `HTTP redirect location was ${JSON.stringify(redirect.headers.location)}`,
+  );
+  assert(
+    redirect.headers["strict-transport-security"] === undefined,
+    `HTTP redirect unexpectedly included HSTS: ${JSON.stringify(redirect.headers["strict-transport-security"])}`,
   );
 
   // SPA at the root and SPA fallback through Caddy (Caddy never serves the SPA).
@@ -586,8 +645,10 @@ async function checkTlsAndIngress(ca) {
     index.headers["cache-control"] === "public, max-age=0, must-revalidate",
     `SPA cache-control was ${JSON.stringify(index.headers["cache-control"])}`,
   );
+  assertCaddySecurityHeaders(index, "HTTPS /", { expectSpaCsp: true });
   const fallback = await request({ port: 443, path: "/channels/general/threads/42", ca });
   assert(fallback.status === 200 && fallback.text === index.text, "SPA fallback did not return index.html");
+  assertCaddySecurityHeaders(fallback, "HTTPS SPA fallback", { expectSpaCsp: true });
 
   // Hashed assets: immutable caching and compression through Caddy.
   const scriptPath = /<script[^>]+src="([^"]+\.js)"/.exec(index.text)?.[1];
@@ -599,6 +660,7 @@ async function checkTlsAndIngress(ca) {
     identity.headers["cache-control"] === "public, max-age=31536000, immutable",
     `hashed asset cache-control was ${JSON.stringify(identity.headers["cache-control"])}`,
   );
+  assertCaddySecurityHeaders(identity, `HTTPS ${scriptPath}`);
   assert(identity.rawBody.length > 1_000, "hashed asset body is unexpectedly small");
   assert(identity.headers["content-encoding"] === undefined, "identity request unexpectedly compressed");
 
@@ -631,6 +693,49 @@ async function checkTlsAndIngress(ca) {
   assert(
     JSON.stringify(JSON.parse(notFound.text)) === JSON.stringify({ error: { code: "not_found", message: "Not found" } }),
     `unexpected API 404 body: ${notFound.text}`,
+  );
+  assertCaddySecurityHeaders(notFound, "HTTPS /api/does-not-exist");
+
+  // Edge IP-header overwrite: sending distinct spoofed X-Team-Chat-Client-Ip
+  // values from the same client must NOT bypass per-IP rate limiting because
+  // Caddy overwrites X-Team-Chat-Client-Ip with {remote_host}.
+  for (let attempt = 1; attempt <= 10; attempt += 1) {
+    const inspect = await request({
+      port: 443,
+      path: "/api/invites/inspect",
+      method: "POST",
+      ca,
+      headers: {
+        "Content-Type": "application/json",
+        Origin: `https://${LOCAL_HOST}`,
+        "X-Team-Chat-Client-Ip": `203.0.113.${attempt}`,
+      },
+      body: JSON.stringify({ token: "inv_smoke-spoof-ip-check-token" }),
+    });
+    assert(
+      inspect.status === 404,
+      `spoofed-IP invite inspect attempt ${attempt} returned ${inspect.status} (expected 404): ${inspect.text.slice(0, 200)}`,
+    );
+  }
+  const throttled = await request({
+    port: 443,
+    path: "/api/invites/inspect",
+    method: "POST",
+    ca,
+    headers: {
+      "Content-Type": "application/json",
+      Origin: `https://${LOCAL_HOST}`,
+      "X-Team-Chat-Client-Ip": "203.0.113.11",
+    },
+    body: JSON.stringify({ token: "inv_smoke-spoof-ip-check-token" }),
+  });
+  assert(
+    throttled.status === 429 && JSON.parse(throttled.text).error?.code === "rate_limited",
+    `spoofed X-Team-Chat-Client-Ip bypassed per-IP rate limit through Caddy: ${throttled.status} ${throttled.text.slice(0, 200)}`,
+  );
+  assert(
+    Number(throttled.headers["retry-after"]) > 0,
+    `429 invite inspect missing Retry-After header: ${JSON.stringify(throttled.headers["retry-after"])}`,
   );
   const missingAsset = await request({ port: 443, path: "/assets/missing-00000000.js", ca });
   assert(missingAsset.status === 404, `missing hashed asset returned ${missingAsset.status}`);
@@ -710,7 +815,7 @@ async function checkTlsAndIngress(ca) {
   });
   assert(canaryPost.status === 405, `canary POST /api/health returned ${canaryPost.status}`);
 
-  return `TLS internal CA (${health.tls.protocol}, issuer "${issuer}"), HTTP 308->HTTPS, SPA + fallback, gzip+zstd assets, Worker-first API 404, /ws rejects unauthenticated 401 and foreign Origin 403 through Caddy, canaries sent`;
+  return `TLS internal CA (${health.tls.protocol}, issuer "${issuer}"), HTTP 308->HTTPS, Caddy security headers (HSTS, X-Frame-Options, nosniff, Referrer-Policy, Permissions-Policy, SPA CSP), spoofed X-Team-Chat-Client-Ip overwritten at edge (429 on 11th inspect), SPA + fallback, gzip+zstd assets, Worker-first API 404, /ws rejects unauthenticated 401 and foreign Origin 403 through Caddy, canaries sent`;
 }
 
 async function checkRealtimeThroughCaddy(ca) {
@@ -913,7 +1018,7 @@ async function checkAttachmentsThroughCaddy(ca) {
   );
   assert(String(pngDownload.headers["content-type"] ?? "") === "image/png", `PNG content-type was ${JSON.stringify(pngDownload.headers["content-type"])}`);
   assert(String(pngDownload.headers["content-disposition"] ?? "").startsWith("inline; "), `PNG disposition was ${JSON.stringify(pngDownload.headers["content-disposition"])}`);
-  assert(String(pngDownload.headers["x-content-type-options"] ?? "") === "nosniff", "PNG download is missing nosniff");
+  assertCaddySecurityHeaders(pngDownload, "PNG Attachment download", { expectAttachmentSandboxCsp: true });
 
   const htmlDownload = await request({
     port: 443,
@@ -928,7 +1033,7 @@ async function checkAttachmentsThroughCaddy(ca) {
   );
   assert(String(htmlDownload.headers["content-type"] ?? "") === "text/html", `HTML content-type was ${JSON.stringify(htmlDownload.headers["content-type"])}`);
   assert(String(htmlDownload.headers["content-disposition"] ?? "").startsWith("attachment; "), `HTML disposition was ${JSON.stringify(htmlDownload.headers["content-disposition"])}`);
-  assert(String(htmlDownload.headers["x-content-type-options"] ?? "") === "nosniff", "HTML download is missing nosniff");
+  assertCaddySecurityHeaders(htmlDownload, "HTML Attachment download", { expectAttachmentSandboxCsp: true });
 
   // Unauthenticated downloads are rejected; cross-origin uploads are rejected.
   const anonymousDownload = await request({

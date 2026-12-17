@@ -4,6 +4,7 @@
  */
 import type {
   AddChannelMemberResponse,
+  AdminActor,
   AdminMemberListResponse,
   ApiErrorBody,
   Attachment,
@@ -21,7 +22,6 @@ import type {
   CreateInviteResponse,
   CreatePasswordResetResponse,
   DirectMessageSummary,
-  InviteActor,
   InviteInspectResponse,
   InviteListResponse,
   InviteStatus,
@@ -93,7 +93,7 @@ export type LogoutBody = LogoutResponse;
 export type PasswordChangeBody = PasswordChangeResponse;
 export type SetupStatusBody = SetupStatusResponse;
 
-export type InviteActorBody = InviteActor;
+export type AdminActorBody = AdminActor;
 export type InviteSummaryBody = InviteSummary;
 export type InviteListBody = InviteListResponse;
 export type CreateInviteBody = CreateInviteResponse;

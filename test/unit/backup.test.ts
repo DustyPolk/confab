@@ -27,7 +27,6 @@ import {
   isValidIsoWeek,
   nightlySnapshotId,
   parseBackupDate,
-  parseComposeYaml,
   parseJsonc,
   parsePromotionWeekday,
   parseSnapshotId,
@@ -36,8 +35,6 @@ import {
   promoteManifestToWeekly,
   shouldPromoteToWeekly,
   snapshotRelativePath,
-  validateComposeConfig,
-  validateComposeYaml,
   validateConfigFileMode,
   validateManifest,
   weekdayName,
@@ -45,6 +42,11 @@ import {
   weeklySnapshotId,
   weeklySnapshotIdForDate,
 } from "../../scripts/lib/backup.mjs";
+import {
+  parseComposeYaml,
+  validateComposeConfig,
+  validateComposeYaml,
+} from "../../scripts/lib/compose.mjs";
 
 const SHA_A = "a".repeat(64);
 const SHA_B = "b".repeat(64);
@@ -1110,12 +1112,22 @@ describe("in-memory Compose validation", () => {
       ["workerd root user", (c) => (c.services.workerd.user = "0:0")],
       ["workerd host port publish", (c) => (c.services.workerd.ports = ["8787:8787"])],
       ["caddy custom command", (c) => (c.services.caddy.command = ["sh", "-c", "id"])],
+      ["caddy custom build object", (c) => (c.services.caddy.build = { context: ".", dockerfile: "Dockerfile" })],
+      ["caddy custom build string", (c) => (c.services.caddy.build = ".")],
       ["workerd custom entrypoint", (c) => (c.services.workerd.entrypoint = ["/bin/sh"])],
+      ["workerd missing networks (falls back to default)", (c) => delete c.services.workerd.networks],
+      ["workerd empty networks array", (c) => (c.services.workerd.networks = [])],
+      ["workerd empty networks object", (c) => (c.services.workerd.networks = {})],
+      ["workerd attached to edge alongside backend", (c) => (c.services.workerd.networks = { backend: null, edge: null })],
+      ["workerd attached to edge in array form", (c) => (c.services.workerd.networks = ["backend", "edge"])],
+      ["workerd attached to default network", (c) => (c.services.workerd.networks = ["default"])],
       ["unconfined security_opt", (c) => (c.services.caddy.security_opt = ["seccomp:unconfined"])],
       ["host devices", (c) => (c.services.workerd.devices = ["/dev/kmsg:/dev/kmsg"])],
       ["top-level include", (c) => (c.include = ["/etc/evil.yaml"])],
       ["host network driver", (c) => (c.networks.edge.driver = "host")],
       ["backend network not internal", (c) => (c.networks.backend.internal = false)],
+      ["missing backend network definition", (c) => delete c.networks.backend],
+      ["missing top-level networks section", (c) => delete c.networks],
       [
         "top-level volume driver_opts host bind",
         (c) => {
@@ -1169,6 +1181,22 @@ describe("in-memory Compose validation", () => {
       "    image: caddy:2.11.9\n    image: evil:1.0.0",
     );
     expect(validateComposeYaml(withDuplicateKey).ok).toBe(false);
+
+    const withCaddyBuild = repoComposeYaml.replace(
+      "    image: caddy:2.11.9",
+      "    build:\n      context: .\n      dockerfile: docker/evil.Dockerfile\n    image: caddy:2.11.9",
+    );
+    const caddyBuildResult = validateComposeYaml(withCaddyBuild);
+    expect(caddyBuildResult.ok).toBe(false);
+    expect(caddyBuildResult.problems.join(" ")).toMatch(/services\.caddy.*build/i);
+
+    const withWorkerdEdgeNetwork = repoComposeYaml.replace(
+      "    networks:\n      - backend\n",
+      "    networks:\n      - backend\n      - edge\n",
+    );
+    const workerdNetResult = validateComposeYaml(withWorkerdEdgeNetwork);
+    expect(workerdNetResult.ok).toBe(false);
+    expect(workerdNetResult.problems.join(" ")).toMatch(/services\.workerd\.networks/i);
   });
 });
 

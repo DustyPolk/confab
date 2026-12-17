@@ -578,9 +578,16 @@ export class Workspace extends DurableObject<Env> {
       completePasswordChangeInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
     if (result.status === "changed") {
-      // Every prior session for this Member (including the pre-rotation session)
-      // was revoked; close all sockets bound to revoked sessions.
-      closeSocketsForUser(this.ctx, input.userId, { exceptSessionId: input.newSessionId });
+      // Every prior session for this Member was revoked. Other sessions
+      // receive immediate `session.revoked` + 4001 so other devices sign out
+      // right away, while sockets bound to the rotated current session
+      // (`input.sessionId`) close cleanly with `1000 "session_rotated"` so
+      // the active browser tab reconnects with the rotated Set-Cookie header
+      // instead of racing `GET /api/auth/me` with the old cookie.
+      closeSocketsForUser(this.ctx, input.userId, {
+        exceptSessionId: input.newSessionId,
+        rotatedSessionId: input.sessionId,
+      });
       await this.ensureMaintenanceAlarm();
     }
     return result;

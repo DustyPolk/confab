@@ -41,11 +41,10 @@ import {
   parseJsonc,
   parseSnapshotId,
   snapshotRelativePath,
-  validateComposeConfig,
-  validateComposeYaml,
   validateConfigFileMode,
   validateManifest,
 } from "./lib/backup.mjs";
+import { validateComposeConfig, validateComposeYaml } from "./lib/compose.mjs";
 import * as ops from "./lib/ops.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));

@@ -123,23 +123,6 @@ export interface ManifestValidationResult {
   problems: string[];
 }
 
-export interface ComposeValidationOptions {
-  mode?: "raw" | "rendered";
-  expectedWorkerdImage?: string;
-  expectedCaddyImage?: string | null;
-  expectedEnvFile?: string | readonly string[];
-  expectedCaddyfile?: string | readonly string[];
-}
-
-export interface ComposeValidationResult {
-  ok: boolean;
-  problems: string[];
-}
-
-export interface ComposeYamlValidationResult extends ComposeValidationResult {
-  parsed: Record<string, unknown> | null;
-}
-
 export interface ManifestExpectation {
   kind?: BackupKind;
   id?: string;
@@ -184,12 +167,3 @@ export function promoteManifestToWeekly(
   nightlyManifest: BackupManifest,
   options?: { promotedAt?: string },
 ): BackupManifest;
-export function parseComposeYaml(text: string): Record<string, unknown>;
-export function validateComposeConfig(
-  compose: unknown,
-  options?: ComposeValidationOptions,
-): ComposeValidationResult;
-export function validateComposeYaml(
-  yamlText: string,
-  options?: ComposeValidationOptions,
-): ComposeYamlValidationResult;
