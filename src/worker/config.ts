@@ -23,6 +23,13 @@ export const DEFAULT_ATTACHMENT_PENDING_TTL_SECONDS = 24 * 60 * 60;
 export const DEFAULT_AVATAR_PENDING_TTL_SECONDS = 15 * 60;
 
 /**
+ * Default per-Member cap on concurrent in-flight pending Avatar reservations
+ * (`pending_avatars` rows). Tightly bounded so repeated interrupted or
+ * concurrent uploads cannot accumulate pending local-R2 objects.
+ */
+export const DEFAULT_AVATAR_PENDING_MAX_COUNT = 2;
+
+/**
  * Maintenance sweep cadence in seconds (deployment default: 60). The DO alarm
  * sweeps expired pending Attachments, retries failed R2 cleanup, and prunes
  * expired/revoked sessions and expired rate-limit buckets on this cadence.
@@ -35,7 +42,7 @@ export const DEFAULT_ATTACHMENT_PENDING_MAX_COUNT = 20;
 /** Default per-Member cap on unclaimed pending Attachment bytes (250 MB). */
 export const DEFAULT_ATTACHMENT_PENDING_MAX_BYTES = 250 * 1024 * 1024;
 
-/** Default Workspace-wide total Attachment byte quota across pending + attached rows (5 GB). */
+/** Default Workspace-wide local-R2 byte quota across Attachments and Avatars (5 GB). */
 export const DEFAULT_ATTACHMENT_WORKSPACE_MAX_BYTES = 5 * 1024 * 1024 * 1024;
 
 export interface AttachmentQuotas {
@@ -175,6 +182,11 @@ export interface ConfigEnv {
    */
   AVATAR_PENDING_TTL_SECONDS?: string;
   /**
+   * Per-Member cap on concurrent in-flight pending Avatar upload reservations
+   * (positive integer; default 2).
+   */
+  AVATAR_PENDING_MAX_COUNT?: string;
+  /**
    * Pending Attachment lifetime in seconds (positive integer; default 86400).
    * Unclaimed uploads are rejected after this and swept by the DO alarm.
    */
@@ -189,7 +201,7 @@ export interface ConfigEnv {
   ATTACHMENT_PENDING_MAX_COUNT?: string;
   /** Per-Member cap on unclaimed pending Attachment bytes (positive integer; default 250 MB). */
   ATTACHMENT_PENDING_MAX_BYTES?: string;
-  /** Workspace-wide total Attachment byte quota across pending + attached rows (positive integer; default 5 GB). */
+  /** Workspace-wide local-R2 byte quota across Attachments and Avatars (positive integer; default 5 GB). */
   ATTACHMENT_WORKSPACE_MAX_BYTES?: string;
   /**
    * Maximum concurrent WebSocket connections allowed per User (positive
@@ -721,6 +733,14 @@ export function resolveAttachmentPendingTtlSeconds(env: ConfigEnv): number {
  */
 export function resolveAvatarPendingTtlSeconds(env: ConfigEnv): number {
   return positiveInteger(env.AVATAR_PENDING_TTL_SECONDS, DEFAULT_AVATAR_PENDING_TTL_SECONDS);
+}
+
+/**
+ * Reads the per-Member concurrent pending-Avatar reservation cap from
+ * deployment configuration (default 2).
+ */
+export function resolveAvatarPendingMaxCount(env: ConfigEnv): number {
+  return positiveInteger(env.AVATAR_PENDING_MAX_COUNT, DEFAULT_AVATAR_PENDING_MAX_COUNT);
 }
 
 /**

@@ -33,6 +33,13 @@ import {
 import type { AttachmentQuotas, RateLimitConfig } from "../config";
 import { isActiveMember } from "./auth";
 import { checkConversationAccess } from "./conversation-access";
+import {
+  CLEANUP_QUEUE_BATCH_LIMIT,
+  hasWorkspaceStorageCapacity,
+  listCleanupQueueRows,
+  removeCleanupQueueRows,
+  type CleanupQueueRowMap,
+} from "./local-r2";
 import { attachmentUploadRateLimitBucket, consumeRateLimit } from "./rate-limit";
 import { queryInBatches } from "./sql-batch";
 import type { DomainSqlStorage } from "./sql-storage";
@@ -206,12 +213,7 @@ export function createPendingAttachment(
     return { status: "pending_limit_exceeded" };
   }
 
-  const workspaceTotals = sql
-    .exec<{ total_bytes: number }>(
-      "SELECT COALESCE(SUM(byte_size), 0) AS total_bytes FROM attachments",
-    )
-    .one();
-  if (Number(workspaceTotals.total_bytes) + input.byteSize > limits.quotas.maxWorkspaceBytes) {
+  if (!hasWorkspaceStorageCapacity(sql, input.byteSize, limits.quotas.maxWorkspaceBytes)) {
     return { status: "workspace_quota_exceeded" };
   }
 
@@ -525,29 +527,22 @@ export function expirePendingAttachments(sql: DomainSqlStorage, nowMs: number): 
   return expired.length;
 }
 
-export type AttachmentCleanupRow = {
-  object_key: string;
-  attachment_id: string;
-  reason: string;
-  queued_at: string;
-};
+export type AttachmentCleanupRow = CleanupQueueRowMap["attachment_cleanup"];
 
-/** Reads every queued R2 object deletion in deterministic order. */
-export function listAttachmentCleanupRows(sql: DomainSqlStorage): AttachmentCleanupRow[] {
-  return sql
-    .exec<AttachmentCleanupRow>(
-      `SELECT object_key, attachment_id, reason, queued_at
-         FROM attachment_cleanup
-        ORDER BY queued_at ASC, object_key ASC`,
-    )
-    .toArray();
+/** Lists up to `limit` queued Attachment object keys oldest-first for R2 deletion. */
+export function listAttachmentCleanupRows(
+  sql: DomainSqlStorage,
+  limit: number = CLEANUP_QUEUE_BATCH_LIMIT,
+): AttachmentCleanupRow[] {
+  return listCleanupQueueRows(sql, "attachment_cleanup", limit);
 }
 
-/** Removes queue rows for object keys whose R2 deletion succeeded. */
-export function removeAttachmentCleanupRows(sql: DomainSqlStorage, objectKeys: readonly string[]): void {
-  for (const objectKey of objectKeys) {
-    sql.exec("DELETE FROM attachment_cleanup WHERE object_key = ?", objectKey);
-  }
+/** Removes queue rows for Attachment object keys whose R2 deletion succeeded. */
+export function removeAttachmentCleanupRows(
+  sql: DomainSqlStorage,
+  objectKeys: readonly string[],
+): void {
+  removeCleanupQueueRows(sql, "attachment_cleanup", objectKeys);
 }
 
 /** Whether any pending expiry or queued R2 cleanup still needs an alarm wake-up. */

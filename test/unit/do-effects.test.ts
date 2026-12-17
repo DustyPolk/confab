@@ -610,6 +610,8 @@ describe("Maintenance alarm computation and scheduling", () => {
     const limits = {
       pendingTtlSeconds: 60,
       uploadRateLimit: { maxAttempts: 5, windowSeconds: 300 },
+      maxPendingCount: 2,
+      maxWorkspaceBytes: 100 * 1024 * 1024,
     };
 
     // 1. Reserve first Avatar -> schedules cadence alarm.
@@ -757,7 +759,10 @@ describe("Maintenance alarm computation and scheduling", () => {
     await runner.run(
       (sql, nowMs) =>
         discardPendingAvatar(sql, { avatarId: "avt_3", userId: "usr_alice" }, nowMs),
-      (res) => (res.status === "discarded" ? { maintenance: "run_maintenance" } : undefined),
+      (res) =>
+        res.status === "discarded" && res.queuedCleanup
+          ? { maintenance: "run_maintenance" }
+          : undefined,
     );
     expect(events).toEqual(["maintenance:start", "maintenance:drained:avtobj_3"]);
     expect(deletedR2Keys).toEqual(["avtobj_1", "avtobj_2", "avtobj_3"]);

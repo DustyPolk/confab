@@ -24,12 +24,14 @@ import {
   assertMemberSummary,
   assertMentionItem,
   assertMessageSummary,
+  attachmentBytes,
   completeFirstRunSetup,
   downloadAvatar,
   joinViaInvite,
   minimalJpegBytes,
   minimalPngBytes,
   minimalWebpBytes,
+  pollUntil,
   putAvatar,
   removeAvatar,
   sendDirectMessage,
@@ -37,7 +39,9 @@ import {
   sendReply,
   startApp,
   uniquePassword,
+  uploadAttachment,
   uploadAvatar,
+  uploadPendingAttachment,
   type RunningApp,
   type SetupInput,
   type StartAppOptions,
@@ -184,6 +188,187 @@ function sendChunkedAvatarPut(
       req.end();
     }
   });
+}
+/**
+ * Sends an HTTP/1.1 Avatar upload whose headers (and optional initial bytes)
+ * are flushed immediately without closing the body stream, proving that the
+ * server rejects before buffering the body when a response arrives before EOF.
+ */
+function sendUnfinishedAvatarPut(
+  baseUrl: string,
+  options: {
+    cookie: string;
+    contentLength?: number;
+    initialChunk?: Uint8Array;
+    timeoutMs?: number;
+  },
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; bodyText: string }> {
+  const url = new URL("/api/auth/me/avatar", baseUrl);
+  const timeoutMs = options.timeoutMs ?? 5_000;
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (fn: () => void): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      fn();
+    };
+
+    const headers: http.OutgoingHttpHeaders = {
+      origin: new URL(baseUrl).origin,
+      cookie: options.cookie,
+      "content-type": "image/png",
+    };
+    if (options.contentLength !== undefined) {
+      headers["content-length"] = String(options.contentLength);
+    } else {
+      headers["transfer-encoding"] = "chunked";
+    }
+
+    const req = http.request(
+      {
+        hostname: url.hostname,
+        port: Number(url.port),
+        path: url.pathname,
+        method: "PUT",
+        headers,
+      },
+      (res) => {
+        const parts: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => {
+          parts.push(chunk);
+        });
+        res.on("end", () => {
+          finish(() => {
+            req.destroy();
+            resolve({
+              status: res.statusCode ?? 0,
+              headers: res.headers,
+              bodyText: Buffer.concat(parts).toString("utf8"),
+            });
+          });
+        });
+        res.on("error", (error) => {
+          finish(() => reject(error));
+        });
+      },
+    );
+
+    timer = setTimeout(() => {
+      req.destroy();
+      finish(() =>
+        reject(new Error(`Timed out after ${timeoutMs}ms waiting for pre-body Avatar response`)),
+      );
+    }, timeoutMs);
+
+    req.on("error", (error) => {
+      if (!settled) {
+        finish(() => reject(error));
+      }
+    });
+
+    req.flushHeaders();
+    if (options.initialChunk !== undefined) {
+      req.write(options.initialChunk);
+    }
+  });
+}
+
+/**
+ * Opens an in-flight chunked Avatar upload and leaves the body open until the
+ * caller invokes `finish(remainingBytes)` or `abort()`.
+ */
+function openInFlightChunkedAvatarPut(
+  baseUrl: string,
+  options: {
+    cookie: string;
+    firstChunk: Uint8Array;
+    timeoutMs?: number;
+  },
+): {
+  response: Promise<{ status: number; bodyText: string }>;
+  finish: (remaining?: Uint8Array) => void;
+  abort: () => void;
+} {
+  const url = new URL("/api/auth/me/avatar", baseUrl);
+  const timeoutMs = options.timeoutMs ?? 8_000;
+  let req!: http.ClientRequest;
+
+  const response = new Promise<{ status: number; bodyText: string }>((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const done = (fn: () => void): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      fn();
+    };
+
+    req = http.request(
+      {
+        hostname: url.hostname,
+        port: Number(url.port),
+        path: url.pathname,
+        method: "PUT",
+        headers: {
+          origin: new URL(baseUrl).origin,
+          cookie: options.cookie,
+          "content-type": "image/png",
+          "transfer-encoding": "chunked",
+        },
+      },
+      (res) => {
+        const parts: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => parts.push(chunk));
+        res.on("end", () => {
+          done(() => {
+            resolve({
+              status: res.statusCode ?? 0,
+              bodyText: Buffer.concat(parts).toString("utf8"),
+            });
+          });
+        });
+        res.on("error", (error) => done(() => reject(error)));
+      },
+    );
+
+    timer = setTimeout(() => {
+      req.destroy();
+      done(() => reject(new Error(`Timed out after ${timeoutMs}ms waiting for in-flight Avatar`)));
+    }, timeoutMs);
+
+    req.on("error", (error) => {
+      done(() => reject(error));
+    });
+
+    req.write(options.firstChunk);
+  });
+
+  return {
+    response,
+    finish(remaining?: Uint8Array) {
+      if (remaining !== undefined && remaining.byteLength > 0) {
+        req.write(remaining);
+      }
+      req.end();
+    },
+    abort() {
+      response.catch(() => {});
+      req.destroy();
+    },
+  };
 }
 describe("User Avatars API", () => {
   it("uploads PNG, replaces with WebP/JPEG, serves authenticated immutable responses, and removes back to initials", async () => {
@@ -704,4 +889,376 @@ describe("User Avatars API", () => {
       await rm(dataDir, { recursive: true, force: true });
     }
   }, 20_000);
+
+  it("rejects oversized, empty, and rate-limited Avatar uploads before buffering request bytes", async () => {
+    await withApp(
+      async (app) => {
+        const setup = await completeFirstRunSetup(app, setupInput());
+        expect(setup.response.status).toBe(201);
+        const cookieHeader = setup.client.jar.headerValue()!;
+
+        // Oversized Content-Length (> 5 MiB) is rejected immediately before reading any body bytes
+        // and does not consume the Member's Avatar upload rate-limit budget.
+        const preBodyTooLarge = await sendUnfinishedAvatarPut(app.baseUrl, {
+          cookie: cookieHeader,
+          contentLength: MAX_AVATAR_BYTES + 1,
+        });
+        expect(preBodyTooLarge.status).toBe(413);
+        expect((JSON.parse(preBodyTooLarge.bodyText) as ApiErrorBody).error.code).toBe(
+          "avatar_too_large",
+        );
+
+        // Non-positive Content-Length is rejected immediately without consuming rate-limit budget.
+        const preBodyEmpty = await sendUnfinishedAvatarPut(app.baseUrl, {
+          cookie: cookieHeader,
+          contentLength: 0,
+        });
+        expect(preBodyEmpty.status).toBe(400);
+        expect((JSON.parse(preBodyEmpty.bodyText) as ApiErrorBody).error.code).toBe("empty_avatar");
+
+        // Consume the single allowed Avatar upload in this window.
+        await uploadAvatar(setup.client, {
+          bytes: minimalPngBytes(),
+          contentType: "image/png",
+        });
+
+        // Subsequent 4 MiB upload whose body is never sent is rejected with 429 before reading bytes.
+        const preBodyRateLimited = await sendUnfinishedAvatarPut(app.baseUrl, {
+          cookie: cookieHeader,
+          contentLength: 4 * 1024 * 1024,
+        });
+        expect(preBodyRateLimited.status).toBe(429);
+        expect((JSON.parse(preBodyRateLimited.bodyText) as ApiErrorBody).error.code).toBe(
+          "rate_limited",
+        );
+        const retryAfter = Number(preBodyRateLimited.headers["retry-after"]);
+        expect(Number.isInteger(retryAfter) && retryAfter >= 1).toBe(true);
+
+        // Chunked upload without Content-Length is also rejected pre-body when rate-limited.
+        const preBodyChunkedRateLimited = await sendUnfinishedAvatarPut(app.baseUrl, {
+          cookie: cookieHeader,
+          initialChunk: minimalPngBytes().slice(0, 4),
+        });
+        expect(preBodyChunkedRateLimited.status).toBe(429);
+        expect((JSON.parse(preBodyChunkedRateLimited.bodyText) as ApiErrorBody).error.code).toBe(
+          "rate_limited",
+        );
+      },
+      {
+        env: {
+          AVATAR_UPLOAD_RATE_LIMIT_MAX: "1",
+          AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS: "60",
+        },
+      },
+    );
+  });
+
+  it("enforces the tight per-Member concurrent pending-Avatar cap (429 too_many_pending_avatars) and recovers when in-flight uploads finish", async () => {
+    await withApp(
+      async (app) => {
+        const setup = await completeFirstRunSetup(app, setupInput());
+        expect(setup.response.status).toBe(201);
+        const aliceCookie = setup.client.jar.headerValue()!;
+
+        const bob = await joinViaInvite(app, setup.client, {
+          email: "bob-pending@example.test",
+          handle: "bob-pending",
+          displayName: "Bob Pending",
+          password: uniquePassword("bob-pending"),
+        });
+
+        const png = minimalPngBytes();
+        const splitAt = 8;
+
+        // Hold two concurrent chunked Avatar uploads open after pre-body admission.
+        const inFlight1 = openInFlightChunkedAvatarPut(app.baseUrl, {
+          cookie: aliceCookie,
+          firstChunk: png.slice(0, splitAt),
+        });
+        const inFlight2 = openInFlightChunkedAvatarPut(app.baseUrl, {
+          cookie: aliceCookie,
+          firstChunk: png.slice(0, splitAt),
+        });
+
+        try {
+          // Wait until both in-flight requests have recorded their pending_avatars reservations
+          // and a 3rd request from Alice is rejected with structured 429 too_many_pending_avatars.
+          const capped = await pollUntil(
+            async () => {
+              const res = await sendUnfinishedAvatarPut(app.baseUrl, {
+                cookie: aliceCookie,
+                contentLength: png.byteLength,
+              });
+              if (res.status === 429) {
+                return res;
+              }
+              return undefined;
+            },
+            {
+              timeoutMs: 5_000,
+              intervalMs: 50,
+              description: "3rd concurrent Avatar upload to hit 429 too_many_pending_avatars",
+            },
+          );
+          expect((JSON.parse(capped.bodyText) as ApiErrorBody).error.code).toBe(
+            "too_many_pending_avatars",
+          );
+
+          // Bob has an independent pending-Avatar cap and can still upload cleanly.
+          await uploadAvatar(bob.client, { bytes: png, contentType: "image/png" });
+
+          // Finish both in-flight uploads cleanly; reservations clear on commit.
+          inFlight1.finish(png.slice(splitAt));
+          inFlight2.finish(png.slice(splitAt));
+          const [res1, res2] = await Promise.all([inFlight1.response, inFlight2.response]);
+          expect(res1.status).toBe(200);
+          expect(res2.status).toBe(200);
+        } finally {
+          inFlight1.abort();
+          inFlight2.abort();
+        }
+
+        // After in-flight uploads settle, Alice can upload again cleanly.
+        const afterSettle = await uploadAvatar(setup.client, {
+          bytes: minimalWebpBytes(),
+          contentType: "image/webp",
+        });
+        expect(afterSettle.imageUrl).toMatch(/^\/api\/avatars\/avt_/);
+      },
+      {
+        env: {
+          AVATAR_UPLOAD_RATE_LIMIT_MAX: "50",
+          AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS: "60",
+        },
+      },
+    );
+  });
+
+  it("enforces the unified Workspace local-R2 storage quota across Attachments and Avatars and reconciles conservative chunked reservations", async () => {
+    const png = minimalPngBytes();
+    const quotaBytes = png.byteLength + 300;
+
+    // 1. Combined Attachment + Avatar Workspace quota enforcement & recovery.
+    await withApp(
+      async (app) => {
+        const setup = await completeFirstRunSetup(app, setupInput());
+        expect(setup.response.status).toBe(201);
+        const bob = await joinViaInvite(app, setup.client, {
+          email: "bob-quota@example.test",
+          handle: "bob-quota",
+          displayName: "Bob Quota",
+          password: uniquePassword("bob-quota"),
+        });
+        const bobCookie = bob.client.jar.headerValue()!;
+
+        // Alice uploads an active Avatar (png.byteLength bytes).
+        await uploadAvatar(setup.client, { bytes: png, contentType: "image/png" });
+
+        // Alice uploads a 250-byte pending Attachment -> remaining capacity is 50 bytes.
+        await uploadPendingAttachment(setup.client, {
+          filename: "shared.bin",
+          contentType: "application/octet-stream",
+          bytes: attachmentBytes(250, 1),
+        });
+
+        // Bob's Avatar upload exceeding remaining 50 bytes is rejected pre-body with 507.
+        const avatarOverQuota = await sendUnfinishedAvatarPut(app.baseUrl, {
+          cookie: bobCookie,
+          contentLength: png.byteLength,
+        });
+        expect(avatarOverQuota.status).toBe(507);
+        expect((JSON.parse(avatarOverQuota.bodyText) as ApiErrorBody).error.code).toBe(
+          "workspace_storage_quota_exceeded",
+        );
+
+        // Chunked Avatar upload (conservatively reserving MAX_AVATAR_BYTES) is also rejected pre-body with 507.
+        const chunkedOverQuota = await sendUnfinishedAvatarPut(app.baseUrl, {
+          cookie: bobCookie,
+          initialChunk: png.slice(0, 4),
+        });
+        expect(chunkedOverQuota.status).toBe(507);
+        expect((JSON.parse(chunkedOverQuota.bodyText) as ApiErrorBody).error.code).toBe(
+          "workspace_storage_quota_exceeded",
+        );
+
+        // Attachment upload exceeding remaining 50 bytes is also rejected with 507 because active Avatar bytes count.
+        const attachmentOverQuota = await uploadAttachment(bob.client, {
+          filename: "too-big.bin",
+          contentType: "application/octet-stream",
+          bytes: attachmentBytes(60, 2),
+        });
+        expect(attachmentOverQuota.status).toBe(507);
+        expect(attachmentOverQuota.json<ApiErrorBody>().error.code).toBe(
+          "attachment_quota_exceeded",
+        );
+
+        // Removing Alice's Avatar frees its bytes so Bob's Avatar upload succeeds.
+        await removeAvatar(setup.client);
+        const bobUploaded = await uploadAvatar(bob.client, {
+          bytes: png,
+          contentType: "image/png",
+        });
+        expect(bobUploaded.imageUrl).toMatch(/^\/api\/avatars\/avt_/);
+      },
+      {
+        env: {
+          ATTACHMENT_WORKSPACE_MAX_BYTES: String(quotaBytes),
+        },
+      },
+    );
+
+    // 2. Chunked Avatar upload conservatively reserves MAX_AVATAR_BYTES and reconciles exact byteSize on commit.
+    await withApp(
+      async (app) => {
+        const setup = await completeFirstRunSetup(app, setupInput());
+        expect(setup.response.status).toBe(201);
+        const cookieHeader = setup.client.jar.headerValue()!;
+
+        const chunkedUpload = await sendChunkedAvatarPut(app.baseUrl, {
+          cookie: cookieHeader,
+          chunks: [png.slice(0, 8), png.slice(8)],
+          closeBody: true,
+        });
+        expect(chunkedUpload.status).toBe(200);
+
+        // After commit, Workspace usage reconciled from 5 MiB down to png.byteLength,
+        // so a 4 MiB Attachment fits cleanly inside the (5 MiB + 200 B) quota.
+        const attachmentAfterReconcile = await uploadPendingAttachment(setup.client, {
+          filename: "fits-after-reconcile.bin",
+          contentType: "application/octet-stream",
+          bytes: attachmentBytes(4 * 1024 * 1024, 3),
+        });
+        expect(attachmentAfterReconcile.attachment.byteSize).toBe(4 * 1024 * 1024);
+      },
+      {
+        env: {
+          ATTACHMENT_WORKSPACE_MAX_BYTES: String(MAX_AVATAR_BYTES + 200),
+        },
+      },
+    );
+  });
+
+  it("drains >100 queued rows across both attachment_cleanup and avatar_cleanup in bounded batches via the workerd DO alarm", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-bounded-cleanup-"));
+    const env = {
+      ATTACHMENT_CLEANUP_SWEEP_SECONDS: "1",
+    };
+    const tailAvatarCanary = "BOUNDED_BATCH_TAIL_AVATAR_CANARY_110";
+    const tailAttachmentCanary = "BOUNDED_BATCH_TAIL_ATTACHMENT_CANARY_110";
+
+    try {
+      let avatarObjectKey = "";
+      let attachmentObjectKey = "";
+
+      const first = await startApp({ dataDir, env });
+      try {
+        const setup = await completeFirstRunSetup(first, setupInput());
+        expect(setup.response.status).toBe(201);
+
+        // Write one real Avatar and one real Attachment into local R2 so we can queue
+        // them as the 110th (newest) rows after 109 older synthetic keys, proving the
+        // second alarm sweep runs after hitting the 100-row batch limit.
+        await uploadAvatar(setup.client, {
+          bytes: pngWithCanary(tailAvatarCanary),
+          contentType: "image/png",
+        });
+        await uploadPendingAttachment(setup.client, {
+          filename: "tail.bin",
+          contentType: "application/octet-stream",
+          bytes: new TextEncoder().encode(tailAttachmentCanary),
+        });
+      } finally {
+        await first.stop();
+      }
+
+      expect(findDataDirBytes(dataDir, tailAvatarCanary)).toBe(true);
+      expect(findDataDirBytes(dataDir, tailAttachmentCanary)).toBe(true);
+
+      const sqlitePath = await findWorkspaceSqlitePath(dataDir);
+      {
+        const db = new DatabaseSync(sqlitePath);
+        try {
+          const userRow = db
+            .prepare("SELECT id, avatar_id, avatar_object_key FROM users WHERE avatar_id IS NOT NULL")
+            .get() as { id: string; avatar_id: string; avatar_object_key: string };
+          const attRow = db
+            .prepare("SELECT id, object_key FROM attachments LIMIT 1")
+            .get() as { id: string; object_key: string };
+          avatarObjectKey = userRow.avatar_object_key;
+          attachmentObjectKey = attRow.object_key;
+
+          // Clear metadata rows and stage 109 older synthetic cleanup keys plus the real tail key (total 110 each).
+          db.prepare(
+            `UPDATE users
+                SET avatar_id = NULL,
+                    avatar_object_key = NULL,
+                    avatar_content_type = NULL,
+                    avatar_byte_size = NULL,
+                    avatar_updated_at = NULL
+              WHERE id = ?`,
+          ).run(userRow.id);
+          db.prepare("DELETE FROM attachments WHERE id = ?").run(attRow.id);
+
+          const baseMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+          const insertAtt = db.prepare(
+            `INSERT INTO attachment_cleanup (object_key, attachment_id, reason, queued_at)
+             VALUES (?, ?, 'expired', ?)`,
+          );
+          const insertAvt = db.prepare(
+            `INSERT INTO avatar_cleanup (object_key, avatar_id, reason, queued_at)
+             VALUES (?, ?, 'abandoned', ?)`,
+          );
+          for (let index = 0; index < 109; index += 1) {
+            const padded = String(index).padStart(3, "0");
+            const queuedAt = new Date(baseMs + index * 1_000).toISOString();
+            insertAtt.run(`obj_batch_${padded}`, `att_batch_${padded}`, queuedAt);
+            insertAvt.run(`avtobj_batch_${padded}`, `avt_batch_${padded}`, queuedAt);
+          }
+          const tailQueuedAt = new Date(baseMs + 200_000).toISOString();
+          insertAtt.run(attachmentObjectKey, attRow.id, tailQueuedAt);
+          insertAvt.run(avatarObjectKey, userRow.avatar_id, tailQueuedAt);
+        } finally {
+          db.close();
+        }
+      }
+
+      // Restart workerd: startup ensures the maintenance alarm, sweep 1 drains 100 rows per queue
+      // and keeps the alarm armed, and sweep 2 drains the remaining 10 rows including the real R2 tail objects.
+      const second = await startApp({ dataDir, env });
+      try {
+        await pollUntil(
+          async () => {
+            const health = await second.client().get("/api/health");
+            expect(health.status).toBe(200);
+            const db = new DatabaseSync(sqlitePath, { readOnly: true });
+            try {
+              const attCount = Number(
+                (db.prepare("SELECT COUNT(*) AS count FROM attachment_cleanup").get() as { count: number })
+                  .count,
+              );
+              const avtCount = Number(
+                (db.prepare("SELECT COUNT(*) AS count FROM avatar_cleanup").get() as { count: number })
+                  .count,
+              );
+              return attCount === 0 && avtCount === 0 ? true : undefined;
+            } finally {
+              db.close();
+            }
+          },
+          {
+            timeoutMs: 12_000,
+            intervalMs: 250,
+            description: "both attachment_cleanup and avatar_cleanup 110-row queues to drain completely",
+          },
+        );
+      } finally {
+        await second.stop();
+      }
+
+      expect(findDataDirBytes(dataDir, tailAttachmentCanary)).toBe(false);
+      expect(findDataDirBytes(dataDir, tailAvatarCanary)).toBe(false);
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  }, 25_000);
 });

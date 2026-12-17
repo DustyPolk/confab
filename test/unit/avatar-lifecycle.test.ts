@@ -2,6 +2,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import { describe, expect, it } from "vitest";
 
+import { createPendingAttachment } from "../../src/worker/domain/attachments";
 import {
   beginAvatarUpload,
   discardPendingAvatar,
@@ -13,6 +14,7 @@ import {
   resolveAvatarDownload,
   setUserAvatar,
 } from "../../src/worker/domain/avatars";
+import { measureWorkspaceStorageBytes } from "../../src/worker/domain/local-r2";
 import type { DomainSqlStorage, DomainSqlValue } from "../../src/worker/domain/sql-storage";
 import { MIGRATIONS } from "../../src/worker/migrations";
 
@@ -22,6 +24,8 @@ const T0_ISO = new Date(T0).toISOString();
 const LIMITS = {
   pendingTtlSeconds: 60,
   uploadRateLimit: { maxAttempts: 2, windowSeconds: 300 },
+  maxPendingCount: 2,
+  maxWorkspaceBytes: 100 * 1024 * 1024,
 } as const;
 
 function createSqliteWorkspace(): { db: DatabaseSync; sql: DomainSqlStorage } {
@@ -328,6 +332,7 @@ describe("Avatar pre-write reservation, rate limiting, and orphan-safe cleanup l
     });
     expect(discardPendingAvatar(sql, { avatarId: "avt_fail", userId: "usr_alice" }, T0 + 100)).toEqual({
       status: "discarded",
+      queuedCleanup: true,
     });
     expect(listAvatarCleanupRows(sql)).toEqual([
       {
@@ -374,5 +379,243 @@ describe("Avatar pre-write reservation, rate limiting, and orphan-safe cleanup l
         queued_at: new Date(T0 + 300).toISOString(),
       },
     ]);
+  });
+
+  it("enforces per-Member concurrent pending-Avatar reservation caps independently and releases reservations without queueing cleanup when no object was written", () => {
+    const { sql } = createSqliteWorkspace();
+    const capLimits = {
+      pendingTtlSeconds: 60,
+      uploadRateLimit: { maxAttempts: 20, windowSeconds: 300 },
+      maxPendingCount: 2,
+      maxWorkspaceBytes: 100 * 1024 * 1024,
+    } as const;
+
+    // Reserve two concurrent pending Avatars for Alice (omitting contentType for pre-body admission).
+    expect(
+      beginAvatarUpload(
+        sql,
+        { userId: "usr_alice", avatarId: "avt_c1", objectKey: "avtobj_c1", byteSize: 512 },
+        capLimits,
+        T0,
+      ).status,
+    ).toBe("reserved");
+    expect(
+      beginAvatarUpload(
+        sql,
+        { userId: "usr_alice", avatarId: "avt_c2", objectKey: "avtobj_c2", byteSize: 512 },
+        capLimits,
+        T0 + 100,
+      ).status,
+    ).toBe("reserved");
+
+    // Third concurrent pending Avatar for Alice hits the tight pending cap.
+    expect(
+      beginAvatarUpload(
+        sql,
+        { userId: "usr_alice", avatarId: "avt_c3", objectKey: "avtobj_c3", byteSize: 512 },
+        capLimits,
+        T0 + 200,
+      ),
+    ).toEqual({ status: "too_many_pending_avatars" });
+
+    // Bob's pending-Avatar cap is independent.
+    expect(
+      beginAvatarUpload(
+        sql,
+        { userId: "usr_bob", avatarId: "avt_bob_c1", objectKey: "avtobj_bob_c1", byteSize: 512 },
+        capLimits,
+        T0 + 200,
+      ).status,
+    ).toBe("reserved");
+
+    // Releasing a pre-R2 reservation (e.g., invalid image bytes) frees the cap without queueing avatar_cleanup.
+    expect(
+      discardPendingAvatar(
+        sql,
+        { avatarId: "avt_c1", userId: "usr_alice", objectWritten: false },
+        T0 + 300,
+      ),
+    ).toEqual({ status: "discarded", queuedCleanup: false });
+    expect(listAvatarCleanupRows(sql)).toEqual([]);
+
+    // Alice can reserve again once under the cap.
+    expect(
+      beginAvatarUpload(
+        sql,
+        { userId: "usr_alice", avatarId: "avt_c3", objectKey: "avtobj_c3", byteSize: 512 },
+        capLimits,
+        T0 + 400,
+      ).status,
+    ).toBe("reserved");
+  });
+
+  it("accounts unified Workspace local-R2 quota across live/pending Attachments and active/pending Avatars and reconciles exact Avatar byte size on commit", () => {
+    const { db, sql } = createSqliteWorkspace();
+    const maxWorkspaceBytes = 10_000;
+    const avatarLimits = {
+      pendingTtlSeconds: 60,
+      uploadRateLimit: { maxAttempts: 20, windowSeconds: 300 },
+      maxPendingCount: 5,
+      maxWorkspaceBytes,
+    } as const;
+    const attachmentLimits = {
+      pendingTtlSeconds: 60,
+      uploadRateLimit: { maxAttempts: 20, windowSeconds: 300 },
+      quotas: {
+        maxPendingCount: 20,
+        maxPendingBytes: 100_000,
+        maxWorkspaceBytes,
+      },
+    } as const;
+
+    expect(measureWorkspaceStorageBytes(sql)).toBe(0);
+
+    // 1. Live attached Attachment (2,500 bytes) + pending Attachment (3,000 bytes) = 5,500 bytes.
+    db.exec(`
+      INSERT INTO messages (id, conversation_id, author_id, sequence, body, client_message_id, created_at)
+      VALUES ('msg_1', 'cnv_general', 'usr_alice', 1, 'hello', 'cmid_1', '${T0_ISO}');
+      INSERT INTO attachments (
+        id, uploader_id, object_key, filename, content_type, byte_size, status,
+        conversation_id, message_id, position, created_at, expires_at, attached_at
+      ) VALUES (
+        'att_live', 'usr_alice', 'obj_live', 'live.bin', 'application/octet-stream', 2500, 'attached',
+        'cnv_general', 'msg_1', 0, '${T0_ISO}', '${T0_ISO}', '${T0_ISO}'
+      );
+    `);
+    expect(
+      createPendingAttachment(
+        sql,
+        {
+          id: "att_pend",
+          uploaderId: "usr_alice",
+          objectKey: "obj_pend",
+          filename: "pend.bin",
+          contentType: "application/octet-stream",
+          byteSize: 3_000,
+        },
+        attachmentLimits,
+        T0,
+      ).status,
+    ).toBe("created");
+    expect(measureWorkspaceStorageBytes(sql)).toBe(5_500);
+
+    // 2. Bob commits an active Avatar (2,000 bytes) -> Workspace total = 7,500 bytes.
+    expect(
+      beginAvatarUpload(
+        sql,
+        { userId: "usr_bob", avatarId: "avt_bob", objectKey: "avtobj_bob", byteSize: 2_000 },
+        avatarLimits,
+        T0 + 100,
+      ).status,
+    ).toBe("reserved");
+    expect(
+      setUserAvatar(
+        sql,
+        {
+          userId: "usr_bob",
+          avatarId: "avt_bob",
+          objectKey: "avtobj_bob",
+          contentType: "image/png",
+          byteSize: 2_000,
+        },
+        T0 + 200,
+      ).status,
+    ).toBe("updated");
+    expect(measureWorkspaceStorageBytes(sql)).toBe(7_500);
+
+    // 3. Alice starts a conservative pre-body Avatar reservation of 2,000 bytes -> total = 9,500.
+    expect(
+      beginAvatarUpload(
+        sql,
+        { userId: "usr_alice", avatarId: "avt_alice", objectKey: "avtobj_alice", byteSize: 2_000 },
+        avatarLimits,
+        T0 + 300,
+      ).status,
+    ).toBe("reserved");
+    expect(measureWorkspaceStorageBytes(sql)).toBe(9_500);
+
+    // 4. Both Avatar and Attachment uploads exceeding remaining 500 bytes fail with Workspace quota errors.
+    expect(
+      beginAvatarUpload(
+        sql,
+        { userId: "usr_bob", avatarId: "avt_over", objectKey: "avtobj_over", byteSize: 501 },
+        avatarLimits,
+        T0 + 400,
+      ),
+    ).toEqual({ status: "workspace_storage_quota_exceeded" });
+    expect(
+      createPendingAttachment(
+        sql,
+        {
+          id: "att_over",
+          uploaderId: "usr_bob",
+          objectKey: "obj_over",
+          filename: "over.bin",
+          contentType: "application/octet-stream",
+          byteSize: 501,
+        },
+        attachmentLimits,
+        T0 + 400,
+      ),
+    ).toEqual({ status: "workspace_quota_exceeded" });
+
+    // Exact boundary (500 bytes) succeeds (total = 10,000).
+    expect(
+      beginAvatarUpload(
+        sql,
+        { userId: "usr_bob", avatarId: "avt_exact", objectKey: "avtobj_exact", byteSize: 500 },
+        avatarLimits,
+        T0 + 500,
+      ).status,
+    ).toBe("reserved");
+    expect(measureWorkspaceStorageBytes(sql)).toBe(10_000);
+
+    // 5. Alice commits her Avatar with actual 300 bytes -> reconciles total from 10,000 down to 8,300.
+    const reconciled = setUserAvatar(
+      sql,
+      {
+        userId: "usr_alice",
+        avatarId: "avt_alice",
+        objectKey: "avtobj_alice",
+        contentType: "image/webp",
+        byteSize: 300,
+      },
+      T0 + 600,
+    );
+    expect(reconciled.status).toBe("updated");
+    expect(measureWorkspaceStorageBytes(sql)).toBe(8_300);
+    expect(resolveAvatarDownload(sql, { actingUserId: "usr_bob", avatarId: "avt_alice" })).toEqual({
+      status: "ok",
+      objectKey: "avtobj_alice",
+      contentType: "image/webp",
+    });
+
+    // Freed 1,700 bytes are immediately available to Attachments.
+    expect(
+      createPendingAttachment(
+        sql,
+        {
+          id: "att_fits",
+          uploaderId: "usr_bob",
+          objectKey: "obj_fits",
+          filename: "fits.bin",
+          contentType: "application/octet-stream",
+          byteSize: 1_700,
+        },
+        attachmentLimits,
+        T0 + 700,
+      ).status,
+    ).toBe("created");
+    expect(measureWorkspaceStorageBytes(sql)).toBe(10_000);
+
+    // Discarding Bob's pending Avatar immediately frees its 500 bytes.
+    expect(
+      discardPendingAvatar(
+        sql,
+        { avatarId: "avt_exact", userId: "usr_bob", objectWritten: false },
+        T0 + 800,
+      ),
+    ).toEqual({ status: "discarded", queuedCleanup: false });
+    expect(measureWorkspaceStorageBytes(sql)).toBe(9_500);
   });
 });
