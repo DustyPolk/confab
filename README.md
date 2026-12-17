@@ -2770,6 +2770,11 @@ non-member isolation), active health checks with 503 failover/recovery, and `/da
 across a graceful restart (SQLite, local R2 files, and a post-restart Attachment download), then
 removes all containers, volumes, networks, and temporary files.
 
+At the V1 release tree, the automated inventory is **60 Vitest files / 766 tests** (~16s),
+**66 Chromium Playwright tests** (17 spec files, ~8.9m), the **10-check** production smoke, and the
+operational backup/restore drill (~31s with the production image build); exact commands, results,
+and timings are recorded in [docs/release-notes.md](docs/release-notes.md).
+
 `pnpm test:backup-restore` builds the same production image, runs workerd + Caddy on loopback plain
 HTTP at `http://127.0.0.1` with a unique Compose project, seeds Workspace/Messages/Thread
 Reply/Attachment plus an invited second Member and a second Channel carrying a Reaction, a partial
