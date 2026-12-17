@@ -19,7 +19,7 @@ import {
   updateMember,
 } from "./api";
 import { MemberPicker } from "./MemberPicker";
-import { ADMIN_INVITES_PATH } from "./router";
+import { ADMIN_INVITES_PATH, handleSpaLinkClick } from "./router";
 
 interface AdminMembersPageProps {
   session: AuthSessionResponse;
@@ -635,19 +635,7 @@ export function AdminMembersPage({
           <a
             className="button button--ghost"
             href={ADMIN_INVITES_PATH}
-            onClick={(event) => {
-              if (
-                event.metaKey ||
-                event.ctrlKey ||
-                event.shiftKey ||
-                event.altKey ||
-                event.button !== 0
-              ) {
-                return;
-              }
-              event.preventDefault();
-              onNavigate(ADMIN_INVITES_PATH);
-            }}
+            onClick={(event) => handleSpaLinkClick(event, ADMIN_INVITES_PATH, onNavigate)}
           >
             Manage invitations
           </a>

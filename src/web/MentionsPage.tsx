@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { AuthSessionResponse, MentionItem } from "../shared/api";
-import { buildConversationThreadPath } from "../shared/threads";
 import { ApiRequestError, fetchMentions } from "./api";
 import { MarkdownBody } from "./MarkdownBody";
 import { formatMessageTimestamp } from "./MessageItem";
@@ -9,8 +8,10 @@ import { applyReadStateToMentionItems } from "./mention-list-state";
 import { useRealtime } from "./realtime";
 import {
   HOME_PATH,
+  buildConversationThreadPath,
   channelPath,
   dmConversationPath,
+  handleSpaLinkClick,
 } from "./router";
 
 export interface MentionsPageProps {
@@ -60,12 +61,6 @@ function destinationFor(item: MentionItem): MentionDestination {
     conversationLabel,
     openLabel: `Open in ${contextLabel}`,
   };
-}
-
-function isModifiedClick(event: React.MouseEvent<HTMLAnchorElement>): boolean {
-  return (
-    event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0
-  );
 }
 
 function mentionThreadSummary(item: MentionItem): { href: string; label: string } | null {
@@ -301,11 +296,7 @@ export function MentionsPage({
   }
 
   function handleLinkClick(event: React.MouseEvent<HTMLAnchorElement>, path: string): void {
-    if (isModifiedClick(event)) {
-      return;
-    }
-    event.preventDefault();
-    onNavigate(path);
+    handleSpaLinkClick(event, path, onNavigate);
   }
 
   return (

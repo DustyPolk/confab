@@ -12,7 +12,6 @@ import {
   formatUnreadMentionCount,
   formatUnreadMessageCount,
 } from "../shared/read-state";
-import { buildConversationThreadPath, parseThreadRootQuery } from "../shared/threads";
 import { AdminInvitesPage } from "./AdminInvitesPage";
 import { AdminMembersPage } from "./AdminMembersPage";
 import { AdminWorkspacePage } from "./AdminWorkspacePage";
@@ -39,10 +38,11 @@ import {
   DIRECT_MESSAGE_NEW_PATH,
   HOME_PATH,
   MENTIONS_PATH,
+  buildConversationThreadPath,
   channelPath,
   dmConversationPath,
-  parseChannelPath,
-  parseDirectMessagePath,
+  handleSpaLinkClick,
+  parseAppRoute,
 } from "./router";
 
 interface AppShellProps {
@@ -105,23 +105,29 @@ export function AppShell({
   const { user, membership, workspace, generalChannel } = session;
   const realtime = useRealtime();
   const roleLabel = membership.role === "admin" ? "Admin" : "Member";
-  const isMembersView = pathname === ADMIN_MEMBERS_PATH && session.capabilities.manageMembers;
-  const isInvitesView = pathname === ADMIN_INVITES_PATH && session.capabilities.manageInvites;
-  const isWorkspaceView =
-    pathname === ADMIN_WORKSPACE_PATH && session.capabilities.manageWorkspace;
-  const isAdminView = isMembersView || isInvitesView || isWorkspaceView;
-  const isMentionsView = pathname === MENTIONS_PATH;
-  const dmRoute = parseDirectMessagePath(pathname);
-  const dmConversationId = dmRoute?.kind === "conversation" ? dmRoute.conversationId : null;
-  const isNewDmView = dmRoute?.kind === "new";
-  const channelSlug = pathname === HOME_PATH ? generalChannel.slug : parseChannelPath(pathname);
-  const isDirectoryView = pathname === CHANNEL_DIRECTORY_PATH;
-  const activeChannelSlug =
-    isAdminView || isMentionsView || dmRoute !== null ? null : channelSlug;
+  const route = parseAppRoute(pathname, search);
+  const isMembersView = route.kind === "admin_members" && session.capabilities.manageMembers;
+  const isInvitesView = route.kind === "admin_invites" && session.capabilities.manageInvites;
+  const isWorkspaceView = route.kind === "admin_workspace" && session.capabilities.manageWorkspace;
+  const isMentionsView = route.kind === "mentions";
+  const isDirectoryView = route.kind === "channel_directory";
+  const isNewDmView = route.kind === "dm_new";
+  const dmConversationId = route.kind === "dm" ? route.conversationId : null;
+  const channelSlug =
+    route.kind === "home"
+      ? generalChannel.slug
+      : route.kind === "channel"
+        ? route.slug
+        : null;
+  const isNamedChannelRoute = route.kind === "channel";
+  const activeChannelSlug = channelSlug;
   // A `?thread=<rootMessageId>` query on a Channel or DM route deep-links the
   // Conversation with that Thread panel open (used by Reply Mention links and
   // direct/fresh loads).
-  const initialThreadRootId = parseThreadRootQuery(search);
+  const initialThreadRootId =
+    route.kind === "home" || route.kind === "channel" || route.kind === "dm"
+      ? route.threadRootId
+      : null;
   // Keeps the `?thread=` query in step with the open Thread: opening a Thread
   // navigates to a shareable/reloadable deep link, and closing it clears the
   // query so a reload does not reopen the closed Thread. Browser Back/Forward
@@ -370,7 +376,7 @@ export function AppShell({
         counterpart !== null
           ? `Direct message with ${counterpart.displayName} · ${workspace.name} · Team Chat`
           : `Direct message · ${workspace.name} · Team Chat`;
-    } else if (channelSlug !== null && pathname !== HOME_PATH) {
+    } else if (isNamedChannelRoute && channelSlug !== null) {
       title = `#${channelSlug} · ${workspace.name} · Team Chat`;
     }
     document.title = title;
@@ -385,7 +391,7 @@ export function AppShell({
     dmConversationId,
     conversations,
     channelSlug,
-    pathname,
+    isNamedChannelRoute,
   ]);
 
   async function handleSignOut(): Promise<void> {
@@ -467,17 +473,7 @@ export function AppShell({
   );
 
   function handleNavClick(event: React.MouseEvent<HTMLAnchorElement>, path: string): void {
-    if (
-      event.metaKey ||
-      event.ctrlKey ||
-      event.shiftKey ||
-      event.altKey ||
-      event.button !== 0
-    ) {
-      return;
-    }
-    event.preventDefault();
-    onNavigate(path);
+    handleSpaLinkClick(event, path, onNavigate);
   }
 
   return (

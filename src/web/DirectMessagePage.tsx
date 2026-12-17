@@ -6,7 +6,7 @@ import type {
   ConversationSummary,
 } from "../shared/api";
 import { ConversationTimeline } from "./ConversationTimeline";
-import { DIRECT_MESSAGE_NEW_PATH } from "./router";
+import { DIRECT_MESSAGE_NEW_PATH, handleSpaLinkClick } from "./router";
 
 interface DirectMessagePageProps {
   session: AuthSessionResponse;
@@ -24,12 +24,6 @@ interface DirectMessagePageProps {
   onThreadRouteChange?: (rootMessageId: string | null) => void;
   onNavigate: (path: string) => void;
   onSignedOut: () => void;
-}
-
-function isModifiedClick(event: React.MouseEvent<HTMLAnchorElement>): boolean {
-  return (
-    event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0
-  );
 }
 
 /**
@@ -159,13 +153,7 @@ export function DirectMessagePage({
           <a
             className="button button--primary"
             href={DIRECT_MESSAGE_NEW_PATH}
-            onClick={(event) => {
-              if (isModifiedClick(event)) {
-                return;
-              }
-              event.preventDefault();
-              onNavigate(DIRECT_MESSAGE_NEW_PATH);
-            }}
+            onClick={(event) => handleSpaLinkClick(event, DIRECT_MESSAGE_NEW_PATH, onNavigate)}
           >
             Start a new message
           </a>

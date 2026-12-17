@@ -8,8 +8,8 @@ import type {
 } from "../shared/api";
 import { ApiRequestError, fetchChannels, joinChannel, leaveChannel } from "./api";
 import { ChannelMembersPanel } from "./ChannelMembersPanel";
-import { ChannelTimeline } from "./ChannelTimeline";
-import { CHANNEL_DIRECTORY_PATH } from "./router";
+import { ConversationTimeline } from "./ConversationTimeline";
+import { CHANNEL_DIRECTORY_PATH, handleSpaLinkClick } from "./router";
 
 interface ChannelPageProps {
   session: AuthSessionResponse;
@@ -27,12 +27,6 @@ interface ChannelPageProps {
   onThreadRouteChange?: (rootMessageId: string | null) => void;
   onNavigate: (path: string) => void;
   onSignedOut: () => void;
-}
-
-function isModifiedClick(event: React.MouseEvent<HTMLAnchorElement>): boolean {
-  return (
-    event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0
-  );
 }
 
 function channelSubtitle(channel: ChannelSummary, workspaceName: string): string {
@@ -242,12 +236,19 @@ export function ChannelPage({
           ) : null}
         </header>
 
-        <ChannelTimeline
-          channel={joinedChannel}
+        <ConversationTimeline
+          target={{ kind: "conversation", conversationId: joinedChannel.id }}
           session={session}
+          canModeratePublicChannel={
+            joinedChannel.visibility === "public" && session.membership.role === "admin"
+          }
+          regionLabel={`#${joinedChannel.slug} Messages`}
+          placeholder={`Message #${joinedChannel.slug}`}
+          emptyDescription={`Messages posted in #${joinedChannel.slug} will appear here.`}
           onSignedOut={onSignedOut}
           onRefreshConversations={onRefreshConversations}
           onAccessLost={handleAccessLost}
+          mentionScope={{ kind: "channel", channelId: joinedChannel.id }}
           onConversationReadState={onConversationReadState}
           initialThreadRootId={initialThreadRootId}
           onThreadRouteChange={onThreadRouteChange}
@@ -398,13 +399,7 @@ export function ChannelPage({
           <a
             className="button button--primary"
             href={CHANNEL_DIRECTORY_PATH}
-            onClick={(event) => {
-              if (isModifiedClick(event)) {
-                return;
-              }
-              event.preventDefault();
-              onNavigate(CHANNEL_DIRECTORY_PATH);
-            }}
+            onClick={(event) => handleSpaLinkClick(event, CHANNEL_DIRECTORY_PATH, onNavigate)}
           >
             Browse public Channels
           </a>

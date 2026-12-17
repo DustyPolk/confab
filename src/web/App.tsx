@@ -5,19 +5,12 @@ import { AppShell } from "./AppShell";
 import { InvitePage } from "./InvitePage";
 import { ResetPage } from "./ResetPage";
 import {
-  ADMIN_INVITES_PATH,
-  ADMIN_MEMBERS_PATH,
-  ADMIN_WORKSPACE_PATH,
-  CHANNEL_DIRECTORY_PATH,
   HOME_PATH,
-  INVITE_PATH,
-  MENTIONS_PATH,
-  RESET_PATH,
   SETUP_PATH,
   SIGN_IN_PATH,
-  parseChannelPath,
-  parseDirectMessagePath,
+  parseAppRoute,
   useAppRouter,
+  type AppRoute,
 } from "./router";
 import { SetupPage } from "./SetupPage";
 import { SignInPage } from "./SignInPage";
@@ -32,6 +25,40 @@ type AppState =
   | { phase: "authenticated"; session: AuthSessionResponse };
 
 const RESET_COMPLETE_NOTICE = "Your password has been updated. Sign in with your new password.";
+
+function canVisitAuthenticatedRoute(
+  route: AppRoute,
+  capabilities: Pick<
+    AuthSessionResponse["capabilities"],
+    "manageInvites" | "manageMembers" | "manageWorkspace"
+  >,
+): boolean {
+  switch (route.kind) {
+    case "home":
+    case "reset":
+    case "mentions":
+    case "channel_directory":
+    case "channel":
+    case "dm_new":
+    case "dm":
+      return true;
+    case "admin_invites":
+      return capabilities.manageInvites;
+    case "admin_members":
+      return capabilities.manageMembers;
+    case "admin_workspace":
+      return capabilities.manageWorkspace;
+    case "setup":
+    case "sign_in":
+    case "invite":
+    case "unknown":
+      return false;
+    default: {
+      const _exhaustive: never = route;
+      return _exhaustive;
+    }
+  }
+}
 
 function LoadingScreen(): React.JSX.Element {
   return (
@@ -158,40 +185,35 @@ export function App(): React.JSX.Element {
   // pages and routes everything else to sign-in. An authenticated visitor is
   // taken to the application shell, may still complete a reset link, and may
   // open an Admin screen only when the matching capability is present.
+  const route = parseAppRoute(pathname, search);
   const canManageInvites =
     state.phase === "authenticated" && state.session.capabilities.manageInvites;
   const canManageMembers =
     state.phase === "authenticated" && state.session.capabilities.manageMembers;
   const canManageWorkspace =
     state.phase === "authenticated" && state.session.capabilities.manageWorkspace;
-  const isChannelRoute =
-    pathname === CHANNEL_DIRECTORY_PATH || parseChannelPath(pathname) !== null;
-  const isDirectMessageRoute = parseDirectMessagePath(pathname) !== null;
-  const isMentionsRoute = pathname === MENTIONS_PATH;
 
   useEffect(() => {
+    const currentRoute = parseAppRoute(pathname, search);
     if (state.phase === "setup") {
-      if (pathname !== SETUP_PATH) {
+      if (currentRoute.kind !== "setup") {
         navigate(SETUP_PATH, { replace: true });
       }
     } else if (state.phase === "unauthenticated") {
-      if (pathname !== SIGN_IN_PATH && pathname !== INVITE_PATH && pathname !== RESET_PATH) {
+      if (
+        currentRoute.kind !== "sign_in" &&
+        currentRoute.kind !== "invite" &&
+        currentRoute.kind !== "reset"
+      ) {
         navigate(SIGN_IN_PATH, { replace: true });
       }
     } else if (state.phase === "authenticated") {
-      const canViewAdminInvites = pathname === ADMIN_INVITES_PATH && canManageInvites;
-      const canViewAdminMembers = pathname === ADMIN_MEMBERS_PATH && canManageMembers;
-      const canViewAdminWorkspace = pathname === ADMIN_WORKSPACE_PATH && canManageWorkspace;
-      if (
-        pathname !== HOME_PATH &&
-        pathname !== RESET_PATH &&
-        !isChannelRoute &&
-        !isDirectMessageRoute &&
-        !isMentionsRoute &&
-        !canViewAdminInvites &&
-        !canViewAdminMembers &&
-        !canViewAdminWorkspace
-      ) {
+      const allowed = canVisitAuthenticatedRoute(currentRoute, {
+        manageInvites: canManageInvites,
+        manageMembers: canManageMembers,
+        manageWorkspace: canManageWorkspace,
+      });
+      if (!allowed) {
         navigate(HOME_PATH, { replace: true });
       }
     }
@@ -200,10 +222,8 @@ export function App(): React.JSX.Element {
     canManageInvites,
     canManageMembers,
     canManageWorkspace,
-    isChannelRoute,
-    isDirectMessageRoute,
-    isMentionsRoute,
     pathname,
+    search,
     navigate,
   ]);
 
@@ -217,31 +237,21 @@ export function App(): React.JSX.Element {
     return <SetupPage onAuthenticated={handleAuthenticated} onSetupClosed={recheckSetup} />;
   }
   if (state.phase === "unauthenticated") {
-    if (pathname === INVITE_PATH) {
+    if (route.kind === "invite") {
       return <InvitePage onAuthenticated={handleAuthenticated} />;
     }
-    if (pathname === RESET_PATH) {
+    if (route.kind === "reset") {
       return <ResetPage signedIn={false} onResetComplete={handleResetComplete} />;
     }
     return <SignInPage onAuthenticated={handleAuthenticated} notice={signInNotice} />;
   }
 
   // Signed-in visitors can open and complete a reset link.
-  if (pathname === RESET_PATH) {
+  if (route.kind === "reset") {
     return <ResetPage signedIn onResetComplete={handleResetComplete} />;
   }
 
-  const canViewAdminRoute =
-    (pathname === ADMIN_INVITES_PATH && state.session.capabilities.manageInvites) ||
-    (pathname === ADMIN_MEMBERS_PATH && state.session.capabilities.manageMembers) ||
-    (pathname === ADMIN_WORKSPACE_PATH && state.session.capabilities.manageWorkspace);
-  if (
-    pathname !== HOME_PATH &&
-    !isChannelRoute &&
-    !isDirectMessageRoute &&
-    !isMentionsRoute &&
-    !canViewAdminRoute
-  ) {
+  if (!canVisitAuthenticatedRoute(route, state.session.capabilities)) {
     return <LoadingScreen />;
   }
   // The realtime connection is scoped to the authenticated shell: signing out,
