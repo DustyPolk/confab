@@ -4,26 +4,63 @@
 // restores can verify Compose files completely in memory before touching disk,
 // and unit tests can exercise every rejection rule directly.
 
+import { COMPOSE_PROJECT_NAME_PATTERN, isValidComposeProjectName } from "./backup.mjs";
+
 const ALLOWED_COMPOSE_TOP_LEVEL_KEYS = new Set(["name", "services", "networks", "volumes"]);
 const EXPECTED_COMPOSE_SERVICES = Object.freeze(["caddy", "workerd"]);
-const FORBIDDEN_COMPOSE_SERVICE_KEYS = Object.freeze([
-  "network_mode",
-  "pid",
-  "ipc",
-  "uts",
-  "cgroup",
-  "userns_mode",
-  "devices",
-  "device_cgroup_rules",
-  "sysctls",
-  "runtime",
-  "extends",
-  "volumes_from",
+const ALLOWED_WORKERD_RAW_KEYS = new Set([
+  "build",
+  "image",
+  "restart",
+  "user",
+  "read_only",
+  "cap_drop",
+  "security_opt",
+  "stop_grace_period",
+  "expose",
+  "volumes",
+  "networks",
+]);
+const ALLOWED_WORKERD_RENDERED_KEYS = new Set([
+  ...ALLOWED_WORKERD_RAW_KEYS,
   "command",
   "entrypoint",
-  "post_start",
-  "pre_stop",
 ]);
+const ALLOWED_CADDY_RAW_KEYS = new Set([
+  "image",
+  "restart",
+  "read_only",
+  "cap_drop",
+  "cap_add",
+  "security_opt",
+  "stop_grace_period",
+  "depends_on",
+  "env_file",
+  "ports",
+  "volumes",
+  "networks",
+]);
+const ALLOWED_CADDY_RENDERED_KEYS = new Set([
+  ...ALLOWED_CADDY_RAW_KEYS,
+  "environment",
+  "command",
+  "entrypoint",
+]);
+const ALLOWED_WORKERD_BUILD_KEYS = new Set(["context", "dockerfile"]);
+const ALLOWED_COMPOSE_NETWORK_NAMES = new Set(["backend", "edge"]);
+const ALLOWED_COMPOSE_NETWORK_KEYS = new Set(["name", "driver", "internal", "ipam"]);
+const ALLOWED_COMPOSE_PORT_OBJECT_KEYS = new Set([
+  "mode",
+  "host_ip",
+  "target",
+  "published",
+  "protocol",
+  "app_protocol",
+]);
+const APPROVED_CADDY_PORT_BINDINGS = new Set(["80/tcp", "443/tcp", "443/udp"]);
+const APPROVED_RENDERED_CADDY_ENV_KEY_PATTERN =
+  /^(?:APP_URL|ENVIRONMENT|TRUST_PROXY_CLIENT_IP|SESSION_COOKIE_SECURE|MAX_WEBSOCKETS_PER_USER|TEAM_CHAT_[A-Z0-9_]+|ATTACHMENT_[A-Z0-9_]+|AVATAR_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_RATE_LIMIT_(?:MAX|WINDOW_SECONDS))$/;
+const ALLOWED_RESTART_POLICIES = new Set(["unless-stopped", "always", "on-failure", "no"]);
 const PINNED_CADDY_IMAGE_PATTERN =
   /^caddy:[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?(?:@sha256:[0-9a-f]{64})?$/;
 const PINNED_IMAGE_TAG_OR_DIGEST_PATTERN =
@@ -628,19 +665,22 @@ function isApprovedCaddyfileSource(source, { mode, expectedCaddyfile }) {
   return source.endsWith("/docker/Caddyfile");
 }
 
-function validateComposeServiceCommon(serviceName, service, problems) {
+function validateComposeServiceCommon(serviceName, service, allowedKeys, mode, problems) {
   if (!isPlainObject(service)) {
     problems.push(`services.${serviceName} must be an object.`);
     return false;
   }
-  if (service.privileged !== undefined && service.privileged !== false) {
-    problems.push(`services.${serviceName} must not set privileged mode.`);
-  }
-  for (const key of FORBIDDEN_COMPOSE_SERVICE_KEYS) {
-    const val = service[key];
-    if (val !== undefined && !(Array.isArray(val) && val.length === 0)) {
+  for (const key of Object.keys(service)) {
+    if (!allowedKeys.has(key)) {
+      problems.push(`services.${serviceName} contains unapproved key ${JSON.stringify(key)}.`);
+      continue;
+    }
+    if (mode === "rendered" && (key === "command" || key === "entrypoint") && service[key] !== null) {
       problems.push(`services.${serviceName} must not set ${key}.`);
     }
+  }
+  if (service.restart !== undefined && (typeof service.restart !== "string" || !ALLOWED_RESTART_POLICIES.has(service.restart))) {
+    problems.push(`services.${serviceName}.restart ${JSON.stringify(service.restart)} is not an approved restart policy.`);
   }
   if (service.read_only !== true) {
     problems.push(`services.${serviceName} must set read_only: true.`);
@@ -651,23 +691,75 @@ function validateComposeServiceCommon(serviceName, service, problems) {
   ) {
     problems.push(`services.${serviceName} must drop ALL capabilities (cap_drop: [ALL]).`);
   }
-  if (service.security_opt !== undefined) {
-    if (!Array.isArray(service.security_opt)) {
-      problems.push(`services.${serviceName}.security_opt must be an array.`);
-    } else {
-      for (const opt of service.security_opt) {
-        if (
-          typeof opt !== "string" ||
-          (opt !== "no-new-privileges:true" && opt !== "no-new-privileges")
-        ) {
-          problems.push(
-            `services.${serviceName}.security_opt contains unapproved option ${JSON.stringify(opt)}.`,
-          );
-        }
+  if (!Array.isArray(service.security_opt) || service.security_opt.length === 0) {
+    problems.push(
+      `services.${serviceName}.security_opt must include "no-new-privileges:true" (or "no-new-privileges").`,
+    );
+  } else {
+    let hasNoNewPrivileges = false;
+    for (const opt of service.security_opt) {
+      if (
+        typeof opt !== "string" ||
+        (opt !== "no-new-privileges:true" && opt !== "no-new-privileges")
+      ) {
+        problems.push(
+          `services.${serviceName}.security_opt contains unapproved option ${JSON.stringify(opt)}.`,
+        );
+      } else {
+        hasNoNewPrivileges = true;
       }
+    }
+    if (!hasNoNewPrivileges) {
+      problems.push(
+        `services.${serviceName}.security_opt must include "no-new-privileges:true" (or "no-new-privileges").`,
+      );
     }
   }
   return true;
+}
+
+function validateRenderedCaddyEnvironment(environment, problems) {
+  if (environment === undefined) {
+    return;
+  }
+  if (!isPlainObject(environment)) {
+    problems.push("services.caddy.environment must be an object of approved Team Chat variables when expanded by Compose.");
+    return;
+  }
+  for (const [key, value] of Object.entries(environment)) {
+    if (!APPROVED_RENDERED_CADDY_ENV_KEY_PATTERN.test(key)) {
+      problems.push(`services.caddy.environment contains unapproved variable ${JSON.stringify(key)}.`);
+    }
+    if (
+      value !== null &&
+      typeof value !== "string" &&
+      typeof value !== "number" &&
+      typeof value !== "boolean"
+    ) {
+      problems.push(`services.caddy.environment.${key} must be a scalar or null.`);
+    }
+  }
+}
+
+function validateCaddyDependsOn(dependsOn, problems) {
+  if (dependsOn === undefined) {
+    return;
+  }
+  if (Array.isArray(dependsOn)) {
+    if (dependsOn.some((dep) => dep !== "workerd")) {
+      problems.push(`services.caddy.depends_on may reference only "workerd"; found ${JSON.stringify(dependsOn)}.`);
+    }
+    return;
+  }
+  if (isPlainObject(dependsOn)) {
+    for (const key of Object.keys(dependsOn)) {
+      if (key !== "workerd") {
+        problems.push(`services.caddy.depends_on may reference only "workerd"; found ${JSON.stringify(key)}.`);
+      }
+    }
+    return;
+  }
+  problems.push("services.caddy.depends_on must be an array or object.");
 }
 
 function validateComposeEnvFile(serviceName, envFile, options, problems) {
@@ -686,6 +778,190 @@ function validateComposeEnvFile(serviceName, envFile, options, problems) {
       problems.push(
         `services.${serviceName}.env_file[${index}] references an unapproved path ${JSON.stringify(source)}.`,
       );
+    }
+  }
+}
+
+function isValidIpv4(value) {
+  if (typeof value !== "string") {
+    return false;
+  }
+  const parts = value.split(".");
+  if (parts.length !== 4) {
+    return false;
+  }
+  return parts.every((part) => /^(?:0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255);
+}
+
+function isValidIpv6(value) {
+  if (typeof value !== "string" || !value.includes(":") || !/^[0-9a-fA-F:]+$/.test(value)) {
+    return false;
+  }
+  const doubleColonParts = value.split("::");
+  if (doubleColonParts.length > 2) {
+    return false;
+  }
+  const left = doubleColonParts[0] === "" ? [] : doubleColonParts[0].split(":");
+  const right =
+    doubleColonParts.length === 1 || doubleColonParts[1] === ""
+      ? []
+      : doubleColonParts[1].split(":");
+  const groups = [...left, ...right];
+  if (!groups.every((group) => /^[0-9a-fA-F]{1,4}$/.test(group))) {
+    return false;
+  }
+  if (doubleColonParts.length === 2) {
+    return groups.length <= 7;
+  }
+  return groups.length === 8;
+}
+
+function isValidBindIp(value) {
+  return isValidIpv4(value) || isValidIpv6(value);
+}
+
+function isApprovedRawPortBindHost(hostPart, targetPort) {
+  if (hostPart === undefined || hostPart === "") {
+    return true;
+  }
+  if (hostPart.startsWith("[") && hostPart.endsWith("]")) {
+    return isValidIpv6(hostPart.slice(1, -1));
+  }
+  if (hostPart.startsWith("${") && hostPart.endsWith("}")) {
+    const expectedVar = targetPort === 80 ? "TEAM_CHAT_HTTP_BIND" : "TEAM_CHAT_HTTPS_BIND";
+    const inner = hostPart.slice(2, -1);
+    if (inner === expectedVar) {
+      return true;
+    }
+    if (inner.startsWith(`${expectedVar}:-`)) {
+      const fallback = inner.slice(expectedVar.length + 2);
+      const unbracketed =
+        fallback.startsWith("[") && fallback.endsWith("]") ? fallback.slice(1, -1) : fallback;
+      return isValidBindIp(unbracketed);
+    }
+    return false;
+  }
+  return isValidIpv4(hostPart);
+}
+
+function parseCaddyPortEntry(entry, mode, index, problems) {
+  if (typeof entry === "string") {
+    let base = entry;
+    let protocol = "tcp";
+    const slash = entry.lastIndexOf("/");
+    if (slash !== -1) {
+      protocol = entry.slice(slash + 1).toLowerCase();
+      base = entry.slice(0, slash);
+    }
+    if (protocol !== "tcp" && protocol !== "udp") {
+      problems.push(`services.caddy.ports[${index}] uses unapproved protocol ${JSON.stringify(protocol)}.`);
+      return null;
+    }
+    const match = /^(?:(.+):)?(\d+):(\d+)$/.exec(base);
+    if (match === null) {
+      problems.push(`services.caddy.ports[${index}] has unapproved port syntax ${JSON.stringify(entry)}.`);
+      return null;
+    }
+    const hostPart = match[1];
+    const published = Number(match[2]);
+    const target = Number(match[3]);
+    const bindingKey = `${target}/${protocol}`;
+    if (published !== target || !APPROVED_CADDY_PORT_BINDINGS.has(bindingKey)) {
+      problems.push(
+        `services.caddy.ports[${index}] (${JSON.stringify(entry)}) is not an approved HTTP/HTTPS port binding (80:80/tcp, 443:443/tcp, 443:443/udp).`,
+      );
+      return null;
+    }
+    if (mode === "rendered") {
+      if (hostPart !== undefined && hostPart !== "") {
+        const unbracketed =
+          hostPart.startsWith("[") && hostPart.endsWith("]") ? hostPart.slice(1, -1) : hostPart;
+        if (!isValidBindIp(unbracketed)) {
+          problems.push(
+            `services.caddy.ports[${index}] uses invalid bind address ${JSON.stringify(hostPart)}.`,
+          );
+          return null;
+        }
+      }
+    } else if (!isApprovedRawPortBindHost(hostPart, target)) {
+      problems.push(
+        `services.caddy.ports[${index}] uses unapproved bind address ${JSON.stringify(hostPart)}.`,
+      );
+      return null;
+    }
+    return bindingKey;
+  }
+
+  if (isPlainObject(entry)) {
+    for (const key of Object.keys(entry)) {
+      if (!ALLOWED_COMPOSE_PORT_OBJECT_KEYS.has(key)) {
+        problems.push(`services.caddy.ports[${index}] contains unapproved key ${JSON.stringify(key)}.`);
+      }
+    }
+    if (entry.mode !== undefined && entry.mode !== "ingress") {
+      problems.push(
+        `services.caddy.ports[${index}].mode must be "ingress"; found ${JSON.stringify(entry.mode)}.`,
+      );
+    }
+    const target = entry.target;
+    const publishedRaw = entry.published;
+    const published =
+      typeof publishedRaw === "number"
+        ? publishedRaw
+        : typeof publishedRaw === "string" && /^\d+$/.test(publishedRaw)
+          ? Number(publishedRaw)
+          : Number.NaN;
+    const protocol =
+      entry.protocol === undefined
+        ? "tcp"
+        : typeof entry.protocol === "string"
+          ? entry.protocol.toLowerCase()
+          : "";
+    const bindingKey = `${target}/${protocol}`;
+    if (!Number.isInteger(target) || published !== target || !APPROVED_CADDY_PORT_BINDINGS.has(bindingKey)) {
+      problems.push(
+        `services.caddy.ports[${index}] (${JSON.stringify(entry)}) is not an approved HTTP/HTTPS port binding (80:80/tcp, 443:443/tcp, 443:443/udp).`,
+      );
+      return null;
+    }
+    if (entry.host_ip !== undefined && entry.host_ip !== "") {
+      if (typeof entry.host_ip !== "string") {
+        problems.push(`services.caddy.ports[${index}].host_ip must be a bind IP string.`);
+        return null;
+      }
+      const validHostIp =
+        mode === "rendered"
+          ? isValidBindIp(entry.host_ip)
+          : isValidBindIp(entry.host_ip) || isApprovedRawPortBindHost(entry.host_ip, target);
+      if (!validHostIp) {
+        problems.push(
+          `services.caddy.ports[${index}].host_ip ${JSON.stringify(entry.host_ip)} is not a valid bind IP address.`,
+        );
+        return null;
+      }
+    }
+    return bindingKey;
+  }
+
+  problems.push(`services.caddy.ports[${index}] must be a port string or object.`);
+  return null;
+}
+
+function validateCaddyPorts(ports, mode, problems) {
+  if (!Array.isArray(ports) || ports.length === 0) {
+    problems.push("services.caddy.ports must declare approved HTTP/HTTPS port bindings.");
+    return;
+  }
+  const seen = new Set();
+  for (const [index, entry] of ports.entries()) {
+    const bindingKey = parseCaddyPortEntry(entry, mode, index, problems);
+    if (bindingKey === null) {
+      continue;
+    }
+    if (seen.has(bindingKey)) {
+      problems.push(`services.caddy.ports contains duplicate binding ${JSON.stringify(bindingKey)}.`);
+    } else {
+      seen.add(bindingKey);
     }
   }
 }
@@ -737,6 +1013,11 @@ export function validateComposeConfig(compose, options = {}) {
       problems.push(`Compose top-level key ${JSON.stringify(key)} is not allowed.`);
     }
   }
+  if (compose.name !== undefined && !isValidComposeProjectName(compose.name)) {
+    problems.push(
+      `Compose top-level name ${JSON.stringify(compose.name)} must match Docker Compose's safe project-name pattern (${COMPOSE_PROJECT_NAME_PATTERN.source}).`,
+    );
+  }
 
   const services = compose.services;
   if (!isPlainObject(services)) {
@@ -754,7 +1035,11 @@ export function validateComposeConfig(compose, options = {}) {
   }
 
   // ---- Validate workerd service ----
-  if (services.workerd !== undefined && validateComposeServiceCommon("workerd", services.workerd, problems)) {
+  const allowedWorkerdKeys = mode === "rendered" ? ALLOWED_WORKERD_RENDERED_KEYS : ALLOWED_WORKERD_RAW_KEYS;
+  if (
+    services.workerd !== undefined &&
+    validateComposeServiceCommon("workerd", services.workerd, allowedWorkerdKeys, mode, problems)
+  ) {
     const workerd = services.workerd;
     if (!isPinnedWorkerdImageRef(workerd.image)) {
       problems.push(`services.workerd.image ${JSON.stringify(workerd.image)} is not a valid pinned image reference.`);
@@ -769,11 +1054,15 @@ export function validateComposeConfig(compose, options = {}) {
     if (workerd.user !== "65532:65532") {
       problems.push(`services.workerd.user must be "65532:65532"; found ${JSON.stringify(workerd.user)}.`);
     }
-    if (workerd.cap_add !== undefined && (!Array.isArray(workerd.cap_add) || workerd.cap_add.length > 0)) {
-      problems.push("services.workerd must not add any Linux capabilities (cap_add).");
-    }
-    if (workerd.ports !== undefined && (!Array.isArray(workerd.ports) || workerd.ports.length > 0)) {
-      problems.push("services.workerd must not publish host ports.");
+    if (workerd.expose !== undefined) {
+      if (
+        !Array.isArray(workerd.expose) ||
+        workerd.expose.some((port) => String(port) !== "8787")
+      ) {
+        problems.push(
+          `services.workerd.expose may expose only internal port 8787; found ${JSON.stringify(workerd.expose)}.`,
+        );
+      }
     }
     const workerdNetworks = extractServiceNetworkNames(workerd.networks);
     if (workerdNetworks === null || workerdNetworks.length !== 1 || workerdNetworks[0] !== "backend") {
@@ -785,6 +1074,11 @@ export function validateComposeConfig(compose, options = {}) {
       if (!isPlainObject(workerd.build)) {
         problems.push("services.workerd.build must be an object when present.");
       } else {
+        for (const buildKey of Object.keys(workerd.build)) {
+          if (!ALLOWED_WORKERD_BUILD_KEYS.has(buildKey)) {
+            problems.push(`services.workerd.build contains unapproved key ${JSON.stringify(buildKey)}.`);
+          }
+        }
         const ctx = workerd.build.context;
         if (
           mode === "raw"
@@ -800,7 +1094,6 @@ export function validateComposeConfig(compose, options = {}) {
         }
       }
     }
-    validateComposeEnvFile("workerd", workerd.env_file, checkOptions, problems);
 
     if (!Array.isArray(workerd.volumes)) {
       problems.push("services.workerd.volumes must be an array.");
@@ -842,11 +1135,12 @@ export function validateComposeConfig(compose, options = {}) {
   }
 
   // ---- Validate caddy service ----
-  if (services.caddy !== undefined && validateComposeServiceCommon("caddy", services.caddy, problems)) {
+  const allowedCaddyKeys = mode === "rendered" ? ALLOWED_CADDY_RENDERED_KEYS : ALLOWED_CADDY_RAW_KEYS;
+  if (
+    services.caddy !== undefined &&
+    validateComposeServiceCommon("caddy", services.caddy, allowedCaddyKeys, mode, problems)
+  ) {
     const caddy = services.caddy;
-    if (caddy.build !== undefined) {
-      problems.push("services.caddy must not declare build (use the pinned Caddy image directly).");
-    }
     if (!isPinnedCaddyImageRef(caddy.image)) {
       problems.push(`services.caddy.image ${JSON.stringify(caddy.image)} is not a valid pinned Caddy image reference.`);
     } else if (
@@ -870,7 +1164,24 @@ export function validateComposeConfig(compose, options = {}) {
         }
       }
     }
+    validateCaddyDependsOn(caddy.depends_on, problems);
     validateComposeEnvFile("caddy", caddy.env_file, checkOptions, problems);
+    if (mode === "rendered") {
+      validateRenderedCaddyEnvironment(caddy.environment, problems);
+    }
+    validateCaddyPorts(caddy.ports, mode, problems);
+    const caddyNetworks = extractServiceNetworkNames(caddy.networks);
+    const sortedCaddyNetworks = caddyNetworks === null ? null : [...caddyNetworks].sort();
+    if (
+      sortedCaddyNetworks === null ||
+      sortedCaddyNetworks.length !== 2 ||
+      sortedCaddyNetworks[0] !== "backend" ||
+      sortedCaddyNetworks[1] !== "edge"
+    ) {
+      problems.push(
+        `services.caddy.networks must attach caddy exclusively to ["backend", "edge"]; found ${JSON.stringify(caddy.networks)}.`,
+      );
+    }
 
     if (!Array.isArray(caddy.volumes)) {
       problems.push("services.caddy.volumes must be an array.");
@@ -907,16 +1218,39 @@ export function validateComposeConfig(compose, options = {}) {
 
   // ---- Validate networks ----
   if (!isPlainObject(compose.networks)) {
-    problems.push("Compose networks must declare the internal backend network.");
+    problems.push("Compose networks must declare the edge and internal backend networks.");
   } else {
     for (const [networkName, networkDef] of Object.entries(compose.networks)) {
-      if (networkDef !== null && !isPlainObject(networkDef)) {
+      if (!ALLOWED_COMPOSE_NETWORK_NAMES.has(networkName)) {
+        problems.push(`networks.${networkName} is not in the allowed Compose networks set (backend, edge).`);
+        continue;
+      }
+      if (networkDef === null) {
+        continue;
+      }
+      if (!isPlainObject(networkDef)) {
         problems.push(`networks.${networkName} must be an object or null.`);
         continue;
       }
-      if (networkDef?.driver === "host") {
-        problems.push(`networks.${networkName} must not use the host network driver.`);
+      for (const netKey of Object.keys(networkDef)) {
+        if (!ALLOWED_COMPOSE_NETWORK_KEYS.has(netKey)) {
+          problems.push(`networks.${networkName}.${netKey} is not allowed.`);
+        }
       }
+      if (networkDef.driver !== undefined && networkDef.driver !== "bridge") {
+        problems.push(
+          `networks.${networkName}.driver must be "bridge"; found ${JSON.stringify(networkDef.driver)}.`,
+        );
+      }
+      if (
+        networkDef.ipam !== undefined &&
+        (!isPlainObject(networkDef.ipam) || Object.keys(networkDef.ipam).length > 0)
+      ) {
+        problems.push(`networks.${networkName}.ipam must be an empty object when present.`);
+      }
+    }
+    if (!Object.prototype.hasOwnProperty.call(compose.networks, "edge")) {
+      problems.push("networks.edge must be declared.");
     }
     if (!isPlainObject(compose.networks.backend) || compose.networks.backend.internal !== true) {
       problems.push("networks.backend must be declared with internal: true.");
