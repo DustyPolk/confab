@@ -132,17 +132,19 @@ export function validateAvatarFileCandidate(file: {
 
 const AVATAR_EXACT_KEYS = ["color", "imageUrl", "initials"] as const;
 
+/** Checks whether a record has strictly the specified own property keys and no extras. */
+export function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  const ownKeys = Object.keys(value);
+  return ownKeys.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+}
+
 /** Strict exact-key check for Avatar objects in realtime and API payloads. */
 export function isAvatar(value: unknown): value is Avatar {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return false;
   }
   const record = value as Record<string, unknown>;
-  const keys = Object.keys(record);
-  if (
-    keys.length !== AVATAR_EXACT_KEYS.length ||
-    !AVATAR_EXACT_KEYS.every((key) => Object.hasOwn(record, key))
-  ) {
+  if (!hasExactKeys(record, AVATAR_EXACT_KEYS)) {
     return false;
   }
   const { initials, color, imageUrl } = record;

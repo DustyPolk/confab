@@ -1,5 +1,5 @@
 /**
- * Messages, Direct Message creation/send, Threads/Replies, and Reactions routes.
+ * Messages, DM creation/send, Threads/Replies, and Reactions routes.
  */
 import type {
   MessageListResponse,
@@ -78,7 +78,7 @@ function reactionFailureResponse(
   return messageAccessErrorResponse(status);
 }
 
-function dmRecipientNotActiveResponse(): Response {
+function dmParticipantNotActiveResponse(): Response {
   return errorResponse(409, "member_not_active", "Deactivated Members cannot be messaged.");
 }
 
@@ -234,7 +234,7 @@ export async function handleDirectMessageSend({
     case "recipient_not_found":
       return memberNotFoundResponse();
     case "recipient_not_active":
-      return dmRecipientNotActiveResponse();
+      return dmParticipantNotActiveResponse();
     case "not_found":
       return notFoundResponse();
   }

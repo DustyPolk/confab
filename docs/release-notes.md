@@ -1,5 +1,10 @@
 # Team Chat V1 release notes
 
+> **Beta release readiness updates (`integration/beta-release-readiness`):** see
+> [Beta release readiness](#beta-release-readiness) below for the Slack-inspired UI overhaul,
+> uploaded User Avatars (migrations 13–14), live `user.updated` identity projection, architectural
+> refactors, and unified operational tooling layered on top of V1.
+
 **Release:** Team Chat V1 (tickets 01–19) plus post-release review follow-up fixes
 **Release date:** 2026-12-16
 **Branch:** `integration/team-chat-v1` (final V1 integration branch; `review/v1-fixes` merged at
@@ -406,6 +411,53 @@ the bounded fix pass and are acknowledged rather than silently dropped:
   Attachment size/count limits, `reaction.updated` payload shape, additive `session.revoked`/close
   codes, and the extra admin/attachment rate-limit/TTL configuration knobs remain as documented in
   V1.
+
+## Beta release readiness
+
+Layered on top of V1 + V1.1 hardening on `integration/beta-release-readiness`, the beta-readiness
+release updates the product UX, ships uploaded User Avatars with live Workspace-wide identity
+projection, consolidates internal Worker/DO/Web boundaries, and unifies operational scripts:
+
+- **Slack-inspired UI overhaul:** refined Workspace shell, sidebar density and navigation
+  hierarchy, conversation timeline rhythm, message hover actions, Thread panel layout, and
+  consistent visual polish across Channels, DMs, Mentions, and Admin screens.
+- **Redesigned tabbed profile modal with interactive square Avatar cropper:** split into focused
+  Profile and Security tabs inside `ProfileDialog`, adding an interactive square canvas cropper
+  (zoom/pan controls, client-side preflight validation, and raster export) for uploading or
+  removing a User's Avatar alongside Display name and password management.
+- **Uploaded User Avatars (migrations 13–14):** static raster PNG, JPEG, and WebP Avatars up to
+  5 MiB (`PUT /api/auth/me/avatar`, `DELETE /api/auth/me/avatar`, `GET /api/avatars/:avatarId`)
+  validated by magic bytes rather than HTTP headers, stored in the existing local R2 `FILES`
+  binding behind `src/worker/storage/attachments.ts`, and delivered exclusively to authenticated
+  active Members with `Cache-Control: private, max-age=31536000, immutable`, `nosniff`, and a
+  sandboxing CSP. Migration **13** (`user_avatars`) adds consistent nullable `users.avatar_*`
+  columns and the `avatar_cleanup` queue; migration **14** (`pending_avatars`) adds pre-write
+  upload reservations swept into `avatar_cleanup` on TTL expiry (`AVATAR_PENDING_TTL_SECONDS`,
+  default 900s) alongside per-Member upload throttling (`AVATAR_UPLOAD_RATE_LIMIT_MAX`, default 60;
+  `AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS`, default 900) so interrupted uploads cannot leak
+  permanent R2 orphans. `LATEST_SCHEMA_VERSION` is now **14**.
+- **`user.updated` live identity projection:** Display name and Avatar changes broadcast a strict
+  email-free `user.updated` realtime event (`{ id, handle, displayName, avatar }`) to all active
+  Workspace sockets. The presentation-free `createUserIdentityStore` projects live identity updates
+  across timelines, Threads, sidebar DMs, Mentions, Reactions, and Admin tables without extra HTTP
+  fetches, syncs multi-tab self edits, and clears stale pre-disconnect teammate entries on
+  reconnect while preserving the signed-in User's current identity.
+- **Declarative Worker HTTP router:** `src/worker/router.ts` and cohesive domain route modules
+  (`src/worker/routes/*.ts`) replace manual path/method branching with typed route definitions,
+  central Origin/method/auth gates, and uniform JSON error handling.
+- **Unified Workspace DO transaction-and-effect runner:** `src/worker/do-effects.ts` executes
+  SQLite transactions and dispatches post-commit side effects (realtime fanout, socket revocation,
+  and maintenance/alarm scheduling) through one consistent commit boundary, keeping all R2 and
+  WebSocket I/O outside SQLite transactions.
+- **Decoupled Web sync engine:** presentation-free Conversation, Thread, and Sidebar sync stores
+  (`src/web/conversation-sync.ts`, `src/web/sidebar-sync.ts`, `src/web/transport.ts`) coordinate
+  loading, cursor pagination, optimistic sends/retries, realtime reconciliation, sequence-gap
+  resync, reconnect recovery, and Read-position sync with zero React or DOM coupling.
+- **Unified operational `StackClient` and `pnpm seed:dev`:** `scripts/lib/stack-client.mjs`
+  unifies operational HTTP/cookie/Avatar/Attachment flows across `scripts/smoke-production.mjs`,
+  `scripts/test-backup-restore.mjs` (which now verifies Avatar metadata and local R2 bytes across
+  backup, restore, and rollback), and the new idempotent local development seeder `pnpm seed:dev`
+  (`scripts/seed-dev.mjs`).
 
 ## Known limitations and interpretations
 

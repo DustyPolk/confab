@@ -13,6 +13,7 @@ import {
   applyConversationReadStateToSummaries,
   applyConversationUpdated,
   applyMessageActivity,
+  replaySidebarEventsWithMatch,
   type SidebarRealtimeEvent,
 } from "./conversation-state";
 import { ApiRequestError, type WebTransportPort } from "./transport";
@@ -58,41 +59,6 @@ export interface SidebarSyncStore {
   applyConversationReadState(state: ConversationReadState): void;
   /** Updates the 401 sign-out callback without recreating the store. */
   setOnSignedOut(callback: (() => void) | undefined): void;
-}
-
-function replayQueuedEvents(
-  initial: readonly ConversationSummary[],
-  events: readonly SidebarRealtimeEvent[],
-): { conversations: ConversationSummary[]; hasUnmatched: boolean } {
-  let current = [...initial];
-  let hasUnmatched = false;
-  for (const event of events) {
-    if (event.type === "conversation.updated") {
-      current = applyConversationUpdated(current, event.payload);
-      continue;
-    }
-    if (event.type === "read-state.updated") {
-      const readState = event.payload.conversationReadState;
-      if (readState === null) {
-        continue;
-      }
-      const update = applyConversationReadStateToSummaries(current, readState);
-      current = update.conversations;
-      if (!update.matched) {
-        hasUnmatched = true;
-      }
-      continue;
-    }
-    if (event.payload.rootMessageId !== null) {
-      continue;
-    }
-    const update = applyMessageActivity(current, event.payload);
-    current = update.conversations;
-    if (!update.matched) {
-      hasUnmatched = true;
-    }
-  }
-  return { conversations: current, hasUnmatched };
 }
 
 export function createSidebarSyncStore(options: CreateSidebarSyncOptions): SidebarSyncStore {
@@ -169,7 +135,7 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
       const queued = eventBuffer
         .filter((entry) => entry.seq > cursor)
         .map((entry) => entry.event);
-      const replayed = replayQueuedEvents(result.conversations, queued);
+      const replayed = replaySidebarEventsWithMatch(result.conversations, queued);
       conversations = replayed.conversations;
       error = null;
       publish();

@@ -196,7 +196,7 @@ export class StackClient {
   ): Promise<any>;
   getThread(conversationId: string, rootMessageId: string): Promise<any>;
   sendDm(
-    recipientUserId: string,
+    participantUserId: string,
     input: {
       body: string;
       clientMessageId?: string;

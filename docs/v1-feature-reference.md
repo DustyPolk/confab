@@ -13,6 +13,15 @@ day-to-day commands, see the root [README.md](../README.md).
 > password-reset summaries, and allowlisted in-memory snapshot restore verification. See
 > [README.md](../README.md#security-hardening) and [docs/deployment.md](deployment.md).
 
+> **Note on Beta release readiness updates:** Beta readiness adds uploaded static raster User
+> Avatars (`PUT /api/auth/me/avatar`, `DELETE /api/auth/me/avatar`, `GET /api/avatars/:avatarId`),
+> schema migrations **13** (`user_avatars`) and **14** (`pending_avatars`), the email-free
+> `user.updated` realtime event with live client identity projection, per-Member Avatar upload rate
+> limiting and pending reservation TTL configuration (`AVATAR_UPLOAD_RATE_LIMIT_MAX`,
+> `AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS`, `AVATAR_PENDING_TTL_SECONDS`), the Slack-inspired UI
+> overhaul with tabbed profile modal and square Avatar cropper, and the idempotent `pnpm seed:dev`
+> local Workspace seeder built on `scripts/lib/stack-client.mjs`.
+
 ## Setup, session, and profile API
 
 The API is same-origin JSON under `/api`. Errors are structured as
@@ -65,7 +74,10 @@ are ever sent.
 | `POST /api/auth/login` | Public | Requires a same-origin `Origin`; is throttled; accepts `email` and `password`; verifies the password for an active Membership and starts a fresh session; returns the session state with `Set-Cookie`. Wrong password, unknown email, and deactivated Membership all return the same generic `401 invalid_credentials` with no cookie. |
 | `POST /api/auth/logout` | Active session | Requires a same-origin `Origin`; revokes the current session, clears the session cookie (`Max-Age=0`, keeping `HttpOnly`, `SameSite=Lax`, and `Secure` where applicable), and returns `{ "loggedOut": true }`. Other sessions for the same User stay valid. |
 | `GET /api/auth/me` | Active session | Returns the signed-in User, Membership (role/status), Workspace, joined `#general` Channel summary, and effective capabilities; refreshes the rolling session cookie. |
-| `PATCH /api/auth/me` | Active session | Requires a same-origin `Origin`; updates `displayName` (1–80 characters); rejects `email`, `handle`, and `password` attempts with per-field `422` errors; returns the refreshed session state and re-issues the rolling cookie. |
+| `PATCH /api/auth/me` | Active session | Requires a same-origin `Origin`; updates `displayName` (1–80 characters); rejects `email`, `handle`, and `password` attempts with per-field `422` errors; broadcasts `user.updated`; returns the refreshed session state and re-issues the rolling cookie. |
+| `PUT /api/auth/me/avatar` | Active session | Requires a same-origin `Origin`; accepts raw PNG, JPEG, or WebP bytes up to 5 MiB (`400 empty_avatar`, `413 avatar_too_large`, `422 invalid_avatar_image` based on magic bytes rather than `Content-Type`). Atomically checks per-Member upload throttling (`AVATAR_UPLOAD_RATE_LIMIT_MAX`, default `60`, and `AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS`, default `900`; `429 rate_limited` + `Retry-After`) and inserts a `pending_avatars` reservation (`AVATAR_PENDING_TTL_SECONDS`, default `900`) before writing to local R2 `FILES`. On commit, activates the new versioned Avatar, queues any superseded object key in `avatar_cleanup`, broadcasts `user.updated`, and returns `200` with the refreshed session state and rolling cookie. |
+| `DELETE /api/auth/me/avatar` | Active session | Requires a same-origin `Origin`; clears the signed-in User's uploaded Avatar back to the generated initials fallback, queues the removed R2 object key in `avatar_cleanup`, broadcasts `user.updated`, and returns `200` with the refreshed session state and rolling cookie. |
+| `GET /api/avatars/:avatarId` | Active session | Streams an uploaded User Avatar from local R2 `FILES` to any authenticated active Member (`401 unauthenticated` for anonymous or deactivated callers) with stored `Content-Type`, `Cache-Control: private, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, and `Content-Disposition: inline`. Deactivated Users' Avatars remain downloadable by active Members for historical attribution; unknown, pending, or removed Avatar IDs return `404 avatar_not_found`. |
 | `POST /api/auth/me/password` | Active session | Requires a same-origin `Origin`; is throttled per User; validates `currentPassword` and `newPassword` (12–256 characters), verifies the current password, installs a new salted hash, revokes the User's other sessions, retains and refreshes the current session, and returns `{ "passwordChanged": true }`. |
 | `POST /api/invites/inspect` | Public | Requires a same-origin `Origin` and is throttled; accepts `token` only in the JSON body; returns `{ "valid": true, "email", "workspaceName", "expiresAt" }` for a valid pending invite, and the generic `404 invite_unavailable` for every other token. |
 | `POST /api/invites/accept` | Public | Requires a same-origin `Origin` and is throttled; accepts `token`, `handle`, `displayName`, and `password` in the body (never an email); creates the User with the invite's bound email, an active Member Membership, `#general` membership, and a fresh session (rotating out and closing the WebSockets of any session cookie presented on the request); consumes the invite; returns `201` with the session state and `Set-Cookie`. |
@@ -116,7 +128,7 @@ non-participants, with both fields always `false`/`0` on Replies). Tombstoned ro
     "email": "ada@example.test",
     "handle": "ada-lovelace",
     "displayName": "Ada Lovelace",
-    "avatar": { "initials": "AL", "color": "#0f766e" },
+    "avatar": { "initials": "AL", "color": "#0f766e", "imageUrl": null },
     "createdAt": "2026-12-16T17:00:00.000Z"
   },
   "membership": { "role": "admin", "status": "active", "createdAt": "…" },
@@ -1519,7 +1531,8 @@ replay log and mutations remain HTTP-only.
   server sends no replay of past events on connect or reconnect.
 - **Event envelope:** every frame is JSON `{ "type": "<event type>", "payload": { … } }`. The
   envelope is extensible: known types are `message.created`, `message.updated`, `message.deleted`,
-  `reaction.updated`, `conversation.updated`, `read-state.updated`, and `session.revoked`; ticket 17
+  `reaction.updated`, `conversation.updated`, `read-state.updated`, `user.updated`, and
+  `session.revoked`; ticket 17
   fills the reserved Mention counts and adds targeted Mention/participation read-state updates
   (Mention data already rides the Message payloads below).
   Ticket 13 adds no new event type: every Message payload carries the canonical Message DTO
@@ -1539,6 +1552,12 @@ replay log and mutations remain HTTP-only.
   reserved Handles, duplicate references, and Tombstones carrying Mentions), and read-state
   ordering (participant states require an in-range `readSequence`; non-participants require
   `null`/`0`) and ignores malformed frames.
+- **`user.updated`:** broadcast to all active Workspace sockets after a Member updates their
+  Display name (`PATCH /api/auth/me`) or uploads/removes an Avatar (`PUT`/`DELETE
+  /api/auth/me/avatar`). Carries strictly the four public email-free directory fields
+  (`{ "type": "user.updated", "payload": { "user": { "id", "handle", "displayName", "avatar": { "initials", "color", "imageUrl" } } } }`)
+  so connected tabs project updated Display names and Avatars live onto Messages, Threads, sidebar
+  DMs, Mentions, Reactions, and Admin tables without exposing emails or Membership metadata.
 - **`message.created`:** emitted when a root Message or Reply is created in a Channel or DM through
   `POST /api/conversations/:conversationId/messages`, `POST /api/dm/:recipientUserId/messages`
   (including a DM's first Message), or `POST /api/conversations/:conversationId/threads/:rootMessageId/replies`.
@@ -1910,7 +1929,7 @@ email, SMTP, or self-service signup.
   screen generates and copies one-time reset links through the MemberPicker and displays each
   Member's latest link status (Pending/Used/Revoked/Expired with its timing).
 
-## Schema migrations (1–12)
+## Schema migrations (1–14)
 
 - **Migrations:** the Workspace DO creates `schema_migrations`, reads the highest applied version,
   and applies pending migrations from `MIGRATIONS` inside one `transactionSync` when it starts.
@@ -2047,17 +2066,37 @@ email, SMTP, or self-service signup.
     updates. Rows are inserted on send, replaced on edit (`reconcileMessageRelations`), and deleted
     on Tombstone (`removeMessageRelations`). No derived counters are stored.
 
-  Later tickets append migrations 13+ to `MIGRATIONS`; the `schema_migrations` runner, downgrade
-  refusal, and health storage-version check stay unchanged. Ticket 07 added no migration; ticket
-  08's migration is **5** and ticket 09's is **6**; ticket 10 adds realtime sockets and ticket 11
-  adds Threads/Replies over migration 5's `root_message_id` column, index, and triggers without new
-  persistence, so neither adds a migration; ticket 12 adds migration **7** for `thread_version`;
-  ticket 13 adds migration **8** for `attachments` and `attachment_cleanup`; ticket 14 adds
-  migration **9** for `reactions_version` and `message_reactions`; ticket 15 adds migration **10**
-  for `conversation_read_positions` and `thread_participants`; ticket 16 adds migration **11** for
-  `message_mentions`; ticket 17 adds migration **12** for the Mention ordering index and
-  mention-created Thread-participant backfill, so the next migration number is **13**. workerd never migrates stored state
-  itself.
+  Migration 12 adds `message_mentions_user_created_idx` and backfills mention-created Thread
+  participants.
+
+  Migration 13 (`user_avatars`) adds uploaded User Avatar metadata and async R2 cleanup:
+  - `users.avatar_id`, `avatar_object_key`, `avatar_content_type`, `avatar_byte_size`, and
+    `avatar_updated_at` — five nullable columns enforced by insert/update triggers to be either all
+    `NULL` or all valid (`image/png`, `image/jpeg`, or `image/webp`; `1..5242880` bytes), with
+    unique partial indexes on `avatar_id` and `avatar_object_key`.
+  - `avatar_cleanup` — `object_key` primary key, `avatar_id`, `reason`
+    (`replaced`/`removed`/`abandoned`), and `queued_at` for async R2 object deletion outside SQLite
+    transactions.
+
+  Migration 14 (`pending_avatars`) adds pre-write reservation tracking for in-flight Avatar uploads:
+  - `pending_avatars` — `avatar_id` primary key, `user_id`, unique `object_key`, `content_type`,
+    `byte_size`, `created_at`, and `expires_at` (configured by `AVATAR_PENDING_TTL_SECONDS`,
+    default `900`), indexed by `expires_at` and `user_id`. Every upload records its R2 key before
+    writing bytes so crashed or abandoned uploads are swept into `avatar_cleanup` by the Workspace
+    DO maintenance alarm.
+
+  **Avatar configuration & local dev seeding:**
+  - `AVATAR_UPLOAD_RATE_LIMIT_MAX` (default `60`) and `AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS`
+    (default `900`) control per-Member Avatar upload throttling; `AVATAR_PENDING_TTL_SECONDS`
+    (default `900`) controls when abandoned `pending_avatars` reservations expire into
+    `avatar_cleanup`.
+  - `pnpm seed:dev` (`scripts/seed-dev.mjs`, built on `scripts/lib/stack-client.mjs`) idempotently
+    seeds a local development Workspace with sample Members, uploaded PNG Avatars, Channels,
+    Messages, Threads, Reactions, Mentions, and DMs via the public HTTP API.
+
+  Later migrations append to `MIGRATIONS` starting at **15**; `LATEST_SCHEMA_VERSION` is **14**,
+  and the `schema_migrations` runner, downgrade refusal, and health storage-version check stay
+  unchanged. workerd never migrates stored state itself.
 
 ## Development status and V1 release
 

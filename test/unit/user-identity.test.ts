@@ -232,6 +232,57 @@ describe("createUserIdentityStore", () => {
     store.dispose();
   });
 
+  it("retains the signed-in User's updated Display name and Avatar across reconnect while clearing stale teammate entries", () => {
+    const realtime = createInMemoryRealtimePort();
+    const store = createUserIdentityStore({
+      realtime,
+      initialUser: ADA_INITIAL,
+    });
+
+    // Signed-in User edits Display name and uploads an Avatar.
+    const adaUpdated: PublicUser = {
+      ...ADA_INITIAL,
+      displayName: "Ada Updated",
+      avatar: { initials: "AU", color: "#0369a1", imageUrl: "/api/avatars/avt_ada_new" },
+    };
+    store.syncSession(adaUpdated);
+
+    // Teammate also had a pre-disconnect overlay entry.
+    realtime.emit(
+      buildUserUpdatedEvent({
+        ...BOB_INITIAL,
+        displayName: "Bob Stale Pre-Disconnect",
+        avatar: { initials: "BS", color: "#0f766e", imageUrl: "/api/avatars/avt_bob_stale" },
+      }),
+    );
+
+    // WebSocket disconnects and reconnects; session re-sync receives the identical session object.
+    realtime.emitReconnect();
+    store.syncSession({ ...adaUpdated, avatar: { ...adaUpdated.avatar } });
+
+    // An older un-refreshed Message authored by Ada still resolves to her updated Display name & Avatar.
+    const olderAdaAuthor: MemberDirectoryEntry = {
+      id: ADA_INITIAL.id,
+      handle: ADA_INITIAL.handle,
+      displayName: ADA_INITIAL.displayName,
+      avatar: ADA_INITIAL.avatar,
+    };
+    const resolvedSelf = store.getSnapshot().resolveUser(olderAdaAuthor);
+    expect(resolvedSelf.displayName).toBe("Ada Updated");
+    expect(resolvedSelf.avatar).toEqual(adaUpdated.avatar);
+
+    // Stale teammate overlay entry WAS cleared so refreshed authoritative teammate data wins.
+    const bobAuthoritative: MemberDirectoryEntry = {
+      id: "usr_bob",
+      handle: "bob",
+      displayName: "Bob Refreshed",
+      avatar: { initials: "BR", color: "#0f766e", imageUrl: null },
+    };
+    expect(store.getSnapshot().resolveUser(bobAuthoritative)).toBe(bobAuthoritative);
+
+    store.dispose();
+  });
+
   it("detaches all realtime subscriptions cleanly on dispose", () => {
     const realtime = createInMemoryRealtimePort();
     const store = createUserIdentityStore({ realtime });

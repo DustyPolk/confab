@@ -694,17 +694,17 @@ export class StackClient {
   }
 
   async sendDm(
-    recipientUserId,
+    participantUserId,
     { body, clientMessageId = crypto.randomUUID(), attachmentIds, expectedStatus = [200, 201] },
   ) {
     const payload = { body, clientMessageId };
     if (attachmentIds !== undefined) {
       payload.attachmentIds = attachmentIds;
     }
-    const response = await this.post(`/api/dm/${encodeURIComponent(recipientUserId)}/messages`, {
+    const response = await this.post(`/api/dm/${encodeURIComponent(participantUserId)}/messages`, {
       json: payload,
     });
-    response.assertStatus(expectedStatus, `send DM to ${recipientUserId}`);
+    response.assertStatus(expectedStatus, `send DM to ${participantUserId}`);
     return response.json();
   }
 

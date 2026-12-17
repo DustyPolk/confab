@@ -16,7 +16,7 @@ import type {
   ThreadReadState,
   ThreadSummary,
 } from "./api";
-import { isAvatar } from "./avatar";
+import { hasExactKeys, isAvatar } from "./avatar";
 import { isReservedMentionHandle } from "./mentions";
 import { isReactionSummaryList } from "./reactions";
 import { isThreadSummary } from "./threads";
@@ -490,11 +490,6 @@ function isAttachmentSummary(value: unknown): boolean {
 const MENTION_REFERENCE_KEYS = ["avatar", "displayName", "handle", "id"] as const;
 const USER_UPDATED_PAYLOAD_KEYS = ["user"] as const;
 
-function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
-  const ownKeys = Object.keys(value);
-  return ownKeys.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
-}
-
 /**
  * Strict email-free User directory identity check for `user.updated` events:
  * exactly the four public fields (`id`, `handle`, `displayName`, `avatar`) and
@@ -517,30 +512,12 @@ function isUserDirectoryIdentity(value: unknown): value is MemberDirectoryEntry 
 }
 
 /**
- * Strict email-free Mention reference check: exactly the four author display
- * fields (ID, lowercase Handle, display name, derived Avatar) and nothing else,
- * so an email or any unexpected field in a realtime Mention is rejected rather
- * than displayed. Reserved channel-wide words are never valid Mentions.
+ * Strict email-free Mention reference check: reuses `isUserDirectoryIdentity`
+ * (exact four public fields and no emails) and additionally rejects reserved
+ * channel-wide words that are never valid Mentions.
  */
 function isMentionReference(value: unknown): value is MessageMention {
-  if (!isRecord(value) || !hasExactKeys(value, MENTION_REFERENCE_KEYS)) {
-    return false;
-  }
-  const handle = value.handle;
-  if (
-    typeof handle !== "string" ||
-    !/^[a-z0-9_-]{2,32}$/.test(handle) ||
-    isReservedMentionHandle(handle)
-  ) {
-    return false;
-  }
-  if (typeof value.id !== "string" || value.id.length === 0) {
-    return false;
-  }
-  if (typeof value.displayName !== "string" || value.displayName.length === 0) {
-    return false;
-  }
-  return isAvatar(value.avatar);
+  return isUserDirectoryIdentity(value) && !isReservedMentionHandle(value.handle);
 }
 
 /**

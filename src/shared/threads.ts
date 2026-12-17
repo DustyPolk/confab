@@ -15,7 +15,7 @@
  * than by reply count.
  */
 import type { MessageAuthor, ThreadSummary } from "./api";
-import { isAvatar } from "./avatar";
+import { hasExactKeys, isAvatar } from "./avatar";
 
 /** The Thread summary of a root Message that has no Replies yet. */
 export function emptyThreadSummary(): ThreadSummary {
@@ -28,11 +28,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 const MESSAGE_AUTHOR_KEYS = ["avatar", "displayName", "handle", "id"] as const;
 const THREAD_SUMMARY_KEYS = ["lastReplyAt", "lastReplyAuthor", "replyCount", "version"] as const;
-
-function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
-  const ownKeys = Object.keys(value);
-  return ownKeys.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
-}
 
 /** Narrows an unknown value to a MessageAuthor reference (exact keys, never email-bearing). */
 export function isMessageAuthorReference(value: unknown): value is MessageAuthor {

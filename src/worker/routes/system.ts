@@ -2,7 +2,12 @@
  * Deployment liveness (`/api/health`) and realtime WebSocket (`/ws`) routes.
  */
 import type { Env } from "../env";
-import { getWorkspace, jsonResponse, withAuth, type ApiPublicContext } from "../http";
+import {
+  authenticateMemberContext,
+  getWorkspace,
+  jsonResponse,
+  type ApiPublicContext,
+} from "../http";
 import { logHealthCheckFailure } from "../logging";
 import { validateRealtimeUpgradeRequest } from "../realtime/upgrade";
 
@@ -69,5 +74,9 @@ export async function handleRealtime(
     return rejection;
   }
 
-  return withAuth(request, ctx, ({ workspace }) => workspace.fetch(request));
+  const authResult = await authenticateMemberContext(request, env, ctx);
+  if (!authResult.ok) {
+    return authResult.response;
+  }
+  return authResult.context.workspace.fetch(request);
 }

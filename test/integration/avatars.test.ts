@@ -1,7 +1,8 @@
 import http from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 
 import type {
@@ -74,6 +75,29 @@ function pngWithCanary(canary: string): Uint8Array {
   combined.set(base, 0);
   combined.set(suffix, base.byteLength);
   return combined;
+}
+
+async function findWorkspaceSqlitePath(dataDir: string): Promise<string> {
+  const doDir = path.join(dataDir, "team-chat-Workspace");
+  const entries = await readdir(doDir);
+  for (const entry of entries) {
+    if (!entry.endsWith(".sqlite")) {
+      continue;
+    }
+    const candidate = path.join(doDir, entry);
+    const db = new DatabaseSync(candidate, { readOnly: true });
+    try {
+      const table = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'pending_avatars'")
+        .get() as { name?: string } | undefined;
+      if (table?.name === "pending_avatars") {
+        return candidate;
+      }
+    } finally {
+      db.close();
+    }
+  }
+  throw new Error(`Could not locate Workspace SQLite database under ${doDir}.`);
 }
 
 /**
@@ -549,4 +573,135 @@ describe("User Avatars API", () => {
       await rm(dataDir, { recursive: true, force: true });
     }
   });
+
+  it("tracks pending_avatars reservations, sweeps expired orphans via the workerd DO alarm, and preserves active Avatars", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-avatar-pending-"));
+    const env = {
+      AVATAR_PENDING_TTL_SECONDS: "1",
+      ATTACHMENT_CLEANUP_SWEEP_SECONDS: "1",
+      AVATAR_UPLOAD_RATE_LIMIT_MAX: "5",
+      AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS: "60",
+    };
+    const orphanCanary = "AVATAR_PENDING_ORPHAN_CANARY_MUST_BE_SWEPT_01";
+    const activeCanary = "AVATAR_ACTIVE_SURVIVES_PENDING_SWEEP_02";
+    const activePng = pngWithCanary(activeCanary);
+
+    try {
+      let sessionToken = "";
+      let userId = "";
+
+      const first = await startApp({ dataDir, env });
+      try {
+        const setup = await completeFirstRunSetup(first, setupInput());
+        expect(setup.response.status).toBe(201);
+        sessionToken = setup.client.jar.get("team_chat_session") ?? "";
+        userId = setup.response.json<AuthSessionResponse>().user.id;
+
+        // Upload an Avatar through the real Worker so genuine local R2 bytes exist on disk.
+        await uploadAvatar(setup.client, {
+          bytes: pngWithCanary(orphanCanary),
+          contentType: "image/png",
+        });
+      } finally {
+        await first.stop();
+      }
+
+      expect(findDataDirBytes(dataDir, orphanCanary)).toBe(true);
+
+      // Verify clean post-commit state, then stage that real R2 object as an interrupted
+      // in-flight `pending_avatars` reservation (as if the Worker crashed after FILES.put
+      // before calling setUserAvatar).
+      const sqlitePath = await findWorkspaceSqlitePath(dataDir);
+      let orphanAvatarId = "";
+      {
+        const db = new DatabaseSync(sqlitePath);
+        try {
+          expect(db.prepare("SELECT avatar_id FROM pending_avatars").all()).toEqual([]);
+          expect(db.prepare("SELECT object_key FROM avatar_cleanup").all()).toEqual([]);
+
+          const userRow = db
+            .prepare(
+              `SELECT avatar_id, avatar_object_key, avatar_content_type, avatar_byte_size
+                 FROM users
+                WHERE id = ?`,
+            )
+            .get(userId) as {
+            avatar_id: string;
+            avatar_object_key: string;
+            avatar_content_type: string;
+            avatar_byte_size: number;
+          };
+          expect(userRow.avatar_id).toMatch(/^avt_/);
+          orphanAvatarId = userRow.avatar_id;
+
+          const nowIso = new Date().toISOString();
+          const expiresSoonIso = new Date(Date.now() + 250).toISOString();
+          db.prepare(
+            `UPDATE users
+                SET avatar_id = NULL,
+                    avatar_object_key = NULL,
+                    avatar_content_type = NULL,
+                    avatar_byte_size = NULL,
+                    avatar_updated_at = NULL
+              WHERE id = ?`,
+          ).run(userId);
+          db.prepare(
+            `INSERT INTO pending_avatars (
+               avatar_id, user_id, object_key, content_type, byte_size, created_at, expires_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          ).run(
+            userRow.avatar_id,
+            userId,
+            userRow.avatar_object_key,
+            userRow.avatar_content_type,
+            userRow.avatar_byte_size,
+            nowIso,
+            expiresSoonIso,
+          );
+        } finally {
+          db.close();
+        }
+      }
+
+      // Restart workerd with short TTL + sweep cadence: pending Avatar is not downloadable,
+      // a fresh Avatar upload schedules maintenance and commits cleanly, and the DO alarm
+      // sweeps the expired pending reservation and deletes its R2 bytes.
+      const second = await startApp({ dataDir, env });
+      try {
+        const client = second.client({
+          defaultHeaders: { cookie: `team_chat_session=${sessionToken}` },
+        });
+        expect((await downloadAvatar(client, `/api/avatars/${orphanAvatarId}`)).status).toBe(404);
+
+        const activeUpload = await uploadAvatar(client, {
+          bytes: activePng,
+          contentType: "image/png",
+        });
+
+        await new Promise((resolve) => setTimeout(resolve, 2_500));
+
+        expect((await downloadAvatar(client, `/api/avatars/${orphanAvatarId}`)).status).toBe(404);
+        const downloadedActive = await downloadAvatar(client, activeUpload.imageUrl);
+        expect(downloadedActive.status).toBe(200);
+        expect(downloadedActive.body).toEqual(activePng);
+      } finally {
+        await second.stop();
+      }
+
+      {
+        const db = new DatabaseSync(sqlitePath, { readOnly: true });
+        try {
+          expect(db.prepare("SELECT avatar_id FROM pending_avatars").all()).toEqual([]);
+          expect(db.prepare("SELECT object_key FROM avatar_cleanup").all()).toEqual([]);
+        } finally {
+          db.close();
+        }
+      }
+
+      expect(findDataDirBytes(dataDir, orphanCanary)).toBe(false);
+      expect(findDataDirBytes(dataDir, activeCanary)).toBe(true);
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

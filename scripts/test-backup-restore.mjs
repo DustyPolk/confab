@@ -361,7 +361,7 @@ async function seedState() {
     ),
     avatarImageUrl: null,
     bob: null,
-    room: null,
+    channel: null,
     roomRoot1: null,
     roomRoot2: null,
     roomReply: null,
@@ -479,17 +479,17 @@ async function seedState() {
   // Second Channel: two roots, a Reaction, a partial read position (root 1 read,
   // root 2 unread), and a Reply Mention on root 1 that also creates mention-based
   // Thread participation for Bob with one unread Reply.
-  state.room = await client.createChannel({
+  state.channel = await client.createChannel({
     slug: `backup-room-${suffix}`,
     visibility: "public",
   });
-  assert(state.room?.id && state.room.slug, `unexpected Room creation response: ${JSON.stringify(state.room)}`);
-  await bobClient.joinChannel(state.room.id);
-  state.roomRoot1 = await client.sendMessage(state.room.id, {
+  assert(state.channel?.id && state.channel.slug, `unexpected Channel creation response: ${JSON.stringify(state.channel)}`);
+  await bobClient.joinChannel(state.channel.id);
+  state.roomRoot1 = await client.sendMessage(state.channel.id, {
     body: state.roomRoot1Text,
     expectedStatus: 201,
   });
-  state.roomRoot2 = await client.sendMessage(state.room.id, {
+  state.roomRoot2 = await client.sendMessage(state.channel.id, {
     body: state.roomRoot2Text,
     expectedStatus: 201,
   });
@@ -502,14 +502,14 @@ async function seedState() {
     ),
     `unexpected Reaction response: ${JSON.stringify(reactionBody)}`,
   );
-  const partialRead = await bobClient.markConversationRead(state.room.id, {
+  const partialRead = await bobClient.markConversationRead(state.channel.id, {
     sequence: state.roomRoot1.sequence,
   });
   assert(
     partialRead.readState?.unreadCount === 1,
     `unexpected partial read state: ${JSON.stringify(partialRead)}`,
   );
-  state.roomReply = await client.sendReply(state.room.id, state.roomRoot1.id, {
+  state.roomReply = await client.sendReply(state.channel.id, state.roomRoot1.id, {
     body: state.roomReplyText,
     expectedStatus: 201,
   });
@@ -522,7 +522,7 @@ async function seedState() {
     `Room Reply Mention did not resolve to Bob: ${JSON.stringify(state.roomReply.mentions)}`,
   );
   const seedConversations = await bobClient.listConversations();
-  const seedRoom = seedConversations.find((conversation) => conversation.id === state.room.id);
+  const seedRoom = seedConversations.find((conversation) => conversation.id === state.channel.id);
   assert(seedRoom?.unreadCount === 1, `seeded Room unreadCount was ${seedRoom?.unreadCount}`);
   assert(seedRoom?.unreadMentionCount === 1, `seeded Room unreadMentionCount was ${seedRoom?.unreadMentionCount}`);
   const seedMentions = await bobClient.listMentions();
@@ -665,7 +665,7 @@ async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodie
   );
 
   const bobConversations = await bobClient.listConversations();
-  const bobRoom = bobConversations.find((conversation) => conversation.id === seeded.room.id);
+  const bobRoom = bobConversations.find((conversation) => conversation.id === seeded.channel.id);
   assert(bobRoom !== undefined, `${label}: Bob's Room is missing from the restored sidebar`);
   assert(
     bobRoom.unreadCount === 1,
@@ -675,7 +675,7 @@ async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodie
     bobRoom.unreadMentionCount === 1,
     `${label}: Bob's restored Room unreadMentionCount was ${bobRoom.unreadMentionCount}`,
   );
-  const bobTimeline = await bobClient.listMessages(seeded.room.id, { limit: 50 });
+  const bobTimeline = await bobClient.listMessages(seeded.channel.id, { limit: 50 });
   const roomRoot1 = bobTimeline.messages?.find((message) => message.id === seeded.roomRoot1.id);
   const roomRoot2 = bobTimeline.messages?.find((message) => message.id === seeded.roomRoot2.id);
   assert(
@@ -705,7 +705,7 @@ async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodie
     roomRoot1.threadParticipant === true && roomRoot1.unreadReplyCount === 1,
     `${label}: restored mention-based Thread participation was lost (participant=${String(roomRoot1.threadParticipant)}, unreadReplies=${String(roomRoot1.unreadReplyCount)})`,
   );
-  const bobThread = await bobClient.getThread(seeded.room.id, seeded.roomRoot1.id);
+  const bobThread = await bobClient.getThread(seeded.channel.id, seeded.roomRoot1.id);
   const roomReply = bobThread.replies?.find((reply) => reply.id === seeded.roomReply.id);
   assert(
     roomReply !== undefined && roomReply.body === seeded.roomReplyText,
@@ -732,7 +732,7 @@ async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodie
       bobMentions.mentions[0].messageId === seeded.roomReply.id &&
       bobMentions.mentions[0].unread === true &&
       bobMentions.mentions[0].thread?.rootMessageId === seeded.roomRoot1.id &&
-      bobMentions.mentions[0].conversation.id === seeded.room.id &&
+      bobMentions.mentions[0].conversation.id === seeded.channel.id &&
       bobMentions.mentions[0].message?.author?.avatar?.imageUrl === seeded.avatarImageUrl,
     `${label}: restored Mentions view mismatch: ${JSON.stringify(bobMentions.mentions)}`,
   );

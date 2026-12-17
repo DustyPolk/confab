@@ -485,6 +485,37 @@ export function createConversationSyncEngine(
     publish();
   }
 
+  async function handleStreamRequestError(
+    caught: unknown,
+    errorOptions: {
+      fallbackMessage: string;
+      onError?: (message: string) => void;
+      publishOnUnauthorized?: boolean;
+    },
+  ): Promise<void> {
+    if (caught instanceof ApiRequestError) {
+      if (caught.status === 401) {
+        if (errorOptions.publishOnUnauthorized === true) {
+          publish();
+        }
+        callbacks.onSignedOut?.();
+        return;
+      }
+      if (errorOptions.onError !== undefined) {
+        errorOptions.onError(caught.message);
+        publish();
+      }
+      if (caught.status === 403 || caught.status === 404) {
+        await callbacks.onAccessLost?.();
+      }
+      return;
+    }
+    if (errorOptions.onError !== undefined) {
+      errorOptions.onError(errorOptions.fallbackMessage);
+      publish();
+    }
+  }
+
   async function handleMutationError(caught: unknown): Promise<never> {
     if (caught instanceof ApiRequestError) {
       if (caught.status === 401) {
@@ -552,27 +583,15 @@ export function createConversationSyncEngine(
       if (surfaceError) {
         timelineLoading = false;
       }
-      if (caught instanceof ApiRequestError) {
-        if (caught.status === 401) {
-          if (surfaceError) {
-            publish();
-          }
-          callbacks.onSignedOut?.();
-          return;
-        }
-        if (surfaceError) {
-          timelineLoadError = caught.message;
-          publish();
-        }
-        if (caught.status === 403 || caught.status === 404) {
-          await callbacks.onAccessLost?.();
-        }
-        return;
-      }
-      if (surfaceError) {
-        timelineLoadError = TIMELINE_LOAD_ERROR;
-        publish();
-      }
+      await handleStreamRequestError(caught, {
+        fallbackMessage: TIMELINE_LOAD_ERROR,
+        publishOnUnauthorized: surfaceError,
+        onError: surfaceError
+          ? (message) => {
+              timelineLoadError = message;
+            }
+          : undefined,
+      });
     }
   }
 
@@ -605,21 +624,13 @@ export function createConversationSyncEngine(
         return;
       }
       timelineLoadingOlder = false;
-      if (caught instanceof ApiRequestError) {
-        if (caught.status === 401) {
-          publish();
-          callbacks.onSignedOut?.();
-          return;
-        }
-        timelineOlderError = caught.message;
-        publish();
-        if (caught.status === 403 || caught.status === 404) {
-          await callbacks.onAccessLost?.();
-        }
-        return;
-      }
-      timelineOlderError = TIMELINE_OLDER_ERROR;
-      publish();
+      await handleStreamRequestError(caught, {
+        fallbackMessage: TIMELINE_OLDER_ERROR,
+        publishOnUnauthorized: true,
+        onError: (message) => {
+          timelineOlderError = message;
+        },
+      });
     }
   }
 
@@ -681,27 +692,15 @@ export function createConversationSyncEngine(
       if (surfaceError) {
         threadState.loading = false;
       }
-      if (caught instanceof ApiRequestError) {
-        if (caught.status === 401) {
-          if (surfaceError) {
-            publish();
-          }
-          callbacks.onSignedOut?.();
-          return;
-        }
-        if (surfaceError) {
-          threadState.loadError = caught.message;
-          publish();
-        }
-        if (caught.status === 403 || caught.status === 404) {
-          await callbacks.onAccessLost?.();
-        }
-        return;
-      }
-      if (surfaceError) {
-        threadState.loadError = THREAD_LOAD_ERROR;
-        publish();
-      }
+      await handleStreamRequestError(caught, {
+        fallbackMessage: THREAD_LOAD_ERROR,
+        publishOnUnauthorized: surfaceError,
+        onError: surfaceError
+          ? (message) => {
+              threadState.loadError = message;
+            }
+          : undefined,
+      });
     }
   }
 
@@ -743,21 +742,13 @@ export function createConversationSyncEngine(
         return;
       }
       threadState.loadingOlder = false;
-      if (caught instanceof ApiRequestError) {
-        if (caught.status === 401) {
-          publish();
-          callbacks.onSignedOut?.();
-          return;
-        }
-        threadState.olderError = caught.message;
-        publish();
-        if (caught.status === 403 || caught.status === 404) {
-          await callbacks.onAccessLost?.();
-        }
-        return;
-      }
-      threadState.olderError = THREAD_OLDER_ERROR;
-      publish();
+      await handleStreamRequestError(caught, {
+        fallbackMessage: THREAD_OLDER_ERROR,
+        publishOnUnauthorized: true,
+        onError: (message) => {
+          threadState.olderError = message;
+        },
+      });
     }
   }
 
@@ -804,26 +795,15 @@ export function createConversationSyncEngine(
       if (generation !== timelineGeneration) {
         return;
       }
-      if (caught instanceof ApiRequestError) {
-        if (caught.status === 401) {
-          callbacks.onSignedOut?.();
-          return;
-        }
-        timelineRawEntries = patchLocal(timelineRawEntries, entry.clientMessageId, {
-          state: "failed",
-          error: caught.message,
-        });
-        publish();
-        if (caught.status === 403 || caught.status === 404) {
-          await callbacks.onAccessLost?.();
-        }
-        return;
-      }
-      timelineRawEntries = patchLocal(timelineRawEntries, entry.clientMessageId, {
-        state: "failed",
-        error: TIMELINE_SEND_ERROR,
+      await handleStreamRequestError(caught, {
+        fallbackMessage: TIMELINE_SEND_ERROR,
+        onError: (message) => {
+          timelineRawEntries = patchLocal(timelineRawEntries, entry.clientMessageId, {
+            state: "failed",
+            error: message,
+          });
+        },
       });
-      publish();
     } finally {
       if (generation === timelineGeneration) {
         timelineSending = false;
@@ -904,26 +884,15 @@ export function createConversationSyncEngine(
       if (generation !== threadGeneration || activeThread !== threadState) {
         return;
       }
-      if (caught instanceof ApiRequestError) {
-        if (caught.status === 401) {
-          callbacks.onSignedOut?.();
-          return;
-        }
-        threadState.entries = patchLocal(threadState.entries, entry.clientMessageId, {
-          state: "failed",
-          error: caught.message,
-        });
-        publish();
-        if (caught.status === 403 || caught.status === 404) {
-          await callbacks.onAccessLost?.();
-        }
-        return;
-      }
-      threadState.entries = patchLocal(threadState.entries, entry.clientMessageId, {
-        state: "failed",
-        error: THREAD_SEND_ERROR,
+      await handleStreamRequestError(caught, {
+        fallbackMessage: THREAD_SEND_ERROR,
+        onError: (message) => {
+          threadState.entries = patchLocal(threadState.entries, entry.clientMessageId, {
+            state: "failed",
+            error: message,
+          });
+        },
       });
-      publish();
     } finally {
       if (generation === threadGeneration && activeThread === threadState) {
         threadState.sending = false;
@@ -993,13 +962,7 @@ export function createConversationSyncEngine(
       callbacks.onConversationReadState?.(result.readState);
       return result.readState.readSequence;
     } catch (caught) {
-      if (caught instanceof ApiRequestError) {
-        if (caught.status === 401) {
-          callbacks.onSignedOut?.();
-        } else if (caught.status === 403 || caught.status === 404) {
-          void callbacks.onAccessLost?.();
-        }
-      }
+      void handleStreamRequestError(caught, { fallbackMessage: "" });
       return null;
     }
   }
@@ -1025,13 +988,7 @@ export function createConversationSyncEngine(
         ? (result.threadState.readSequence ?? sequence)
         : sequence;
     } catch (caught) {
-      if (caught instanceof ApiRequestError) {
-        if (caught.status === 401) {
-          callbacks.onSignedOut?.();
-        } else if (caught.status === 403 || caught.status === 404) {
-          void callbacks.onAccessLost?.();
-        }
-      }
+      void handleStreamRequestError(caught, { fallbackMessage: "" });
       return null;
     }
   }

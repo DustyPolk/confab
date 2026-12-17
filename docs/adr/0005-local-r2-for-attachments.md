@@ -50,4 +50,4 @@ V1 originally reached the `FILES` R2 binding from two separate transport seams (
   uploads/downloads without buffering whole files; and a non-mutating health probe. The `FILES`
   binding name and backup/restore assumptions remain operational contracts (README/deployment)
   independent of the concrete storage service.
-- **User Avatars:** uploaded static raster User Avatar images (`PUT /api/auth/me/avatar`, `DELETE /api/auth/me/avatar`, `GET /api/avatars/:avatarId`) reuse the same `FILES` R2 binding, `src/worker/storage/attachments.ts` containment module, authenticated-only Worker delivery, and async `avatar_cleanup` maintenance queue (migration 13).
+- **User Avatars:** uploaded static raster User Avatar images (`PUT /api/auth/me/avatar`, `DELETE /api/auth/me/avatar`, `GET /api/avatars/:avatarId`) reuse the same `FILES` R2 binding, `src/worker/storage/attachments.ts` containment module, authenticated-only Worker delivery, and async `avatar_cleanup` maintenance queue (migrations 13–14, including `pending_avatars` pre-write tracking).

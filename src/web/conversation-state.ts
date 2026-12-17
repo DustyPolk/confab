@@ -169,25 +169,62 @@ export type SidebarRealtimeEvent =
   | MessageCreatedEvent
   | ReadStateUpdatedEvent;
 
+export interface SidebarEventReplayResult {
+  conversations: ConversationSummary[];
+  /** True when at least one queued event targeted a Conversation absent from the sidebar. */
+  hasUnmatched: boolean;
+}
+
+function applySidebarEventWithMatch(
+  conversations: readonly ConversationSummary[],
+  event: SidebarRealtimeEvent,
+): { conversations: ConversationSummary[]; matched: boolean } {
+  if (event.type === "conversation.updated") {
+    return {
+      conversations: applyConversationUpdated(conversations, event.payload),
+      matched: true,
+    };
+  }
+  if (event.type === "read-state.updated") {
+    const readState = event.payload.conversationReadState;
+    if (readState === null) {
+      return { conversations: [...conversations], matched: true };
+    }
+    return applyConversationReadStateToSummaries(conversations, readState);
+  }
+  if (event.payload.rootMessageId !== null) {
+    return { conversations: [...conversations], matched: true };
+  }
+  return applyMessageActivity(conversations, event.payload);
+}
+
 /** Applies one sidebar-affecting realtime event to the current summaries. */
 export function applySidebarEvent(
   conversations: readonly ConversationSummary[],
   event: SidebarRealtimeEvent,
 ): ConversationSummary[] {
-  if (event.type === "conversation.updated") {
-    return applyConversationUpdated(conversations, event.payload);
-  }
-  if (event.type === "read-state.updated") {
-    if (event.payload.conversationReadState === null) {
-      return [...conversations];
+  return applySidebarEventWithMatch(conversations, event).conversations;
+}
+
+/**
+ * Replays events that arrived while a `GET /api/conversations` fetch was in
+ * flight on top of the fetched list and reports whether any queued event
+ * targeted a Conversation absent from the fetched summaries.
+ */
+export function replaySidebarEventsWithMatch(
+  conversations: readonly ConversationSummary[],
+  events: readonly SidebarRealtimeEvent[],
+): SidebarEventReplayResult {
+  let current = [...conversations];
+  let hasUnmatched = false;
+  for (const event of events) {
+    const update = applySidebarEventWithMatch(current, event);
+    current = update.conversations;
+    if (!update.matched) {
+      hasUnmatched = true;
     }
-    return applyConversationReadStateToSummaries(conversations, event.payload.conversationReadState)
-      .conversations;
   }
-  if (event.payload.rootMessageId !== null) {
-    return [...conversations];
-  }
-  return applyMessageActivity(conversations, event.payload).conversations;
+  return { conversations: current, hasUnmatched };
 }
 
 /**
@@ -201,9 +238,5 @@ export function replaySidebarEvents(
   conversations: readonly ConversationSummary[],
   events: readonly SidebarRealtimeEvent[],
 ): ConversationSummary[] {
-  let current = [...conversations];
-  for (const event of events) {
-    current = applySidebarEvent(current, event);
-  }
-  return current;
+  return replaySidebarEventsWithMatch(conversations, events).conversations;
 }

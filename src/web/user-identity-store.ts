@@ -3,8 +3,10 @@
  *
  * Maintains a live overlay of `{ displayName, avatar }` keyed by User ID,
  * updated from `user.updated` realtime events and local `session.user` changes.
- * Clears stale pre-disconnect entries on WebSocket reconnect so refreshed
- * authoritative HTTP responses are never overwritten by outdated local state.
+ * Clears stale pre-disconnect teammate entries on WebSocket reconnect while
+ * preserving the signed-in User's identity so refreshed authoritative HTTP
+ * responses are never overwritten by outdated local teammate state and older
+ * un-refreshed Messages authored by self retain the current profile.
  */
 import type { Avatar, MemberDirectoryEntry } from "../shared/api";
 import type { RealtimeEvent } from "../shared/realtime";
@@ -183,7 +185,28 @@ export function createUserIdentityStore(
   }
 
   function handleReconnect(): void {
-    clearOverlay();
+    if (currentSessionUser === null) {
+      clearOverlay();
+      return;
+    }
+    const existingSelf = overlay.get(currentSessionUser.id);
+    if (
+      overlay.size === 1 &&
+      existingSelf !== undefined &&
+      sameIdentity(existingSelf, currentSessionUser)
+    ) {
+      return;
+    }
+    overlay = new Map([
+      [
+        currentSessionUser.id,
+        {
+          displayName: currentSessionUser.displayName,
+          avatar: copyAvatar(currentSessionUser.avatar),
+        },
+      ],
+    ]);
+    publishSnapshot();
   }
 
   function syncSession(user: UserIdentityRef | null): void {
@@ -206,7 +229,13 @@ export function createUserIdentityStore(
       publishSnapshot();
       return;
     }
-    if (currentSessionUser === null || !sameIdentity(currentSessionUser, user)) {
+    const existingInOverlay = overlay.get(user.id);
+    if (
+      currentSessionUser === null ||
+      !sameIdentity(currentSessionUser, user) ||
+      existingInOverlay === undefined ||
+      !sameIdentity(existingInOverlay, user)
+    ) {
       currentSessionUser = {
         id: user.id,
         displayName: user.displayName,

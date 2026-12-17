@@ -269,19 +269,6 @@ export async function authenticateAdminContext(
   };
 }
 
-/** Runs an authenticated route handler with the verified session and Workspace DO stub. */
-export async function withAuth(
-  request: Request,
-  ctx: ExecutionContext,
-  handler: (context: AuthContext) => Promise<Response> | Response,
-): Promise<Response> {
-  const authentication = await authenticateRequest(request, ctx);
-  if (!authentication.ok) {
-    return authentication.response;
-  }
-  return handler({ auth: authentication.auth, workspace: getWorkspace(ctx) });
-}
-
 export type JsonObjectResult =
   | { ok: true; value: Record<string, unknown> }
   | { ok: false; response: Response };
