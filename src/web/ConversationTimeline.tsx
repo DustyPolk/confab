@@ -106,6 +106,12 @@ export interface ConversationTimelineProps {
    */
   onConversationReadState?: (state: ConversationReadState) => void;
   /**
+   * Root Message ID from a `?thread=` deep link (for example a Reply Mention
+   * link): mounts with that Thread panel open. Changes to this prop open the
+   * requested Thread (and a cleared query closes it).
+   */
+  initialThreadRootId?: string | null;
+  /**
    * Called after a new-DM first Message created or resolved its Conversation,
    * once the sidebar refresh has run. The parent navigates to the DM view.
    */
@@ -188,6 +194,7 @@ export function ConversationTimeline({
   onRefreshConversations,
   onAccessLost,
   onConversationReadState,
+  initialThreadRootId = null,
   onDirectMessageSent,
   mentionScope,
 }: ConversationTimelineProps): React.JSX.Element {
@@ -219,7 +226,9 @@ export function ConversationTimeline({
   const [draft, setDraft] = useState("");
   const [bodyError, setBodyError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const [selectedRootId, setSelectedRootId] = useState<string | null>(null);
+  const [selectedRootId, setSelectedRootId] = useState<string | null>(
+    initialThreadRootId ?? null,
+  );
   /**
    * Authoritative Thread metadata learned from live Reply events or the Thread
    * panel before/while its root is loaded. Applying it after every page merge
@@ -659,11 +668,16 @@ export function ConversationTimeline({
     commitViewerThreadStates,
   ]);
 
-  // Opening a different Conversation closes any open Thread panel.
+  // Opening a different Conversation closes any open Thread panel and clears
+  // cached root Thread metadata; a `?thread=` deep link for the target route
+  // opens the requested Thread again.
   useEffect(() => {
-    setSelectedRootId(null);
     pendingRootThreadsRef.current = new Map();
   }, [conversationId]);
+
+  useEffect(() => {
+    setSelectedRootId(initialThreadRootId ?? null);
+  }, [conversationId, initialThreadRootId]);
 
   // Live server-push updates for the active Conversation. Root events reconcile
   // into the main timeline; Reply events update the matching root's Thread

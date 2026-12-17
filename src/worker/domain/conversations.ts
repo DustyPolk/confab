@@ -9,7 +9,9 @@
  * display data (`dm.counterpart`). `unreadCount` is derived from the acting
  * Member's Conversation read position, Message authorship, and Tombstone state
  * (recomputed on every read, never stored as a counter); `unreadMentionCount`
- * stays 0 until structured Mentions arrive in ticket 17.
+ * derives the Member's unread direct Mentions from the same Conversation read
+ * position for root Mentions and from Thread participant read positions for
+ * Reply Mentions (Tombstones excluded; Replies never inflate `unreadCount`).
  */
 import { deriveAvatar } from "../../shared/avatar";
 import type {

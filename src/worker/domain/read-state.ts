@@ -25,13 +25,14 @@
  *   `#general` auto-join, invite acceptance, and DM creation's creator)
  *   initializes the position at the newest sequence so prior history is
  *   visible but not Unread. A newly created DM leaves the recipient unread.
- * - Thread participants are root authors and Reply authors for this ticket;
- *   ticket 17 adds Members mentioned in a Thread. Root authors start at the
- *   root sequence; Reply authors start at their own Reply sequence; existing
- *   participants keep their position (never move backward). Ticket 17 can call
- *   `registerThreadParticipant` with `source: "mention"` and the shared
- *   `mentionParticipantReadSequence` helper to start a mentioned Member
- *   immediately before the mentioning Message.
+ * - Thread participants are root authors, Reply authors, and Members mentioned
+ *   in a Thread (root or Reply). Root authors start at the root sequence; Reply
+ *   authors start at their own Reply sequence; existing participants keep their
+ *   position (never move backward). Mention-created participants are registered
+ *   with `source: "mention"` at
+ *   `mentionParticipantReadSequence(mentioningSequence)` (immediately before the
+ *   mentioning Message), so that Message and later Replies are unread while
+ *   earlier Replies are not newly unread.
  * - Thread unread counts Replies of one root after the participant's Thread
  *   read position that they did not author and that are not Tombstones.
  *   Non-participants can read Threads but have no Thread read state or unread

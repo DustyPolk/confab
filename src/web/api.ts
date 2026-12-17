@@ -17,6 +17,7 @@ import type {
   LogoutResponse,
   MemberDirectoryResponse,
   MembershipStatus,
+  MentionListResponse,
   MessageListResponse,
   MessageMutationResponse,
   PasswordChangeResponse,
@@ -311,6 +312,35 @@ export function removeChannelMember(
 /** GET /api/conversations — sidebar summaries for the acting Member. */
 export function fetchConversations(signal?: AbortSignal): Promise<ConversationListResponse> {
   return requestJson<ConversationListResponse>("/api/conversations", { method: "GET", signal });
+}
+
+export interface FetchMentionsOptions {
+  /** Opaque cursor from the previous page's `nextCursor`. */
+  before?: string | null;
+  /** Optional page size; the server defaults to 50 and caps at 100. */
+  limit?: number | null;
+  signal?: AbortSignal;
+}
+
+/**
+ * GET /api/mentions — the acting Member's direct Mentions newest-first, one
+ * cursor-paged page at a time with Conversation/Thread context and derived
+ * read/unread status.
+ */
+export function fetchMentions(options: FetchMentionsOptions = {}): Promise<MentionListResponse> {
+  const query = new URLSearchParams();
+  if (options.before !== undefined && options.before !== null) {
+    query.set("before", options.before);
+  }
+  if (options.limit !== undefined && options.limit !== null) {
+    query.set("limit", String(options.limit));
+  }
+  const queryString = query.toString();
+  const suffix = queryString.length > 0 ? `?${queryString}` : "";
+  return requestJson<MentionListResponse>(`/api/mentions${suffix}`, {
+    method: "GET",
+    signal: options.signal,
+  });
 }
 
 /**

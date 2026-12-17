@@ -82,7 +82,11 @@ function readTokenFromLocation(): string | null {
  */
 function clearFragmentFromAddress(): void {
   if (window.location.hash !== "") {
-    window.history.replaceState(window.history.state, "", window.location.pathname);
+    window.history.replaceState(
+      window.history.state,
+      "",
+      window.location.pathname + window.location.search,
+    );
   }
 }
 

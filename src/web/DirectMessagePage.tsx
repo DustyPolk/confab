@@ -18,6 +18,8 @@ interface DirectMessagePageProps {
   onRefreshConversations: () => Promise<ConversationSummary[] | null>;
   /** Reports updated Conversation read state so the sidebar badge clears. */
   onConversationReadState?: (state: ConversationReadState) => void;
+  /** Thread root from a `?thread=` deep link; opens the Thread panel on load. */
+  initialThreadRootId?: string | null;
   onNavigate: (path: string) => void;
   onSignedOut: () => void;
 }
@@ -44,6 +46,7 @@ export function DirectMessagePage({
   conversationsError,
   onRefreshConversations,
   onConversationReadState,
+  initialThreadRootId = null,
   onNavigate,
   onSignedOut,
 }: DirectMessagePageProps): React.JSX.Element {
@@ -90,6 +93,7 @@ export function DirectMessagePage({
           onAccessLost={handleAccessLost}
           mentionScope={{ kind: "dm", counterpart }}
           onConversationReadState={onConversationReadState}
+          initialThreadRootId={initialThreadRootId}
         />
       </div>
     );

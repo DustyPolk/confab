@@ -7,7 +7,12 @@ import type {
   ConversationSummary,
 } from "../shared/api";
 import type { RealtimeEvent } from "../shared/realtime";
-import { formatUnreadBadgeCount, formatUnreadMessageCount } from "../shared/read-state";
+import {
+  formatUnreadBadgeCount,
+  formatUnreadMentionCount,
+  formatUnreadMessageCount,
+} from "../shared/read-state";
+import { parseThreadRootQuery } from "../shared/threads";
 import { AdminInvitesPage } from "./AdminInvitesPage";
 import { AdminMembersPage } from "./AdminMembersPage";
 import { AdminWorkspacePage } from "./AdminWorkspacePage";
@@ -22,6 +27,7 @@ import {
   type SidebarRealtimeEvent,
 } from "./conversation-state";
 import { DirectMessagePage } from "./DirectMessagePage";
+import { MentionsPage } from "./MentionsPage";
 import { NewDirectMessagePage } from "./NewDirectMessagePage";
 import { ProfileDialog } from "./ProfileDialog";
 import { useRealtime } from "./realtime";
@@ -32,6 +38,7 @@ import {
   CHANNEL_DIRECTORY_PATH,
   DIRECT_MESSAGE_NEW_PATH,
   HOME_PATH,
+  MENTIONS_PATH,
   channelPath,
   dmConversationPath,
   parseChannelPath,
@@ -42,6 +49,8 @@ interface AppShellProps {
   session: AuthSessionResponse;
   /** Current SPA pathname; selects the main surface without a full reload. */
   pathname: string;
+  /** Current SPA query string, including a Thread deep-link `?thread=` when present. */
+  search: string;
   /** Client-side navigation used by shell links. */
   onNavigate: (path: string) => void;
   onSessionChange: (session: AuthSessionResponse) => void;
@@ -88,6 +97,7 @@ function formatLastActivityTitle(iso: string): string {
 export function AppShell({
   session,
   pathname,
+  search,
   onNavigate,
   onSessionChange,
   onSignedOut,
@@ -100,12 +110,18 @@ export function AppShell({
   const isWorkspaceView =
     pathname === ADMIN_WORKSPACE_PATH && session.capabilities.manageWorkspace;
   const isAdminView = isMembersView || isInvitesView || isWorkspaceView;
+  const isMentionsView = pathname === MENTIONS_PATH;
   const dmRoute = parseDirectMessagePath(pathname);
   const dmConversationId = dmRoute?.kind === "conversation" ? dmRoute.conversationId : null;
   const isNewDmView = dmRoute?.kind === "new";
   const channelSlug = pathname === HOME_PATH ? generalChannel.slug : parseChannelPath(pathname);
   const isDirectoryView = pathname === CHANNEL_DIRECTORY_PATH;
-  const activeChannelSlug = isAdminView || dmRoute !== null ? null : channelSlug;
+  const activeChannelSlug =
+    isAdminView || isMentionsView || dmRoute !== null ? null : channelSlug;
+  // A `?thread=<rootMessageId>` query on a Channel or DM route deep-links the
+  // Conversation with that Thread panel open (used by Reply Mention links and
+  // direct/fresh loads).
+  const initialThreadRootId = parseThreadRootQuery(search);
 
   const [conversations, setConversations] = useState<ConversationSummary[] | null>(null);
   const [conversationsError, setConversationsError] = useState<string | null>(null);
@@ -328,6 +344,8 @@ export function AppShell({
       title = `Workspace · ${workspace.name} · Team Chat`;
     } else if (isDirectoryView) {
       title = `Channels · ${workspace.name} · Team Chat`;
+    } else if (isMentionsView) {
+      title = `Mentions · ${workspace.name} · Team Chat`;
     } else if (isNewDmView) {
       title = `New message · ${workspace.name} · Team Chat`;
     } else if (dmConversationId !== null) {
@@ -348,6 +366,7 @@ export function AppShell({
     isInvitesView,
     isWorkspaceView,
     isDirectoryView,
+    isMentionsView,
     isNewDmView,
     dmConversationId,
     conversations,
@@ -423,6 +442,14 @@ export function AppShell({
           },
         ]
       : [],
+  );
+  // Total unread direct Mentions across every Conversation in the sidebar, used
+  // for the Mentions navigation indicator. It updates live because sidebar
+  // Conversation summaries carry each Member's own `unreadMentionCount` and the
+  // shared reducer applies `read-state.updated` updates to them.
+  const totalUnreadMentions = (conversations ?? []).reduce(
+    (total, conversation) => total + conversation.unreadMentionCount,
+    0,
   );
 
   function handleNavClick(event: React.MouseEvent<HTMLAnchorElement>, path: string): void {
@@ -507,6 +534,32 @@ export function AppShell({
 
       <div className="shell-body">
         <aside className="sidebar">
+          <nav className="sidebar-section" aria-label="Mentions">
+            <h2 className="sidebar-heading">Mentions</h2>
+            <ul className="channel-list">
+              <li className="channel-item mention-nav-item">
+                <a
+                  className="channel-link"
+                  href={MENTIONS_PATH}
+                  aria-current={isMentionsView ? "page" : undefined}
+                  onClick={(event) => handleNavClick(event, MENTIONS_PATH)}
+                >
+                  Mentions
+                </a>
+                {totalUnreadMentions > 0 ? (
+                  <span
+                    className="mention-badge mention-nav-badge"
+                    data-testid="mentions-nav-badge"
+                    data-unread-mention-count={totalUnreadMentions}
+                    aria-label={formatUnreadMentionCount(totalUnreadMentions)}
+                    title={formatUnreadMentionCount(totalUnreadMentions)}
+                  >
+                    @ {formatUnreadBadgeCount(totalUnreadMentions)}
+                  </span>
+                ) : null}
+              </li>
+            </ul>
+          </nav>
           <nav className="sidebar-section" aria-label="Channels">
             <h2 className="sidebar-heading">Channels</h2>
             <ul className="channel-list">
@@ -546,10 +599,10 @@ export function AppShell({
                         className="mention-badge"
                         data-testid="conversation-mention-badge"
                         data-unread-mention-count={unreadMentionCount}
-                        aria-label={`${unreadMentionCount} unread mentions`}
-                        title={`${unreadMentionCount} unread mentions`}
+                        aria-label={formatUnreadMentionCount(unreadMentionCount)}
+                        title={formatUnreadMentionCount(unreadMentionCount)}
                       >
-                        @
+                        @ {formatUnreadBadgeCount(unreadMentionCount)}
                       </span>
                     ) : null}
                     {lastActivityAt !== null ? (
@@ -649,10 +702,10 @@ export function AppShell({
                           className="mention-badge"
                           data-testid="conversation-mention-badge"
                           data-unread-mention-count={entry.unreadMentionCount}
-                          aria-label={`${entry.unreadMentionCount} unread mentions`}
-                          title={`${entry.unreadMentionCount} unread mentions`}
+                          aria-label={formatUnreadMentionCount(entry.unreadMentionCount)}
+                          title={formatUnreadMentionCount(entry.unreadMentionCount)}
                         >
-                          @
+                          @ {formatUnreadBadgeCount(entry.unreadMentionCount)}
                         </span>
                       ) : null}
                     </li>
@@ -715,6 +768,12 @@ export function AppShell({
               onNavigate={onNavigate}
               onSignedOut={onSignedOut}
             />
+          ) : isMentionsView ? (
+            <MentionsPage
+              session={session}
+              onNavigate={onNavigate}
+              onSignedOut={onSignedOut}
+            />
           ) : isNewDmView ? (
             <NewDirectMessagePage
               session={session}
@@ -731,6 +790,7 @@ export function AppShell({
               conversationsError={conversationsError}
               onRefreshConversations={refreshConversations}
               onConversationReadState={handleConversationReadState}
+              initialThreadRootId={initialThreadRootId}
               onNavigate={onNavigate}
               onSignedOut={onSignedOut}
             />
@@ -743,6 +803,7 @@ export function AppShell({
               conversationsError={conversationsError}
               onRefreshConversations={refreshConversations}
               onConversationReadState={handleConversationReadState}
+              initialThreadRootId={initialThreadRootId}
               onNavigate={onNavigate}
               onSignedOut={onSignedOut}
             />

@@ -74,10 +74,9 @@ export interface DirectMessageSummary {
 /**
  * Sidebar entry for one Conversation the acting Member can access. Channel
  * entries carry their Channel summary and `dm: null`; DM entries carry
- * `channel: null` and their counterpart's email-free display data. The
- * last-activity, unread, and mention fields are part of the stable summary
- * shape; `unreadCount` is derived from read positions and Message state, while
- * `unreadMentionCount` stays 0 until structured Mentions arrive in ticket 17.
+ * `channel: null` and their counterpart's email-free display data.
+ * `lastActivityAt` and the derived unread counts are computed on every read
+ * (never stored counters).
  */
 export interface ConversationSummary {
   /** Conversation ID; equal to the Channel ID for Channel conversations. */
@@ -95,7 +94,12 @@ export interface ConversationSummary {
    * that are not Tombstones. Replies never contribute.
    */
   unreadCount: number;
-  /** Unread direct-mention count for the acting Member (ticket 17; 0 until then). */
+  /**
+   * Derived unread direct-Mention count for the acting Member in this
+   * Conversation: root Mentions after the Conversation read position plus Reply
+   * Mentions after their Thread participant read position, excluding
+   * Tombstones. Replies and Mentions never inflate `unreadCount`.
+   */
   unreadMentionCount: number;
 }
 
@@ -112,7 +116,10 @@ export interface ConversationListResponse {
  * the Conversation's sequence counter (including Replies). `unreadCount`
  * counts root Messages after `readSequence` excluding the Member's own
  * Messages and Tombstones; Replies never contribute. `unreadMentionCount` is
- * reserved for structured Mentions (ticket 17) and is `0` for now.
+ * the Member's derived unread direct-Mention count: root Mentions after
+ * `readSequence` plus Reply Mentions after their Thread participant read
+ * position, excluding Tombstones. Reading the Conversation clears only root
+ * Mentions; reading a Thread clears only Reply Mentions.
  */
 export interface ConversationReadState {
   conversationId: string;
@@ -132,7 +139,10 @@ export interface ConversationReadState {
  * did not author and that are not Tombstones. Non-participants can read the
  * Thread but have `readSequence: null`, `unreadReplyCount: 0`, and no Thread
  * unread indicator; marking a non-participant's Thread read is a no-op.
- * `unreadMentionCount` is reserved for ticket 17 and is `0` for now.
+ * `unreadMentionCount` counts unread Reply Mentions in this Thread for the
+ * participant (Reply Mentions after the participant's Thread read position);
+ * root Mentions belong to the Conversation and never count here.
+ * Non-participants always have `unreadMentionCount: 0`.
  */
 export interface ThreadReadState {
   conversationId: string;

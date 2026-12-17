@@ -26,19 +26,45 @@ export {
 export const HOME_PATH = "/";
 export const SETUP_PATH = "/setup";
 export const SIGN_IN_PATH = "/signin";
+export const MENTIONS_PATH = "/mentions";
 
 export interface AppRouter {
   pathname: string;
+  /** Current query string including the leading `?` (empty when absent). */
+  search: string;
   navigate: (path: string, options?: { replace?: boolean }) => void;
 }
 
-/** Minimal History API router: no dependency, no server involvement beyond SPA fallback. */
+interface RouterLocation {
+  pathname: string;
+  search: string;
+}
+
+function readLocation(): RouterLocation {
+  return { pathname: window.location.pathname, search: window.location.search };
+}
+
+/**
+ * Resolves a navigation target (which may carry a query string, for example a
+ * Thread deep link `?thread=<rootMessageId>`) into its pathname and search.
+ */
+function resolveNavigationTarget(path: string): RouterLocation {
+  const parsed = new URL(path, window.location.origin);
+  return { pathname: parsed.pathname, search: parsed.search };
+}
+
+/**
+ * Minimal History API router: no dependency, no server involvement beyond SPA
+ * fallback. Tracks both pathname and search so Conversation routes can carry a
+ * Thread deep-link query (`?thread=<rootMessageId>`) and back/forward restores
+ * the open Thread context.
+ */
 export function useAppRouter(): AppRouter {
-  const [pathname, setPathname] = useState<string>(() => window.location.pathname);
+  const [location, setLocation] = useState<RouterLocation>(() => readLocation());
 
   useEffect(() => {
     const onPopState = (): void => {
-      setPathname(window.location.pathname);
+      setLocation(readLocation());
     };
     window.addEventListener("popstate", onPopState);
     return () => {
@@ -47,15 +73,17 @@ export function useAppRouter(): AppRouter {
   }, []);
 
   const navigate = useCallback((path: string, options?: { replace?: boolean }): void => {
-    if (window.location.pathname !== path) {
+    const target = resolveNavigationTarget(path);
+    const current = readLocation();
+    if (current.pathname !== target.pathname || current.search !== target.search) {
       if (options?.replace === true) {
         window.history.replaceState(null, "", path);
       } else {
         window.history.pushState(null, "", path);
       }
     }
-    setPathname(path);
+    setLocation(target);
   }, []);
 
-  return { pathname, navigate };
+  return { pathname: location.pathname, search: location.search, navigate };
 }

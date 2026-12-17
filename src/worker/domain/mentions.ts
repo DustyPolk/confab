@@ -18,6 +18,11 @@
  * - resolution, insertion, edit reconciliation, and Tombstone cleanup run inside
  *   the same DO transaction as the Message write, so a Message can never commit
  *   with stale or partial Mention records;
+ * - edit reconciliation preserves unchanged Mention rows (and their creation
+ *   timestamps, which order the Mentions view and act as the "mention
+ *   timestamp") while adding/removing only the changed rows, and returns the
+ *   added/removed User IDs so mention-based Thread participation can be
+ *   reconciled atomically;
  * - Mention rows are retained if a Member later loses access or is deactivated,
  *   because resolves happen at write time; read views (tickets 15/17) must
  *   re-check current access when exposing Mentions and unread state.

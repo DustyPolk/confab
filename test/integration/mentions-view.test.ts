@@ -457,6 +457,17 @@ describe("GET /api/mentions", () => {
       expect(afterRootAdd.mentions.map((item) => item.messageId)).toEqual([root1.message.id]);
       expect(afterRootAdd.mentions[0]?.unread).toBe(false);
       expect(afterRootAdd.mentions[0]?.thread).toBeNull();
+      // Editing a Message while keeping an unchanged Mention preserves that
+      // Mention row's timestamp and ordering.
+      const root1MentionedAt = afterRootAdd.mentions[0]!.mentionedAt;
+      await editMessage(admin.client, root1.message.id, {
+        body: "Old root @bob-edit-view updated",
+      });
+      const afterRetainedMentionEdit = await fetchMentions(bob.client);
+      expect(afterRetainedMentionEdit.mentions.map((item) => item.messageId)).toEqual([
+        root1.message.id,
+      ]);
+      expect(afterRetainedMentionEdit.mentions[0]?.mentionedAt).toBe(root1MentionedAt);
 
       // Adding a Mention to an older Reply inside a read Thread appears read;
       // removing it makes it disappear; adding it again brings it back.

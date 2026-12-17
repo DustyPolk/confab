@@ -21,6 +21,8 @@ interface ChannelPageProps {
   onRefreshConversations: () => Promise<ConversationSummary[] | null>;
   /** Reports updated Conversation read state so the sidebar badge clears. */
   onConversationReadState?: (state: ConversationReadState) => void;
+  /** Thread root from a `?thread=` deep link; opens the Thread panel on load. */
+  initialThreadRootId?: string | null;
   onNavigate: (path: string) => void;
   onSignedOut: () => void;
 }
@@ -55,6 +57,7 @@ export function ChannelPage({
   conversationsError,
   onRefreshConversations,
   onConversationReadState,
+  initialThreadRootId = null,
   onNavigate,
   onSignedOut,
 }: ChannelPageProps): React.JSX.Element {
@@ -243,6 +246,7 @@ export function ChannelPage({
           onRefreshConversations={onRefreshConversations}
           onAccessLost={handleAccessLost}
           onConversationReadState={onConversationReadState}
+          initialThreadRootId={initialThreadRootId}
         />
 
         <ChannelMembersPanel

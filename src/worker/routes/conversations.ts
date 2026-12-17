@@ -10,8 +10,11 @@ const ALLOWED_CONVERSATION_METHODS = "GET";
  * Channels (including `#general` and private Channels they belong to) followed
  * by existing DMs, with last-activity metadata and the derived `unreadCount`
  * (root Messages after the Member's Conversation read position, excluding own
- * Messages and Tombstones; Replies never contribute). `unreadMentionCount`
- * stays 0 until structured Mentions arrive in ticket 17.
+ * Messages and Tombstones; Replies never contribute). `unreadMentionCount` is
+ * the Member's derived unread direct-Mention count for each Conversation: root
+ * Mentions after its read position plus Reply Mentions after their Thread
+ * participant read position, excluding Tombstones. Both counts are recomputed
+ * on every read and never leak another Member's state.
  */
 export async function handleConversations(
   request: Request,
