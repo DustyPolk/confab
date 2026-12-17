@@ -18,7 +18,7 @@ import type {
 import { deriveOneTimeTokenStatus } from "../auth/one-time-token";
 import { isActiveAdmin, revokeSessionsForUser } from "./auth";
 import { ensureConversationReadPosition } from "./read-state";
-import { adminMemberRateLimitBucket, consumeRateLimit, resetRateLimitBucket } from "./rate-limit";
+import { adminMemberRateLimitBucket, consumeRateLimit } from "./rate-limit";
 
 type MemberSummaryRow = {
   id: string;
@@ -224,9 +224,9 @@ export type UpdateMemberResult =
  * - Reactivation restores the active status and ensures `#general` membership.
  * - Role changes take effect immediately because every request re-reads the
  *   Membership and Admin transactions re-check `isActiveAdmin`.
- * - A successful update clears the Admin's member-mutation throttle window;
- *   failed attempts (not found, last-Admin guard) consume attempts, while
- *   rejected origins and validation errors never reach this function.
+ * - Every attempt consumes the Admin's member-mutation throttle window (never
+ *   reset on success), while rejected origins and validation errors never reach
+ *   this function.
  */
 export function updateMember(
   sql: SqlStorage,
@@ -340,7 +340,6 @@ export function updateMember(
     }
   }
 
-  resetRateLimitBucket(sql, bucket);
   const member = readMemberSummary(sql, input.targetUserId, nowMs);
   if (member === null) {
     return { status: "not_found" };

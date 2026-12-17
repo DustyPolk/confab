@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { deriveAvatar } from "../../src/shared/avatar";
 import type { MessageAuthor, ReactionSummary } from "../../src/shared/api";
 import {
+  MAX_DISTINCT_REACTIONS_PER_MESSAGE,
   REACTION_EMOJI_MAX_CODE_POINTS,
   REACTION_PICKER_EMOJIS,
   buildReactionSummaries,
@@ -173,6 +174,7 @@ describe("validateReactionEmoji", () => {
       message: "Reaction emoji is too long.",
     });
     expect(REACTION_EMOJI_MAX_CODE_POINTS).toBe(16);
+    expect(MAX_DISTINCT_REACTIONS_PER_MESSAGE).toBe(50);
   });
 
   it("never echoes a rejected value in the error message", () => {

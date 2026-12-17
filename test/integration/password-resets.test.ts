@@ -1246,8 +1246,8 @@ describe("Password-reset acceptance", () => {
     });
   });
 
-  it("throttles reset-link creation per Admin and clears the window on success", async () => {
-    const env = { ADMIN_MEMBER_RATE_LIMIT_MAX: "1", ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS: "60" };
+  it("throttles reset-link creation per Admin across consecutive successes without resetting", async () => {
+    const env = { ADMIN_MEMBER_RATE_LIMIT_MAX: "2", ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS: "60" };
     await withApp(
       async (app) => {
         const admin = await setupAdmin(app);
@@ -1264,17 +1264,15 @@ describe("Password-reset acceptance", () => {
         const aliceId = alice.response.json<AuthSessionResponse>().user.id;
         const bobId = bob.response.json<AuthSessionResponse>().user.id;
 
-        // Sequential successes each clear the one-attempt window.
+        // Consecutive successes consume the window without clearing it.
         expect((await createPasswordReset(admin.client, aliceId)).response.status).toBe(201);
         expect((await createPasswordReset(admin.client, bobId)).response.status).toBe(201);
-        expect((await createPasswordReset(admin.client, aliceId)).response.status).toBe(201);
 
-        // A failed mutation consumes the window and blocks reset creation.
-        expect((await admin.client.post(resetPath("usr_missing_member"))).status).toBe(404);
-        const blocked = await admin.client.post(resetPath(bobId));
+        // The 3rd consecutive reset creation hits 429 rate_limited.
+        const blocked = await admin.client.post(resetPath(aliceId));
         expect(blocked.status).toBe(429);
         expect(blocked.json<ApiErrorBody>().error.code).toBe("rate_limited");
-        expect(blocked.bodyText).not.toContain("bob-create-throttle@example.test");
+        expect(blocked.bodyText).not.toContain("alice-create-throttle@example.test");
       },
       { env },
     );

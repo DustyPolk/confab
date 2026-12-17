@@ -9,9 +9,10 @@ import {
   consumeRateLimit,
   consumeRateLimits,
   passwordChangeRateLimitBucket,
-  resetRateLimitBucket,
-  signInEmailRateLimitBucket,
+  resetRateLimitBucketIfConfigured,
+  signInEmailGlobalRateLimitBucket,
   signInIpRateLimitBucket,
+  signInRateLimitBucket,
 } from "./rate-limit";
 import type { DomainSqlStorage } from "./sql-storage";
 
@@ -241,6 +242,8 @@ export interface BeginSignInInput {
   windowSeconds: number;
   ipMaxAttempts: number;
   ipWindowSeconds: number;
+  emailGlobalMaxAttempts: number;
+  emailGlobalWindowSeconds: number;
 }
 
 export interface BeginSignInResult {
@@ -252,11 +255,13 @@ export interface BeginSignInResult {
 }
 
 /**
- * Gate for POST /api/auth/login, executed in one DO transaction: consumes a
- * fixed-window throttling attempt before any KDF work and reads the candidate
- * User's stored password hash and Membership status by normalized email. The
- * Worker performs the password verification; the raw password never reaches
- * the Durable Object.
+ * Gate for POST /api/auth/login, executed in one DO transaction: atomically
+ * evaluates three buckets before any KDF work — per-IP spraying (`signInIp`),
+ * per-`(clientIp, email)` targeted attempts (`signIn`), and a high-threshold
+ * global per-email circuit breaker (`signInEmailGlobal`) — then reads the
+ * candidate User's stored password hash and Membership status by normalized
+ * email. The Worker performs the password verification; the raw password never
+ * reaches the Durable Object.
  */
 export function beginSignIn(
   sql: DomainSqlStorage,
@@ -272,9 +277,14 @@ export function beginSignIn(
         windowSeconds: input.ipWindowSeconds,
       },
       {
-        bucket: signInEmailRateLimitBucket(input.email),
+        bucket: signInRateLimitBucket(input.clientIp, input.email),
         maxAttempts: input.maxAttempts,
         windowSeconds: input.windowSeconds,
+      },
+      {
+        bucket: signInEmailGlobalRateLimitBucket(input.email),
+        maxAttempts: input.emailGlobalMaxAttempts,
+        windowSeconds: input.emailGlobalWindowSeconds,
       },
     ],
     nowMs,
@@ -311,6 +321,8 @@ export interface CompleteSignInInput {
   userId: string;
   /** The password hash the Worker verified; re-checked so a concurrent password change wins. */
   expectedPasswordHash: string;
+  /** Canonical client IP key for targeted `(clientIp, email)` bucket reset. */
+  clientIp: string;
   sessionId: string;
   /** SHA-256 hash of the fresh raw session token; the raw token is only set in the response cookie. */
   sessionTokenHash: string;
@@ -385,10 +397,15 @@ export function completeSignIn(
     now,
     computeSessionExpiry(nowMs),
   );
-  // Successful sign-in resets only this User's email bucket so normal sign-ins
-  // do not accumulate against their own budget, while never clearing another
-  // User's email bucket or the IP-wide spraying budget.
-  resetRateLimitBucket(sql, signInEmailRateLimitBucket(identity.user.email));
+  // Successful sign-in resets only this `(clientIp, email)` targeted bucket
+  // (driven by `RATE_LIMIT_POLICIES.signIn.resetOnSuccess`), never clearing
+  // another IP's targeted bucket, another User's bucket, the IP-wide spraying
+  // budget, or the global per-email emergency circuit breaker.
+  resetRateLimitBucketIfConfigured(
+    sql,
+    "signIn",
+    signInRateLimitBucket(input.clientIp, identity.user.email),
+  );
 
   return { status: "created", identity, revokedSessionId };
 }
@@ -645,7 +662,11 @@ export function completePasswordChange(
     now,
     computeSessionExpiry(nowMs),
   );
-  resetRateLimitBucket(sql, passwordChangeRateLimitBucket(input.userId));
+  resetRateLimitBucketIfConfigured(
+    sql,
+    "passwordChange",
+    passwordChangeRateLimitBucket(input.userId),
+  );
   return { status: "changed" };
 }
 

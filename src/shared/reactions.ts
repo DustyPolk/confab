@@ -40,6 +40,9 @@ import type { ValidationResult } from "./validation";
 /** Maximum Unicode code points in one Reaction emoji (real sequences use at most 10-11). */
 export const REACTION_EMOJI_MAX_CODE_POINTS = 16;
 
+/** Maximum distinct Reaction emoji allowed on a single Message (additional Members may still add an already-present emoji). */
+export const MAX_DISTINCT_REACTIONS_PER_MESSAGE = 50;
+
 /** Fast-path bound on UTF-16 code units before counting code points. */
 const REACTION_EMOJI_MAX_UTF16_LENGTH = REACTION_EMOJI_MAX_CODE_POINTS * 2;
 

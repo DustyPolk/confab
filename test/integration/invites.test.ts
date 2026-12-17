@@ -368,7 +368,7 @@ describe("Admin invitation management", () => {
     );
   });
 
-  it("throttles Admin invite mutations per Admin by deployment config and clears on success", async () => {
+  it("throttles Admin invite mutations per Admin by deployment config without resetting on success", async () => {
     const env = { ADMIN_INVITE_RATE_LIMIT_MAX: "2", ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS: "60" };
 
     await withApp(
@@ -410,46 +410,30 @@ describe("Admin invitation management", () => {
       { env: { ...env, ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS: "1" } },
     );
 
+    // Consecutive successful creates and revokes consume the window without resetting on success.
     await withApp(
       async (app) => {
         const admin = await setupAdmin(app);
         const first = await createInvite(admin.client, "first@example.test");
-        const second = await createInvite(admin.client, "second@example.test");
-        const third = await createInvite(admin.client, "third@example.test");
         expect(first.response.status).toBe(201);
-        expect(second.response.status).toBe(201);
-        expect(third.response.status).toBe(201);
 
-        // A successful mutation clears the window, so sequential revokes succeed.
+        // One successful create + one successful revoke exhausts the 2-attempt budget.
         const firstRevoke = await admin.client.delete(
           `/api/admin/invites/${first.response.json<CreateInviteResponse>().invite.id}`,
         );
         expect(firstRevoke.status).toBe(200);
-        const secondRevoke = await admin.client.delete(
-          `/api/admin/invites/${second.response.json<CreateInviteResponse>().invite.id}`,
-        );
-        expect(secondRevoke.status).toBe(200);
 
-        // Two failures consume the window again; both create and revoke are blocked.
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-          const conflict = await admin.client.post("/api/admin/invites", {
-            json: { email: ADMIN_INPUT.email },
-          });
-          expect(conflict.status).toBe(409);
-        }
+        // Both subsequent creates and revokes are blocked within the same window.
         const blockedCreate = await admin.client.post("/api/admin/invites", {
           json: { email: "blocked@example.test" },
         });
         expect(blockedCreate.status).toBe(429);
+        expect(blockedCreate.json<ApiErrorBody>().error.code).toBe("rate_limited");
         const blockedRevoke = await admin.client.delete(
-          `/api/admin/invites/${third.response.json<CreateInviteResponse>().invite.id}`,
+          `/api/admin/invites/${first.response.json<CreateInviteResponse>().invite.id}`,
         );
         expect(blockedRevoke.status).toBe(429);
-        expect(
-          (await admin.client.get("/api/admin/invites")).json<InviteListResponse>().invites.find(
-            (invite) => invite.email === "third@example.test",
-          )?.status,
-        ).toBe("pending");
+        expect(blockedRevoke.json<ApiErrorBody>().error.code).toBe("rate_limited");
       },
       { env },
     );
