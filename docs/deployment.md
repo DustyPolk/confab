@@ -1593,7 +1593,7 @@ returns `503` and WebSockets reconnect), and the application owns all schema mig
 | Build stage Node | `node:26.12.1-trixie-slim` | `docker/production.Dockerfile`, snapshot `image.pinned.nodeBuildImage` |
 | Application image | `team-chat:production` with an exact image ID per build | snapshot `image.app.id` and `image.app.ref` |
 | Worker name / state layout | Worker `team-chat`; Durable Object `Workspace` (`storage: sqlite`) in `team-chat-Workspace/`; local R2 binding `FILES` in `r2/` | `wrangler.jsonc`, snapshot `worker` |
-| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. Tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); later tickets append migrations 10+, listed in the README and `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, README |
+| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. Tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 15 adds migration 10 (`conversation_read_positions`/`thread_participants`, with backfill); later tickets append migrations 11+, listed in the README and `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, README |
 
 Keep the Worker name, `Workspace` Durable Object class, SQLite storage layout, local R2 binding
 (`FILES`), and `/data` path stable across upgrades and restores. workerd does not migrate stored
@@ -1650,9 +1650,10 @@ Do not upgrade without a recent verified backup and a preserved previous image.
 - workerd never migrates stored state itself. The pinned workerd version and state layout must stay
   compatible with the data directory; the application refuses a data directory whose schema version
   is newer than the running code.
-- Migration 8 is the attachment migration delivered by tickets 01–13 and migration 9 (ticket 14)
-  adds Reactions; later tickets append migrations 10+. Confirm the new commit's migration numbers
-  and tests before deploying.
+- Migration 8 is the attachment migration delivered by tickets 01–13, migration 9 (ticket 14)
+  adds Reactions, and migration 10 (ticket 15) adds read positions and Thread participation with
+  backfill for existing Channel memberships, DM participants, and Thread authors; later tickets
+  append migrations 11+. Confirm the new commit's migration numbers and tests before deploying.
 - Back up before upgrading: an upgrade runs migrations in place and there are no down migrations.
   Rollback therefore restores the pre-upgrade data directory and the previous pinned image, not
   merely the old image against migrated data.
