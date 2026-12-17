@@ -2,8 +2,11 @@
  * Deployment configuration defaults. These are ordinary deployment settings
  * read from the workerd env file, not test-only switches.
  */
-import { INVITE_PATH, inviteLinkFragment } from "../shared/invite-link";
-import { RESET_PATH, resetLinkFragment } from "../shared/reset-link";
+import {
+  buildOneTimeTokenLink,
+  INVITE_PATH,
+  RESET_PATH,
+} from "../shared/one-time-token-link";
 
 /**
  * Pending Attachment lifetime in seconds (deployment default: 24 hours).
@@ -245,7 +248,7 @@ export function resolveSetupUrl(env: ConfigEnv): string | null {
  */
 export function resolveInviteUrl(env: ConfigEnv, rawToken: string): string | null {
   const origin = resolveAppOrigin(env);
-  return origin === null ? null : `${origin}${INVITE_PATH}${inviteLinkFragment(rawToken)}`;
+  return origin === null ? null : buildOneTimeTokenLink(origin, INVITE_PATH, rawToken);
 }
 
 /**
@@ -255,7 +258,7 @@ export function resolveInviteUrl(env: ConfigEnv, rawToken: string): string | nul
  */
 export function resolveResetUrl(env: ConfigEnv, rawToken: string): string | null {
   const origin = resolveAppOrigin(env);
-  return origin === null ? null : `${origin}${RESET_PATH}${resetLinkFragment(rawToken)}`;
+  return origin === null ? null : buildOneTimeTokenLink(origin, RESET_PATH, rawToken);
 }
 
 /**

@@ -113,6 +113,7 @@ describe("Admin password-reset link creation", () => {
       expect(Object.keys(body).sort()).toEqual(["reset", "resetUrl"]);
       expect(Object.keys(body.reset).sort()).toEqual([
         "createdAt",
+        "createdBy",
         "expiresAt",
         "id",
         "revokedAt",
@@ -124,6 +125,11 @@ describe("Admin password-reset link creation", () => {
       expect(body.reset).toMatchObject({
         userId: aliceId,
         status: "pending",
+        createdBy: {
+          id: admin.session.user.id,
+          handle: admin.session.user.handle,
+          displayName: admin.session.user.displayName,
+        },
         usedAt: null,
         revokedAt: null,
       });
@@ -195,6 +201,90 @@ describe("Admin password-reset link creation", () => {
         expect(response.bodyText, requestPath).not.toContain(second.token);
         expect(response.bodyText, requestPath).not.toContain(tokenHash);
       }
+    });
+  });
+
+  it("surfaces createdBy issuer metadata to peer Admins on creation and member listing", async () => {
+    await withApp(async (app) => {
+      const adminA = await setupAdmin(app);
+      const alice = await joinViaInvite(app, adminA.client, {
+        email: "alice-peer-issuer@example.test",
+        handle: "alice-peer-issuer",
+        displayName: "Alice Target",
+      });
+      const bob = await joinViaInvite(app, adminA.client, {
+        email: "bob-peer-admin@example.test",
+        handle: "bob-peer-admin",
+        displayName: "Bob Peer Admin",
+      });
+      const aliceId = alice.response.json<SessionBody>().user.id;
+      const bobSession = bob.response.json<SessionBody>();
+      const bobId = bobSession.user.id;
+
+      // Promote Bob so two peer Admins exist.
+      const promote = await adminA.client.patch(`/api/admin/members/${encodeURIComponent(bobId)}`, {
+        json: { role: "admin" },
+      });
+      expect(promote.status).toBe(200);
+
+      // Peer Admin Bob creates a reset link for Alice.
+      const createdByBob = await createPasswordReset(bob.client, aliceId);
+      const bobReset = createdByBob.response.json<CreatePasswordResetBody>().reset;
+      expect(bobReset.createdBy).toEqual({
+        id: bobId,
+        handle: "bob-peer-admin",
+        displayName: "Bob Peer Admin",
+      });
+      expect(Object.keys(bobReset.createdBy).sort()).toEqual(["displayName", "handle", "id"]);
+
+      // Admin A immediately sees Bob as the issuer on Alice's active pending reset.
+      const adminAList = await adminA.client.get("/api/admin/members");
+      expect(adminAList.status).toBe(200);
+      const aliceSeenByAdminA = adminAList
+        .json<AdminMemberListBody>()
+        .members.find((member) => member.id === aliceId);
+      expect(aliceSeenByAdminA?.passwordReset).toEqual(bobReset);
+
+      // Admin A supersedes the link; Bob sees Admin A as the new issuer,
+      // and attribution persists once Alice consumes the link.
+      const createdByAdminA = await createPasswordReset(adminA.client, aliceId);
+      const adminAReset = createdByAdminA.response.json<CreatePasswordResetBody>().reset;
+      expect(adminAReset.createdBy).toEqual({
+        id: adminA.session.user.id,
+        handle: adminA.session.user.handle,
+        displayName: adminA.session.user.displayName,
+      });
+
+      const bobListBeforeUse = await bob.client.get("/api/admin/members");
+      expect(bobListBeforeUse.status).toBe(200);
+      expect(
+        bobListBeforeUse
+          .json<AdminMemberListBody>()
+          .members.find((member) => member.id === aliceId)?.passwordReset,
+      ).toEqual(adminAReset);
+
+      const accept = await acceptReset(
+        app.client(),
+        createdByAdminA.token,
+        uniquePassword("alice-peer-issuer-new"),
+      );
+      expect(accept.status).toBe(200);
+
+      const bobListAfterUse = await bob.client.get("/api/admin/members");
+      expect(bobListAfterUse.status).toBe(200);
+      expect(
+        bobListAfterUse
+          .json<AdminMemberListBody>()
+          .members.find((member) => member.id === aliceId)?.passwordReset,
+      ).toMatchObject({
+        id: adminAReset.id,
+        status: "used",
+        createdBy: {
+          id: adminA.session.user.id,
+          handle: adminA.session.user.handle,
+          displayName: adminA.session.user.displayName,
+        },
+      });
     });
   });
 

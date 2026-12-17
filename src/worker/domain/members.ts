@@ -15,7 +15,7 @@ import type {
   PasswordResetSummary,
   Role,
 } from "../../shared/api";
-import { derivePasswordResetStatus } from "../auth/password-reset";
+import { deriveOneTimeTokenStatus } from "../auth/one-time-token";
 import { isActiveAdmin, revokeSessionsForUser } from "./auth";
 import { ensureConversationReadPosition } from "./read-state";
 import { adminMemberRateLimitBucket, consumeRateLimit, resetRateLimitBucket } from "./rate-limit";
@@ -32,6 +32,9 @@ type MemberSummaryRow = {
   membership_updated_at: string;
   reset_id: string | null;
   reset_user_id: string | null;
+  reset_created_by: string | null;
+  reset_creator_handle: string | null;
+  reset_creator_display_name: string | null;
   reset_created_at: string | null;
   reset_expires_at: string | null;
   reset_used_at: string | null;
@@ -54,6 +57,9 @@ const MEMBER_SUMMARY_SELECT = `SELECT
     m.updated_at AS membership_updated_at,
     latest.id AS reset_id,
     latest.user_id AS reset_user_id,
+    latest.created_by AS reset_created_by,
+    reset_creator.handle AS reset_creator_handle,
+    reset_creator.display_name AS reset_creator_display_name,
     latest.created_at AS reset_created_at,
     latest.expires_at AS reset_expires_at,
     latest.used_at AS reset_used_at,
@@ -66,7 +72,8 @@ const MEMBER_SUMMARY_SELECT = `SELECT
      WHERE pr.user_id = u.id
      ORDER BY pr.created_at DESC, pr.rowid DESC
      LIMIT 1
-  )`;
+  )
+  LEFT JOIN users reset_creator ON reset_creator.id = latest.created_by`;
 
 function toPasswordResetSummary(
   row: MemberSummaryRow,
@@ -75,6 +82,9 @@ function toPasswordResetSummary(
   if (
     row.reset_id === null ||
     row.reset_user_id === null ||
+    row.reset_created_by === null ||
+    row.reset_creator_handle === null ||
+    row.reset_creator_display_name === null ||
     row.reset_created_at === null ||
     row.reset_expires_at === null
   ) {
@@ -83,7 +93,7 @@ function toPasswordResetSummary(
   return {
     id: row.reset_id,
     userId: row.reset_user_id,
-    status: derivePasswordResetStatus(
+    status: deriveOneTimeTokenStatus(
       {
         expiresAt: row.reset_expires_at,
         usedAt: row.reset_used_at,
@@ -91,6 +101,11 @@ function toPasswordResetSummary(
       },
       nowMs,
     ),
+    createdBy: {
+      id: row.reset_created_by,
+      handle: row.reset_creator_handle,
+      displayName: row.reset_creator_display_name,
+    },
     createdAt: row.reset_created_at,
     expiresAt: row.reset_expires_at,
     usedAt: row.reset_used_at,

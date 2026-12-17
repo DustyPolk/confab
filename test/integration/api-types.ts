@@ -354,6 +354,7 @@ export interface PasswordResetSummaryBody {
   id: string;
   userId: string;
   status: PasswordResetStatus;
+  createdBy: InviteActorBody;
   createdAt: string;
   expiresAt: string;
   usedAt: string | null;

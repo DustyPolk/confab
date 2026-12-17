@@ -378,30 +378,43 @@ export function validateCreateInviteInput(
   return { ok: true, values: { email: email.value } };
 }
 
-export interface InviteTokenFormValues {
+export interface OneTimeTokenFormValues {
   token: string;
 }
 
-export type InviteTokenFieldErrors = Partial<Record<keyof InviteTokenFormValues, string>>;
+export type OneTimeTokenFieldErrors = Partial<Record<keyof OneTimeTokenFormValues, string>>;
 
-export type InviteTokenValidationResult =
-  | { ok: true; values: InviteTokenFormValues }
-  | { ok: false; fields: InviteTokenFieldErrors };
+export type OneTimeTokenValidationResult =
+  | { ok: true; values: OneTimeTokenFormValues }
+  | { ok: false; fields: OneTimeTokenFieldErrors };
 
 /**
- * Validates a raw invite token submitted in a POST body. Any non-empty token
- * is accepted here and checked against stored hashes by the server, so
- * malformed guesses get the same generic failure as unknown tokens.
+ * Validates a raw one-time token (Invite or password reset) submitted in a
+ * POST body. Any non-empty token is accepted here and checked against stored
+ * hashes by the server, so malformed guesses get the same generic failure as
+ * unknown tokens.
  */
-export function validateInviteTokenInput(
-  raw: Record<string, unknown> | InviteTokenFormValues,
-): InviteTokenValidationResult {
+function validateOneTimeTokenInput(
+  raw: Record<string, unknown> | OneTimeTokenFormValues,
+  missingMessage: string,
+): OneTimeTokenValidationResult {
   const record = raw as Record<string, unknown>;
   const token = readStringField(record, "token").trim();
   if (token.length === 0) {
-    return { ok: false, fields: { token: "Invite token is required." } };
+    return { ok: false, fields: { token: missingMessage } };
   }
   return { ok: true, values: { token } };
+}
+
+export type InviteTokenFormValues = OneTimeTokenFormValues;
+export type InviteTokenFieldErrors = OneTimeTokenFieldErrors;
+export type InviteTokenValidationResult = OneTimeTokenValidationResult;
+
+/** Validates a raw Invite token submitted in a POST body. */
+export function validateInviteTokenInput(
+  raw: Record<string, unknown> | InviteTokenFormValues,
+): InviteTokenValidationResult {
+  return validateOneTimeTokenInput(raw, "Invite token is required.");
 }
 
 export interface InviteAcceptFormValues {
@@ -725,30 +738,15 @@ export function validateMemberUpdateInput(
   return { ok: true, values: { role, status } };
 }
 
-export interface ResetTokenFormValues {
-  token: string;
-}
+export type ResetTokenFormValues = OneTimeTokenFormValues;
+export type ResetTokenFieldErrors = OneTimeTokenFieldErrors;
+export type ResetTokenValidationResult = OneTimeTokenValidationResult;
 
-export type ResetTokenFieldErrors = Partial<Record<keyof ResetTokenFormValues, string>>;
-
-export type ResetTokenValidationResult =
-  | { ok: true; values: ResetTokenFormValues }
-  | { ok: false; fields: ResetTokenFieldErrors };
-
-/**
- * Validates a raw password-reset token submitted in a POST body. Any non-empty
- * token is accepted here and checked against stored hashes by the server, so
- * malformed guesses get the same generic failure as unknown tokens.
- */
+/** Validates a raw password-reset token submitted in a POST body. */
 export function validateResetTokenInput(
   raw: Record<string, unknown> | ResetTokenFormValues,
 ): ResetTokenValidationResult {
-  const record = raw as Record<string, unknown>;
-  const token = readStringField(record, "token").trim();
-  if (token.length === 0) {
-    return { ok: false, fields: { token: "Reset token is required." } };
-  }
-  return { ok: true, values: { token } };
+  return validateOneTimeTokenInput(raw, "Reset token is required.");
 }
 
 export interface PasswordResetAcceptFormValues {
