@@ -1,14 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
-
-import { ADMIN_MEMBERS_PATH, ADMIN_WORKSPACE_PATH } from "../shared/admin-routes";
-import { CHANNEL_DIRECTORY_PATH, channelPath, parseChannelPath } from "../shared/channel-routes";
-import {
-  DIRECT_MESSAGE_NEW_PATH,
-  dmConversationPath,
-  parseDirectMessagePath,
-} from "../shared/dm-routes";
-import { ADMIN_INVITES_PATH, INVITE_PATH } from "../shared/invite-link";
-import { RESET_PATH } from "../shared/reset-link";
+import { useCallback, useEffect, useState, type MouseEvent as ReactMouseEvent } from "react";
 
 export {
   ADMIN_INVITES_PATH,
@@ -16,17 +6,47 @@ export {
   ADMIN_WORKSPACE_PATH,
   CHANNEL_DIRECTORY_PATH,
   DIRECT_MESSAGE_NEW_PATH,
+  HOME_PATH,
   INVITE_PATH,
+  MENTIONS_PATH,
   RESET_PATH,
+  SETUP_PATH,
+  SIGN_IN_PATH,
+  THREAD_QUERY_PARAM,
+  buildConversationThreadPath,
   channelPath,
   dmConversationPath,
+  parseAppRoute,
   parseChannelPath,
   parseDirectMessagePath,
-};
-export const HOME_PATH = "/";
-export const SETUP_PATH = "/setup";
-export const SIGN_IN_PATH = "/signin";
-export const MENTIONS_PATH = "/mentions";
+  parseThreadRootQuery,
+  type AppRoute,
+  type DirectMessageRoute,
+} from "../shared/routes";
+
+/**
+ * True when an anchor click carries a browser modifier (Cmd/Ctrl/Shift/Alt) or
+ * uses a non-primary button (for example middle-click), so SPA link handlers
+ * defer to the browser's native open-in-new-tab/window behavior.
+ */
+export function isModifiedClick(
+  event: Pick<MouseEvent, "metaKey" | "ctrlKey" | "shiftKey" | "altKey" | "button">,
+): boolean {
+  return event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0;
+}
+
+/** Handles an internal SPA anchor click while preserving browser-native modified clicks. */
+export function handleSpaLinkClick(
+  event: ReactMouseEvent<HTMLAnchorElement>,
+  path: string,
+  onNavigate: (path: string) => void,
+): void {
+  if (isModifiedClick(event)) {
+    return;
+  }
+  event.preventDefault();
+  onNavigate(path);
+}
 
 export interface AppRouter {
   pathname: string;

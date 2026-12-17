@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import { describe, expect, it } from "vitest";
 
-import { ADMIN_MEMBERS_PATH, ADMIN_WORKSPACE_PATH } from "../../src/shared/admin-routes";
+import { ADMIN_MEMBERS_PATH, ADMIN_WORKSPACE_PATH } from "../../src/shared/routes";
 import {
   parseResetTokenFromFragment,
   RESET_PATH,

@@ -9,7 +9,7 @@ import {
   DIRECT_MESSAGE_NEW_PATH,
   dmConversationPath,
   parseDirectMessagePath,
-} from "../../src/shared/dm-routes";
+} from "../../src/shared/routes";
 import { isCompatibleMessageReplay } from "../../src/shared/messages";
 import { validateSendDirectMessageInput } from "../../src/shared/validation";
 
