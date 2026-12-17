@@ -3,14 +3,16 @@
 **Release:** Team Chat V1 (tickets 01–19) plus post-release review follow-up fixes
 **Release date:** 2026-12-16
 **Branch:** `integration/team-chat-v1` (final V1 integration branch; `review/v1-fixes` merged at
-`4a45fa1`; post-release dev-stack fix at `0939977`)
+`4a45fa1`; post-release dev-stack fixes at `0939977` and `ff21f26`)
 **Release tree:** `4a45fa1` (final `integration/team-chat-v1` tip `3b5a960` plus review follow-up
 code `11adb47` and docs `5c442d4`; its tree is identical to the `review/v1-fixes` tip `5c442d4`).
-The full release pass was re-run on `4a45fa1`. A post-release dev-stack fix (`0939977`, item 7
-below) changed only `vite.config.ts` dev proxy matching, `scripts/check-dev-stack.mjs`, and the
-README dev-check wording; production build/runtime code and all release-pass suites are unchanged
-and were re-verified with typecheck, production build, Vitest (769 tests), `pnpm dev:check`, and a
-Chromium load of the setup page. The final integration tip is a docs-only commit after `0939977`.
+The full release pass was re-run on `4a45fa1`. Post-release dev-stack fixes (`0939977` and
+`ff21f26`, items 7–8 below) changed only `vite.config.ts` dev proxy matching,
+`scripts/check-dev-stack.mjs`, `compose.dev.yaml`'s dev healthcheck, and README dev wording;
+production build/runtime code and all release-pass suites are unchanged and were re-verified with
+typecheck, production build, Vitest (769 tests), `pnpm dev:check`, a Chromium load of the setup
+page, and a 25-second idle stability check of the setup token. The final integration tip is a
+docs-only commit after `ff21f26`.
 
 Team Chat V1 is the first complete release of the self-hosted, single-Workspace, Slack-style team
 chat. It runs as one pinned `workerd` process serving the React/Vite SPA, the HTTP API, and the
@@ -370,6 +372,18 @@ Docker/Vite setup after release.
    dev-check description was updated. Verified with `pnpm typecheck`, `pnpm build`, `pnpm test`
    (60 files / 769 tests), `pnpm dev:check` (all five dev checks), and a Chromium navigation to
    `http://localhost:5173/setup` showing the first-run setup form with no console errors.
+8. **Dev-stack idle DO eviction rotated the first-run setup token (post-release manual-run
+   finding).** While the setup form was open, workerd could evict the idle Workspace DO instance;
+   when the next `/api/setup` or setup-page request woke it, the DO constructor's startup hook
+   regenerated and logged a new setup token, so the token pasted from the previous log line was
+   rejected and a fresh token appeared. Production keeps the DO warm through Caddy's active
+   `/api/health` probe every 5 seconds, but the dev stack had no equivalent. The dev `workerd`
+   service now has a Docker healthcheck that probes `/api/health` every 5 seconds (using the Node
+   runtime present in the dev image), matching production keepalive behavior; README explains the
+   setup-token stability rule. Verified with `docker compose -f compose.dev.yaml up -d
+   --force-recreate workerd`: container reports `healthy`, the setup token stayed unchanged across
+   a 25-second idle period plus setup-page request, and `pnpm dev:check` still passes all five
+   checks. Production Caddy keepalive behavior and the restart-rotation contract are unchanged.
 
 ### Accepted as-is / deferred follow-ups
 

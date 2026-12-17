@@ -139,7 +139,8 @@ application is one Worker, one Durable Object, and static assets served by worke
 > the session-cookie, storage-containment, and test-seam documentation with the implemented and
 > tested behavior. A post-release dev-stack fix anchors Vite's `/api` and `/ws` proxy keys so Vite
 > modules such as `src/web/api.ts` (`/api.ts`) are not forwarded to workerd; the dev-stack check now
-> guards this path.
+> guards this path, and a dev `workerd` healthcheck keeps the Workspace DO warm so idle eviction
+> cannot rotate the first-run setup token between reading it and submitting it.
 
 ## Pinned toolchain
 
