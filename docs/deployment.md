@@ -643,11 +643,11 @@ existing data directory. No env bindings are added.
 ### Formatting and mentions in production
 
 Ticket 16 adds a safe Markdown subset and structured direct `@handle` Mentions to Messages in
-Channels and DMs, on roots and Replies. Migration 10 adds `message_mentions` (see
-[Message Mentions](#message-mentions-in-production)); formatting is rendered in the browser from
-canonical source text, so no rich-text markup is stored and no jobs, external services, or env
-bindings are added. The Mentions view, unread Mention counts, and mention-based Thread
-participation remain ticket 17 work on top of these records.
+Channels and DMs, on roots and Replies. Migration 11 adds `message_mentions` (see
+[Formatting and structured mentions](../README.md#formatting-and-structured-mentions)); formatting
+is rendered in the browser from canonical source text, so no rich-text markup is stored and no
+jobs, external services, or env bindings are added. The Mentions view, unread Mention counts, and
+mention-based Thread participation remain ticket 17 work on top of these records.
 
 - **Rendering safety:** the browser renders bold, italic, strikethrough, inline code, fenced code
   blocks, blockquotes, and links through a bundled dependency-free parser and React renderer with
