@@ -1,15 +1,20 @@
-import { rejectDisallowedOrigin } from "../auth/origin";
 import { toAuthSessionResponse } from "../auth/presentation";
 import { buildSessionCookie, issueSessionToken } from "../auth/session";
 import { resolveCookieSecure, resolveSetupRateLimit } from "../config";
 import type { Env } from "../env";
-import { WORKSPACE_INSTANCE_NAME } from "../env";
-import { errorResponse, jsonResponse, readJsonObject, validationErrorResponse } from "../http";
+import {
+  emailTakenResponse,
+  errorResponse,
+  getWorkspace,
+  handleTakenResponse,
+  jsonResponse,
+  rateLimitedResponse,
+  readJsonObject,
+  validationErrorResponse,
+} from "../http";
 import { validateSetupInput } from "../../shared/validation";
 import { hashPassword } from "../security/password";
 import { generateId, hashSetupToken } from "../security/tokens";
-
-const ALLOWED_SETUP_METHODS = "GET, POST";
 
 function invalidSetupTokenResponse(): Response {
   return errorResponse(
@@ -19,36 +24,33 @@ function invalidSetupTokenResponse(): Response {
   );
 }
 
+function setupAlreadyCompletedResponse(): Response {
+  return errorResponse(
+    409,
+    "setup_already_completed",
+    "Setup has already been completed for this deployment. Sign in instead.",
+  );
+}
+
 /**
  * GET /api/setup — reports whether first-run setup is still required. Never
  * reveals the setup token, its hash, or any Workspace/user data.
- *
- * POST /api/setup — token-gated first-run setup. Requires a same-origin
- * Origin header, is throttled by deployment configuration, and verifies the
- * setup token before hashing the Admin password or creating any state.
  */
-export async function handleSetup(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-  if (request.method === "GET") {
-    const workspace = ctx.exports.Workspace.getByName(WORKSPACE_INSTANCE_NAME);
-    const status = await workspace.getSetupStatus();
-    return jsonResponse(status);
-  }
-
-  if (request.method === "POST") {
-    return handleSetupPost(request, env, ctx);
-  }
-
-  return errorResponse(405, "method_not_allowed", "Method not allowed", {
-    allow: ALLOWED_SETUP_METHODS,
-  });
+export async function handleSetupStatus(ctx: ExecutionContext): Promise<Response> {
+  const status = await getWorkspace(ctx).getSetupStatus();
+  return jsonResponse(status);
 }
 
-async function handleSetupPost(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-  const originRejection = rejectDisallowedOrigin(request, env);
-  if (originRejection !== null) {
-    return originRejection;
-  }
-
+/**
+ * POST /api/setup — token-gated first-run setup. Throttled by deployment
+ * configuration; verifies the setup token before hashing the Admin password
+ * or creating any state.
+ */
+export async function handleSetupComplete(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+): Promise<Response> {
   const body = await readJsonObject(request);
   if (!body.ok) {
     return body.response;
@@ -60,7 +62,7 @@ async function handleSetupPost(request: Request, env: Env, ctx: ExecutionContext
   const tokenHash = submittedToken.length > 0 ? await hashSetupToken(submittedToken) : null;
 
   const limits = resolveSetupRateLimit(env);
-  const workspace = ctx.exports.Workspace.getByName(WORKSPACE_INSTANCE_NAME);
+  const workspace = getWorkspace(ctx);
   const attempt = await workspace.beginSetupAttempt({
     tokenHash,
     maxAttempts: limits.maxAttempts,
@@ -68,19 +70,13 @@ async function handleSetupPost(request: Request, env: Env, ctx: ExecutionContext
   });
 
   if (!attempt.setupRequired) {
-    return errorResponse(
-      409,
-      "setup_already_completed",
-      "Setup has already been completed for this deployment. Sign in instead.",
-    );
+    return setupAlreadyCompletedResponse();
   }
 
   if (!attempt.allowed) {
-    return errorResponse(
-      429,
-      "rate_limited",
+    return rateLimitedResponse(
+      attempt.retryAfterSeconds,
       "Too many setup attempts. Try again later.",
-      { "retry-after": String(attempt.retryAfterSeconds) },
     );
   }
 
@@ -127,20 +123,12 @@ async function handleSetupPost(request: Request, env: Env, ctx: ExecutionContext
         },
       });
     case "already_completed":
-      return errorResponse(
-        409,
-        "setup_already_completed",
-        "Setup has already been completed for this deployment. Sign in instead.",
-      );
+      return setupAlreadyCompletedResponse();
     case "invalid_token":
       return invalidSetupTokenResponse();
     case "email_taken":
-      return errorResponse(409, "email_taken", "That email address is already in use.", undefined, {
-        email: "That email address is already in use.",
-      });
+      return emailTakenResponse();
     case "handle_taken":
-      return errorResponse(409, "handle_taken", "That handle is already in use.", undefined, {
-        handle: "That handle is already in use.",
-      });
+      return handleTakenResponse();
   }
 }

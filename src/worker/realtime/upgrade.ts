@@ -5,8 +5,7 @@
  * CORS headers are ever added, and session authentication happens separately.
  */
 import type { Env } from "../env";
-import { rejectDisallowedOrigin } from "../auth/origin";
-import { errorResponse } from "../http";
+import { errorResponse, methodNotAllowedResponse, rejectDisallowedOrigin } from "../http";
 import { isWebSocketUpgradeRequest } from "../../shared/realtime";
 
 /**
@@ -16,7 +15,7 @@ import { isWebSocketUpgradeRequest } from "../../shared/realtime";
  */
 export function validateRealtimeUpgradeRequest(request: Request, env: Env): Response | null {
   if (request.method !== "GET") {
-    return errorResponse(405, "method_not_allowed", "Method not allowed", { allow: "GET" });
+    return methodNotAllowedResponse(["GET"]);
   }
   if (!isWebSocketUpgradeRequest(request.headers)) {
     return errorResponse(426, "upgrade_required", "WebSocket upgrade required.");

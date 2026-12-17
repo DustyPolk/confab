@@ -777,12 +777,12 @@ describe("deletion authorization and public-Channel moderation", () => {
       });
 
       const adminDeletePrivate = await requestDeleteMessage(admin.client, privateByAlice.message.id);
-      expectStructuredError(adminDeletePrivate, 404, "channel_not_found");
+      expectStructuredError(adminDeletePrivate, 404, "message_not_found");
       expect(adminDeletePrivate.bodyText).not.toContain("Private message by Alice");
       const adminEditPrivate = await patchMessage(admin.client, privateByAlice.message.id, {
         body: "Admin private edit",
       });
-      expectStructuredError(adminEditPrivate, 404, "channel_not_found");
+      expectStructuredError(adminEditPrivate, 404, "message_not_found");
       // Non-member Admin cannot even read or open the private Channel or Message.
       expect((await admin.client.get(messagePath(privateRoom.channel.id))).status).toBe(404);
 
@@ -829,11 +829,11 @@ describe("deletion authorization and public-Channel moderation", () => {
       });
       expect(dmByBob.conversation.id).toBe(dm.conversation.id);
       const adminDeleteDm = await requestDeleteMessage(admin.client, dm.message.id);
-      expectStructuredError(adminDeleteDm, 404, "channel_not_found");
+      expectStructuredError(adminDeleteDm, 404, "message_not_found");
       const adminEditDm = await patchMessage(admin.client, dm.message.id, {
         body: "Admin DM edit",
       });
-      expectStructuredError(adminEditDm, 404, "channel_not_found");
+      expectStructuredError(adminEditDm, 404, "message_not_found");
       expect((await admin.client.get(messagePath(dm.conversation.id))).status).toBe(404);
 
       // Bob (participant, non-author) cannot delete Alice's DM Message; Alice can.
@@ -887,7 +887,7 @@ describe("deletion authorization and public-Channel moderation", () => {
       // Unknown IDs are structured not-found without echoing anything.
       const unknownDelete = await requestDeleteMessage(bob.client, "msg_does_not_exist");
       expectStructuredError(unknownDelete, 404, "message_not_found");
-      // A Message in a private Channel the caller cannot access is indistinguishable from a missing Channel.
+      // A Message in a private Channel the caller cannot access is byte-identical to a nonexistent Message.
       const privateRoom = await createChannel(alice.client, {
         slug: "access-private-room",
         visibility: "private",
@@ -896,11 +896,13 @@ describe("deletion authorization and public-Channel moderation", () => {
         body: "Private access message",
       });
       const bobDeletePrivate = await requestDeleteMessage(bob.client, privateOwn.message.id);
-      expectStructuredError(bobDeletePrivate, 404, "channel_not_found");
+      expectStructuredError(bobDeletePrivate, 404, "message_not_found");
+      expect(bobDeletePrivate.bodyText).toBe(unknownDelete.bodyText);
       const bobEditPrivate = await patchMessage(bob.client, privateOwn.message.id, {
         body: "Should not reveal",
       });
-      expectStructuredError(bobEditPrivate, 404, "channel_not_found");
+      expectStructuredError(bobEditPrivate, 404, "message_not_found");
+      expect(bobEditPrivate.bodyText).toBe(unknownDelete.bodyText);
       expect(bobEditPrivate.bodyText).not.toContain("Private access message");
       expect(bobDeletePrivate.bodyText).not.toContain("Private access message");
 

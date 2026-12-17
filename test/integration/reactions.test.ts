@@ -599,21 +599,21 @@ describe("adding and removing Reactions", () => {
       expect(expectReaction(dmThread.replies[0]!, EMOJI_CASES.fire).reactedByMe).toBe(false);
       expectReactors(expectReaction(dmThread.replies[0]!, EMOJI_CASES.fire), [alice.user.id]);
 
-      // Admin does not participate in the DM: reads and Reactions are byte-identical not-found.
+      // Admin does not participate in the DM: Conversation reads are channel_not_found
+      // while Message-scoped Reactions are byte-identical message_not_found.
       const outsiderGet = await admin.client.get(messagePath(dm.conversation.id));
       expectStructuredError(outsiderGet, 404, "channel_not_found");
       const outsiderPost = await postReaction(admin.client, dmMessage.id, {
         emoji: EMOJI_CASES.grin,
       });
-      expectStructuredError(outsiderPost, 404, "channel_not_found");
-      expect(outsiderPost.bodyText).toBe(outsiderGet.bodyText);
+      expectStructuredError(outsiderPost, 404, "message_not_found");
       const outsiderDelete = await requestDeleteReaction(
         admin.client,
         dmMessage.id,
         EMOJI_CASES.grin,
       );
-      expectStructuredError(outsiderDelete, 404, "channel_not_found");
-      expect(outsiderDelete.bodyText).toBe(outsiderGet.bodyText);
+      expectStructuredError(outsiderDelete, 404, "message_not_found");
+      expect(outsiderDelete.bodyText).toBe(outsiderPost.bodyText);
       const outsiderThread = await admin.client.get(
         `/api/conversations/${dm.conversation.id}/threads/${dmMessage.id}`,
       );
@@ -628,8 +628,8 @@ describe("adding and removing Reactions", () => {
       const bobOutsider = await postReaction(bob.client, adminAliceDm.message.id, {
         emoji: EMOJI_CASES.grin,
       });
-      expectStructuredError(bobOutsider, 404, "channel_not_found");
-      expect(bobOutsider.bodyText).toBe(outsiderGet.bodyText);
+      expectStructuredError(bobOutsider, 404, "message_not_found");
+      expect(bobOutsider.bodyText).toBe(outsiderPost.bodyText);
       const aliceInAdminDm = await addReaction(
         alice.client,
         adminAliceDm.message.id,
@@ -673,7 +673,22 @@ describe("Reaction authorization", () => {
         expect(del.bodyText).toBe(read.bodyText);
       }
 
-      // Private Channel non-members (Bob and Admin) get byte-identical not-found.
+      // Unknown Message IDs and inaccessible private Channel / DM Messages all
+      // return byte-identical 404 message_not_found (ADR-0003 opacity).
+      const unknownMessageId = "msg_0000000000000000";
+      const unknownPost = await postReaction(bob.client, unknownMessageId, {
+        emoji: EMOJI_CASES.grin,
+      });
+      expectStructuredError(unknownPost, 404, "message_not_found");
+      const unknownDelete = await requestDeleteReaction(
+        bob.client,
+        unknownMessageId,
+        EMOJI_CASES.grin,
+      );
+      expectStructuredError(unknownDelete, 404, "message_not_found");
+      expect(unknownDelete.bodyText).toBe(unknownPost.bodyText);
+
+      // Private Channel non-members (Bob and Admin) get byte-identical message_not_found.
       const privateRoom = await createChannel(alice.client, {
         slug: "authz-private",
         visibility: "private",
@@ -686,27 +701,29 @@ describe("Reaction authorization", () => {
       const privatePost = await postReaction(bob.client, privateRoot.message.id, {
         emoji: EMOJI_CASES.grin,
       });
-      expectStructuredError(privatePost, 404, "channel_not_found");
-      expect(privatePost.bodyText).toBe(privateRead.bodyText);
+      expectStructuredError(privatePost, 404, "message_not_found");
+      expect(privatePost.bodyText).toBe(unknownPost.bodyText);
       const privateDelete = await requestDeleteReaction(
         bob.client,
         privateRoot.message.id,
         EMOJI_CASES.grin,
       );
-      expectStructuredError(privateDelete, 404, "channel_not_found");
-      expect(privateDelete.bodyText).toBe(privateRead.bodyText);
-      expectStructuredError(
-        await postReaction(admin.client, privateRoot.message.id, { emoji: EMOJI_CASES.grin }),
-        404,
-        "channel_not_found",
+      expectStructuredError(privateDelete, 404, "message_not_found");
+      expect(privateDelete.bodyText).toBe(unknownPost.bodyText);
+      const adminPrivatePost = await postReaction(admin.client, privateRoot.message.id, {
+        emoji: EMOJI_CASES.grin,
+      });
+      expectStructuredError(adminPrivatePost, 404, "message_not_found");
+      expect(adminPrivatePost.bodyText).toBe(unknownPost.bodyText);
+      const adminPrivateDelete = await requestDeleteReaction(
+        admin.client,
+        privateRoot.message.id,
+        EMOJI_CASES.grin,
       );
-      expectStructuredError(
-        await requestDeleteReaction(admin.client, privateRoot.message.id, EMOJI_CASES.grin),
-        404,
-        "channel_not_found",
-      );
+      expectStructuredError(adminPrivateDelete, 404, "message_not_found");
+      expect(adminPrivateDelete.bodyText).toBe(unknownPost.bodyText);
 
-      // DM non-participants (Carol and Admin) get the same byte-identical not-found.
+      // DM non-participants (Carol and Admin) get the same byte-identical message_not_found.
       const dm = await sendDirectMessage(alice.client, bob.user.id, { body: "DM authz root" });
       const dmRead = await carol.client.get(messagePath(dm.conversation.id));
       expectStructuredError(dmRead, 404, "channel_not_found");
@@ -714,34 +731,23 @@ describe("Reaction authorization", () => {
       const dmPost = await postReaction(carol.client, dm.message.id, {
         emoji: EMOJI_CASES.grin,
       });
-      expectStructuredError(dmPost, 404, "channel_not_found");
-      expect(dmPost.bodyText).toBe(dmRead.bodyText);
+      expectStructuredError(dmPost, 404, "message_not_found");
+      expect(dmPost.bodyText).toBe(unknownPost.bodyText);
       const dmDelete = await requestDeleteReaction(carol.client, dm.message.id, EMOJI_CASES.grin);
-      expectStructuredError(dmDelete, 404, "channel_not_found");
-      expect(dmDelete.bodyText).toBe(dmRead.bodyText);
-      expectStructuredError(
-        await postReaction(admin.client, dm.message.id, { emoji: EMOJI_CASES.grin }),
-        404,
-        "channel_not_found",
+      expectStructuredError(dmDelete, 404, "message_not_found");
+      expect(dmDelete.bodyText).toBe(unknownPost.bodyText);
+      const adminDmPost = await postReaction(admin.client, dm.message.id, {
+        emoji: EMOJI_CASES.grin,
+      });
+      expectStructuredError(adminDmPost, 404, "message_not_found");
+      expect(adminDmPost.bodyText).toBe(unknownPost.bodyText);
+      const adminDmDelete = await requestDeleteReaction(
+        admin.client,
+        dm.message.id,
+        EMOJI_CASES.grin,
       );
-      expectStructuredError(
-        await requestDeleteReaction(admin.client, dm.message.id, EMOJI_CASES.grin),
-        404,
-        "channel_not_found",
-      );
-
-      // Unknown Message IDs are message_not_found for a Conversation member.
-      const unknownMessageId = "msg_0000000000000000";
-      expectStructuredError(
-        await postReaction(bob.client, unknownMessageId, { emoji: EMOJI_CASES.grin }),
-        404,
-        "message_not_found",
-      );
-      expectStructuredError(
-        await requestDeleteReaction(bob.client, unknownMessageId, EMOJI_CASES.grin),
-        404,
-        "message_not_found",
-      );
+      expectStructuredError(adminDmDelete, 404, "message_not_found");
+      expect(adminDmDelete.bodyText).toBe(unknownPost.bodyText);
 
       // Members can only remove their own tuple: Bob cannot remove Alice's 😀.
       const aliceAdds = await addReaction(alice.client, publicRoot.message.id, EMOJI_CASES.grin);

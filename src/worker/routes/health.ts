@@ -1,5 +1,4 @@
-import { WORKSPACE_INSTANCE_NAME } from "../env";
-import { jsonResponse } from "../http";
+import { getWorkspace, jsonResponse } from "../http";
 import { logHealthCheckFailure } from "../logging";
 
 export interface HealthResponseBody {
@@ -29,7 +28,7 @@ export async function handleHealth(ctx: ExecutionContext): Promise<Response> {
   };
 
   try {
-    const workspace = ctx.exports.Workspace.getByName(WORKSPACE_INSTANCE_NAME);
+    const workspace = getWorkspace(ctx);
     const result = await workspace.health();
     checks.workspace = result.workspace ? "ok" : "error";
     checks.storage = result.storage ? "ok" : "error";
