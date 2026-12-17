@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   SESSION_COOKIE_NAME,
+  SESSION_ROLL_INTERVAL_MS,
   SESSION_TTL_DAYS,
   SESSION_TTL_MS,
   SESSION_TTL_SECONDS,
+  attachRolledSessionCookie,
   buildClearSessionCookie,
   buildSessionCookie,
   computeSessionExpiry,
@@ -12,6 +14,7 @@ import {
   isSessionExpired,
   parseCookieValue,
   rollSession,
+  shouldRollSession,
 } from "../../src/worker/auth/session";
 
 const NOW = Date.UTC(2026, 11, 16, 12, 0, 0);
@@ -57,9 +60,78 @@ describe("session lifetime helpers", () => {
     // Rolling is relative to now, not to the previous expiry.
     expect(rolled.expiresAt).not.toBe(computeSessionExpiry(NOW));
   });
+
+  it("defines a 1-hour session rolling interval and decides when rolling is due", () => {
+    const ONE_HOUR_MS = 60 * 60 * 1000;
+    expect(SESSION_ROLL_INTERVAL_MS).toBe(ONE_HOUR_MS);
+
+    expect(shouldRollSession(NOW_ISO, NOW)).toBe(false);
+    expect(shouldRollSession(NOW_ISO, NOW + ONE_HOUR_MS - 1)).toBe(false);
+    // Clock skew backwards must not trigger unnecessary writes.
+    expect(shouldRollSession(NOW_ISO, NOW - 5_000)).toBe(false);
+    // Exact interval boundary and beyond must roll.
+    expect(shouldRollSession(NOW_ISO, NOW + ONE_HOUR_MS)).toBe(true);
+    expect(shouldRollSession(NOW_ISO, NOW + ONE_HOUR_MS + 1)).toBe(true);
+    // Unparseable last_used_at triggers rolling to repair the timestamp.
+    expect(shouldRollSession("not-a-date", NOW)).toBe(true);
+    expect(shouldRollSession("", NOW)).toBe(true);
+  });
 });
 
 describe("session cookie helpers", () => {
+  it("attaches a refreshed Set-Cookie only when rolled, non-401, and not already set", async () => {
+    const base = () =>
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "content-type": "application/json", "x-custom": "1" },
+      });
+
+    // Unrolled response is returned untouched with no Set-Cookie.
+    const unrolled = attachRolledSessionCookie(
+      base(),
+      { token: "sess_abc", rolled: false },
+      { secure: false },
+    );
+    expect(unrolled.headers.get("set-cookie")).toBeNull();
+
+    // Rolled response gets the refreshed 30-day session cookie while preserving body and headers.
+    const rolled = attachRolledSessionCookie(
+      base(),
+      { token: "sess_abc", rolled: true },
+      { secure: true },
+    );
+    expect(rolled.status).toBe(200);
+    expect(rolled.headers.get("x-custom")).toBe("1");
+    expect(rolled.headers.get("set-cookie")).toBe(
+      "team_chat_session=sess_abc; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000; Secure",
+    );
+    expect(await rolled.json()).toEqual({ ok: true });
+
+    // Existing Set-Cookie (e.g. logout clear cookie or rotated password-change cookie) is never overwritten or duplicated.
+    const logoutResponse = new Response(JSON.stringify({ loggedOut: true }), {
+      status: 200,
+      headers: { "set-cookie": buildClearSessionCookie({ secure: false }) },
+    });
+    const afterLogout = attachRolledSessionCookie(
+      logoutResponse,
+      { token: "sess_abc", rolled: true },
+      { secure: false },
+    );
+    expect(afterLogout.headers.getSetCookie()).toEqual([
+      "team_chat_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+    ]);
+
+    // 401 responses never receive a refreshed session cookie.
+    const unauthorized = new Response(JSON.stringify({ error: { code: "unauthenticated" } }), {
+      status: 401,
+    });
+    const after401 = attachRolledSessionCookie(
+      unauthorized,
+      { token: "sess_abc", rolled: true },
+      { secure: false },
+    );
+    expect(after401.headers.get("set-cookie")).toBeNull();
+  });
   it("builds an HttpOnly, SameSite=Lax, root-scoped 30-day cookie", () => {
     const cookie = buildSessionCookie("sess_abc", { secure: false });
     expect(cookie).toBe(

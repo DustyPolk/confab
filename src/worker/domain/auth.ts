@@ -4,11 +4,18 @@
  * credential checks, and identity reads are consistent.
  */
 import type { ChannelVisibility, MembershipStatus, Role } from "../../shared/api";
-import { computeSessionExpiry, isSessionActive, rollSession } from "../auth/session";
+import {
+  computeSessionExpiry,
+  isSessionActive,
+  rollSession,
+  shouldRollSession,
+} from "../auth/session";
 import {
   consumeRateLimit,
   consumeRateLimits,
   passwordChangeRateLimitBucket,
+  realtimeUpgradeIpRateLimitBucket,
+  realtimeUpgradeRateLimitBucket,
   resetRateLimitBucketIfConfigured,
   signInEmailGlobalRateLimitBucket,
   signInIpRateLimitBucket,
@@ -48,6 +55,8 @@ export interface SessionIdentity {
 export interface AuthenticatedSession {
   identity: SessionIdentity;
   sessionId: string;
+  /** Whether this authentication check rolled `last_used_at` and `expires_at` forward. */
+  rolled: boolean;
 }
 
 /**
@@ -189,9 +198,11 @@ export function readUserIdentity(sql: DomainSqlStorage, userId: string): Session
 
 /**
  * Validates an opaque session token hash, checks the Membership is active,
- * rolls the session's 30-day expiry forward, and returns the acting identity
- * and session id. Returns null for unknown, expired, revoked, or deactivated
- * sessions.
+ * rolls the session's 30-day expiry forward when at least
+ * `SESSION_ROLL_INTERVAL_MS` has elapsed since `last_used_at` (or when
+ * `last_used_at` is unparseable), and returns the acting identity, session id,
+ * and whether rolling wrote to SQLite. Unrolled reads execute zero SQLite
+ * writes. Returns null for unknown, expired, revoked, or deactivated sessions.
  */
 export function authenticateSession(
   sql: DomainSqlStorage,
@@ -199,8 +210,14 @@ export function authenticateSession(
   nowMs: number = Date.now(),
 ): AuthenticatedSession | null {
   const rows = sql
-    .exec<{ session_id: string; user_id: string; expires_at: string; revoked_at: string | null }>(
-      "SELECT id AS session_id, user_id, expires_at, revoked_at FROM sessions WHERE token_hash = ?",
+    .exec<{
+      session_id: string;
+      user_id: string;
+      last_used_at: string;
+      expires_at: string;
+      revoked_at: string | null;
+    }>(
+      "SELECT id AS session_id, user_id, last_used_at, expires_at, revoked_at FROM sessions WHERE token_hash = ?",
       tokenHash,
     )
     .toArray();
@@ -216,15 +233,98 @@ export function authenticateSession(
     return null;
   }
 
-  const rolled = rollSession(nowMs);
-  sql.exec(
-    "UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE id = ?",
-    rolled.lastUsedAt,
-    rolled.expiresAt,
-    session.session_id,
-  );
+  const rolled = shouldRollSession(session.last_used_at, nowMs);
+  if (rolled) {
+    const nextTiming = rollSession(nowMs);
+    sql.exec(
+      "UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE id = ?",
+      nextTiming.lastUsedAt,
+      nextTiming.expiresAt,
+      session.session_id,
+    );
+  }
 
-  return { identity, sessionId: session.session_id };
+  return { identity, sessionId: session.session_id, rolled };
+}
+
+export interface AuthenticateRealtimeUpgradeInput {
+  readonly tokenHash: string;
+  /** Canonical client IP key used to throttle unauthenticated upgrade handshakes. */
+  readonly clientIp: string;
+  readonly userMaxAttempts: number;
+  readonly userWindowSeconds: number;
+  readonly ipMaxAttempts: number;
+  readonly ipWindowSeconds: number;
+}
+
+export type AuthenticateRealtimeUpgradeResult =
+  | {
+      readonly status: "authenticated";
+      readonly session: AuthenticatedSession;
+      /** True whenever session rolling or rate-limit writes mutated SQLite. */
+      readonly stateChanged: boolean;
+    }
+  | {
+      readonly status: "unauthenticated";
+      readonly stateChanged: boolean;
+    }
+  | {
+      readonly status: "rate_limited";
+      readonly retryAfterSeconds: number;
+      readonly stateChanged: boolean;
+    };
+
+/**
+ * Single-pass Workspace DO session authentication and upgrade throttling for
+ * `/ws`. Invalid/revoked/deactivated tokens consume the per-IP unauthenticated
+ * bucket (`realtimeUpgradeIp`); active sessions consume the per-User bucket
+ * (`realtimeUpgrade`). Reports `stateChanged` accurately so the DO only runs
+ * maintenance alarm scheduling when session or rate-limit rows changed.
+ */
+export function authenticateRealtimeUpgrade(
+  sql: DomainSqlStorage,
+  input: AuthenticateRealtimeUpgradeInput,
+  nowMs: number = Date.now(),
+): AuthenticateRealtimeUpgradeResult {
+  const session = authenticateSession(sql, input.tokenHash, nowMs);
+  if (session === null) {
+    const ipRate = consumeRateLimit(
+      sql,
+      {
+        bucket: realtimeUpgradeIpRateLimitBucket(input.clientIp),
+        maxAttempts: input.ipMaxAttempts,
+        windowSeconds: input.ipWindowSeconds,
+      },
+      nowMs,
+    );
+    if (!ipRate.allowed) {
+      return {
+        status: "rate_limited",
+        retryAfterSeconds: ipRate.retryAfterSeconds,
+        stateChanged: false,
+      };
+    }
+    return { status: "unauthenticated", stateChanged: true };
+  }
+
+  const userRate = consumeRateLimit(
+    sql,
+    {
+      bucket: realtimeUpgradeRateLimitBucket(session.identity.user.id),
+      maxAttempts: input.userMaxAttempts,
+      windowSeconds: input.userWindowSeconds,
+    },
+    nowMs,
+  );
+  if (!userRate.allowed) {
+    return {
+      status: "rate_limited",
+      retryAfterSeconds: userRate.retryAfterSeconds,
+      stateChanged: session.rolled,
+    };
+  }
+
+  return { status: "authenticated", session, stateChanged: true };
 }
 
 export interface SignInCandidate {

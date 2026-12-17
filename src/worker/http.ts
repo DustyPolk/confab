@@ -60,6 +60,8 @@ export interface AuthenticatedRequest {
   sessionToken: string;
   /** Server-side session record id backing the cookie; used for logout and session retention. */
   sessionId: string;
+  /** Whether this request rolled the server-side session expiry forward. */
+  rolled: boolean;
 }
 
 export type AuthenticationOutcome =
@@ -219,7 +221,12 @@ export async function authenticateRequest(
 
   return {
     ok: true,
-    auth: { identity: session.identity, sessionToken, sessionId: session.sessionId },
+    auth: {
+      identity: session.identity,
+      sessionToken,
+      sessionId: session.sessionId,
+      rolled: session.rolled,
+    },
   };
 }
 

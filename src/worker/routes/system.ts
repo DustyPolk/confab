@@ -1,11 +1,12 @@
 /**
  * Deployment liveness (`/api/health`) and realtime WebSocket (`/ws`) routes.
  */
+import { readSessionToken } from "../auth/session";
 import type { Env } from "../env";
 import {
-  authenticateMemberContext,
   getWorkspace,
   jsonResponse,
+  unauthenticatedResponse,
   type ApiPublicContext,
 } from "../http";
 import { logHealthCheckFailure } from "../logging";
@@ -59,10 +60,10 @@ export async function handleHealth({ ctx }: ApiPublicContext): Promise<Response>
 /**
  * GET /ws — authenticated server-push WebSocket stream.
  *
- * Rejects non-GET, non-upgrade, cross-origin, and unauthenticated requests with
- * structured JSON before any upgrade. An authenticated same-origin upgrade is
- * forwarded to the Workspace DO, which re-validates the session and accepts a
- * hibernatable WebSocket tagged with the User and session id.
+ * Validates HTTP method, `Upgrade: websocket`, exact `Origin`, and session
+ * cookie presence at the Worker edge without calling `authenticateSession`
+ * first, then delegates the single authoritative session verification, upgrade
+ * rate limiting, and hibernatable WebSocket acceptance to the Workspace DO.
  */
 export async function handleRealtime(
   request: Request,
@@ -73,10 +74,8 @@ export async function handleRealtime(
   if (rejection !== null) {
     return rejection;
   }
-
-  const authResult = await authenticateMemberContext(request, env, ctx);
-  if (!authResult.ok) {
-    return authResult.response;
+  if (readSessionToken(request) === null) {
+    return unauthenticatedResponse();
   }
-  return authResult.context.workspace.fetch(request);
+  return getWorkspace(ctx).fetch(request);
 }

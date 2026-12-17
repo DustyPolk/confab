@@ -1,3 +1,5 @@
+import { attachRolledSessionCookie } from "./auth/session";
+import { resolveCookieSecure } from "./config";
 import type { Env } from "./env";
 import {
   authenticateAdminContext,
@@ -143,6 +145,12 @@ const apiRouter = createRouter({
     authenticateMember: authenticateMemberContext,
     authenticateAdmin: authenticateAdminContext,
   },
+  onAuthenticatedResponse: (response, { env, auth }) =>
+    attachRolledSessionCookie(
+      response,
+      { token: auth.auth.sessionToken, rolled: auth.auth.rolled },
+      { secure: resolveCookieSecure(env) },
+    ),
 });
 
 /**
