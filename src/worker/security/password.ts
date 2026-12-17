@@ -26,7 +26,7 @@ export const PASSWORD_HASH_BYTES = 32;
 const MAX_VERIFY_ITERATIONS = 10_000_000;
 const MIN_SALT_BYTES = 8;
 
-export interface PasswordHashRecord {
+interface PasswordHashRecord {
   algorithm: typeof PASSWORD_HASH_ALGORITHM;
   iterations: number;
   salt: Uint8Array;
@@ -34,12 +34,12 @@ export interface PasswordHashRecord {
 }
 
 /** Encodes a derived password hash with its parameters and salt. */
-export function encodePasswordHash(iterations: number, salt: Uint8Array, hash: Uint8Array): string {
+function encodePasswordHash(iterations: number, salt: Uint8Array, hash: Uint8Array): string {
   return `${PASSWORD_HASH_ALGORITHM}$${iterations}$${base64UrlEncode(salt)}$${base64UrlEncode(hash)}`;
 }
 
 /** Parses a stored password hash; returns null for malformed or unsupported values. */
-export function decodePasswordHash(encoded: string): PasswordHashRecord | null {
+function decodePasswordHash(encoded: string): PasswordHashRecord | null {
   const parts = encoded.split("$");
   if (parts.length !== 4) {
     return null;
@@ -67,8 +67,8 @@ export function decodePasswordHash(encoded: string): PasswordHashRecord | null {
   }
 }
 
-/** Derives raw PBKDF2-HMAC-SHA-256 bits. Exposed for known-vector testing. */
-export async function derivePbkdf2Sha256(
+/** Derives raw PBKDF2-HMAC-SHA-256 bits. */
+async function derivePbkdf2Sha256(
   password: string,
   salt: Uint8Array,
   iterations: number,

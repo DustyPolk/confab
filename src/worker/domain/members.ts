@@ -132,7 +132,7 @@ function toMemberSummary(row: MemberSummaryRow, nowMs: number): MemberSummary {
 }
 
 /** Reads one Admin-facing Member summary, including latest reset metadata. */
-export function readMemberSummary(
+function readMemberSummary(
   sql: SqlStorage,
   userId: string,
   nowMs: number = Date.now(),

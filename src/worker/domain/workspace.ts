@@ -17,12 +17,12 @@ function toWorkspaceSummary(row: WorkspaceRow): WorkspaceSummary {
   return { id: row.id, name: row.name, createdAt: row.created_at };
 }
 
-export type ReadWorkspaceResult =
+type ReadWorkspaceResult =
   | { status: "ok"; workspace: WorkspaceSummary }
   | { status: "unavailable" };
 
 /** Reads the singleton Workspace; unavailable only before first-run setup. */
-export function readWorkspace(sql: SqlStorage): ReadWorkspaceResult {
+function readWorkspace(sql: SqlStorage): ReadWorkspaceResult {
   const row = sql
     .exec<WorkspaceRow>("SELECT id, name, created_at FROM workspace WHERE singleton = 1")
     .toArray()[0];

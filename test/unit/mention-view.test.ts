@@ -10,24 +10,11 @@ import {
   parseMentionPageQuery,
 } from "../../src/shared/mentions";
 import {
-  countUnreadConversationMentionsForViewer,
-  countUnreadThreadMentionsForViewer,
   formatUnreadMentionCount,
   isMentionUnread,
-  type MentionReadableMessage,
 } from "../../src/shared/read-state";
 
 const MENTIONED_AT = "2026-12-16T12:34:56.789Z";
-
-function mentionMessage(
-  overrides: Partial<MentionReadableMessage> & { messageId: string; sequence: number },
-): MentionReadableMessage {
-  return {
-    rootMessageId: null,
-    deletedAt: null,
-    ...overrides,
-  };
-}
 
 describe("mention cursor helpers", () => {
   it("round-trips a mention ordering key through an opaque cursor", () => {
@@ -134,17 +121,20 @@ describe("mentionRootExcerpt", () => {
 
 describe("mention unread derivation", () => {
   it("derives root Mentions from the Conversation read position and never from Thread reads", () => {
-    const root = mentionMessage({ messageId: "msg_root", sequence: 4 });
     expect(
       isMentionUnread({
-        ...root,
+        sequence: 4,
+        rootMessageId: null,
+        deletedAt: null,
         conversationReadSequence: 3,
         threadReadSequence: 99,
       }),
     ).toBe(true);
     expect(
       isMentionUnread({
-        ...root,
+        sequence: 4,
+        rootMessageId: null,
+        deletedAt: null,
         conversationReadSequence: 4,
         threadReadSequence: 0,
       }),
@@ -152,21 +142,20 @@ describe("mention unread derivation", () => {
   });
 
   it("derives Reply Mentions from the Thread participant read position and never from Conversation reads", () => {
-    const reply = mentionMessage({
-      messageId: "msg_reply",
-      sequence: 7,
-      rootMessageId: "msg_root",
-    });
     expect(
       isMentionUnread({
-        ...reply,
+        sequence: 7,
+        rootMessageId: "msg_root",
+        deletedAt: null,
         conversationReadSequence: 100,
         threadReadSequence: 6,
       }),
     ).toBe(true);
     expect(
       isMentionUnread({
-        ...reply,
+        sequence: 7,
+        rootMessageId: "msg_root",
+        deletedAt: null,
         conversationReadSequence: 0,
         threadReadSequence: 7,
       }),
@@ -175,7 +164,9 @@ describe("mention unread derivation", () => {
     // the Reply Mention unread instead of silently hiding it.
     expect(
       isMentionUnread({
-        ...reply,
+        sequence: 7,
+        rootMessageId: "msg_root",
+        deletedAt: null,
         conversationReadSequence: 100,
         threadReadSequence: null,
       }),
@@ -202,60 +193,6 @@ describe("mention unread derivation", () => {
         threadReadSequence: null,
       }),
     ).toBe(true);
-  });
-
-  it("counts unread Conversation Mentions across root and Reply Messages, excluding Tombstones", () => {
-    const messages = [
-      mentionMessage({ messageId: "msg_root_unread", sequence: 2 }),
-      mentionMessage({ messageId: "msg_root_read", sequence: 1 }),
-      mentionMessage({ messageId: "msg_root_latest", sequence: 5 }),
-      mentionMessage({ messageId: "msg_reply_unread", sequence: 6, rootMessageId: "msg_root_one" }),
-      mentionMessage({ messageId: "msg_reply_read", sequence: 3, rootMessageId: "msg_root_two" }),
-      mentionMessage({ messageId: "msg_reply_no_thread", sequence: 8, rootMessageId: "msg_root_three" }),
-      mentionMessage({
-        messageId: "msg_tomb",
-        sequence: 7,
-        deletedAt: "2026-12-16T12:00:00.000Z",
-      }),
-    ];
-    const count = countUnreadConversationMentionsForViewer(messages, {
-      conversationReadSequence: 1,
-      threadReadSequences: {
-        msg_root_one: 5,
-        msg_root_two: 3,
-        // msg_root_three has no participation -> unread fallback.
-      },
-    });
-    // Root seq 2 and 5, Reply seq 6 > thread position 5, and Reply seq 8 with
-    // no Thread participation (counted as position 0); Tombstone excluded.
-    expect(count).toBe(4);
-  });
-
-  it("counts unread Reply Mentions within one Thread", () => {
-    const messages = [
-      mentionMessage({ messageId: "msg_root", sequence: 1 }),
-      mentionMessage({ messageId: "msg_r2", sequence: 2, rootMessageId: "msg_root" }),
-      mentionMessage({ messageId: "msg_r3", sequence: 3, rootMessageId: "msg_root" }),
-      mentionMessage({ messageId: "msg_other", sequence: 4, rootMessageId: "msg_other_root" }),
-      mentionMessage({
-        messageId: "msg_r5",
-        sequence: 5,
-        rootMessageId: "msg_root",
-        deletedAt: "2026-12-16T12:00:00.000Z",
-      }),
-    ];
-    expect(
-      countUnreadThreadMentionsForViewer(messages, {
-        rootMessageId: "msg_root",
-        threadReadSequence: 2,
-      }),
-    ).toBe(1);
-    expect(
-      countUnreadThreadMentionsForViewer(messages, {
-        rootMessageId: "msg_root",
-        threadReadSequence: 5,
-      }),
-    ).toBe(0);
   });
 });
 

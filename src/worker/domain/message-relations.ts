@@ -33,11 +33,9 @@
  */
 import { removeMessageAttachments } from "./attachments";
 import {
+  reconcileMentionsForBody,
   reconcileMentionThreadParticipation,
   releaseMentionThreadParticipants,
-} from "./mention-participation";
-import {
-  reconcileMentionsForBody,
   removeMentionsForMessage,
   type MentionReconciliationDelta,
 } from "./mentions";

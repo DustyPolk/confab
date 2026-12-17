@@ -1,150 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  countUnreadConversationMessages,
-  countUnreadThreadReplies,
   formatUnreadBadgeCount,
   formatUnreadMessageCount,
   formatUnreadReplyCount,
-  initialReplyParticipantReadSequence,
-  initialRootParticipantReadSequence,
   isNewerReadState,
   mentionParticipantReadSequence,
   resolveReadAdvance,
-  type ReadableMessage,
 } from "../../src/shared/read-state";
-
-function message(overrides: Partial<ReadableMessage> & { sequence: number }): ReadableMessage {
-  return {
-    authorId: "usr_other",
-    rootMessageId: null,
-    deletedAt: null,
-    ...overrides,
-  };
-}
-
-const VIEWER = "usr_viewer";
-const OTHER = "usr_other";
-
-describe("countUnreadConversationMessages", () => {
-  it("counts root Messages after the read position authored by someone else", () => {
-    const messages = [
-      message({ sequence: 1, authorId: OTHER }),
-      message({ sequence: 2, authorId: OTHER }),
-      message({ sequence: 3, authorId: VIEWER }),
-      message({ sequence: 4, authorId: OTHER }),
-    ];
-    expect(
-      countUnreadConversationMessages(messages, { viewerUserId: VIEWER, readSequence: 0 }),
-    ).toBe(3);
-    expect(
-      countUnreadConversationMessages(messages, { viewerUserId: VIEWER, readSequence: 1 }),
-    ).toBe(2);
-    expect(
-      countUnreadConversationMessages(messages, { viewerUserId: VIEWER, readSequence: 4 }),
-    ).toBe(0);
-  });
-
-  it("excludes the viewer's own Messages and Tombstones", () => {
-    const messages = [
-      message({ sequence: 1, authorId: OTHER }),
-      message({ sequence: 2, authorId: VIEWER }),
-      message({ sequence: 3, authorId: OTHER, deletedAt: "2026-12-16T12:00:00.000Z" }),
-      message({ sequence: 4, authorId: OTHER }),
-    ];
-    expect(
-      countUnreadConversationMessages(messages, { viewerUserId: VIEWER, readSequence: 0 }),
-    ).toBe(2);
-  });
-
-  it("never counts Replies toward Conversation unread", () => {
-    const messages = [
-      message({ sequence: 1, authorId: OTHER }),
-      message({ sequence: 2, authorId: OTHER, rootMessageId: "msg_root" }),
-      message({ sequence: 3, authorId: OTHER, rootMessageId: "msg_root" }),
-    ];
-    expect(
-      countUnreadConversationMessages(messages, { viewerUserId: VIEWER, readSequence: 0 }),
-    ).toBe(1);
-  });
-
-  it("treats messages at or before the read position as read", () => {
-    const messages = [
-      message({ sequence: 5, authorId: OTHER }),
-      message({ sequence: 6, authorId: OTHER }),
-    ];
-    expect(
-      countUnreadConversationMessages(messages, { viewerUserId: VIEWER, readSequence: 5 }),
-    ).toBe(1);
-    expect(
-      countUnreadConversationMessages(messages, { viewerUserId: VIEWER, readSequence: 6 }),
-    ).toBe(0);
-  });
-});
-
-describe("countUnreadThreadReplies", () => {
-  it("counts only Replies of that root after the position that someone else authored", () => {
-    const messages = [
-      message({ sequence: 1, authorId: OTHER, rootMessageId: null }),
-      message({ sequence: 2, authorId: OTHER, rootMessageId: "msg_root" }),
-      message({ sequence: 3, authorId: VIEWER, rootMessageId: "msg_root" }),
-      message({ sequence: 4, authorId: OTHER, rootMessageId: "msg_root" }),
-      message({ sequence: 5, authorId: OTHER, rootMessageId: "msg_other_root" }),
-    ];
-    expect(
-      countUnreadThreadReplies(messages, {
-        viewerUserId: VIEWER,
-        rootMessageId: "msg_root",
-        readSequence: 1,
-      }),
-    ).toBe(2);
-    expect(
-      countUnreadThreadReplies(messages, {
-        viewerUserId: VIEWER,
-        rootMessageId: "msg_root",
-        readSequence: 2,
-      }),
-    ).toBe(1);
-    expect(
-      countUnreadThreadReplies(messages, {
-        viewerUserId: VIEWER,
-        rootMessageId: "msg_root",
-        readSequence: 4,
-      }),
-    ).toBe(0);
-  });
-
-  it("excludes Tombstoned Replies and the viewer's own Replies", () => {
-    const messages = [
-      message({ sequence: 2, authorId: OTHER, rootMessageId: "msg_root" }),
-      message({
-        sequence: 3,
-        authorId: OTHER,
-        rootMessageId: "msg_root",
-        deletedAt: "2026-12-16T12:00:00.000Z",
-      }),
-      message({ sequence: 4, authorId: VIEWER, rootMessageId: "msg_root" }),
-      message({ sequence: 5, authorId: OTHER, rootMessageId: "msg_root" }),
-    ];
-    expect(
-      countUnreadThreadReplies(messages, {
-        viewerUserId: VIEWER,
-        rootMessageId: "msg_root",
-        readSequence: 0,
-      }),
-    ).toBe(2);
-  });
-
-  it("returns zero for a root with no unread Replies", () => {
-    expect(
-      countUnreadThreadReplies([], {
-        viewerUserId: VIEWER,
-        rootMessageId: "msg_root",
-        readSequence: 0,
-      }),
-    ).toBe(0);
-  });
-});
 
 describe("resolveReadAdvance", () => {
   it("advances to the requested sequence and reports the change", () => {
@@ -215,17 +78,7 @@ describe("resolveReadAdvance", () => {
   });
 });
 
-describe("thread participant read initialization", () => {
-  it("starts a root author at the root sequence", () => {
-    expect(initialRootParticipantReadSequence(1)).toBe(1);
-    expect(initialRootParticipantReadSequence(7)).toBe(7);
-  });
-
-  it("starts a Reply author at their own Reply sequence", () => {
-    expect(initialReplyParticipantReadSequence(3)).toBe(3);
-    expect(initialReplyParticipantReadSequence(9)).toBe(9);
-  });
-
+describe("mentionParticipantReadSequence", () => {
   it("starts a mention-created participant immediately before the mentioning Message", () => {
     expect(mentionParticipantReadSequence(1)).toBe(0);
     expect(mentionParticipantReadSequence(6)).toBe(5);

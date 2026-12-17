@@ -519,7 +519,7 @@ export function validateWorkspaceUpdateInput(
  * Normalizes a Channel slug candidate: surrounding whitespace is trimmed and
  * the value is lowercased, so uniqueness is case-insensitive.
  */
-export function normalizeChannelSlug(raw: string): string {
+function normalizeChannelSlug(raw: string): string {
   return raw.trim().toLowerCase();
 }
 
