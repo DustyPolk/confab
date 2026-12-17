@@ -1,4 +1,6 @@
+import { chmodSync } from "node:fs";
 import http from "node:http";
+import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
@@ -7,7 +9,9 @@ import {
   connectWebSocket,
   createChannel,
   downloadAttachment,
+  downloadAvatar,
   joinViaInvite,
+  minimalPngBytes,
   patchMessage,
   postReaction,
   requestDeleteMessage,
@@ -16,6 +20,8 @@ import {
   sendMessage,
   startApp,
   tinyPngBytes,
+  uploadAttachment,
+  uploadAvatar,
   uploadPendingAttachment,
   WebSocketUpgradeError,
   type CompletedSetup,
@@ -417,20 +423,27 @@ describe("HTTP request hardening", () => {
   });
 
   describe("baseline security headers", () => {
-    const EXPECTED_SPA_CSP =
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
+    const EXPECTED_PERMISSIONS_POLICY =
+      "camera=(), geolocation=(), microphone=(), payment=(), usb=()";
+
+    function expectedSpaCspFor(wsOrigin: string): string {
+      return `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self' ${wsOrigin}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`;
+    }
 
     function expectBaselineHeaders(headers: Headers, label: string): void {
       expect(headers.get("x-content-type-options"), label).toBe("nosniff");
       expect(headers.get("x-frame-options"), label).toBe("DENY");
       expect(headers.get("referrer-policy"), label).toBe("no-referrer");
+      expect(headers.get("permissions-policy"), label).toBe(EXPECTED_PERMISSIONS_POLICY);
     }
 
-    it("attaches baseline security headers to JSON API responses, SPA HTML, static assets, and Attachment downloads while preserving Attachment sandbox CSP", async () => {
+    it("attaches baseline security headers and tight CSP across API JSON, SPA HTML, SVG, hashed assets, 4xx/5xx, Attachments, and Avatars", async () => {
       await withApp(async (app) => {
         const anon = app.client();
+        const wsOrigin = `ws://${new URL(app.baseUrl).host}`;
+        const expectedSpaCsp = expectedSpaCspFor(wsOrigin);
 
-        // 1) JSON API success & error responses
+        // 1) JSON API success & 4xx error responses
         const health = await anon.get("/api/health");
         expect(health.status).toBe(200);
         expectBaselineHeaders(health.headers, "GET /api/health");
@@ -439,6 +452,10 @@ describe("HTTP request hardening", () => {
         expect(missingApi.status).toBe(404);
         expectBaselineHeaders(missingApi.headers, "GET /api/does-not-exist");
 
+        const methodNotAllowedApi = await anon.post("/api/health", { json: {} });
+        expect(methodNotAllowedApi.status).toBe(405);
+        expectBaselineHeaders(methodNotAllowedApi.headers, "POST /api/health (405)");
+
         const badOrigin = await anon.post("/api/auth/login", {
           json: { email: "a@b.test", password: "secret" },
           origin: "https://evil.example",
@@ -446,19 +463,28 @@ describe("HTTP request hardening", () => {
         expect(badOrigin.status).toBe(403);
         expectBaselineHeaders(badOrigin.headers, "403 origin_not_allowed");
 
-        // 2) SPA HTML root and client-side fallback
+        // 2) SPA HTML root and client-side fallback carry exact-origin WS CSP and no data: img-src
         const root = await anon.get("/");
         expect(root.status).toBe(200);
         expectBaselineHeaders(root.headers, "GET /");
-        expect(root.headers.get("content-security-policy")).toBe(EXPECTED_SPA_CSP);
+        expect(root.headers.get("content-security-policy")).toBe(expectedSpaCsp);
         expect(root.headers.get("cache-control")).toBe("public, max-age=0, must-revalidate");
 
         const fallback = await anon.get("/channels/general/threads/42");
         expect(fallback.status).toBe(200);
         expectBaselineHeaders(fallback.headers, "SPA fallback");
-        expect(fallback.headers.get("content-security-policy")).toBe(EXPECTED_SPA_CSP);
+        expect(fallback.headers.get("content-security-policy")).toBe(expectedSpaCsp);
 
-        // 3) Static assets (hashed JS + 404 missing asset)
+        // 3) Static SVG asset (/favicon.svg) carries sandbox CSP + baseline headers
+        const favicon = await anon.get("/favicon.svg");
+        expect(favicon.status).toBe(200);
+        expect(favicon.headers.get("content-type")).toContain("image/svg+xml");
+        expectBaselineHeaders(favicon.headers, "GET /favicon.svg");
+        expect(favicon.headers.get("content-security-policy")).toBe(
+          "default-src 'none'; sandbox",
+        );
+
+        // 4) Static assets: 200 hashed JS is immutable; non-200 (405, 404) is no-store
         const scriptPath = /<script[^>]+src="([^"]+\.js)"/.exec(root.bodyText)?.[1];
         expect(scriptPath).toMatch(/^\/assets\/.+\.js$/);
         const asset = await anon.get(scriptPath!);
@@ -468,11 +494,17 @@ describe("HTTP request hardening", () => {
           "public, max-age=31536000, immutable",
         );
 
+        const assetMethodNotAllowed = await anon.post(scriptPath!, { body: "" });
+        expect(assetMethodNotAllowed.status).toBe(405);
+        expectBaselineHeaders(assetMethodNotAllowed.headers, "POST /assets/*.js (405)");
+        expect(assetMethodNotAllowed.headers.get("cache-control")).toBe("no-store");
+
         const missingAsset = await anon.get("/assets/missing-00000000.js");
         expect(missingAsset.status).toBe(404);
         expectBaselineHeaders(missingAsset.headers, "404 /assets/missing");
+        expect(missingAsset.headers.get("cache-control")).toBe("no-store");
 
-        // 4) Attachment download retains stricter sandbox CSP alongside baseline headers
+        // 5) Attachment download retains sandbox CSP alongside all baseline headers
         const admin = await setupAdmin(app);
         const generalId = admin.response.json<AuthSessionResponse>().generalChannel.id;
         const uploaded = await uploadPendingAttachment(admin.client, {
@@ -491,6 +523,79 @@ describe("HTTP request hardening", () => {
         expect(downloaded.headers.get("content-security-policy")).toBe(
           "default-src 'none'; sandbox",
         );
+
+        // 6) Avatar download retains sandbox CSP and immutable private cache alongside baseline headers
+        const avatar = await uploadAvatar(admin.client, {
+          bytes: minimalPngBytes(),
+          contentType: "image/png",
+        });
+        const avatarDownload = await downloadAvatar(admin.client, avatar.imageUrl);
+        expect(avatarDownload.status).toBe(200);
+        expectBaselineHeaders(avatarDownload.headers, "GET /api/avatars/:id");
+        expect(avatarDownload.headers.get("content-security-policy")).toBe(
+          "default-src 'none'; sandbox",
+        );
+        expect(avatarDownload.headers.get("cache-control")).toBe(
+          "private, max-age=31536000, immutable",
+        );
+      });
+    });
+
+    it("derives wss:// connect-src from an HTTPS APP_URL and emits baseline headers on 5xx responses", async () => {
+      await withApp(
+        async (app) => {
+          const anon = app.client();
+          const root = await anon.get("/");
+          expect(root.status).toBe(200);
+          expectBaselineHeaders(root.headers, "HTTPS APP_URL GET /");
+          expect(root.headers.get("content-security-policy")).toBe(
+            expectedSpaCspFor("wss://chat.example.test"),
+          );
+        },
+        { env: { APP_URL: "https://chat.example.test" } },
+      );
+
+      // 507 structured API 5xx response carries full baseline headers.
+      await withApp(
+        async (app) => {
+          const admin = await setupAdmin(app);
+          const quotaExceeded = await uploadAttachment(admin.client, {
+            filename: "too-big.png",
+            contentType: "image/png",
+            bytes: tinyPngBytes(),
+          });
+          expect(quotaExceeded.status).toBe(507);
+          expectBaselineHeaders(quotaExceeded.headers, "507 attachment_quota_exceeded");
+        },
+        { env: { ATTACHMENT_WORKSPACE_MAX_BYTES: "1" } },
+      );
+
+      // 503 health failure + unhandled 500 fallback in withRequestLogging both carry full baseline headers.
+      await withApp(async (app) => {
+        const admin = await setupAdmin(app);
+        const avatar = await uploadAvatar(admin.client, {
+          bytes: minimalPngBytes(),
+          contentType: "image/png",
+        });
+        const r2Dir = path.join(app.dataDir, "r2");
+        try {
+          chmodSync(r2Dir, 0o000);
+
+          const degradedHealth = await app.client().get("/api/health");
+          expect(degradedHealth.status).toBe(503);
+          expectBaselineHeaders(degradedHealth.headers, "503 GET /api/health");
+          expect(degradedHealth.headers.get("cache-control")).toBe("no-store");
+
+          const unhandled500 = await downloadAvatar(admin.client, avatar.imageUrl);
+          expect(unhandled500.status).toBe(500);
+          expectBaselineHeaders(unhandled500.headers, "500 internal_error fallback");
+          expect(unhandled500.headers.get("cache-control")).toBe("no-store");
+          expect(JSON.parse(new TextDecoder().decode(unhandled500.body))).toEqual({
+            error: { code: "internal_error", message: "Internal server error" },
+          });
+        } finally {
+          chmodSync(r2Dir, 0o755);
+        }
       });
     });
   });

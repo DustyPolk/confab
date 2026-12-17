@@ -1,8 +1,17 @@
-import type { Env } from "./env";
+import type { ConfigEnv } from "./config";
 import {
-  SPA_CONTENT_SECURITY_POLICY,
   applyBaselineSecurityHeaders,
-} from "./http";
+  applyStaticAssetHeaders,
+  mediaTypeOf,
+} from "./http-security";
+
+export interface StaticAssetFetcher {
+  fetch(request: Request): Promise<Response>;
+}
+
+export interface StaticAssetEnv extends ConfigEnv {
+  readonly ASSETS?: StaticAssetFetcher;
+}
 
 function plainTextNotFoundResponse(): Response {
   const headers = new Headers({
@@ -15,17 +24,21 @@ function plainTextNotFoundResponse(): Response {
 
 /**
  * Serves built SPA assets under /assets/. This route is Worker-first so hashed
- * assets can be marked immutable, carry baseline security headers, and return
- * 404 for missing assets rather than SPA fallback HTML.
+ * assets receive immutable caching strictly on HTTP 200 responses, non-200
+ * responses receive `no-store`, SVG assets carry sandbox CSP, all responses
+ * carry baseline security headers, and missing assets return 404 rather than
+ * SPA fallback HTML.
  */
-export async function handleStaticAsset(request: Request, env: Env): Promise<Response> {
+export async function handleStaticAsset(
+  request: Request,
+  env: StaticAssetEnv,
+): Promise<Response> {
   if (env.ASSETS === undefined) {
     return plainTextNotFoundResponse();
   }
 
   const response = await env.ASSETS.fetch(request);
-  const contentType = response.headers.get("content-type") ?? "";
-  const isHtmlFallback = contentType.includes("text/html");
+  const isHtmlFallback = mediaTypeOf(response.headers.get("content-type")) === "text/html";
 
   if (response.status === 404 || isHtmlFallback) {
     if (response.body !== null) {
@@ -35,8 +48,11 @@ export async function handleStaticAsset(request: Request, env: Env): Promise<Res
   }
 
   const headers = new Headers(response.headers);
-  headers.set("cache-control", "public, max-age=31536000, immutable");
-  applyBaselineSecurityHeaders(headers);
+  applyStaticAssetHeaders(headers, {
+    status: response.status,
+    env,
+    immutableOn200: true,
+  });
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -46,21 +62,22 @@ export async function handleStaticAsset(request: Request, env: Env): Promise<Res
 
 /**
  * Serves the built SPA HTML and root static files (such as `/favicon.svg`) via
- * `env.ASSETS`, attaching baseline security headers to every response and the
- * strict SPA Content-Security-Policy to HTML documents.
+ * `env.ASSETS`, attaching baseline security headers to every response, the
+ * strict origin-bound SPA Content-Security-Policy to HTML documents, and
+ * sandbox CSP to static SVG assets.
  */
-export async function handleSpaAsset(request: Request, env: Env): Promise<Response> {
+export async function handleSpaAsset(request: Request, env: StaticAssetEnv): Promise<Response> {
   if (env.ASSETS === undefined) {
     return plainTextNotFoundResponse();
   }
 
   const response = await env.ASSETS.fetch(request);
   const headers = new Headers(response.headers);
-  applyBaselineSecurityHeaders(headers);
-  const contentType = headers.get("content-type") ?? "";
-  if (contentType.includes("text/html")) {
-    headers.set("content-security-policy", SPA_CONTENT_SECURITY_POLICY);
-  }
+  applyStaticAssetHeaders(headers, {
+    status: response.status,
+    env,
+    immutableOn200: false,
+  });
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
