@@ -45,7 +45,7 @@ export function NewDirectMessagePage({
 
   return (
     <div className="channel-view dm-view dm-new-view">
-      <header className="conversation-header">
+      <header className="conversation-header conversation-header--stacked">
         <h2>New direct message</h2>
         <p className="conversation-subtitle">
           Choose an active Member to start a 1:1 conversation. Nothing is created until you send

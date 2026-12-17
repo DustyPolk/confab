@@ -27,10 +27,14 @@ export interface RequestLogEvent {
 export type WorkspaceErrorMessage =
   | "workspace startup failed"
   | "attachment cleanup retry scheduled"
+  | "avatar cleanup retry scheduled"
   | "attachment maintenance failed"
   | "first-run setup URL unavailable";
 
-export type WorkspaceNamedError = "AttachmentCleanupError" | "ConfigurationError";
+export type WorkspaceNamedError =
+  | "AttachmentCleanupError"
+  | "AvatarCleanupError"
+  | "ConfigurationError";
 
 export interface ErrorLogEvent {
   ts: string;

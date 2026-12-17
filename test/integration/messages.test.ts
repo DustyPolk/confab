@@ -61,7 +61,7 @@ const MESSAGE_KEYS = [
 ];
 
 const AUTHOR_KEYS = ["avatar", "displayName", "handle", "id"];
-const AVATAR_KEYS = ["color", "initials"];
+const AVATAR_KEYS = ["color", "imageUrl", "initials"];
 const EMPTY_THREAD = {
   replyCount: 0,
   lastReplyAt: null,

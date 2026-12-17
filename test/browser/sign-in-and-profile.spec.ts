@@ -6,6 +6,12 @@ import {
   uniquePassword,
   type RunningApp,
 } from "../harness";
+import {
+  ensureMobileNavOpen,
+  expectSignedInIdentity,
+  openProfileDialog,
+  signOutThroughUi,
+} from "./support";
 
 interface BrowserMonitor {
   externalRequests: string[];
@@ -131,9 +137,7 @@ test("signs in with email and password, keeps the session across reload, and sig
     await expect(page).toHaveURL(`${app.baseUrl}/`);
     await expect(page.getByRole("heading", { level: 1, name: workspaceName })).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Channels" }).getByRole("link", { name: "#general" })).toBeVisible();
-    // #general lists its Members, so identity assertions are scoped to the header.
-    await expect(page.getByRole("banner").getByText(displayName)).toBeVisible();
-    await expect(page.getByRole("banner").getByText(`@${handle}`)).toBeVisible();
+    await expectSignedInIdentity(page, displayName, handle);
     await expect(page.getByTestId("avatar-initials")).toHaveText("SU");
 
     // The session lives in the HttpOnly/SameSite cookie and survives a reload.
@@ -146,7 +150,7 @@ test("signs in with email and password, keeps the session across reload, and sig
 
     await page.reload();
     await expect(page).toHaveURL(`${app.baseUrl}/`);
-    await expect(page.getByRole("banner").getByText(displayName)).toBeVisible();
+    await expectSignedInIdentity(page, displayName, handle);
 
     // Already signed-in visitors to /signin are sent to the application.
     await page.goto(`${app.baseUrl}/signin`);
@@ -154,7 +158,7 @@ test("signs in with email and password, keeps the session across reload, and sig
     await expect(page.getByRole("heading", { level: 1, name: workspaceName })).toBeVisible();
 
     // Signing out clears the cookie and returns to sign-in; protected routes stay closed.
-    await page.getByRole("button", { name: "Sign out" }).click();
+    await signOutThroughUi(page);
     await expect(page).toHaveURL(`${app.baseUrl}/signin`);
     await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
     expect(
@@ -201,21 +205,20 @@ test("edits display name and password from the profile surface and signs in with
     await page.getByLabel("Password").fill(oldPassword);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).toHaveURL(`${app.baseUrl}/`);
-    await expect(page.getByRole("banner").getByText(initialName)).toBeVisible();
+    await expectSignedInIdentity(page, initialName, handle);
 
-    // Open the profile surface from the shell header.
-    await page.getByRole("button", { name: /open profile/i }).click();
-    const dialog = page.getByRole("dialog", { name: "Your profile" });
-    await expect(dialog).toBeVisible();
+    // Open the profile surface from the Account menu.
+    const dialog = await openProfileDialog(page);
 
-    // Handle and email are shown read-only; only display name and passwords are editable.
+    // Handle and email are shown read-only; only display name is editable on the Profile tab,
+    // and the password form lives cleanly under the Password tab.
     await expect(dialog.getByText(`@${handle}`)).toBeVisible();
     await expect(dialog.getByText(email)).toBeVisible();
     await expect(dialog.getByRole("textbox", { name: "Handle" })).toHaveCount(0);
     await expect(dialog.getByRole("textbox", { name: "Email" })).toHaveCount(0);
     await expect(dialog.getByRole("textbox", { name: "Display name" })).toBeVisible();
-    await expect(dialog.getByLabel("Current password")).toBeVisible();
-    await expect(dialog.getByLabel("New password")).toBeVisible();
+    await expect(dialog.getByRole("tab", { name: "Profile", selected: true })).toBeVisible();
+    await expect(dialog.getByRole("tab", { name: "Password", selected: false })).toBeVisible();
 
     // Invalid display names show inline errors without changing the shell.
     const displayNameInput = dialog.getByLabel("Display name");
@@ -225,17 +228,22 @@ test("edits display name and password from the profile surface and signs in with
     await displayNameInput.fill("x".repeat(81));
     await dialog.getByRole("button", { name: "Save display name" }).click();
     await expect(dialog.getByText(/80 characters or fewer/i)).toBeVisible();
-    await expect(page.getByRole("banner").getByText(initialName)).toBeVisible();
+    await expectSignedInIdentity(page, initialName, handle);
     await expect(dialog.getByRole("textbox", { name: "Display name" })).toHaveValue("x".repeat(81));
 
     // A valid display name updates the shell immediately (and the derived Avatar).
     await displayNameInput.fill(updatedName);
     await dialog.getByRole("button", { name: "Save display name" }).click();
     await expect(dialog.getByText("Display name updated.")).toBeVisible();
-    await expect(page.getByRole("banner").getByText(updatedName)).toBeVisible();
+    await expectSignedInIdentity(page, updatedName, handle);
     await expect(page.getByTestId("avatar-initials")).toHaveText("AB");
     await expect(dialog.getByText(`@${handle}`)).toBeVisible();
     await expect(dialog.getByText(email)).toBeVisible();
+
+    // Switch to the Password tab to change password.
+    await dialog.getByRole("tab", { name: "Password" }).click();
+    await expect(dialog.getByLabel("Current password")).toBeVisible();
+    await expect(dialog.getByLabel("New password")).toBeVisible();
 
     // A wrong current password shows a field error and changes nothing.
     await dialog.getByLabel("Current password").fill(uniquePassword("wrong-current"));
@@ -261,11 +269,11 @@ test("edits display name and password from the profile surface and signs in with
     await expect(dialog).toHaveCount(0);
     await page.reload();
     await expect(page).toHaveURL(`${app.baseUrl}/`);
-    await expect(page.getByRole("banner").getByText(updatedName)).toBeVisible();
+    await expectSignedInIdentity(page, updatedName, handle);
     await expect(page.getByTestId("avatar-initials")).toHaveText("AB");
 
     // Sign out; the old password fails and the new password signs in.
-    await page.getByRole("button", { name: "Sign out" }).click();
+    await signOutThroughUi(page);
     await expect(page).toHaveURL(`${app.baseUrl}/signin`);
     await page.getByLabel("Email").fill(email);
     await page.getByLabel("Password").fill(oldPassword);
@@ -275,8 +283,7 @@ test("edits display name and password from the profile surface and signs in with
     await page.getByLabel("Password").fill(newPassword);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).toHaveURL(`${app.baseUrl}/`);
-    await expect(page.getByRole("banner").getByText(updatedName)).toBeVisible();
-    await expect(page.getByRole("banner").getByText(`@${handle}`)).toBeVisible();
+    await expectSignedInIdentity(page, updatedName, handle);
 
     expect(monitor.externalRequests, "SPA must make no third-party requests").toEqual([]);
     expect(monitor.failedRequests, "no requests should fail during profile editing").toEqual([]);
@@ -315,17 +322,124 @@ test("renders sign-in and the profile surface without horizontal overflow at mob
     await page.getByLabel("Password").fill(password);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).toHaveURL(`${app.baseUrl}/`);
+    await ensureMobileNavOpen(page);
     await expect(page.getByRole("heading", { level: 1, name: workspaceName })).toBeVisible();
-    await expect(page.getByRole("banner").getByText("Mobile Person")).toBeVisible();
+    await expectSignedInIdentity(page, "Mobile Person", "mobile-profile");
     expect(await horizontalOverflow()).toBeLessThanOrEqual(0);
 
-    await page.getByRole("button", { name: /open profile/i }).click();
-    const dialog = page.getByRole("dialog", { name: "Your profile" });
-    await expect(dialog).toBeVisible();
+    const dialog = await openProfileDialog(page);
     await expect(dialog.getByRole("textbox", { name: "Display name" })).toBeVisible();
-    await expect(dialog.getByRole("button", { name: "Change password" })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Upload image" })).toBeVisible();
     await expect(dialog.getByRole("button", { name: "Close" })).toBeVisible();
     expect(await horizontalOverflow()).toBeLessThanOrEqual(0);
+
+    await dialog.getByRole("tab", { name: "Password" }).click();
+    await expect(dialog.getByRole("button", { name: "Change password" })).toBeVisible();
+    expect(await horizontalOverflow()).toBeLessThanOrEqual(0);
+
+    expect(monitor.externalRequests).toEqual([]);
+    expect(monitor.failedRequests).toEqual([]);
+    expect(monitor.consoleErrors).toEqual([]);
+  });
+});
+
+test("uploads, crops, persists, and removes a custom User Avatar in the profile modal", async ({
+  page,
+}) => {
+  await withApp(async (app) => {
+    const email = "avatar-e2e@example.test";
+    const password = uniquePassword("avatar-e2e");
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "Avatar E2E Workspace",
+      email,
+      handle: "avatar-user",
+      displayName: "Ada Lovelace",
+      password,
+    });
+    expect(setup.response.status).toBe(201);
+
+    // Seed one message by Ada so we can verify live Avatar reflection on open timeline messages.
+    const adminBody = setup.response.json<{ generalChannel: { id: string } }>();
+    const seedMsg = await setup.client.post(
+      `/api/conversations/${encodeURIComponent(adminBody.generalChannel.id)}/messages`,
+      { json: { body: "Hello with my Avatar!", clientMessageId: "seed-avatar-msg" } },
+    );
+    expect(seedMsg.status).toBe(201);
+
+    const monitor = monitorPage(page, app, [401]);
+
+    await page.goto(`${app.baseUrl}/signin`);
+    await page.getByLabel("Email").fill(email);
+    await page.getByLabel("Password").fill(password);
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page).toHaveURL(`${app.baseUrl}/`);
+    await expect(page.getByText("Hello with my Avatar!")).toBeVisible();
+    await expect(page.getByTestId("avatar-initials")).toHaveAttribute("data-has-image", "false");
+
+    const dialog = await openProfileDialog(page);
+
+    // Reject an SVG candidate client-side before opening the cropper.
+    await dialog.getByTestId("avatar-file-input").setInputFiles({
+      name: "bad.svg",
+      mimeType: "image/svg+xml",
+      buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
+    });
+    await expect(dialog.getByRole("alert")).toContainText(/PNG, JPEG, or WebP/i);
+    await expect(dialog.getByTestId("avatar-cropper")).toHaveCount(0);
+
+    // Generate a real 32x32 PNG buffer in the browser via canvas, then feed it to the file input.
+    const pngBase64 = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 64;
+      canvas.height = 48;
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = "#1d9bd1";
+      ctx.fillRect(0, 0, 64, 48);
+      ctx.fillStyle = "#f2c744";
+      ctx.fillRect(16, 12, 32, 24);
+      return canvas.toDataURL("image/png").split(",")[1]!;
+    });
+
+    await dialog.getByTestId("avatar-file-input").setInputFiles({
+      name: "portrait.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(pngBase64, "base64"),
+    });
+
+    // Interactive cropper opens with zoom slider and Save avatar button.
+    const cropper = dialog.getByTestId("avatar-cropper");
+    await expect(cropper).toBeVisible();
+    await cropper.getByLabel("Zoom").fill("1.5");
+    await cropper.getByRole("button", { name: "Save avatar" }).click();
+
+    await expect(cropper).toHaveCount(0);
+    await expect(dialog.getByText("Avatar updated.")).toBeVisible();
+    await expect(dialog.getByTestId("profile-avatar")).toHaveAttribute("data-has-image", "true");
+    await expect(dialog.getByTestId("remove-avatar-button")).toBeVisible();
+
+    // Live reflection immediately updates both the rail Avatar and Ada's existing Message behind the modal.
+    await expect(page.getByTestId("avatar-initials")).toHaveAttribute("data-has-image", "true");
+    await expect(
+      page.getByTestId("message-author-avatar").first(),
+    ).toHaveAttribute("data-has-image", "true");
+
+    // Close modal and reload — uploaded Avatar persists and loads cleanly.
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await page.reload();
+    await expect(page.getByTestId("avatar-initials")).toHaveAttribute("data-has-image", "true");
+    const railImg = page.getByTestId("avatar-initials").locator("img");
+    await expect(railImg).toBeVisible();
+    const naturalWidth = await railImg.evaluate((el: HTMLImageElement) => el.naturalWidth);
+    expect(naturalWidth).toBeGreaterThan(0);
+
+    // Reopen modal and remove the Avatar -> reverts to initials across rail and timeline.
+    const reopened = await openProfileDialog(page);
+    await reopened.getByTestId("remove-avatar-button").click();
+    await expect(reopened.getByText("Avatar removed.")).toBeVisible();
+    await expect(reopened.getByTestId("profile-avatar")).toHaveAttribute("data-has-image", "false");
+    await expect(reopened.getByTestId("profile-avatar")).toHaveText("AL");
+    await expect(page.getByTestId("avatar-initials")).toHaveAttribute("data-has-image", "false");
+    await expect(page.getByTestId("avatar-initials")).toHaveText("AL");
 
     expect(monitor.externalRequests).toEqual([]);
     expect(monitor.failedRequests).toEqual([]);

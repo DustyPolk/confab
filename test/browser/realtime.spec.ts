@@ -15,7 +15,9 @@ import {
 } from "../harness";
 import {
   monitorPage,
+  openChannelMembers,
   signInThroughUi,
+  signOutThroughUi,
   waitForRealtimeConnected,
   withApp,
 } from "./support";
@@ -118,16 +120,13 @@ test("delivers live Channel Messages between two browser contexts without reload
       await expect(messageItems(page, "live-channel")).toHaveCount(2);
       await expect(messageItems(bobPage, "live-channel")).toHaveCount(2);
 
-      // Sidebar last-activity updates live in both tabs.
+      // Sidebar last-activity tooltip updates live in both tabs.
       await expect(
-        channelsNav(page).getByRole("listitem").filter({ hasText: "#live-channel" }).locator("time"),
-      ).toHaveCount(1);
+        channelsNav(page).getByRole("link", { name: "#live-channel", exact: true }),
+      ).toHaveAttribute("title", /Last activity:/);
       await expect(
-        channelsNav(bobPage)
-          .getByRole("listitem")
-          .filter({ hasText: "#live-channel" })
-          .locator("time"),
-      ).toHaveCount(1);
+        channelsNav(bobPage).getByRole("link", { name: "#live-channel", exact: true }),
+      ).toHaveAttribute("title", /Last activity:/);
 
       // Nothing is in flight: the list still has two items after the live events settle.
       await expect(messageItems(page, "live-channel").first()).toContainText("Live hello from Admin");
@@ -201,7 +200,7 @@ test("creates a DM live so both participants see the sidebar entry and Messages 
       const bobDmLink = bobDmNav.getByRole("link", { name: /Live DM Admin/ });
       await expect(bobDmLink).toBeVisible();
       await expect(bobDmLink.getByText("Live DM Admin", { exact: true })).toBeVisible();
-      await expect(bobDmLink.getByText("@live-dm-admin", { exact: true })).toBeVisible();
+      await expect(bobDmLink).toHaveAttribute("title", /@live-dm-admin/);
       await bobDmLink.click();
       await expect(bobPage).toHaveURL((url) => /^\/dm\/cnv_/.test(url.pathname));
       await expect(
@@ -224,7 +223,7 @@ test("creates a DM live so both participants see the sidebar entry and Messages 
       ).toHaveCount(1);
       await expect(dmItems(page, "Bob Live DM")).toHaveCount(3);
       await expect(dmItems(bobPage, "Live DM Admin")).toHaveCount(3);
-      await expect(bobDmLink.locator("time")).toHaveCount(1);
+      await expect(bobDmLink).toHaveAttribute("title", /Last activity:/);
 
       expect(adminMonitor.externalRequests, "SPA must make no third-party requests").toEqual([]);
       expect(adminMonitor.failedRequests, "no requests should fail during live DM flow").toEqual([]);
@@ -286,6 +285,7 @@ test("updates sidebars and open Channel views live when Channel membership is ad
         page.getByRole("main").getByRole("heading", { level: 2, name: "#live-members" }),
       ).toBeVisible();
       await waitForRealtimeConnected(page);
+      await openChannelMembers(page);
       const addMember = page.getByRole("combobox", { name: "Add a Member" });
       await addMember.focus();
       await expect(page.getByRole("option", { name: /Bob Live Membership/ })).toBeVisible();
@@ -301,9 +301,7 @@ test("updates sidebars and open Channel views live when Channel membership is ad
         bobPage.getByRole("main").getByRole("heading", { level: 2, name: "#live-members" }),
       ).toBeVisible();
       await expect(timeline(bobPage, "live-members").getByText("No messages yet")).toBeVisible();
-      await expect(
-        bobPage.getByRole("main").getByRole("heading", { level: 3, name: "Members", exact: true }),
-      ).toBeVisible();
+      await expect(bobPage.getByTestId("channel-members-toggle")).toBeVisible();
 
       // Removing Bob returns his open view to the join affordance and drops the
       // Channel from his sidebar, without a reload.
@@ -329,6 +327,7 @@ test("updates sidebars and open Channel views live when Channel membership is ad
       await expect(
         page.getByRole("main").getByRole("heading", { level: 2, name: "#live-private-members" }),
       ).toBeVisible();
+      await openChannelMembers(page);
       const privatePicker = page.getByRole("combobox", { name: "Add a Member" });
       await privatePicker.focus();
       await expect(page.getByRole("option", { name: /Bob Live Membership/ })).toBeVisible();
@@ -428,8 +427,8 @@ test("reconnects after a forced connection drop and re-fetches the Message misse
     await expect(missedItem).toHaveCount(1);
     await expect(missedItem).toHaveAttribute("data-message-state", "sent");
     await expect(
-      channelsNav(bobPage).getByRole("listitem").filter({ hasText: "#live-reconnect" }).locator("time"),
-    ).toHaveCount(1);
+      channelsNav(bobPage).getByRole("link", { name: "#live-reconnect", exact: true }),
+    ).toHaveAttribute("title", /Last activity:/);
 
     // Realtime keeps working after the reconnect with no duplicate of the missed Message.
     const live = await sendMessage(adminClient, room.channel.id, { body: "After reconnect" });
@@ -503,7 +502,7 @@ test("keeps multiple tabs consistent through the shared session and signs them o
       await expect(messageItems(tabTwo, "live-tabs")).toHaveCount(2);
 
       // Signing out in one tab revokes the shared session and returns both tabs to sign-in.
-      await tabOne.getByRole("button", { name: "Sign out" }).click();
+      await signOutThroughUi(tabOne);
       await expect(tabOne).toHaveURL(`${app.baseUrl}/signin`);
       await expect(tabOne.getByRole("button", { name: "Sign in" })).toBeVisible();
       await expect(tabTwo).toHaveURL(`${app.baseUrl}/signin`);

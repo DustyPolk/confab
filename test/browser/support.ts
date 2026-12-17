@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 import { startApp, type RunningApp } from "../harness";
 
@@ -82,4 +82,75 @@ export async function signInThroughUi(
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).toHaveURL(`${app.baseUrl}/`);
+}
+
+/** Ensures the slide-over navigation drawer is open on mobile viewports (`<= 760px`). */
+export async function ensureMobileNavOpen(page: Page): Promise<void> {
+  const toggle = page.getByTestId("mobile-nav-toggle");
+  if (await toggle.isVisible()) {
+    const expanded = await toggle.getAttribute("aria-expanded");
+    if (expanded !== "true") {
+      await toggle.click();
+    }
+  }
+}
+
+/** Verifies the signed-in User's identity in the bottom-left Account trigger (and optional role). */
+export async function expectSignedInIdentity(
+  page: Page,
+  displayName: string,
+  handle?: string,
+  role?: "Admin" | "Member",
+): Promise<void> {
+  const trigger = page.getByTestId("account-menu-trigger");
+  const expectedLabel =
+    handle !== undefined
+      ? `Account menu for ${displayName} (@${handle})`
+      : new RegExp(`Account menu for ${displayName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\(@`);
+  await expect(trigger).toHaveAttribute("aria-label", expectedLabel);
+  if (role !== undefined) {
+    await expect(trigger).toHaveAttribute("title", new RegExp(`· ${role}$`));
+  }
+}
+
+/** Opens the Account menu popover from the bottom-left rail Avatar. */
+export async function openAccountMenu(page: Page): Promise<Locator> {
+  await ensureMobileNavOpen(page);
+  const menu = page.getByTestId("account-menu");
+  if (!(await menu.isVisible())) {
+    await page.getByTestId("account-menu-trigger").click();
+    await expect(menu).toBeVisible();
+  }
+  return menu;
+}
+
+/** Opens the Profile dialog through the Account menu popover. */
+export async function openProfileDialog(page: Page): Promise<Locator> {
+  const menu = await openAccountMenu(page);
+  await menu.getByRole("menuitem", { name: /Profile/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Your profile" });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+/** Signs out via the Account menu popover. */
+export async function signOutThroughUi(page: Page): Promise<void> {
+  const menu = await openAccountMenu(page);
+  await menu.getByRole("menuitem", { name: "Sign out" }).click();
+}
+
+/** Opens the docked right-hand Channel Members pane via the Channel header toggle. */
+export async function openChannelMembers(page: Page): Promise<Locator> {
+  const panel = page.getByTestId("channel-members-panel");
+  if (!(await panel.isVisible())) {
+    await page.getByTestId("channel-members-toggle").click();
+    await expect(panel).toBeVisible();
+  }
+  return panel;
+}
+
+/** Hovers a Message row so its floating Slack action bar is active, then clicks a control inside it. */
+export async function clickMessageAction(item: Locator, action: Locator): Promise<void> {
+  await item.hover();
+  await action.click();
 }

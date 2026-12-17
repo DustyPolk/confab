@@ -75,6 +75,7 @@ type CounterpartRow = {
   id: string;
   handle: string;
   display_name: string;
+  avatar_id: string | null;
 };
 
 type ThreadRootRow = {
@@ -84,6 +85,7 @@ type ThreadRootRow = {
   author_id: string;
   author_handle: string;
   author_display_name: string;
+  author_avatar_id: string | null;
 };
 
 function toAuthor(row: CounterpartRow): MessageAuthor {
@@ -91,7 +93,7 @@ function toAuthor(row: CounterpartRow): MessageAuthor {
     id: row.id,
     handle: row.handle,
     displayName: row.display_name,
-    avatar: deriveAvatar(row.handle, row.display_name),
+    avatar: deriveAvatar(row.handle, row.display_name, row.avatar_id),
   };
 }
 
@@ -178,7 +180,8 @@ function readThreadRootRows(
          m.deleted_at AS deleted_at,
          m.author_id AS author_id,
          u.handle AS author_handle,
-         u.display_name AS author_display_name
+         u.display_name AS author_display_name,
+         u.avatar_id AS author_avatar_id
        FROM messages m
        JOIN users u ON u.id = m.author_id
       WHERE m.id IN (${placeholders})`,
@@ -196,7 +199,7 @@ function readCounterparts(
 ): Map<string, CounterpartRow> {
   const rows = new Map<string, CounterpartRow>();
   for (const row of queryInBatches<CounterpartRow, string>(sql, userIds, (placeholders, batch) => ({
-    query: `SELECT id, handle, display_name FROM users WHERE id IN (${placeholders})`,
+    query: `SELECT id, handle, display_name, avatar_id FROM users WHERE id IN (${placeholders})`,
     params: batch,
   }))) {
     rows.set(row.id, row);
@@ -297,7 +300,7 @@ function buildThreadContext(
       id: root.author_id,
       handle: root.author_handle,
       displayName: root.author_display_name,
-      avatar: deriveAvatar(root.author_handle, root.author_display_name),
+      avatar: deriveAvatar(root.author_handle, root.author_display_name, root.author_avatar_id),
     },
     rootExcerpt: mentionRootExcerpt(root.body),
     rootDeleted: root.deleted_at !== null,

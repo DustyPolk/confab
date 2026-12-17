@@ -167,6 +167,48 @@ export function updateDisplayName(displayName: string): Promise<AuthSessionRespo
   });
 }
 
+/** PUT /api/auth/me/avatar — uploads a cropped PNG/JPEG/WebP Avatar image. */
+export async function uploadAvatar(
+  image: Blob,
+  contentType: string,
+): Promise<AuthSessionResponse> {
+  const response = await fetch("/api/auth/me/avatar", {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: {
+      accept: "application/json",
+      "content-type": contentType,
+    },
+    body: image,
+  });
+
+  const text = await response.text();
+  if (!response.ok) {
+    throw errorFromResponseText(response.status, text);
+  }
+  let payload: unknown;
+  try {
+    payload = text.length > 0 ? JSON.parse(text) : undefined;
+  } catch {
+    payload = undefined;
+  }
+  if (payload === undefined) {
+    throw new ApiRequestError(
+      response.status,
+      "invalid_response",
+      "The server returned an unexpected response.",
+    );
+  }
+  return payload as AuthSessionResponse;
+}
+
+/** DELETE /api/auth/me/avatar — removes the signed-in User's uploaded Avatar. */
+export function removeAvatar(): Promise<AuthSessionResponse> {
+  return requestJson<AuthSessionResponse>("/api/auth/me/avatar", {
+    method: "DELETE",
+  });
+}
+
 /** POST /api/auth/me/password — changes the signed-in User's password. */
 export function changePassword(values: PasswordChangeFormValues): Promise<PasswordChangeResponse> {
   return requestJson<PasswordChangeResponse>("/api/auth/me/password", {

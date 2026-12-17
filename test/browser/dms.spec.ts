@@ -7,7 +7,13 @@ import {
   uniquePassword,
   type ConversationSummaryEntry,
 } from "../harness";
-import { horizontalOverflow, monitorPage, signInThroughUi, withApp } from "./support";
+import {
+  ensureMobileNavOpen,
+  horizontalOverflow,
+  monitorPage,
+  signInThroughUi,
+  withApp,
+} from "./support";
 
 function directMessagesNav(page: Page) {
   return page.getByRole("navigation", { name: "Direct messages" });
@@ -134,18 +140,20 @@ test("starts a DM from the New message picker only when the first Message is sen
     await expect(firstItem).toHaveCount(1);
     await expect(firstItem).toHaveAttribute("data-message-state", "sent");
     await expect(firstItem.getByText(adminDisplayName, { exact: true })).toBeVisible();
-    await expect(firstItem.getByText("@dm-browser-admin", { exact: true })).toBeVisible();
+    await expect(firstItem.getByText(adminDisplayName, { exact: true })).toHaveAttribute(
+      "title",
+      "@dm-browser-admin",
+    );
     await expect(firstItem.locator("time")).toHaveAttribute("datetime", /.+/);
 
-    // The sidebar entry shows the counterpart's Avatar, display name, Handle, and last activity.
+    // The sidebar entry shows the counterpart's Avatar, display name, and Handle/last activity in its tooltip.
     const dmLink = dmNav.getByRole("link", { name: /Bob Browser/ });
     await expect(dmLink).toBeVisible();
     await expect(dmLink).toHaveAttribute("aria-current", "page");
     await expect(dmLink.getByText("Bob Browser", { exact: true })).toBeVisible();
-    await expect(dmLink.getByText("@bob-dm-browser", { exact: true })).toBeVisible();
+    await expect(dmLink).toHaveAttribute("title", /@bob-dm-browser/);
+    await expect(dmLink).toHaveAttribute("title", /Last activity:/);
     await expect(dmLink.locator(".avatar")).toHaveText("BB");
-    const firstMessageTime = await firstItem.locator("time").getAttribute("datetime");
-    await expect(dmLink.locator("time")).toHaveAttribute("datetime", firstMessageTime ?? "");
     expect(await dmConversationIds(page, app.baseUrl)).toEqual([dmId]);
 
     // Reload persists the DM view, Message, and sidebar entry.
@@ -194,7 +202,6 @@ test("starts a DM from the New message picker only when the first Message is sen
 
     await retryItem.getByRole("button", { name: "Retry" }).click();
     await expect(retryItem).toHaveAttribute("data-message-state", "sent");
-    await expect(retryItem).toContainText("Sent");
     await expect(retryItem.getByRole("button", { name: "Retry" })).toHaveCount(0);
     await expect(dmItems(page, "Bob Browser")).toHaveCount(2);
     await expect(
@@ -205,16 +212,15 @@ test("starts a DM from the New message picker only when the first Message is sen
     expect(sentPayloads[0]?.body).toBe("Retry this DM message");
     expect(sentPayloads[1]?.body).toBe("Retry this DM message");
 
-    // Reload keeps both Messages; the sidebar last-activity time matches the newest one.
+    // Reload keeps both Messages; the sidebar tooltip carries the last-activity timestamp.
     await page.reload();
     await expect(dmItems(page, "Bob Browser")).toHaveCount(2);
     await expect(
       dmItems(page, "Bob Browser").filter({ hasText: "Retry this DM message" }),
     ).toHaveAttribute("data-message-state", "sent");
-    const newestTime = await dmItems(page, "Bob Browser").last().locator("time").getAttribute("datetime");
-    await expect(dmNav.getByRole("link", { name: /Bob Browser/ }).locator("time")).toHaveAttribute(
-      "datetime",
-      newestTime ?? "",
+    await expect(dmNav.getByRole("link", { name: /Bob Browser/ })).toHaveAttribute(
+      "title",
+      /Last activity:/,
     );
 
     // The DM view and the new-DM route render without horizontal overflow at mobile width.
@@ -225,6 +231,7 @@ test("starts a DM from the New message picker only when the first Message is sen
     ).toBeVisible();
     await expect(dmItems(page, "Bob Browser")).toHaveCount(2);
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
+    await ensureMobileNavOpen(page);
     await dmNav.getByRole("link", { name: "New message" }).click();
     await expect(page).toHaveURL(`${app.baseUrl}/dm/new`);
     await expect(
@@ -317,7 +324,7 @@ test("exchanges DM Messages across browser contexts and denies non-participants 
       const bobDmLink = bobDmNav.getByRole("link", { name: /Refresh Admin/ });
       await expect(bobDmLink).toBeVisible();
       await expect(bobDmLink.getByText("Refresh Admin", { exact: true })).toBeVisible();
-      await expect(bobDmLink.getByText("@dm-refresh-admin", { exact: true })).toBeVisible();
+      await expect(bobDmLink).toHaveAttribute("title", /@dm-refresh-admin/);
       await bobDmLink.click();
       await expect(bobPage).toHaveURL(`${app.baseUrl}/dm/${dmId}`);
       await expect(
@@ -343,8 +350,8 @@ test("exchanges DM Messages across browser contexts and denies non-participants 
       await bobPage.reload();
       await expect(dmItems(bobPage, adminDisplayName)).toHaveCount(3);
       await expect(
-        bobDmNav.getByRole("link", { name: /Refresh Admin/ }).locator("time"),
-      ).toHaveAttribute("datetime", /.+/);
+        bobDmNav.getByRole("link", { name: /Refresh Admin/ }),
+      ).toHaveAttribute("title", /Last activity:/);
 
       await page.reload();
       await expect(page).toHaveURL(`${app.baseUrl}/dm/${dmId}`);
@@ -353,7 +360,7 @@ test("exchanges DM Messages across browser contexts and denies non-participants 
         dmItems(page, "Bob Refresh").filter({ hasText: "Bob reply from the DM" }),
       ).toHaveAttribute("data-message-state", "sent");
       const adminDmLinkAfter = adminDmNav.getByRole("link", { name: /Bob Refresh/ });
-      await expect(adminDmLinkAfter.locator("time")).toHaveAttribute("datetime", /.+/);
+      await expect(adminDmLinkAfter).toHaveAttribute("title", /Last activity:/);
       await expect(dmItems(page, "Bob Refresh").last()).toContainText("Bob reply from the DM");
 
       // Carol is not a participant: as a Member and, after promotion, as an Admin she has no access.

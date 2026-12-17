@@ -73,6 +73,7 @@ async function openThreadFromRoot(page: Page, slug: string, rootMessageId: strin
   if ((await countButton.count()) > 0) {
     await countButton.click();
   } else {
+    await root.hover();
     await root.getByRole("button", { name: "Reply", exact: true }).click();
   }
   await expect(threadRegion(page)).toBeVisible();
@@ -163,6 +164,7 @@ test("edits a Channel Message inline with validation and an edited marker, then 
     await expect(bobItem.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
 
     // Inline edit: empty and over-10,000-code-point bodies are rejected client-side.
+    await ownItem.hover();
     await ownItem.getByRole("button", { name: "Edit", exact: true }).click();
     const editInput = ownItem.getByLabel("Edit message text");
     await expect(editInput).toHaveValue("Original admin body");
@@ -182,6 +184,7 @@ test("edits a Channel Message inline with validation and an edited marker, then 
     await expect(ownItem.getByLabel("Edit message text")).toHaveCount(0);
 
     // Saving a valid edit updates the body in place and adds the edited marker with timestamp/title.
+    await ownItem.hover();
     await ownItem.getByRole("button", { name: "Edit", exact: true }).click();
     await ownItem.getByLabel("Edit message text").fill("Edited body from browser");
     await ownItem.getByRole("button", { name: "Save", exact: true }).click();
@@ -190,7 +193,7 @@ test("edits a Channel Message inline with validation and an edited marker, then 
     await expect(ownItem.getByLabel("Edit message text")).toHaveCount(0);
     const marker = ownItem.getByTestId("message-edited");
     await expect(marker).toBeVisible();
-    await expect(marker).toContainText("Edited");
+    await expect(marker).toContainText(/edited/i);
     await expect(marker).toHaveAttribute("title", /^Edited /);
     await expect(marker.locator("time")).toHaveAttribute("datetime", /.+/);
     await expect.poll(() => patchPayloads.length).toBe(1);
@@ -206,6 +209,7 @@ test("edits a Channel Message inline with validation and an edited marker, then 
     await expect(page.getByText(/history/i)).toHaveCount(0);
 
     // Delete asks for confirmation inline; Cancel leaves the Message intact.
+    await reloadedOwn.hover();
     await reloadedOwn.getByRole("button", { name: "Delete", exact: true }).click();
     await expect(reloadedOwn.getByText("Delete this message?")).toBeVisible();
     await reloadedOwn.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -213,6 +217,7 @@ test("edits a Channel Message inline with validation and an edited marker, then 
     await expect(reloadedOwn.getByText("Delete this message?")).toHaveCount(0);
 
     // Confirming delete turns the Message into a content-free Tombstone in place with no actions.
+    await reloadedOwn.hover();
     await reloadedOwn.getByRole("button", { name: "Delete", exact: true }).click();
     await reloadedOwn.getByRole("button", { name: "Confirm delete", exact: true }).click();
     await expect(reloadedOwn).toHaveAttribute("data-tombstone", "true");
@@ -296,6 +301,7 @@ test("delivers live edits and Tombstones across contexts and re-fetches them aft
     // Live root edit propagates to the other browser context with its edited marker.
     const adminRoot = itemById(adminPage, "browser-edits-live", root.message.id);
     await expect(adminRoot).toContainText("Live root before edit");
+    await adminRoot.hover();
     await adminRoot.getByRole("button", { name: "Edit", exact: true }).click();
     await adminRoot.getByLabel("Edit message text").fill("Root edited live from browser");
     await adminRoot.getByRole("button", { name: "Save", exact: true }).click();
@@ -314,6 +320,7 @@ test("delivers live edits and Tombstones across contexts and re-fetches them aft
     await expect(bobOwnLive.getByRole("button", { name: "Edit", exact: true })).toBeVisible();
     await expect(adminBobLive.getByRole("button", { name: "Delete", exact: true })).toBeVisible();
     await expect(adminBobLive.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
+    await bobOwnLive.hover();
     await bobOwnLive.getByRole("button", { name: "Delete", exact: true }).click();
     await bobOwnLive.getByRole("button", { name: "Confirm delete", exact: true }).click();
     await expect(bobOwnLive).toHaveAttribute("data-tombstone", "true");
@@ -478,6 +485,7 @@ test("restricts monitoring controls to public-Channel Admins and keeps private C
     await expect(bobViewAdminPublic.getByRole("button", { name: "Delete", exact: true })).toHaveCount(0);
 
     // Admin deletes Bob's public Message; Bob's page updates live to an inert Tombstone.
+    await adminViewBobPublic.hover();
     await adminViewBobPublic.getByRole("button", { name: "Delete", exact: true }).click();
     await adminViewBobPublic.getByRole("button", { name: "Confirm delete", exact: true }).click();
     await expect(adminViewBobPublic).toHaveAttribute("data-tombstone", "true");
@@ -506,12 +514,14 @@ test("restricts monitoring controls to public-Channel Admins and keeps private C
     await expect(bobViewAdminPrivate.getByRole("button", { name: "Delete", exact: true })).toHaveCount(0);
 
     // Author-only edits and deletes still work in a private Channel and propagate live.
+    await bobViewOwnPrivate.hover();
     await bobViewOwnPrivate.getByRole("button", { name: "Edit", exact: true }).click();
     await bobViewOwnPrivate.getByLabel("Edit message text").fill("Bob private edited live");
     await bobViewOwnPrivate.getByRole("button", { name: "Save", exact: true }).click();
     await expect(adminViewBobPrivate).toContainText("Bob private edited live");
     await expect(adminViewBobPrivate.getByTestId("message-edited")).toBeVisible();
 
+    await bobViewOwnPrivate.hover();
     await bobViewOwnPrivate.getByRole("button", { name: "Delete", exact: true }).click();
     await bobViewOwnPrivate.getByRole("button", { name: "Confirm delete", exact: true }).click();
     await expect(adminViewBobPrivate).toHaveAttribute("data-tombstone", "true");
@@ -551,6 +561,7 @@ test("restricts monitoring controls to public-Channel Admins and keeps private C
     await expect(bobViewAdminDm.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
     await expect(bobViewAdminDm.getByRole("button", { name: "Delete", exact: true })).toHaveCount(0);
 
+    await bobViewOwnDm.hover();
     await bobViewOwnDm.getByRole("button", { name: "Edit", exact: true }).click();
     await bobViewOwnDm.getByLabel("Edit message text").fill("Bob DM edited live");
     await bobViewOwnDm.getByRole("button", { name: "Save", exact: true }).click();
@@ -616,6 +627,7 @@ test("edits and deletes Replies in the Thread panel and keeps a Tombstoned root'
 
     // Admin edits their own Reply inside the panel; Bob's open panel updates live.
     const adminReplyItem = threadReplyById(adminPage, adminReply.message.id);
+    await adminReplyItem.hover();
     await adminReplyItem.getByRole("button", { name: "Edit", exact: true }).click();
     await adminReplyItem.getByLabel("Edit message text").fill("Admin reply edited in thread");
     await adminReplyItem.getByRole("button", { name: "Save", exact: true }).click();
@@ -636,6 +648,7 @@ test("edits and deletes Replies in the Thread panel and keeps a Tombstoned root'
     await expect(bobViewAdminReply.getByRole("button", { name: "Delete", exact: true })).toHaveCount(0);
 
     // Bob edits their own Reply; both panels update live.
+    await bobOwnReply.hover();
     await bobOwnReply.getByRole("button", { name: "Edit", exact: true }).click();
     await bobOwnReply.getByLabel("Edit message text").fill("Bob reply edited in thread");
     await bobOwnReply.getByRole("button", { name: "Save", exact: true }).click();
@@ -645,6 +658,7 @@ test("edits and deletes Replies in the Thread panel and keeps a Tombstoned root'
 
     // Bob deletes their own Reply: both panels keep it as an inert Tombstone placeholder and the
     // root's live count/last-reply metadata drop to the remaining Reply.
+    await bobOwnReply.hover();
     await bobOwnReply.getByRole("button", { name: "Delete", exact: true }).click();
     await bobOwnReply.getByRole("button", { name: "Confirm delete", exact: true }).click();
     for (const page of [adminPage, bobPage]) {
@@ -665,6 +679,7 @@ test("edits and deletes Replies in the Thread panel and keeps a Tombstoned root'
     // The Admin deletes the root from the Thread panel: its Replies stay readable, the composer is
     // replaced by a closed-Replies note, and both main timelines show a root Tombstone.
     const panelRootItem = threadRootList(adminPage).getByRole("listitem");
+    await panelRootItem.hover();
     await panelRootItem.getByRole("button", { name: "Delete", exact: true }).click();
     await panelRootItem.getByRole("button", { name: "Confirm delete", exact: true }).click();
     for (const page of [adminPage, bobPage]) {
@@ -694,6 +709,7 @@ test("edits and deletes Replies in the Thread panel and keeps a Tombstoned root'
     // Deleting the remaining live Reply leaves both Replies as placeholders; the root Tombstone then
     // still offers `View thread` so the placeholders remain readable when all live Replies are gone.
     const adminRemainingReply = threadReplyById(adminPage, adminReply.message.id);
+    await adminRemainingReply.hover();
     await adminRemainingReply.getByRole("button", { name: "Delete", exact: true }).click();
     await adminRemainingReply.getByRole("button", { name: "Confirm delete", exact: true }).click();
     for (const page of [adminPage, bobPage]) {

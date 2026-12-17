@@ -7,6 +7,7 @@ import {
   waitForSetupInfo,
   type RunningApp,
 } from "../harness";
+import { ensureMobileNavOpen, expectSignedInIdentity } from "./support";
 
 interface BrowserMonitor {
   externalRequests: string[];
@@ -108,10 +109,7 @@ test("completes first-run setup in the browser and lands in the authenticated sh
     await expect(page.getByRole("heading", { level: 1, name: workspaceName })).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Channels" }).getByRole("link", { name: "#general" })).toBeVisible();
     await expect(page.getByRole("main").getByRole("heading", { name: "#general" })).toBeVisible();
-    // #general lists its Members, so identity assertions are scoped to the header.
-    await expect(page.getByRole("banner").getByText(displayName)).toBeVisible();
-    await expect(page.getByRole("banner").getByText(`@${handle}`)).toBeVisible();
-    await expect(page.getByText("Admin", { exact: true })).toBeVisible();
+    await expectSignedInIdentity(page, displayName, handle, "Admin");
     await expect(page.getByTestId("avatar-initials")).toHaveText("AL");
 
     // The HttpOnly session cookie keeps the Admin signed in across a reload.
@@ -125,7 +123,7 @@ test("completes first-run setup in the browser and lands in the authenticated sh
     await expect(page).toHaveURL(`${app.baseUrl}/`);
     await expect(page.getByRole("heading", { level: 1, name: workspaceName })).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Channels" }).getByRole("link", { name: "#general" })).toBeVisible();
-    await expect(page.getByRole("banner").getByText(displayName)).toBeVisible();
+    await expectSignedInIdentity(page, displayName, handle, "Admin");
 
     // The setup page is closed once a Workspace exists.
     await page.goto(`${app.baseUrl}/setup`);
@@ -199,9 +197,10 @@ test("renders the setup page and authenticated shell without horizontal overflow
     await page.getByRole("button", { name: "Create Workspace" }).click();
 
     await expect(page).toHaveURL(`${app.baseUrl}/`);
+    await ensureMobileNavOpen(page);
     await expect(page.getByRole("heading", { level: 1, name: workspaceName })).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Channels" }).getByRole("link", { name: "#general" })).toBeVisible();
-    await expect(page.getByRole("banner").getByText("Mobile Admin")).toBeVisible();
+    await expectSignedInIdentity(page, "Mobile Admin", "mobile-admin", "Admin");
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
     ).toBeLessThanOrEqual(0);

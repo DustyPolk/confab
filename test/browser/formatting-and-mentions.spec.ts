@@ -75,6 +75,7 @@ async function openThreadFromRoot(page: Page, rootItem: Locator): Promise<void> 
   if ((await countButton.count()) > 0) {
     await countButton.click();
   } else {
+    await rootItem.hover();
     await rootItem.getByRole("button", { name: "Reply", exact: true }).click();
   }
   await expect(threadRegion(page)).toBeVisible();
@@ -203,7 +204,9 @@ test("renders the safe Markdown subset and never injects raw HTML, embeds, image
     // Raw HTML, scripts, embeds, images, and iframes appear only as inert text.
     const unsafeItem = itemById(page, "format-room", unsafe.message.id);
     await expect(unsafeItem).toBeVisible();
-    await expect(unsafeItem.locator("script, img, iframe, embed, object, svg")).toHaveCount(0);
+    await expect(
+      unsafeItem.getByTestId("message-body").locator("script, img, iframe, embed, object, svg"),
+    ).toHaveCount(0);
     const anchorHrefs = await unsafeItem
       .locator("a")
       .evaluateAll((elements) => elements.map((element) => element.getAttribute("href")));
@@ -374,6 +377,7 @@ test("updates mention chips on inline edit and live events and keeps Tombstones 
     await expect(rootItem.locator('[data-mention-handle="bob-mentions"]')).toHaveCount(0);
 
     // Inline edit in the browser adds a Mention; chips update from the response.
+    await rootItem.hover();
     await rootItem.getByTestId("message-edit-button").click();
     const editForm = rootItem.locator("form.message-edit-form");
     const editTextarea = editForm.getByLabel("Edit message text");
@@ -390,6 +394,7 @@ test("updates mention chips on inline edit and live events and keeps Tombstones 
     await expect(rootItem.getByTestId("message-edited")).toBeVisible();
 
     // A second inline edit removes all Mentions.
+    await rootItem.hover();
     await rootItem.getByTestId("message-edit-button").click();
     await editForm.getByLabel("Edit message text").fill("Browser edit with no mentions");
     await editForm.getByRole("button", { name: "Save" }).click();
@@ -399,6 +404,7 @@ test("updates mention chips on inline edit and live events and keeps Tombstones 
     // Deleting a Message clears its Mentions and renders a content-free Tombstone.
     const deleteItem = itemById(page, "mention-edits-browser", toDelete.message.id);
     await expect(deleteItem.getByTestId("mention-chip")).toHaveText("@bob-mentions");
+    await deleteItem.hover();
     await deleteItem.getByTestId("message-delete-button").click();
     await deleteItem.getByRole("button", { name: "Confirm delete" }).click();
     await expect(deleteItem).toHaveAttribute("data-tombstone", "true");
@@ -413,6 +419,7 @@ test("updates mention chips on inline edit and live events and keeps Tombstones 
     await expect(deleteItem.getByTestId("message-delete-button")).toHaveCount(0);
     await expect(deleteItem.getByTestId("thread-reply-button")).toHaveCount(0);
     // The live edited root keeps its normal edit and delete actions.
+    await rootItem.hover();
     await expect(rootItem.getByTestId("message-edit-button")).toBeVisible();
     await expect(rootItem.getByTestId("message-delete-button")).toBeVisible();
     expect(monitor.consoleErrors).toEqual([]);

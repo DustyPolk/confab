@@ -255,6 +255,7 @@ export function completeSetup(
         email: input.email,
         handle: input.handle,
         displayName: input.displayName,
+        avatarId: null,
         createdAt: now,
       },
       membership: { role: "admin", status: "active", createdAt: now },

@@ -6,7 +6,14 @@ import {
   joinViaInvite,
   uniquePassword,
 } from "../harness";
-import { horizontalOverflow, monitorPage, signInThroughUi, withApp } from "./support";
+import {
+  ensureMobileNavOpen,
+  horizontalOverflow,
+  monitorPage,
+  openChannelMembers,
+  signInThroughUi,
+  withApp,
+} from "./support";
 
 function channelsNav(page: Page) {
   return page.getByRole("navigation", { name: "Channels" });
@@ -46,6 +53,7 @@ test("creates a public Channel in the directory, joins and leaves a public Chann
     // #general lists active Members read-only: no add/remove controls and no leave control.
     await expect(page.getByRole("main").getByRole("heading", { level: 2, name: "#general" })).toBeVisible();
     await expect(channelsNav(page).getByRole("link", { name: "#general" })).toBeVisible();
+    await openChannelMembers(page);
     await expect(page.getByRole("main").getByRole("heading", { level: 3, name: "Members" })).toBeVisible();
     await expect(
       page.getByRole("main").getByRole("listitem").filter({ hasText: "Channels Admin" }),
@@ -101,6 +109,7 @@ test("creates a public Channel in the directory, joins and leaves a public Chann
     await expect(page.getByRole("main").getByText("Public", { exact: true })).toBeVisible();
     await expect(channelsNav(page).getByRole("link", { name: "#project-updates" })).toBeVisible();
     await expect(page.getByRole("main").getByText("No messages yet")).toBeVisible();
+    await openChannelMembers(page);
     await expect(page.getByRole("main").getByRole("heading", { level: 3, name: "Members" })).toBeVisible();
     await expect(
       page.getByRole("main").getByRole("listitem").filter({ hasText: "Channels Admin" }),
@@ -135,6 +144,7 @@ test("creates a public Channel in the directory, joins and leaves a public Chann
     ).toBeVisible();
     await expect(page.getByRole("main").getByText("Public", { exact: true })).toBeVisible();
     await expect(page.getByRole("main").getByText("No messages yet")).toBeVisible();
+    await openChannelMembers(page);
     await expect(
       page.getByRole("main").getByRole("listitem").filter({ hasText: "Bob Browser" }),
     ).toBeVisible();
@@ -164,8 +174,9 @@ test("creates a public Channel in the directory, joins and leaves a public Chann
 
     // Joining from the Channel view opens the Channel contents and updates the sidebar.
     await page.getByRole("button", { name: "Join #bob-room" }).click();
-    await expect(page.getByRole("main").getByRole("heading", { level: 3, name: "Members" })).toBeVisible();
     await expect(page.getByRole("main").getByText("No messages yet")).toBeVisible();
+    await openChannelMembers(page);
+    await expect(page.getByRole("main").getByRole("heading", { level: 3, name: "Members" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Leave Channel" })).toBeVisible();
     await expect(
       page.getByRole("main").getByRole("listitem").filter({ hasText: "Bob Browser" }),
@@ -215,6 +226,7 @@ test("manages a private Channel with the MemberPicker, updates sidebars, and den
       expect(await horizontalOverflow(bobPage)).toBeLessThanOrEqual(0);
 
       // Create a private Channel from the directory.
+      await ensureMobileNavOpen(bobPage);
       await channelsNav(bobPage).getByRole("link", { name: "Browse channels" }).click();
       await expect(bobPage).toHaveURL(`${app.baseUrl}/channels`);
       await expect(bobPage.getByRole("heading", { level: 2, name: "Channel directory" })).toBeVisible();
@@ -228,13 +240,11 @@ test("manages a private Channel with the MemberPicker, updates sidebars, and den
         bobPage.getByRole("main").getByRole("heading", { level: 2, name: "#leadership" }),
       ).toBeVisible();
       await expect(bobPage.getByRole("main").getByText("Private", { exact: true })).toBeVisible();
-      await expect(
-        channelsNav(bobPage).getByRole("link", { name: "#leadership" }),
-      ).toBeVisible();
       await expect(bobPage.getByRole("main").getByText("No messages yet")).toBeVisible();
       expect(await horizontalOverflow(bobPage)).toBeLessThanOrEqual(0);
 
       // Add Carol through the reusable MemberPicker.
+      await openChannelMembers(bobPage);
       const picker = bobPage.getByRole("combobox", { name: "Add a Member" });
       await expect(picker).toBeVisible();
       await picker.fill("Carol");
@@ -257,11 +267,13 @@ test("manages a private Channel with the MemberPicker, updates sidebars, and den
       expect(await horizontalOverflow(bobPage)).toBeLessThanOrEqual(0);
 
       // The private Channel never appears in the public directory.
+      await ensureMobileNavOpen(bobPage);
       await channelsNav(bobPage).getByRole("link", { name: "Browse channels" }).click();
       await expect(bobPage).toHaveURL(`${app.baseUrl}/channels`);
       await expect(channelRows(bobPage).filter({ hasText: "#leadership" })).toHaveCount(0);
       await expect(channelRows(bobPage).filter({ hasText: "#general" })).toHaveCount(1);
       expect(await horizontalOverflow(bobPage)).toBeLessThanOrEqual(0);
+      await ensureMobileNavOpen(bobPage);
       await channelsNav(bobPage).getByRole("link", { name: "#leadership" }).click();
       await expect(bobPage).toHaveURL(`${app.baseUrl}/channels/leadership`);
 
@@ -279,6 +291,7 @@ test("manages a private Channel with the MemberPicker, updates sidebars, and den
         await expect(
           carolPage.getByRole("main").getByRole("heading", { level: 2, name: "#leadership" }),
         ).toBeVisible();
+        await openChannelMembers(carolPage);
         await expect(
           carolPage.getByRole("main").getByRole("listitem").filter({ hasText: "Bob Private" }),
         ).toBeVisible();
@@ -319,6 +332,7 @@ test("manages a private Channel with the MemberPicker, updates sidebars, and den
           ).toBeVisible();
 
           // Bob removes Carol; Carol's reload loses the sidebar entry and Channel access immediately.
+          await openChannelMembers(bobPage);
           await expect(
             bobPage.getByRole("main").getByRole("listitem").filter({ hasText: "Carol Private" }),
           ).toBeVisible();

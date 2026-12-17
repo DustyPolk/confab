@@ -165,14 +165,17 @@ export function ChannelDirectoryPage({
   }
 
   return (
-    <div className="channel-view">
-      <header className="conversation-header">
+    <div className="directory-view">
+      <header className="conversation-header conversation-header--stacked">
         <h2>Channel directory</h2>
         <p className="conversation-subtitle">
           Discover public Channels in {session.workspace.name} and create a new one. Private
           Channels are visible only to their Members.
         </p>
       </header>
+
+      <div className="page-scroll">
+        <div className="page-scroll-inner">
 
       <section className="channel-section" aria-labelledby="create-channel-heading">
         <h3 id="create-channel-heading">Create a Channel</h3>
@@ -365,6 +368,8 @@ export function ChannelDirectoryPage({
           </ul>
         )}
       </section>
+        </div>
+      </div>
     </div>
   );
 }

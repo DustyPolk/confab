@@ -20,6 +20,7 @@ export interface SessionIdentity {
     email: string;
     handle: string;
     displayName: string;
+    avatarId: string | null;
     createdAt: string;
   };
   membership: {
@@ -79,6 +80,7 @@ type IdentityRow = {
   email: string;
   handle: string;
   display_name: string;
+  avatar_id: string | null;
   user_created_at: string;
   role: string;
   status: string;
@@ -93,6 +95,7 @@ const IDENTITY_SELECT = `SELECT
     u.email,
     u.handle,
     u.display_name,
+    u.avatar_id,
     u.created_at AS user_created_at,
     m.role,
     m.status,
@@ -155,6 +158,7 @@ function identityFromRow(sql: SqlStorage, row: IdentityRow): SessionIdentity | n
       email: row.email,
       handle: row.handle,
       displayName: row.display_name,
+      avatarId: row.avatar_id,
       createdAt: row.user_created_at,
     },
     membership: {

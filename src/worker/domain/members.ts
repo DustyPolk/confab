@@ -25,6 +25,7 @@ type MemberSummaryRow = {
   email: string;
   handle: string;
   display_name: string;
+  avatar_id: string | null;
   user_created_at: string;
   role: string;
   status: string;
@@ -50,6 +51,7 @@ const MEMBER_SUMMARY_SELECT = `SELECT
     u.email,
     u.handle,
     u.display_name,
+    u.avatar_id,
     u.created_at AS user_created_at,
     m.role,
     m.status,
@@ -121,7 +123,7 @@ function toMemberSummary(row: MemberSummaryRow, nowMs: number): MemberSummary {
     email: row.email,
     handle: row.handle,
     displayName: row.display_name,
-    avatar: deriveAvatar(row.handle, row.display_name),
+    avatar: deriveAvatar(row.handle, row.display_name, row.avatar_id),
     role,
     status,
     createdAt: row.user_created_at,
@@ -177,8 +179,8 @@ export function listAdminMembers(
  */
 export function listDirectoryMembers(sql: SqlStorage): MemberDirectoryEntry[] {
   const rows = sql
-    .exec<{ id: string; handle: string; display_name: string }>(
-      `SELECT u.id, u.handle, u.display_name
+    .exec<{ id: string; handle: string; display_name: string; avatar_id: string | null }>(
+      `SELECT u.id, u.handle, u.display_name, u.avatar_id
          FROM users u
          JOIN memberships m ON m.user_id = u.id
         WHERE m.status = 'active'
@@ -189,7 +191,7 @@ export function listDirectoryMembers(sql: SqlStorage): MemberDirectoryEntry[] {
     id: row.id,
     handle: row.handle,
     displayName: row.display_name,
-    avatar: deriveAvatar(row.handle, row.display_name),
+    avatar: deriveAvatar(row.handle, row.display_name, row.avatar_id),
   }));
 }
 

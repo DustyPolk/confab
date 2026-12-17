@@ -15,6 +15,7 @@
  * than by reply count.
  */
 import type { MessageAuthor, ThreadSummary } from "./api";
+import { isAvatar } from "./avatar";
 
 /** The Thread summary of a root Message that has no Replies yet. */
 export function emptyThreadSummary(): ThreadSummary {
@@ -27,15 +28,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Narrows an unknown value to a MessageAuthor reference (never email-bearing). */
 export function isMessageAuthorReference(value: unknown): value is MessageAuthor {
-  if (!isRecord(value) || !isRecord(value.avatar)) {
+  if (!isRecord(value) || !isAvatar(value.avatar)) {
     return false;
   }
   return (
     typeof value.id === "string" &&
     typeof value.handle === "string" &&
-    typeof value.displayName === "string" &&
-    typeof value.avatar.initials === "string" &&
-    typeof value.avatar.color === "string"
+    typeof value.displayName === "string"
   );
 }
 

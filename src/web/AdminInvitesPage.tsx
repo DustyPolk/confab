@@ -205,13 +205,16 @@ export function AdminInvitesPage({
 
   return (
     <div className="admin-view">
-      <header className="conversation-header">
+      <header className="conversation-header conversation-header--stacked">
         <h2>Invitations</h2>
         <p className="conversation-subtitle">
           Invite people to {session.workspace.name}. Each link is bound to one email, single-use,
           and expires after 7 days; deliver it out of band.
         </p>
       </header>
+
+      <div className="page-scroll">
+        <div className="page-scroll-inner">
 
       <section className="admin-section" aria-labelledby="create-invite-heading">
         <h3 id="create-invite-heading">Create an invite</h3>
@@ -382,6 +385,8 @@ export function AdminInvitesPage({
           </ul>
         )}
       </section>
+        </div>
+      </div>
     </div>
   );
 }

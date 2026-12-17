@@ -107,7 +107,10 @@ test("composes a Channel Message optimistically, recovers from a failed send wit
     await expect(helloItem).toHaveAttribute("data-message-state", "pending");
     await expect(helloItem).toContainText("Sending…");
     await expect(helloItem.getByText("Admin Browser", { exact: true })).toBeVisible();
-    await expect(helloItem.getByText("@admin-browser", { exact: true })).toBeVisible();
+    await expect(helloItem.getByText("Admin Browser", { exact: true })).toHaveAttribute(
+      "title",
+      "@admin-browser",
+    );
     await expect(helloItem.getByTestId("message-author-avatar")).toBeVisible();
     await expect(helloItem.locator("time")).toHaveAttribute("datetime", /.+/);
     await expect(textarea).toBeDisabled();
@@ -118,19 +121,17 @@ test("composes a Channel Message optimistically, recovers from a failed send wit
 
     releasePending();
     await expect(helloItem).toHaveAttribute("data-message-state", "sent");
-    await expect(helloItem).toContainText("Sent");
     await expect(helloItem).toHaveCount(1);
     await expect(textarea).toBeEnabled();
     await expect(sendButton).toBeEnabled();
     await expect(textarea).toHaveValue("");
 
-    // Sidebar Conversation summaries refresh after the send so lastActivityAt appears and matches.
+    // Sidebar Conversation summaries refresh after the send so lastActivityAt appears in the tooltip.
     const messageTime = await helloItem.locator("time").getAttribute("datetime");
     expect(messageTime).toBeTruthy();
     const channelNavItem = channelsNav(page)
-      .getByRole("listitem")
-      .filter({ hasText: "#browser-messaging" });
-    await expect(channelNavItem.locator("time")).toHaveAttribute("datetime", messageTime ?? "");
+      .getByRole("link", { name: "#browser-messaging", exact: true });
+    await expect(channelNavItem).toHaveAttribute("title", /Last activity:/);
 
     // A failed send is visible and retryable with the same idempotency key and no duplicate.
     await textarea.fill("Retry this message");
@@ -149,7 +150,6 @@ test("composes a Channel Message optimistically, recovers from a failed send wit
 
     await retryItem.getByRole("button", { name: "Retry" }).click();
     await expect(retryItem).toHaveAttribute("data-message-state", "sent");
-    await expect(retryItem).toContainText("Sent");
     await expect(retryItem.getByRole("button", { name: "Retry" })).toHaveCount(0);
     await expect(messageItems(page, "browser-messaging")).toHaveCount(2);
     await expect(
@@ -182,8 +182,8 @@ test("composes a Channel Message optimistically, recovers from a failed send wit
     await expect(reloadedItems.nth(1)).toHaveAttribute("data-message-state", "sent");
     await expect(textarea).toHaveValue("");
     await expect(
-      channelsNav(page).getByRole("listitem").filter({ hasText: "#browser-messaging" }).locator("time"),
-    ).toHaveAttribute("datetime", /.+/);
+      channelsNav(page).getByRole("link", { name: "#browser-messaging", exact: true }),
+    ).toHaveAttribute("title", /Last activity:/);
 
     expect(monitor.externalRequests, "SPA must make no third-party requests").toEqual([]);
     expect(monitor.failedRequests, "no requests should fail during Message flows").toEqual([]);
@@ -253,7 +253,7 @@ test("reads Channel history, pages older Messages with loading and error recover
     ).toBeVisible();
     await expect(page.getByRole("main").getByText("No messages yet")).toHaveCount(0);
     await page.getByRole("button", { name: "Join #empty-room" }).click();
-    await expect(page.getByRole("main").getByRole("heading", { name: "Members" })).toBeVisible();
+    await expect(page.getByTestId("channel-members-toggle")).toBeVisible();
     const emptyTimeline = timeline(page, "empty-room");
     await expect(emptyTimeline.getByRole("alert")).toContainText("Internal server error");
     await expect(emptyTimeline.getByRole("button", { name: "Try again" })).toBeVisible();
@@ -279,10 +279,15 @@ test("reads Channel history, pages older Messages with loading and error recover
     await expect(historyTimeline.getByText("History message 1", { exact: true })).toHaveCount(0);
     await expect(historyItems.first()).toContainText("History message 3");
     await expect(historyItems.last()).toContainText("History message 52");
+    const firstVisibleItem = historyItems.first();
+    await expect(firstVisibleItem.getByText("History Admin", { exact: true })).toBeVisible();
+    await expect(firstVisibleItem.getByText("History Admin", { exact: true })).toHaveAttribute(
+      "title",
+      "@history-admin",
+    );
+    await expect(firstVisibleItem.getByTestId("message-author-avatar")).toBeVisible();
     const newestItem = historyItems.last();
-    await expect(newestItem.getByText("History Admin", { exact: true })).toBeVisible();
-    await expect(newestItem.getByText("@history-admin", { exact: true })).toBeVisible();
-    await expect(newestItem.getByTestId("message-author-avatar")).toBeVisible();
+    await expect(newestItem).toHaveAttribute("data-compact", "true");
     await expect(newestItem.locator("time")).toHaveAttribute("datetime", /.+/);
 
     // Older Messages load with a visible loading state, prepend in order, and never duplicate.
@@ -313,15 +318,11 @@ test("reads Channel history, pages older Messages with loading and error recover
     await expect(historyItems.last()).toContainText("History message 52");
     await expect(historyTimeline.getByText("History message 3", { exact: true })).toHaveCount(1);
 
-    // Sidebar summaries show last activity only for Channels that have Messages.
-    const historyNavItem = channelsNav(page)
-      .getByRole("listitem")
-      .filter({ hasText: "#history-room" });
-    await expect(historyNavItem.locator("time")).toBeVisible();
-    const emptyNavItem = channelsNav(page)
-      .getByRole("listitem")
-      .filter({ hasText: "#empty-room" });
-    await expect(emptyNavItem.locator("time")).toHaveCount(0);
+    // Sidebar summaries show last activity tooltip only for Channels that have Messages.
+    const historyNavLink = channelsNav(page).getByRole("link", { name: "#history-room", exact: true });
+    await expect(historyNavLink).toHaveAttribute("title", /Last activity:/);
+    const emptyNavLink = channelsNav(page).getByRole("link", { name: "#empty-room", exact: true });
+    await expect(emptyNavLink).not.toHaveAttribute("title", /Last activity:/);
 
     expect(monitor.externalRequests, "SPA must make no third-party requests").toEqual([]);
     expect(monitor.failedRequests, "no requests should fail during history flows").toEqual([]);

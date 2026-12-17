@@ -939,6 +939,82 @@ export const MIGRATIONS: readonly Migration[] = [
        WHERE mention.mention_rank = 1`,
     ],
   },
+  {
+    version: 13,
+    name: "user_avatars",
+    statements: [
+      // Optional uploaded User Avatar metadata stored on the User row. Bytes
+      // live in local R2 (`FILES`) under an opaque `avatar_object_key`; the
+      // versioned `avatar_id` powers immutable authenticated URLs
+      // (`/api/avatars/:avatarId`). All five columns are NULL when a User uses
+      // the generated initials fallback, or all five are populated together.
+      `ALTER TABLE users ADD COLUMN avatar_id TEXT`,
+      `ALTER TABLE users ADD COLUMN avatar_object_key TEXT`,
+      `ALTER TABLE users ADD COLUMN avatar_content_type TEXT`,
+      `ALTER TABLE users ADD COLUMN avatar_byte_size INTEGER`,
+      `ALTER TABLE users ADD COLUMN avatar_updated_at TEXT`,
+      `CREATE UNIQUE INDEX users_avatar_id_idx
+        ON users(avatar_id)
+        WHERE avatar_id IS NOT NULL`,
+      `CREATE UNIQUE INDEX users_avatar_object_key_idx
+        ON users(avatar_object_key)
+        WHERE avatar_object_key IS NOT NULL`,
+      // Keep the five Avatar columns consistent (all null or all valid) on any
+      // insert or update. Safe static raster formats only (PNG, JPEG, WebP) up
+      // to 5 MiB.
+      `CREATE TRIGGER users_avatar_columns_consistent_insert
+      BEFORE INSERT ON users
+      WHEN NOT (
+        (
+          NEW.avatar_id IS NULL
+          AND NEW.avatar_object_key IS NULL
+          AND NEW.avatar_content_type IS NULL
+          AND NEW.avatar_byte_size IS NULL
+          AND NEW.avatar_updated_at IS NULL
+        )
+        OR (
+          NEW.avatar_id IS NOT NULL AND length(NEW.avatar_id) > 0
+          AND NEW.avatar_object_key IS NOT NULL AND length(NEW.avatar_object_key) > 0
+          AND NEW.avatar_content_type IN ('image/png', 'image/jpeg', 'image/webp')
+          AND NEW.avatar_byte_size BETWEEN 1 AND 5242880
+          AND NEW.avatar_updated_at IS NOT NULL AND length(NEW.avatar_updated_at) > 0
+        )
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'users avatar columns must be all null or all valid');
+      END`,
+      `CREATE TRIGGER users_avatar_columns_consistent_update
+      BEFORE UPDATE OF avatar_id, avatar_object_key, avatar_content_type, avatar_byte_size, avatar_updated_at ON users
+      WHEN NOT (
+        (
+          NEW.avatar_id IS NULL
+          AND NEW.avatar_object_key IS NULL
+          AND NEW.avatar_content_type IS NULL
+          AND NEW.avatar_byte_size IS NULL
+          AND NEW.avatar_updated_at IS NULL
+        )
+        OR (
+          NEW.avatar_id IS NOT NULL AND length(NEW.avatar_id) > 0
+          AND NEW.avatar_object_key IS NOT NULL AND length(NEW.avatar_object_key) > 0
+          AND NEW.avatar_content_type IN ('image/png', 'image/jpeg', 'image/webp')
+          AND NEW.avatar_byte_size BETWEEN 1 AND 5242880
+          AND NEW.avatar_updated_at IS NOT NULL AND length(NEW.avatar_updated_at) > 0
+        )
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'users avatar columns must be all null or all valid');
+      END`,
+      // Durable async cleanup queue for superseded or removed Avatar objects
+      // in local R2 so no R2 delete ever runs inside a SQLite transaction.
+      `CREATE TABLE avatar_cleanup (
+        object_key TEXT PRIMARY KEY,
+        avatar_id TEXT NOT NULL,
+        reason TEXT NOT NULL CHECK (reason IN ('replaced', 'removed', 'abandoned')),
+        queued_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX avatar_cleanup_queued_idx ON avatar_cleanup(queued_at)`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

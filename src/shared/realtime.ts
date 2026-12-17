@@ -15,6 +15,7 @@ import type {
   ThreadReadState,
   ThreadSummary,
 } from "./api";
+import { isAvatar } from "./avatar";
 import { isReservedMentionHandle } from "./mentions";
 import { isReactionSummaryList } from "./reactions";
 import { isThreadSummary } from "./threads";
@@ -452,7 +453,6 @@ function isAttachmentSummary(value: unknown): boolean {
 }
 
 const MENTION_REFERENCE_KEYS = ["avatar", "displayName", "handle", "id"] as const;
-const MENTION_AVATAR_KEYS = ["color", "initials"] as const;
 
 function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
   const ownKeys = Object.keys(value);
@@ -483,11 +483,7 @@ function isMentionReference(value: unknown): value is MessageMention {
   if (typeof value.displayName !== "string" || value.displayName.length === 0) {
     return false;
   }
-  const avatar = value.avatar;
-  if (!isRecord(avatar) || !hasExactKeys(avatar, MENTION_AVATAR_KEYS)) {
-    return false;
-  }
-  return typeof avatar.initials === "string" && typeof avatar.color === "string";
+  return isAvatar(value.avatar);
 }
 
 /**
@@ -519,7 +515,7 @@ function isMessage(value: unknown): value is Message {
     return false;
   }
   const author = value.author;
-  if (!isRecord(author) || !isRecord(author.avatar)) {
+  if (!isRecord(author) || !isAvatar(author.avatar)) {
     return false;
   }
   const rootMessageId = value.rootMessageId;
@@ -578,9 +574,7 @@ function isMessage(value: unknown): value is Message {
     (value.deletedAt === null || typeof value.deletedAt === "string") &&
     typeof author.id === "string" &&
     typeof author.handle === "string" &&
-    typeof author.displayName === "string" &&
-    typeof author.avatar.initials === "string" &&
-    typeof author.avatar.color === "string"
+    typeof author.displayName === "string"
   );
 }
 

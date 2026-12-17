@@ -12,7 +12,7 @@ const AUTHOR = {
   id: "usr_ada",
   handle: "ada",
   displayName: "Ada",
-  avatar: { initials: "AD", color: "#0369a1" },
+  avatar: { initials: "AD", color: "#0369a1", imageUrl: null },
 };
 
 function message(overrides: Partial<Message> = {}): Message {

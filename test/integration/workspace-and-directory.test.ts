@@ -412,7 +412,7 @@ describe("Member directory for pickers", () => {
       for (const member of body.members) {
         expect(Object.keys(member).sort()).toEqual(["avatar", "displayName", "handle", "id"]);
         expect(member.id).toMatch(/^usr_[A-Za-z0-9_-]{16}$/);
-        expect(Object.keys(member.avatar).sort()).toEqual(["color", "initials"]);
+        expect(Object.keys(member.avatar).sort()).toEqual(["color", "imageUrl", "initials"]);
         expect(member.avatar.initials).toMatch(/^[A-Z0-9]{1,2}$/);
         expect(member.avatar.color).toMatch(/^#[0-9a-f]{6}$/);
       }

@@ -2,12 +2,27 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { AuthSessionResponse } from "../shared/api";
 import {
+  AVATAR_ACCEPT_ATTRIBUTE,
+  validateAvatarFileCandidate,
+} from "../shared/avatar";
+import {
   validatePasswordChangeInput,
   validateProfileUpdateInput,
   type PasswordChangeFieldErrors,
   type ProfileUpdateFieldErrors,
 } from "../shared/validation";
-import { ApiRequestError, changePassword, updateDisplayName } from "./api";
+import {
+  ApiRequestError,
+  changePassword,
+  removeAvatar,
+  updateDisplayName,
+  uploadAvatar,
+} from "./api";
+import { AvatarCropper } from "./AvatarCropper";
+import { CloseIcon } from "./Icons";
+import { UserAvatar } from "./UserAvatar";
+
+type ProfileTab = "profile" | "password";
 
 interface ProfileDialogProps {
   session: AuthSessionResponse;
@@ -17,10 +32,11 @@ interface ProfileDialogProps {
 }
 
 /**
- * Profile surface opened from the shell header. Lets the signed-in User edit
- * their display name and change their password; Handle and email are shown as
- * fixed identity and have no edit controls. Every form has loading, success,
- * and error states, and a revoked session returns the tab to sign-in.
+ * Slack-style profile modal opened from the Account menu. Splits editing into
+ * two clean tabs:
+ * - Profile: 2-column layout with Display name + compact read-only identity on
+ *   the left, and a 148x148 Avatar preview with upload/crop/remove on the right.
+ * - Password: clean current/new password form.
  */
 export function ProfileDialog({
   session,
@@ -31,11 +47,18 @@ export function ProfileDialog({
   const { user, membership } = session;
   const roleLabel = membership.role === "admin" ? "Admin" : "Member";
 
+  const [activeTab, setActiveTab] = useState<ProfileTab>("profile");
+
   const [displayName, setDisplayName] = useState(user.displayName);
   const [nameFieldErrors, setNameFieldErrors] = useState<ProfileUpdateFieldErrors>({});
   const [nameError, setNameError] = useState<string | null>(null);
   const [nameSuccess, setNameSuccess] = useState(false);
   const [savingName, setSavingName] = useState(false);
+
+  const [pendingCropFile, setPendingCropFile] = useState<File | null>(null);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarError, setAvatarError] = useState<string | null>(null);
+  const [avatarStatus, setAvatarStatus] = useState<string | null>(null);
 
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -45,8 +68,11 @@ export function ProfileDialog({
   const [changingPassword, setChangingPassword] = useState(false);
 
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const avatarFileInputRef = useRef<HTMLInputElement>(null);
   const currentPasswordRef = useRef<HTMLInputElement>(null);
   const newPasswordRef = useRef<HTMLInputElement>(null);
+  const profileTabRef = useRef<HTMLButtonElement>(null);
+  const passwordTabRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     setDisplayName(user.displayName);
@@ -57,6 +83,13 @@ export function ProfileDialog({
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape") {
         event.preventDefault();
+        if (pendingCropFile !== null) {
+          if (!avatarBusy) {
+            setPendingCropFile(null);
+            setAvatarError(null);
+          }
+          return;
+        }
         onClose();
       }
     };
@@ -64,7 +97,30 @@ export function ProfileDialog({
     return () => {
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [onClose]);
+  }, [avatarBusy, onClose, pendingCropFile]);
+
+  const handleSwitchTab = useCallback((tab: ProfileTab): void => {
+    setActiveTab(tab);
+    if (tab !== "profile") {
+      setPendingCropFile(null);
+    }
+  }, []);
+
+  const handleTabKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>): void => {
+      if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+        event.preventDefault();
+        const nextTab: ProfileTab = activeTab === "profile" ? "password" : "profile";
+        handleSwitchTab(nextTab);
+        if (nextTab === "profile") {
+          profileTabRef.current?.focus();
+        } else {
+          passwordTabRef.current?.focus();
+        }
+      }
+    },
+    [activeTab, handleSwitchTab],
+  );
 
   const handleDisplayNameChange = useCallback(
     (event: React.ChangeEvent<HTMLInputElement>): void => {
@@ -124,6 +180,78 @@ export function ProfileDialog({
       setSavingName(false);
     }
   }
+
+  const handleAvatarFileSelected = useCallback(
+    (event: React.ChangeEvent<HTMLInputElement>): void => {
+      const file = event.target.files?.[0];
+      event.target.value = "";
+      if (file === undefined) {
+        return;
+      }
+      setAvatarError(null);
+      setAvatarStatus(null);
+      const validation = validateAvatarFileCandidate(file);
+      if (!validation.ok) {
+        setAvatarError(validation.message);
+        return;
+      }
+      setPendingCropFile(file);
+    },
+    [],
+  );
+
+  const handleSaveCroppedAvatar = useCallback(
+    async (blob: Blob, contentType: string): Promise<void> => {
+      setAvatarBusy(true);
+      setAvatarError(null);
+      setAvatarStatus(null);
+      try {
+        const updated = await uploadAvatar(blob, contentType);
+        onSessionChange(updated);
+        setPendingCropFile(null);
+        setAvatarStatus("Avatar updated.");
+      } catch (error) {
+        if (error instanceof ApiRequestError) {
+          if (error.status === 401) {
+            onSignedOut();
+            return;
+          }
+          setAvatarError(error.message);
+        } else {
+          setAvatarError("Could not upload your Avatar. Please try again.");
+        }
+      } finally {
+        setAvatarBusy(false);
+      }
+    },
+    [onSessionChange, onSignedOut],
+  );
+
+  const handleRemoveAvatar = useCallback(async (): Promise<void> => {
+    if (avatarBusy) {
+      return;
+    }
+    setAvatarBusy(true);
+    setAvatarError(null);
+    setAvatarStatus(null);
+    try {
+      const updated = await removeAvatar();
+      onSessionChange(updated);
+      setAvatarStatus("Avatar removed.");
+    } catch (error) {
+      if (error instanceof ApiRequestError) {
+        if (error.status === 401) {
+          onSignedOut();
+          return;
+        }
+        setAvatarError(error.message);
+      } else {
+        setAvatarError("Could not remove your Avatar. Please try again.");
+      }
+    } finally {
+      setAvatarBusy(false);
+    }
+  }, [avatarBusy, onSessionChange, onSignedOut]);
 
   const handleCurrentPasswordChange = useCallback(
     (event: React.ChangeEvent<HTMLInputElement>): void => {
@@ -211,12 +339,13 @@ export function ProfileDialog({
   }
 
   const displayNameError = nameFieldErrors.displayName;
+  const hasCustomAvatar = user.avatar.imageUrl !== null;
 
   return (
     <div
       className="modal-backdrop"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) {
+        if (event.target === event.currentTarget && !avatarBusy) {
           onClose();
         }
       }}
@@ -228,184 +357,295 @@ export function ProfileDialog({
         aria-labelledby="profile-dialog-title"
       >
         <header className="profile-dialog-header">
-          <div className="profile-dialog-title">
-            <p className="eyebrow">Account</p>
-            <h2 id="profile-dialog-title">Your profile</h2>
-          </div>
-          <button className="button button--ghost" type="button" onClick={onClose}>
-            Close
+          <h2 id="profile-dialog-title">Your profile</h2>
+          <button
+            className="icon-button profile-close-btn"
+            type="button"
+            aria-label="Close"
+            onClick={onClose}
+          >
+            <CloseIcon size={18} />
           </button>
         </header>
 
-        <div className="profile-identity">
-          <span
-            className="avatar avatar--large"
-            style={{ backgroundColor: user.avatar.color }}
-            aria-hidden="true"
-            data-testid="profile-avatar"
+        <div
+          className="profile-tabs"
+          role="tablist"
+          aria-label="Profile sections"
+          onKeyDown={handleTabKeyDown}
+        >
+          <button
+            ref={profileTabRef}
+            id="profile-tab-profile"
+            type="button"
+            role="tab"
+            className={`profile-tab${activeTab === "profile" ? " profile-tab--active" : ""}`}
+            aria-selected={activeTab === "profile"}
+            aria-controls="profile-panel-profile"
+            tabIndex={activeTab === "profile" ? 0 : -1}
+            onClick={() => handleSwitchTab("profile")}
           >
-            {user.avatar.initials}
-          </span>
-          <dl className="profile-facts">
-            <div>
-              <dt>Handle</dt>
-              <dd>@{user.handle}</dd>
-            </div>
-            <div>
-              <dt>Email</dt>
-              <dd>{user.email}</dd>
-            </div>
-            <div>
-              <dt>Role</dt>
-              <dd>{roleLabel}</dd>
-            </div>
-          </dl>
+            Profile
+          </button>
+          <button
+            ref={passwordTabRef}
+            id="profile-tab-password"
+            type="button"
+            role="tab"
+            className={`profile-tab${activeTab === "password" ? " profile-tab--active" : ""}`}
+            aria-selected={activeTab === "password"}
+            aria-controls="profile-panel-password"
+            tabIndex={activeTab === "password" ? 0 : -1}
+            onClick={() => handleSwitchTab("password")}
+          >
+            Password
+          </button>
         </div>
-        <p className="profile-fixed-note">
-          Your Handle and email are fixed after account creation and cannot be changed.
-        </p>
 
-        <section className="profile-section">
-          <h3>Display name</h3>
-          <form
-            className="profile-form"
-            noValidate
-            aria-busy={savingName}
-            onSubmit={(event) => {
-              void handleDisplayNameSubmit(event);
-            }}
-          >
-            {nameError !== null ? (
-              <div className="alert alert--error" role="alert">
-                {nameError}
-              </div>
-            ) : null}
-            <div className="field">
-              <label htmlFor="profile-display-name">Display name</label>
-              <input
-                id="profile-display-name"
-                ref={nameInputRef}
-                name="displayName"
-                type="text"
-                value={displayName}
-                onChange={handleDisplayNameChange}
-                autoComplete="name"
-                disabled={savingName}
-                aria-invalid={displayNameError !== undefined ? true : undefined}
-                aria-describedby={
-                  displayNameError !== undefined
-                    ? "profile-display-name-error"
-                    : "profile-display-name-hint"
-                }
-              />
-              <p className="field-hint" id="profile-display-name-hint">
-                1–80 characters. Shown on your messages.
-              </p>
-              {displayNameError !== undefined ? (
-                <p className="field-error" id="profile-display-name-error">
-                  {displayNameError}
-                </p>
-              ) : null}
-            </div>
-            {nameSuccess ? (
-              <p className="alert alert--success" role="status">
-                Display name updated.
-              </p>
-            ) : null}
-            <div className="form-actions">
-              <button
-                className="button button--primary"
-                type="submit"
-                disabled={savingName}
-              >
-                {savingName ? "Saving…" : "Save display name"}
-              </button>
-            </div>
-          </form>
-        </section>
+        <div className="profile-dialog-body">
+          {activeTab === "profile" ? (
+            <div
+              id="profile-panel-profile"
+              role="tabpanel"
+              aria-labelledby="profile-tab-profile"
+            >
+              {pendingCropFile !== null ? (
+                <AvatarCropper
+                  file={pendingCropFile}
+                  uploading={avatarBusy}
+                  error={avatarError}
+                  onCancel={() => {
+                    setPendingCropFile(null);
+                    setAvatarError(null);
+                  }}
+                  onSave={handleSaveCroppedAvatar}
+                />
+              ) : (
+                <div className="profile-split">
+                  <div className="profile-primary-col">
+                    <form
+                      className="profile-form"
+                      noValidate
+                      aria-busy={savingName}
+                      onSubmit={(event) => {
+                        void handleDisplayNameSubmit(event);
+                      }}
+                    >
+                      {nameError !== null ? (
+                        <div className="alert alert--error" role="alert">
+                          {nameError}
+                        </div>
+                      ) : null}
+                      <div className="field">
+                        <label htmlFor="profile-display-name">Display name</label>
+                        <input
+                          id="profile-display-name"
+                          ref={nameInputRef}
+                          name="displayName"
+                          type="text"
+                          value={displayName}
+                          onChange={handleDisplayNameChange}
+                          autoComplete="name"
+                          disabled={savingName}
+                          aria-invalid={displayNameError !== undefined ? true : undefined}
+                          aria-describedby={
+                            displayNameError !== undefined
+                              ? "profile-display-name-error"
+                              : "profile-display-name-hint"
+                          }
+                        />
+                        <p className="field-hint" id="profile-display-name-hint">
+                          1–80 characters. Shown on your messages.
+                        </p>
+                        {displayNameError !== undefined ? (
+                          <p className="field-error" id="profile-display-name-error">
+                            {displayNameError}
+                          </p>
+                        ) : null}
+                      </div>
+                      {nameSuccess ? (
+                        <p className="alert alert--success" role="status">
+                          Display name updated.
+                        </p>
+                      ) : null}
+                      <div className="form-actions">
+                        <button
+                          className="button button--primary"
+                          type="submit"
+                          disabled={savingName}
+                        >
+                          {savingName ? "Saving…" : "Save display name"}
+                        </button>
+                      </div>
+                    </form>
 
-        <section className="profile-section">
-          <h3>Change password</h3>
-          <form
-            className="profile-form"
-            noValidate
-            aria-busy={changingPassword}
-            onSubmit={(event) => {
-              void handlePasswordSubmit(event);
-            }}
-          >
-            {passwordError !== null ? (
-              <div className="alert alert--error" role="alert">
-                {passwordError}
-              </div>
-            ) : null}
-            <div className="field">
-              <label htmlFor="profile-current-password">Current password</label>
-              <input
-                id="profile-current-password"
-                ref={currentPasswordRef}
-                name="currentPassword"
-                type="password"
-                value={currentPassword}
-                onChange={handleCurrentPasswordChange}
-                autoComplete="current-password"
-                disabled={changingPassword}
-                aria-invalid={passwordFieldErrors.currentPassword !== undefined ? true : undefined}
-                aria-describedby={
-                  passwordFieldErrors.currentPassword !== undefined
-                    ? "profile-current-password-error"
-                    : undefined
-                }
-              />
-              {passwordFieldErrors.currentPassword !== undefined ? (
-                <p className="field-error" id="profile-current-password-error">
-                  {passwordFieldErrors.currentPassword}
-                </p>
-              ) : null}
+                    <div className="profile-meta-section">
+                      <dl className="profile-meta-list">
+                        <div className="profile-meta-row">
+                          <dt>Handle</dt>
+                          <dd>@{user.handle}</dd>
+                        </div>
+                        <div className="profile-meta-row">
+                          <dt>Email</dt>
+                          <dd>{user.email}</dd>
+                        </div>
+                        <div className="profile-meta-row">
+                          <dt>Role</dt>
+                          <dd>
+                            <span className="role-badge">{roleLabel}</span>
+                          </dd>
+                        </div>
+                      </dl>
+                      <p className="profile-fixed-note">
+                        Handle and email are fixed after account creation.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="profile-avatar-col">
+                    <span className="profile-avatar-heading">Avatar</span>
+                    <div className="profile-avatar-frame">
+                      <UserAvatar
+                        avatar={user.avatar}
+                        size="xl"
+                        testId="profile-avatar"
+                      />
+                    </div>
+                    <input
+                      ref={avatarFileInputRef}
+                      type="file"
+                      accept={AVATAR_ACCEPT_ATTRIBUTE}
+                      className="sr-only"
+                      data-testid="avatar-file-input"
+                      aria-label="Choose Avatar image"
+                      onChange={handleAvatarFileSelected}
+                    />
+                    <div className="profile-avatar-actions">
+                      <button
+                        className="button button--ghost profile-avatar-upload-btn"
+                        type="button"
+                        disabled={avatarBusy}
+                        onClick={() => avatarFileInputRef.current?.click()}
+                      >
+                        Upload image
+                      </button>
+                      {hasCustomAvatar ? (
+                        <button
+                          className="profile-avatar-remove-btn"
+                          type="button"
+                          data-testid="remove-avatar-button"
+                          disabled={avatarBusy}
+                          onClick={() => {
+                            void handleRemoveAvatar();
+                          }}
+                        >
+                          {avatarBusy ? "Removing…" : "Remove image"}
+                        </button>
+                      ) : null}
+                    </div>
+                    <p className="profile-avatar-hint">PNG, JPEG, or WebP up to 5 MB.</p>
+                    {avatarError !== null ? (
+                      <p className="field-error profile-avatar-feedback" role="alert">
+                        {avatarError}
+                      </p>
+                    ) : null}
+                    {avatarStatus !== null ? (
+                      <p className="profile-avatar-status" role="status">
+                        {avatarStatus}
+                      </p>
+                    ) : null}
+                  </div>
+                </div>
+              )}
             </div>
-            <div className="field">
-              <label htmlFor="profile-new-password">New password</label>
-              <input
-                id="profile-new-password"
-                ref={newPasswordRef}
-                name="newPassword"
-                type="password"
-                value={newPassword}
-                onChange={handleNewPasswordChange}
-                autoComplete="new-password"
-                disabled={changingPassword}
-                aria-invalid={passwordFieldErrors.newPassword !== undefined ? true : undefined}
-                aria-describedby={
-                  passwordFieldErrors.newPassword !== undefined
-                    ? "profile-new-password-error"
-                    : "profile-new-password-hint"
-                }
-              />
-              <p className="field-hint" id="profile-new-password-hint">
-                At least 12 characters. Changing your password signs out your other devices.
-              </p>
-              {passwordFieldErrors.newPassword !== undefined ? (
-                <p className="field-error" id="profile-new-password-error">
-                  {passwordFieldErrors.newPassword}
-                </p>
-              ) : null}
-            </div>
-            {passwordSuccess ? (
-              <p className="alert alert--success" role="status">
-                Password changed. Your other sessions have been signed out.
-              </p>
-            ) : null}
-            <div className="form-actions">
-              <button
-                className="button button--primary"
-                type="submit"
-                disabled={changingPassword}
+          ) : (
+            <div
+              id="profile-panel-password"
+              role="tabpanel"
+              aria-labelledby="profile-tab-password"
+            >
+              <form
+                className="profile-form profile-password-form"
+                noValidate
+                aria-busy={changingPassword}
+                onSubmit={(event) => {
+                  void handlePasswordSubmit(event);
+                }}
               >
-                {changingPassword ? "Changing password…" : "Change password"}
-              </button>
+                {passwordError !== null ? (
+                  <div className="alert alert--error" role="alert">
+                    {passwordError}
+                  </div>
+                ) : null}
+                <div className="field">
+                  <label htmlFor="profile-current-password">Current password</label>
+                  <input
+                    id="profile-current-password"
+                    ref={currentPasswordRef}
+                    name="currentPassword"
+                    type="password"
+                    value={currentPassword}
+                    onChange={handleCurrentPasswordChange}
+                    autoComplete="current-password"
+                    disabled={changingPassword}
+                    aria-invalid={passwordFieldErrors.currentPassword !== undefined ? true : undefined}
+                    aria-describedby={
+                      passwordFieldErrors.currentPassword !== undefined
+                        ? "profile-current-password-error"
+                        : undefined
+                    }
+                  />
+                  {passwordFieldErrors.currentPassword !== undefined ? (
+                    <p className="field-error" id="profile-current-password-error">
+                      {passwordFieldErrors.currentPassword}
+                    </p>
+                  ) : null}
+                </div>
+                <div className="field">
+                  <label htmlFor="profile-new-password">New password</label>
+                  <input
+                    id="profile-new-password"
+                    ref={newPasswordRef}
+                    name="newPassword"
+                    type="password"
+                    value={newPassword}
+                    onChange={handleNewPasswordChange}
+                    autoComplete="new-password"
+                    disabled={changingPassword}
+                    aria-invalid={passwordFieldErrors.newPassword !== undefined ? true : undefined}
+                    aria-describedby={
+                      passwordFieldErrors.newPassword !== undefined
+                        ? "profile-new-password-error"
+                        : "profile-new-password-hint"
+                    }
+                  />
+                  <p className="field-hint" id="profile-new-password-hint">
+                    At least 12 characters. Changing your password signs out your other devices.
+                  </p>
+                  {passwordFieldErrors.newPassword !== undefined ? (
+                    <p className="field-error" id="profile-new-password-error">
+                      {passwordFieldErrors.newPassword}
+                    </p>
+                  ) : null}
+                </div>
+                {passwordSuccess ? (
+                  <p className="alert alert--success" role="status">
+                    Password changed. Your other sessions have been signed out.
+                  </p>
+                ) : null}
+                <div className="form-actions">
+                  <button
+                    className="button button--primary"
+                    type="submit"
+                    disabled={changingPassword}
+                  >
+                    {changingPassword ? "Changing password…" : "Change password"}
+                  </button>
+                </div>
+              </form>
             </div>
-          </form>
-        </section>
+          )}
+        </div>
       </section>
     </div>
   );

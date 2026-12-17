@@ -1,13 +1,23 @@
 import { useEffect, useRef, useState } from "react";
 
+import type { PublicUser } from "../shared/api";
 import type { LocalEntry, TimelineEntry } from "./timeline-state";
 import { formatUnreadReplyCount } from "../shared/read-state";
 import { formatThreadReplyCount } from "../shared/threads";
 import { validateMessageComposition } from "../shared/validation";
 import { ApiRequestError } from "./api";
+import {
+  PencilIcon,
+  ReplyThreadIcon,
+  SmilePlusIcon,
+  TrashIcon,
+} from "./Icons";
 import { MarkdownBody } from "./MarkdownBody";
 import { MessageAttachments } from "./MessageAttachments";
-import { ReactionBar } from "./ReactionBar";
+import { ReactionBar, useMessageReactions } from "./ReactionBar";
+import { UserAvatar } from "./UserAvatar";
+
+const QUICK_REACT_EMOJIS = ["👍", "👀", "✅"] as const;
 
 /** Formats a Message timestamp for compact display (local time zone). */
 export function formatMessageTimestamp(iso: string): string {
@@ -23,24 +33,29 @@ export function formatMessageTimestamp(iso: string): string {
   });
 }
 
-/** Longer timestamp used as the edited marker's title/tooltip. */
+/** Compact Slack time-of-day display (`3:45 PM`), used inside date-divided feeds. */
+export function formatCompactTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  return date.toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function formatFullTimestamp(iso: string): string {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+}
+
 function formatEditedTitle(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {
     return "Edited";
   }
   return `Edited ${date.toLocaleString()}`;
-}
-
-function stateLabel(state: "sent" | "pending" | "failed"): string {
-  switch (state) {
-    case "sent":
-      return "Sent";
-    case "pending":
-      return "Sending…";
-    case "failed":
-      return "Failed to send";
-  }
 }
 
 /** Human-readable error for inline edit/delete forms without echoing Message bodies. */
@@ -53,8 +68,12 @@ function actionErrorMessage(error: unknown, fallback: string): string {
 
 export interface MessageItemProps {
   entry: TimelineEntry;
-  /** Acting Member's User ID; enables author-only edit and delete controls. */
+  /** Acting Member's User ID; enables author-only edit/delete and self-mention highlighting. */
   currentUserId: string;
+  /** Optional live profile for the acting Member so Avatar/Display name updates reflect immediately on their own Messages. */
+  currentUser?: Pick<PublicUser, "id" | "displayName" | "avatar">;
+  /** True for consecutive same-author rows within the 5-minute Slack grouping window. */
+  compact?: boolean;
   /**
    * True when the viewer is an active Admin looking at a public Channel. Admins
    * may delete any Message there, but never edit others' Messages and never
@@ -86,30 +105,17 @@ export interface MessageItemProps {
 }
 
 /**
- * One rendered Message (root or Reply), shared by the main timeline and the
- * Thread panel. Shows author Avatar, display name, Handle, timestamp, body
- * rendered through the safe Markdown subset with structured mention chips,
- * edited marker, send state, failed-send Retry, and permission-aware Edit and
- * Delete controls.
- *
- * Live Messages render their body through `MarkdownBody` using the structured
- * `mentions` on the canonical Message DTO; optimistic local entries render the
- * same formatting with no resolved chips until the server response arrives.
- * A Message with an empty body and Attachments renders no body element at all,
- * and Tombstones render a content-free placeholder with no body, Mentions, or
- * actions; root Tombstones still let the viewer open their Thread to read
- * existing Replies (no Reply action). Edit is author-only (including for
- * Admins); Delete is author-only except in public Channels, where an Admin may
- * delete any Message.
- *
- * Live Messages with Conversation access also render `ReactionBar` (chips with
- * counts and email-free who-reacted names, plus the built-in Unicode picker):
- * optimistic local entries and Tombstones never render Reaction controls, and
- * only the acting Member's own Reaction can be toggled (no Admin removal).
+ * Slack-style flat Message row (root or Reply), shared by main timelines and
+ * the docked Thread panel. Supports 5-minute compact grouping, floating
+ * hover/focus action bar (3 quick-reacts, emoji picker, Reply in thread, Edit,
+ * Delete), inline edit/delete confirmation, Slack reaction pills, and the
+ * compact Thread summary bar.
  */
 export function MessageItem({
   entry,
   currentUserId,
+  currentUser,
+  compact = false,
   canModeratePublicChannel = false,
   onOpenThread,
   viewerThreadState = null,
@@ -139,10 +145,25 @@ export function MessageItem({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const editTextareaRef = useRef<HTMLTextAreaElement>(null);
 
-  // A Message that becomes a Tombstone while an edit or delete confirmation is
-  // open is inert: close the controls so no action can be attempted on it.
+  const itemRef = useRef<HTMLLIElement>(null);
+  const editTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const addReactionButtonRef = useRef<HTMLButtonElement>(null);
+
+  const canReact =
+    sentMessage !== null &&
+    !isTombstone &&
+    onAddReaction !== undefined &&
+    onRemoveReaction !== undefined;
+
+  const reactions = useMessageReactions({
+    message: canReact ? sentMessage : null,
+    onAddReaction,
+    onRemoveReaction,
+    disabled: deleting || !canReact,
+    returnFocusRef: addReactionButtonRef,
+  });
+
   useEffect(() => {
     if (isTombstone) {
       setEditing(false);
@@ -182,14 +203,10 @@ export function MessageItem({
 
   const canOpenThread =
     entry.kind === "sent" && entry.message.rootMessageId === null && onOpenThread !== undefined;
-  const rootThread =
-    canOpenThread && entry.kind === "sent" ? entry.message.thread : null;
+  const rootThread = canOpenThread && entry.kind === "sent" ? entry.message.thread : null;
   const replyCount = rootThread?.replyCount ?? 0;
   const lastReplyAuthor = rootThread?.lastReplyAuthor ?? null;
   const lastReplyAt = rootThread?.lastReplyAt ?? null;
-  // Viewer-specific unread Reply indicator: only participants with unread
-  // Replies by others see it; non-participants never do. Tombstoned roots keep
-  // their indicator because existing Replies remain readable.
   const rootThreadParticipant =
     canOpenThread && entry.kind === "sent"
       ? (viewerThreadState?.threadParticipant ?? entry.message.threadParticipant)
@@ -214,7 +231,9 @@ export function MessageItem({
     (isAuthor || canModeratePublicChannel) &&
     onDeleteMessage !== undefined &&
     !editing;
-  const hasActions = canEdit || canDelete;
+  const canReplyInBar = canOpenThread && !isTombstone;
+  const showHoverBar =
+    !isTombstone && !editing && !confirmingDelete && (canReact || canReplyInBar || canEdit || canDelete);
 
   function openThread(): void {
     if (entry.kind === "sent") {
@@ -244,8 +263,6 @@ export function MessageItem({
     if (sentMessage === null || savingEdit || onEditMessage === undefined) {
       return;
     }
-    // A Message with at least one Attachment may be edited to an empty body;
-    // text-only Messages still require non-empty text.
     const validation = validateMessageComposition(editDraft, sentMessage.attachments.length);
     if (!validation.ok) {
       setEditError(validation.message);
@@ -259,9 +276,7 @@ export function MessageItem({
       setEditing(false);
       setEditDraft("");
     } catch (error) {
-      setEditError(
-        actionErrorMessage(error, "Could not save the edit. Please try again."),
-      );
+      setEditError(actionErrorMessage(error, "Could not save the edit. Please try again."));
     } finally {
       setSavingEdit(false);
     }
@@ -289,9 +304,7 @@ export function MessageItem({
       await onDeleteMessage(sentMessage.id);
       setConfirmingDelete(false);
     } catch (error) {
-      setDeleteError(
-        actionErrorMessage(error, "Could not delete the message. Please try again."),
-      );
+      setDeleteError(actionErrorMessage(error, "Could not delete the message. Please try again."));
     } finally {
       setDeleting(false);
     }
@@ -309,48 +322,170 @@ export function MessageItem({
     }
   }
 
+  const isCompactRow = compact && !isTombstone;
+
   return (
     <li
+      ref={itemRef}
       className={`message-item message-item--${view.state}${
-        isTombstone ? " message-item--tombstone" : ""
+        isCompactRow ? " message-item--compact" : ""
+      }${isTombstone ? " message-item--tombstone" : ""}${
+        reactions.pickerOpen ? " message-item--picker-open" : ""
       }`}
       data-message-state={view.state}
       data-message-id={view.messageId ?? undefined}
       data-tombstone={isTombstone ? "true" : undefined}
+      data-compact={isCompactRow ? "true" : undefined}
     >
-      <span
-        className="avatar message-avatar"
-        data-testid="message-author-avatar"
-        style={{ backgroundColor: view.author.avatar.color }}
-        aria-hidden="true"
-      >
-        {view.author.avatar.initials}
-      </span>
-      <div className="message-main">
-        <div className="message-head">
-          <span className="message-author">{view.author.displayName}</span>
-          <span className="message-handle">@{view.author.handle}</span>
-          <time className="message-time" dateTime={view.createdAt}>
-            {formatMessageTimestamp(view.createdAt)}
-          </time>
-          {view.editedAt !== null && !isTombstone ? (
-            <span
-              className="message-edited"
-              data-testid="message-edited"
-              title={formatEditedTitle(view.editedAt)}
-            >
-              Edited{" "}
-              <time dateTime={view.editedAt}>{formatMessageTimestamp(view.editedAt)}</time>
-            </span>
+      {showHoverBar ? (
+        <div
+          className="message-hover-bar"
+          role="toolbar"
+          aria-label="Message actions"
+          data-testid="message-hover-bar"
+        >
+          {canReact ? (
+            <>
+              {QUICK_REACT_EMOJIS.map((emoji) => {
+                const reacted = reactions.hasReactedWith(emoji);
+                return (
+                  <button
+                    key={emoji}
+                    type="button"
+                    className={`hover-action-btn${reacted ? " hover-action-btn--active" : ""}`}
+                    data-testid="quick-react-button"
+                    data-emoji={emoji}
+                    aria-label={reacted ? `Remove ${emoji} reaction` : `React with ${emoji}`}
+                    aria-pressed={reacted}
+                    title={reacted ? `Remove ${emoji}` : `React with ${emoji}`}
+                    disabled={reactions.busy || deleting}
+                    onClick={() => reactions.toggleEmoji(emoji)}
+                  >
+                    <span aria-hidden="true">{emoji}</span>
+                  </button>
+                );
+              })}
+              <button
+                ref={addReactionButtonRef}
+                type="button"
+                className="hover-action-btn"
+                data-testid="reaction-add-button"
+                aria-label={reactions.pickerOpen ? "Close reaction picker" : "Add reaction"}
+                aria-haspopup="dialog"
+                aria-expanded={reactions.pickerOpen}
+                title="Add reaction"
+                disabled={reactions.busy || deleting}
+                onClick={reactions.togglePicker}
+              >
+                <SmilePlusIcon size={16} />
+              </button>
+            </>
           ) : null}
-          <span
-            className={`message-state message-state--${
-              isTombstone ? "deleted" : view.state
-            }`}
-          >
-            {isTombstone ? "Deleted" : stateLabel(view.state)}
-          </span>
+
+          {canReplyInBar ? (
+            <button
+              type="button"
+              className="hover-action-btn"
+              data-testid="thread-reply-button"
+              aria-label="Reply"
+              title="Reply in thread"
+              onClick={openThread}
+            >
+              <ReplyThreadIcon size={16} />
+            </button>
+          ) : null}
+
+          {canEdit || canDelete ? <span className="hover-bar-divider" aria-hidden="true" /> : null}
+
+          {canEdit ? (
+            <button
+              type="button"
+              className="hover-action-btn"
+              data-testid="message-edit-button"
+              aria-label="Edit"
+              title="Edit message"
+              onClick={startEdit}
+            >
+              <PencilIcon size={15} />
+            </button>
+          ) : null}
+
+          {canDelete ? (
+            <button
+              type="button"
+              className="hover-action-btn hover-action-btn--danger"
+              data-testid="message-delete-button"
+              aria-label="Delete"
+              title="Delete message"
+              onClick={startDelete}
+            >
+              <TrashIcon size={15} />
+            </button>
+          ) : null}
         </div>
+      ) : null}
+
+      <div className="message-gutter">
+        {isTombstone ? (
+          <span className="message-tombstone-icon" aria-hidden="true">
+            <TrashIcon size={15} />
+          </span>
+        ) : isCompactRow ? (
+          <time
+            className="message-compact-time"
+            dateTime={view.createdAt}
+            title={formatFullTimestamp(view.createdAt)}
+          >
+            {formatCompactTime(view.createdAt)}
+          </time>
+        ) : (
+          <UserAvatar
+            avatar={
+              currentUser !== undefined && view.author.id === currentUser.id
+                ? currentUser.avatar
+                : view.author.avatar
+            }
+            size="md"
+            className="message-avatar"
+            testId="message-author-avatar"
+          />
+        )}
+      </div>
+
+      <div className="message-main">
+        {!isCompactRow ? (
+          <div className="message-head">
+            <span className="message-author" title={`@${view.author.handle}`}>
+              {currentUser !== undefined && view.author.id === currentUser.id
+                ? currentUser.displayName
+                : view.author.displayName}
+            </span>
+            <time
+              className="message-time"
+              dateTime={view.createdAt}
+              title={formatFullTimestamp(view.createdAt)}
+            >
+              {formatCompactTime(view.createdAt)}
+            </time>
+            {view.editedAt !== null && !isTombstone ? (
+              <span
+                className="message-edited"
+                data-testid="message-edited"
+                title={formatEditedTitle(view.editedAt)}
+              >
+                (edited)
+                <time className="sr-only" dateTime={view.editedAt}>
+                  {formatMessageTimestamp(view.editedAt)}
+                </time>
+              </span>
+            ) : null}
+            {view.state === "pending" ? (
+              <span className="message-state message-state--pending">Sending…</span>
+            ) : view.state === "failed" ? (
+              <span className="message-state message-state--failed">Failed to send</span>
+            ) : null}
+          </div>
+        ) : null}
 
         {editing ? (
           <form
@@ -390,9 +525,6 @@ export function MessageItem({
               }
             />
             <div className="message-edit-actions">
-              <button className="button button--primary" type="submit" disabled={savingEdit}>
-                {savingEdit ? "Saving…" : "Save"}
-              </button>
               <button
                 className="button button--ghost"
                 type="button"
@@ -401,10 +533,12 @@ export function MessageItem({
               >
                 Cancel
               </button>
+              <button className="button button--primary" type="submit" disabled={savingEdit}>
+                {savingEdit ? "Saving…" : "Save"}
+              </button>
             </div>
             <p className="field-hint">
-              Plain text source up to 10,000 characters; Markdown and @mentions render on save.
-              Enter saves; Shift+Enter adds a new line.
+              Enter saves · Shift+Enter for new line · Esc cancels
             </p>
           </form>
         ) : isTombstone ? (
@@ -416,7 +550,29 @@ export function MessageItem({
           </p>
         ) : view.body.length > 0 || attachments.length === 0 ? (
           <div className="message-body message-body--markdown" data-testid="message-body">
-            <MarkdownBody body={view.body} mentions={mentions} />
+            <MarkdownBody
+              body={view.body}
+              mentions={mentions}
+              currentUserId={currentUserId}
+            />
+            {isCompactRow && view.editedAt !== null ? (
+              <span
+                className="message-edited"
+                data-testid="message-edited"
+                title={formatEditedTitle(view.editedAt)}
+              >
+                {" "}
+                (edited)
+                <time className="sr-only" dateTime={view.editedAt}>
+                  {formatMessageTimestamp(view.editedAt)}
+                </time>
+              </span>
+            ) : null}
+            {isCompactRow && view.state === "pending" ? (
+              <span className="message-state message-state--pending">Sending…</span>
+            ) : isCompactRow && view.state === "failed" ? (
+              <span className="message-state message-state--failed">Failed to send</span>
+            ) : null}
           </div>
         ) : null}
 
@@ -445,133 +601,109 @@ export function MessageItem({
           </div>
         ) : null}
 
-        {sentMessage !== null &&
-        !isTombstone &&
-        onAddReaction !== undefined &&
-        onRemoveReaction !== undefined ? (
-          <ReactionBar
-            message={sentMessage}
-            onAddReaction={onAddReaction}
-            onRemoveReaction={onRemoveReaction}
-            disabled={deleting}
-          />
-        ) : null}
-
-        {hasActions ? (
-          <div className="message-actions">
-            {confirmingDelete ? (
-              <div className="message-delete-confirm" role="group" aria-label="Confirm delete">
-                <span className="message-delete-question">Delete this message?</span>
-                <button
-                  className="message-action message-action--danger"
-                  type="button"
-                  disabled={deleting}
-                  onClick={() => {
-                    void confirmDelete();
-                  }}
-                >
-                  {deleting ? "Deleting…" : "Confirm delete"}
-                </button>
-                <button
-                  className="message-action"
-                  type="button"
-                  disabled={deleting}
-                  onClick={cancelDelete}
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : (
-              <>
-                {canEdit ? (
-                  <button
-                    className="message-action"
-                    type="button"
-                    data-testid="message-edit-button"
-                    title="Edit message"
-                    onClick={startEdit}
-                  >
-                    Edit
-                  </button>
-                ) : null}
-                {canDelete ? (
-                  <button
-                    className="message-action message-action--danger"
-                    type="button"
-                    data-testid="message-delete-button"
-                    title="Delete message"
-                    onClick={startDelete}
-                  >
-                    Delete
-                  </button>
-                ) : null}
-              </>
-            )}
-            {deleteError !== null ? (
-              <p className="message-error" role="alert">
-                {deleteError}
-              </p>
-            ) : null}
+        {confirmingDelete ? (
+          <div className="message-delete-confirm" role="group" aria-label="Confirm delete">
+            <span className="message-delete-question">Delete this message?</span>
+            <button
+              className="message-action message-action--danger"
+              type="button"
+              disabled={deleting}
+              onClick={() => {
+                void confirmDelete();
+              }}
+            >
+              {deleting ? "Deleting…" : "Confirm delete"}
+            </button>
+            <button
+              className="message-action"
+              type="button"
+              disabled={deleting}
+              onClick={cancelDelete}
+            >
+              Cancel
+            </button>
           </div>
         ) : null}
 
-        {canOpenThread ? (
-          <div className="message-thread-meta">
-            {showUnreadReplies ? (
-              <button
-                className="thread-unread-indicator"
-                type="button"
-                data-testid="thread-unread-indicator"
-                title={`Open thread (${formatUnreadReplyCount(unreadReplyCount)})`}
-                onClick={openThread}
-              >
-                {formatUnreadReplyCount(unreadReplyCount)}
-              </button>
-            ) : null}
-            {!isTombstone ? (
-              <button
-                className="thread-action"
-                type="button"
-                data-testid="thread-reply-button"
-                title="Reply in thread"
-                onClick={openThread}
-              >
-                Reply
-              </button>
-            ) : null}
+        {deleteError !== null ? (
+          <p className="message-error" role="alert">
+            {deleteError}
+          </p>
+        ) : null}
+
+        {canReact && sentMessage !== null ? (
+          <ReactionBar
+            message={sentMessage}
+            controller={reactions}
+            disabled={deleting}
+            containerRef={itemRef}
+          />
+        ) : null}
+
+        {canOpenThread && (replyCount > 0 || isTombstone) ? (
+          <div className="message-thread-bar" onClick={openThread}>
             {replyCount > 0 ? (
               <>
+                {lastReplyAuthor !== null ? (
+                  <UserAvatar
+                    avatar={
+                      currentUser !== undefined && lastReplyAuthor.id === currentUser.id
+                        ? currentUser.avatar
+                        : lastReplyAuthor.avatar
+                    }
+                    size="sm"
+                  />
+                ) : null}
                 <button
                   className="thread-count"
                   type="button"
                   data-testid="thread-reply-count"
                   title="Open thread"
-                  onClick={openThread}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    openThread();
+                  }}
                 >
                   {formatThreadReplyCount(replyCount)}
                 </button>
+                {showUnreadReplies ? (
+                  <button
+                    className="thread-unread-indicator"
+                    type="button"
+                    data-testid="thread-unread-indicator"
+                    title={`Open thread (${formatUnreadReplyCount(unreadReplyCount)})`}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      openThread();
+                    }}
+                  >
+                    {formatUnreadReplyCount(unreadReplyCount)}
+                  </button>
+                ) : null}
                 {lastReplyAuthor !== null && lastReplyAt !== null ? (
                   <span className="thread-last-reply" data-testid="thread-last-reply">
-                    Last reply by{" "}
-                    <span className="thread-last-author">{lastReplyAuthor.displayName}</span> (
-                    @{lastReplyAuthor.handle}){" "}
-                    <time className="thread-last-time" dateTime={lastReplyAt}>
-                      {formatMessageTimestamp(lastReplyAt)}
-                    </time>
+                    Last reply by {lastReplyAuthor.displayName} (@{lastReplyAuthor.handle}){" "}
+                    <time dateTime={lastReplyAt}>{formatMessageTimestamp(lastReplyAt)}</time>
                   </span>
                 ) : null}
+                <span className="thread-view-cue" aria-hidden="true">
+                  View thread ›
+                </span>
               </>
-            ) : isTombstone ? (
+            ) : (
               <button
                 className="thread-action"
                 type="button"
                 data-testid="thread-open-button"
                 title="View thread"
-                onClick={openThread}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  openThread();
+                }}
               >
                 View thread
               </button>
-            ) : null}
+            )}
           </div>
         ) : null}
       </div>

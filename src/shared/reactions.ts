@@ -33,7 +33,7 @@
  * via `validateReactionEmojiEntry`, so the API's full Unicode contract is
  * reachable in the browser.
  */
-import { deriveAvatar } from "./avatar";
+import { deriveAvatar, isAvatar } from "./avatar";
 import type { MessageAuthor, ReactionSummary } from "./api";
 import type { ValidationResult } from "./validation";
 
@@ -151,6 +151,7 @@ export interface ReactionAggregateRow {
   createdAt: string;
   handle: string;
   displayName: string;
+  avatarId?: string | null;
 }
 
 function compareText(left: string, right: string): number {
@@ -202,7 +203,7 @@ export function buildReactionSummaries(
       id: entry.userId,
       handle: entry.handle,
       displayName: entry.displayName,
-      avatar: deriveAvatar(entry.handle, entry.displayName),
+      avatar: deriveAvatar(entry.handle, entry.displayName, entry.avatarId),
     }));
     summaries.push({
       emoji,
@@ -251,7 +252,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 const REACTOR_KEYS = ["avatar", "displayName", "handle", "id"] as const;
-const AVATAR_KEYS = ["color", "initials"] as const;
 const SUMMARY_KEYS = ["count", "emoji", "reactedByMe", "reactors"] as const;
 
 function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
@@ -268,8 +268,7 @@ function isReactionReactor(value: unknown): value is MessageAuthor {
   if (!isRecord(value) || !hasExactKeys(value, REACTOR_KEYS)) {
     return false;
   }
-  const avatar = value.avatar;
-  if (!isRecord(avatar) || !hasExactKeys(avatar, AVATAR_KEYS)) {
+  if (!isAvatar(value.avatar)) {
     return false;
   }
   return (
@@ -278,9 +277,7 @@ function isReactionReactor(value: unknown): value is MessageAuthor {
     typeof value.handle === "string" &&
     value.handle.length > 0 &&
     typeof value.displayName === "string" &&
-    value.displayName.length > 0 &&
-    typeof avatar.initials === "string" &&
-    typeof avatar.color === "string"
+    value.displayName.length > 0
   );
 }
 

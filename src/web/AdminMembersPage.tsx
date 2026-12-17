@@ -18,6 +18,7 @@ import {
   fetchSession,
   updateMember,
 } from "./api";
+import { UserAvatar } from "./UserAvatar";
 import { MemberPicker } from "./MemberPicker";
 import { ADMIN_INVITES_PATH, handleSpaLinkClick } from "./router";
 
@@ -380,13 +381,16 @@ export function AdminMembersPage({
 
   return (
     <div className="admin-view">
-      <header className="conversation-header">
+      <header className="conversation-header conversation-header--stacked">
         <h2>Members</h2>
         <p className="conversation-subtitle">
           Manage who belongs to {session.workspace.name}, their roles, status, and password resets.
           Emails are visible only to Admins.
         </p>
       </header>
+
+      <div className="page-scroll">
+        <div className="page-scroll-inner">
 
       <section className="admin-section" aria-labelledby="member-reset-heading">
         <h3 id="member-reset-heading">Password reset link</h3>
@@ -519,16 +523,19 @@ export function AdminMembersPage({
               return (
                 <li className="member-card" key={member.id}>
                   <div className="member-card-main">
-                    <span
-                      className="avatar member-card-avatar"
-                      style={{ backgroundColor: member.avatar.color }}
-                      aria-hidden="true"
-                    >
-                      {member.avatar.initials}
-                    </span>
+                    <UserAvatar
+                      avatar={
+                        member.id === session.user.id ? session.user.avatar : member.avatar
+                      }
+                      className="member-card-avatar"
+                    />
                     <div className="member-card-identity">
                       <div className="member-card-head">
-                        <p className="member-card-name">{member.displayName}</p>
+                        <p className="member-card-name">
+                          {member.id === session.user.id
+                            ? session.user.displayName
+                            : member.displayName}
+                        </p>
                         <span className="member-card-handle">@{member.handle}</span>
                         <span className="role-badge">
                           {member.role === "admin" ? "Admin" : "Member"}
@@ -644,6 +651,8 @@ export function AdminMembersPage({
           </a>
         </div>
       </section>
+        </div>
+      </div>
     </div>
   );
 }

@@ -48,7 +48,7 @@ function sampleMessage(overrides: Partial<Message> = {}): Message {
       id: "usr_ada",
       handle: "ada",
       displayName: "Ada Lovelace",
-      avatar: { initials: "AL", color: "#0369a1" },
+      avatar: { initials: "AL", color: "#0369a1", imageUrl: null },
     },
     body: "Hello world",
     attachments: [],
@@ -71,7 +71,7 @@ const REPLY_AUTHOR = {
   id: "usr_bob",
   handle: "bob",
   displayName: "Bob Reply",
-  avatar: { initials: "BR", color: "#0f766e" },
+  avatar: { initials: "BR", color: "#0f766e", imageUrl: null },
 };
 
 function sampleReply(overrides: Partial<Message> = {}): Message {
@@ -116,14 +116,14 @@ const REACTOR_ADA = {
   id: "usr_ada",
   handle: "ada",
   displayName: "Ada Lovelace",
-  avatar: { initials: "AL", color: "#0369a1" },
+  avatar: { initials: "AL", color: "#0369a1", imageUrl: null },
 };
 
 const REACTOR_BOB = {
   id: "usr_bob",
   handle: "bob",
   displayName: "Bob Reply",
-  avatar: { initials: "BR", color: "#0f766e" },
+  avatar: { initials: "BR", color: "#0f766e", imageUrl: null },
 };
 
 function sampleReaction(overrides: Partial<ReactionSummary> = {}): ReactionSummary {
@@ -154,7 +154,7 @@ function sampleDmSummary(): ConversationSummary {
         id: "usr_bob",
         handle: "bob",
         displayName: "Bob",
-        avatar: { initials: "BO", color: "#0369a1" },
+        avatar: { initials: "BO", color: "#0369a1", imageUrl: null },
       },
     },
     lastActivityAt: "2026-12-16T12:00:00.000Z",

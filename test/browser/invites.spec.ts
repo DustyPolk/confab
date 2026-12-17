@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { ensureMobileNavOpen, expectSignedInIdentity } from "./support";
+
 import {
   acceptInvite,
   completeFirstRunSetup,
@@ -147,10 +149,7 @@ test("accepts an invite link in a second browser context and lands in the authen
       await expect(
         inviteePage.getByRole("navigation", { name: "Channels" }).getByRole("link", { name: "#general" }),
       ).toBeVisible();
-      // #general lists its Members, so identity assertions are scoped to the header.
-      await expect(inviteePage.getByRole("banner").getByText(inviteeName)).toBeVisible();
-      await expect(inviteePage.getByRole("banner").getByText(`@${inviteeHandle}`)).toBeVisible();
-      await expect(inviteePage.getByText("Member", { exact: true })).toBeVisible();
+      await expectSignedInIdentity(inviteePage, inviteeName, inviteeHandle, "Member");
       await expect(inviteePage.getByRole("navigation", { name: "Administration" })).toHaveCount(0);
       await expect(inviteePage.locator("body")).not.toContainText(created.token);
 
@@ -163,7 +162,7 @@ test("accepts an invite link in a second browser context and lands in the authen
       // The session survives a reload in the invitee's own browser context.
       await inviteePage.reload();
       await expect(inviteePage).toHaveURL(`${app.baseUrl}/`);
-      await expect(inviteePage.getByRole("banner").getByText(inviteeName)).toBeVisible();
+      await expectSignedInIdentity(inviteePage, inviteeName, inviteeHandle, "Member");
 
       // The Admin's list shows the invite consumed by the new Member.
       const list = await setup.client.get("/api/admin/invites");
@@ -324,8 +323,7 @@ test("denies Admin invites to Members and shows generic errors for bad, used, an
     await page.getByLabel("Password").fill(member.password);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).toHaveURL(`${app.baseUrl}/`);
-    await expect(page.getByRole("banner").getByText("Access Member")).toBeVisible();
-    await expect(page.getByText("Member", { exact: true })).toBeVisible();
+    await expectSignedInIdentity(page, "Access Member", "access-member", "Member");
     await expect(page.getByRole("navigation", { name: "Administration" })).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Invites" })).toHaveCount(0);
 
@@ -434,6 +432,7 @@ test("renders the invite and Admin invitations pages without horizontal overflow
     await page.getByLabel("Password").fill(adminPassword);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).toHaveURL(`${app.baseUrl}/`);
+    await ensureMobileNavOpen(page);
     await page
       .getByRole("navigation", { name: "Administration" })
       .getByRole("link", { name: "Invites" })

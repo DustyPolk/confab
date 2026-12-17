@@ -155,6 +155,7 @@ test("opens a Channel Thread, sends an optimistic Reply with same-key retry, upd
     await expect(seededMeta.locator("time")).toHaveAttribute("datetime", /.+/);
 
     // Opening the root shows the Thread panel with a loading state, then the root and Replies in order.
+    await mainRoot.hover();
     await mainRoot.getByRole("button", { name: "Reply", exact: true }).click();
     const panel = threadRegion(page);
     await expect(panel).toBeVisible();
@@ -170,7 +171,10 @@ test("opens a Channel Thread, sends an optimistic Reply with same-key retry, upd
     await expect(seededItem).toBeVisible();
     await expect(seededItem).toHaveAttribute("data-message-state", "sent");
     await expect(seededItem.getByText("Bob Seeded", { exact: true })).toBeVisible();
-    await expect(seededItem.getByText("@bob-seeded", { exact: true })).toBeVisible();
+    await expect(seededItem.getByText("Bob Seeded", { exact: true })).toHaveAttribute(
+      "title",
+      "@bob-seeded",
+    );
     await expect(seededItem.getByTestId("message-author-avatar")).toBeVisible();
     await expect(seededItem.locator("time")).toHaveAttribute("datetime", /.+/);
     // Neither the root shown in the panel nor Replies offer a Reply action.
@@ -213,7 +217,6 @@ test("opens a Channel Thread, sends an optimistic Reply with same-key retry, upd
 
     await pendingItem.getByRole("button", { name: "Retry" }).click();
     await expect(pendingItem).toHaveAttribute("data-message-state", "sent");
-    await expect(pendingItem).toContainText("Sent");
     await expect(pendingItem.getByRole("button", { name: "Retry" })).toHaveCount(0);
     await expect.poll(() => replyPayloads.length).toBe(2);
     expect(replyPayloads[1]?.clientMessageId).toBe(replyPayloads[0]?.clientMessageId);
@@ -298,7 +301,9 @@ test("delivers live Replies between two browser contexts without reload and offe
       // Both contexts open the same Thread from the main timeline root.
       const adminRoot = rootItem(page, "live-thread-room", "Live thread root");
       const bobRoot = rootItem(bobPage, "live-thread-room", "Live thread root");
+      await adminRoot.hover();
       await adminRoot.getByRole("button", { name: "Reply", exact: true }).click();
+      await bobRoot.hover();
       await bobRoot.getByRole("button", { name: "Reply", exact: true }).click();
 
       const adminPanel = threadRegion(page);
@@ -320,7 +325,10 @@ test("delivers live Replies between two browser contexts without reload and offe
       await expect(bobLiveInAdmin).toHaveCount(1);
       await expect(bobLiveInAdmin).toHaveAttribute("data-message-state", "sent");
       await expect(bobLiveInAdmin.getByText("Bob Live Thread", { exact: true })).toBeVisible();
-      await expect(bobLiveInAdmin.getByText("@bob-live-thread", { exact: true })).toBeVisible();
+      await expect(bobLiveInAdmin.getByText("Bob Live Thread", { exact: true })).toHaveAttribute(
+        "title",
+        "@bob-live-thread",
+      );
       await expect(bobLiveInAdmin.getByTestId("message-author-avatar")).toBeVisible();
       await expect(bobLiveInAdmin.locator("time")).toHaveAttribute("datetime", /.+/);
 
@@ -513,6 +521,7 @@ test("pages older Replies with loading and error recovery and shows loading, err
     await expect(emptyRootItem.getByTestId("thread-reply-count")).toHaveCount(0);
 
     // Opening the root shows a loading state, then the newest 50 Replies in chronological order.
+    await rootWithRepliesItem.hover();
     await rootWithRepliesItem.getByRole("button", { name: "Reply", exact: true }).click();
     const panel = threadRegion(page);
     await expect(panel.getByRole("status")).toContainText("Loading thread…");
@@ -547,6 +556,7 @@ test("pages older Replies with loading and error recovery and shows loading, err
     // then the empty Thread state and an enabled composer.
     await panel.getByRole("button", { name: "Close thread" }).click();
     await expect(threadRegion(page)).toHaveCount(0);
+    await emptyRootItem.hover();
     await emptyRootItem.getByRole("button", { name: "Reply", exact: true }).click();
     const emptyPanel = threadRegion(page);
     await expect(emptyPanel.getByRole("alert")).toContainText("Internal server error");
@@ -626,6 +636,7 @@ test("opens and replies in a DM Thread and re-fetches Thread pages after a recon
     await waitForRealtimeConnected(bobPage);
 
     // Open the Thread in the DM, send a Reply, and verify DM header + root metadata.
+    await dmRootItem.hover();
     await dmRootItem.getByRole("button", { name: "Reply", exact: true }).click();
     const panel = threadRegion(bobPage);
     await expect(panel).toBeVisible();

@@ -972,7 +972,7 @@ describe("message.created fanout", () => {
                 id: "usr_injected",
                 handle: "injected",
                 displayName: "Injected",
-                avatar: { initials: "IN", color: "#000000" },
+                avatar: { initials: "IN", color: "#000000", imageUrl: null },
               },
               body: "Injected over the socket",
               clientMessageId: injectedClientMessageId,

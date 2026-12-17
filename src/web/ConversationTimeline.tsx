@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type {
   AuthSessionResponse,
@@ -8,6 +8,7 @@ import type {
   Message,
 } from "../shared/api";
 import { useMentionCandidates } from "./MentionAutocomplete";
+import { groupTimelineEntries } from "./message-grouping";
 import { MessageItem } from "./MessageItem";
 import {
   MessageStreamComposer,
@@ -38,62 +39,31 @@ export type ConversationMentionScope =
 export interface ConversationTimelineProps {
   target: ConversationTimelineTarget;
   session: AuthSessionResponse;
-  /**
-   * True when the acting Member is an Admin viewing a public Channel; Admins
-   * may delete any Message there (public-Channel moderation) but never edit
-   * others' Messages and have no override in private Channels or DMs.
-   */
   canModeratePublicChannel?: boolean;
-  /** Accessible name of the timeline region, for example "#general Messages". */
   regionLabel: string;
-  /** Composer placeholder, for example "Message #general" or "Message @ada". */
   placeholder: string;
-  /** Empty-state description shown when the Conversation has no Messages. */
   emptyDescription: string;
-  /** Empty-state title; defaults to "No messages yet". */
   emptyTitle?: string;
   onSignedOut: () => void;
   onRefreshConversations: () => Promise<ConversationSummary[] | null>;
-  /** Called when the server reports the acting Member no longer has access. */
   onAccessLost: () => Promise<void>;
-  /**
-   * Eligibility scope for composer Handle autocomplete. A new-DM target derives
-   * its candidates from the recipient; an existing Conversation passes the
-   * Channel or DM scope so non-members and non-participants are never offered.
-   */
   mentionScope?: ConversationMentionScope;
-  /**
-   * Reports the acting Member's updated Conversation read state (from a read
-   * response) so the shell's sidebar unread badge clears without waiting for
-   * the matching `read-state.updated` event.
-   */
   onConversationReadState?: (state: ConversationReadState) => void;
-  /**
-   * Root Message ID from a `?thread=` deep link (for example a Reply Mention
-   * link): mounts with that Thread panel open. Changes to this prop open the
-   * requested Thread (and a cleared query closes it).
-   */
   initialThreadRootId?: string | null;
-  /**
-   * Reports Thread open/close so the parent route can mirror the `?thread=`
-   * deep-link query (`rootMessageId` when open, `null` when closed).
-   */
   onThreadRouteChange?: (rootMessageId: string | null) => void;
-  /**
-   * Called after a new-DM first Message created or resolved its Conversation,
-   * once the sidebar refresh has run. The parent navigates to the DM view.
-   */
   onDirectMessageSent?: (
     conversation: ConversationSummary,
     message: Message,
   ) => void | Promise<void>;
+  /** Optional mutually-exclusive right pane (e.g. Channel Members) shown when no Thread is open. */
+  rightPane?: ReactNode;
 }
 
 /**
- * Shared Message timeline and composer for Channels and DMs, plus the inline
- * Thread panel opened from a root Message. All stream state, optimistic sends,
- * mutations, realtime reconciliation, read-marker scheduling, and composer
- * logic live in `MessageStream`.
+ * Shared Slack-style Message timeline and docked composer for Channels and DMs,
+ * plus the docked right-hand Thread pane (or fallback right pane such as
+ * Channel Members). Renders centered date dividers and 5-minute same-author
+ * compact message groups inside an independently scrolling feed.
  */
 export function ConversationTimeline({
   target,
@@ -111,12 +81,17 @@ export function ConversationTimeline({
   onThreadRouteChange,
   onDirectMessageSent,
   mentionScope,
+  rightPane = null,
 }: ConversationTimelineProps): React.JSX.Element {
   const conversationId = target.kind === "conversation" ? target.conversationId : null;
   const userId = session.user.id;
   const [selectedRootId, setSelectedRootId] = useState<string | null>(
     initialThreadRootId ?? null,
   );
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const pinnedToBottomRef = useRef(true);
+  const prevConversationIdRef = useRef<string | null>(null);
+  const prevLastKeyRef = useRef<string | null>(null);
 
   const mentionCandidates = useMentionCandidates({
     kind:
@@ -162,6 +137,44 @@ export function ConversationTimeline({
     setSelectedRootId(initialThreadRootId ?? null);
   }, [conversationId, initialThreadRootId]);
 
+  const groupedEntries = useMemo(() => groupTimelineEntries(stream.entries), [stream.entries]);
+
+  const lastEntryKey = useMemo(() => {
+    const last = stream.entries[stream.entries.length - 1];
+    if (last === undefined) {
+      return null;
+    }
+    return last.kind === "sent" ? last.message.id : `local:${last.clientMessageId}`;
+  }, [stream.entries]);
+
+  // Auto-scroll to bottom on initial load of a Conversation and when new
+  // messages arrive while near the bottom; never yank scroll when reading history.
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (container === null || stream.loading) {
+      return;
+    }
+    const conversationChanged = prevConversationIdRef.current !== conversationId;
+    const newestChanged = prevLastKeyRef.current !== lastEntryKey;
+    prevConversationIdRef.current = conversationId;
+    prevLastKeyRef.current = lastEntryKey;
+
+    if (conversationChanged || (newestChanged && pinnedToBottomRef.current)) {
+      container.scrollTop = container.scrollHeight;
+      pinnedToBottomRef.current = true;
+    }
+  }, [conversationId, lastEntryKey, stream.loading]);
+
+  const handleScroll = useCallback((): void => {
+    const container = scrollRef.current;
+    if (container === null) {
+      return;
+    }
+    const distanceFromBottom =
+      container.scrollHeight - container.scrollTop - container.clientHeight;
+    pinnedToBottomRef.current = distanceFromBottom < 80;
+  }, []);
+
   const handleOpenThread = useCallback(
     (rootMessageId: string): void => {
       setSelectedRootId(rootMessageId);
@@ -176,60 +189,80 @@ export function ConversationTimeline({
   }, [onThreadRouteChange]);
 
   const threadOpen = conversationId !== null && selectedRootId !== null;
+  const hasRightPane = threadOpen || rightPane !== null;
 
   return (
     <div
-      className={`conversation-workspace${threadOpen ? " conversation-workspace--thread-open" : ""}`}
+      className={`conversation-workspace${hasRightPane ? " conversation-workspace--thread-open" : ""}`}
     >
       <section className="channel-timeline" aria-label={regionLabel}>
-        {stream.loadError !== null ? (
-          <div className="channel-list-state">
-            <div className="alert alert--error" role="alert">
-              {stream.loadError}
-            </div>
-            <button className="button button--ghost" type="button" onClick={stream.retryLoad}>
-              Try again
-            </button>
-          </div>
-        ) : stream.loading ? (
-          <p className="muted" role="status">
-            Loading messages…
-          </p>
-        ) : (
-          <>
-            <MessageStreamOlderPagination older={stream.older} noun="messages" />
-
-            {stream.entries.length === 0 ? (
-              <div className="conversation-empty">
-                <p className="empty-title">{emptyTitle}</p>
-                <p className="muted">{emptyDescription}</p>
+        <div className="timeline-scroll" ref={scrollRef} onScroll={handleScroll}>
+          {stream.loadError !== null ? (
+            <div className="channel-list-state">
+              <div className="alert alert--error" role="alert">
+                {stream.loadError}
               </div>
-            ) : (
-              <ol className="message-list" aria-label="Messages">
-                {stream.entries.map((entry) => (
-                  <MessageItem
-                    key={
-                      entry.kind === "sent" ? entry.message.id : `local:${entry.clientMessageId}`
-                    }
-                    entry={entry}
-                    currentUserId={userId}
-                    canModeratePublicChannel={canModeratePublicChannel}
-                    onOpenThread={conversationId !== null ? handleOpenThread : undefined}
-                    onRetry={stream.retry}
-                    retryDisabled={stream.sending}
-                    viewerThreadState={
-                      entry.kind === "sent" ? stream.viewerThreadStateFor(entry.message) : null
-                    }
-                    onEditMessage={stream.editMessage}
-                    onDeleteMessage={stream.deleteMessage}
-                    onAddReaction={stream.addReaction}
-                    onRemoveReaction={stream.removeReaction}
-                  />
-                ))}
-              </ol>
-            )}
-          </>
-        )}
+              <button className="button button--ghost" type="button" onClick={stream.retryLoad}>
+                Try again
+              </button>
+            </div>
+          ) : stream.loading ? (
+            <p className="muted timeline-loading" role="status">
+              Loading messages…
+            </p>
+          ) : (
+            <>
+              <MessageStreamOlderPagination older={stream.older} noun="messages" />
+
+              {groupedEntries.length === 0 ? (
+                <div className="conversation-empty">
+                  <p className="empty-title">{emptyTitle}</p>
+                  <p className="muted">{emptyDescription}</p>
+                </div>
+              ) : (
+                <ol className="message-list" aria-label="Messages">
+                  {groupedEntries.map(({ entry, showDateDivider, dateLabel, compact }) => {
+                    const key =
+                      entry.kind === "sent" ? entry.message.id : `local:${entry.clientMessageId}`;
+                    return (
+                      <Fragment key={key}>
+                        {showDateDivider ? (
+                          <li
+                            className="date-divider"
+                            role="separator"
+                            aria-label={dateLabel}
+                            data-testid="date-divider"
+                          >
+                            <span className="date-divider-pill">{dateLabel}</span>
+                          </li>
+                        ) : null}
+                        <MessageItem
+                          entry={entry}
+                          currentUserId={userId}
+                          currentUser={session.user}
+                          compact={compact}
+                          canModeratePublicChannel={canModeratePublicChannel}
+                          onOpenThread={conversationId !== null ? handleOpenThread : undefined}
+                          onRetry={stream.retry}
+                          retryDisabled={stream.sending}
+                          viewerThreadState={
+                            entry.kind === "sent"
+                              ? stream.viewerThreadStateFor(entry.message)
+                              : null
+                          }
+                          onEditMessage={stream.editMessage}
+                          onDeleteMessage={stream.deleteMessage}
+                          onAddReaction={stream.addReaction}
+                          onRemoveReaction={stream.removeReaction}
+                        />
+                      </Fragment>
+                    );
+                  })}
+                </ol>
+              )}
+            </>
+          )}
+        </div>
 
         <MessageStreamComposer
           controller={stream.composer}
@@ -259,6 +292,8 @@ export function ConversationTimeline({
           mentionCandidates={mentionCandidates}
           onThreadReadState={stream.handleThreadReadState}
         />
+      ) : rightPane !== null ? (
+        rightPane
       ) : null}
     </div>
   );

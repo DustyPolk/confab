@@ -1,3 +1,5 @@
+import { useMemo } from "react";
+
 import type {
   AuthSessionResponse,
   MemberDirectoryEntry,
@@ -6,6 +8,8 @@ import type {
   ThreadSummary,
 } from "../shared/api";
 import { formatThreadReplyCount } from "../shared/threads";
+import { CloseIcon } from "./Icons";
+import { groupTimelineEntries } from "./message-grouping";
 import { MessageItem } from "./MessageItem";
 import {
   MessageStreamComposer,
@@ -17,44 +21,19 @@ export interface ThreadPanelProps {
   conversationId: string;
   rootMessageId: string;
   session: AuthSessionResponse;
-  /**
-   * True when the acting Member is an Admin viewing a public Channel; Admins
-   * may delete any Message there, while private Channels and DMs stay
-   * author-only.
-   */
   canModeratePublicChannel?: boolean;
   onClose: () => void;
   onSignedOut: () => void;
   onAccessLost: () => Promise<void>;
-  /**
-   * Reports authoritative Thread metadata for the root so the main timeline's
-   * root entry stays consistent with the open Thread panel.
-   */
   onRootUpdated: (rootMessageId: string, summary: ThreadSummary) => void;
-  /**
-   * Reports a changed root Message (edit or Tombstone) made in the panel so
-   * the main timeline updates in place without waiting for a realtime event.
-   */
   onRootMessageChanged: (message: Message) => void;
-  /**
-   * Active Members with access to this Conversation, used for Handle
-   * autocomplete in the Reply composer. The parent timeline already loads them
-   * for its own composer, so the Thread panel reuses the same list.
-   */
   mentionCandidates: readonly MemberDirectoryEntry[];
-  /**
-   * Reports the acting Member's authoritative Thread read state (from the
-   * Thread fetch, a read response, or a `read-state.updated` event) so the
-   * main timeline's root unread indicator stays in sync without waiting for the
-   * realtime event.
-   */
   onThreadReadState?: (state: ThreadReadState) => void;
 }
 
 /**
- * Inline Thread panel for one root Message, backed by the shared
- * `MessageStream` controller and composer. Supplies only Thread header chrome,
- * root presentation, and the closed-Replies tombstone note.
+ * Slack-style docked right-hand Thread pane for one root Message, backed by the
+ * shared `MessageStream` controller and composer.
  */
 export function ThreadPanel({
   conversationId,
@@ -88,6 +67,7 @@ export function ThreadPanel({
 
   const { root, rootEntry, rootTombstoned } = stream;
   const replyCount = root?.thread?.replyCount ?? 0;
+  const groupedReplies = useMemo(() => groupTimelineEntries(stream.entries), [stream.entries]);
 
   return (
     <aside className="thread-panel" data-testid="thread-panel" role="region" aria-label="Thread">
@@ -100,78 +80,97 @@ export function ThreadPanel({
             </span>
           ) : null}
         </div>
-        <button className="button button--ghost thread-close" type="button" onClick={onClose}>
-          Close thread
+        <button
+          className="button--icon thread-close"
+          type="button"
+          aria-label="Close thread"
+          title="Close thread"
+          onClick={onClose}
+        >
+          <CloseIcon size={17} />
         </button>
       </header>
 
-      {stream.loadError !== null && root === null ? (
-        <div className="channel-list-state">
-          <div className="alert alert--error" role="alert">
-            {stream.loadError}
-          </div>
-          <button className="button button--ghost" type="button" onClick={stream.retryLoad}>
-            Try again
-          </button>
-        </div>
-      ) : stream.loading ? (
-        <p className="muted" role="status">
-          Loading thread…
-        </p>
-      ) : root === null || rootEntry === null ? (
-        <div className="channel-list-state">
-          <div className="alert alert--error" role="alert">
-            This Thread is unavailable.
-          </div>
-          <button className="button button--ghost" type="button" onClick={stream.retryLoad}>
-            Try again
-          </button>
-        </div>
-      ) : (
-        <>
-          <ol className="message-list thread-root-list" aria-label="Thread root">
-            <MessageItem
-              entry={rootEntry}
-              currentUserId={userId}
-              canModeratePublicChannel={canModeratePublicChannel}
-              onEditMessage={stream.editMessage}
-              onDeleteMessage={stream.deleteMessage}
-              onAddReaction={stream.addReaction}
-              onRemoveReaction={stream.removeReaction}
-            />
-          </ol>
-
-          <MessageStreamOlderPagination older={stream.older} noun="replies" />
-
-          {stream.entries.length === 0 ? (
-            <div className="conversation-empty thread-empty">
-              <p className="empty-title">{rootTombstoned ? "No replies" : "No replies yet"}</p>
-              <p className="muted">
-                {rootTombstoned
-                  ? "This message was deleted. No new replies can be added."
-                  : "Start the conversation with a Reply."}
-              </p>
+      <div className="thread-panel-scroll">
+        {stream.loadError !== null && root === null ? (
+          <div className="channel-list-state">
+            <div className="alert alert--error" role="alert">
+              {stream.loadError}
             </div>
-          ) : (
-            <ol className="message-list thread-reply-list" aria-label="Replies">
-              {stream.entries.map((entry) => (
-                <MessageItem
-                  key={entry.kind === "sent" ? entry.message.id : `local:${entry.clientMessageId}`}
-                  entry={entry}
-                  currentUserId={userId}
-                  canModeratePublicChannel={canModeratePublicChannel}
-                  onRetry={stream.retry}
-                  retryDisabled={stream.sending}
-                  onEditMessage={stream.editMessage}
-                  onDeleteMessage={stream.deleteMessage}
-                  onAddReaction={stream.addReaction}
-                  onRemoveReaction={stream.removeReaction}
-                />
-              ))}
+            <button className="button button--ghost" type="button" onClick={stream.retryLoad}>
+              Try again
+            </button>
+          </div>
+        ) : stream.loading ? (
+          <p className="muted timeline-loading" role="status">
+            Loading thread…
+          </p>
+        ) : root === null || rootEntry === null ? (
+          <div className="channel-list-state">
+            <div className="alert alert--error" role="alert">
+              This Thread is unavailable.
+            </div>
+            <button className="button button--ghost" type="button" onClick={stream.retryLoad}>
+              Try again
+            </button>
+          </div>
+        ) : (
+          <>
+            <ol className="message-list thread-root-list" aria-label="Thread root">
+              <MessageItem
+                entry={rootEntry}
+                currentUserId={userId}
+                currentUser={session.user}
+                canModeratePublicChannel={canModeratePublicChannel}
+                onEditMessage={stream.editMessage}
+                onDeleteMessage={stream.deleteMessage}
+                onAddReaction={stream.addReaction}
+                onRemoveReaction={stream.removeReaction}
+              />
             </ol>
-          )}
-        </>
-      )}
+
+            {replyCount > 0 ? (
+              <div className="thread-replies-divider" aria-hidden="true">
+                {formatThreadReplyCount(replyCount)}
+              </div>
+            ) : null}
+
+            <MessageStreamOlderPagination older={stream.older} noun="replies" />
+
+            {groupedReplies.length === 0 ? (
+              <div className="conversation-empty thread-empty">
+                <p className="empty-title">{rootTombstoned ? "No replies" : "No replies yet"}</p>
+                <p className="muted">
+                  {rootTombstoned
+                    ? "This message was deleted. No new replies can be added."
+                    : "Start the conversation with a Reply."}
+                </p>
+              </div>
+            ) : (
+              <ol className="message-list thread-reply-list" aria-label="Replies">
+                {groupedReplies.map(({ entry, compact }) => (
+                  <MessageItem
+                    key={
+                      entry.kind === "sent" ? entry.message.id : `local:${entry.clientMessageId}`
+                    }
+                    entry={entry}
+                    currentUserId={userId}
+                    currentUser={session.user}
+                    compact={compact}
+                    canModeratePublicChannel={canModeratePublicChannel}
+                    onRetry={stream.retry}
+                    retryDisabled={stream.sending}
+                    onEditMessage={stream.editMessage}
+                    onDeleteMessage={stream.deleteMessage}
+                    onAddReaction={stream.addReaction}
+                    onRemoveReaction={stream.removeReaction}
+                  />
+                ))}
+              </ol>
+            )}
+          </>
+        )}
+      </div>
 
       {rootTombstoned ? (
         <p

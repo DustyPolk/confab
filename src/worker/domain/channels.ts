@@ -113,6 +113,7 @@ type MemberRow = {
   id: string;
   handle: string;
   display_name: string;
+  avatar_id: string | null;
 };
 
 function toMemberEntry(row: MemberRow): MemberDirectoryEntry {
@@ -120,7 +121,7 @@ function toMemberEntry(row: MemberRow): MemberDirectoryEntry {
     id: row.id,
     handle: row.handle,
     displayName: row.display_name,
-    avatar: deriveAvatar(row.handle, row.display_name),
+    avatar: deriveAvatar(row.handle, row.display_name, row.avatar_id),
   };
 }
 
@@ -131,7 +132,7 @@ function listActiveChannelMemberEntries(
 ): MemberDirectoryEntry[] {
   return sql
     .exec<MemberRow>(
-      `SELECT u.id, u.handle, u.display_name
+      `SELECT u.id, u.handle, u.display_name, u.avatar_id
          FROM channel_members cm
          JOIN users u ON u.id = cm.user_id
          JOIN memberships m ON m.user_id = u.id

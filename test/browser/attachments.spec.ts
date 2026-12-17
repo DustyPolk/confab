@@ -301,6 +301,7 @@ test("sends Attachments in Thread Replies and DMs, renders previews/cards there,
     const rootItem = messageItems(page, "browser-thread-attach").filter({
       hasText: "Thread root for attachments",
     });
+    await rootItem.hover();
     await rootItem.getByRole("button", { name: "Reply", exact: true }).click();
     const threadRegion = page.getByRole("region", { name: "Thread", exact: true });
     await expect(threadRegion).toBeVisible();
@@ -353,6 +354,7 @@ test("sends Attachments in Thread Replies and DMs, renders previews/cards there,
     expect(attachmentHref).toMatch(/^\/api\/attachments\/att_[A-Za-z0-9_-]+$/);
 
     // --- Deleting the Message removes its Attachment metadata and download access ---
+    await dmAttachmentItem.hover();
     await dmAttachmentItem.getByTestId("message-delete-button").click();
     await dmAttachmentItem.getByRole("button", { name: "Confirm delete" }).click();
     await expect(dmAttachmentItem).toHaveAttribute("data-tombstone", "true");

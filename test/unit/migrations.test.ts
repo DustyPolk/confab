@@ -149,4 +149,15 @@ describe("application migrations", () => {
     expect(sql).toContain("message_reactions_immutable");
     expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(9);
   });
+
+  it("include the user Avatar metadata and cleanup-queue schema at version 13", () => {
+    const avatarMigration = MIGRATIONS.find((migration) => migration.version === 13);
+    expect(avatarMigration?.name).toBe("user_avatars");
+    const sql = avatarMigration?.statements.join("\n") ?? "";
+    expect(sql).toContain("ALTER TABLE users ADD COLUMN avatar_id TEXT");
+    expect(sql).toContain("CREATE UNIQUE INDEX users_avatar_id_idx");
+    expect(sql).toContain("CREATE TABLE avatar_cleanup");
+    expect(sql).toContain("users_avatar_columns_consistent_update");
+    expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(13);
+  });
 });

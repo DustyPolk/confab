@@ -13,7 +13,7 @@ export interface MessageAuthorSummary {
   id: string;
   handle: string;
   displayName: string;
-  avatar: { initials: string; color: string };
+  avatar: { initials: string; color: string; imageUrl: string | null };
 }
 
 export interface ThreadSummaryShape {
@@ -53,7 +53,7 @@ export function assertMentionSummary(
   if (Object.keys(mention).sort().join(",") !== "avatar,displayName,handle,id") {
     throw new Error(`Mention reference has unexpected fields: ${response.bodyText}`);
   }
-  if (Object.keys(mention.avatar as object).sort().join(",") !== "color,initials") {
+  if (Object.keys(mention.avatar as object).sort().join(",") !== "color,imageUrl,initials") {
     throw new Error(`Mention reference Avatar has unexpected fields: ${response.bodyText}`);
   }
   return mention as MessageMentionSummary;

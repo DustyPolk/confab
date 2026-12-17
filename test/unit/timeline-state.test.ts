@@ -27,14 +27,14 @@ const ME: MessageAuthor = {
   id: CURRENT_USER_ID,
   handle: "me",
   displayName: "Me",
-  avatar: { initials: "ME", color: "#0369a1" },
+  avatar: { initials: "ME", color: "#0369a1", imageUrl: null },
 };
 
 const OTHER: MessageAuthor = {
   id: "usr_other",
   handle: "other",
   displayName: "Other",
-  avatar: { initials: "OT", color: "#0369a1" },
+  avatar: { initials: "OT", color: "#0369a1", imageUrl: null },
 };
 
 const EMPTY_THREAD: ThreadSummary = {

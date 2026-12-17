@@ -8,6 +8,8 @@ export interface MarkdownBodyProps {
   body: string;
   /** Structured direct Mentions resolved for this Message. */
   mentions: readonly MessageMention[];
+  /** Optional acting Member's User ID to highlight self-mentions in warm Slack yellow. */
+  currentUserId?: string;
 }
 
 /**
@@ -21,7 +23,11 @@ export interface MarkdownBodyProps {
  * structured Mention from the Message DTO; unknown, inactive, non-member, and
  * reserved handles are rendered as the original plain text.
  */
-export function MarkdownBody({ body, mentions }: MarkdownBodyProps): React.JSX.Element {
+export function MarkdownBody({
+  body,
+  mentions,
+  currentUserId,
+}: MarkdownBodyProps): React.JSX.Element {
   const mentionByHandle = useMemo(() => {
     const map = new Map<string, MessageMention>();
     for (const mention of mentions) {
@@ -31,12 +37,13 @@ export function MarkdownBody({ body, mentions }: MarkdownBodyProps): React.JSX.E
   }, [mentions]);
   const blocks = useMemo(() => parseMarkdown(body), [body]);
 
-  return <>{renderBlocks(blocks, mentionByHandle)}</>;
+  return <>{renderBlocks(blocks, mentionByHandle, currentUserId)}</>;
 }
 
 function renderInline(
   nodes: readonly InlineNode[],
   mentionByHandle: ReadonlyMap<string, MessageMention>,
+  currentUserId: string | undefined,
 ): ReactNode[] {
   return nodes.map((node, index) => {
     switch (node.type) {
@@ -52,11 +59,13 @@ function renderInline(
           </code>
         );
       case "strong":
-        return <strong key={index}>{renderInline(node.children, mentionByHandle)}</strong>;
+        return (
+          <strong key={index}>{renderInline(node.children, mentionByHandle, currentUserId)}</strong>
+        );
       case "em":
-        return <em key={index}>{renderInline(node.children, mentionByHandle)}</em>;
+        return <em key={index}>{renderInline(node.children, mentionByHandle, currentUserId)}</em>;
       case "strike":
-        return <del key={index}>{renderInline(node.children, mentionByHandle)}</del>;
+        return <del key={index}>{renderInline(node.children, mentionByHandle, currentUserId)}</del>;
       case "link":
         return (
           <a
@@ -67,7 +76,7 @@ function renderInline(
             target="_blank"
             rel="noopener noreferrer nofollow"
           >
-            {renderInline(node.children, mentionByHandle)}
+            {renderInline(node.children, mentionByHandle, currentUserId)}
           </a>
         );
       case "mention": {
@@ -75,10 +84,11 @@ function renderInline(
         if (mention === undefined) {
           return <Fragment key={index}>{node.text}</Fragment>;
         }
+        const isSelf = currentUserId !== undefined && mention.id === currentUserId;
         return (
           <span
             key={index}
-            className="mention-chip"
+            className={`mention-chip${isSelf ? " mention-chip--self" : ""}`}
             data-testid="mention-chip"
             data-mention-handle={mention.handle}
             data-mention-user-id={mention.id}
@@ -95,13 +105,14 @@ function renderInline(
 function renderBlocks(
   blocks: readonly BlockNode[],
   mentionByHandle: ReadonlyMap<string, MessageMention>,
+  currentUserId: string | undefined,
 ): ReactNode[] {
   return blocks.map((block, index) => {
     switch (block.type) {
       case "paragraph":
         return (
           <p key={index} className="markdown-paragraph">
-            {renderInline(block.children, mentionByHandle)}
+            {renderInline(block.children, mentionByHandle, currentUserId)}
           </p>
         );
       case "blockquote":
@@ -111,7 +122,7 @@ function renderBlocks(
             className="markdown-blockquote"
             data-testid="markdown-blockquote"
           >
-            {renderBlocks(block.children, mentionByHandle)}
+            {renderBlocks(block.children, mentionByHandle, currentUserId)}
           </blockquote>
         );
       case "code-block":

@@ -8,7 +8,14 @@ import {
   joinViaInvite,
   uniquePassword,
 } from "../harness";
-import { horizontalOverflow, monitorPage, signInThroughUi, withApp } from "./support";
+import {
+  ensureMobileNavOpen,
+  expectSignedInIdentity,
+  horizontalOverflow,
+  monitorPage,
+  signInThroughUi,
+  withApp,
+} from "./support";
 
 test("Admin uses the MemberPicker to generate a reset link and a signed-in Member completes it", async ({
   page,
@@ -190,7 +197,7 @@ test("Admin uses the MemberPicker to generate a reset link and a signed-in Membe
       await expect(
         alicePage.getByRole("heading", { level: 1, name: workspaceName }),
       ).toBeVisible();
-      await expect(alicePage.getByRole("banner").getByText("Alice Browser")).toBeVisible();
+      await expectSignedInIdentity(alicePage, "Alice Browser", "alice-browser", "Member");
       await expect(alicePage.getByRole("navigation", { name: "Administration" })).toHaveCount(0);
 
       expect(aliceMonitor.externalRequests).toEqual([]);
@@ -286,6 +293,7 @@ test("Admin deactivates and reactivates a Member, promotes and demotes with imme
 
     const monitor = monitorPage(page, app, [401]);
     await signInThroughUi(page, app, adminEmail, adminPassword);
+    await ensureMobileNavOpen(page);
     const adminNav = page.getByRole("navigation", { name: "Administration" });
     await adminNav.getByRole("link", { name: "Members" }).click();
     await expect(page.getByRole("heading", { level: 2, name: "Members" })).toBeVisible();
@@ -398,7 +406,7 @@ test("Admin deactivates and reactivates a Member, promotes and demotes with imme
       await expect(page).toHaveURL(`${app.baseUrl}/`);
       await expect(page.getByRole("heading", { level: 1, name: workspaceName })).toBeVisible();
       await expect(page.getByRole("navigation", { name: "Administration" })).toHaveCount(0);
-      await expect(page.getByText("Member", { exact: true })).toBeVisible();
+      await expectSignedInIdentity(page, "Roles Admin", "roles-admin", "Member");
 
       // Bob reloads and sees the updated roles: he is now the last active Admin.
       await bobPage.reload();
@@ -463,6 +471,7 @@ test("Admin renames the Workspace and Members see the new name; non-Admins are d
     const adminNav = page.getByRole("navigation", { name: "Administration" });
     await expect(adminNav.getByRole("link")).toHaveText(["Members", "Invites", "Workspace"]);
 
+    await ensureMobileNavOpen(page);
     await adminNav.getByRole("link", { name: "Workspace" }).click();
     await expect(page).toHaveURL(`${app.baseUrl}/admin/workspace`);
     await expect(page.getByRole("heading", { level: 2, name: "Workspace settings" })).toBeVisible();
@@ -649,6 +658,7 @@ test("renders Admin Members, MemberPicker, Workspace settings, and reset pages w
     });
     const monitor = monitorPage(page, app, [401]);
     await signInThroughUi(page, app, adminEmail, adminPassword);
+    await ensureMobileNavOpen(page);
     const adminNav = page.getByRole("navigation", { name: "Administration" });
     await adminNav.getByRole("link", { name: "Members" }).click();
     await expect(page.getByRole("heading", { level: 2, name: "Members" })).toBeVisible();
@@ -669,6 +679,7 @@ test("renders Admin Members, MemberPicker, Workspace settings, and reset pages w
     const resetLink = await page.getByRole("textbox", { name: "Password reset link" }).inputValue();
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
 
+    await ensureMobileNavOpen(page);
     await adminNav.getByRole("link", { name: "Workspace" }).click();
     await expect(page.getByRole("heading", { level: 2, name: "Workspace settings" })).toBeVisible();
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);

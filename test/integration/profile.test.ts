@@ -57,7 +57,11 @@ describe("profile display name", () => {
       const updated = response.json<SessionBody>();
       expect(updated.user.displayName).toBe("Ada Byron");
       // The derived Avatar initials follow the new display name; the color still comes from the Handle.
-      expect(updated.user.avatar).toEqual({ initials: "AB", color: before.user.avatar.color });
+      expect(updated.user.avatar).toEqual({
+        initials: "AB",
+        color: before.user.avatar.color,
+        imageUrl: null,
+      });
       expect(updated.user.id).toBe(before.user.id);
       expect(updated.user.handle).toBe(before.user.handle);
       expect(updated.user.email).toBe(before.user.email);

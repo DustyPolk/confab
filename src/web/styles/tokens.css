@@ -1,0 +1,668 @@
+/* Slack-inspired design tokens: Light (classic aubergine chrome + white canvas)
+ * and Dark (aubergine-obsidian chrome + Slack #1A1D21 canvas). */
+
+:root {
+  color-scheme: light;
+
+  /* Outer Slack chrome (top bar & far-left rail) */
+  --chrome-bg: #350d36;
+  --chrome-bg-deep: #2a0a2b;
+  --chrome-border: rgb(255 255 255 / 12%);
+  --chrome-text: rgb(255 255 255 / 92%);
+  --chrome-text-muted: rgb(255 255 255 / 68%);
+  --chrome-hover: rgb(255 255 255 / 12%);
+  --chrome-active: rgb(255 255 255 / 20%);
+  --chrome-search-bg: rgb(255 255 255 / 16%);
+  --chrome-search-hover: rgb(255 255 255 / 22%);
+
+  /* Workspace sidebar */
+  --sidebar-bg: #3f0e40;
+  --sidebar-border: rgb(255 255 255 / 11%);
+  --sidebar-text: rgb(255 255 255 / 78%);
+  --sidebar-text-bright: #ffffff;
+  --sidebar-text-muted: rgb(255 255 255 / 60%);
+  --sidebar-hover: rgb(255 255 255 / 10%);
+  --sidebar-active-bg: #1164a3;
+  --sidebar-active-text: #ffffff;
+  --sidebar-badge-mention: #cd2553;
+  --sidebar-badge-unread: rgb(255 255 255 / 22%);
+
+  /* Main canvas & elevated surfaces */
+  --bg: #ffffff;
+  --canvas-bg: #ffffff;
+  --canvas-frame-border: rgb(255 255 255 / 14%);
+  --surface: #ffffff;
+  --surface-muted: #f8f8f8;
+  --surface-hover: #f8f8f8;
+  --surface-subtle: #f4f4f5;
+  --input-bg: #ffffff;
+  --border: #dddddd;
+  --border-subtle: #ebebeb;
+  --border-strong: #bababa;
+
+  /* Text */
+  --text: #1d1c1d;
+  --text-strong: #1d1c1d;
+  --text-muted: #616061;
+  --text-subtle: #717174;
+
+  /* Slack brand & semantic colors */
+  --accent: #1264a3;
+  --accent-hover: #0b4c8c;
+  --accent-contrast: #ffffff;
+  --accent-soft: #e8f5fa;
+  --accent-soft-border: #1d9bd1;
+  --cta: #007a5a;
+  --cta-hover: #148567;
+  --cta-contrast: #ffffff;
+  --ok: #007a5a;
+  --ok-bg: #e8f5f0;
+  --error: #e01e5a;
+  --error-bg: #fdecef;
+  --warning: #8a5a00;
+  --warning-bg: #fef4d6;
+  --mention-bg: rgb(29 155 209 / 12%);
+  --mention-text: #1264a3;
+  --mention-self-bg: rgb(242 199 68 / 32%);
+  --mention-self-text: #7a4f01;
+  --code-inline-text: #e01e5a;
+  --code-bg: #f8f8f8;
+
+  /* Focus, shadows & typography */
+  --focus-ring: rgb(18 100 163 / 30%);
+  --shadow-sm: 0 1px 3px rgb(0 0 0 / 10%), 0 1px 2px rgb(0 0 0 / 6%);
+  --shadow-md: 0 4px 16px rgb(0 0 0 / 14%), 0 1px 3px rgb(0 0 0 / 8%);
+  --shadow-lg: 0 12px 36px rgb(0 0 0 / 22%), 0 2px 8px rgb(0 0 0 / 10%);
+  --backdrop: rgb(15 12 18 / 58%);
+
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono:
+    ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  --topbar-height: 44px;
+  --rail-width: 68px;
+  --sidebar-width: 252px;
+  --header-height: 49px;
+  --right-pane-width: 390px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --chrome-bg: #121016;
+    --chrome-bg-deep: #0c0a0f;
+    --chrome-border: rgb(255 255 255 / 9%);
+    --chrome-text: rgb(232 230 235 / 92%);
+    --chrome-text-muted: rgb(209 210 211 / 64%);
+    --chrome-hover: rgb(255 255 255 / 10%);
+    --chrome-active: rgb(255 255 255 / 16%);
+    --chrome-search-bg: rgb(255 255 255 / 11%);
+    --chrome-search-hover: rgb(255 255 255 / 16%);
+
+    --sidebar-bg: #19171d;
+    --sidebar-border: rgb(255 255 255 / 9%);
+    --sidebar-text: rgb(209 210 211 / 78%);
+    --sidebar-text-bright: #f8f8f8;
+    --sidebar-text-muted: rgb(209 210 211 / 52%);
+    --sidebar-hover: rgb(255 255 255 / 8%);
+    --sidebar-active-bg: #1164a3;
+    --sidebar-active-text: #ffffff;
+    --sidebar-badge-mention: #e01e5a;
+    --sidebar-badge-unread: rgb(255 255 255 / 18%);
+
+    --bg: #1a1d21;
+    --canvas-bg: #1a1d21;
+    --canvas-frame-border: rgb(255 255 255 / 9%);
+    --surface: #222529;
+    --surface-muted: #222529;
+    --surface-hover: #222529;
+    --surface-subtle: #282b30;
+    --input-bg: #222529;
+    --border: #35373b;
+    --border-subtle: #2c2e33;
+    --border-strong: #565856;
+
+    --text: #d1d2d3;
+    --text-strong: #f8f8f8;
+    --text-muted: #ababad;
+    --text-subtle: #8b8d91;
+
+    --accent: #1d9bd1;
+    --accent-hover: #36c5f0;
+    --accent-contrast: #ffffff;
+    --accent-soft: rgb(29 155 209 / 18%);
+    --accent-soft-border: #1d9bd1;
+    --cta: #007a5a;
+    --cta-hover: #148567;
+    --cta-contrast: #ffffff;
+    --ok: #2bac76;
+    --ok-bg: rgb(43 172 118 / 16%);
+    --error: #f25c78;
+    --error-bg: rgb(224 30 90 / 18%);
+    --warning: #f2c744;
+    --warning-bg: rgb(242 199 68 / 16%);
+    --mention-bg: rgb(29 155 209 / 18%);
+    --mention-text: #5cc8f7;
+    --mention-self-bg: rgb(242 199 68 / 22%);
+    --mention-self-text: #f7d972;
+    --code-inline-text: #e8912d;
+    --code-bg: #222529;
+
+    --focus-ring: rgb(29 155 209 / 36%);
+    --shadow-sm: 0 1px 3px rgb(0 0 0 / 40%), 0 1px 2px rgb(0 0 0 / 28%);
+    --shadow-md: 0 6px 20px rgb(0 0 0 / 50%), 0 1px 4px rgb(0 0 0 / 35%);
+    --shadow-lg: 0 16px 44px rgb(0 0 0 / 64%), 0 4px 12px rgb(0 0 0 / 42%);
+    --backdrop: rgb(0 0 0 / 68%);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --chrome-bg: #121016;
+  --chrome-bg-deep: #0c0a0f;
+  --chrome-border: rgb(255 255 255 / 9%);
+  --chrome-text: rgb(232 230 235 / 92%);
+  --chrome-text-muted: rgb(209 210 211 / 64%);
+  --chrome-hover: rgb(255 255 255 / 10%);
+  --chrome-active: rgb(255 255 255 / 16%);
+  --chrome-search-bg: rgb(255 255 255 / 11%);
+  --chrome-search-hover: rgb(255 255 255 / 16%);
+
+  --sidebar-bg: #19171d;
+  --sidebar-border: rgb(255 255 255 / 9%);
+  --sidebar-text: rgb(209 210 211 / 78%);
+  --sidebar-text-bright: #f8f8f8;
+  --sidebar-text-muted: rgb(209 210 211 / 52%);
+  --sidebar-hover: rgb(255 255 255 / 8%);
+  --sidebar-active-bg: #1164a3;
+  --sidebar-active-text: #ffffff;
+  --sidebar-badge-mention: #e01e5a;
+  --sidebar-badge-unread: rgb(255 255 255 / 18%);
+
+  --bg: #1a1d21;
+  --canvas-bg: #1a1d21;
+  --canvas-frame-border: rgb(255 255 255 / 9%);
+  --surface: #222529;
+  --surface-muted: #222529;
+  --surface-hover: #222529;
+  --surface-subtle: #282b30;
+  --input-bg: #222529;
+  --border: #35373b;
+  --border-subtle: #2c2e33;
+  --border-strong: #565856;
+
+  --text: #d1d2d3;
+  --text-strong: #f8f8f8;
+  --text-muted: #ababad;
+  --text-subtle: #8b8d91;
+
+  --accent: #1d9bd1;
+  --accent-hover: #36c5f0;
+  --accent-contrast: #ffffff;
+  --accent-soft: rgb(29 155 209 / 18%);
+  --accent-soft-border: #1d9bd1;
+  --cta: #007a5a;
+  --cta-hover: #148567;
+  --cta-contrast: #ffffff;
+  --ok: #2bac76;
+  --ok-bg: rgb(43 172 118 / 16%);
+  --error: #f25c78;
+  --error-bg: rgb(224 30 90 / 18%);
+  --warning: #f2c744;
+  --warning-bg: rgb(242 199 68 / 16%);
+  --mention-bg: rgb(29 155 209 / 18%);
+  --mention-text: #5cc8f7;
+  --mention-self-bg: rgb(242 199 68 / 22%);
+  --mention-self-text: #f7d972;
+  --code-inline-text: #e8912d;
+  --code-bg: #222529;
+
+  --focus-ring: rgb(29 155 209 / 36%);
+  --shadow-sm: 0 1px 3px rgb(0 0 0 / 40%), 0 1px 2px rgb(0 0 0 / 28%);
+  --shadow-md: 0 6px 20px rgb(0 0 0 / 50%), 0 1px 4px rgb(0 0 0 / 35%);
+  --shadow-lg: 0 16px 44px rgb(0 0 0 / 64%), 0 4px 12px rgb(0 0 0 / 42%);
+  --backdrop: rgb(0 0 0 / 68%);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  min-height: 100vh;
+  min-height: 100dvh;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.46668;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+#root {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+code {
+  padding: 1px 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--code-bg);
+  color: var(--code-inline-text);
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.muted {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+/* Rounded-square Slack Avatars */
+
+.avatar {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  overflow: hidden;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  user-select: none;
+}
+
+.avatar-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+
+.avatar--xs {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  font-size: 9px;
+}
+
+.avatar--sm {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  font-size: 10px;
+}
+
+.avatar--md {
+  width: 36px;
+  height: 36px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+
+.avatar--large {
+  width: 48px;
+  height: 48px;
+  border-radius: 10px;
+  font-size: 17px;
+}
+
+.avatar--xl {
+  width: 148px;
+  height: 148px;
+  border-radius: 16px;
+  font-size: 46px;
+}
+
+/* Shared buttons, fields, alerts, badges */
+
+.button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 7px 14px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.3;
+  text-decoration: none;
+  color: var(--cta-contrast);
+  background: var(--cta);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease,
+    opacity 120ms ease;
+}
+
+.button:hover:not(:disabled) {
+  background: var(--cta-hover);
+}
+
+.button:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.button--primary {
+  background: var(--cta);
+  color: var(--cta-contrast);
+  padding: 8px 16px;
+}
+
+.button--primary:hover:not(:disabled) {
+  background: var(--cta-hover);
+}
+
+.button--block {
+  width: 100%;
+}
+
+.button--ghost {
+  border-color: var(--border-strong);
+  background: var(--canvas-bg);
+  color: var(--text-strong);
+  font-weight: 600;
+  padding: 6px 12px;
+  font-size: 13px;
+}
+
+.button--ghost:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--text-muted);
+}
+
+.button--danger {
+  border-color: transparent;
+  background: var(--error);
+  color: #ffffff;
+}
+
+.button--danger:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+
+.button--icon {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition:
+    background-color 100ms ease,
+    color 100ms ease;
+}
+
+.button--icon:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  color: var(--text-strong);
+}
+
+.button--icon:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.field label {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+
+.field input,
+.field textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--input-bg);
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 14.5px;
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.field input::placeholder,
+.field textarea::placeholder {
+  color: var(--text-subtle);
+}
+
+.field input:focus,
+.field textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+  outline: none;
+}
+
+.field input[aria-invalid="true"],
+.field textarea[aria-invalid="true"] {
+  border-color: var(--error);
+}
+
+.field input:disabled,
+.field textarea:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.field-hint {
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.field-error {
+  color: var(--error);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.alert {
+  padding: 9px 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.alert--error {
+  border-color: color-mix(in srgb, var(--error) 35%, transparent);
+  background: var(--error-bg);
+  color: var(--error);
+}
+
+.alert--success {
+  border-color: color-mix(in srgb, var(--ok) 35%, transparent);
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.eyebrow {
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.role-badge,
+.status-badge,
+.visibility-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.3;
+}
+
+.role-badge {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.status-badge--active {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.status-badge--pending {
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+
+.status-badge--deactivated,
+.status-badge--revoked,
+.status-badge--expired {
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+}
+
+.visibility-badge--public {
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+}
+
+.visibility-badge--private {
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+
+.member-you {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* Brand mark */
+
+.brand-mark {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: #4a154b;
+  color: #ffffff;
+  box-shadow: var(--shadow-sm);
+}
+
+.brand-mark svg {
+  width: 24px;
+  height: 24px;
+}
+
+/* Subtle custom scrollbars */
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgb(128 128 128 / 28%);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgb(128 128 128 / 45%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

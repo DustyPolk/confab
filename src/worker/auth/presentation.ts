@@ -14,7 +14,11 @@ export function toAuthSessionResponse(identity: SessionIdentity): AuthSessionRes
       email: identity.user.email,
       handle: identity.user.handle,
       displayName: identity.user.displayName,
-      avatar: deriveAvatar(identity.user.handle, identity.user.displayName),
+      avatar: deriveAvatar(
+        identity.user.handle,
+        identity.user.displayName,
+        identity.user.avatarId,
+      ),
       createdAt: identity.user.createdAt,
     },
     membership: identity.membership,

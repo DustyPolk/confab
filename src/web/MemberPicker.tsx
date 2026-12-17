@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { MemberDirectoryEntry } from "../shared/api";
 import { ApiRequestError, fetchMembers } from "./api";
+import { UserAvatar } from "./UserAvatar";
 
 export interface MemberPickerProps {
   /** Unique prefix for DOM ids so multiple pickers can coexist on one screen. */
@@ -221,13 +222,7 @@ export function MemberPicker({
 
       {selected !== null ? (
         <div className="member-picker-selected" data-testid={`${id}-selected`}>
-          <span
-            className="avatar"
-            style={{ backgroundColor: selected.avatar.color }}
-            aria-hidden="true"
-          >
-            {selected.avatar.initials}
-          </span>
+          <UserAvatar avatar={selected.avatar} />
           <span className="member-picker-selected-copy">
             <span className="member-picker-name">{selected.displayName}</span>
             <span className="member-picker-handle">@{selected.handle}</span>
@@ -312,13 +307,7 @@ export function MemberPicker({
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => choose(member)}
               >
-                <span
-                  className="avatar"
-                  style={{ backgroundColor: member.avatar.color }}
-                  aria-hidden="true"
-                >
-                  {member.avatar.initials}
-                </span>
+                <UserAvatar avatar={member.avatar} />
                 <span className="member-picker-option-copy">
                   <span className="member-picker-name">{member.displayName}</span>
                   <span className="member-picker-handle">@{member.handle}</span>

@@ -24,8 +24,23 @@ import {
 } from "./domain/attachments";
 import {
   deleteQueuedAttachmentObjects,
+  deleteQueuedObjectKeys,
   probeAttachmentStorage,
 } from "./storage/attachments";
+import {
+  hasAvatarCleanupWork as hasAvatarCleanupWorkInTransaction,
+  listAvatarCleanupRows as listAvatarCleanupRowsInTransaction,
+  removeAvatarCleanupRows as removeAvatarCleanupRowsInTransaction,
+  removeUserAvatar as removeUserAvatarInTransaction,
+  resolveAvatarDownload as resolveAvatarDownloadInTransaction,
+  setUserAvatar as setUserAvatarInTransaction,
+  type RemoveUserAvatarInput,
+  type RemoveUserAvatarResult,
+  type ResolveAvatarDownloadInput,
+  type ResolveAvatarDownloadResult,
+  type SetUserAvatarInput,
+  type SetUserAvatarResult,
+} from "./domain/avatars";
 import {
   authenticateSession as readAuthenticatedSession,
   beginSignIn as evaluateSignInAttempt,
@@ -311,6 +326,7 @@ export class Workspace extends DurableObject<Env> {
     const sweepSeconds = resolveAttachmentCleanupSweepSeconds(this.env);
     const hasCadenceWork =
       hasAttachmentMaintenanceWorkInTransaction(sql) ||
+      hasAvatarCleanupWorkInTransaction(sql) ||
       hasPrunableSessionsInTransaction(sql, nowMs) ||
       hasRateLimitBucketsInTransaction(sql);
     if (hasCadenceWork) {
@@ -375,6 +391,29 @@ export class Workspace extends DurableObject<Env> {
           logWorkspaceError({
             msg: "attachment cleanup retry scheduled",
             errorName: "AttachmentCleanupError",
+          });
+        }
+      }
+      const queuedAvatarRows = this.ctx.storage.transactionSync(() =>
+        listAvatarCleanupRowsInTransaction(this.ctx.storage.sql),
+      );
+      if (queuedAvatarRows.length > 0) {
+        const outcome = await deleteQueuedObjectKeys(
+          this.env.FILES,
+          queuedAvatarRows.map((row) => row.object_key),
+        );
+        if (outcome.deletedKeys.length > 0) {
+          this.ctx.storage.transactionSync(() =>
+            removeAvatarCleanupRowsInTransaction(
+              this.ctx.storage.sql,
+              outcome.deletedKeys,
+            ),
+          );
+        }
+        if (outcome.failedKeys.length > 0) {
+          logWorkspaceError({
+            msg: "avatar cleanup retry scheduled",
+            errorName: "AvatarCleanupError",
           });
         }
       }
@@ -551,6 +590,45 @@ export class Workspace extends DurableObject<Env> {
   async updateDisplayName(input: UpdateDisplayNameInput): Promise<UpdateDisplayNameResult> {
     return this.ctx.storage.transactionSync(() =>
       updateDisplayNameInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+  }
+
+  /**
+   * Installs a newly uploaded Avatar for an active User and triggers async
+   * cleanup of any superseded R2 object key after commit.
+   */
+  async setUserAvatar(input: SetUserAvatarInput): Promise<SetUserAvatarResult> {
+    const result = this.ctx.storage.transactionSync(() =>
+      setUserAvatarInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+    if (result.status === "updated" && result.queuedCleanup) {
+      await this.ensureMaintenanceAlarm();
+      void this.runMaintenance();
+    }
+    return result;
+  }
+
+  /**
+   * Removes an active User's custom Avatar so they fall back to generated
+   * initials, and triggers async cleanup of the removed R2 object key.
+   */
+  async removeUserAvatar(input: RemoveUserAvatarInput): Promise<RemoveUserAvatarResult> {
+    const result = this.ctx.storage.transactionSync(() =>
+      removeUserAvatarInTransaction(this.ctx.storage.sql, input, Date.now()),
+    );
+    if (result.status === "updated" && result.queuedCleanup) {
+      await this.ensureMaintenanceAlarm();
+      void this.runMaintenance();
+    }
+    return result;
+  }
+
+  /** Resolves an Avatar image for download by an authenticated active Member. */
+  async resolveAvatarDownload(
+    input: ResolveAvatarDownloadInput,
+  ): Promise<ResolveAvatarDownloadResult> {
+    return this.ctx.storage.transactionSync(() =>
+      resolveAvatarDownloadInTransaction(this.ctx.storage.sql, input),
     );
   }
 

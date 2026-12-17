@@ -93,7 +93,7 @@ function expectIsoTimestamp(value: unknown): void {
 function expectMemberSummary(member: MemberSummaryBody): void {
   expect(Object.keys(member).sort()).toEqual(MEMBER_SUMMARY_KEYS);
   expect(member.id).toMatch(/^usr_[A-Za-z0-9_-]{16}$/);
-  expect(Object.keys(member.avatar).sort()).toEqual(["color", "initials"]);
+  expect(Object.keys(member.avatar).sort()).toEqual(["color", "imageUrl", "initials"]);
   expect(member.avatar.color).toMatch(/^#[0-9a-f]{6}$/);
   expectIsoTimestamp(member.createdAt);
   expectIsoTimestamp(member.joinedAt);

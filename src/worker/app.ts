@@ -12,6 +12,11 @@ import {
 } from "./routes/admin-members";
 import { handleAttachmentDownload, handleAttachmentUpload } from "./routes/attachments";
 import {
+  handleAvatarDownload,
+  handleAvatarRemove,
+  handleAvatarUpload,
+} from "./routes/avatars";
+import {
   handleAuthLogin,
   handleAuthLogout,
   handleAuthMeGet,
@@ -90,6 +95,27 @@ async function handleApi(
     return dispatchRoute(request, env, {
       POST: () => handleChangePassword(request, env, ctx),
     });
+  }
+
+  if (pathname === "/api/auth/me/avatar") {
+    return dispatchRoute(request, env, {
+      PUT: () => handleAvatarUpload(request, env, ctx),
+      DELETE: () => handleAvatarRemove(request, env, ctx),
+    });
+  }
+
+  if (pathname.startsWith("/api/avatars/")) {
+    const rest = pathname.slice("/api/avatars/".length);
+    const segments = rest.split("/");
+    if (segments.length === 1) {
+      const avatarId = decodePathSegment(segments[0]);
+      if (avatarId !== null) {
+        return dispatchRoute(request, env, {
+          GET: () => handleAvatarDownload(request, env, ctx, avatarId),
+        });
+      }
+    }
+    return notFoundResponse();
   }
 
   if (pathname === "/api/auth/login") {

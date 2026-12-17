@@ -15,7 +15,7 @@ function author(id: string, handle: string, displayName: string): MessageAuthor 
     id,
     handle,
     displayName,
-    avatar: { initials: displayName.slice(0, 2).toUpperCase(), color: "#0369a1" },
+    avatar: { initials: displayName.slice(0, 2).toUpperCase(), color: "#0369a1", imageUrl: null },
   };
 }
 

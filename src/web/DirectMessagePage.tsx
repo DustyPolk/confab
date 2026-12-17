@@ -6,6 +6,7 @@ import type {
   ConversationSummary,
 } from "../shared/api";
 import { ConversationTimeline } from "./ConversationTimeline";
+import { UserAvatar } from "./UserAvatar";
 import { DIRECT_MESSAGE_NEW_PATH, handleSpaLinkClick } from "./router";
 
 interface DirectMessagePageProps {
@@ -62,14 +63,12 @@ export function DirectMessagePage({
       <div className="channel-view dm-view">
         <header className="conversation-header dm-header">
           <div className="dm-header-identity">
-            <span
-              className="avatar dm-header-avatar"
-              data-testid="dm-counterpart-avatar"
-              style={{ backgroundColor: counterpart.avatar.color }}
-              aria-hidden="true"
-            >
-              {counterpart.avatar.initials}
-            </span>
+            <UserAvatar
+              avatar={counterpart.avatar}
+              size="sm"
+              className="dm-header-avatar"
+              testId="dm-counterpart-avatar"
+            />
             <div className="dm-header-copy">
               <h2>{counterpart.displayName}</h2>
               <p className="conversation-subtitle">

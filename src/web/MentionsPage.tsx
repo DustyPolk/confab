@@ -4,6 +4,7 @@ import type { AuthSessionResponse, MentionItem } from "../shared/api";
 import { ApiRequestError, fetchMentions } from "./api";
 import { MarkdownBody } from "./MarkdownBody";
 import { formatMessageTimestamp } from "./MessageItem";
+import { UserAvatar } from "./UserAvatar";
 import { applyReadStateToMentionItems } from "./mention-list-state";
 import { useRealtime } from "./realtime";
 import {
@@ -301,12 +302,15 @@ export function MentionsPage({
 
   return (
     <div className="mentions-view">
-      <header className="conversation-header mentions-header">
+      <header className="conversation-header conversation-header--stacked mentions-header">
         <h2>Mentions</h2>
         <p className="conversation-subtitle">
           Direct @mentions across your Channels and direct messages, newest first.
         </p>
       </header>
+
+      <div className="page-scroll">
+        <div className="page-scroll-inner">
 
       {loadError !== null && items === null ? (
         <div className="channel-list-state">
@@ -371,13 +375,14 @@ export function MentionsPage({
                     data-unread={item.unread ? "true" : "false"}
                   >
                     <div className="mention-head">
-                      <span
-                        className="avatar mention-avatar"
-                        style={{ backgroundColor: item.message.author.avatar.color }}
-                        aria-hidden="true"
-                      >
-                        {item.message.author.avatar.initials}
-                      </span>
+                      <UserAvatar
+                        avatar={
+                          item.message.author.id === session.user.id
+                            ? session.user.avatar
+                            : item.message.author.avatar
+                        }
+                        className="mention-avatar"
+                      />
                       <div className="mention-head-copy">
                         <div className="mention-head-line">
                           <span className="mention-author">
@@ -438,6 +443,7 @@ export function MentionsPage({
                       <MarkdownBody
                         body={item.message.body}
                         mentions={item.message.mentions}
+                        currentUserId={userId}
                       />
                     </div>
 
@@ -494,6 +500,8 @@ export function MentionsPage({
           ) : null}
         </>
       )}
+        </div>
+      </div>
     </div>
   );
 }

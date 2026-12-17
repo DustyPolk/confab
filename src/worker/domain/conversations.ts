@@ -46,6 +46,7 @@ type CounterpartRow = {
   id: string;
   handle: string;
   display_name: string;
+  avatar_id: string | null;
 };
 
 function dmPairFromRow(row: DmRow): DirectMessagePair {
@@ -56,7 +57,7 @@ function dmPairFromRow(row: DmRow): DirectMessagePair {
 function readCounterpartEntry(sql: SqlStorage, counterpartId: string): MemberDirectoryEntry | null {
   const row = sql
     .exec<CounterpartRow>(
-      "SELECT id, handle, display_name FROM users WHERE id = ?",
+      "SELECT id, handle, display_name, avatar_id FROM users WHERE id = ?",
       counterpartId,
     )
     .toArray()[0];
@@ -67,7 +68,7 @@ function readCounterpartEntry(sql: SqlStorage, counterpartId: string): MemberDir
     id: row.id,
     handle: row.handle,
     displayName: row.display_name,
-    avatar: deriveAvatar(row.handle, row.display_name),
+    avatar: deriveAvatar(row.handle, row.display_name, row.avatar_id),
   };
 }
 

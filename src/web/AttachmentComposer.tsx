@@ -1,20 +1,6 @@
-/**
- * Composer Attachment controls shared by the Channel/DM composer and the
- * Thread Reply composer: a hidden multi-file input, per-file upload progress,
- * Retry/Remove controls, and clear client-side count/size/empty errors.
- *
- * The actual upload state lives in `useAttachmentDrafts`; this component is
- * presentational so both composers behave identically.
- */
 import { formatAttachmentSize, mediaTypeOf } from "../shared/attachments";
+import { PaperclipIcon } from "./Icons";
 import type { AttachmentDraftController, DraftAttachment } from "./use-attachment-drafts";
-
-export interface AttachmentComposerProps {
-  controller: AttachmentDraftController;
-  /** Unique input id so Channel and Thread composers do not collide. */
-  inputId: string;
-  disabled?: boolean;
-}
 
 function DraftAttachmentRow({
   item,
@@ -97,14 +83,19 @@ function DraftAttachmentRow({
   );
 }
 
-/** Attachment picker, error list, and pending draft rows for one composer. */
-export function AttachmentComposer({
+/** Pending Attachment drafts and upload errors rendered inside the Slack composer box. */
+export function AttachmentDraftList({
   controller,
-  inputId,
   disabled = false,
-}: AttachmentComposerProps): React.JSX.Element {
+}: {
+  controller: AttachmentDraftController;
+  disabled?: boolean;
+}): React.JSX.Element | null {
+  if (controller.error === null && controller.attachments.length === 0) {
+    return null;
+  }
   return (
-    <div className="attachment-composer">
+    <div className="attachment-composer-drafts">
       {controller.error !== null ? (
         <p className="field-error attachment-composer-error" role="alert">
           {controller.error}
@@ -122,33 +113,45 @@ export function AttachmentComposer({
           ))}
         </ul>
       ) : null}
-      <div className="attachment-composer-actions">
-        <label
-          className={`button button--ghost attachment-picker${disabled ? " attachment-picker--disabled" : ""}`}
-          htmlFor={inputId}
-          aria-disabled={disabled ? "true" : undefined}
-        >
-          Attach files
-        </label>
-        <input
-          id={inputId}
-          className="attachment-file-input"
-          type="file"
-          multiple
-          disabled={disabled}
-          onChange={(event) => {
-            const selected = Array.from(event.target.files ?? []);
-            // Reset so selecting the same file again triggers another change.
-            event.target.value = "";
-            if (selected.length > 0) {
-              controller.addFiles(selected);
-            }
-          }}
-        />
-        <span className="field-hint attachment-composer-hint">
-          Up to 10 files, 25 MB each. Any file type is accepted.
-        </span>
-      </div>
     </div>
+  );
+}
+
+/** Compact Slack-style paperclip file-picker control for the composer footer. */
+export function AttachmentPickerButton({
+  controller,
+  inputId,
+  disabled = false,
+}: {
+  controller: AttachmentDraftController;
+  inputId: string;
+  disabled?: boolean;
+}): React.JSX.Element {
+  return (
+    <>
+      <label
+        className={`composer-attach-label${disabled ? " composer-attach-label--disabled" : ""}`}
+        htmlFor={inputId}
+        title="Attach files (up to 10 files, 25 MB each)"
+        aria-disabled={disabled ? "true" : undefined}
+      >
+        <PaperclipIcon size={16} />
+        <span className="sr-only">Attach files</span>
+      </label>
+      <input
+        id={inputId}
+        className="attachment-file-input"
+        type="file"
+        multiple
+        disabled={disabled}
+        onChange={(event) => {
+          const selected = Array.from(event.target.files ?? []);
+          event.target.value = "";
+          if (selected.length > 0) {
+            controller.addFiles(selected);
+          }
+        }}
+      />
+    </>
   );
 }

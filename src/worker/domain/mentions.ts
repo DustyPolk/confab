@@ -224,6 +224,7 @@ type MentionJoinRow = {
   user_id: string;
   handle: string;
   display_name: string;
+  avatar_id: string | null;
 };
 
 function toMessageMention(row: MentionJoinRow): MessageMention {
@@ -231,7 +232,7 @@ function toMessageMention(row: MentionJoinRow): MessageMention {
     id: row.user_id,
     handle: row.handle,
     displayName: row.display_name,
-    avatar: deriveAvatar(row.handle, row.display_name),
+    avatar: deriveAvatar(row.handle, row.display_name, row.avatar_id),
   };
 }
 
@@ -247,7 +248,7 @@ export function readMentionsByMessage(
 ): Map<string, MessageMention[]> {
   const mentionsByMessage = new Map<string, MessageMention[]>();
   const rows = queryInBatches<MentionJoinRow, string>(sql, messageIds, (placeholders, batch) => ({
-    query: `SELECT mm.message_id, u.id AS user_id, u.handle, u.display_name
+    query: `SELECT mm.message_id, u.id AS user_id, u.handle, u.display_name, u.avatar_id
               FROM message_mentions mm
               JOIN users u ON u.id = mm.mentioned_user_id
              WHERE mm.message_id IN (${placeholders})

@@ -34,7 +34,10 @@ export interface AttachmentR2ObjectBody extends AttachmentR2Object {
 }
 
 export interface AttachmentR2Bucket {
-  put(key: string, value: ReadableStream<Uint8Array>): Promise<AttachmentR2Object | null>;
+  put(
+    key: string,
+    value: ReadableStream<Uint8Array> | Uint8Array,
+  ): Promise<AttachmentR2Object | null>;
   get(key: string): Promise<AttachmentR2ObjectBody | null>;
   delete(key: string): Promise<void>;
   head(key: string): Promise<AttachmentR2Object | null>;
@@ -157,6 +160,49 @@ export async function getAttachmentDownload(
   return { body: object.body, headers };
 }
 
+/**
+ * Stores validated Avatar bytes (already bounded at <= 5 MiB and magic-byte
+ * checked) into local R2 under an opaque key.
+ */
+export async function putAvatarBytes(
+  bucket: Pick<AttachmentR2Bucket, "put">,
+  input: { objectKey: string; bytes: Uint8Array },
+): Promise<boolean> {
+  if (input.bytes.byteLength <= 0) {
+    return false;
+  }
+  const stored = await bucket.put(input.objectKey, input.bytes);
+  return stored !== null && stored.size === input.bytes.byteLength;
+}
+
+export interface GetAvatarDownloadInput {
+  objectKey: string;
+  contentType: string;
+}
+
+/**
+ * Fetches one Avatar image stream from local R2 with immutable private cache
+ * headers and sandboxed inline delivery headers. Returns null when missing.
+ */
+export async function getAvatarDownload(
+  bucket: Pick<AttachmentR2Bucket, "get">,
+  input: GetAvatarDownloadInput,
+): Promise<AttachmentDownloadStream | null> {
+  const object = await bucket.get(input.objectKey);
+  if (object === null) {
+    return null;
+  }
+
+  const headers = new Headers({
+    "content-type": input.contentType,
+    "content-length": String(object.size),
+    "content-disposition": "inline",
+    "cache-control": "private, max-age=31536000, immutable",
+    "content-security-policy": "default-src 'none'; sandbox",
+  });
+  return { body: object.body, headers };
+}
+
 /** Deletes a single R2 object by opaque key. */
 export async function deleteAttachmentObject(
   bucket: Pick<AttachmentR2Bucket, "delete">,
@@ -185,21 +231,31 @@ export interface AttachmentCleanupAttemptResult {
  * `failedKeys` instead of throwing so callers can remove only succeeded queue
  * rows and retry failures on the next alarm sweep.
  */
+export async function deleteQueuedObjectKeys(
+  bucket: Pick<AttachmentR2Bucket, "delete">,
+  objectKeys: readonly string[],
+): Promise<AttachmentCleanupAttemptResult> {
+  const deletedKeys: string[] = [];
+  const failedKeys: string[] = [];
+  for (const objectKey of objectKeys) {
+    try {
+      await bucket.delete(objectKey);
+      deletedKeys.push(objectKey);
+    } catch {
+      failedKeys.push(objectKey);
+    }
+  }
+  return { deletedKeys, failedKeys };
+}
+
 export async function deleteQueuedAttachmentObjects(
   bucket: Pick<AttachmentR2Bucket, "delete">,
   rows: readonly AttachmentCleanupRow[],
 ): Promise<AttachmentCleanupAttemptResult> {
-  const deletedKeys: string[] = [];
-  const failedKeys: string[] = [];
-  for (const row of rows) {
-    try {
-      await bucket.delete(row.object_key);
-      deletedKeys.push(row.object_key);
-    } catch {
-      failedKeys.push(row.object_key);
-    }
-  }
-  return { deletedKeys, failedKeys };
+  return deleteQueuedObjectKeys(
+    bucket,
+    rows.map((row) => row.object_key),
+  );
 }
 
 export type AttachmentStorageProbeResult =

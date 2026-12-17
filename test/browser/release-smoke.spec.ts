@@ -21,6 +21,7 @@ import {
   type RunningApp,
 } from "../harness";
 import {
+  expectSignedInIdentity,
   horizontalOverflow,
   monitorPage,
   signInThroughUi,
@@ -96,7 +97,7 @@ function mentionListbox(scope: Page | Locator): Locator {
 function channelSidebarEntry(page: Page, slug: string): Locator {
   return channelsNav(page)
     .getByRole("listitem")
-    .filter({ hasText: `#${slug}` });
+    .filter({ has: page.getByRole("link", { name: `#${slug}`, exact: true }) });
 }
 
 function dmSidebarEntry(page: Page, conversationId: string): Locator {
@@ -181,8 +182,7 @@ test("runs the complete v1 journey across two browser contexts: setup, invite, C
       await expect(
         adminPage.getByRole("heading", { level: 1, name: workspaceName }),
       ).toBeVisible();
-      await expect(adminPage.getByRole("banner").getByText(adminDisplayName)).toBeVisible();
-      await expect(adminPage.getByRole("banner").getByText(`@${adminHandle}`)).toBeVisible();
+      await expectSignedInIdentity(adminPage, adminDisplayName, adminHandle, "Admin");
       await expect(
         adminPage.getByRole("main").getByRole("heading", { level: 2, name: "#general" }),
       ).toBeVisible();
@@ -211,8 +211,7 @@ test("runs the complete v1 journey across two browser contexts: setup, invite, C
       await bobPage.getByRole("button", { name: "Accept invite" }).click();
 
       await expect(bobPage).toHaveURL(`${app.baseUrl}/`);
-      await expect(bobPage.getByRole("banner").getByText(bobDisplayName)).toBeVisible();
-      await expect(bobPage.getByRole("banner").getByText(`@${bobHandle}`)).toBeVisible();
+      await expectSignedInIdentity(bobPage, bobDisplayName, bobHandle, "Member");
       await expect(bobPage.getByRole("navigation", { name: "Administration" })).toHaveCount(0);
       await expect(
         bobPage.getByRole("main").getByRole("heading", { level: 2, name: "#general" }),
@@ -264,6 +263,7 @@ test("runs the complete v1 journey across two browser contexts: setup, invite, C
 
       // 5. Thread and Reply: opening the Thread, sending a Reply, and root
       //    metadata over the live channel.
+      await adminKickoff.hover();
       await adminKickoff.getByRole("button", { name: "Reply", exact: true }).click();
       const adminThread = threadRegion(adminPage);
       await expect(adminThread).toBeVisible();
@@ -304,6 +304,7 @@ test("runs the complete v1 journey across two browser contexts: setup, invite, C
 
       // 6. Reaction: add, counts/who-reacted, live cross-context sync, and remove.
       const adminBobItem = itemById(adminPage, channelSlug, bobRootId);
+      await adminBobItem.hover();
       await adminBobItem.getByTestId("reaction-add-button").click();
       const picker = adminBobItem.getByRole("dialog", { name: "Choose a reaction emoji" });
       await expect(picker).toBeVisible();
@@ -627,7 +628,7 @@ test("runs the complete v1 journey across two browser contexts: setup, invite, C
       // 10. Responsive check: mobile width keeps the shell, composer, and live
       //     sending usable with no horizontal overflow.
       await bobPage.setViewportSize({ width: 390, height: 844 });
-      await expect(bobPage.getByRole("banner").getByText(bobDisplayName)).toBeVisible();
+      await expectSignedInIdentity(bobPage, bobDisplayName, bobHandle, "Member");
       await expect(
         bobPage.getByRole("main").getByRole("heading", { level: 2, name: `#${channelSlug}` }),
       ).toBeVisible();

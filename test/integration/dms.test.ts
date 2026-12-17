@@ -64,7 +64,7 @@ const EMPTY_THREAD = {
 } as const;
 
 const AUTHOR_KEYS = ["avatar", "displayName", "handle", "id"];
-const AVATAR_KEYS = ["color", "initials"];
+const AVATAR_KEYS = ["color", "imageUrl", "initials"];
 
 const CONVERSATION_SUMMARY_KEYS = [
   "channel",
@@ -133,7 +133,7 @@ function publicMember(user: SessionBody["user"]): {
   id: string;
   handle: string;
   displayName: string;
-  avatar: { initials: string; color: string };
+  avatar: { initials: string; color: string; imageUrl: string | null };
 } {
   return {
     id: user.id,

@@ -11,21 +11,19 @@ import {
   fetchChannelMembers,
   removeChannelMember,
 } from "./api";
+import { CloseIcon } from "./Icons";
 import { MemberPicker } from "./MemberPicker";
+import { UserAvatar } from "./UserAvatar";
 
 interface ChannelMembersPanelProps {
   channel: ChannelSummary;
   session: AuthSessionResponse;
   onSignedOut: () => void;
-  /** Refreshes Conversations after the acting Member removes themselves. */
   onSelfRemoved: () => Promise<void>;
-  /**
-   * Called when the server reports that the acting Member no longer has
-   * Channel access (for example after another Member removed them). The
-   * surrounding Channel view re-evaluates access from the refreshed
-   * Conversations.
-   */
   onAccessLost: () => Promise<void>;
+  onClose: () => void;
+  /** Optional callback to keep the Channel header's member count/avatar stack in sync. */
+  onMembersChange?: (members: MemberDirectoryEntry[]) => void;
 }
 
 function sortMembers(entries: readonly MemberDirectoryEntry[]): MemberDirectoryEntry[] {
@@ -38,12 +36,9 @@ function sortMembers(entries: readonly MemberDirectoryEntry[]): MemberDirectoryE
 }
 
 /**
- * Channel details member management: lists the Channel's active Members (ID,
- * Handle, display name, Avatar; never emails), lets any Channel member add an
- * active Member through the reusable MemberPicker, and lets them remove a
- * Member (including themselves). `#general` is read-only: its membership is
- * automatic, so no add or remove controls render. The API remains the
- * authority for every action.
+ * Slack-style docked right-hand Channel Members pane: lists the Channel's
+ * active Members (never emails), lets any Channel member add or remove active
+ * Members on non-`#general` Channels, and keeps `#general` read-only.
  */
 export function ChannelMembersPanel({
   channel,
@@ -51,6 +46,8 @@ export function ChannelMembersPanel({
   onSignedOut,
   onSelfRemoved,
   onAccessLost,
+  onClose,
+  onMembersChange,
 }: ChannelMembersPanelProps): React.JSX.Element {
   const [members, setMembers] = useState<MemberDirectoryEntry[] | null>(null);
   const [membersError, setMembersError] = useState<string | null>(null);
@@ -76,6 +73,7 @@ export function ChannelMembersPanel({
           return;
         }
         setMembers(result.members);
+        onMembersChange?.(result.members);
       } catch (error) {
         if (controller.signal.aborted) {
           return;
@@ -99,7 +97,7 @@ export function ChannelMembersPanel({
     return () => {
       controller.abort();
     };
-  }, [channel.id, membersAttempt, onAccessLost, onSignedOut]);
+  }, [channel.id, membersAttempt, onAccessLost, onMembersChange, onSignedOut]);
 
   const memberIds = useMemo(() => (members ?? []).map((member) => member.id), [members]);
   const isGeneral = channel.isGeneral;
@@ -124,11 +122,17 @@ export function ChannelMembersPanel({
     setRemoveError(null);
     try {
       const result = await addChannelMember(channel.id, target.id);
-      setMembers((current) =>
-        current === null
-          ? [result.member]
-          : sortMembers([...current.filter((entry) => entry.id !== result.member.id), result.member]),
-      );
+      setMembers((current) => {
+        const next =
+          current === null
+            ? [result.member]
+            : sortMembers([
+                ...current.filter((entry) => entry.id !== result.member.id),
+                result.member,
+              ]);
+        onMembersChange?.(next);
+        return next;
+      });
       setSelectedMember(null);
     } catch (error) {
       if (error instanceof ApiRequestError) {
@@ -142,7 +146,6 @@ export function ChannelMembersPanel({
           return;
         }
         if (error.status === 409) {
-          // The chosen Member may have been deactivated since the picker loaded.
           setSelectedMember(null);
         }
         return;
@@ -167,9 +170,14 @@ export function ChannelMembersPanel({
         await onSelfRemoved();
         return;
       }
-      setMembers((current) =>
-        current === null ? current : current.filter((entry) => entry.id !== member.id),
-      );
+      setMembers((current) => {
+        if (current === null) {
+          return current;
+        }
+        const next = current.filter((entry) => entry.id !== member.id);
+        onMembersChange?.(next);
+        return next;
+      });
     } catch (error) {
       if (error instanceof ApiRequestError) {
         if (error.status === 401) {
@@ -189,113 +197,135 @@ export function ChannelMembersPanel({
   }
 
   return (
-    <section className="channel-members" aria-labelledby="channel-members-heading">
-      <div className="channel-members-head">
-        <h3 id="channel-members-heading">Members</h3>
-        <p className="channel-members-hint muted">
-          {isGeneral
-            ? `Everyone in ${session.workspace.name} belongs to #${channel.slug} automatically.`
-            : `Only the active Members listed here can see #${channel.slug}.`}
-        </p>
-      </div>
-
-      {removeError !== null ? (
-        <div className="alert alert--error" role="alert">
-          {removeError}
+    <aside
+      className="right-pane"
+      role="region"
+      aria-labelledby="channel-members-heading"
+      data-testid="channel-members-panel"
+    >
+      <header className="right-pane-head">
+        <div className="right-pane-title">
+          <h3 id="channel-members-heading">Members</h3>
+          {members !== null ? (
+            <span className="thread-panel-count">{members.length}</span>
+          ) : null}
         </div>
-      ) : null}
-
-      {membersError !== null ? (
-        <div className="channel-members-state">
-          <div className="alert alert--error" role="alert">
-            {membersError}
-          </div>
-          <button
-            className="button button--ghost"
-            type="button"
-            onClick={() => setMembersAttempt((attempt) => attempt + 1)}
-          >
-            Try again
-          </button>
-        </div>
-      ) : members === null ? (
-        <p className="muted" role="status">
-          Loading Members…
-        </p>
-      ) : members.length === 0 ? (
-        <p className="muted">No active Members.</p>
-      ) : (
-        <ul className="channel-member-list">
-          {members.map((member) => {
-            const isSelf = member.id === session.user.id;
-            return (
-              <li className="channel-member-row" key={member.id}>
-                <span
-                  className="avatar"
-                  style={{ backgroundColor: member.avatar.color }}
-                  aria-hidden="true"
-                >
-                  {member.avatar.initials}
-                </span>
-                <span className="channel-member-copy">
-                  <span className="channel-member-name">{member.displayName}</span>
-                  {isSelf ? <span className="member-you">You</span> : null}
-                  <span className="channel-member-handle">@{member.handle}</span>
-                </span>
-                {!isGeneral ? (
-                  <button
-                    className="button button--ghost"
-                    type="button"
-                    aria-label={`Remove ${member.displayName} from #${channel.slug}`}
-                    disabled={removingId !== null}
-                    onClick={() => {
-                      void handleRemove(member);
-                    }}
-                  >
-                    {removingId === member.id ? "Removing…" : "Remove"}
-                  </button>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-
-      {!isGeneral ? (
-        <form
-          className="channel-add-member"
-          noValidate
-          aria-busy={adding}
-          onSubmit={(event) => {
-            void handleAdd(event);
-          }}
+        <button
+          type="button"
+          className="button--icon"
+          aria-label="Close members"
+          title="Close members"
+          onClick={onClose}
         >
-          {addError !== null ? (
+          <CloseIcon size={17} />
+        </button>
+      </header>
+
+      <div className="right-pane-scroll">
+        <section className="channel-members">
+          <p className="channel-members-hint">
+            {isGeneral
+              ? `Everyone in ${session.workspace.name} belongs to #${channel.slug} automatically.`
+              : `Only the active Members listed here can see #${channel.slug}.`}
+          </p>
+
+          {removeError !== null ? (
             <div className="alert alert--error" role="alert">
-              {addError}
+              {removeError}
             </div>
           ) : null}
-          <MemberPicker
-            id="channel-member-picker"
-            label="Add a Member"
-            hint="Search active Members by display name or Handle. Only active Members can be added to a Channel."
-            selected={selectedMember}
-            onSelect={handleSelect}
-            excludeIds={memberIds}
-            disabled={adding}
-            onUnauthorized={onSignedOut}
-          />
-          <div className="form-actions">
-            <button
-              className="button button--primary"
-              type="submit"
-              disabled={adding || selectedMember === null}
+
+          {membersError !== null ? (
+            <div className="channel-members-state">
+              <div className="alert alert--error" role="alert">
+                {membersError}
+              </div>
+              <button
+                className="button button--ghost"
+                type="button"
+                onClick={() => setMembersAttempt((attempt) => attempt + 1)}
+              >
+                Try again
+              </button>
+            </div>
+          ) : members === null ? (
+            <p className="muted" role="status">
+              Loading Members…
+            </p>
+          ) : members.length === 0 ? (
+            <p className="muted">No active Members.</p>
+          ) : (
+            <ul className="channel-member-list">
+              {members.map((member) => {
+                const isSelf = member.id === session.user.id;
+                return (
+                  <li className="channel-member-row" key={member.id}>
+                    <UserAvatar avatar={isSelf ? session.user.avatar : member.avatar} />
+                    <span className="channel-member-copy">
+                      <span className="channel-member-name-line">
+                        <span className="channel-member-name">
+                          {isSelf ? session.user.displayName : member.displayName}
+                        </span>
+                        {isSelf ? <span className="member-you">You</span> : null}
+                      </span>
+                      <span className="channel-member-handle">@{member.handle}</span>
+                    </span>
+                    {!isGeneral ? (
+                      <button
+                        className="button button--ghost"
+                        type="button"
+                        aria-label={`Remove ${member.displayName} from #${channel.slug}`}
+                        disabled={removingId !== null}
+                        onClick={() => {
+                          void handleRemove(member);
+                        }}
+                      >
+                        {removingId === member.id ? "Removing…" : "Remove"}
+                      </button>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {!isGeneral ? (
+            <form
+              className="channel-add-member"
+              noValidate
+              aria-busy={adding}
+              onSubmit={(event) => {
+                void handleAdd(event);
+              }}
             >
-              {adding ? "Adding…" : "Add to Channel"}
-            </button>
-          </div>
-        </form>
-      ) : null}
-    </section>
+              {addError !== null ? (
+                <div className="alert alert--error" role="alert">
+                  {addError}
+                </div>
+              ) : null}
+              <MemberPicker
+                id="channel-member-picker"
+                label="Add a Member"
+                hint="Search active Members by display name or Handle. Only active Members can be added to a Channel."
+                selected={selectedMember}
+                onSelect={handleSelect}
+                excludeIds={memberIds}
+                disabled={adding}
+                onUnauthorized={onSignedOut}
+              />
+              <div className="form-actions">
+                <button
+                  className="button button--primary"
+                  type="submit"
+                  disabled={adding || selectedMember === null}
+                >
+                  {adding ? "Adding…" : "Add to Channel"}
+                </button>
+              </div>
+            </form>
+          ) : null}
+        </section>
+      </div>
+    </aside>
   );
 }

@@ -101,12 +101,15 @@ export function AdminWorkspacePage({
 
   return (
     <div className="admin-view">
-      <header className="conversation-header">
+      <header className="conversation-header conversation-header--stacked">
         <h2>Workspace settings</h2>
         <p className="conversation-subtitle">
           Manage the name Members see for {session.workspace.name}.
         </p>
       </header>
+
+      <div className="page-scroll">
+        <div className="page-scroll-inner">
 
       <section className="admin-section" aria-labelledby="workspace-name-heading">
         <h3 id="workspace-name-heading">Workspace name</h3>
@@ -187,6 +190,8 @@ export function AdminWorkspacePage({
           Channels, Messages, or Member accounts.
         </p>
       </section>
+        </div>
+      </div>
     </div>
   );
 }

@@ -54,7 +54,7 @@ function dmSummary(
         id: `usr_${handle}`,
         handle,
         displayName: handle,
-        avatar: { initials: "XX", color: "#0369a1" },
+        avatar: { initials: "XX", color: "#0369a1", imageUrl: null },
       },
     },
     lastActivityAt,
@@ -172,7 +172,7 @@ describe("applyMessageActivity", () => {
     id: "usr_ada",
     handle: "ada",
     displayName: "Ada",
-    avatar: { initials: "AD", color: "#0369a1" },
+    avatar: { initials: "AD", color: "#0369a1", imageUrl: null },
   };
 
   function messagePayload(
@@ -279,7 +279,7 @@ describe("applySidebarEvent and replaySidebarEvents", () => {
     id: "usr_ada",
     handle: "ada",
     displayName: "Ada",
-    avatar: { initials: "AD", color: "#0369a1" },
+    avatar: { initials: "AD", color: "#0369a1", imageUrl: null },
   };
 
   function messageEvent(

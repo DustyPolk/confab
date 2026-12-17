@@ -94,6 +94,7 @@ export type MessageRow = {
   reactions_version: number;
   author_handle: string;
   author_display_name: string;
+  author_avatar_id: string | null;
 };
 
 export const MESSAGE_SELECT = `SELECT
@@ -109,7 +110,8 @@ export const MESSAGE_SELECT = `SELECT
     m.deleted_at,
     m.reactions_version,
     u.handle AS author_handle,
-    u.display_name AS author_display_name
+    u.display_name AS author_display_name,
+    u.avatar_id AS author_avatar_id
   FROM messages m
   JOIN users u ON u.id = m.author_id`;
 
@@ -117,6 +119,7 @@ type AuthorColumns = {
   author_id: string;
   author_handle: string;
   author_display_name: string;
+  author_avatar_id: string | null;
 };
 
 /** Builds the email-free author reference attached to a Message or Thread summary. */
@@ -125,7 +128,7 @@ function toMessageAuthor(row: AuthorColumns): MessageAuthor {
     id: row.author_id,
     handle: row.author_handle,
     displayName: row.author_display_name,
-    avatar: deriveAvatar(row.author_handle, row.author_display_name),
+    avatar: deriveAvatar(row.author_handle, row.author_display_name, row.author_avatar_id),
   };
 }
 
@@ -146,6 +149,7 @@ type LatestReplyRow = {
   author_id: string;
   author_handle: string;
   author_display_name: string;
+  author_avatar_id: string | null;
 };
 
 /**
@@ -213,7 +217,8 @@ export function readThreadSummaries(
                   m.created_at,
                   m.author_id,
                   u.handle AS author_handle,
-                  u.display_name AS author_display_name
+                  u.display_name AS author_display_name,
+                  u.avatar_id AS author_avatar_id
                 FROM messages m
                 JOIN users u ON u.id = m.author_id
                WHERE m.conversation_id = ?
@@ -274,6 +279,7 @@ type ReactionJoinRow = {
   created_at: string;
   handle: string;
   display_name: string;
+  avatar_id: string | null;
 };
 
 /**
@@ -287,7 +293,7 @@ function readReactionsByMessage(
   viewerUserId: string,
 ): Map<string, ReactionSummary[]> {
   const rows = queryInBatches<ReactionJoinRow, string>(sql, messageIds, (placeholders, batch) => ({
-    query: `SELECT r.message_id, r.user_id, r.emoji, r.created_at, u.handle, u.display_name
+    query: `SELECT r.message_id, r.user_id, r.emoji, r.created_at, u.handle, u.display_name, u.avatar_id
               FROM message_reactions r
               JOIN users u ON u.id = r.user_id
              WHERE r.message_id IN (${placeholders})`,
@@ -301,6 +307,7 @@ function readReactionsByMessage(
       createdAt: row.created_at,
       handle: row.handle,
       displayName: row.display_name,
+      avatarId: row.avatar_id,
     })),
     viewerUserId,
   );

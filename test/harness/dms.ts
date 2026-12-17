@@ -10,7 +10,7 @@ export interface DmCounterpartSummary {
   id: string;
   handle: string;
   displayName: string;
-  avatar: { initials: string; color: string };
+  avatar: { initials: string; color: string; imageUrl: string | null };
 }
 
 export interface DmConversationSummary {

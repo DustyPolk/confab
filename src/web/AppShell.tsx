@@ -26,9 +26,34 @@ import {
   type SidebarRealtimeEvent,
 } from "./conversation-state";
 import { DirectMessagePage } from "./DirectMessagePage";
+import {
+  AtSignIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CompassIcon,
+  ComposeIcon,
+  HashIcon,
+  HomeIcon,
+  LockIcon,
+  LogOutIcon,
+  MailIcon,
+  MenuIcon,
+  MessageSquareIcon,
+  MonitorIcon,
+  MoonIcon,
+  PlusIcon,
+  SearchIcon,
+  ShieldIcon,
+  SlidersIcon,
+  SunIcon,
+  UserIcon,
+  UsersIcon,
+} from "./Icons";
 import { MentionsPage } from "./MentionsPage";
 import { NewDirectMessagePage } from "./NewDirectMessagePage";
 import { ProfileDialog } from "./ProfileDialog";
+import { UserAvatar } from "./UserAvatar";
+import { QuickSwitcher } from "./QuickSwitcher";
 import { useRealtime } from "./realtime";
 import {
   ADMIN_INVITES_PATH,
@@ -44,6 +69,7 @@ import {
   handleSpaLinkClick,
   parseAppRoute,
 } from "./router";
+import { useTheme, type ThemePreference } from "./theme";
 
 interface AppShellProps {
   session: AuthSessionResponse;
@@ -61,21 +87,7 @@ interface AdminNavLink {
   path: string;
   label: string;
   current: boolean;
-}
-
-function formatLastActivityLabel(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) {
-    return "";
-  }
-  const now = new Date();
-  const sameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
-  return sameDay
-    ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
-    : date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  icon: "members" | "invites" | "workspace";
 }
 
 function formatLastActivityTitle(iso: string): string {
@@ -83,16 +95,58 @@ function formatLastActivityTitle(iso: string): string {
   return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
 }
 
+function workspaceMonogram(name: string): string {
+  const parts = name
+    .trim()
+    .split(/\s+/)
+    .filter((segment) => segment.length > 0);
+  if (parts.length === 0) {
+    return "TC";
+  }
+  if (parts.length === 1) {
+    return parts[0]!.slice(0, 2).toUpperCase();
+  }
+  return `${parts[0]![0] ?? ""}${parts[1]![0] ?? ""}`.toUpperCase();
+}
+
+function themeLabel(preference: ThemePreference): string {
+  switch (preference) {
+    case "system":
+      return "System";
+    case "light":
+      return "Light";
+    case "dark":
+      return "Dark";
+    default: {
+      const _exhaustive: never = preference;
+      return _exhaustive;
+    }
+  }
+}
+
+function ThemeIcon({ preference, size = 16 }: { preference: ThemePreference; size?: number }): React.JSX.Element {
+  switch (preference) {
+    case "system":
+      return <MonitorIcon size={size} />;
+    case "light":
+      return <SunIcon size={size} />;
+    case "dark":
+      return <MoonIcon size={size} />;
+    default: {
+      const _exhaustive: never = preference;
+      return _exhaustive;
+    }
+  }
+}
+
 /**
- * Authenticated application shell: Workspace header, signed-in identity with
- * derived Avatar, and the sidebar containing the Member's joined Channels
- * (from `GET /api/conversations`, `#general` first), a link to the public
- * Channel directory, the Member's existing DMs with a New message affordance,
- * and (for Admins only) the Administration links to Members, Invites, and
- * Workspace settings. Each Admin route is capability-gated here and in
- * App.tsx; the API remains the authority. Sidebar Channel and DM entries show
- * last-activity metadata from `GET /api/conversations` and are refreshed by
- * the shared Conversation timeline after a successful send.
+ * Modern Slack 3-column authenticated shell:
+ * - Slim aubergine top bar with `⌘K` Quick Switcher trigger and reconnect status.
+ * - Far-left icon rail (Workspace monogram, Home, DMs, Mentions, Channels, Admin,
+ *   Theme toggle, and bottom-left Account Avatar popover).
+ * - Collapsible Workspace sidebar (Workspace `<h1>`, Channels, Direct messages,
+ *   and Admin links) that slides over as a drawer on mobile viewports (`<= 760px`).
+ * - Rounded main Conversation / view canvas (`<main className="shell-main">`).
  */
 export function AppShell({
   session,
@@ -104,15 +158,18 @@ export function AppShell({
 }: AppShellProps): React.JSX.Element {
   const { user, membership, workspace, generalChannel } = session;
   const realtime = useRealtime();
+  const theme = useTheme();
   const roleLabel = membership.role === "admin" ? "Admin" : "Member";
   const route = parseAppRoute(pathname, search);
   const isMembersView = route.kind === "admin_members" && session.capabilities.manageMembers;
   const isInvitesView = route.kind === "admin_invites" && session.capabilities.manageInvites;
   const isWorkspaceView = route.kind === "admin_workspace" && session.capabilities.manageWorkspace;
+  const isAnyAdminView = isMembersView || isInvitesView || isWorkspaceView;
   const isMentionsView = route.kind === "mentions";
   const isDirectoryView = route.kind === "channel_directory";
   const isNewDmView = route.kind === "dm_new";
   const dmConversationId = route.kind === "dm" ? route.conversationId : null;
+  const isAnyDmView = isNewDmView || dmConversationId !== null;
   const channelSlug =
     route.kind === "home"
       ? generalChannel.slug
@@ -121,17 +178,13 @@ export function AppShell({
         : null;
   const isNamedChannelRoute = route.kind === "channel";
   const activeChannelSlug = channelSlug;
-  // A `?thread=<rootMessageId>` query on a Channel or DM route deep-links the
-  // Conversation with that Thread panel open (used by Reply Mention links and
-  // direct/fresh loads).
+  const isHomeSection = route.kind === "home" || route.kind === "channel";
+
   const initialThreadRootId =
     route.kind === "home" || route.kind === "channel" || route.kind === "dm"
       ? route.threadRootId
       : null;
-  // Keeps the `?thread=` query in step with the open Thread: opening a Thread
-  // navigates to a shareable/reloadable deep link, and closing it clears the
-  // query so a reload does not reopen the closed Thread. Browser Back/Forward
-  // then restore the open Thread context through the router.
+
   const handleThreadRouteChange = useCallback(
     (rootMessageId: string | null): void => {
       if (rootMessageId === null) {
@@ -148,7 +201,15 @@ export function AppShell({
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
-  const profileButtonRef = useRef<HTMLButtonElement>(null);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [channelsExpanded, setChannelsExpanded] = useState(true);
+  const [dmsExpanded, setDmsExpanded] = useState(true);
+  const [adminExpanded, setAdminExpanded] = useState(true);
+
+  const accountButtonRef = useRef<HTMLButtonElement>(null);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
   const conversationRequestSeq = useRef(0);
   const conversationRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const conversationsRef = useRef<ConversationSummary[] | null>(null);
@@ -163,7 +224,6 @@ export function AppShell({
   const recordSidebarEvent = useCallback((event: SidebarRealtimeEvent): void => {
     sidebarEventSeq.current += 1;
     sidebarEvents.current.push({ seq: sidebarEventSeq.current, event });
-    // Bound the replay buffer; it only needs events that can overlap an in-flight fetch.
     if (sidebarEvents.current.length > 500) {
       sidebarEvents.current.splice(0, sidebarEvents.current.length - 500);
     }
@@ -171,9 +231,6 @@ export function AppShell({
 
   const loadConversations = useCallback(
     async (signal?: AbortSignal): Promise<ConversationSummary[] | null> => {
-      // Latest request wins between fetches, and events applied while this fetch
-      // was in flight are replayed on top of the server response so neither a
-      // stale response nor a missed live update can overwrite newer sidebar state.
       const requestSeq = ++conversationRequestSeq.current;
       const eventCursor = sidebarEventSeq.current;
       try {
@@ -235,13 +292,6 @@ export function AppShell({
     }, 20);
   }, [refreshConversations]);
 
-  /**
-   * Applies the acting Member's updated Conversation read state to the sidebar.
-   * Used both by read responses from the active timeline (immediate badge clear
-   * even while the realtime socket is still connecting) and by
-   * `read-state.updated` events from this or another tab. An unmatched
-   * Conversation falls back to a Conversations refresh.
-   */
   const handleConversationReadState = useCallback(
     (state: ConversationReadState): void => {
       const current = conversationsRef.current;
@@ -258,15 +308,6 @@ export function AppShell({
     [commitConversations, scheduleConversationsRefresh],
   );
 
-  // Live updates apply the server's per-User Conversation summary directly:
-  // conversation.updated adds new DMs, adds Channels the Member joined or was
-  // added to, and drops removed Conversations; message.created advances
-  // lastActivityAt (reordering active DMs). Edits and Tombstones never change
-  // sidebar activity or ordering, so message.updated/message.deleted are
-  // reconciled in place by the active timeline and Thread panel instead. An
-  // unloaded sidebar or an event for
-  // a Conversation not yet in state falls back to `GET /api/conversations`.
-  // Reconnect and own actions also refresh Conversations over HTTP.
   const applyRealtimeEvent = useCallback(
     (event: RealtimeEvent): void => {
       if (event.type === "conversation.updated") {
@@ -281,8 +322,6 @@ export function AppShell({
         return;
       }
       if (event.type === "message.created") {
-        // Replies never change sidebar last activity; root Thread metadata and
-        // Thread panels are updated by the active timeline/Thread panel instead.
         if (event.payload.rootMessageId !== null) {
           return;
         }
@@ -303,7 +342,6 @@ export function AppShell({
       if (event.type === "read-state.updated") {
         const readState = event.payload.conversationReadState;
         if (readState === null) {
-          // Thread-only read state is owned by the timeline/Thread panel.
           return;
         }
         const current = conversationsRef.current;
@@ -317,11 +355,6 @@ export function AppShell({
         if (!update.matched) {
           scheduleConversationsRefresh();
         }
-        return;
-      }
-      if (event.type === "message.updated" || event.type === "message.deleted") {
-        // Edits and Tombstones leave lastActivityAt and sidebar ordering
-        // unchanged; the active timeline/Thread panel updates them in place.
         return;
       }
     },
@@ -342,9 +375,6 @@ export function AppShell({
     };
   }, []);
 
-  // After a realtime reconnect the provider has already re-fetched auth state;
-  // re-fetch Conversation summaries here, while active timelines re-fetch their
-  // own history via `reconnectCount` (and later Threads/Mentions views will too).
   const lastReconnectCount = useRef(realtime.reconnectCount);
   useEffect(() => {
     if (realtime.reconnectCount === lastReconnectCount.current) {
@@ -353,6 +383,57 @@ export function AppShell({
     lastReconnectCount.current = realtime.reconnectCount;
     void refreshConversations();
   }, [realtime.reconnectCount, refreshConversations]);
+
+  // Global Cmd/Ctrl+K Quick Switcher and Escape handling for mobile drawer / account menu.
+  useEffect(() => {
+    function handleGlobalKeyDown(event: KeyboardEvent): void {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setAccountMenuOpen(false);
+        setQuickSwitcherOpen((open) => !open);
+        return;
+      }
+      if (event.key === "Escape") {
+        if (accountMenuOpen) {
+          setAccountMenuOpen(false);
+          accountButtonRef.current?.focus();
+        } else if (mobileNavOpen) {
+          setMobileNavOpen(false);
+        }
+      }
+    }
+    document.addEventListener("keydown", handleGlobalKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleGlobalKeyDown);
+    };
+  }, [accountMenuOpen, mobileNavOpen]);
+
+  // Close the Account popover when clicking outside.
+  useEffect(() => {
+    if (!accountMenuOpen) {
+      return;
+    }
+    function handlePointerDown(event: PointerEvent): void {
+      const target = event.target as Node;
+      if (
+        accountMenuRef.current !== null &&
+        !accountMenuRef.current.contains(target) &&
+        accountButtonRef.current !== null &&
+        !accountButtonRef.current.contains(target)
+      ) {
+        setAccountMenuOpen(false);
+      }
+    }
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+    };
+  }, [accountMenuOpen]);
+
+  // Close mobile drawer automatically on route change.
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [pathname]);
 
   useEffect(() => {
     let title = `${workspace.name} · Team Chat`;
@@ -400,12 +481,12 @@ export function AppShell({
     }
     setSigningOut(true);
     setSignOutError(null);
+    setAccountMenuOpen(false);
     try {
       await signOut();
       onSignedOut();
     } catch (error) {
       if (error instanceof ApiRequestError && error.status === 401) {
-        // The session was already gone; return to sign-in as signed out.
         onSignedOut();
         return;
       }
@@ -419,22 +500,35 @@ export function AppShell({
 
   const closeProfile = useCallback((): void => {
     setProfileOpen(false);
-    profileButtonRef.current?.focus();
+    accountButtonRef.current?.focus();
   }, []);
 
   const adminLinks: AdminNavLink[] = [];
   if (session.capabilities.manageMembers) {
-    adminLinks.push({ path: ADMIN_MEMBERS_PATH, label: "Members", current: isMembersView });
+    adminLinks.push({
+      path: ADMIN_MEMBERS_PATH,
+      label: "Members",
+      current: isMembersView,
+      icon: "members",
+    });
   }
   if (session.capabilities.manageInvites) {
-    adminLinks.push({ path: ADMIN_INVITES_PATH, label: "Invites", current: isInvitesView });
+    adminLinks.push({
+      path: ADMIN_INVITES_PATH,
+      label: "Invites",
+      current: isInvitesView,
+      icon: "invites",
+    });
   }
   if (session.capabilities.manageWorkspace) {
-    adminLinks.push({ path: ADMIN_WORKSPACE_PATH, label: "Workspace", current: isWorkspaceView });
+    adminLinks.push({
+      path: ADMIN_WORKSPACE_PATH,
+      label: "Workspace",
+      current: isWorkspaceView,
+      icon: "workspace",
+    });
   }
 
-  // Show #general immediately from the session while joined Channels load, then
-  // replace the list with the authoritative Conversation summaries.
   const conversationByChannelId = new Map(
     (conversations ?? []).flatMap((conversation) =>
       conversation.kind === "channel" ? [[conversation.id, conversation] as const] : [],
@@ -463,76 +557,81 @@ export function AppShell({
         ]
       : [],
   );
-  // Total unread direct Mentions across every Conversation in the sidebar, used
-  // for the Mentions navigation indicator. It updates live because sidebar
-  // Conversation summaries carry each Member's own `unreadMentionCount` and the
-  // shared reducer applies `read-state.updated` updates to them.
   const totalUnreadMentions = (conversations ?? []).reduce(
     (total, conversation) => total + conversation.unreadMentionCount,
     0,
   );
+  const totalUnreadDms = directMessages.reduce((total, entry) => total + entry.unreadCount, 0);
+  const dmRailHref =
+    directMessages.length > 0 ? dmConversationPath(directMessages[0]!.id) : DIRECT_MESSAGE_NEW_PATH;
+  const adminRailHref = adminLinks[0]?.path ?? ADMIN_MEMBERS_PATH;
+
+  function navigateAndClose(path: string): void {
+    setMobileNavOpen(false);
+    setQuickSwitcherOpen(false);
+    setAccountMenuOpen(false);
+    onNavigate(path);
+  }
 
   function handleNavClick(event: React.MouseEvent<HTMLAnchorElement>, path: string): void {
-    handleSpaLinkClick(event, path, onNavigate);
+    handleSpaLinkClick(event, path, (nextPath) => navigateAndClose(nextPath));
+  }
+
+  function renderAdminIcon(icon: AdminNavLink["icon"]): React.JSX.Element {
+    switch (icon) {
+      case "members":
+        return <UsersIcon size={15} />;
+      case "invites":
+        return <MailIcon size={15} />;
+      case "workspace":
+        return <SlidersIcon size={15} />;
+      default: {
+        const _exhaustive: never = icon;
+        return _exhaustive;
+      }
+    }
   }
 
   return (
     <div className="shell" data-realtime-status={realtime.status}>
-      <header className="shell-header" role="banner">
-        <div className="shell-brand">
-          <span className="brand-mark brand-mark--small" aria-hidden="true">
-            <svg viewBox="0 0 32 32" role="presentation" focusable="false">
-              <path
-                d="M6 8.5A3.5 3.5 0 0 1 9.5 5h13A3.5 3.5 0 0 1 26 8.5v9a3.5 3.5 0 0 1-3.5 3.5H15l-6.2 4.7a.75.75 0 0 1-1.2-.6V21.2A3.5 3.5 0 0 1 6 17.5v-9Z"
-                fill="currentColor"
-              />
-            </svg>
-          </span>
-          <div className="shell-brand-copy">
-            <span className="shell-eyebrow">Team Chat</span>
-            <h1>{workspace.name}</h1>
-          </div>
+      <header className="slack-topbar" role="banner">
+        <div className="slack-topbar-left">
+          <button
+            type="button"
+            className="slack-mobile-menu-btn"
+            data-testid="mobile-nav-toggle"
+            aria-label={mobileNavOpen ? "Close navigation" : "Open navigation"}
+            aria-expanded={mobileNavOpen}
+            onClick={() => setMobileNavOpen((open) => !open)}
+          >
+            <MenuIcon size={18} />
+          </button>
+          <span className="slack-topbar-workspace-mini">{workspace.name}</span>
         </div>
 
-        <div className="shell-actions">
+        <button
+          type="button"
+          className="slack-jump-trigger"
+          data-testid="quick-switcher-trigger"
+          aria-label={`Jump to a Channel, DM, or page in ${workspace.name}`}
+          onClick={() => {
+            setAccountMenuOpen(false);
+            setQuickSwitcherOpen(true);
+          }}
+        >
+          <span className="slack-jump-trigger-label">
+            <SearchIcon size={14} />
+            <span>Search {workspace.name}</span>
+          </span>
+          <kbd className="slack-jump-kbd">⌘K</kbd>
+        </button>
+
+        <div className="slack-topbar-right">
           {realtime.status === "reconnecting" ? (
             <span className="realtime-status" role="status" data-testid="realtime-status">
               Reconnecting…
             </span>
           ) : null}
-          <button
-            ref={profileButtonRef}
-            type="button"
-            className="user-chip user-chip--button"
-            onClick={() => setProfileOpen(true)}
-            aria-haspopup="dialog"
-            aria-expanded={profileOpen}
-            aria-label={`Open profile for ${user.displayName} (@${user.handle})`}
-          >
-            <span
-              className="avatar"
-              data-testid="avatar-initials"
-              style={{ backgroundColor: user.avatar.color }}
-              aria-hidden="true"
-            >
-              {user.avatar.initials}
-            </span>
-            <span className="user-chip-copy">
-              <span className="user-chip-name">{user.displayName}</span>
-              <span className="user-chip-handle">@{user.handle}</span>
-            </span>
-            <span className="role-badge">{roleLabel}</span>
-          </button>
-          <button
-            className="button button--ghost"
-            type="button"
-            onClick={() => {
-              void handleSignOut();
-            }}
-            disabled={signingOut}
-          >
-            {signingOut ? "Signing out…" : "Sign out"}
-          </button>
         </div>
       </header>
 
@@ -542,218 +641,449 @@ export function AppShell({
         </div>
       ) : null}
 
-      <div className="shell-body">
-        <aside className="sidebar">
-          <nav className="sidebar-section" aria-label="Mentions">
-            <h2 className="sidebar-heading">Mentions</h2>
-            <ul className="channel-list">
-              <li className="channel-item mention-nav-item">
+      <div className="slack-frame">
+        {mobileNavOpen ? (
+          <div
+            className="slack-drawer-backdrop"
+            data-testid="mobile-nav-backdrop"
+            aria-hidden="true"
+            onClick={() => setMobileNavOpen(false)}
+          />
+        ) : null}
+
+        <div
+          className={`slack-nav-cluster${mobileNavOpen ? " slack-nav-cluster--open" : ""}`}
+          data-testid="slack-nav-cluster"
+        >
+          <div className="slack-rail" aria-label="Workspace rail">
+            <a
+              className="slack-workspace-badge"
+              href={HOME_PATH}
+              title={workspace.name}
+              aria-label={`${workspace.name} home`}
+              onClick={(event) => handleNavClick(event, HOME_PATH)}
+            >
+              {workspaceMonogram(workspace.name)}
+            </a>
+
+            <div className="slack-rail-nav">
+              <a
+                className={`slack-rail-item${isHomeSection ? " slack-rail-item--active" : ""}`}
+                href={HOME_PATH}
+                onClick={(event) => handleNavClick(event, HOME_PATH)}
+              >
+                <span className="slack-rail-icon">
+                  <HomeIcon size={19} />
+                </span>
+                <span className="slack-rail-label">Home</span>
+              </a>
+
+              <a
+                className={`slack-rail-item${isAnyDmView ? " slack-rail-item--active" : ""}`}
+                href={dmRailHref}
+                onClick={(event) => handleNavClick(event, dmRailHref)}
+              >
+                <span className="slack-rail-icon">
+                  <MessageSquareIcon size={19} />
+                  {totalUnreadDms > 0 ? (
+                    <span className="slack-rail-badge" aria-hidden="true">
+                      {formatUnreadBadgeCount(totalUnreadDms)}
+                    </span>
+                  ) : null}
+                </span>
+                <span className="slack-rail-label">DMs</span>
+              </a>
+
+              <a
+                className={`slack-rail-item${isMentionsView ? " slack-rail-item--active" : ""}`}
+                href={MENTIONS_PATH}
+                onClick={(event) => handleNavClick(event, MENTIONS_PATH)}
+              >
+                <span className="slack-rail-icon">
+                  <AtSignIcon size={19} />
+                  {totalUnreadMentions > 0 ? (
+                    <span className="slack-rail-badge" aria-hidden="true">
+                      {formatUnreadBadgeCount(totalUnreadMentions)}
+                    </span>
+                  ) : null}
+                </span>
+                <span className="slack-rail-label">Mentions</span>
+              </a>
+
+              <a
+                className={`slack-rail-item${isDirectoryView ? " slack-rail-item--active" : ""}`}
+                href={CHANNEL_DIRECTORY_PATH}
+                onClick={(event) => handleNavClick(event, CHANNEL_DIRECTORY_PATH)}
+              >
+                <span className="slack-rail-icon">
+                  <CompassIcon size={19} />
+                </span>
+                <span className="slack-rail-label">Channels</span>
+              </a>
+
+              {adminLinks.length > 0 ? (
                 <a
-                  className="channel-link"
-                  href={MENTIONS_PATH}
-                  aria-current={isMentionsView ? "page" : undefined}
-                  onClick={(event) => handleNavClick(event, MENTIONS_PATH)}
+                  className={`slack-rail-item${isAnyAdminView ? " slack-rail-item--active" : ""}`}
+                  href={adminRailHref}
+                  onClick={(event) => handleNavClick(event, adminRailHref)}
                 >
-                  Mentions
-                </a>
-                {totalUnreadMentions > 0 ? (
-                  <span
-                    className="mention-badge mention-nav-badge"
-                    data-testid="mentions-nav-badge"
-                    data-unread-mention-count={totalUnreadMentions}
-                    aria-label={formatUnreadMentionCount(totalUnreadMentions)}
-                    title={formatUnreadMentionCount(totalUnreadMentions)}
-                  >
-                    @ {formatUnreadBadgeCount(totalUnreadMentions)}
+                  <span className="slack-rail-icon">
+                    <ShieldIcon size={19} />
                   </span>
-                ) : null}
-              </li>
-            </ul>
-          </nav>
-          <nav className="sidebar-section" aria-label="Channels">
-            <h2 className="sidebar-heading">Channels</h2>
-            <ul className="channel-list">
-              {joinedChannels.map((channel) => {
-                const href = channel.isGeneral ? HOME_PATH : channelPath(channel.slug);
-                const current = activeChannelSlug === channel.slug;
-                const summary = conversationByChannelId.get(channel.id) ?? null;
-                const lastActivityAt = summary?.lastActivityAt ?? null;
-                const unreadCount = summary?.unreadCount ?? 0;
-                const unreadMentionCount = summary?.unreadMentionCount ?? 0;
-                return (
+                  <span className="slack-rail-label">Admin</span>
+                </a>
+              ) : null}
+            </div>
+
+            <div className="slack-rail-spacer" />
+
+            <div className="slack-rail-footer">
+              <button
+                type="button"
+                className="slack-theme-btn"
+                data-testid="theme-toggle-button"
+                aria-label={`Theme: ${themeLabel(theme.preference)}. Click to switch.`}
+                title={`Theme: ${themeLabel(theme.preference)}`}
+                onClick={theme.cyclePreference}
+              >
+                <ThemeIcon preference={theme.preference} size={16} />
+              </button>
+
+              <button
+                ref={accountButtonRef}
+                type="button"
+                className="slack-account-trigger"
+                data-testid="account-menu-trigger"
+                aria-haspopup="menu"
+                aria-expanded={accountMenuOpen}
+                aria-label={`Account menu for ${user.displayName} (@${user.handle})`}
+                title={`${user.displayName} (@${user.handle}) · ${roleLabel}`}
+                onClick={() => setAccountMenuOpen((open) => !open)}
+              >
+                <UserAvatar avatar={user.avatar} size="md" testId="avatar-initials" />
+              </button>
+            </div>
+          </div>
+
+          <aside className="slack-sidebar" aria-label="Workspace sidebar">
+            <div className="slack-sidebar-header">
+              <h1 className="slack-workspace-title" title={workspace.name}>
+                {workspace.name}
+              </h1>
+              <a
+                className="slack-compose-btn"
+                href={DIRECT_MESSAGE_NEW_PATH}
+                aria-label="Compose new direct message"
+                title="New direct message"
+                onClick={(event) => handleNavClick(event, DIRECT_MESSAGE_NEW_PATH)}
+              >
+                <ComposeIcon size={16} />
+              </a>
+            </div>
+
+            <div className="slack-sidebar-scroll">
+              <nav className="sidebar-section" aria-label="Mentions">
+                <ul className="channel-list">
                   <li
-                    className={`channel-item${unreadCount > 0 ? " channel-item--unread" : ""}`}
-                    key={channel.id}
-                    data-conversation-id={channel.id}
+                    className={`channel-item mention-nav-item${isMentionsView ? " channel-item--active" : ""}`}
                   >
                     <a
                       className="channel-link"
-                      href={href}
-                      aria-current={current ? "page" : undefined}
-                      onClick={(event) => handleNavClick(event, href)}
+                      href={MENTIONS_PATH}
+                      aria-current={isMentionsView ? "page" : undefined}
+                      onClick={(event) => handleNavClick(event, MENTIONS_PATH)}
                     >
-                      #{channel.slug}
+                      <span className="channel-link-icon">
+                        <AtSignIcon size={15} />
+                      </span>
+                      <span className="channel-link-label">Mentions</span>
                     </a>
-                    {unreadCount > 0 ? (
+                    {totalUnreadMentions > 0 ? (
                       <span
-                        className="unread-badge"
-                        data-testid="conversation-unread-badge"
-                        data-unread-count={unreadCount}
-                        aria-label={formatUnreadMessageCount(unreadCount)}
+                        className="mention-badge mention-nav-badge"
+                        data-testid="mentions-nav-badge"
+                        data-unread-mention-count={totalUnreadMentions}
+                        aria-label={formatUnreadMentionCount(totalUnreadMentions)}
+                        title={formatUnreadMentionCount(totalUnreadMentions)}
                       >
-                        {formatUnreadBadgeCount(unreadCount)}
+                        @ {formatUnreadBadgeCount(totalUnreadMentions)}
                       </span>
-                    ) : null}
-                    {unreadMentionCount > 0 ? (
-                      <span
-                        className="mention-badge"
-                        data-testid="conversation-mention-badge"
-                        data-unread-mention-count={unreadMentionCount}
-                        aria-label={formatUnreadMentionCount(unreadMentionCount)}
-                        title={formatUnreadMentionCount(unreadMentionCount)}
-                      >
-                        @ {formatUnreadBadgeCount(unreadMentionCount)}
-                      </span>
-                    ) : null}
-                    {lastActivityAt !== null ? (
-                      <time
-                        className="channel-activity"
-                        dateTime={lastActivityAt}
-                        title={`Last activity: ${formatLastActivityTitle(lastActivityAt)}`}
-                      >
-                        {formatLastActivityLabel(lastActivityAt)}
-                      </time>
                     ) : null}
                   </li>
-                );
-              })}
-            </ul>
-            {conversationsError !== null ? (
-              <div className="sidebar-error">
-                <p className="sidebar-error-text" role="alert">
-                  {conversationsError}
-                </p>
-                <button
-                  className="button button--ghost"
-                  type="button"
-                  onClick={() => {
-                    void refreshConversations();
-                  }}
-                >
-                  Retry
-                </button>
-              </div>
-            ) : conversations === null ? (
-              <p className="sidebar-loading muted" role="status">
-                Loading Channels…
-              </p>
-            ) : null}
-            <a
-              className="sidebar-browse-link"
-              href={CHANNEL_DIRECTORY_PATH}
-              aria-current={isDirectoryView ? "page" : undefined}
-              onClick={(event) => handleNavClick(event, CHANNEL_DIRECTORY_PATH)}
-            >
-              Browse channels
-            </a>
-          </nav>
-          <nav className="sidebar-section" aria-label="Direct messages">
-            <h2 className="sidebar-heading">Direct messages</h2>
-            {directMessages.length > 0 ? (
-              <ul className="channel-list dm-list">
-                {directMessages.map((entry) => {
-                  const href = dmConversationPath(entry.id);
-                  const current = dmConversationId === entry.id;
-                  return (
-                    <li
-                      className={`dm-item${entry.unreadCount > 0 ? " dm-item--unread" : ""}`}
-                      key={entry.id}
-                      data-conversation-id={entry.id}
+                </ul>
+              </nav>
+
+              <nav className="sidebar-section" aria-label="Channels">
+                <div className="sidebar-section-header">
+                  <h2 className="sidebar-heading">
+                    <button
+                      type="button"
+                      className="sidebar-section-toggle"
+                      aria-expanded={channelsExpanded}
+                      onClick={() => setChannelsExpanded((open) => !open)}
                     >
-                      <a
-                        className="channel-link dm-link"
-                        href={href}
-                        aria-current={current ? "page" : undefined}
-                        onClick={(event) => handleNavClick(event, href)}
-                      >
-                        <span
-                          className="avatar dm-link-avatar"
-                          style={{ backgroundColor: entry.counterpart.avatar.color }}
-                          aria-hidden="true"
-                        >
-                          {entry.counterpart.avatar.initials}
-                        </span>
-                        <span className="dm-link-copy">
-                          <span className="dm-link-name">{entry.counterpart.displayName}</span>
-                          <span className="dm-link-handle">@{entry.counterpart.handle}</span>
-                        </span>
-                        {entry.lastActivityAt !== null ? (
-                          <time
-                            className="channel-activity dm-link-activity"
-                            dateTime={entry.lastActivityAt}
-                            title={`Last activity: ${formatLastActivityTitle(entry.lastActivityAt)}`}
+                      {channelsExpanded ? <ChevronDownIcon size={13} /> : <ChevronRightIcon size={13} />}
+                      <span>Channels</span>
+                    </button>
+                  </h2>
+                  <a
+                    className="sidebar-section-action"
+                    href={CHANNEL_DIRECTORY_PATH}
+                    aria-label="Browse or create Channels"
+                    title="Browse or create Channels"
+                    onClick={(event) => handleNavClick(event, CHANNEL_DIRECTORY_PATH)}
+                  >
+                    <PlusIcon size={15} />
+                  </a>
+                </div>
+
+                {channelsExpanded ? (
+                  <>
+                    <ul className="channel-list">
+                      {joinedChannels.map((channel) => {
+                        const href = channel.isGeneral ? HOME_PATH : channelPath(channel.slug);
+                        const current = activeChannelSlug === channel.slug;
+                        const summary = conversationByChannelId.get(channel.id) ?? null;
+                        const lastActivityAt = summary?.lastActivityAt ?? null;
+                        const unreadCount = summary?.unreadCount ?? 0;
+                        const unreadMentionCount = summary?.unreadMentionCount ?? 0;
+                        const activityTitle =
+                          lastActivityAt !== null
+                            ? `#${channel.slug} · Last activity: ${formatLastActivityTitle(lastActivityAt)}`
+                            : `#${channel.slug}`;
+                        return (
+                          <li
+                            className={`channel-item${unreadCount > 0 ? " channel-item--unread" : ""}${current ? " channel-item--active" : ""}`}
+                            key={channel.id}
+                            data-conversation-id={channel.id}
                           >
-                            {formatLastActivityLabel(entry.lastActivityAt)}
-                          </time>
-                        ) : null}
-                      </a>
-                      {entry.unreadCount > 0 ? (
-                        <span
-                          className="unread-badge"
-                          data-testid="conversation-unread-badge"
-                          data-unread-count={entry.unreadCount}
-                          aria-label={formatUnreadMessageCount(entry.unreadCount)}
+                            <a
+                              className="channel-link"
+                              href={href}
+                              title={activityTitle}
+                              aria-label={`#${channel.slug}`}
+                              aria-current={current ? "page" : undefined}
+                              onClick={(event) => handleNavClick(event, href)}
+                            >
+                              <span className="channel-link-icon">
+                                {channel.visibility === "private" ? (
+                                  <LockIcon size={14} />
+                                ) : (
+                                  <HashIcon size={15} />
+                                )}
+                              </span>
+                              <span className="channel-link-label">{channel.slug}</span>
+                            </a>
+                            {unreadCount > 0 || unreadMentionCount > 0 ? (
+                              <span className="sidebar-badges">
+                                {unreadMentionCount > 0 ? (
+                                  <span
+                                    className="mention-badge"
+                                    data-testid="conversation-mention-badge"
+                                    data-unread-mention-count={unreadMentionCount}
+                                    aria-label={formatUnreadMentionCount(unreadMentionCount)}
+                                    title={formatUnreadMentionCount(unreadMentionCount)}
+                                  >
+                                    @ {formatUnreadBadgeCount(unreadMentionCount)}
+                                  </span>
+                                ) : null}
+                                {unreadCount > 0 ? (
+                                  <span
+                                    className="unread-badge"
+                                    data-testid="conversation-unread-badge"
+                                    data-unread-count={unreadCount}
+                                    aria-label={formatUnreadMessageCount(unreadCount)}
+                                  >
+                                    {formatUnreadBadgeCount(unreadCount)}
+                                  </span>
+                                ) : null}
+                              </span>
+                            ) : null}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    {conversationsError !== null ? (
+                      <div className="sidebar-error">
+                        <p className="sidebar-error-text" role="alert">
+                          {conversationsError}
+                        </p>
+                        <button
+                          className="button button--ghost"
+                          type="button"
+                          onClick={() => {
+                            void refreshConversations();
+                          }}
                         >
-                          {formatUnreadBadgeCount(entry.unreadCount)}
-                        </span>
-                      ) : null}
-                      {entry.unreadMentionCount > 0 ? (
-                        <span
-                          className="mention-badge"
-                          data-testid="conversation-mention-badge"
-                          data-unread-mention-count={entry.unreadMentionCount}
-                          aria-label={formatUnreadMentionCount(entry.unreadMentionCount)}
-                          title={formatUnreadMentionCount(entry.unreadMentionCount)}
-                        >
-                          @ {formatUnreadBadgeCount(entry.unreadMentionCount)}
-                        </span>
-                      ) : null}
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : conversations !== null ? (
-              <p className="sidebar-empty muted">No direct messages yet.</p>
-            ) : null}
-            <a
-              className="sidebar-browse-link"
-              href={DIRECT_MESSAGE_NEW_PATH}
-              aria-current={isNewDmView ? "page" : undefined}
-              onClick={(event) => handleNavClick(event, DIRECT_MESSAGE_NEW_PATH)}
-            >
-              New message
-            </a>
-          </nav>
-          {adminLinks.length > 0 ? (
-            <nav className="sidebar-section" aria-label="Administration">
-              <h2 className="sidebar-heading">Administration</h2>
-              <ul className="channel-list">
-                {adminLinks.map((link) => (
-                  <li key={link.path}>
+                          Retry
+                        </button>
+                      </div>
+                    ) : conversations === null ? (
+                      <p className="sidebar-loading" role="status">
+                        Loading Channels…
+                      </p>
+                    ) : null}
                     <a
-                      className="channel-link"
-                      href={link.path}
-                      aria-current={link.current ? "page" : undefined}
-                      onClick={(event) => handleNavClick(event, link.path)}
+                      className="sidebar-sublink"
+                      href={CHANNEL_DIRECTORY_PATH}
+                      aria-current={isDirectoryView ? "page" : undefined}
+                      onClick={(event) => handleNavClick(event, CHANNEL_DIRECTORY_PATH)}
                     >
-                      {link.label}
+                      <span className="sidebar-sublink-plus" aria-hidden="true">
+                        <PlusIcon size={12} />
+                      </span>
+                      <span>Browse channels</span>
                     </a>
-                  </li>
-                ))}
-              </ul>
-            </nav>
-          ) : null}
-        </aside>
+                  </>
+                ) : null}
+              </nav>
+
+              <nav className="sidebar-section" aria-label="Direct messages">
+                <div className="sidebar-section-header">
+                  <h2 className="sidebar-heading">
+                    <button
+                      type="button"
+                      className="sidebar-section-toggle"
+                      aria-expanded={dmsExpanded}
+                      onClick={() => setDmsExpanded((open) => !open)}
+                    >
+                      {dmsExpanded ? <ChevronDownIcon size={13} /> : <ChevronRightIcon size={13} />}
+                      <span>Direct messages</span>
+                    </button>
+                  </h2>
+                  <a
+                    className="sidebar-section-action"
+                    href={DIRECT_MESSAGE_NEW_PATH}
+                    aria-label="Start a new direct message"
+                    title="New message"
+                    onClick={(event) => handleNavClick(event, DIRECT_MESSAGE_NEW_PATH)}
+                  >
+                    <PlusIcon size={15} />
+                  </a>
+                </div>
+
+                {dmsExpanded ? (
+                  <>
+                    {directMessages.length > 0 ? (
+                      <ul className="channel-list dm-list">
+                        {directMessages.map((entry) => {
+                          const href = dmConversationPath(entry.id);
+                          const current = dmConversationId === entry.id;
+                          const dmTitle =
+                            entry.lastActivityAt !== null
+                              ? `${entry.counterpart.displayName} (@${entry.counterpart.handle}) · Last activity: ${formatLastActivityTitle(entry.lastActivityAt)}`
+                              : `${entry.counterpart.displayName} (@${entry.counterpart.handle})`;
+                          return (
+                            <li
+                              className={`dm-item${entry.unreadCount > 0 ? " dm-item--unread" : ""}${current ? " channel-item--active" : ""}`}
+                              key={entry.id}
+                              data-conversation-id={entry.id}
+                            >
+                              <a
+                                className="channel-link dm-link"
+                                href={href}
+                                title={dmTitle}
+                                aria-current={current ? "page" : undefined}
+                                onClick={(event) => handleNavClick(event, href)}
+                              >
+                                <UserAvatar avatar={entry.counterpart.avatar} size="xs" />
+                                <span className="channel-link-label">
+                                  {entry.counterpart.displayName}
+                                </span>
+                              </a>
+                              {entry.unreadCount > 0 || entry.unreadMentionCount > 0 ? (
+                                <span className="sidebar-badges">
+                                  {entry.unreadMentionCount > 0 ? (
+                                    <span
+                                      className="mention-badge"
+                                      data-testid="conversation-mention-badge"
+                                      data-unread-mention-count={entry.unreadMentionCount}
+                                      aria-label={formatUnreadMentionCount(
+                                        entry.unreadMentionCount,
+                                      )}
+                                      title={formatUnreadMentionCount(entry.unreadMentionCount)}
+                                    >
+                                      @ {formatUnreadBadgeCount(entry.unreadMentionCount)}
+                                    </span>
+                                  ) : null}
+                                  {entry.unreadCount > 0 ? (
+                                    <span
+                                      className="unread-badge"
+                                      data-testid="conversation-unread-badge"
+                                      data-unread-count={entry.unreadCount}
+                                      aria-label={formatUnreadMessageCount(entry.unreadCount)}
+                                    >
+                                      {formatUnreadBadgeCount(entry.unreadCount)}
+                                    </span>
+                                  ) : null}
+                                </span>
+                              ) : null}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : conversations !== null ? (
+                      <p className="sidebar-empty">No direct messages yet.</p>
+                    ) : null}
+                    <a
+                      className="sidebar-sublink"
+                      href={DIRECT_MESSAGE_NEW_PATH}
+                      aria-current={isNewDmView ? "page" : undefined}
+                      onClick={(event) => handleNavClick(event, DIRECT_MESSAGE_NEW_PATH)}
+                    >
+                      <span className="sidebar-sublink-plus" aria-hidden="true">
+                        <PlusIcon size={12} />
+                      </span>
+                      <span>New message</span>
+                    </a>
+                  </>
+                ) : null}
+              </nav>
+
+              {adminLinks.length > 0 ? (
+                <nav className="sidebar-section" aria-label="Administration">
+                  <div className="sidebar-section-header">
+                    <h2 className="sidebar-heading">
+                      <button
+                        type="button"
+                        className="sidebar-section-toggle"
+                        aria-expanded={adminExpanded}
+                        onClick={() => setAdminExpanded((open) => !open)}
+                      >
+                        {adminExpanded ? (
+                          <ChevronDownIcon size={13} />
+                        ) : (
+                          <ChevronRightIcon size={13} />
+                        )}
+                        <span>Administration</span>
+                      </button>
+                    </h2>
+                  </div>
+                  {adminExpanded ? (
+                    <ul className="channel-list">
+                      {adminLinks.map((link) => (
+                        <li
+                          className={`channel-item${link.current ? " channel-item--active" : ""}`}
+                          key={link.path}
+                        >
+                          <a
+                            className="channel-link"
+                            href={link.path}
+                            aria-current={link.current ? "page" : undefined}
+                            onClick={(event) => handleNavClick(event, link.path)}
+                          >
+                            <span className="channel-link-icon">{renderAdminIcon(link.icon)}</span>
+                            <span className="channel-link-label">{link.label}</span>
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </nav>
+              ) : null}
+            </div>
+          </aside>
+        </div>
 
         <main className="shell-main">
           {isMembersView ? (
@@ -822,6 +1152,90 @@ export function AppShell({
           )}
         </main>
       </div>
+
+      {accountMenuOpen ? (
+        <div
+          ref={accountMenuRef}
+          className="slack-account-popover"
+          role="menu"
+          aria-label="Account menu"
+          data-testid="account-menu"
+        >
+          <div className="slack-account-card">
+            <UserAvatar avatar={user.avatar} size="md" />
+            <div className="slack-account-copy">
+              <div className="slack-account-name-row">
+                <span className="slack-account-name">{user.displayName}</span>
+                <span className="role-badge">{roleLabel}</span>
+              </div>
+              <span className="slack-account-handle">@{user.handle}</span>
+            </div>
+          </div>
+
+          <div className="slack-account-divider" />
+
+          <div className="slack-account-theme">
+            <span className="slack-account-theme-label">Theme</span>
+            <div className="slack-theme-segmented" role="group" aria-label="Theme preference">
+              {(["system", "light", "dark"] as const).map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  className={`slack-theme-option${theme.preference === option ? " slack-theme-option--active" : ""}`}
+                  aria-pressed={theme.preference === option}
+                  onClick={() => theme.setPreference(option)}
+                >
+                  <ThemeIcon preference={option} size={13} />
+                  <span>{themeLabel(option)}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="slack-account-divider" />
+
+          <button
+            type="button"
+            role="menuitem"
+            className="slack-account-menu-btn"
+            onClick={() => {
+              setAccountMenuOpen(false);
+              setProfileOpen(true);
+            }}
+          >
+            <UserIcon size={15} />
+            <span>Profile &amp; password</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="slack-account-menu-btn slack-account-menu-btn--danger"
+            disabled={signingOut}
+            onClick={() => {
+              void handleSignOut();
+            }}
+          >
+            <LogOutIcon size={15} />
+            <span>{signingOut ? "Signing out…" : "Sign out"}</span>
+          </button>
+        </div>
+      ) : null}
+
+      {quickSwitcherOpen ? (
+        <QuickSwitcher
+          workspaceName={workspace.name}
+          channels={joinedChannels}
+          conversations={conversations ?? []}
+          capabilities={{
+            manageMembers: session.capabilities.manageMembers,
+            manageInvites: session.capabilities.manageInvites,
+            manageWorkspace: session.capabilities.manageWorkspace,
+          }}
+          onSelectPath={navigateAndClose}
+          onClose={() => setQuickSwitcherOpen(false)}
+        />
+      ) : null}
 
       {profileOpen ? (
         <ProfileDialog

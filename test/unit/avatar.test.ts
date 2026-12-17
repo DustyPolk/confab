@@ -2,9 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import {
   AVATAR_COLORS,
+  MAX_AVATAR_BYTES,
+  avatarImagePath,
   deriveAvatar,
   deriveAvatarColor,
   deriveInitials,
+  detectAvatarImageContentType,
+  isAvatar,
+  validateAvatarFileCandidate,
 } from "../../src/shared/avatar";
 
 describe("deriveInitials", () => {
@@ -60,10 +65,76 @@ describe("deriveAvatarColor", () => {
 });
 
 describe("deriveAvatar", () => {
-  it("combines display-name initials with a handle-derived color", () => {
+  it("combines display-name initials with a handle-derived color and null imageUrl by default", () => {
     expect(deriveAvatar("ada", "Ada Lovelace")).toEqual({
       initials: "AL",
       color: deriveAvatarColor("ada"),
+      imageUrl: null,
     });
+  });
+
+  it("sets versioned imageUrl when an avatarId is present", () => {
+    expect(deriveAvatar("ada", "Ada Lovelace", "avt_123")).toEqual({
+      initials: "AL",
+      color: deriveAvatarColor("ada"),
+      imageUrl: avatarImagePath("avt_123"),
+    });
+  });
+});
+
+describe("detectAvatarImageContentType", () => {
+  it("detects PNG, JPEG, and WebP from magic bytes", () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const webp = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+    ]);
+    expect(detectAvatarImageContentType(png)).toBe("image/png");
+    expect(detectAvatarImageContentType(jpeg)).toBe("image/jpeg");
+    expect(detectAvatarImageContentType(webp)).toBe("image/webp");
+  });
+
+  it("rejects SVG, HTML, GIF, truncated headers, and plain text", () => {
+    const encoder = new TextEncoder();
+    expect(detectAvatarImageContentType(encoder.encode("<svg xmlns='http://www.w3.org/2000/svg'/>"))).toBeNull();
+    expect(detectAvatarImageContentType(encoder.encode("<!doctype html><script>alert(1)</script>"))).toBeNull();
+    expect(detectAvatarImageContentType(encoder.encode("GIF89a......"))).toBeNull();
+    expect(detectAvatarImageContentType(new Uint8Array([0x89, 0x50, 0x4e]))).toBeNull();
+    expect(detectAvatarImageContentType(new Uint8Array())).toBeNull();
+  });
+});
+
+describe("validateAvatarFileCandidate", () => {
+  it("accepts PNG, JPEG, and WebP within the 5 MB cap", () => {
+    expect(validateAvatarFileCandidate({ type: "image/png", size: 1024 })).toEqual({ ok: true });
+    expect(validateAvatarFileCandidate({ type: "image/jpeg", size: MAX_AVATAR_BYTES })).toEqual({
+      ok: true,
+    });
+    expect(validateAvatarFileCandidate({ type: "image/webp", size: 512 })).toEqual({ ok: true });
+  });
+
+  it("rejects unsupported MIME types, empty files, and oversized files", () => {
+    expect(validateAvatarFileCandidate({ type: "image/svg+xml", size: 128 }).ok).toBe(false);
+    expect(validateAvatarFileCandidate({ type: "image/gif", size: 128 }).ok).toBe(false);
+    expect(validateAvatarFileCandidate({ type: "image/png", size: 0 }).ok).toBe(false);
+    expect(validateAvatarFileCandidate({ type: "image/png", size: MAX_AVATAR_BYTES + 1 }).ok).toBe(
+      false,
+    );
+  });
+});
+
+describe("isAvatar", () => {
+  it("accepts exact Avatar shapes with null or /api/avatars/ imageUrl and rejects unexpected fields or URLs", () => {
+    expect(isAvatar({ initials: "AL", color: "#4f46e5", imageUrl: null })).toBe(true);
+    expect(isAvatar({ initials: "AL", color: "#4f46e5", imageUrl: "/api/avatars/avt_1" })).toBe(
+      true,
+    );
+    expect(isAvatar({ initials: "AL", color: "#4f46e5" })).toBe(false);
+    expect(isAvatar({ initials: "AL", color: "#4f46e5", imageUrl: "https://evil.example/a.png" })).toBe(
+      false,
+    );
+    expect(isAvatar({ initials: "AL", color: "#4f46e5", imageUrl: null, email: "a@b.c" })).toBe(
+      false,
+    );
   });
 });

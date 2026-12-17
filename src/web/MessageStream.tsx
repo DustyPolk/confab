@@ -41,7 +41,23 @@ import {
   sendMessage,
   sendReply,
 } from "./api";
-import { AttachmentComposer } from "./AttachmentComposer";
+import { AttachmentDraftList, AttachmentPickerButton } from "./AttachmentComposer";
+import {
+  applyMarkdownFormat,
+  insertMentionTrigger,
+  type MarkdownFormatAction,
+} from "./composer-formatting";
+import {
+  AtSignIcon,
+  BoldIcon,
+  CodeBlockIcon,
+  CodeIcon,
+  ItalicIcon,
+  LinkIcon,
+  QuoteIcon,
+  SendIcon,
+  StrikethroughIcon,
+} from "./Icons";
 import { MentionSuggestions, useMentionAutocomplete } from "./MentionAutocomplete";
 import { useRealtime } from "./realtime";
 import {
@@ -124,6 +140,8 @@ export interface MessageStreamComposerController {
   attachmentDrafts: AttachmentDraftController;
   mention: ReturnType<typeof useMentionAutocomplete>;
   submit: () => void;
+  applyFormat: (action: MarkdownFormatAction) => void;
+  insertMention: () => void;
   handleKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
 }
 
@@ -1216,10 +1234,81 @@ export function useMessageStream({
     },
   });
 
+  const applyComposerEdit = useCallback(
+    (edit: { value: string; selectionStart: number; selectionEnd: number }): void => {
+      setDraft(edit.value);
+      if (bodyError !== null) {
+        setBodyError(null);
+      }
+      requestAnimationFrame(() => {
+        const textarea = textareaRef.current;
+        if (textarea === null) {
+          return;
+        }
+        textarea.focus();
+        textarea.setSelectionRange(edit.selectionStart, edit.selectionEnd);
+        mention.syncCaret();
+      });
+    },
+    [bodyError, mention],
+  );
+
+  const applyFormat = useCallback(
+    (action: MarkdownFormatAction): void => {
+      if (composerDisabled) {
+        return;
+      }
+      const textarea = textareaRef.current;
+      const start = textarea?.selectionStart ?? draft.length;
+      const end = textarea?.selectionEnd ?? draft.length;
+      applyComposerEdit(applyMarkdownFormat(draft, start, end, action));
+    },
+    [applyComposerEdit, composerDisabled, draft],
+  );
+
+  const insertMention = useCallback((): void => {
+    if (composerDisabled) {
+      return;
+    }
+    const textarea = textareaRef.current;
+    const start = textarea?.selectionStart ?? draft.length;
+    const end = textarea?.selectionEnd ?? draft.length;
+    applyComposerEdit(insertMentionTrigger(draft, start, end));
+  }, [applyComposerEdit, composerDisabled, draft]);
+
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>): void => {
       if (mention.handleKeyDown(event)) {
         return;
+      }
+      const mod = event.metaKey || event.ctrlKey;
+      if (mod && !event.altKey && !event.nativeEvent.isComposing) {
+        const key = event.key.toLowerCase();
+        if (key === "b" && !event.shiftKey) {
+          event.preventDefault();
+          applyFormat("bold");
+          return;
+        }
+        if (key === "i" && !event.shiftKey) {
+          event.preventDefault();
+          applyFormat("italic");
+          return;
+        }
+        if (key === "x" && event.shiftKey) {
+          event.preventDefault();
+          applyFormat("strike");
+          return;
+        }
+        if (key === "e" && !event.shiftKey) {
+          event.preventDefault();
+          applyFormat("inline-code");
+          return;
+        }
+        if ((key === "9" || key === "(") && event.shiftKey) {
+          event.preventDefault();
+          applyFormat("blockquote");
+          return;
+        }
       }
       if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) {
         return;
@@ -1227,7 +1316,7 @@ export function useMessageStream({
       event.preventDefault();
       void handleSend();
     },
-    [mention, handleSend],
+    [mention, applyFormat, handleSend],
   );
 
   // Read-position advancement scheduling (Conversation or Thread).
@@ -1317,6 +1406,8 @@ export function useMessageStream({
       attachmentDrafts,
       mention,
       submit,
+      applyFormat,
+      insertMention,
       handleKeyDown,
     },
   };
@@ -1376,7 +1467,11 @@ export interface MessageStreamComposerProps {
   submitLabel: string;
 }
 
-/** Shared Message/Reply composer with Attachment drafts, `@handle` autocomplete, and Enter/Shift+Enter handling. */
+/**
+ * Slack-style Message/Reply composer with 1:1 Markdown formatting toolbar,
+ * auto-growing textarea, floating `@handle` popover above the box, Attachment
+ * drafts, and Slack-green Send button.
+ */
 export function MessageStreamComposer({
   controller,
   className = "message-composer",
@@ -1398,70 +1493,197 @@ export function MessageStreamComposer({
     attachmentDrafts,
     mention,
     submit,
+    applyFormat,
+    insertMention,
     handleKeyDown,
   } = controller;
 
+  useEffect(() => {
+    const textarea = textareaRef.current;
+    if (textarea === null) {
+      return;
+    }
+    textarea.style.height = "auto";
+    textarea.style.height = `${Math.min(textarea.scrollHeight, 220)}px`;
+  }, [draft, textareaRef]);
+
   return (
-    <form
-      className={className}
-      noValidate
-      aria-busy={sending || attachmentDrafts.uploading}
-      onSubmit={(event) => {
-        event.preventDefault();
-        submit();
-      }}
-    >
-      {bodyError !== null ? (
-        <p className="field-error" id={errorId} role="alert">
-          {bodyError}
+    <div className="composer-dock">
+      <form
+        className={className}
+        noValidate
+        aria-busy={sending || attachmentDrafts.uploading}
+        onSubmit={(event) => {
+          event.preventDefault();
+          submit();
+        }}
+      >
+        {mention.open ? (
+          <MentionSuggestions
+            listboxId={mention.listboxId}
+            options={mention.options}
+            activeIndex={mention.activeIndex}
+            onActive={mention.setActiveIndex}
+            onChoose={mention.choose}
+          />
+        ) : null}
+
+        {bodyError !== null ? (
+          <p className="field-error" id={errorId} role="alert">
+            {bodyError}
+          </p>
+        ) : null}
+
+        <div className="slack-composer-box">
+          <div className="composer-toolbar" role="toolbar" aria-label="Formatting">
+            <button
+              type="button"
+              className="composer-tool-btn"
+              title="Bold (⌘B)"
+              aria-label="Bold"
+              disabled={composerDisabled}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => applyFormat("bold")}
+            >
+              <BoldIcon size={15} />
+            </button>
+            <button
+              type="button"
+              className="composer-tool-btn"
+              title="Italic (⌘I)"
+              aria-label="Italic"
+              disabled={composerDisabled}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => applyFormat("italic")}
+            >
+              <ItalicIcon size={15} />
+            </button>
+            <button
+              type="button"
+              className="composer-tool-btn"
+              title="Strikethrough (⌘⇧X)"
+              aria-label="Strikethrough"
+              disabled={composerDisabled}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => applyFormat("strike")}
+            >
+              <StrikethroughIcon size={15} />
+            </button>
+            <span className="composer-toolbar-sep" aria-hidden="true" />
+            <button
+              type="button"
+              className="composer-tool-btn"
+              title="Link"
+              aria-label="Link"
+              disabled={composerDisabled}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => applyFormat("link")}
+            >
+              <LinkIcon size={15} />
+            </button>
+            <button
+              type="button"
+              className="composer-tool-btn"
+              title="Blockquote (⌘⇧9)"
+              aria-label="Blockquote"
+              disabled={composerDisabled}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => applyFormat("blockquote")}
+            >
+              <QuoteIcon size={15} />
+            </button>
+            <span className="composer-toolbar-sep" aria-hidden="true" />
+            <button
+              type="button"
+              className="composer-tool-btn"
+              title="Inline code (⌘E)"
+              aria-label="Inline code"
+              disabled={composerDisabled}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => applyFormat("inline-code")}
+            >
+              <CodeIcon size={15} />
+            </button>
+            <button
+              type="button"
+              className="composer-tool-btn"
+              title="Code block"
+              aria-label="Code block"
+              disabled={composerDisabled}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => applyFormat("code-block")}
+            >
+              <CodeBlockIcon size={15} />
+            </button>
+          </div>
+
+          <textarea
+            ref={textareaRef}
+            id={inputId}
+            name="body"
+            className="composer-textarea"
+            aria-label={ariaLabel}
+            placeholder={placeholder}
+            value={draft}
+            rows={1}
+            role="combobox"
+            aria-expanded={mention.open}
+            aria-autocomplete="list"
+            aria-haspopup="listbox"
+            aria-controls={mention.open ? mention.listboxId : undefined}
+            aria-activedescendant={mention.activeOptionId}
+            onChange={mention.handleChange}
+            onKeyDown={handleKeyDown}
+            onBlur={mention.handleBlur}
+            onSelect={mention.syncCaret}
+            onClick={mention.syncCaret}
+            disabled={composerDisabled}
+            aria-invalid={bodyError !== null ? true : undefined}
+            aria-describedby={bodyError !== null ? `${errorId} ${hintId}` : hintId}
+          />
+
+          <AttachmentDraftList controller={attachmentDrafts} disabled={composerDisabled} />
+
+          <div className="composer-footer">
+            <div className="composer-footer-left">
+              <AttachmentPickerButton
+                controller={attachmentDrafts}
+                inputId={attachmentsInputId}
+                disabled={composerDisabled}
+              />
+              <button
+                type="button"
+                className="composer-tool-btn"
+                title="Mention someone (@)"
+                aria-label="Mention someone"
+                disabled={composerDisabled}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={insertMention}
+              >
+                <AtSignIcon size={16} />
+              </button>
+            </div>
+            <button
+              className="composer-send-btn"
+              type="submit"
+              disabled={sendDisabled}
+              aria-label={
+                sending ? "Sending…" : attachmentDrafts.uploading ? "Uploading…" : submitLabel
+              }
+              title={submitLabel}
+            >
+              <SendIcon size={14} />
+              <span>
+                {sending ? "Sending…" : attachmentDrafts.uploading ? "Uploading…" : submitLabel}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <p className="composer-hint-line" id={hintId}>
+          Enter to send · Shift+Enter for new line
         </p>
-      ) : null}
-      <AttachmentComposer
-        controller={attachmentDrafts}
-        inputId={attachmentsInputId}
-        disabled={composerDisabled}
-      />
-      <div className="message-composer-row">
-        <textarea
-          ref={textareaRef}
-          id={inputId}
-          name="body"
-          aria-label={ariaLabel}
-          placeholder={placeholder}
-          value={draft}
-          rows={2}
-          role="combobox"
-          aria-expanded={mention.open}
-          aria-autocomplete="list"
-          aria-haspopup="listbox"
-          aria-controls={mention.open ? mention.listboxId : undefined}
-          aria-activedescendant={mention.activeOptionId}
-          onChange={mention.handleChange}
-          onKeyDown={handleKeyDown}
-          onBlur={mention.handleBlur}
-          onSelect={mention.syncCaret}
-          onClick={mention.syncCaret}
-          disabled={composerDisabled}
-          aria-invalid={bodyError !== null ? true : undefined}
-          aria-describedby={bodyError !== null ? `${errorId} ${hintId}` : hintId}
-        />
-        <button className="button button--primary" type="submit" disabled={sendDisabled}>
-          {sending ? "Sending…" : attachmentDrafts.uploading ? "Uploading…" : submitLabel}
-        </button>
-      </div>
-      {mention.open ? (
-        <MentionSuggestions
-          listboxId={mention.listboxId}
-          options={mention.options}
-          activeIndex={mention.activeIndex}
-          onActive={mention.setActiveIndex}
-          onChoose={mention.choose}
-        />
-      ) : null}
-      <p className="field-hint" id={hintId}>
-        Markdown and @mentions supported. Up to 10,000 characters. Attach up to 10 files (25 MB
-        each). Enter sends; Shift+Enter adds a new line.
-      </p>
-    </form>
+      </form>
+    </div>
   );
 }

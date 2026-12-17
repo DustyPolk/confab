@@ -10,6 +10,7 @@ import {
 } from "react";
 
 import type { AuthSessionResponse, MemberDirectoryEntry } from "../shared/api";
+import { UserAvatar } from "./UserAvatar";
 import {
   applyMentionSelection,
   filterMentionCandidates,
@@ -412,13 +413,7 @@ export function MentionSuggestions({
             onMouseEnter={() => onActive(index)}
             onClick={() => onChoose(member)}
           >
-            <span
-              className="avatar mention-option-avatar"
-              style={{ backgroundColor: member.avatar.color }}
-              aria-hidden="true"
-            >
-              {member.avatar.initials}
-            </span>
+            <UserAvatar avatar={member.avatar} className="mention-option-avatar" />
             <span className="mention-option-copy">
               <span className="mention-option-name">{member.displayName}</span>
               <span className="mention-option-handle">@{member.handle}</span>

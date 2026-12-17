@@ -5,25 +5,29 @@ import type {
   ChannelSummary,
   ConversationReadState,
   ConversationSummary,
+  MemberDirectoryEntry,
 } from "../shared/api";
-import { ApiRequestError, fetchChannels, joinChannel, leaveChannel } from "./api";
+import {
+  ApiRequestError,
+  fetchChannelMembers,
+  fetchChannels,
+  joinChannel,
+  leaveChannel,
+} from "./api";
 import { ChannelMembersPanel } from "./ChannelMembersPanel";
 import { ConversationTimeline } from "./ConversationTimeline";
+import { HashIcon, LockIcon, UsersIcon } from "./Icons";
+import { UserAvatar } from "./UserAvatar";
 import { CHANNEL_DIRECTORY_PATH, handleSpaLinkClick } from "./router";
 
 interface ChannelPageProps {
   session: AuthSessionResponse;
-  /** Immutable Channel slug from the route; `general` for the home route. */
   slug: string;
-  /** Sidebar summaries for the acting Member; null while loading. */
   conversations: ConversationSummary[] | null;
   conversationsError: string | null;
   onRefreshConversations: () => Promise<ConversationSummary[] | null>;
-  /** Reports updated Conversation read state so the sidebar badge clears. */
   onConversationReadState?: (state: ConversationReadState) => void;
-  /** Thread root from a `?thread=` deep link; opens the Thread panel on load. */
   initialThreadRootId?: string | null;
-  /** Mirrors Thread open/close into the `?thread=` route query. */
   onThreadRouteChange?: (rootMessageId: string | null) => void;
   onNavigate: (path: string) => void;
   onSignedOut: () => void;
@@ -34,17 +38,16 @@ function channelSubtitle(channel: ChannelSummary, workspaceName: string): string
     return `The shared Channel for everyone in ${workspaceName}.`;
   }
   if (channel.visibility === "public") {
-    return `Public Channel in ${workspaceName}. Anyone in the Workspace can find and join it.`;
+    return `Public Channel in ${workspaceName}.`;
   }
-  return `Private Channel in ${workspaceName}. Only members can see this Channel and manage its membership.`;
+  return `Private Channel in ${workspaceName}.`;
 }
 
 /**
- * One Channel view. Joined Channels show their name, Message timeline and
- * composer, and manageable Members. Public Channels the Member has not joined
- * show a join affordance instead of contents, and inaccessible or unknown
- * Channels show one generic denied state. Private Channel existence,
- * membership, and contents are never revealed.
+ * Slack-style Channel view: compact 49px header with visibility icon, Members
+ * avatar-stack trigger, and Leave control; independently scrolling timeline +
+ * docked composer; and a mutually exclusive right-hand docked pane for either
+ * the open Thread or Channel Members.
  */
 export function ChannelPage({
   session,
@@ -65,10 +68,9 @@ export function ChannelPage({
   const [joinError, setJoinError] = useState<string | null>(null);
   const [leaving, setLeaving] = useState(false);
   const [leaveError, setLeaveError] = useState<string | null>(null);
+  const [membersOpen, setMembersOpen] = useState(false);
+  const [memberPreview, setMemberPreview] = useState<MemberDirectoryEntry[] | null>(null);
 
-  // The public directory tells a public Channel the Member has not joined
-  // apart from an inaccessible or unknown Channel. Private Channels never
-  // appear in it, so non-members cannot distinguish them from unknown slugs.
   useEffect(() => {
     const controller = new AbortController();
     setDirectory(null);
@@ -108,7 +110,15 @@ export function ChannelPage({
     setLeaveError(null);
     setJoining(false);
     setLeaving(false);
+    setMembersOpen(false);
+    setMemberPreview(null);
   }, [slug]);
+
+  useEffect(() => {
+    if (initialThreadRootId !== null) {
+      setMembersOpen(false);
+    }
+  }, [initialThreadRootId]);
 
   const generalChannel = session.generalChannel;
   const conversationChannel =
@@ -120,6 +130,28 @@ export function ChannelPage({
     (slug === generalChannel.slug && generalChannel.joined ? generalChannel : null);
   const publicChannel = directory?.find((channel) => channel.slug === slug) ?? null;
 
+  const joinedChannelId = joinedChannel?.id ?? null;
+
+  // Lightweight preview load for the Channel header's overlapping avatar stack & count.
+  useEffect(() => {
+    if (joinedChannelId === null) {
+      return;
+    }
+    const controller = new AbortController();
+    void fetchChannelMembers(joinedChannelId, controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          setMemberPreview(result.members);
+        }
+      })
+      .catch(() => {
+        // Silent; opening the Members panel handles and surfaces any errors.
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [joinedChannelId]);
+
   const handleAccessLost = useCallback(async (): Promise<void> => {
     await onRefreshConversations();
   }, [onRefreshConversations]);
@@ -128,6 +160,26 @@ export function ChannelPage({
     await onRefreshConversations();
     onNavigate(CHANNEL_DIRECTORY_PATH);
   }, [onNavigate, onRefreshConversations]);
+
+  const handleThreadRouteChange = useCallback(
+    (rootMessageId: string | null): void => {
+      if (rootMessageId !== null) {
+        setMembersOpen(false);
+      }
+      onThreadRouteChange?.(rootMessageId);
+    },
+    [onThreadRouteChange],
+  );
+
+  const handleToggleMembers = useCallback((): void => {
+    setMembersOpen((open) => {
+      const next = !open;
+      if (next && initialThreadRootId !== null) {
+        onThreadRouteChange?.(null);
+      }
+      return next;
+    });
+  }, [initialThreadRootId, onThreadRouteChange]);
 
   async function handleJoin(): Promise<void> {
     if (joining || publicChannel === null) {
@@ -199,24 +251,67 @@ export function ChannelPage({
   }
 
   if (joinedChannel !== null) {
+    const previewAvatars = (memberPreview ?? []).slice(0, 3);
+    const subtitle = channelSubtitle(joinedChannel, session.workspace.name);
+
     return (
       <div className="channel-view">
         <header className="conversation-header">
-          <div className="channel-title-row">
-            <h2>#{joinedChannel.slug}</h2>
-            {joinedChannel.isGeneral ? (
-              <span className="status-badge status-badge--active">Default Channel</span>
-            ) : (
-              <span className={`visibility-badge visibility-badge--${joinedChannel.visibility}`}>
-                {joinedChannel.visibility === "public" ? "Public" : "Private"}
-              </span>
-            )}
+          <div className="conversation-header-main">
+            <span className="conversation-header-icon" aria-hidden="true">
+              {joinedChannel.visibility === "private" ? (
+                <LockIcon size={17} />
+              ) : (
+                <HashIcon size={18} />
+              )}
+            </span>
+            <div className="conversation-header-copy">
+              <h2 aria-label={`#${joinedChannel.slug}`}>{joinedChannel.slug}</h2>
+              {joinedChannel.isGeneral ? (
+                <span className="status-badge status-badge--active">Default Channel</span>
+              ) : (
+                <span className={`visibility-badge visibility-badge--${joinedChannel.visibility}`}>
+                  {joinedChannel.visibility === "public" ? "Public" : "Private"}
+                </span>
+              )}
+              <p className="conversation-subtitle" title={subtitle}>
+                {subtitle}
+              </p>
+            </div>
           </div>
-          <p className="conversation-subtitle">
-            {channelSubtitle(joinedChannel, session.workspace.name)}
-          </p>
-          {!joinedChannel.isGeneral ? (
-            <div className="channel-actions">
+
+          <div className="conversation-header-actions">
+            <button
+              type="button"
+              className="channel-members-trigger"
+              data-testid="channel-members-toggle"
+              aria-expanded={membersOpen}
+              aria-label={
+                memberPreview !== null
+                  ? `Members (${memberPreview.length})`
+                  : "Members"
+              }
+              title="View Channel Members"
+              onClick={handleToggleMembers}
+            >
+              {previewAvatars.length > 0 ? (
+                <span className="avatar-stack" aria-hidden="true">
+                  {previewAvatars.map((member) => (
+                    <UserAvatar
+                      key={member.id}
+                      avatar={
+                        member.id === session.user.id ? session.user.avatar : member.avatar
+                      }
+                    />
+                  ))}
+                </span>
+              ) : (
+                <UsersIcon size={15} />
+              )}
+              <span>{memberPreview !== null ? memberPreview.length : "Members"}</span>
+            </button>
+
+            {!joinedChannel.isGeneral ? (
               <button
                 className="button button--ghost"
                 type="button"
@@ -227,14 +322,15 @@ export function ChannelPage({
               >
                 {leaving ? "Leaving…" : "Leave Channel"}
               </button>
-            </div>
-          ) : null}
-          {leaveError !== null ? (
-            <div className="alert alert--error" role="alert">
-              {leaveError}
-            </div>
-          ) : null}
+            ) : null}
+          </div>
         </header>
+
+        {leaveError !== null ? (
+          <div className="alert alert--error header-alert" role="alert">
+            {leaveError}
+          </div>
+        ) : null}
 
         <ConversationTimeline
           target={{ kind: "conversation", conversationId: joinedChannel.id }}
@@ -251,15 +347,20 @@ export function ChannelPage({
           mentionScope={{ kind: "channel", channelId: joinedChannel.id }}
           onConversationReadState={onConversationReadState}
           initialThreadRootId={initialThreadRootId}
-          onThreadRouteChange={onThreadRouteChange}
-        />
-
-        <ChannelMembersPanel
-          channel={joinedChannel}
-          session={session}
-          onSignedOut={onSignedOut}
-          onSelfRemoved={handleSelfRemoved}
-          onAccessLost={handleAccessLost}
+          onThreadRouteChange={handleThreadRouteChange}
+          rightPane={
+            membersOpen ? (
+              <ChannelMembersPanel
+                channel={joinedChannel}
+                session={session}
+                onSignedOut={onSignedOut}
+                onSelfRemoved={handleSelfRemoved}
+                onAccessLost={handleAccessLost}
+                onClose={() => setMembersOpen(false)}
+                onMembersChange={setMemberPreview}
+              />
+            ) : null
+          }
         />
       </div>
     );
@@ -279,25 +380,29 @@ export function ChannelPage({
     }
     return (
       <div className="channel-view">
-        <header className="conversation-header">
+        <header className="conversation-header conversation-header--stacked">
           <h2>Could not load this Channel</h2>
           <p className="conversation-subtitle">
             Channels are unavailable right now. Check your connection and try again.
           </p>
         </header>
-        <div className="alert alert--error" role="alert">
-          {conversationsError}
-        </div>
-        <div className="form-actions">
-          <button
-            className="button button--primary"
-            type="button"
-            onClick={() => {
-              void retryLoad();
-            }}
-          >
-            Try again
-          </button>
+        <div className="page-scroll">
+          <div className="page-scroll-inner">
+            <div className="alert alert--error" role="alert">
+              {conversationsError}
+            </div>
+            <div className="form-actions">
+              <button
+                className="button button--primary"
+                type="button"
+                onClick={() => {
+                  void retryLoad();
+                }}
+              >
+                Try again
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -318,25 +423,29 @@ export function ChannelPage({
   if (directoryError !== null) {
     return (
       <div className="channel-view">
-        <header className="conversation-header">
+        <header className="conversation-header conversation-header--stacked">
           <h2>Could not load this Channel</h2>
           <p className="conversation-subtitle">
             Channels are unavailable right now. Check your connection and try again.
           </p>
         </header>
-        <div className="alert alert--error" role="alert">
-          {directoryError}
-        </div>
-        <div className="form-actions">
-          <button
-            className="button button--primary"
-            type="button"
-            onClick={() => {
-              void retryLoad();
-            }}
-          >
-            Try again
-          </button>
+        <div className="page-scroll">
+          <div className="page-scroll-inner">
+            <div className="alert alert--error" role="alert">
+              {directoryError}
+            </div>
+            <div className="form-actions">
+              <button
+                className="button button--primary"
+                type="button"
+                onClick={() => {
+                  void retryLoad();
+                }}
+              >
+                Try again
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -346,13 +455,18 @@ export function ChannelPage({
     return (
       <div className="channel-view">
         <header className="conversation-header">
-          <div className="channel-title-row">
-            <h2>#{publicChannel.slug}</h2>
-            <span className="visibility-badge visibility-badge--public">Public</span>
+          <div className="conversation-header-main">
+            <span className="conversation-header-icon" aria-hidden="true">
+              <HashIcon size={18} />
+            </span>
+            <div className="conversation-header-copy">
+              <h2 aria-label={`#${publicChannel.slug}`}>{publicChannel.slug}</h2>
+              <span className="visibility-badge visibility-badge--public">Public</span>
+              <p className="conversation-subtitle">
+                Public Channel in {session.workspace.name}. Join to see its Members and Messages.
+              </p>
+            </div>
           </div>
-          <p className="conversation-subtitle">
-            Public Channel in {session.workspace.name}. Join to see its Members and Messages.
-          </p>
         </header>
         <section className="channel-join-panel" aria-labelledby="channel-join-heading">
           <h3 id="channel-join-heading">You are not a member of #{publicChannel.slug}</h3>
@@ -383,7 +497,7 @@ export function ChannelPage({
 
   return (
     <div className="channel-view">
-      <header className="conversation-header">
+      <header className="conversation-header conversation-header--stacked">
         <h2>Channel unavailable</h2>
         <p className="conversation-subtitle">
           This Channel does not exist, or you do not have access to it.

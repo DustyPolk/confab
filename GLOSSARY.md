@@ -35,8 +35,8 @@ A non-unique human-readable name shown for a User.
 _Avoid_: Full name, nickname
 
 **Avatar**:
-A generated initials image for a User, colored from their handle.
-_Avoid_: Profile picture, photo
+A User's visual identity across the Workspace: either an uploaded image or a generated initials fallback colored from their Handle.
+_Avoid_: Profile picture, photo, thumbnail
 
 **Invite**:
 A single-use, expiring link bound to an email that lets the invitee create a User and active Membership.
