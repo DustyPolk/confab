@@ -1,0 +1,13 @@
+# 03: Deepen Web Message stream and consolidate SPA route registry
+
+**What to build:** Eliminate ~600+ lines of duplicated timeline, mutation, realtime reconciliation, pagination, and composer logic between the Conversation timeline and Thread panel by introducing one deep Web Message-stream and composer module, delete the single-caller `ChannelTimeline` pass-through, consolidate the 6 scattered SPA route files and 5 copy-pasted modifier-click guards into one shared route registry and SPA link helper, and remove the unused `fetchWorkspace` client export.
+
+**Blocked by:** None (can start immediately)
+
+**Status:** ready-for-agent
+
+- [ ] `ChannelTimeline` is deleted and its 4 Channel-specific props are passed directly from the Channel page.
+- [ ] One deep Web Message-stream controller and shared composer/older-pagination module backs both Conversation timelines (Channels and DMs) and Thread panels, encapsulating optimistic send/retry, edit/delete/Reaction mutations (including `409 message_deleted` refetch), sequence-gap resync, reconnect reload, Read-position advancement scheduling, Attachment drafts, and `@handle` Mention autocomplete.
+- [ ] All SPA route constants, path builders, and a discriminated-union `parseAppRoute(pathname, search)` parser live in one shared SPA routes module (replacing the scattered admin/channel/DM route files), consumed by both the top-level router and navigation shell.
+- [ ] One shared SPA link / modified-click helper replaces all 5 duplicated `isModifiedClick` checks across pages and the shell; unused `fetchWorkspace` is removed from the Web HTTP client.
+- [ ] Pure-function unit tests cover the consolidated SPA route parser/builders, and existing unit, integration, and Playwright browser smoke tests pass cleanly across Channels, DMs, Threads, and SPA navigation.
