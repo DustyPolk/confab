@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type {
   AuthSessionResponse,
@@ -6,7 +6,6 @@ import type {
   ConversationReadState,
   ConversationSummary,
 } from "../shared/api";
-import type { RealtimeEvent } from "../shared/realtime";
 import {
   formatUnreadBadgeCount,
   formatUnreadMentionCount,
@@ -15,16 +14,9 @@ import {
 import { AdminInvitesPage } from "./AdminInvitesPage";
 import { AdminMembersPage } from "./AdminMembersPage";
 import { AdminWorkspacePage } from "./AdminWorkspacePage";
-import { ApiRequestError, fetchConversations, signOut } from "./api";
+import { ApiRequestError, signOut } from "./api";
 import { ChannelDirectoryPage } from "./ChannelDirectoryPage";
 import { ChannelPage } from "./ChannelPage";
-import {
-  applyConversationReadStateToSummaries,
-  applyMessageActivity,
-  applySidebarEvent,
-  replaySidebarEvents,
-  type SidebarRealtimeEvent,
-} from "./conversation-state";
 import { DirectMessagePage } from "./DirectMessagePage";
 import {
   AtSignIcon,
@@ -54,7 +46,8 @@ import { NewDirectMessagePage } from "./NewDirectMessagePage";
 import { ProfileDialog } from "./ProfileDialog";
 import { UserAvatar } from "./UserAvatar";
 import { QuickSwitcher } from "./QuickSwitcher";
-import { useRealtime } from "./realtime";
+import { useRealtime, useWebTransport } from "./realtime";
+import { createSidebarSyncStore } from "./sidebar-sync";
 import { useUserIdentity } from "./user-identity";
 import {
   ADMIN_INVITES_PATH,
@@ -161,6 +154,7 @@ export function AppShell({
   const { resolveUser } = useUserIdentity();
   const user = resolveUser(session.user);
   const realtime = useRealtime();
+  const transport = useWebTransport();
   const theme = useTheme();
   const roleLabel = membership.role === "admin" ? "Admin" : "Member";
   const route = parseAppRoute(pathname, search);
@@ -199,8 +193,6 @@ export function AppShell({
     [onNavigate, pathname],
   );
 
-  const [conversations, setConversations] = useState<ConversationSummary[] | null>(null);
-  const [conversationsError, setConversationsError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -213,179 +205,44 @@ export function AppShell({
 
   const accountButtonRef = useRef<HTMLButtonElement>(null);
   const accountMenuRef = useRef<HTMLDivElement>(null);
-  const conversationRequestSeq = useRef(0);
-  const conversationRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const conversationsRef = useRef<ConversationSummary[] | null>(null);
-  const sidebarEventSeq = useRef(0);
-  const sidebarEvents = useRef<Array<{ seq: number; event: SidebarRealtimeEvent }>>([]);
 
-  const commitConversations = useCallback((next: ConversationSummary[] | null): void => {
-    conversationsRef.current = next;
-    setConversations(next);
-  }, []);
-
-  const recordSidebarEvent = useCallback((event: SidebarRealtimeEvent): void => {
-    sidebarEventSeq.current += 1;
-    sidebarEvents.current.push({ seq: sidebarEventSeq.current, event });
-    if (sidebarEvents.current.length > 500) {
-      sidebarEvents.current.splice(0, sidebarEvents.current.length - 500);
-    }
-  }, []);
-
-  const loadConversations = useCallback(
-    async (signal?: AbortSignal): Promise<ConversationSummary[] | null> => {
-      const requestSeq = ++conversationRequestSeq.current;
-      const eventCursor = sidebarEventSeq.current;
-      try {
-        const result = await fetchConversations(signal);
-        if (signal?.aborted === true) {
-          return null;
-        }
-        if (requestSeq !== conversationRequestSeq.current) {
-          return result.conversations;
-        }
-        const queued = sidebarEvents.current
-          .filter((entry) => entry.seq > eventCursor)
-          .map((entry) => entry.event);
-        commitConversations(replaySidebarEvents(result.conversations, queued));
-        setConversationsError(null);
-        return result.conversations;
-      } catch (error) {
-        if (signal?.aborted === true) {
-          return null;
-        }
-        if (requestSeq !== conversationRequestSeq.current) {
-          return null;
-        }
-        if (error instanceof ApiRequestError) {
-          if (error.status === 401) {
-            onSignedOut();
-            return null;
-          }
-          setConversationsError(error.message);
-          return null;
-        }
-        setConversationsError("Could not load Channels. Please try again.");
-        return null;
-      }
-    },
-    [commitConversations, onSignedOut],
+  const sidebarStore = useMemo(
+    () =>
+      createSidebarSyncStore({
+        transport,
+        deferConnect: true,
+      }),
+    [transport],
   );
 
   useEffect(() => {
-    const controller = new AbortController();
-    void loadConversations(controller.signal);
-    return () => {
-      controller.abort();
-    };
-  }, [loadConversations]);
+    sidebarStore.setOnSignedOut(onSignedOut);
+  }, [sidebarStore, onSignedOut]);
 
-  const refreshConversations = useCallback(
-    (): Promise<ConversationSummary[] | null> => loadConversations(),
-    [loadConversations],
+  useEffect(() => {
+    sidebarStore.connect();
+    return () => {
+      sidebarStore.dispose();
+    };
+  }, [sidebarStore]);
+
+  const { conversations, error: conversationsError } = useSyncExternalStore(
+    sidebarStore.subscribe,
+    sidebarStore.getSnapshot,
+    sidebarStore.getSnapshot,
   );
 
-  const scheduleConversationsRefresh = useCallback((): void => {
-    if (conversationRefreshTimer.current !== null) {
-      return;
-    }
-    conversationRefreshTimer.current = setTimeout(() => {
-      conversationRefreshTimer.current = null;
-      void refreshConversations();
-    }, 20);
-  }, [refreshConversations]);
+  const refreshConversations = useCallback(
+    (): Promise<ConversationSummary[] | null> => sidebarStore.refresh(),
+    [sidebarStore],
+  );
 
   const handleConversationReadState = useCallback(
     (state: ConversationReadState): void => {
-      const current = conversationsRef.current;
-      if (current === null) {
-        scheduleConversationsRefresh();
-        return;
-      }
-      const update = applyConversationReadStateToSummaries(current, state);
-      commitConversations(update.conversations);
-      if (!update.matched) {
-        scheduleConversationsRefresh();
-      }
+      sidebarStore.applyConversationReadState(state);
     },
-    [commitConversations, scheduleConversationsRefresh],
+    [sidebarStore],
   );
-
-  const applyRealtimeEvent = useCallback(
-    (event: RealtimeEvent): void => {
-      if (event.type === "conversation.updated") {
-        const current = conversationsRef.current;
-        if (current === null) {
-          scheduleConversationsRefresh();
-          return;
-        }
-        recordSidebarEvent(event);
-        commitConversations(applySidebarEvent(current, event));
-        setConversationsError(null);
-        return;
-      }
-      if (event.type === "message.created") {
-        if (event.payload.rootMessageId !== null) {
-          return;
-        }
-        const current = conversationsRef.current;
-        if (current === null) {
-          scheduleConversationsRefresh();
-          return;
-        }
-        const update = applyMessageActivity(current, event.payload);
-        if (!update.matched) {
-          scheduleConversationsRefresh();
-          return;
-        }
-        recordSidebarEvent(event);
-        commitConversations(update.conversations);
-        return;
-      }
-      if (event.type === "read-state.updated") {
-        const readState = event.payload.conversationReadState;
-        if (readState === null) {
-          return;
-        }
-        const current = conversationsRef.current;
-        if (current === null) {
-          scheduleConversationsRefresh();
-          return;
-        }
-        recordSidebarEvent(event);
-        const update = applyConversationReadStateToSummaries(current, readState);
-        commitConversations(update.conversations);
-        if (!update.matched) {
-          scheduleConversationsRefresh();
-        }
-        return;
-      }
-    },
-    [commitConversations, recordSidebarEvent, scheduleConversationsRefresh],
-  );
-
-  const { subscribe: subscribeRealtime } = realtime;
-  useEffect(() => {
-    return subscribeRealtime(applyRealtimeEvent);
-  }, [applyRealtimeEvent, subscribeRealtime]);
-
-  useEffect(() => {
-    return () => {
-      if (conversationRefreshTimer.current !== null) {
-        clearTimeout(conversationRefreshTimer.current);
-        conversationRefreshTimer.current = null;
-      }
-    };
-  }, []);
-
-  const lastReconnectCount = useRef(realtime.reconnectCount);
-  useEffect(() => {
-    if (realtime.reconnectCount === lastReconnectCount.current) {
-      return;
-    }
-    lastReconnectCount.current = realtime.reconnectCount;
-    void refreshConversations();
-  }, [realtime.reconnectCount, refreshConversations]);
 
   // Global Cmd/Ctrl+K Quick Switcher and Escape handling for mobile drawer / account menu.
   useEffect(() => {

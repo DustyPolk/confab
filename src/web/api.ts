@@ -52,20 +52,13 @@ import type {
   SignInFormValues,
 } from "../shared/validation";
 
-/** Structured API error with machine-readable code and optional field messages. */
-export class ApiRequestError extends Error {
-  readonly status: number;
-  readonly code: string;
-  readonly fields: Record<string, string> | undefined;
+import {
+  ApiRequestError,
+  type WebRealtimePort,
+  type WebTransportPort,
+} from "./transport";
 
-  constructor(status: number, code: string, message: string, fields?: Record<string, string>) {
-    super(message);
-    this.name = "ApiRequestError";
-    this.status = status;
-    this.code = code;
-    this.fields = fields;
-  }
-}
+export { ApiRequestError };
 
 /** Builds a structured API error from a non-2xx response body. */
 function errorFromResponseText(status: number, text: string): ApiRequestError {
@@ -738,4 +731,23 @@ export function uploadAttachment(options: UploadAttachmentOptions): Promise<Uplo
     signal?.addEventListener("abort", onAbortSignal, { once: true });
     xhr.send(file);
   });
+}
+
+/** Production HTTP+WebSocket adapter satisfying `WebTransportPort`. */
+export function createBrowserWebTransport(realtime: WebRealtimePort): WebTransportPort {
+  return {
+    realtime,
+    fetchConversations,
+    fetchMessages,
+    markConversationRead,
+    sendMessage,
+    sendDirectMessage,
+    fetchThread,
+    markThreadRead,
+    sendReply,
+    editMessage,
+    deleteMessage,
+    addReaction,
+    removeReaction,
+  };
 }
