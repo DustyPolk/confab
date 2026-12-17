@@ -16,6 +16,11 @@
 //   - Caddy JSON access logs with request/response headers stripped
 //   - application JSON logs on workerd stdout, plain-text workerd runtime logs,
 //     and no canary secrets (cookies, Authorization, request bodies) in logs
+//   - cross-feature chat through Caddy: Admin invite + second-Member
+//     acceptance, Markdown + direct @mention source and structured Mentions,
+//     live message.created/reaction.updated/read-state.updated WebSocket
+//     events, Reaction add/remove counts and who-reacted, Conversation and
+//     Thread read/mention clearing, and private-Channel non-member isolation
 //   - Caddy active health checks against /api/health and 503 failover/recovery
 //   - graceful workerd stop, /data volume ownership, and data persistence
 //     across a workerd restart (backups/restores are verified in ticket 18)
@@ -1027,6 +1032,442 @@ async function checkAttachmentsThroughCaddy(ca) {
   return `2 streamed uploads + Attachment Message + inline PNG and attachment HTML downloads through Caddy; bytes round-tripped through local R2; unauthenticated 401 and cross-origin upload 403`;
 }
 
+async function checkCrossFeatureChatThroughCaddy(ca) {
+  assert(
+    typeof smokeSessionCookie === "string" && typeof smokeGeneralChannelId === "string",
+    "Cross-feature chat smoke requires the earlier setup session",
+  );
+  const origin = `https://${LOCAL_HOST}`;
+  const adminCookie = smokeSessionCookie;
+  const jsonHeaders = { "Content-Type": "application/json", Origin: origin };
+  const sessionCookieFrom = (response, label) => {
+    const header = setCookieHeader(response);
+    assert(
+      header !== undefined && header.startsWith("team_chat_session="),
+      `${label} did not set a session cookie`,
+    );
+    return header.split(";")[0];
+  };
+
+  // Admin invites a second Member over Caddy; the raw token travels only in
+  // the returned link fragment and the acceptance POST body.
+  const bobEmail = "smoke-member@example.test";
+  const bobHandle = "smoke-member";
+  const bobDisplayName = "Smoke Member";
+  const bobPassword = "smoke-member-password-123";
+  const inviteResponse = await request({
+    port: 443,
+    path: "/api/admin/invites",
+    method: "POST",
+    ca,
+    headers: { ...jsonHeaders, Cookie: adminCookie },
+    body: JSON.stringify({ email: bobEmail }),
+  });
+  assert(
+    inviteResponse.status === 201,
+    `POST /api/admin/invites through Caddy returned ${inviteResponse.status}: ${inviteResponse.text.slice(0, 300)}`,
+  );
+  const inviteUrl = JSON.parse(inviteResponse.text).inviteUrl;
+  assert(typeof inviteUrl === "string", "invite creation response is missing inviteUrl");
+  const parsedInvite = new URL(inviteUrl);
+  assert(parsedInvite.search === "", `invite link carried a query string: ${inviteUrl}`);
+  const inviteToken = parsedInvite.hash.replace(/^#/, "");
+  assert(inviteToken.startsWith("inv_"), `invite link did not carry a raw token in the fragment: ${inviteUrl}`);
+
+  const acceptResponse = await request({
+    port: 443,
+    path: "/api/invites/accept",
+    method: "POST",
+    ca,
+    headers: jsonHeaders,
+    body: JSON.stringify({
+      token: inviteToken,
+      handle: bobHandle,
+      displayName: bobDisplayName,
+      password: bobPassword,
+    }),
+  });
+  assert(
+    acceptResponse.status === 201,
+    `POST /api/invites/accept through Caddy returned ${acceptResponse.status}: ${acceptResponse.text.slice(0, 300)}`,
+  );
+  const bobCookie = sessionCookieFrom(acceptResponse, "invite acceptance");
+  const bobSession = JSON.parse(acceptResponse.text);
+  const bobUserId = bobSession.user?.id;
+  assert(typeof bobUserId === "string", "invite acceptance response is missing the new Member id");
+
+  const bobRealtime = await openCaddyWebSocket(ca, bobCookie);
+  try {
+    const getConversations = async () => {
+      const response = await request({
+        port: 443,
+        path: "/api/conversations",
+        ca,
+        headers: { Cookie: bobCookie },
+      });
+      assert(response.status === 200, `GET /api/conversations through Caddy returned ${response.status}`);
+      const general = JSON.parse(response.text).conversations?.find(
+        (conversation) => conversation.id === smokeGeneralChannelId,
+      );
+      assert(general !== undefined, "Bob's sidebar is missing #general");
+      return general;
+    };
+    const getMentions = async () => {
+      const response = await request({
+        port: 443,
+        path: "/api/mentions",
+        ca,
+        headers: { Cookie: bobCookie },
+      });
+      assert(response.status === 200, `GET /api/mentions through Caddy returned ${response.status}`);
+      return JSON.parse(response.text).mentions ?? [];
+    };
+
+    // An Admin root Message carries Markdown, raw HTML (source preserved), and
+    // a direct @handle Mention. The Mention resolves only for the active Member.
+    const mentionBody = `Cross-feature **Markdown** check for @${bobHandle} with \`inline code\` and <script>alert(1)</script>`;
+    const sent = await request({
+      port: 443,
+      path: `/api/conversations/${smokeGeneralChannelId}/messages`,
+      method: "POST",
+      ca,
+      headers: { ...jsonHeaders, Cookie: adminCookie },
+      body: JSON.stringify({
+        body: mentionBody,
+        clientMessageId: "smoke-cross-feature-mention-1",
+      }),
+    });
+    assert(
+      sent.status === 201,
+      `mention Message send through Caddy returned ${sent.status}: ${sent.text.slice(0, 300)}`,
+    );
+    const root = JSON.parse(sent.text).message;
+    assert(root.body === mentionBody, "Message source (Markdown/raw HTML/mention) did not round-trip verbatim through Caddy");
+    assert(
+      Array.isArray(root.mentions) &&
+        root.mentions.length === 1 &&
+        root.mentions[0].id === bobUserId &&
+        root.mentions[0].handle === bobHandle,
+      `Message Mention did not resolve to the invited Member: ${JSON.stringify(root.mentions)}`,
+    );
+    assert(!JSON.stringify(root).includes(bobEmail), "Message payload leaked the mentioned Member's email");
+    assert(
+      Array.isArray(root.reactions) && root.reactions.length === 0,
+      "new mention Message unexpectedly carried Reactions",
+    );
+
+    // Bob's authenticated WebSocket receives the Mention Message live.
+    const created = await waitForWebSocketEvent(
+      bobRealtime,
+      (candidate) =>
+        candidate !== null &&
+        candidate.type === "message.created" &&
+        candidate.payload?.message?.id === root.id,
+      "a live message.created event for the mention Message through Caddy",
+    );
+    assert(created.payload.conversationId === smokeGeneralChannelId, "mention message.created conversationId mismatch");
+    assert(
+      created.payload.message.mentions?.[0]?.id === bobUserId,
+      "live mention message.created did not carry the structured Mention",
+    );
+    assert(!JSON.stringify(created).includes(bobEmail), "live message.created leaked the Member email");
+
+    // Bob's sidebar and Mentions view show the unread Message and Mention.
+    let general = await getConversations();
+    assert(
+      general.unreadCount === 1 && general.unreadMentionCount === 1,
+      `Bob's #general unread counts were ${general.unreadCount}/${general.unreadMentionCount}`,
+    );
+    let mentions = await getMentions();
+    let rootMention = mentions.find((item) => item.messageId === root.id);
+    assert(
+      rootMention !== undefined &&
+        rootMention.unread === true &&
+        rootMention.thread === null &&
+        rootMention.conversation.channel?.isGeneral === true,
+      `root Mention was not listed as unread with #general context: ${JSON.stringify(rootMention)}`,
+    );
+
+    // Bob adds and removes a Reaction: viewer-specific counts and who-reacted
+    // are correct for both Members, and Bob's socket receives both updates.
+    const reactionAdd = await request({
+      port: 443,
+      path: `/api/messages/${root.id}/reactions`,
+      method: "POST",
+      ca,
+      headers: { ...jsonHeaders, Cookie: bobCookie },
+      body: JSON.stringify({ emoji: "🚀" }),
+    });
+    assert(
+      reactionAdd.status === 200,
+      `Reaction add through Caddy returned ${reactionAdd.status}: ${reactionAdd.text.slice(0, 300)}`,
+    );
+    const addedReaction = JSON.parse(reactionAdd.text).message?.reactions?.[0];
+    assert(
+      addedReaction?.emoji === "🚀" &&
+        addedReaction.count === 1 &&
+        addedReaction.reactedByMe === true &&
+        addedReaction.reactors?.[0]?.id === bobUserId,
+      `unexpected Reaction add summary: ${JSON.stringify(addedReaction)}`,
+    );
+    const reactionAddedEvent = await waitForWebSocketEvent(
+      bobRealtime,
+      (candidate) =>
+        candidate !== null &&
+        candidate.type === "reaction.updated" &&
+        candidate.payload?.messageId === root.id &&
+        candidate.payload?.message?.reactions?.[0]?.emoji === "🚀",
+      "a live reaction.updated event for Bob's Reaction through Caddy",
+    );
+    assert(
+      reactionAddedEvent.payload.message.reactions[0].count === 1 &&
+        reactionAddedEvent.payload.message.reactions[0].reactedByMe === true,
+      "live reaction.updated was not the viewer-specific Bob summary",
+    );
+    assert(!JSON.stringify(reactionAddedEvent).includes(bobEmail), "live reaction.updated leaked the Member email");
+
+    const adminMessages = await request({
+      port: 443,
+      path: `/api/conversations/${smokeGeneralChannelId}/messages`,
+      ca,
+      headers: { Cookie: adminCookie },
+    });
+    assert(adminMessages.status === 200, `Admin GET messages through Caddy returned ${adminMessages.status}`);
+    const adminRoot = JSON.parse(adminMessages.text).messages?.find((message) => message.id === root.id);
+    const adminReaction = adminRoot?.reactions?.[0];
+    assert(
+      adminReaction?.emoji === "🚀" &&
+        adminReaction.count === 1 &&
+        adminReaction.reactedByMe === false &&
+        adminReaction.reactors?.[0]?.handle === bobHandle,
+      `Admin did not see Bob's Reaction as who-reacted: ${JSON.stringify(adminReaction)}`,
+    );
+
+    const reactionRemove = await request({
+      port: 443,
+      path: `/api/messages/${root.id}/reactions/${encodeURIComponent("🚀")}`,
+      method: "DELETE",
+      ca,
+      headers: { Origin: origin, Cookie: bobCookie },
+    });
+    assert(
+      reactionRemove.status === 200,
+      `Reaction remove through Caddy returned ${reactionRemove.status}: ${reactionRemove.text.slice(0, 300)}`,
+    );
+    assert(
+      JSON.parse(reactionRemove.text).message?.reactions?.length === 0,
+      "Reaction remove did not clear Bob's Reaction",
+    );
+    await waitForWebSocketEvent(
+      bobRealtime,
+      (candidate) =>
+        candidate !== null &&
+        candidate.type === "reaction.updated" &&
+        candidate.payload?.messageId === root.id &&
+        candidate.payload?.message?.reactions?.length === 0,
+      "a live reaction.updated event for Bob's Reaction removal through Caddy",
+    );
+
+    // Bob reads the Conversation: unread and Mention counts clear, the read is
+    // pushed to Bob's socket, and the root Mention turns read.
+    const readResponse = await request({
+      port: 443,
+      path: `/api/conversations/${smokeGeneralChannelId}/read`,
+      method: "POST",
+      ca,
+      headers: { ...jsonHeaders, Cookie: bobCookie },
+      body: JSON.stringify({}),
+    });
+    assert(
+      readResponse.status === 200,
+      `Conversation read through Caddy returned ${readResponse.status}: ${readResponse.text.slice(0, 300)}`,
+    );
+    const readState = JSON.parse(readResponse.text).readState;
+    assert(
+      readState?.unreadCount === 0 && readState?.unreadMentionCount === 0,
+      `unexpected Conversation read state: ${JSON.stringify(readState)}`,
+    );
+    const readEvent = await waitForWebSocketEvent(
+      bobRealtime,
+      (candidate) =>
+        candidate !== null &&
+        candidate.type === "read-state.updated" &&
+        candidate.payload?.conversationId === smokeGeneralChannelId &&
+        candidate.payload?.conversationReadState?.unreadCount === 0 &&
+        candidate.payload?.conversationReadState?.unreadMentionCount === 0,
+      "a live read-state.updated event for the Conversation read through Caddy",
+    );
+    assert(
+      readEvent.payload.threadReadState === null,
+      "Conversation read unexpectedly carried a Thread read state",
+    );
+    mentions = await getMentions();
+    rootMention = mentions.find((item) => item.messageId === root.id);
+    assert(rootMention?.unread === false, "root Mention stayed unread after the Conversation was read");
+
+    // An Admin Thread Reply Mention makes Bob a Thread participant: the Reply
+    // arrives live with root Thread metadata, Bob's root shows an unread Reply,
+    // and reading the Thread clears the Reply Mention and Thread state.
+    const replyResponse = await request({
+      port: 443,
+      path: `/api/conversations/${smokeGeneralChannelId}/threads/${root.id}/replies`,
+      method: "POST",
+      ca,
+      headers: { ...jsonHeaders, Cookie: adminCookie },
+      body: JSON.stringify({
+        body: `Thread reply for @${bobHandle}`,
+        clientMessageId: "smoke-cross-feature-reply-1",
+      }),
+    });
+    assert(
+      replyResponse.status === 201,
+      `Thread Reply through Caddy returned ${replyResponse.status}: ${replyResponse.text.slice(0, 300)}`,
+    );
+    const reply = JSON.parse(replyResponse.text).message;
+    assert(
+      reply.rootMessageId === root.id &&
+        reply.mentions?.[0]?.id === bobUserId &&
+        reply.mentions?.[0]?.handle === bobHandle,
+      "Thread Reply Mention did not resolve to the invited Member",
+    );
+    const replyEvent = await waitForWebSocketEvent(
+      bobRealtime,
+      (candidate) =>
+        candidate !== null &&
+        candidate.type === "message.created" &&
+        candidate.payload?.message?.id === reply.id,
+      "a live message.created event for the Thread Reply through Caddy",
+    );
+    assert(
+      replyEvent.payload.rootMessageId === root.id &&
+        replyEvent.payload.rootThread?.replyCount === 1 &&
+        replyEvent.payload.message.mentions?.[0]?.id === bobUserId,
+      "live Thread Reply event did not carry root Thread metadata and the Mention",
+    );
+
+    general = await getConversations();
+    assert(
+      general.unreadCount === 0 && general.unreadMentionCount === 1,
+      `unexpected #general counts after the Reply Mention: ${general.unreadCount}/${general.unreadMentionCount}`,
+    );
+    const bobMessages = await request({
+      port: 443,
+      path: `/api/conversations/${smokeGeneralChannelId}/messages`,
+      ca,
+      headers: { Cookie: bobCookie },
+    });
+    assert(bobMessages.status === 200, `Bob GET messages through Caddy returned ${bobMessages.status}`);
+    const bobRoot = JSON.parse(bobMessages.text).messages?.find((message) => message.id === root.id);
+    assert(
+      bobRoot?.threadParticipant === true &&
+        bobRoot.unreadReplyCount === 1 &&
+        bobRoot.thread?.replyCount === 1,
+      `Bob's root did not show Thread participation/unread Reply: ${JSON.stringify({
+        threadParticipant: bobRoot?.threadParticipant,
+        unreadReplyCount: bobRoot?.unreadReplyCount,
+        thread: bobRoot?.thread,
+      })}`,
+    );
+    mentions = await getMentions();
+    const replyMention = mentions.find((item) => item.messageId === reply.id);
+    assert(
+      replyMention !== undefined &&
+        replyMention.unread === true &&
+        replyMention.thread?.rootMessageId === root.id &&
+        replyMention.conversation.channel?.isGeneral === true,
+      `Reply Mention was not listed as unread with Thread context: ${JSON.stringify(replyMention)}`,
+    );
+
+    const threadReadResponse = await request({
+      port: 443,
+      path: `/api/conversations/${smokeGeneralChannelId}/threads/${root.id}/read`,
+      method: "POST",
+      ca,
+      headers: { ...jsonHeaders, Cookie: bobCookie },
+      body: JSON.stringify({}),
+    });
+    assert(
+      threadReadResponse.status === 200,
+      `Thread read through Caddy returned ${threadReadResponse.status}: ${threadReadResponse.text.slice(0, 300)}`,
+    );
+    const threadState = JSON.parse(threadReadResponse.text).threadState;
+    assert(
+      threadState?.participant === true &&
+        threadState?.unreadReplyCount === 0 &&
+        threadState?.unreadMentionCount === 0,
+      `unexpected Thread read state: ${JSON.stringify(threadState)}`,
+    );
+    await waitForWebSocketEvent(
+      bobRealtime,
+      (candidate) =>
+        candidate !== null &&
+        candidate.type === "read-state.updated" &&
+        candidate.payload?.threadReadState?.rootMessageId === root.id &&
+        candidate.payload?.threadReadState?.unreadReplyCount === 0 &&
+        candidate.payload?.threadReadState?.unreadMentionCount === 0,
+      "a live read-state.updated event for the Thread read through Caddy",
+    );
+    mentions = await getMentions();
+    assert(
+      mentions.every((item) => item.unread === false),
+      "Mentions remained unread after reading the Conversation and Thread",
+    );
+
+    // Privacy boundary through Caddy: a private Channel is absent from Bob's
+    // directory and its Messages are not readable by the non-member.
+    const privateCreate = await request({
+      port: 443,
+      path: "/api/channels",
+      method: "POST",
+      ca,
+      headers: { ...jsonHeaders, Cookie: adminCookie },
+      body: JSON.stringify({ slug: "smoke-private", visibility: "private" }),
+    });
+    assert(
+      privateCreate.status === 201,
+      `private Channel creation through Caddy returned ${privateCreate.status}: ${privateCreate.text.slice(0, 300)}`,
+    );
+    const privateChannel = JSON.parse(privateCreate.text).channel;
+    const privateMessage = await request({
+      port: 443,
+      path: `/api/conversations/${privateChannel.id}/messages`,
+      method: "POST",
+      ca,
+      headers: { ...jsonHeaders, Cookie: adminCookie },
+      body: JSON.stringify({
+        body: "Private smoke canary for non-members",
+        clientMessageId: "smoke-private-message-1",
+      }),
+    });
+    assert(
+      privateMessage.status === 201,
+      `private Channel Message send through Caddy returned ${privateMessage.status}`,
+    );
+    const bobDirectory = await request({
+      port: 443,
+      path: "/api/channels",
+      ca,
+      headers: { Cookie: bobCookie },
+    });
+    assert(bobDirectory.status === 200, `Bob GET /api/channels through Caddy returned ${bobDirectory.status}`);
+    assert(!bobDirectory.text.includes("smoke-private"), "private Channel leaked into Bob's directory");
+    const bobPrivateRead = await request({
+      port: 443,
+      path: `/api/conversations/${privateChannel.id}/messages`,
+      ca,
+      headers: { Cookie: bobCookie },
+    });
+    assert(
+      bobPrivateRead.status === 404 && !bobPrivateRead.text.includes("Private smoke canary"),
+      `private Channel Messages leaked to a non-member through Caddy: ${bobPrivateRead.status} ${bobPrivateRead.text.slice(0, 200)}`,
+    );
+  } finally {
+    await closeWebSocket(bobRealtime.socket);
+  }
+
+  return `invite + second-Member acceptance, Markdown/mention source + structured Mention, live message.created/reaction.updated/read-state.updated (Conversation + Thread), Reaction add/remove counts/who-reacted, Mention unread/read clearing, and private-Channel non-member isolation through Caddy`;
+}
+
 async function checkCaddyAccessLogs() {
   const streams = await poll(
     async () => {
@@ -1429,6 +1870,7 @@ async function main() {
     checks.push(["TLS and ingress", () => checkTlsAndIngress(ca)]);
     checks.push(["authenticated realtime through Caddy", () => checkRealtimeThroughCaddy(ca)]);
     checks.push(["Attachment upload/download through Caddy", () => checkAttachmentsThroughCaddy(ca)]);
+    checks.push(["cross-feature chat through Caddy", () => checkCrossFeatureChatThroughCaddy(ca)]);
     checks.push(["Caddy JSON access logs", () => checkCaddyAccessLogs()]);
     checks.push(["application logs and active health checks", () => checkAppLogsAndActiveHealthChecks()]);
     checks.push(["health failover, recovery, data persistence", () => checkHealthFailoverAndDataPersistence()]);

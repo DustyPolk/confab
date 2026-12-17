@@ -17,6 +17,8 @@ interface ChannelTimelineProps {
   onConversationReadState?: (state: ConversationReadState) => void;
   /** Thread root from a `?thread=` deep link; opens the Thread panel on load. */
   initialThreadRootId?: string | null;
+  /** Mirrors Thread open/close into the `?thread=` route query. */
+  onThreadRouteChange?: (rootMessageId: string | null) => void;
 }
 
 /**
@@ -34,6 +36,7 @@ export function ChannelTimeline({
   onAccessLost,
   onConversationReadState,
   initialThreadRootId = null,
+  onThreadRouteChange,
 }: ChannelTimelineProps): React.JSX.Element {
   // Admins may delete any Message in a public Channel (public-Channel
   // moderation); private Channels and DMs are author-only.
@@ -53,6 +56,7 @@ export function ChannelTimeline({
       mentionScope={{ kind: "channel", channelId: channel.id }}
       onConversationReadState={onConversationReadState}
       initialThreadRootId={initialThreadRootId}
+      onThreadRouteChange={onThreadRouteChange}
     />
   );
 }

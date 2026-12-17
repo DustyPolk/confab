@@ -112,6 +112,11 @@ export interface ConversationTimelineProps {
    */
   initialThreadRootId?: string | null;
   /**
+   * Reports Thread open/close so the parent route can mirror the `?thread=`
+   * deep-link query (`rootMessageId` when open, `null` when closed).
+   */
+  onThreadRouteChange?: (rootMessageId: string | null) => void;
+  /**
    * Called after a new-DM first Message created or resolved its Conversation,
    * once the sidebar refresh has run. The parent navigates to the DM view.
    */
@@ -195,6 +200,7 @@ export function ConversationTimeline({
   onAccessLost,
   onConversationReadState,
   initialThreadRootId = null,
+  onThreadRouteChange,
   onDirectMessageSent,
   mentionScope,
 }: ConversationTimelineProps): React.JSX.Element {
@@ -341,11 +347,13 @@ export function ConversationTimeline({
 
   const handleOpenThread = useCallback((rootMessageId: string): void => {
     setSelectedRootId(rootMessageId);
-  }, []);
+    onThreadRouteChange?.(rootMessageId);
+  }, [onThreadRouteChange]);
 
   const handleCloseThread = useCallback((): void => {
     setSelectedRootId(null);
-  }, []);
+    onThreadRouteChange?.(null);
+  }, [onThreadRouteChange]);
 
   const recordRootThread = useCallback((rootMessageId: string, summary: ThreadSummary): void => {
     const existing = pendingRootThreadsRef.current.get(rootMessageId) ?? null;

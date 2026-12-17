@@ -5,8 +5,12 @@
 // on loopback (Caddy on plain HTTP at http://127.0.0.1):
 //   1. Builds the pinned production image and starts compose.yaml on loopback
 //      with Caddy in front of workerd (same image, stack, and boundary).
-//   2. Completes first-run setup, sends root Messages, a Thread Reply, and an
-//      Attachment through the public HTTP API.
+//   2. Completes first-run setup, invites and accepts a second Member, sends
+//      root Messages, a Thread Reply, and an Attachment in #general, plus two
+//      roots, a partial read position, a Reaction, and a Reply Mention in a
+//      second Channel through the public HTTP API. The second-Channel state
+//      proves migrations 9–12 data (Reactions, read positions, Mentions, and
+//      mention-created Thread participation) restores with the rest of /data.
 //   3. Runs the real backup script for 11 injected backup dates (5 Sundays and
 //      6 other days), verifying 7 nightly + 4 weekly retention, weekly
 //      promotion independence, and integrity of every retained snapshot. It
@@ -16,8 +20,9 @@
 //   4. Drifts the env file, wipes the live containers/volume (`compose down -v`),
 //      and runs the real restore script from the latest nightly snapshot. It
 //      verifies restored configuration, 65532:65532 /data ownership, the same
-//      pinned image ID, and health, sign-in, Message history, Thread Reply, and
-//      Attachment bytes through the public boundary.
+//      pinned image ID, and health, sign-in, Message history, Thread Reply,
+//      Attachment bytes, read state, Reactions, and Mentions through the
+//      public boundary.
 //   5. Sends a post-restore live Message, drifts the env file, and runs a
 //      deliberately failing restore (unreachable health URL) to verify rollback
 //      restores the pre-restore data, configuration, and stack; the live Message
@@ -480,6 +485,14 @@ async function seedState() {
     attachmentBytes: null,
     attachmentFilename: `restore-canary-${suffix}.bin`,
     attachmentContentType: "application/octet-stream",
+    bob: null,
+    room: null,
+    roomRoot1: null,
+    roomRoot2: null,
+    roomReply: null,
+    roomRoot1Text: `Room root one before backup ${suffix}`,
+    roomRoot2Text: `Room root two before backup ${suffix}`,
+    roomReactionEmoji: "🚀",
   };
   state.message1Text = `Pre-backup history canary one ${suffix}`;
   state.message2Text = `Pre-backup attachment canary two ${suffix}`;
@@ -509,6 +522,43 @@ async function seedState() {
   assert(me.workspace?.name === state.workspaceName, `unexpected Workspace name after setup: ${JSON.stringify(me.workspace)}`);
   assert(me.user?.email === state.email, `unexpected setup user: ${JSON.stringify(me.user)}`);
   note(`setup complete for ${state.email} in Workspace "${state.workspaceName}"`);
+
+  // Second Member through the real invite flow. Bob auto-joins #general and
+  // later joins a second Channel that carries the read-state, Reaction, and
+  // Mention evidence (migrations 9–12), isolated from #general rollback markers.
+  state.bob = {
+    email: `bob-${suffix}@example.test`,
+    handle: `bob-${suffix}`,
+    displayName: "Backup Restore Bob",
+    password: `bob-backup-restore-${suffix}-password`,
+  };
+  state.roomReplyText = `Room reply mention for @${state.bob.handle} ${suffix}`;
+  const inviteResponse = assertStatus(
+    await client.post("/api/admin/invites", { json: { email: state.bob.email } }),
+    201,
+    "Admin invite for second Member",
+  );
+  const inviteUrl = inviteResponse.json().inviteUrl;
+  assert(typeof inviteUrl === "string", `invite response is missing inviteUrl: ${inviteResponse.text}`);
+  const parsedInvite = new URL(inviteUrl);
+  assert(parsedInvite.search === "", `invite link carried a query string: ${inviteUrl}`);
+  const inviteToken = parsedInvite.hash.replace(/^#/, "");
+  assert(inviteToken.startsWith("inv_"), `invite link did not carry a raw token in the fragment: ${inviteUrl}`);
+  const bobClient = new TestClient();
+  assertStatus(
+    await bobClient.post("/api/invites/accept", {
+      json: {
+        token: inviteToken,
+        handle: state.bob.handle,
+        displayName: state.bob.displayName,
+        password: state.bob.password,
+      },
+    }),
+    201,
+    "second Member invite acceptance",
+  );
+  assert(bobClient.cookies.has("team_chat_session"), "invite acceptance did not issue a session cookie");
+  note(`second Member ${state.bob.email} (@${state.bob.handle}) accepted an invite`);
 
   const channelsResponse = assertStatus(await client.get("/api/channels"), 200, "GET /api/channels");
   const general = channelsResponse.json().channels?.find((channel) => channel.isGeneral === true);
@@ -581,6 +631,98 @@ async function seedState() {
   state.reply = replyResponse.json().message;
   assert(state.reply?.id && state.reply.rootMessageId === state.messages.message1.id, `unexpected Reply response: ${replyResponse.text}`);
 
+  // Second Channel: two roots, a Reaction, a partial read position (root 1 read,
+  // root 2 unread), and a Reply Mention on root 1 that also creates mention-based
+  // Thread participation for Bob with one unread Reply.
+  const roomResponse = assertStatus(
+    await client.post("/api/channels", {
+      json: { slug: `backup-room-${suffix}`, visibility: "public" },
+    }),
+    201,
+    "create Room for read-state/Mention evidence",
+  );
+  state.room = roomResponse.json().channel;
+  assert(state.room?.id && state.room.slug, `unexpected Room creation response: ${roomResponse.text}`);
+  assertStatus(
+    await bobClient.post(`/api/channels/${state.room.id}/join`),
+    200,
+    "second Member joins the public Room",
+  );
+  state.roomRoot1 = assertStatus(
+    await client.post(`/api/conversations/${state.room.id}/messages`, {
+      json: { body: state.roomRoot1Text, clientMessageId: crypto.randomUUID() },
+    }),
+    201,
+    "send Room root 1",
+  ).json().message;
+  state.roomRoot2 = assertStatus(
+    await client.post(`/api/conversations/${state.room.id}/messages`, {
+      json: { body: state.roomRoot2Text, clientMessageId: crypto.randomUUID() },
+    }),
+    201,
+    "send Room root 2",
+  ).json().message;
+  assert(state.roomRoot1?.id && state.roomRoot2?.id, "Room root responses are missing Message ids");
+  assert(state.roomRoot1.sequence < state.roomRoot2.sequence, "Room root ordering is unexpected");
+  const reactionResponse = assertStatus(
+    await client.post(`/api/messages/${state.roomRoot1.id}/reactions`, {
+      json: { emoji: state.roomReactionEmoji },
+    }),
+    200,
+    "react to Room root 1",
+  );
+  assert(
+    reactionResponse.json().message?.reactions?.some(
+      (reaction) => reaction.emoji === state.roomReactionEmoji && reaction.count === 1,
+    ),
+    `unexpected Reaction response: ${reactionResponse.text}`,
+  );
+  const partialRead = assertStatus(
+    await bobClient.post(`/api/conversations/${state.room.id}/read`, {
+      json: { sequence: state.roomRoot1.sequence },
+    }),
+    200,
+    "second Member partially reads the Room",
+  );
+  assert(
+    partialRead.json().readState?.unreadCount === 1,
+    `unexpected partial read state: ${partialRead.text}`,
+  );
+  state.roomReply = assertStatus(
+    await client.post(
+      `/api/conversations/${state.room.id}/threads/${state.roomRoot1.id}/replies`,
+      { json: { body: state.roomReplyText, clientMessageId: crypto.randomUUID() } },
+    ),
+    201,
+    "send Room Thread Reply mention",
+  ).json().message;
+  assert(
+    state.roomReply?.id && state.roomReply.rootMessageId === state.roomRoot1.id,
+    `unexpected Room Reply response: ${JSON.stringify(state.roomReply)}`,
+  );
+  assert(
+    state.roomReply.mentions?.some((mention) => mention.handle === state.bob.handle),
+    `Room Reply Mention did not resolve to Bob: ${JSON.stringify(state.roomReply.mentions)}`,
+  );
+  const seedConversations = assertStatus(
+    await bobClient.get("/api/conversations"),
+    200,
+    "Bob GET /api/conversations after seeding",
+  ).json();
+  const seedRoom = seedConversations.conversations?.find((conversation) => conversation.id === state.room.id);
+  assert(seedRoom?.unreadCount === 1, `seeded Room unreadCount was ${seedRoom?.unreadCount}`);
+  assert(seedRoom?.unreadMentionCount === 1, `seeded Room unreadMentionCount was ${seedRoom?.unreadMentionCount}`);
+  const seedMentions = assertStatus(await bobClient.get("/api/mentions"), 200, "Bob GET /api/mentions after seeding").json();
+  assert(
+    seedMentions.mentions?.length === 1 &&
+      seedMentions.mentions[0].messageId === state.roomReply.id &&
+      seedMentions.mentions[0].unread === true &&
+      seedMentions.mentions[0].thread?.rootMessageId === state.roomRoot1.id,
+    `unexpected seeded Mentions: ${JSON.stringify(seedMentions.mentions)}`,
+  );
+  note(
+    `seeded second-Channel read state (partial read), Reaction, Reply Mention, and mention-based Thread participation for @${state.bob.handle}`,
+  );
   note(
     `seeded Messages: root1 seq ${state.messages.message1.sequence}, root2 seq ${state.messages.message2.sequence}, reply seq ${state.reply.sequence}`,
   );
@@ -589,8 +731,10 @@ async function seedState() {
 
 /**
  * Verifies seeded Workspace state through the public boundary: health, fresh
- * sign-in, Workspace identity, #general history, Thread Reply, and Attachment
- * bytes. Optionally requires extra live Message bodies (e.g. rollback canary).
+ * sign-in, Workspace identity, #general history, Thread Reply, Attachment
+ * bytes, and (as a second Member) restored read state, Reaction summaries,
+ * Mentions, and mention-created Thread participation. Optionally requires extra
+ * live Message bodies (e.g. rollback canary).
  */
 async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodies = [] } = {}) {
   const health = await waitForPublicHealth(30_000);
@@ -694,10 +838,113 @@ async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodie
     `${label}: restored Attachment is missing nosniff`,
   );
 
-  note(
-    `${label}: health 200, sign-in ok, history (2 roots + 1 Reply) ok, Attachment ${seeded.attachmentBytes.length} bytes round-tripped`,
+  // Second Member: a persisted partial read position (migration 10), a Reaction
+  // (migration 9), a Reply Mention (migration 11), and mention-created Thread
+  // participation (migration 12) must all survive backup/restore with the same
+  // viewer-specific derived state.
+  const bobClient = new TestClient();
+  assertStatus(
+    await bobClient.post("/api/auth/login", {
+      json: { email: seeded.bob.email, password: seeded.bob.password },
+    }),
+    200,
+    `${label}: Bob sign-in with restored credentials`,
   );
-  return { client, timeline, thread, downloadResponse };
+  assert(bobClient.cookies.has("team_chat_session"), `${label}: Bob sign-in did not set a session cookie`);
+  const bobConversations = assertStatus(
+    await bobClient.get("/api/conversations"),
+    200,
+    `${label}: Bob GET /api/conversations`,
+  ).json();
+  const bobRoom = bobConversations.conversations?.find((conversation) => conversation.id === seeded.room.id);
+  assert(bobRoom !== undefined, `${label}: Bob's Room is missing from the restored sidebar`);
+  assert(
+    bobRoom.unreadCount === 1,
+    `${label}: Bob's restored Room unreadCount was ${bobRoom.unreadCount} (expected 1 from the partial read)`,
+  );
+  assert(
+    bobRoom.unreadMentionCount === 1,
+    `${label}: Bob's restored Room unreadMentionCount was ${bobRoom.unreadMentionCount}`,
+  );
+  const bobMessagesResponse = assertStatus(
+    await bobClient.get(`/api/conversations/${seeded.room.id}/messages?limit=50`),
+    200,
+    `${label}: Bob GET Room messages`,
+  );
+  const bobTimeline = bobMessagesResponse.json();
+  const roomRoot1 = bobTimeline.messages?.find((message) => message.id === seeded.roomRoot1.id);
+  const roomRoot2 = bobTimeline.messages?.find((message) => message.id === seeded.roomRoot2.id);
+  assert(
+    roomRoot1 !== undefined && roomRoot2 !== undefined,
+    `${label}: restored Room history is missing a seeded root Message`,
+  );
+  assert(
+    roomRoot1.body === seeded.roomRoot1Text && roomRoot2.body === seeded.roomRoot2Text,
+    `${label}: restored Room Message body changed`,
+  );
+  assert(roomRoot1.sequence < roomRoot2.sequence, `${label}: restored Room ordering is wrong`);
+  const roomReaction = roomRoot1.reactions?.find(
+    (reaction) => reaction.emoji === seeded.roomReactionEmoji,
+  );
+  assert(
+    roomReaction !== undefined &&
+      roomReaction.count === 1 &&
+      roomReaction.reactedByMe === false &&
+      roomReaction.reactors?.[0]?.handle === seeded.handle,
+    `${label}: restored Reaction summary changed: ${JSON.stringify(roomReaction)}`,
+  );
+  assert(
+    roomRoot1.thread?.replyCount === 1,
+    `${label}: restored Room root replyCount was ${String(roomRoot1.thread?.replyCount)}`,
+  );
+  assert(
+    roomRoot1.threadParticipant === true && roomRoot1.unreadReplyCount === 1,
+    `${label}: restored mention-based Thread participation was lost (participant=${String(roomRoot1.threadParticipant)}, unreadReplies=${String(roomRoot1.unreadReplyCount)})`,
+  );
+  const bobThread = assertStatus(
+    await bobClient.get(`/api/conversations/${seeded.room.id}/threads/${seeded.roomRoot1.id}`),
+    200,
+    `${label}: Bob GET Room Thread`,
+  ).json();
+  const roomReply = bobThread.replies?.find((reply) => reply.id === seeded.roomReply.id);
+  assert(
+    roomReply !== undefined && roomReply.body === seeded.roomReplyText,
+    `${label}: restored Room Reply missing or body changed`,
+  );
+  assert(
+    roomReply.mentions?.some((mention) => mention.handle === seeded.bob.handle),
+    `${label}: restored Room Reply lost its structured Mention`,
+  );
+  assert(
+    bobThread.threadState?.participant === true &&
+      bobThread.threadState?.unreadReplyCount === 1 &&
+      bobThread.threadState?.unreadMentionCount === 1,
+    `${label}: restored Thread state was unexpected: ${JSON.stringify(bobThread.threadState)}`,
+  );
+  const bobMentionsResponse = assertStatus(
+    await bobClient.get("/api/mentions"),
+    200,
+    `${label}: Bob GET /api/mentions`,
+  );
+  const bobMentions = bobMentionsResponse.json();
+  assert(
+    Array.isArray(bobMentions.mentions) &&
+      bobMentions.mentions.length === 1 &&
+      bobMentions.mentions[0].messageId === seeded.roomReply.id &&
+      bobMentions.mentions[0].unread === true &&
+      bobMentions.mentions[0].thread?.rootMessageId === seeded.roomRoot1.id &&
+      bobMentions.mentions[0].conversation.id === seeded.room.id,
+    `${label}: restored Mentions view mismatch: ${JSON.stringify(bobMentions.mentions)}`,
+  );
+  assert(
+    !bobMentionsResponse.text.includes(seeded.bob.email),
+    `${label}: restored Mentions response leaked Bob's email`,
+  );
+
+  note(
+    `${label}: health 200, sign-in ok, history (2 roots + 1 Reply) ok, Attachment ${seeded.attachmentBytes.length} bytes round-tripped, second-Member partial read/Reaction/Mention/Thread participation ok`,
+  );
+  return { client, timeline, thread, downloadResponse, bobClient, bobRoom, bobMentions };
 }
 
 async function verifyRestoredDataVolume(label, expectedImageId) {
@@ -1034,7 +1281,7 @@ async function runRestoreSuccessPhase() {
   const ownership = await verifyRestoredDataVolume("post-restore", manifest.image.app.id);
   const boundary = await verifySeededStateThroughPublicBoundary("post-restore");
   checkSummaries.push(
-    `restore after wiping live data: config restored, /data ${ownership.checked} entries owned 65532:65532, pinned image ${manifest.image.app.id}, health/sign-in/history/Reply/Attachment verified`,
+    `restore after wiping live data: config restored, /data ${ownership.checked} entries owned 65532:65532, pinned image ${manifest.image.app.id}, health/sign-in/history/Reply/Attachment plus migrations 9–12 read-state/Reaction/Mention/Thread-participation data verified`,
   );
   return { boundary, manifest, ownership };
 }
@@ -1092,7 +1339,7 @@ async function runRollbackFailurePhase(restored) {
     `failed restore exited ${failure.status}; rolled back data, configuration, and stack; health 200, pre-restore live Message ${marker.id} and Attachment still intact`,
   );
   checkSummaries.push(
-    "failed restore rollback: non-zero exit, pre-restore data (live marker Message + Attachment), env configuration, and prior stack restored",
+    "failed restore rollback: non-zero exit, pre-restore data (live marker Message + Attachment + read-state/Mention state), env configuration, and prior stack restored",
   );
 }
 
@@ -1137,7 +1384,7 @@ async function runCorruptSnapshotPreflightPhase(restored) {
     await verifySeededStateThroughPublicBoundary("post-corrupt-rejection");
     await verifyRestoredDataVolume("post-corrupt-rejection", restored.manifest.image.app.id);
     note(`corrupt snapshot ${CORRUPT_SNAPSHOT_ID} rejected before touching live state; prior live state and health intact`);
-    checkSummaries.push("corrupt snapshot preflight: rejected on checksum mismatch with no live-state changes");
+    checkSummaries.push("corrupt snapshot preflight: rejected on checksum mismatch with no live-state changes (including read-state/Mention state)");
   } finally {
     fs.rmSync(target, { recursive: true, force: true });
   }
@@ -1183,7 +1430,7 @@ async function runImageMismatchPreflightPhase(restored) {
     note(
       `snapshot ${IMAGE_MISMATCH_SNAPSHOT_ID} with a different recorded pinned image ID rejected before touching live state`,
     );
-    checkSummaries.push("pinned image mismatch preflight: rejected before stopping workerd; live state unchanged");
+    checkSummaries.push("pinned image mismatch preflight: rejected before stopping workerd; live state unchanged (including read-state/Mention state)");
   } finally {
     fs.rmSync(target, { recursive: true, force: true });
   }
@@ -1332,7 +1579,7 @@ async function run() {
   assert(initialContainer.state.imageId === image.id, "running workerd container does not use the built image");
   note(`production stack healthy through Caddy at http://${LOCAL_HOST}/api/health`);
 
-  step("Seeding Workspace, Messages, Thread Reply, and Attachment through the public boundary");
+  step("Seeding Workspace, second Member, Messages, Thread Reply, Attachment, read state, Reaction, and Mention through the public boundary");
   seeded = await seedState();
 
   step("Running injected-date backups: 7 nightly / 4 weekly retention + copy-failure injection");

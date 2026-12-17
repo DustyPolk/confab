@@ -1,0 +1,365 @@
+# Team Chat V1 release notes
+
+**Release:** Team Chat V1 (tickets 01–19)
+**Release date:** 2026-12-16
+**Branch:** `ticket/19-cross-feature-release` (based on final `integration/team-chat-v1` tip
+`4effd253bbf4b5806017113b013191f810726d85`)
+**Release tree:** `c32e5f5` (final integration merge plus ticket 19 implementation); the only
+change after the release pass is documentation (this file and the README test-inventory note).
+
+Team Chat V1 is the first complete release of the self-hosted, single-Workspace, Slack-style team
+chat. It runs as one pinned `workerd` process serving the React/Vite SPA, the HTTP API, and the
+WebSocket event stream, with one SQLite-backed Workspace Durable Object for all Workspace state and
+workerd's local R2 binding for Attachment bytes, fronted by Caddy for TLS, compression, JSON access
+logs, and active health checks.
+
+## What is in V1
+
+- **Runtime and deployment:** multi-stage production image on `cloudflare/workerd:1.20261214.1`
+  (non-root 65532, read-only root filesystem, dropped capabilities, 30-second stop grace, named
+  `/data` volume, read-only env file), Caddy `2.11.9` TLS ingress on loopback/internal networks,
+  `GET /api/health`, JSON application logs, JSON Caddy access logs, and a fully containerized
+  development stack (workerd watch + Vite HMR).
+- **Setup, identity, and roles:** one-time setup token from startup logs, restart rotation while
+  unconfigured, setup closure after first use, invite-only accounts with email-bound single-use
+  7-day invites, Admin-issued 7-day password-reset links, salted PBKDF2-HMAC-SHA-256 password hashes (600,000 iterations),
+  server-side sessions in `HttpOnly; SameSite=Lax` (Secure in production) cookies with 30-day
+  rolling expiry and immediate revocation, Admin/Member roles, deactivation/reactivation,
+  last-active-Admin protection, email privacy, and email-free member pickers.
+- **Channels and DMs:** fixed `#general` (auto-join, cannot be left/changed), public and private
+  Channels with immutable unique slugs, self-service public join/leave, member add/remove by
+  Channel members, private Channel hiding, fixed two-participant 1:1 DMs created atomically with
+  the first Message, and participant-only access (outside Admin reach).
+- **Messages, Threads, edits, and deletes:** per-Conversation sequences, client idempotency keys
+  and duplicate-free retries, 10,000-code-point bodies, single-level Threads with Replies and root
+  reply/last-reply metadata, author-only edits with edited markers, content-free inert Tombstones,
+  public-Channel Admin moderation with no private-Channel/DM override, and cursor pagination.
+- **Formatting, Mentions, and Reactions:** safe Markdown subset (bold, italic, strikethrough,
+  inline code, fenced code, blockquotes, safe `http:`/`https:`/`mailto:` links) with raw HTML and
+  embeds never rendered; structured direct `@handle` Mentions resolved only for active Members with
+  Conversation access, rendered as chips, with composer autocomplete; Unicode emoji Reactions
+  (multiple distinct emoji, own-only toggle, counts and who-reacted, cleared on deletion).
+- **Read state, unread, and Mentions view:** server-side per-Conversation and per-Thread read
+  positions, derived unread counts excluding own Messages and Tombstones, sidebar unread and Mention
+  badges, participant-only Thread-root unread Reply indicators, mention-based Thread participation,
+  and the `/mentions` view (newest-first, cursor-paged, Conversation/Thread context, read/unread
+  state, Conversation links, and `?thread=<rootMessageId>` deep links).
+- **Attachments:** up to 10 files per Message, 25 MB each, streamed uploads/downloads through the
+  app and local R2, pending ownership and 24-hour expiry with DO-alarm cleanup, atomic claims,
+  inline previews for safe raster images, download cards for all other types, access checks by
+  Conversation membership, and removal with deleted Messages.
+- **Realtime:** one authenticated, same-origin `/ws` WebSocket per tab with access-checked fanout
+  (`message.created`, `message.updated`, `message.deleted`, `reaction.updated`,
+  `conversation.updated`, targeted `read-state.updated`, additive `session.revoked`), bounded
+  backoff reconnect with full state re-fetch, multi-tab consistency, and immediate socket closure on
+  revocation/deactivation.
+- **Operations:** host-side quiesced nightly backup script + systemd timer/cron (graceful stop,
+  whole `/data` copy including SQLite and local R2, deployment config and pinned image capture,
+  restart, SHA-256 manifests, 7 nightly + 4 weekly retention, weekly promotion), restore with
+  preflight verification and rollback, pre-upgrade checklist, and documented upgrade/rollback.
+- **Quality:** Vitest pure-function unit tests, running-app black-box integration tests against the
+  built app under pinned workerd, Chromium Playwright tests against the built SPA, a ten-check
+  production-stack smoke through Caddy, and an operational backup/restore/retention/failure drill.
+
+## Pinned versions and host requirements
+
+| Component | Pinned value | Notes |
+| --- | --- | --- |
+| workerd runtime | `1.20261214.1` | npm binary for tests/harness; `cloudflare/workerd:1.20261214.1` production image; image label `org.team-chat.workerd-version=1.20261214.1` |
+| Caddy ingress | `2.11.9` | TLS/ACME, WebSocket proxy, compression, JSON access logs, active `/api/health` checks; certificate/ACME volumes are excluded from backups and reissuable |
+| Node | `26.12.1-trixie-slim` build stage; Node.js 26 LTS host requirement | Host Node 26+ for build/tests; `scripts/backup.mjs`/`scripts/restore.mjs` need Node.js 26 LTS plus host `docker`/`docker compose` (no `pnpm install` required) |
+| pnpm | `12.29.0` | `packageManager` field with `allowBuilds` in `pnpm-workspace.yaml` |
+| React / Vite | `19.3.1` / `8.4.4` | SPA bundled and self-hosted; no third-party CDNs or runtime external requests |
+| TypeScript / Vitest | `7.0.2` / `5.1.2` | |
+| Playwright | `1.66.0` | Chromium only (headless); no cross-browser parity claims |
+| esbuild | `0.28.2` | Prebundles the Worker; runtime image is distroless with no shell/Node/pnpm |
+| Worker / state layout | Worker `team-chat`; DO `Workspace` (SQLite) in `team-chat-Workspace/`; local R2 binding `FILES` in `r2/`; data at `/data` | Keep stable across upgrades and restores; workerd does not migrate stored state |
+
+workerd `--experimental` is required for local R2 and static assets in the pinned version; re-test
+both when considering a workerd upgrade. The single-node deployment has no HA, zero-downtime
+deploy, or automatic rollback: a restart briefly stops workerd and Caddy returns `503`.
+
+## Database migrations
+
+Migrations are application-owned, versioned, idempotent SQL executed in a single transaction when
+the Workspace DO starts; a newer-than-code schema is refused (downgrade refusal), and there are no
+down migrations. **V1 ships migrations 1–12; the next free migration number is 13.**
+
+| Version | Name | Delivered by | Adds |
+| --- | --- | --- | --- |
+| 1 | `baseline` | 01 | core schema foundation |
+| 2 | `identity_sessions_and_general_channel` | 03 | Users, Memberships, Sessions, Channels, `#general` |
+| 3 | `invitations` | 05 | hashed single-use invites |
+| 4 | `password_resets` | 06 | hashed single-use password-reset tokens |
+| 5 | `messages` | 08 | Messages, sequences, idempotency, Thread columns, triggers |
+| 6 | `direct_messages` | 09 | fixed two-participant DM pairs |
+| 7 | `thread_metadata_version` | 12 | `messages.thread_version` for versioned Thread metadata |
+| 8 | `attachments` | 13 | Attachment metadata + `attachment_cleanup` queue |
+| 9 | `message_reactions` | 14 | `message_reactions` + `messages.reactions_version` |
+| 10 | `read_state_and_thread_participants` | 15 | `conversation_read_positions`, `thread_participants`, triggers, backfill |
+| 11 | `message_mentions` | 16 | structured `message_mentions` with access/live-Message triggers |
+| 12 | `mention_thread_participation` | 17 | mention ordering index plus backfill of mention-created Thread participants |
+
+`LATEST_SCHEMA_VERSION` is **12**; `/api/health` reports schema version 12. Upgrades must take a
+verified quiesced backup and preserve the previous image; rollback restores the previous data
+directory and pinned image (workerd never migrates state backward). See
+[deployment.md](deployment.md#upgrade-procedure), [Schema migrations](deployment.md#schema-migrations),
+and [Rollback](deployment.md#rollback).
+
+## Release verification
+
+All commands were run **sequentially** in the ticket-19 worktree on the release tree
+(`c32e5f5`, which includes final `integration/team-chat-v1` tip `4effd25`) with Docker + free
+loopback ports 80/443, then resources were cleaned up.
+
+| Command | Result | Evidence |
+| --- | --- | --- |
+| `pnpm install --frozen-lockfile` | PASS | Lockfile up to date, resolution skipped; 56 packages reused; 13ms |
+| `pnpm typecheck` | PASS | Worker, web, Node/test, and browser-test TypeScript projects; 0.5s |
+| `pnpm test` | PASS | **60 files / 766 tests** (15.73s) |
+| `pnpm test:e2e` | PASS | **66 Chromium tests** (17 files; [details](#chromium-playwright-suite)) |
+| `pnpm smoke:production` | PASS | **10 checks** through the real production image + Caddy ([details](#production-smoke)) |
+| `pnpm test:backup-restore` | PASS | Real backup/restore/retention/failure drill with migration 9–12 data ([details](#backuprestore-drill)) |
+
+Cleanup after the release pass: no `team-chat-smoke-*` or `team-chat-backup-test-*` containers,
+volumes, or networks; no listeners on loopback 80/443; temporary smoke/drill directories removed;
+the working tree clean after the docs commit.
+
+### Chromium Playwright suite
+
+- **66 tests / 17 spec files**, one worker, Chromium only, against the built SPA served by pinned
+  workerd: passed in **8.9m** (wall 8m52.5s). All 63 pre-existing tests and the 3 new
+  `release-smoke.spec.ts` tests passed, with no retries, skips, or failures.
+- New in ticket 19: `test/browser/release-smoke.spec.ts` (3 tests) — the complete cross-feature V1
+  journey in two browser contexts, DM/`/` Thread deep links and history/reload behavior, and
+  reconnect reconciliation after a forced offline drop. See
+  [Cross-feature audit and fixes](#cross-feature-audit-and-fixes).
+- Existing suites remain green: setup/shell, sign-in/profile, invites, members/reset, channels,
+  messages, DMs, realtime, Threads, edits/deletes, Attachments, Reactions, formatting/Mentions,
+  read state, and Mentions.
+
+### Production smoke
+
+`pnpm smoke:production` builds the real production image, runs workerd + Caddy on loopback 80/443
+with Caddy's internal CA for `localhost`, and passed all **10 checks** (project
+`team-chat-smoke-mxqv9d1y-1409471`, 20:14:13–20:14:39 EST, 26.8s wall including the production
+image build):
+
+- Production image pinned to workerd `1.20261214.1` with no shell/Node/pnpm; Compose and container
+  hardening (non-root 65532, read-only rootfs, `cap_drop: ALL`, no published workerd ports, private
+  backend network, `/data` owned 65532:65532).
+- TLS via Caddy's internal CA (TLS 1.3), HTTP→HTTPS 308, SPA + fallback, gzip+zstd assets,
+  Worker-first API 404 and `/ws` 401/403 rejection through Caddy.
+- Setup + authenticated WebSocket (`101`, live `message.created`) through Caddy.
+- Two streamed Attachments claimed on a Message with inline PNG and attachment-disposition HTML
+  downloads byte-identical through local R2 plus unauthenticated 401/cross-origin 403.
+- **New cross-feature chat check:** invite + second-Member acceptance, Markdown/raw-HTML/mention
+  source and structured Mention, live `message.created`/`reaction.updated`/`read-state.updated` for
+  Conversation and Thread, Reaction add/remove counts and who-reacted, Mention unread/read
+  clearing, and private-Channel non-member 404/directory hiding.
+- 45 Caddy JSON access entries + 24 JSON runtime entries with TLS metadata and status/duration,
+  headers stripped, no canaries; JSON application events on stdout and plain-text workerd runtime
+  logs on stderr; Caddy active health checks observed at 5001ms spacing.
+- Graceful SIGTERM exit 0 in 236ms, Caddy 503→200 failover/recovery, 2 Workspace SQLite files and
+  5 local R2 files persisted across the restart, and the seeded Attachment still streamed after
+  restart.
+- Teardown verified no labeled containers, volumes, or networks remained.
+
+### Backup/restore drill
+
+`pnpm test:backup-restore` passed in **30.5s** (wall 31.5s, including the production image build)
+with project `team-chat-backup-test-mxqva17r3b21` (20:14:43–20:15:15 EST):
+
+- Pinned image `sha256:974ad30e95b53b587a99f63eeb7efa215eb6c10bee006b53a23992e6de6ecdc8` built and
+  stack healthy; destination inside the live `/data` volume refused before stopping workerd;
+  already-stopped-workerd quiescent backup succeeded and left workerd stopped; injected `docker cp` failure exited 1, restarted workerd (health 200), left no partial snapshot, and preserved
+  prior snapshots.
+- 12 injected-date backups (`2026-11-14`..`2026-12-13`) ended with exactly 7 nightly + 4 weekly
+  snapshots and 6 pruned, with `weekly-2026-W47` surviving its pruned source `nightly-2026-11-22`;
+  all 11 retained snapshots passed full manifest/data/config SHA-256 verification (backup
+  maintenance outages 511–533ms).
+- `docker compose down -v` plus restore of `nightly-2026-12-13` restored drifted env/configuration
+  byte-identically, left repository config unchanged, reported 16 `/data` entries owned
+  `65532:65532`, started the recorded pinned image, and verified through Caddy: health 200, fresh
+  sign-in, **2 root Messages + 1 Thread Reply + 4152-byte Attachment**, and the second Member's
+  partial read (`unreadCount: 1`), Reaction count/who-reacted, unread Reply Mention with Thread
+  context, and mention-created Thread participation (`threadParticipant: true`,
+  `unreadReplyCount: 1`, `unreadMentionCount: 1`).
+- A failing restore exited 1 and rolled back data, configuration, and stack, preserving the
+  pre-restore live marker Message (`msg_a_TEUFFZxjko3ue2`), Attachment, and read-state/Mention/
+  Thread state.
+- Corrupt-snapshot and pinned-image-mismatch preflights were rejected before touching live state
+  and re-verified the same seeded data.
+- Cleanup removed all project containers, volumes, networks, and temporary directories, with no
+  listeners left on 80/443.
+
+The drill now seeds an Admin invite accepted by a second Member and a second public Channel with
+two roots, a Reaction, a partial read position, and a Thread Reply Mention; after restoring
+`nightly-2026-12-13` from a wiped stack/volume, it verifies the second Member's `unreadCount: 1` and
+`unreadMentionCount: 1`, the Reaction count/who-reacted, the unread Reply Mention with Thread
+context, and mention-created Thread participation (`threadParticipant: true`,
+`unreadReplyCount: 1`) — proving migrations 9–12 data restores with the Attachment bytes and
+history. The failed-restore rollback and both preflight rejections re-verify the same state.
+
+### Manual / by-hand checks
+
+- `node scripts/backup.mjs --help`, `node scripts/restore.mjs --help`, and empty
+  `TEAM_CHAT_BACKUP_DIR` `node scripts/restore.mjs --list` behave as documented; the host here runs
+  Node 27-alpha, while the documented operations-host requirement is Node.js 26 LTS.
+- No third-party requests, failed requests, or unexpected console errors in the browser suites
+  (expected unauthenticated `401` boot probes and controlled failure responses are filtered per
+  test).
+
+## Cross-feature audit and fixes
+
+Ticket 19 reviewed the final V1 app across DM parity, privacy boundaries, unread/Mention behavior,
+reconnect after edits/deletes/Reactions/reads/Mentions, deep links, and Attachment access, and
+fixed any real integration gaps within the affected behavior.
+
+### Fixed gap: Thread deep-link URL state
+
+The T17 `?thread=<rootMessageId>` deep links loaded a Thread on fresh navigation, but the client
+did not keep the query in step with the open Thread afterwards:
+
+- Closing a Thread opened from a Reply Mention left `?thread=<root>` in the address bar, so a
+  reload reopened the closed Thread.
+- Opening a different Thread while a stale `?thread=` query was present left the old query in the
+  URL, so a reload reopened the old Thread.
+- Browser Back/Forward did not reflect opening/closing a Thread.
+
+Fix: `ConversationTimeline` reports Thread open/close to the shell through a new
+`onThreadRouteChange` callback (wired through `ChannelPage`, `ChannelTimeline`, and
+`DirectMessagePage`). Opening a Thread pushes `?thread=<rootMessageId>` (preserving other query
+parameters); closing it replaces the current entry with the Conversation route without the query;
+the existing router parses `?thread=` and `ConversationTimeline` already treated query changes as
+open/close. This keeps deep links shareable, makes closing durable across reload, and restores
+open/closed Thread context with browser history. Covered by `release-smoke.spec.ts` test 2 (DM and
+home routes, fresh load, close + reload, Back/Forward) and test 1 (channel deep link + reload).
+
+### Verified coverage (no further gaps found)
+
+| Area | Existing coverage plus ticket 19 additions |
+| --- | --- |
+| **DM parity** | Messages/Threads: `test/browser/dms.spec.ts`, `threads.spec.ts` (DM Thread + reconnect), `threads.test.ts` (Threads in DMs). Reactions: `reactions.spec.ts` (DM root and Thread Reply; live/reload), `reactions.test.ts` (DM access matrix). Attachments: `attachments.spec.ts` (Thread/DM Attachments + access), `attachment-access.test.ts` (DM participants only), `attachment-messages.test.ts` (DM Attachment Messages). Mentions/unread: `mentions.spec.ts` (DM Mentions, badges, opening clears), `read-state.spec.ts` (DM creator-read/recipient-unread), `mentions-view.test.ts`, `mention-participation.test.ts`, `read-state.test.ts` (DM initialization). Edits/deletes/moderation: `edits-and-deletes.spec.ts` and `edits-and-deletes.test.ts` (author-only in DMs; no Admin override). Ticket 19: `release-smoke.spec.ts` test 2 (DM Thread Reply Mentions, unread badges, deep links, read clearing) and test 1. |
+| **Privacy boundaries** | Private Channels hidden from directory/sidebar/non-members including Admins: `channels.spec.ts`, `channels.test.ts`; private-Channel and DM Messages/Threads/Reactions/edits/Attachments return one generic not-found to non-participants: `messages.test.ts`, `threads.test.ts`, `reactions.test.ts`, `edits-and-deletes.test.ts`, `attachment-access.test.ts`, `dms.test.ts`; non-member Admins get no override. Attachments: `attachment-access.test.ts` (public/private/DM/deactivation matrix), `attachments.spec.ts` browser boundary, `attachments.test.ts` (pending/unknown/deleted/foreign generic not-found). Mentions: `mentions-view.test.ts` filters inaccessible Conversations/Tombstones before paging; resolution requires active Member + Conversation access (`mentions.test.ts`, `mentions.spec.ts`). Emails stay private to self/Admins in picks, Messages, Mentions, and events (`auth.test.ts`, `member-administration.test.ts`, `mentions-view.test.ts`, `reactions.test.ts`, `attachments.test.ts`). Ticket 19: release-smoke journey private-Channel non-member isolation + unresolved non-member `@handle` stays plain; production smoke cross-feature check private-Channel 404/directory hiding through Caddy. |
+| **Unread and Mention behavior** | Derived unread excluding own Messages/Tombstones: `read-state.test.ts`, `read-state.spec.ts`; Thread participation and participant-only unread Replies: `thread-read-state.test.ts`, `read-state.spec.ts`; join/add/DM initialization: `read-state.test.ts`; monotonic/capped reads and no-ops: `read-state.test.ts`; mention counts, mention-based participation, edit/delete/Tombstone reconciliation, combined Conversation+Thread reads, multi-tab delivery: `mention-participation.test.ts`, `mentions-realtime.test.ts`, `mentions.spec.ts`; Mentions view read/unread, paging, markdown/chips, live updates, deep links: `mentions-view.test.ts`, `mentions.spec.ts`; Ticket 19: release-smoke journey mentions + unread badges + Mentions view read/unread + Thread unread indicator + deep-link clearing; production smoke Mention/read-state through Caddy; backup drill restored mention/unread state. |
+| **Reconnect after edits/deletes/Reactions/reads/Mentions** | Messages: `realtime.spec.ts` forced drop. Edits/deletes/Tombstones: `edits-and-deletes.spec.ts` forced reconnect. Reactions: `reactions.spec.ts` forced reconnect (root + Thread panel). Threads/DMs: `threads.spec.ts` forced reconnect (missed DM Reply). Mentions: `mentions.spec.ts` forced reconnect + fresh Thread deep link; `mentions.test.ts`/`mentions-realtime.test.ts`/`read-state-realtime.test.ts` reconnect/persistence at the API/WS boundary. Ticket 19: `release-smoke.spec.ts` test 3 adds a browser forced-offline reconnect that reconciles another session's read, an edit, a delete, a Reaction, a root Mention, and a Reply Mention with unread/Mention/Thread-root indicators. |
+| **Deep links** | Channel `?thread=` from Mentions and fresh load: `mentions.spec.ts`; pure path/query helpers: `threads.test.ts`; Ticket 19: `/dm/:conversationId?thread=` and `/?thread=` fresh load, closing clears the query, reload durability, Back/Forward, and URL sync for normal Thread open/close (`release-smoke.spec.ts` tests 1 and 2). |
+| **Attachment access** | Public/private/DM/deactivation matrix and generic not-found: `attachment-access.test.ts`; protocol, headers, inline vs download, 25 MB/10-file limits, pending expiry/cleanup, Tombstone removal, log hygiene: `attachments.test.ts`, `attachment-messages.test.ts`; browser upload/preview/download/limits/Tombstone/non-member boundary: `attachments.spec.ts`; Ticket 19: release-smoke journey image/file upload + downloads with exact bytes/filenames and private-Channel non-member isolation; production smoke PNG/HTML Attachment streaming through Caddy and post-restart persistence; backup drill restores Attachment bytes. |
+
+### Out-of-scope audit
+
+The final router/UI/API surface was checked against the approved deferred list: no full-text search
+(Member picker and Mention autocomplete search are member selection only), email/push or
+notification delivery, presence/typing/custom status, read receipts, mark-unread, Thread
+follow/inbox, huddles/calls/screen share, bots/apps/workflows/slash commands/webhooks, external
+guests/federation, native clients/offline storage/service workers, multi-Workspace tenancy or
+account switching, self-signup, Channel rename/archive/delete/topics/owners, group/self DMs or
+DM hide/close, pinned Messages/bookmarks/forwarding/scheduling/drafts/translation/WYSIWYG,
+`@channel`/`@here`/group mentions, avatar uploads/rich profiles/browsable member directory/themes/
+localization, Message retention/export/import/hard deletion, Admin audit logs/break-glass/private
+override, public APIs/webhooks/SDKs, or built-in offsite/remote backups exist in V1. The approved
+deferred list remains out of V1; ticket 19 added no product capability beyond the deep-link URL
+sync fix, the release journey, and verification coverage.
+
+## Known limitations and interpretations
+
+- **Mention autocomplete:** the composer uses an inline accessible listbox over the active,
+  Conversation-scoped Member directory (same data/rules as the reusable `MemberPicker`), not a
+  modal picker. The inline edit form stays a plain-text Markdown source editor without autocomplete.
+- **`session.revoked` is additive:** the spec's event list did not name a revocation notice;
+  V1 emits a best-effort `session.revoked` notice before closing revoked sockets (`4001`/`4002`).
+  It rides the same authenticated WebSocket and never replaces HTTP/session checks; the client
+  treats unknown event types as no-ops and re-checks auth on reconnect.
+- **Upload `Content-Length`:** `POST /api/attachments` streams raw bytes and requires
+  `Content-Length` so the 25 MB cap is enforced before reading and while streaming. Bound chunks or
+  unknown-length uploads are rejected with `400 invalid_upload` (documented in README/deployment);
+  the browser composer always sends a length.
+- **Backup/restore host requirement:** `scripts/backup.mjs` and `scripts/restore.mjs` are plain
+  Node.js ESM using `node:*` built-ins plus host `docker`/`docker compose`; they require Node.js
+  26 LTS and Docker access and do not need `pnpm install`. Restoration requires the same pinned
+  workerd image, Worker name, and state layout (UID/GID `65532:65532` ownership on `/data`).
+- **Backup maintenance window:** backups briefly stop workerd (observed ~0.5–0.6s in the drill and
+  smoke for a small data directory; grows with `/data` size) while `/data` is copied; Caddy returns
+  `503` during the window and WebSockets reconnect. There is no hot copy, filesystem snapshot, or
+  built-in offsite copy.
+- **Retention shape:** default retention is 7 nightly + 4 weekly snapshots with Sunday promotion;
+  a Sunday backup is both that night's nightly and the week's weekly, so a normal retained set has
+  7 nightly + 3–4 weekly directories (the drill's 5-Sunday window ends with 7 + 4 = 11).
+- **Browser coverage:** Chromium-only Playwright smoke/journey specs using accessible roles,
+  labels, and stable `data-testid` attributes; no pixel-level visual assertions, no cross-browser
+  parity, and no formal accessibility certification. The production smoke is HTTP/Caddy/API-level;
+  DOM rendering/Markdown safety is covered by Chromium specs.
+- **Mention records vs access:** Mentions resolve at write time for active Members with current
+  Conversation access; if a Member is later removed or deactivated, existing Message rows retain
+  their structured Mention/chip for authorized viewers, while the Mentions view and unread/mention
+  counts re-check current access. Editing a Message re-resolves Mentions against current access.
+  Self-mentions are allowed; reserved `@channel`/`@here`/`@everyone` never resolve.
+- **Thread read semantics:** a Thread root or Reply Mention makes the mentioned Member a
+  participant positioned immediately before the mentioning Message, so that Message and later
+  Replies are unread while earlier Replies are not. Root Mentions clear when the Conversation is
+  read; Reply Mentions clear when the Thread (or Conversation+Thread) is read. Thread unread never
+  inflates Conversation unread.
+- **Deep-link semantics:** `?thread=<rootMessageId>` is the only Conversation query parameter;
+  malformed/empty values fall back to the Conversation, and an unknown/inaccessible root shows the
+  Thread-unavailable state. Opening a Thread pushes a history entry; closing replaces it without
+  the query.
+- **Rate limits and password KDF:** sign-in, setup, invite/reset, and password-change limits are
+  deployment configuration (defaults in README/deployment); passwords are PBKDF2-HMAC-SHA-256 via Web
+  Crypto, 600,000 iterations, with salted hashes (recorded in the README security section). No MFA, SSO, or
+  account recovery email in V1.
+- **Restore vs migration testing:** the operational drill restores same-version data including
+  migrations 9–12; schema upgrade/backfill behavior is covered by in-memory migration unit tests
+  (`test/unit/migrations.test.ts`, `read-state-migration.test.ts`,
+  `mention-participation-migration.test.ts`) and running-app schema assertions, not by restoring an
+  older snapshot into a newer binary.
+- **Other V1 boundaries:** no search, link previews, custom emoji, rich profiles, message
+  retention, or Admin audit log; DMs cannot be hidden/left/closed; Channels cannot be
+  renamed/archived/deleted; no standalone Threads inbox or mark-unread. Exact visual design and
+  component library remain implementation choices; workerd `--experimental` remains a
+  pinned-version risk.
+
+## Approved deferred / out-of-scope list (remains out of V1)
+
+**Product features deferred from V1:** full-text search/indexing/UI; email or push notifications,
+digests, browser/mobile push, and any notification delivery outside the Mentions view and unread
+indicators; presence, typing indicators, custom status, per-Message read receipts, mark-unread,
+Thread follow/unfollow, and a standalone Threads inbox; huddles, audio/video calls, screen sharing,
+and live media; bots, apps, workflows, slash commands, webhooks, incoming/outgoing integrations,
+and automation; external guests, Slack Connect, federation, multi-Workspace or multi-tenant
+deployments, account switching, and self-signup; native desktop/mobile applications, offline-first
+local storage, service workers, and background sync; Channel rename/archive/delete,
+topics/descriptions, Channel owners or per-Channel roles, and private-Channel discovery; group DMs,
+self-DMs, and DM hiding/closing; pinned Messages, bookmarks/saved items, forwarding, scheduling,
+drafts, translation, rich-text WYSIWYG editing, raw HTML, embeds, link previews, and custom emoji;
+Channel-wide `@channel`, `@here`, or group mentions and mention notifications beyond the Mentions
+view/derived indicators; avatar uploads, Workspace icons, rich profiles, a browsable member
+directory, custom themes/branding, and localization; Message retention/auto-expiry policies,
+Workspace export/import, hard User deletion, self-serve account deletion, and Workspace deletion;
+Admin audit logs, break-glass access, private-Channel or DM Admin override, per-Channel moderation
+roles, and role hierarchy beyond Admin/Member.
+
+**Delivery, operations, and infrastructure deferred from V1:** multi-node workerd clustering, high
+availability, Kubernetes, zero-downtime deploys, Postgres, MinIO/S3/external object stores,
+public/presigned R2 URLs, and CDNs; Cloudflare hosted Workers deployment, celld, OIDC/SSO, SMTP,
+email verification, magic links, and external identity providers; in-container Docker healthchecks,
+healthcheck sidecars, Prometheus/Grafana/OTLP/error-tracking stacks, built-in offsite backups,
+filesystem snapshots, and hot backups; virus scanning, content moderation scanning, image
+thumbnails or transcoding, and Attachment versioning; a public third-party API, webhooks/SDKs, API
+versioning, exhaustive cross-browser E2E, and formal accessibility certification; a UI for
+TLS/domain/ACME configuration (Caddy deployment configuration covers it).
+
+## Upgrade, rollback, and support pointers
+
+- Deployment, TLS, hardening, ingress, logging, health checks, and configuration:
+  [docs/deployment.md](deployment.md).
+- Backups (quiesced nightly script, systemd timer/cron, retention, offsite options), restore
+  procedure, failed/partial restore recovery, upgrade steps, schema migrations, rollback, and the
+  release verification checklist: [docs/deployment.md](deployment.md#backups),
+  [Restore](deployment.md#restore), [Upgrade procedure](deployment.md#upgrade-procedure), and
+  [Release verification checklist](deployment.md#release-verification-checklist).
+- API contracts, security parameters, data model, runtime configuration, migrations, and test
+  inventory: [README.md](../README.md).
+- Support model: self-hosted single-node V1 with no built-in telemetry, external services, or
+  managed support; diagnostics come from JSON application logs on workerd stdout, JSON Caddy
+  access/runtime logs, `/api/health`, and `docker compose logs workerd caddy`.
