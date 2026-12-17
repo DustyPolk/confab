@@ -61,6 +61,8 @@ const MESSAGE_KEYS = [
   "rootMessageId",
   "sequence",
   "thread",
+  "threadParticipant",
+  "unreadReplyCount",
 ];
 
 const EMPTY_THREAD = {
@@ -110,6 +112,9 @@ function assertCanonicalRootMessage(message: MessageBody): void {
   expect(message.thread).not.toBeNull();
   expect(message.editedAt).toBeNull();
   expect(message.deletedAt).toBeNull();
+  // A root author is a Thread participant from the root sequence.
+  expect(message.threadParticipant).toBe(true);
+  expect(message.unreadReplyCount).toBe(0);
 }
 
 function assertCanonicalReplyMessage(message: MessageBody, rootMessageId: string): void {
@@ -119,6 +124,9 @@ function assertCanonicalReplyMessage(message: MessageBody, rootMessageId: string
   expect(message.thread).toBeNull();
   expect(message.editedAt).toBeNull();
   expect(message.deletedAt).toBeNull();
+  // Replies carry viewer-neutral Thread fields; parent Thread state is threadState.
+  expect(message.threadParticipant).toBe(false);
+  expect(message.unreadReplyCount).toBe(0);
 }
 
 describe("Threads and Replies", () => {
@@ -193,6 +201,8 @@ describe("Threads and Replies", () => {
       // Opening the Thread returns the root with current metadata and Replies newest-first by sequence.
       const thread = await fetchThread(admin.client, room.channel.id, root.message.id);
       expect(thread.response.headers.get("cache-control")).toBe("no-store");
+      // Admin rooted the Thread and is a participant; Bob's Reply (sequence 3) is
+      // Unread for Admin, while Admin's own Reply is excluded.
       expect(thread.root).toEqual({
         ...root.message,
         thread: {
@@ -201,6 +211,17 @@ describe("Threads and Replies", () => {
           lastReplyAuthor: replyTwo.author,
           version: 2,
         },
+        unreadReplyCount: 1,
+      });
+      expect(thread.root.threadParticipant).toBe(true);
+      expect(thread.threadState).toEqual({
+        conversationId: room.channel.id,
+        rootMessageId: root.message.id,
+        participant: true,
+        readSequence: 1,
+        latestSequence: 3,
+        unreadReplyCount: 1,
+        unreadMentionCount: 0,
       });
       expect(thread.replies).toEqual([replyTwo, reply]);
       expect(thread.nextCursor).toBeNull();
@@ -887,6 +908,8 @@ describe("Idempotent Replies", () => {
         clientMessageId: rootA1.message.clientMessageId,
       });
       expect(rootRetry.status).toBe(200);
+      // Admin is the root author at sequence 1; Bob's two Replies (4 and 6) are
+      // Unread for Admin while Admin's own Reply (3) is excluded.
       expect(rootRetry.json<SendMessageBody>().message).toEqual({
         ...rootA1.message,
         thread: {
@@ -895,6 +918,7 @@ describe("Idempotent Replies", () => {
           lastReplyAuthor: bobFirst.message.author,
           version: 3,
         },
+        unreadReplyCount: 2,
       });
     });
   });

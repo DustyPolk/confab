@@ -8,12 +8,13 @@
  * Unknown Conversations or an unloaded sidebar let the caller fall back to
  * `GET /api/conversations`.
  */
-import type { ConversationSummary } from "../shared/api";
+import type { ConversationReadState, ConversationSummary } from "../shared/api";
 import type {
   ConversationUpdatedEvent,
   ConversationUpdatedPayload,
   MessageCreatedEvent,
   MessageCreatedPayload,
+  ReadStateUpdatedEvent,
 } from "../shared/realtime";
 
 function compareText(left: string, right: string): number {
@@ -125,8 +126,48 @@ export function applyMessageActivity(
   return { conversations: sortConversationSummaries(updated), matched: true };
 }
 
+export interface ConversationReadStateUpdate {
+  conversations: ConversationSummary[];
+  /** False when the Conversation is not in the current sidebar state. */
+  matched: boolean;
+}
+
+/**
+ * Applies one Member-specific Conversation read state (from a read response or
+ * `read-state.updated` event) to the sidebar: only the matching Conversation's
+ * `unreadCount` and `unreadMentionCount` change; ordering and last activity are
+ * untouched. Unmatched Conversations are reported so the caller can refresh.
+ */
+export function applyConversationReadStateToSummaries(
+  conversations: readonly ConversationSummary[],
+  state: ConversationReadState,
+): ConversationReadStateUpdate {
+  let matched = false;
+  const next = conversations.map((conversation) => {
+    if (conversation.id !== state.conversationId) {
+      return conversation;
+    }
+    matched = true;
+    if (
+      conversation.unreadCount === state.unreadCount &&
+      conversation.unreadMentionCount === state.unreadMentionCount
+    ) {
+      return conversation;
+    }
+    return {
+      ...conversation,
+      unreadCount: state.unreadCount,
+      unreadMentionCount: state.unreadMentionCount,
+    };
+  });
+  return { conversations: matched ? next : [...conversations], matched };
+}
+
 /** Sidebar-affecting realtime events that can be queued across a Conversations fetch. */
-export type SidebarRealtimeEvent = ConversationUpdatedEvent | MessageCreatedEvent;
+export type SidebarRealtimeEvent =
+  | ConversationUpdatedEvent
+  | MessageCreatedEvent
+  | ReadStateUpdatedEvent;
 
 /** Applies one sidebar-affecting realtime event to the current summaries. */
 export function applySidebarEvent(
@@ -135,6 +176,13 @@ export function applySidebarEvent(
 ): ConversationSummary[] {
   if (event.type === "conversation.updated") {
     return applyConversationUpdated(conversations, event.payload);
+  }
+  if (event.type === "read-state.updated") {
+    if (event.payload.conversationReadState === null) {
+      return [...conversations];
+    }
+    return applyConversationReadStateToSummaries(conversations, event.payload.conversationReadState)
+      .conversations;
   }
   if (event.payload.rootMessageId !== null) {
     return [...conversations];

@@ -62,8 +62,11 @@ function messageDeletedResponse(): Response {
 /**
  * GET /api/conversations/:conversationId/threads/:rootMessageId
  *
- * Returns the root Message with its derived Thread metadata and one page of its
- * Replies newest-first by Conversation sequence for a Conversation member.
+ * Returns the root Message with its derived Thread metadata, viewer-specific
+ * `threadParticipant`/`unreadReplyCount`, and one page of its Replies
+ * newest-first by Conversation sequence for a Conversation member, plus the
+ * requesting Member's `threadState` (participation, read position, Thread
+ * frontier, and derived unread Reply/mention counts).
  * `?limit=` defaults to 50 and is capped at 100; `?before=<nextCursor>` pages
  * older Replies. Conversation access follows the established Message rules:
  * public Channel non-members get `403 channel_member_required`; unknown
@@ -115,6 +118,7 @@ export async function handleConversationThread(
         nextCursor: result.nextCursor,
         replyCount: result.replyCount,
         latestSequence: result.latestSequence,
+        threadState: result.threadState,
       };
       return jsonResponse(body);
     }

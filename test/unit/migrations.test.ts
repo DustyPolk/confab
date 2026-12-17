@@ -73,6 +73,20 @@ describe("application migrations", () => {
     expect(LATEST_SCHEMA_VERSION).toBe(MIGRATIONS[MIGRATIONS.length - 1]?.version);
   });
 
+  it("include the read-state and Thread-participant schema at version 10", () => {
+    // Ticket 15 adds Conversation read positions and Thread participant rows
+    // additively after ticket 14's migration 9; later tickets append higher
+    // versions without rewriting it.
+    const readStateMigration = MIGRATIONS.find((migration) => migration.version === 10);
+    expect(readStateMigration?.name).toBe("read_state_and_thread_participants");
+    const sql = readStateMigration?.statements.join("\n") ?? "";
+    expect(sql).toContain("CREATE TABLE conversation_read_positions");
+    expect(sql).toContain("CREATE TABLE thread_participants");
+    expect(sql).toContain("conversation_read_positions_monotonic");
+    expect(sql).toContain("thread_participants_read_sequence_monotonic");
+    expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(10);
+  });
+
   it("include the Attachment metadata and pending-cleanup schema at version 8", () => {
     // Ticket 13 adds the Attachment tables additively after ticket 12's
     // migration 7; later tickets append higher versions without rewriting it.

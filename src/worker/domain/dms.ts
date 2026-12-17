@@ -21,6 +21,9 @@
  * - a first Message may be Attachment-only and claims 0-10 pending Attachments
  *   owned by the sender; Attachments are validated before the DM Conversation
  *   is created so a rejected claim never leaves an empty DM behind;
+ * - a newly created DM initializes the creator's Conversation read position at
+ *   its first Message and leaves the recipient unread; later sends never
+ *   auto-advance either participant;
  * - no emails appear in results, and Message bodies/client keys are never
  *   logged.
  */
@@ -32,6 +35,7 @@ import { isActiveMember } from "./auth";
 import { checkConversationAccess } from "./conversation-access";
 import { buildDirectMessageSummary } from "./conversations";
 import { findMessageByClientKey, sendMessage } from "./messages";
+import { initializeConversationReadPosition } from "./read-state";
 
 type RecipientRow = {
   id: string;
@@ -226,6 +230,10 @@ export function sendDirectMessage(
     // The transaction must not commit a DM Conversation without its first Message.
     throw new Error(`Direct Message creation failed with status ${sent.status}.`);
   }
+  // A newly created DM starts with the creator's read position at its first
+  // Message; the recipient has no position (0), so that first Message is
+  // Unread for them. Later sends never auto-advance either participant.
+  initializeConversationReadPosition(sql, input.conversationId, input.actingUserId, nowMs);
   const conversation = buildDirectMessageSummary(sql, input.conversationId, input.actingUserId);
   if (conversation === null) {
     throw new Error("Direct Message summary unavailable after creation.");

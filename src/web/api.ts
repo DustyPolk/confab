@@ -6,6 +6,7 @@ import type {
   ChannelDirectoryResponse,
   ChannelMemberListResponse,
   ConversationListResponse,
+  ConversationReadResponse,
   CreateInviteResponse,
   CreateChannelResponse,
   CreatePasswordResetResponse,
@@ -30,6 +31,7 @@ import type {
   SendReplyResponse,
   SetupStatusResponse,
   ThreadResponse,
+  ThreadReadResponse,
   UpdateMemberResponse,
   UpdateWorkspaceResponse,
   WorkspaceResponse,
@@ -333,6 +335,26 @@ export function fetchMessages(
 }
 
 /**
+ * POST /api/conversations/:conversationId/read — advances the acting Member's
+ * Conversation read position monotonically, capped at the newest Message. The
+ * optional explicit `sequence` is the newest loaded root Message; omitting it
+ * advances to the server's newest sequence.
+ */
+export function markConversationRead(
+  conversationId: string,
+  input: { sequence?: number | null } = {},
+): Promise<ConversationReadResponse> {
+  const body: { sequence?: number } = {};
+  if (input.sequence !== undefined && input.sequence !== null) {
+    body.sequence = input.sequence;
+  }
+  return requestJson<ConversationReadResponse>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/read`,
+    { method: "POST", body: JSON.stringify(body) },
+  );
+}
+
+/**
  * POST /api/conversations/:conversationId/messages — sends a root Message
  * with the caller's idempotency key. Retries of the same send must reuse the
  * same `clientMessageId`; the server returns the canonical Message.
@@ -373,6 +395,27 @@ export function fetchThread(
   return requestJson<ThreadResponse>(
     `/api/conversations/${encodeURIComponent(conversationId)}/threads/${encodeURIComponent(rootMessageId)}${suffix}`,
     { method: "GET", signal: options.signal },
+  );
+}
+
+/**
+ * POST /api/conversations/:conversationId/threads/:rootMessageId/read —
+ * advances a Thread participant's read position monotonically, capped at the
+ * Thread's newest Message. Non-participants receive a no-op non-participant
+ * state; the optional explicit `sequence` is the newest loaded Reply (or root).
+ */
+export function markThreadRead(
+  conversationId: string,
+  rootMessageId: string,
+  input: { sequence?: number | null } = {},
+): Promise<ThreadReadResponse> {
+  const body: { sequence?: number } = {};
+  if (input.sequence !== undefined && input.sequence !== null) {
+    body.sequence = input.sequence;
+  }
+  return requestJson<ThreadReadResponse>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/threads/${encodeURIComponent(rootMessageId)}/read`,
+    { method: "POST", body: JSON.stringify(body) },
   );
 }
 

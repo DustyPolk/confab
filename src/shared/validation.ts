@@ -1142,3 +1142,63 @@ export function validateSendDirectMessageInput(
   }
   return { ok: true, values: message.values };
 }
+
+export interface ReadPositionFormValues {
+  /**
+   * Sequence to mark read, or null to advance to the newest Message in the
+   * Conversation or Thread. The Worker caps it at the newest sequence and keeps
+   * the stored position monotonic.
+   */
+  sequence: number | null;
+}
+
+export type ReadPositionFieldErrors = Record<string, string>;
+
+export type ReadPositionValidationResult =
+  | { ok: true; values: ReadPositionFormValues }
+  | { ok: false; fields: ReadPositionFieldErrors };
+
+/**
+ * Validates a read-position submission for `POST /api/conversations/:id/read`
+ * and `POST /api/conversations/:id/threads/:rootMessageId/read`. The body is
+ * either `{}` (advance to the newest Message) or `{ "sequence": <integer> }`
+ * where the integer is a non-negative safe integer; older or already-read
+ * sequences are accepted and become safe no-ops in the Workspace DO. Every
+ * other field is rejected explicitly so a Member can never submit another
+ * User's position or target another Conversation from the body. Error
+ * messages never echo submitted values.
+ */
+export function validateReadPositionInput(
+  raw: Record<string, unknown> | ReadPositionFormValues,
+): ReadPositionValidationResult {
+  const record = raw as Record<string, unknown>;
+  const errors = new Map<string, string>();
+
+  for (const key of Object.keys(record)) {
+    if (key !== "sequence") {
+      errors.set(key, "Only a read sequence can be submitted.");
+    }
+  }
+
+  let sequence: number | null = null;
+  const rawSequence = record.sequence;
+  if (rawSequence !== undefined && rawSequence !== null) {
+    if (
+      typeof rawSequence !== "number" ||
+      !Number.isInteger(rawSequence) ||
+      !Number.isSafeInteger(rawSequence) ||
+      rawSequence < 0
+    ) {
+      errors.set("sequence", "Sequence must be a non-negative integer.");
+    } else {
+      sequence = rawSequence;
+    }
+  }
+
+  if (errors.size > 0) {
+    // Object.fromEntries defines own properties (including unusual keys) without
+    // mutating a prototype or echoing submitted values.
+    return { ok: false, fields: Object.fromEntries(errors) };
+  }
+  return { ok: true, values: { sequence } };
+}

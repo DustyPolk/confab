@@ -6,9 +6,10 @@
  * Member's existing DMs newest-activity-first. `lastActivityAt` comes from the
  * newest root Message in each Conversation. DMs exist only once a first
  * Message has been sent; their summaries carry the counterpart's email-free
- * display data (`dm.counterpart`). Tickets 15/17 fill unread and unread-mention
- * counts; every field in `ConversationSummary` is present with a neutral value
- * until then.
+ * display data (`dm.counterpart`). `unreadCount` is derived from the acting
+ * Member's Conversation read position, Message authorship, and Tombstone state
+ * (recomputed on every read, never stored as a counter); `unreadMentionCount`
+ * stays 0 until structured Mentions arrive in ticket 17.
  */
 import { deriveAvatar } from "../../shared/avatar";
 import type {
@@ -23,6 +24,7 @@ import {
 import { isActiveMember } from "./auth";
 import { listJoinedChannels } from "./channels";
 import { latestRootMessageCreatedAt } from "./messages";
+import { readConversationReadState } from "./read-state";
 
 export interface ListConversationsInput {
   actingUserId: string;
@@ -98,14 +100,15 @@ export function buildDirectMessageSummary(
   if (counterpart === null) {
     return null;
   }
+  const readState = readConversationReadState(sql, row.conversation_id, actingUserId);
   return {
     id: row.conversation_id,
     kind: "dm",
     channel: null,
     dm: { counterpart },
     lastActivityAt: latestRootMessageCreatedAt(sql, row.conversation_id),
-    unreadCount: 0,
-    unreadMentionCount: 0,
+    unreadCount: readState.unreadCount,
+    unreadMentionCount: readState.unreadMentionCount,
   };
 }
 
@@ -127,7 +130,12 @@ function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function channelConversationSummary(sql: SqlStorage, channel: ChannelSummary): ConversationSummary {
+function channelConversationSummary(
+  sql: SqlStorage,
+  channel: ChannelSummary,
+  actingUserId: string,
+): ConversationSummary {
+  const readState = readConversationReadState(sql, channel.id, actingUserId);
   return {
     id: channel.id,
     kind: "channel",
@@ -135,10 +143,8 @@ function channelConversationSummary(sql: SqlStorage, channel: ChannelSummary): C
     dm: null,
     // Newest root Message timestamp; null while the Channel has no Messages.
     lastActivityAt: latestRootMessageCreatedAt(sql, channel.id),
-    // Filled by ticket 15; always 0 until read positions exist.
-    unreadCount: 0,
-    // Filled by ticket 17; always 0 until structured Mentions exist.
-    unreadMentionCount: 0,
+    unreadCount: readState.unreadCount,
+    unreadMentionCount: readState.unreadMentionCount,
   };
 }
 
@@ -182,13 +188,17 @@ export function buildConversationSummaryForUser(
   if (channelRow === undefined) {
     return null;
   }
-  return channelConversationSummary(sql, {
-    id: channelRow.id,
-    slug: channelRow.slug,
-    visibility: channelRow.visibility === "private" ? "private" : "public",
-    isGeneral: Number(channelRow.is_general) === 1,
-    joined: true,
-  });
+  return channelConversationSummary(
+    sql,
+    {
+      id: channelRow.id,
+      slug: channelRow.slug,
+      visibility: channelRow.visibility === "private" ? "private" : "public",
+      isGeneral: Number(channelRow.is_general) === 1,
+      joined: true,
+    },
+    userId,
+  );
 }
 
 /**
@@ -228,7 +238,7 @@ export function listConversations(
     return { status: "forbidden" };
   }
   const channels: ConversationSummary[] = listJoinedChannels(sql, input.actingUserId).map((channel) =>
-    channelConversationSummary(sql, channel),
+    channelConversationSummary(sql, channel, input.actingUserId),
   );
   return {
     status: "ok",
