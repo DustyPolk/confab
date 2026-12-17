@@ -12,19 +12,34 @@
  * is always current.
  */
 import type { ChannelVisibility } from "../../shared/api";
-import { isDirectMessageParticipant } from "../../shared/dm";
+import { directMessageCounterpartId } from "../../shared/dm";
 import { isActiveMember } from "./auth";
+import type { DomainSqlStorage } from "./sql-storage";
 
 export type ConversationAccess =
   | {
       status: "allowed";
       conversationId: string;
-      kind: "channel" | "dm";
-      visibility: ChannelVisibility | null;
+      kind: "channel";
+      visibility: ChannelVisibility;
+    }
+  | {
+      status: "allowed";
+      conversationId: string;
+      kind: "dm";
+      visibility: null;
+      counterpartUserId: string;
     }
   | { status: "forbidden" }
   | { status: "not_found" }
   | { status: "member_required" };
+
+export type ConversationPostAccess =
+  | Extract<ConversationAccess, { status: "allowed" }>
+  | { status: "forbidden" }
+  | { status: "not_found" }
+  | { status: "member_required" }
+  | { status: "dm_participant_not_active" };
 
 /**
  * Conversation kind and Channel visibility, readable without membership so
@@ -43,7 +58,7 @@ type ConversationLookupRow = {
 
 /** Reads a Conversation's kind and, for Channels, visibility; null when unknown. */
 export function readConversationAudience(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
 ): ConversationAudience | null {
   const row = sql
@@ -78,7 +93,7 @@ export function readConversationAudience(
  * participants lose access while the other participant keeps access.
  */
 export function checkConversationAccess(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   conversationId: string,
   actingUserId: string,
 ): ConversationAccess {
@@ -132,11 +147,40 @@ export function checkConversationAccess(
       return { status: "not_found" };
     }
     const pair = { userLowId: dm.user_low_id, userHighId: dm.user_high_id };
-    if (!isDirectMessageParticipant(pair, actingUserId)) {
+    const counterpartUserId = directMessageCounterpartId(pair, actingUserId);
+    if (counterpartUserId === null) {
       return { status: "not_found" };
     }
-    return { status: "allowed", conversationId: row.id, kind: "dm", visibility: null };
+    return {
+      status: "allowed",
+      conversationId: row.id,
+      kind: "dm",
+      visibility: null,
+      counterpartUserId,
+    };
   }
 
   return { status: "not_found" };
+}
+
+/**
+ * Resolves whether `actingUserId` may create a new Message or Thread Reply in
+ * a Conversation. Enforces `checkConversationAccess` and, for DMs, additionally
+ * requires the other DM participant to hold an active Membership so posting
+ * into a DM with a deactivated participant is rejected consistently across
+ * every posting route while read and Read-position access stay available.
+ */
+export function checkConversationPostAccess(
+  sql: DomainSqlStorage,
+  conversationId: string,
+  actingUserId: string,
+): ConversationPostAccess {
+  const access = checkConversationAccess(sql, conversationId, actingUserId);
+  if (access.status !== "allowed") {
+    return access;
+  }
+  if (access.kind === "dm" && !isActiveMember(sql, access.counterpartUserId)) {
+    return { status: "dm_participant_not_active" };
+  }
+  return access;
 }

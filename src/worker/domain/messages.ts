@@ -55,6 +55,7 @@ import {
 import { isActiveAdmin } from "./auth";
 import {
   checkConversationAccess,
+  checkConversationPostAccess,
   readConversationAudience,
 } from "./conversation-access";
 import {
@@ -561,7 +562,8 @@ export type SendMessageResult =
   | { status: "conflict" }
   | { status: "forbidden" }
   | { status: "not_found" }
-  | { status: "member_required" };
+  | { status: "member_required" }
+  | { status: "dm_participant_not_active" };
 
 /**
  * Returns the stored Message for an author's client idempotency key, across
@@ -755,7 +757,7 @@ export function sendMessage(
   input: SendMessageInput,
   nowMs: number = Date.now(),
 ): SendMessageResult {
-  const access = checkConversationAccess(sql, input.conversationId, input.actingUserId);
+  const access = checkConversationPostAccess(sql, input.conversationId, input.actingUserId);
   if (access.status !== "allowed") {
     return access;
   }

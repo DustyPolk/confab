@@ -174,6 +174,8 @@ export async function handleConversationMessageSend({
     case "not_found":
     case "member_required":
       return conversationAccessErrorResponse(result.status);
+    case "dm_participant_not_active":
+      return dmParticipantNotActiveResponse();
   }
 }
 
@@ -427,6 +429,8 @@ export async function handleConversationThreadReplySend({
     case "not_found":
     case "member_required":
       return conversationAccessErrorResponse(result.status);
+    case "dm_participant_not_active":
+      return dmParticipantNotActiveResponse();
     case "thread_not_found":
       return threadNotFoundResponse();
     case "message_deleted":

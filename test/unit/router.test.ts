@@ -1,6 +1,15 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { describe, expect, it } from "vitest";
 
 import type { ConfigEnv } from "../../src/worker/config";
+import {
+  BASELINE_SECURITY_HEADERS,
+  SVG_SANDBOX_CONTENT_SECURITY_POLICY,
+  buildSpaContentSecurityPolicy,
+} from "../../src/worker/http-security";
 import {
   createRouter,
   decodePathSegment,
@@ -9,6 +18,7 @@ import {
   jsonResponse,
   type RouterAuthHandlers,
 } from "../../src/worker/router";
+import { handleSpaAsset, handleStaticAsset } from "../../src/worker/static-assets";
 
 interface TestAuth {
   readonly userId: string;
@@ -37,10 +47,14 @@ function makeRequest(
   });
 }
 
+const EXPECTED_PERMISSIONS_POLICY =
+  "camera=(), geolocation=(), microphone=(), payment=(), usb=()";
+
 function expectBaselineHeaders(response: Response): void {
   expect(response.headers.get("x-content-type-options")).toBe("nosniff");
   expect(response.headers.get("x-frame-options")).toBe("DENY");
   expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+  expect(response.headers.get("permissions-policy")).toBe(EXPECTED_PERMISSIONS_POLICY);
   expect(response.headers.get("cache-control")).toBe("no-store");
   expect(response.headers.get("content-type")).toBe("application/json; charset=utf-8");
 }
@@ -458,5 +472,164 @@ describe("createRouter — declarative auth gating (public, member, admin)", () 
       "workspace:patch:usr_admin",
       "invite:delete:usr_admin:inv_abc 1",
     ]);
+  });
+});
+
+describe("HTTP security policy — CSP and static assets", () => {
+  function expectSecurityBaseline(response: Response): void {
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("x-frame-options")).toBe("DENY");
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(response.headers.get("permissions-policy")).toBe(EXPECTED_PERMISSIONS_POLICY);
+  }
+
+  it("derives SPA connect-src strictly from APP_URL and restricts img-src to 'self' blob:", () => {
+    expect(buildSpaContentSecurityPolicy({ APP_URL: "https://chat.example.test" })).toBe(
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self' wss://chat.example.test; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+    );
+
+    expect(buildSpaContentSecurityPolicy({ APP_URL: "https://chat.example.test:8443/app" })).toBe(
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self' wss://chat.example.test:8443; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+    );
+
+    expect(buildSpaContentSecurityPolicy({ APP_URL: "http://127.0.0.1:8787" })).toBe(
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self' ws://127.0.0.1:8787; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+    );
+
+    // Missing or invalid APP_URL fails closed to 'self' without wildcard ws:/wss:.
+    for (const badEnv of [{}, { APP_URL: "" }, { APP_URL: "javascript:alert(1)" }]) {
+      const csp = buildSpaContentSecurityPolicy(badEnv);
+      expect(csp).toContain("img-src 'self' blob:;");
+      expect(csp).not.toContain("data:");
+      expect(csp).toContain("connect-src 'self';");
+      expect(csp).not.toMatch(/\bws:\b/);
+      expect(csp).not.toMatch(/\bwss:\b/);
+    }
+  });
+
+  it("applies tight SPA CSP to HTML, sandbox CSP to SVGs, and 200-only immutable caching to hashed assets", async () => {
+    const fakeAssets = {
+      async fetch(request: Request): Promise<Response> {
+        const { pathname } = new URL(request.url);
+        if (pathname === "/assets/app-abc123.js") {
+          if (request.method !== "GET" && request.method !== "HEAD") {
+            return new Response(null, { status: 405, headers: { allow: "GET, HEAD" } });
+          }
+          return new Response("console.log('ok');", {
+            status: 200,
+            headers: { "content-type": "application/javascript; charset=utf-8" },
+          });
+        }
+        if (pathname === "/assets/logo-abc123.svg") {
+          return new Response("<svg/>", {
+            status: 200,
+            headers: { "content-type": "image/svg+xml" },
+          });
+        }
+        if (pathname === "/assets/missing.js") {
+          return new Response("<html>spa</html>", {
+            status: 200,
+            headers: { "content-type": "text/html; charset=utf-8" },
+          });
+        }
+        if (pathname === "/favicon.svg") {
+          return new Response("<svg/>", {
+            status: 200,
+            headers: { "content-type": "image/svg+xml; charset=utf-8" },
+          });
+        }
+        return new Response("<!doctype html><html></html>", {
+          status: 200,
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "cache-control": "public, max-age=0, must-revalidate",
+          },
+        });
+      },
+    };
+    const env = { APP_URL: APP_ORIGIN, ASSETS: fakeAssets };
+
+    // 1) Hashed JS asset on 200 gets immutable caching + baseline headers.
+    const jsOk = await handleStaticAsset(makeRequest("/assets/app-abc123.js"), env);
+    expect(jsOk.status).toBe(200);
+    expectSecurityBaseline(jsOk);
+    expect(jsOk.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+
+    // 2) Non-200 on hashed asset (e.g. 405) gets no-store + baseline headers, never immutable.
+    const js405 = await handleStaticAsset(
+      makeRequest("/assets/app-abc123.js", { method: "POST" }),
+      env,
+    );
+    expect(js405.status).toBe(405);
+    expectSecurityBaseline(js405);
+    expect(js405.headers.get("cache-control")).toBe("no-store");
+
+    // 3) Hashed SVG asset on 200 gets SVG sandbox CSP + immutable caching + baseline headers.
+    const svgHashed = await handleStaticAsset(makeRequest("/assets/logo-abc123.svg"), env);
+    expect(svgHashed.status).toBe(200);
+    expectSecurityBaseline(svgHashed);
+    expect(svgHashed.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(svgHashed.headers.get("content-security-policy")).toBe(
+      SVG_SANDBOX_CONTENT_SECURITY_POLICY,
+    );
+
+    // 4) Missing hashed asset returns 404 plain text with no-store + baseline headers.
+    const jsMissing = await handleStaticAsset(makeRequest("/assets/missing.js"), env);
+    expect(jsMissing.status).toBe(404);
+    expectSecurityBaseline(jsMissing);
+    expect(jsMissing.headers.get("cache-control")).toBe("no-store");
+
+    // 5) Root /favicon.svg gets SVG sandbox CSP + baseline headers.
+    const favicon = await handleSpaAsset(makeRequest("/favicon.svg"), env);
+    expect(favicon.status).toBe(200);
+    expectSecurityBaseline(favicon);
+    expect(favicon.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+
+    // 6) SPA HTML gets tightened CSP derived from APP_URL + baseline headers.
+    const spaHtml = await handleSpaAsset(makeRequest("/"), env);
+    expect(spaHtml.status).toBe(200);
+    expectSecurityBaseline(spaHtml);
+    expect(spaHtml.headers.get("cache-control")).toBe("public, max-age=0, must-revalidate");
+    expect(spaHtml.headers.get("content-security-policy")).toBe(
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self' wss://chat.example.test; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+    );
+  });
+
+  it("keeps docker/Caddyfile baseline headers and deferred fallback CSP aligned with the Worker policy", () => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+    const caddyfile = fs.readFileSync(path.join(repoRoot, "docker", "Caddyfile"), "utf8");
+
+    const headerBlockMatch = /\bheader\s*\{([\s\S]*?)\n\t\}/.exec(caddyfile);
+    expect(headerBlockMatch, "header block in docker/Caddyfile").not.toBeNull();
+    const headerBlock = headerBlockMatch![1]!;
+
+    expect(headerBlock).toMatch(/^\s*defer\s*$/m);
+    expect(headerBlock).toContain(
+      `X-Content-Type-Options "${BASELINE_SECURITY_HEADERS["x-content-type-options"]}"`,
+    );
+    expect(headerBlock).toContain(
+      `X-Frame-Options "${BASELINE_SECURITY_HEADERS["x-frame-options"]}"`,
+    );
+    expect(headerBlock).toContain(
+      `Referrer-Policy "${BASELINE_SECURITY_HEADERS["referrer-policy"]}"`,
+    );
+    expect(headerBlock).toContain(
+      `Permissions-Policy "${BASELINE_SECURITY_HEADERS["permissions-policy"]}"`,
+    );
+
+    // Must use `?Content-Security-Policy` (deferred default) so Worker sandbox
+    // CSP on Attachments, Avatars, and static SVGs is never overwritten.
+    const cspMatch = /^\s*\?Content-Security-Policy\s+"([^"]+)"\s*$/m.exec(headerBlock);
+    expect(cspMatch, "deferred ?Content-Security-Policy in docker/Caddyfile").not.toBeNull();
+    const caddyCsp = cspMatch![1]!;
+
+    expect(caddyCsp).toContain("img-src 'self' blob:;");
+    expect(caddyCsp).not.toContain("data:");
+    expect(caddyCsp).toContain("connect-src 'self' wss://{$TEAM_CHAT_DOMAIN};");
+    expect(caddyCsp).not.toMatch(/\bws:\b/);
+    expect(caddyCsp).not.toMatch(/\bwss:\s/);
+    expect(caddyCsp.replace("{$TEAM_CHAT_DOMAIN}", "chat.example.test")).toBe(
+      buildSpaContentSecurityPolicy({ APP_URL: "https://chat.example.test" }),
+    );
   });
 });

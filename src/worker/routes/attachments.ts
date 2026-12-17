@@ -26,7 +26,6 @@ import type { AttachmentClaimError } from "../domain/attachments";
 import type { Env } from "../env";
 import {
   activeMembershipRequiredResponse,
-  applyBaselineSecurityHeaders,
   errorResponse,
   jsonResponse,
   rateLimitedResponse,
@@ -222,6 +221,5 @@ export async function handleAttachmentDownload({
   if (download === null) {
     return attachmentNotFoundResponse();
   }
-  applyBaselineSecurityHeaders(download.headers);
   return new Response(download.body, { status: 200, headers: download.headers });
 }

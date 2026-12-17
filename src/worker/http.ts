@@ -11,7 +11,13 @@ import {
 } from "./http-body";
 import {
   BASELINE_SECURITY_HEADERS,
+  SANDBOX_CONTENT_SECURITY_POLICY,
+  SVG_SANDBOX_CONTENT_SECURITY_POLICY,
   applyBaselineSecurityHeaders,
+  applyHttpSecurityHeaders,
+  buildSpaContentSecurityPolicy,
+} from "./http-security";
+import {
   decodePathSegment,
   errorResponse,
   isSafeHttpMethod,
@@ -33,7 +39,11 @@ export {
   BASELINE_SECURITY_HEADERS,
   MAX_JSON_BODY_BYTES,
   MAX_MESSAGE_JSON_BODY_BYTES,
+  SANDBOX_CONTENT_SECURITY_POLICY,
+  SVG_SANDBOX_CONTENT_SECURITY_POLICY,
   applyBaselineSecurityHeaders,
+  applyHttpSecurityHeaders,
+  buildSpaContentSecurityPolicy,
   decodePathSegment,
   errorResponse,
   isSafeHttpMethod,
@@ -68,10 +78,6 @@ export type ApiPublicContext<
 export type ApiAuthContext<
   TParams extends Readonly<Record<string, string>> = Readonly<Record<never, never>>,
 > = AuthenticatedRouteContext<Env, ExecutionContext, AuthContext, TParams>;
-
-/** Strict SPA Content-Security-Policy matching Caddy production ingress. */
-export const SPA_CONTENT_SECURITY_POLICY =
-  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
 
 /** 422 response carrying per-field validation messages. */
 export function validationErrorResponse(

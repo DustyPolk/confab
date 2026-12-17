@@ -954,14 +954,17 @@ describe("message.created fanout", () => {
     });
   });
 
-  it("is server-push only: client frames never mutate state or echo events", async () => {
+  it("is server-push only: unsolicited client text or binary frames close with 1008 Policy Violation without mutating state", async () => {
     await withApp(async (app) => {
       const admin = await setupAdmin(app);
       const room = await createChannel(admin.client, { slug: "realtime-push-only", visibility: "public" });
-      const socket = await connectRealtime(app, admin.client);
+      const observerSocket = await connectRealtime(app, admin.client);
+      const jsonSenderSocket = await connectRealtime(app, admin.client);
+      const rawTextSenderSocket = await connectRealtime(app, admin.client);
+      const binarySenderSocket = await connectRealtime(app, admin.client);
       try {
         const injectedClientMessageId = uniqueClientMessageId();
-        socket.sendJson({
+        jsonSenderSocket.sendJson({
           type: "message.created",
           payload: {
             conversationId: room.channel.id,
@@ -987,13 +990,31 @@ describe("message.created fanout", () => {
             },
           },
         });
-        socket.sendRaw("not-json");
-        socket.sendJson({ type: "send_message", conversationId: room.channel.id, body: "Via socket" });
+        expect(await jsonSenderSocket.closed).toEqual({
+          code: 1008,
+          reason: "Policy Violation",
+        });
+        expect(realtimeEvents(jsonSenderSocket)).toEqual([]);
 
+        rawTextSenderSocket.sendRaw("not-json");
+        expect(await rawTextSenderSocket.closed).toEqual({
+          code: 1008,
+          reason: "Policy Violation",
+        });
+        expect(realtimeEvents(rawTextSenderSocket)).toEqual([]);
+
+        binarySenderSocket.sendRaw(Buffer.from([0xde, 0xad, 0xbe, 0xef]));
+        expect(await binarySenderSocket.closed).toEqual({
+          code: 1008,
+          reason: "Policy Violation",
+        });
+        expect(realtimeEvents(binarySenderSocket)).toEqual([]);
+
+        // The well-behaved observer socket stays open and receives only HTTP-backed events.
         const real = await sendMessage(admin.client, room.channel.id, { body: "Via HTTP only" });
-        const event = await waitForRealtimeEvent(socket, "message.created");
+        const event = await waitForRealtimeEvent(observerSocket, "message.created");
         expect(event.payload.message.id).toBe(real.message.id);
-        expect(realtimeEvents(socket)).toEqual([
+        expect(realtimeEvents(observerSocket)).toEqual([
           {
             type: "message.created",
             payload: {
@@ -1013,7 +1034,12 @@ describe("message.created fanout", () => {
           real.message.id,
         ]);
       } finally {
-        await socket.close();
+        await closeAll([
+          observerSocket,
+          jsonSenderSocket,
+          rawTextSenderSocket,
+          binarySenderSocket,
+        ]);
       }
     });
   });

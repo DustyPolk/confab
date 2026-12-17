@@ -20,6 +20,7 @@ import {
   isInlinePreviewContentType,
 } from "../../shared/attachments";
 import { MAX_AVATAR_BYTES } from "../../shared/avatar";
+import { applyHttpSecurityHeaders } from "../http-security";
 
 /**
  * Sentinel object key probed with R2 `head` during health checks. Application
@@ -28,8 +29,6 @@ import { MAX_AVATAR_BYTES } from "../../shared/avatar";
  * objects.
  */
 const HEALTH_PROBE_OBJECT_KEY = "_health/probe";
-
-const SANDBOX_CONTENT_SECURITY_POLICY = "default-src 'none'; sandbox";
 
 /** Structural view of `R2Bucket` operations used by this module. */
 export interface AttachmentR2Object {
@@ -72,16 +71,16 @@ function buildSandboxedDownloadHeaders(input: {
   contentDisposition: string;
   cacheControl: string;
 }): Headers {
-  return new Headers({
+  const headers = new Headers({
     "content-type": input.contentType,
     "content-length": String(input.contentLength),
     "content-disposition": input.contentDisposition,
     "cache-control": input.cacheControl,
-    "x-content-type-options": "nosniff",
-    // Defense in depth: even if a browser were tricked into rendering a
-    // downloaded file response, scripts and subresources stay disabled.
-    "content-security-policy": SANDBOX_CONTENT_SECURITY_POLICY,
   });
+  // Defense in depth: even if a browser were tricked into rendering a
+  // downloaded file response, scripts and subresources stay disabled.
+  applyHttpSecurityHeaders(headers, { kind: "sandboxed-download" });
+  return headers;
 }
 
 /**
