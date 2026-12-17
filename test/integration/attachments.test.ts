@@ -32,7 +32,7 @@ import {
   type AdminSession,
   type MemberSession,
 } from "./attachment-helpers";
-import type { ApiErrorBody, UploadAttachmentBody } from "./api-types";
+import type { ApiErrorBody, UploadAttachmentResponse } from "../../src/shared/api";
 import { findDataDirBytes } from "./data-dir";
 
 const ATTACHMENT_KEYS = ["byteSize", "contentType", "filename", "id"];
@@ -85,7 +85,7 @@ describe("Attachment upload, pending ownership, and streaming download", () => {
       const afterUpload = Date.now();
 
       // Upload response carries only opaque metadata plus the pending expiry.
-      const uploadBody = uploaded.response.json<UploadAttachmentBody>();
+      const uploadBody = uploaded.response.json<UploadAttachmentResponse>();
       expect(Object.keys(uploadBody).sort()).toEqual(UPLOAD_RESPONSE_KEYS);
       expect(Object.keys(uploaded.attachment).sort()).toEqual(ATTACHMENT_KEYS);
       expect(uploaded.attachment).toEqual({

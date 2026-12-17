@@ -21,7 +21,7 @@ import {
   rootByBody,
   setupMentionAdmin,
 } from "./mention-fixtures";
-import type { ThreadBody } from "./api-types";
+import type { ThreadResponse } from "../../src/shared/api";
 
 async function withApp<T>(fn: (app: RunningApp) => Promise<T>): Promise<T> {
   const app = await startApp();
@@ -36,7 +36,7 @@ async function fetchThreadBody(
   client: Parameters<typeof fetchThread>[0],
   conversationId: string,
   rootMessageId: string,
-): Promise<ThreadBody> {
+): Promise<ThreadResponse> {
   return fetchThread(client, conversationId, rootMessageId);
 }
 

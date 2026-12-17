@@ -24,7 +24,7 @@ import {
   removeFromChannel,
   setupMentionAdmin,
 } from "./mention-fixtures";
-import type { ApiErrorBody, ConversationListBody } from "./api-types";
+import type { ApiErrorBody, ConversationListResponse } from "../../src/shared/api";
 
 async function withApp<T>(fn: (app: RunningApp) => Promise<T>): Promise<T> {
   const app = await startApp();
@@ -347,7 +347,7 @@ describe("GET /api/mentions", () => {
       // Conversation summaries expose counts only for accessible Conversations.
       const bobListResponse = await bob.client.get("/api/conversations");
       expect(bobListResponse.status).toBe(200);
-      const bobConversations = bobListResponse.json<ConversationListBody>().conversations;
+      const bobConversations = bobListResponse.json<ConversationListResponse>().conversations;
       expect(bobConversations.some((conversation) => conversation.id === priv.channel.id)).toBe(false);
       expect(bobConversations.find((entry) => entry.id === pub.channel.id)?.unreadMentionCount).toBe(3);
       expect((await conversationSummaryFor(bob.client, pub.channel.id)).unreadCount).toBe(3);
@@ -393,7 +393,7 @@ describe("GET /api/mentions", () => {
       const afterLeaveConversations = await bob.client.get("/api/conversations");
       expect(
         afterLeaveConversations
-          .json<ConversationListBody>()
+          .json<ConversationListResponse>()
           .conversations.some((entry) => entry.id === pub.channel.id),
       ).toBe(false);
     });

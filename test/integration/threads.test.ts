@@ -30,13 +30,13 @@ import {
 } from "../harness";
 import type {
   ApiErrorBody,
-  ConversationListBody,
-  MessageBody,
-  MessageListBody,
-  SendMessageBody,
-  SendReplyBody,
-  SessionBody,
-} from "./api-types";
+  AuthSessionResponse,
+  ConversationListResponse,
+  Message,
+  MessageListResponse,
+  SendMessageResponse,
+  SendReplyResponse,
+} from "../../src/shared/api";
 
 const ADMIN_INPUT = {
   workspaceName: "Threads Workspace",
@@ -87,7 +87,7 @@ async function withApp<T>(
 
 interface AdminSession {
   client: HttpClient;
-  session: SessionBody;
+  session: AuthSessionResponse;
 }
 
 async function setupAdmin(
@@ -96,7 +96,7 @@ async function setupAdmin(
 ): Promise<AdminSession> {
   const setup = await completeFirstRunSetup(app, { ...ADMIN_INPUT, ...input });
   expect(setup.response.status).toBe(201);
-  return { client: setup.client, session: setup.response.json<SessionBody>() };
+  return { client: setup.client, session: setup.response.json<AuthSessionResponse>() };
 }
 
 function expectEmailFree(bodyText: string, emails: readonly string[]): void {
@@ -106,7 +106,7 @@ function expectEmailFree(bodyText: string, emails: readonly string[]): void {
   }
 }
 
-function assertCanonicalRootMessage(message: MessageBody): void {
+function assertCanonicalRootMessage(message: Message): void {
   expect(Object.keys(message).sort()).toEqual(MESSAGE_KEYS);
   expect(message.id).toMatch(/^msg_[A-Za-z0-9_-]{16}$/);
   expect(message.rootMessageId).toBeNull();
@@ -118,7 +118,7 @@ function assertCanonicalRootMessage(message: MessageBody): void {
   expect(message.unreadReplyCount).toBe(0);
 }
 
-function assertCanonicalReplyMessage(message: MessageBody, rootMessageId: string): void {
+function assertCanonicalReplyMessage(message: Message, rootMessageId: string): void {
   expect(Object.keys(message).sort()).toEqual(MESSAGE_KEYS);
   expect(message.id).toMatch(/^msg_[A-Za-z0-9_-]{16}$/);
   expect(message.rootMessageId).toBe(rootMessageId);
@@ -139,7 +139,7 @@ describe("Threads and Replies", () => {
         handle: "bob-threads",
         displayName: "Bob Threads",
       });
-      const bobSession = bob.response.json<SessionBody>();
+      const bobSession = bob.response.json<AuthSessionResponse>();
       const room = await createChannel(admin.client, { slug: "thread-room", visibility: "public" });
       const myId = admin.session.user.id;
       expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
@@ -235,7 +235,7 @@ describe("Threads and Replies", () => {
         `/api/conversations/${room.channel.id}/messages`,
       );
       expect(timeline.status).toBe(200);
-      const timelineBody = timeline.json<MessageListBody>();
+      const timelineBody = timeline.json<MessageListResponse>();
       expect(Object.keys(timelineBody).sort()).toEqual(["latestSequence", "messages", "nextCursor"]);
       expect(timelineBody.messages).toEqual([thread.root]);
       expect(timelineBody.nextCursor).toBeNull();
@@ -246,13 +246,13 @@ describe("Threads and Replies", () => {
       expect(rootTwo.message.sequence).toBe(4);
       expect(rootTwo.message.thread).toEqual(EMPTY_THREAD);
       const both = await admin.client.get(`/api/conversations/${room.channel.id}/messages`);
-      expect(both.json<MessageListBody>().messages.map((entry) => entry.sequence)).toEqual([4, 1]);
-      expect(both.json<MessageListBody>().messages.map((entry) => entry.body)).toEqual([
+      expect(both.json<MessageListResponse>().messages.map((entry) => entry.sequence)).toEqual([4, 1]);
+      expect(both.json<MessageListResponse>().messages.map((entry) => entry.body)).toEqual([
         "Second root",
         "Root message",
       ]);
-      expect(both.json<MessageListBody>().messages[1]?.thread?.replyCount).toBe(2);
-      expect(both.json<MessageListBody>().messages[0]?.thread?.replyCount).toBe(0);
+      expect(both.json<MessageListResponse>().messages[1]?.thread?.replyCount).toBe(2);
+      expect(both.json<MessageListResponse>().messages[0]?.thread?.replyCount).toBe(0);
     });
   });
 });
@@ -271,7 +271,7 @@ describe("Thread authorization and root validation", () => {
         handle: "bob-thread-authz",
         displayName: "Bob Thread Authz",
       });
-      const bobSession = bob.response.json<SessionBody>();
+      const bobSession = bob.response.json<AuthSessionResponse>();
 
       const publicRoom = await createChannel(alice.client, {
         slug: "thread-public",
@@ -624,8 +624,8 @@ describe("Thread authorization and root validation", () => {
         clientMessageId: first.message.clientMessageId,
       });
       expect(replayFirst.status).toBe(200);
-      expect(replayFirst.json<SendReplyBody>().message).toEqual(first.message);
-      expect(replayFirst.json<SendReplyBody>().thread.replyCount).toBe(2);
+      expect(replayFirst.json<SendReplyResponse>().message).toEqual(first.message);
+      expect(replayFirst.json<SendReplyResponse>().thread.replyCount).toBe(2);
       const rejectedEdit = await patchMessage(alice.client, root.message.id, {
         body: "RESURRECT_ROOT",
       });
@@ -827,7 +827,7 @@ describe("Idempotent Replies", () => {
       expect(retry.status).toBe(200);
       expect(retry.headers.get("cache-control")).toBe("no-store");
       expect(Object.keys(retry.json<object>()).sort()).toEqual(["message", "thread"]);
-      const retryBody = retry.json<SendReplyBody>();
+      const retryBody = retry.json<SendReplyResponse>();
       expect(retryBody.message).toEqual(first.message);
       expect(retryBody.thread).toEqual(second.thread);
       expect(retryBody.message.sequence).toBe(3);
@@ -901,7 +901,7 @@ describe("Idempotent Replies", () => {
         clientMessageId: key,
       });
       expect(bobRetry.status).toBe(200);
-      expect(bobRetry.json<SendReplyBody>().message).toEqual(bobFirst.message);
+      expect(bobRetry.json<SendReplyResponse>().message).toEqual(bobFirst.message);
 
       // Replaying the original root send returns the root with its current Thread metadata.
       const rootRetry = await postMessage(admin.client, roomA.channel.id, {
@@ -911,7 +911,7 @@ describe("Idempotent Replies", () => {
       expect(rootRetry.status).toBe(200);
       // Admin is the root author at sequence 1; Bob's two Replies (4 and 6) are
       // Unread for Admin while Admin's own Reply (3) is excluded.
-      expect(rootRetry.json<SendMessageBody>().message).toEqual({
+      expect(rootRetry.json<SendMessageResponse>().message).toEqual({
         ...rootA1.message,
         thread: {
           replyCount: 3,
@@ -970,7 +970,7 @@ describe("Idempotent Replies", () => {
       );
       expect(sameKeyResponses.map((response) => response.status).sort()).toEqual([200, 200, 200, 201]);
       const sameKeyBodies = sameKeyResponses.map(
-        (response) => response.json<SendReplyBody>().message,
+        (response) => response.json<SendReplyResponse>().message,
       );
       for (const message of sameKeyBodies) {
         expect(message).toEqual(sameKeyBodies[0]);
@@ -992,7 +992,7 @@ describe("Idempotent Replies", () => {
       expect(conflictResponses.map((response) => response.status).sort()).toEqual([201, 409]);
       const winner = conflictResponses.find((response) => response.status === 201)!;
       const loser = conflictResponses.find((response) => response.status === 409)!;
-      expect(winner.json<SendReplyBody>().message.sequence).toBe(8);
+      expect(winner.json<SendReplyResponse>().message.sequence).toBe(8);
       expect(loser.json<ApiErrorBody>().error.code).toBe("client_message_id_conflict");
 
       const finalThread = await fetchThread(admin.client, room.channel.id, root.message.id);
@@ -1002,8 +1002,8 @@ describe("Idempotent Replies", () => {
       expect(finalThread.latestSequence).toBe(8);
       expect(finalThread.root.thread).toEqual({
         replyCount: 7,
-        lastReplyAt: winner.json<SendReplyBody>().message.createdAt,
-        lastReplyAuthor: winner.json<SendReplyBody>().message.author,
+        lastReplyAt: winner.json<SendReplyResponse>().message.createdAt,
+        lastReplyAuthor: winner.json<SendReplyResponse>().message.author,
         version: 7,
       });
     });
@@ -1125,7 +1125,7 @@ describe("Thread pagination and ordering", () => {
       // Main timeline pagination returns only roots, ordered by root sequence, with current Thread metadata.
       const rootsPage = await admin.client.get(`/api/conversations/${channelId}/messages?limit=2`);
       expect(rootsPage.status).toBe(200);
-      const rootsBody = rootsPage.json<MessageListBody>();
+      const rootsBody = rootsPage.json<MessageListResponse>();
       expect(rootsBody.messages.map((message) => message.body)).toEqual(["root-3", "root-2"]);
       expect(rootsBody.messages.map((message) => message.sequence)).toEqual([5, 3]);
       expect(rootsBody.nextCursor).toBe("3");
@@ -1140,7 +1140,7 @@ describe("Thread pagination and ordering", () => {
       const oldestRootPage = await admin.client.get(
         `/api/conversations/${channelId}/messages?limit=2&before=${rootsBody.nextCursor}`,
       );
-      const oldestRoots = oldestRootPage.json<MessageListBody>();
+      const oldestRoots = oldestRootPage.json<MessageListResponse>();
       expect(oldestRoots.messages.map((message) => message.body)).toEqual(["root-1"]);
       expect(oldestRoots.nextCursor).toBeNull();
       expect(oldestRoots.messages[0]?.thread).toEqual({
@@ -1235,8 +1235,8 @@ describe("Threads in DMs and Conversation activity", () => {
         handle: "carol-thread-dm",
         displayName: "Carol Thread DM",
       });
-      const bobSession = bob.response.json<SessionBody>();
-      const carolSession = carol.response.json<SessionBody>();
+      const bobSession = bob.response.json<AuthSessionResponse>();
+      const carolSession = carol.response.json<AuthSessionResponse>();
       expect(
         (
           await admin.client.patch(`/api/admin/members/${carolSession.user.id}`, {
@@ -1257,7 +1257,7 @@ describe("Threads in DMs and Conversation activity", () => {
         const response = await client.get("/api/conversations");
         expect(response.status).toBe(200);
         return response
-          .json<ConversationListBody>()
+          .json<ConversationListResponse>()
           .conversations.find((entry) => entry.id === dmId);
       };
       const beforeRepliesAdmin = await readDmSummary(admin.client);
@@ -1286,9 +1286,9 @@ describe("Threads in DMs and Conversation activity", () => {
       expect((await fetchThread(bob.client, dmId, rootId)).replies).toEqual(thread.replies);
       const dmTimeline = await bob.client.get(`/api/conversations/${dmId}/messages`);
       expect(dmTimeline.status).toBe(200);
-      expect(dmTimeline.json<MessageListBody>().messages).toEqual([thread.root]);
-      expect(dmTimeline.json<MessageListBody>().messages[0]?.thread?.replyCount).toBe(2);
-      expect(dmTimeline.json<MessageListBody>().latestSequence).toBe(3);
+      expect(dmTimeline.json<MessageListResponse>().messages).toEqual([thread.root]);
+      expect(dmTimeline.json<MessageListResponse>().messages[0]?.thread?.replyCount).toBe(2);
+      expect(dmTimeline.json<MessageListResponse>().latestSequence).toBe(3);
 
       // A non-participant Admin gets byte-identical not-found responses for DM Threads.
       const unknownConversation = "cnv_unknown_dm_thread";
@@ -1338,7 +1338,7 @@ describe("Threads in DMs and Conversation activity", () => {
       const adminDms = async (): Promise<string[]> => {
         const response = await admin.client.get("/api/conversations");
         return response
-          .json<ConversationListBody>()
+          .json<ConversationListResponse>()
           .conversations.filter((entry) => entry.kind === "dm")
           .map((entry) => entry.id);
       };
@@ -1368,10 +1368,10 @@ describe("Threads in DMs and Conversation activity", () => {
       expect((await readDmSummary(admin.client))?.lastActivityAt).toBe(secondDmRoot.message.createdAt);
       expect(await adminDms()).toEqual([dmId, carolDm.conversation.id]);
       const finalTimeline = await admin.client.get(`/api/conversations/${dmId}/messages`);
-      expect(finalTimeline.json<MessageListBody>().messages.map((message) => message.sequence)).toEqual(
+      expect(finalTimeline.json<MessageListResponse>().messages.map((message) => message.sequence)).toEqual(
         [5, 1],
       );
-      expect(finalTimeline.json<MessageListBody>().messages[1]?.thread?.replyCount).toBe(3);
+      expect(finalTimeline.json<MessageListResponse>().messages[1]?.thread?.replyCount).toBe(3);
     });
   });
 });
@@ -1383,7 +1383,7 @@ describe("Thread persistence and logging", () => {
       let channelId = "";
       let rootId = "";
       let threadBefore: ThreadResult | undefined;
-      let firstReply: MessageBody | undefined;
+      let firstReply: Message | undefined;
       let replyKey = "";
       let replyBody = "";
       const first = await startApp({ dataDir });
@@ -1440,7 +1440,7 @@ describe("Thread persistence and logging", () => {
           clientMessageId: replyKey,
         });
         expect(retry.status).toBe(200);
-        const retryBody = retry.json<SendReplyBody>();
+        const retryBody = retry.json<SendReplyResponse>();
         expect(retryBody.message).toEqual(firstReply);
         expect(retryBody.thread.replyCount).toBe(2);
         expect(retryBody.thread.lastReplyAt).toBe(threadBefore.root.thread?.lastReplyAt);
@@ -1453,7 +1453,7 @@ describe("Thread persistence and logging", () => {
         expect(next.thread.replyCount).toBe(3);
         const timeline = await adminClient.get(`/api/conversations/${channelId}/messages`);
         expect(timeline.status).toBe(200);
-        const timelineBody = timeline.json<MessageListBody>();
+        const timelineBody = timeline.json<MessageListResponse>();
         expect(timelineBody.messages).toHaveLength(1);
         expect(timelineBody.messages[0]?.thread?.replyCount).toBe(3);
         expect(timelineBody.latestSequence).toBe(4);

@@ -18,12 +18,12 @@ import {
   type StartAppOptions,
 } from "../harness";
 import type {
-  AdminMemberListBody,
+  AdminMemberListResponse,
   ApiErrorBody,
-  MemberSummaryBody,
-  SessionBody,
-  UpdateMemberBody,
-} from "./api-types";
+  AuthSessionResponse,
+  MemberSummary,
+  UpdateMemberResponse,
+} from "../../src/shared/api";
 
 const ADMIN_INPUT = {
   workspaceName: "Member Admin Workspace",
@@ -61,13 +61,13 @@ async function withApp<T>(
 
 interface AdminSession {
   client: HttpClient;
-  session: SessionBody;
+  session: AuthSessionResponse;
 }
 
 async function setupAdmin(app: RunningApp): Promise<AdminSession> {
   const setup = await completeFirstRunSetup(app, ADMIN_INPUT);
   expect(setup.response.status).toBe(201);
-  return { client: setup.client, session: setup.response.json<SessionBody>() };
+  return { client: setup.client, session: setup.response.json<AuthSessionResponse>() };
 }
 
 function updateMember(
@@ -90,7 +90,7 @@ function expectIsoTimestamp(value: unknown): void {
   expect(new Date(text).toISOString()).toBe(text);
 }
 
-function expectMemberSummary(member: MemberSummaryBody): void {
+function expectMemberSummary(member: MemberSummary): void {
   expect(Object.keys(member).sort()).toEqual(MEMBER_SUMMARY_KEYS);
   expect(member.id).toMatch(/^usr_[A-Za-z0-9_-]{16}$/);
   expect(Object.keys(member.avatar).sort()).toEqual(["color", "imageUrl", "initials"]);
@@ -119,14 +119,14 @@ describe("Admin member listing", () => {
         handle: "bob-members",
         displayName: "Bob Members",
       });
-      const aliceSession = alice.response.json<SessionBody>();
-      const bobSession = bob.response.json<SessionBody>();
+      const aliceSession = alice.response.json<AuthSessionResponse>();
+      const bobSession = bob.response.json<AuthSessionResponse>();
 
       const response = await listMembers(admin.client);
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toContain("application/json");
       expect(response.headers.get("cache-control")).toBe("no-store");
-      const body = response.json<AdminMemberListBody>();
+      const body = response.json<AdminMemberListResponse>();
       expect(Object.keys(body)).toEqual(["members"]);
       expect(body.members).toHaveLength(3);
       // Oldest Membership first: the first Admin, then Members in join order.
@@ -241,14 +241,14 @@ describe("Admin role changes and last-Admin protection", () => {
         handle: "bob-roles",
         displayName: "Bob Roles",
       });
-      const aliceId = alice.response.json<SessionBody>().user.id;
-      const bobId = bob.response.json<SessionBody>().user.id;
+      const aliceId = alice.response.json<AuthSessionResponse>().user.id;
+      const bobId = bob.response.json<AuthSessionResponse>().user.id;
 
       // A newly joined Member has no Admin authority.
       const aliceMeBefore = await alice.client.get("/api/auth/me");
       expect(aliceMeBefore.status).toBe(200);
-      expect(aliceMeBefore.json<SessionBody>().membership.role).toBe("member");
-      expect(aliceMeBefore.json<SessionBody>().capabilities.manageMembers).toBe(false);
+      expect(aliceMeBefore.json<AuthSessionResponse>().membership.role).toBe("member");
+      expect(aliceMeBefore.json<AuthSessionResponse>().capabilities.manageMembers).toBe(false);
       expect((await alice.client.get("/api/admin/members")).status).toBe(403);
       expect((await alice.client.patch("/api/workspace", { json: { name: "No" } })).status).toBe(403);
 
@@ -265,7 +265,7 @@ describe("Admin role changes and last-Admin protection", () => {
         expect(error.error.message).toMatch(/active Admin/i);
         expect(blocked.bodyText).not.toContain(ADMIN_INPUT.email);
       }
-      expect((await admin.client.get("/api/auth/me")).json<SessionBody>().membership).toMatchObject({
+      expect((await admin.client.get("/api/auth/me")).json<AuthSessionResponse>().membership).toMatchObject({
         role: "admin",
         status: "active",
       });
@@ -275,7 +275,7 @@ describe("Admin role changes and last-Admin protection", () => {
       const promoted = await updateMember(admin.client, aliceId, { role: "admin" });
       expect(promoted.status).toBe(200);
       expect(promoted.headers.get("cache-control")).toBe("no-store");
-      const promotedBody = promoted.json<UpdateMemberBody>();
+      const promotedBody = promoted.json<UpdateMemberResponse>();
       expect(Object.keys(promotedBody)).toEqual(["member"]);
       expect(promotedBody.member).toMatchObject({
         id: aliceId,
@@ -285,20 +285,20 @@ describe("Admin role changes and last-Admin protection", () => {
       });
       expectIsoTimestamp(promotedBody.member.updatedAt);
       expect(promotedBody.member.joinedAt).toBe(
-        alice.response.json<SessionBody>().membership.createdAt,
+        alice.response.json<AuthSessionResponse>().membership.createdAt,
       );
 
       const aliceMeAfter = await alice.client.get("/api/auth/me");
       expect(aliceMeAfter.status).toBe(200);
-      expect(aliceMeAfter.json<SessionBody>().membership.role).toBe("admin");
-      expect(aliceMeAfter.json<SessionBody>().capabilities).toMatchObject({
+      expect(aliceMeAfter.json<AuthSessionResponse>().membership.role).toBe("admin");
+      expect(aliceMeAfter.json<AuthSessionResponse>().capabilities).toMatchObject({
         manageMembers: true,
         manageWorkspace: true,
         manageInvites: true,
       });
       const aliceAdminList = await alice.client.get("/api/admin/members");
       expect(aliceAdminList.status).toBe(200);
-      expect(aliceAdminList.json<AdminMemberListBody>().members[0]?.role).toBe("admin");
+      expect(aliceAdminList.json<AdminMemberListResponse>().members[0]?.role).toBe("admin");
       const aliceRename = await alice.client.patch("/api/workspace", {
         json: { name: "Admin Immediate Workspace" },
       });
@@ -311,12 +311,12 @@ describe("Admin role changes and last-Admin protection", () => {
       // effect immediately for the demoted Admin's existing session.
       const demoted = await updateMember(admin.client, admin.session.user.id, { role: "member" });
       expect(demoted.status).toBe(200);
-      expect(demoted.json<UpdateMemberBody>().member.role).toBe("member");
+      expect(demoted.json<UpdateMemberResponse>().member.role).toBe("member");
 
       const formerAdminMe = await admin.client.get("/api/auth/me");
       expect(formerAdminMe.status).toBe(200);
-      expect(formerAdminMe.json<SessionBody>().membership.role).toBe("member");
-      expect(formerAdminMe.json<SessionBody>().capabilities.manageMembers).toBe(false);
+      expect(formerAdminMe.json<AuthSessionResponse>().membership.role).toBe("member");
+      expect(formerAdminMe.json<AuthSessionResponse>().capabilities.manageMembers).toBe(false);
       expect((await listMembers(admin.client)).status).toBe(403);
       expect(
         (await updateMember(admin.client, bobId, { role: "admin" })).status,
@@ -338,7 +338,7 @@ describe("Admin role changes and last-Admin protection", () => {
         expect(blocked.json<ApiErrorBody>().error.code).toBe("last_admin");
       }
       const aliceStillAdmin = await alice.client.get("/api/auth/me");
-      expect(aliceStillAdmin.json<SessionBody>().membership).toMatchObject({
+      expect(aliceStillAdmin.json<AuthSessionResponse>().membership).toMatchObject({
         role: "admin",
         status: "active",
       });
@@ -346,7 +346,7 @@ describe("Admin role changes and last-Admin protection", () => {
       expect(afterGuard.status).toBe(200);
       expect(
         afterGuard
-          .json<AdminMemberListBody>()
+          .json<AdminMemberListResponse>()
           .members.find((member) => member.id === aliceId),
       ).toMatchObject({ role: "admin", status: "active" });
 
@@ -362,7 +362,7 @@ describe("Admin role changes and last-Admin protection", () => {
       expect((await listMembers(alice.client)).status).toBe(403);
       const finalList = await listMembers(admin.client);
       expect(
-        finalList.json<AdminMemberListBody>().members.map((member) => [member.handle, member.role, member.status]),
+        finalList.json<AdminMemberListResponse>().members.map((member) => [member.handle, member.role, member.status]),
       ).toEqual([
         ["admin", "admin", "active"],
         ["alice-roles", "member", "active"],
@@ -389,7 +389,7 @@ describe("Admin deactivation and reactivation", () => {
         displayName: "Alice Deactivate",
         password: alicePassword,
       });
-      const aliceSession = alice.response.json<SessionBody>();
+      const aliceSession = alice.response.json<AuthSessionResponse>();
       const aliceId = aliceSession.user.id;
 
       // A second independent sign-in session for the same Member.
@@ -407,14 +407,14 @@ describe("Admin deactivation and reactivation", () => {
       const before = (
         await listMembers(admin.client)
       )
-        .json<AdminMemberListBody>()
+        .json<AdminMemberListResponse>()
         .members.find((member) => member.id === aliceId);
       expect(before?.status).toBe("active");
 
       // Deactivation succeeds, preserves identity, and keeps the Member listed.
       const deactivated = await updateMember(admin.client, aliceId, { status: "deactivated" });
       expect(deactivated.status).toBe(200);
-      const deactivatedMember = deactivated.json<UpdateMemberBody>().member;
+      const deactivatedMember = deactivated.json<UpdateMemberResponse>().member;
       expect(deactivatedMember).toMatchObject({
         id: aliceId,
         email: aliceEmail,
@@ -456,7 +456,7 @@ describe("Admin deactivation and reactivation", () => {
       // Admins still see the deactivated Membership and email; pickers do not.
       const adminList = await listMembers(admin.client);
       expect(
-        adminList.json<AdminMemberListBody>().members.find((member) => member.id === aliceId),
+        adminList.json<AdminMemberListResponse>().members.find((member) => member.id === aliceId),
       ).toMatchObject({ email: aliceEmail, role: "member", status: "deactivated" });
       const picker = await admin.client.get("/api/members");
       expect(picker.json<{ members: Array<{ handle: string }> }>().members.map((m) => m.handle)).toEqual([
@@ -482,7 +482,7 @@ describe("Admin deactivation and reactivation", () => {
       // Reactivation restores sign-in and access with the same User identity.
       const reactivated = await updateMember(admin.client, aliceId, { status: "active" });
       expect(reactivated.status).toBe(200);
-      expect(reactivated.json<UpdateMemberBody>().member).toMatchObject({
+      expect(reactivated.json<UpdateMemberResponse>().member).toMatchObject({
         id: aliceId,
         status: "active",
         role: "member",
@@ -496,7 +496,7 @@ describe("Admin deactivation and reactivation", () => {
         json: { email: aliceEmail, password: alicePassword },
       });
       expect(loginAfter.status).toBe(200);
-      const loginBody = loginAfter.json<SessionBody>();
+      const loginBody = loginAfter.json<AuthSessionResponse>();
       expect(loginBody.user).toMatchObject({
         id: aliceId,
         email: aliceEmail,
@@ -510,7 +510,7 @@ describe("Admin deactivation and reactivation", () => {
       const reactivatedList = await listMembers(admin.client);
       expect(
         reactivatedList
-          .json<AdminMemberListBody>()
+          .json<AdminMemberListResponse>()
           .members.find((member) => member.id === aliceId),
       ).toMatchObject({ status: "active", email: aliceEmail });
     });
@@ -524,7 +524,7 @@ describe("Admin deactivation and reactivation", () => {
         handle: "bob-admin",
         displayName: "Bob Admin",
       });
-      const bobId = bob.response.json<SessionBody>().user.id;
+      const bobId = bob.response.json<AuthSessionResponse>().user.id;
 
       // Promote Bob, then deactivate him; the original Admin is the last active Admin again.
       expect((await updateMember(admin.client, bobId, { role: "admin" })).status).toBe(200);
@@ -538,7 +538,7 @@ describe("Admin deactivation and reactivation", () => {
       // A deactivated Admin can be demoted without affecting the active-Admin invariant.
       const demoted = await updateMember(admin.client, bobId, { role: "member" });
       expect(demoted.status).toBe(200);
-      expect(demoted.json<UpdateMemberBody>().member).toMatchObject({
+      expect(demoted.json<UpdateMemberResponse>().member).toMatchObject({
         role: "member",
         status: "deactivated",
       });
@@ -551,7 +551,7 @@ describe("Admin deactivation and reactivation", () => {
         json: { email: "bob-admin@example.test", password: bob.password },
       });
       expect(login.status).toBe(200);
-      expect(login.json<SessionBody>().membership).toMatchObject({ role: "admin", status: "active" });
+      expect(login.json<AuthSessionResponse>().membership).toMatchObject({ role: "admin", status: "active" });
       expect((await bobLogin.get("/api/admin/members")).status).toBe(200);
     });
   });
@@ -564,7 +564,7 @@ describe("Admin deactivation and reactivation", () => {
         handle: "alice-self-deactivate",
         displayName: "Alice Self Deactivate",
       });
-      const aliceId = alice.response.json<SessionBody>().user.id;
+      const aliceId = alice.response.json<AuthSessionResponse>().user.id;
       expect((await updateMember(admin.client, aliceId, { role: "admin" })).status).toBe(200);
 
       // The original Admin deactivates their own Membership: the response
@@ -574,7 +574,7 @@ describe("Admin deactivation and reactivation", () => {
         status: "deactivated",
       });
       expect(selfDeactivated.status).toBe(200);
-      expect(selfDeactivated.json<UpdateMemberBody>().member).toMatchObject({
+      expect(selfDeactivated.json<UpdateMemberResponse>().member).toMatchObject({
         id: admin.session.user.id,
         role: "admin",
         status: "deactivated",
@@ -592,7 +592,7 @@ describe("Admin deactivation and reactivation", () => {
       expect(list.status).toBe(200);
       expect(
         list
-          .json<AdminMemberListBody>()
+          .json<AdminMemberListResponse>()
           .members.map((member) => [member.handle, member.role, member.status]),
       ).toEqual([
         ["admin", "admin", "deactivated"],
@@ -608,7 +608,7 @@ describe("Admin deactivation and reactivation", () => {
         json: { email: ADMIN_INPUT.email, password: ADMIN_INPUT.password },
       });
       expect(reactivatedLogin.status).toBe(200);
-      expect(reactivatedLogin.json<SessionBody>().membership).toMatchObject({
+      expect(reactivatedLogin.json<AuthSessionResponse>().membership).toMatchObject({
         role: "admin",
         status: "active",
       });
@@ -625,7 +625,7 @@ describe("Admin member-management authorization and validation", () => {
         handle: "alice-authz",
         displayName: "Alice Authz",
       });
-      const aliceId = alice.response.json<SessionBody>().user.id;
+      const aliceId = alice.response.json<AuthSessionResponse>().user.id;
       const adminId = admin.session.user.id;
       const resetPath = `/api/admin/members/${aliceId}/password-resets`;
 
@@ -673,7 +673,7 @@ describe("Admin member-management authorization and validation", () => {
       expect((await alice.client.post(resetPath)).status).toBe(403);
       expect((await alice.client.patch("/api/workspace", { json: { name: "Nope" } })).status).toBe(403);
       expect(
-        (await alice.client.get("/api/auth/me")).json<SessionBody>().membership.role,
+        (await alice.client.get("/api/auth/me")).json<AuthSessionResponse>().membership.role,
       ).toBe("member");
 
       // Origin matrix for member mutations: rejected before auth and state change.
@@ -792,13 +792,13 @@ describe("Admin member-management authorization and validation", () => {
       // None of the rejected calls changed anything.
       const finalList = await listMembers(admin.client);
       expect(
-        finalList.json<AdminMemberListBody>().members.map((member) => [member.handle, member.role, member.status]),
+        finalList.json<AdminMemberListResponse>().members.map((member) => [member.handle, member.role, member.status]),
       ).toEqual([
         ["admin", "admin", "active"],
         ["alice-authz", "member", "active"],
       ]);
       expect(
-        finalList.json<AdminMemberListBody>().members.find((member) => member.id === aliceId)
+        finalList.json<AdminMemberListResponse>().members.find((member) => member.id === aliceId)
           ?.passwordReset,
       ).toBeNull();
     });
@@ -824,8 +824,8 @@ describe("Admin member-management throttling", () => {
           handle: "bob-member-throttle",
           displayName: "Bob Member Throttle",
         });
-        const aliceId = alice.response.json<SessionBody>().user.id;
-        const bobId = bob.response.json<SessionBody>().user.id;
+        const aliceId = alice.response.json<AuthSessionResponse>().user.id;
+        const bobId = bob.response.json<AuthSessionResponse>().user.id;
 
         // A successful mutation clears the Admin's window.
         expect((await updateMember(admin.client, aliceId, { role: "admin" })).status).toBe(200);
@@ -861,14 +861,14 @@ describe("Admin member-management throttling", () => {
         expect(blockedReset.json<ApiErrorBody>().error.code).toBe("rate_limited");
         expect(
           (await listMembers(admin.client))
-            .json<AdminMemberListBody>()
+            .json<AdminMemberListResponse>()
             .members.find((member) => member.id === bobId)?.passwordReset,
         ).toBeNull();
 
         // The limit is per Admin: another Admin can still manage Members.
         const otherAdmin = await updateMember(alice.client, bobId, { role: "admin" });
         expect(otherAdmin.status).toBe(200);
-        expect(otherAdmin.json<UpdateMemberBody>().member.role).toBe("admin");
+        expect(otherAdmin.json<UpdateMemberResponse>().member.role).toBe("admin");
 
         // After the window passes the first Admin can mutate again.
         const recovered = await pollUntil(
@@ -886,7 +886,7 @@ describe("Admin member-management throttling", () => {
           throw new Error("The Admin member-mutation throttle did not reset in time.");
         }
         expect(recovered.status).toBe(200);
-        expect(recovered.json<UpdateMemberBody>().member.status).toBe("deactivated");
+        expect(recovered.json<UpdateMemberResponse>().member.status).toBe("deactivated");
       },
       { env },
     );
@@ -905,8 +905,8 @@ describe("Admin member-management throttling", () => {
           handle: "bob-clear",
           displayName: "Bob Clear",
         });
-        const aliceId = alice.response.json<SessionBody>().user.id;
-        const bobId = bob.response.json<SessionBody>().user.id;
+        const aliceId = alice.response.json<AuthSessionResponse>().user.id;
+        const bobId = bob.response.json<AuthSessionResponse>().user.id;
         expect((await updateMember(admin.client, aliceId, { role: "admin" })).status).toBe(200);
         expect((await updateMember(admin.client, aliceId, { role: "member" })).status).toBe(200);
         expect((await updateMember(admin.client, aliceId, { role: "admin" })).status).toBe(200);
@@ -927,7 +927,7 @@ describe("Admin member-management throttling", () => {
         handle: "alice-default-limit",
         displayName: "Alice Default Limit",
       });
-      const aliceId = alice.response.json<SessionBody>().user.id;
+      const aliceId = alice.response.json<AuthSessionResponse>().user.id;
       for (let attempt = 1; attempt <= 10; attempt += 1) {
         const blocked = await updateMember(admin.client, admin.session.user.id, { role: "member" });
         expect(blocked.status, `attempt ${attempt}`).toBe(409);
@@ -970,8 +970,8 @@ describe("Member administration persistence", () => {
           displayName: "Bob Persist",
           password: bobPassword,
         });
-        bobId = bob.response.json<SessionBody>().user.id;
-        const aliceId = alice.response.json<SessionBody>().user.id;
+        bobId = bob.response.json<AuthSessionResponse>().user.id;
+        const aliceId = alice.response.json<AuthSessionResponse>().user.id;
         expect((await updateMember(admin.client, aliceId, { role: "admin" })).status).toBe(200);
         expect((await updateMember(admin.client, bobId, { status: "deactivated" })).status).toBe(200);
       } finally {
@@ -988,7 +988,7 @@ describe("Member administration persistence", () => {
 
         const list = await adminLogin.get("/api/admin/members");
         expect(list.status).toBe(200);
-        const members = list.json<AdminMemberListBody>().members;
+        const members = list.json<AdminMemberListResponse>().members;
         expect(members.map((member) => [member.handle, member.role, member.status])).toEqual([
           ["admin", "admin", "active"],
           ["alice-persist", "admin", "active"],
@@ -1009,7 +1009,7 @@ describe("Member administration persistence", () => {
           json: { email: aliceEmail, password: alicePassword },
         });
         expect(aliceSession.status).toBe(200);
-        expect(aliceSession.json<SessionBody>().membership.role).toBe("admin");
+        expect(aliceSession.json<AuthSessionResponse>().membership.role).toBe("admin");
         expect((await aliceLogin.get("/api/admin/members")).status).toBe(200);
 
         // Reserved email and Handle stay unusable for new accounts.
@@ -1035,7 +1035,7 @@ describe("Member administration persistence", () => {
           json: { email: bobEmail, password: bobPassword },
         });
         expect(bobSession.status).toBe(200);
-        expect(bobSession.json<SessionBody>()).toMatchObject({
+        expect(bobSession.json<AuthSessionResponse>()).toMatchObject({
           user: { id: bobId, email: bobEmail, handle: bobHandle },
           membership: { role: "member", status: "active" },
           generalChannel: { slug: "general", joined: true },

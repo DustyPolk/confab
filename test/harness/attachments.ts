@@ -1,5 +1,6 @@
+import type { Attachment } from "../../src/shared/api";
+import { assertAttachmentSummary } from "./contracts";
 import type { HttpClient, HttpResponse } from "./http";
-import { assertAttachmentSummary, type AttachmentSummary } from "./messages";
 
 /** Builds the API path for one Attachment's upload/download resource. */
 export function attachmentPath(attachmentId: string): string {
@@ -69,7 +70,7 @@ export function uploadAttachment(
 
 export interface UploadedAttachment {
   response: HttpResponse;
-  attachment: AttachmentSummary;
+  attachment: Attachment;
   expiresAt: string;
 }
 
@@ -87,7 +88,7 @@ export async function uploadPendingAttachment(
       `Attachment upload of ${options.filename} failed with HTTP ${response.status}: ${response.bodyText}`,
     );
   }
-  const body = response.json<{ attachment?: Partial<AttachmentSummary>; expiresAt?: unknown }>();
+  const body = response.json<{ attachment?: unknown; expiresAt?: unknown }>();
   if (typeof body.expiresAt !== "string") {
     throw new Error(`Attachment upload response is missing expiresAt: ${response.bodyText}`);
   }

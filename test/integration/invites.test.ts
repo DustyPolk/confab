@@ -26,14 +26,14 @@ import {
 import { findDataDirBytes } from "./data-dir";
 import type {
   ApiErrorBody,
-  CreateInviteBody,
-  InviteInspectBody,
-  InviteListBody,
-  InviteSummaryBody,
-  RevokeInviteBody,
-  SessionBody,
-  SetupStatusBody,
-} from "./api-types";
+  AuthSessionResponse,
+  CreateInviteResponse,
+  InviteInspectResponse,
+  InviteListResponse,
+  InviteSummary,
+  RevokeInviteResponse,
+  SetupStatusResponse,
+} from "../../src/shared/api";
 
 const INVITE_TOKEN_PATTERN = /^inv_[A-Za-z0-9_-]{43}$/;
 const INVITE_ID_PATTERN = /^inv_[A-Za-z0-9_-]{16}$/;
@@ -62,13 +62,13 @@ async function withApp<T>(
 interface AdminSession {
   app: RunningApp;
   client: HttpClient;
-  session: SessionBody;
+  session: AuthSessionResponse;
 }
 
 async function setupAdmin(app: RunningApp): Promise<AdminSession> {
   const setup = await completeFirstRunSetup(app, ADMIN_INPUT);
   expect(setup.response.status).toBe(201);
-  return { app, client: setup.client, session: setup.response.json<SessionBody>() };
+  return { app, client: setup.client, session: setup.response.json<AuthSessionResponse>() };
 }
 
 function sha256Hex(value: string): string {
@@ -100,7 +100,7 @@ describe("Admin invitation management", () => {
       expect(created.headers.get("cache-control")).toBe("no-store");
       expect(created.setCookies).toEqual([]);
 
-      const body = created.json<CreateInviteBody>();
+      const body = created.json<CreateInviteResponse>();
       expect(Object.keys(body).sort()).toEqual(["invite", "inviteUrl"]);
       expect(body.invite.id).toMatch(INVITE_ID_PATTERN);
       expect(body.invite).toMatchObject({
@@ -148,7 +148,7 @@ describe("Admin invitation management", () => {
       const list = await admin.client.get("/api/admin/invites");
       expect(list.status).toBe(200);
       expect(list.headers.get("cache-control")).toBe("no-store");
-      expect(list.json<InviteListBody>()).toEqual({ invites: [body.invite] });
+      expect(list.json<InviteListResponse>()).toEqual({ invites: [body.invite] });
       for (const forbidden of [token, tokenHash, "inviteUrl", "tokenHash", "token_hash"]) {
         expect(list.bodyText).not.toContain(forbidden);
       }
@@ -163,7 +163,7 @@ describe("Admin invitation management", () => {
       const revoked = await admin.client.delete(`/api/admin/invites/${body.invite.id}`);
       expect(revoked.status).toBe(200);
       expect(revoked.headers.get("cache-control")).toBe("no-store");
-      const revokedBody = revoked.json<RevokeInviteBody>();
+      const revokedBody = revoked.json<RevokeInviteResponse>();
       expect(revokedBody.invite).toMatchObject({
         id: body.invite.id,
         email: "invitee@example.test",
@@ -177,7 +177,7 @@ describe("Admin invitation management", () => {
       expect(revoked.bodyText).not.toContain(tokenHash);
 
       const listAfter = await admin.client.get("/api/admin/invites");
-      expect(listAfter.json<InviteListBody>()).toEqual({ invites: [revokedBody.invite] });
+      expect(listAfter.json<InviteListResponse>()).toEqual({ invites: [revokedBody.invite] });
 
       // Only pending invites can be revoked; unknown ids are not found.
       const again = await admin.client.delete(`/api/admin/invites/${body.invite.id}`);
@@ -202,14 +202,14 @@ describe("Admin invitation management", () => {
 
       const list = await admin.client.get("/api/admin/invites");
       expect(list.status).toBe(200);
-      const invites = list.json<InviteListBody>().invites;
+      const invites = list.json<InviteListResponse>().invites;
       expect(invites.map((invite) => invite.email)).toEqual([
         "second-invitee@example.test",
         "first-invitee@example.test",
       ]);
       expect(invites.map((invite) => invite.id)).toEqual([
-        second.response.json<CreateInviteBody>().invite.id,
-        first.response.json<CreateInviteBody>().invite.id,
+        second.response.json<CreateInviteResponse>().invite.id,
+        first.response.json<CreateInviteResponse>().invite.id,
       ]);
       expect(invites.every((invite) => invite.status === "pending")).toBe(true);
       expect(list.bodyText).not.toContain(first.token);
@@ -281,7 +281,7 @@ describe("Admin invitation management", () => {
 
         // Failed creations created nothing.
         const list = await admin.client.get("/api/admin/invites");
-        expect(list.json<InviteListBody>().invites).toEqual([]);
+        expect(list.json<InviteListResponse>().invites).toEqual([]);
       },
       { env: { ADMIN_INVITE_RATE_LIMIT_MAX: "100" } },
     );
@@ -291,7 +291,7 @@ describe("Admin invitation management", () => {
     await withApp(async (app) => {
       const admin = await setupAdmin(app);
       const created = await createInvite(admin.client, "auth-check@example.test");
-      const inviteId = created.response.json<CreateInviteBody>().invite.id;
+      const inviteId = created.response.json<CreateInviteResponse>().invite.id;
       const anonymous = app.client();
 
       const list = await anonymous.get("/api/admin/invites");
@@ -319,8 +319,8 @@ describe("Admin invitation management", () => {
 
       // Nothing was created or revoked by the rejected calls.
       const listAsAdmin = await admin.client.get("/api/admin/invites");
-      expect(listAsAdmin.json<InviteListBody>().invites).toHaveLength(1);
-      expect(listAsAdmin.json<InviteListBody>().invites[0]?.status).toBe("pending");
+      expect(listAsAdmin.json<InviteListResponse>().invites).toHaveLength(1);
+      expect(listAsAdmin.json<InviteListResponse>().invites[0]?.status).toBe("pending");
     });
   });
 
@@ -329,7 +329,7 @@ describe("Admin invitation management", () => {
       async (app) => {
         const admin = await setupAdmin(app);
         const created = await createInvite(admin.client, "origin-check@example.test");
-        const inviteId = created.response.json<CreateInviteBody>().invite.id;
+        const inviteId = created.response.json<CreateInviteResponse>().invite.id;
 
         for (const [label, origin] of [
           ["missing", null],
@@ -361,8 +361,8 @@ describe("Admin invitation management", () => {
 
         // Rejected origins neither created nor revoked invites and did not consume throttle.
         const list = await admin.client.get("/api/admin/invites");
-        expect(list.json<InviteListBody>().invites).toHaveLength(1);
-        expect(list.json<InviteListBody>().invites[0]?.status).toBe("pending");
+        expect(list.json<InviteListResponse>().invites).toHaveLength(1);
+        expect(list.json<InviteListResponse>().invites[0]?.status).toBe("pending");
       },
       { env: { ADMIN_INVITE_RATE_LIMIT_MAX: "1", ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS: "60" } },
     );
@@ -422,11 +422,11 @@ describe("Admin invitation management", () => {
 
         // A successful mutation clears the window, so sequential revokes succeed.
         const firstRevoke = await admin.client.delete(
-          `/api/admin/invites/${first.response.json<CreateInviteBody>().invite.id}`,
+          `/api/admin/invites/${first.response.json<CreateInviteResponse>().invite.id}`,
         );
         expect(firstRevoke.status).toBe(200);
         const secondRevoke = await admin.client.delete(
-          `/api/admin/invites/${second.response.json<CreateInviteBody>().invite.id}`,
+          `/api/admin/invites/${second.response.json<CreateInviteResponse>().invite.id}`,
         );
         expect(secondRevoke.status).toBe(200);
 
@@ -442,11 +442,11 @@ describe("Admin invitation management", () => {
         });
         expect(blockedCreate.status).toBe(429);
         const blockedRevoke = await admin.client.delete(
-          `/api/admin/invites/${third.response.json<CreateInviteBody>().invite.id}`,
+          `/api/admin/invites/${third.response.json<CreateInviteResponse>().invite.id}`,
         );
         expect(blockedRevoke.status).toBe(429);
         expect(
-          (await admin.client.get("/api/admin/invites")).json<InviteListBody>().invites.find(
+          (await admin.client.get("/api/admin/invites")).json<InviteListResponse>().invites.find(
             (invite) => invite.email === "third@example.test",
           )?.status,
         ).toBe("pending");
@@ -461,7 +461,7 @@ describe("Public invite inspection", () => {
     await withApp(async (app) => {
       const admin = await setupAdmin(app);
       const created = await createInvite(admin.client, "  Inspect.Me@Example.Test ");
-      const invite = created.response.json<CreateInviteBody>().invite;
+      const invite = created.response.json<CreateInviteResponse>().invite;
       const anonymous = app.client();
 
       const response = await anonymous.post("/api/invites/inspect", {
@@ -471,13 +471,13 @@ describe("Public invite inspection", () => {
       expect(response.headers.get("content-type")).toContain("application/json");
       expect(response.headers.get("cache-control")).toBe("no-store");
       expect(response.setCookies).toEqual([]);
-      expect(response.json<InviteInspectBody>()).toEqual({
+      expect(response.json<InviteInspectResponse>()).toEqual({
         valid: true,
         email: "inspect.me@example.test",
         workspaceName: ADMIN_INPUT.workspaceName,
         expiresAt: invite.expiresAt,
       });
-      expect(Object.keys(response.json<InviteInspectBody>()).sort()).toEqual([
+      expect(Object.keys(response.json<InviteInspectResponse>()).sort()).toEqual([
         "email",
         "expiresAt",
         "valid",
@@ -508,7 +508,7 @@ describe("Public invite inspection", () => {
         const admin = await setupAdmin(app);
 
         const revokedInvite = await createInvite(admin.client, "revoked-inspect@example.test");
-        const revokedId = revokedInvite.response.json<CreateInviteBody>().invite.id;
+        const revokedId = revokedInvite.response.json<CreateInviteResponse>().invite.id;
         expect((await admin.client.delete(`/api/admin/invites/${revokedId}`)).status).toBe(200);
 
         const usedInvite = await createInvite(admin.client, "used-inspect@example.test");
@@ -623,7 +623,7 @@ describe("Public invite inspection", () => {
           throw new Error("The invite inspection throttle did not reset in time.");
         }
         expect(recovered.status).toBe(200);
-        expect(recovered.json<InviteInspectBody>().email).toBe("throttle-inspect@example.test");
+        expect(recovered.json<InviteInspectResponse>().email).toBe("throttle-inspect@example.test");
       },
       { env },
     );
@@ -687,7 +687,7 @@ describe("Invite acceptance", () => {
       const adminBody = admin.session;
       const inviteEmail = "  New.Member@Example.Test ";
       const created = await createInvite(admin.client, inviteEmail);
-      const invite = created.response.json<CreateInviteBody>().invite;
+      const invite = created.response.json<CreateInviteResponse>().invite;
       const handle = "new-member";
       const displayName = "New Member";
       const password = uniquePassword("new-member");
@@ -715,7 +715,7 @@ describe("Invite acceptance", () => {
       expect(sessionToken).not.toBe(admin.client.jar.get("team_chat_session"));
       expect(invitee.jar.get("team_chat_session")).toBe(sessionToken);
 
-      const body = accepted.json<SessionBody>();
+      const body = accepted.json<AuthSessionResponse>();
       expect(Object.keys(body).sort()).toEqual([
         "capabilities",
         "generalChannel",
@@ -754,11 +754,11 @@ describe("Invite acceptance", () => {
       // The session authenticates protected endpoints and survives a re-read.
       const me = await invitee.get("/api/auth/me");
       expect(me.status).toBe(200);
-      expect(me.json<SessionBody>()).toEqual(body);
+      expect(me.json<AuthSessionResponse>()).toEqual(body);
 
       // The invite is consumed and lists the new User as its consumer.
       const list = await admin.client.get("/api/admin/invites");
-      const listed = list.json<InviteListBody>().invites.find((entry) => entry.id === invite.id);
+      const listed = list.json<InviteListResponse>().invites.find((entry) => entry.id === invite.id);
       expect(listed).toMatchObject({
         email: "new.member@example.test",
         status: "used",
@@ -786,8 +786,8 @@ describe("Invite acceptance", () => {
         json: { email: inviteEmail, password },
       });
       expect(login.status).toBe(200);
-      expect(login.json<SessionBody>().user.handle).toBe(handle);
-      expect(login.json<SessionBody>().membership.role).toBe("member");
+      expect(login.json<AuthSessionResponse>().user.handle).toBe(handle);
+      expect(login.json<AuthSessionResponse>().membership.role).toBe("member");
 
       // No response after creation or log leaks the token, password, or token
       // hash (only the one-time creation response carried the raw token).
@@ -848,7 +848,7 @@ describe("Invite acceptance", () => {
         password: uniquePassword("bound"),
       });
       expect(accepted.status).toBe(201);
-      expect(accepted.json<SessionBody>().user.email).toBe(boundEmail);
+      expect(accepted.json<AuthSessionResponse>().user.email).toBe(boundEmail);
     });
   });
 
@@ -889,11 +889,11 @@ describe("Invite acceptance", () => {
         password: uniquePassword("conflict"),
       });
       expect(accepted.status).toBe(201);
-      expect(accepted.json<SessionBody>().user.handle).toBe("handle-conflict");
+      expect(accepted.json<AuthSessionResponse>().user.handle).toBe("handle-conflict");
       const list = await admin.client.get("/api/admin/invites");
       expect(
         list
-          .json<InviteListBody>()
+          .json<InviteListResponse>()
           .invites.filter((entry) => entry.email === "handle-conflict@example.test")
           .map((entry) => entry.status),
       ).toEqual(["used"]);
@@ -960,7 +960,7 @@ describe("Invite acceptance", () => {
         json: { email: raceEmail, password: racePassword },
       });
       expect(login.status).toBe(200);
-      expect(["race-email-a", "race-email-b"]).toContain(login.json<SessionBody>().user.handle);
+      expect(["race-email-a", "race-email-b"]).toContain(login.json<AuthSessionResponse>().user.handle);
     });
   });
 
@@ -991,7 +991,7 @@ describe("Invite acceptance", () => {
 
       const list = await admin.client.get("/api/admin/invites");
       const listed = list
-        .json<InviteListBody>()
+        .json<InviteListResponse>()
         .invites.filter((entry) => entry.email === "single-use@example.test");
       expect(listed).toHaveLength(1);
       expect(listed[0]?.status).toBe("used");
@@ -1024,7 +1024,7 @@ describe("Invite acceptance", () => {
       expect(loser.json<ApiErrorBody>().error.code).toBe("handle_taken");
       expect(loser.json<ApiErrorBody>().error.fields?.handle).toMatch(/already in use/i);
       expect(loser.setCookies).toEqual([]);
-      expect(winner.json<SessionBody>().user.handle).toBe("race-handle");
+      expect(winner.json<AuthSessionResponse>().user.handle).toBe("race-handle");
 
       // The losing invite remains pending and can be accepted with a free Handle.
       const loserInvite = winnerIndex === 0 ? inviteB : inviteA;
@@ -1034,7 +1034,7 @@ describe("Invite acceptance", () => {
         password: uniquePassword("race-handle"),
       });
       expect(retry.status).toBe(201);
-      expect(retry.json<SessionBody>().user.handle).toBe("race-handle-retry");
+      expect(retry.json<AuthSessionResponse>().user.handle).toBe("race-handle-retry");
     });
   });
 
@@ -1060,7 +1060,7 @@ describe("Invite acceptance", () => {
 
         // Revoked invite.
         const revokedInvite = await createInvite(admin.client, "revoked-reject@example.test");
-        const revokedId = revokedInvite.response.json<CreateInviteBody>().invite.id;
+        const revokedId = revokedInvite.response.json<CreateInviteResponse>().invite.id;
         expect((await admin.client.delete(`/api/admin/invites/${revokedId}`)).status).toBe(200);
         const revokedClient = app.client();
         const revoked = await acceptInvite(revokedClient, revokedInvite.token, {
@@ -1129,7 +1129,7 @@ describe("Invite acceptance", () => {
           password: uniquePassword("forged"),
         });
         expect(accepted.status).toBe(201);
-        expect(accepted.json<SessionBody>().user.handle).toBe("forged-token");
+        expect(accepted.json<AuthSessionResponse>().user.handle).toBe("forged-token");
       },
       { env: { INVITE_ACCEPT_RATE_LIMIT_MAX: "100", ADMIN_INVITE_RATE_LIMIT_MAX: "100" } },
     );
@@ -1156,7 +1156,7 @@ describe("Invite acceptance", () => {
       expect(accept.json<ApiErrorBody>().error.code).toBe("invite_unavailable");
       expect(accept.setCookies).toEqual([]);
       expect((await acceptClient.get("/api/auth/me")).status).toBe(401);
-      expect((await app.client().get("/api/setup")).json<SetupStatusBody>()).toEqual({
+      expect((await app.client().get("/api/setup")).json<SetupStatusResponse>()).toEqual({
         setupRequired: true,
       });
     });
@@ -1456,8 +1456,8 @@ describe("Invite acceptance", () => {
       expect((await oldSession.get("/api/auth/me")).status).toBe(401);
       const me = await admin.client.get("/api/auth/me");
       expect(me.status).toBe(200);
-      expect(me.json<SessionBody>().user.email).toBe("rotate-invitee@example.test");
-      expect(me.json<SessionBody>().membership.role).toBe("member");
+      expect(me.json<AuthSessionResponse>().user.email).toBe("rotate-invitee@example.test");
+      expect(me.json<AuthSessionResponse>().membership.role).toBe("member");
     });
   });
 
@@ -1584,7 +1584,7 @@ describe("Invite acceptance", () => {
           password,
         });
         expect(accepted.status).toBe(201);
-        expect(accepted.json<SessionBody>().user.email).toBe(email);
+        expect(accepted.json<AuthSessionResponse>().user.email).toBe(email);
       } finally {
         await first.stop();
       }
@@ -1598,9 +1598,9 @@ describe("Invite acceptance", () => {
         expect(login.status).toBe(200);
 
         const list = await adminLogin.get("/api/admin/invites");
-        const invites = list.json<InviteListBody>().invites;
+        const invites = list.json<InviteListResponse>().invites;
         expect(invites).toHaveLength(1);
-        const usedInvite: InviteSummaryBody | undefined = invites[0];
+        const usedInvite: InviteSummary | undefined = invites[0];
         expect(usedInvite).toMatchObject({
           email,
           status: "used",
@@ -1670,8 +1670,8 @@ describe("Invite acceptance", () => {
         const email = "prod-invitee@example.test";
         const create = await admin.post("/api/admin/invites", { json: { email }, origin });
         expect(create.status).toBe(201);
-        const token = tokenFromInviteUrl(create.json<CreateInviteBody>().inviteUrl);
-        expect(create.json<CreateInviteBody>().inviteUrl).toBe(
+        const token = tokenFromInviteUrl(create.json<CreateInviteResponse>().inviteUrl);
+        expect(create.json<CreateInviteResponse>().inviteUrl).toBe(
           `https://chat.example.test/invite#${token}`,
         );
 
@@ -1698,12 +1698,12 @@ describe("Invite acceptance", () => {
         });
         const me = await member.get("/api/auth/me");
         expect(me.status).toBe(200);
-        expect(me.json<SessionBody>().membership.role).toBe("member");
+        expect(me.json<AuthSessionResponse>().membership.role).toBe("member");
         expect(me.setCookies.some((header) => header.includes("; Secure"))).toBe(true);
 
         const adminList = await admin.get("/api/admin/invites");
         expect(adminList.status).toBe(200);
-        expect(adminList.json<InviteListBody>().invites[0]?.status).toBe("used");
+        expect(adminList.json<InviteListResponse>().invites[0]?.status).toBe("used");
       },
       { env },
     );
@@ -1715,14 +1715,14 @@ describe("Admin-only enforcement for Members", () => {
     await withApp(async (app) => {
       const admin = await setupAdmin(app);
       const pendingInvite = await createInvite(admin.client, "pending-invite@example.test");
-      const pendingInviteId = pendingInvite.response.json<CreateInviteBody>().invite.id;
+      const pendingInviteId = pendingInvite.response.json<CreateInviteResponse>().invite.id;
       const member = await joinViaInvite(app, admin.client, {
         email: "member-check@example.test",
         handle: "member-check",
         displayName: "Member Check",
       });
-      expect(member.response.json<SessionBody>().capabilities.manageInvites).toBe(false);
-      expect(member.response.json<SessionBody>().membership.role).toBe("member");
+      expect(member.response.json<AuthSessionResponse>().capabilities.manageInvites).toBe(false);
+      expect(member.response.json<AuthSessionResponse>().membership.role).toBe("member");
 
       const list = await member.client.get("/api/admin/invites");
       expect(list.status).toBe(403);
@@ -1761,7 +1761,7 @@ describe("Admin-only enforcement for Members", () => {
 
       // Non-Admin calls created and revoked nothing.
       const adminList = await admin.client.get("/api/admin/invites");
-      const invites = adminList.json<InviteListBody>().invites;
+      const invites = adminList.json<InviteListResponse>().invites;
       expect(invites.map((invite) => invite.email).sort()).toEqual([
         "member-check@example.test",
         "pending-invite@example.test",
