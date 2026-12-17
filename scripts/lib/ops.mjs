@@ -16,9 +16,10 @@ import path from "node:path";
 import { checkServerIdentity } from "node:tls";
 
 import {
-  ALLOWED_CONFIG_FILE_NAMES,
   BACKUP_LOCK_FILE,
+  COMPOSE_PROJECT_NAME_PATTERN,
   CONFIG_DIR_NAME,
+  CONFIG_FILE_DESCRIPTORS,
   DATA_DIR_NAME,
   DEFAULT_BACKUP_DIR,
   DEFAULT_RETENTION,
@@ -31,15 +32,15 @@ import {
   WORKERD_VERSION_LABEL,
   clampConfigFileMode,
   extractWorkerStateLayout,
+  getConfigFileDescriptor,
   isSafeSnapshotRelativePath,
+  isValidComposeProjectName,
   parseJsonc,
   parseSnapshotId,
   validateManifest,
 } from "./backup.mjs";
 
 export { PINNED_IMAGES, WORKERD_VERSION_LABEL };
-
-const ALLOWED_CONFIG_FILE_NAME_SET = new Set(ALLOWED_CONFIG_FILE_NAMES);
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 300_000;
 const COPY_TIMEOUT_MS = 3_600_000;
@@ -351,12 +352,21 @@ export function resolveOpsConfig({ env = process.env, defaultRepoRoot } = {}) {
   const backupDir = env.TEAM_CHAT_BACKUP_DIR
     ? path.resolve(env.TEAM_CHAT_BACKUP_DIR)
     : DEFAULT_BACKUP_DIR;
+  const projectOverride =
+    typeof env.TEAM_CHAT_PROJECT === "string" && env.TEAM_CHAT_PROJECT.trim() !== ""
+      ? env.TEAM_CHAT_PROJECT.trim()
+      : null;
+  if (projectOverride !== null && !isValidComposeProjectName(projectOverride)) {
+    throw new Error(
+      `Invalid TEAM_CHAT_PROJECT ${JSON.stringify(projectOverride)}: must match Docker Compose's safe project-name pattern (${COMPOSE_PROJECT_NAME_PATTERN.source}).`,
+    );
+  }
   return {
     repoRoot,
     composeFile,
     envFile,
     backupDir,
-    projectOverride: typeof env.TEAM_CHAT_PROJECT === "string" && env.TEAM_CHAT_PROJECT.trim() !== "" ? env.TEAM_CHAT_PROJECT.trim() : null,
+    projectOverride,
     allowImageMismatch: parseBooleanEnv(env.TEAM_CHAT_ALLOW_IMAGE_MISMATCH, false),
     healthUrl: typeof env.TEAM_CHAT_HEALTH_URL === "string" && env.TEAM_CHAT_HEALTH_URL.trim() !== "" ? env.TEAM_CHAT_HEALTH_URL.trim() : null,
     healthCaPath: env.TEAM_CHAT_HEALTH_CA ? path.resolve(env.TEAM_CHAT_HEALTH_CA) : null,
@@ -406,9 +416,19 @@ export function composeEnvFor(config, extra = {}) {
   };
 }
 
+function assertValidComposeProjectName(projectName, label = "Compose project name") {
+  if (!isValidComposeProjectName(projectName)) {
+    throw new Error(
+      `Invalid ${label} ${JSON.stringify(projectName)}: must match Docker Compose's safe project-name pattern (${COMPOSE_PROJECT_NAME_PATTERN.source}).`,
+    );
+  }
+  return projectName;
+}
+
 export function composeArgs(config, projectName, args) {
   const full = ["compose"];
-  if (projectName) {
+  if (projectName !== undefined && projectName !== null && projectName !== "") {
+    assertValidComposeProjectName(projectName);
     full.push("-p", projectName);
   }
   full.push("-f", config.composeFile, ...args);
@@ -450,8 +470,10 @@ export function renderCompose(config, { projectName = config.projectOverride, cw
     typeof rendered.name === "string" && rendered.name.length > 0
       ? rendered.name
       : projectName;
-  if (typeof resolvedProject !== "string" || resolvedProject.length === 0) {
-    throw new Error("Could not determine the Compose project name.");
+  if (!isValidComposeProjectName(resolvedProject)) {
+    throw new Error(
+      `Invalid Compose project name ${JSON.stringify(resolvedProject)}: must match Docker Compose's safe project-name pattern (${COMPOSE_PROJECT_NAME_PATTERN.source}).`,
+    );
   }
   return { rendered, projectName: resolvedProject, rawText: result.stdout };
 }
@@ -526,6 +548,7 @@ export function imageInfo(ref) {
 }
 
 export function listComposeContainers(projectName, service) {
+  assertValidComposeProjectName(projectName);
   const args = ["ps", "-aq", "--filter", `label=com.docker.compose.project=${projectName}`];
   if (service !== undefined) {
     args.push("--filter", `label=com.docker.compose.service=${service}`);
@@ -1058,23 +1081,25 @@ export function buildConfigCapturePlan({ config, rendered }) {
     required: false,
   });
 
-  const wranglerPath = path.join(config.repoRoot, "wrangler.jsonc");
-  add({ name: "wrangler", absolutePath: wranglerPath, externalStorageName: "wrangler.jsonc" });
+  const repoCanonicalPath = (name) =>
+    path.join(config.repoRoot, ...CONFIG_FILE_DESCRIPTORS[name].canonicalPath.split("/"));
+
+  add({ name: "wrangler", absolutePath: repoCanonicalPath("wrangler"), externalStorageName: "wrangler.jsonc" });
   add({
     name: "package",
-    absolutePath: path.join(config.repoRoot, "package.json"),
+    absolutePath: repoCanonicalPath("package"),
     externalStorageName: "package.json",
     required: false,
   });
   add({
     name: "lockfile",
-    absolutePath: path.join(config.repoRoot, "pnpm-lock.yaml"),
+    absolutePath: repoCanonicalPath("lockfile"),
     externalStorageName: "pnpm-lock.yaml",
     required: false,
   });
   add({
     name: "buildScript",
-    absolutePath: path.join(config.repoRoot, "scripts", "build.mjs"),
+    absolutePath: repoCanonicalPath("buildScript"),
     externalStorageName: "build.mjs",
     required: false,
   });
@@ -1180,23 +1205,25 @@ export function resolveContainedRepoPath(repoRoot, relativePath, label = relativ
 
 /**
  * Resolves where a snapshot config file should be restored.
- * - `entry.name` must be in the deployment config allowlist.
+ * - `entry.name` must be in the deployment config descriptor table.
  * - Only `env` and `compose` may resolve outside the repository root, and only
  *   to the operator-supplied CLI/environment targets (`config.envFile` /
  *   `config.composeFile`)—never to an untrusted `entry.originalPath`.
- * - Every other allowlisted entry must have `scope === "repo"` and resolve
- *   strictly within `config.repoRoot` without symlink escape.
+ * - Every other allowlisted entry must have `scope === "repo"`, match its exact
+ *   canonical repository-relative path, and resolve strictly within
+ *   `config.repoRoot` without symlink escape.
  */
 export function resolveConfigRestoreTarget(entry, config) {
-  if (!entry || typeof entry.name !== "string" || !ALLOWED_CONFIG_FILE_NAME_SET.has(entry.name)) {
+  const descriptor = getConfigFileDescriptor(entry?.name);
+  if (descriptor === null) {
     throw new Error(
       `Config file ${JSON.stringify(entry?.name)} is not in the deployment config allowlist.`,
     );
   }
-  if (entry.name === "env") {
-    return path.resolve(config.envFile);
-  }
-  if (entry.name === "compose") {
+  if (descriptor.scope === "operator") {
+    if (entry.name === "env") {
+      return path.resolve(config.envFile);
+    }
     return path.resolve(config.composeFile);
   }
   if (entry.scope !== "repo") {
@@ -1204,7 +1231,12 @@ export function resolveConfigRestoreTarget(entry, config) {
       `Config file ${entry.name} must not use scope ${JSON.stringify(entry.scope)}; only env and compose may restore outside the repository root.`,
     );
   }
-  return resolveContainedRepoPath(config.repoRoot, entry.originalPath, entry.name);
+  if (entry.originalPath !== descriptor.canonicalPath) {
+    throw new Error(
+      `Config file ${entry.name} has non-canonical repository path ${JSON.stringify(entry.originalPath)}; expected canonical path ${JSON.stringify(descriptor.canonicalPath)}.`,
+    );
+  }
+  return resolveContainedRepoPath(config.repoRoot, descriptor.canonicalPath, entry.name);
 }
 
 /** Lists Caddy/other excluded volumes and data mount from rendered Compose. */

@@ -39,7 +39,10 @@
 import type { Message, ThreadReadState, ThreadSummary } from "../../shared/api";
 import { paginateBySequence } from "../../shared/messages";
 import type { AttachmentClaimError } from "./attachments";
-import { checkConversationAccess } from "./conversation-access";
+import {
+  checkConversationAccess,
+  checkConversationPostAccess,
+} from "./conversation-access";
 import {
   MESSAGE_SELECT,
   insertMessageInConversation,
@@ -208,6 +211,7 @@ export type SendReplyResult =
   | { status: "forbidden" }
   | { status: "not_found" }
   | { status: "member_required" }
+  | { status: "dm_participant_not_active" }
   | { status: "thread_not_found" }
   | { status: "message_deleted" };
 
@@ -225,7 +229,7 @@ export function sendReply(
   input: SendReplyInput,
   nowMs: number = Date.now(),
 ): SendReplyResult {
-  const access = checkConversationAccess(sql, input.conversationId, input.actingUserId);
+  const access = checkConversationPostAccess(sql, input.conversationId, input.actingUserId);
   if (access.status !== "allowed") {
     return access;
   }

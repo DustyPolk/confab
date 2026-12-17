@@ -61,7 +61,8 @@
 	# only over HTTPS so plain-HTTP local smoke setups do not poison localhost.
 	# Deferred `?Content-Security-Policy` sets the strict SPA CSP only when the
 	# upstream Worker has not already supplied a stricter policy (preserving
-	# `/api/attachments/*`'s `default-src 'none'; sandbox` without duplication).
+	# Attachment, Avatar, and static SVG `default-src 'none'; sandbox` CSP
+	# without duplication).
 	@https protocol https
 	header @https Strict-Transport-Security "max-age=31536000; includeSubDomains"
 
@@ -71,7 +72,7 @@
 		X-Frame-Options "DENY"
 		Referrer-Policy "no-referrer"
 		Permissions-Policy "camera=(), geolocation=(), microphone=(), payment=(), usb=()"
-		?Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
+		?Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self' wss://{$TEAM_CHAT_DOMAIN}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
 	}
 
 	reverse_proxy workerd:8787 {

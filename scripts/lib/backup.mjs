@@ -58,38 +58,89 @@ export const PINNED_IMAGES = Object.freeze({
   nodeBuild: "node:26.12.1-trixie-slim",
 });
 
-/** Allowlisted `manifest.config.files[].name` entries that backup/restore may manage. */
-export const ALLOWED_CONFIG_FILE_NAMES = Object.freeze([
-  "compose",
-  "env",
-  "caddyfile",
-  "dockerfile",
-  "wrangler",
-  "package",
-  "lockfile",
-  "buildScript",
-]);
-
-/** Only these config entries may ever resolve outside the repository root (via CLI/env targets). */
-export const EXTERNAL_CONFIG_FILE_NAMES = Object.freeze(["compose", "env"]);
-
-/** Maximum permitted POSIX permission bits per allowlisted config entry (no setuid/setgid/sticky). */
-export const CONFIG_FILE_MAX_MODES = Object.freeze({
-  compose: 0o644,
-  env: 0o640,
-  caddyfile: 0o644,
-  dockerfile: 0o644,
-  wrangler: 0o644,
-  package: 0o644,
-  lockfile: 0o644,
-  buildScript: 0o755,
+/**
+ * Declarative snapshot config policy table mapping each allowlisted config name
+ * to its scope ("operator" for CLI/env-targeted compose/env; "repo" for
+ * repository-scoped files), exact canonical repository-relative path, and
+ * maximum permitted POSIX file mode (no setuid/setgid/sticky).
+ */
+export const CONFIG_FILE_DESCRIPTORS = Object.freeze({
+  compose: Object.freeze({
+    name: "compose",
+    scope: "operator",
+    canonicalPath: null,
+    maxMode: 0o644,
+  }),
+  env: Object.freeze({
+    name: "env",
+    scope: "operator",
+    canonicalPath: null,
+    maxMode: 0o640,
+  }),
+  caddyfile: Object.freeze({
+    name: "caddyfile",
+    scope: "repo",
+    canonicalPath: "docker/Caddyfile",
+    maxMode: 0o644,
+  }),
+  dockerfile: Object.freeze({
+    name: "dockerfile",
+    scope: "repo",
+    canonicalPath: "docker/production.Dockerfile",
+    maxMode: 0o644,
+  }),
+  wrangler: Object.freeze({
+    name: "wrangler",
+    scope: "repo",
+    canonicalPath: "wrangler.jsonc",
+    maxMode: 0o644,
+  }),
+  package: Object.freeze({
+    name: "package",
+    scope: "repo",
+    canonicalPath: "package.json",
+    maxMode: 0o644,
+  }),
+  lockfile: Object.freeze({
+    name: "lockfile",
+    scope: "repo",
+    canonicalPath: "pnpm-lock.yaml",
+    maxMode: 0o644,
+  }),
+  buildScript: Object.freeze({
+    name: "buildScript",
+    scope: "repo",
+    canonicalPath: "scripts/build.mjs",
+    maxMode: 0o755,
+  }),
 });
 
-const ALLOWED_CONFIG_FILE_NAME_SET = new Set(ALLOWED_CONFIG_FILE_NAMES);
-const EXTERNAL_CONFIG_FILE_NAME_SET = new Set(EXTERNAL_CONFIG_FILE_NAMES);
+/** Allowlisted `manifest.config.files[].name` entries that backup/restore may manage. */
+export const ALLOWED_CONFIG_FILE_NAMES = Object.freeze(Object.keys(CONFIG_FILE_DESCRIPTORS));
+
+/** Only these config entries may ever resolve outside the repository root (via CLI/env targets). */
+export const EXTERNAL_CONFIG_FILE_NAMES = Object.freeze(
+  ALLOWED_CONFIG_FILE_NAMES.filter((name) => CONFIG_FILE_DESCRIPTORS[name].scope === "operator"),
+);
+
+/** Maximum permitted POSIX permission bits per allowlisted config entry (no setuid/setgid/sticky). */
+export const CONFIG_FILE_MAX_MODES = Object.freeze(
+  Object.fromEntries(
+    ALLOWED_CONFIG_FILE_NAMES.map((name) => [name, CONFIG_FILE_DESCRIPTORS[name].maxMode]),
+  ),
+);
+
+/** Returns the config file descriptor for an allowlisted name, or null. */
+export function getConfigFileDescriptor(name) {
+  if (typeof name !== "string" || !Object.prototype.hasOwnProperty.call(CONFIG_FILE_DESCRIPTORS, name)) {
+    return null;
+  }
+  return CONFIG_FILE_DESCRIPTORS[name];
+}
 
 export const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
 export const WORKER_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
+export const COMPOSE_PROJECT_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 export const ISO_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 export const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 export const ISO_WEEK_PATTERN = /^(\d{4})-W(\d{2})$/;
@@ -538,6 +589,11 @@ function isSafeAbsoluteConfigPath(value) {
   return segments.every((segment) => segment !== ".." && segment !== ".");
 }
 
+/** True when `value` is a safe Docker Compose project name (lowercase ASCII alphanumeric start, bounded length). */
+export function isValidComposeProjectName(value) {
+  return typeof value === "string" && COMPOSE_PROJECT_NAME_PATTERN.test(value);
+}
+
 /** True when `value` is a lowercase 64-character SHA-256 hex digest. */
 export function isSha256Hex(value) {
   return typeof value === "string" && SHA256_HEX_PATTERN.test(value);
@@ -817,7 +873,8 @@ function validateDataSection(data, worker, problems) {
  */
 export function validateConfigFileMode(name, modeString) {
   const problems = [];
-  if (typeof name !== "string" || !ALLOWED_CONFIG_FILE_NAME_SET.has(name)) {
+  const descriptor = getConfigFileDescriptor(name);
+  if (descriptor === null) {
     problems.push(`unknown config file name ${JSON.stringify(name)} is not in the allowlist.`);
   }
   if (typeof modeString !== "string" || !/^[0-7]{3,4}$/.test(modeString)) {
@@ -830,8 +887,8 @@ export function validateConfigFileMode(name, modeString) {
       `mode ${JSON.stringify(modeString)} sets forbidden setuid/setgid/sticky special permission bits.`,
     );
   }
-  if (ALLOWED_CONFIG_FILE_NAME_SET.has(name)) {
-    const ceiling = CONFIG_FILE_MAX_MODES[name];
+  if (descriptor !== null) {
+    const ceiling = descriptor.maxMode;
     if (((parsed & 0o777) & ~ceiling) !== 0) {
       problems.push(
         `mode ${JSON.stringify(modeString)} exceeds maximum allowed permission ceiling 0${ceiling.toString(8)} for ${JSON.stringify(name)}.`,
@@ -843,13 +900,14 @@ export function validateConfigFileMode(name, modeString) {
 
 /** Masks a host file mode down to the safe non-special ceiling for an allowlisted config entry. */
 export function clampConfigFileMode(name, rawMode) {
-  if (typeof name !== "string" || !ALLOWED_CONFIG_FILE_NAME_SET.has(name)) {
+  const descriptor = getConfigFileDescriptor(name);
+  if (descriptor === null) {
     throw new Error(`Unknown config file name ${JSON.stringify(name)}.`);
   }
   if (!Number.isInteger(rawMode) || rawMode < 0) {
     throw new Error(`Invalid file mode ${JSON.stringify(rawMode)}.`);
   }
-  return (rawMode & 0o777) & CONFIG_FILE_MAX_MODES[name];
+  return (rawMode & 0o777) & descriptor.maxMode;
 }
 
 function validateConfigSection(config, problems) {
@@ -885,7 +943,8 @@ function validateConfigSection(config, problems) {
     if (entry === null) {
       continue;
     }
-    const isAllowlistedName = typeof entry.name === "string" && ALLOWED_CONFIG_FILE_NAME_SET.has(entry.name);
+    const descriptor = getConfigFileDescriptor(entry.name);
+    const isAllowlistedName = descriptor !== null;
     if (typeof entry.name !== "string" || entry.name.length === 0) {
       problems.push(`config.files[${index}].name must be a non-empty string.`);
     } else if (!isAllowlistedName) {
@@ -903,9 +962,13 @@ function validateConfigSection(config, problems) {
     if (entry.scope === "repo") {
       if (!isSafeSnapshotRelativePath(entry.originalPath)) {
         problems.push(`config.files[${index}].originalPath must be a safe repo-relative path for scope "repo".`);
+      } else if (descriptor !== null && descriptor.scope === "repo" && entry.originalPath !== descriptor.canonicalPath) {
+        problems.push(
+          `config.files[${index}] (${JSON.stringify(entry.name)}) originalPath ${JSON.stringify(entry.originalPath)} must match canonical repository path ${JSON.stringify(descriptor.canonicalPath)}.`,
+        );
       }
     } else if (entry.scope === "external") {
-      if (isAllowlistedName && !EXTERNAL_CONFIG_FILE_NAME_SET.has(entry.name)) {
+      if (descriptor !== null && descriptor.scope !== "operator") {
         problems.push(
           `config.files[${index}] (${JSON.stringify(entry.name)}) must not use scope "external"; only ${EXTERNAL_CONFIG_FILE_NAMES.join(" and ")} may resolve outside the repository root.`,
         );
@@ -1054,7 +1117,12 @@ export function validateManifest(manifest, expected = {}) {
 
   const deployment = collectObjectProblems(m.deployment, "deployment", problems);
   if (deployment !== null) {
-    for (const field of ["projectName", "composeFile", "envFile"]) {
+    if (!isValidComposeProjectName(deployment.projectName)) {
+      problems.push(
+        `deployment.projectName ${JSON.stringify(deployment.projectName)} must match Docker Compose's safe project-name pattern (${COMPOSE_PROJECT_NAME_PATTERN.source}).`,
+      );
+    }
+    for (const field of ["composeFile", "envFile"]) {
       if (typeof deployment[field] !== "string" || deployment[field].length === 0) {
         problems.push(`deployment.${field} must be a non-empty string.`);
       }

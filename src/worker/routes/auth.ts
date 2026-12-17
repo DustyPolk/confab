@@ -21,7 +21,6 @@ import {
 import { resolveClientIpKey, resolveCookieSecure, resolveRateLimit } from "../config";
 import type { Env } from "../env";
 import {
-  applyBaselineSecurityHeaders,
   errorResponse,
   getWorkspace,
   jsonResponse,
@@ -461,6 +460,5 @@ export async function handleAvatarDownload({
   if (download === null) {
     return avatarNotFoundResponse();
   }
-  applyBaselineSecurityHeaders(download.headers);
   return new Response(download.body, { status: 200, headers: download.headers });
 }

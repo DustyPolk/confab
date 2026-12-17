@@ -191,6 +191,8 @@ import {
   updateMember as updateMemberInTransaction,
   type ListAdminMembersInput,
   type ListAdminMembersResult,
+  type ListDirectoryMembersInput,
+  type ListDirectoryMembersResult,
   type UpdateMemberInput,
   type UpdateMemberResult,
 } from "./domain/members";
@@ -248,7 +250,6 @@ import {
 import { generateSetupToken, hashSetupToken } from "./security/tokens";
 import { attachmentMaintenanceAt } from "../shared/attachments";
 import { REALTIME_CLOSE_REASONS } from "../shared/realtime";
-import type { MemberDirectoryEntry } from "../shared/api";
 
 export interface WorkspaceHealth {
   /** The Workspace DO answered an RPC call. */
@@ -379,15 +380,20 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Client frames are ignored: the stream is server-push only, and mutations
-   * remain HTTP requests. Implemented so hibernated sockets wake the DO without
-   * treating arbitrary client data as protocol.
+   * The realtime stream is strictly server-push only, and mutations remain
+   * HTTP requests. Any unsolicited client frame closes the socket immediately
+   * with 1008 Policy Violation so a misbehaving client cannot repeatedly wake
+   * a hibernated Durable Object.
    */
   override async webSocketMessage(
-    _webSocket: WebSocket,
+    webSocket: WebSocket,
     _message: string | ArrayBuffer,
   ): Promise<void> {
-    // Intentionally empty: server-push only.
+    try {
+      webSocket.close(1008, "Policy Violation");
+    } catch {
+      // The socket is already closing or closed.
+    }
   }
 
   /** Completes the close handshake for a closing client socket. */
@@ -911,8 +917,10 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /** Lists active Members for pickers: ID, Handle, display name, and derived Avatar only. */
-  async listMemberDirectory(): Promise<MemberDirectoryEntry[]> {
-    return this.runner.run((sql) => listDirectoryMembersInTransaction(sql));
+  async listMemberDirectory(
+    input: ListDirectoryMembersInput,
+  ): Promise<ListDirectoryMembersResult> {
+    return this.runner.run((sql) => listDirectoryMembersInTransaction(sql, input));
   }
 
   /** Lists the public Channel directory with joined status for an active Member. */

@@ -11,6 +11,8 @@
  * bodies cannot reach the application logs by construction.
  */
 
+import { applyBaselineSecurityHeaders } from "./http-security";
+
 export type LogLevel = "info" | "warn" | "error";
 
 export interface RequestLogEvent {
@@ -284,20 +286,16 @@ export async function withRequestLogging(
       }),
       write,
     );
+    const headers = new Headers({
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+    });
+    applyBaselineSecurityHeaders(headers);
     return new Response(
       JSON.stringify({
         error: { code: "internal_error", message: "Internal server error" },
       }),
-      {
-        status: 500,
-        headers: {
-          "content-type": "application/json; charset=utf-8",
-          "cache-control": "no-store",
-          "x-content-type-options": "nosniff",
-          "x-frame-options": "DENY",
-          "referrer-policy": "no-referrer",
-        },
-      },
+      { status: 500, headers },
     );
   }
 }

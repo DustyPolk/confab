@@ -34,10 +34,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  COMPOSE_PROJECT_NAME_PATTERN,
   MANIFEST_FILE_NAME,
   PINNED_IMAGES,
   RESTORE_SAFETY_DIR_NAME,
   extractWorkerStateLayout,
+  isValidComposeProjectName,
   parseJsonc,
   parseSnapshotId,
   snapshotRelativePath,
@@ -342,6 +344,13 @@ async function restoreSnapshot({ config, info }) {
     );
   }
 
+  const projectName = config.projectOverride ?? manifest.deployment.projectName;
+  if (!isValidComposeProjectName(projectName)) {
+    throw new Error(
+      `Invalid Compose project name ${JSON.stringify(projectName)}: must match ${COMPOSE_PROJECT_NAME_PATTERN.source}; no live state was changed.`,
+    );
+  }
+
   // ---- Preflight: local Docker, pinned images, helper image -----------------
   ops.assertDockerAvailable();
   let imageCheck = ops.checkImageCompatibility({
@@ -388,7 +397,6 @@ async function restoreSnapshot({ config, info }) {
     logger,
   });
 
-  const projectName = config.projectOverride ?? manifest.deployment.projectName;
   if (config.projectOverride !== null && config.projectOverride !== manifest.deployment.projectName) {
     logger.info(
       `Using Compose project ${JSON.stringify(projectName)} (snapshot recorded ${JSON.stringify(manifest.deployment.projectName)}).`,
