@@ -2802,11 +2802,11 @@ non-member isolation), active health checks with 503 failover/recovery, and `/da
 across a graceful restart (SQLite, local R2 files, and a post-restart Attachment download), then
 removes all containers, volumes, networks, and temporary files.
 
-At the final V1 review-fix tree (`review/v1-fixes`, based on `integration/team-chat-v1` tip
-`3b5a960`), the automated inventory is **60 Vitest files / 769 tests** (~26s), **67 Chromium
-Playwright tests** (17 spec files, ~9.0m), the **10-check** production smoke, and the operational
-backup/restore drill (~37s with the production image build); exact commands, results, and timings
-are recorded in [docs/release-notes.md](docs/release-notes.md).
+At the final V1 integration tree (`integration/team-chat-v1` merge `4a45fa1`, tree identical to the
+`review/v1-fixes` tip `5c442d4`), the automated inventory is **60 Vitest files / 769 tests** (~27s),
+**67 Chromium Playwright tests** (17 spec files, ~9.0m), the **10-check** production smoke, and the
+operational backup/restore drill (~41s with the production image build); exact commands, results,
+and timings are recorded in [docs/release-notes.md](docs/release-notes.md).
 
 `pnpm test:backup-restore` builds the same production image, runs workerd + Caddy on loopback plain
 HTTP at `http://127.0.0.1` with a unique Compose project, seeds Workspace/Messages/Thread

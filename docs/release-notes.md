@@ -2,11 +2,12 @@
 
 **Release:** Team Chat V1 (tickets 01–19) plus post-release review follow-up fixes
 **Release date:** 2026-12-16
-**Branch:** `review/v1-fixes`, based on the final `integration/team-chat-v1` tip
-`3b5a960` (which merged and completed tickets 01–19)
-**Release tree:** `11adb47` (final `integration/team-chat-v1` tip `3b5a960` plus the review
-follow-up fixes described below); the full release pass ran on `11adb47`, and the only change after
-it is documentation (this file, README, deployment, and ADR-0005 updates).
+**Branch:** `integration/team-chat-v1` (final V1 integration branch; `review/v1-fixes` merged at
+`4a45fa1`)
+**Release tree:** `4a45fa1` (final `integration/team-chat-v1` tip `3b5a960` plus review follow-up
+code `11adb47` and docs `5c442d4`; its tree is identical to the `review/v1-fixes` tip `5c442d4`).
+The full release pass was re-run on `4a45fa1`, and the only change after it is documentation
+(README, deployment, and this file).
 
 Team Chat V1 is the first complete release of the self-hosted, single-Workspace, Slack-style team
 chat. It runs as one pinned `workerd` process serving the React/Vite SPA, the HTTP API, and the
@@ -115,16 +116,17 @@ and [Rollback](deployment.md#rollback).
 
 ## Release verification
 
-All commands were run **sequentially** in the `review-fixes` worktree on the committed release tree
-(`11adb47`, based on final `integration/team-chat-v1` tip `3b5a960`) with Docker + free loopback
-ports 80/443, then resources were cleaned up. The only change after the pass is documentation
-(README, deployment, ADR-0005, and this file).
+All commands were run **sequentially** in the main checkout on the final merged
+`integration/team-chat-v1` release tree (`4a45fa1`, tree identical to the `review/v1-fixes` tip
+`5c442d4`) with Docker + free loopback ports 80/443, then resources were cleaned up. The only change
+after the pass is documentation (README, deployment, and this file); after that docs-only commit,
+`pnpm typecheck` and `pnpm test` were re-run on the clean tree and passed (60 files / 769 tests).
 
 | Command | Result | Evidence |
 | --- | --- | --- |
-| `pnpm install --frozen-lockfile` | PASS | Lockfile up to date, resolution skipped; 56 packages reused; 190ms |
+| `pnpm install --frozen-lockfile` | PASS | Lockfile up to date, resolution skipped; 56 packages reused; 146ms |
 | `pnpm typecheck` | PASS | Worker, web, Node/test, and browser-test TypeScript projects; 0.6s |
-| `pnpm test` | PASS | **60 files / 769 tests** (26.28s) |
+| `pnpm test` | PASS | **60 files / 769 tests** (27.0s) |
 | `pnpm test:e2e` | PASS | **67 Chromium tests** (17 files; [details](#chromium-playwright-suite)) |
 | `pnpm smoke:production` | PASS | **10 checks** through the real production image + Caddy ([details](#production-smoke)) |
 | `pnpm test:backup-restore` | PASS | Real backup/restore/retention/failure drill with migration 9–12 data ([details](#backuprestore-drill)) |
@@ -136,7 +138,7 @@ no labeled Docker resources left by either project; the working tree clean after
 ### Chromium Playwright suite
 
 - **67 tests / 17 spec files**, one worker, Chromium only, against the built SPA served by pinned
-  workerd: passed in **9.0m** (wall 9m2.5s). All 63 pre-existing tests, the 3
+  workerd: passed in **9.0m** (wall 9m0s). All 63 pre-existing tests, the 3
   `release-smoke.spec.ts` tests, and the 1 new free-entry Reactions test passed, with no retries,
   skips, or failures.
 - New in ticket 19: `test/browser/release-smoke.spec.ts` (3 tests) — the complete cross-feature V1
@@ -155,7 +157,7 @@ no labeled Docker resources left by either project; the working tree clean after
 
 `pnpm smoke:production` builds the real production image, runs workerd + Caddy on loopback 80/443
 with Caddy's internal CA for `localhost`, and passed all **10 checks** (project
-`team-chat-smoke-mxqwut2b-1628424`, 28.4s wall including the production image build):
+`team-chat-smoke-mxqxew52-1764173`, 25s wall including the production image build):
 
 - Production image pinned to workerd `1.20261214.1` with no shell/Node/pnpm; Compose and container
   hardening (non-root 65532, read-only rootfs, `cap_drop: ALL`, no published workerd ports, private
@@ -172,25 +174,25 @@ with Caddy's internal CA for `localhost`, and passed all **10 checks** (project
   clearing, and private-Channel non-member 404/directory hiding.
 - 45 Caddy JSON access entries + 24 JSON runtime entries with TLS metadata and status/duration,
   headers stripped, no canaries; JSON application events on stdout and plain-text workerd runtime
-  logs on stderr; Caddy active health checks observed at 5000ms spacing.
-- Graceful SIGTERM exit 0 in 227ms, Caddy 503→200 failover/recovery, 2 Workspace SQLite files and
+  logs on stderr; Caddy active health checks observed at 5001ms spacing.
+- Graceful SIGTERM exit 0 in 224ms, Caddy 503→200 failover/recovery, 2 Workspace SQLite files and
   5 local R2 files persisted across the restart, and the seeded Attachment still streamed after
   restart.
 - Teardown verified no labeled containers, volumes, or networks remained.
 
 ### Backup/restore drill
 
-`pnpm test:backup-restore` passed in **35.9s** (wall 36.8s, including the production image build)
-with project `team-chat-backup-test-mxqwvgfp93bd`:
+`pnpm test:backup-restore` passed in **39.3s** (wall 41s, including the production image build)
+with project `team-chat-backup-test-mxqxfjg7acd3`:
 
-- Pinned image `sha256:93fe0dba617ca3e4e7b7199e132269999a0c59b64205cc637fac7db99e960ac2` built and
+- Pinned image `sha256:170874ecdba96342bb0b739769638e9176df14e239cdb5f44af0664851a0a419` built and
   stack healthy; destination inside the live `/data` volume refused before stopping workerd;
   already-stopped-workerd quiescent backup succeeded and left workerd stopped; injected `docker cp` failure exited 1, restarted workerd (health 200), left no partial snapshot, and preserved
   prior snapshots.
 - 12 injected-date backups (`2026-11-14`..`2026-12-13`) ended with exactly 7 nightly + 4 weekly
   snapshots and 6 pruned, with `weekly-2026-W47` surviving its pruned source `nightly-2026-11-22`;
   all 11 retained snapshots passed full manifest/data/config SHA-256 verification (backup
-  maintenance outages 521–5537ms, all but one 521–553ms).
+  maintenance outages 567–5340ms, all but one 567–671ms).
 - `docker compose down -v` plus restore of `nightly-2026-12-13` restored drifted env/configuration
   byte-identically, left repository config unchanged, reported 16 `/data` entries owned
   `65532:65532`, started the recorded pinned image, and verified through Caddy: health 200, fresh
@@ -199,7 +201,7 @@ with project `team-chat-backup-test-mxqwvgfp93bd`:
   context, and mention-created Thread participation (`threadParticipant: true`,
   `unreadReplyCount: 1`, `unreadMentionCount: 1`).
 - A failing restore exited 1 and rolled back data, configuration, and stack, preserving the
-  pre-restore live marker Message (`msg_xGH_4wjZuC3y80G6`), Attachment, and read-state/Mention/
+  pre-restore live marker Message (`msg_HTvoPb5Do6uC2AzM`), Attachment, and read-state/Mention/
   Thread state.
 - Corrupt-snapshot and pinned-image-mismatch preflights were rejected before touching live state
   and re-verified the same seeded data.
@@ -282,10 +284,10 @@ sync fix, the release journey, and verification coverage.
 ## Review follow-up fixes (post-V1 code review)
 
 A final two-axis code review (Standards and Spec) of the V1 integration branch accepted a bounded
-follow-up pass. All six items are included in the final `review/v1-fixes` branch (code, tests, and
-script assertions in `11adb47`; documentation in the follow-up docs commit) and covered by the
-verification above; broader refactors and renames were explicitly accepted or deferred and are
-listed at the end of this section.
+follow-up pass. All six items are included in the final `integration/team-chat-v1` release (code,
+tests, and script assertions in `11adb47`; documentation in `5c442d4` and the final docs-only
+pointer commit; merged at `4a45fa1`) and covered by the verification above; broader refactors and
+renames were explicitly accepted or deferred and are listed at the end of this section.
 
 1. **Invite acceptance closes the rotated-out session's WebSocket (revocation gap).**
    `completeInviteAccept` in `src/worker/domain/invites.ts` revoked a presented session but did not
@@ -398,8 +400,8 @@ the bounded fix pass and are acknowledged rather than silently dropped:
   26 LTS and Docker access and do not need `pnpm install`. Restoration requires the same pinned
   workerd image, Worker name, and state layout (UID/GID `65532:65532` ownership on `/data`).
 - **Backup maintenance window:** backups briefly stop workerd (observed ~0.5–0.6s in the drill and
-  smoke for a small data directory, with one 5.5s outlier during the review-fix drill; grows with
-  `/data` size) while `/data` is copied; Caddy returns
+  smoke for a small data directory; the final drill also saw one 5.3s outlier, and the window grows
+  with `/data` size) while `/data` is copied; Caddy returns
   `503` during the window and WebSockets reconnect. There is no hot copy, filesystem snapshot, or
   built-in offsite copy.
 - **Retention shape:** default retention is 7 nightly + 4 weekly snapshots with Sunday promotion;

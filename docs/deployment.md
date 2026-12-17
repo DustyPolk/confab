@@ -2323,10 +2323,11 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
   (`test/browser/release-smoke.spec.ts`), the ten-check production smoke (`pnpm smoke:production`),
   and the operational backup/restore drill (`pnpm test:backup-restore`, including migration 9–12
   data) passed on the release tree. The post-V1 code-review follow-up is also verified on the final
-  `review/v1-fixes` tree (based on `integration/team-chat-v1` tip `3b5a960`): 60 Vitest files / 769
-  tests, 67 Chromium tests, the ten-check smoke, and the backup/restore drill all passed, covering
-  invite-acceptance socket rotation, the R2 `files` health check, arbitrary-Unicode emoji picker
-  entry, and the documentation/ADR reconciliation. Exact commands, results, test counts, pinned
-  versions, cross-feature audit/fixes, review follow-ups, accepted test-seam exceptions, and the
-  known deferred/out-of-scope list are recorded in [docs/release-notes.md](release-notes.md). The
-  deferred list above remains out of V1; no out-of-scope capability was added.
+  merged `integration/team-chat-v1` tree (`4a45fa1`, tree identical to the `review/v1-fixes` tip
+  `5c442d4`): 60 Vitest files / 769 tests, 67 Chromium tests, the ten-check smoke, and the
+  backup/restore drill all passed, covering invite-acceptance socket rotation, the R2 `files` health
+  check, arbitrary-Unicode emoji picker entry, and the documentation/ADR reconciliation. Exact
+  commands, results, test counts, pinned versions, cross-feature audit/fixes, review follow-ups,
+  accepted test-seam exceptions, and the known deferred/out-of-scope list are recorded in
+  [docs/release-notes.md](release-notes.md). The deferred list above remains out of V1; no
+  out-of-scope capability was added.
