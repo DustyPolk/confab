@@ -703,12 +703,13 @@ mention-based Thread participation remain ticket 17 work on top of these records
   Unit tests cover the parser, sanitizer, Mention token boundaries, and composer helpers (including
   unsafe schemes, raw HTML/scripts/embeds, code/link/escape exclusions, and reserved tokens);
   running-app integration tests cover Channel/DM/root/Reply resolution, unknown/inactive/
-  non-member/reserved/email/boundary cases, edit reconciliation, Tombstone cleanup, access
-  changes, realtime Mention payloads, reconnect recovery, and log/email privacy; Chromium tests
-  cover rendered formatting, DOM safety (no injected elements or unsafe hrefs), chips versus plain
-  Handles, inline/live edit reconciliation, content-free Tombstones, and autocomplete insertion in
-  Channel, DM, and Thread Reply composers. The production smoke continues to exercise Messages and
-  the realtime stream through Caddy with the extended Message DTO.
+  non-member/reserved/email/boundary cases, Markdown/raw-HTML/unsafe-link source preservation,
+  edit reconciliation, Tombstone cleanup, access changes, realtime Mention payloads, reconnect
+  recovery, and log/email privacy; Chromium tests cover rendered formatting, DOM safety (no
+  injected elements or unsafe hrefs), chips versus plain Handles, inline/live edit reconciliation,
+  content-free Tombstones, and autocomplete insertion in Channel, DM, and Thread Reply composers.
+  The production smoke continues to exercise Messages and the realtime stream through Caddy with
+  the extended Message DTO.
 
 ### Direct messages in production
 

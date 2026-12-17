@@ -1297,6 +1297,7 @@ and ticket 15 owns read state.
   cover strict Mention event validation and reconciliation; `test/integration/mentions.test.ts`
   covers Channel/DM/root/Reply resolution, unknown/inactive/non-member/reserved/email/boundary
   cases, duplicates, self and case-insensitive resolution, code/link/escape exclusions,
+  Markdown/raw-HTML/unsafe-link source preservation (no server-side interpretation),
   attachment-only bodies, edits, access changes, deletion, realtime create/edit/reaction/delete
   events, reconnect fetches, email-free responses, and no body/email logging;
   `test/browser/formatting-and-mentions.spec.ts` covers rendered formatting and DOM safety in
@@ -3025,7 +3026,10 @@ Coverage in these tickets:
   Reply edit and delete reconciliation, Tombstone cleanup and inertness (`mentions: []` on
   response, list read, and Thread view), realtime `message.created`/`message.updated`/
   `message.deleted` and viewer-specific `reaction.updated` payloads carrying Mentions, member-only
-  and non-member isolation, reconnect re-fetch recovering Mentions, and no body/email logging.
+  and non-member isolation, reconnect re-fetch recovering Mentions, Markdown/raw-HTML/embed/
+  unsafe-link source round-tripping verbatim through send, timeline, Thread, edit, and realtime
+  responses (only visible tokens resolve; the server never interprets the markup), and no
+  body/email logging.
 - `test/integration/dms.test.ts` — 1:1 DM creation atomically with the first Message and immediate
   sidebar visibility for both participants only (no empty DM, no emails, canonical Message and
   Conversation-summary shape); self-DM, group-DM field, unknown-recipient, and deactivated-
