@@ -115,6 +115,15 @@ export interface RouteBuilder<TEnv extends ConfigEnv, TCtx, TAuth extends object
 export interface RouterOptions<TEnv extends ConfigEnv, TCtx, TAuth extends object> {
   readonly routes: readonly RouteDefinition<TEnv, TCtx, TAuth>[];
   readonly auth: RouterAuthHandlers<TEnv, TCtx, TAuth>;
+  /**
+   * Optional post-handler transform applied to every authenticated route
+   * response (e.g. refreshing the session `Set-Cookie` header whenever
+   * server-side session rolling occurred).
+   */
+  readonly onAuthenticatedResponse?: (
+    response: Response,
+    context: { readonly env: TEnv; readonly auth: TAuth },
+  ) => Response;
 }
 
 export interface Router<TEnv extends ConfigEnv, TCtx> {
@@ -434,7 +443,10 @@ export function createRouter<TEnv extends ConfigEnv, TCtx, TAuth extends object>
         if (!outcome.ok) {
           return outcome.response;
         }
-        return route.handler({ request, env, ctx, params, ...outcome.context });
+        const response = await route.handler({ request, env, ctx, params, ...outcome.context });
+        return options.onAuthenticatedResponse === undefined
+          ? response
+          : options.onAuthenticatedResponse(response, { env, auth: outcome.context });
       }
 
       return notFoundResponse();

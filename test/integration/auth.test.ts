@@ -1217,4 +1217,152 @@ describe("maintenance alarm pruning", () => {
       await rm(dataDir, { recursive: true, force: true });
     }
   }, 20_000);
+
+  it("skips session SQLite writes inside the 1-hour roll interval and refreshes Set-Cookie centrally when a session rolls", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-session-roll-"));
+    try {
+      let token = "";
+      let initialRow:
+        | { id: string; created_at: string; last_used_at: string; expires_at: string }
+        | undefined;
+
+      // 1. Setup + immediate GET /api/workspace inside the 1-hour interval:
+      //    emits NO Set-Cookie and leaves last_used_at/expires_at untouched.
+      const first = await startApp({ dataDir });
+      try {
+        const setup = await completeFirstRunSetup(first, setupInput());
+        expect(setup.response.status).toBe(201);
+        token = setup.client.jar.get("team_chat_session") ?? "";
+        expect(token).toMatch(/^sess_/);
+
+        // Wait briefly so any unintended timestamp write would be distinguishable.
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        const workspaceRes = await setup.client.get("/api/workspace");
+        expect(workspaceRes.status).toBe(200);
+        expect(workspaceRes.setCookies).toEqual([]);
+      } finally {
+        await first.stop();
+      }
+
+      const sqlitePath = await findWorkspaceSqlitePath(dataDir);
+      {
+        const db = new DatabaseSync(sqlitePath);
+        try {
+          initialRow = db
+            .prepare("SELECT id, created_at, last_used_at, expires_at FROM sessions")
+            .get() as { id: string; created_at: string; last_used_at: string; expires_at: string };
+          expect(initialRow.last_used_at).toBe(initialRow.created_at);
+
+          // Backdate last_used_at by 2 hours so the next authenticated read must roll.
+          const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+          db.prepare("UPDATE sessions SET last_used_at = ? WHERE id = ?").run(
+            twoHoursAgo,
+            initialRow.id,
+          );
+        } finally {
+          db.close();
+        }
+      }
+
+      // 2. Restart workerd: GET /api/workspace rolls the session AND the central
+      //    router automatically attaches a refreshed Set-Cookie; the next read
+      //    inside the new 1-hour interval emits NO Set-Cookie.
+      const second = await startApp({ dataDir });
+      try {
+        const client = second.client({
+          defaultHeaders: { cookie: `team_chat_session=${token}` },
+        });
+        const rolledWorkspace = await client.get("/api/workspace");
+        expect(rolledWorkspace.status).toBe(200);
+        expect(rolledWorkspace.setCookies).toHaveLength(1);
+        expect(parseSetCookie(rolledWorkspace.setCookies[0] ?? "")).toMatchObject({
+          name: "team_chat_session",
+          value: token,
+          path: "/",
+          httpOnly: true,
+          sameSite: "lax",
+          secure: false,
+          maxAge: 2_592_000,
+        });
+
+        const unrolledFollowUp = await client.get("/api/workspace");
+        expect(unrolledFollowUp.status).toBe(200);
+        expect(unrolledFollowUp.setCookies).toEqual([]);
+      } finally {
+        await second.stop();
+      }
+
+      // Verify SQLite timestamps actually rolled forward, then backdate again
+      // to verify GET /api/auth/me doesn't duplicate Set-Cookie and logout keeps its clear cookie.
+      {
+        const db = new DatabaseSync(sqlitePath);
+        try {
+          const rolledRow = db
+            .prepare("SELECT last_used_at, expires_at FROM sessions WHERE id = ?")
+            .get(initialRow.id) as { last_used_at: string; expires_at: string };
+          expect(Date.parse(rolledRow.last_used_at)).toBeGreaterThan(
+            Date.parse(initialRow.last_used_at),
+          );
+          expect(Date.parse(rolledRow.expires_at)).toBeGreaterThan(
+            Date.parse(initialRow.expires_at),
+          );
+
+          const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+          db.prepare("UPDATE sessions SET last_used_at = ? WHERE id = ?").run(
+            twoHoursAgo,
+            initialRow.id,
+          );
+        } finally {
+          db.close();
+        }
+      }
+
+      const third = await startApp({ dataDir });
+      try {
+        const client = third.client({
+          defaultHeaders: { cookie: `team_chat_session=${token}` },
+        });
+        // GET /api/auth/me already sets Set-Cookie; central router must NOT duplicate it when rolled.
+        const me = await client.get("/api/auth/me");
+        expect(me.status).toBe(200);
+        expect(me.setCookies).toHaveLength(1);
+      } finally {
+        await third.stop();
+      }
+
+      {
+        const db = new DatabaseSync(sqlitePath);
+        try {
+          const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+          db.prepare("UPDATE sessions SET last_used_at = ? WHERE id = ?").run(
+            twoHoursAgo,
+            initialRow.id,
+          );
+        } finally {
+          db.close();
+        }
+      }
+
+      const fourth = await startApp({ dataDir });
+      try {
+        const client = fourth.client({
+          defaultHeaders: { cookie: `team_chat_session=${token}` },
+        });
+        // POST /api/auth/logout clears the cookie; central router must NOT append a refreshed cookie.
+        const logout = await client.post("/api/auth/logout");
+        expect(logout.status).toBe(200);
+        expect(logout.setCookies).toHaveLength(1);
+        expect(parseSetCookie(logout.setCookies[0] ?? "")).toMatchObject({
+          name: "team_chat_session",
+          value: "",
+          maxAge: 0,
+        });
+        expect((await client.get("/api/workspace")).status).toBe(401);
+      } finally {
+        await fourth.stop();
+      }
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
