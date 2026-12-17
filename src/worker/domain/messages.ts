@@ -18,9 +18,13 @@
  *   viewer-neutral `false`/`0` Thread fields;
  * - creating a root Message registers its author as a Thread participant at
  *   the root sequence;
+ * - each Message DTO carries its structured direct Mentions (resolved inside
+ *   the send transaction to active Members with Conversation access), ordered
+ *   by Handle ascending; Tombstones expose `mentions: []`;
  * - only a Message's author may edit it, and an edit overwrites the body in
- *   place (setting `editedAt`, keeping no history, and preserving identity,
- *   sequence, and Thread relation); edits are rejected for Tombstones;
+ *   place (setting `editedAt`, reconciling Mention records, keeping no history,
+ *   and preserving identity, sequence, and Thread relation); edits are rejected
+ *   for Tombstones;
  * - authors may delete their own Messages where they still have Conversation
  *   access, and Admins may delete any Message in a public Channel (with no
  *   private-Channel or DM override); deletion produces a content-free
@@ -31,6 +35,7 @@ import { deriveAvatar } from "../../shared/avatar";
 import type {
   Message,
   MessageAuthor,
+  MessageMention,
   ReactionSummary,
   ThreadSummary,
 } from "../../shared/api";
@@ -51,6 +56,11 @@ import {
   checkConversationAccess,
   readConversationAudience,
 } from "./conversation-access";
+import {
+  insertMentionsForBody,
+  readMentionsByMessage,
+  readMentionsForMessage,
+} from "./mentions";
 import {
   reconcileMessageRelations,
   removeMessageRelations,
@@ -248,17 +258,20 @@ function readReactionsByMessage(
 }
 
 /**
- * Maps a selected Message row and its already-computed Reaction summary to its
- * canonical DTO, attaching Thread metadata for roots. Tombstones always expose
- * `reactions: []` and keep their last `reactionsVersion`. Viewer-specific
- * Thread fields are populated on roots from `viewerThreadState`; Replies always
- * carry `threadParticipant: false` and `unreadReplyCount: 0` (their parent
- * Thread state is exposed by `ThreadResponse.threadState`).
+ * Maps a selected Message row and its already-computed Reaction summary,
+ * structured Mentions, and viewer-specific Thread fields to its canonical DTO,
+ * attaching Thread metadata for roots. Tombstones always expose
+ * `attachments: []`, `reactions: []`, and `mentions: []`, and keep their last
+ * `reactionsVersion`. Viewer-specific Thread fields are populated on roots from
+ * `viewerThreadState`; Replies always carry `threadParticipant: false` and
+ * `unreadReplyCount: 0` (their parent Thread state is exposed by
+ * `ThreadResponse.threadState`).
  */
 function buildMessageDto(
   sql: SqlStorage,
   row: MessageRow,
   reactions: ReactionSummary[],
+  mentions: MessageMention[],
   viewerThreadState: ThreadViewerState,
 ): Message {
   return {
@@ -269,6 +282,7 @@ function buildMessageDto(
     body: row.body,
     attachments:
       row.deleted_at === null ? listMessageAttachments(sql, row.id) : [],
+    mentions: row.deleted_at === null ? mentions : [],
     clientMessageId: row.client_message_id,
     rootMessageId: row.root_message_id,
     thread:
@@ -301,12 +315,13 @@ export function toMessage(
     row.deleted_at === null
       ? (readReactionsByMessage(sql, [row.id], viewerUserId).get(row.id) ?? [])
       : [];
+  const mentions = row.deleted_at === null ? readMentionsForMessage(sql, row.id) : [];
   const viewerThreadState =
     row.root_message_id === null
       ? (readThreadViewerStates(sql, row.conversation_id, [row.id], viewerUserId).get(row.id) ??
         NO_THREAD_VIEWER_STATE)
       : NO_THREAD_VIEWER_STATE;
-  return buildMessageDto(sql, row, reactions, viewerThreadState);
+  return buildMessageDto(sql, row, reactions, mentions, viewerThreadState);
 }
 
 /**
@@ -322,6 +337,7 @@ export function toMessages(
     .filter((row) => row.deleted_at === null)
     .map((row) => row.id);
   const reactionsByMessage = readReactionsByMessage(sql, liveIds, viewerUserId);
+  const mentionsByMessage = readMentionsByMessage(sql, liveIds);
   const viewerStates = new Map<string, ThreadViewerState>();
   const rootsByConversation = new Map<string, string[]>();
   for (const row of rows) {
@@ -350,6 +366,7 @@ export function toMessages(
       sql,
       row,
       row.deleted_at === null ? (reactionsByMessage.get(row.id) ?? []) : [],
+      row.deleted_at === null ? (mentionsByMessage.get(row.id) ?? []) : [],
       viewerStates.get(row.id) ?? NO_THREAD_VIEWER_STATE,
     ),
   );
@@ -521,9 +538,9 @@ export function findMessageByClientKey(
  * Sends one root Message as the acting Member. In one transaction: re-check
  * access, resolve an existing Message for `(author, client key)` as an
  * idempotent replay or conflict, validate and claim every referenced pending
- * Attachment owned by the sender, then assign the next sequence, insert, and
- * link the Attachments. Any claim failure returns before any write, so failed
- * attempts are atomic.
+ * Attachment owned by the sender, then assign the next sequence, insert, link
+ * the Attachments, and resolve/store structured Mentions from the body. Any
+ * claim failure returns before any write, so failed attempts are atomic.
  * The returned DTO carries the root's derived Thread metadata, which is empty
  * for a new root and current for an idempotent replay.
  */
@@ -593,6 +610,12 @@ export function sendMessage(
     messageId: input.messageId,
     attachmentIds: input.attachmentIds,
     nowMs,
+  });
+  insertMentionsForBody(sql, {
+    messageId: input.messageId,
+    conversationId: input.conversationId,
+    body: input.body,
+    at: createdAt,
   });
   // A root author becomes a Thread participant starting at the root sequence;
   // the root is a new row, so this always inserts.
@@ -715,6 +738,8 @@ export type EditMessageResult =
  * must not be a Tombstone. The body is overwritten and `edited_at` moves to
  * now; no revision history is stored and the Message's id, sequence, author,
  * Conversation, Thread relation, Attachments, and `created_at` are unchanged.
+ * Structured Mention records are reconciled from the edited body in the same
+ * transaction via `reconcileMessageRelations`.
  * A whitespace-only or empty body is canonicalized to `""` and is accepted only
  * when the Message already has at least one Attachment (`body_required`
  * otherwise, which the route reports as a body validation error). Root Thread

@@ -5,7 +5,7 @@ A self-hosted, single-Workspace, Slack-style team chat for a small team, built o
 React + Vite single-page app. There is no Postgres, MinIO, S3, SMTP, or external CDN; the whole
 application is one Worker, one Durable Object, and static assets served by workerd.
 
-> **Current state: tickets 01–15 and 18.** The containerized development stack, pinned workerd runtime with
+> **Current state: tickets 01–16 and 18.** The containerized development stack, pinned workerd runtime with
 > the Workspace Durable Object and versioned schema migrations, `/api/health`, built SPA serving with
 > fallback, black-box test harness, multi-stage production image, hardened production Compose stack
 > with Caddy TLS ingress, and safe JSON application logging come from tickets 01–02. Ticket 03 adds
@@ -99,8 +99,20 @@ application is one Worker, one Durable Object, and static assets served by worke
 > creation/Tombstone; explicit read responses; never to other Users), live sidebar unread badges
 > with a mention-indicator slot, unread Reply indicators on Thread roots for participants only, and
 > visibility-gated, coalesced, monotonic auto-read marking for the open Conversation and Thread
-> panel, including multi-tab sync and reconnect/re-fetch. Mentions and formatting arrive in ticket
-> 16 and the Mentions view in ticket 17. Ticket 18 adds host-side quiesced backups with 7 nightly + 4
+> panel, including multi-tab sync and reconnect/re-fetch. The Mentions view arrives in ticket 17.
+> Ticket 16 adds safe Markdown formatting and
+> structured direct Mentions: migration 11 (`message_mentions` keyed by `(message_id,
+> mentioned_user_id)` with Conversation/Message/User references, indexes, live-Message,
+> Conversation-match, active-Member, and immutable-row triggers), a dependency-free safe Markdown
+> subset parser and React renderer (bold, italic, strikethrough, inline code, fenced code blocks,
+> blockquotes, and safe `http:`/`https:`/`mailto:` links; raw HTML, scripts, embeds, images,
+> iframes, and unsafe schemes are never rendered), structured direct `@handle` Mentions resolved
+> inside the Message transaction only for active Members with Conversation access (unknown,
+> inactive, non-member, reserved `@channel`/`@here`/`@everyone`, code/link, and email-like text
+> stay plain), Mention reconciliation on edit and cleanup on Tombstone, `mentions` on every Message
+> DTO and realtime event, accessible composer Handle autocomplete for Channel, DM, and Thread
+> Reply composers, and unit, running-app, and Chromium coverage. Read state/unread counts and the
+> Mentions view arrive in later tickets. Ticket 18 adds host-side quiesced backups with 7 nightly + 4
 > weekly retention, a tested restore procedure with rollback, the pinned-version upgrade runbook, and
 > an operational backup/restore test (`pnpm test:backup-restore`).
 
@@ -469,8 +481,10 @@ transaction.
   Members are excluded; reactivation restores them. The response includes the requesting Member;
   callers may filter themselves out (for example for DM start). The reusable accessible
   `MemberPicker` component (`src/web/MemberPicker.tsx`, combobox + listbox with keyboard support,
-  Avatar, display-name/Handle search, no emails) is used by the Admin Members reset-link flow and
-  Channel member adds, and is intended for later DM and Mention pickers.
+  Avatar, display-name/Handle search, no emails) is used by the Admin Members reset-link flow,
+  Channel member adds, and the New message recipient picker; composer Mention autocomplete reuses
+  the same active-Member and Conversation-access rules with its own inline suggestion listbox
+  (see [Formatting and structured mentions](#formatting-and-structured-mentions)).
 - **Admin UI:** `/admin/members` lists active and deactivated Members with Avatar, display name,
   Handle, email, role, status, timestamps, reset-link status, and action buttons; includes the
   MemberPicker reset-link generator (one-time link display and clipboard copy), last-Admin hints and
@@ -599,11 +613,14 @@ Messages; the same Message rules, DTO, idempotency, pagination, edits, deletes/T
 shared timeline/composer apply to DMs delivered in ticket 09 (see
 [Direct messages](#direct-messages)) and to Threads and Replies delivered in ticket 11 (see
 [Threads and Replies](#threads-and-replies)); ticket 13 adds Attachment metadata, atomic claim,
-and lifecycle handling to all of them (see [Attachments](#attachments)), and ticket 14 adds
-Unicode Reactions (see [Reactions](#reactions)); live delivery for all of them is described in
-[Realtime WebSocket events and reconnect](#realtime-websocket-events-and-reconnect). Read state and
-unread counts are ticket 15 (see [Read state and unread counts](#read-state-and-unread-counts));
-Mentions and formatting arrive in tickets 16–17. Migration 5 appends
+and lifecycle handling to all of them (see [Attachments](#attachments)), ticket 14 adds
+Unicode Reactions (see [Reactions](#reactions)), ticket 15 adds read state and unread counts (see
+[Read state and unread counts](#read-state-and-unread-counts)), and ticket 16 adds safe Markdown
+rendering and structured direct Mentions (see
+[Formatting and structured mentions](#formatting-and-structured-mentions)); live delivery for all
+of them is described in
+[Realtime WebSocket events and reconnect](#realtime-websocket-events-and-reconnect). The Mentions
+view arrives in ticket 17. Migration 5 appends
 `messages` (see **Migrations** under
 [Runtime configuration and routing](#runtime-configuration-and-routing)):
 `id`, `conversation_id`, `author_id`, `sequence`, `body`, `client_message_id`,
@@ -618,10 +635,11 @@ existing `root_message_id` column, indexes, and triggers, so neither adds a migr
 adds migration **7** (`messages.thread_version`, the monotonic Thread metadata revision used for
 versioned client reconciliation), ticket 13 adds migration **8** (`attachments` and
 `attachment_cleanup`; see [Attachments](#attachments)), ticket 14 adds migration **9**
-(`messages.reactions_version` and the `message_reactions` table; see [Reactions](#reactions)), and
+(`messages.reactions_version` and the `message_reactions` table; see [Reactions](#reactions)),
 ticket 15 adds migration **10** (`conversation_read_positions` and `thread_participants`; see
-[Read state and unread counts](#read-state-and-unread-counts)), so the next migration number is
-**11**.
+[Read state and unread counts](#read-state-and-unread-counts)), and ticket 16 adds migration **11**
+(`message_mentions`; see [Formatting and structured mentions](#formatting-and-structured-mentions)),
+so the next migration number is **12**.
 
 - **Sending (`POST /api/conversations/:conversationId/messages`):** requires an active session, a
   same-origin `Origin`, and Conversation membership (Channel membership; `#general` for active
@@ -638,8 +656,11 @@ ticket 15 adds migration **10** (`conversation_read_positions` and `thread_parti
   transaction re-checks active Membership and Conversation access, validates and claims every
   referenced pending Attachment (returning `422 validation_failed` `fields.attachmentIds` and
   committing nothing on failure), assigns the next `conversations.last_sequence`, inserts the
-  Message with its author, and links the Attachments in display order. It returns `201 { "message":
-  Message }` with empty derived `thread` metadata and the claimed `attachments`. Message bodies,
+  Message with its author, links the Attachments in display order, and resolves and stores
+  structured Mentions from the body for active Members with Conversation access (see
+  [Formatting and structured mentions](#formatting-and-structured-mentions)). It returns `201 {
+  "message": Message }` with empty derived `thread` metadata, the claimed `attachments`, and the
+  resolved `mentions`. Message bodies,
   Attachment filenames/bytes, and client keys are never logged or echoed in errors. The JSON body
   limit for this endpoint is 128 KiB so even a fully `\uXXXX`-escaped 10,000-code-point body parses;
   larger payloads are `413 payload_too_large`.
@@ -670,7 +691,9 @@ ticket 15 adds migration **10** (`conversation_read_positions` and `thread_parti
   `limit` values return `422 validation_failed`. Each Message carries `id`, `conversationId`,
   `sequence`, `author` (`id`, `handle`, `displayName`, and derived `avatar`; never email), `body`
   (`""` on a Tombstone or Attachment-only Message), `attachments` (ordered `{ id, filename,
-  contentType, byteSize }` metadata; `[]` on a Tombstone), `clientMessageId`, `rootMessageId: null`,
+  contentType, byteSize }` metadata; `[]` on a Tombstone), `mentions` (structured direct Mentions
+  ordered by Handle ascending with email-free `{ id, handle, displayName, avatar }` references;
+  `[]` on a Tombstone), `clientMessageId`, `rootMessageId: null`,
   `thread` (`replyCount`,
   `lastReplyAt`, `lastReplyAuthor`, and `version`; counts/last-reply derive from non-Tombstone
   Replies and are zero/null when there are none), `createdAt`, `editedAt`, and `deletedAt` (non-null
@@ -680,7 +703,8 @@ ticket 15 adds migration **10** (`conversation_read_positions` and `thread_parti
   it with `reactions` (the requesting Member's Reaction summary groups) and `reactionsVersion` (see
   [Reactions](#reactions)); ticket 15 extends it with viewer-specific `threadParticipant` and
   `unreadReplyCount` for root Messages (always `false`/`0` on Replies; see
-  [Read state and unread counts](#read-state-and-unread-counts)); ticket 16 adds Mention data.
+  [Read state and unread counts](#read-state-and-unread-counts)); ticket 16 extends it with
+  `mentions` (see [Formatting and structured mentions](#formatting-and-structured-mentions)).
   Timestamps are informative; ordering is always by sequence.
 - **Editing (`PATCH /api/messages/:messageId`):** only a Message's author may edit it, and only
   while they still have Conversation access; Admins cannot edit other Members' Messages even in
@@ -697,8 +721,10 @@ ticket 15 adds migration **10** (`conversation_read_positions` and `thread_parti
   unknown Messages get `404 message_not_found`, an author who lost access gets
   `403 channel_member_required`/`404 channel_not_found`, and private Channels/DMs to non-members
   remain byte-identical `404 channel_not_found` with no Admin override. Message bodies are never
-  logged or echoed in errors. `src/worker/domain/message-relations.ts` is the extension seam where
-  ticket 16 reconciles structured Mentions on edit.
+  logged or echoed in errors. `src/worker/domain/message-relations.ts` reconciles structured
+  Mentions from the edited body inside the same transaction (adding, removing, replacing, or
+  clearing Mention rows against current Conversation access; see
+  [Formatting and structured mentions](#formatting-and-structured-mentions)).
 - **Deleting and Tombstones (`DELETE /api/messages/:messageId`):** authors may delete their own
   Messages in Channels/DMs they can access; an active Admin may delete any Message in a public
   Channel (whether or not they joined it), but Admins get no override in private Channels or DMs —
@@ -713,17 +739,19 @@ ticket 15 adds migration **10** (`conversation_read_positions` and `thread_parti
   ticket 13 removes Attachment metadata and queues R2 object keys for deletion in the same
   transaction, the DO attempts the object deletes immediately after commit and retries failures
   through its maintenance alarm (so deleted Attachments cannot be downloaded), ticket 14 clears
-  the Message's Reaction rows (leaving `reactionsVersion` at its last value), and ticket 16 adds
-  Mention cleanup. The response is `200 { "message": Tombstone, "rootThread": ThreadSummary | null }`.
+  the Message's Reaction rows (leaving `reactionsVersion` at its last value), and ticket 16 deletes
+  the Message's structured Mention rows. The response is `200 { "message": Tombstone, "rootThread":
+  ThreadSummary | null }`.
   A root Tombstone stays in the main timeline/Thread and keeps its Thread readable with existing
   Replies, but accepts no new Replies (`409 message_deleted` on the replies route), edits, or
   second deletes; deleting a Reply affects only that Reply, keeps it as a placeholder in Thread
   page order, and updates the root's live reply count and last-reply metadata (deleting a Reply
   can decrease the count and move last-reply back to an earlier Reply). Sidebar `lastActivityAt`
   and DM ordering are unchanged by edits and deletes. Tombstones reject Attachment claims and
-  Reactions with `409 message_deleted`, expose `attachments: []` and `reactions: []`, and are
-  excluded from Unread (see [Read state and unread counts](#read-state-and-unread-counts)).
-  Tombstone bodies are never stored or returned, and bodies are never logged.
+  Reactions with `409 message_deleted`, expose `attachments: []`, `reactions: []`, and
+  `mentions: []`, and are excluded from Unread (see
+  [Read state and unread counts](#read-state-and-unread-counts)). Tombstone bodies are never stored
+  or returned, and bodies are never logged.
 - **Preservation and attribution:** leaving or being removed from a Channel drops access immediately
   (public non-member `403 channel_member_required`; private non-member `404 channel_not_found`) but
   never deletes Messages: remaining Members keep the full history with the author's ID, Handle,
@@ -749,7 +777,8 @@ ticket 15 adds migration **10** (`conversation_read_positions` and `thread_parti
   loads in chronological order; `Load older messages` pages older
   Messages by `nextCursor` with a visible loading state, and initial/older load failures show an
   error with `Try again`. Each Message shows the author's Avatar, display name, `@handle`, a
-  timestamp, plain-text body (React-escaped; Markdown arrives in ticket 16), and a state label
+  timestamp, body rendered through the safe Markdown subset and structured mention chips (see
+  [Formatting and structured mentions](#formatting-and-structured-mentions)), and a state label
   (`Sending…`, `Sent`, or `Failed to send`). The composer validates non-empty text and the
   10,000-code-point limit inline and creates optimistic pending Messages with a generated
   idempotency key while disabling the composer during the request. Success reconciles the pending
@@ -784,8 +813,11 @@ ticket 15 adds migration **10** (`conversation_read_positions` and `thread_parti
   (with the mention-indicator slot) and root `1 unread reply`/`N unread replies` indicators for
   Thread participants, and while a Conversation is open and visible the timeline advances the
   Member's Conversation read position to the newest loaded root Message; see
-  [Read state and unread counts](#read-state-and-unread-counts). There is no edit history UI,
-  Mention picker, or formatting yet, and the plain text area is not a Markdown editor.
+  [Read state and unread counts](#read-state-and-unread-counts). The composer offers Handle
+  autocomplete against active Members with Conversation access (see
+  [Formatting and structured mentions](#formatting-and-structured-mentions)); the edit form stays
+  a plain-text source editor. There is no edit history UI or Mentions view yet, and the composer is
+  not a rich-text editor.
   DMs use the same timeline
   states, edits, Tombstones, same-key Retry, pagination, empty/error handling, and Thread panel;
   see [Direct messages](#direct-messages) and [Threads and Replies](#threads-and-replies).
@@ -799,11 +831,15 @@ root from another Conversation is rejected identically to an unknown root. Threa
 and immutable identity/ordering triggers; ticket 11 adds no migration, ticket 12 adds migration
 **7** (`messages.thread_version`) for versioned Thread metadata, ticket 13 adds migration **8**
 (`attachments` and `attachment_cleanup`) for Attachments, ticket 14 adds migration **9**
-(`messages.reactions_version` and `message_reactions`) for Reactions, and ticket 15 adds migration
-**10** (`conversation_read_positions` and `thread_participants`) for read state, so the next
-migration number is **11**. Replies claim 0–10 pending Attachments atomically with the Reply insert and may be
+(`messages.reactions_version` and `message_reactions`) for Reactions, ticket 15 adds migration
+**10** (`conversation_read_positions` and `thread_participants`) for read state, and ticket 16 adds
+migration **11** (`message_mentions`) for structured Mentions, so the next migration number is
+**12**. Replies claim 0–10 pending Attachments atomically with the Reply insert and may be
 Attachment-only, with the same ownership, limit, idempotency, and Tombstone rules as root Messages
-(see [Attachments](#attachments)). Root and Reply sequences are shared per Conversation, so root
+(see [Attachments](#attachments)). Each Reply resolves and carries its own structured `mentions` with
+the same active-Member/Conversation-access rules as roots (see
+[Formatting and structured mentions](#formatting-and-structured-mentions)); Reply participation
+and read positions follow ticket 15's rules. Root and Reply sequences are shared per Conversation, so root
 and Reply sequences are
 not contiguous; ordering is always by Conversation sequence and timestamps are informative.
 
@@ -826,7 +862,8 @@ not contiguous; ordering is always by Conversation sequence and timestamps are i
   (`participant`, `readSequence` or `null`, `latestSequence` = newest Reply or the root,
   `unreadReplyCount`, and `unreadMentionCount` pending ticket 17). A Tombstoned root is still
   readable with its existing Replies, and Tombstoned Replies remain readable content-free
-  placeholders. Responses never include emails.
+  placeholders. Root and Replies each carry their own `mentions`, and Tombstoned Replies expose
+  `mentions: []`. Responses never include emails.
 - **Sending a Reply (`POST /api/conversations/:conversationId/threads/:rootMessageId/replies`):**
   requires a same-origin `Origin` and Conversation membership. The JSON body is exactly `{ "body",
   "clientMessageId", "attachmentIds" }` with root-Message rules: text of at most 10,000 Unicode
@@ -930,7 +967,10 @@ not contiguous; ordering is always by Conversation sequence and timestamps are i
   they arrive, and other tabs sync from `read-state.updated`. There is no Threads inbox, follow, or
   mention-based participation yet (ticket 17).
   Panel roots and Replies share the same Reaction bar as the main timeline (counts, who reacted,
-  own toggle, built-in Unicode picker); see [Reactions](#reactions).
+  own toggle, built-in Unicode picker); see [Reactions](#reactions). They also render the safe
+  Markdown subset and structured mention chips, and the Reply composer offers the same accessible
+  Handle autocomplete as the main composer; see
+  [Formatting and structured mentions](#formatting-and-structured-mentions).
 
 ### Read state and unread counts
 
@@ -1152,17 +1192,130 @@ their Message is deleted. Migration 9 appends `messages.reactions_version` and t
   non-members' views entirely because the unchanged Conversation access boundary hides the
   Conversation and its Messages.
 
+### Formatting and structured mentions
+
+Ticket 16 adds a safe Markdown subset and structured direct `@handle` Mentions to Messages in
+Channels and DMs, on roots and Replies. Migration 11 stores Mentions (see **Migrations** under
+[Runtime configuration and routing](#runtime-configuration-and-routing)); formatting is rendered
+client-side from canonical source text and adds no persisted markup, rich-text editing, or
+third-party dependencies. No env bindings are added, and there is no Mentions view, unread Mention
+count, or mention-based Thread participation yet — ticket 17 builds those on the stored records
+and ticket 15 owns read state.
+
+- **Safe Markdown subset:** Message bodies store canonical source text of at most 10,000 Unicode
+  code points; the client renders a lightweight subset through a dependency-free parser
+  (`src/shared/markdown.ts`) and React renderer (`src/web/MarkdownBody.tsx`) with no
+  `dangerouslySetInnerHTML` and no third-party Markdown/HTML libraries. Supported syntax: bold
+  (`**text**`, `__text__`), italic (`*text*`, `_text_`), strikethrough (`~~text~~`), inline code
+  (`` `code` ``), fenced code blocks (triple backticks or tildes, with an optional safe language
+  label), blockquotes (`> `, including nested quotes), and links (`[label](url)` with inline
+  formatting in the label). Inline formatting nests, backslash escapes ASCII punctuation (including
+  `\@`, which suppresses a Mention), and malformed or unclosed markers stay literal; headings,
+  lists, tables, and images are not part of the subset and remain readable plain text. Links are
+  restricted to `http:`, `https:`, and `mailto:`; destinations are trimmed, validated (no
+  whitespace, control characters, or backslashes), and canonicalized for http(s). Unsafe or
+  unsupported schemes (`javascript:`, `data:`, `vbscript:`, `file:`, `blob:`, `about:`,
+  protocol-relative, relative, or scheme-less URLs) never produce an anchor: the readable label is
+  rendered as plain text and the destination is dropped. Rendered links open in a new tab with
+  `target="_blank"` and `rel="noopener noreferrer nofollow"`. Raw HTML-looking tags, comments, and
+  declarations are emitted as inert literal text tokens and never interpreted; Markdown image
+  syntax (`![alt](url)`) stays literal text and never becomes an `<img>` or link. All text and code
+  is escaped by React, and the browser renders no injected `script`, `img`, `iframe`, `embed`, or
+  `object` elements. There are no link previews, embeds, custom emoji, or rich-text editing; plain
+  text stays readable without any formatting, and malformed markup never throws.
+- **Direct Mention rules:** only direct `@handle` tokens resolve, and only to active Members with
+  current access to the Conversation — Channel members for Channels and the two active
+  participants for DMs. Self-mentions resolve when the author is an active Member with access.
+  Unknown Handles, deactivated Members, active non-members of a Channel, non-DM participants, and
+  reserved channel-wide words never become Mentions and remain plain text. `@channel`, `@here`,
+  and `@everyone` are reserved: they are never structured, never notified, and never rendered as
+  chips, even when an active Member owns that Handle. Handles match case-insensitively and
+  normalize to their canonical lowercase form; each Member is recorded at most once per Message
+  even when the Handle appears repeatedly. Token boundaries: `@` must start the text or follow a
+  character other than a Unicode letter, digit, `_`, `-`, `.`, `+`, `@`, or `\`; the maximal
+  `[A-Za-z0-9_-]` run after `@` must be 2–32 characters; and the token must end before a character
+  other than a Unicode letter, digit, `_`, `-`, or `@`. Emails such as `a@b`,
+  `user@handle.example`, and `@handle@example.test`, `@@handle`, and overlong runs therefore never
+  match. Mention-like text inside inline code spans, fenced code blocks, link labels and
+  destinations, raw HTML tags, and backslash-escaped `@` never produces a Mention. The same
+  parser and rules drive composer autocomplete and server resolution.
+- **Storage (migration 11):** `message_mentions` stores `message_id`, `conversation_id` (the
+  denormalized Conversation for access checks and future Mentions-view queries),
+  `mentioned_user_id`, and `created_at`, with composite `PRIMARY KEY (message_id,
+  mentioned_user_id)` — one row per Message/Member pair, so duplicates and ownership are
+  structural — and `REFERENCES` to `messages`, `conversations`, and `users`. Indexes cover
+  `(mentioned_user_id, message_id)` for future per-Member Mention queries and
+  `(conversation_id, message_id)` for Conversation-scoped reads. Triggers require the Message to
+  be live (`deleted_at IS NULL`), require the denormalized `conversation_id` to match the Message's
+  Conversation, require the mentioned User to have an active Membership, and reject updates (rows
+  are inserted, replaced, or deleted). Resolution and insertion happen inside the same Workspace
+  DO transaction as Message creation; edits replace all rows for the Message atomically through
+  `reconcileMessageRelations`; Tombstoning deletes them in the same transaction through
+  `removeMessageRelations`, so a Tombstone exposes no Mentions. Resolution happens only at write
+  time; rows remain if a Member later loses access or is deactivated, and read views (tickets
+  15/17) re-check current access. Attachment-only and empty bodies create no rows. No env bindings
+  are added and no derived unread/mention counters are stored.
+- **Message DTO and realtime data:** every Message surface carries `mentions`, an array of
+  email-free `{ id, handle, displayName, avatar }` references ordered by Handle ascending:
+  main-timeline pages, Thread root and Replies, send/Reply/DM responses, edit and delete
+  responses, `reaction.updated` payloads, realtime events, and reconnect fetches. Tombstones always
+  carry `mentions: []`, and an empty body carries no Mentions. Because Reaction summaries are
+  viewer-specific, fanout rebuilds the canonical Message per receiving User, preserving `mentions`,
+  `attachments`, and `reactions`/`reactionsVersion` together. No new event type is needed:
+  `message.created` carries the resolved Mentions; `message.updated` carries the reconciled
+  Mentions of an edited body (and clears them when all Handles were removed); `message.deleted`
+  carries a Tombstone with `mentions: []`. The strict realtime parser validates the mention list
+  shape, rejects email-bearing/extra fields, uppercase or reserved Handles, duplicate references,
+  and Tombstones carrying Mentions.
+- **Editing reconciliation:** editing a Message re-resolves Mentions from the edited body against
+  current Conversation access inside the same transaction: adding a Handle records a Mention,
+  removing it deletes the row, replacing it swaps rows, access/deactivation changes are reflected,
+  and removing all Handles clears the list. Rejected edits and edits of Tombstones change nothing.
+  Deleting a Message removes its Mention rows and returns a Tombstone with `mentions: []`; existing
+  Replies keep their own Mentions.
+- **Web rendering and composer autocomplete:** `MessageItem` renders live and optimistic bodies
+  through `MarkdownBody` in the main timeline and Thread panel for Channels and DMs. Mention tokens
+  render as chips (`data-testid="mention-chip"`, `data-mention-handle`, `data-mention-user-id`, and
+  a display-name tooltip) only when the token matches a structured Mention on the Message; unknown,
+  non-member, inactive, and reserved Handles stay plain text. Optimistic local Messages render
+  Markdown formatting immediately with plain mention tokens until the canonical response arrives.
+  The Channel/DM and Thread Reply composers offer accessible Handle autocomplete: typing `@` (or
+  `@prefix`) opens a labelled `Mention suggestions` listbox of active Members with access to the
+  Conversation — Channel members for Channels, and the two active participants (recipient and self)
+  for a new or existing DM — sorted by Handle and filtered by Handle or display name, excluding
+  non-members, deactivated Members, and reserved words. ArrowUp/ArrowDown move the active option,
+  Enter or Tab selects it, Escape closes the menu without changing the draft, and a mouse click
+  selects it. Selecting replaces the typed token with `@handle ` as plain text, preserving
+  surrounding text and caret position; Enter still sends when no suggestions are open, and
+  pending/retry/Attachment/Tombstone behavior is unchanged. The edit form remains a plain-text
+  source editor (hints note that Markdown and `@mentions` render on save). No Mentions view or
+  read/unread UI is added here.
+- **Tests:** `test/unit/markdown.test.ts` covers the subset, malformed markup, raw HTML/script/
+  image/iframe inertness, and safe/unsafe link schemes; `test/unit/mentions.test.ts` covers token
+  boundaries, emails, reserved words, code/link/escape exclusions, query detection, candidate
+  filtering, and insertion; `test/unit/realtime.test.ts` and `test/unit/timeline-state.test.ts`
+  cover strict Mention event validation and reconciliation; `test/integration/mentions.test.ts`
+  covers Channel/DM/root/Reply resolution, unknown/inactive/non-member/reserved/email/boundary
+  cases, duplicates, self and case-insensitive resolution, code/link/escape exclusions,
+  attachment-only bodies, edits, access changes, deletion, realtime create/edit/reaction/delete
+  events, reconnect fetches, email-free responses, and no body/email logging;
+  `test/browser/formatting-and-mentions.spec.ts` covers rendered formatting and DOM safety in
+  Chromium, chips versus plain Handles across Channels, DMs, roots, and Replies, live and inline
+  edit chip reconciliation, content-free Tombstones, and autocomplete insertion in Channel, DM,
+  and Thread Reply composers.
+
 ### Direct messages
 
 A DM is a direct, unnamed Conversation between exactly two Users, created only when its first
 Message is sent. DMs have no self-DM, group DM, leave, hide, or close in v1; the participant pair is
-fixed and retained. DMs support single-level Threads and Replies, Unicode Reactions, and read
-state/unread counts with the same routes, metadata, idempotency, pagination, edits,
-deletes/Tombstones, Reaction summaries, and live delivery rules as Channels (see
-[Threads and Replies](#threads-and-replies), [Reactions](#reactions), and
-[Read state and unread counts](#read-state-and-unread-counts)) and Attachments on roots and
-Replies, including Attachment-only first Messages (see [Attachments](#attachments)); only the two
-fixed participants can open a DM
+fixed and retained. DMs support single-level Threads and Replies, Unicode Reactions, read
+state/unread counts, safe Markdown formatting, and structured direct Mentions with the
+same routes, metadata, idempotency, pagination, edits, deletes/Tombstones, Reaction summaries,
+and live delivery rules as Channels (see [Threads and Replies](#threads-and-replies),
+[Reactions](#reactions), [Read state and unread counts](#read-state-and-unread-counts), and
+[Formatting and structured mentions](#formatting-and-structured-mentions)) and Attachments on
+roots and Replies, including Attachment-only first
+Messages (see [Attachments](#attachments)); only the two fixed participants can open a DM
 Thread or reply in it, and only an author may edit or delete a DM Message — Admins who are
 participants gain no moderation control over the other participant's Messages, and non-participant
 Admins have no access at all. Migration 6 adds `dm_conversations` (see **Migrations** under
@@ -1242,7 +1395,9 @@ and sequence owner.
   inline edit/delete controls and Tombstones, empty/error states, access-loss handling, sidebar
   refresh, the read-state auto-marking described under
   [Read state and unread counts](#read-state-and-unread-counts), and the inline Thread panel opened
-  from a root); DMs have no Members panel, leave control, or Admin moderation controls.
+  from a root); DMs have no Members panel, leave control, or Admin moderation controls. In a DM,
+  only the two active participants can be mentioned — a non-participant Handle stays plain text —
+  and composer Handle autocomplete offers only the participants (recipient and self for a new DM).
   The other participant's sidebar gains the DM live from `conversation.updated` and
   `message.created` events (their open `/dm/:conversationId` route also resolves once the event
   arrives), with the next Conversations refresh or reload authoritative if an event is missed; see
@@ -1255,10 +1410,10 @@ Messages and Replies. Attachment bytes live in workerd's local R2 bucket through
 binding under `<data-dir>/r2/`; metadata lives in the Workspace DO's SQLite database. No file bytes
 are stored in SQLite, and there are no public or presigned URLs. Ticket 13 adds migration **8**
 (`attachments` and `attachment_cleanup`), ticket 14 adds migration **9** (`message_reactions`),
-and ticket 15 adds migration **10** (`conversation_read_positions` and `thread_participants`), all
-listed under **Migrations** in
+ticket 15 adds migration **10** (`conversation_read_positions` and `thread_participants`), and
+ticket 16 adds migration **11** (`message_mentions`), all listed under **Migrations** in
 [Runtime configuration and routing](#runtime-configuration-and-routing); the next migration
-number is **11**.
+number is **12**.
 
 - **Upload (`POST /api/attachments`):** requires an active session, a same-origin `Origin`, a
   `Content-Length` header, `X-Team-Chat-Filename` (UTF-8 percent-encoded original filename via
@@ -1383,10 +1538,12 @@ replay log and mutations remain HTTP-only.
   cannot upgrade and client-supplied identity headers are never trusted.
 - **Hub mechanism:** the Workspace DO accepts each upgrade with `ctx.acceptWebSocket` (the
   hibernatable WebSocket API) and tags the socket with `user:<userId>` and `session:<sessionId>`;
-  there is no in-memory socket registry and no new persistence or env binding beyond ticket 13's
-  migration 8 (Attachments), ticket 14's migration 9 (`messages.reactions_version` and
-  `message_reactions`), and ticket 15's migration 10 (`conversation_read_positions` and
-  `thread_participants`; the next migration number is **11**). Sockets survive DO
+  there is no in-memory socket registry and no new env binding; ticket 10's sockets, ticket 11's
+  Threads, ticket 12's edit/delete fanout, ticket 13's Attachments, ticket 14's Reactions, ticket
+  15's read state, and ticket 16's Mentions need no persistence beyond migrations 7
+  (`thread_version`), 8 (`attachments` and `attachment_cleanup`), 9 (`messages.reactions_version`
+  and `message_reactions`), 10 (`conversation_read_positions` and `thread_participants`), and 11
+  (`message_mentions`; the next migration number is **12**). Sockets survive DO
   hibernation/eviction, and fanout and
   revocation read identity back from the tags. Client frames are ignored (server-push only; a
   malformed or injected frame cannot mutate state or echo events), mutations remain HTTP, and the
@@ -1394,10 +1551,13 @@ replay log and mutations remain HTTP-only.
 - **Event envelope:** every frame is JSON `{ "type": "<event type>", "payload": { … } }`. The
   envelope is extensible: known types are `message.created`, `message.updated`, `message.deleted`,
   `reaction.updated`, `conversation.updated`, `read-state.updated`, and `session.revoked`; ticket 17
-  adds mention-related variants and fills the reserved mention counts. Ticket 13 adds no new event
-  type: every Message payload carries the canonical Message DTO including `attachments` (ordered
-  `{ id, filename, contentType, byteSize }`; `[]` on Tombstones), and Attachment-only Messages
-  arrive exactly like text Messages. Clients ignore unknown or malformed frames.
+  fills the reserved mention counts (Mention data already rides the Message payloads below).
+  Ticket 13 adds no new event type: every Message payload carries the canonical Message DTO
+  including `attachments` (ordered `{ id, filename, contentType, byteSize }`; `[]` on Tombstones),
+  and Attachment-only Messages arrive exactly like text Messages. Ticket 16 likewise adds no new
+  event type: every Message payload includes `mentions` (structured direct Mentions; `[]` on
+  Tombstones), and edits carry the reconciled list on `message.updated`. Clients ignore unknown or
+  malformed frames.
   Events are best-effort after commit, have no replay log, and may arrive before or after the HTTP
   response for the same mutation. Clients reconcile by Message ID, client idempotency key,
   sequence, `editedAt`/`deletedAt`, Thread `version`, Reaction `reactionsVersion`, and read-state
@@ -1405,8 +1565,10 @@ replay log and mutations remain HTTP-only.
   events. The strict parser validates each known payload's routing, Message/Thread consistency,
   viewer-specific Thread flag consistency (`unreadReplyCount > 0` requires participation; Replies
   are `false`/`0`), Reaction summary shape (including rejecting email-bearing or malformed reactor
-  references), and read-state ordering (participant states require an in-range `readSequence`;
-  non-participants require `null`/`0`) and ignores malformed frames.
+  references), Mention reference list (including rejecting email-bearing/extra fields, uppercase or
+  reserved Handles, duplicate references, and Tombstones carrying Mentions), and read-state
+  ordering (participant states require an in-range `readSequence`; non-participants require
+  `null`/`0`) and ignores malformed frames.
 - **`message.created`:** emitted when a root Message or Reply is created in a Channel or DM through
   `POST /api/conversations/:conversationId/messages`, `POST /api/dm/:recipientUserId/messages`
   (including a DM's first Message), or `POST /api/conversations/:conversationId/threads/:rootMessageId/replies`.
@@ -1424,7 +1586,7 @@ replay log and mutations remain HTTP-only.
       "sequence": 4,
       "clientMessageId": "…",
       "rootMessageId": null,
-      "message": { "id": "msg_…", "conversationId": "cnv_…", "sequence": 4, "author": { "id": "usr_…", "handle": "ada", "displayName": "Ada", "avatar": { "initials": "AL", "color": "#0369a1" } }, "body": "…", "attachments": [], "clientMessageId": "…", "rootMessageId": null, "thread": { "replyCount": 0, "lastReplyAt": null, "lastReplyAuthor": null, "version": 0 }, "reactions": [], "reactionsVersion": 0, "threadParticipant": true, "unreadReplyCount": 0, "createdAt": "…", "editedAt": null, "deletedAt": null },
+      "message": { "id": "msg_…", "conversationId": "cnv_…", "sequence": 4, "author": { "id": "usr_…", "handle": "ada", "displayName": "Ada", "avatar": { "initials": "AL", "color": "#0369a1" } }, "body": "…", "attachments": [], "mentions": [], "clientMessageId": "…", "rootMessageId": null, "thread": { "replyCount": 0, "lastReplyAt": null, "lastReplyAuthor": null, "version": 0 }, "reactions": [], "reactionsVersion": 0, "threadParticipant": true, "unreadReplyCount": 0, "createdAt": "…", "editedAt": null, "deletedAt": null },
       "rootThread": null
     }
   }
@@ -1441,7 +1603,7 @@ replay log and mutations remain HTTP-only.
       "sequence": 5,
       "clientMessageId": "…",
       "rootMessageId": "msg_root…",
-      "message": { "id": "msg_reply…", "conversationId": "cnv_…", "sequence": 5, "author": { "id": "usr_…", "handle": "bob", "displayName": "Bob", "avatar": { "initials": "BO", "color": "#0f766e" } }, "body": "…", "attachments": [], "clientMessageId": "…", "rootMessageId": "msg_root…", "thread": null, "reactions": [], "reactionsVersion": 0, "threadParticipant": false, "unreadReplyCount": 0, "createdAt": "…", "editedAt": null, "deletedAt": null },
+      "message": { "id": "msg_reply…", "conversationId": "cnv_…", "sequence": 5, "author": { "id": "usr_…", "handle": "bob", "displayName": "Bob", "avatar": { "initials": "BO", "color": "#0f766e" } }, "body": "…", "attachments": [], "mentions": [], "clientMessageId": "…", "rootMessageId": "msg_root…", "thread": null, "reactions": [], "reactionsVersion": 0, "threadParticipant": false, "unreadReplyCount": 0, "createdAt": "…", "editedAt": null, "deletedAt": null },
       "rootThread": { "replyCount": 1, "lastReplyAt": "…", "lastReplyAuthor": { "id": "usr_…", "handle": "bob", "displayName": "Bob", "avatar": { "initials": "BO", "color": "#0f766e" } }, "version": 1 }
     }
   }
@@ -1474,7 +1636,9 @@ replay log and mutations remain HTTP-only.
   `threadParticipant`/`unreadReplyCount` are viewer-specific, so edit fanout recomputes the
   canonical Message for each receiving User inside the fanout transaction (`reactedByMe` and the
   root's participation/unread fields are always correct for that socket's Member; the acting
-  author's HTTP response carries their own perspective).
+  author's HTTP response carries their own perspective). Ticket 16 adds reconciled `mentions` to
+  the edited Message in the same payload (the strict parser still rejects Tombstones and unedited
+  Messages).
 - **`message.deleted`:** emitted when a Message is Tombstoned through
   `DELETE /api/messages/:messageId` (after commit; already-deleted Messages return `409` and emit
   nothing). The payload has the same keys as `message.updated`: `{ conversationId, sequence,
@@ -1486,8 +1650,9 @@ replay log and mutations remain HTTP-only.
   Conversation access — including when an Admin deletes a public-Channel Message without being a
   member (current members receive the Tombstone; the non-member Admin's own socket does not).
   Reconnect recovery relies on HTTP re-fetch; no edited or deleted event is replayed on reconnect,
-  and the strict parser rejects payloads with a non-empty body, missing `deletedAt`, or
-  inconsistent routing. A Tombstoned Reply event looks like:
+  and the strict parser rejects payloads with a non-empty body, missing `deletedAt`, a Tombstone
+  that still carries Attachments, Reactions, or Mentions, or inconsistent routing. A Tombstoned
+  Reply event looks like:
 
   ```json
   {
@@ -1496,19 +1661,20 @@ replay log and mutations remain HTTP-only.
       "conversationId": "cnv_…",
       "sequence": 5,
       "rootMessageId": "msg_root…",
-      "message": { "id": "msg_reply…", "conversationId": "cnv_…", "sequence": 5, "author": { "id": "usr_…", "handle": "bob", "displayName": "Bob", "avatar": { "initials": "BO", "color": "#0f766e" } }, "body": "", "clientMessageId": "…", "rootMessageId": "msg_root…", "thread": null, "reactions": [], "reactionsVersion": 1, "threadParticipant": false, "unreadReplyCount": 0, "createdAt": "…", "editedAt": null, "deletedAt": "…" },
+      "message": { "id": "msg_reply…", "conversationId": "cnv_…", "sequence": 5, "author": { "id": "usr_…", "handle": "bob", "displayName": "Bob", "avatar": { "initials": "BO", "color": "#0f766e" } }, "body": "", "attachments": [], "mentions": [], "clientMessageId": "…", "rootMessageId": "msg_root…", "thread": null, "reactions": [], "reactionsVersion": 1, "threadParticipant": false, "unreadReplyCount": 0, "createdAt": "…", "editedAt": null, "deletedAt": "…" },
       "rootThread": { "replyCount": 0, "lastReplyAt": null, "lastReplyAuthor": null, "version": 2 }
     }
   }
   ```
 
-  A Tombstone's content is viewer-neutral: its `body` is `""`, its `reactions` are cleared to `[]`
-  inside the same deletion transaction, and `reactionsVersion` keeps the Message's last revision. A
-  Reply Tombstone's `threadParticipant`/`unreadReplyCount` are always `false`/`0`; a root Tombstone
-  keeps viewer-specific participation and unread Reply fields (`unreadReplyCount` may be non-zero
-  because existing Replies remain readable), so deletion fanout recomputes `message` per receiving
-  User (multiple tabs of one User share one payload). The strict parser rejects a `message.deleted`
-  event whose Tombstone still carries Reactions.
+  A Tombstone's content is viewer-neutral: its `body` is `""`, its `attachments` and `mentions` are
+  cleared to `[]` and its `reactions` are cleared to `[]` inside the same deletion transaction, and
+  `reactionsVersion` keeps the Message's last revision. A Reply Tombstone's
+  `threadParticipant`/`unreadReplyCount` are always `false`/`0`; a root Tombstone keeps
+  viewer-specific participation and unread Reply fields (`unreadReplyCount` may be non-zero because
+  existing Replies remain readable), so deletion fanout recomputes `message` per receiving User
+  (multiple tabs of one User share one payload). The strict parser rejects a `message.deleted` event
+  whose Tombstone still carries Attachments, Reactions, or Mentions.
 - **`reaction.updated`:** emitted after a changed Reaction add
   (`POST /api/messages/:messageId/reactions`) or own-Reaction remove
   (`DELETE /api/messages/:messageId/reactions/:emoji`) commits. The payload is
@@ -1522,7 +1688,7 @@ replay log and mutations remain HTTP-only.
   Tombstone, nothing is sent, so a stale Reaction can never resurrect Reactions on a deleted
   Message. Idempotent add/remove no-ops emit no event; there is no replay log; a delete emits only
   `message.deleted`; a `reaction.updated` Message is always live (non-Tombstone). Reactions never
-  change a Message's sequence, content, author, Thread metadata, or `lastActivityAt`. A Reply
+  change a Message's sequence, content, author, Thread metadata, `mentions`, or `lastActivityAt`. A Reply
   Reaction event carries `rootMessageId`/`message.rootMessageId` naming the root and
   `message.thread: null`; main timelines ignore it (Replies stay in the Thread panel) while the
   open Thread panel updates the matching Reply. Example:
@@ -1535,14 +1701,14 @@ replay log and mutations remain HTTP-only.
       "messageId": "msg_…",
       "sequence": 4,
       "rootMessageId": null,
-      "message": { "id": "msg_…", "conversationId": "cnv_…", "sequence": 4, "author": { "id": "usr_…", "handle": "ada", "displayName": "Ada", "avatar": { "initials": "AL", "color": "#0369a1" } }, "body": "…", "clientMessageId": "…", "rootMessageId": null, "thread": { "replyCount": 0, "lastReplyAt": null, "lastReplyAuthor": null, "version": 0 }, "reactions": [{ "emoji": "😀", "count": 1, "reactors": [{ "id": "usr_…", "handle": "bob", "displayName": "Bob", "avatar": { "initials": "BO", "color": "#0f766e" } }], "reactedByMe": false }], "reactionsVersion": 1, "threadParticipant": true, "unreadReplyCount": 0, "createdAt": "…", "editedAt": null, "deletedAt": null }
+      "message": { "id": "msg_…", "conversationId": "cnv_…", "sequence": 4, "author": { "id": "usr_…", "handle": "ada", "displayName": "Ada", "avatar": { "initials": "AL", "color": "#0369a1" } }, "body": "…", "attachments": [], "mentions": [], "clientMessageId": "…", "rootMessageId": null, "thread": { "replyCount": 0, "lastReplyAt": null, "lastReplyAuthor": null, "version": 0 }, "reactions": [{ "emoji": "😀", "count": 1, "reactors": [{ "id": "usr_…", "handle": "bob", "displayName": "Bob", "avatar": { "initials": "BO", "color": "#0f766e" } }], "reactedByMe": false }], "reactionsVersion": 1, "threadParticipant": true, "unreadReplyCount": 0, "createdAt": "…", "editedAt": null, "deletedAt": null }
     }
   }
   ```
 
   The strict parser requires the routing fields to agree with `message` and rejects Tombstones,
-  malformed or non-emoji Reaction groups, mismatched counts, duplicate reactors/groups, and
-  email-bearing reactor references.
+  malformed or non-emoji Reaction groups, mismatched counts, duplicate reactors/groups,
+  email-bearing reactor references, and malformed Mention lists.
 - **`read-state.updated`:** sent **only** to the affected User's own connections (every tab of that
   Member; never another User's sockets) when their derived read state changes or their explicit read
   request succeeds. Emitted cases:
@@ -1631,7 +1797,7 @@ replay log and mutations remain HTTP-only.
   (rebuilding viewer root indicators), and an open Thread panel re-fetches its newest Thread page
   (root + newest Replies + `threadState`); read positions are server-side, so they survive
   reconnects, tab closes, and restarts, and missed `read-state.updated` events are reconciled by
-  these fetches rather than replayed. Later Mentions views subscribe to the same signal.
+  these fetches rather than replayed. The future Mentions view can subscribe to the same signal.
 - **Live UI integration:** the shell applies `conversation.updated` directly to the sidebar
   (add/replace/reorder/remove using the per-User summary and the same ordering as
   `GET /api/conversations`), updates `lastActivityAt` and DM ordering from `message.created`, and
@@ -2246,15 +2412,25 @@ sudo env TEAM_CHAT_BACKUP_DIR=/var/backups/team-chat \
     author who also replied keep the earlier position). The real migration SQL is exercised in
     memory against a synthetic schema-9 dataset by `test/unit/read-state-migration.test.ts`.
 
-  Later tickets append migrations 11+ to `MIGRATIONS`; the `schema_migrations` runner, downgrade
+  Migration 11 adds structured Message Mentions:
+  - `message_mentions` — `message_id`, `conversation_id`, `mentioned_user_id`, and `created_at`,
+    with composite `PRIMARY KEY (message_id, mentioned_user_id)` (one Mention per Message/Member
+    pair), `REFERENCES` to `messages`, `conversations`, and `users`, indexes on
+    `(mentioned_user_id, message_id)` and `(conversation_id, message_id)`, and triggers requiring a
+    live Message, a matching Conversation, an active Membership for the mentioned User, and no
+    updates. Rows are inserted on send, replaced on edit (`reconcileMessageRelations`), and deleted
+    on Tombstone (`removeMessageRelations`). No derived counters are stored.
+
+  Later tickets append migrations 12+ to `MIGRATIONS`; the `schema_migrations` runner, downgrade
   refusal, and health storage-version check stay unchanged. Ticket 07 added no migration; ticket
   08's migration is **5** and ticket 09's is **6**; ticket 10 adds realtime sockets and ticket 11
   adds Threads/Replies over migration 5's `root_message_id` column, index, and triggers without new
   persistence, so neither adds a migration; ticket 12 adds migration **7** for `thread_version`;
   ticket 13 adds migration **8** for `attachments` and `attachment_cleanup`; ticket 14 adds
   migration **9** for `reactions_version` and `message_reactions`; ticket 15 adds migration **10**
-  for `conversation_read_positions` and `thread_participants`, so the next migration number is
-  **11**. workerd never migrates stored state itself.
+  for `conversation_read_positions` and `thread_participants`; ticket 16 adds migration **11** for
+  `message_mentions`, so the next migration number is **12**. workerd never migrates stored state
+  itself.
 - **Self-contained SPA:** React, styles, and the SVG favicon are bundled or served from the same
   origin. There are no third-party fonts, scripts, CDNs, analytics, or runtime external requests.
   The setup page, real sign-in page, public `/invite` acceptance page, public `/reset` page,
@@ -2436,7 +2612,10 @@ Only two seams are tested:
    (`conversationReadPath`, `threadReadPath`, `postConversationRead`, `postThreadRead`,
    `markConversationRead`, `markThreadRead`, `assertConversationReadState`,
    `assertThreadReadState`) drive the real read endpoints and validate their structured
-   `readState`/`threadState` shapes (and `fetchThread` validates `threadState`).
+   `readState`/`threadState` shapes (and `fetchThread` validates `threadState`). Mention
+   validation lives in `assertMessageSummary`/`assertMentionSummary`: every Message fixture
+   validates the `mentions` list shape (exact email-free fields, unique Member references, `[]`
+   on Tombstones).
    Realtime helpers (`connectRealtime`, `waitForRealtimeEvent`,
    `realtimeEventsOfType`, `realtimeEvents`, `waitForSessionRevoked`) open authenticated `/ws`
    sockets and wait for typed events without fixed sleeps; `startApp({ port, dataDir })` restarts
@@ -2473,7 +2652,9 @@ Only two seams are tested:
    injected time, Attachment protocol helpers (limits, filename/header encoding, media-type
    validation, inline-preview classification, Content-Disposition encoding, byte-size formatting,
    expiry arithmetic, and client candidate validation), the deterministic R2 cleanup-delete seam,
-   the migration planner, the safe logging event builders/sanitizers in
+   the safe Markdown parser/sanitizer and `@handle` Mention token/composer helpers
+   (`src/shared/markdown.ts`, `src/shared/mentions.ts`), the migration planner, the safe logging
+   event builders/sanitizers in
    `src/worker/logging.ts`, and realtime helpers: event builders/parser and close codes,
    bounded exponential-backoff/jitter reconnect delays with injected randomness, same-origin
    WebSocket URL derivation and upgrade detection, hibernatable socket tag encoding/parsing,
@@ -2486,10 +2667,11 @@ jar round-trips, WebSocket headers/messages, log capture, polling, isolation and
 
 Coverage in these tickets:
 
-- `test/unit/migrations.test.ts` — migration planning, definitions, downgrade refusal, and
-  migrations 8's Attachment/pending-cleanup schema presence, migration 9's Reaction column,
-  table, indexes, and trigger presence, and migration 10's read-state/Thread-participant schema
-  presence.
+- `test/unit/migrations.test.ts` — migration planning, definitions, downgrade refusal, migration
+  8's Attachment/pending-cleanup schema presence, migration 9's Reaction column, table,
+  indexes, and trigger presence, migration 10's read-state/Thread-participant schema presence,
+  and migration 11's `message_mentions` table, indexes,
+  live-Message/Conversation-match/active-Member/immutable triggers, and planned version.
 - `test/unit/read-state-migration.test.ts` — runs the real migration SQL against synthetic
   schema-9 datasets in an in-memory SQLite database: migration 10 applies cleanly to an empty
   schema-9 database; existing Channel memberships and DM participants backfill at the newest
@@ -2526,6 +2708,28 @@ Coverage in these tickets:
   newest-first slicing with lookahead cursor and exact/empty bounds, idempotent
   target/body/root/ordered-Attachment-list compatibility, and generated client-idempotency-key
   format.
+- `test/unit/markdown.test.ts` — safe Markdown parsing: plain text/newlines and multiple
+  paragraphs, bold/italic/strikethrough/inline code, nested emphasis, triple emphasis, intraword
+  underscores staying literal, backtick-run matching, backslash escapes and malformed/unclosed
+  markup, fenced code blocks (backtick and tilde fences, safe language labels, raw content,
+  unclosed-fence fallback), nested blockquotes and quotes containing code, non-subset headings/
+  lists/tables staying literal, safe link parsing with inline labels and balanced parentheses,
+  acceptance of `http:`/`https:`/`mailto:` only, rejection of unsafe/deceptive/scheme-less/
+  relative/control/whitespace/backslash URLs (`javascript:`, `data:`, `vbscript:`, `file:`,
+  `blob:`, `about:`, protocol-relative, relative, and malformed links), unsafe destinations
+  falling back to label text, inert raw HTML tags/comments/scripts/iframes/images rendered as
+  literal tokens with no link or mention parsing inside tags, and Markdown image syntax staying
+  literal text.
+- `test/unit/mentions.test.ts` — direct `@handle` extraction in first-occurrence order with
+  deduplication and lowercase normalization; email/`a@b`/`user@ada.example`/`foo-@`/`foo.@`/
+  `@@ada`/`@ada@example.test` boundaries; allowed punctuation, line-start, blockquote, bold, and
+  code-adjacent tokens; 2–32 character bounds and unicode-adjacent rejection; reserved
+  `@channel`/`@here`/`@everyone` never resolving even with an active Handle; exclusion from
+  inline code, fenced code, link labels/destinations, backslash escapes, and raw HTML tags;
+  composer query detection at the caret (including empty query, punctuation, nested contexts,
+  email/mid-token/escaped/overlong rejection); candidate filtering by Handle/display-name prefix/
+  substring with reserved and non-member entries excluded; and `@handle ` insertion preserving
+  surrounding text, reusing existing whitespace, and restoring the caret.
 - `test/unit/reactions.test.ts` — the Unicode Reaction emoji rule (accepted single-codepoint,
    presentation-selected, skin-tone, ZWJ family/kiss/gender/rainbow sequences, regional-indicator
    flags, keycaps, and tag-sequence flags; rejected missing/non-string/empty/whitespace/control/
@@ -2588,7 +2792,9 @@ Coverage in these tickets:
   Message events including Attachment-only Messages and malformed/Tombstone attachment-list
   rejection, edited non-Tombstone vs content-free Tombstone invariants for updated/deleted,
   viewer-specific Reaction summaries on roots/Replies, `reaction.updated` routing consistency and
-  Tombstone rejection, malformed or email-bearing Reaction groups, Tombstones carrying Reactions
+  Tombstone rejection, malformed or email-bearing Reaction groups, structured Mentions on
+  created/updated/Reply/reaction events, malformed/email-bearing/extra-field/reserved/uppercase/
+  duplicate Mention lists and Tombstones carrying Mentions rejected, Tombstones carrying Reactions
   rejected, unknown reasons, unknown/future event types, malformed JSON),
   application close codes/reasons, bounded exponential reconnect delay math (growth, ±25% jitter,
   cap, invalid inputs), `ws:`/`wss:` origin URL derivation, WebSocket upgrade-header detection,
@@ -2601,7 +2807,10 @@ Coverage in these tickets:
   Reaction summary reconciliation (newer `reactionsVersion` wins, stale fetches/late events never
   regress a summary, empty summary after last removal, content/Reaction freshness composition,
   Tombstone clearing and resurrection rejection, snapshot/page/Thread-metadata preservation),
-  and `applyRootThreadUpdate` (deletions lowering counts), Conversation-frontier gap detection
+  Mention reconciliation (newer edits replace the structured list, older snapshots never regress
+  it, content/Reaction freshness composes with Mentions from the newer content snapshot,
+  Tombstone clearing and dirty-Tombstone normalization, optimistic-entry replacement through the
+  root snapshot helper), and `applyRootThreadUpdate` (deletions lowering counts), Conversation-frontier gap detection
   (Replies included, non-contiguous roots never false-positive), and newest-page merge/replacement
   rules for
   non-contiguous root and Reply sequences (initial load, reconnect overlap/cursor adoption,
@@ -2803,6 +3012,20 @@ Coverage in these tickets:
   authoritative HTTP re-fetch, read-position persistence across a workerd restart (Conversation and
   Thread), root-Tombstone Conversation unread updates, Reply-Tombstone Thread updates, no
   email/body leakage, and unchanged `conversation.updated`/`session.revoked` behavior.
+- `test/integration/mentions.test.ts` — running-app coverage for ticket 16: direct Mention
+  resolution for active Channel members and DM participants on roots and Replies, duplicates
+  collapsing to one record, case-insensitive resolution to canonical lowercase Handles,
+  self-mentions, `#general` resolution, unknown/inactive/non-member/unjoined/reserved
+  (`channel`/`here`/`everyone`, including active Members owning those Handles) Handles staying
+  plain, email-like/overlong/boundary tokens, code-span/fenced-code/link-label/link-URL/escaped
+  exclusion, bold-wrapped mentions, Attachment-only empty bodies, canonical Message keys and
+  `mentions` shape (`id`/`handle`/`displayName`/`avatar`, ordered by Handle, email-free), read and
+  Thread agreement, adding/removing/deactivating Members and editing against current access,
+  edits adding/removing/replacing/clearing Mentions atomically with identity/sequence preserved,
+  Reply edit and delete reconciliation, Tombstone cleanup and inertness (`mentions: []` on
+  response, list read, and Thread view), realtime `message.created`/`message.updated`/
+  `message.deleted` and viewer-specific `reaction.updated` payloads carrying Mentions, member-only
+  and non-member isolation, reconnect re-fetch recovering Mentions, and no body/email logging.
 - `test/integration/dms.test.ts` — 1:1 DM creation atomically with the first Message and immediate
   sidebar visibility for both participants only (no empty DM, no emails, canonical Message and
   Conversation-summary shape); self-DM, group-DM field, unknown-recipient, and deactivated-
@@ -3043,6 +3266,20 @@ Coverage in these tickets:
   Channel history shown without unread while a newer Message is unread and all history remains
   visible; and new-DM creator-read/recipient-unread badges clearing when the recipient opens the
   DM, reappearing live while away, and never showing for the creator.
+- `test/browser/formatting-and-mentions.spec.ts` — Chromium coverage for ticket 16:
+  rendered Markdown formatting (bold/italic/strikethrough/inline code, fenced code, blockquote,
+  safe external and `mailto` links with `target="_blank"`/`rel` attributes) and readable plain
+  text; DOM safety for raw HTML/script/img/iframe/embed content, unsafe link schemes (no
+  `javascript:`/`data:` anchors, labels shown as plain text, no execution or injected elements),
+  literal image syntax, and malformed markup with no partial formatting or horizontal overflow on
+  mobile; structured mention chips versus plain unknown/non-member Handles in Channel roots and
+  Replies and DM roots and Replies (chip Handle/user-ID attributes and display-name tooltip);
+  live and inline-edit Mention reconciliation, removal of all Mentions, content-free Tombstones
+  without chips or actions, and preserved edit/delete controls; and accessible Handle autocomplete
+  in Channel, new-DM, and Thread Reply composers (eligible Member list, non-member and reserved
+  exclusions, `aria-expanded`/`aria-controls`/`aria-activedescendant`, ArrowDown/Enter insertion,
+  Escape close, click insertion, trailing space/plain-text insertion, Enter-to-send after
+  selection, sent chips, and reload persistence).
 - `scripts/smoke-production.mjs` — production image, Compose/container hardening, Caddy TLS/ingress,
   compression, `/ws` rejection and authenticated realtime delivery through Caddy, streamed
   Attachment uploads and inline-image/attachment downloads through Caddy with bytes round-tripped
@@ -3064,15 +3301,17 @@ src/
   shared/                    pure helpers shared by worker, web, and tests
     validation.ts            field rules; setup, sign-in, profile, password-change, invite, Workspace, member, Channel, Message composition, Attachment ID, edit, Reply, DM, read-position, and reset validation
     attachments.ts           Attachment limits, upload/download protocol helpers (filename header, media type, inline classification, Content-Disposition, byte formatting), expiry/maintenance arithmetic, client candidate validation
+    markdown.ts              dependency-free safe Markdown-subset parser/sanitizer (bold, italic, strike, inline/fenced code, blockquotes, safe http/https/mailto links, inert raw HTML and literal image syntax) and @handle tokenization
+    mentions.ts              reserved mention words, direct-mention extraction from parsed Markdown, composer query detection, eligible-candidate filtering, and plain-text @handle insertion
     messages.ts              Message pagination cursor/limit parsing, sequence slicing, idempotency compatibility (including ordered Attachment lists), client key generation
     threads.ts               Thread summary helpers (empty summary, strict shape validation, versioned merge, reply-count formatting)
     reactions.ts             Unicode Reaction emoji validation rule, add-body validation, Reaction summary aggregation/ordering/formatting, strict summary validation, built-in picker emoji grid
     read-state.ts            pure unread arithmetic, monotonic/capped read-position advance, Thread participant initial positions (including the ticket 17 mention seam), read-state ordering, unread label/badge formatting
-    realtime.ts              realtime event envelope/parsers/builders (including reaction.updated and read-state.updated), close codes/reasons, reconnect backoff, WebSocket URL/upgrade helpers
+    realtime.ts              realtime event envelope/parsers/builders (including reaction.updated and read-state.updated), strict Mention reference validation, close codes/reasons, reconnect backoff, WebSocket URL/upgrade helpers
     dm.ts                    canonical unordered DM participant pairs, participation/counterpart helpers
     dm-routes.ts             /dm/new + /dm/:conversationId SPA paths and parser
     avatar.ts                deterministic initials + handle-derived color
-    api.ts                   API response types, invite/reset/member/Workspace/Channel/Conversation/DM/Message/Thread/edit-delete/Attachment/Reaction/read-state responses, capabilities
+    api.ts                   API response types, invite/reset/member/Workspace/Channel/Conversation/DM/Message/Thread/edit-delete/Attachment/Reaction/read-state/Mention responses, capabilities
     invite-link.ts           /invite + /admin/invites paths and URL-fragment token helpers
     reset-link.ts            /reset path and URL-fragment reset-token helpers
     admin-routes.ts          /admin/members + /admin/workspace SPA paths
@@ -3118,20 +3357,21 @@ src/
     domain/members.ts        Admin member list/update (last-Admin guard, deactivation/reactivation), picker directory
     domain/channels.ts       Channel directory/create, join/leave, member list/add/remove, `#general` rules
     domain/conversation-access.ts Channel membership and DM participant access resolution, plus Conversation audience lookup for public-Channel moderation
-    domain/messages.ts       root Message list/send, author edit/delete transactions, content-free Tombstones, public-Channel moderation, derived versioned Thread metadata, Reaction summary reads and viewer-specific Thread indicator fields on Message DTOs, root-author Thread participation, Attachment claim/read wiring, idempotency, sequences, last-activity lookup
+    domain/messages.ts       root Message list/send, author edit/delete transactions, content-free Tombstones, public-Channel moderation, derived versioned Thread metadata, Reaction summary reads, viewer-specific Thread indicator fields, and structured Mention reads on Message DTOs, Mention insert on send, root-author Thread participation, Attachment claim/read wiring, idempotency, sequences, last-activity lookup
     domain/reactions.ts      Reaction add/remove transactions (access re-check, Tombstone rejection, idempotent tuple semantics, own-only removal, reactions_version bump)
     domain/attachments.ts    pending upload metadata, uploader-owned claim validation/atomic claim, Message Attachment reads, download authorization, Tombstone removal, expiry and cleanup-queue bookkeeping
     domain/attachment-cleanup.ts deterministic queued-R2 object deletion helper (failed keys retained for the next alarm sweep)
-    domain/message-relations.ts edit/delete lifecycle hooks; ticket 13 removes Attachment metadata and queues R2 cleanup, ticket 14 clears Reaction rows inside the Tombstone transaction, ticket 16 adds Mentions
-    domain/threads.ts        Thread page reads with viewer threadState (Tombstone placeholders, Tombstoned-root reads), root validation and Tombstone Reply rejection, Reply send/idempotency/sequence/Thread-version transactions, Reply-author Thread participation
-    domain/dms.ts            1:1 DM first-Message creation/send transactions, fixed pair lookup, idempotency, creator read-position initialization
+    domain/mentions.ts       direct-Mention resolution (active Member + current Conversation access inside the Message transaction), send insert, edit reconcile, Tombstone removal, and batched Mention reads for Message DTOs
     domain/read-state.ts     Conversation read positions, Thread participation/read positions, derived unread counts, read advances, and join/DM initialization helpers
+    domain/message-relations.ts edit/delete lifecycle hooks: removes Attachment metadata and queues R2 cleanup, clears Reaction rows, and clears/reconciles structured Mention rows inside the Message transaction
+    domain/threads.ts        Thread page reads with viewer threadState (Tombstone placeholders, Tombstoned-root reads), root validation and Tombstone Reply rejection, Reply send/idempotency/sequence/Thread-version transactions, Reply-author Thread participation, structured Mention resolution on Replies
+    domain/dms.ts            1:1 DM first-Message creation/send transactions, fixed pair lookup, idempotency, creator read-position initialization
     domain/conversations.ts  sidebar Conversation summaries for joined Channels and existing DMs with derived unread counts (mention counts pending ticket 17)
     domain/workspace.ts      Workspace read/rename transactions
     domain/rate-limit.ts     persisted fixed-window buckets for every throttled endpoint
     static-assets.ts         /assets/*: immutable caching, 404 for missing hashed assets
     workspace.ts             Workspace DO: single writer, SQLite, migrations, setup/auth/invite/member/reset/Channel/Conversation/Message/Thread/DM/edit/delete/Reaction/read-state RPCs, Attachment RPCs and Durable Object maintenance alarm (pending expiry and retried R2 cleanup), hibernatable WebSocket handlers and post-commit fanout/revocation closes (including read-state events)
-    migrations.ts            versioned migration definitions + pure migration planner (migration 8: attachments + attachment_cleanup; migration 9: message_reactions + messages.reactions_version; migration 10: conversation_read_positions + thread_participants with backfill)
+    migrations.ts            versioned migration definitions + pure migration planner (migration 8: attachments + attachment_cleanup; migration 9: message_reactions + messages.reactions_version; migration 10: conversation_read_positions + thread_participants with backfill; migration 11: message_mentions)
     http.ts                  structured JSON responses/errors, bounded JSON body parsing
     env.ts                   Env bindings (including local R2 FILES) + Workspace instance name
     logging.ts               safe JSON application logging + request/error wiring
@@ -3145,7 +3385,8 @@ src/
     ProfileDialog.tsx, realtime.tsx (one WebSocket per tab, reconnect/auth re-validation, event
     subscription), MessageItem.tsx (shared Message/Thread metadata rendering, unread Reply
     indicator for participants, edited markers, inline edit/delete controls and confirmation,
-    Tombstone placeholders, Reaction bar placement, Attachment previews/cards), ReactionBar.tsx (Reaction
+    Tombstone placeholders, safe Markdown/mention-chips rendering, Reaction bar placement,
+    Attachment previews/cards), ReactionBar.tsx (Reaction
     chips/counts/who-reacted, own toggle, pending/error/Retry states), EmojiPicker.tsx (built-in
     Unicode emoji picker dialog), MessageAttachments.tsx (inline safe-raster previews with
     loading/error fallback and download cards), AttachmentComposer.tsx (Attach files picker,
@@ -3153,17 +3394,21 @@ src/
     queue, validation, progress, retry, remove, reset), ThreadPanel.tsx (root + Replies, older-Reply
     paging, optimistic Reply composer with Attachments and Reaction bar, Reply edit/delete,
     Tombstone placeholders, closed Replies for Tombstoned roots, live Replies and Reactions),
+    MarkdownBody.tsx (safe Markdown subset rendering and structured mention chips from the parsed
+    AST with no raw HTML), MentionAutocomplete.tsx (Conversation-scoped eligible Member loading,
+    accessible Handle suggestion listbox, caret-token detection, and plain-text @handle insertion),
     timeline-state.ts (pure timeline merge/reconcile helpers, content-freshness/Tombstone rules,
-    versioned Thread metadata, Reaction `reactionsVersion` merging, frontier-based gap detection),
+    versioned Thread metadata, Reaction `reactionsVersion` merging, Mention reconciliation,
+    frontier-based gap detection),
     conversation-state.ts (pure sidebar ordering/event application, read-state unread updates),
     thread-viewer-state.ts (pure viewer-specific root indicator overlay ordered by read state),
     use-read-marker.ts (visibility-gated, debounced, monotonic auto-read marking for open
     Conversations and Threads), styles.css, public/favicon.svg
 test/
-  harness/                   black-box app harness (app lifecycle incl. fixed-port restart, HTTP, WS, realtime event helpers, logs, polling, IDs, setup, invites, members/resets, channels, messages, reactions, edits/deletes, threads, dms, read-state boundaries, attachments upload/download helpers)
-  unit/                      pure-function unit tests (including read/unread arithmetic, read-state ordering/formatting, viewer indicator overlay, and in-memory SQLite migration backfill evidence)
+  harness/                   black-box app harness (app lifecycle incl. fixed-port restart, HTTP, WS, realtime event helpers, logs, polling, IDs, setup, invites, members/resets, channels, messages with Mention validation, reactions, edits/deletes, threads, dms, read-state boundaries, attachments upload/download helpers)
+  unit/                      pure-function unit tests (including markdown, mentions, read/unread arithmetic, read-state ordering/formatting, viewer indicator overlay, and in-memory SQLite migration backfill evidence)
   integration/               running-app boundary tests (+ api-types, data-dir scan helpers)
-  browser/                   Playwright Chromium smoke, setup/shell, sign-in/profile, invites, members/reset, channels, messages, dms, realtime, threads, edits/deletes, attachments, reactions, read-state tests
+  browser/                   Playwright Chromium smoke, setup/shell, sign-in/profile, invites, members/reset, channels, messages, dms, realtime, threads, edits/deletes, attachments, reactions, formatting/mentions, read-state tests
   global-setup.ts            builds the app before Vitest runs
 scripts/
   build.mjs                  Vite SPA build + esbuild Worker bundle
@@ -3191,7 +3436,7 @@ docs/deployment.md           production deployment, TLS, hardening, logging, bac
 
 ## Development status and next tickets
 
-In scope for tickets 01–15 and 18 and done here: containerized Vite HMR + workerd watch development stack,
+In scope for tickets 01–16 and 18 and done here: containerized Vite HMR + workerd watch development stack,
 pinned workerd with fixed Worker name and SQLite Workspace DO, migration runner foundation, built
 SPA served by workerd with SPA fallback, `/api/health`, black-box test harness, Vitest and Playwright
 configuration with unit/integration/browser tests, multi-stage production image, hardened production
@@ -3314,9 +3559,9 @@ metadata/R2 deletion on Tombstones (including Reply and Admin-moderated deletes)
 progress/retry/remove and client-side count/size/empty validation, inline image previews with
 loading/error fallback and download cards in roots/Replies/Threads/DMs, and unit, running-app,
 Chromium, and production-smoke coverage (the smoke uploads/downloads through Caddy and verifies
-R2 persistence across a workerd restart). `src/worker/domain/message-relations.ts` remains the
-single hook where ticket 14 clears Reactions and ticket 16 adds Mention cleanup inside the
-Tombstone transaction. `test/unit/attachment-cleanup.test.ts` covers failed-R2-cleanup retry
+R2 persistence across a workerd restart). `src/worker/domain/message-relations.ts` is the single
+hook where ticket 14 clears Reactions and ticket 16 clears/reconciles Mentions inside the
+Message transaction. `test/unit/attachment-cleanup.test.ts` covers failed-R2-cleanup retry
 deterministically because R2 object state is not asserted directly at the running-app boundary.
 Ticket 14 adds Message Reactions: migration 9 (`messages.reactions_version` and
 `message_reactions` keyed by `(message_id, user_id, emoji)` with Conversation/Message/User
@@ -3349,7 +3594,24 @@ sidebar unread badges with a mention-indicator slot, participant-only Thread-roo
 indicators, and visibility-gated, coalesced, monotonic auto-read marking for open Conversations and
 Threads (load, live Messages/Replies, focus/visibility return, multi-tab sync, reconnect re-fetch,
 and restart persistence). Unit (including in-memory migration-backfill evidence), running-app,
-Chromium, and production-smoke coverage is included.
+Chromium, and production-smoke coverage is included. Ticket 16 adds safe Markdown formatting and structured direct
+Mentions: migration 11 (`message_mentions` keyed by `(message_id, mentioned_user_id)` with
+Conversation/Message/User references, indexes, live-Message/Conversation-match/active-Member/
+immutable triggers), a dependency-free safe Markdown parser/sanitizer
+(`src/shared/markdown.ts`) and React renderer (`src/web/MarkdownBody.tsx`) covering bold, italic,
+strikethrough, inline code, fenced code blocks, blockquotes, and `http:`/`https:`/`mailto:` links
+with inert raw HTML/scripts/embeds/images/iframes and safe `target`/`rel` on links, shared direct
+`@handle` token rules (`src/shared/mentions.ts`) with a 2–32 character Handle boundary, email and
+code/link/escape exclusion, reserved `@channel`/`@here`/`@everyone` never resolving even when a
+Member owns that Handle, and case-insensitive canonical resolution; Mention resolution inside the
+send/DM/Reply transactions only for active Members with current Conversation access, Mention
+reconciliation on edit and cleanup on Tombstone through `message-relations.ts`, `mentions` on every
+Message DTO and realtime event (Tombstones `[]`; no new event type), composer Handle autocomplete
+for Channel, new-DM/existing-DM, and Thread Reply composers (eligible Conversation Members only,
+accessible listbox and keyboard/click insertion of plain-text `@handle `), Markdown + chips
+rendering across Channels, DMs, roots, and Replies, and unit, running-app, and Chromium coverage.
+The stored Mention rows and `mentions` DTO are the seams for ticket 17's Mentions view, unread
+Mentions, and mention-based Thread participation.
 
 Ticket 18 adds host-side operations for the production stack: `scripts/backup.mjs` performs a
 quiesced off-hours backup (graceful `workerd` stop with 30s grace, full `/data` copy including
@@ -3385,34 +3647,39 @@ naming/promotion/retention/manifest/JSONC/Worker-layout logic.
 
 Deliberately not implemented yet:
 
-- Tickets 16–17: structured Mentions/formatting and the Mentions view; a standalone Threads
-  inbox/follow remains out of v1. Channel and DM timelines and Thread panels cover text-only and
-  Attachment-bearing root Messages and Replies with live creation, edit, Tombstone push, Unicode
-  Reactions, and read/unread indicators; formatting and Mentions are still absent. Tombstones are
-  inert for edits, deletes, new Replies, Attachment claims, and Reactions; `src/worker/domain/
-  message-relations.ts` is the single hook where tickets 13/14/16 remove Attachment, Reaction, and
-  Mention rows inside the Tombstone transaction (ticket 14 clears Reactions; ticket 13 queues R2
-  cleanup via the pending-cleanup/alarm pattern); ticket 15 excludes Tombstones from Unread.
-  Read state and unread counts are complete for Channels, DMs, and root/Reply-author Thread
-  participants; `unreadMentionCount` stays `0` and the mention-indicator/badge slot renders only when
-  non-zero, ready for ticket 17. Ticket 17 should create mention-created Thread participants with
-  `source: "mention"` and `read_sequence = mentionParticipantReadSequence(mentioningMessage.sequence)`
-  (`registerThreadParticipant` and the migration-10 cap trigger already support this), fill
-  `ConversationReadState.unreadMentionCount`, `ThreadReadState.unreadMentionCount`,
-  `ConversationSummary.unreadMentionCount`, and `ReadStateUpdatedPayload` mention counts, and reuse
-  the existing read positions (`conversation_read_positions`, `thread_participants`) for the
-  Mentions view. The next migration number is **11**. The realtime envelope, strict parser, and
+- Ticket 17: the Mentions view (with unread Mentions and mention-based Thread participation); a
+  standalone Threads inbox/follow remains out of v1. Channel and DM timelines and Thread panels
+  cover roots and Replies with safe Markdown rendering, structured mention chips, live creation,
+  edit, Tombstone push, Unicode Reactions, and read/unread indicators; the Mentions view is still
+  absent. Tombstones are inert for edits, deletes, new Replies, Attachment claims, Reactions, and
+  Mentions; `src/worker/domain/message-relations.ts` is the single hook where tickets 13/14/16
+  remove Attachment, Reaction, and Mention rows inside the Tombstone transaction (ticket 14 clears
+  Reactions; ticket 13 queues R2 cleanup via the pending-cleanup/alarm pattern; ticket 15 excludes
+  Tombstones from Unread). Read state and unread counts are complete for Channels, DMs, and
+  root/Reply-author Thread participants; `unreadMentionCount` stays `0` and the
+  mention-indicator/badge slot renders only when non-zero, ready for ticket 17. Ticket 17 should
+  create mention-created Thread participants with `source: "mention"` and `read_sequence =
+  mentionParticipantReadSequence(mentioningMessage.sequence)` (`registerThreadParticipant` and the
+  migration-10 cap trigger already support this), fill `ConversationReadState.unreadMentionCount`,
+  `ThreadReadState.unreadMentionCount`, `ConversationSummary.unreadMentionCount`, and
+  `ReadStateUpdatedPayload` mention counts, and reuse the existing read positions
+  (`conversation_read_positions`, `thread_participants`) for the Mentions view. Mention rows
+  (`message_mentions`, migration 11) and the `mentions` Message DTO are stable seams for ticket 17's
+  Mentions view: the view must query the acting Member's rows newest-first, re-check current
+  Conversation access (a mention in a private Channel is only visible while the Member can access
+  it), exclude Tombstones, and derive unread status from Conversation/Thread read positions owned
+  by ticket 15. The next migration number is **12**. The realtime envelope, strict parser, and
   composer/Message DTO additions remain ready for Mention data, and later views can re-fetch on
   `reconnectCount`/events. Reaction summaries (`reactions`, `reactionsVersion`), viewer-specific
   Thread fields, and `read-state.updated` are stable seams for later tickets; the viewer-specific
   summary rule (recompute per receiving User at fanout, merge by `reactionsVersion` /
   `(latestSequence, readSequence)`) should be reused if later tickets add per-viewer Message state.
-  DMs have no group, self, hide, leave, or close behavior; Channels have no rename, archive,
-  delete, topic, description, owner, or Channel-role controls, and there is no private-Channel
-  discovery. There is no self-signup, no email delivery/SMTP, no hard User deletion, and no
-  browsable member directory or rich profiles; the Admin surfaces are Members, Invitations, and
-  Workspace settings, and the profile surface covers only the signed-in User's display name and
-  password. The MemberPicker is reused by Channel member adds and DM start and remains ready for
-  Mention flows. There is no mark-unread, per-Message read receipt, typing indicator, presence, or
-  standalone Threads inbox.
+  DMs have no group, self, hide, leave, or close behavior; Channels have no rename, archive, delete,
+  topic, description, owner, or Channel-role controls, and there is no private-Channel discovery.
+  There is no self-signup, no email delivery/SMTP, no hard User deletion, and no browsable member
+  directory or rich profiles; the Admin surfaces are Members, Invitations, and Workspace settings,
+  and the profile surface covers only the signed-in User's display name and password. The
+  MemberPicker is reused by Channel member adds and DM start; Mention autocomplete uses the same
+  active-Member/Conversation-access rules and email-free directory data. There is no mark-unread,
+  per-Message read receipt, typing indicator, presence, or standalone Threads inbox.
 - Ticket 19: full cross-feature Playwright smoke and release verification.

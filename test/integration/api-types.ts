@@ -192,6 +192,9 @@ export interface MessageAuthorBody {
   avatar: AvatarBody;
 }
 
+/** Email-free Member reference carried by one structured Message Mention. */
+export type MessageMentionBody = MessageAuthorBody;
+
 export interface ThreadSummaryBody {
   replyCount: number;
   lastReplyAt: string | null;
@@ -226,6 +229,7 @@ export interface MessageBody {
   author: MessageAuthorBody;
   body: string;
   attachments: AttachmentBody[];
+  mentions: MessageMentionBody[];
   clientMessageId: string;
   rootMessageId: string | null;
   thread: ThreadSummaryBody | null;

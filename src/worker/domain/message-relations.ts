@@ -12,17 +12,23 @@
  *   the corresponding R2 object keys for deletion in the same transaction;
  *   ticket 13's R2 byte cleanup runs immediately after commit and retries failed
  *   deletes via the Workspace DO alarm because object storage cannot participate
- *   in the SQL transaction. Reactions (ticket 14) and Mentions (ticket 16)
- *   delete their rows here too.
+ *   in the SQL transaction. Reaction rows (ticket 14) and structured Mention
+ *   rows (ticket 16) are deleted here too, so a Tombstone exposes neither.
  * - `reconcileMessageRelations` is called after an edit overwrites the body.
- *   Ticket 16 reconciles Mention records from the new body here; edits keep no
- *   history, so there is nothing else to preserve. Attachments are immutable
- *   after claim and are never changed by an edit.
+ *   Mention records (ticket 16) are replaced from the edited body inside the
+ *   same transaction: handles added by the edit gain rows, removed handles lose
+ *   them, and access changes are re-evaluated. Edits keep no history, so there
+ *   is nothing else to preserve. Attachments are immutable after claim and are
+ *   never changed by an edit.
  *
  * This module is the single seam for those later tickets: no other Message
  * code needs to know which relation tables exist.
  */
 import { removeMessageAttachments } from "./attachments";
+import {
+  reconcileMentionsForBody,
+  removeMentionsForMessage,
+} from "./mentions";
 
 export interface MessageRelationContext {
   messageId: string;
@@ -55,18 +61,25 @@ export function removeMessageRelations(
   // is intentionally left at its last value: a Tombstone is terminal and
   // exposes `reactions: []`.
   sql.exec("DELETE FROM message_reactions WHERE message_id = ?", context.messageId);
+  // Mention rows are deleted in the same transaction so a Tombstone exposes no
+  // Mentions to reads, Thread views, or realtime events.
+  removeMentionsForMessage(sql, context.messageId);
 }
 
 /**
  * Reconciles relation rows after a Message body edit. Attachments are not
- * editable, so nothing changes here today; ticket 16 extends this hook to
- * replace structured Mention records from the edited body inside the same
- * transaction.
+ * editable, so only structured Mention records change: every row for the
+ * Message is replaced from the edited body inside the caller's transaction.
  */
 export function reconcileMessageRelations(
-  _sql: SqlStorage,
-  _context: MessageRelationContext,
-  _body: string,
+  sql: SqlStorage,
+  context: MessageRelationContext,
+  body: string,
 ): void {
-  // Mention reconciliation arrives in ticket 16.
+  reconcileMentionsForBody(sql, {
+    messageId: context.messageId,
+    conversationId: context.conversationId,
+    body,
+    at: context.at,
+  });
 }

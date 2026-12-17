@@ -56,6 +56,7 @@ const MESSAGE_KEYS = [
   "deletedAt",
   "editedAt",
   "id",
+  "mentions",
   "reactions",
   "reactionsVersion",
   "rootMessageId",

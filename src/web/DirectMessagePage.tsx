@@ -88,6 +88,7 @@ export function DirectMessagePage({
           onSignedOut={onSignedOut}
           onRefreshConversations={onRefreshConversations}
           onAccessLost={handleAccessLost}
+          mentionScope={{ kind: "dm", counterpart }}
           onConversationReadState={onConversationReadState}
         />
       </div>

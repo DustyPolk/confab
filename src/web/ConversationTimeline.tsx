@@ -24,6 +24,11 @@ import {
   sendMessage,
 } from "./api";
 import { AttachmentComposer } from "./AttachmentComposer";
+import {
+  MentionSuggestions,
+  useMentionAutocomplete,
+  useMentionCandidates,
+} from "./MentionAutocomplete";
 import { MessageItem } from "./MessageItem";
 import { ThreadPanel } from "./ThreadPanel";
 import { useRealtime } from "./realtime";
@@ -59,6 +64,14 @@ export type ConversationTimelineTarget =
   | { kind: "conversation"; conversationId: string }
   | { kind: "new_dm"; recipient: MemberDirectoryEntry };
 
+/**
+ * Which active Members are eligible for Handle autocomplete in this
+ * Conversation: the Channel's members, or the DM's two participants.
+ */
+export type ConversationMentionScope =
+  | { kind: "channel"; channelId: string }
+  | { kind: "dm"; counterpart: MemberDirectoryEntry };
+
 export interface ConversationTimelineProps {
   target: ConversationTimelineTarget;
   session: AuthSessionResponse;
@@ -80,6 +93,12 @@ export interface ConversationTimelineProps {
   onRefreshConversations: () => Promise<ConversationSummary[] | null>;
   /** Called when the server reports the acting Member no longer has access. */
   onAccessLost: () => Promise<void>;
+  /**
+   * Eligibility scope for composer Handle autocomplete. A new-DM target derives
+   * its candidates from the recipient; an existing Conversation passes the
+   * Channel or DM scope so non-members and non-participants are never offered.
+   */
+  mentionScope?: ConversationMentionScope;
   /**
    * Reports the acting Member's updated Conversation read state (from a read
    * response) so the shell's sidebar unread badge clears without waiting for
@@ -170,6 +189,7 @@ export function ConversationTimeline({
   onAccessLost,
   onConversationReadState,
   onDirectMessageSent,
+  mentionScope,
 }: ConversationTimelineProps): React.JSX.Element {
   const targetKind = target.kind;
   const conversationId = target.kind === "conversation" ? target.conversationId : null;
@@ -279,6 +299,36 @@ export function ConversationTimeline({
     nextCursorRef.current = next;
     setNextCursor(next);
   }, []);
+
+  const mentionCandidates = useMentionCandidates({
+    kind:
+      targetKind === "new_dm"
+        ? "new_dm"
+        : mentionScope?.kind === "channel"
+          ? "channel"
+          : mentionScope?.kind === "dm"
+            ? "dm"
+            : "none",
+    channelId: mentionScope?.kind === "channel" ? mentionScope.channelId : null,
+    counterpart: mentionScope?.kind === "dm" ? mentionScope.counterpart : null,
+    recipient: target.kind === "new_dm" ? target.recipient : null,
+    session,
+    onUnauthorized: onSignedOut,
+  });
+
+  const mention = useMentionAutocomplete({
+    listboxId: "message-mention-listbox",
+    value: draft,
+    candidates: mentionCandidates,
+    disabled: sending || entries === null,
+    textareaRef,
+    onChange: (next) => {
+      setDraft(next);
+      if (bodyError !== null) {
+        setBodyError(null);
+      }
+    },
+  });
 
   const handleOpenThread = useCallback((rootMessageId: string): void => {
     setSelectedRootId(rootMessageId);
@@ -933,6 +983,9 @@ export function ConversationTimeline({
   }
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>): void {
+    if (mention.handleKeyDown(event)) {
+      return;
+    }
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) {
       return;
     }
@@ -1115,13 +1168,17 @@ export function ConversationTimeline({
               placeholder={placeholder}
               value={draft}
               rows={2}
-              onChange={(event) => {
-                setDraft(event.target.value);
-                if (bodyError !== null) {
-                  setBodyError(null);
-                }
-              }}
+              role="combobox"
+              aria-expanded={mention.open}
+              aria-autocomplete="list"
+              aria-haspopup="listbox"
+              aria-controls={mention.open ? mention.listboxId : undefined}
+              aria-activedescendant={mention.activeOptionId}
+              onChange={mention.handleChange}
               onKeyDown={handleKeyDown}
+              onBlur={mention.handleBlur}
+              onSelect={mention.syncCaret}
+              onClick={mention.syncCaret}
               disabled={composerDisabled}
               aria-invalid={bodyError !== null ? true : undefined}
               aria-describedby={
@@ -1134,9 +1191,18 @@ export function ConversationTimeline({
               {sending ? "Sending…" : attachmentDrafts.uploading ? "Uploading…" : "Send"}
             </button>
           </div>
+          {mention.open ? (
+            <MentionSuggestions
+              listboxId={mention.listboxId}
+              options={mention.options}
+              activeIndex={mention.activeIndex}
+              onActive={mention.setActiveIndex}
+              onChoose={mention.choose}
+            />
+          ) : null}
           <p className="field-hint" id="message-composer-hint">
-            Plain text up to 10,000 characters. Attach up to 10 files (25 MB each). Enter sends;
-            Shift+Enter adds a new line.
+            Markdown and @mentions supported. Up to 10,000 characters. Attach up to 10 files
+            (25 MB each). Enter sends; Shift+Enter adds a new line.
           </p>
         </form>
       </section>
@@ -1153,6 +1219,7 @@ export function ConversationTimeline({
           onAccessLost={onAccessLost}
           onRootUpdated={handleRootUpdated}
           onRootMessageChanged={handleRootMessageChanged}
+          mentionCandidates={mentionCandidates}
           onThreadReadState={handleThreadReadState}
         />
       ) : null}

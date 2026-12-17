@@ -21,6 +21,7 @@ function rootMessage(overrides: Partial<Message> = {}): Message {
     },
     body: "Root",
     attachments: [],
+    mentions: [],
     clientMessageId: "key-root",
     rootMessageId: null,
     thread: { replyCount: 2, lastReplyAt: null, lastReplyAuthor: null, version: 2 },

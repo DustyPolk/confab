@@ -235,17 +235,35 @@ export interface UploadAttachmentResponse {
 }
 
 /**
+ * Email-free reference to one Member addressed by a direct `@handle` Mention
+ * in a Message. Mentions resolve only to active Members with access to the
+ * Message's Conversation at write time; unknown, inactive, non-member, and
+ * reserved channel-wide handle text stays plain text and creates no Mention.
+ * `mentions` is ordered by Handle ascending and never contains email addresses.
+ */
+export type MessageMention = MessageAuthor;
+
+/**
  * Canonical Message DTO, used for root Messages and Replies. Root Messages
  * (`rootMessageId: null`) carry their derived `thread` metadata; Replies carry
  * `rootMessageId` pointing at the root in the same Conversation and
  * `thread: null`. `editedAt` is set when an author edits the Message (edits
- * overwrite `body`, keep no revision history, and leave `createdAt`, `id`,
- * `sequence`, `author`, and the Thread relation unchanged). `deletedAt` is set
- * on a Tombstone: the Message stays in place with its identity, sequence, and
- * Thread relation, but its `body` is cleared to the empty string and it is
- * inert for edits, Replies, Reactions, and Attachments.
- * A Message may be Attachment-only (`body: ""` with `attachments.length >= 1`).
- * Tombstones expose `attachments: []` and `reactions: []`.
+ * overwrite `body`, reconcile `mentions`, keep no revision history, and leave
+ * `createdAt`, `id`, `sequence`, `author`, and the Thread relation unchanged).
+ * `deletedAt` is set on a Tombstone: the Message stays in place with its
+ * identity, sequence, and Thread relation, but its `body` is cleared to the
+ * empty string and it is inert for edits, Replies, Reactions, Attachments,
+ * and Mentions.
+ * A Message may be Attachment-only (`body: ""` with `attachments.length >= 1`);
+ * an empty body never carries Mentions.
+ * Tombstones expose `attachments: []`, `reactions: []`, and `mentions: []`.
+ *
+ * `mentions` are the structured direct Mentions resolved from the Message body
+ * for active Members with access to the Conversation, ordered by Handle
+ * ascending; each entry is an email-free `MessageMention` (ID, Handle, display
+ * name, derived Avatar). Editing a Message reconciles the list; deleting a
+ * Message removes it. Clients render mention chips from this structured data,
+ * not from raw body text, so unresolved handles stay plain text.
  *
  * `reactions` is the Message's derived Reaction summary for the requesting
  * Member: groups ordered by count descending then Unicode code-point order,
@@ -255,8 +273,7 @@ export interface UploadAttachmentResponse {
  * transaction as every Reaction addition or removal (starting at 0 and left
  * unchanged when a Message becomes a Tombstone); clients use it to order
  * Reaction snapshots and realtime events so a stale fetch or late event can
- * never regress a newer Reaction summary. Later tickets extend this DTO with
- * Mention data.
+ * never regress a newer Reaction summary.
  *
  * `threadParticipant` and `unreadReplyCount` are viewer-specific Thread fields
  * computed for the requesting Member without changing the shared versioned
@@ -275,6 +292,8 @@ export interface Message {
   body: string;
   /** Attached files in display order; empty for text-only Messages and Tombstones. */
   attachments: Attachment[];
+  /** Structured direct Mentions resolved from the body; `[]` on a Tombstone. */
+  mentions: MessageMention[];
   clientMessageId: string;
   rootMessageId: string | null;
   /** Derived Thread metadata for root Messages; null for Replies. */

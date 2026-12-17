@@ -1,0 +1,694 @@
+/**
+ * Safe, dependency-free Markdown subset parser for Message bodies.
+ *
+ * Messages store canonical source text and the client renders a lightweight
+ * subset from this AST: bold, italic, strikethrough, inline code, fenced code
+ * blocks, blockquotes, and safe links. Nothing here produces HTML: the React
+ * renderer maps AST nodes to elements and text, so raw HTML, scripts, embeds,
+ * images, and iframes can never be interpreted or executed.
+ *
+ * Safety rules:
+ * - Raw HTML-looking tags and comments become inert `html` tokens that the
+ *   renderer emits as literal text. Markup inside them (for example
+ *   `href="@ada"`) is never parsed for mentions or links.
+ * - Markdown image syntax is not supported; `![alt](url)` stays literal text
+ *   and never becomes an `<img>` or a link.
+ * - Links are restricted to `http:`, `https:`, and `mailto:` URLs. Destinations
+ *   are trimmed, rejected when they contain control characters, whitespace, or
+ *   backslashes, and validated with the platform URL parser. Unsafe or
+ *   unsupported destinations fall back to the readable label text; the link is
+ *   never emitted. The renderer opens links with `target="_blank"` and
+ *   `rel="noopener noreferrer nofollow"`.
+ * - Malformed markup never throws: unclosed emphasis markers and code spans
+ *   stay literal, unclosed links stay literal, and an unclosed fence treats
+ *   the remainder as code.
+ *
+ * Mentions: direct `@handle` tokens in plain text runs become `mention`
+ * candidates on the AST. Code spans, fenced code blocks, link labels and
+ * destinations, raw HTML tags, and backslash-escaped `@` never produce
+ * candidates. Token boundaries are documented on `tryParseMention` below and
+ * mirrored by the composer's query detection in `src/shared/mentions.ts`.
+ */
+/** Maximum nesting accepted for blockquotes; deeper markers render as text. */
+const MAX_BLOCKQUOTE_DEPTH = 8;
+
+/** Handle-shaped mention token bounds, matching the Handle validation rule. */
+const MENTION_MIN_LENGTH = 2;
+const MENTION_MAX_LENGTH = 32;
+
+const ASCII_PUNCTUATION = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/;
+const HANDLE_CHAR = /^[A-Za-z0-9_-]$/;
+const WORD_CHAR = /^[\p{L}\p{N}]$/u;
+/** Characters that must not precede `@` (prevents emails, `@@`, and escaped `\@`). */
+const MENTION_PREVIOUS_FORBIDDEN = /[\p{L}\p{N}_@.+\-\\]/u;
+/** Characters that must not follow a mention token. */
+const MENTION_NEXT_FORBIDDEN = /[\p{L}\p{N}_@\-]/u;
+const WHITESPACE = /^\s$/;
+
+const FENCE_OPENING = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSING = /^ {0,3}(`{3,}|~{3,})\s*$/;
+const BLOCKQUOTE_LINE = /^ {0,3}> ?(.*)$/;
+const CODE_LANGUAGE = /^[A-Za-z0-9_+-]{1,32}/;
+
+const HTML_COMMENT = /^<!--[\s\S]*?-->/;
+const HTML_DECLARATION = /^<![A-Za-z][^<>]*>/;
+const HTML_TAG = /^<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*?)?\/?>/;
+
+export type InlineNode =
+  | { type: "text"; text: string }
+  /** Raw HTML-looking source that is rendered as literal text, never as markup. */
+  | { type: "html"; text: string }
+  | { type: "code"; text: string }
+  | { type: "strong"; children: InlineNode[] }
+  | { type: "em"; children: InlineNode[] }
+  | { type: "strike"; children: InlineNode[] }
+  | { type: "link"; url: string; children: InlineNode[] }
+  /** Direct `@handle` candidate token; the renderer resolves it against structured mentions. */
+  | { type: "mention"; handle: string; text: string };
+
+export type BlockNode =
+  | { type: "paragraph"; children: InlineNode[] }
+  | { type: "code-block"; language: string | null; code: string }
+  | { type: "blockquote"; children: BlockNode[] };
+
+interface InlineOptions {
+  allowLinks: boolean;
+  allowMentions: boolean;
+}
+
+/**
+ * Validates and canonicalizes one link destination. Only `http:`, `https:`, and
+ * `mailto:` links are accepted. Every other scheme (including `javascript:`,
+ * `data:`, `vbscript:`, `file:`, and `blob:`), scheme-less and protocol-relative
+ * URLs, relative paths, and values containing whitespace, control characters,
+ * or backslashes return null so the renderer can drop the link.
+ */
+export function sanitizeLinkUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  if (/[\u0000-\u001f\u007f]/.test(trimmed) || /\s/.test(trimmed) || trimmed.includes("\\")) {
+    return null;
+  }
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(trimmed);
+  if (schemeMatch === null) {
+    return null;
+  }
+  const scheme = schemeMatch[1]?.toLowerCase();
+  if (scheme === "http" || scheme === "https") {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return null;
+    }
+    if (parsed.protocol !== `${scheme}:` || parsed.hostname.length === 0) {
+      return null;
+    }
+    return parsed.href;
+  }
+  if (scheme === "mailto") {
+    const rest = trimmed.slice(schemeMatch[0].length);
+    if (rest.length === 0 || rest.length > 2048) {
+      return null;
+    }
+    if (rest.startsWith("/") || rest.startsWith("\\")) {
+      return null;
+    }
+    return `mailto:${rest}`;
+  }
+  return null;
+}
+
+function normalizeNewlines(source: string): string {
+  return source.replace(/\r\n?/g, "\n");
+}
+
+function isWhitespaceChar(char: string | undefined): boolean {
+  return char !== undefined && WHITESPACE.test(char);
+}
+
+function isFenceOpening(line: string): { char: string; length: number; info: string } | null {
+  const match = FENCE_OPENING.exec(line);
+  if (match === null) {
+    return null;
+  }
+  const marker = match[1] ?? "";
+  const info = match[2] ?? "";
+  // CommonMark: a backtick fence's info string cannot contain backticks.
+  if (marker.startsWith("`") && info.includes("`")) {
+    return null;
+  }
+  return { char: marker[0] ?? "`", length: marker.length, info };
+}
+
+function isFenceClosing(line: string, char: string, length: number): boolean {
+  const match = FENCE_CLOSING.exec(line);
+  if (match === null) {
+    return false;
+  }
+  const marker = match[1] ?? "";
+  return marker[0] === char && marker.length >= length;
+}
+
+function parseCodeLanguage(info: string): string | null {
+  const trimmed = info.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  const match = CODE_LANGUAGE.exec(trimmed);
+  return match?.[0] ?? null;
+}
+
+/**
+ * Parses Message source into safe block nodes. Plain text, unknown syntax
+ * (headings, lists, tables), and malformed markup remain readable as text.
+ */
+export function parseMarkdown(source: string): BlockNode[] {
+  return parseBlocks(normalizeNewlines(source), 0);
+}
+
+function parseBlocks(source: string, depth: number): BlockNode[] {
+  const lines = source.split("\n");
+  const blocks: BlockNode[] = [];
+  let index = 0;
+
+  while (index < lines.length) {
+    const line = lines[index] ?? "";
+    if (line.trim().length === 0) {
+      index += 1;
+      continue;
+    }
+
+    const fence = isFenceOpening(line);
+    if (fence !== null) {
+      const codeLines: string[] = [];
+      index += 1;
+      while (index < lines.length) {
+        const current = lines[index] ?? "";
+        if (isFenceClosing(current, fence.char, fence.length)) {
+          index += 1;
+          break;
+        }
+        codeLines.push(current);
+        index += 1;
+      }
+      blocks.push({
+        type: "code-block",
+        language: parseCodeLanguage(fence.info),
+        code: codeLines.join("\n"),
+      });
+      continue;
+    }
+
+    if (BLOCKQUOTE_LINE.test(line)) {
+      const quotedLines: string[] = [];
+      while (index < lines.length) {
+        const match = BLOCKQUOTE_LINE.exec(lines[index] ?? "");
+        if (match === null) {
+          break;
+        }
+        quotedLines.push(match[1] ?? "");
+        index += 1;
+      }
+      const quotedSource = quotedLines.join("\n");
+      if (depth >= MAX_BLOCKQUOTE_DEPTH) {
+        blocks.push({
+          type: "paragraph",
+          children: parseInline(quotedSource, { allowLinks: true, allowMentions: true }),
+        });
+      } else {
+        blocks.push({ type: "blockquote", children: parseBlocks(quotedSource, depth + 1) });
+      }
+      continue;
+    }
+
+    const paragraphLines: string[] = [];
+    while (index < lines.length) {
+      const current = lines[index] ?? "";
+      if (current.trim().length === 0) {
+        break;
+      }
+      if (isFenceOpening(current) !== null || BLOCKQUOTE_LINE.test(current)) {
+        break;
+      }
+      paragraphLines.push(current);
+      index += 1;
+    }
+    blocks.push({
+      type: "paragraph",
+      children: parseInline(paragraphLines.join("\n"), {
+        allowLinks: true,
+        allowMentions: true,
+      }),
+    });
+  }
+
+  return blocks;
+}
+
+function countRun(source: string, start: number, char: string): number {
+  let end = start;
+  while (end < source.length && source[end] === char) {
+    end += 1;
+  }
+  return end - start;
+}
+
+/**
+ * Finds the closing backtick run of exactly `length` backticks at or after
+ * `from`. Code spans treat backslashes literally, so escaped backticks do not
+ * exist here. Returns the run's start or -1.
+ */
+function findBacktickClose(source: string, from: number, length: number): number {
+  let index = from;
+  while (index < source.length) {
+    if (source[index] === "`") {
+      const run = countRun(source, index, "`");
+      if (run === length) {
+        return index;
+      }
+      index += run;
+      continue;
+    }
+    index += 1;
+  }
+  return -1;
+}
+
+function isAsciiPunctuation(char: string | undefined): boolean {
+  return char !== undefined && ASCII_PUNCTUATION.test(char);
+}
+
+function tryMatchHtml(source: string, start: number): string | null {
+  const rest = source.slice(start);
+  const comment = HTML_COMMENT.exec(rest);
+  if (comment !== null) {
+    return comment[0];
+  }
+  const declaration = HTML_DECLARATION.exec(rest);
+  if (declaration !== null) {
+    return declaration[0];
+  }
+  const tag = HTML_TAG.exec(rest);
+  if (tag !== null) {
+    return tag[0];
+  }
+  return null;
+}
+
+interface ParsedLink {
+  label: string;
+  url: string;
+  end: number;
+}
+
+/**
+ * Attempts to parse `[label](url)` starting at `start` (`source[start] === "["`).
+ * Brackets in the label may nest, code spans in the label are skipped, and
+ * parentheses in the destination balance. Returns null for malformed syntax so
+ * the caller can keep the source literal.
+ */
+function tryParseLink(source: string, start: number): ParsedLink | null {
+  let index = start + 1;
+  let bracketDepth = 1;
+  while (index < source.length) {
+    const char = source[index];
+    if (char === "\\") {
+      index += 2;
+      continue;
+    }
+    if (char === "`") {
+      const run = countRun(source, index, "`");
+      const close = findBacktickClose(source, index + run, run);
+      index = close === -1 ? index + run : close + run;
+      continue;
+    }
+    if (char === "[") {
+      bracketDepth += 1;
+      index += 1;
+      continue;
+    }
+    if (char === "]") {
+      bracketDepth -= 1;
+      if (bracketDepth === 0) {
+        break;
+      }
+      index += 1;
+      continue;
+    }
+    index += 1;
+  }
+  if (bracketDepth !== 0 || source[index] !== "]") {
+    return null;
+  }
+  const labelEnd = index;
+  if (source[labelEnd + 1] !== "(") {
+    return null;
+  }
+  let cursor = labelEnd + 2;
+  let parenDepth = 1;
+  while (cursor < source.length) {
+    const char = source[cursor];
+    if (char === "\\" && cursor + 1 < source.length) {
+      cursor += 2;
+      continue;
+    }
+    if (char === "\n") {
+      return null;
+    }
+    if (char === "(") {
+      parenDepth += 1;
+      cursor += 1;
+      continue;
+    }
+    if (char === ")") {
+      parenDepth -= 1;
+      if (parenDepth === 0) {
+        break;
+      }
+      cursor += 1;
+      continue;
+    }
+    cursor += 1;
+  }
+  if (parenDepth !== 0 || source[cursor] !== ")") {
+    return null;
+  }
+  const label = source.slice(start + 1, labelEnd);
+  if (label.length === 0) {
+    return null;
+  }
+  const url = source.slice(labelEnd + 2, cursor).trim();
+  if (url.length === 0 || /\s/.test(url)) {
+    return null;
+  }
+  return { label, url, end: cursor + 1 };
+}
+
+interface ParsedMention {
+  handle: string;
+  text: string;
+  end: number;
+}
+
+/**
+ * Parses one direct `@handle` token starting at `start`. Boundaries:
+ * - `@` must start the text or follow something other than a Unicode letter,
+ *   digit, `_`, `-`, `.`, `+`, `@`, or `\`; this keeps `foo@bar`, email
+ *   addresses, `@@ada`, and escaped `\@ada` out.
+ * - The handle run is the maximal sequence of `[A-Za-z0-9_-]`; it must be
+ *   2-32 characters and is normalized to lowercase for lookup.
+ * - The token must end before a character other than a Unicode letter, digit,
+ *   `_`, `-`, or `@`; punctuation such as `.`, `,`, `)`, `!`, and `/` ends it.
+ */
+function tryParseMention(source: string, start: number): ParsedMention | null {
+  if (source[start] !== "@") {
+    return null;
+  }
+  const previous = source[start - 1];
+  if (previous !== undefined && MENTION_PREVIOUS_FORBIDDEN.test(previous)) {
+    return null;
+  }
+  let end = start + 1;
+  while (end < source.length && HANDLE_CHAR.test(source[end] ?? "")) {
+    end += 1;
+  }
+  const raw = source.slice(start + 1, end);
+  if (raw.length < MENTION_MIN_LENGTH || raw.length > MENTION_MAX_LENGTH) {
+    return null;
+  }
+  const next = source[end];
+  if (next !== undefined && MENTION_NEXT_FORBIDDEN.test(next)) {
+    return null;
+  }
+  return { handle: raw.toLowerCase(), text: source.slice(start, end), end };
+}
+
+function canOpenEmphasis(
+  source: string,
+  start: number,
+  char: "*" | "_",
+  count: number,
+): boolean {
+  const after = source[start + count];
+  if (after === undefined || isWhitespaceChar(after)) {
+    return false;
+  }
+  if (char === "_") {
+    const before = source[start - 1];
+    if (before !== undefined && WORD_CHAR.test(before)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Finds the closing delimiter run of exactly `count` copies of `char` at or
+ * after `from`. Code spans and escapes are skipped. The closing run must not be
+ * preceded by whitespace, and an underscore close must not be followed by a
+ * word character so intraword underscores stay literal.
+ */
+function findClosingEmphasis(
+  source: string,
+  from: number,
+  char: "*" | "_" | "~",
+  count: number,
+): number {
+  let index = from;
+  while (index < source.length) {
+    const current = source[index];
+    if (current === "\\") {
+      index += 2;
+      continue;
+    }
+    if (current === "`") {
+      const run = countRun(source, index, "`");
+      const close = findBacktickClose(source, index + run, run);
+      index = close === -1 ? index + run : close + run;
+      continue;
+    }
+    if (current === char) {
+      const run = countRun(source, index, char);
+      if (run === count && index > from) {
+        const before = source[index - 1];
+        const after = source[index + run];
+        const boundaryOk =
+          before !== undefined &&
+          !isWhitespaceChar(before) &&
+          (char !== "_" || after === undefined || !WORD_CHAR.test(after));
+        if (boundaryOk) {
+          return index;
+        }
+      }
+      index += run;
+      continue;
+    }
+    index += 1;
+  }
+  return -1;
+}
+
+function parseEmphasis(
+  source: string,
+  start: number,
+  char: "*" | "_",
+  options: InlineOptions,
+): { node: InlineNode; end: number } | null {
+  const run = countRun(source, start, char);
+  if (run === 0) {
+    return null;
+  }
+  const candidates: number[] = [];
+  if (run >= 3) {
+    candidates.push(3);
+  }
+  if (run >= 2) {
+    candidates.push(2);
+  }
+  if (run === 1) {
+    candidates.push(1);
+  }
+  for (const count of candidates) {
+    if (!canOpenEmphasis(source, start, char, count)) {
+      continue;
+    }
+    const close = findClosingEmphasis(source, start + count, char, count);
+    if (close === -1) {
+      continue;
+    }
+    const inner = source.slice(start + count, close);
+    const children = parseInline(inner, options);
+    const wrapped: InlineNode =
+      count === 3
+        ? { type: "strong", children: [{ type: "em", children }] }
+        : count === 2
+          ? { type: "strong", children }
+          : { type: "em", children };
+    return { node: wrapped, end: close + count };
+  }
+  return null;
+}
+
+function parseStrike(
+  source: string,
+  start: number,
+  options: InlineOptions,
+): { node: InlineNode; end: number } | null {
+  const run = countRun(source, start, "~");
+  if (run !== 2) {
+    return null;
+  }
+  const after = source[start + 2];
+  if (after === undefined || isWhitespaceChar(after)) {
+    return null;
+  }
+  const close = findClosingEmphasis(source, start + 2, "~", 2);
+  if (close === -1) {
+    return null;
+  }
+  const inner = source.slice(start + 2, close);
+  return {
+    node: { type: "strike", children: parseInline(inner, options) },
+    end: close + 2,
+  };
+}
+
+function parseInline(source: string, options: InlineOptions): InlineNode[] {
+  const nodes: InlineNode[] = [];
+  let text = "";
+  const flushText = (): void => {
+    if (text.length > 0) {
+      nodes.push({ type: "text", text });
+      text = "";
+    }
+  };
+
+  let index = 0;
+  while (index < source.length) {
+    const char = source[index] ?? "";
+
+    if (char === "\\" && isAsciiPunctuation(source[index + 1])) {
+      text += source[index + 1] ?? "";
+      index += 2;
+      continue;
+    }
+
+    if (char === "`") {
+      const run = countRun(source, index, "`");
+      const close = findBacktickClose(source, index + run, run);
+      if (close !== -1) {
+        flushText();
+        let code = source.slice(index + run, close);
+        // CommonMark strips one surrounding space when both sides are spaces.
+        if (
+          code.length >= 2 &&
+          code.startsWith(" ") &&
+          code.endsWith(" ") &&
+          code.trim().length > 0
+        ) {
+          code = code.slice(1, -1);
+        }
+        nodes.push({ type: "code", text: code });
+        index = close + run;
+        continue;
+      }
+      text += "`".repeat(run);
+      index += run;
+      continue;
+    }
+
+    // Markdown image syntax is never supported; keep it literal and never
+    // reinterpret its bracket tail as a link.
+    if (char === "!" && source[index + 1] === "[") {
+      text += "![";
+      index += 2;
+      continue;
+    }
+
+    if (char === "[" && options.allowLinks) {
+      const link = tryParseLink(source, index);
+      if (link !== null) {
+        flushText();
+        const labelNodes = parseInline(link.label, {
+          allowLinks: false,
+          allowMentions: false,
+        });
+        const url = sanitizeLinkUrl(link.url);
+        if (url !== null) {
+          nodes.push({ type: "link", url, children: labelNodes });
+        } else {
+          nodes.push(...labelNodes);
+        }
+        index = link.end;
+        continue;
+      }
+      text += "[";
+      index += 1;
+      continue;
+    }
+
+    if (char === "<") {
+      const html = tryMatchHtml(source, index);
+      if (html !== null) {
+        flushText();
+        nodes.push({ type: "html", text: html });
+        index += html.length;
+        continue;
+      }
+      text += "<";
+      index += 1;
+      continue;
+    }
+
+    if (char === "*" || char === "_") {
+      const emphasis = parseEmphasis(source, index, char, options);
+      if (emphasis !== null) {
+        flushText();
+        nodes.push(emphasis.node);
+        index = emphasis.end;
+        continue;
+      }
+      const run = countRun(source, index, char);
+      text += char.repeat(run);
+      index += run;
+      continue;
+    }
+
+    if (char === "~") {
+      const strike = parseStrike(source, index, options);
+      if (strike !== null) {
+        flushText();
+        nodes.push(strike.node);
+        index = strike.end;
+        continue;
+      }
+      const run = countRun(source, index, "~");
+      text += "~".repeat(run);
+      index += run;
+      continue;
+    }
+
+    if (char === "@" && options.allowMentions) {
+      const mention = tryParseMention(source, index);
+      if (mention !== null) {
+        flushText();
+        nodes.push({ type: "mention", handle: mention.handle, text: mention.text });
+        index = mention.end;
+        continue;
+      }
+      text += "@";
+      index += 1;
+      continue;
+    }
+
+    text += char;
+    index += 1;
+  }
+
+  flushText();
+  return nodes;
+}
+

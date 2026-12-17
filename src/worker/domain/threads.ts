@@ -23,6 +23,9 @@
  * - Replies claim 0-10 pending Attachments owned by the sender atomically with
  *   the Reply insert and may be Attachment-only; a replay requires the same
  *   ordered Attachment list;
+ * - Replies resolve structured direct Mentions from their body inside the same
+ *   transaction, following the same active-Member/Conversation-access rules as
+ *   roots; each Reply carries its own `mentions` list;
  * - each created or deleted Reply increments the root's `thread_version` so
  *   clients can order Thread metadata even when a Reply Tombstone lowers the
  *   live `replyCount`;
@@ -41,6 +44,7 @@ import {
 import type { AttachmentClaimError } from "./attachments";
 import { checkPendingAttachmentsForClaim, claimPendingAttachments } from "./attachments";
 import { checkConversationAccess } from "./conversation-access";
+import { insertMentionsForBody } from "./mentions";
 import {
   MESSAGE_SELECT,
   assignNextSequence,
@@ -303,6 +307,12 @@ export function sendReply(
     messageId: input.messageId,
     attachmentIds: input.attachmentIds,
     nowMs,
+  });
+  insertMentionsForBody(sql, {
+    messageId: input.messageId,
+    conversationId: input.conversationId,
+    body: input.body,
+    at: createdAt,
   });
   sql.exec(
     "UPDATE messages SET thread_version = thread_version + 1 WHERE id = ?",

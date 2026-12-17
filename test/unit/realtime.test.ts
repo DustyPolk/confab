@@ -57,6 +57,7 @@ function sampleMessage(overrides: Partial<Message> = {}): Message {
     },
     body: "Hello world",
     attachments: [],
+    mentions: [],
     clientMessageId: "client-key-1",
     rootMessageId: null,
     thread: EMPTY_THREAD,
@@ -471,6 +472,88 @@ describe("parseRealtimeEvent", () => {
     // A Tombstone must never expose Attachments.
     const tombstoneWithAttachments = tombstoneMessage({ attachments: [attachment] });
     expect(parseRealtimeEvent(buildMessageDeletedEvent(tombstoneWithAttachments))).toBeNull();
+  });
+
+  it("carries structured Mentions on Message events and rejects malformed, email-bearing, reserved, or Tombstone mention lists", () => {
+    const mentionedRoot = sampleMessage({ body: "Hi @ada", mentions: [REACTOR_ADA] });
+    const created = buildMessageCreatedEvent(mentionedRoot);
+    expect(parseRealtimeEvent(JSON.parse(JSON.stringify(created)))).toEqual(created);
+
+    const edited = sampleMessage({
+      body: "Hi @bob and @ada",
+      mentions: [REACTOR_ADA, REACTOR_BOB],
+      editedAt: "2026-12-16T12:03:00.000Z",
+    });
+    const updated = buildMessageUpdatedEvent(edited);
+    expect(parseRealtimeEvent(JSON.parse(JSON.stringify(updated)))).toEqual(updated);
+
+    const reply = sampleReply({ body: "Ping @ada", mentions: [REACTOR_ADA] });
+    const replyEvent = buildMessageCreatedEvent(reply, sampleRootThread());
+    expect(parseRealtimeEvent(JSON.parse(JSON.stringify(replyEvent)))).toEqual(replyEvent);
+
+    const reacted = reactedMessage({ mentions: [REACTOR_ADA] });
+    const reactionEvent = buildReactionUpdatedEvent(reacted);
+    expect(parseRealtimeEvent(JSON.parse(JSON.stringify(reactionEvent)))).toEqual(reactionEvent);
+
+    // An edit that clears every Mention is valid.
+    const cleared = sampleMessage({
+      body: "No mentions",
+      mentions: [],
+      editedAt: "2026-12-16T12:04:00.000Z",
+    });
+    expect(parseRealtimeEvent(buildMessageUpdatedEvent(cleared))).toEqual(
+      buildMessageUpdatedEvent(cleared),
+    );
+
+    // Malformed mention lists and unsafe references fail the Message guard.
+    const invalidMentions: unknown[] = [
+      undefined,
+      null,
+      "ada",
+      [{}],
+      [{ ...REACTOR_ADA, id: "" }],
+      [{ ...REACTOR_ADA, handle: "" }],
+      [{ ...REACTOR_ADA, handle: "Ada" }],
+      [{ ...REACTOR_ADA, handle: "a" }],
+      [{ ...REACTOR_ADA, handle: "channel" }],
+      [{ ...REACTOR_ADA, handle: "here" }],
+      [{ ...REACTOR_ADA, handle: "everyone" }],
+      [{ ...REACTOR_ADA, displayName: "" }],
+      [{ ...REACTOR_ADA, avatar: { initials: "AL" } }],
+      [{ ...REACTOR_ADA, email: "ada@example.test" }],
+      [{ ...REACTOR_ADA, extra: true }],
+      [REACTOR_ADA, REACTOR_ADA],
+      [REACTOR_ADA, { ...REACTOR_ADA, id: "usr_other" }],
+    ];
+    for (const mentions of invalidMentions) {
+      expect(
+        parseRealtimeEvent({
+          ...created,
+          payload: {
+            ...created.payload,
+            message: { ...mentionedRoot, mentions },
+          },
+        }),
+        JSON.stringify(mentions),
+      ).toBeNull();
+    }
+
+    // Tombstones never expose Mentions on any Message event.
+    const tombstoneWithMentions = tombstoneMessage({ mentions: [REACTOR_ADA] });
+    expect(parseRealtimeEvent(buildMessageDeletedEvent(tombstoneWithMentions))).toBeNull();
+    expect(
+      parseRealtimeEvent({
+        ...buildReactionUpdatedEvent(reacted),
+        payload: {
+          ...buildReactionUpdatedEvent(reacted).payload,
+          message: {
+            ...reacted,
+            deletedAt: "2026-12-16T12:05:00.000Z",
+            mentions: [REACTOR_ADA],
+          },
+        },
+      }),
+    ).toBeNull();
   });
 
   it("ignores malformed frames, unknown event types, and future event types", () => {
