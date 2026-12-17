@@ -1,13 +1,21 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { describe, expect, it } from "vitest";
 
 import {
+  ALLOWED_CONFIG_FILE_NAMES,
   BACKUP_LOCK_FILE,
+  CONFIG_FILE_MAX_MODES,
   DEFAULT_BACKUP_DIR,
   DEFAULT_RETENTION,
   DEFAULT_WEEKLY_PROMOTION_WEEKDAY,
+  PINNED_IMAGES,
   RESTORE_SAFETY_DIR_NAME,
   SNAPSHOT_SCHEMA_VERSION,
   backupDateFromDate,
+  clampConfigFileMode,
   extractWorkerStateLayout,
   formatBackupDate,
   isSafeSnapshotRelativePath,
@@ -19,6 +27,7 @@ import {
   isValidIsoWeek,
   nightlySnapshotId,
   parseBackupDate,
+  parseComposeYaml,
   parseJsonc,
   parsePromotionWeekday,
   parseSnapshotId,
@@ -27,6 +36,9 @@ import {
   promoteManifestToWeekly,
   shouldPromoteToWeekly,
   snapshotRelativePath,
+  validateComposeConfig,
+  validateComposeYaml,
+  validateConfigFileMode,
   validateManifest,
   weekdayName,
   weekdayOfDate,
@@ -138,7 +150,7 @@ function sampleManifest(): Json {
           storage: "config/files/env",
           size: 512,
           sha256: SHA_B,
-          mode: "0644",
+          mode: "0640",
         },
         {
           name: "caddyfile",
@@ -762,6 +774,401 @@ describe("manifest validation", () => {
       const result = validateManifest(manifest);
       expect(result.ok, label).toBe(false);
     }
+  });
+
+  it("allowlists config.files[].name and forbids external scope outside env and compose", () => {
+    expect([...ALLOWED_CONFIG_FILE_NAMES]).toEqual([
+      "compose",
+      "env",
+      "caddyfile",
+      "dockerfile",
+      "wrangler",
+      "package",
+      "lockfile",
+      "buildScript",
+    ]);
+
+    const withAllAllowlisted = sampleManifest();
+    withAllAllowlisted.config.files.push(
+      {
+        name: "dockerfile",
+        originalPath: "docker/production.Dockerfile",
+        scope: "repo",
+        storage: "config/files/docker/production.Dockerfile",
+        size: 100,
+        sha256: SHA_A,
+        mode: "0644",
+      },
+      {
+        name: "wrangler",
+        originalPath: "wrangler.jsonc",
+        scope: "repo",
+        storage: "config/files/wrangler.jsonc",
+        size: 100,
+        sha256: SHA_A,
+        mode: "0644",
+      },
+      {
+        name: "package",
+        originalPath: "package.json",
+        scope: "repo",
+        storage: "config/files/package.json",
+        size: 100,
+        sha256: SHA_A,
+        mode: "0644",
+      },
+      {
+        name: "lockfile",
+        originalPath: "pnpm-lock.yaml",
+        scope: "repo",
+        storage: "config/files/pnpm-lock.yaml",
+        size: 100,
+        sha256: SHA_A,
+        mode: "0644",
+      },
+      {
+        name: "buildScript",
+        originalPath: "scripts/build.mjs",
+        scope: "repo",
+        storage: "config/files/scripts/build.mjs",
+        size: 100,
+        sha256: SHA_A,
+        mode: "0755",
+      },
+    );
+    expect(validateManifest(withAllAllowlisted)).toEqual({ ok: true, problems: [] });
+
+    // Unknown config file name must be rejected even with repo scope.
+    const unknownName = sampleManifest();
+    unknownName.config.files.push({
+      name: "cronJob",
+      originalPath: "scripts/pwn.sh",
+      scope: "repo",
+      storage: "config/files/pwn.sh",
+      size: 10,
+      sha256: SHA_A,
+      mode: "0644",
+    });
+    const unknownResult = validateManifest(unknownName);
+    expect(unknownResult.ok).toBe(false);
+    expect(unknownResult.problems.join(" ")).toMatch(/allowlist|not allowed|unknown/i);
+
+    // Non-env/compose entries must never use external scope.
+    for (const name of ["caddyfile", "dockerfile", "wrangler", "package", "lockfile", "buildScript"]) {
+      const externalOther = sampleManifest();
+      externalOther.config.files = externalOther.config.files.filter((f: Json) => f.name !== name);
+      externalOther.config.files.push({
+        name,
+        originalPath: "/etc/cron.d/pwn",
+        scope: "external",
+        storage: `config/files/${name}-ext`,
+        size: 10,
+        sha256: SHA_A,
+        mode: "0644",
+      });
+      const result = validateManifest(externalOther);
+      expect(result.ok, `external ${name}`).toBe(false);
+      expect(result.problems.join(" "), `external ${name}`).toMatch(/external/i);
+    }
+
+    // compose may also use external scope (operator specifies TEAM_CHAT_COMPOSE_FILE).
+    const externalCompose = sampleManifest();
+    externalCompose.config.files[0].scope = "external";
+    externalCompose.config.files[0].originalPath = "/etc/team-chat/compose.yaml";
+    expect(validateManifest(externalCompose)).toEqual({ ok: true, problems: [] });
+  });
+
+  it("rejects setuid/setgid/sticky modes and enforces per-file permission ceilings", () => {
+    expect(CONFIG_FILE_MAX_MODES.env).toBe(0o640);
+    expect(CONFIG_FILE_MAX_MODES.compose).toBe(0o644);
+    expect(CONFIG_FILE_MAX_MODES.buildScript).toBe(0o755);
+
+    // Valid modes within each ceiling.
+    expect(validateConfigFileMode("env", "0640")).toEqual({ ok: true, mode: 0o640, problems: [] });
+    expect(validateConfigFileMode("env", "0600")).toEqual({ ok: true, mode: 0o600, problems: [] });
+    expect(validateConfigFileMode("compose", "0644")).toEqual({ ok: true, mode: 0o644, problems: [] });
+    expect(validateConfigFileMode("compose", "644")).toEqual({ ok: true, mode: 0o644, problems: [] });
+    expect(validateConfigFileMode("buildScript", "0755")).toEqual({ ok: true, mode: 0o755, problems: [] });
+    expect(validateConfigFileMode("buildScript", "0644")).toEqual({ ok: true, mode: 0o644, problems: [] });
+
+    // Special bits rejected on every file type.
+    for (const specialMode of ["4755", "2755", "1777", "4644", "2640", "1644", "6644"]) {
+      const direct = validateConfigFileMode("buildScript", specialMode);
+      expect(direct.ok, `direct ${specialMode}`).toBe(false);
+      expect(direct.problems.join(" "), `direct ${specialMode}`).toMatch(/setuid|setgid|sticky|special/i);
+
+      const manifest = sampleManifest();
+      manifest.config.files[0].mode = specialMode;
+      expect(validateManifest(manifest).ok, `manifest ${specialMode}`).toBe(false);
+    }
+
+    // Ceiling violations rejected.
+    const ceilingCases: Array<[string, string]> = [
+      ["env", "0644"],
+      ["env", "0660"],
+      ["env", "0755"],
+      ["env", "0666"],
+      ["compose", "0755"],
+      ["compose", "0664"],
+      ["compose", "0666"],
+      ["caddyfile", "0755"],
+      ["wrangler", "0700"],
+      ["buildScript", "0775"],
+      ["buildScript", "0777"],
+    ];
+    for (const [name, mode] of ceilingCases) {
+      const result = validateConfigFileMode(name, mode);
+      expect(result.ok, `${name} ${mode}`).toBe(false);
+      expect(result.problems.join(" "), `${name} ${mode}`).toMatch(/exceed|ceiling|maximum|permission/i);
+    }
+
+    // Manifest rejects world-readable env and executable compose.
+    const worldReadableEnv = sampleManifest();
+    worldReadableEnv.config.files[1].mode = "0644";
+    expect(validateManifest(worldReadableEnv).ok).toBe(false);
+
+    const execCompose = sampleManifest();
+    execCompose.config.files[0].mode = "0755";
+    expect(validateManifest(execCompose).ok).toBe(false);
+
+    // Clamping helper strips special bits and over-ceiling bits cleanly.
+    expect(clampConfigFileMode("env", 0o4644)).toBe(0o640);
+    expect(clampConfigFileMode("compose", 0o2664)).toBe(0o644);
+    expect(clampConfigFileMode("buildScript", 0o4777)).toBe(0o755);
+  });
+});
+
+describe("in-memory Compose validation", () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const repoComposeYaml = fs.readFileSync(path.join(repoRoot, "compose.yaml"), "utf8");
+
+  function sampleRenderedCompose(): Json {
+    return {
+      name: "team-chat",
+      services: {
+        workerd: {
+          build: {
+            context: "/opt/team-chat",
+            dockerfile: "docker/production.Dockerfile",
+          },
+          image: PINNED_IMAGES.app,
+          restart: "unless-stopped",
+          user: "65532:65532",
+          read_only: true,
+          cap_drop: ["ALL"],
+          security_opt: ["no-new-privileges:true"],
+          stop_grace_period: 30_000_000_000,
+          expose: ["8787"],
+          volumes: [
+            { type: "volume", source: "data", target: "/data", volume: {} },
+            {
+              type: "bind",
+              source: "/etc/team-chat/production.env",
+              target: "/etc/team-chat/production.env",
+              read_only: true,
+            },
+          ],
+          networks: { backend: null },
+        },
+        caddy: {
+          image: PINNED_IMAGES.caddy,
+          restart: "unless-stopped",
+          read_only: true,
+          cap_drop: ["ALL"],
+          cap_add: ["NET_BIND_SERVICE"],
+          security_opt: ["no-new-privileges:true"],
+          stop_grace_period: 10_000_000_000,
+          depends_on: { workerd: { condition: "service_started", required: true } },
+          ports: [
+            { mode: "ingress", host_ip: "0.0.0.0", target: 80, published: "80", protocol: "tcp" },
+            { mode: "ingress", host_ip: "0.0.0.0", target: 443, published: "443", protocol: "tcp" },
+          ],
+          volumes: [
+            {
+              type: "bind",
+              source: "/opt/team-chat/docker/Caddyfile",
+              target: "/etc/caddy/Caddyfile",
+              read_only: true,
+            },
+            { type: "volume", source: "caddy-data", target: "/data", volume: {} },
+            { type: "volume", source: "caddy-config", target: "/config", volume: {} },
+          ],
+          networks: { edge: null, backend: null },
+        },
+      },
+      networks: {
+        edge: { driver: "bridge" },
+        backend: { driver: "bridge", internal: true },
+      },
+      volumes: {
+        data: {},
+        "caddy-data": {},
+        "caddy-config": {},
+      },
+    };
+  }
+
+  it("parses and validates the repository compose.yaml in memory", () => {
+    const parsed = parseComposeYaml(repoComposeYaml) as Json;
+    expect(parsed.name).toBe("team-chat");
+    expect(Object.keys(parsed.services).sort()).toEqual(["caddy", "workerd"]);
+    expect(parsed.services.workerd.image).toBe(PINNED_IMAGES.app);
+    expect(parsed.services.caddy.image).toBe(PINNED_IMAGES.caddy);
+
+    const result = validateComposeYaml(repoComposeYaml, {
+      expectedWorkerdImage: PINNED_IMAGES.app,
+      expectedCaddyImage: PINNED_IMAGES.caddy,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.problems).toEqual([]);
+  });
+
+  it("validates rendered Compose JSON with resolved operator env and Caddyfile paths", () => {
+    const result = validateComposeConfig(sampleRenderedCompose(), {
+      mode: "rendered",
+      expectedWorkerdImage: PINNED_IMAGES.app,
+      expectedCaddyImage: PINNED_IMAGES.caddy,
+      expectedEnvFile: "/etc/team-chat/production.env",
+      expectedCaddyfile: "/opt/team-chat/docker/Caddyfile",
+    });
+    expect(result).toEqual({ ok: true, problems: [] });
+  });
+
+  it("rejects extra or missing services, privilege escalation, host namespaces, capabilities, mounts, and unpinned images", () => {
+    const cases: Array<[string, (c: Json) => void]> = [
+      [
+        "extra rogue service",
+        (c) => {
+          c.services.evil = { image: "alpine:3.20" };
+        },
+      ],
+      [
+        "missing caddy service",
+        (c) => {
+          delete c.services.caddy;
+        },
+      ],
+      ["privileged workerd", (c) => (c.services.workerd.privileged = true)],
+      ["privileged caddy", (c) => (c.services.caddy.privileged = true)],
+      ["workerd network_mode host", (c) => (c.services.workerd.network_mode = "host")],
+      ["caddy network_mode host", (c) => (c.services.caddy.network_mode = "host")],
+      ["workerd pid host", (c) => (c.services.workerd.pid = "host")],
+      ["caddy ipc host", (c) => (c.services.caddy.ipc = "host")],
+      ["caddy uts host", (c) => (c.services.caddy.uts = "host")],
+      ["workerd cgroup host", (c) => (c.services.workerd.cgroup = "host")],
+      ["workerd userns_mode host", (c) => (c.services.workerd.userns_mode = "host")],
+      ["workerd cap_add", (c) => (c.services.workerd.cap_add = ["NET_BIND_SERVICE"])],
+      ["caddy unapproved cap_add", (c) => (c.services.caddy.cap_add = ["NET_BIND_SERVICE", "SYS_ADMIN"])],
+      ["workerd missing cap_drop ALL", (c) => (c.services.workerd.cap_drop = [])],
+      ["caddy missing cap_drop ALL", (c) => delete c.services.caddy.cap_drop],
+      [
+        "host docker socket bind mount",
+        (c) => {
+          c.services.caddy.volumes.push("/var/run/docker.sock:/var/run/docker.sock");
+        },
+      ],
+      [
+        "host root bind mount on workerd",
+        (c) => {
+          c.services.workerd.volumes.push({ type: "bind", source: "/", target: "/host" });
+        },
+      ],
+      [
+        "workerd /data changed to bind mount",
+        (c) => {
+          c.services.workerd.volumes[0] = { type: "bind", source: "/etc", target: "/data" };
+        },
+      ],
+      [
+        "workerd env mount writable",
+        (c) => {
+          c.services.workerd.volumes[1].read_only = false;
+        },
+      ],
+      [
+        "workerd env mount arbitrary host path",
+        (c) => {
+          c.services.workerd.volumes[1].source = "/etc/shadow";
+        },
+      ],
+      [
+        "caddy Caddyfile mount arbitrary host path",
+        (c) => {
+          c.services.caddy.volumes[0].source = "/etc/passwd";
+        },
+      ],
+      [
+        "caddy Caddyfile mount writable",
+        (c) => {
+          c.services.caddy.volumes[0].read_only = false;
+        },
+      ],
+      ["unpinned caddy latest", (c) => (c.services.caddy.image = "caddy:latest")],
+      ["rogue caddy image", (c) => (c.services.caddy.image = "evil/caddy:2.11.9")],
+      ["unpinned workerd latest", (c) => (c.services.workerd.image = "team-chat:latest")],
+      ["mismatched workerd image", (c) => (c.services.workerd.image = "evil/app:1.0.0")],
+      ["workerd root user", (c) => (c.services.workerd.user = "0:0")],
+      ["workerd host port publish", (c) => (c.services.workerd.ports = ["8787:8787"])],
+      ["caddy custom command", (c) => (c.services.caddy.command = ["sh", "-c", "id"])],
+      ["workerd custom entrypoint", (c) => (c.services.workerd.entrypoint = ["/bin/sh"])],
+      ["unconfined security_opt", (c) => (c.services.caddy.security_opt = ["seccomp:unconfined"])],
+      ["host devices", (c) => (c.services.workerd.devices = ["/dev/kmsg:/dev/kmsg"])],
+      ["top-level include", (c) => (c.include = ["/etc/evil.yaml"])],
+      ["host network driver", (c) => (c.networks.edge.driver = "host")],
+      ["backend network not internal", (c) => (c.networks.backend.internal = false)],
+      [
+        "top-level volume driver_opts host bind",
+        (c) => {
+          c.volumes.data = { driver: "local", driver_opts: { type: "none", device: "/etc", o: "bind" } };
+        },
+      ],
+    ];
+
+    for (const [label, mutate] of cases) {
+      const compose = sampleRenderedCompose();
+      mutate(compose);
+      const result = validateComposeConfig(compose, {
+        mode: "rendered",
+        expectedWorkerdImage: PINNED_IMAGES.app,
+        expectedCaddyImage: PINNED_IMAGES.caddy,
+        expectedEnvFile: "/etc/team-chat/production.env",
+        expectedCaddyfile: "/opt/team-chat/docker/Caddyfile",
+      });
+      expect(result.ok, label).toBe(false);
+      expect(result.problems.length, label).toBeGreaterThan(0);
+    }
+  });
+
+  it("rejects tampered raw YAML and YAML parser-differential constructs", () => {
+    const withPrivileged = repoComposeYaml.replace(
+      "    read_only: true",
+      "    privileged: true\n    read_only: true",
+    );
+    expect(validateComposeYaml(withPrivileged).ok).toBe(false);
+
+    const withFlowService = repoComposeYaml.replace(
+      "services:\n",
+      "services:\n  rogue: { image: alpine:3.20, privileged: true }\n",
+    );
+    expect(validateComposeYaml(withFlowService).ok).toBe(false);
+
+    const withFlowVolume = `${repoComposeYaml}\n  rogue: { driver_opts: { device: /etc } }\n`;
+    expect(validateComposeYaml(withFlowVolume).ok).toBe(false);
+
+    const withAnchor = repoComposeYaml.replace(
+      "  workerd:",
+      "  workerd: &base",
+    );
+    expect(validateComposeYaml(withAnchor).ok).toBe(false);
+
+    const withMultiDoc = `---\n${repoComposeYaml}\n---\nservices:\n  evil:\n    image: alpine:3.20\n`;
+    expect(validateComposeYaml(withMultiDoc).ok).toBe(false);
+
+    const withDuplicateKey = repoComposeYaml.replace(
+      "    image: caddy:2.11.9",
+      "    image: caddy:2.11.9\n    image: evil:1.0.0",
+    );
+    expect(validateComposeYaml(withDuplicateKey).ok).toBe(false);
   });
 });
 

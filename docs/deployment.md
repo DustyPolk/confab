@@ -39,7 +39,7 @@ Prerequisites:
 ```sh
 cp env/production.env.example env/production.env
 # Edit APP_URL, TEAM_CHAT_DOMAIN, and TEAM_CHAT_ACME_EMAIL; keep APP_URL matching TEAM_CHAT_DOMAIN.
-chmod 644 env/production.env
+sudo chown root:65532 env/production.env && sudo chmod 640 env/production.env
 
 docker compose up -d --build
 docker compose ps
@@ -132,10 +132,11 @@ Compose-level variables (set in the shell or `.env`, not inside `env/production.
 | `TEAM_CHAT_HTTP_BIND` | `0.0.0.0` | Host address for published port 80 |
 | `TEAM_CHAT_HTTPS_BIND` | `0.0.0.0` | Host address for published ports 443/tcp and 443/udp |
 
-The bind-mounted `env/production.env` and `docker/Caddyfile` must be readable by the containers
-(mode `0644` is sufficient; workerd runs as UID/GID `65532` and Caddy runs root with all
-capabilities dropped except `NET_BIND_SERVICE`). A `permission denied` startup error means the file
-mode is too restrictive.
+The bind-mounted `env/production.env` and `docker/Caddyfile` must be readable by the containers:
+prefer `0640` with group `65532` (`chown root:65532 env/production.env && chmod 640 env/production.env`)
+for `env/production.env` so it is not world-readable while `workerd` (UID/GID `65532`) and Caddy can
+read it, and `0644` for `docker/Caddyfile`. A `permission denied` startup error means the file
+mode or group ownership is too restrictive.
 
 ### First-run setup in production
 
@@ -1555,7 +1556,8 @@ Retention is conservative on failure:
 - **Permissions:** snapshots contain all Workspace data (including private Channels and DMs) and
   deployment configuration. Keep `TEAM_CHAT_BACKUP_DIR` mode `0700` owned by the backup/restore
   operator (root for the systemd unit). `TEAM_CHAT_ENV_FILE` must remain readable by `workerd`
-  (UID `65532`) when restored; `0644` is the documented mode.
+  (UID/GID `65532`) without world access; `0640` with group `65532` (`chown root:65532 ... && chmod 640 ...`)
+  is the documented mode.
 - **No repository storage:** never point the backup directory at the repository checkout or Docker
   build context.
 
@@ -1716,13 +1718,15 @@ available.
    data contains `team-chat-Workspace/` and `r2/`. It checks that the recorded pinned app image ID
    and Caddy image are present locally and that the helper image exists. Any failure exits non-zero
    without stopping `workerd` or touching `/data`.
-2. **Configuration restore:** saves the current configuration files in memory, then restores the
-   snapshot's env file and Compose file to `TEAM_CHAT_ENV_FILE` / `TEAM_CHAT_COMPOSE_FILE`, and the
-   remaining configuration files (Caddyfile, Dockerfile, `wrangler.jsonc`, build inputs) to their
-   recorded repository-relative or absolute paths, preserving recorded modes. Restored Compose is
-   rendered and validated (`workerd`/Caddy image refs match the snapshot, restored `wrangler.jsonc`
-   layout matches). The env file is expected to be readable by UID `65532` (`0644`); a warning is
-   logged otherwise.
+2. **Configuration restore:** validates allowlisted configuration names, non-special bounded file
+   modes (`0640` max for `env`, `0644` max for config files, `0755` max for `buildScript`),
+   strict repository containment (no symlink escape), and the full two-service `compose.yaml`
+   structure in memory before writing any file. Saves current configuration files in memory, then
+   restores the snapshot's env file and Compose file to operator-supplied `TEAM_CHAT_ENV_FILE` /
+   `TEAM_CHAT_COMPOSE_FILE` targets and the remaining allowlisted configuration files to their
+   contained repository paths. Restored Compose is rendered and validated (`workerd`/Caddy image
+   refs match the snapshot, restored `wrangler.jsonc` layout matches). The env file is checked for
+   non-world-readable `0640` permissions with group `65532`; a warning is logged otherwise.
 3. **Data mount check:** if a `workerd` container exists, the restored Compose `/data` mount must
    match it; a changed volume mapping is refused. If no container exists (for example after
    `docker compose down -v`, or on a new host), `docker compose create workerd` provisions the
@@ -1802,9 +1806,9 @@ ownership, configuration, and pinned-image checks against the real stack.
 | `workerd` fails to stop gracefully | Aborts before data replacement, restores previous configuration, restarts the previous container, exits non-zero. Check `docker compose logs workerd`; a SIGKILL exit (`137`) means the data was not quiesced. |
 | Copy or `chown` failure inside the restore helper | Helper rolls the previous data back from `.team-chat-restore-old`; the script restores previous configuration and the previous stack; exits non-zero. Check disk space and volume permissions. |
 | Start or health check fails after data replacement | Full rollback: the restored stack is stopped, the previous data is moved back from `.team-chat-restore-old`, previous configuration is restored, and the previous stack is started again; exit non-zero. The snapshot remains intact for another attempt. |
-| Failure on a new host with no previous container | The helper rolls `/data` back to its prior (empty) contents, the restored containers are removed, and the snapshot remains intact; restored configuration files with no previous version are left in place for inspection. Fix the cause and rerun restore. |
+| Failure on a new host with no previous container | The helper rolls `/data` back to its prior (empty) contents, newly created configuration files are deleted, the restored containers are removed, and the snapshot remains intact. Fix the cause and rerun restore. |
 | Interrupted restore (process killed, host crash) | The previous data may still be in `/data/.team-chat-restore-old`; configuration may be the snapshot's version. A re-run refuses while the safety directory exists. Recover manually (below) or remove the safety directory and rerun restore; the snapshot is intact. |
-| Restored env file unreadable by `workerd` | Restore warns when the env file is not world-readable; set mode `0644` (UID `65532` must read it) and restart workerd. |
+| Restored env file unreadable by `workerd` | Restore warns when the env file is world-accessible or not readable by UID/GID `65532`; prefer `chown root:65532 env/production.env && chmod 640 env/production.env` and restart workerd. |
 | Caddy certificates missing after restore | Expected: `caddy-data`/`caddy-config` are excluded. Caddy reissues certificates; internal-CA roots change and clients must re-trust. ACME rate limits still apply. |
 | Wrong or incomplete manual data copy | Restoring only SQLite or only `r2/` loses Messages/metadata or Attachment bytes. Re-run the restore script against the full snapshot; ownership must be `65532:65532` and the Worker name/state layout must be unchanged. |
 
@@ -2217,7 +2221,7 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 | Symptom | Likely cause and fix |
 | --- | --- |
 | `open /etc/caddy/Caddyfile: permission denied` | Host file mode is too restrictive for Caddy with all capabilities dropped. `chmod 644 docker/Caddyfile`. |
-| workerd exits immediately with an env-file error | `env/production.env` missing, unreadable by UID `65532`, or `TEAM_CHAT_*` missing. Copy the template and `chmod 644 env/production.env`. |
+| workerd exits immediately with an env-file error | `env/production.env` missing, unreadable by UID/GID `65532`, or `TEAM_CHAT_*` missing. Copy the template and set `chown root:65532 env/production.env && chmod 640 env/production.env`. |
 | Caddy does not get a certificate | Domain does not resolve to the host, ports 80/443 are blocked, or `TEAM_CHAT_DOMAIN` does not match `APP_URL`. Check `docker compose logs caddy` and DNS. |
 | Caddy returns `503` | Its active health check against `/api/health` is failing; workerd logs show application errors. During startup or a workerd restart a brief 503 window is expected. |
 | Ports 80/443 already in use | Stop the conflicting service, or use `TEAM_CHAT_HTTP_BIND`/`TEAM_CHAT_HTTPS_BIND` for a loopback/local run. `pnpm smoke:production` and `pnpm test:backup-restore` require free loopback 80/443. |

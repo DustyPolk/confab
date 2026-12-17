@@ -57,9 +57,9 @@ import * as ops from "./lib/ops.mjs";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const COMPOSE_FILE = path.join(PROJECT_ROOT, "compose.yaml");
-const IMAGE = "team-chat:production";
-const WORKERD_IMAGE = "cloudflare/workerd:1.20261214.1";
-const CADDY_IMAGE = "caddy:2.11.9";
+const IMAGE = ops.PINNED_IMAGES.app;
+const WORKERD_IMAGE = ops.PINNED_IMAGES.workerd;
+const CADDY_IMAGE = ops.PINNED_IMAGES.caddy;
 const LOCAL_HOST = "127.0.0.1";
 const HEALTH_URL = `http://${LOCAL_HOST}/api/health`;
 const KEEP = process.env.BACKUP_TEST_KEEP === "1";
@@ -85,6 +85,7 @@ const FAILED_BACKUP_DATE = "2026-11-23";
 const RESTORE_SNAPSHOT_ID = "nightly-2026-12-13";
 const CORRUPT_SNAPSHOT_ID = "nightly-2026-12-14";
 const IMAGE_MISMATCH_SNAPSHOT_ID = "nightly-2026-12-15";
+const TAMPERED_SNAPSHOT_ID = "nightly-2026-12-16";
 const EXPECTED_KEPT_NIGHTLY = [
   "nightly-2026-12-13",
   "nightly-2026-12-12",
@@ -148,31 +149,7 @@ function assert(condition, message) {
   }
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function poll(check, description, timeoutMs = 30_000, intervalMs = 200) {
-  const deadline = Date.now() + timeoutMs;
-  let lastError;
-  for (;;) {
-    try {
-      const value = await check();
-      if (value !== undefined && value !== false && value !== null) {
-        return value;
-      }
-      lastError = undefined;
-    } catch (error) {
-      lastError = error;
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `Timed out after ${timeoutMs}ms waiting for ${description}${lastError ? `: ${ops.formatError(lastError)}` : ""}`,
-      );
-    }
-    await sleep(intervalMs);
-  }
-}
+const poll = ops.poll;
 
 function step(title) {
   currentStep = title;
@@ -1278,6 +1255,11 @@ async function runRestoreSuccessPhase() {
     fs.readFileSync(envFile).equals(originalEnvContent),
     "restore did not restore the snapshot's env file contents",
   );
+  const restoredEnvMode = fs.statSync(envFile).mode & 0o7777;
+  assert(
+    (restoredEnvMode & 0o7007) === 0,
+    `restored env file mode 0${restoredEnvMode.toString(8)} must not have special or world-accessible bits`,
+  );
   const repoHashesAfter = repoConfigHashes();
   for (const relative of REPO_CONFIG_PATHS) {
     assert(
@@ -1446,6 +1428,134 @@ async function runImageMismatchPreflightPhase(restored) {
   }
 }
 
+async function runTamperedSnapshotPreflightPhase(restored) {
+  const source = snapshotDir("nightly", RESTORE_SNAPSHOT_ID);
+  const target = snapshotDir("nightly", TAMPERED_SNAPSHOT_ID);
+  const sentinelEnvPath = path.join(tmpDir, "tampered-sentinel.env");
+  const escapeTarget = path.join(tmpDir, "tampered-escape-file");
+
+  const runCase = (label, mutateSnapshot, expectedPattern) => {
+    fs.rmSync(target, { recursive: true, force: true });
+    fs.rmSync(escapeTarget, { force: true });
+    fs.writeFileSync(sentinelEnvPath, "# untouched sentinel\n", { mode: 0o640 });
+    fs.cpSync(source, target, { recursive: true });
+    const manifestPath = path.join(target, MANIFEST_FILE_NAME);
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    manifest.id = TAMPERED_SNAPSHOT_ID;
+    manifest.backupDate = "2026-12-16";
+    manifest.weekday = 3;
+    manifest.week = "2026-W51";
+    manifest.createdAt = new Date().toISOString();
+    mutateSnapshot(target, manifest);
+    fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+
+    const failure = runNodeScript("restore.mjs", ["--snapshot", TAMPERED_SNAPSHOT_ID], {
+      TEAM_CHAT_ENV_FILE: sentinelEnvPath,
+      TEAM_CHAT_HEALTH_TIMEOUT_SECONDS: "5",
+    });
+    assert(
+      failure.status !== 0,
+      `tampered snapshot (${label}) unexpectedly exited 0:\n${truncate(combinedOutput(failure))}`,
+    );
+    assert(
+      expectedPattern.test(combinedOutput(failure)),
+      `tampered snapshot (${label}) rejection output did not match ${expectedPattern}:\n${truncate(combinedOutput(failure))}`,
+    );
+    assert(
+      fs.readFileSync(sentinelEnvPath, "utf8") === "# untouched sentinel\n",
+      `tampered snapshot (${label}) modified target env file before failing`,
+    );
+    assert(
+      !fs.existsSync(escapeTarget),
+      `tampered snapshot (${label}) wrote outside allowed targets at ${escapeTarget}`,
+    );
+  };
+
+  try {
+    runCase(
+      "unknown config entry name",
+      (dir, manifest) => {
+        const extraRel = "config/files/pwn.sh";
+        const extraAbs = path.join(dir, ...extraRel.split("/"));
+        const bytes = Buffer.from("#!/bin/sh\necho pwn\n", "utf8");
+        fs.writeFileSync(extraAbs, bytes);
+        manifest.config.files.push({
+          name: "rogueScript",
+          originalPath: "scripts/pwn.sh",
+          scope: "repo",
+          storage: extraRel,
+          size: bytes.length,
+          sha256: ops.sha256Buffer(bytes),
+          mode: "0644",
+        });
+      },
+      /allowlist/i,
+    );
+
+    runCase(
+      "external scope on non-env/compose entry",
+      (_dir, manifest) => {
+        const caddyEntry = manifest.config.files.find((entry) => entry.name === "caddyfile");
+        caddyEntry.scope = "external";
+        caddyEntry.originalPath = escapeTarget;
+      },
+      /external/i,
+    );
+
+    runCase(
+      "setuid mode 4755",
+      (_dir, manifest) => {
+        const composeEntry = manifest.config.files.find((entry) => entry.name === "compose");
+        composeEntry.mode = "4755";
+      },
+      /setuid|setgid|sticky|special/i,
+    );
+
+    runCase(
+      "privileged compose.yaml tampered in snapshot",
+      (dir, manifest) => {
+        const composeEntry = manifest.config.files.find((entry) => entry.name === "compose");
+        const composePath = path.join(dir, ...composeEntry.storage.split("/"));
+        const tampered = fs
+          .readFileSync(composePath, "utf8")
+          .replace("    read_only: true", "    privileged: true\n    read_only: true");
+        const bytes = Buffer.from(tampered, "utf8");
+        fs.writeFileSync(composePath, bytes);
+        composeEntry.size = bytes.length;
+        composeEntry.sha256 = ops.sha256Buffer(bytes);
+      },
+      /privileged/i,
+    );
+
+    // Also verify rollback deletes a newly created env file (!previous.existed).
+    const freshEnvPath = path.join(tmpDir, "fresh-rollback-env.env");
+    fs.rmSync(freshEnvPath, { force: true });
+    const rollbackFailure = runNodeScript("restore.mjs", ["--snapshot", RESTORE_SNAPSHOT_ID], {
+      TEAM_CHAT_ENV_FILE: freshEnvPath,
+      TEAM_CHAT_HEALTH_URL: `http://${LOCAL_HOST}/api/health-unavailable`,
+      TEAM_CHAT_HEALTH_TIMEOUT_SECONDS: "3",
+    });
+    assert(
+      rollbackFailure.status !== 0,
+      `restore rollback with new env file unexpectedly exited 0:\n${truncate(combinedOutput(rollbackFailure))}`,
+    );
+    assert(
+      !fs.existsSync(freshEnvPath),
+      `restore rollback did not delete newly created env file ${freshEnvPath}`,
+    );
+
+    assertCleanBackupRoot("after tampered snapshot rejections");
+    await verifySeededStateThroughPublicBoundary("post-tampered-rejection");
+    await verifyRestoredDataVolume("post-tampered-rejection", restored.manifest.image.app.id);
+    note("tampered snapshots (unknown name, external non-env/compose, setuid mode, privileged compose) rejected before disk write; rollback deleted newly created env file");
+    checkSummaries.push("tampered snapshot preflight & rollback cleanup: unknown config names, external paths, setuid modes, and privileged compose rejected before disk write; rollback deletes newly created config files");
+  } finally {
+    fs.rmSync(target, { recursive: true, force: true });
+    fs.rmSync(sentinelEnvPath, { force: true });
+    fs.rmSync(escapeTarget, { force: true });
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Failure capture and cleanup
 // ---------------------------------------------------------------------------
@@ -1606,6 +1716,9 @@ async function run() {
 
   step("Verifying pinned image mismatch is rejected before touching live state");
   await runImageMismatchPreflightPhase(restored);
+
+  step("Verifying tampered snapshots are rejected before disk write and rollback deletes newly created files");
+  await runTamperedSnapshotPreflightPhase(restored);
 
   step("Operational backup/restore test passed");
   note(`retained snapshot data total: ${retention.totalBytes} bytes across ${EXPECTED_KEPT_NIGHTLY.length + EXPECTED_KEPT_WEEKLY.length} snapshots`);
