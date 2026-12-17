@@ -55,6 +55,7 @@ import { ProfileDialog } from "./ProfileDialog";
 import { UserAvatar } from "./UserAvatar";
 import { QuickSwitcher } from "./QuickSwitcher";
 import { useRealtime } from "./realtime";
+import { useUserIdentity } from "./user-identity";
 import {
   ADMIN_INVITES_PATH,
   ADMIN_MEMBERS_PATH,
@@ -156,7 +157,9 @@ export function AppShell({
   onSessionChange,
   onSignedOut,
 }: AppShellProps): React.JSX.Element {
-  const { user, membership, workspace, generalChannel } = session;
+  const { membership, workspace, generalChannel } = session;
+  const { resolveUser } = useUserIdentity();
+  const user = resolveUser(session.user);
   const realtime = useRealtime();
   const theme = useTheme();
   const roleLabel = membership.role === "admin" ? "Admin" : "Member";
@@ -450,9 +453,10 @@ export function AppShell({
     } else if (isNewDmView) {
       title = `New message · ${workspace.name} · Team Chat`;
     } else if (dmConversationId !== null) {
-      const counterpart =
+      const rawCounterpart =
         conversations?.find((entry) => entry.kind === "dm" && entry.id === dmConversationId)?.dm
           ?.counterpart ?? null;
+      const counterpart = rawCounterpart !== null ? resolveUser(rawCounterpart) : null;
       title =
         counterpart !== null
           ? `Direct message with ${counterpart.displayName} · ${workspace.name} · Team Chat`
@@ -471,6 +475,7 @@ export function AppShell({
     isNewDmView,
     dmConversationId,
     conversations,
+    resolveUser,
     channelSlug,
     isNamedChannelRoute,
   ]);
@@ -550,7 +555,7 @@ export function AppShell({
           {
             id: conversation.id,
             lastActivityAt: conversation.lastActivityAt,
-            counterpart: conversation.dm.counterpart,
+            counterpart: resolveUser(conversation.dm.counterpart),
             unreadCount: conversation.unreadCount,
             unreadMentionCount: conversation.unreadMentionCount,
           },

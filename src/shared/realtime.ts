@@ -10,6 +10,7 @@
 import type {
   ConversationReadState,
   ConversationSummary,
+  MemberDirectoryEntry,
   Message,
   MessageMention,
   ThreadReadState,
@@ -173,6 +174,16 @@ export interface ReadStateUpdatedPayload {
   threadReadState: ThreadReadState | null;
 }
 
+/**
+ * `user.updated` carries one User's public Workspace directory identity
+ * (`id`, `handle`, `displayName`, `avatar`) after a Display name or Avatar
+ * change. Never carries emails, Membership roles/statuses, or private
+ * Conversation metadata (ADR-0003).
+ */
+export interface UserUpdatedPayload {
+  user: MemberDirectoryEntry;
+}
+
 export type MessageCreatedEvent = RealtimeEventEnvelope<"message.created", MessageCreatedPayload>;
 export type MessageUpdatedEvent = RealtimeEventEnvelope<"message.updated", MessageUpdatedPayload>;
 export type MessageDeletedEvent = RealtimeEventEnvelope<"message.deleted", MessageDeletedPayload>;
@@ -188,6 +199,7 @@ export type ReadStateUpdatedEvent = RealtimeEventEnvelope<
   "read-state.updated",
   ReadStateUpdatedPayload
 >;
+export type UserUpdatedEvent = RealtimeEventEnvelope<"user.updated", UserUpdatedPayload>;
 export type SessionRevokedEvent = RealtimeEventEnvelope<"session.revoked", SessionRevokedPayload>;
 
 /** Event types known to this build. */
@@ -198,6 +210,7 @@ export type RealtimeEvent =
   | ReactionUpdatedEvent
   | ConversationUpdatedEvent
   | ReadStateUpdatedEvent
+  | UserUpdatedEvent
   | SessionRevokedEvent;
 export type RealtimeEventType = RealtimeEvent["type"];
 
@@ -386,6 +399,28 @@ export function buildSessionRevokedEvent(reason: RealtimeRevocationReason): Sess
   };
 }
 
+/**
+ * Builds one email-free `user.updated` envelope carrying strictly the four
+ * public Workspace directory fields (ID, Handle, Display name, Avatar).
+ */
+export function buildUserUpdatedEvent(user: MemberDirectoryEntry): UserUpdatedEvent {
+  return {
+    type: "user.updated",
+    payload: {
+      user: {
+        id: user.id,
+        handle: user.handle,
+        displayName: user.displayName,
+        avatar: {
+          initials: user.avatar.initials,
+          color: user.avatar.color,
+          imageUrl: user.avatar.imageUrl,
+        },
+      },
+    },
+  };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -453,10 +488,32 @@ function isAttachmentSummary(value: unknown): boolean {
 }
 
 const MENTION_REFERENCE_KEYS = ["avatar", "displayName", "handle", "id"] as const;
+const USER_UPDATED_PAYLOAD_KEYS = ["user"] as const;
 
 function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
   const ownKeys = Object.keys(value);
   return ownKeys.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+}
+
+/**
+ * Strict email-free User directory identity check for `user.updated` events:
+ * exactly the four public fields (`id`, `handle`, `displayName`, `avatar`) and
+ * nothing else, with `isAvatar` enforcing exact Avatar keys and `imageUrl`.
+ */
+function isUserDirectoryIdentity(value: unknown): value is MemberDirectoryEntry {
+  if (!isRecord(value) || !hasExactKeys(value, MENTION_REFERENCE_KEYS)) {
+    return false;
+  }
+  if (typeof value.id !== "string" || value.id.length === 0) {
+    return false;
+  }
+  if (typeof value.handle !== "string" || !/^[a-z0-9_-]{2,32}$/.test(value.handle)) {
+    return false;
+  }
+  if (typeof value.displayName !== "string" || value.displayName.trim().length === 0) {
+    return false;
+  }
+  return isAvatar(value.avatar);
 }
 
 /**
@@ -777,6 +834,16 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
       return null;
     }
     return { type: "read-state.updated", payload: payload as unknown as ReadStateUpdatedPayload };
+  }
+
+  if (raw.type === "user.updated") {
+    if (
+      !hasExactKeys(payload, USER_UPDATED_PAYLOAD_KEYS) ||
+      !isUserDirectoryIdentity(payload.user)
+    ) {
+      return null;
+    }
+    return { type: "user.updated", payload: { user: payload.user } };
   }
 
   if (raw.type === "session.revoked") {

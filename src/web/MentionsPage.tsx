@@ -7,6 +7,8 @@ import { formatMessageTimestamp } from "./MessageItem";
 import { UserAvatar } from "./UserAvatar";
 import { applyReadStateToMentionItems } from "./mention-list-state";
 import { useRealtime } from "./realtime";
+import { useUserIdentity } from "./user-identity";
+import type { UserIdentityProjection } from "./user-identity-store";
 import {
   HOME_PATH,
   buildConversationThreadPath,
@@ -32,7 +34,10 @@ interface MentionDestination {
   openLabel: string;
 }
 
-function destinationFor(item: MentionItem): MentionDestination {
+function destinationFor(
+  item: MentionItem,
+  identity: UserIdentityProjection,
+): MentionDestination {
   const { conversation } = item;
   const conversationHref =
     conversation.kind === "channel" && conversation.channel !== null
@@ -40,10 +45,14 @@ function destinationFor(item: MentionItem): MentionDestination {
         ? HOME_PATH
         : channelPath(conversation.channel.slug)
       : dmConversationPath(conversation.id);
+  const counterpartName =
+    conversation.dm !== null
+      ? identity.resolveDisplayName(conversation.dm.counterpart)
+      : "Member";
   const conversationLabel =
     conversation.kind === "channel" && conversation.channel !== null
       ? `#${conversation.channel.slug}`
-      : `Direct message with ${conversation.dm?.counterpart.displayName ?? "Member"}`;
+      : `Direct message with ${counterpartName}`;
   const contextLabel =
     conversation.kind === "channel" && conversation.channel !== null
       ? conversationLabel
@@ -64,11 +73,14 @@ function destinationFor(item: MentionItem): MentionDestination {
   };
 }
 
-function mentionThreadSummary(item: MentionItem): { href: string; label: string } | null {
+function mentionThreadSummary(
+  item: MentionItem,
+  identity: UserIdentityProjection,
+): { href: string; label: string } | null {
   if (item.thread === null) {
     return null;
   }
-  const destination = destinationFor(item);
+  const destination = destinationFor(item, identity);
   if (item.thread.rootDeleted) {
     return {
       href: destination.openHref,
@@ -79,7 +91,7 @@ function mentionThreadSummary(item: MentionItem): { href: string; label: string 
     item.thread.rootExcerpt.length > 0 ? `: ${item.thread.rootExcerpt}` : "";
   return {
     href: destination.openHref,
-    label: `Replying in Thread · ${item.thread.rootAuthor.displayName}${excerpt}`,
+    label: `Replying in Thread · ${identity.resolveDisplayName(item.thread.rootAuthor)}${excerpt}`,
   };
 }
 
@@ -107,6 +119,7 @@ export function MentionsPage({
 }: MentionsPageProps): React.JSX.Element {
   const userId = session.user.id;
   const { subscribe, reconnectCount } = useRealtime();
+  const userIdentity = useUserIdentity();
   const [items, setItems] = useState<MentionItem[] | null>(null);
   const itemsRef = useRef<MentionItem[] | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -363,8 +376,9 @@ export function MentionsPage({
           ) : (
             <ol className="mention-list" aria-label="Mentions">
               {items.map((item) => {
-                const destination = destinationFor(item);
-                const threadSummary = mentionThreadSummary(item);
+                const author = userIdentity.resolveUser(item.message.author);
+                const destination = destinationFor(item, userIdentity);
+                const threadSummary = mentionThreadSummary(item, userIdentity);
                 return (
                   <li
                     className={`mention-item${item.unread ? " mention-item--unread" : ""}`}
@@ -375,22 +389,11 @@ export function MentionsPage({
                     data-unread={item.unread ? "true" : "false"}
                   >
                     <div className="mention-head">
-                      <UserAvatar
-                        avatar={
-                          item.message.author.id === session.user.id
-                            ? session.user.avatar
-                            : item.message.author.avatar
-                        }
-                        className="mention-avatar"
-                      />
+                      <UserAvatar avatar={author.avatar} className="mention-avatar" />
                       <div className="mention-head-copy">
                         <div className="mention-head-line">
-                          <span className="mention-author">
-                            {item.message.author.displayName}
-                          </span>
-                          <span className="mention-handle">
-                            @{item.message.author.handle}
-                          </span>
+                          <span className="mention-author">{author.displayName}</span>
+                          <span className="mention-handle">@{author.handle}</span>
                           <span className="mention-in">in</span>
                           <a
                             className="mention-conversation-link"

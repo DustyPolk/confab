@@ -8,6 +8,7 @@ import type {
 import { ConversationTimeline } from "./ConversationTimeline";
 import { MemberPicker } from "./MemberPicker";
 import { dmConversationPath } from "./router";
+import { useUserIdentity } from "./user-identity";
 
 interface NewDirectMessagePageProps {
   session: AuthSessionResponse;
@@ -30,7 +31,9 @@ export function NewDirectMessagePage({
   onNavigate,
   onSignedOut,
 }: NewDirectMessagePageProps): React.JSX.Element {
+  const { resolveUser } = useUserIdentity();
   const [selected, setSelected] = useState<MemberDirectoryEntry | null>(null);
+  const resolvedSelected = selected !== null ? resolveUser(selected) : null;
 
   const handleAccessLost = useCallback(async (): Promise<void> => {
     await onRefreshConversations();
@@ -66,14 +69,14 @@ export function NewDirectMessagePage({
         />
       </section>
 
-      {selected !== null ? (
+      {resolvedSelected !== null ? (
         <ConversationTimeline
-          key={selected.id}
-          target={{ kind: "new_dm", recipient: selected }}
+          key={resolvedSelected.id}
+          target={{ kind: "new_dm", recipient: resolvedSelected }}
           session={session}
-          regionLabel={`New message to ${selected.displayName}`}
-          placeholder={`Message @${selected.handle}`}
-          emptyDescription={`Send the first message to start a direct message with ${selected.displayName}.`}
+          regionLabel={`New message to ${resolvedSelected.displayName}`}
+          placeholder={`Message @${resolvedSelected.handle}`}
+          emptyDescription={`Send the first message to start a direct message with ${resolvedSelected.displayName}.`}
           onSignedOut={onSignedOut}
           onRefreshConversations={onRefreshConversations}
           onAccessLost={handleAccessLost}

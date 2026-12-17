@@ -17,6 +17,8 @@ import {
 import { ChannelMembersPanel } from "./ChannelMembersPanel";
 import { ConversationTimeline } from "./ConversationTimeline";
 import { HashIcon, LockIcon, UsersIcon } from "./Icons";
+import { useRealtime } from "./realtime";
+import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
 import { CHANNEL_DIRECTORY_PATH, handleSpaLinkClick } from "./router";
 
@@ -61,6 +63,8 @@ export function ChannelPage({
   onNavigate,
   onSignedOut,
 }: ChannelPageProps): React.JSX.Element {
+  const { reconnectCount } = useRealtime();
+  const { resolveUser } = useUserIdentity();
   const [directory, setDirectory] = useState<ChannelSummary[] | null>(null);
   const [directoryError, setDirectoryError] = useState<string | null>(null);
   const [directoryAttempt, setDirectoryAttempt] = useState(0);
@@ -150,7 +154,7 @@ export function ChannelPage({
     return () => {
       controller.abort();
     };
-  }, [joinedChannelId]);
+  }, [joinedChannelId, reconnectCount]);
 
   const handleAccessLost = useCallback(async (): Promise<void> => {
     await onRefreshConversations();
@@ -296,14 +300,10 @@ export function ChannelPage({
             >
               {previewAvatars.length > 0 ? (
                 <span className="avatar-stack" aria-hidden="true">
-                  {previewAvatars.map((member) => (
-                    <UserAvatar
-                      key={member.id}
-                      avatar={
-                        member.id === session.user.id ? session.user.avatar : member.avatar
-                      }
-                    />
-                  ))}
+                  {previewAvatars.map((member) => {
+                    const resolved = resolveUser(member);
+                    return <UserAvatar key={resolved.id} avatar={resolved.avatar} />;
+                  })}
                 </span>
               ) : (
                 <UsersIcon size={15} />

@@ -18,6 +18,7 @@ import {
   UsersIcon,
 } from "./Icons";
 import { UserAvatar } from "./UserAvatar";
+import { useUserIdentity } from "./user-identity";
 import {
   ADMIN_INVITES_PATH,
   ADMIN_MEMBERS_PATH,
@@ -90,6 +91,7 @@ export function QuickSwitcher({
   onSelectPath,
   onClose,
 }: QuickSwitcherProps): React.JSX.Element {
+  const { resolveUser } = useUserIdentity();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -125,7 +127,7 @@ export function QuickSwitcher({
       if (entry.kind !== "dm" || entry.dm === null) {
         continue;
       }
-      const { counterpart } = entry.dm;
+      const counterpart = resolveUser(entry.dm.counterpart);
       items.push({
         kind: "dm",
         id: `dm:${entry.id}`,
@@ -204,7 +206,7 @@ export function QuickSwitcher({
     }
 
     return items;
-  }, [channels, conversations, capabilities]);
+  }, [channels, conversations, capabilities, resolveUser]);
 
   const normalized = query.trim().toLowerCase();
   const filtered = useMemo(() => {

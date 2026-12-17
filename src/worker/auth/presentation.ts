@@ -1,6 +1,23 @@
 import { deriveAvatar } from "../../shared/avatar";
-import { deriveCapabilities, type AuthSessionResponse } from "../../shared/api";
+import {
+  deriveCapabilities,
+  type AuthSessionResponse,
+  type MemberDirectoryEntry,
+} from "../../shared/api";
 import type { SessionIdentity } from "../domain/auth";
+
+/**
+ * Maps an authenticated User record to its email-free public Workspace
+ * directory identity (`id`, `handle`, `displayName`, `avatar`).
+ */
+export function toUserDirectoryIdentity(user: SessionIdentity["user"]): MemberDirectoryEntry {
+  return {
+    id: user.id,
+    handle: user.handle,
+    displayName: user.displayName,
+    avatar: deriveAvatar(user.handle, user.displayName, user.avatarId),
+  };
+}
 
 /**
  * Maps an authenticated identity to the public API session response, adding

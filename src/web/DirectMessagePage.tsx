@@ -6,6 +6,7 @@ import type {
   ConversationSummary,
 } from "../shared/api";
 import { ConversationTimeline } from "./ConversationTimeline";
+import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
 import { DIRECT_MESSAGE_NEW_PATH, handleSpaLinkClick } from "./router";
 
@@ -48,11 +49,13 @@ export function DirectMessagePage({
   onNavigate,
   onSignedOut,
 }: DirectMessagePageProps): React.JSX.Element {
+  const { resolveUser } = useUserIdentity();
   const conversation =
     conversations?.find(
       (entry) => entry.kind === "dm" && entry.id === conversationId && entry.dm !== null,
     ) ?? null;
-  const counterpart = conversation?.dm?.counterpart ?? null;
+  const rawCounterpart = conversation?.dm?.counterpart ?? null;
+  const counterpart = rawCounterpart !== null ? resolveUser(rawCounterpart) : null;
 
   const handleAccessLost = useCallback(async (): Promise<void> => {
     await onRefreshConversations();

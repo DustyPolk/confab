@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { MemberDirectoryEntry } from "../shared/api";
 import { ApiRequestError, fetchMembers } from "./api";
+import { useRealtime } from "./realtime";
+import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
 
 export interface MemberPickerProps {
@@ -47,6 +49,9 @@ export function MemberPicker({
   members,
   onUnauthorized,
 }: MemberPickerProps): React.JSX.Element {
+  const { reconnectCount } = useRealtime();
+  const { resolveUser } = useUserIdentity();
+  const seenReconnectCount = useRef(reconnectCount);
   const [loaded, setLoaded] = useState<MemberDirectoryEntry[] | null>(members === undefined ? null : [...members]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -100,10 +105,32 @@ export function MemberPicker({
     };
   }, [members, loadAttempt]);
 
+  useEffect(() => {
+    if (members !== undefined || reconnectCount === seenReconnectCount.current) {
+      return;
+    }
+    seenReconnectCount.current = reconnectCount;
+    const controller = new AbortController();
+    void fetchMembers(controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          setLoaded(result.members);
+          setLoadError(null);
+        }
+      })
+      .catch(() => {
+        // Silent reconnect refresh; Retry button handles hard failures.
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [members, reconnectCount]);
+
+  const resolvedSelected = selected !== null ? resolveUser(selected) : null;
   const excluded = useMemo(() => new Set(excludeIds ?? []), [excludeIds]);
   const allCandidates = useMemo(
-    () => (loaded ?? []).filter((member) => !excluded.has(member.id)),
-    [loaded, excluded],
+    () => (loaded ?? []).filter((member) => !excluded.has(member.id)).map(resolveUser),
+    [loaded, excluded, resolveUser],
   );
   const normalizedQuery = query.trim().toLowerCase();
   const handleQuery = normalizedQuery.startsWith("@")
@@ -220,12 +247,12 @@ export function MemberPicker({
         </p>
       ) : null}
 
-      {selected !== null ? (
+      {resolvedSelected !== null ? (
         <div className="member-picker-selected" data-testid={`${id}-selected`}>
-          <UserAvatar avatar={selected.avatar} />
+          <UserAvatar avatar={resolvedSelected.avatar} />
           <span className="member-picker-selected-copy">
-            <span className="member-picker-name">{selected.displayName}</span>
-            <span className="member-picker-handle">@{selected.handle}</span>
+            <span className="member-picker-name">{resolvedSelected.displayName}</span>
+            <span className="member-picker-handle">@{resolvedSelected.handle}</span>
           </span>
           <button
             className="button button--ghost"

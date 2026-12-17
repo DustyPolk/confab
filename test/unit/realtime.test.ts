@@ -26,6 +26,7 @@ import {
   buildReadStateUpdatedEvent,
   buildSessionRevokedEvent,
   buildThreadReadStateUpdatedEvent,
+  buildUserUpdatedEvent,
   computeReconnectDelay,
   isWebSocketUpgradeRequest,
   parseRealtimeEvent,
@@ -342,6 +343,38 @@ describe("realtime event builders", () => {
       },
     });
   });
+
+  it("builds user.updated with only email-free public directory fields", () => {
+    const publicUserWithExtras = {
+      id: "usr_ada",
+      email: "ada@example.test",
+      handle: "ada",
+      displayName: "Ada Byron",
+      avatar: { initials: "AB", color: "#0369a1", imageUrl: "/api/avatars/avt_123" },
+      createdAt: "2026-12-16T12:00:00.000Z",
+      role: "admin",
+      status: "active",
+    };
+    const event = buildUserUpdatedEvent(publicUserWithExtras);
+    expect(event).toEqual({
+      type: "user.updated",
+      payload: {
+        user: {
+          id: "usr_ada",
+          handle: "ada",
+          displayName: "Ada Byron",
+          avatar: { initials: "AB", color: "#0369a1", imageUrl: "/api/avatars/avt_123" },
+        },
+      },
+    });
+    expect(Object.keys(event.payload).sort()).toEqual(["user"]);
+    expect(Object.keys(event.payload.user).sort()).toEqual([
+      "avatar",
+      "displayName",
+      "handle",
+      "id",
+    ]);
+  });
 });
 
 describe("parseRealtimeEvent", () => {
@@ -356,6 +389,7 @@ describe("parseRealtimeEvent", () => {
     const summaryEvent = buildConversationUpdatedEvent(sampleChannelSummary());
     const removedEvent = buildConversationRemovedEvent("cnv_chan");
     const revokedEvent = buildSessionRevokedEvent("session_revoked");
+    const userUpdatedEvent = buildUserUpdatedEvent(REACTOR_ADA);
     const reactionEvent = buildReactionUpdatedEvent(reactedMessage());
     const reactionReplyEvent = buildReactionUpdatedEvent(
       reactedMessage({
@@ -380,6 +414,7 @@ describe("parseRealtimeEvent", () => {
       summaryEvent,
       removedEvent,
       revokedEvent,
+      userUpdatedEvent,
     ]) {
       expect(parseRealtimeEvent(JSON.parse(JSON.stringify(event)))).toEqual(event);
       expect(parseRealtimeEventJson(JSON.stringify(event))).toEqual(event);
@@ -1069,6 +1104,61 @@ describe("read-state.updated events", () => {
           ...replyCreated,
           payload: { ...replyCreated.payload, message: invalidReply },
         }),
+      ).toBeNull();
+    }
+  });
+});
+
+describe("user.updated events", () => {
+  it("accepts user.updated with initials or uploaded Avatar and rejects email, role, status, or malformed payloads", () => {
+    const withImage = buildUserUpdatedEvent({
+      ...REACTOR_ADA,
+      displayName: "Ada Byron",
+      avatar: { initials: "AB", color: "#0369a1", imageUrl: "/api/avatars/avt_123" },
+    });
+    expect(parseRealtimeEvent(JSON.parse(JSON.stringify(withImage)))).toEqual(withImage);
+
+    const withInitials = buildUserUpdatedEvent(REACTOR_ADA);
+    expect(parseRealtimeEvent(JSON.parse(JSON.stringify(withInitials)))).toEqual(withInitials);
+
+    const invalidPayloads: unknown[] = [
+      {},
+      { user: null },
+      { user: REACTOR_ADA, extra: true },
+      { user: REACTOR_ADA, conversationId: "cnv_private" },
+      { user: { ...REACTOR_ADA, email: "ada@example.test" } },
+      { user: { ...REACTOR_ADA, role: "admin" } },
+      { user: { ...REACTOR_ADA, status: "active" } },
+      { user: { ...REACTOR_ADA, id: "" } },
+      { user: { ...REACTOR_ADA, handle: "" } },
+      { user: { ...REACTOR_ADA, handle: "Ada" } },
+      { user: { ...REACTOR_ADA, handle: "a" } },
+      { user: { ...REACTOR_ADA, displayName: "" } },
+      { user: { ...REACTOR_ADA, displayName: "   " } },
+      { user: { ...REACTOR_ADA, avatar: { initials: "AL", color: "#0369a1" } } },
+      {
+        user: {
+          ...REACTOR_ADA,
+          avatar: { initials: "AL", color: "#0369a1", imageUrl: "https://evil.example/a.png" },
+        },
+      },
+      {
+        user: {
+          ...REACTOR_ADA,
+          avatar: { initials: "AL", color: "#0369a1", imageUrl: "/api/avatars/" },
+        },
+      },
+      {
+        user: {
+          ...REACTOR_ADA,
+          avatar: { initials: "AL", color: "#0369a1", imageUrl: null, extra: 1 },
+        },
+      },
+    ];
+    for (const payload of invalidPayloads) {
+      expect(
+        parseRealtimeEvent({ type: "user.updated", payload }),
+        JSON.stringify(payload),
       ).toBeNull();
     }
   });

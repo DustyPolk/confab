@@ -18,6 +18,8 @@ import {
   type MentionQuery,
 } from "../shared/mentions";
 import { ApiRequestError, fetchChannelMembers, fetchMembers } from "./api";
+import { useRealtime } from "./realtime";
+import { useUserIdentity } from "./user-identity";
 
 /** Where the composer's eligible Mention recipients come from. */
 export type MentionCandidatesKind = "channel" | "dm" | "new_dm" | "none";
@@ -61,8 +63,11 @@ export function useMentionCandidates(params: UseMentionCandidatesParams): Member
     session,
     onUnauthorized,
   } = params;
+  const { reconnectCount } = useRealtime();
+  const { resolveUser } = useUserIdentity();
   const [candidates, setCandidates] = useState<MemberDirectoryEntry[]>([]);
   const onUnauthorizedRef = useRef(onUnauthorized);
+  const prevKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     onUnauthorizedRef.current = onUnauthorized;
@@ -97,8 +102,13 @@ export function useMentionCandidates(params: UseMentionCandidatesParams): Member
 
     const controller = new AbortController();
     let active = true;
-    // Never show the previous Conversation's Members while the new directory loads.
-    setCandidates([]);
+    const keyChanged = prevKeyRef.current !== key;
+    prevKeyRef.current = key;
+    // Never show the previous Conversation's Members while the new directory loads,
+    // but keep current candidates visible during silent reconnect refreshes.
+    if (keyChanged) {
+      setCandidates([]);
+    }
     async function load(): Promise<void> {
       try {
         if (kind === "channel" && channelId !== null) {
@@ -127,7 +137,9 @@ export function useMentionCandidates(params: UseMentionCandidatesParams): Member
           onUnauthorizedRef.current();
           return;
         }
-        setCandidates([]);
+        if (keyChanged) {
+          setCandidates([]);
+        }
       }
     }
     void load();
@@ -135,10 +147,11 @@ export function useMentionCandidates(params: UseMentionCandidatesParams): Member
       active = false;
       controller.abort();
     };
-    // `key` encodes kind and the Conversation/participant identifiers the load depends on.
-  }, [key]);
+    // `key` encodes kind and the Conversation/participant identifiers the load depends on;
+    // `reconnectCount` reconciles candidates missed while offline.
+  }, [key, reconnectCount]);
 
-  return candidates;
+  return useMemo(() => candidates.map(resolveUser), [candidates, resolveUser]);
 }
 
 export interface UseMentionAutocompleteParams {
