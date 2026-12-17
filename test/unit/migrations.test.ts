@@ -73,12 +73,27 @@ describe("application migrations", () => {
     expect(LATEST_SCHEMA_VERSION).toBe(MIGRATIONS[MIGRATIONS.length - 1]?.version);
   });
 
-  it("include the structured Message Mention schema after ticket 16", () => {
-    // Ticket 16 appends the Mention table additively after the ticket 14
-    // Reactions migration; later tickets append higher versions without
+  it("include the read-state and Thread-participant schema at version 10", () => {
+    // Ticket 15 adds Conversation read positions and Thread participant rows
+    // additively after ticket 14's migration 9; later tickets append higher
+    // versions without rewriting it.
+    const readStateMigration = MIGRATIONS.find((migration) => migration.version === 10);
+    expect(readStateMigration?.name).toBe("read_state_and_thread_participants");
+    const sql = readStateMigration?.statements.join("\n") ?? "";
+    expect(sql).toContain("CREATE TABLE conversation_read_positions");
+    expect(sql).toContain("CREATE TABLE thread_participants");
+    expect(sql).toContain("conversation_read_positions_monotonic");
+    expect(sql).toContain("thread_participants_read_sequence_monotonic");
+    expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(10);
+  });
+
+  it("include the structured Message Mention schema at version 11", () => {
+    // Ticket 16 appends the Mention table additively after ticket 15's
+    // read-state migration 10; later tickets append higher versions without
     // rewriting it.
     const mentionsMigration = MIGRATIONS.find((migration) => migration.name === "message_mentions");
     expect(mentionsMigration).toBeDefined();
+    expect(mentionsMigration?.version).toBe(11);
     expect(mentionsMigration?.version).toBeGreaterThanOrEqual(10);
     const sql = mentionsMigration?.statements.join("\n") ?? "";
     expect(sql).toContain("CREATE TABLE message_mentions");

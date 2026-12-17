@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type {
   AuthSessionResponse,
+  ConversationReadState,
   ConversationSummary,
   MemberDirectoryEntry,
   Message,
+  ThreadReadState,
   ThreadSummary,
 } from "../shared/api";
 import { createClientMessageId } from "../shared/messages";
@@ -16,6 +18,7 @@ import {
   deleteMessage as deleteMessageRequest,
   editMessage as editMessageRequest,
   fetchMessages,
+  markConversationRead as markConversationReadRequest,
   removeReaction as removeReactionRequest,
   sendDirectMessage,
   sendMessage,
@@ -30,9 +33,17 @@ import { MessageItem } from "./MessageItem";
 import { ThreadPanel } from "./ThreadPanel";
 import { useRealtime } from "./realtime";
 import {
+  applyThreadReadStateToViewerStates,
+  replaceRootThreadViewerStatesFromMessages,
+  seedRootThreadViewerStates,
+  viewerThreadStateForRoot,
+  type RootThreadViewerStates,
+} from "./thread-viewer-state";
+import {
   applyRootThreadUpdate,
   isNewerSequenceGap,
   mergeFetchedNewestPage,
+  newestSentSequence,
   normalizeEntries,
   patchLocal,
   reconcileMessage,
@@ -41,6 +52,7 @@ import {
   type TimelineEntry,
 } from "./timeline-state";
 import { useAttachmentDrafts } from "./use-attachment-drafts";
+import { useReadMarker } from "./use-read-marker";
 
 /**
  * What this timeline is attached to. An existing Conversation (Channel or DM)
@@ -88,6 +100,12 @@ export interface ConversationTimelineProps {
    */
   mentionScope?: ConversationMentionScope;
   /**
+   * Reports the acting Member's updated Conversation read state (from a read
+   * response) so the shell's sidebar unread badge clears without waiting for
+   * the matching `read-state.updated` event.
+   */
+  onConversationReadState?: (state: ConversationReadState) => void;
+  /**
    * Called after a new-DM first Message created or resolved its Conversation,
    * once the sidebar refresh has run. The parent navigates to the DM view.
    */
@@ -97,11 +115,20 @@ export interface ConversationTimelineProps {
   ) => void | Promise<void>;
 }
 
+/** Root Messages from timeline entries, for seeding viewer Thread indicator state. */
+function rootMessagesFromEntries(entries: readonly TimelineEntry[]): Message[] {
+  return entries.flatMap((entry) =>
+    entry.kind === "sent" && entry.message.rootMessageId === null ? [entry.message] : [],
+  );
+}
+
 interface ReloadNewestOptions {
   /** Live sequence gap detected: replace the loaded window with the newest page. */
   resync?: boolean;
   /** Whether a stale partial fetch may trigger one automatic follow-up fetch. */
   allowRefetch?: boolean;
+  /** Reconnect: replace live viewer indicators with the fresh authoritative page. */
+  refreshViewerStates?: boolean;
 }
 
 /**
@@ -160,6 +187,7 @@ export function ConversationTimeline({
   onSignedOut,
   onRefreshConversations,
   onAccessLost,
+  onConversationReadState,
   onDirectMessageSent,
   mentionScope,
 }: ConversationTimelineProps): React.JSX.Element {
@@ -201,11 +229,71 @@ export function ConversationTimeline({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const newestReloadSeq = useRef(0);
   const seenReconnectCount = useRef(reconnectCount);
+  const [knownReadSequence, setKnownReadSequence] = useState<number | null>(null);
+  const [viewerThreadStates, setViewerThreadStates] = useState<RootThreadViewerStates>({});
+  const viewerThreadStatesRef = useRef<RootThreadViewerStates>({});
+  const onConversationReadStateRef = useRef(onConversationReadState);
+  onConversationReadStateRef.current = onConversationReadState;
+  const onSignedOutRef = useRef(onSignedOut);
+  onSignedOutRef.current = onSignedOut;
+  const onAccessLostRef = useRef(onAccessLost);
+  onAccessLostRef.current = onAccessLost;
 
   const commitEntries = useCallback((next: TimelineEntry[] | null): void => {
     entriesRef.current = next;
     setEntries(next);
   }, []);
+
+  const commitViewerThreadStates = useCallback((next: RootThreadViewerStates): void => {
+    viewerThreadStatesRef.current = next;
+    setViewerThreadStates(next);
+  }, []);
+
+  /**
+   * Seeds viewer-specific Thread indicator state for root Messages that are not
+   * known yet (first load, older pages, new roots). Existing entries, including
+   * live read-state updates, are never overwritten by a Message snapshot.
+   */
+  const seedViewerStates = useCallback(
+    (messages: readonly Message[]): void => {
+      const current = viewerThreadStatesRef.current;
+      const next = seedRootThreadViewerStates(current, messages);
+      if (next !== current) {
+        commitViewerThreadStates(next);
+      }
+    },
+    [commitViewerThreadStates],
+  );
+
+  /**
+   * Reconnect/gap refresh: rebuild viewer indicators from the fresh newest page
+   * (authoritative) and then seed any loaded roots outside that page from their
+   * current timeline snapshots.
+   */
+  const replaceViewerStatesFromPage = useCallback(
+    (messages: readonly Message[]): void => {
+      const rootsFromEntries = rootMessagesFromEntries(entriesRef.current ?? []);
+      commitViewerThreadStates(
+        seedRootThreadViewerStates(
+          replaceRootThreadViewerStatesFromMessages(messages),
+          rootsFromEntries,
+        ),
+      );
+    },
+    [commitViewerThreadStates],
+  );
+
+  /** Applies an ordered Thread read state (event, read response, or Thread fetch). */
+  const applyThreadReadState = useCallback(
+    (state: ThreadReadState): void => {
+      const current = viewerThreadStatesRef.current;
+      const next = applyThreadReadStateToViewerStates(current, state);
+      if (next !== current) {
+        commitViewerThreadStates(next);
+      }
+    },
+    [commitViewerThreadStates],
+  );
 
   const commitNextCursor = useCallback((next: string | null): void => {
     nextCursorRef.current = next;
@@ -296,6 +384,7 @@ export function ConversationTimeline({
       if (message.rootMessageId !== null) {
         return;
       }
+      seedViewerStates([message]);
       const current = entriesRef.current;
       if (current === null) {
         return;
@@ -304,7 +393,7 @@ export function ConversationTimeline({
         applyPendingRootThreads(reconcileMessage(current, message, userId)),
       );
     },
-    [applyPendingRootThreads, commitEntries, userId],
+    [applyPendingRootThreads, commitEntries, seedViewerStates, userId],
   );
 
   /**
@@ -396,7 +485,13 @@ export function ConversationTimeline({
           userId,
           { resync: options.resync === true },
         );
+        if (options.resync === true || options.refreshViewerStates === true) {
+          replaceViewerStatesFromPage(result.messages);
+        } else {
+          seedViewerStates(result.messages);
+        }
         commitEntries(applyPendingRootThreads(merged.entries));
+        seedViewerStates(rootMessagesFromEntries(merged.entries));
         commitNextCursor(merged.nextCursor);
         setLoadError(null);
         if (merged.needsRefetch && options.allowRefetch !== false) {
@@ -425,6 +520,8 @@ export function ConversationTimeline({
       commitNextCursor,
       onAccessLost,
       onSignedOut,
+      replaceViewerStatesFromPage,
+      seedViewerStates,
     ],
   );
 
@@ -478,6 +575,8 @@ export function ConversationTimeline({
     // Invalidate any background newest-page reload started for a previous target.
     newestReloadSeq.current += 1;
     observedSequenceRef.current = null;
+    setKnownReadSequence(null);
+    commitViewerThreadStates({});
     entriesRef.current = conversationId === null ? [] : null;
     setEntries(conversationId === null ? [] : null);
     nextCursorRef.current = null;
@@ -514,7 +613,9 @@ export function ConversationTimeline({
           result,
           userId,
         );
+        seedViewerStates(result.messages);
         commitEntries(applyPendingRootThreads(merged.entries));
+        seedViewerStates(rootMessagesFromEntries(merged.entries));
         commitNextCursor(merged.nextCursor);
         setLoadError(null);
         if (merged.needsRefetch) {
@@ -554,6 +655,8 @@ export function ConversationTimeline({
     commitEntries,
     commitNextCursor,
     reloadNewest,
+    seedViewerStates,
+    commitViewerThreadStates,
   ]);
 
   // Opening a different Conversation closes any open Thread panel.
@@ -583,6 +686,7 @@ export function ConversationTimeline({
           sequence,
         );
         if (rootMessageId === null) {
+          seedViewerStates([message]);
           commitEntries(
             applyPendingRootThreads(reconcileMessage(entriesRef.current ?? [], message, userId)),
           );
@@ -617,6 +721,7 @@ export function ConversationTimeline({
           );
           const unseenNewer = previousFrontier === null || sequence > previousFrontier;
           if (known || unseenNewer) {
+            seedViewerStates([message]);
             commitEntries(
               applyPendingRootThreads(reconcileMessage(currentEntries, message, userId)),
             );
@@ -656,6 +761,7 @@ export function ConversationTimeline({
             (entry) => entry.kind === "sent" && entry.message.id === message.id,
           );
           if (known) {
+            seedViewerStates([message]);
             commitEntries(
               applyPendingRootThreads(reconcileMessage(currentEntries, message, userId)),
             );
@@ -668,6 +774,19 @@ export function ConversationTimeline({
         if (gap) {
           void reloadNewest({ resync: true });
         }
+        return;
+      }
+      if (event.type === "read-state.updated") {
+        if (event.payload.conversationId !== conversationId) {
+          return;
+        }
+        if (event.payload.conversationReadState !== null) {
+          const state = event.payload.conversationReadState;
+          setKnownReadSequence((previous) => Math.max(previous ?? 0, state.readSequence));
+        }
+        if (event.payload.threadReadState !== null) {
+          applyThreadReadState(event.payload.threadReadState);
+        }
       }
     });
   }, [
@@ -675,10 +794,12 @@ export function ConversationTimeline({
     subscribe,
     userId,
     applyPendingRootThreads,
+    applyThreadReadState,
     commitEntries,
     recordRootThread,
     reloadNewest,
     onAccessLost,
+    seedViewerStates,
   ]);
 
   // After a reconnect, re-fetch the active Conversation's history so Messages
@@ -692,7 +813,7 @@ export function ConversationTimeline({
       return;
     }
     seenReconnectCount.current = reconnectCount;
-    void reloadNewest();
+    void reloadNewest({ refreshViewerStates: true });
   }, [conversationId, reconnectCount, reloadNewest]);
 
   const deliver = useCallback(
@@ -840,6 +961,7 @@ export function ConversationTimeline({
       for (const message of result.messages) {
         nextEntries = reconcileMessage(nextEntries, message, userId);
       }
+      seedViewerStates(result.messages);
       commitEntries(applyPendingRootThreads(nextEntries));
       commitNextCursor(result.nextCursor);
     } catch (error) {
@@ -870,6 +992,55 @@ export function ConversationTimeline({
     event.preventDefault();
     void handleSend();
   }
+
+  /**
+   * Reports authoritative Thread read state to the main timeline's root
+   * indicator overlay (fetch, mark-read response, or read-state event).
+   */
+  const handleThreadReadState = useCallback(
+    (state: ThreadReadState): void => {
+      applyThreadReadState(state);
+    },
+    [applyThreadReadState],
+  );
+
+  // While the Conversation is open and the page is visible, advance the
+  // Member's Conversation read position to the newest loaded root Message.
+  // Explicit sequences, debouncing, visibility gating, monotonic responses, and
+  // in-flight de-duplication live in `useReadMarker`.
+  const newestLoadedSequence = entries === null ? null : newestSentSequence(entries);
+  const advanceConversationRead = useCallback(
+    async (sequence: number): Promise<number | null> => {
+      if (conversationId === null) {
+        return null;
+      }
+      try {
+        const result = await markConversationReadRequest(conversationId, { sequence });
+        onConversationReadStateRef.current?.(result.readState);
+        return result.readState.readSequence;
+      } catch (error) {
+        if (error instanceof ApiRequestError) {
+          if (error.status === 401) {
+            onSignedOutRef.current();
+          } else if (error.status === 403 || error.status === 404) {
+            void onAccessLostRef.current();
+          }
+        }
+        return null;
+      }
+    },
+    [conversationId],
+  );
+  const handleReadAdvanced = useCallback((sequence: number): void => {
+    setKnownReadSequence((previous) => Math.max(previous ?? 0, sequence));
+  }, []);
+  useReadMarker({
+    enabled: conversationId !== null,
+    newestSequence: newestLoadedSequence,
+    knownReadSequence,
+    advance: advanceConversationRead,
+    onAdvanced: handleReadAdvanced,
+  });
 
   const composerDisabled = sending || entries === null;
   const sendDisabled = composerDisabled || attachmentDrafts.uploading || attachmentDrafts.hasFailed;
@@ -953,6 +1124,11 @@ export function ConversationTimeline({
                       void handleRetry(failed);
                     }}
                     retryDisabled={sending}
+                    viewerThreadState={
+                      entry.kind === "sent" && entry.message.rootMessageId === null
+                        ? viewerThreadStateForRoot(viewerThreadStates, entry.message)
+                        : null
+                    }
                     onEditMessage={handleEditMessage}
                     onDeleteMessage={handleDeleteMessage}
                     onAddReaction={handleAddReaction}
@@ -1044,6 +1220,7 @@ export function ConversationTimeline({
           onRootUpdated={handleRootUpdated}
           onRootMessageChanged={handleRootMessageChanged}
           mentionCandidates={mentionCandidates}
+          onThreadReadState={handleThreadReadState}
         />
       ) : null}
     </div>

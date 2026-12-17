@@ -3,13 +3,18 @@
  * close codes used for session and Membership revocation, and the pure
  * helpers the web client uses to derive WebSocket URLs and reconnect delays.
  *
- * Events are JSON envelopes of `{ type, payload }`. The envelope is
- * deliberately open for later tickets (`read-state.updated`, mention
- * variants): clients ignore event types they do not know, and every event is
- * self-contained so no replay log is needed. Reconnecting clients re-fetch
- * authoritative state over HTTP.
+ * Events are JSON envelopes of `{ type, payload }`. Unknown event types are
+ * ignored by older clients, and every event is self-contained so no replay log
+ * is needed. Reconnecting clients re-fetch authoritative state over HTTP.
  */
-import type { ConversationSummary, Message, MessageMention, ThreadSummary } from "./api";
+import type {
+  ConversationReadState,
+  ConversationSummary,
+  Message,
+  MessageMention,
+  ThreadReadState,
+  ThreadSummary,
+} from "./api";
 import { isReservedMentionHandle } from "./mentions";
 import { isReactionSummaryList } from "./reactions";
 import { isThreadSummary } from "./threads";
@@ -140,6 +145,29 @@ export interface ConversationUpdatedPayload {
   removed: boolean;
 }
 
+/**
+ * `read-state.updated` carries one Member's derived read state. It is
+ * delivered **only** to the affected User's own connections (every tab), never
+ * to other Members, and is used for multi-tab sync and live unread indicators.
+ * `conversationReadState` is present when the Member's Conversation read
+ * position advanced or their derived Conversation unread/mention counts
+ * changed (for example a new root Message, a root Tombstone, or an explicit
+ * Conversation read). `threadReadState` is present when the Member's Thread
+ * read position advanced (Thread read or Thread open) or their derived Thread
+ * unread Reply/mention counts changed for a Thread they participate in (for
+ * example a new Reply, a Reply Tombstone, or an explicit Thread read). At
+ * least one of the two states is non-null. The payload carries the read
+ * positions (`readSequence`) and derived counts (`unreadCount`,
+ * `unreadMentionCount`, `unreadReplyCount`) sufficient for sidebars and
+ * Thread-root indicators to reconcile without another HTTP fetch; mention
+ * counts stay 0 until ticket 17.
+ */
+export interface ReadStateUpdatedPayload {
+  conversationId: string;
+  conversationReadState: ConversationReadState | null;
+  threadReadState: ThreadReadState | null;
+}
+
 export type MessageCreatedEvent = RealtimeEventEnvelope<"message.created", MessageCreatedPayload>;
 export type MessageUpdatedEvent = RealtimeEventEnvelope<"message.updated", MessageUpdatedPayload>;
 export type MessageDeletedEvent = RealtimeEventEnvelope<"message.deleted", MessageDeletedPayload>;
@@ -151,15 +179,20 @@ export type ConversationUpdatedEvent = RealtimeEventEnvelope<
   "conversation.updated",
   ConversationUpdatedPayload
 >;
+export type ReadStateUpdatedEvent = RealtimeEventEnvelope<
+  "read-state.updated",
+  ReadStateUpdatedPayload
+>;
 export type SessionRevokedEvent = RealtimeEventEnvelope<"session.revoked", SessionRevokedPayload>;
 
-/** Event types known to this build. Later tickets add their own variants. */
+/** Event types known to this build. */
 export type RealtimeEvent =
   | MessageCreatedEvent
   | MessageUpdatedEvent
   | MessageDeletedEvent
   | ReactionUpdatedEvent
   | ConversationUpdatedEvent
+  | ReadStateUpdatedEvent
   | SessionRevokedEvent;
 export type RealtimeEventType = RealtimeEvent["type"];
 
@@ -267,6 +300,43 @@ export function buildConversationRemovedEvent(conversationId: string): Conversat
   };
 }
 
+/**
+ * Builds the `read-state.updated` envelope for one Member's updated
+ * Conversation read state. The caller must deliver it only to that Member's
+ * connections.
+ */
+export function buildConversationReadStateUpdatedEvent(
+  readState: ConversationReadState,
+): ReadStateUpdatedEvent {
+  return {
+    type: "read-state.updated",
+    payload: {
+      conversationId: readState.conversationId,
+      conversationReadState: readState,
+      threadReadState: null,
+    },
+  };
+}
+
+/**
+ * Builds the `read-state.updated` envelope for one Member's updated Thread
+ * read state (including `participant: false` non-participant reads, which the
+ * server does not send because nothing changes for them). The caller must
+ * deliver it only to that Member's connections.
+ */
+export function buildThreadReadStateUpdatedEvent(
+  threadState: ThreadReadState,
+): ReadStateUpdatedEvent {
+  return {
+    type: "read-state.updated",
+    payload: {
+      conversationId: threadState.conversationId,
+      conversationReadState: null,
+      threadReadState: threadState,
+    },
+  };
+}
+
 /** Builds the pre-close `session.revoked` notice for one revoked connection. */
 export function buildSessionRevokedEvent(reason: RealtimeRevocationReason): SessionRevokedEvent {
   return {
@@ -277,6 +347,53 @@ export function buildSessionRevokedEvent(reason: RealtimeRevocationReason): Sess
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function isConversationReadState(
+  value: unknown,
+  conversationId: string,
+): value is ConversationReadState {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    value.conversationId === conversationId &&
+    isNonNegativeInteger(value.readSequence) &&
+    isNonNegativeInteger(value.latestSequence) &&
+    value.readSequence <= value.latestSequence &&
+    isNonNegativeInteger(value.unreadCount) &&
+    isNonNegativeInteger(value.unreadMentionCount)
+  );
+}
+
+function isThreadReadState(value: unknown, conversationId: string): value is ThreadReadState {
+  if (!isRecord(value)) {
+    return false;
+  }
+  if (value.conversationId !== conversationId) {
+    return false;
+  }
+  if (typeof value.rootMessageId !== "string" || value.rootMessageId.length === 0) {
+    return false;
+  }
+  if (typeof value.participant !== "boolean") {
+    return false;
+  }
+  if (
+    !isNonNegativeInteger(value.latestSequence) ||
+    !isNonNegativeInteger(value.unreadReplyCount) ||
+    !isNonNegativeInteger(value.unreadMentionCount)
+  ) {
+    return false;
+  }
+  if (!value.participant) {
+    return value.readSequence === null && value.unreadReplyCount === 0;
+  }
+  return isNonNegativeInteger(value.readSequence) && value.readSequence <= value.latestSequence;
 }
 
 function isAttachmentSummary(value: unknown): boolean {
@@ -397,6 +514,16 @@ function isMessage(value: unknown): value is Message {
   const attachmentsConsistent =
     attachmentsValid &&
     (value.deletedAt === null || (value.attachments as unknown[]).length === 0);
+  // Viewer-specific Thread fields: a boolean participation flag and a
+  // non-negative unread Reply count that only a participating root can carry.
+  const threadParticipantValid = typeof value.threadParticipant === "boolean";
+  const unreadReplyCountValid = isNonNegativeInteger(value.unreadReplyCount);
+  const threadViewerConsistent =
+    threadParticipantValid &&
+    unreadReplyCountValid &&
+    (rootMessageId === null
+      ? value.threadParticipant === true || value.unreadReplyCount === 0
+      : value.threadParticipant === false && value.unreadReplyCount === 0);
   return (
     typeof value.id === "string" &&
     typeof value.conversationId === "string" &&
@@ -405,6 +532,7 @@ function isMessage(value: unknown): value is Message {
     attachmentsConsistent &&
     typeof value.clientMessageId === "string" &&
     threadValid &&
+    threadViewerConsistent &&
     typeof value.createdAt === "string" &&
     (value.editedAt === null || typeof value.editedAt === "string") &&
     (value.deletedAt === null || typeof value.deletedAt === "string") &&
@@ -585,6 +713,36 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
       return null;
     }
     return { type: "conversation.updated", payload: payload as unknown as ConversationUpdatedPayload };
+  }
+
+  if (raw.type === "read-state.updated") {
+    if (typeof payload.conversationId !== "string" || payload.conversationId.length === 0) {
+      return null;
+    }
+    if (
+      payload.conversationReadState === undefined ||
+      payload.threadReadState === undefined
+    ) {
+      return null;
+    }
+    const conversationReadState = payload.conversationReadState;
+    const threadReadState = payload.threadReadState;
+    if (
+      conversationReadState !== null &&
+      !isConversationReadState(conversationReadState, payload.conversationId)
+    ) {
+      return null;
+    }
+    if (
+      threadReadState !== null &&
+      !isThreadReadState(threadReadState, payload.conversationId)
+    ) {
+      return null;
+    }
+    if (conversationReadState === null && threadReadState === null) {
+      return null;
+    }
+    return { type: "read-state.updated", payload: payload as unknown as ReadStateUpdatedPayload };
   }
 
   if (raw.type === "session.revoked") {

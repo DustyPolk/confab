@@ -17,6 +17,7 @@ import type {
 } from "../../shared/api";
 import { derivePasswordResetStatus } from "../auth/password-reset";
 import { isActiveAdmin, revokeSessionsForUser } from "./auth";
+import { ensureConversationReadPosition } from "./read-state";
 import { adminMemberRateLimitBucket, consumeRateLimit, resetRateLimitBucket } from "./rate-limit";
 
 type MemberSummaryRow = {
@@ -311,6 +312,12 @@ export function updateMember(
             input.targetUserId,
             now,
           );
+          // Reactivation ensures #general membership without reinitializing the
+          // Member's read position: a preserved position keeps catching up on
+          // Messages that arrived while deactivated, while a missing position
+          // (or a membership restored here) starts at the newest sequence so
+          // old history is not counted as Unread.
+          ensureConversationReadPosition(sql, general.id, input.targetUserId, nowMs);
         }
       }
     }

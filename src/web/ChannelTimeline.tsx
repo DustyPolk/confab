@@ -1,4 +1,9 @@
-import type { AuthSessionResponse, ChannelSummary, ConversationSummary } from "../shared/api";
+import type {
+  AuthSessionResponse,
+  ChannelSummary,
+  ConversationReadState,
+  ConversationSummary,
+} from "../shared/api";
 import { ConversationTimeline } from "./ConversationTimeline";
 
 interface ChannelTimelineProps {
@@ -8,6 +13,8 @@ interface ChannelTimelineProps {
   onRefreshConversations: () => Promise<ConversationSummary[] | null>;
   /** Called when the server reports the acting Member no longer has access. */
   onAccessLost: () => Promise<void>;
+  /** Reports updated Conversation read state so the sidebar badge clears. */
+  onConversationReadState?: (state: ConversationReadState) => void;
 }
 
 /**
@@ -23,6 +30,7 @@ export function ChannelTimeline({
   onSignedOut,
   onRefreshConversations,
   onAccessLost,
+  onConversationReadState,
 }: ChannelTimelineProps): React.JSX.Element {
   // Admins may delete any Message in a public Channel (public-Channel
   // moderation); private Channels and DMs are author-only.
@@ -40,6 +48,7 @@ export function ChannelTimeline({
       onRefreshConversations={onRefreshConversations}
       onAccessLost={onAccessLost}
       mentionScope={{ kind: "channel", channelId: channel.id }}
+      onConversationReadState={onConversationReadState}
     />
   );
 }

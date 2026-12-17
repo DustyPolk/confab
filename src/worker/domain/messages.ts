@@ -13,7 +13,11 @@
  *   original Message without consuming a sequence, while reusing a key for a
  *   different Conversation, body, or thread root is a conflict;
  * - root Message DTOs carry derived Thread metadata (`replyCount`,
- *   `lastReplyAt`, `lastReplyAuthor`, `version`); Replies carry `thread: null`;
+ *   `lastReplyAt`, `lastReplyAuthor`, `version`) plus viewer-specific
+ *   `threadParticipant`/`unreadReplyCount`; Replies carry `thread: null` and
+ *   viewer-neutral `false`/`0` Thread fields;
+ * - creating a root Message registers its author as a Thread participant at
+ *   the root sequence;
  * - each Message DTO carries its structured direct Mentions (resolved inside
  *   the send transaction to active Members with Conversation access), ordered
  *   by Handle ascending; Tombstones expose `mentions: []`;
@@ -62,6 +66,17 @@ import {
   removeMessageRelations,
   type MessageRelationContext,
 } from "./message-relations";
+import {
+  readThreadViewerStates,
+  registerThreadParticipant,
+  type ThreadViewerState,
+} from "./read-state";
+
+/** Viewer-specific Thread fields for Replies: always non-participant with no unread Replies. */
+const NO_THREAD_VIEWER_STATE: ThreadViewerState = {
+  threadParticipant: false,
+  unreadReplyCount: 0,
+};
 
 export type MessageRow = {
   id: string;
@@ -243,16 +258,21 @@ function readReactionsByMessage(
 }
 
 /**
- * Maps a selected Message row and its already-computed Reaction summary and
- * structured Mentions to its canonical DTO, attaching Thread metadata for
- * roots. Tombstones always expose `attachments: []`, `reactions: []`, and
- * `mentions: []`, and keep their last `reactionsVersion`.
+ * Maps a selected Message row and its already-computed Reaction summary,
+ * structured Mentions, and viewer-specific Thread fields to its canonical DTO,
+ * attaching Thread metadata for roots. Tombstones always expose
+ * `attachments: []`, `reactions: []`, and `mentions: []`, and keep their last
+ * `reactionsVersion`. Viewer-specific Thread fields are populated on roots from
+ * `viewerThreadState`; Replies always carry `threadParticipant: false` and
+ * `unreadReplyCount: 0` (their parent Thread state is exposed by
+ * `ThreadResponse.threadState`).
  */
 function buildMessageDto(
   sql: SqlStorage,
   row: MessageRow,
   reactions: ReactionSummary[],
   mentions: MessageMention[],
+  viewerThreadState: ThreadViewerState,
 ): Message {
   return {
     id: row.id,
@@ -271,6 +291,10 @@ function buildMessageDto(
         : null,
     reactions: row.deleted_at === null ? reactions : [],
     reactionsVersion: Number(row.reactions_version),
+    threadParticipant:
+      row.root_message_id === null ? viewerThreadState.threadParticipant : false,
+    unreadReplyCount:
+      row.root_message_id === null ? viewerThreadState.unreadReplyCount : 0,
     createdAt: row.created_at,
     editedAt: row.edited_at,
     deletedAt: row.deleted_at,
@@ -292,7 +316,12 @@ export function toMessage(
       ? (readReactionsByMessage(sql, [row.id], viewerUserId).get(row.id) ?? [])
       : [];
   const mentions = row.deleted_at === null ? readMentionsForMessage(sql, row.id) : [];
-  return buildMessageDto(sql, row, reactions, mentions);
+  const viewerThreadState =
+    row.root_message_id === null
+      ? (readThreadViewerStates(sql, row.conversation_id, [row.id], viewerUserId).get(row.id) ??
+        NO_THREAD_VIEWER_STATE)
+      : NO_THREAD_VIEWER_STATE;
+  return buildMessageDto(sql, row, reactions, mentions, viewerThreadState);
 }
 
 /**
@@ -309,12 +338,36 @@ export function toMessages(
     .map((row) => row.id);
   const reactionsByMessage = readReactionsByMessage(sql, liveIds, viewerUserId);
   const mentionsByMessage = readMentionsByMessage(sql, liveIds);
+  const viewerStates = new Map<string, ThreadViewerState>();
+  const rootsByConversation = new Map<string, string[]>();
+  for (const row of rows) {
+    if (row.root_message_id !== null) {
+      continue;
+    }
+    const rootIds = rootsByConversation.get(row.conversation_id);
+    if (rootIds === undefined) {
+      rootsByConversation.set(row.conversation_id, [row.id]);
+    } else {
+      rootIds.push(row.id);
+    }
+  }
+  for (const [conversationId, rootIds] of rootsByConversation) {
+    for (const [rootMessageId, state] of readThreadViewerStates(
+      sql,
+      conversationId,
+      rootIds,
+      viewerUserId,
+    )) {
+      viewerStates.set(rootMessageId, state);
+    }
+  }
   return rows.map((row) =>
     buildMessageDto(
       sql,
       row,
       row.deleted_at === null ? (reactionsByMessage.get(row.id) ?? []) : [],
       row.deleted_at === null ? (mentionsByMessage.get(row.id) ?? []) : [],
+      viewerStates.get(row.id) ?? NO_THREAD_VIEWER_STATE,
     ),
   );
 }
@@ -563,6 +616,16 @@ export function sendMessage(
     conversationId: input.conversationId,
     body: input.body,
     at: createdAt,
+  });
+  // A root author becomes a Thread participant starting at the root sequence;
+  // the root is a new row, so this always inserts.
+  registerThreadParticipant(sql, {
+    rootMessageId: input.messageId,
+    conversationId: input.conversationId,
+    userId: input.actingUserId,
+    source: "root_author",
+    readSequence: sequence,
+    nowMs,
   });
 
   const insertedRow = sql

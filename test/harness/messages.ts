@@ -82,6 +82,10 @@ export interface MessageSummary {
   thread: ThreadSummaryShape | null;
   reactions: ReactionSummaryShape[];
   reactionsVersion: number;
+  /** Viewer-specific Thread participation for root Messages; false for Replies. */
+  threadParticipant: boolean;
+  /** Viewer-specific unread Reply count for participating root Messages; 0 otherwise. */
+  unreadReplyCount: number;
   createdAt: string;
   editedAt: string | null;
   deletedAt: string | null;
@@ -140,6 +144,13 @@ export function assertMessageSummary(
     typeof message.reactionsVersion !== "number" ||
     !Number.isInteger(message.reactionsVersion) ||
     message.reactionsVersion < 0 ||
+    typeof message.threadParticipant !== "boolean" ||
+    typeof message.unreadReplyCount !== "number" ||
+    !Number.isInteger(message.unreadReplyCount) ||
+    message.unreadReplyCount < 0 ||
+    (message.rootMessageId !== null &&
+      (message.threadParticipant || message.unreadReplyCount !== 0)) ||
+    (!message.threadParticipant && message.unreadReplyCount !== 0) ||
     message.editedAt === undefined ||
     message.deletedAt === undefined
   ) {

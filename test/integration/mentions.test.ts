@@ -49,6 +49,8 @@ const MESSAGE_KEYS = [
   "rootMessageId",
   "sequence",
   "thread",
+  "threadParticipant",
+  "unreadReplyCount",
 ];
 
 const MENTION_KEYS = ["avatar", "displayName", "handle", "id"];

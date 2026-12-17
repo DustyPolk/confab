@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import type { ConversationSummary } from "../../src/shared/api";
+import type { ConversationReadState, ConversationSummary } from "../../src/shared/api";
 import type {
   ConversationUpdatedPayload,
   MessageCreatedPayload,
+  ReadStateUpdatedEvent,
 } from "../../src/shared/realtime";
 import {
+  applyConversationReadStateToSummaries,
   applyConversationUpdated,
   applyMessageActivity,
   applySidebarEvent,
@@ -200,6 +202,8 @@ describe("applyMessageActivity", () => {
             : null,
         reactions: [],
         reactionsVersion: 0,
+        threadParticipant: rootMessageId === null,
+        unreadReplyCount: 0,
         createdAt,
         editedAt: null,
         deletedAt: null,
@@ -306,6 +310,8 @@ describe("applySidebarEvent and replaySidebarEvents", () => {
               : null,
           reactions: [],
           reactionsVersion: 0,
+          threadParticipant: rootMessageId === null,
+          unreadReplyCount: 0,
           createdAt,
           editedAt: null,
           deletedAt: null,
@@ -355,5 +361,119 @@ describe("applySidebarEvent and replaySidebarEvents", () => {
     expect(replayed[1]?.lastActivityAt).toBe("2026-12-16T14:00:00.000Z");
     // Replaying an already-reflected event is idempotent.
     expect(replaySidebarEvents(replayed, queued)).toEqual(replayed);
+  });
+});
+
+describe("applyConversationReadStateToSummaries", () => {
+  function readState(overrides: Partial<ConversationReadState> = {}): ConversationReadState {
+    return {
+      conversationId: "cnv_room",
+      readSequence: 3,
+      latestSequence: 5,
+      unreadCount: 2,
+      unreadMentionCount: 0,
+      ...overrides,
+    };
+  }
+
+  it("updates only unread and mention counts for the matching Conversation", () => {
+    const current = [
+      channelSummary("cnv_room", "room", { unreadCount: 0, unreadMentionCount: 0 }),
+      channelSummary("cnv_other", "other", { unreadCount: 1, unreadMentionCount: 1 }),
+    ];
+    const update = applyConversationReadStateToSummaries(current, readState());
+    expect(update.matched).toBe(true);
+    expect(update.conversations[0]).toEqual({
+      ...channelSummary("cnv_room", "room"),
+      unreadCount: 2,
+      unreadMentionCount: 0,
+    });
+    expect(update.conversations[1]).toEqual(current[1]);
+    expect(update.conversations).not.toBe(current);
+    expect(current[0]?.unreadCount).toBe(0);
+  });
+
+  it("clears unread counts when a read state reports zero unread", () => {
+    const current = [
+      dmSummary("cnv_dm", "bob", "2026-12-16T12:00:00.000Z", {
+        unreadCount: 4,
+        unreadMentionCount: 0,
+      }),
+    ];
+    const update = applyConversationReadStateToSummaries(
+      current,
+      readState({ conversationId: "cnv_dm", readSequence: 5, unreadCount: 0 }),
+    );
+    expect(update.matched).toBe(true);
+    expect(update.conversations[0]?.unreadCount).toBe(0);
+  });
+
+  it("reports unmatched Conversations without changing the sidebar", () => {
+    const current = [channelSummary("cnv_room", "room", { unreadCount: 1 })];
+    const update = applyConversationReadStateToSummaries(
+      current,
+      readState({ conversationId: "cnv_unknown" }),
+    );
+    expect(update.matched).toBe(false);
+    expect(update.conversations).toEqual(current);
+  });
+});
+
+describe("read-state.updated sidebar events", () => {
+  function readStateEvent(
+    conversationId: string,
+    state: Partial<ConversationReadState> = {},
+  ): ReadStateUpdatedEvent {
+    return {
+      type: "read-state.updated",
+      payload: {
+        conversationId,
+        conversationReadState: {
+          conversationId,
+          readSequence: 4,
+          latestSequence: 4,
+          unreadCount: 0,
+          unreadMentionCount: 0,
+          ...state,
+        },
+        threadReadState: null,
+      },
+    };
+  }
+
+  it("applies Conversation read-state events through applySidebarEvent and replaySidebarEvents", () => {
+    const current = [channelSummary("cnv_room", "room", { unreadCount: 3 })];
+    const event = readStateEvent("cnv_room");
+    expect(applySidebarEvent(current, event)[0]?.unreadCount).toBe(0);
+
+    // Replaying a stale event before a newer one leaves the newest state on top.
+    const events: SidebarRealtimeEvent[] = [
+      readStateEvent("cnv_room", { readSequence: 4, unreadCount: 0 }),
+      readStateEvent("cnv_room", { readSequence: 0, latestSequence: 5, unreadCount: 2 }),
+    ];
+    const replayed = replaySidebarEvents(current, events);
+    expect(replayed[0]?.unreadCount).toBe(2);
+  });
+
+  it("ignores thread-only read-state events and unmatched Conversations in the sidebar reducer", () => {
+    const current = [channelSummary("cnv_room", "room", { unreadCount: 1 })];
+    const threadOnly: ReadStateUpdatedEvent = {
+      type: "read-state.updated",
+      payload: {
+        conversationId: "cnv_room",
+        conversationReadState: null,
+        threadReadState: {
+          conversationId: "cnv_room",
+          rootMessageId: "msg_root",
+          participant: true,
+          readSequence: 3,
+          latestSequence: 4,
+          unreadReplyCount: 0,
+          unreadMentionCount: 0,
+        },
+      },
+    };
+    expect(applySidebarEvent(current, threadOnly)).toEqual(current);
+    expect(applySidebarEvent(current, readStateEvent("cnv_missing"))).toEqual(current);
   });
 });

@@ -7,6 +7,7 @@
 import { computeSessionExpiry } from "../auth/session";
 import { constantTimeEqualStrings } from "../security/tokens";
 import type { SessionIdentity } from "./auth";
+import { ensureConversationReadPosition } from "./read-state";
 import { consumeRateLimit, SETUP_RATE_LIMIT_BUCKET } from "./rate-limit";
 
 export interface SetupStatus {
@@ -226,6 +227,8 @@ export function completeSetup(
     input.userId,
     now,
   );
+  // The first Admin starts with no Unread in #general.
+  ensureConversationReadPosition(sql, input.generalConversationId, input.userId, nowMs);
   sql.exec(
     `INSERT INTO sessions (id, user_id, token_hash, created_at, last_used_at, expires_at, revoked_at)
      VALUES (?, ?, ?, ?, ?, ?, NULL)`,

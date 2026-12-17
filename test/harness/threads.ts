@@ -5,6 +5,10 @@ import {
   type MessageSummary,
   type ThreadSummaryShape,
 } from "./messages";
+import {
+  assertThreadReadState,
+  type ThreadReadStateShape,
+} from "./read-state";
 
 export interface ThreadResult {
   response: HttpResponse;
@@ -13,6 +17,8 @@ export interface ThreadResult {
   nextCursor: string | null;
   replyCount: number;
   latestSequence: number;
+  /** Viewer-specific Thread participation and unread reply state for the requester. */
+  threadState: ThreadReadStateShape;
 }
 
 export interface ReplySendResult {
@@ -113,6 +119,7 @@ export async function fetchThread(
     nextCursor?: string | null;
     replyCount?: number;
     latestSequence?: number;
+    threadState?: Partial<ThreadReadStateShape>;
   }>();
   if (
     !Array.isArray(body.replies) ||
@@ -129,6 +136,7 @@ export async function fetchThread(
     nextCursor: body.nextCursor,
     replyCount: body.replyCount,
     latestSequence: body.latestSequence,
+    threadState: assertThreadReadState(response, body.threadState),
   };
 }
 

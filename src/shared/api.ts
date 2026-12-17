@@ -76,7 +76,8 @@ export interface DirectMessageSummary {
  * entries carry their Channel summary and `dm: null`; DM entries carry
  * `channel: null` and their counterpart's email-free display data. The
  * last-activity, unread, and mention fields are part of the stable summary
- * shape; unread counts are filled by later tickets (0 until then).
+ * shape; `unreadCount` is derived from read positions and Message state, while
+ * `unreadMentionCount` stays 0 until structured Mentions arrive in ticket 17.
  */
 export interface ConversationSummary {
   /** Conversation ID; equal to the Channel ID for Channel conversations. */
@@ -88,7 +89,11 @@ export interface ConversationSummary {
   dm: DirectMessageSummary | null;
   /** Newest root Message timestamp; null while the Conversation has no Messages. */
   lastActivityAt: string | null;
-  /** Unread root Message count for the acting Member (ticket 15; 0 until then). */
+  /**
+   * Derived unread root Message count for the acting Member: root Messages after
+   * the Member's Conversation read position that the Member did not author and
+   * that are not Tombstones. Replies never contribute.
+   */
   unreadCount: number;
   /** Unread direct-mention count for the acting Member (ticket 17; 0 until then). */
   unreadMentionCount: number;
@@ -97,6 +102,66 @@ export interface ConversationSummary {
 /** Response of GET /api/conversations: the acting Member's sidebar summaries. */
 export interface ConversationListResponse {
   conversations: ConversationSummary[];
+}
+
+/**
+ * Viewer-specific Conversation read state: the requesting Member's highest
+ * read Conversation sequence plus derived counts. `readSequence` is monotonic
+ * and capped at the newest Message; it is `0` when the Member has no stored
+ * position (for example a newly created DM's recipient). `latestSequence` is
+ * the Conversation's sequence counter (including Replies). `unreadCount`
+ * counts root Messages after `readSequence` excluding the Member's own
+ * Messages and Tombstones; Replies never contribute. `unreadMentionCount` is
+ * reserved for structured Mentions (ticket 17) and is `0` for now.
+ */
+export interface ConversationReadState {
+  conversationId: string;
+  readSequence: number;
+  latestSequence: number;
+  unreadCount: number;
+  unreadMentionCount: number;
+}
+
+/**
+ * Viewer-specific Thread read state for one root Message. `participant` is
+ * true when the requesting Member is a Thread participant (root author, Reply
+ * author, or — from ticket 17 — a mentioned Member). Participants have a
+ * stored `readSequence` capped at the Thread's `latestSequence` (the newest
+ * Reply sequence, or the root sequence when there are no Replies); their
+ * `unreadReplyCount` counts Replies after that position that the participant
+ * did not author and that are not Tombstones. Non-participants can read the
+ * Thread but have `readSequence: null`, `unreadReplyCount: 0`, and no Thread
+ * unread indicator; marking a non-participant's Thread read is a no-op.
+ * `unreadMentionCount` is reserved for ticket 17 and is `0` for now.
+ */
+export interface ThreadReadState {
+  conversationId: string;
+  rootMessageId: string;
+  participant: boolean;
+  readSequence: number | null;
+  latestSequence: number;
+  unreadReplyCount: number;
+  unreadMentionCount: number;
+}
+
+/**
+ * Response of POST /api/conversations/:conversationId/read: the requesting
+ * Member's updated Conversation read state after the monotonic, capped
+ * advance. An older or already-read submission is a safe no-op that returns
+ * the current state.
+ */
+export interface ConversationReadResponse {
+  readState: ConversationReadState;
+}
+
+/**
+ * Response of POST /api/conversations/:conversationId/threads/:rootMessageId/read:
+ * the requesting Member's Thread read state after the monotonic, capped
+ * advance. Non-participants receive `participant: false`, `readSequence: null`,
+ * and `unreadReplyCount: 0` with no state change.
+ */
+export interface ThreadReadResponse {
+  threadState: ThreadReadState;
 }
 
 /** Email-free author reference attached to a Message. */
@@ -209,6 +274,15 @@ export type MessageMention = MessageAuthor;
  * unchanged when a Message becomes a Tombstone); clients use it to order
  * Reaction snapshots and realtime events so a stale fetch or late event can
  * never regress a newer Reaction summary.
+ *
+ * `threadParticipant` and `unreadReplyCount` are viewer-specific Thread fields
+ * computed for the requesting Member without changing the shared versioned
+ * `thread` summary: on root Messages, `threadParticipant` says whether the
+ * viewer participates in the root's Thread and `unreadReplyCount` counts
+ * non-Tombstone Replies by others after the viewer's Thread read position
+ * (0 for non-participants). Both are always `false`/`0` on Replies, whose
+ * parent Thread state is carried by `ThreadResponse.threadState`; they are
+ * recomputed per receiving Member for realtime events, just like Reactions.
  */
 export interface Message {
   id: string;
@@ -228,6 +302,17 @@ export interface Message {
   reactions: ReactionSummary[];
   /** Monotonic Reaction revision used to order snapshots and events. */
   reactionsVersion: number;
+  /**
+   * True when this is a root Message and the requesting Member participates in
+   * its Thread (root author, Reply author, or mentioned Member); always false
+   * for Replies.
+   */
+  threadParticipant: boolean;
+  /**
+   * Unread non-Tombstone Reply count for this root's Thread when the requesting
+   * Member participates; 0 for non-participants and Replies.
+   */
+  unreadReplyCount: number;
   createdAt: string;
   editedAt: string | null;
   deletedAt: string | null;
@@ -282,6 +367,10 @@ export interface MessageMutationResponse {
  * newest-first by Conversation sequence (the UI reverses pages for
  * chronological display), `nextCursor` for older Replies (or null), the total
  * `replyCount`, and the Conversation's `latestSequence` snapshot.
+ * `threadState` carries the requesting Member's viewer-specific Thread read
+ * state (participation, read position, unread Reply count). The root Message
+ * repeats `threadParticipant`/`unreadReplyCount`; the shared versioned
+ * `root.thread` summary is unaffected by read state.
  */
 export interface ThreadResponse {
   root: Message;
@@ -289,6 +378,7 @@ export interface ThreadResponse {
   nextCursor: string | null;
   replyCount: number;
   latestSequence: number;
+  threadState: ThreadReadState;
 }
 
 /**

@@ -16,6 +16,7 @@ import type {
   MemberDirectoryEntry,
 } from "../../shared/api";
 import { isActiveMember } from "./auth";
+import { initializeConversationReadPosition } from "./read-state";
 
 type ChannelRow = {
   id: string;
@@ -193,7 +194,8 @@ export type CreateChannelResult =
  * creator membership) for an active Member. Slugs are globally unique,
  * case-insensitively (the caller normalizes and the database stores
  * lowercase); `#general` and malformed slugs are refused before this call.
- * The creator is auto-joined to the new Channel.
+ * The creator is auto-joined to the new Channel and starts at the newest
+ * sequence (0), like every other Channel join.
  */
 export function createChannel(
   sql: SqlStorage,
@@ -230,6 +232,9 @@ export function createChannel(
     input.actingUserId,
     now,
   );
+  // The creator auto-joins and starts at the newest sequence (0 for a brand-new
+  // Channel), matching every other Channel join initialization.
+  initializeConversationReadPosition(sql, input.channelId, input.actingUserId, nowMs);
 
   return {
     status: "created",
@@ -288,6 +293,10 @@ export function joinChannel(
       input.actingUserId,
       new Date(nowMs).toISOString(),
     );
+    // Joining starts the Member's read position at the newest Message so prior
+    // history is visible but not Unread. Joining an existing membership is
+    // idempotent and never resets an advanced position.
+    initializeConversationReadPosition(sql, input.channelId, input.actingUserId, nowMs);
   }
   return { status: "joined", channel: channelSummaryFromRow(row, true), changed: !alreadyMember };
 }
@@ -433,6 +442,11 @@ export function addChannelMember(
     input.targetUserId,
     new Date(nowMs).toISOString(),
   );
+  if (!alreadyMember) {
+    // Being added starts the target Member at the newest sequence; an
+    // idempotent add of an existing Member never resets their position.
+    initializeConversationReadPosition(sql, input.channelId, input.targetUserId, nowMs);
+  }
   return { status: "added", member: toMemberEntry(target), changed: !alreadyMember };
 }
 

@@ -50,6 +50,8 @@ const MESSAGE_KEYS = [
   "rootMessageId",
   "sequence",
   "thread",
+  "threadParticipant",
+  "unreadReplyCount",
 ];
 
 const AUTHOR_KEYS = ["avatar", "displayName", "handle", "id"];
@@ -111,6 +113,22 @@ function expectEmailFree(bodyText: string, emails: readonly string[]): void {
   }
 }
 
+/**
+ * Recomputes the viewer-specific root participation flag for a different
+ * viewer, leaving every other field untouched. Root Messages are viewer-aware
+ * (`threadParticipant` is true only for the viewer's own roots), so cross-viewer
+ * list comparisons normalize that field.
+ */
+function messagesAsViewedBy<T extends { author: { id: string }; threadParticipant: boolean }>(
+  messages: readonly T[],
+  viewerUserId: string,
+): T[] {
+  return messages.map((message) => ({
+    ...message,
+    threadParticipant: message.author.id === viewerUserId,
+  }));
+}
+
 function expectMessageAuthor(
   message: MessageBody,
   user: SessionBody["user"],
@@ -133,6 +151,9 @@ function assertCanonicalMessageShape(message: MessageBody): void {
   expect(Number.isNaN(Date.parse(message.createdAt))).toBe(false);
   expect(message.rootMessageId).toBeNull();
   expect(message.thread).toEqual(EMPTY_THREAD);
+  // The sender is the root author, so the viewer-specific Thread fields reflect participation.
+  expect(message.threadParticipant).toBe(true);
+  expect(message.unreadReplyCount).toBe(0);
   expect(message.editedAt).toBeNull();
   expect(message.deletedAt).toBeNull();
 }
@@ -178,6 +199,8 @@ describe("Sending and reading root Messages in a Channel", () => {
         thread: EMPTY_THREAD,
         reactions: [],
         reactionsVersion: 0,
+        threadParticipant: true,
+        unreadReplyCount: 0,
         createdAt: message.createdAt,
         editedAt: null,
         deletedAt: null,
@@ -209,7 +232,10 @@ describe("Sending and reading root Messages in a Channel", () => {
       expect((await admin.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
       const adminReadAfter = await admin.client.get(messagePath(room.channel.id));
       expect(adminReadAfter.status).toBe(200);
-      expect(adminReadAfter.json<MessageListBody>().messages).toEqual([message]);
+      // The Admin is not the root author, so Alice's root is not their Thread participation.
+      expect(adminReadAfter.json<MessageListBody>().messages).toEqual(
+        messagesAsViewedBy([message], admin.session.user.id),
+      );
       const adminSend = await sendMessage(admin.client, room.channel.id, { body: "Admin joined" });
       expect(adminSend.message.sequence).toBe(2);
       expectMessageAuthor(adminSend.message, admin.session.user);
@@ -864,7 +890,9 @@ describe("Sidebar Conversation last-activity metadata", () => {
         "unreadCount",
         "unreadMentionCount",
       ]);
-      expect(adminAfterZebra.conversations.every((entry) => entry.unreadCount === 0)).toBe(true);
+      // Alice's root in zebra-room is Unread for the Admin; the other Channels have no
+      // other Members' Messages after the Admin's read positions.
+      expect(adminAfterZebra.conversations.map((entry) => entry.unreadCount)).toEqual([0, 0, 1]);
       expect(adminAfterZebra.conversations.every((entry) => entry.unreadMentionCount === 0)).toBe(
         true,
       );
@@ -967,7 +995,9 @@ describe("Message preservation and attribution", () => {
       // Rejoining restores full retained history, including the Member's earlier Messages.
       expect((await alice.client.post(`/api/channels/${teamRoom.channel.id}/join`)).status).toBe(200);
       const aliceRejoined = await listMessages(alice.client, teamRoom.channel.id);
-      expect(aliceRejoined.body.messages).toEqual(publicBefore.body.messages);
+      expect(aliceRejoined.body.messages).toEqual(
+        messagesAsViewedBy(publicBefore.body.messages, aliceSession.user.id),
+      );
       const aliceAfterRejoin = await sendMessage(alice.client, teamRoom.channel.id, {
         body: "alice public after rejoin",
       });
@@ -1062,10 +1092,10 @@ describe("Message preservation and attribution", () => {
       const generalBefore = await listMessages(admin.client, generalId);
       expect(generalBefore.body.messages.map((entry) => entry.sequence)).toEqual([3, 2, 1]);
       expect((await listMessages(alice.client, generalId)).body.messages).toEqual(
-        generalBefore.body.messages,
+        messagesAsViewedBy(generalBefore.body.messages, aliceSession.user.id),
       );
       expect((await listMessages(bob.client, generalId)).body.messages).toEqual(
-        generalBefore.body.messages,
+        messagesAsViewedBy(generalBefore.body.messages, bobSession.user.id),
       );
 
       expect(
@@ -1082,7 +1112,9 @@ describe("Message preservation and attribution", () => {
       const generalAsAdmin = await listMessages(admin.client, generalId);
       expect(generalAsAdmin.body.messages).toEqual(generalBefore.body.messages);
       const generalAsBob = await listMessages(bob.client, generalId);
-      expect(generalAsBob.body.messages).toEqual(generalBefore.body.messages);
+      expect(generalAsBob.body.messages).toEqual(
+        messagesAsViewedBy(generalBefore.body.messages, bobSession.user.id),
+      );
       const deactivatedAuthorMessage = generalAsBob.body.messages.find(
         (entry) => entry.id === generalAlice.message.id,
       );
@@ -1114,7 +1146,9 @@ describe("Message preservation and attribution", () => {
       });
       expect(login.status).toBe(200);
       const generalAfterReactivation = await listMessages(aliceReturn, generalId);
-      expect(generalAfterReactivation.body.messages).toEqual(generalBefore.body.messages);
+      expect(generalAfterReactivation.body.messages).toEqual(
+        messagesAsViewedBy(generalBefore.body.messages, aliceSession.user.id),
+      );
       const aliceBack = await sendMessage(aliceReturn, generalId, { body: "alice back" });
       expect(aliceBack.message.sequence).toBe(4);
       expect((await listMessages(bob.client, generalId)).body.messages[0]?.body).toBe("alice back");

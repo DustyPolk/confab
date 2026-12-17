@@ -31,9 +31,12 @@
  *   live `replyCount`;
  * - Replies are normal Messages with `thread: null`; read paths attach the
  *   root's derived Thread summary, and Reply sends return the root's updated
- *   summary so clients can reconcile live metadata by `version`.
+ *   summary so clients can reconcile live metadata by `version`;
+ * - a Reply author becomes a Thread participant initialized at their own Reply
+ *   sequence (existing participants keep their position); Thread reads add the
+ *   requester's viewer-specific `threadState`.
  */
-import type { Message, ThreadSummary } from "../../shared/api";
+import type { Message, ThreadReadState, ThreadSummary } from "../../shared/api";
 import {
   isCompatibleMessageReplay,
   paginateBySequence,
@@ -51,6 +54,7 @@ import {
   toMessages,
   type MessageRow,
 } from "./messages";
+import { readThreadReadState, registerThreadParticipant } from "./read-state";
 
 type RootLookupRow = {
   id: string;
@@ -105,6 +109,8 @@ export type GetThreadResult =
       replyCount: number;
       /** Conversation sequence counter at snapshot time (includes Replies). */
       latestSequence: number;
+      /** Viewer-specific Thread participation and unread Reply state for the requester. */
+      threadState: ThreadReadState;
     }
   | { status: "forbidden" }
   | { status: "not_found" }
@@ -184,6 +190,7 @@ export function getThread(sql: SqlStorage, input: GetThreadInput): GetThreadResu
     nextCursor: page.nextCursor,
     replyCount: root.thread?.replyCount ?? 0,
     latestSequence: Number(conversation.last_sequence),
+    threadState: readThreadReadState(sql, input.conversationId, input.rootMessageId, input.actingUserId),
   };
 }
 
@@ -311,6 +318,17 @@ export function sendReply(
     "UPDATE messages SET thread_version = thread_version + 1 WHERE id = ?",
     input.rootMessageId,
   );
+  // A Reply author becomes a Thread participant starting at their own Reply
+  // sequence; an existing participant (for example the root author) keeps their
+  // current read position and is never moved backward.
+  registerThreadParticipant(sql, {
+    rootMessageId: input.rootMessageId,
+    conversationId: input.conversationId,
+    userId: input.actingUserId,
+    source: "reply_author",
+    readSequence: sequence,
+    nowMs,
+  });
 
   const insertedRow = sql
     .exec<MessageRow>(`${MESSAGE_SELECT} WHERE m.id = ?`, input.messageId)

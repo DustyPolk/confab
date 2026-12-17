@@ -65,6 +65,8 @@ const MESSAGE_KEYS = [
   "rootMessageId",
   "sequence",
   "thread",
+  "threadParticipant",
+  "unreadReplyCount",
 ];
 
 const REACTION_SUMMARY_KEYS = ["count", "emoji", "reactedByMe", "reactors"];
@@ -324,8 +326,11 @@ describe("adding and removing Reactions", () => {
       const mutationBody = bobFirst.response.json<ReactionMutationBody>();
       expect(Object.keys(mutationBody)).toEqual(["message"]);
       expectCanonicalMessageShape(bobFirst.message);
+      // Bob is not a participant in the root's Thread, so his viewer-specific
+      // `threadParticipant` is false while Alice (the root author) sees true.
       expect(bobFirst.message).toEqual({
         ...root,
+        threadParticipant: false,
         reactions: [
           {
             emoji: EMOJI_CASES.grin,

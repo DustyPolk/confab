@@ -543,6 +543,10 @@ describe("message.created fanout", () => {
 
         for (const socket of [adminTabA, adminTabB, bobSocket]) {
           const event = await waitForRealtimeEvent(socket, "message.created");
+          // Root Messages carry viewer-specific Thread participation: the sender's
+          // tabs see their own root, while Bob is not a participant in its Thread.
+          const expectedMessage =
+            socket === bobSocket ? { ...sent.message, threadParticipant: false } : sent.message;
           expect(event).toEqual({
             type: "message.created",
             payload: {
@@ -550,7 +554,7 @@ describe("message.created fanout", () => {
               sequence: sent.message.sequence,
               clientMessageId,
               rootMessageId: null,
-              message: sent.message,
+              message: expectedMessage,
               rootThread: null,
             },
           });
@@ -640,12 +644,15 @@ describe("message.created fanout", () => {
             "message.created",
             (candidate) => candidate.payload.clientMessageId === firstClientMessageId,
           );
+          // The creator's tabs see their own root; the recipient is not a participant.
+          const expectedMessage =
+            socket === bobSocket ? { ...first.message, threadParticipant: false } : first.message;
           expect(event.payload).toEqual({
             conversationId: first.conversation.id,
             sequence: first.message.sequence,
             clientMessageId: firstClientMessageId,
             rootMessageId: null,
-            message: first.message,
+            message: expectedMessage,
             rootThread: null,
           });
         }
@@ -1172,23 +1179,28 @@ describe("message.updated and message.deleted fanout", () => {
         const editedRoot = await editMessage(admin.client, root.message.id, {
           body: "Root edited live",
         });
-        const expectedRootEdit = {
+        const expectedRootEditFor = (socket: AppWebSocket): Record<string, unknown> => ({
           type: "message.updated",
           payload: {
             conversationId: room.channel.id,
             sequence: root.message.sequence,
             rootMessageId: null,
-            message: editedRoot.message,
+            // Admin (root author) has Bob's Reply (2) unread; Bob participates
+            // through his own Reply, so Bob's root shows no Unread Replies.
+            message:
+              socket === bobSocket
+                ? { ...editedRoot.message, unreadReplyCount: 0 }
+                : editedRoot.message,
             rootThread: null,
           },
-        };
+        });
         for (const socket of [adminSocket, bobSocket]) {
           const event = await waitForRealtimeEvent(
             socket,
             "message.updated",
             (candidate) => candidate.payload.message.id === root.message.id,
           );
-          expect(event).toEqual(expectedRootEdit);
+          expect(event).toEqual(expectedRootEditFor(socket));
           expect(Object.keys(event.payload).sort()).toEqual(MESSAGE_EVENT_PAYLOAD_KEYS);
           expect(event.payload.message.body).toBe("Root edited live");
           expect(event.payload.message.editedAt).not.toBeNull();
@@ -1517,11 +1529,17 @@ describe("message.updated and message.deleted fanout", () => {
             "message.deleted",
             (candidate) => candidate.payload.message.id === dmRoot.message.id,
           );
+          // Bob (root author) has Carol's Reply unread; Carol participates via
+          // her own Reply, so her root Tombstone shows no Unread Replies.
+          const expectedMessage =
+            socket === carolSocket
+              ? { ...deletedDmRoot.message, unreadReplyCount: 0 }
+              : deletedDmRoot.message;
           expect(event.payload).toEqual({
             conversationId: dmRoot.conversation.id,
             sequence: dmRoot.message.sequence,
             rootMessageId: null,
-            message: deletedDmRoot.message,
+            message: expectedMessage,
             rootThread: null,
           });
           expect(event.payload.message.thread).toEqual({
@@ -1587,11 +1605,13 @@ describe("message.updated and message.deleted fanout", () => {
           "message.deleted",
           (event) => event.payload.message.id === moderated.message.id,
         );
+        // Bob is the root author (a participant), while the moderating Admin was
+        // never a member; each viewer receives their own Thread fields.
         expect(moderatedEvent.payload).toEqual({
           conversationId: publicRoom.channel.id,
           sequence: moderated.message.sequence,
           rootMessageId: null,
-          message: adminDelete.message,
+          message: { ...adminDelete.message, threadParticipant: true },
           rootThread: null,
         });
 
@@ -1804,7 +1824,8 @@ describe("conversation.updated fanout", () => {
         expect(bobEvent.payload.conversation).toEqual(await readConversationEntry(bob.client, dmId));
         expect(bobEvent.payload.conversation?.dm?.counterpart.id).toBe(admin.session.user.id);
         expect(bobEvent.payload.conversation?.lastActivityAt).toBe(first.message.createdAt);
-        expect(bobEvent.payload.conversation?.unreadCount).toBe(0);
+        // The DM creator starts at the first Message; the recipient has it Unread.
+        expect(bobEvent.payload.conversation?.unreadCount).toBe(1);
         expect(bobEvent.payload.conversation?.unreadMentionCount).toBe(0);
         expect(JSON.stringify(bobEvent)).not.toContain("@example.test");
 

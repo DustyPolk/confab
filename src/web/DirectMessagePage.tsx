@@ -1,6 +1,10 @@
 import { useCallback } from "react";
 
-import type { AuthSessionResponse, ConversationSummary } from "../shared/api";
+import type {
+  AuthSessionResponse,
+  ConversationReadState,
+  ConversationSummary,
+} from "../shared/api";
 import { ConversationTimeline } from "./ConversationTimeline";
 import { DIRECT_MESSAGE_NEW_PATH } from "./router";
 
@@ -12,6 +16,8 @@ interface DirectMessagePageProps {
   conversations: ConversationSummary[] | null;
   conversationsError: string | null;
   onRefreshConversations: () => Promise<ConversationSummary[] | null>;
+  /** Reports updated Conversation read state so the sidebar badge clears. */
+  onConversationReadState?: (state: ConversationReadState) => void;
   onNavigate: (path: string) => void;
   onSignedOut: () => void;
 }
@@ -37,6 +43,7 @@ export function DirectMessagePage({
   conversations,
   conversationsError,
   onRefreshConversations,
+  onConversationReadState,
   onNavigate,
   onSignedOut,
 }: DirectMessagePageProps): React.JSX.Element {
@@ -82,6 +89,7 @@ export function DirectMessagePage({
           onRefreshConversations={onRefreshConversations}
           onAccessLost={handleAccessLost}
           mentionScope={{ kind: "dm", counterpart }}
+          onConversationReadState={onConversationReadState}
         />
       </div>
     );
