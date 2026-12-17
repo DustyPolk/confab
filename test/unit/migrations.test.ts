@@ -160,4 +160,14 @@ describe("application migrations", () => {
     expect(sql).toContain("users_avatar_columns_consistent_update");
     expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(13);
   });
+
+  it("include the pending Avatar upload reservation schema at version 14", () => {
+    const pendingAvatarsMigration = MIGRATIONS.find((migration) => migration.version === 14);
+    expect(pendingAvatarsMigration?.name).toBe("pending_avatars");
+    const sql = pendingAvatarsMigration?.statements.join("\n") ?? "";
+    expect(sql).toContain("CREATE TABLE pending_avatars");
+    expect(sql).toContain("pending_avatars_expires_idx");
+    expect(sql).toContain("pending_avatars_user_idx");
+    expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(14);
+  });
 });

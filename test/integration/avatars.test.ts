@@ -1,3 +1,7 @@
+import http from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import type {
@@ -35,10 +39,15 @@ import {
   uploadAvatar,
   type RunningApp,
   type SetupInput,
+  type StartAppOptions,
 } from "../harness";
+import { findDataDirBytes } from "./data-dir";
 
-async function withApp<T>(fn: (app: RunningApp) => Promise<T>): Promise<T> {
-  const app = await startApp();
+async function withApp<T>(
+  fn: (app: RunningApp) => Promise<T>,
+  options?: StartAppOptions,
+): Promise<T> {
+  const app = await startApp(options);
   try {
     return await fn(app);
   } finally {
@@ -57,6 +66,101 @@ function setupInput(overrides: Partial<SetupInput> = {}): Partial<SetupInput> {
   };
 }
 
+/** Builds a valid PNG payload carrying a unique ASCII canary for data-dir checks. */
+function pngWithCanary(canary: string): Uint8Array {
+  const base = minimalPngBytes();
+  const suffix = new TextEncoder().encode(canary);
+  const combined = new Uint8Array(base.byteLength + suffix.byteLength);
+  combined.set(base, 0);
+  combined.set(suffix, base.byteLength);
+  return combined;
+}
+
+/**
+ * Sends a chunked HTTP/1.1 Avatar upload without Content-Length and optionally
+ * leaves the body open so an early 413 cancellation is proven before EOF.
+ */
+function sendChunkedAvatarPut(
+  baseUrl: string,
+  options: {
+    cookie: string;
+    chunks: Uint8Array[];
+    closeBody: boolean;
+    timeoutMs?: number;
+  },
+): Promise<{ status: number; bodyText: string }> {
+  const url = new URL("/api/auth/me/avatar", baseUrl);
+  const timeoutMs = options.timeoutMs ?? 5_000;
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (fn: () => void): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      fn();
+    };
+
+    const req = http.request(
+      {
+        hostname: url.hostname,
+        port: Number(url.port),
+        path: url.pathname,
+        method: "PUT",
+        headers: {
+          origin: new URL(baseUrl).origin,
+          cookie: options.cookie,
+          "content-type": "image/png",
+          "transfer-encoding": "chunked",
+        },
+      },
+      (res) => {
+        const parts: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => {
+          parts.push(chunk);
+        });
+        res.on("end", () => {
+          finish(() => {
+            req.destroy();
+            resolve({
+              status: res.statusCode ?? 0,
+              bodyText: Buffer.concat(parts).toString("utf8"),
+            });
+          });
+        });
+        res.on("error", (error) => {
+          finish(() => reject(error));
+        });
+      },
+    );
+
+    timer = setTimeout(() => {
+      req.destroy();
+      finish(() =>
+        reject(new Error(`Timed out after ${timeoutMs}ms waiting for streaming Avatar response`)),
+      );
+    }, timeoutMs);
+
+    req.on("error", (error) => {
+      if (!settled) {
+        finish(() => reject(error));
+      }
+    });
+
+    for (const chunk of options.chunks) {
+      req.write(chunk);
+    }
+    if (options.closeBody) {
+      req.end();
+    }
+  });
+}
 describe("User Avatars API", () => {
   it("uploads PNG, replaces with WebP/JPEG, serves authenticated immutable responses, and removes back to initials", async () => {
     await withApp(async (app) => {
@@ -286,5 +390,163 @@ describe("User Avatars API", () => {
       expect((await downloadAvatar(bob.client, bobAvatarUrl)).status).toBe(401);
       expect((await downloadAvatar(setup.client, bobAvatarUrl)).status).toBe(200);
     });
+  });
+
+  it("enforces per-Member Avatar upload rate limiting (429 + Retry-After), preserves existing Avatar, and awaits superseded cleanup", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-avatar-rate-"));
+    try {
+      const replacedCanary = "AVATAR_REPLACED_CANARY_MUST_BE_SWEPT_01";
+      const activeCanary = "AVATAR_ACTIVE_CANARY_MUST_STAY_02";
+      const rejectedCanary = "AVATAR_RATE_LIMITED_CANARY_429_03";
+      const bobCanary = "AVATAR_BOB_INDEPENDENT_BUCKET_CANARY_04";
+      const activePng = pngWithCanary(activeCanary);
+
+      await withApp(
+        async (app) => {
+          const setup = await completeFirstRunSetup(app, setupInput());
+          expect(setup.response.status).toBe(201);
+
+          const bob = await joinViaInvite(app, setup.client, {
+            email: "bob-rate@example.test",
+            handle: "bob-rate",
+            displayName: "Bob Rate",
+            password: uniquePassword("bob-rate-avatar"),
+          });
+
+          // Upload #1 (will be superseded and awaited-deleted on Upload #2).
+          await uploadAvatar(setup.client, {
+            bytes: pngWithCanary(replacedCanary),
+            contentType: "image/png",
+          });
+
+          // Upload #2 hits the per-Member cap of 2 and supersedes Upload #1.
+          const second = await uploadAvatar(setup.client, {
+            bytes: activePng,
+            contentType: "image/png",
+          });
+          const activeUrl = second.imageUrl;
+
+          // Upload #3 exceeds the per-Member rate limit -> 429 + Retry-After, existing Avatar untouched.
+          const throttled = await putAvatar(setup.client, {
+            bytes: pngWithCanary(rejectedCanary),
+            contentType: "image/png",
+          });
+          expect(throttled.status).toBe(429);
+          expect(throttled.json<ApiErrorBody>().error.code).toBe("rate_limited");
+          const retryAfter = Number(throttled.headers.get("retry-after"));
+          expect(Number.isInteger(retryAfter) && retryAfter >= 1).toBe(true);
+
+          const me = (await setup.client.get("/api/auth/me")).json<AuthSessionResponse>();
+          expect(me.user.avatar.imageUrl).toBe(activeUrl);
+          const downloaded = await downloadAvatar(setup.client, activeUrl);
+          expect(downloaded.status).toBe(200);
+          expect(downloaded.body).toEqual(activePng);
+
+          // Bob has an independent per-Member Avatar upload bucket.
+          await uploadAvatar(bob.client, {
+            bytes: pngWithCanary(bobCanary),
+            contentType: "image/png",
+          });
+        },
+        {
+          dataDir,
+          env: {
+            AVATAR_UPLOAD_RATE_LIMIT_MAX: "2",
+            AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS: "60",
+          },
+        },
+      );
+
+      // Replaced Avatar was awaited-deleted before PUT returned; rate-limited bytes never hit R2.
+      expect(findDataDirBytes(dataDir, replacedCanary)).toBe(false);
+      expect(findDataDirBytes(dataDir, rejectedCanary)).toBe(false);
+      expect(findDataDirBytes(dataDir, activeCanary)).toBe(true);
+      expect(findDataDirBytes(dataDir, bobCanary)).toBe(true);
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("awaits R2 deletion when removing an Avatar and aborts oversized chunked or truncated uploads without leaking bytes", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-avatar-cleanup-"));
+    try {
+      const removedCanary = "AVATAR_REMOVED_CANARY_MUST_BE_DELETED_01";
+      const keptCanary = "AVATAR_KEPT_BEFORE_CHUNKS_CANARY_02";
+      const oversizedCanary = "AVATAR_OVERSIZED_CHUNKED_CANARY_03";
+      const truncatedCanary = "AVATAR_TRUNCATED_SOCKET_CANARY_04";
+
+      await withApp(
+        async (app) => {
+          const setup = await completeFirstRunSetup(app, setupInput());
+          expect(setup.response.status).toBe(201);
+          const cookieHeader = setup.client.jar.headerValue()!;
+
+          // Upload an Avatar and immediately delete it: awaited maintenance must remove R2 bytes.
+          await uploadAvatar(setup.client, {
+            bytes: pngWithCanary(removedCanary),
+            contentType: "image/png",
+          });
+          const deleted = await removeAvatar(setup.client);
+          expect(deleted.avatar.imageUrl).toBeNull();
+
+          // Upload a fresh Avatar, then send an oversized chunked upload left open (no EOF).
+          const kept = await uploadAvatar(setup.client, {
+            bytes: pngWithCanary(keptCanary),
+            contentType: "image/png",
+          });
+          const keptUrl = kept.imageUrl;
+
+          const oversizedFirstChunk = new Uint8Array(3 * 1024 * 1024);
+          oversizedFirstChunk.set(pngWithCanary(oversizedCanary), 0);
+          const oversizedSecondChunk = new Uint8Array(3 * 1024 * 1024);
+
+          const chunkedTooLarge = await sendChunkedAvatarPut(app.baseUrl, {
+            cookie: cookieHeader,
+            chunks: [oversizedFirstChunk, oversizedSecondChunk],
+            closeBody: false,
+          });
+          expect(chunkedTooLarge.status).toBe(413);
+          expect((JSON.parse(chunkedTooLarge.bodyText) as ApiErrorBody).error.code).toBe(
+            "avatar_too_large",
+          );
+
+          // Send a truncated upload (declares 4096 bytes, writes partial PNG, then drops connection).
+          await new Promise<void>((resolve) => {
+            const url = new URL("/api/auth/me/avatar", app.baseUrl);
+            const partial = pngWithCanary(truncatedCanary);
+            const req = http.request({
+              hostname: url.hostname,
+              port: Number(url.port),
+              path: url.pathname,
+              method: "PUT",
+              headers: {
+                origin: new URL(app.baseUrl).origin,
+                cookie: cookieHeader,
+                "content-type": "image/png",
+                "content-length": "4096",
+              },
+            });
+            req.on("error", () => resolve());
+            req.on("close", () => resolve());
+            req.write(partial, () => {
+              setTimeout(() => req.destroy(), 25);
+            });
+          });
+
+          // Existing Avatar stays intact and the Worker remains healthy after both aborted uploads.
+          const me = (await setup.client.get("/api/auth/me")).json<AuthSessionResponse>();
+          expect(me.user.avatar.imageUrl).toBe(keptUrl);
+          expect((await downloadAvatar(setup.client, keptUrl)).status).toBe(200);
+        },
+        { dataDir },
+      );
+
+      expect(findDataDirBytes(dataDir, removedCanary)).toBe(false);
+      expect(findDataDirBytes(dataDir, oversizedCanary)).toBe(false);
+      expect(findDataDirBytes(dataDir, truncatedCanary)).toBe(false);
+      expect(findDataDirBytes(dataDir, keptCanary)).toBe(true);
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
   });
 });

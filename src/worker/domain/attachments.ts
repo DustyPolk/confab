@@ -32,7 +32,6 @@ import {
 } from "../../shared/attachments";
 import type { AttachmentQuotas, RateLimitConfig } from "../config";
 import { isActiveMember } from "./auth";
-import type { AttachmentCleanupRow } from "../storage/attachments";
 import { checkConversationAccess } from "./conversation-access";
 import { attachmentUploadRateLimitBucket, consumeRateLimit } from "./rate-limit";
 import { queryInBatches } from "./sql-batch";
@@ -524,6 +523,13 @@ export function expirePendingAttachments(sql: SqlStorage, nowMs: number): number
   }
   return expired.length;
 }
+
+export type AttachmentCleanupRow = {
+  object_key: string;
+  attachment_id: string;
+  reason: string;
+  queued_at: string;
+};
 
 /** Reads every queued R2 object deletion in deterministic order. */
 export function listAttachmentCleanupRows(sql: SqlStorage): AttachmentCleanupRow[] {

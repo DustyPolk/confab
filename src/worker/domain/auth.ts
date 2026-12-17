@@ -13,6 +13,7 @@ import {
   signInEmailRateLimitBucket,
   signInIpRateLimitBucket,
 } from "./rate-limit";
+import type { DomainSqlStorage } from "./sql-storage";
 
 export interface SessionIdentity {
   user: {
@@ -52,7 +53,7 @@ export interface AuthenticatedSession {
  * Whether a User currently holds an active Admin Membership. Used by the
  * Workspace DO to re-check Admin authority inside Admin-only transactions.
  */
-export function isActiveAdmin(sql: SqlStorage, userId: string): boolean {
+export function isActiveAdmin(sql: DomainSqlStorage, userId: string): boolean {
   const rows = sql
     .exec<{ role: string; status: string }>(
       "SELECT role, status FROM memberships WHERE user_id = ?",
@@ -68,7 +69,7 @@ export function isActiveAdmin(sql: SqlStorage, userId: string): boolean {
  * reads and mutations re-check this inside the Workspace DO so access depends
  * on the current Membership status, never on a cached session.
  */
-export function isActiveMember(sql: SqlStorage, userId: string): boolean {
+export function isActiveMember(sql: DomainSqlStorage, userId: string): boolean {
   const rows = sql
     .exec<{ status: string }>("SELECT status FROM memberships WHERE user_id = ?", userId)
     .toArray();
@@ -113,7 +114,7 @@ const IDENTITY_SELECT = `SELECT
  * cannot happen after setup).
  */
 export function readGeneralChannel(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   userId: string,
 ): SessionIdentity["generalChannel"] | null {
   const rows = sql
@@ -141,7 +142,7 @@ export function readGeneralChannel(
   };
 }
 
-function identityFromRow(sql: SqlStorage, row: IdentityRow): SessionIdentity | null {
+function identityFromRow(sql: DomainSqlStorage, row: IdentityRow): SessionIdentity | null {
   if (row.status !== "active") {
     return null;
   }
@@ -179,7 +180,7 @@ function identityFromRow(sql: SqlStorage, row: IdentityRow): SessionIdentity | n
  * Reads the acting identity for a User whose Membership is active. Returns null
  * for missing users, inactive Memberships, or a Workspace without #general.
  */
-export function readUserIdentity(sql: SqlStorage, userId: string): SessionIdentity | null {
+export function readUserIdentity(sql: DomainSqlStorage, userId: string): SessionIdentity | null {
   const rows = sql.exec<IdentityRow>(`${IDENTITY_SELECT} WHERE u.id = ?`, userId).toArray();
   const row = rows[0];
   return row === undefined ? null : identityFromRow(sql, row);
@@ -192,7 +193,7 @@ export function readUserIdentity(sql: SqlStorage, userId: string): SessionIdenti
  * sessions.
  */
 export function authenticateSession(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   tokenHash: string,
   nowMs: number = Date.now(),
 ): AuthenticatedSession | null {
@@ -258,7 +259,7 @@ export interface BeginSignInResult {
  * the Durable Object.
  */
 export function beginSignIn(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: BeginSignInInput,
   nowMs: number = Date.now(),
 ): BeginSignInResult {
@@ -336,7 +337,7 @@ export type CompleteSignInResult =
  * successful credential check.
  */
 export function completeSignIn(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: CompleteSignInInput,
   nowMs: number = Date.now(),
 ): CompleteSignInResult {
@@ -397,7 +398,7 @@ export function completeSignIn(
  * whether an active session row was revoked.
  */
 export function revokeSessionById(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   sessionId: string,
   nowMs: number = Date.now(),
 ): boolean {
@@ -430,7 +431,7 @@ export type UpdateDisplayNameResult =
  * returns the refreshed identity for the response.
  */
 export function updateDisplayName(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: UpdateDisplayNameInput,
   nowMs: number = Date.now(),
 ): UpdateDisplayNameResult {
@@ -463,7 +464,7 @@ export interface RevokeSessionsForUserOptions {
  * resets, and Membership deactivation.
  */
 export function revokeSessionsForUser(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   userId: string,
   options: RevokeSessionsForUserOptions = {},
 ): void {
@@ -492,7 +493,7 @@ export function revokeSessionsForUser(
 export type SessionUsability = "active" | "session_revoked" | "membership_deactivated";
 
 function isSessionUsableForUser(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   sessionId: string,
   userId: string,
   nowMs: number,
@@ -524,7 +525,7 @@ function isSessionUsableForUser(
  * receiving events even before its close frame completes.
  */
 export function checkSessionUsability(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   sessionId: string,
   userId: string,
   nowMs: number = Date.now(),
@@ -557,7 +558,7 @@ export type BeginPasswordChangeResult =
  * returns the stored hash for the Worker to verify the current password.
  */
 export function beginPasswordChange(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: BeginPasswordChangeInput,
   nowMs: number = Date.now(),
 ): BeginPasswordChangeResult {
@@ -611,7 +612,7 @@ export type CompletePasswordChangeResult =
  * rotated session, and clears the password-change throttling window.
  */
 export function completePasswordChange(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   input: CompletePasswordChangeInput,
   nowMs: number = Date.now(),
 ): CompletePasswordChangeResult {
@@ -652,7 +653,7 @@ export function completePasswordChange(
  * Deletes expired or revoked session rows without touching active sessions.
  * Returns the number of pruned rows.
  */
-export function pruneSessions(sql: SqlStorage, nowMs: number = Date.now()): number {
+export function pruneSessions(sql: DomainSqlStorage, nowMs: number = Date.now()): number {
   const nowIso = new Date(nowMs).toISOString();
   const rows = sql
     .exec<{ id: string }>(
@@ -670,7 +671,7 @@ export function pruneSessions(sql: SqlStorage, nowMs: number = Date.now()): numb
 }
 
 /** Whether any revoked or already-expired session row is ready for maintenance pruning. */
-export function hasPrunableSessions(sql: SqlStorage, nowMs: number = Date.now()): boolean {
+export function hasPrunableSessions(sql: DomainSqlStorage, nowMs: number = Date.now()): boolean {
   const nowIso = new Date(nowMs).toISOString();
   return (
     sql
@@ -687,7 +688,7 @@ export function hasPrunableSessions(sql: SqlStorage, nowMs: number = Date.now())
  * no active sessions exist. Lets the DO alarm wake at session expiry when no
  * shorter-cadence maintenance work is pending.
  */
-export function nextActiveSessionExpiryMs(sql: SqlStorage): number | null {
+export function nextActiveSessionExpiryMs(sql: DomainSqlStorage): number | null {
   const row = sql
     .exec<{ next_expires_at: string | null }>(
       "SELECT MIN(expires_at) AS next_expires_at FROM sessions WHERE revoked_at IS NULL",

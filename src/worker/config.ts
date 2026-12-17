@@ -16,6 +16,13 @@ import {
 export const DEFAULT_ATTACHMENT_PENDING_TTL_SECONDS = 24 * 60 * 60;
 
 /**
+ * Pending Avatar upload reservation lifetime in seconds (deployment default:
+ * 15 minutes). Interrupted or abandoned Avatar uploads older than this are
+ * moved to `avatar_cleanup` and deleted from local R2 by the maintenance sweep.
+ */
+export const DEFAULT_AVATAR_PENDING_TTL_SECONDS = 15 * 60;
+
+/**
  * Maintenance sweep cadence in seconds (deployment default: 60). The DO alarm
  * sweeps expired pending Attachments, retries failed R2 cleanup, and prunes
  * expired/revoked sessions and expired rate-limit buckets on this cadence.
@@ -130,6 +137,15 @@ export interface ConfigEnv {
   ATTACHMENT_UPLOAD_RATE_LIMIT_MAX?: string;
   /** Attachment upload throttling: window length in seconds (positive integer). */
   ATTACHMENT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Avatar upload throttling: maximum attempts per window, per Member (positive integer). */
+  AVATAR_UPLOAD_RATE_LIMIT_MAX?: string;
+  /** Avatar upload throttling: window length in seconds (positive integer). */
+  AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /**
+   * Pending Avatar upload reservation lifetime in seconds (positive integer;
+   * default 900). Interrupted uploads older than this are swept by the DO alarm.
+   */
+  AVATAR_PENDING_TTL_SECONDS?: string;
   /**
    * Pending Attachment lifetime in seconds (positive integer; default 86400).
    * Unclaimed uploads are rejected after this and swept by the DO alarm.
@@ -242,6 +258,12 @@ export const RATE_LIMIT_POLICIES = {
   attachmentUpload: {
     maxEnvVar: "ATTACHMENT_UPLOAD_RATE_LIMIT_MAX",
     windowEnvVar: "ATTACHMENT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
+    defaultWindowSeconds: 900,
+  },
+  avatarUpload: {
+    maxEnvVar: "AVATAR_UPLOAD_RATE_LIMIT_MAX",
+    windowEnvVar: "AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 60,
     defaultWindowSeconds: 900,
   },
@@ -420,6 +442,15 @@ export function resolveAttachmentPendingTtlSeconds(env: ConfigEnv): number {
     env.ATTACHMENT_PENDING_TTL_SECONDS,
     DEFAULT_ATTACHMENT_PENDING_TTL_SECONDS,
   );
+}
+
+/**
+ * Reads the pending Avatar upload reservation TTL in seconds from deployment
+ * configuration (default 15 minutes). Interrupted uploads older than this are
+ * swept into `avatar_cleanup` by the maintenance pass.
+ */
+export function resolveAvatarPendingTtlSeconds(env: ConfigEnv): number {
+  return positiveInteger(env.AVATAR_PENDING_TTL_SECONDS, DEFAULT_AVATAR_PENDING_TTL_SECONDS);
 }
 
 /**
