@@ -1,0 +1,1468 @@
+/**
+ * Presentation-free Conversation and Thread sync engine.
+ *
+ * Coordinates initial loading, older-page cursor pagination, optimistic
+ * sending and idempotent retry, editing, Tombstone deletion, Reactions
+ * (including `409 message_deleted` recovery), realtime event reconciliation,
+ * Conversation sequence-gap resync, offline reconnect recovery, Read-position
+ * advancement, and direct root-Message↔Thread-panel synchronization behind
+ * `WebTransportPort` with zero React or DOM coupling.
+ */
+import type {
+  Attachment,
+  ConversationReadState,
+  ConversationSummary,
+  MemberDirectoryEntry,
+  Message,
+  MessageAuthor,
+  ThreadReadState,
+  ThreadSummary,
+} from "../shared/api";
+import { createClientMessageId } from "../shared/messages";
+import type {
+  MessageCreatedEvent,
+  MessageDeletedEvent,
+  MessageUpdatedEvent,
+  ReactionUpdatedEvent,
+  RealtimeEvent,
+  ReadStateUpdatedPayload,
+} from "../shared/realtime";
+import { mergeThreadSummaries } from "../shared/threads";
+import {
+  applyThreadReadStateToViewerStates,
+  replaceRootThreadViewerStatesFromMessages,
+  seedRootThreadViewerStates,
+  viewerThreadStateForRoot,
+  type RootThreadViewerStates,
+} from "./thread-viewer-state";
+import {
+  applyRootThreadUpdate,
+  isNewerSequenceGap,
+  mergeFetchedNewestPage,
+  newestSentSequence,
+  normalizeEntries,
+  patchLocal,
+  reconcileMessage,
+  reconcileMessageSnapshot,
+  sentEntry,
+  trackObservedSequence,
+  type LocalEntry,
+  type SentEntry,
+  type TimelineEntry,
+} from "./timeline-state";
+import { ApiRequestError, type WebTransportPort } from "./transport";
+
+export type ConversationSyncTarget =
+  | { kind: "conversation"; conversationId: string }
+  | { kind: "new_dm"; recipient: MemberDirectoryEntry };
+
+export interface StreamOlderSnapshot {
+  readonly hasMore: boolean;
+  readonly loading: boolean;
+  readonly error: string | null;
+}
+
+export interface TimelineSyncSnapshot {
+  readonly loading: boolean;
+  readonly loaded: boolean;
+  readonly loadError: string | null;
+  readonly entries: readonly TimelineEntry[];
+  readonly older: StreamOlderSnapshot;
+  readonly sending: boolean;
+  readonly knownReadSequence: number | null;
+  readonly newestReadableSequence: number | null;
+}
+
+export interface ThreadSyncSnapshot {
+  readonly rootMessageId: string;
+  readonly loading: boolean;
+  readonly loaded: boolean;
+  readonly loadError: string | null;
+  readonly root: Message | null;
+  readonly rootEntry: SentEntry | null;
+  readonly rootTombstoned: boolean;
+  readonly entries: readonly TimelineEntry[];
+  readonly older: StreamOlderSnapshot;
+  readonly sending: boolean;
+  readonly knownReadSequence: number | null;
+  readonly newestReadableSequence: number | null;
+}
+
+export interface ConversationSyncSnapshot {
+  readonly timeline: TimelineSyncSnapshot;
+  readonly thread: ThreadSyncSnapshot | null;
+}
+
+export interface ConversationSyncCallbacks {
+  onSignedOut?: () => void;
+  onAccessLost?: () => Promise<void> | void;
+  onRefreshConversations?: () => Promise<ConversationSummary[] | null>;
+  onConversationReadState?: (state: ConversationReadState) => void;
+  onDirectMessageSent?: (
+    conversation: ConversationSummary,
+    message: Message,
+  ) => void | Promise<void>;
+}
+
+export interface CreateConversationSyncOptions {
+  target: ConversationSyncTarget;
+  currentUser: MessageAuthor;
+  transport: WebTransportPort;
+  callbacks?: ConversationSyncCallbacks;
+  initialThreadRootId?: string | null;
+  /**
+   * When true, defers subscribing to realtime and starting initial HTTP loads
+   * until `connect()` is called (useful under React StrictMode).
+   */
+  deferConnect?: boolean;
+}
+
+export interface SendMessageCommand {
+  body: string;
+  attachments?: Attachment[];
+}
+
+export interface ConversationSyncEngine {
+  /** Subscribes to snapshot changes; returns an unsubscribe callback. */
+  subscribe(listener: () => void): () => void;
+  /** Returns the current immutable Conversation + Thread snapshot. */
+  getSnapshot(): ConversationSyncSnapshot;
+  /** Attaches realtime listeners and starts initial fetches if not yet loaded (idempotent). */
+  connect(): void;
+  /** Detaches realtime listeners and aborts in-flight initial fetches. */
+  dispose(): void;
+  /** Updates volatile shell/page callbacks without recreating the engine. */
+  setCallbacks(callbacks: ConversationSyncCallbacks): void;
+  /** Updates the acting User author fields used for optimistic entries. */
+  setCurrentUser(user: MessageAuthor): void;
+
+  // Timeline operations
+  retryLoad(): void;
+  loadOlder(): Promise<void>;
+  send(input: SendMessageCommand): Promise<void>;
+  retry(entry: LocalEntry): Promise<void>;
+  markConversationRead(sequence: number): Promise<number | null>;
+  recordConversationReadSequence(sequence: number): void;
+
+  // Thread operations (directly coordinated with Timeline)
+  openThread(rootMessageId: string): void;
+  closeThread(): void;
+  retryThreadLoad(): void;
+  loadOlderReplies(): Promise<void>;
+  sendReply(input: SendMessageCommand): Promise<void>;
+  retryReply(entry: LocalEntry): Promise<void>;
+  markThreadRead(sequence: number): Promise<number | null>;
+  recordThreadReadSequence(sequence: number): void;
+
+  // Unified message mutations (atomically sync both Timeline and open Thread)
+  editMessage(messageId: string, body: string): Promise<void>;
+  deleteMessage(messageId: string): Promise<void>;
+  addReaction(messageId: string, emoji: string): Promise<void>;
+  removeReaction(messageId: string, emoji: string): Promise<void>;
+}
+
+interface LoadNewestOptions {
+  resync?: boolean;
+  allowRefetch?: boolean;
+  refreshViewerStates?: boolean;
+  surfaceError?: boolean;
+  signal?: AbortSignal;
+}
+
+type StreamMessageEvent =
+  | MessageCreatedEvent
+  | MessageUpdatedEvent
+  | MessageDeletedEvent
+  | ReactionUpdatedEvent;
+
+interface InternalThreadState {
+  readonly rootMessageId: string;
+  root: Message | null;
+  rootThread: ThreadSummary | null;
+  entries: TimelineEntry[];
+  nextCursor: string | null;
+  observedSequence: number | null;
+  loading: boolean;
+  loaded: boolean;
+  loadError: string | null;
+  loadingOlder: boolean;
+  olderError: string | null;
+  sending: boolean;
+  knownReadSequence: number | null;
+  abortController: AbortController | null;
+}
+
+const TIMELINE_LOAD_ERROR = "Could not load messages. Please try again.";
+const TIMELINE_OLDER_ERROR = "Could not load older messages. Please try again.";
+const TIMELINE_SEND_ERROR = "Could not send the message. Please try again.";
+const THREAD_LOAD_ERROR = "Could not load this Thread. Please try again.";
+const THREAD_OLDER_ERROR = "Could not load older replies. Please try again.";
+const THREAD_SEND_ERROR = "Could not send the reply. Please try again.";
+
+function rootMessagesFromEntries(entries: readonly TimelineEntry[]): Message[] {
+  return entries.flatMap((entry) =>
+    entry.kind === "sent" && entry.message.rootMessageId === null ? [entry.message] : [],
+  );
+}
+
+/**
+ * Projects live viewer-specific Thread participation and unread-reply counts
+ * directly onto root timeline entries so presentation components never need
+ * a side-channel lookup callback.
+ */
+function projectTimelineEntries(
+  entries: readonly TimelineEntry[],
+  viewerThreadStates: RootThreadViewerStates,
+): TimelineEntry[] {
+  let changed = false;
+  const projected = entries.map((entry) => {
+    if (entry.kind !== "sent" || entry.message.rootMessageId !== null) {
+      return entry;
+    }
+    const indicator = viewerThreadStateForRoot(viewerThreadStates, entry.message);
+    if (
+      entry.message.threadParticipant === indicator.threadParticipant &&
+      entry.message.unreadReplyCount === indicator.unreadReplyCount
+    ) {
+      return entry;
+    }
+    changed = true;
+    return sentEntry({
+      ...entry.message,
+      threadParticipant: indicator.threadParticipant,
+      unreadReplyCount: indicator.unreadReplyCount,
+    });
+  });
+  return changed ? projected : [...entries];
+}
+
+function createInitialThreadState(rootMessageId: string): InternalThreadState {
+  return {
+    rootMessageId,
+    root: null,
+    rootThread: null,
+    entries: [],
+    nextCursor: null,
+    observedSequence: null,
+    loading: true,
+    loaded: false,
+    loadError: null,
+    loadingOlder: false,
+    olderError: null,
+    sending: false,
+    knownReadSequence: null,
+    abortController: null,
+  };
+}
+
+export function createConversationSyncEngine(
+  options: CreateConversationSyncOptions,
+): ConversationSyncEngine {
+  const { target, transport } = options;
+  const conversationId = target.kind === "conversation" ? target.conversationId : null;
+  let currentUser: MessageAuthor = options.currentUser;
+  let callbacks: ConversationSyncCallbacks = options.callbacks ?? {};
+
+  // Timeline state
+  let timelineRawEntries: TimelineEntry[] = [];
+  let timelineNextCursor: string | null = null;
+  let timelineObservedSequence: number | null = null;
+  let timelineLoading = target.kind === "conversation";
+  let timelineLoaded = target.kind === "new_dm";
+  let timelineLoadError: string | null = null;
+  let timelineLoadingOlder = false;
+  let timelineOlderError: string | null = null;
+  let timelineSending = false;
+  let timelineKnownReadSequence: number | null = null;
+  let viewerThreadStates: RootThreadViewerStates = {};
+  const pendingRootThreads = new Map<string, ThreadSummary>();
+  let timelineReloadSeq = 0;
+  let timelineGeneration = 0;
+  let timelineAbortController: AbortController | null = null;
+
+  // Active Thread state (null when closed)
+  let activeThread: InternalThreadState | null =
+    conversationId !== null &&
+    options.initialThreadRootId !== undefined &&
+    options.initialThreadRootId !== null
+      ? createInitialThreadState(options.initialThreadRootId)
+      : null;
+  let threadReloadSeq = 0;
+  let threadGeneration = 0;
+
+  let connected = false;
+  let unsubscribeEvents: (() => void) | null = null;
+  let unsubscribeReconnect: (() => void) | null = null;
+  const listeners = new Set<() => void>();
+
+  function buildSnapshot(): ConversationSyncSnapshot {
+    const timelineEntries = projectTimelineEntries(timelineRawEntries, viewerThreadStates);
+    const timelineSnapshot: TimelineSyncSnapshot = {
+      loading: timelineLoading,
+      loaded: timelineLoaded,
+      loadError: timelineLoadError,
+      entries: timelineEntries,
+      older: {
+        hasMore: timelineNextCursor !== null,
+        loading: timelineLoadingOlder,
+        error: timelineOlderError,
+      },
+      sending: timelineSending,
+      knownReadSequence: timelineKnownReadSequence,
+      newestReadableSequence:
+        target.kind === "conversation" && timelineLoaded
+          ? newestSentSequence(timelineRawEntries)
+          : null,
+    };
+
+    const threadSnapshot: ThreadSyncSnapshot | null =
+      activeThread === null
+        ? null
+        : {
+            rootMessageId: activeThread.rootMessageId,
+            loading: activeThread.loading,
+            loaded: activeThread.loaded,
+            loadError: activeThread.loadError,
+            root: activeThread.root,
+            rootEntry: activeThread.root !== null ? sentEntry(activeThread.root) : null,
+            rootTombstoned: activeThread.root !== null && activeThread.root.deletedAt !== null,
+            entries: activeThread.entries,
+            older: {
+              hasMore: activeThread.nextCursor !== null,
+              loading: activeThread.loadingOlder,
+              error: activeThread.olderError,
+            },
+            sending: activeThread.sending,
+            knownReadSequence: activeThread.knownReadSequence,
+            newestReadableSequence:
+              activeThread.root === null
+                ? null
+                : Math.max(
+                    activeThread.root.sequence,
+                    newestSentSequence(activeThread.entries) ?? 0,
+                  ),
+          };
+
+    return {
+      timeline: timelineSnapshot,
+      thread: threadSnapshot,
+    };
+  }
+
+  let snapshot: ConversationSyncSnapshot = buildSnapshot();
+
+  function publish(): void {
+    snapshot = buildSnapshot();
+    for (const listener of [...listeners]) {
+      listener();
+    }
+  }
+
+  // --- Shared root-Message / Thread synchronization helpers ---
+
+  function seedViewerStates(messages: readonly Message[]): void {
+    const next = seedRootThreadViewerStates(viewerThreadStates, messages);
+    if (next !== viewerThreadStates) {
+      viewerThreadStates = next;
+    }
+  }
+
+  function replaceViewerStatesFromPage(messages: readonly Message[]): void {
+    const rootsFromEntries = rootMessagesFromEntries(timelineRawEntries);
+    viewerThreadStates = seedRootThreadViewerStates(
+      replaceRootThreadViewerStatesFromMessages(messages),
+      rootsFromEntries,
+    );
+  }
+
+  function applyThreadReadState(state: ThreadReadState): void {
+    const next = applyThreadReadStateToViewerStates(viewerThreadStates, state);
+    if (next !== viewerThreadStates) {
+      viewerThreadStates = next;
+    }
+    if (activeThread !== null && activeThread.rootMessageId === state.rootMessageId) {
+      const handledSequence = state.participant
+        ? (state.readSequence ?? 0)
+        : state.latestSequence;
+      activeThread.knownReadSequence = Math.max(
+        activeThread.knownReadSequence ?? 0,
+        handledSequence,
+      );
+    }
+  }
+
+  function recordRootThread(targetRootId: string, summary: ThreadSummary): void {
+    const existing = pendingRootThreads.get(targetRootId) ?? null;
+    const merged = mergeThreadSummaries(existing, summary);
+    if (merged !== null) {
+      pendingRootThreads.set(targetRootId, merged);
+    }
+  }
+
+  function applyPendingRootThreads(entries: TimelineEntry[]): TimelineEntry[] {
+    let next = entries;
+    for (const [targetRootId, summary] of pendingRootThreads) {
+      next = applyRootThreadUpdate(next, targetRootId, summary).entries;
+    }
+    return next;
+  }
+
+  function applyTimelineRootThread(targetRootId: string, summary: ThreadSummary): void {
+    recordRootThread(targetRootId, summary);
+    if (!timelineLoaded) {
+      return;
+    }
+    const updated = applyRootThreadUpdate(timelineRawEntries, targetRootId, summary);
+    if (updated.matched) {
+      timelineRawEntries = updated.entries;
+    }
+  }
+
+  function reconcileTimelineMessage(message: Message): void {
+    timelineRawEntries = applyPendingRootThreads(
+      reconcileMessage(timelineRawEntries, message, currentUser.id),
+    );
+  }
+
+  function applyThreadMetadata(threadState: InternalThreadState, summary: ThreadSummary): void {
+    const merged = mergeThreadSummaries(threadState.rootThread, summary);
+    if (merged === null) {
+      return;
+    }
+    threadState.rootThread = merged;
+    if (threadState.root !== null) {
+      const nextThread = mergeThreadSummaries(threadState.root.thread, merged) ?? merged;
+      if (nextThread !== threadState.root.thread) {
+        threadState.root = { ...threadState.root, thread: nextThread };
+      }
+    }
+    // Synchronize directly to the main timeline root entry.
+    applyTimelineRootThread(threadState.rootMessageId, merged);
+  }
+
+  function applyThreadRootSnapshot(threadState: InternalThreadState, incoming: Message): void {
+    if (incoming.id !== threadState.rootMessageId) {
+      return;
+    }
+    const nextRoot = reconcileMessageSnapshot(threadState.root, incoming, currentUser.id);
+    threadState.rootThread = nextRoot.thread;
+    threadState.root = nextRoot;
+
+    // Synchronize directly to the main timeline root entry and viewer states.
+    if (nextRoot.thread !== null) {
+      applyTimelineRootThread(threadState.rootMessageId, nextRoot.thread);
+    }
+    seedViewerStates([nextRoot]);
+    if (timelineLoaded) {
+      reconcileTimelineMessage(nextRoot);
+    }
+  }
+
+  function applyMutationToStreams(message: Message, rootThread: ThreadSummary | null): void {
+    if (message.rootMessageId === null) {
+      seedViewerStates([message]);
+      if (timelineLoaded) {
+        reconcileTimelineMessage(message);
+      }
+      if (activeThread !== null && activeThread.rootMessageId === message.id) {
+        const nextRoot = reconcileMessageSnapshot(activeThread.root, message, currentUser.id);
+        activeThread.rootThread = nextRoot.thread;
+        activeThread.root = nextRoot;
+      }
+      publish();
+      return;
+    }
+
+    // Reply mutation: update open Thread entries and synchronize root Thread summary to both.
+    if (activeThread !== null && activeThread.rootMessageId === message.rootMessageId) {
+      activeThread.entries = reconcileMessage(activeThread.entries, message, currentUser.id);
+      if (rootThread !== null) {
+        applyThreadMetadata(activeThread, rootThread);
+      }
+    } else if (rootThread !== null) {
+      applyTimelineRootThread(message.rootMessageId, rootThread);
+    }
+    publish();
+  }
+
+  async function handleMutationError(caught: unknown): Promise<never> {
+    if (caught instanceof ApiRequestError) {
+      if (caught.status === 401) {
+        callbacks.onSignedOut?.();
+      } else if (
+        caught.code === "channel_member_required" ||
+        caught.code === "channel_not_found" ||
+        caught.code === "message_not_found" ||
+        caught.code === "forbidden"
+      ) {
+        await callbacks.onAccessLost?.();
+      }
+    }
+    throw caught;
+  }
+
+  // --- Timeline loading & pagination ---
+
+  async function loadNewestTimeline(loadOptions: LoadNewestOptions = {}): Promise<void> {
+    if (conversationId === null) {
+      return;
+    }
+    const seq = ++timelineReloadSeq;
+    const surfaceError = loadOptions.surfaceError === true;
+    try {
+      const page = await transport.fetchMessages(conversationId, {
+        signal: loadOptions.signal,
+      });
+      if (seq !== timelineReloadSeq || loadOptions.signal?.aborted === true) {
+        return;
+      }
+      timelineObservedSequence = trackObservedSequence(
+        timelineObservedSequence,
+        page.latestSequence,
+      );
+      const merged = mergeFetchedNewestPage(
+        timelineRawEntries,
+        timelineNextCursor,
+        { messages: page.messages, nextCursor: page.nextCursor },
+        currentUser.id,
+        { resync: loadOptions.resync === true },
+      );
+      const refreshViewerStates =
+        loadOptions.resync === true || loadOptions.refreshViewerStates === true;
+      if (refreshViewerStates) {
+        replaceViewerStatesFromPage(page.messages);
+      } else {
+        seedViewerStates(page.messages);
+      }
+      timelineRawEntries = applyPendingRootThreads(merged.entries);
+      seedViewerStates(rootMessagesFromEntries(merged.entries));
+      timelineNextCursor = merged.nextCursor;
+      timelineLoadError = null;
+      timelineLoaded = true;
+      timelineLoading = false;
+      publish();
+
+      if (merged.needsRefetch && loadOptions.allowRefetch !== false) {
+        void loadNewestTimeline({ allowRefetch: false });
+      }
+    } catch (caught) {
+      if (seq !== timelineReloadSeq || loadOptions.signal?.aborted === true) {
+        return;
+      }
+      if (surfaceError) {
+        timelineLoading = false;
+      }
+      if (caught instanceof ApiRequestError) {
+        if (caught.status === 401) {
+          if (surfaceError) {
+            publish();
+          }
+          callbacks.onSignedOut?.();
+          return;
+        }
+        if (surfaceError) {
+          timelineLoadError = caught.message;
+          publish();
+        }
+        if (caught.status === 403 || caught.status === 404) {
+          await callbacks.onAccessLost?.();
+        }
+        return;
+      }
+      if (surfaceError) {
+        timelineLoadError = TIMELINE_LOAD_ERROR;
+        publish();
+      }
+    }
+  }
+
+  async function loadOlderTimeline(): Promise<void> {
+    const cursor = timelineNextCursor;
+    if (timelineLoadingOlder || cursor === null || conversationId === null) {
+      return;
+    }
+    const generation = timelineGeneration;
+    timelineLoadingOlder = true;
+    timelineOlderError = null;
+    publish();
+
+    try {
+      const page = await transport.fetchMessages(conversationId, { before: cursor });
+      if (generation !== timelineGeneration) {
+        return;
+      }
+      let nextEntries = timelineRawEntries;
+      for (const message of page.messages) {
+        nextEntries = reconcileMessage(nextEntries, message, currentUser.id);
+      }
+      seedViewerStates(page.messages);
+      timelineRawEntries = applyPendingRootThreads(nextEntries);
+      timelineNextCursor = page.nextCursor;
+      timelineLoadingOlder = false;
+      publish();
+    } catch (caught) {
+      if (generation !== timelineGeneration) {
+        return;
+      }
+      timelineLoadingOlder = false;
+      if (caught instanceof ApiRequestError) {
+        if (caught.status === 401) {
+          publish();
+          callbacks.onSignedOut?.();
+          return;
+        }
+        timelineOlderError = caught.message;
+        publish();
+        if (caught.status === 403 || caught.status === 404) {
+          await callbacks.onAccessLost?.();
+        }
+        return;
+      }
+      timelineOlderError = TIMELINE_OLDER_ERROR;
+      publish();
+    }
+  }
+
+  // --- Thread loading & pagination ---
+
+  async function loadNewestThread(loadOptions: LoadNewestOptions = {}): Promise<void> {
+    if (conversationId === null || activeThread === null) {
+      return;
+    }
+    const threadState = activeThread;
+    const seq = ++threadReloadSeq;
+    const generation = threadGeneration;
+    const surfaceError = loadOptions.surfaceError === true;
+
+    try {
+      const page = await transport.fetchThread(conversationId, threadState.rootMessageId, {
+        signal: loadOptions.signal,
+      });
+      if (
+        seq !== threadReloadSeq ||
+        generation !== threadGeneration ||
+        activeThread !== threadState ||
+        loadOptions.signal?.aborted === true
+      ) {
+        return;
+      }
+      applyThreadRootSnapshot(threadState, page.root);
+      applyThreadReadState(page.threadState);
+      threadState.observedSequence = trackObservedSequence(
+        threadState.observedSequence,
+        page.latestSequence,
+      );
+      const merged = mergeFetchedNewestPage(
+        threadState.entries,
+        threadState.nextCursor,
+        { messages: page.replies, nextCursor: page.nextCursor },
+        currentUser.id,
+        { resync: loadOptions.resync === true },
+      );
+      threadState.entries = merged.entries;
+      threadState.nextCursor = merged.nextCursor;
+      threadState.loadError = null;
+      threadState.loaded = true;
+      threadState.loading = false;
+      publish();
+
+      if (merged.needsRefetch && loadOptions.allowRefetch !== false) {
+        void loadNewestThread({ allowRefetch: false });
+      }
+    } catch (caught) {
+      if (
+        seq !== threadReloadSeq ||
+        generation !== threadGeneration ||
+        activeThread !== threadState ||
+        loadOptions.signal?.aborted === true
+      ) {
+        return;
+      }
+      if (surfaceError) {
+        threadState.loading = false;
+      }
+      if (caught instanceof ApiRequestError) {
+        if (caught.status === 401) {
+          if (surfaceError) {
+            publish();
+          }
+          callbacks.onSignedOut?.();
+          return;
+        }
+        if (surfaceError) {
+          threadState.loadError = caught.message;
+          publish();
+        }
+        if (caught.status === 403 || caught.status === 404) {
+          await callbacks.onAccessLost?.();
+        }
+        return;
+      }
+      if (surfaceError) {
+        threadState.loadError = THREAD_LOAD_ERROR;
+        publish();
+      }
+    }
+  }
+
+  async function loadOlderReplies(): Promise<void> {
+    if (
+      conversationId === null ||
+      activeThread === null ||
+      activeThread.loadingOlder ||
+      activeThread.nextCursor === null
+    ) {
+      return;
+    }
+    const threadState = activeThread;
+    const cursor = threadState.nextCursor;
+    const generation = threadGeneration;
+    threadState.loadingOlder = true;
+    threadState.olderError = null;
+    publish();
+
+    try {
+      const page = await transport.fetchThread(conversationId, threadState.rootMessageId, {
+        before: cursor,
+      });
+      if (generation !== threadGeneration || activeThread !== threadState) {
+        return;
+      }
+      applyThreadRootSnapshot(threadState, page.root);
+      applyThreadReadState(page.threadState);
+      let nextEntries = threadState.entries;
+      for (const message of page.replies) {
+        nextEntries = reconcileMessage(nextEntries, message, currentUser.id);
+      }
+      threadState.entries = nextEntries;
+      threadState.nextCursor = page.nextCursor;
+      threadState.loadingOlder = false;
+      publish();
+    } catch (caught) {
+      if (generation !== threadGeneration || activeThread !== threadState) {
+        return;
+      }
+      threadState.loadingOlder = false;
+      if (caught instanceof ApiRequestError) {
+        if (caught.status === 401) {
+          publish();
+          callbacks.onSignedOut?.();
+          return;
+        }
+        threadState.olderError = caught.message;
+        publish();
+        if (caught.status === 403 || caught.status === 404) {
+          await callbacks.onAccessLost?.();
+        }
+        return;
+      }
+      threadState.olderError = THREAD_OLDER_ERROR;
+      publish();
+    }
+  }
+
+  // --- Optimistic send & retry ---
+
+  async function deliverTimelineEntry(entry: LocalEntry): Promise<void> {
+    const generation = timelineGeneration;
+    timelineSending = true;
+    publish();
+
+    try {
+      const attachmentIds = entry.attachments.map((attachment) => attachment.id);
+      if (target.kind === "conversation") {
+        const result = await transport.sendMessage(target.conversationId, {
+          body: entry.body,
+          clientMessageId: entry.clientMessageId,
+          attachmentIds,
+        });
+        if (generation !== timelineGeneration) {
+          return;
+        }
+        timelineObservedSequence = trackObservedSequence(
+          timelineObservedSequence,
+          result.message.sequence,
+        );
+        reconcileTimelineMessage(result.message);
+        publish();
+        await callbacks.onRefreshConversations?.();
+      } else {
+        const result = await transport.sendDirectMessage(target.recipient.id, {
+          body: entry.body,
+          clientMessageId: entry.clientMessageId,
+          attachmentIds,
+        });
+        if (generation !== timelineGeneration) {
+          return;
+        }
+        reconcileTimelineMessage(result.message);
+        publish();
+        await callbacks.onRefreshConversations?.();
+        await callbacks.onDirectMessageSent?.(result.conversation, result.message);
+      }
+    } catch (caught) {
+      if (generation !== timelineGeneration) {
+        return;
+      }
+      if (caught instanceof ApiRequestError) {
+        if (caught.status === 401) {
+          callbacks.onSignedOut?.();
+          return;
+        }
+        timelineRawEntries = patchLocal(timelineRawEntries, entry.clientMessageId, {
+          state: "failed",
+          error: caught.message,
+        });
+        publish();
+        if (caught.status === 403 || caught.status === 404) {
+          await callbacks.onAccessLost?.();
+        }
+        return;
+      }
+      timelineRawEntries = patchLocal(timelineRawEntries, entry.clientMessageId, {
+        state: "failed",
+        error: TIMELINE_SEND_ERROR,
+      });
+      publish();
+    } finally {
+      if (generation === timelineGeneration) {
+        timelineSending = false;
+        publish();
+      }
+    }
+  }
+
+  async function sendTimelineMessage(input: SendMessageCommand): Promise<void> {
+    if (timelineSending || !timelineLoaded) {
+      return;
+    }
+    const optimistic: LocalEntry = {
+      kind: "local",
+      clientMessageId: createClientMessageId(),
+      body: input.body,
+      attachments: input.attachments ?? [],
+      author: {
+        id: currentUser.id,
+        handle: currentUser.handle,
+        displayName: currentUser.displayName,
+        avatar: currentUser.avatar,
+      },
+      createdAt: new Date().toISOString(),
+      state: "pending",
+      error: null,
+    };
+    timelineRawEntries = normalizeEntries([...timelineRawEntries, optimistic]);
+    publish();
+    await deliverTimelineEntry(optimistic);
+  }
+
+  async function retryTimelineMessage(entry: LocalEntry): Promise<void> {
+    if (timelineSending || !timelineLoaded) {
+      return;
+    }
+    timelineRawEntries = patchLocal(timelineRawEntries, entry.clientMessageId, {
+      state: "pending",
+      error: null,
+    });
+    publish();
+    await deliverTimelineEntry({ ...entry, state: "pending", error: null });
+  }
+
+  async function deliverThreadReply(
+    threadState: InternalThreadState,
+    entry: LocalEntry,
+  ): Promise<void> {
+    if (conversationId === null) {
+      return;
+    }
+    const generation = threadGeneration;
+    threadState.sending = true;
+    publish();
+
+    try {
+      const attachmentIds = entry.attachments.map((attachment) => attachment.id);
+      const result = await transport.sendReply(conversationId, threadState.rootMessageId, {
+        body: entry.body,
+        clientMessageId: entry.clientMessageId,
+        attachmentIds,
+      });
+      if (generation !== threadGeneration || activeThread !== threadState) {
+        return;
+      }
+      threadState.observedSequence = trackObservedSequence(
+        threadState.observedSequence,
+        result.message.sequence,
+      );
+      threadState.entries = reconcileMessage(
+        threadState.entries,
+        result.message,
+        currentUser.id,
+      );
+      applyThreadMetadata(threadState, result.thread);
+      publish();
+    } catch (caught) {
+      if (generation !== threadGeneration || activeThread !== threadState) {
+        return;
+      }
+      if (caught instanceof ApiRequestError) {
+        if (caught.status === 401) {
+          callbacks.onSignedOut?.();
+          return;
+        }
+        threadState.entries = patchLocal(threadState.entries, entry.clientMessageId, {
+          state: "failed",
+          error: caught.message,
+        });
+        publish();
+        if (caught.status === 403 || caught.status === 404) {
+          await callbacks.onAccessLost?.();
+        }
+        return;
+      }
+      threadState.entries = patchLocal(threadState.entries, entry.clientMessageId, {
+        state: "failed",
+        error: THREAD_SEND_ERROR,
+      });
+      publish();
+    } finally {
+      if (generation === threadGeneration && activeThread === threadState) {
+        threadState.sending = false;
+        publish();
+      }
+    }
+  }
+
+  function isThreadComposerBlocked(threadState: InternalThreadState | null): boolean {
+    if (threadState === null) {
+      return true;
+    }
+    return (
+      threadState.sending ||
+      !threadState.loaded ||
+      threadState.root === null ||
+      threadState.root.deletedAt !== null
+    );
+  }
+
+  async function sendThreadReply(input: SendMessageCommand): Promise<void> {
+    if (activeThread === null || isThreadComposerBlocked(activeThread)) {
+      return;
+    }
+    const threadState = activeThread;
+    const optimistic: LocalEntry = {
+      kind: "local",
+      clientMessageId: createClientMessageId(),
+      body: input.body,
+      attachments: input.attachments ?? [],
+      author: {
+        id: currentUser.id,
+        handle: currentUser.handle,
+        displayName: currentUser.displayName,
+        avatar: currentUser.avatar,
+      },
+      createdAt: new Date().toISOString(),
+      state: "pending",
+      error: null,
+    };
+    threadState.entries = normalizeEntries([...threadState.entries, optimistic]);
+    publish();
+    await deliverThreadReply(threadState, optimistic);
+  }
+
+  async function retryThreadReply(entry: LocalEntry): Promise<void> {
+    if (activeThread === null || isThreadComposerBlocked(activeThread)) {
+      return;
+    }
+    const threadState = activeThread;
+    threadState.entries = patchLocal(threadState.entries, entry.clientMessageId, {
+      state: "pending",
+      error: null,
+    });
+    publish();
+    await deliverThreadReply(threadState, { ...entry, state: "pending", error: null });
+  }
+
+  // --- Read markers ---
+
+  async function markConversationRead(sequence: number): Promise<number | null> {
+    if (conversationId === null) {
+      return null;
+    }
+    try {
+      const result = await transport.markConversationRead(conversationId, { sequence });
+      callbacks.onConversationReadState?.(result.readState);
+      return result.readState.readSequence;
+    } catch (caught) {
+      if (caught instanceof ApiRequestError) {
+        if (caught.status === 401) {
+          callbacks.onSignedOut?.();
+        } else if (caught.status === 403 || caught.status === 404) {
+          void callbacks.onAccessLost?.();
+        }
+      }
+      return null;
+    }
+  }
+
+  function recordConversationReadSequence(sequence: number): void {
+    const next = Math.max(timelineKnownReadSequence ?? 0, sequence);
+    if (next !== timelineKnownReadSequence) {
+      timelineKnownReadSequence = next;
+      publish();
+    }
+  }
+
+  async function markThreadRead(sequence: number): Promise<number | null> {
+    if (conversationId === null || activeThread === null) {
+      return null;
+    }
+    const targetRootId = activeThread.rootMessageId;
+    try {
+      const result = await transport.markThreadRead(conversationId, targetRootId, { sequence });
+      applyThreadReadState(result.threadState);
+      publish();
+      return result.threadState.participant
+        ? (result.threadState.readSequence ?? sequence)
+        : sequence;
+    } catch (caught) {
+      if (caught instanceof ApiRequestError) {
+        if (caught.status === 401) {
+          callbacks.onSignedOut?.();
+        } else if (caught.status === 403 || caught.status === 404) {
+          void callbacks.onAccessLost?.();
+        }
+      }
+      return null;
+    }
+  }
+
+  function recordThreadReadSequence(sequence: number): void {
+    if (activeThread === null) {
+      return;
+    }
+    const next = Math.max(activeThread.knownReadSequence ?? 0, sequence);
+    if (next !== activeThread.knownReadSequence) {
+      activeThread.knownReadSequence = next;
+      publish();
+    }
+  }
+
+  // --- Message mutations (edit / Tombstone delete / Reactions) ---
+
+  async function editMessage(messageId: string, body: string): Promise<void> {
+    try {
+      const result = await transport.editMessage(messageId, body);
+      applyMutationToStreams(result.message, result.rootThread);
+    } catch (caught) {
+      await handleMutationError(caught);
+    }
+  }
+
+  async function deleteMessage(messageId: string): Promise<void> {
+    try {
+      const result = await transport.deleteMessage(messageId);
+      applyMutationToStreams(result.message, result.rootThread);
+    } catch (caught) {
+      await handleMutationError(caught);
+    }
+  }
+
+  async function mutateReaction(
+    messageId: string,
+    emoji: string,
+    action: "add" | "remove",
+  ): Promise<void> {
+    try {
+      const result =
+        action === "add"
+          ? await transport.addReaction(messageId, emoji)
+          : await transport.removeReaction(messageId, emoji);
+      applyMutationToStreams(result.message, null);
+    } catch (caught) {
+      if (caught instanceof ApiRequestError && caught.code === "message_deleted") {
+        void loadNewestTimeline();
+        if (activeThread !== null) {
+          void loadNewestThread();
+        }
+      }
+      await handleMutationError(caught);
+    }
+  }
+
+  // --- Realtime event handling ---
+
+  function handleReadStateEvent(payload: ReadStateUpdatedPayload): void {
+    let changed = false;
+    if (payload.conversationReadState !== null) {
+      const next = Math.max(
+        timelineKnownReadSequence ?? 0,
+        payload.conversationReadState.readSequence,
+      );
+      if (next !== timelineKnownReadSequence) {
+        timelineKnownReadSequence = next;
+        changed = true;
+      }
+    }
+    if (payload.threadReadState !== null) {
+      applyThreadReadState(payload.threadReadState);
+      changed = true;
+    }
+    if (changed) {
+      publish();
+    }
+  }
+
+  function handleTimelineMessageEvent(
+    event: StreamMessageEvent,
+    known: boolean,
+    unseenNewer: boolean,
+  ): void {
+    const { message, rootMessageId: eventRootId } = event.payload;
+    if (event.type === "message.created") {
+      if (eventRootId === null) {
+        seedViewerStates([message]);
+        reconcileTimelineMessage(message);
+      } else if (event.payload.rootThread !== null) {
+        applyTimelineRootThread(eventRootId, event.payload.rootThread);
+      }
+      return;
+    }
+    if (event.type === "message.updated" || event.type === "message.deleted") {
+      if (eventRootId === null) {
+        if (known || unseenNewer) {
+          seedViewerStates([message]);
+          reconcileTimelineMessage(message);
+        }
+      } else if (event.payload.rootThread !== null) {
+        applyTimelineRootThread(eventRootId, event.payload.rootThread);
+      }
+      return;
+    }
+    // reaction.updated
+    if (eventRootId === null) {
+      if (known) {
+        seedViewerStates([message]);
+        reconcileTimelineMessage(message);
+      } else if (unseenNewer) {
+        void loadNewestTimeline();
+      }
+    }
+  }
+
+  function handleThreadMessageEvent(
+    threadState: InternalThreadState,
+    event: StreamMessageEvent,
+    known: boolean,
+    unseenNewer: boolean,
+  ): void {
+    const { message, rootMessageId: eventRootId } = event.payload;
+    if (event.type === "message.created") {
+      if (eventRootId !== threadState.rootMessageId) {
+        return;
+      }
+      if (event.payload.rootThread !== null) {
+        applyThreadMetadata(threadState, event.payload.rootThread);
+      }
+      if (message.rootMessageId !== null) {
+        threadState.entries = reconcileMessage(threadState.entries, message, currentUser.id);
+      }
+      return;
+    }
+    if (event.type === "message.updated" || event.type === "message.deleted") {
+      if (eventRootId === null) {
+        if (message.id === threadState.rootMessageId) {
+          applyThreadRootSnapshot(threadState, message);
+        }
+      } else if (eventRootId === threadState.rootMessageId) {
+        if (event.payload.rootThread !== null) {
+          applyThreadMetadata(threadState, event.payload.rootThread);
+        }
+        if (message.rootMessageId !== null && (known || unseenNewer)) {
+          threadState.entries = reconcileMessage(threadState.entries, message, currentUser.id);
+        }
+      }
+      return;
+    }
+    // reaction.updated
+    if (eventRootId === null) {
+      if (message.id === threadState.rootMessageId) {
+        applyThreadRootSnapshot(threadState, message);
+      }
+    } else if (eventRootId === threadState.rootMessageId && (known || unseenNewer)) {
+      threadState.entries = reconcileMessage(threadState.entries, message, currentUser.id);
+    }
+  }
+
+  function handleRealtimeEvent(event: RealtimeEvent): void {
+    if (conversationId === null) {
+      return;
+    }
+    if (event.type === "conversation.updated") {
+      if (event.payload.conversationId === conversationId && event.payload.removed) {
+        void callbacks.onAccessLost?.();
+      }
+      return;
+    }
+    if (event.type === "read-state.updated") {
+      if (event.payload.conversationId === conversationId) {
+        handleReadStateEvent(event.payload);
+      }
+      return;
+    }
+    if (
+      event.type !== "message.created" &&
+      event.type !== "message.updated" &&
+      event.type !== "message.deleted" &&
+      event.type !== "reaction.updated"
+    ) {
+      return;
+    }
+    if (event.payload.conversationId !== conversationId) {
+      return;
+    }
+
+    const { sequence, message } = event.payload;
+
+    // 1. Timeline frontier & reconciliation
+    const prevTimelineFrontier = timelineObservedSequence;
+    const timelineGap = isNewerSequenceGap(prevTimelineFrontier, sequence);
+    timelineObservedSequence = trackObservedSequence(prevTimelineFrontier, sequence);
+    const knownInTimeline = timelineRawEntries.some(
+      (entry) => entry.kind === "sent" && entry.message.id === message.id,
+    );
+    const unseenNewerInTimeline =
+      prevTimelineFrontier === null || sequence > prevTimelineFrontier;
+    handleTimelineMessageEvent(event, knownInTimeline, unseenNewerInTimeline);
+
+    // 2. Open Thread frontier & reconciliation
+    let threadGap = false;
+    const currentThread = activeThread;
+    if (currentThread !== null) {
+      const prevThreadFrontier = currentThread.observedSequence;
+      threadGap = isNewerSequenceGap(prevThreadFrontier, sequence);
+      currentThread.observedSequence = trackObservedSequence(prevThreadFrontier, sequence);
+      const knownInThread = currentThread.entries.some(
+        (entry) => entry.kind === "sent" && entry.message.id === message.id,
+      );
+      const unseenNewerInThread =
+        prevThreadFrontier === null || sequence > prevThreadFrontier;
+      handleThreadMessageEvent(currentThread, event, knownInThread, unseenNewerInThread);
+    }
+
+    publish();
+
+    if (timelineGap && !timelineLoading) {
+      void loadNewestTimeline({ resync: true });
+    }
+    if (currentThread !== null && threadGap && !currentThread.loading) {
+      void loadNewestThread({ resync: true });
+    }
+  }
+
+  function handleReconnect(): void {
+    if (conversationId === null) {
+      return;
+    }
+    if (!timelineLoading) {
+      void loadNewestTimeline({
+        refreshViewerStates: true,
+        surfaceError: false,
+      });
+    }
+    if (activeThread !== null && !activeThread.loading) {
+      void loadNewestThread({
+        refreshViewerStates: false,
+        surfaceError: activeThread.root === null,
+      });
+    }
+  }
+
+  // --- Lifecycle & Thread open/close ---
+
+  function startInitialTimelineLoad(): void {
+    if (conversationId === null) {
+      return;
+    }
+    timelineAbortController?.abort();
+    const controller = new AbortController();
+    timelineAbortController = controller;
+    timelineLoading = true;
+    timelineLoaded = false;
+    timelineLoadError = null;
+    publish();
+    void loadNewestTimeline({ surfaceError: true, signal: controller.signal });
+  }
+
+  function startInitialThreadLoad(threadState: InternalThreadState): void {
+    if (conversationId === null) {
+      return;
+    }
+    threadState.abortController?.abort();
+    const controller = new AbortController();
+    threadState.abortController = controller;
+    threadState.loading = true;
+    threadState.loaded = false;
+    threadState.loadError = null;
+    publish();
+    void loadNewestThread({ surfaceError: true, signal: controller.signal });
+  }
+
+  function retryLoad(): void {
+    if (conversationId === null) {
+      return;
+    }
+    timelineGeneration += 1;
+    timelineReloadSeq += 1;
+    timelineObservedSequence = null;
+    timelineRawEntries = [];
+    timelineNextCursor = null;
+    timelineKnownReadSequence = null;
+    viewerThreadStates = {};
+    timelineLoadError = null;
+    timelineOlderError = null;
+    timelineLoadingOlder = false;
+    timelineSending = false;
+    if (connected) {
+      startInitialTimelineLoad();
+    } else {
+      timelineLoading = true;
+      timelineLoaded = false;
+      publish();
+    }
+  }
+
+  function openThread(rootMessageId: string): void {
+    if (conversationId === null) {
+      return;
+    }
+    if (activeThread !== null && activeThread.rootMessageId === rootMessageId) {
+      return;
+    }
+    if (activeThread !== null) {
+      activeThread.abortController?.abort();
+    }
+    threadGeneration += 1;
+    threadReloadSeq += 1;
+    const nextThread = createInitialThreadState(rootMessageId);
+    activeThread = nextThread;
+    if (connected) {
+      startInitialThreadLoad(nextThread);
+    } else {
+      publish();
+    }
+  }
+
+  function closeThread(): void {
+    if (activeThread === null) {
+      return;
+    }
+    activeThread.abortController?.abort();
+    threadGeneration += 1;
+    threadReloadSeq += 1;
+    activeThread = null;
+    publish();
+  }
+
+  function retryThreadLoad(): void {
+    if (conversationId === null || activeThread === null) {
+      return;
+    }
+    const targetRootId = activeThread.rootMessageId;
+    activeThread.abortController?.abort();
+    threadGeneration += 1;
+    threadReloadSeq += 1;
+    const resetThread = createInitialThreadState(targetRootId);
+    activeThread = resetThread;
+    if (connected) {
+      startInitialThreadLoad(resetThread);
+    } else {
+      publish();
+    }
+  }
+
+  function connect(): void {
+    if (connected) {
+      return;
+    }
+    connected = true;
+    if (conversationId !== null) {
+      unsubscribeEvents = transport.realtime.subscribe(handleRealtimeEvent);
+      unsubscribeReconnect = transport.realtime.onReconnect(handleReconnect);
+      if (!timelineLoaded) {
+        startInitialTimelineLoad();
+      }
+      if (activeThread !== null && !activeThread.loaded) {
+        startInitialThreadLoad(activeThread);
+      }
+    }
+  }
+
+  function dispose(): void {
+    if (!connected) {
+      return;
+    }
+    connected = false;
+    if (timelineAbortController !== null) {
+      timelineAbortController.abort();
+      timelineAbortController = null;
+    }
+    if (activeThread?.abortController !== null && activeThread !== null) {
+      activeThread.abortController.abort();
+      activeThread.abortController = null;
+    }
+    if (unsubscribeEvents !== null) {
+      unsubscribeEvents();
+      unsubscribeEvents = null;
+    }
+    if (unsubscribeReconnect !== null) {
+      unsubscribeReconnect();
+      unsubscribeReconnect = null;
+    }
+  }
+
+  if (options.deferConnect !== true) {
+    connect();
+  }
+
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot() {
+      return snapshot;
+    },
+    connect,
+    dispose,
+    setCallbacks(next) {
+      callbacks = next;
+    },
+    setCurrentUser(user) {
+      currentUser = user;
+    },
+    retryLoad,
+    loadOlder: loadOlderTimeline,
+    send: sendTimelineMessage,
+    retry: retryTimelineMessage,
+    markConversationRead,
+    recordConversationReadSequence,
+    openThread,
+    closeThread,
+    retryThreadLoad,
+    loadOlderReplies,
+    sendReply: sendThreadReply,
+    retryReply: retryThreadReply,
+    markThreadRead,
+    recordThreadReadSequence,
+    editMessage,
+    deleteMessage,
+    addReaction(messageId, emoji) {
+      return mutateReaction(messageId, emoji, "add");
+    },
+    removeReaction(messageId, emoji) {
+      return mutateReaction(messageId, emoji, "remove");
+    },
+  };
+}

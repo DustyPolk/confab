@@ -83,12 +83,6 @@ export interface MessageItemProps {
    * and last-reply metadata. Replies and Thread-panel roots do not pass this.
    */
   onOpenThread?: (rootMessageId: string) => void;
-  /**
-   * Viewer-specific Thread indicator for a root Message in the main timeline
-   * (from the timeline's read-state overlay). When omitted, the Message's own
-   * server-computed `threadParticipant`/`unreadReplyCount` fields are used.
-   */
-  viewerThreadState?: { threadParticipant: boolean; unreadReplyCount: number } | null;
   /** Retry handler for a failed optimistic entry. */
   onRetry?: (entry: LocalEntry) => void;
   retryDisabled?: boolean;
@@ -115,7 +109,6 @@ export function MessageItem({
   compact = false,
   canModeratePublicChannel = false,
   onOpenThread,
-  viewerThreadState = null,
   onRetry,
   retryDisabled = false,
   onEditMessage,
@@ -211,13 +204,9 @@ export function MessageItem({
       : null;
   const lastReplyAt = rootThread?.lastReplyAt ?? null;
   const rootThreadParticipant =
-    canOpenThread && entry.kind === "sent"
-      ? (viewerThreadState?.threadParticipant ?? entry.message.threadParticipant)
-      : false;
+    canOpenThread && entry.kind === "sent" ? entry.message.threadParticipant : false;
   const unreadReplyCount =
-    canOpenThread && entry.kind === "sent"
-      ? (viewerThreadState?.unreadReplyCount ?? entry.message.unreadReplyCount)
-      : 0;
+    canOpenThread && entry.kind === "sent" ? entry.message.unreadReplyCount : 0;
   const showUnreadReplies = rootThreadParticipant && unreadReplyCount > 0;
 
   const isAuthor = sentMessage !== null && sentMessage.author.id === currentUserId;

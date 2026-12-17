@@ -9,7 +9,7 @@ import {
 } from "react";
 
 import type { AuthSessionResponse, MemberDirectoryEntry } from "../shared/api";
-import { useRealtime } from "./realtime";
+import { useWebTransport } from "./realtime";
 import type { WebRealtimePort } from "./transport";
 import {
   EMPTY_USER_IDENTITY_PROJECTION,
@@ -51,8 +51,8 @@ export function UserIdentityProvider({
   onCurrentUserUpdated,
   children,
 }: UserIdentityProviderProps): React.JSX.Element {
-  const defaultRealtime = useRealtime();
-  const effectiveRealtime = realtime ?? defaultRealtime;
+  const defaultTransport = useWebTransport();
+  const effectiveRealtime = realtime ?? defaultTransport.realtime;
 
   const store = useMemo(
     () =>
