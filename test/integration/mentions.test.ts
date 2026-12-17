@@ -398,13 +398,20 @@ describe("direct mention resolution", () => {
       expect(thread.replies.map((entry) => entry.id)).toEqual([reply.message.id]);
       expect(thread.replies[0]?.mentions).toEqual([bob.author]);
 
-      // Once bob is deactivated, his Handle no longer resolves in the DM; the
-      // active participant's own Handle still does, and history stays readable.
+      // Once bob is deactivated, sending new DM Messages is rejected, history
+      // stays readable with its original Mentions, and editing an existing DM
+      // Message resolves only the still-active DM participant's Handle.
       await deactivateMember(admin.client, bob.user.id);
-      const afterDeactivation = await sendMessage(admin.client, dm.conversation.id, {
+      const blockedSend = await postMessage(admin.client, dm.conversation.id, {
         body: "@bob-mentions are you there? @admin-mentions here",
       });
-      expect(afterDeactivation.message.mentions).toEqual([publicMember(admin.session.user)]);
+      expect(blockedSend.status).toBe(409);
+      expect(blockedSend.json()).toEqual({
+        error: {
+          code: "member_not_active",
+          message: "Deactivated Members cannot be messaged.",
+        },
+      });
       const history = await listMessages(admin.client, dm.conversation.id);
       expect(
         history.body.messages.find((message) => message.id === dm.message.id)?.mentions,
@@ -412,6 +419,10 @@ describe("direct mention resolution", () => {
       const replyRead = await fetchThread(admin.client, dm.conversation.id, dm.message.id);
       expect(replyRead.root.mentions).toEqual([publicMember(admin.session.user), bob.author]);
       expect(replyRead.replies[0]?.mentions).toEqual([bob.author]);
+      const editedAfterDeactivation = await editMessage(admin.client, reply.message.id, {
+        body: "@bob-mentions are you there? @admin-mentions here",
+      });
+      expect(editedAfterDeactivation.message.mentions).toEqual([publicMember(admin.session.user)]);
     });
   }, 30_000);
 });
