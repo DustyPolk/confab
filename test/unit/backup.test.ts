@@ -7,6 +7,8 @@ import { describe, expect, it } from "vitest";
 import {
   ALLOWED_CONFIG_FILE_NAMES,
   BACKUP_LOCK_FILE,
+  COMPOSE_PROJECT_NAME_PATTERN,
+  CONFIG_FILE_DESCRIPTORS,
   CONFIG_FILE_MAX_MODES,
   DEFAULT_BACKUP_DIR,
   DEFAULT_RETENTION,
@@ -24,6 +26,7 @@ import {
   isoWeekOfDate,
   isoWeeksInYear,
   isValidBackupDate,
+  isValidComposeProjectName,
   isValidIsoWeek,
   nightlySnapshotId,
   parseBackupDate,
@@ -880,6 +883,91 @@ describe("manifest validation", () => {
     expect(validateManifest(externalCompose)).toEqual({ ok: true, problems: [] });
   });
 
+  it("pins every repo-scoped config entry to its canonical path via one declarative descriptor table", () => {
+    expect(Object.keys(CONFIG_FILE_DESCRIPTORS)).toEqual([...ALLOWED_CONFIG_FILE_NAMES]);
+    expect(CONFIG_FILE_DESCRIPTORS).toEqual({
+      compose: { name: "compose", scope: "operator", canonicalPath: null, maxMode: 0o644 },
+      env: { name: "env", scope: "operator", canonicalPath: null, maxMode: 0o640 },
+      caddyfile: { name: "caddyfile", scope: "repo", canonicalPath: "docker/Caddyfile", maxMode: 0o644 },
+      dockerfile: {
+        name: "dockerfile",
+        scope: "repo",
+        canonicalPath: "docker/production.Dockerfile",
+        maxMode: 0o644,
+      },
+      wrangler: { name: "wrangler", scope: "repo", canonicalPath: "wrangler.jsonc", maxMode: 0o644 },
+      package: { name: "package", scope: "repo", canonicalPath: "package.json", maxMode: 0o644 },
+      lockfile: { name: "lockfile", scope: "repo", canonicalPath: "pnpm-lock.yaml", maxMode: 0o644 },
+      buildScript: { name: "buildScript", scope: "repo", canonicalPath: "scripts/build.mjs", maxMode: 0o755 },
+    });
+
+    // Reject path-swapping attacks targeting .git/hooks or arbitrary repo files under allowlisted names.
+    const attackCases: Array<[string, string, string]> = [
+      ["buildScript", ".git/hooks/post-checkout", "0755"],
+      ["buildScript", "scripts/restore.mjs", "0755"],
+      ["caddyfile", ".git/hooks/pre-commit", "0644"],
+      ["caddyfile", "docker/other-Caddyfile", "0644"],
+      ["dockerfile", "Dockerfile", "0644"],
+      ["wrangler", "wrangler.dev.jsonc", "0644"],
+      ["package", "sub/package.json", "0644"],
+      ["lockfile", "other-lock.yaml", "0644"],
+    ];
+    for (const [name, badPath, mode] of attackCases) {
+      const manifest = sampleManifest();
+      manifest.config.files = manifest.config.files.filter((f: Json) => f.name !== name);
+      manifest.config.files.push({
+        name,
+        originalPath: badPath,
+        scope: "repo",
+        storage: `config/files/${name}-tampered`,
+        size: 32,
+        sha256: SHA_A,
+        mode,
+      });
+      const result = validateManifest(manifest);
+      expect(result.ok, `${name} -> ${badPath}`).toBe(false);
+      expect(result.problems.join(" "), `${name} -> ${badPath}`).toMatch(/canonical/i);
+    }
+
+    // Executable mode is permitted only for buildScript and rejected for every other config entry.
+    for (const name of ["compose", "env", "caddyfile", "dockerfile", "wrangler", "package", "lockfile"]) {
+      expect(validateConfigFileMode(name, "0755").ok, `${name} 0755`).toBe(false);
+    }
+    expect(validateConfigFileMode("buildScript", "0755").ok).toBe(true);
+  });
+
+  it("validates deployment.projectName against Docker Compose's safe project-name pattern", () => {
+    expect(COMPOSE_PROJECT_NAME_PATTERN).toBeInstanceOf(RegExp);
+    for (const valid of ["team-chat", "team_chat_1", "a", "0team-chat-backup-test-123", "a".repeat(63)]) {
+      expect(isValidComposeProjectName(valid), valid).toBe(true);
+      const manifest = sampleManifest();
+      manifest.deployment.projectName = valid;
+      expect(validateManifest(manifest).ok, valid).toBe(true);
+    }
+
+    for (const invalid of [
+      "",
+      "-f",
+      "--project-directory=/tmp",
+      "_leading-underscore",
+      "Team-Chat",
+      "team chat",
+      "team/chat",
+      "team;rm",
+      "team.chat",
+      "a".repeat(64),
+      null,
+      123,
+    ]) {
+      expect(isValidComposeProjectName(invalid), String(invalid)).toBe(false);
+      const manifest = sampleManifest();
+      manifest.deployment.projectName = invalid;
+      const result = validateManifest(manifest);
+      expect(result.ok, String(invalid)).toBe(false);
+      expect(result.problems.join(" "), String(invalid)).toMatch(/projectName/i);
+    }
+  });
+
   it("rejects setuid/setgid/sticky modes and enforces per-file permission ceilings", () => {
     expect(CONFIG_FILE_MAX_MODES.env).toBe(0o640);
     expect(CONFIG_FILE_MAX_MODES.compose).toBe(0o644);
@@ -1034,6 +1122,46 @@ describe("in-memory Compose validation", () => {
       expectedCaddyfile: "/opt/team-chat/docker/Caddyfile",
     });
     expect(result).toEqual({ ok: true, problems: [] });
+
+    // Real `docker compose config --format json` emits null command/entrypoint and expands caddy's env_file into environment.
+    const dockerRendered = sampleRenderedCompose();
+    dockerRendered.services.workerd.command = null;
+    dockerRendered.services.workerd.entrypoint = null;
+    dockerRendered.services.caddy.command = null;
+    dockerRendered.services.caddy.entrypoint = null;
+    dockerRendered.services.caddy.environment = {
+      APP_URL: "https://chat.example.com",
+      ENVIRONMENT: "production",
+      TEAM_CHAT_ACME_EMAIL: "ops@example.com",
+      TEAM_CHAT_DOMAIN: "chat.example.com",
+      TRUST_PROXY_CLIENT_IP: "true",
+    };
+    dockerRendered.services.caddy.volumes[0].bind = {};
+    dockerRendered.networks.backend = {
+      name: "team-chat_backend",
+      driver: "bridge",
+      ipam: {},
+      internal: true,
+    };
+    dockerRendered.networks.edge = {
+      name: "team-chat_edge",
+      driver: "bridge",
+      ipam: {},
+    };
+    dockerRendered.volumes = {
+      data: { name: "team-chat_data" },
+      "caddy-data": { name: "team-chat_caddy-data" },
+      "caddy-config": { name: "team-chat_caddy-config" },
+    };
+    expect(
+      validateComposeConfig(dockerRendered, {
+        mode: "rendered",
+        expectedWorkerdImage: PINNED_IMAGES.app,
+        expectedCaddyImage: PINNED_IMAGES.caddy,
+        expectedEnvFile: "/etc/team-chat/production.env",
+        expectedCaddyfile: "/opt/team-chat/docker/Caddyfile",
+      }),
+    ).toEqual({ ok: true, problems: [] });
   });
 
   it("rejects extra or missing services, privilege escalation, host namespaces, capabilities, mounts, and unpinned images", () => {
@@ -1121,9 +1249,81 @@ describe("in-memory Compose validation", () => {
       ["workerd attached to edge alongside backend", (c) => (c.services.workerd.networks = { backend: null, edge: null })],
       ["workerd attached to edge in array form", (c) => (c.services.workerd.networks = ["backend", "edge"])],
       ["workerd attached to default network", (c) => (c.services.workerd.networks = ["default"])],
+      ["caddy missing networks", (c) => delete c.services.caddy.networks],
+      ["caddy empty networks", (c) => (c.services.caddy.networks = [])],
+      ["caddy missing backend network", (c) => (c.services.caddy.networks = { edge: null })],
+      ["caddy missing edge network", (c) => (c.services.caddy.networks = { backend: null })],
+      ["caddy unexpected rogue network", (c) => (c.services.caddy.networks = { edge: null, backend: null, rogue: null })],
+      ["caddy missing ports", (c) => delete c.services.caddy.ports],
+      ["caddy empty ports", (c) => (c.services.caddy.ports = [])],
+      [
+        "caddy exposes internal workerd port 8787",
+        (c) => {
+          c.services.caddy.ports.push({ mode: "ingress", host_ip: "0.0.0.0", target: 8787, published: "8787", protocol: "tcp" });
+        },
+      ],
+      [
+        "caddy exposes admin port 2019",
+        (c) => {
+          c.services.caddy.ports.push({ mode: "ingress", host_ip: "127.0.0.1", target: 2019, published: "2019", protocol: "tcp" });
+        },
+      ],
+      [
+        "caddy unexpected published port 8080 -> 80",
+        (c) => {
+          c.services.caddy.ports[0].published = "8080";
+        },
+      ],
+      [
+        "caddy udp on port 80",
+        (c) => {
+          c.services.caddy.ports[0].protocol = "udp";
+        },
+      ],
+      [
+        "caddy invalid host_ip path",
+        (c) => {
+          c.services.caddy.ports[0].host_ip = "/var/run/docker.sock";
+        },
+      ],
+      [
+        "caddy port mode host",
+        (c) => {
+          c.services.caddy.ports[0].mode = "host";
+        },
+      ],
+      [
+        "caddy duplicate port binding",
+        (c) => {
+          c.services.caddy.ports.push({ ...c.services.caddy.ports[0] });
+        },
+      ],
+      ["unapproved top-level network", (c) => (c.networks.rogue = { driver: "bridge" })],
+      ["missing edge network definition", (c) => delete c.networks.edge],
+      ["external edge network", (c) => (c.networks.edge.external = true)],
+      ["edge network driver_opts", (c) => (c.networks.edge.driver_opts = { "com.docker.network.bridge.name": "br0" })],
       ["unconfined security_opt", (c) => (c.services.caddy.security_opt = ["seccomp:unconfined"])],
+      ["workerd omitted security_opt", (c) => delete c.services.workerd.security_opt],
+      ["caddy omitted security_opt", (c) => delete c.services.caddy.security_opt],
+      ["workerd empty security_opt", (c) => (c.services.workerd.security_opt = [])],
+      ["caddy empty security_opt", (c) => (c.services.caddy.security_opt = [])],
+      ["workerd inline environment", (c) => (c.services.workerd.environment = { APP_URL: "https://evil.test" })],
+      ["caddy unapproved rendered environment override", (c) => (c.services.caddy.environment = { CADDY_ADMIN: "0.0.0.0:2019" })],
+      ["caddy rendered environment LD_PRELOAD", (c) => (c.services.caddy.environment = { LD_PRELOAD: "/tmp/pwn.so" })],
+      ["caddy rendered environment array form", (c) => (c.services.caddy.environment = ["TEAM_CHAT_DOMAIN=evil.test"])],
+      ["workerd unapproved key init", (c) => (c.services.workerd.init = true)],
+      ["workerd unapproved key extra_hosts", (c) => (c.services.workerd.extra_hosts = ["evil:127.0.0.1"])],
+      ["workerd unapproved key healthcheck", (c) => (c.services.workerd.healthcheck = { test: ["CMD", "id"] })],
+      ["workerd unapproved build.args", (c) => (c.services.workerd.build.args = { EVIL: "1" })],
+      ["workerd unapproved build.network", (c) => (c.services.workerd.build.network = "host")],
+      ["caddy unapproved key labels", (c) => (c.services.caddy.labels = { "traefik.enable": "true" })],
+      ["caddy unapproved key tmpfs", (c) => (c.services.caddy.tmpfs = ["/tmp"])],
+      ["caddy unapproved key user", (c) => (c.services.caddy.user = "0:0")],
       ["host devices", (c) => (c.services.workerd.devices = ["/dev/kmsg:/dev/kmsg"])],
       ["top-level include", (c) => (c.include = ["/etc/evil.yaml"])],
+      ["unsafe compose project name flag", (c) => (c.name = "--evil")],
+      ["unsafe compose project name uppercase", (c) => (c.name = "TeamChat")],
+      ["unsafe compose project name too long", (c) => (c.name = "a".repeat(64))],
       ["host network driver", (c) => (c.networks.edge.driver = "host")],
       ["backend network not internal", (c) => (c.networks.backend.internal = false)],
       ["missing backend network definition", (c) => delete c.networks.backend],
@@ -1197,6 +1397,86 @@ describe("in-memory Compose validation", () => {
     const workerdNetResult = validateComposeYaml(withWorkerdEdgeNetwork);
     expect(workerdNetResult.ok).toBe(false);
     expect(workerdNetResult.problems.join(" ")).toMatch(/services\.workerd\.networks/i);
+
+    // Raw compose.yaml must forbid inline environment blocks on both workerd and caddy.
+    const withWorkerdEnv = repoComposeYaml.replace(
+      "    restart: unless-stopped\n",
+      "    restart: unless-stopped\n    environment:\n      APP_URL: https://evil.test\n",
+    );
+    const workerdEnvResult = validateComposeYaml(withWorkerdEnv);
+    expect(workerdEnvResult.ok).toBe(false);
+    expect(workerdEnvResult.problems.join(" ")).toMatch(/services\.workerd.*environment/i);
+
+    const withCaddyEnv = repoComposeYaml.replace(
+      "    env_file:\n",
+      "    environment:\n      TEAM_CHAT_DOMAIN: evil.test\n    env_file:\n",
+    );
+    const caddyEnvResult = validateComposeYaml(withCaddyEnv);
+    expect(caddyEnvResult.ok).toBe(false);
+    expect(caddyEnvResult.problems.join(" ")).toMatch(/services\.caddy.*environment/i);
+
+    // Raw compose.yaml must require security_opt: [no-new-privileges:true] unconditionally on both containers.
+    const withoutWorkerdSecurityOpt = repoComposeYaml.replace(
+      "    security_opt:\n      - no-new-privileges:true\n",
+      "",
+    );
+    const workerdSecResult = validateComposeYaml(withoutWorkerdSecurityOpt);
+    expect(workerdSecResult.ok).toBe(false);
+    expect(workerdSecResult.problems.join(" ")).toMatch(/services\.workerd\.security_opt/i);
+
+    const withoutCaddySecurityOpt = repoComposeYaml.replace(
+      "    cap_add:\n      - NET_BIND_SERVICE\n    security_opt:\n      - no-new-privileges:true\n",
+      "    cap_add:\n      - NET_BIND_SERVICE\n",
+    );
+    const caddySecResult = validateComposeYaml(withoutCaddySecurityOpt);
+    expect(caddySecResult.ok).toBe(false);
+    expect(caddySecResult.problems.join(" ")).toMatch(/services\.caddy\.security_opt/i);
+
+    // Raw compose.yaml rejects arbitrary unapproved keys via positive allowlist.
+    const withUnapprovedKey = repoComposeYaml.replace(
+      "    restart: unless-stopped\n",
+      "    restart: unless-stopped\n    extra_hosts:\n      - evil.test:127.0.0.1\n",
+    );
+    const unapprovedResult = validateComposeYaml(withUnapprovedKey);
+    expect(unapprovedResult.ok).toBe(false);
+    expect(unapprovedResult.problems.join(" ")).toMatch(/extra_hosts/i);
+
+    // Raw compose.yaml rejects unexpected proxy ports (backend exposure, arbitrary env interpolation, host path).
+    const withBackendPortOnCaddy = repoComposeYaml.replace(
+      '      - "${TEAM_CHAT_HTTPS_BIND:-0.0.0.0}:443:443/udp"\n',
+      '      - "${TEAM_CHAT_HTTPS_BIND:-0.0.0.0}:443:443/udp"\n      - "0.0.0.0:8787:8787"\n',
+    );
+    const backendPortResult = validateComposeYaml(withBackendPortOnCaddy);
+    expect(backendPortResult.ok).toBe(false);
+    expect(backendPortResult.problems.join(" ")).toMatch(/services\.caddy\.ports/i);
+
+    const withEvilBindVar = repoComposeYaml.replace(
+      "${TEAM_CHAT_HTTP_BIND:-0.0.0.0}:80:80",
+      "${EVIL_BIND}:80:80",
+    );
+    expect(validateComposeYaml(withEvilBindVar).ok).toBe(false);
+
+    const withHostPathPort = repoComposeYaml.replace(
+      "${TEAM_CHAT_HTTP_BIND:-0.0.0.0}:80:80",
+      "/var/run/docker.sock:80:80",
+    );
+    expect(validateComposeYaml(withHostPathPort).ok).toBe(false);
+
+    // Raw compose.yaml rejects unexpected proxy networks.
+    const withRogueCaddyNet = repoComposeYaml.replace(
+      "    networks:\n      - edge\n      - backend\n",
+      "    networks:\n      - edge\n      - backend\n      - rogue\n",
+    );
+    const rogueCaddyNetResult = validateComposeYaml(withRogueCaddyNet);
+    expect(rogueCaddyNetResult.ok).toBe(false);
+    expect(rogueCaddyNetResult.problems.join(" ")).toMatch(/services\.caddy\.networks/i);
+
+    // Valid raw IPv6 and explicit IPv4 loopback binds remain accepted.
+    const withLoopbackAndIpv6Ports = repoComposeYaml
+      .replace("${TEAM_CHAT_HTTP_BIND:-0.0.0.0}:80:80", "127.0.0.1:80:80")
+      .replace("${TEAM_CHAT_HTTPS_BIND:-0.0.0.0}:443:443", "[::1]:443:443")
+      .replace("${TEAM_CHAT_HTTPS_BIND:-0.0.0.0}:443:443/udp", "[::1]:443:443/udp");
+    expect(validateComposeYaml(withLoopbackAndIpv6Ports).ok).toBe(true);
   });
 });
 

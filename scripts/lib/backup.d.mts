@@ -34,11 +34,19 @@ export const PINNED_IMAGES: Readonly<{
   caddy: string;
   nodeBuild: string;
 }>;
+export interface ConfigFileDescriptor {
+  readonly name: AllowedConfigFileName;
+  readonly scope: "operator" | "repo";
+  readonly canonicalPath: string | null;
+  readonly maxMode: number;
+}
+export const CONFIG_FILE_DESCRIPTORS: Readonly<Record<AllowedConfigFileName, ConfigFileDescriptor>>;
 export const ALLOWED_CONFIG_FILE_NAMES: readonly AllowedConfigFileName[];
 export const EXTERNAL_CONFIG_FILE_NAMES: readonly ("compose" | "env")[];
 export const CONFIG_FILE_MAX_MODES: Readonly<Record<AllowedConfigFileName, number>>;
 export const SHA256_HEX_PATTERN: RegExp;
 export const WORKER_NAME_PATTERN: RegExp;
+export const COMPOSE_PROJECT_NAME_PATTERN: RegExp;
 export const ISO_TIMESTAMP_PATTERN: RegExp;
 export const DATE_PATTERN: RegExp;
 export const ISO_WEEK_PATTERN: RegExp;
@@ -151,9 +159,11 @@ export function shouldPromoteToWeekly(date: string, promotionWeekday?: number | 
 export function planBackup(input?: PlanBackupInput): BackupPlan;
 export function planRetention(input?: PlanRetentionInput): RetentionPlan;
 export function isSafeSnapshotRelativePath(value: unknown): value is string;
+export function isValidComposeProjectName(value: unknown): value is string;
 export function isSha256Hex(value: unknown): value is string;
 export function parseJsonc(text: string): unknown;
 export function extractWorkerStateLayout(wranglerConfig: unknown): WorkerStateLayout;
+export function getConfigFileDescriptor(name: unknown): ConfigFileDescriptor | null;
 export function validateConfigFileMode(
   name: string,
   modeString: unknown,

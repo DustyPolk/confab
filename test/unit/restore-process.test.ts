@@ -12,6 +12,7 @@ import {
   SNAPSHOT_SCHEMA_VERSION,
   WORKERD_VERSION_LABEL,
 } from "../../scripts/lib/backup.mjs";
+import { composeArgs, resolveConfigRestoreTarget } from "../../scripts/lib/ops.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const RESTORE_SCRIPT = path.join(REPO_ROOT, "scripts", "restore.mjs");
@@ -48,6 +49,7 @@ function writeSnapshotFile(snapshotDir: string, storage: string, content: Buffer
 
 interface FixtureOptions {
   snapshotId?: string;
+  projectName?: string;
   composeYaml?: string;
   envContent?: string;
   envMode?: string;
@@ -122,6 +124,11 @@ function buildSnapshotFixture(options: FixtureOptions = {}) {
         cap_drop: ["ALL"],
         cap_add: ["NET_BIND_SERVICE"],
         security_opt: ["no-new-privileges:true"],
+        ports: [
+          { mode: "ingress", host_ip: "0.0.0.0", target: 80, published: "80", protocol: "tcp" },
+          { mode: "ingress", host_ip: "0.0.0.0", target: 443, published: "443", protocol: "tcp" },
+          { mode: "ingress", host_ip: "0.0.0.0", target: 443, published: "443", protocol: "udp" },
+        ],
         volumes: [
           {
             type: "bind",
@@ -219,7 +226,7 @@ function buildSnapshotFixture(options: FixtureOptions = {}) {
     promotedAt: null,
     tool: { name: "team-chat-backup", version: "1" },
     deployment: {
-      projectName: "team-chat",
+      projectName: options.projectName ?? "team-chat",
       composeFile: "compose.yaml",
       envFile: envTarget,
       services: ["caddy", "workerd"],
@@ -476,6 +483,149 @@ describe("restore.mjs security & rollback process seam", () => {
     }
   });
 
+  it("rejects mismatched canonical repo paths (.git/hooks attack) and unauthorized executable modes before any disk write", () => {
+    // 1. buildScript pointing at .git/hooks/post-checkout with mode 0755
+    {
+      const fixture = buildSnapshotFixture({
+        extraConfigFiles: [
+          {
+            name: "buildScript",
+            originalPath: ".git/hooks/post-checkout",
+            scope: "repo",
+            storage: "config/files/evil-hook",
+            content: "#!/bin/sh\necho pwned\n",
+            mode: "0755",
+          },
+        ],
+      });
+      fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
+      const res = runRestore(fixture);
+      expect(res.status).not.toBe(0);
+      expect(res.output).toMatch(/canonical/i);
+      expect(fs.existsSync(path.join(fixture.fakeRepoRoot, ".git", "hooks", "post-checkout"))).toBe(false);
+      expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
+      expect(fs.existsSync(fixture.envTarget)).toBe(false);
+    }
+
+    // 2. caddyfile pointing at a different repo path
+    {
+      const fixture = buildSnapshotFixture({
+        caddyfileOriginalPath: "scripts/hijack.mjs",
+      });
+      fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
+      const res = runRestore(fixture);
+      expect(res.status).not.toBe(0);
+      expect(res.output).toMatch(/canonical/i);
+      expect(fs.existsSync(path.join(fixture.fakeRepoRoot, "scripts", "hijack.mjs"))).toBe(false);
+      expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
+    }
+
+    // 3. Unauthorized executable mode (0755) on non-buildScript entry (caddyfile)
+    {
+      const fixture = buildSnapshotFixture({ caddyfileMode: "0755" });
+      fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
+      const res = runRestore(fixture);
+      expect(res.status).not.toBe(0);
+      expect(res.output).toMatch(/0644|ceiling/i);
+      expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
+      expect(fs.existsSync(path.join(fixture.fakeRepoRoot, "docker", "Caddyfile"))).toBe(false);
+    }
+
+    // 4. Direct resolveConfigRestoreTarget seam rejects non-canonical originalPath even without validateManifest
+    {
+      const root = mkTempDir("team-chat-target-seam-");
+      const repoRoot = path.join(root, "repo");
+      fs.mkdirSync(repoRoot, { recursive: true });
+      const targetConfig = {
+        repoRoot,
+        composeFile: path.join(root, "op-compose.yaml"),
+        envFile: path.join(root, "op.env"),
+      };
+      expect(() =>
+        resolveConfigRestoreTarget(
+          { name: "buildScript", scope: "repo", originalPath: ".git/hooks/post-checkout" },
+          targetConfig,
+        ),
+      ).toThrow(/canonical/i);
+      expect(() =>
+        resolveConfigRestoreTarget(
+          { name: "caddyfile", scope: "repo", originalPath: "docker/other.conf" },
+          targetConfig,
+        ),
+      ).toThrow(/canonical/i);
+      expect(
+        resolveConfigRestoreTarget(
+          { name: "buildScript", scope: "repo", originalPath: "scripts/build.mjs" },
+          targetConfig,
+        ),
+      ).toBe(path.join(fs.realpathSync(repoRoot), "scripts", "build.mjs"));
+      expect(
+        resolveConfigRestoreTarget(
+          { name: "env", scope: "external", originalPath: "/untrusted/evil.env" },
+          targetConfig,
+        ),
+      ).toBe(targetConfig.envFile);
+      expect(
+        resolveConfigRestoreTarget(
+          { name: "compose", scope: "external", originalPath: "/untrusted/evil.yaml" },
+          targetConfig,
+        ),
+      ).toBe(targetConfig.composeFile);
+    }
+  });
+
+  it("rejects unsafe deployment projectName and TEAM_CHAT_PROJECT before invoking container tooling or writing files", () => {
+    const installSentinelDocker = (root: string, markerFile: string) => {
+      const binDir = path.join(root, "sentinel-bin");
+      fs.mkdirSync(binDir, { recursive: true });
+      const dockerPath = path.join(binDir, "docker");
+      fs.writeFileSync(
+        dockerPath,
+        `#!/usr/bin/env node\nimport fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(markerFile)}, JSON.stringify(process.argv.slice(2)));\nprocess.exit(1);\n`,
+        { mode: 0o755 },
+      );
+      return `${binDir}:${process.env.PATH ?? ""}`;
+    };
+
+    // 1. Flag-like projectName in manifest
+    {
+      const fixture = buildSnapshotFixture({ projectName: "--project-directory=/tmp" });
+      const dockerCalled = path.join(fixture.root, "docker-called.txt");
+      fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
+      const res = runRestore(fixture, { PATH: installSentinelDocker(fixture.root, dockerCalled) });
+      expect(res.status).not.toBe(0);
+      expect(res.output).toMatch(/projectName|project name/i);
+      expect(fs.existsSync(dockerCalled)).toBe(false);
+      expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
+    }
+
+    // 2. Flag-like TEAM_CHAT_PROJECT environment override
+    {
+      const fixture = buildSnapshotFixture();
+      const dockerCalled = path.join(fixture.root, "docker-called.txt");
+      fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
+      const res = runRestore(fixture, {
+        PATH: installSentinelDocker(fixture.root, dockerCalled),
+        TEAM_CHAT_PROJECT: "-f/tmp/evil.yaml",
+      });
+      expect(res.status).not.toBe(0);
+      expect(res.output).toMatch(/project|TEAM_CHAT_PROJECT/i);
+      expect(fs.existsSync(dockerCalled)).toBe(false);
+      expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
+    }
+
+    // 3. composeArgs rejects unsafe project names directly
+    expect(() => composeArgs({ composeFile: "/tmp/compose.yaml" }, "--evil", ["up"])).toThrow(/project/i);
+    expect(composeArgs({ composeFile: "/tmp/compose.yaml" }, "team-chat", ["up"])).toEqual([
+      "compose",
+      "-p",
+      "team-chat",
+      "-f",
+      "/tmp/compose.yaml",
+      "up",
+    ]);
+  });
+
   it("validates compose.yaml in memory before writing any file to disk", () => {
     // Tampered raw compose.yaml with privileged: true while compose.rendered.json looks clean
     {
@@ -503,6 +653,66 @@ describe("restore.mjs security & rollback process seam", () => {
       const res = runRestore(fixture);
       expect(res.status).not.toBe(0);
       expect(res.output).toMatch(/caddy and workerd/i);
+      expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
+      expect(fs.existsSync(fixture.envTarget)).toBe(false);
+    }
+
+    // Tampered raw compose.yaml omitting security_opt on workerd
+    {
+      const tamperedCompose = REAL_COMPOSE_YAML.replace(
+        "    security_opt:\n      - no-new-privileges:true\n",
+        "",
+      );
+      const fixture = buildSnapshotFixture({ composeYaml: tamperedCompose });
+      fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
+      const res = runRestore(fixture);
+      expect(res.status).not.toBe(0);
+      expect(res.output).toMatch(/security_opt|no-new-privileges/i);
+      expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
+      expect(fs.existsSync(fixture.envTarget)).toBe(false);
+    }
+
+    // Tampered raw compose.yaml injecting inline environment overrides on caddy
+    {
+      const tamperedCompose = REAL_COMPOSE_YAML.replace(
+        "    env_file:\n",
+        "    environment:\n      CADDY_ADMIN: 0.0.0.0:2019\n    env_file:\n",
+      );
+      const fixture = buildSnapshotFixture({ composeYaml: tamperedCompose });
+      fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
+      const res = runRestore(fixture);
+      expect(res.status).not.toBe(0);
+      expect(res.output).toMatch(/environment/i);
+      expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
+      expect(fs.existsSync(fixture.envTarget)).toBe(false);
+    }
+
+    // Tampered raw compose.yaml publishing an unapproved proxy port (8787)
+    {
+      const tamperedCompose = REAL_COMPOSE_YAML.replace(
+        '      - "${TEAM_CHAT_HTTPS_BIND:-0.0.0.0}:443:443/udp"\n',
+        '      - "${TEAM_CHAT_HTTPS_BIND:-0.0.0.0}:443:443/udp"\n      - "0.0.0.0:8787:8787"\n',
+      );
+      const fixture = buildSnapshotFixture({ composeYaml: tamperedCompose });
+      fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
+      const res = runRestore(fixture);
+      expect(res.status).not.toBe(0);
+      expect(res.output).toMatch(/ports/i);
+      expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
+      expect(fs.existsSync(fixture.envTarget)).toBe(false);
+    }
+
+    // Tampered raw compose.yaml attaching caddy to an unapproved network
+    {
+      const tamperedCompose = REAL_COMPOSE_YAML.replace(
+        "    networks:\n      - edge\n      - backend\n",
+        "    networks:\n      - edge\n      - backend\n      - rogue\n",
+      );
+      const fixture = buildSnapshotFixture({ composeYaml: tamperedCompose });
+      fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
+      const res = runRestore(fixture);
+      expect(res.status).not.toBe(0);
+      expect(res.output).toMatch(/networks/i);
       expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
       expect(fs.existsSync(fixture.envTarget)).toBe(false);
     }
