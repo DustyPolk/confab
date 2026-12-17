@@ -1,11 +1,12 @@
 # Team Chat V1 release notes
 
-**Release:** Team Chat V1 (tickets 01–19)
+**Release:** Team Chat V1 (tickets 01–19) plus post-release review follow-up fixes
 **Release date:** 2026-12-16
-**Branch:** `ticket/19-cross-feature-release` (based on final `integration/team-chat-v1` tip
-`4effd253bbf4b5806017113b013191f810726d85`)
-**Release tree:** `c32e5f5` (final integration merge plus ticket 19 implementation); the only
-change after the release pass is documentation (this file and the README test-inventory note).
+**Branch:** `review/v1-fixes`, based on the final `integration/team-chat-v1` tip
+`3b5a960` (which merged and completed tickets 01–19)
+**Release tree:** `11adb47` (final `integration/team-chat-v1` tip `3b5a960` plus the review
+follow-up fixes described below); the full release pass ran on `11adb47`, and the only change after
+it is documentation (this file, README, deployment, and ADR-0005 updates).
 
 Team Chat V1 is the first complete release of the self-hosted, single-Workspace, Slack-style team
 chat. It runs as one pinned `workerd` process serving the React/Vite SPA, the HTTP API, and the
@@ -18,14 +19,16 @@ logs, and active health checks.
 - **Runtime and deployment:** multi-stage production image on `cloudflare/workerd:1.20261214.1`
   (non-root 65532, read-only root filesystem, dropped capabilities, 30-second stop grace, named
   `/data` volume, read-only env file), Caddy `2.11.9` TLS ingress on loopback/internal networks,
-  `GET /api/health`, JSON application logs, JSON Caddy access logs, and a fully containerized
-  development stack (workerd watch + Vite HMR).
+  `GET /api/health` (Worker, Workspace DO, SQLite storage, and local R2 `files` probe), JSON
+  application logs, JSON Caddy access logs, and a fully containerized development stack (workerd
+  watch + Vite HMR).
 - **Setup, identity, and roles:** one-time setup token from startup logs, restart rotation while
   unconfigured, setup closure after first use, invite-only accounts with email-bound single-use
   7-day invites, Admin-issued 7-day password-reset links, salted PBKDF2-HMAC-SHA-256 password hashes (600,000 iterations),
   server-side sessions in `HttpOnly; SameSite=Lax` (Secure in production) cookies with 30-day
-  rolling expiry and immediate revocation, Admin/Member roles, deactivation/reactivation,
-  last-active-Admin protection, email privacy, and email-free member pickers.
+  rolling expiry and immediate revocation (including invite acceptance rotating out and closing the
+  presented session's WebSockets), Admin/Member roles, deactivation/reactivation, last-active-Admin
+  protection, email privacy, and email-free member pickers.
 - **Channels and DMs:** fixed `#general` (auto-join, cannot be left/changed), public and private
   Channels with immutable unique slugs, self-service public join/leave, member add/remove by
   Channel members, private Channel hiding, fixed two-participant 1:1 DMs created atomically with
@@ -38,7 +41,9 @@ logs, and active health checks.
   inline code, fenced code, blockquotes, safe `http:`/`https:`/`mailto:` links) with raw HTML and
   embeds never rendered; structured direct `@handle` Mentions resolved only for active Members with
   Conversation access, rendered as chips, with composer autocomplete; Unicode emoji Reactions
-  (multiple distinct emoji, own-only toggle, counts and who-reacted, cleared on deletion).
+  (multiple distinct emoji, own-only toggle, counts and who-reacted, cleared on deletion), with a
+  built-in picker grid plus a labelled free-entry field so any valid Unicode emoji is reachable in
+  the browser.
 - **Read state, unread, and Mentions view:** server-side per-Conversation and per-Thread read
   positions, derived unread counts excluding own Messages and Tombstones, sidebar unread and Mention
   badges, participant-only Thread-root unread Reply indicators, mention-based Thread participation,
@@ -52,14 +57,15 @@ logs, and active health checks.
   (`message.created`, `message.updated`, `message.deleted`, `reaction.updated`,
   `conversation.updated`, targeted `read-state.updated`, additive `session.revoked`), bounded
   backoff reconnect with full state re-fetch, multi-tab consistency, and immediate socket closure on
-  revocation/deactivation.
+  revocation/deactivation and session rotation (sign-in or invite acceptance).
 - **Operations:** host-side quiesced nightly backup script + systemd timer/cron (graceful stop,
   whole `/data` copy including SQLite and local R2, deployment config and pinned image capture,
   restart, SHA-256 manifests, 7 nightly + 4 weekly retention, weekly promotion), restore with
   preflight verification and rollback, pre-upgrade checklist, and documented upgrade/rollback.
-- **Quality:** Vitest pure-function unit tests, running-app black-box integration tests against the
-  built app under pinned workerd, Chromium Playwright tests against the built SPA, a ten-check
-  production-stack smoke through Caddy, and an operational backup/restore/retention/failure drill.
+- **Quality:** 60 Vitest files / 769 tests (pure-function units, harness self-tests, and running-app
+  black-box integration tests against the built app under pinned workerd), 67 Chromium Playwright
+  tests against the built SPA, a ten-check production-stack smoke through Caddy, and an operational
+  backup/restore/retention/failure drill.
 
 ## Pinned versions and host requirements
 
@@ -100,40 +106,47 @@ down migrations. **V1 ships migrations 1–12; the next free migration number is
 | 11 | `message_mentions` | 16 | structured `message_mentions` with access/live-Message triggers |
 | 12 | `mention_thread_participation` | 17 | mention ordering index plus backfill of mention-created Thread participants |
 
-`LATEST_SCHEMA_VERSION` is **12**; `/api/health` reports schema version 12. Upgrades must take a
-verified quiesced backup and preserve the previous image; rollback restores the previous data
+`LATEST_SCHEMA_VERSION` is **12**; `/api/health`'s `storage` check passes only when the Workspace DO
+schema is migrated to 12. Upgrades must take a verified quiesced backup and preserve the previous
+image; rollback restores the previous data
 directory and pinned image (workerd never migrates state backward). See
 [deployment.md](deployment.md#upgrade-procedure), [Schema migrations](deployment.md#schema-migrations),
 and [Rollback](deployment.md#rollback).
 
 ## Release verification
 
-All commands were run **sequentially** in the ticket-19 worktree on the release tree
-(`c32e5f5`, which includes final `integration/team-chat-v1` tip `4effd25`) with Docker + free
-loopback ports 80/443, then resources were cleaned up.
+All commands were run **sequentially** in the `review-fixes` worktree on the committed release tree
+(`11adb47`, based on final `integration/team-chat-v1` tip `3b5a960`) with Docker + free loopback
+ports 80/443, then resources were cleaned up. The only change after the pass is documentation
+(README, deployment, ADR-0005, and this file).
 
 | Command | Result | Evidence |
 | --- | --- | --- |
-| `pnpm install --frozen-lockfile` | PASS | Lockfile up to date, resolution skipped; 56 packages reused; 13ms |
-| `pnpm typecheck` | PASS | Worker, web, Node/test, and browser-test TypeScript projects; 0.5s |
-| `pnpm test` | PASS | **60 files / 766 tests** (15.73s) |
-| `pnpm test:e2e` | PASS | **66 Chromium tests** (17 files; [details](#chromium-playwright-suite)) |
+| `pnpm install --frozen-lockfile` | PASS | Lockfile up to date, resolution skipped; 56 packages reused; 190ms |
+| `pnpm typecheck` | PASS | Worker, web, Node/test, and browser-test TypeScript projects; 0.6s |
+| `pnpm test` | PASS | **60 files / 769 tests** (26.28s) |
+| `pnpm test:e2e` | PASS | **67 Chromium tests** (17 files; [details](#chromium-playwright-suite)) |
 | `pnpm smoke:production` | PASS | **10 checks** through the real production image + Caddy ([details](#production-smoke)) |
 | `pnpm test:backup-restore` | PASS | Real backup/restore/retention/failure drill with migration 9–12 data ([details](#backuprestore-drill)) |
 
 Cleanup after the release pass: no `team-chat-smoke-*` or `team-chat-backup-test-*` containers,
 volumes, or networks; no listeners on loopback 80/443; temporary smoke/drill directories removed;
-the working tree clean after the docs commit.
+no labeled Docker resources left by either project; the working tree clean after the docs commit.
 
 ### Chromium Playwright suite
 
-- **66 tests / 17 spec files**, one worker, Chromium only, against the built SPA served by pinned
-  workerd: passed in **8.9m** (wall 8m52.5s). All 63 pre-existing tests and the 3 new
-  `release-smoke.spec.ts` tests passed, with no retries, skips, or failures.
+- **67 tests / 17 spec files**, one worker, Chromium only, against the built SPA served by pinned
+  workerd: passed in **9.0m** (wall 9m2.5s). All 63 pre-existing tests, the 3
+  `release-smoke.spec.ts` tests, and the 1 new free-entry Reactions test passed, with no retries,
+  skips, or failures.
 - New in ticket 19: `test/browser/release-smoke.spec.ts` (3 tests) — the complete cross-feature V1
   journey in two browser contexts, DM/`/` Thread deep links and history/reload behavior, and
   reconnect reconciliation after a forced offline drop. See
   [Cross-feature audit and fixes](#cross-feature-audit-and-fixes).
+- New in the review follow-up: `test/browser/reactions.spec.ts` adds a free-entry test for valid
+  Unicode emoji outside the bundled grid (invalid-entry inline error, Enter/`Add` submission,
+  whitespace trim, live chip/count/who-reacted, toggle-off through the same path, Escape focus
+  return, and mobile layout); see [Review follow-up fixes](#review-follow-up-fixes-post-v1-code-review).
 - Existing suites remain green: setup/shell, sign-in/profile, invites, members/reset, channels,
   messages, DMs, realtime, Threads, edits/deletes, Attachments, Reactions, formatting/Mentions,
   read state, and Mentions.
@@ -142,14 +155,14 @@ the working tree clean after the docs commit.
 
 `pnpm smoke:production` builds the real production image, runs workerd + Caddy on loopback 80/443
 with Caddy's internal CA for `localhost`, and passed all **10 checks** (project
-`team-chat-smoke-mxqv9d1y-1409471`, 20:14:13–20:14:39 EST, 26.8s wall including the production
-image build):
+`team-chat-smoke-mxqwut2b-1628424`, 28.4s wall including the production image build):
 
 - Production image pinned to workerd `1.20261214.1` with no shell/Node/pnpm; Compose and container
   hardening (non-root 65532, read-only rootfs, `cap_drop: ALL`, no published workerd ports, private
   backend network, `/data` owned 65532:65532).
-- TLS via Caddy's internal CA (TLS 1.3), HTTP→HTTPS 308, SPA + fallback, gzip+zstd assets,
-  Worker-first API 404 and `/ws` 401/403 rejection through Caddy.
+- TLS via Caddy's internal CA (TLS 1.3), HTTP→HTTPS 308, health JSON with
+  `worker`/`workspace`/`storage`/`files` all `ok`, SPA + fallback, gzip+zstd assets, Worker-first
+  API 404 and `/ws` 401/403 rejection through Caddy.
 - Setup + authenticated WebSocket (`101`, live `message.created`) through Caddy.
 - Two streamed Attachments claimed on a Message with inline PNG and attachment-disposition HTML
   downloads byte-identical through local R2 plus unauthenticated 401/cross-origin 403.
@@ -159,25 +172,25 @@ image build):
   clearing, and private-Channel non-member 404/directory hiding.
 - 45 Caddy JSON access entries + 24 JSON runtime entries with TLS metadata and status/duration,
   headers stripped, no canaries; JSON application events on stdout and plain-text workerd runtime
-  logs on stderr; Caddy active health checks observed at 5001ms spacing.
-- Graceful SIGTERM exit 0 in 236ms, Caddy 503→200 failover/recovery, 2 Workspace SQLite files and
+  logs on stderr; Caddy active health checks observed at 5000ms spacing.
+- Graceful SIGTERM exit 0 in 227ms, Caddy 503→200 failover/recovery, 2 Workspace SQLite files and
   5 local R2 files persisted across the restart, and the seeded Attachment still streamed after
   restart.
 - Teardown verified no labeled containers, volumes, or networks remained.
 
 ### Backup/restore drill
 
-`pnpm test:backup-restore` passed in **30.5s** (wall 31.5s, including the production image build)
-with project `team-chat-backup-test-mxqva17r3b21` (20:14:43–20:15:15 EST):
+`pnpm test:backup-restore` passed in **35.9s** (wall 36.8s, including the production image build)
+with project `team-chat-backup-test-mxqwvgfp93bd`:
 
-- Pinned image `sha256:974ad30e95b53b587a99f63eeb7efa215eb6c10bee006b53a23992e6de6ecdc8` built and
+- Pinned image `sha256:93fe0dba617ca3e4e7b7199e132269999a0c59b64205cc637fac7db99e960ac2` built and
   stack healthy; destination inside the live `/data` volume refused before stopping workerd;
   already-stopped-workerd quiescent backup succeeded and left workerd stopped; injected `docker cp` failure exited 1, restarted workerd (health 200), left no partial snapshot, and preserved
   prior snapshots.
 - 12 injected-date backups (`2026-11-14`..`2026-12-13`) ended with exactly 7 nightly + 4 weekly
   snapshots and 6 pruned, with `weekly-2026-W47` surviving its pruned source `nightly-2026-11-22`;
   all 11 retained snapshots passed full manifest/data/config SHA-256 verification (backup
-  maintenance outages 511–533ms).
+  maintenance outages 521–5537ms, all but one 521–553ms).
 - `docker compose down -v` plus restore of `nightly-2026-12-13` restored drifted env/configuration
   byte-identically, left repository config unchanged, reported 16 `/data` entries owned
   `65532:65532`, started the recorded pinned image, and verified through Caddy: health 200, fresh
@@ -186,12 +199,16 @@ with project `team-chat-backup-test-mxqva17r3b21` (20:14:43–20:15:15 EST):
   context, and mention-created Thread participation (`threadParticipant: true`,
   `unreadReplyCount: 1`, `unreadMentionCount: 1`).
 - A failing restore exited 1 and rolled back data, configuration, and stack, preserving the
-  pre-restore live marker Message (`msg_a_TEUFFZxjko3ue2`), Attachment, and read-state/Mention/
+  pre-restore live marker Message (`msg_xGH_4wjZuC3y80G6`), Attachment, and read-state/Mention/
   Thread state.
 - Corrupt-snapshot and pinned-image-mismatch preflights were rejected before touching live state
   and re-verified the same seeded data.
 - Cleanup removed all project containers, volumes, networks, and temporary directories, with no
   listeners left on 80/443.
+
+The health assertions in the smoke and drill now require the `files` check alongside `worker`,
+`workspace`, and `storage`; the drill's retention summary derives its pruned count from
+`EXPECTED_PRUNED` (6) instead of the previous hard-coded "5 pruned".
 
 The drill now seeds an Admin invite accepted by a second Member and a second public Channel with
 two roots, a Reaction, a partial read position, and a Thread Reply Mention; after restoring
@@ -262,6 +279,101 @@ override, public APIs/webhooks/SDKs, or built-in offsite/remote backups exist in
 deferred list remains out of V1; ticket 19 added no product capability beyond the deep-link URL
 sync fix, the release journey, and verification coverage.
 
+## Review follow-up fixes (post-V1 code review)
+
+A final two-axis code review (Standards and Spec) of the V1 integration branch accepted a bounded
+follow-up pass. All six items are included in the final `review/v1-fixes` branch (code, tests, and
+script assertions in `11adb47`; documentation in the follow-up docs commit) and covered by the
+verification above; broader refactors and renames were explicitly accepted or deferred and are
+listed at the end of this section.
+
+1. **Invite acceptance closes the rotated-out session's WebSocket (revocation gap).**
+   `completeInviteAccept` in `src/worker/domain/invites.ts` revoked a presented session but did not
+   report its id, and `Workspace.completeInviteAccept` did not close that session's sockets, unlike
+   sign-in rotation and logout/password paths. The transaction result now exposes
+   `revokedSessionId` (null when the presented cookie matches no active session) and
+   `Workspace.completeInviteAccept` calls the existing `closeSocketsForSession` helper, so sockets
+   receive the established `session.revoked` notice and close with `4001 session_revoked`.
+   `test/integration/realtime.test.ts` adds "closes the rotated-out session's socket when accepting
+   an invite from a signed-in browser": a signed-in Member's open socket closes and cannot
+   reconnect after accepting an invite with that cookie, the new invitee session and HTTP/WS access
+   work, the invite is consumed and the User created, and a stale presented cookie revokes and
+   closes nothing (unrelated sockets keep receiving events). README and deployment docs now
+   describe this rotation/socket behavior.
+2. **`/api/health` includes the R2 storage binding.** The spec's health contract names storage
+   bindings, while the endpoint previously checked only Worker/DO/SQLite. `Workspace.health()` now
+   probes the local R2 `FILES` binding with a minimal non-mutating `head` of the never-created
+   `_health/probe` sentinel key (no writes, lists, or deletes; cheap enough for Caddy's active
+   checks), and `/api/health` reports `worker`, `workspace`, `storage`, and `files`. The deployment
+   is healthy only when all four are `ok`; any failure returns structured `503`
+   `{ "status": "error", "checks": ... }` with the failing check marked `error` and no sensitive
+   details, and an R2 probe failure logs only a safe `health check failed` event with check label
+   `files`. Updated consistently: `src/worker/routes/health.ts`, `WorkspaceHealth`/`health()`,
+   `test/integration/health-and-spa.test.ts` (exact key/shape assertions and R2 description),
+   `scripts/check-dev-stack.mjs`, `scripts/smoke-production.mjs`,
+   `scripts/test-backup-restore.mjs`, README health/API/storage sections, and
+   `docs/deployment.md` health/verification examples. The release pass verified Caddy active
+   health checks (5000ms spacing), production smoke health, and post-restore health with
+   `files: "ok"`.
+3. **Reachable "any Unicode emoji" in the Reactions UI.** The API accepted any valid Unicode emoji,
+   but the picker only offered its fixed 55-emoji grid. `EmojiPicker` now includes a labelled
+   `Enter any emoji` text input with an `Add` button (Enter also submits), validated with a new
+   shared `validateReactionEmojiEntry` helper that trims surrounding whitespace for entry
+   convenience and then applies the existing `validateReactionEmoji` rule; invalid input shows a
+   clear inline alert (`aria-invalid`/`aria-describedby`) and adds nothing, and valid input calls
+   the existing `onSelect` path so add/remove/toggle semantics, permissions, and disabled states
+   are unchanged. The grid and its focus/Escape/outside-click/mobile behavior remain; there are no
+   custom emoji, images, shortcodes, external requests, or new dependencies. Covered by unit tests
+   in `test/unit/reactions.test.ts` (trim, emoji-sequence preservation, blank/text/multiple-emoji
+   rejection) and a new Chromium test in `test/browser/reactions.spec.ts` (invalid entry and error
+   clearing, Enter and `Add` submission, whitespace trim, non-grid emoji chip/count/who-reacted
+   across contexts, toggle-off, Escape focus return, and mobile layout). README Reactions,
+   `src/shared/reactions.ts`, and deployment docs describe grid plus arbitrary Unicode entry.
+4. **Session rolling contract reconciled with the tested behavior.** Server-side `last_used_at` and
+   `expires_at` roll 30 days forward on every authenticated request (including `/ws` upgrades), but
+   the session cookie is re-issued only by setup completion, sign-in, invite acceptance, password
+   change, and `GET`/`PATCH /api/auth/me`; the SPA calls `GET /api/auth/me` on load and on realtime
+   reconnect, and logout clears the cookie. README §Security parameters and
+   `docs/deployment.md` §Sign-in, sessions, and profile now state this exact contract instead of
+   claiming every authenticated response re-issues the cookie. No cookie-reissuing middleware was
+   added and session security is unchanged.
+5. **ADR-0005 storage-containment addendum.** ADR-0005 claimed all storage access stayed behind one
+   module; streaming R2 `put`/`get` live in `src/worker/routes/attachments.ts` and R2 `delete` (and
+   the health `head` probe) in `src/worker/workspace.ts`, with policy/keys/metadata/expiry/cleanup
+   in the attachments modules. Rather than a risky streaming refactor, ADR-0005 now carries an
+   explicit addendum listing the two R2 transport seams, where each policy concern lives, and the
+   containment boundary for a future store swap; README's Attachments/Operations section points to
+   it.
+6. **Release notes, docs, and backup-drill summary consistency.** These notes now point at the
+   final `integration/team-chat-v1` release plus review fixes rather than only the ticket-19
+   branch/tree, record the updated counts/timings and the six fixes, reconcile the schema-version
+   wording for `/api/health`, and document the accepted test-seam exceptions and remaining
+   limitations below. `scripts/test-backup-restore.mjs` now derives the retention summary's pruned
+   count from `EXPECTED_PRUNED` (6, previously hard-coded as "5 pruned") and retained count from the
+   expected kept lists.
+
+### Accepted as-is / deferred follow-ups
+
+The review also raised lower-signal consistency items; these remain deliberately out of scope for
+the bounded fix pass and are acknowledged rather than silently dropped:
+
+- **Glossary and copy consistency:** some UI/test terminology still mixes "Direct messages" vs DM,
+  "Invitation" vs Invite, or "Account", and some tests use legacy `room` variable strings. Renaming
+  throughout was not attempted; the domain glossary remains the source of truth for new work.
+- **Test structure:** in-memory `node:sqlite` migration/backfill tests and small failure-path
+  `page.route`/`routeWebSocket` mocks are retained, and some ordering assertions in realtime tests
+  still use fixed sleeps. These are documented as test-seam exceptions above; the running-app
+  black-box harness remains the primary seam.
+- **Internal duplication:** realtime fanout helpers, composer logic, timestamp formatting helpers,
+  `ops.mjs`, and repeated send-result switches remain as-is; no broad refactor was attempted.
+- **Development image dependencies:** dev `node_modules` are baked into the development image, so
+  dependency changes require a rebuild rather than a volume mount; the dev Compose layout is
+  unchanged.
+- **Upload sizing:** chunked/unknown-length uploads remain rejected (`Content-Length` required), and
+  Attachment size/count limits, `reaction.updated` payload shape, additive `session.revoked`/close
+  codes, and the extra admin/attachment rate-limit/TTL configuration knobs remain as documented in
+  V1.
+
 ## Known limitations and interpretations
 
 - **Mention autocomplete:** the composer uses an inline accessible listbox over the active,
@@ -271,6 +383,12 @@ sync fix, the release journey, and verification coverage.
   V1 emits a best-effort `session.revoked` notice before closing revoked sockets (`4001`/`4002`).
   It rides the same authenticated WebSocket and never replaces HTTP/session checks; the client
   treats unknown event types as no-ops and re-checks auth on reconnect.
+- **Additive events, close codes, and configuration knobs:** the additive `session.revoked` event
+  and `4001`/`4002` close codes, plus deployment-configurable per-Admin invite/member/Workspace
+  throttles and Attachment pending-TTL/cleanup-sweep settings, are intentional V1 additions beyond
+  the spec's minimum named controls. They are ordinary deployment configuration (not test
+  bypasses), are documented in README/deployment, and do not change the HTTP/WebSocket contract for
+  clients that ignore unknown events or extra env bindings.
 - **Upload `Content-Length`:** `POST /api/attachments` streams raw bytes and requires
   `Content-Length` so the 25 MB cap is enforced before reading and while streaming. Bound chunks or
   unknown-length uploads are rejected with `400 invalid_upload` (documented in README/deployment);
@@ -280,7 +398,8 @@ sync fix, the release journey, and verification coverage.
   26 LTS and Docker access and do not need `pnpm install`. Restoration requires the same pinned
   workerd image, Worker name, and state layout (UID/GID `65532:65532` ownership on `/data`).
 - **Backup maintenance window:** backups briefly stop workerd (observed ~0.5–0.6s in the drill and
-  smoke for a small data directory; grows with `/data` size) while `/data` is copied; Caddy returns
+  smoke for a small data directory, with one 5.5s outlier during the review-fix drill; grows with
+  `/data` size) while `/data` is copied; Caddy returns
   `503` during the window and WebSockets reconnect. There is no hot copy, filesystem snapshot, or
   built-in offsite copy.
 - **Retention shape:** default retention is 7 nightly + 4 weekly snapshots with Sunday promotion;
@@ -290,6 +409,18 @@ sync fix, the release journey, and verification coverage.
   labels, and stable `data-testid` attributes; no pixel-level visual assertions, no cross-browser
   parity, and no formal accessibility certification. The production smoke is HTTP/Caddy/API-level;
   DOM rendering/Markdown safety is covered by Chromium specs.
+- **Test-seam exceptions / review notes:** the running-app black-box seam remains primary. Two
+  narrow accepted exceptions are documented in README: migration SQL/backfill tests
+  (`read-state-migration.test.ts`, `mention-participation-migration.test.ts`) run real migration
+  SQL against synthetic in-memory `node:sqlite` datasets, and a small number of
+  failure-path/fallback browser tests use Playwright `page.route`/`routeWebSocket` interception.
+  The Chromium suite is intentionally broader than a thin smoke (67 tests across 17 spec files).
+  Some realtime tests still use fixed-sleep ordering waits; replacing them with observable
+  completion signals remains a test-hygiene follow-up.
+- **Development container dependencies:** `node_modules` are baked into the development image
+  (`docker/dev.Dockerfile`) rather than mounted as a volume; changing dependencies requires
+  rebuilding the dev image. This is a deliberate simplicity choice and is unchanged by the review
+  pass.
 - **Mention records vs access:** Mentions resolve at write time for active Members with current
   Conversation access; if a Member is later removed or deactivated, existing Message rows retain
   their structured Mention/chip for authorized viewers, while the Mentions view and unread/mention
