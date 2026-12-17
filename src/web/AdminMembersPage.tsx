@@ -20,7 +20,9 @@ import {
 } from "./api";
 import { UserAvatar } from "./UserAvatar";
 import { MemberPicker } from "./MemberPicker";
+import { useRealtime } from "./realtime";
 import { ADMIN_INVITES_PATH, handleSpaLinkClick } from "./router";
+import { useUserIdentity } from "./user-identity";
 
 interface AdminMembersPageProps {
   session: AuthSessionResponse;
@@ -76,6 +78,7 @@ function ResetStatus({
 }: {
   reset: PasswordResetSummary | null;
 }): React.JSX.Element {
+  const { resolveDisplayName } = useUserIdentity();
   if (reset === null) {
     return <>None yet</>;
   }
@@ -85,7 +88,7 @@ function ResetStatus({
         {RESET_STATUS_LABELS[reset.status]}
       </span>
       <span>
-        issued by {reset.createdBy.displayName} (@{reset.createdBy.handle}) ·{" "}
+        issued by {resolveDisplayName(reset.createdBy)} (@{reset.createdBy.handle}) ·{" "}
         {describeResetTiming(reset)}
       </span>
     </>
@@ -107,6 +110,9 @@ export function AdminMembersPage({
   onSignedOut,
   onNavigate,
 }: AdminMembersPageProps): React.JSX.Element {
+  const { reconnectCount } = useRealtime();
+  const { resolveUser } = useUserIdentity();
+  const seenReconnectCount = useRef(reconnectCount);
   const [members, setMembers] = useState<MemberSummary[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [listAttempt, setListAttempt] = useState(0);
@@ -174,6 +180,27 @@ export function AdminMembersPage({
       controller.abort();
     };
   }, [listAttempt, onSignedOut, refreshSession]);
+
+  useEffect(() => {
+    if (reconnectCount === seenReconnectCount.current) {
+      return;
+    }
+    seenReconnectCount.current = reconnectCount;
+    const controller = new AbortController();
+    void fetchAdminMembers(controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          setMembers(result.members);
+          setListError(null);
+        }
+      })
+      .catch(() => {
+        // Silent reconnect refresh; explicit Retry remains available if needed.
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [reconnectCount]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -437,7 +464,7 @@ export function AdminMembersPage({
         <section className="invite-created" aria-labelledby="reset-created-heading">
           <h3 id="reset-created-heading">Password reset link created</h3>
           <p className="invite-created-note">
-            This reset link for {resetCreated.member.displayName} (@
+            This reset link for {resolveUser(resetCreated.member).displayName} (@
             {resetCreated.member.handle}) is shown only once. Copy it now and deliver it out of
             band. It expires {formatTimestamp(resetCreated.reset.expiresAt)}.
           </p>
@@ -509,33 +536,25 @@ export function AdminMembersPage({
         ) : (
           <ul className="member-list">
             {members.map((member) => {
+              const resolved = resolveUser(member);
               const busy =
-                busyAction !== null && busyAction.userId === member.id ? busyAction.action : null;
-              const isSelf = member.id === session.user.id;
+                busyAction !== null && busyAction.userId === resolved.id ? busyAction.action : null;
+              const isSelf = resolved.id === session.user.id;
               const roleActionLabel =
-                member.role === "admin"
-                  ? `Demote ${member.displayName} to Member`
-                  : `Promote ${member.displayName} to Admin`;
+                resolved.role === "admin"
+                  ? `Demote ${resolved.displayName} to Member`
+                  : `Promote ${resolved.displayName} to Admin`;
               const statusActionLabel =
-                member.status === "active"
-                  ? `Deactivate ${member.displayName}`
-                  : `Reactivate ${member.displayName}`;
+                resolved.status === "active"
+                  ? `Deactivate ${resolved.displayName}`
+                  : `Reactivate ${resolved.displayName}`;
               return (
-                <li className="member-card" key={member.id}>
+                <li className="member-card" key={resolved.id}>
                   <div className="member-card-main">
-                    <UserAvatar
-                      avatar={
-                        member.id === session.user.id ? session.user.avatar : member.avatar
-                      }
-                      className="member-card-avatar"
-                    />
+                    <UserAvatar avatar={resolved.avatar} className="member-card-avatar" />
                     <div className="member-card-identity">
                       <div className="member-card-head">
-                        <p className="member-card-name">
-                          {member.id === session.user.id
-                            ? session.user.displayName
-                            : member.displayName}
-                        </p>
+                        <p className="member-card-name">{resolved.displayName}</p>
                         <span className="member-card-handle">@{member.handle}</span>
                         <span className="role-badge">
                           {member.role === "admin" ? "Admin" : "Member"}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
   AuthSessionResponse,
@@ -13,6 +13,8 @@ import {
 } from "./api";
 import { CloseIcon } from "./Icons";
 import { MemberPicker } from "./MemberPicker";
+import { useRealtime } from "./realtime";
+import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
 
 interface ChannelMembersPanelProps {
@@ -49,6 +51,9 @@ export function ChannelMembersPanel({
   onClose,
   onMembersChange,
 }: ChannelMembersPanelProps): React.JSX.Element {
+  const { reconnectCount } = useRealtime();
+  const { resolveUser } = useUserIdentity();
+  const seenReconnectCount = useRef(reconnectCount);
   const [members, setMembers] = useState<MemberDirectoryEntry[] | null>(null);
   const [membersError, setMembersError] = useState<string | null>(null);
   const [membersAttempt, setMembersAttempt] = useState(0);
@@ -99,6 +104,32 @@ export function ChannelMembersPanel({
     };
   }, [channel.id, membersAttempt, onAccessLost, onMembersChange, onSignedOut]);
 
+  useEffect(() => {
+    if (reconnectCount === seenReconnectCount.current) {
+      return;
+    }
+    seenReconnectCount.current = reconnectCount;
+    const controller = new AbortController();
+    void fetchChannelMembers(channel.id, controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          setMembers(result.members);
+          setMembersError(null);
+          onMembersChange?.(result.members);
+        }
+      })
+      .catch(() => {
+        // Silent reconnect refresh; Retry button handles hard failures.
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [channel.id, onMembersChange, reconnectCount]);
+
+  const resolvedMembers = useMemo(
+    () => (members === null ? null : sortMembers(members.map(resolveUser))),
+    [members, resolveUser],
+  );
   const memberIds = useMemo(() => (members ?? []).map((member) => member.id), [members]);
   const isGeneral = channel.isGeneral;
 
@@ -248,24 +279,22 @@ export function ChannelMembersPanel({
                 Try again
               </button>
             </div>
-          ) : members === null ? (
+          ) : resolvedMembers === null ? (
             <p className="muted" role="status">
               Loading Members…
             </p>
-          ) : members.length === 0 ? (
+          ) : resolvedMembers.length === 0 ? (
             <p className="muted">No active Members.</p>
           ) : (
             <ul className="channel-member-list">
-              {members.map((member) => {
+              {resolvedMembers.map((member) => {
                 const isSelf = member.id === session.user.id;
                 return (
                   <li className="channel-member-row" key={member.id}>
-                    <UserAvatar avatar={isSelf ? session.user.avatar : member.avatar} />
+                    <UserAvatar avatar={member.avatar} />
                     <span className="channel-member-copy">
                       <span className="channel-member-name-line">
-                        <span className="channel-member-name">
-                          {isSelf ? session.user.displayName : member.displayName}
-                        </span>
+                        <span className="channel-member-name">{member.displayName}</span>
                         {isSelf ? <span className="member-you">You</span> : null}
                       </span>
                       <span className="channel-member-handle">@{member.handle}</span>

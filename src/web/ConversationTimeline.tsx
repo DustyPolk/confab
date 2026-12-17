@@ -239,7 +239,6 @@ export function ConversationTimeline({
                         <MessageItem
                           entry={entry}
                           currentUserId={userId}
-                          currentUser={session.user}
                           compact={compact}
                           canModeratePublicChannel={canModeratePublicChannel}
                           onOpenThread={conversationId !== null ? handleOpenThread : undefined}

@@ -5,6 +5,7 @@ import { formatReactionReactors } from "../shared/reactions";
 import { ApiRequestError } from "./api";
 import { EmojiPicker } from "./EmojiPicker";
 import { SmilePlusIcon } from "./Icons";
+import { useUserIdentity } from "./user-identity";
 
 type ReactionAction = "add" | "remove";
 
@@ -171,6 +172,7 @@ export function ReactionBar({
 }: ReactionBarProps): React.JSX.Element | null {
   const { busy, pickerOpen, error, selectedEmojis, togglePicker, closePicker, toggleEmoji, chooseFromPicker, retry } =
     controller;
+  const { resolveUser } = useUserIdentity();
   const barRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -206,7 +208,7 @@ export function ReactionBar({
           <ul className="reaction-list" aria-label="Reactions">
             {message.reactions.map((summary) => {
               const mine = summary.reactedByMe;
-              const reactorsText = formatReactionReactors(summary.reactors);
+              const reactorsText = formatReactionReactors(summary.reactors.map(resolveUser));
               const people = summary.count === 1 ? "person" : "people";
               const label = `${summary.emoji} reaction, ${summary.count} ${people}: ${reactorsText}. ${
                 mine ? "You reacted. Activate to remove your reaction." : "Activate to react."

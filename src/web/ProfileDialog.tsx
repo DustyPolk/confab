@@ -20,6 +20,7 @@ import {
 } from "./api";
 import { AvatarCropper } from "./AvatarCropper";
 import { CloseIcon } from "./Icons";
+import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
 
 type ProfileTab = "profile" | "password";
@@ -44,7 +45,9 @@ export function ProfileDialog({
   onSignedOut,
   onClose,
 }: ProfileDialogProps): React.JSX.Element {
-  const { user, membership } = session;
+  const { resolveUser } = useUserIdentity();
+  const user = resolveUser(session.user);
+  const { membership } = session;
   const roleLabel = membership.role === "admin" ? "Admin" : "Member";
 
   const [activeTab, setActiveTab] = useState<ProfileTab>("profile");

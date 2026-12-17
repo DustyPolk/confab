@@ -101,6 +101,7 @@ import {
   type RevokeInviteInput,
   type RevokeInviteResult,
 } from "./domain/invites";
+import { toUserDirectoryIdentity } from "./auth/presentation";
 import {
   addChannelMember as addChannelMemberInTransaction,
   createChannel as createChannelInTransaction,
@@ -224,6 +225,7 @@ import {
   publishReactionUpdated,
   publishReadStateUpdated,
   publishReplyCreated,
+  publishUserUpdated,
 } from "./realtime/hub";
 import { generateSetupToken, hashSetupToken } from "./security/tokens";
 import { attachmentMaintenanceAt } from "../shared/attachments";
@@ -586,37 +588,50 @@ export class Workspace extends DurableObject<Env> {
     return revoked;
   }
 
-  /** Updates the display name of an active User and returns the refreshed identity. */
+  /**
+   * Updates the display name of an active User, broadcasts `user.updated` to
+   * all active Workspace sockets after commit, and returns the refreshed identity.
+   */
   async updateDisplayName(input: UpdateDisplayNameInput): Promise<UpdateDisplayNameResult> {
-    return this.ctx.storage.transactionSync(() =>
+    const result = this.ctx.storage.transactionSync(() =>
       updateDisplayNameInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
+    if (result.status === "updated") {
+      publishUserUpdated(this.ctx, toUserDirectoryIdentity(result.identity.user));
+    }
+    return result;
   }
 
   /**
-   * Installs a newly uploaded Avatar for an active User and triggers async
+   * Installs a newly uploaded Avatar for an active User, broadcasts
+   * `user.updated` to all active Workspace sockets, and triggers async
    * cleanup of any superseded R2 object key after commit.
    */
   async setUserAvatar(input: SetUserAvatarInput): Promise<SetUserAvatarResult> {
     const result = this.ctx.storage.transactionSync(() =>
       setUserAvatarInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
-    if (result.status === "updated" && result.queuedCleanup) {
-      await this.ensureMaintenanceAlarm();
-      void this.runMaintenance();
+    if (result.status === "updated") {
+      publishUserUpdated(this.ctx, toUserDirectoryIdentity(result.identity.user));
+      if (result.queuedCleanup) {
+        await this.ensureMaintenanceAlarm();
+        void this.runMaintenance();
+      }
     }
     return result;
   }
 
   /**
    * Removes an active User's custom Avatar so they fall back to generated
-   * initials, and triggers async cleanup of the removed R2 object key.
+   * initials, broadcasts `user.updated` when an Avatar was removed, and
+   * triggers async cleanup of the removed R2 object key.
    */
   async removeUserAvatar(input: RemoveUserAvatarInput): Promise<RemoveUserAvatarResult> {
     const result = this.ctx.storage.transactionSync(() =>
       removeUserAvatarInTransaction(this.ctx.storage.sql, input, Date.now()),
     );
     if (result.status === "updated" && result.queuedCleanup) {
+      publishUserUpdated(this.ctx, toUserDirectoryIdentity(result.identity.user));
       await this.ensureMaintenanceAlarm();
       void this.runMaintenance();
     }

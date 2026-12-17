@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 
-import type { PublicUser } from "../shared/api";
 import type { LocalEntry, TimelineEntry } from "./timeline-state";
 import { formatUnreadReplyCount } from "../shared/read-state";
 import { formatThreadReplyCount } from "../shared/threads";
@@ -15,6 +14,7 @@ import {
 import { MarkdownBody } from "./MarkdownBody";
 import { MessageAttachments } from "./MessageAttachments";
 import { ReactionBar, useMessageReactions } from "./ReactionBar";
+import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
 
 const QUICK_REACT_EMOJIS = ["👍", "👀", "✅"] as const;
@@ -70,8 +70,6 @@ export interface MessageItemProps {
   entry: TimelineEntry;
   /** Acting Member's User ID; enables author-only edit/delete and self-mention highlighting. */
   currentUserId: string;
-  /** Optional live profile for the acting Member so Avatar/Display name updates reflect immediately on their own Messages. */
-  currentUser?: Pick<PublicUser, "id" | "displayName" | "avatar">;
   /** True for consecutive same-author rows within the 5-minute Slack grouping window. */
   compact?: boolean;
   /**
@@ -114,7 +112,6 @@ export interface MessageItemProps {
 export function MessageItem({
   entry,
   currentUserId,
-  currentUser,
   compact = false,
   canModeratePublicChannel = false,
   onOpenThread,
@@ -126,6 +123,7 @@ export function MessageItem({
   onAddReaction,
   onRemoveReaction,
 }: MessageItemProps): React.JSX.Element {
+  const { resolveUser } = useUserIdentity();
   const sentMessage = entry.kind === "sent" ? entry.message : null;
   const isTombstone = sentMessage !== null && sentMessage.deletedAt !== null;
   const mentions = sentMessage !== null && !isTombstone ? sentMessage.mentions : [];
@@ -201,11 +199,16 @@ export function MessageItem({
           state: entry.state,
         };
 
+  const author = resolveUser(view.author);
+
   const canOpenThread =
     entry.kind === "sent" && entry.message.rootMessageId === null && onOpenThread !== undefined;
   const rootThread = canOpenThread && entry.kind === "sent" ? entry.message.thread : null;
   const replyCount = rootThread?.replyCount ?? 0;
-  const lastReplyAuthor = rootThread?.lastReplyAuthor ?? null;
+  const lastReplyAuthor =
+    rootThread?.lastReplyAuthor !== undefined && rootThread.lastReplyAuthor !== null
+      ? resolveUser(rootThread.lastReplyAuthor)
+      : null;
   const lastReplyAt = rootThread?.lastReplyAt ?? null;
   const rootThreadParticipant =
     canOpenThread && entry.kind === "sent"
@@ -440,11 +443,7 @@ export function MessageItem({
           </time>
         ) : (
           <UserAvatar
-            avatar={
-              currentUser !== undefined && view.author.id === currentUser.id
-                ? currentUser.avatar
-                : view.author.avatar
-            }
+            avatar={author.avatar}
             size="md"
             className="message-avatar"
             testId="message-author-avatar"
@@ -455,10 +454,8 @@ export function MessageItem({
       <div className="message-main">
         {!isCompactRow ? (
           <div className="message-head">
-            <span className="message-author" title={`@${view.author.handle}`}>
-              {currentUser !== undefined && view.author.id === currentUser.id
-                ? currentUser.displayName
-                : view.author.displayName}
+            <span className="message-author" title={`@${author.handle}`}>
+              {author.displayName}
             </span>
             <time
               className="message-time"
@@ -645,14 +642,7 @@ export function MessageItem({
             {replyCount > 0 ? (
               <>
                 {lastReplyAuthor !== null ? (
-                  <UserAvatar
-                    avatar={
-                      currentUser !== undefined && lastReplyAuthor.id === currentUser.id
-                        ? currentUser.avatar
-                        : lastReplyAuthor.avatar
-                    }
-                    size="sm"
-                  />
+                  <UserAvatar avatar={lastReplyAuthor.avatar} size="sm" />
                 ) : null}
                 <button
                   className="thread-count"
