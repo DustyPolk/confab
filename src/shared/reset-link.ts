@@ -7,8 +7,7 @@
  * bodies.
  */
 
-/** Public SPA route that accepts a password-reset token in its URL fragment. */
-export const RESET_PATH = "/reset";
+export { RESET_PATH } from "./routes";
 
 /** Builds the URL fragment that carries a raw password-reset token. */
 export function resetLinkFragment(rawToken: string): string {

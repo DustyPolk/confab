@@ -3,6 +3,15 @@
 // directly with Node without a build step.
 
 export type BackupKind = "nightly" | "weekly";
+export type AllowedConfigFileName =
+  | "compose"
+  | "env"
+  | "caddyfile"
+  | "dockerfile"
+  | "wrangler"
+  | "package"
+  | "lockfile"
+  | "buildScript";
 
 export const SNAPSHOT_SCHEMA_VERSION: 1;
 export const DEFAULT_RETENTION: Readonly<{ nightly: number; weekly: number }>;
@@ -17,6 +26,17 @@ export const BACKUP_LOCK_FILE: string;
 export const STAGING_PREFIX: string;
 export const RESTORE_SAFETY_DIR_NAME: string;
 export const WORKERD_VERSION_LABEL: string;
+export const PINNED_IMAGES: Readonly<{
+  app: string;
+  workerdVersion: string;
+  workerd: string;
+  caddyVersion: string;
+  caddy: string;
+  nodeBuild: string;
+}>;
+export const ALLOWED_CONFIG_FILE_NAMES: readonly AllowedConfigFileName[];
+export const EXTERNAL_CONFIG_FILE_NAMES: readonly ("compose" | "env")[];
+export const CONFIG_FILE_MAX_MODES: Readonly<Record<AllowedConfigFileName, number>>;
 export const SHA256_HEX_PATTERN: RegExp;
 export const WORKER_NAME_PATTERN: RegExp;
 export const ISO_TIMESTAMP_PATTERN: RegExp;
@@ -92,9 +112,32 @@ export interface WorkerStateLayout {
   assetsDir: string | null;
 }
 
+export interface ConfigFileModeValidationResult {
+  ok: boolean;
+  mode: number | null;
+  problems: string[];
+}
+
 export interface ManifestValidationResult {
   ok: boolean;
   problems: string[];
+}
+
+export interface ComposeValidationOptions {
+  mode?: "raw" | "rendered";
+  expectedWorkerdImage?: string;
+  expectedCaddyImage?: string | null;
+  expectedEnvFile?: string | readonly string[];
+  expectedCaddyfile?: string | readonly string[];
+}
+
+export interface ComposeValidationResult {
+  ok: boolean;
+  problems: string[];
+}
+
+export interface ComposeYamlValidationResult extends ComposeValidationResult {
+  parsed: Record<string, unknown> | null;
 }
 
 export interface ManifestExpectation {
@@ -128,6 +171,11 @@ export function isSafeSnapshotRelativePath(value: unknown): value is string;
 export function isSha256Hex(value: unknown): value is string;
 export function parseJsonc(text: string): unknown;
 export function extractWorkerStateLayout(wranglerConfig: unknown): WorkerStateLayout;
+export function validateConfigFileMode(
+  name: string,
+  modeString: unknown,
+): ConfigFileModeValidationResult;
+export function clampConfigFileMode(name: string, rawMode: number): number;
 export function validateManifest(
   manifest: unknown,
   expected?: ManifestExpectation,
@@ -136,3 +184,12 @@ export function promoteManifestToWeekly(
   nightlyManifest: BackupManifest,
   options?: { promotedAt?: string },
 ): BackupManifest;
+export function parseComposeYaml(text: string): Record<string, unknown>;
+export function validateComposeConfig(
+  compose: unknown,
+  options?: ComposeValidationOptions,
+): ComposeValidationResult;
+export function validateComposeYaml(
+  yamlText: string,
+  options?: ComposeValidationOptions,
+): ComposeYamlValidationResult;

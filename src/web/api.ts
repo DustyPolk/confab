@@ -35,7 +35,6 @@ import type {
   ThreadReadResponse,
   UpdateMemberResponse,
   UpdateWorkspaceResponse,
-  WorkspaceResponse,
   UploadAttachmentResponse,
 } from "../shared/api";
 import {
@@ -227,11 +226,6 @@ export function revokeInvite(inviteId: string): Promise<RevokeInviteResponse> {
     `/api/admin/invites/${encodeURIComponent(inviteId)}`,
     { method: "DELETE" },
   );
-}
-
-/** GET /api/workspace — the Workspace name and metadata for an active Member. */
-export function fetchWorkspace(signal?: AbortSignal): Promise<WorkspaceResponse> {
-  return requestJson<WorkspaceResponse>("/api/workspace", { method: "GET", signal });
 }
 
 /** PATCH /api/workspace — Admin rename of the Workspace. */

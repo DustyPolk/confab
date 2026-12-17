@@ -8,19 +8,13 @@ import type {
 } from "../shared/api";
 import { validateCreateChannelInput } from "../shared/validation";
 import { ApiRequestError, createChannel, fetchChannels, joinChannel } from "./api";
-import { HOME_PATH, channelPath } from "./router";
+import { HOME_PATH, channelPath, handleSpaLinkClick } from "./router";
 
 interface ChannelDirectoryPageProps {
   session: AuthSessionResponse;
   onRefreshConversations: () => Promise<ConversationSummary[] | null>;
   onNavigate: (path: string) => void;
   onSignedOut: () => void;
-}
-
-function isModifiedClick(event: React.MouseEvent<HTMLAnchorElement>): boolean {
-  return (
-    event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0
-  );
 }
 
 /**
@@ -167,11 +161,7 @@ export function ChannelDirectoryPage({
   }
 
   function handleNavClick(event: React.MouseEvent<HTMLAnchorElement>, path: string): void {
-    if (isModifiedClick(event)) {
-      return;
-    }
-    event.preventDefault();
-    onNavigate(path);
+    handleSpaLinkClick(event, path, onNavigate);
   }
 
   return (

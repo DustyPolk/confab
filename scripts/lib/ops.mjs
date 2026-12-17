@@ -1,5 +1,6 @@
 // Host-side operations helpers shared by scripts/backup.mjs,
-// scripts/restore.mjs, and scripts/test-backup-restore.mjs.
+// scripts/restore.mjs, scripts/smoke-production.mjs, and
+// scripts/test-backup-restore.mjs.
 //
 // Everything here uses only Node.js built-ins plus the host's `docker` and
 // `docker compose` CLIs. The production image is distroless and has no shell,
@@ -12,25 +13,33 @@ import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import path from "node:path";
+import { checkServerIdentity } from "node:tls";
 
 import {
+  ALLOWED_CONFIG_FILE_NAMES,
   BACKUP_LOCK_FILE,
   CONFIG_DIR_NAME,
   DATA_DIR_NAME,
   DEFAULT_BACKUP_DIR,
   DEFAULT_RETENTION,
   MANIFEST_FILE_NAME,
+  PINNED_IMAGES,
   RENDERED_COMPOSE_STORAGE,
   RESTORE_SAFETY_DIR_NAME,
   SNAPSHOT_KINDS,
   STAGING_PREFIX,
   WORKERD_VERSION_LABEL,
+  clampConfigFileMode,
   extractWorkerStateLayout,
   isSafeSnapshotRelativePath,
   parseJsonc,
   parseSnapshotId,
   validateManifest,
 } from "./backup.mjs";
+
+export { PINNED_IMAGES, WORKERD_VERSION_LABEL };
+
+const ALLOWED_CONFIG_FILE_NAME_SET = new Set(ALLOWED_CONFIG_FILE_NAMES);
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 300_000;
 const COPY_TIMEOUT_MS = 3_600_000;
@@ -127,6 +136,29 @@ export function docker(args, options = {}) {
 /** Promise-based sleep used by polling helpers. */
 export function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Polls an async predicate until it returns a defined truthy value or times out. */
+export async function poll(check, description, timeoutMs = 30_000, intervalMs = 250) {
+  const deadline = Date.now() + timeoutMs;
+  let lastError;
+  for (;;) {
+    try {
+      const value = await check();
+      if (value !== undefined && value !== false && value !== null) {
+        return value;
+      }
+      lastError = undefined;
+    } catch (error) {
+      lastError = error;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Timed out after ${timeoutMs}ms waiting for ${description}${lastError ? `: ${formatError(lastError)}` : ""}`,
+      );
+    }
+    await sleep(intervalMs);
+  }
 }
 
 export function parseBooleanEnv(value, fallback = false) {
@@ -395,9 +427,11 @@ export function runCompose(config, projectName, args, options = {}) {
  * resolved project name, and the raw JSON text. Uses `TEAM_CHAT_ENV_FILE`
  * pointing at the resolved env file so binds match what backup/restore sees.
  */
-export function renderCompose(config, { projectName = config.projectOverride } = {}) {
+export function renderCompose(config, { projectName = config.projectOverride, cwd, env } = {}) {
   const result = runCompose(config, projectName, ["config", "--format", "json"], {
     allowFailure: true,
+    cwd,
+    env,
   });
   if (result.status !== 0) {
     throw new Error(
@@ -727,57 +761,133 @@ export function startWorkerdContainer({ projectName, containerId, config, logger
 }
 
 // ---------------------------------------------------------------------------
-// HTTP health probing
+// HTTP/HTTPS request and health probing
 // ---------------------------------------------------------------------------
 
-/** Performs one HTTP(S) GET request; supports a custom CA for local Caddy runs. */
-export function fetchUrl(urlString, { caPath = null, timeoutMs = 5_000, headers = {} } = {}) {
+/**
+ * Performs one HTTP(S) request with optional custom CA, TLS SNI/hostname
+ * verification, request body, and peer TLS metadata capture.
+ */
+export function requestHttp({
+  scheme = "https",
+  host = "127.0.0.1",
+  port,
+  path: requestPath = "/",
+  method = "GET",
+  headers = {},
+  body,
+  ca,
+  caPath = null,
+  servername,
+  rejectUnauthorized = true,
+  timeoutMs = 15_000,
+}) {
+  if (scheme !== "http" && scheme !== "https") {
+    return Promise.reject(new Error(`Unsupported HTTP protocol ${JSON.stringify(scheme)}.`));
+  }
+  if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65_535)) {
+    return Promise.reject(new Error(`Unexpected port ${String(port)}.`));
+  }
   return new Promise((resolve, reject) => {
-    let parsed;
-    try {
-      parsed = new URL(urlString);
-    } catch {
-      reject(new Error(`Invalid health URL ${JSON.stringify(urlString)}.`));
-      return;
+    const transport = scheme === "https" ? https : http;
+    const requestHeaders = { ...headers };
+    if (
+      body !== undefined &&
+      !Object.keys(requestHeaders).some((name) => name.toLowerCase() === "content-length")
+    ) {
+      requestHeaders["Content-Length"] = String(Buffer.byteLength(body));
     }
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      reject(new Error(`Unsupported health URL protocol ${parsed.protocol}.`));
-      return;
-    }
-    const transport = parsed.protocol === "https:" ? https : http;
-    const requestHeaders = { Host: parsed.host, ...headers };
     const options = {
-      protocol: parsed.protocol,
-      hostname: parsed.hostname,
-      port: parsed.port === "" ? undefined : Number(parsed.port),
-      path: `${parsed.pathname}${parsed.search}`,
-      method: "GET",
+      protocol: `${scheme}:`,
+      host,
+      port,
+      path: requestPath,
+      method,
       headers: requestHeaders,
       timeout: timeoutMs,
     };
-    if (parsed.protocol === "https:") {
-      options.rejectUnauthorized = true;
-      if (caPath !== null) {
+    if (scheme === "https") {
+      options.rejectUnauthorized = rejectUnauthorized;
+      if (ca !== undefined && ca !== null) {
+        options.ca = ca;
+      } else if (caPath !== null) {
         options.ca = fs.readFileSync(caPath);
+      }
+      if (typeof servername === "string" && servername.length > 0) {
+        options.servername = servername;
+        options.checkServerIdentity = (_hostname, cert) => checkServerIdentity(servername, cert);
       }
     }
     const request = transport.request(options, (response) => {
       const chunks = [];
+      let tls = null;
+      if (scheme === "https") {
+        const socket = response.socket;
+        const cert = socket?.getPeerCertificate?.();
+        tls = {
+          authorized: socket?.authorized === true,
+          authorizationError: socket?.authorizationError ?? null,
+          protocol: socket?.getProtocol?.() ?? null,
+          cert: cert
+            ? {
+                subject: cert.subject,
+                issuer: cert.issuer,
+                validTo: cert.valid_to,
+              }
+            : null,
+        };
+      }
       response.on("data", (chunk) => chunks.push(chunk));
       response.on("end", () => {
+        const rawBody = Buffer.concat(chunks);
+        const text = rawBody.toString("utf8");
         resolve({
           status: response.statusCode ?? 0,
           headers: response.headers,
-          body: Buffer.concat(chunks).toString("utf8"),
+          rawBody,
+          text,
+          body: text,
+          tls,
         });
       });
     });
     request.on("timeout", () => {
-      request.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
+      request.destroy(new Error(`Request timed out after ${timeoutMs}ms: ${method} ${requestPath}`));
     });
     request.on("error", reject);
+    if (body !== undefined) {
+      request.write(body);
+    }
     request.end();
   });
+}
+
+/** Performs one HTTP(S) GET request; supports a custom CA for local Caddy runs. */
+export async function fetchUrl(urlString, { caPath = null, timeoutMs = 5_000, headers = {} } = {}) {
+  let parsed;
+  try {
+    parsed = new URL(urlString);
+  } catch {
+    throw new Error(`Invalid health URL ${JSON.stringify(urlString)}.`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`Unsupported health URL protocol ${parsed.protocol}.`);
+  }
+  const response = await requestHttp({
+    scheme: parsed.protocol === "https:" ? "https" : "http",
+    host: parsed.hostname,
+    port: parsed.port === "" ? undefined : Number(parsed.port),
+    path: `${parsed.pathname}${parsed.search}`,
+    method: "GET",
+    headers: { Host: parsed.host, ...headers },
+    caPath,
+    timeoutMs,
+  });
+  return {
+    status: response.status,
+    headers: response.headers,
+    body: response.text,
+  };
 }
 
 /**
@@ -987,7 +1097,8 @@ export function writeConfigSnapshot({ stagingDir, entries, rendered }) {
   for (const entry of entries) {
     const stats = fs.statSync(entry.absolutePath);
     const bytes = fs.readFileSync(entry.absolutePath);
-    const mode = (stats.mode & 0o7777).toString(8).padStart(4, "0");
+    const clampedMode = clampConfigFileMode(entry.name, stats.mode & 0o7777);
+    const mode = clampedMode.toString(8).padStart(4, "0");
     const destination = path.join(stagingDir, entry.storage);
     ensureDirectory(path.dirname(destination), 0o700);
     fs.writeFileSync(destination, bytes, { mode: 0o600 });
@@ -1016,33 +1127,84 @@ export function writeConfigSnapshot({ stagingDir, entries, rendered }) {
 }
 
 /**
- * Resolves where a snapshot config file should be restored. The env and
- * Compose files go to the configured `TEAM_CHAT_ENV_FILE` and
- * `TEAM_CHAT_COMPOSE_FILE` locations (so a new host can place them anywhere);
- * every other file returns to its recorded repository-relative or absolute
- * location.
+ * Resolves a repo-relative path strictly inside `repoRoot`, rejecting any
+ * traversal or symbolic link along every component from `repoRoot` down to the
+ * target (including when intermediate or leaf paths do not yet exist).
+ */
+export function resolveContainedRepoPath(repoRoot, relativePath, label = relativePath) {
+  if (!isSafeSnapshotRelativePath(relativePath)) {
+    throw new Error(`Config file ${label} has an unsafe repository path: ${relativePath}`);
+  }
+  let realRepoRoot;
+  try {
+    realRepoRoot = fs.realpathSync(path.resolve(repoRoot));
+  } catch (error) {
+    throw new Error(
+      `Repository root ${repoRoot} could not be resolved: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const segments = relativePath.split("/");
+  let current = realRepoRoot;
+  for (let i = 0; i < segments.length; i += 1) {
+    current = path.join(current, segments[i]);
+    let stats = null;
+    try {
+      stats = fs.lstatSync(current);
+    } catch (error) {
+      if (error && error.code === "ENOENT") {
+        stats = null;
+      } else {
+        throw error;
+      }
+    }
+    if (stats !== null) {
+      if (stats.isSymbolicLink()) {
+        throw new Error(
+          `Config file ${label} restore target traverses or targets a symbolic link: ${current}`,
+        );
+      }
+      if (i < segments.length - 1 && !stats.isDirectory()) {
+        throw new Error(`Config file ${label} restore parent ${current} is not a directory.`);
+      }
+      if (i === segments.length - 1 && !stats.isFile()) {
+        throw new Error(`Config file ${label} restore target ${current} exists but is not a regular file.`);
+      }
+    }
+  }
+  const resolved = path.resolve(current);
+  if (!resolved.startsWith(`${realRepoRoot}${path.sep}`)) {
+    throw new Error(`Config file ${label} would restore outside the repository: ${resolved}`);
+  }
+  return resolved;
+}
+
+/**
+ * Resolves where a snapshot config file should be restored.
+ * - `entry.name` must be in the deployment config allowlist.
+ * - Only `env` and `compose` may resolve outside the repository root, and only
+ *   to the operator-supplied CLI/environment targets (`config.envFile` /
+ *   `config.composeFile`)—never to an untrusted `entry.originalPath`.
+ * - Every other allowlisted entry must have `scope === "repo"` and resolve
+ *   strictly within `config.repoRoot` without symlink escape.
  */
 export function resolveConfigRestoreTarget(entry, config) {
+  if (!entry || typeof entry.name !== "string" || !ALLOWED_CONFIG_FILE_NAME_SET.has(entry.name)) {
+    throw new Error(
+      `Config file ${JSON.stringify(entry?.name)} is not in the deployment config allowlist.`,
+    );
+  }
   if (entry.name === "env") {
-    return config.envFile;
+    return path.resolve(config.envFile);
   }
   if (entry.name === "compose") {
-    return config.composeFile;
+    return path.resolve(config.composeFile);
   }
-  if (entry.scope === "repo") {
-    if (!isSafeSnapshotRelativePath(entry.originalPath)) {
-      throw new Error(`Config file ${entry.name} has an unsafe repository path: ${entry.originalPath}`);
-    }
-    const target = path.resolve(config.repoRoot, ...entry.originalPath.split("/"));
-    if (!pathInside(config.repoRoot, target)) {
-      throw new Error(`Config file ${entry.name} would restore outside the repository: ${target}`);
-    }
-    return target;
+  if (entry.scope !== "repo") {
+    throw new Error(
+      `Config file ${entry.name} must not use scope ${JSON.stringify(entry.scope)}; only env and compose may restore outside the repository root.`,
+    );
   }
-  if (!path.isAbsolute(entry.originalPath)) {
-    throw new Error(`Config file ${entry.name} has an unsafe absolute path: ${entry.originalPath}`);
-  }
-  return entry.originalPath;
+  return resolveContainedRepoPath(config.repoRoot, entry.originalPath, entry.name);
 }
 
 /** Lists Caddy/other excluded volumes and data mount from rendered Compose. */
@@ -2035,6 +2197,16 @@ export function inspectDataOwnership({ dataMount, helperImage }) {
     rootOwner,
     safetyDirPresent: topLevel.includes(RESTORE_SAFETY_DIR_NAME),
     ok: offenders.length === 0 && !topLevel.includes(RESTORE_SAFETY_DIR_NAME),
+  };
+}
+
+/** Returns separated stdout, stderr, and combined logs for a container. */
+export function getContainerLogs(containerId, options = {}) {
+  const result = docker(["logs", containerId], options);
+  return {
+    stdout: result.stdout,
+    stderr: result.stderr,
+    combined: `${result.stdout}\n${result.stderr}`,
   };
 }
 

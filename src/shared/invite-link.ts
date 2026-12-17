@@ -7,11 +7,7 @@
  * bodies.
  */
 
-/** Public SPA route that accepts an invite token in its URL fragment. */
-export const INVITE_PATH = "/invite";
-
-/** Authenticated Admin SPA route for creating, listing, and revoking invites. */
-export const ADMIN_INVITES_PATH = "/admin/invites";
+export { ADMIN_INVITES_PATH, INVITE_PATH } from "./routes";
 
 /** Builds the URL fragment that carries a raw invite token. */
 export function inviteLinkFragment(rawToken: string): string {
