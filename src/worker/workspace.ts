@@ -213,6 +213,15 @@ import {
   type RenameWorkspaceInput,
   type RenameWorkspaceResult,
 } from "./domain/workspace";
+import {
+  computeNextMaintenanceAlarmAt,
+  createWorkspaceTransactionRunner,
+  ensureScheduledAlarm,
+  type AuditLogEffect,
+  type RealtimePublishEffect,
+  type SocketCloseEffect,
+  type WorkspaceTransactionRunner,
+} from "./do-effects";
 import type { Env } from "./env";
 import {
   logHealthCheckFailure,
@@ -261,8 +270,18 @@ const CREATE_SCHEMA_MIGRATIONS_TABLE = `CREATE TABLE IF NOT EXISTS schema_migrat
  * writer for all Workspace state, including SQLite schema migrations.
  */
 export class Workspace extends DurableObject<Env> {
+  private readonly runner: WorkspaceTransactionRunner<SqlStorage>;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.runner = createWorkspaceTransactionRunner<SqlStorage>({
+      transactionSync: (work) => this.ctx.storage.transactionSync(() => work(this.ctx.storage.sql)),
+      closeSockets: (effect) => this.dispatchSocketClose(effect),
+      publishRealtime: (effect) => this.dispatchRealtimePublish(effect),
+      log: (effect) => this.dispatchAuditLog(effect),
+      runMaintenance: () => this.runMaintenance(),
+      ensureAlarm: () => this.ensureMaintenanceAlarm(),
+    });
     // Run migrations and first-run setup state initialization before any RPC
     // is delivered, so a fresh deployment always has a current setup token (and
     // logs it) before the first request is answered.
@@ -278,13 +297,85 @@ export class Workspace extends DurableObject<Env> {
     });
   }
 
+  private dispatchSocketClose(effect: SocketCloseEffect): void {
+    switch (effect.kind) {
+      case "session":
+        closeSocketsForSession(this.ctx, effect.sessionId, effect.reason);
+        return;
+      case "user":
+        closeSocketsForUser(this.ctx, effect.userId, {
+          exceptSessionId: effect.exceptSessionId,
+          rotatedSessionId: effect.rotatedSessionId,
+          reason: effect.reason,
+        });
+        return;
+      default: {
+        const _exhaustive: never = effect;
+        return _exhaustive;
+      }
+    }
+  }
+
+  private dispatchRealtimePublish(effect: RealtimePublishEffect): void {
+    switch (effect.kind) {
+      case "message.created":
+        publishMessageCreated(this.ctx, effect.input);
+        return;
+      case "message.edited":
+        publishMessageEdited(this.ctx, effect.input);
+        return;
+      case "message.deleted":
+        publishMessageDeleted(this.ctx, effect.input);
+        return;
+      case "reply.created":
+        publishReplyCreated(this.ctx, effect.input);
+        return;
+      case "reaction.updated":
+        publishReactionUpdated(this.ctx, effect.conversationId, effect.messageId);
+        return;
+      case "conversation.updated":
+        publishConversationUpdated(this.ctx, effect.conversationId, effect.affectedUserIds);
+        return;
+      case "read-state.updated":
+        publishReadStateUpdated(this.ctx, effect.userId, effect.readState);
+        return;
+      case "user.updated":
+        publishUserUpdated(this.ctx, effect.user);
+        return;
+      default: {
+        const _exhaustive: never = effect;
+        return _exhaustive;
+      }
+    }
+  }
+
+  private dispatchAuditLog(effect: AuditLogEffect): void {
+    switch (effect.kind) {
+      case "setup_completed":
+        logSetupCompleted({
+          workspaceId: effect.workspaceId,
+          adminUserId: effect.adminUserId,
+        });
+        return;
+      default: {
+        const _exhaustive: never = effect.kind;
+        return _exhaustive;
+      }
+    }
+  }
+
   /**
    * WebSocket upgrade requests forwarded by the Worker for `/ws`. The DO
    * re-validates Origin and the session cookie before accepting a hibernatable
-   * socket tagged with the User and session id.
+   * socket tagged with the User and session id, then ensures the maintenance
+   * alarm covers the rolled session expiry.
    */
   override async fetch(request: Request): Promise<Response> {
-    return acceptRealtimeUpgrade(this.ctx, this.env, request);
+    const response = await acceptRealtimeUpgrade(this.ctx, this.env, request);
+    if (response.status === 101) {
+      await this.ensureMaintenanceAlarm();
+    }
+    return response;
   }
 
   /**
@@ -327,45 +418,31 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * Computes the next maintenance alarm timestamp in ms, or null when nothing
-   * requires future cleanup. Cadence work (pending Attachments, queued R2
-   * deletes, prunable sessions, or rate-limit buckets) runs on the configured
-   * sweep cadence; otherwise, active sessions schedule a wake-up at their
-   * earliest expiry.
+   * requires future cleanup.
    */
-  private computeNextMaintenanceAlarmAt(nowMs: number): number | null {
-    const sql = this.ctx.storage.sql;
-    const sweepSeconds = resolveAttachmentCleanupSweepSeconds(this.env);
-    const hasCadenceWork =
-      hasAttachmentMaintenanceWorkInTransaction(sql) ||
-      hasAvatarMaintenanceWorkInTransaction(sql) ||
-      hasPrunableSessionsInTransaction(sql, nowMs) ||
-      hasRateLimitBucketsInTransaction(sql);
-    if (hasCadenceWork) {
-      return attachmentMaintenanceAt(nowMs, sweepSeconds);
-    }
-    const nextSessionExpiry = nextActiveSessionExpiryMsInTransaction(sql);
-    if (nextSessionExpiry === null) {
-      return null;
-    }
-    return Math.max(attachmentMaintenanceAt(nowMs, sweepSeconds), nextSessionExpiry);
+  private computeNextMaintenanceAlarmAt(sql: SqlStorage, nowMs: number): number | null {
+    return computeNextMaintenanceAlarmAt({
+      nowMs,
+      sweepSeconds: resolveAttachmentCleanupSweepSeconds(this.env),
+      hasCadenceWork:
+        hasAttachmentMaintenanceWorkInTransaction(sql) ||
+        hasAvatarMaintenanceWorkInTransaction(sql) ||
+        hasPrunableSessionsInTransaction(sql, nowMs) ||
+        hasRateLimitBucketsInTransaction(sql),
+      nextSessionExpiryMs: nextActiveSessionExpiryMsInTransaction(sql),
+    });
   }
 
   /**
-   * Ensures a maintenance alarm is scheduled while pending Attachment expiry,
-   * queued R2 cleanup, sessions, or rate-limit buckets exist. Never pushes an
-   * earlier existing alarm later.
+   * Ensures a maintenance alarm is scheduled while pending Attachment/Avatar
+   * expiry, queued R2 cleanup, sessions, or rate-limit buckets exist. Never
+   * pushes an earlier existing alarm later.
    */
   private async ensureMaintenanceAlarm(): Promise<void> {
     const nextAt = this.ctx.storage.transactionSync(() =>
-      this.computeNextMaintenanceAlarmAt(Date.now()),
+      this.computeNextMaintenanceAlarmAt(this.ctx.storage.sql, Date.now()),
     );
-    if (nextAt === null) {
-      return;
-    }
-    const existing = await this.ctx.storage.getAlarm();
-    if (existing === null || existing > nextAt) {
-      await this.ctx.storage.setAlarm(nextAt);
-    }
+    await ensureScheduledAlarm(this.ctx.storage, nextAt);
   }
 
   /**
@@ -432,7 +509,7 @@ export class Workspace extends DurableObject<Env> {
         retryErrorName: "AvatarCleanupError",
       });
       const nextAt = this.ctx.storage.transactionSync(() =>
-        this.computeNextMaintenanceAlarmAt(Date.now()),
+        this.computeNextMaintenanceAlarmAt(this.ctx.storage.sql, Date.now()),
       );
       if (nextAt !== null) {
         await this.ctx.storage.setAlarm(nextAt);
@@ -512,16 +589,15 @@ export class Workspace extends DurableObject<Env> {
 
   /** Reports whether first-run setup is still required. */
   async getSetupStatus(): Promise<SetupStatus> {
-    return readSetupStatus(this.ctx.storage.sql);
+    return this.runner.run((sql) => readSetupStatus(sql));
   }
 
   /** Atomically checks setup state, applies throttling, and verifies the setup token hash. */
   async beginSetupAttempt(input: SetupAttemptInput): Promise<SetupAttemptResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      evaluateSetupAttempt(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => evaluateSetupAttempt(sql, input, nowMs),
+      () => ({ maintenance: "ensure_alarm" }),
     );
-    await this.ensureMaintenanceAlarm();
-    return result;
   }
 
   /**
@@ -529,27 +605,31 @@ export class Workspace extends DurableObject<Env> {
    * Channel, consumes the setup token, and closes setup.
    */
   async completeSetup(input: CompleteSetupInput): Promise<CompleteSetupResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      completeSetupInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => completeSetupInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "created"
+          ? {
+              log: {
+                kind: "setup_completed",
+                workspaceId: input.workspaceId,
+                adminUserId: input.userId,
+              },
+              maintenance: "ensure_alarm",
+            }
+          : undefined,
     );
-    if (result.status === "created") {
-      logSetupCompleted({
-        workspaceId: input.workspaceId,
-        adminUserId: input.userId,
-      });
-      await this.ensureMaintenanceAlarm();
-    }
-    return result;
   }
 
   /**
-   * Validates a session token hash, rolls the 30-day expiry forward, and
-   * returns the acting identity and session id, or null when the session is
-   * not usable.
+   * Validates a session token hash, rolls the 30-day expiry forward, schedules
+   * maintenance alarm coverage when active, and returns the acting identity
+   * and session id, or null when the session is not usable.
    */
   async authenticateSession(input: { tokenHash: string }): Promise<AuthenticatedSession | null> {
-    return this.ctx.storage.transactionSync(() =>
-      readAuthenticatedSession(this.ctx.storage.sql, input.tokenHash, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => readAuthenticatedSession(sql, input.tokenHash, nowMs),
+      (session) => (session !== null ? { maintenance: "ensure_alarm" } : undefined),
     );
   }
 
@@ -558,11 +638,10 @@ export class Workspace extends DurableObject<Env> {
    * User's stored password hash and Membership status by normalized email.
    */
   async beginSignIn(input: BeginSignInInput): Promise<BeginSignInResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      evaluateSignInAttempt(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => evaluateSignInAttempt(sql, input, nowMs),
+      () => ({ maintenance: "ensure_alarm" }),
     );
-    await this.ensureMaintenanceAlarm();
-    return result;
   }
 
   /**
@@ -570,18 +649,21 @@ export class Workspace extends DurableObject<Env> {
    * hash, rotating out any session presented on the sign-in request.
    */
   async completeSignIn(input: CompleteSignInInput): Promise<CompleteSignInResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      completeSignInInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => completeSignInInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "created"
+          ? {
+              // Signing in from a shared device rotates the presented session out; any
+              // socket authenticated by that session must stop receiving events.
+              closeSockets:
+                result.revokedSessionId !== null
+                  ? [{ kind: "session", sessionId: result.revokedSessionId }]
+                  : undefined,
+              maintenance: "ensure_alarm",
+            }
+          : undefined,
     );
-    if (result.status === "created") {
-      if (result.revokedSessionId !== null) {
-        // Signing in from a shared device rotates the presented session out; any
-        // socket authenticated by that session must stop receiving events.
-        closeSocketsForSession(this.ctx, result.revokedSessionId);
-      }
-      await this.ensureMaintenanceAlarm();
-    }
-    return result;
   }
 
   /**
@@ -590,14 +672,16 @@ export class Workspace extends DurableObject<Env> {
    * receiving events.
    */
   async revokeSession(input: { sessionId: string }): Promise<boolean> {
-    const revoked = this.ctx.storage.transactionSync(() =>
-      revokeSessionRecord(this.ctx.storage.sql, input.sessionId, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => revokeSessionRecord(sql, input.sessionId, nowMs),
+      (revoked) =>
+        revoked
+          ? {
+              closeSockets: [{ kind: "session", sessionId: input.sessionId }],
+              maintenance: "ensure_alarm",
+            }
+          : undefined,
     );
-    if (revoked) {
-      closeSocketsForSession(this.ctx, input.sessionId);
-      await this.ensureMaintenanceAlarm();
-    }
-    return revoked;
   }
 
   /**
@@ -605,13 +689,20 @@ export class Workspace extends DurableObject<Env> {
    * all active Workspace sockets after commit, and returns the refreshed identity.
    */
   async updateDisplayName(input: UpdateDisplayNameInput): Promise<UpdateDisplayNameResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      updateDisplayNameInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => updateDisplayNameInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "updated"
+          ? {
+              publishRealtime: [
+                {
+                  kind: "user.updated",
+                  user: toUserDirectoryIdentity(result.identity.user),
+                },
+              ],
+            }
+          : undefined,
     );
-    if (result.status === "updated") {
-      publishUserUpdated(this.ctx, toUserDirectoryIdentity(result.identity.user));
-    }
-    return result;
   }
 
   /**
@@ -619,21 +710,20 @@ export class Workspace extends DurableObject<Env> {
    * Avatar upload rate limiting before any bytes are written to local R2.
    */
   async beginAvatarUpload(input: BeginAvatarUploadInput): Promise<BeginAvatarUploadResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      beginAvatarUploadInTransaction(
-        this.ctx.storage.sql,
-        input,
-        {
-          pendingTtlSeconds: resolveAvatarPendingTtlSeconds(this.env),
-          uploadRateLimit: resolveRateLimit(this.env, "avatarUpload"),
-        },
-        Date.now(),
-      ),
+    return this.runner.run(
+      (sql, nowMs) =>
+        beginAvatarUploadInTransaction(
+          sql,
+          input,
+          {
+            pendingTtlSeconds: resolveAvatarPendingTtlSeconds(this.env),
+            uploadRateLimit: resolveRateLimit(this.env, "avatarUpload"),
+          },
+          nowMs,
+        ),
+      (result) =>
+        result.status !== "unauthenticated" ? { maintenance: "ensure_alarm" } : undefined,
     );
-    if (result.status !== "unauthenticated") {
-      await this.ensureMaintenanceAlarm();
-    }
-    return result;
   }
 
   /**
@@ -643,13 +733,10 @@ export class Workspace extends DurableObject<Env> {
   async discardPendingAvatar(
     input: DiscardPendingAvatarInput,
   ): Promise<DiscardPendingAvatarResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      discardPendingAvatarInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => discardPendingAvatarInTransaction(sql, input, nowMs),
+      (result) => (result.status === "discarded" ? { maintenance: "run_maintenance" } : undefined),
     );
-    if (result.status === "discarded") {
-      await this.runMaintenance();
-    }
-    return result;
   }
 
   /**
@@ -658,16 +745,16 @@ export class Workspace extends DurableObject<Env> {
    * any superseded or abandoned R2 object key after commit.
    */
   async setUserAvatar(input: SetUserAvatarInput): Promise<SetUserAvatarResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      setUserAvatarInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => setUserAvatarInTransaction(sql, input, nowMs),
+      (result) => ({
+        publishRealtime:
+          result.status === "updated"
+            ? [{ kind: "user.updated", user: toUserDirectoryIdentity(result.identity.user) }]
+            : undefined,
+        maintenance: result.queuedCleanup ? "run_maintenance" : undefined,
+      }),
     );
-    if (result.status === "updated") {
-      publishUserUpdated(this.ctx, toUserDirectoryIdentity(result.identity.user));
-    }
-    if (result.queuedCleanup) {
-      await this.runMaintenance();
-    }
-    return result;
   }
 
   /**
@@ -676,23 +763,28 @@ export class Workspace extends DurableObject<Env> {
    * awaits cleanup of the removed R2 object key after commit.
    */
   async removeUserAvatar(input: RemoveUserAvatarInput): Promise<RemoveUserAvatarResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      removeUserAvatarInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => removeUserAvatarInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "updated" && result.queuedCleanup
+          ? {
+              publishRealtime: [
+                {
+                  kind: "user.updated",
+                  user: toUserDirectoryIdentity(result.identity.user),
+                },
+              ],
+              maintenance: "run_maintenance",
+            }
+          : undefined,
     );
-    if (result.status === "updated" && result.queuedCleanup) {
-      publishUserUpdated(this.ctx, toUserDirectoryIdentity(result.identity.user));
-      await this.runMaintenance();
-    }
-    return result;
   }
 
   /** Resolves an Avatar image for download by an authenticated active Member. */
   async resolveAvatarDownload(
     input: ResolveAvatarDownloadInput,
   ): Promise<ResolveAvatarDownloadResult> {
-    return this.ctx.storage.transactionSync(() =>
-      resolveAvatarDownloadInTransaction(this.ctx.storage.sql, input),
-    );
+    return this.runner.run((sql) => resolveAvatarDownloadInTransaction(sql, input));
   }
 
   /**
@@ -700,11 +792,10 @@ export class Workspace extends DurableObject<Env> {
    * change throttling, and returns the stored hash for the Worker to verify.
    */
   async beginPasswordChange(input: BeginPasswordChangeInput): Promise<BeginPasswordChangeResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      beginPasswordChangeInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => beginPasswordChangeInTransaction(sql, input, nowMs),
+      () => ({ maintenance: "ensure_alarm" }),
     );
-    await this.ensureMaintenanceAlarm();
-    return result;
   }
 
   /**
@@ -715,23 +806,29 @@ export class Workspace extends DurableObject<Env> {
   async completePasswordChange(
     input: CompletePasswordChangeInput,
   ): Promise<CompletePasswordChangeResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      completePasswordChangeInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => completePasswordChangeInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "changed"
+          ? {
+              // Every prior session for this Member was revoked. Other sessions
+              // receive immediate `session.revoked` + 4001 so other devices sign out
+              // right away, while sockets bound to the rotated current session
+              // (`input.sessionId`) close cleanly with `1000 "session_rotated"` so
+              // the active browser tab reconnects with the rotated Set-Cookie header
+              // instead of racing `GET /api/auth/me` with the old cookie.
+              closeSockets: [
+                {
+                  kind: "user",
+                  userId: input.userId,
+                  exceptSessionId: input.newSessionId,
+                  rotatedSessionId: input.sessionId,
+                },
+              ],
+              maintenance: "ensure_alarm",
+            }
+          : undefined,
     );
-    if (result.status === "changed") {
-      // Every prior session for this Member was revoked. Other sessions
-      // receive immediate `session.revoked` + 4001 so other devices sign out
-      // right away, while sockets bound to the rotated current session
-      // (`input.sessionId`) close cleanly with `1000 "session_rotated"` so
-      // the active browser tab reconnects with the rotated Set-Cookie header
-      // instead of racing `GET /api/auth/me` with the old cookie.
-      closeSocketsForUser(this.ctx, input.userId, {
-        exceptSessionId: input.newSessionId,
-        rotatedSessionId: input.sessionId,
-      });
-      await this.ensureMaintenanceAlarm();
-    }
-    return result;
   }
 
   /**
@@ -739,27 +836,23 @@ export class Workspace extends DurableObject<Env> {
    * emails already owned by a User, and stores a new hashed invite.
    */
   async createInvite(input: CreateInviteInput): Promise<CreateInviteResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      createInviteInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => createInviteInTransaction(sql, input, nowMs),
+      () => ({ maintenance: "ensure_alarm" }),
     );
-    await this.ensureMaintenanceAlarm();
-    return result;
   }
 
   /** Lists invite metadata and derived statuses for an active Admin. */
   async listInvites(input: ListInvitesInput): Promise<ListInvitesResult> {
-    return this.ctx.storage.transactionSync(() =>
-      listInvitesInTransaction(this.ctx.storage.sql, input, Date.now()),
-    );
+    return this.runner.run((sql, nowMs) => listInvitesInTransaction(sql, input, nowMs));
   }
 
   /** Revokes a pending invite for an active Admin. */
   async revokeInvite(input: RevokeInviteInput): Promise<RevokeInviteResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      revokeInviteInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => revokeInviteInTransaction(sql, input, nowMs),
+      () => ({ maintenance: "ensure_alarm" }),
     );
-    await this.ensureMaintenanceAlarm();
-    return result;
   }
 
   /**
@@ -767,11 +860,10 @@ export class Workspace extends DurableObject<Env> {
    * invite details only when the token hash matches a valid pending invite.
    */
   async inspectInvite(input: InspectInviteInput): Promise<InspectInviteResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      inspectInviteInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => inspectInviteInTransaction(sql, input, nowMs),
+      () => ({ maintenance: "ensure_alarm" }),
     );
-    await this.ensureMaintenanceAlarm();
-    return result;
   }
 
   /**
@@ -779,11 +871,10 @@ export class Workspace extends DurableObject<Env> {
    * bound email, and Handle availability before the Worker spends KDF work.
    */
   async beginInviteAccept(input: BeginInviteAcceptInput): Promise<BeginInviteAcceptResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      beginInviteAcceptInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => beginInviteAcceptInTransaction(sql, input, nowMs),
+      () => ({ maintenance: "ensure_alarm" }),
     );
-    await this.ensureMaintenanceAlarm();
-    return result;
   }
 
   /**
@@ -795,41 +886,38 @@ export class Workspace extends DurableObject<Env> {
   async completeInviteAccept(
     input: CompleteInviteAcceptInput,
   ): Promise<CompleteInviteAcceptResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      completeInviteAcceptInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => completeInviteAcceptInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "created"
+          ? {
+              // Accepting an invite from an existing browser rotates the presented
+              // session out; any socket authenticated by that session must stop
+              // receiving events. A presented token matching no active session revokes
+              // nothing and closes nothing.
+              closeSockets:
+                result.revokedSessionId !== null
+                  ? [{ kind: "session", sessionId: result.revokedSessionId }]
+                  : undefined,
+              maintenance: "ensure_alarm",
+            }
+          : undefined,
     );
-    if (result.status === "created") {
-      if (result.revokedSessionId !== null) {
-        // Accepting an invite from an existing browser rotates the presented
-        // session out; any socket authenticated by that session must stop
-        // receiving events. A presented token matching no active session revokes
-        // nothing and closes nothing.
-        closeSocketsForSession(this.ctx, result.revokedSessionId);
-      }
-      await this.ensureMaintenanceAlarm();
-    }
-    return result;
   }
 
   /** Lists every Member with email, role, status, timestamps, Avatar, and reset metadata for an active Admin. */
   async listAdminMembers(input: ListAdminMembersInput): Promise<ListAdminMembersResult> {
-    return this.ctx.storage.transactionSync(() =>
-      listAdminMembersInTransaction(this.ctx.storage.sql, input, Date.now()),
-    );
+    return this.runner.run((sql, nowMs) => listAdminMembersInTransaction(sql, input, nowMs));
   }
 
   /** Lists active Members for pickers: ID, Handle, display name, and derived Avatar only. */
   async listMemberDirectory(): Promise<MemberDirectoryEntry[]> {
-    return this.ctx.storage.transactionSync(() =>
-      listDirectoryMembersInTransaction(this.ctx.storage.sql),
-    );
+    return this.runner.run((sql) => listDirectoryMembersInTransaction(sql));
   }
 
   /** Lists the public Channel directory with joined status for an active Member. */
   async listPublicChannels(input: ListPublicChannelsInput): Promise<ListPublicChannelsResult> {
-    return this.ctx.storage.transactionSync(() =>
-      listPublicChannelsInTransaction(this.ctx.storage.sql, input),
-    );
+    return this.runner.run((sql) => listPublicChannelsInTransaction(sql, input));
   }
 
   /**
@@ -838,21 +926,27 @@ export class Workspace extends DurableObject<Env> {
    * broadcast to other Members.
    */
   async createChannel(input: CreateChannelInput): Promise<CreateChannelResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      createChannelInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => createChannelInTransaction(sql, input, nowMs),
+      (result) => ({
+        publishRealtime:
+          result.status === "created"
+            ? [
+                {
+                  kind: "conversation.updated",
+                  conversationId: result.channel.id,
+                  affectedUserIds: [input.actingUserId],
+                },
+              ]
+            : undefined,
+        maintenance: "ensure_alarm",
+      }),
     );
-    if (result.status === "created") {
-      publishConversationUpdated(this.ctx, result.channel.id, [input.actingUserId]);
-    }
-    await this.ensureMaintenanceAlarm();
-    return result;
   }
 
   /** Lists the acting Member's sidebar Conversation summaries. */
   async listConversations(input: ListConversationsInput): Promise<ListConversationsResult> {
-    return this.ctx.storage.transactionSync(() =>
-      listConversationsInTransaction(this.ctx.storage.sql, input),
-    );
+    return this.runner.run((sql) => listConversationsInTransaction(sql, input));
   }
 
   /**
@@ -861,9 +955,7 @@ export class Workspace extends DurableObject<Env> {
    * are re-checked inside the read transaction; this read has no side effects.
    */
   async listMentions(input: ListMentionsInput): Promise<ListMentionsResult> {
-    return this.ctx.storage.transactionSync(() =>
-      listMentionsInTransaction(this.ctx.storage.sql, input),
-    );
+    return this.runner.run((sql) => listMentionsInTransaction(sql, input));
   }
 
   /**
@@ -874,18 +966,26 @@ export class Workspace extends DurableObject<Env> {
    * change.
    */
   async markConversationRead(input: MarkConversationReadInput): Promise<MarkConversationReadResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      markConversationReadInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => markConversationReadInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "ok"
+          ? {
+              // Every tab of the requesting Member stays in sync, including safe no-op
+              // submissions; no other User's sockets receive this event.
+              publishRealtime: [
+                {
+                  kind: "read-state.updated",
+                  userId: input.actingUserId,
+                  readState: {
+                    conversationReadState: result.readState,
+                    threadReadState: null,
+                  },
+                },
+              ],
+            }
+          : undefined,
     );
-    if (result.status === "ok") {
-      // Every tab of the requesting Member stays in sync, including safe no-op
-      // submissions; no other User's sockets receive this event.
-      publishReadStateUpdated(this.ctx, input.actingUserId, {
-        conversationReadState: result.readState,
-        threadReadState: null,
-      });
-    }
-    return result;
   }
 
   /**
@@ -895,28 +995,34 @@ export class Workspace extends DurableObject<Env> {
    * Member's position can change.
    */
   async markThreadRead(input: MarkThreadReadInput): Promise<MarkThreadReadResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      markThreadReadInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => markThreadReadInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "ok" && result.threadState.participant
+          ? {
+              // Participant tabs (including the requester's other tabs) receive the
+              // updated Thread read state; when the Thread read also cleared Reply
+              // Mention unread, the same event carries the updated Conversation read
+              // state so sidebar mention badges update atomically. A non-participant
+              // no-op emits nothing.
+              publishRealtime: [
+                {
+                  kind: "read-state.updated",
+                  userId: input.actingUserId,
+                  readState: {
+                    conversationReadState: result.conversationReadState,
+                    threadReadState: result.threadState,
+                  },
+                },
+              ],
+            }
+          : undefined,
     );
-    if (result.status === "ok" && result.threadState.participant) {
-      // Participant tabs (including the requester's other tabs) receive the
-      // updated Thread read state; when the Thread read also cleared Reply
-      // Mention unread, the same event carries the updated Conversation read
-      // state so sidebar mention badges update atomically. A non-participant
-      // no-op emits nothing.
-      publishReadStateUpdated(this.ctx, input.actingUserId, {
-        conversationReadState: result.conversationReadState,
-        threadReadState: result.threadState,
-      });
-    }
-    return result;
   }
 
   /** Lists main-timeline root Messages newest-first for a Conversation member. */
   async listMessages(input: ListMessagesInput): Promise<ListMessagesResult> {
-    return this.ctx.storage.transactionSync(() =>
-      listMessagesInTransaction(this.ctx.storage.sql, input),
-    );
+    return this.runner.run((sql) => listMessagesInTransaction(sql, input));
   }
 
   /**
@@ -925,9 +1031,7 @@ export class Workspace extends DurableObject<Env> {
    * transaction.
    */
   async getThread(input: GetThreadInput): Promise<GetThreadResult> {
-    return this.ctx.storage.transactionSync(() =>
-      getThreadInTransaction(this.ctx.storage.sql, input),
-    );
+    return this.runner.run((sql) => getThreadInTransaction(sql, input));
   }
 
   /**
@@ -936,13 +1040,15 @@ export class Workspace extends DurableObject<Env> {
    * bodies and client keys are never logged or echoed in errors.
    */
   async sendMessage(input: SendMessageInput): Promise<SendMessageResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      sendMessageInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => sendMessageInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "created"
+          ? {
+              publishRealtime: [{ kind: "message.created", input: { message: result.message } }],
+            }
+          : undefined,
     );
-    if (result.status === "created") {
-      publishMessageCreated(this.ctx, { message: result.message });
-    }
-    return result;
   }
 
   /**
@@ -953,43 +1059,57 @@ export class Workspace extends DurableObject<Env> {
    * successful request.
    */
   async editMessage(input: EditMessageInput): Promise<EditMessageResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      editMessageInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => editMessageInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "edited"
+          ? {
+              publishRealtime: [
+                {
+                  kind: "message.edited",
+                  input: {
+                    message: result.message,
+                    rootThread: result.rootThread,
+                    mentionChanges: result.mentionChanges,
+                  },
+                },
+              ],
+            }
+          : undefined,
     );
-    if (result.status === "edited") {
-      publishMessageEdited(this.ctx, {
-        message: result.message,
-        rootThread: result.rootThread,
-        mentionChanges: result.mentionChanges,
-      });
-    }
-    return result;
   }
 
   /**
    * Atomically Tombstones a Message in place (author, or Admin for a public
    * Channel Message), then publishes `message.deleted` and affected read-state
-   * updates in one snapshot pass. Deleting a Reply delivers the root's updated
-   * Thread summary so counts and last-reply metadata can decrease everywhere;
-   * deleting a root keeps its Replies and Thread readable. Message bodies are
-   * never logged.
+   * updates and awaits R2 Attachment cleanup. Deleting a Reply delivers the
+   * root's updated Thread summary so counts and last-reply metadata can
+   * decrease everywhere; deleting a root keeps its Replies and Thread
+   * readable. Message bodies are never logged.
    */
   async deleteMessage(input: DeleteMessageInput): Promise<DeleteMessageResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      deleteMessageInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => deleteMessageInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "deleted"
+          ? {
+              publishRealtime: [
+                {
+                  kind: "message.deleted",
+                  input: {
+                    message: result.message,
+                    rootThread: result.rootThread,
+                    removedMentionUserIds: result.removedMentionUserIds,
+                  },
+                },
+              ],
+              // Metadata was removed and R2 object keys were queued in the Tombstone
+              // transaction; remove the bytes immediately when R2 is healthy, and keep
+              // retrying via the alarm if any delete fails.
+              maintenance: "run_maintenance",
+            }
+          : undefined,
     );
-    if (result.status === "deleted") {
-      // Metadata was removed and R2 object keys were queued in the Tombstone
-      // transaction; remove the bytes immediately when R2 is healthy, and keep
-      // retrying via the alarm if any delete fails.
-      await this.runMaintenance();
-      publishMessageDeleted(this.ctx, {
-        message: result.message,
-        rootThread: result.rootThread,
-        removedMentionUserIds: result.removedMentionUserIds,
-      });
-    }
-    return result;
   }
 
   /**
@@ -1000,17 +1120,21 @@ export class Workspace extends DurableObject<Env> {
    * no-ops emit no event.
    */
   async addReaction(input: AddReactionInput): Promise<AddReactionResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      addReactionInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => addReactionInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "ok" && result.changed
+          ? {
+              publishRealtime: [
+                {
+                  kind: "reaction.updated",
+                  conversationId: result.message.conversationId,
+                  messageId: result.message.id,
+                },
+              ],
+            }
+          : undefined,
     );
-    if (result.status === "ok" && result.changed) {
-      publishReactionUpdated(
-        this.ctx,
-        result.message.conversationId,
-        result.message.id,
-      );
-    }
-    return result;
   }
 
   /**
@@ -1021,17 +1145,21 @@ export class Workspace extends DurableObject<Env> {
    * Admins cannot remove other Members' Reactions.
    */
   async removeReaction(input: RemoveReactionInput): Promise<RemoveReactionResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      removeReactionInTransaction(this.ctx.storage.sql, input),
+    return this.runner.run(
+      (sql) => removeReactionInTransaction(sql, input),
+      (result) =>
+        result.status === "ok" && result.changed
+          ? {
+              publishRealtime: [
+                {
+                  kind: "reaction.updated",
+                  conversationId: result.message.conversationId,
+                  messageId: result.message.id,
+                },
+              ],
+            }
+          : undefined,
     );
-    if (result.status === "ok" && result.changed) {
-      publishReactionUpdated(
-        this.ctx,
-        result.message.conversationId,
-        result.message.id,
-      );
-    }
-    return result;
   }
 
   /**
@@ -1041,16 +1169,23 @@ export class Workspace extends DurableObject<Env> {
    * (`replayed`) without consuming a sequence or emitting another event.
    */
   async sendReply(input: SendReplyInput): Promise<SendReplyResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      sendReplyInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => sendReplyInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "created"
+          ? {
+              publishRealtime: [
+                {
+                  kind: "reply.created",
+                  input: {
+                    message: result.message,
+                    rootThread: result.thread,
+                  },
+                },
+              ],
+            }
+          : undefined,
     );
-    if (result.status === "created") {
-      publishReplyCreated(this.ctx, {
-        message: result.message,
-        rootThread: result.thread,
-      });
-    }
-    return result;
   }
 
   /**
@@ -1060,18 +1195,25 @@ export class Workspace extends DurableObject<Env> {
    * bodies and client keys are never logged or echoed in errors.
    */
   async sendDirectMessage(input: SendDirectMessageInput): Promise<SendDirectMessageResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      sendDirectMessageInTransaction(this.ctx.storage.sql, input, Date.now()),
-    );
-    if (result.status === "created") {
-      publishMessageCreated(this.ctx, {
-        message: result.message,
-        createdConversationUserIds: result.createdConversation
-          ? [input.actingUserId, input.recipientUserId]
+    return this.runner.run(
+      (sql, nowMs) => sendDirectMessageInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "created"
+          ? {
+              publishRealtime: [
+                {
+                  kind: "message.created",
+                  input: {
+                    message: result.message,
+                    createdConversationUserIds: result.createdConversation
+                      ? [input.actingUserId, input.recipientUserId]
+                      : undefined,
+                  },
+                },
+              ],
+            }
           : undefined,
-      });
-    }
-    return result;
+    );
   }
 
   /**
@@ -1080,13 +1222,21 @@ export class Workspace extends DurableObject<Env> {
    * Conversation summary.
    */
   async joinChannel(input: JoinChannelInput): Promise<JoinChannelResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      joinChannelInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => joinChannelInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "joined" && result.changed
+          ? {
+              publishRealtime: [
+                {
+                  kind: "conversation.updated",
+                  conversationId: input.channelId,
+                  affectedUserIds: [input.actingUserId],
+                },
+              ],
+            }
+          : undefined,
     );
-    if (result.status === "joined" && result.changed) {
-      publishConversationUpdated(this.ctx, input.channelId, [input.actingUserId]);
-    }
-    return result;
   }
 
   /**
@@ -1095,20 +1245,26 @@ export class Workspace extends DurableObject<Env> {
    * drops the Conversation.
    */
   async leaveChannel(input: LeaveChannelInput): Promise<LeaveChannelResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      leaveChannelInTransaction(this.ctx.storage.sql, input),
+    return this.runner.run(
+      (sql) => leaveChannelInTransaction(sql, input),
+      (result) =>
+        result.status === "left" && result.changed
+          ? {
+              publishRealtime: [
+                {
+                  kind: "conversation.updated",
+                  conversationId: input.channelId,
+                  affectedUserIds: [input.actingUserId],
+                },
+              ],
+            }
+          : undefined,
     );
-    if (result.status === "left" && result.changed) {
-      publishConversationUpdated(this.ctx, input.channelId, [input.actingUserId]);
-    }
-    return result;
   }
 
   /** Lists the active Members of a Channel for a Channel member. */
   async listChannelMembers(input: ListChannelMembersInput): Promise<ListChannelMembersResult> {
-    return this.ctx.storage.transactionSync(() =>
-      listChannelMembersInTransaction(this.ctx.storage.sql, input),
-    );
+    return this.runner.run((sql) => listChannelMembersInTransaction(sql, input));
   }
 
   /**
@@ -1117,13 +1273,21 @@ export class Workspace extends DurableObject<Env> {
    * the Channel appears in their sidebar live.
    */
   async addChannelMember(input: AddChannelMemberInput): Promise<AddChannelMemberResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      addChannelMemberInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => addChannelMemberInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "added" && result.changed
+          ? {
+              publishRealtime: [
+                {
+                  kind: "conversation.updated",
+                  conversationId: input.channelId,
+                  affectedUserIds: [input.targetUserId],
+                },
+              ],
+            }
+          : undefined,
     );
-    if (result.status === "added" && result.changed) {
-      publishConversationUpdated(this.ctx, input.channelId, [input.targetUserId]);
-    }
-    return result;
   }
 
   /**
@@ -1132,13 +1296,21 @@ export class Workspace extends DurableObject<Env> {
    * Conversation and any open Channel view moves to its access-lost state.
    */
   async removeChannelMember(input: RemoveChannelMemberInput): Promise<RemoveChannelMemberResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      removeChannelMemberInTransaction(this.ctx.storage.sql, input),
+    return this.runner.run(
+      (sql) => removeChannelMemberInTransaction(sql, input),
+      (result) =>
+        result.status === "removed" && result.removed
+          ? {
+              publishRealtime: [
+                {
+                  kind: "conversation.updated",
+                  conversationId: input.channelId,
+                  affectedUserIds: [input.targetUserId],
+                },
+              ],
+            }
+          : undefined,
     );
-    if (result.status === "removed" && result.removed) {
-      publishConversationUpdated(this.ctx, input.channelId, [input.targetUserId]);
-    }
-    return result;
   }
 
   /**
@@ -1149,28 +1321,33 @@ export class Workspace extends DurableObject<Env> {
    * `#general` membership.
    */
   async updateMember(input: UpdateMemberInput): Promise<UpdateMemberResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      updateMemberInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => updateMemberInTransaction(sql, input, nowMs),
+      (result) => ({
+        // Deactivation revokes every session for the Member and closes all their
+        // connections; reconnection is blocked because the session and Membership
+        // are no longer active.
+        closeSockets:
+          result.status === "updated" && result.member.status === "deactivated"
+            ? [
+                {
+                  kind: "user",
+                  userId: input.targetUserId,
+                  reason: REALTIME_CLOSE_REASONS.membershipDeactivated,
+                },
+              ]
+            : undefined,
+        maintenance: "ensure_alarm",
+      }),
     );
-    if (result.status === "updated" && result.member.status === "deactivated") {
-      // Deactivation revokes every session for the Member and closes all their
-      // connections; reconnection is blocked because the session and Membership
-      // are no longer active.
-      closeSocketsForUser(this.ctx, input.targetUserId, {
-        reason: REALTIME_CLOSE_REASONS.membershipDeactivated,
-      });
-    }
-    await this.ensureMaintenanceAlarm();
-    return result;
   }
 
   /** Atomically re-checks Admin authority and throttling, then renames the Workspace. */
   async renameWorkspace(input: RenameWorkspaceInput): Promise<RenameWorkspaceResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      renameWorkspaceInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => renameWorkspaceInTransaction(sql, input, nowMs),
+      () => ({ maintenance: "ensure_alarm" }),
     );
-    await this.ensureMaintenanceAlarm();
-    return result;
   }
 
   /**
@@ -1179,11 +1356,10 @@ export class Workspace extends DurableObject<Env> {
    * pending reset link for that Member, and stores a new hashed reset link.
    */
   async createPasswordReset(input: CreatePasswordResetInput): Promise<CreatePasswordResetResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      createPasswordResetInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => createPasswordResetInTransaction(sql, input, nowMs),
+      () => ({ maintenance: "ensure_alarm" }),
     );
-    await this.ensureMaintenanceAlarm();
-    return result;
   }
 
   /**
@@ -1191,11 +1367,10 @@ export class Workspace extends DurableObject<Env> {
    * Member email, Workspace name, and expiry only for a valid pending reset.
    */
   async inspectPasswordReset(input: InspectPasswordResetInput): Promise<InspectPasswordResetResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      inspectPasswordResetInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => inspectPasswordResetInTransaction(sql, input, nowMs),
+      () => ({ maintenance: "ensure_alarm" }),
     );
-    await this.ensureMaintenanceAlarm();
-    return result;
   }
 
   /**
@@ -1205,11 +1380,10 @@ export class Workspace extends DurableObject<Env> {
   async beginPasswordResetAccept(
     input: BeginPasswordResetAcceptInput,
   ): Promise<BeginPasswordResetAcceptResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      beginPasswordResetAcceptInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => beginPasswordResetAcceptInTransaction(sql, input, nowMs),
+      () => ({ maintenance: "ensure_alarm" }),
     );
-    await this.ensureMaintenanceAlarm();
-    return result;
   }
 
   /**
@@ -1219,28 +1393,34 @@ export class Workspace extends DurableObject<Env> {
   async completePasswordResetAccept(
     input: CompletePasswordResetAcceptInput,
   ): Promise<CompletePasswordResetAcceptResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      completePasswordResetAcceptInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => completePasswordResetAcceptInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "changed"
+          ? {
+              // Accepting a reset revokes every session for the Member.
+              closeSockets: [{ kind: "user", userId: result.userId }],
+              maintenance: "ensure_alarm",
+            }
+          : undefined,
     );
-    if (result.status === "changed") {
-      // Accepting a reset revokes every session for the Member.
-      closeSocketsForUser(this.ctx, result.userId);
-      await this.ensureMaintenanceAlarm();
-    }
-    return result;
   }
 
   /** Health RPC used by GET /api/health; never returns sensitive details. */
   async health(): Promise<WorkspaceHealth> {
     this.migrate();
-    const sql = this.ctx.storage.sql;
-    const probe = sql.exec<{ ok: number }>("SELECT 1 AS ok").one();
-    const versionRow = sql
-      .exec<{ version: number }>("SELECT COALESCE(MAX(version), 0) AS version FROM schema_migrations")
-      .one();
+    const storage = await this.runner.run((sql) => {
+      const probe = sql.exec<{ ok: number }>("SELECT 1 AS ok").one();
+      const versionRow = sql
+        .exec<{ version: number }>(
+          "SELECT COALESCE(MAX(version), 0) AS version FROM schema_migrations",
+        )
+        .one();
+      return Number(probe.ok) === 1 && Number(versionRow.version) === LATEST_SCHEMA_VERSION;
+    });
     return {
       workspace: true,
-      storage: Number(probe.ok) === 1 && Number(versionRow.version) === LATEST_SCHEMA_VERSION,
+      storage,
       files: await this.probeFilesBinding(),
     };
   }
@@ -1269,22 +1449,20 @@ export class Workspace extends DurableObject<Env> {
   async createPendingAttachment(
     input: CreatePendingAttachmentInput,
   ): Promise<CreatePendingAttachmentResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      createPendingAttachmentInTransaction(
-        this.ctx.storage.sql,
-        input,
-        {
-          pendingTtlSeconds: resolveAttachmentPendingTtlSeconds(this.env),
-          uploadRateLimit: resolveRateLimit(this.env, "attachmentUpload"),
-          quotas: resolveAttachmentQuotas(this.env),
-        },
-        Date.now(),
-      ),
+    return this.runner.run(
+      (sql, nowMs) =>
+        createPendingAttachmentInTransaction(
+          sql,
+          input,
+          {
+            pendingTtlSeconds: resolveAttachmentPendingTtlSeconds(this.env),
+            uploadRateLimit: resolveRateLimit(this.env, "attachmentUpload"),
+            quotas: resolveAttachmentQuotas(this.env),
+          },
+          nowMs,
+        ),
+      (result) => (result.status !== "forbidden" ? { maintenance: "ensure_alarm" } : undefined),
     );
-    if (result.status !== "forbidden") {
-      await this.ensureMaintenanceAlarm();
-    }
-    return result;
   }
 
   /**
@@ -1295,13 +1473,10 @@ export class Workspace extends DurableObject<Env> {
   async discardPendingAttachment(
     input: DiscardPendingAttachmentInput,
   ): Promise<DiscardPendingAttachmentResult> {
-    const result = this.ctx.storage.transactionSync(() =>
-      discardPendingAttachmentInTransaction(this.ctx.storage.sql, input, Date.now()),
+    return this.runner.run(
+      (sql, nowMs) => discardPendingAttachmentInTransaction(sql, input, nowMs),
+      (result) => (result.status === "discarded" ? { maintenance: "run_maintenance" } : undefined),
     );
-    if (result.status === "discarded") {
-      await this.runMaintenance();
-    }
-    return result;
   }
 
   /**
@@ -1312,8 +1487,6 @@ export class Workspace extends DurableObject<Env> {
   async resolveAttachmentDownload(
     input: ResolveAttachmentDownloadInput,
   ): Promise<ResolveAttachmentDownloadResult> {
-    return this.ctx.storage.transactionSync(() =>
-      resolveAttachmentDownloadInTransaction(this.ctx.storage.sql, input),
-    );
+    return this.runner.run((sql) => resolveAttachmentDownloadInTransaction(sql, input));
   }
 }
