@@ -9,6 +9,7 @@ import {
   DEFAULT_ATTACHMENT_PENDING_MAX_COUNT,
   DEFAULT_ATTACHMENT_PENDING_TTL_SECONDS,
   DEFAULT_ATTACHMENT_WORKSPACE_MAX_BYTES,
+  DEFAULT_AVATAR_PENDING_MAX_COUNT,
   DEFAULT_AVATAR_PENDING_TTL_SECONDS,
   DEFAULT_MAX_WEBSOCKETS_PER_USER,
   DIRECT_CLIENT_IP_KEY,
@@ -19,6 +20,7 @@ import {
   resolveAttachmentCleanupSweepSeconds,
   resolveAttachmentPendingTtlSeconds,
   resolveAttachmentQuotas,
+  resolveAvatarPendingMaxCount,
   resolveAvatarPendingTtlSeconds,
   resolveClientIpKey,
   resolveCookieSecure,
@@ -669,7 +671,7 @@ describe("attachment pending caps and Workspace byte quota configuration", () =>
   });
 });
 
-describe("pending Avatar TTL configuration", () => {
+describe("pending Avatar TTL and reservation cap configuration", () => {
   it("defaults to a 15-minute pending TTL and reads positive integer overrides", () => {
     expect(DEFAULT_AVATAR_PENDING_TTL_SECONDS).toBe(15 * 60);
     expect(resolveAvatarPendingTtlSeconds({})).toBe(DEFAULT_AVATAR_PENDING_TTL_SECONDS);
@@ -680,6 +682,30 @@ describe("pending Avatar TTL configuration", () => {
         DEFAULT_AVATAR_PENDING_TTL_SECONDS,
       );
     }
+  });
+
+  it("defaults to 2 concurrent pending Avatar reservations per Member and reads positive integer overrides", () => {
+    expect(DEFAULT_AVATAR_PENDING_MAX_COUNT).toBe(2);
+    expect(resolveAvatarPendingMaxCount({})).toBe(2);
+    expect(resolveAvatarPendingMaxCount({ AVATAR_PENDING_MAX_COUNT: "1" })).toBe(1);
+    expect(resolveAvatarPendingMaxCount({ AVATAR_PENDING_MAX_COUNT: " 5 " })).toBe(5);
+    for (const invalid of ["", "0", "-2", "1.5", "abc", " "]) {
+      expect(resolveAvatarPendingMaxCount({ AVATAR_PENDING_MAX_COUNT: invalid })).toBe(
+        DEFAULT_AVATAR_PENDING_MAX_COUNT,
+      );
+    }
+  });
+
+  it("documents Avatar rate-limit, pending TTL, pending cap, and unified storage quota knobs in env/production.env.example", () => {
+    const template = readFileSync(
+      path.resolve(import.meta.dirname, "../../env/production.env.example"),
+      "utf8",
+    );
+    expect(template).toContain("# AVATAR_UPLOAD_RATE_LIMIT_MAX=60");
+    expect(template).toContain("# AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS=900");
+    expect(template).toContain("# AVATAR_PENDING_TTL_SECONDS=900");
+    expect(template).toContain("# AVATAR_PENDING_MAX_COUNT=2");
+    expect(template).toContain("# ATTACHMENT_WORKSPACE_MAX_BYTES=5368709120");
   });
 });
 

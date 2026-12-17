@@ -69,10 +69,14 @@ async function discardFailedAvatarUpload(
   avatarId: string,
   userId: string,
   objectKey: string,
+  objectWritten: boolean,
 ): Promise<void> {
   try {
-    await workspace.discardPendingAvatar({ avatarId, userId });
+    await workspace.discardPendingAvatar({ avatarId, userId, objectWritten });
   } catch {
+    if (!objectWritten) {
+      return;
+    }
     try {
       await deleteAttachmentObject(env.FILES, objectKey);
     } catch {
@@ -80,6 +84,66 @@ async function discardFailedAvatarUpload(
       // pending_avatars row guarantees expiry cleanup through the DO alarm.
     }
   }
+}
+
+/**
+ * Validates any declared `Content-Length` header on an Avatar upload before
+ * pre-body admission or buffering. Rejects malformed, non-positive, or > 5 MiB
+ * declared sizes immediately; when `Content-Length` is absent (chunked),
+ * reserves `MAX_AVATAR_BYTES` conservatively until `setUserAvatar` reconciles
+ * the exact committed byte size.
+ */
+function resolveAvatarUploadReservationSize(
+  request: Request,
+): { ok: true; reservedByteSize: number } | { ok: false; response: Response } {
+  const declaredRaw = request.headers.get("content-length");
+  if (declaredRaw !== null) {
+    const declaredTrimmed = declaredRaw.trim();
+    if (!/^[0-9]+$/.test(declaredTrimmed)) {
+      return {
+        ok: false,
+        response: errorResponse(400, "invalid_upload", "Avatar upload is invalid."),
+      };
+    }
+    const declaredLength = Number(declaredTrimmed);
+    if (!Number.isSafeInteger(declaredLength)) {
+      return {
+        ok: false,
+        response: errorResponse(400, "invalid_upload", "Avatar upload is invalid."),
+      };
+    }
+    if (declaredLength <= 0) {
+      return {
+        ok: false,
+        response: errorResponse(400, "empty_avatar", "Avatar image is empty."),
+      };
+    }
+    if (declaredLength > MAX_AVATAR_BYTES) {
+      return {
+        ok: false,
+        response: errorResponse(
+          413,
+          "avatar_too_large",
+          "Avatar images must be 5 MB or smaller.",
+        ),
+      };
+    }
+    if (request.body === null) {
+      return {
+        ok: false,
+        response: errorResponse(400, "invalid_upload", "Avatar upload is invalid."),
+      };
+    }
+    return { ok: true, reservedByteSize: declaredLength };
+  }
+
+  if (request.body === null) {
+    return {
+      ok: false,
+      response: errorResponse(400, "empty_avatar", "Avatar image is empty."),
+    };
+  }
+  return { ok: true, reservedByteSize: MAX_AVATAR_BYTES };
 }
 
 /**
@@ -319,98 +383,124 @@ export async function handleAvatarUpload({
   auth,
   workspace,
 }: ApiAuthContext): Promise<Response> {
-  const read = await readBoundedBytes(request, MAX_AVATAR_BYTES);
-  if (read.status === "too_large") {
-    return errorResponse(
-      413,
-      "avatar_too_large",
-      "Avatar images must be 5 MB or smaller.",
-    );
-  }
-  if (read.status === "empty") {
-    return errorResponse(400, "empty_avatar", "Avatar image is empty.");
-  }
-  if (read.status === "invalid") {
-    return errorResponse(400, "invalid_upload", "Avatar upload is invalid.");
-  }
-
-  const detectedContentType = detectAvatarImageContentType(read.bytes);
-  if (detectedContentType === null) {
-    return errorResponse(
-      422,
-      "invalid_avatar_image",
-      "Upload a valid PNG, JPEG, or WebP image.",
-    );
+  const reservationSize = resolveAvatarUploadReservationSize(request);
+  if (!reservationSize.ok) {
+    return reservationSize.response;
   }
 
   const userId = auth.identity.user.id;
   const avatarId = generateId("avt");
   const objectKey = generateId("avtobj");
 
-  // Reserve pending metadata and check per-Member throttling before writing
-  // any bytes to R2 so interrupted uploads cannot leak permanent orphans.
+  // Enforce per-Member rate limit, concurrent pending-Avatar cap, and unified
+  // Workspace local-R2 byte quota before buffering up to 5 MiB into Worker memory.
   const reservation = await workspace.beginAvatarUpload({
     userId,
     avatarId,
     objectKey,
-    contentType: detectedContentType,
-    byteSize: read.bytes.byteLength,
+    byteSize: reservationSize.reservedByteSize,
   });
-  if (reservation.status === "unauthenticated") {
-    return unauthenticatedResponse();
-  }
-  if (reservation.status === "rate_limited") {
-    return rateLimitedResponse(
-      reservation.retryAfterSeconds,
-      "Too many Avatar uploads. Please wait and try again.",
-    );
+  if (reservation.status !== "reserved") {
+    switch (reservation.status) {
+      case "unauthenticated":
+        return unauthenticatedResponse();
+      case "rate_limited":
+        return rateLimitedResponse(
+          reservation.retryAfterSeconds,
+          "Too many Avatar uploads. Please wait and try again.",
+        );
+      case "too_many_pending_avatars":
+        return errorResponse(
+          429,
+          "too_many_pending_avatars",
+          "You already have too many Avatar uploads in progress. Please wait and try again.",
+        );
+      case "workspace_storage_quota_exceeded":
+        return errorResponse(
+          507,
+          "workspace_storage_quota_exceeded",
+          "The Workspace storage quota has been reached.",
+        );
+      default: {
+        const _exhaustive: never = reservation;
+        return _exhaustive;
+      }
+    }
   }
 
-  const putResult = await putAvatarBytes(env.FILES, {
-    objectKey,
-    bytes: read.bytes,
-  });
-  if (putResult.status !== "stored") {
-    await discardFailedAvatarUpload(workspace, env, avatarId, userId, objectKey);
-    return errorResponse(
-      500,
-      "avatar_storage_failed",
-      "Unable to store Avatar image right now.",
-    );
-  }
-
-  let result;
+  let objectWritten = false;
   try {
-    result = await workspace.setUserAvatar({
+    const read = await readBoundedBytes(request, MAX_AVATAR_BYTES);
+    if (read.status === "too_large") {
+      await discardFailedAvatarUpload(workspace, env, avatarId, userId, objectKey, false);
+      return errorResponse(
+        413,
+        "avatar_too_large",
+        "Avatar images must be 5 MB or smaller.",
+      );
+    }
+    if (read.status === "empty") {
+      await discardFailedAvatarUpload(workspace, env, avatarId, userId, objectKey, false);
+      return errorResponse(400, "empty_avatar", "Avatar image is empty.");
+    }
+    if (read.status === "invalid") {
+      await discardFailedAvatarUpload(workspace, env, avatarId, userId, objectKey, false);
+      return errorResponse(400, "invalid_upload", "Avatar upload is invalid.");
+    }
+
+    const detectedContentType = detectAvatarImageContentType(read.bytes);
+    if (detectedContentType === null) {
+      await discardFailedAvatarUpload(workspace, env, avatarId, userId, objectKey, false);
+      return errorResponse(
+        422,
+        "invalid_avatar_image",
+        "Upload a valid PNG, JPEG, or WebP image.",
+      );
+    }
+
+    objectWritten = true;
+    const putResult = await putAvatarBytes(env.FILES, {
+      objectKey,
+      bytes: read.bytes,
+    });
+    if (putResult.status !== "stored") {
+      await discardFailedAvatarUpload(workspace, env, avatarId, userId, objectKey, true);
+      return errorResponse(
+        500,
+        "avatar_storage_failed",
+        "Unable to store Avatar image right now.",
+      );
+    }
+
+    const result = await workspace.setUserAvatar({
       userId,
       avatarId,
       objectKey,
       contentType: detectedContentType,
       byteSize: read.bytes.byteLength,
     });
+    if (result.status === "unauthenticated") {
+      return unauthenticatedResponse();
+    }
+    if (result.status === "expired") {
+      return errorResponse(
+        409,
+        "avatar_upload_expired",
+        "Avatar upload expired before it completed. Please try again.",
+      );
+    }
+
+    return jsonResponse(toAuthSessionResponse(result.identity), {
+      headers: {
+        "set-cookie": buildSessionCookie(auth.sessionToken, {
+          secure: resolveCookieSecure(env),
+        }),
+      },
+    });
   } catch (error) {
-    await discardFailedAvatarUpload(workspace, env, avatarId, userId, objectKey);
+    await discardFailedAvatarUpload(workspace, env, avatarId, userId, objectKey, objectWritten);
     throw error;
   }
-
-  if (result.status === "unauthenticated") {
-    return unauthenticatedResponse();
-  }
-  if (result.status === "expired") {
-    return errorResponse(
-      409,
-      "avatar_upload_expired",
-      "Avatar upload expired before it completed. Please try again.",
-    );
-  }
-
-  return jsonResponse(toAuthSessionResponse(result.identity), {
-    headers: {
-      "set-cookie": buildSessionCookie(auth.sessionToken, {
-        secure: resolveCookieSecure(env),
-      }),
-    },
-  });
 }
 
 /** DELETE /api/auth/me/avatar — removes the signed-in User's uploaded Avatar. */

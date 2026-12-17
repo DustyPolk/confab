@@ -4,6 +4,7 @@ import {
   resolveAttachmentCleanupSweepSeconds,
   resolveAttachmentPendingTtlSeconds,
   resolveAttachmentQuotas,
+  resolveAvatarPendingMaxCount,
   resolveAvatarPendingTtlSeconds,
   resolveRateLimit,
   resolveSetupUrl,
@@ -13,8 +14,6 @@ import {
   discardPendingAttachment as discardPendingAttachmentInTransaction,
   expirePendingAttachments as expirePendingAttachmentsInTransaction,
   hasAttachmentMaintenanceWork as hasAttachmentMaintenanceWorkInTransaction,
-  listAttachmentCleanupRows as listAttachmentCleanupRowsInTransaction,
-  removeAttachmentCleanupRows as removeAttachmentCleanupRowsInTransaction,
   resolveAttachmentDownload as resolveAttachmentDownloadInTransaction,
   type CreatePendingAttachmentInput,
   type CreatePendingAttachmentResult,
@@ -24,6 +23,10 @@ import {
   type ResolveAttachmentDownloadResult,
 } from "./domain/attachments";
 import {
+  drainCleanupQueueBatch,
+  type CleanupQueueTable,
+} from "./domain/local-r2";
+import {
   deleteQueuedObjectKeys,
   probeAttachmentStorage,
 } from "./storage/attachments";
@@ -32,8 +35,6 @@ import {
   discardPendingAvatar as discardPendingAvatarInTransaction,
   expirePendingAvatars as expirePendingAvatarsInTransaction,
   hasAvatarMaintenanceWork as hasAvatarMaintenanceWorkInTransaction,
-  listAvatarCleanupRows as listAvatarCleanupRowsInTransaction,
-  removeAvatarCleanupRows as removeAvatarCleanupRowsInTransaction,
   removeUserAvatar as removeUserAvatarInTransaction,
   resolveAvatarDownload as resolveAvatarDownloadInTransaction,
   setUserAvatar as setUserAvatarInTransaction,
@@ -426,11 +427,16 @@ export class Workspace extends DurableObject<Env> {
    * Computes the next maintenance alarm timestamp in ms, or null when nothing
    * requires future cleanup.
    */
-  private computeNextMaintenanceAlarmAt(sql: SqlStorage, nowMs: number): number | null {
+  private computeNextMaintenanceAlarmAt(
+    sql: SqlStorage,
+    nowMs: number,
+    options: { readonly forceCadenceWork?: boolean } = {},
+  ): number | null {
     return computeNextMaintenanceAlarmAt({
       nowMs,
       sweepSeconds: resolveAttachmentCleanupSweepSeconds(this.env),
       hasCadenceWork:
+        options.forceCadenceWork === true ||
         hasAttachmentMaintenanceWorkInTransaction(sql) ||
         hasAvatarMaintenanceWorkInTransaction(sql) ||
         hasPrunableSessionsInTransaction(sql, nowMs) ||
@@ -453,27 +459,21 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * Drains one SQLite R2 cleanup queue (`attachment_cleanup` or
-   * `avatar_cleanup`): deletes queued objects one key at a time, removes only
-   * succeeded rows, and logs a safe retry notice if any delete failed.
+   * `avatar_cleanup`) in a bounded batch (oldest-first, LIMIT 100): deletes
+   * queued objects one key at a time, removes only succeeded rows via batched
+   * `IN (...)` queries, logs a safe retry notice if any delete failed, and
+   * reports whether the batch limit was reached.
    */
   private async drainCleanupQueue(queue: {
-    listObjectKeys: (sql: SqlStorage) => string[];
-    removeObjectKeys: (sql: SqlStorage, objectKeys: readonly string[]) => void;
+    table: CleanupQueueTable;
     retryMessage: WorkspaceErrorMessage;
     retryErrorName: WorkspaceNamedError;
-  }): Promise<void> {
-    const objectKeys = this.ctx.storage.transactionSync(() =>
-      queue.listObjectKeys(this.ctx.storage.sql),
-    );
-    if (objectKeys.length === 0) {
-      return;
-    }
-    const outcome = await deleteQueuedObjectKeys(this.env.FILES, objectKeys);
-    if (outcome.deletedKeys.length > 0) {
-      this.ctx.storage.transactionSync(() =>
-        queue.removeObjectKeys(this.ctx.storage.sql, outcome.deletedKeys),
-      );
-    }
+  }): Promise<{ hitBatchLimit: boolean }> {
+    const outcome = await drainCleanupQueueBatch({
+      table: queue.table,
+      transactionSync: (work) => this.ctx.storage.transactionSync(() => work(this.ctx.storage.sql)),
+      deleteObjectKeys: (objectKeys) => deleteQueuedObjectKeys(this.env.FILES, objectKeys),
+    });
     if (outcome.failedKeys.length > 0) {
       // No filenames, keys, or bytes in logs: only that a retry is pending.
       logWorkspaceError({
@@ -481,14 +481,16 @@ export class Workspace extends DurableObject<Env> {
         errorName: queue.retryErrorName,
       });
     }
+    return { hitBatchLimit: outcome.hitBatchLimit };
   }
 
   /**
    * Runs one maintenance pass: removes expired pending Attachments and expired
    * pending Avatar reservations, prunes expired/revoked sessions and expired
-   * rate-limit buckets, and attempts queued R2 object deletions across both
-   * cleanup queues. Successfully deleted queue rows are removed; failed keys
-   * remain queued and an alarm is scheduled for the next sweep.
+   * rate-limit buckets, and attempts bounded-batch queued R2 object deletions
+   * across both cleanup queues. Successfully deleted queue rows are removed;
+   * failed keys remain queued and an alarm is scheduled for the next sweep
+   * whenever work remains or either queue sweep hit the batch limit.
    */
   private async runMaintenance(): Promise<void> {
     try {
@@ -500,22 +502,21 @@ export class Workspace extends DurableObject<Env> {
         pruneSessionsInTransaction(sql, nowMs);
         pruneExpiredRateLimitBucketsInTransaction(sql, this.env, nowMs);
       });
-      await this.drainCleanupQueue({
-        listObjectKeys: (sql) =>
-          listAttachmentCleanupRowsInTransaction(sql).map((row) => row.object_key),
-        removeObjectKeys: removeAttachmentCleanupRowsInTransaction,
+      const attachmentDrain = await this.drainCleanupQueue({
+        table: "attachment_cleanup",
         retryMessage: "attachment cleanup retry scheduled",
         retryErrorName: "AttachmentCleanupError",
       });
-      await this.drainCleanupQueue({
-        listObjectKeys: (sql) =>
-          listAvatarCleanupRowsInTransaction(sql).map((row) => row.object_key),
-        removeObjectKeys: removeAvatarCleanupRowsInTransaction,
+      const avatarDrain = await this.drainCleanupQueue({
+        table: "avatar_cleanup",
         retryMessage: "avatar cleanup retry scheduled",
         retryErrorName: "AvatarCleanupError",
       });
+      const hitBatchLimit = attachmentDrain.hitBatchLimit || avatarDrain.hitBatchLimit;
       const nextAt = this.ctx.storage.transactionSync(() =>
-        this.computeNextMaintenanceAlarmAt(this.ctx.storage.sql, Date.now()),
+        this.computeNextMaintenanceAlarmAt(this.ctx.storage.sql, Date.now(), {
+          forceCadenceWork: hitBatchLimit,
+        }),
       );
       if (nextAt !== null) {
         await this.ctx.storage.setAlarm(nextAt);
@@ -713,7 +714,9 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * Reserves an in-flight Avatar upload in SQLite and enforces per-Member
-   * Avatar upload rate limiting before any bytes are written to local R2.
+   * Avatar upload rate limiting, concurrent pending-Avatar caps, and the
+   * unified Workspace local-R2 storage quota before reading request bytes or
+   * writing to local R2.
    */
   async beginAvatarUpload(input: BeginAvatarUploadInput): Promise<BeginAvatarUploadResult> {
     return this.runner.run(
@@ -724,6 +727,8 @@ export class Workspace extends DurableObject<Env> {
           {
             pendingTtlSeconds: resolveAvatarPendingTtlSeconds(this.env),
             uploadRateLimit: resolveRateLimit(this.env, "avatarUpload"),
+            maxPendingCount: resolveAvatarPendingMaxCount(this.env),
+            maxWorkspaceBytes: resolveAttachmentQuotas(this.env).maxWorkspaceBytes,
           },
           nowMs,
         ),
@@ -733,15 +738,19 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Discards an in-flight pending Avatar reservation after a failed upload,
-   * queues its R2 object key for cleanup, and awaits immediate maintenance.
+   * Discards an in-flight pending Avatar reservation after a failed validation
+   * or upload, queueing its R2 object key for cleanup and awaiting immediate
+   * maintenance when bytes may already have been written to local R2.
    */
   async discardPendingAvatar(
     input: DiscardPendingAvatarInput,
   ): Promise<DiscardPendingAvatarResult> {
     return this.runner.run(
       (sql, nowMs) => discardPendingAvatarInTransaction(sql, input, nowMs),
-      (result) => (result.status === "discarded" ? { maintenance: "run_maintenance" } : undefined),
+      (result) =>
+        result.status === "discarded" && result.queuedCleanup
+          ? { maintenance: "run_maintenance" }
+          : undefined,
     );
   }
 

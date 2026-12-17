@@ -11,35 +11,61 @@
 import { MAX_AVATAR_BYTES, type AvatarContentType } from "../../shared/avatar";
 import type { RateLimitConfig } from "../config";
 import { isActiveMember, readUserIdentity, type SessionIdentity } from "./auth";
+import {
+  CLEANUP_QUEUE_BATCH_LIMIT,
+  hasWorkspaceStorageCapacity,
+  listCleanupQueueRows,
+  removeCleanupQueueRows,
+  type CleanupQueueRowMap,
+} from "./local-r2";
 import { avatarUploadRateLimitBucket, consumeRateLimit } from "./rate-limit";
-import { queryInBatches } from "./sql-batch";
 import type { DomainSqlStorage } from "./sql-storage";
+
+/**
+ * Provisional content type written to `pending_avatars.content_type` when
+ * pre-body admission runs before magic-byte detection. Migration 14 enforces
+ * `CHECK (content_type IN ('image/png', 'image/jpeg', 'image/webp'))` on the
+ * reservation table; `setUserAvatar` always overwrites `users.avatar_content_type`
+ * with the authoritative magic-byte-detected content type on commit.
+ */
+const PROVISIONAL_PENDING_AVATAR_CONTENT_TYPE: AvatarContentType = "image/png";
 
 export interface BeginAvatarUploadInput {
   userId: string;
   avatarId: string;
   objectKey: string;
-  contentType: AvatarContentType;
+  contentType?: AvatarContentType;
   byteSize: number;
 }
 
 export interface BeginAvatarUploadLimits {
   pendingTtlSeconds: number;
   uploadRateLimit: RateLimitConfig;
+  maxPendingCount: number;
+  maxWorkspaceBytes: number;
 }
 
 export type BeginAvatarUploadResult =
   | { status: "reserved"; expiresAt: string }
   | { status: "unauthenticated" }
-  | { status: "rate_limited"; retryAfterSeconds: number };
+  | { status: "rate_limited"; retryAfterSeconds: number }
+  | { status: "too_many_pending_avatars" }
+  | { status: "workspace_storage_quota_exceeded" };
 
 export interface DiscardPendingAvatarInput {
   avatarId: string;
   userId: string;
+  /**
+   * Whether bytes may already have been written to local R2 for this
+   * reservation (default true). Pass false when rejecting pre-R2 (e.g., body
+   * read failure or invalid image bytes) to release the reservation without
+   * queueing a non-existent R2 object for deletion.
+   */
+  objectWritten?: boolean;
 }
 
 export type DiscardPendingAvatarResult =
-  | { status: "discarded" }
+  | { status: "discarded"; queuedCleanup: boolean }
   | { status: "not_found" };
 
 export interface SetUserAvatarInput {
@@ -73,12 +99,7 @@ export type ResolveAvatarDownloadResult =
   | { status: "not_found" }
   | { status: "forbidden" };
 
-export type AvatarCleanupRow = {
-  object_key: string;
-  avatar_id: string;
-  reason: string;
-  queued_at: string;
-};
+export type AvatarCleanupRow = CleanupQueueRowMap["avatar_cleanup"];
 
 type ExistingAvatarRow = {
   avatar_id: string | null;
@@ -104,8 +125,9 @@ function queueAvatarCleanup(
 
 /**
  * Atomically checks active Membership, consumes the Member's Avatar upload
- * rate-limit bucket, and records a `pending_avatars` reservation before the
- * Worker writes any bytes to local R2.
+ * rate-limit bucket, enforces the per-Member concurrent pending-Avatar cap and
+ * the unified Workspace local-R2 byte quota, and records a `pending_avatars`
+ * reservation before the Worker buffers request bytes or writes to local R2.
  */
 export function beginAvatarUpload(
   sql: DomainSqlStorage,
@@ -137,6 +159,20 @@ export function beginAvatarUpload(
     return { status: "rate_limited", retryAfterSeconds: rateLimit.retryAfterSeconds };
   }
 
+  const pendingRow = sql
+    .exec<{ pending_count: number }>(
+      "SELECT COUNT(*) AS pending_count FROM pending_avatars WHERE user_id = ?",
+      input.userId,
+    )
+    .one();
+  if (Number(pendingRow.pending_count) + 1 > limits.maxPendingCount) {
+    return { status: "too_many_pending_avatars" };
+  }
+
+  if (!hasWorkspaceStorageCapacity(sql, input.byteSize, limits.maxWorkspaceBytes)) {
+    return { status: "workspace_storage_quota_exceeded" };
+  }
+
   const createdAt = new Date(nowMs).toISOString();
   const expiresAt = new Date(nowMs + limits.pendingTtlSeconds * 1000).toISOString();
   sql.exec(
@@ -146,7 +182,7 @@ export function beginAvatarUpload(
     input.avatarId,
     input.userId,
     input.objectKey,
-    input.contentType,
+    input.contentType ?? PROVISIONAL_PENDING_AVATAR_CONTENT_TYPE,
     input.byteSize,
     createdAt,
     expiresAt,
@@ -155,8 +191,9 @@ export function beginAvatarUpload(
 }
 
 /**
- * Removes an in-flight `pending_avatars` reservation after a failed R2 write
- * or aborted upload and queues its R2 object key for cleanup.
+ * Removes an in-flight `pending_avatars` reservation after a failed validation,
+ * aborted upload, or failed R2 write, and queues its R2 object key for cleanup
+ * when bytes may already have been written (`objectWritten !== false`).
  */
 export function discardPendingAvatar(
   sql: DomainSqlStorage,
@@ -175,10 +212,13 @@ export function discardPendingAvatar(
   if (row === undefined) {
     return { status: "not_found" };
   }
-  const nowIso = new Date(nowMs).toISOString();
-  queueAvatarCleanup(sql, row.object_key, input.avatarId, "abandoned", nowIso);
+  const queuedCleanup = input.objectWritten !== false;
+  if (queuedCleanup) {
+    const nowIso = new Date(nowMs).toISOString();
+    queueAvatarCleanup(sql, row.object_key, input.avatarId, "abandoned", nowIso);
+  }
   sql.exec("DELETE FROM pending_avatars WHERE avatar_id = ?", input.avatarId);
-  return { status: "discarded" };
+  return { status: "discarded", queuedCleanup };
 }
 
 /**
@@ -193,6 +233,13 @@ export function setUserAvatar(
   input: SetUserAvatarInput,
   nowMs: number = Date.now(),
 ): SetUserAvatarResult {
+  if (
+    !Number.isInteger(input.byteSize) ||
+    input.byteSize <= 0 ||
+    input.byteSize > MAX_AVATAR_BYTES
+  ) {
+    throw new RangeError("Avatar byte size is outside the allowed range.");
+  }
   const now = new Date(nowMs).toISOString();
   const pending = sql
     .exec<{ avatar_id: string }>(
@@ -387,25 +434,17 @@ export function hasAvatarMaintenanceWork(sql: DomainSqlStorage): boolean {
 }
 
 /** Lists up to `limit` queued Avatar object keys oldest-first for R2 deletion. */
-export function listAvatarCleanupRows(sql: DomainSqlStorage, limit: number = 100): AvatarCleanupRow[] {
-  return sql
-    .exec<AvatarCleanupRow>(
-      `SELECT object_key, avatar_id, reason, queued_at
-         FROM avatar_cleanup
-        ORDER BY queued_at ASC, object_key ASC
-        LIMIT ?`,
-      limit,
-    )
-    .toArray();
+export function listAvatarCleanupRows(
+  sql: DomainSqlStorage,
+  limit: number = CLEANUP_QUEUE_BATCH_LIMIT,
+): AvatarCleanupRow[] {
+  return listCleanupQueueRows(sql, "avatar_cleanup", limit);
 }
 
 /** Removes successfully deleted Avatar object keys from the cleanup queue. */
-export function removeAvatarCleanupRows(sql: DomainSqlStorage, objectKeys: readonly string[]): void {
-  if (objectKeys.length === 0) {
-    return;
-  }
-  queryInBatches<Record<string, never>, string>(sql, objectKeys, (placeholders, batch) => ({
-    query: `DELETE FROM avatar_cleanup WHERE object_key IN (${placeholders})`,
-    params: batch,
-  }));
+export function removeAvatarCleanupRows(
+  sql: DomainSqlStorage,
+  objectKeys: readonly string[],
+): void {
+  removeCleanupQueueRows(sql, "avatar_cleanup", objectKeys);
 }
