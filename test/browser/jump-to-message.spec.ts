@@ -226,6 +226,12 @@ test("deep-linking ?message=<rootSeq>&thread=<rootId>&reply=<replyId> anchors th
     await waitForRealtimeConnected(page);
 
     // Navigate directly to the Channel root + Thread Reply deep link.
+    const channelReadSettled = page.waitForResponse(
+      (res) =>
+        res.request().method() === "POST" &&
+        res.url().includes(`/api/conversations/${encodeURIComponent(room.channel.id)}/read`) &&
+        res.status() === 200,
+    );
     await page.goto(
       `${app.baseUrl}/channels/thread-jump-room?message=${root1.message.sequence}&thread=${encodeURIComponent(root1.message.id)}&reply=${encodeURIComponent(targetReply.message.id)}`,
     );
@@ -242,6 +248,7 @@ test("deep-linking ?message=<rootSeq>&thread=<rootId>&reply=<replyId> anchors th
     const highlightedReply = threadReplyItems(page).filter({ hasText: "Target reply two" });
     await expect(highlightedReply).toBeVisible();
     await expect(highlightedReply).toHaveAttribute("data-highlighted", "true");
+    await channelReadSettled;
 
     // Navigate directly to the DM ?message=&thread=&reply= deep link.
     await page.goto(
