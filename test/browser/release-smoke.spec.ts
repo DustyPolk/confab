@@ -507,7 +507,9 @@ test("runs the complete v1 journey across two browser contexts: setup, invite, C
       // the Conversation unread badge; the Reply Mention stays unread and the
       // Thread root shows one unread reply.
       await rootMentionItem.getByTestId("mention-open-link").click();
-      await expect(bobPage).toHaveURL(`${app.baseUrl}/channels/${channelSlug}`);
+      await expect(bobPage).toHaveURL(
+        new RegExp(`^${app.baseUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/channels/${channelSlug}\\?message=\\d+$`),
+      );
       const bobMentionRoot = itemById(bobPage, channelSlug, mentionRootId);
       await expect(bobMentionRoot).toBeVisible();
       await expect(bobMentionRoot.getByTestId("mention-chip")).toHaveText(`@${bobHandle}`);
@@ -540,7 +542,7 @@ test("runs the complete v1 journey across two browser contexts: setup, invite, C
       // Reply Mention and all badges, and closes with a clean URL.
       await replyMentionItem.getByTestId("mention-open-link").click();
       await expect(bobPage).toHaveURL(
-        `${app.baseUrl}/channels/${channelSlug}?thread=${kickoffId}`,
+        `${app.baseUrl}/channels/${channelSlug}?thread=${kickoffId}&reply=${mentionReplyId}`,
       );
       const deepLinkedThread = threadRegion(bobPage);
       await expect(deepLinkedThread).toBeVisible();
@@ -778,7 +780,7 @@ test("keeps DM parity and Thread deep links working on /dm/:id and / with Mentio
       // Mentions; the #general Reply Mention stays unread.
       await dmReplyItem.getByTestId("mention-open-link").click();
       await expect(page).toHaveURL(
-        `${app.baseUrl}/dm/${dm.conversation.id}?thread=${dm.message.id}`,
+        `${app.baseUrl}/dm/${dm.conversation.id}?thread=${dm.message.id}&reply=${dmReply.message.id}`,
       );
       await expect(
         page.getByRole("main").getByRole("heading", { level: 2, name: "Release DM Admin" }),
@@ -853,10 +855,18 @@ test("keeps DM parity and Thread deep links working on /dm/:id and / with Mentio
         .getByTestId("mention-open-link")
         .getAttribute("href");
       expect(generalDeepLinkHref).toBe(
-        `/?thread=${encodeURIComponent(generalRoot.message.id)}`,
+        `/?thread=${encodeURIComponent(generalRoot.message.id)}&reply=${encodeURIComponent(generalReply.message.id)}`,
+      );
+      const generalReadDone = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          response.url().endsWith(`/api/conversations/${generalId}/read`),
       );
       await generalReplyItem.getByTestId("mention-open-link").click();
-      await expect(page).toHaveURL(`${app.baseUrl}/?thread=${generalRoot.message.id}`);
+      await expect(page).toHaveURL(
+        `${app.baseUrl}/?thread=${generalRoot.message.id}&reply=${generalReply.message.id}`,
+      );
+      await generalReadDone;
       await expect(
         page.getByRole("main").getByRole("heading", { level: 2, name: "#general" }),
       ).toBeVisible();
@@ -874,7 +884,9 @@ test("keeps DM parity and Thread deep links working on /dm/:id and / with Mentio
       // A fresh load of `/?thread=` keeps the Thread open; closing it clears the
       // query and a reload stays on the Conversation.
       await page.reload();
-      await expect(page).toHaveURL(`${app.baseUrl}/?thread=${generalRoot.message.id}`);
+      await expect(page).toHaveURL(
+        `${app.baseUrl}/?thread=${generalRoot.message.id}&reply=${generalReply.message.id}`,
+      );
       await expect(threadRegion(page)).toBeVisible();
       await waitForRealtimeConnected(page);
       await threadRegion(page).getByRole("button", { name: "Close thread" }).click();
@@ -1036,7 +1048,9 @@ test("reconciles edits, deletes, Reactions, reads, and Mentions after a reconnec
     // Opening the root Mention's Conversation fetches the missed edit, delete,
     // Reaction, mention, and Thread indicator in one authoritative timeline.
     await rootMentionItem.getByTestId("mention-open-link").click();
-    await expect(page).toHaveURL(`${app.baseUrl}/channels/release-reconnect`);
+    await expect(page).toHaveURL(
+      `${app.baseUrl}/channels/release-reconnect?message=${missedMention.message.sequence}`,
+    );
     const oldRootItem = itemById(page, "release-reconnect", oldRoot.message.id);
     await expect(oldRootItem).toBeVisible();
     await expect(oldRootItem).toContainText("Root edited while offline");
@@ -1075,7 +1089,7 @@ test("reconciles edits, deletes, Reactions, reads, and Mentions after a reconnec
     await expect(replyMentionItem).toHaveAttribute("data-unread", "true");
     await replyMentionItem.getByTestId("mention-open-link").click();
     await expect(page).toHaveURL(
-      `${app.baseUrl}/channels/release-reconnect?thread=${oldRoot.message.id}`,
+      `${app.baseUrl}/channels/release-reconnect?thread=${oldRoot.message.id}&reply=${missedReply.message.id}`,
     );
     await expect(threadRegion(page)).toBeVisible();
     await expect(threadReplies(page)).toHaveCount(1);

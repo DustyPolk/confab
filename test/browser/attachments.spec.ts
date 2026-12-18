@@ -631,8 +631,11 @@ test("pastes clipboard images and drags/drops files across Channel, DM, and Thre
     await expect(droppedDraft).toHaveAttribute("data-attachment-state", "uploaded");
     await region.getByRole("button", { name: "Send" }).click();
     await expect(
-      messageItems(page, "composer-media").filter({ hasText: "dropped-spec.txt" }),
+      messageItems(page, "composer-media").filter({
+        has: page.getByRole("link", { name: "Download dropped-spec.txt" }),
+      }),
     ).toHaveCount(1);
+    await expect(composerInput).toBeEnabled();
 
     // Dragging an empty file enforces the existing Attachment validation error.
     await dispatchDragFiles(composerDock, "drop", [
