@@ -27,6 +27,7 @@ import type {
   RemoveChannelMemberResponse,
   RevokeInviteResponse,
   Role,
+  SearchResponse,
   SendMessageResponse,
   SendDirectMessageResponse,
   SendReplyResponse,
@@ -368,6 +369,30 @@ export function fetchMentions(options: FetchMentionsOptions = {}): Promise<Menti
   const queryString = query.toString();
   const suffix = queryString.length > 0 ? `?${queryString}` : "";
   return requestJson<MentionListResponse>(`/api/mentions${suffix}`, {
+    method: "GET",
+    signal: options.signal,
+  });
+}
+
+/**
+ * GET /api/search — full-text search across live Messages, Replies, and
+ * Attachment filenames in the acting Member's Conversations.
+ */
+export function fetchSearch(options: {
+  q: string;
+  before?: string | null;
+  limit?: number;
+  signal?: AbortSignal;
+}): Promise<SearchResponse> {
+  const query = new URLSearchParams();
+  query.set("q", options.q);
+  if (options.before !== undefined && options.before !== null) {
+    query.set("before", options.before);
+  }
+  if (options.limit !== undefined) {
+    query.set("limit", String(options.limit));
+  }
+  return requestJson<SearchResponse>(`/api/search?${query.toString()}`, {
     method: "GET",
     signal: options.signal,
   });

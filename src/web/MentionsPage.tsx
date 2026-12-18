@@ -62,7 +62,7 @@ function destinationFor(
       conversationHref,
       openHref: buildConversationMessagePath(conversationHref, {
         threadRootId: item.thread.rootMessageId,
-        replyMessageId: item.message.id,
+        replyId: item.message.id,
       }),
       conversationLabel,
       openLabel: `Open thread in ${contextLabel}`,
@@ -71,7 +71,7 @@ function destinationFor(
   return {
     conversationHref,
     openHref: buildConversationMessagePath(conversationHref, {
-      messageSequence: item.message.sequence,
+      sequence: item.message.sequence,
     }),
     conversationLabel,
     openLabel: `Open in ${contextLabel}`,

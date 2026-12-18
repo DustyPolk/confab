@@ -12,6 +12,7 @@ export const SIGN_IN_PATH = "/signin";
 export const INVITE_PATH = "/invite";
 export const RESET_PATH = "/reset";
 export const MENTIONS_PATH = "/mentions";
+export const SEARCH_PATH = "/search";
 export const CHANNEL_DIRECTORY_PATH = "/channels";
 export const DIRECT_MESSAGE_NEW_PATH = "/dm/new";
 export const ADMIN_MEMBERS_PATH = "/admin/members";
@@ -20,10 +21,12 @@ export const ADMIN_WORKSPACE_PATH = "/admin/workspace";
 
 /** Query parameter that deep-links a Conversation route to an open Thread root. */
 export const THREAD_QUERY_PARAM = "thread";
-/** Query parameter that anchors a Conversation timeline around a root Message sequence. */
+/** Query parameter that anchors a Conversation route around a target Message sequence. */
 export const MESSAGE_QUERY_PARAM = "message";
-/** Query parameter that highlights and scrolls to a specific Reply inside an open Thread. */
+/** Query parameter that highlights a specific Reply inside an opened Thread panel. */
 export const REPLY_QUERY_PARAM = "reply";
+/** Query parameter carrying the Search query string on `/search`. */
+export const SEARCH_QUERY_PARAM = "q";
 
 const CHANNEL_PATH_PATTERN = /^\/channels\/([^/]+)$/;
 const DM_CONVERSATION_PATH_PATTERN = /^\/dm\/([^/]+)$/;
@@ -44,6 +47,7 @@ export type AppRoute =
   | { kind: "invite" }
   | { kind: "reset" }
   | { kind: "mentions" }
+  | { kind: "search"; query: string }
   | { kind: "channel_directory" }
   | {
       kind: "channel";
@@ -164,13 +168,27 @@ export function parseThreadRootQuery(search: string): string | null {
   return trimmed.length === 0 ? null : trimmed;
 }
 
-export interface ConversationMessagePathOptions {
-  /** Optional root Message sequence to anchor the Conversation window around (`?message=<seq>`). */
-  messageSequence?: number | null;
-  /** Optional Thread root ID to open (`?thread=<rootId>`). */
-  threadRootId?: string | null;
-  /** Optional Reply ID to scroll to and highlight inside the open Thread (`?reply=<replyId>`). */
-  replyMessageId?: string | null;
+/**
+ * Builds the SPA path for `/search`, optionally encoding an initial query
+ * string in `?q=`.
+ */
+export function buildSearchPath(query?: string): string {
+  const trimmed = query?.trim() ?? "";
+  if (trimmed.length === 0) {
+    return SEARCH_PATH;
+  }
+  const params = new URLSearchParams();
+  params.set(SEARCH_QUERY_PARAM, trimmed);
+  return `${SEARCH_PATH}?${params.toString()}`;
+}
+
+export interface ConversationMessageLinkTarget {
+  /** Optional sequence of the target root Message (`?message=<seq>`). */
+  readonly sequence?: number | null;
+  /** Optional Thread root ID (`?thread=<rootId>`). */
+  readonly threadRootId?: string | null;
+  /** Optional Reply Message ID (`?reply=<replyId>`). */
+  readonly replyId?: string | null;
 }
 
 /**
@@ -181,7 +199,7 @@ export interface ConversationMessagePathOptions {
  */
 export function buildConversationMessagePath(
   conversationPath: string,
-  options: ConversationMessagePathOptions,
+  target: ConversationMessageLinkTarget,
 ): string {
   const hashIndex = conversationPath.indexOf("#");
   const withoutHash = hashIndex === -1 ? conversationPath : conversationPath.slice(0, hashIndex);
@@ -206,22 +224,22 @@ export function buildConversationMessagePath(
             );
           });
   if (
-    options.messageSequence !== undefined &&
-    options.messageSequence !== null &&
-    Number.isSafeInteger(options.messageSequence) &&
-    options.messageSequence >= 1
+    target.sequence !== undefined &&
+    target.sequence !== null &&
+    Number.isSafeInteger(target.sequence) &&
+    target.sequence >= 1
   ) {
     existing.push(
-      `${MESSAGE_QUERY_PARAM}=${encodeURIComponent(formatSequenceCursor(options.messageSequence))}`,
+      `${MESSAGE_QUERY_PARAM}=${encodeURIComponent(formatSequenceCursor(target.sequence))}`,
     );
   }
-  const threadRootId = options.threadRootId?.trim() ?? "";
+  const threadRootId = target.threadRootId?.trim() ?? "";
   if (threadRootId.length > 0) {
     existing.push(`${THREAD_QUERY_PARAM}=${encodeURIComponent(threadRootId)}`);
   }
-  const replyMessageId = options.replyMessageId?.trim() ?? "";
-  if (replyMessageId.length > 0) {
-    existing.push(`${REPLY_QUERY_PARAM}=${encodeURIComponent(replyMessageId)}`);
+  const replyId = target.replyId?.trim() ?? "";
+  if (replyId.length > 0) {
+    existing.push(`${REPLY_QUERY_PARAM}=${encodeURIComponent(replyId)}`);
   }
   const querySuffix = existing.length > 0 ? `?${existing.join("&")}` : "";
   return `${base}${querySuffix}${hash}`;
@@ -260,6 +278,15 @@ export function parseReplyMessageQuery(search: string): string | null {
   return trimmed.length === 0 ? null : trimmed;
 }
 
+/** Parses the `?q=` query string on `/search`, returning `""` when absent. */
+export function parseSearchRouteQuery(search: string): string {
+  const query = search.startsWith("?") ? search.slice(1) : search;
+  if (query.length === 0) {
+    return "";
+  }
+  return new URLSearchParams(query).get(SEARCH_QUERY_PARAM) ?? "";
+}
+
 /** Parses an SPA pathname and optional search string into a typed route variant. */
 export function parseAppRoute(pathname: string, search = ""): AppRoute {
   switch (pathname) {
@@ -280,6 +307,8 @@ export function parseAppRoute(pathname: string, search = ""): AppRoute {
       return { kind: "reset" };
     case MENTIONS_PATH:
       return { kind: "mentions" };
+    case SEARCH_PATH:
+      return { kind: "search", query: parseSearchRouteQuery(search) };
     case CHANNEL_DIRECTORY_PATH:
       return { kind: "channel_directory" };
     case DIRECT_MESSAGE_NEW_PATH:

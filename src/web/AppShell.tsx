@@ -44,6 +44,7 @@ import {
 import { MentionsPage } from "./MentionsPage";
 import { NewDirectMessagePage } from "./NewDirectMessagePage";
 import { ProfileDialog } from "./ProfileDialog";
+import { SearchPage } from "./SearchPage";
 import { UserAvatar } from "./UserAvatar";
 import { QuickSwitcher } from "./QuickSwitcher";
 import { usePresence } from "./presence";
@@ -58,6 +59,7 @@ import {
   DIRECT_MESSAGE_NEW_PATH,
   HOME_PATH,
   MENTIONS_PATH,
+  SEARCH_PATH,
   buildConversationMessagePath,
   channelPath,
   dmConversationPath,
@@ -165,6 +167,8 @@ export function AppShell({
   const isWorkspaceView = route.kind === "admin_workspace" && session.capabilities.manageWorkspace;
   const isAnyAdminView = isMembersView || isInvitesView || isWorkspaceView;
   const isMentionsView = route.kind === "mentions";
+  const isSearchView = route.kind === "search";
+  const searchQuery = route.kind === "search" ? route.query : "";
   const isDirectoryView = route.kind === "channel_directory";
   const isNewDmView = route.kind === "dm_new";
   const dmConversationId = route.kind === "dm" ? route.conversationId : null;
@@ -198,7 +202,7 @@ export function AppShell({
       if (rootMessageId === null) {
         onNavigate(
           buildConversationMessagePath(currentPath, {
-            messageSequence: targetMessageSequence,
+            sequence: targetMessageSequence,
           }),
           { replace: true },
         );
@@ -206,7 +210,7 @@ export function AppShell({
       }
       onNavigate(
         buildConversationMessagePath(currentPath, {
-          messageSequence: targetMessageSequence,
+          sequence: targetMessageSequence,
           threadRootId: rootMessageId,
         }),
       );
@@ -219,7 +223,7 @@ export function AppShell({
     onNavigate(
       buildConversationMessagePath(currentPath, {
         threadRootId: initialThreadRootId,
-        replyMessageId: targetReplyMessageId,
+        replyId: targetReplyMessageId,
       }),
       { replace: true },
     );
@@ -276,13 +280,27 @@ export function AppShell({
     [sidebarStore],
   );
 
-  // Global Cmd/Ctrl+K Quick Switcher and Escape handling for mobile drawer / account menu.
+  // Global Cmd/Ctrl+K Quick Switcher, Cmd/Ctrl+Shift+F Search, and Escape handling.
   useEffect(() => {
     function handleGlobalKeyDown(event: KeyboardEvent): void {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         setAccountMenuOpen(false);
         setQuickSwitcherOpen((open) => !open);
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        setAccountMenuOpen(false);
+        setQuickSwitcherOpen(false);
+        setMobileNavOpen(false);
+        if (pathname === SEARCH_PATH) {
+          const input = document.querySelector<HTMLInputElement>('[data-testid="search-query-input"]');
+          input?.focus();
+          input?.select();
+        } else {
+          onNavigate(SEARCH_PATH);
+        }
         return;
       }
       if (event.key === "Escape") {
@@ -298,7 +316,7 @@ export function AppShell({
     return () => {
       document.removeEventListener("keydown", handleGlobalKeyDown);
     };
-  }, [accountMenuOpen, mobileNavOpen]);
+  }, [accountMenuOpen, mobileNavOpen, onNavigate, pathname]);
 
   // Close the Account popover when clicking outside.
   useEffect(() => {
@@ -339,6 +357,8 @@ export function AppShell({
       title = `Channels · ${workspace.name} · Team Chat`;
     } else if (isMentionsView) {
       title = `Mentions · ${workspace.name} · Team Chat`;
+    } else if (isSearchView) {
+      title = `Search · ${workspace.name} · Team Chat`;
     } else if (isNewDmView) {
       title = `New message · ${workspace.name} · Team Chat`;
     } else if (dmConversationId !== null) {
@@ -361,6 +381,7 @@ export function AppShell({
     isWorkspaceView,
     isDirectoryView,
     isMentionsView,
+    isSearchView,
     isNewDmView,
     dmConversationId,
     conversations,
@@ -526,6 +547,19 @@ export function AppShell({
               Reconnecting…
             </span>
           ) : null}
+          <a
+            className={`slack-search-trigger${isSearchView ? " slack-search-trigger--active" : ""}`}
+            href={SEARCH_PATH}
+            data-testid="topbar-search-button"
+            aria-label="Search messages"
+            aria-current={isSearchView ? "page" : undefined}
+            title="Search messages (⇧⌘F)"
+            onClick={(event) => handleNavClick(event, SEARCH_PATH)}
+          >
+            <SearchIcon size={14} />
+            <span className="slack-search-trigger-text">Search</span>
+            <kbd className="slack-jump-kbd slack-search-kbd">⇧⌘F</kbd>
+          </a>
         </div>
       </header>
 
@@ -1009,6 +1043,14 @@ export function AppShell({
           ) : isMentionsView ? (
             <MentionsPage
               session={session}
+              onNavigate={onNavigate}
+              onSignedOut={onSignedOut}
+            />
+          ) : isSearchView ? (
+            <SearchPage
+              session={session}
+              initialQuery={searchQuery}
+              joinedChannels={joinedChannels}
               onNavigate={onNavigate}
               onSignedOut={onSignedOut}
             />

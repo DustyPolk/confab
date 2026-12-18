@@ -27,6 +27,8 @@ import {
   DIRECT_MESSAGE_NEW_PATH,
   HOME_PATH,
   MENTIONS_PATH,
+  SEARCH_PATH,
+  buildSearchPath,
   channelPath,
   dmConversationPath,
 } from "./router";
@@ -76,7 +78,7 @@ type QuickSwitcherItem =
       title: string;
       searchText: string;
       meta: string;
-      icon: "mentions" | "directory" | "new_dm" | "members" | "invites" | "workspace";
+      icon: "mentions" | "search" | "directory" | "new_dm" | "members" | "invites" | "workspace";
     };
 
 /**
@@ -144,6 +146,15 @@ export function QuickSwitcher({
     items.push(
       {
         kind: "action",
+        id: "action:search",
+        path: SEARCH_PATH,
+        title: "Search messages",
+        searchText: "search messages find files attachments",
+        meta: "Full-text Search (⇧⌘F)",
+        icon: "search",
+      },
+      {
+        kind: "action",
         id: "action:mentions",
         path: MENTIONS_PATH,
         title: "Mentions",
@@ -208,17 +219,28 @@ export function QuickSwitcher({
     return items;
   }, [channels, conversations, capabilities, resolveUser]);
 
-  const normalized = query.trim().toLowerCase();
+  const trimmedQuery = query.trim();
+  const normalized = trimmedQuery.toLowerCase();
   const filtered = useMemo(() => {
     if (normalized.length === 0) {
       return allItems;
     }
     const tokens = normalized.split(/\s+/).filter(Boolean);
-    return allItems.filter((item) => {
+    const matched = allItems.filter((item) => {
       const hay = item.searchText.toLowerCase();
       return tokens.every((token) => hay.includes(token));
     });
-  }, [allItems, normalized]);
+    matched.push({
+      kind: "action",
+      id: "action:search-query",
+      path: buildSearchPath(trimmedQuery),
+      title: `Search messages for “${trimmedQuery}”`,
+      searchText: trimmedQuery,
+      meta: "Full-text Search across Channels and DMs",
+      icon: "search",
+    });
+    return matched;
+  }, [allItems, normalized, trimmedQuery]);
 
   const safeActiveIndex = filtered.length === 0 ? -1 : Math.min(activeIndex, filtered.length - 1);
   const activeItem = safeActiveIndex >= 0 ? filtered[safeActiveIndex] : undefined;
@@ -269,6 +291,8 @@ export function QuickSwitcher({
         switch (item.icon) {
           case "mentions":
             return <AtSignIcon size={15} />;
+          case "search":
+            return <SearchIcon size={15} />;
           case "directory":
             return <CompassIcon size={15} />;
           case "new_dm":
@@ -348,6 +372,9 @@ export function QuickSwitcher({
                   role="option"
                   aria-selected={active}
                   aria-label={item.kind === "channel" ? `${item.title} ${item.meta}` : undefined}
+                  data-testid={
+                    item.id === "action:search-query" ? "quick-switcher-search-messages" : undefined
+                  }
                   className={`quick-switcher-item${active ? " quick-switcher-item--active" : ""}`}
                   onMouseEnter={() => setActiveIndex(index)}
                   onMouseDown={(event) => event.preventDefault()}

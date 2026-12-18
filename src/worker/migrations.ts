@@ -1068,6 +1068,113 @@ export const MIGRATIONS: readonly Migration[] = [
       END`,
     ],
   },
+  {
+    version: 16,
+    name: "v02_search_topics_pins_notifications",
+    statements: [
+      // In-DO SQLite FTS5 full-text search index (ADR-0006). Stores only live
+      // Messages (`deleted_at IS NULL`), maintained atomically inside Message
+      // create/edit/Tombstone transactions. `message_id` and `conversation_id`
+      // are UNINDEXED so FTS5 queries never match opaque IDs.
+      `CREATE VIRTUAL TABLE message_search_fts USING fts5(
+        message_id UNINDEXED,
+        conversation_id UNINDEXED,
+        body,
+        attachment_names,
+        tokenize='unicode61'
+      )`,
+      // Backfill existing live Messages with their ordered attached filenames.
+      `INSERT INTO message_search_fts (message_id, conversation_id, body, attachment_names)
+      SELECT
+        m.id,
+        m.conversation_id,
+        m.body,
+        COALESCE((
+          SELECT GROUP_CONCAT(a.filename, ' ' ORDER BY a.position ASC)
+            FROM attachments a
+           WHERE a.message_id = m.id
+             AND a.status = 'attached'
+        ), '')
+      FROM messages m
+      WHERE m.deleted_at IS NULL`,
+      // Supports newest-first search pagination ordered by `(created_at DESC, id DESC)`.
+      `CREATE INDEX messages_created_id_idx ON messages(created_at DESC, id DESC)`,
+      // Optional Channel topic (NULL when unset, 1-250 Unicode code points when set).
+      // Replace the blanket `channels_immutable` trigger so only `topic` is mutable
+      // while identity fields remain strictly immutable.
+      `ALTER TABLE channels ADD COLUMN topic TEXT DEFAULT NULL
+        CHECK (topic IS NULL OR (length(topic) BETWEEN 1 AND 250))`,
+      `DROP TRIGGER channels_immutable`,
+      `CREATE TRIGGER channels_immutable
+      BEFORE UPDATE OF conversation_id, slug, visibility, is_general, created_at ON channels
+      WHEN NEW.conversation_id != OLD.conversation_id
+        OR NEW.slug != OLD.slug
+        OR NEW.visibility != OLD.visibility
+        OR NEW.is_general != OLD.is_general
+        OR NEW.created_at != OLD.created_at
+      BEGIN
+        SELECT RAISE(ABORT, 'channels cannot be modified after creation');
+      END`,
+      // Conversation-level Pins (any live Message in that Conversation, up to 25).
+      `CREATE TABLE conversation_pins (
+        conversation_id TEXT NOT NULL REFERENCES conversations(id),
+        message_id TEXT NOT NULL REFERENCES messages(id),
+        pinned_by TEXT NOT NULL REFERENCES users(id),
+        pinned_at TEXT NOT NULL,
+        PRIMARY KEY (conversation_id, message_id)
+      )`,
+      `CREATE INDEX conversation_pins_conversation_pinned_idx
+        ON conversation_pins(conversation_id, pinned_at DESC, message_id DESC)`,
+      `CREATE TRIGGER conversation_pins_require_live_message
+      BEFORE INSERT ON conversation_pins
+      WHEN NOT EXISTS (
+        SELECT 1 FROM messages WHERE id = NEW.message_id AND deleted_at IS NULL
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'conversation_pins require a live Message');
+      END`,
+      `CREATE TRIGGER conversation_pins_conversation_matches
+      BEFORE INSERT ON conversation_pins
+      WHEN NOT EXISTS (
+        SELECT 1
+          FROM messages
+         WHERE id = NEW.message_id AND conversation_id = NEW.conversation_id
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'conversation_pins.conversation_id must match the Message conversation');
+      END`,
+      `CREATE TRIGGER conversation_pins_limit
+      BEFORE INSERT ON conversation_pins
+      WHEN NOT EXISTS (
+        SELECT 1
+          FROM conversation_pins
+         WHERE conversation_id = NEW.conversation_id
+           AND message_id = NEW.message_id
+      )
+        AND (
+          SELECT COUNT(*)
+            FROM conversation_pins
+           WHERE conversation_id = NEW.conversation_id
+        ) >= 25
+      BEGIN
+        SELECT RAISE(ABORT, 'a Conversation can have at most 25 Pins');
+      END`,
+      `CREATE TRIGGER conversation_pins_immutable
+      BEFORE UPDATE ON conversation_pins
+      BEGIN
+        SELECT RAISE(ABORT, 'conversation_pins rows are immutable');
+      END`,
+      // Per-(Membership, Conversation) Notification preference. Absence of a row
+      // resolves to 'all' for DMs and 'mentions' for Channels.
+      `CREATE TABLE conversation_notification_preferences (
+        user_id TEXT NOT NULL REFERENCES users(id),
+        conversation_id TEXT NOT NULL REFERENCES conversations(id),
+        level TEXT NOT NULL CHECK (level IN ('all', 'mentions', 'muted')),
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, conversation_id)
+      )`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

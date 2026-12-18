@@ -459,6 +459,63 @@ export interface MentionListResponse {
   nextCursor: string | null;
 }
 
+/** Plain-text UTF-16 range `[start, end)` highlighting a Search match (never HTML). */
+export interface SearchHighlightRange {
+  start: number;
+  end: number;
+}
+
+/** Matched Attachment filename and highlight ranges within `filename`. */
+export interface SearchAttachmentHighlight {
+  attachmentId: string;
+  filename: string;
+  ranges: SearchHighlightRange[];
+}
+
+/**
+ * Plain-text match highlight metadata returned on each Search result so the
+ * frontend highlights matches via React text nodes without raw HTML.
+ */
+export interface SearchMatchHighlights {
+  bodyExcerpt: string;
+  bodyRanges: SearchHighlightRange[];
+  attachments: SearchAttachmentHighlight[];
+}
+
+/**
+ * Thread context for a Reply Search result: extends `MentionThreadContext`
+ * with `rootSequence` so links can target `?message=<rootSeq>&thread=<rootId>&reply=<replyId>`.
+ */
+export interface SearchThreadContext extends MentionThreadContext {
+  rootSequence: number;
+}
+
+/**
+ * One matching Message returned by `GET /api/search`. `message` is the
+ * canonical viewer-specific Message DTO; `conversation` carries the joined
+ * Channel summary or email-free DM counterpart; `thread` carries parent Thread
+ * context for Replies (or `null` for roots); `highlights` carries plain-text
+ * match ranges for body and Attachment filenames.
+ */
+export interface SearchResultItem {
+  messageId: string;
+  conversation: MentionConversationContext;
+  thread: SearchThreadContext | null;
+  message: Message;
+  highlights: SearchMatchHighlights;
+}
+
+/**
+ * Response of `GET /api/search`: newest-first matching live Messages across
+ * Conversations the acting Member currently belongs to, cursor-paged by
+ * `(createdAt, messageId)`.
+ */
+export interface SearchResponse {
+  query: string;
+  results: SearchResultItem[];
+  nextCursor: string | null;
+}
+
 /**
  * Response of POST /api/conversations/:conversationId/threads/:rootMessageId/replies:
  * the canonical Reply and the root's current Thread summary. A new Reply is
