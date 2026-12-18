@@ -24,6 +24,7 @@ import {
   type ConversationSyncSnapshot,
   type ConversationSyncTarget,
   type SendMessageCommand,
+  type StreamNewerSnapshot,
   type StreamOlderSnapshot,
 } from "./conversation-sync";
 import {
@@ -48,6 +49,7 @@ export interface UseConversationSyncOptions {
   target: ConversationSyncTarget;
   session: AuthSessionResponse;
   selectedThreadRootId: string | null;
+  targetMessageSequence?: number | null;
   callbacks: ConversationSyncCallbacks;
 }
 
@@ -64,6 +66,7 @@ export function useConversationSync({
   target,
   session,
   selectedThreadRootId,
+  targetMessageSequence = null,
   callbacks,
 }: UseConversationSyncOptions): ConversationSyncBinding {
   const transport = useWebTransport();
@@ -76,6 +79,8 @@ export function useConversationSync({
   userRef.current = session.user;
   const initialThreadRef = useRef(selectedThreadRootId);
   initialThreadRef.current = selectedThreadRootId;
+  const initialAnchorRef = useRef(targetMessageSequence);
+  initialAnchorRef.current = targetMessageSequence;
   const callbacksRef = useRef(callbacks);
   callbacksRef.current = callbacks;
 
@@ -92,10 +97,14 @@ export function useConversationSync({
         transport,
         callbacks: callbacksRef.current,
         initialThreadRootId: initialThreadRef.current,
+        initialAnchorSequence: initialAnchorRef.current,
         deferConnect: true,
       }),
     [transport, targetKind, targetId],
   );
+
+  const lastEngineRef = useRef<ConversationSyncEngine | null>(null);
+  const lastTargetSequenceRef = useRef<number | null>(targetMessageSequence);
 
   useEffect(() => {
     engine.setCallbacks(callbacks);
@@ -124,6 +133,25 @@ export function useConversationSync({
       engine.dispose();
     };
   }, [engine]);
+
+  useEffect(() => {
+    if (lastEngineRef.current !== engine) {
+      lastEngineRef.current = engine;
+      lastTargetSequenceRef.current = targetMessageSequence;
+      return;
+    }
+    const prevSequence = lastTargetSequenceRef.current;
+    lastTargetSequenceRef.current = targetMessageSequence;
+    if (targetMessageSequence !== null && targetMessageSequence !== prevSequence) {
+      void engine.jumpToSequence(targetMessageSequence);
+    } else if (
+      targetMessageSequence === null &&
+      prevSequence !== null &&
+      engine.getSnapshot().timeline.hasNewer
+    ) {
+      void engine.jumpToLatest();
+    }
+  }, [engine, targetMessageSequence]);
 
   const snapshot = useSyncExternalStore(
     engine.subscribe,
@@ -366,6 +394,53 @@ export function MessageStreamOlderPagination({
       ) : (
         <button className="button button--ghost" type="button" onClick={onLoad}>
           Load older {noun}
+        </button>
+      )}
+    </div>
+  );
+}
+
+export interface MessageStreamNewerPaginationProps {
+  newer: StreamNewerSnapshot;
+  onLoad: () => void;
+}
+
+/** Newer-history pagination control rendered below an anchored Conversation window. */
+export function MessageStreamNewerPagination({
+  newer,
+  onLoad,
+}: MessageStreamNewerPaginationProps): React.JSX.Element | null {
+  if (!newer.hasMore && !newer.loading && newer.error === null) {
+    return null;
+  }
+  return (
+    <div className="timeline-newer" data-testid="timeline-newer">
+      {newer.error !== null ? (
+        <>
+          <div className="alert alert--error" role="alert">
+            {newer.error}
+          </div>
+          <button
+            className="button button--ghost"
+            type="button"
+            disabled={newer.loading}
+            onClick={onLoad}
+          >
+            {newer.loading ? "Loading newer messages…" : "Try again"}
+          </button>
+        </>
+      ) : newer.loading ? (
+        <p className="muted" role="status">
+          Loading newer messages…
+        </p>
+      ) : (
+        <button
+          className="button button--ghost"
+          type="button"
+          data-testid="load-newer-messages"
+          onClick={onLoad}
+        >
+          Load newer messages
         </button>
       )}
     </div>

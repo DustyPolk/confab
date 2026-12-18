@@ -43,6 +43,91 @@ export type MessagePageQueryResult =
   | { ok: true; values: { before: number | null; limit: number } }
   | { ok: false; fields: MessagePageQueryErrors };
 
+export type MessageWindowCursor =
+  | { kind: "latest" }
+  | { kind: "before"; sequence: number }
+  | { kind: "after"; sequence: number }
+  | { kind: "around"; sequence: number };
+
+export interface ConversationMessagePageQueryInput {
+  before?: string | null;
+  after?: string | null;
+  around?: string | null;
+  limit?: string | null;
+}
+
+export type ConversationMessagePageQueryField = "before" | "after" | "around" | "cursor" | "limit";
+export type ConversationMessagePageQueryErrors = Partial<
+  Record<ConversationMessagePageQueryField, string>
+>;
+
+export type ConversationMessagePageQueryResult =
+  | { ok: true; values: { cursor: MessageWindowCursor; limit: number } }
+  | { ok: false; fields: ConversationMessagePageQueryErrors };
+
+/**
+ * Parses mutually exclusive `before`, `after`, or `around` sequence cursors
+ * alongside an optional `limit` for Conversation root Message windowing.
+ * Conflicting cursor combinations and malformed or non-positive values are
+ * rejected without echoing submitted input.
+ */
+export function parseConversationMessagePageQuery(
+  input: ConversationMessagePageQueryInput,
+): ConversationMessagePageQueryResult {
+  const fields: ConversationMessagePageQueryErrors = {};
+  let cursor: MessageWindowCursor = { kind: "latest" };
+  let cursorCount = 0;
+  let limit = MESSAGE_PAGE_DEFAULT_LIMIT;
+
+  if (input.before !== undefined && input.before !== null) {
+    cursorCount += 1;
+    const parsedBefore = parseSequenceCursor(input.before);
+    if (parsedBefore === null) {
+      fields.before = "Cursor must be a positive sequence number.";
+    } else {
+      cursor = { kind: "before", sequence: parsedBefore };
+    }
+  }
+
+  if (input.after !== undefined && input.after !== null) {
+    cursorCount += 1;
+    const parsedAfter = parseSequenceCursor(input.after);
+    if (parsedAfter === null) {
+      fields.after = "Cursor must be a positive sequence number.";
+    } else {
+      cursor = { kind: "after", sequence: parsedAfter };
+    }
+  }
+
+  if (input.around !== undefined && input.around !== null) {
+    cursorCount += 1;
+    const parsedAround = parseSequenceCursor(input.around);
+    if (parsedAround === null) {
+      fields.around = "Cursor must be a positive sequence number.";
+    } else {
+      cursor = { kind: "around", sequence: parsedAround };
+    }
+  }
+
+  if (cursorCount > 1) {
+    fields.cursor = "Specify at most one of before, after, or around.";
+  }
+
+  if (input.limit !== undefined && input.limit !== null) {
+    const parsedLimit = parsePositiveSafeInteger(input.limit);
+    if (parsedLimit === null) {
+      fields.limit = "Limit must be a positive integer.";
+    } else {
+      limit = Math.min(parsedLimit, MESSAGE_PAGE_MAX_LIMIT);
+    }
+  }
+
+  if (Object.keys(fields).length > 0) {
+    return { ok: false, fields };
+  }
+  return { ok: true, values: { cursor, limit } };
+}
+
 /**
  * Parses `before` (sequence cursor) and `limit` query parameters for a
  * newest-first Message page. Limits default to 50 and are capped at 100;
@@ -108,6 +193,79 @@ export function paginateBySequence<T extends SequenceOrdered>(
   return {
     items,
     nextCursor: hasMore && last !== undefined ? formatSequenceCursor(last.sequence) : null,
+  };
+}
+
+export interface SequenceWindow<T extends SequenceOrdered> {
+  /** Root items ordered newest-first (descending sequence). */
+  items: T[];
+  hasOlder: boolean;
+  hasNewer: boolean;
+  nextBeforeCursor: string | null;
+  nextAfterCursor: string | null;
+}
+
+/**
+ * Combines lookahead slices from both sides of an `around=<sequence>` target
+ * into one balanced newest-first window of at most `limit` items.
+ *
+ * - `olderAndAnchorDesc` holds rows with `sequence <= target` ordered DESC,
+ *   fetched with `LIMIT limit + 1`.
+ * - `newerAsc` holds rows with `sequence > target` ordered ASC, fetched with
+ *   `LIMIT limit + 1`.
+ *
+ * When one side has fewer rows than its half of `limit`, remaining slots are
+ * redistributed to the other side so full pages are returned near the start or
+ * end of a Conversation. Lookahead rows signal `hasOlder` and `hasNewer`
+ * without an extra query.
+ */
+export function buildAroundWindow<T extends SequenceOrdered>(
+  olderAndAnchorDesc: readonly T[],
+  newerAsc: readonly T[],
+  targetSequence: number,
+  limit: number,
+): SequenceWindow<T> {
+  if (!Number.isInteger(limit) || limit < 1) {
+    throw new RangeError("A Message page limit must be a positive integer.");
+  }
+
+  const hasExactAnchor =
+    olderAndAnchorDesc.length > 0 && olderAndAnchorDesc[0]!.sequence === targetSequence;
+  const idealOlderAndAnchor = hasExactAnchor
+    ? 1 + Math.floor((limit - 1) / 2)
+    : Math.ceil(limit / 2);
+  const idealNewer = limit - idealOlderAndAnchor;
+
+  let takeOlderAndAnchor = Math.min(olderAndAnchorDesc.length, idealOlderAndAnchor);
+  let takeNewer = Math.min(newerAsc.length, idealNewer);
+
+  let remaining = limit - (takeOlderAndAnchor + takeNewer);
+  if (remaining > 0 && takeOlderAndAnchor < olderAndAnchorDesc.length) {
+    const extra = Math.min(remaining, olderAndAnchorDesc.length - takeOlderAndAnchor);
+    takeOlderAndAnchor += extra;
+    remaining -= extra;
+  }
+  if (remaining > 0 && takeNewer < newerAsc.length) {
+    const extra = Math.min(remaining, newerAsc.length - takeNewer);
+    takeNewer += extra;
+    remaining -= extra;
+  }
+
+  const selectedNewerDesc = newerAsc.slice(0, takeNewer).reverse();
+  const selectedOlderAndAnchorDesc = olderAndAnchorDesc.slice(0, takeOlderAndAnchor);
+  const items = [...selectedNewerDesc, ...selectedOlderAndAnchorDesc];
+
+  const hasOlder = olderAndAnchorDesc.length > takeOlderAndAnchor && items.length > 0;
+  const hasNewer = newerAsc.length > takeNewer && items.length > 0;
+  const oldest = items[items.length - 1];
+  const newest = items[0];
+
+  return {
+    items,
+    hasOlder,
+    hasNewer,
+    nextBeforeCursor: hasOlder && oldest !== undefined ? formatSequenceCursor(oldest.sequence) : null,
+    nextAfterCursor: hasNewer && newest !== undefined ? formatSequenceCursor(newest.sequence) : null,
   };
 }
 

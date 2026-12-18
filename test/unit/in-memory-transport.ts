@@ -11,6 +11,7 @@ import type {
   ThreadResponse,
 } from "../../src/shared/api";
 import type {
+  FetchMessagesTransportOptions,
   FetchPageTransportOptions,
   MarkReadTransportInput,
   SendMessageTransportInput,
@@ -49,7 +50,7 @@ export interface InMemoryTransportHandlers {
   fetchConversations?: (signal?: AbortSignal) => Promise<ConversationListResponse>;
   fetchMessages?: (
     conversationId: string,
-    options?: FetchPageTransportOptions,
+    options?: FetchMessagesTransportOptions,
   ) => Promise<MessageListResponse>;
   markConversationRead?: (
     conversationId: string,
@@ -88,7 +89,7 @@ export interface InMemoryTransportCalls {
   readonly fetchConversations: Array<{ signal?: AbortSignal }>;
   readonly fetchMessages: Array<{
     conversationId: string;
-    options?: FetchPageTransportOptions;
+    options?: FetchMessagesTransportOptions;
   }>;
   readonly markConversationRead: Array<{
     conversationId: string;

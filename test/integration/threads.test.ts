@@ -236,7 +236,15 @@ describe("Threads and Replies", () => {
       );
       expect(timeline.status).toBe(200);
       const timelineBody = timeline.json<MessageListResponse>();
-      expect(Object.keys(timelineBody).sort()).toEqual(["latestSequence", "messages", "nextCursor"]);
+      expect(Object.keys(timelineBody).sort()).toEqual([
+        "hasNewer",
+        "hasOlder",
+        "latestSequence",
+        "messages",
+        "nextAfterCursor",
+        "nextBeforeCursor",
+        "nextCursor",
+      ]);
       expect(timelineBody.messages).toEqual([thread.root]);
       expect(timelineBody.nextCursor).toBeNull();
       expect(timelineBody.latestSequence).toBe(3);

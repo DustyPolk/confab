@@ -9,16 +9,21 @@ import {
   HOME_PATH,
   INVITE_PATH,
   MENTIONS_PATH,
+  MESSAGE_QUERY_PARAM,
+  REPLY_QUERY_PARAM,
   RESET_PATH,
   SETUP_PATH,
   SIGN_IN_PATH,
   THREAD_QUERY_PARAM,
+  buildConversationMessagePath,
   buildConversationThreadPath,
   channelPath,
   dmConversationPath,
   parseAppRoute,
   parseChannelPath,
   parseDirectMessagePath,
+  parseMessageSequenceQuery,
+  parseReplyMessageQuery,
   parseThreadRootQuery,
 } from "../../src/shared/routes";
 
@@ -36,7 +41,12 @@ describe("SPA route registry", () => {
     expect(ADMIN_INVITES_PATH).toBe("/admin/invites");
     expect(ADMIN_WORKSPACE_PATH).toBe("/admin/workspace");
 
-    expect(parseAppRoute("/")).toEqual({ kind: "home", threadRootId: null });
+    expect(parseAppRoute("/")).toEqual({
+      kind: "home",
+      threadRootId: null,
+      messageSequence: null,
+      replyMessageId: null,
+    });
     expect(parseAppRoute("/setup")).toEqual({ kind: "setup" });
     expect(parseAppRoute("/signin")).toEqual({ kind: "sign_in" });
     expect(parseAppRoute("/invite")).toEqual({ kind: "invite" });
@@ -74,11 +84,15 @@ describe("SPA route registry", () => {
       kind: "channel",
       slug: "general",
       threadRootId: null,
+      messageSequence: null,
+      replyMessageId: null,
     });
     expect(parseAppRoute("/channels/a%2Db")).toEqual({
       kind: "channel",
       slug: "a-b",
       threadRootId: null,
+      messageSequence: null,
+      replyMessageId: null,
     });
 
     for (const pathname of [
@@ -126,11 +140,15 @@ describe("SPA route registry", () => {
       kind: "dm",
       conversationId: "cnv_abc123",
       threadRootId: null,
+      messageSequence: null,
+      replyMessageId: null,
     });
     expect(parseAppRoute("/dm/cnv%5Fabc123")).toEqual({
       kind: "dm",
       conversationId: "cnv_abc123",
       threadRootId: null,
+      messageSequence: null,
+      replyMessageId: null,
     });
 
     for (const pathname of [
@@ -191,22 +209,94 @@ describe("SPA route registry", () => {
     expect(parseAppRoute("/", "?thread=msg_root")).toEqual({
       kind: "home",
       threadRootId: "msg_root",
+      messageSequence: null,
+      replyMessageId: null,
     });
     expect(parseAppRoute("/channels/general", "?thread=msg_root")).toEqual({
       kind: "channel",
       slug: "general",
       threadRootId: "msg_root",
+      messageSequence: null,
+      replyMessageId: null,
     });
     expect(parseAppRoute("/dm/cnv_1", "?foo=1&thread=msg_root")).toEqual({
       kind: "dm",
       conversationId: "cnv_1",
       threadRootId: "msg_root",
+      messageSequence: null,
+      replyMessageId: null,
     });
     expect(parseAppRoute("/channels/general", "?thread=%20%20")).toEqual({
       kind: "channel",
       slug: "general",
       threadRootId: null,
+      messageSequence: null,
+      replyMessageId: null,
     });
     expect(parseAppRoute("/mentions", "?thread=msg_root")).toEqual({ kind: "mentions" });
+  });
+
+  it("builds and parses message anchor and Thread Reply deep-link queries on Conversation routes", () => {
+    expect(MESSAGE_QUERY_PARAM).toBe("message");
+    expect(REPLY_QUERY_PARAM).toBe("reply");
+
+    expect(buildConversationMessagePath("/channels/room", { messageSequence: 42 })).toBe(
+      "/channels/room?message=42",
+    );
+    expect(buildConversationMessagePath("/", { messageSequence: 7 })).toBe("/?message=7");
+    expect(
+      buildConversationMessagePath("/channels/room", {
+        messageSequence: 12,
+        threadRootId: "msg_root",
+        replyMessageId: "msg_reply",
+      }),
+    ).toBe("/channels/room?message=12&thread=msg_root&reply=msg_reply");
+    expect(
+      buildConversationMessagePath("/dm/cnv_1", {
+        threadRootId: "msg_root",
+        replyMessageId: "msg_reply",
+      }),
+    ).toBe("/dm/cnv_1?thread=msg_root&reply=msg_reply");
+    expect(
+      buildConversationMessagePath("/channels/room?foo=1&message=5&thread=old&reply=old#frag", {
+        messageSequence: 9,
+      }),
+    ).toBe("/channels/room?foo=1&message=9#frag");
+    expect(buildConversationMessagePath("/channels/room?message=5&thread=msg_1", {})).toBe(
+      "/channels/room",
+    );
+
+    expect(parseMessageSequenceQuery("?message=42")).toBe(42);
+    expect(parseMessageSequenceQuery("message=1")).toBe(1);
+    for (const bad of ["", "?message=", "?message=0", "?message=-5", "?message=abc", "?message=1.5"]) {
+      expect(parseMessageSequenceQuery(bad), bad).toBeNull();
+    }
+
+    expect(parseReplyMessageQuery("?reply=msg_rep")).toBe("msg_rep");
+    expect(parseReplyMessageQuery("?reply=")).toBeNull();
+    expect(parseReplyMessageQuery("?reply=%20%20")).toBeNull();
+
+    expect(
+      parseAppRoute("/channels/eng", "?message=42&thread=msg_root&reply=msg_rep"),
+    ).toEqual({
+      kind: "channel",
+      slug: "eng",
+      threadRootId: "msg_root",
+      messageSequence: 42,
+      replyMessageId: "msg_rep",
+    });
+    expect(parseAppRoute("/dm/cnv_1", "?message=15")).toEqual({
+      kind: "dm",
+      conversationId: "cnv_1",
+      threadRootId: null,
+      messageSequence: 15,
+      replyMessageId: null,
+    });
+    expect(parseAppRoute("/", "?message=notanumber&reply=%20")).toEqual({
+      kind: "home",
+      threadRootId: null,
+      messageSequence: null,
+      replyMessageId: null,
+    });
   });
 });

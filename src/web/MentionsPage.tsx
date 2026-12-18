@@ -11,7 +11,7 @@ import { useUserIdentity } from "./user-identity";
 import type { UserIdentityProjection } from "./user-identity-store";
 import {
   HOME_PATH,
-  buildConversationThreadPath,
+  buildConversationMessagePath,
   channelPath,
   dmConversationPath,
   handleSpaLinkClick,
@@ -60,14 +60,19 @@ function destinationFor(
   if (item.thread !== null) {
     return {
       conversationHref,
-      openHref: buildConversationThreadPath(conversationHref, item.thread.rootMessageId),
+      openHref: buildConversationMessagePath(conversationHref, {
+        threadRootId: item.thread.rootMessageId,
+        replyMessageId: item.message.id,
+      }),
       conversationLabel,
       openLabel: `Open thread in ${contextLabel}`,
     };
   }
   return {
     conversationHref,
-    openHref: conversationHref,
+    openHref: buildConversationMessagePath(conversationHref, {
+      messageSequence: item.message.sequence,
+    }),
     conversationLabel,
     openLabel: `Open in ${contextLabel}`,
   };

@@ -22,6 +22,12 @@ interface DirectMessagePageProps {
   onConversationReadState?: (state: ConversationReadState) => void;
   /** Thread root from a `?thread=` deep link; opens the Thread panel on load. */
   initialThreadRootId?: string | null;
+  /** Optional root Message sequence from `?message=` to anchor, scroll to, and highlight. */
+  targetMessageSequence?: number | null;
+  /** Optional Reply ID from `?reply=` to scroll to and highlight inside the open Thread. */
+  targetReplyMessageId?: string | null;
+  /** Clears `?message=` from the current URL when returning to live tail mode. */
+  onClearMessageAnchor?: () => void;
   /** Mirrors Thread open/close into the `?thread=` route query. */
   onThreadRouteChange?: (rootMessageId: string | null) => void;
   onNavigate: (path: string) => void;
@@ -45,6 +51,9 @@ export function DirectMessagePage({
   onRefreshConversations,
   onConversationReadState,
   initialThreadRootId = null,
+  targetMessageSequence = null,
+  targetReplyMessageId = null,
+  onClearMessageAnchor,
   onThreadRouteChange,
   onNavigate,
   onSignedOut,
@@ -93,6 +102,9 @@ export function DirectMessagePage({
           mentionScope={{ kind: "dm", counterpart }}
           onConversationReadState={onConversationReadState}
           initialThreadRootId={initialThreadRootId}
+          targetMessageSequence={targetMessageSequence}
+          targetReplyMessageId={targetReplyMessageId}
+          onClearMessageAnchor={onClearMessageAnchor}
           onThreadRouteChange={onThreadRouteChange}
         />
       </div>

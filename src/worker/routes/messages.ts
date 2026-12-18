@@ -10,7 +10,7 @@ import type {
   SendReplyResponse,
   ThreadResponse,
 } from "../../shared/api";
-import { parseMessagePageQuery } from "../../shared/messages";
+import { parseConversationMessagePageQuery, parseMessagePageQuery } from "../../shared/messages";
 import {
   MAX_DISTINCT_REACTIONS_PER_MESSAGE,
   validateAddReactionInput,
@@ -120,7 +120,8 @@ function selfDmResponse(): Response {
 
 /**
  * GET /api/conversations/:conversationId/messages — lists main-timeline root
- * Messages newest-first by sequence cursor for a Conversation member.
+ * Messages newest-first by sequence cursor (`before`, `after`, or `around`)
+ * for a Conversation member.
  */
 export async function handleConversationMessagesList({
   request,
@@ -129,8 +130,10 @@ export async function handleConversationMessagesList({
   params,
 }: ApiAuthContext<{ readonly conversationId: string }>): Promise<Response> {
   const { searchParams } = new URL(request.url);
-  const page = parseMessagePageQuery({
+  const page = parseConversationMessagePageQuery({
     before: searchParams.get("before"),
+    after: searchParams.get("after"),
+    around: searchParams.get("around"),
     limit: searchParams.get("limit"),
   });
   if (!page.ok) {
@@ -140,7 +143,7 @@ export async function handleConversationMessagesList({
   const result = await workspace.listMessages({
     actingUserId: auth.identity.user.id,
     conversationId: params.conversationId,
-    beforeSequence: page.values.before,
+    cursor: page.values.cursor,
     limit: page.values.limit,
   });
   switch (result.status) {
@@ -148,6 +151,10 @@ export async function handleConversationMessagesList({
       const body: MessageListResponse = {
         messages: result.messages,
         nextCursor: result.nextCursor,
+        hasOlder: result.hasOlder,
+        hasNewer: result.hasNewer,
+        nextBeforeCursor: result.nextBeforeCursor,
+        nextAfterCursor: result.nextAfterCursor,
         latestSequence: result.latestSequence,
       };
       return jsonResponse(body);
