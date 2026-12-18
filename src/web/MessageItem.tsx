@@ -72,6 +72,8 @@ export interface MessageItemProps {
   currentUserId: string;
   /** True for consecutive same-author rows within the 5-minute Slack grouping window. */
   compact?: boolean;
+  /** True while briefly highlighted as the target of a jump-to-message deep link. */
+  highlighted?: boolean;
   /**
    * True when the viewer is an active Admin looking at a public Channel. Admins
    * may delete any Message there, but never edit others' Messages and never
@@ -107,6 +109,7 @@ export function MessageItem({
   entry,
   currentUserId,
   compact = false,
+  highlighted = false,
   canModeratePublicChannel = false,
   onOpenThread,
   onRetry,
@@ -323,9 +326,11 @@ export function MessageItem({
         isCompactRow ? " message-item--compact" : ""
       }${isTombstone ? " message-item--tombstone" : ""}${
         reactions.pickerOpen ? " message-item--picker-open" : ""
-      }`}
+      }${highlighted ? " message-item--highlighted" : ""}`}
       data-message-state={view.state}
       data-message-id={view.messageId ?? undefined}
+      data-message-sequence={sentMessage !== null ? sentMessage.sequence : undefined}
+      data-highlighted={highlighted ? "true" : undefined}
       data-tombstone={isTombstone ? "true" : undefined}
       data-compact={isCompactRow ? "true" : undefined}
     >

@@ -9,12 +9,14 @@ import {
   isCompatibleMessageReplay,
   createClientMessageId,
   paginateBySequence,
+  parseConversationMessagePageQuery,
   parseMessagePageQuery,
   parseSequenceCursor,
 } from "../../src/shared/messages";
 import { validateClientMessageId } from "../../src/shared/validation";
 import { sendDirectMessage } from "../../src/worker/domain/dms";
-import { editMessage, sendMessage } from "../../src/worker/domain/messages";
+import { editMessage, listMessages, sendMessage } from "../../src/worker/domain/messages";
+import { sendReply } from "../../src/worker/domain/threads";
 import type { DomainSqlStorage, DomainSqlValue } from "../../src/worker/domain/sql-storage";
 import { MIGRATIONS } from "../../src/worker/migrations";
 
@@ -497,5 +499,372 @@ describe("Message send per-Member rate limit", () => {
         T0 + 60_000,
       ).status,
     ).toBe("edited");
+  });
+});
+
+describe("Conversation bidirectional message pagination query parsing", () => {
+  it("parses latest, before, after, and around cursors with default and capped limits", () => {
+    expect(parseConversationMessagePageQuery({})).toEqual({
+      ok: true,
+      values: { cursor: { kind: "latest" }, limit: 50 },
+    });
+    expect(parseConversationMessagePageQuery({ before: "17", limit: "25" })).toEqual({
+      ok: true,
+      values: { cursor: { kind: "before", sequence: 17 }, limit: 25 },
+    });
+    expect(parseConversationMessagePageQuery({ after: "12", limit: "10" })).toEqual({
+      ok: true,
+      values: { cursor: { kind: "after", sequence: 12 }, limit: 10 },
+    });
+    expect(parseConversationMessagePageQuery({ around: "42", limit: "200" })).toEqual({
+      ok: true,
+      values: { cursor: { kind: "around", sequence: 42 }, limit: 100 },
+    });
+  });
+
+  it("rejects conflicting cursor combinations without echoing submitted values", () => {
+    for (const input of [
+      { before: "10", after: "5" },
+      { before: "10", around: "5" },
+      { after: "5", around: "10" },
+      { before: "10", after: "5", around: "7" },
+    ]) {
+      const result = parseConversationMessagePageQuery(input);
+      expect(result.ok, JSON.stringify(input)).toBe(false);
+      if (!result.ok) {
+        expect(result.fields.cursor).toMatch(/before.*after.*around/i);
+      }
+    }
+  });
+
+  it("rejects malformed after and around cursors without echoing submitted values", () => {
+    for (const raw of ["0", "-1", "1.5", "abc", "", " 5 ", "01", "9007199254740992", "SECRET_VAL"]) {
+      const afterRes = parseConversationMessagePageQuery({ after: raw });
+      expect(afterRes.ok, `after=${JSON.stringify(raw)}`).toBe(false);
+      if (!afterRes.ok) {
+        expect(Object.keys(afterRes.fields)).toEqual(["after"]);
+        expect(afterRes.fields.after).not.toContain("SECRET_VAL");
+      }
+
+      const aroundRes = parseConversationMessagePageQuery({ around: raw });
+      expect(aroundRes.ok, `around=${JSON.stringify(raw)}`).toBe(false);
+      if (!aroundRes.ok) {
+        expect(Object.keys(aroundRes.fields)).toEqual(["around"]);
+        expect(aroundRes.fields.around).not.toContain("SECRET_VAL");
+      }
+    }
+  });
+});
+
+describe("Conversation listMessages bidirectional windowing (SQLite)", () => {
+  const T0 = Date.UTC(2026, 11, 17, 12, 0, 0);
+  const GENEROUS_LIMIT = { maxAttempts: 500, windowSeconds: 60 } as const;
+
+  function seedRoots(sql: DomainSqlStorage, count: number): number[] {
+    const seqs: number[] = [];
+    for (let i = 1; i <= count; i += 1) {
+      const res = sendMessage(
+        sql,
+        {
+          actingUserId: "usr_ada",
+          conversationId: "cnv_general",
+          messageId: `msg_r_${i}`,
+          body: `Root ${i}`,
+          attachmentIds: [],
+          clientMessageId: `cmid_r_${i}`,
+        },
+        GENEROUS_LIMIT,
+        T0 + i * 1000,
+      );
+      if (res.status !== "created") {
+        throw new Error(`Expected created root ${i}, got ${res.status}`);
+      }
+      seqs.push(res.message.sequence);
+    }
+    return seqs;
+  }
+
+  it("returns balanced windows for around=<seq> across middle, start, end, and missing/Reply targets", () => {
+    const { sql } = createMessagesSqliteWorkspace();
+    seedRoots(sql, 20);
+
+    // Middle: limit 5 around 10 -> [12, 11, 10, 9, 8]
+    const mid = listMessages(sql, {
+      actingUserId: "usr_ada",
+      conversationId: "cnv_general",
+      cursor: { kind: "around", sequence: 10 },
+      limit: 5,
+    });
+    expect(mid.status).toBe("ok");
+    if (mid.status === "ok") {
+      expect(mid.messages.map((m) => m.sequence)).toEqual([12, 11, 10, 9, 8]);
+      expect(mid.hasOlder).toBe(true);
+      expect(mid.hasNewer).toBe(true);
+      expect(mid.nextBeforeCursor).toBe("8");
+      expect(mid.nextCursor).toBe("8");
+      expect(mid.nextAfterCursor).toBe("12");
+      expect(mid.latestSequence).toBe(20);
+    }
+
+    // Even limit: limit 6 around 10 -> 2 older + anchor + 3 newer = [13, 12, 11, 10, 9, 8]
+    const midEven = listMessages(sql, {
+      actingUserId: "usr_ada",
+      conversationId: "cnv_general",
+      cursor: { kind: "around", sequence: 10 },
+      limit: 6,
+    });
+    expect(midEven.status).toBe("ok");
+    if (midEven.status === "ok") {
+      expect(midEven.messages.map((m) => m.sequence)).toEqual([13, 12, 11, 10, 9, 8]);
+      expect(midEven.hasOlder).toBe(true);
+      expect(midEven.hasNewer).toBe(true);
+      expect(midEven.nextBeforeCursor).toBe("8");
+      expect(midEven.nextAfterCursor).toBe("13");
+    }
+
+    // Near start: limit 5 around 2 redistributes surplus to newer side -> [5, 4, 3, 2, 1]
+    const nearStart = listMessages(sql, {
+      actingUserId: "usr_ada",
+      conversationId: "cnv_general",
+      cursor: { kind: "around", sequence: 2 },
+      limit: 5,
+    });
+    expect(nearStart.status).toBe("ok");
+    if (nearStart.status === "ok") {
+      expect(nearStart.messages.map((m) => m.sequence)).toEqual([5, 4, 3, 2, 1]);
+      expect(nearStart.hasOlder).toBe(false);
+      expect(nearStart.nextBeforeCursor).toBeNull();
+      expect(nearStart.nextCursor).toBeNull();
+      expect(nearStart.hasNewer).toBe(true);
+      expect(nearStart.nextAfterCursor).toBe("5");
+    }
+
+    // Near end: limit 5 around 19 redistributes surplus to older side -> [20, 19, 18, 17, 16]
+    const nearEnd = listMessages(sql, {
+      actingUserId: "usr_ada",
+      conversationId: "cnv_general",
+      cursor: { kind: "around", sequence: 19 },
+      limit: 5,
+    });
+    expect(nearEnd.status).toBe("ok");
+    if (nearEnd.status === "ok") {
+      expect(nearEnd.messages.map((m) => m.sequence)).toEqual([20, 19, 18, 17, 16]);
+      expect(nearEnd.hasOlder).toBe(true);
+      expect(nearEnd.nextBeforeCursor).toBe("16");
+      expect(nearEnd.hasNewer).toBe(false);
+      expect(nearEnd.nextAfterCursor).toBeNull();
+    }
+
+    // Beyond latest: limit 5 around 999 returns newest 5 with hasNewer: false
+    const beyondEnd = listMessages(sql, {
+      actingUserId: "usr_ada",
+      conversationId: "cnv_general",
+      cursor: { kind: "around", sequence: 999 },
+      limit: 5,
+    });
+    expect(beyondEnd.status).toBe("ok");
+    if (beyondEnd.status === "ok") {
+      expect(beyondEnd.messages.map((m) => m.sequence)).toEqual([20, 19, 18, 17, 16]);
+      expect(beyondEnd.hasOlder).toBe(true);
+      expect(beyondEnd.hasNewer).toBe(false);
+      expect(beyondEnd.nextAfterCursor).toBeNull();
+    }
+
+    // limit=1 around 10 returns exact target [10] with both hasOlder and hasNewer
+    const single = listMessages(sql, {
+      actingUserId: "usr_ada",
+      conversationId: "cnv_general",
+      cursor: { kind: "around", sequence: 10 },
+      limit: 1,
+    });
+    expect(single.status).toBe("ok");
+    if (single.status === "ok") {
+      expect(single.messages.map((m) => m.sequence)).toEqual([10]);
+      expect(single.hasOlder).toBe(true);
+      expect(single.hasNewer).toBe(true);
+      expect(single.nextBeforeCursor).toBe("10");
+      expect(single.nextAfterCursor).toBe("10");
+    }
+  });
+
+  it("pages forward cleanly with after=<seq> and skips interleaved Reply sequences", () => {
+    const { sql } = createMessagesSqliteWorkspace();
+    // Create root seq 1, two replies seq 2 & 3, root seq 4, root seq 5, reply seq 6, root seq 7, root seq 8
+    const r1 = sendMessage(
+      sql,
+      {
+        actingUserId: "usr_ada",
+        conversationId: "cnv_general",
+        messageId: "msg_1",
+        body: "r1",
+        attachmentIds: [],
+        clientMessageId: "c1",
+      },
+      GENEROUS_LIMIT,
+      T0,
+    );
+    expect(r1.status).toBe("created");
+    sendReply(
+      sql,
+      {
+        actingUserId: "usr_bob",
+        conversationId: "cnv_general",
+        rootMessageId: "msg_1",
+        messageId: "msg_2",
+        body: "rep1",
+        attachmentIds: [],
+        clientMessageId: "c2",
+      },
+      GENEROUS_LIMIT,
+      T0 + 1000,
+    );
+    sendReply(
+      sql,
+      {
+        actingUserId: "usr_bob",
+        conversationId: "cnv_general",
+        rootMessageId: "msg_1",
+        messageId: "msg_3",
+        body: "rep2",
+        attachmentIds: [],
+        clientMessageId: "c3",
+      },
+      GENEROUS_LIMIT,
+      T0 + 2000,
+    );
+    for (const id of ["msg_4", "msg_5"]) {
+      sendMessage(
+        sql,
+        {
+          actingUserId: "usr_ada",
+          conversationId: "cnv_general",
+          messageId: id,
+          body: id,
+          attachmentIds: [],
+          clientMessageId: `c_${id}`,
+        },
+        GENEROUS_LIMIT,
+        T0 + 3000,
+      );
+    }
+    sendReply(
+      sql,
+      {
+        actingUserId: "usr_bob",
+        conversationId: "cnv_general",
+        rootMessageId: "msg_1",
+        messageId: "msg_6",
+        body: "rep3",
+        attachmentIds: [],
+        clientMessageId: "c6",
+      },
+      GENEROUS_LIMIT,
+      T0 + 4000,
+    );
+    for (const id of ["msg_7", "msg_8"]) {
+      sendMessage(
+        sql,
+        {
+          actingUserId: "usr_ada",
+          conversationId: "cnv_general",
+          messageId: id,
+          body: id,
+          attachmentIds: [],
+          clientMessageId: `c_${id}`,
+        },
+        GENEROUS_LIMIT,
+        T0 + 5000,
+      );
+    }
+
+    // Roots are [1, 4, 5, 7, 8]; latestSequence is 8.
+    const page1 = listMessages(sql, {
+      actingUserId: "usr_ada",
+      conversationId: "cnv_general",
+      cursor: { kind: "after", sequence: 1 },
+      limit: 2,
+    });
+    expect(page1.status).toBe("ok");
+    if (page1.status === "ok") {
+      expect(page1.messages.map((m) => m.sequence)).toEqual([5, 4]);
+      expect(page1.hasOlder).toBe(true);
+      expect(page1.nextBeforeCursor).toBe("4");
+      expect(page1.hasNewer).toBe(true);
+      expect(page1.nextAfterCursor).toBe("5");
+      expect(page1.latestSequence).toBe(8);
+    }
+
+    const page2 = listMessages(sql, {
+      actingUserId: "usr_ada",
+      conversationId: "cnv_general",
+      cursor: { kind: "after", sequence: 5 },
+      limit: 2,
+    });
+    expect(page2.status).toBe("ok");
+    if (page2.status === "ok") {
+      expect(page2.messages.map((m) => m.sequence)).toEqual([8, 7]);
+      expect(page2.hasOlder).toBe(true);
+      expect(page2.nextBeforeCursor).toBe("7");
+      expect(page2.hasNewer).toBe(false);
+      expect(page2.nextAfterCursor).toBeNull();
+    }
+
+    // Past the newest root: empty page
+    const pastEnd = listMessages(sql, {
+      actingUserId: "usr_ada",
+      conversationId: "cnv_general",
+      cursor: { kind: "after", sequence: 8 },
+      limit: 2,
+    });
+    expect(pastEnd.status).toBe("ok");
+    if (pastEnd.status === "ok") {
+      expect(pastEnd.messages).toEqual([]);
+      expect(pastEnd.hasOlder).toBe(false);
+      expect(pastEnd.hasNewer).toBe(false);
+      expect(pastEnd.nextBeforeCursor).toBeNull();
+      expect(pastEnd.nextAfterCursor).toBeNull();
+    }
+
+    // Around a Reply sequence (seq 2) returns balanced nearby roots without including Replies
+    const aroundReply = listMessages(sql, {
+      actingUserId: "usr_ada",
+      conversationId: "cnv_general",
+      cursor: { kind: "around", sequence: 2 },
+      limit: 3,
+    });
+    expect(aroundReply.status).toBe("ok");
+    if (aroundReply.status === "ok") {
+      expect(aroundReply.messages.map((m) => m.sequence)).toEqual([5, 4, 1]);
+      expect(aroundReply.hasOlder).toBe(false);
+      expect(aroundReply.hasNewer).toBe(true);
+      expect(aroundReply.nextAfterCursor).toBe("5");
+    }
+  });
+
+  it("handles empty conversations cleanly across latest, before, after, and around", () => {
+    const { sql } = createMessagesSqliteWorkspace();
+    for (const cursor of [
+      { kind: "latest" } as const,
+      { kind: "before", sequence: 5 } as const,
+      { kind: "after", sequence: 5 } as const,
+      { kind: "around", sequence: 5 } as const,
+    ]) {
+      const res = listMessages(sql, {
+        actingUserId: "usr_ada",
+        conversationId: "cnv_general",
+        cursor,
+        limit: 10,
+      });
+      expect(res).toEqual({
+        status: "ok",
+        messages: [],
+        nextCursor: null,
+        hasOlder: false,
+        hasNewer: false,
+        nextBeforeCursor: null,
+        nextAfterCursor: null,
+        latestSequence: 0,
+      });
+    }
   });
 });

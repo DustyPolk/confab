@@ -55,6 +55,7 @@ import type {
 
 import {
   ApiRequestError,
+  type FetchMessagesTransportOptions,
   type WebRealtimePort,
   type WebTransportPort,
 } from "./transport";
@@ -399,16 +400,25 @@ export function fetchSearch(options: {
 
 /**
  * GET /api/conversations/:conversationId/messages — main-timeline root
- * Messages newest-first. Pass `before` (the previous `nextCursor`) to load an
- * older page.
+ * Messages newest-first. Pass mutually exclusive `before`, `after`, or
+ * `around` sequence cursors (and optional `limit`) to page or anchor a window.
  */
 export function fetchMessages(
   conversationId: string,
-  options: { before?: string | null; signal?: AbortSignal } = {},
+  options: FetchMessagesTransportOptions = {},
 ): Promise<MessageListResponse> {
   const query = new URLSearchParams();
   if (options.before !== undefined && options.before !== null) {
     query.set("before", options.before);
+  }
+  if (options.after !== undefined && options.after !== null) {
+    query.set("after", options.after);
+  }
+  if (options.around !== undefined && options.around !== null) {
+    query.set("around", options.around);
+  }
+  if (options.limit !== undefined && options.limit !== null) {
+    query.set("limit", String(options.limit));
   }
   const queryString = query.toString();
   const suffix = queryString.length > 0 ? `?${queryString}` : "";

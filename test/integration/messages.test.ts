@@ -217,9 +217,21 @@ describe("Sending and reading root Messages in a Channel", () => {
       // The sender reads the canonical Message back with the same shape and order.
       const aliceRead = await listMessages(alice.client, room.channel.id);
       expect(aliceRead.status).toBe(200);
-      expect(Object.keys(aliceRead.body)).toEqual(["messages", "nextCursor", "latestSequence"]);
+      expect(Object.keys(aliceRead.body).sort()).toEqual([
+        "hasNewer",
+        "hasOlder",
+        "latestSequence",
+        "messages",
+        "nextAfterCursor",
+        "nextBeforeCursor",
+        "nextCursor",
+      ]);
       expect(aliceRead.body.messages).toEqual([message]);
       expect(aliceRead.body.nextCursor).toBeNull();
+      expect(aliceRead.body.hasOlder).toBe(false);
+      expect(aliceRead.body.hasNewer).toBe(false);
+      expect(aliceRead.body.nextBeforeCursor).toBeNull();
+      expect(aliceRead.body.nextAfterCursor).toBeNull();
       expect(aliceRead.body.latestSequence).toBe(1);
       expectEmailFree(aliceRead.bodyText, [ADMIN_INPUT.email, alice.email]);
 
@@ -518,6 +530,10 @@ describe("Message validation and bounds", () => {
       expect(beforeNewest.body).toEqual({
         messages: [],
         nextCursor: null,
+        hasOlder: false,
+        hasNewer: false,
+        nextBeforeCursor: null,
+        nextAfterCursor: null,
         latestSequence: 3,
       });
       const ignoredQuery = await listMessages(alice.client, channelId, "?unknown=value");
@@ -765,6 +781,10 @@ describe("Message pagination", () => {
       expect((await listMessages(admin.client, room.channel.id, "?before=1")).body).toEqual({
         messages: [],
         nextCursor: null,
+        hasOlder: false,
+        hasNewer: false,
+        nextBeforeCursor: null,
+        nextAfterCursor: null,
         latestSequence: 6,
       });
       const aboveNewest = await listMessages(admin.client, room.channel.id, "?before=999");
@@ -1518,5 +1538,164 @@ describe("Batched hydration, unified ingestion, and linear-time server Mention s
         },
       },
     );
+  });
+});
+
+describe("Anchored message windowing (around= and after=)", () => {
+  it("returns balanced around= windows, pages forward with after= across Replies, and rejects conflicting or malformed cursors", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const room = await createChannel(admin.client, { slug: "anchored-room", visibility: "public" });
+
+      // Send 12 root Messages with two Replies interleaved after root 3 so root
+      // sequences have a realistic gap (1, 2, 3, [reply 4, reply 5], 6..14).
+      const roots: Message[] = [];
+      for (let i = 1; i <= 3; i += 1) {
+        const sent = await sendMessage(admin.client, room.channel.id, { body: `root-${i}` });
+        roots.push(sent.message);
+      }
+      await sendReply(admin.client, room.channel.id, roots[2]!.id, { body: "reply-a" });
+      await sendReply(admin.client, room.channel.id, roots[2]!.id, { body: "reply-b" });
+      for (let i = 4; i <= 12; i += 1) {
+        const sent = await sendMessage(admin.client, room.channel.id, { body: `root-${i}` });
+        roots.push(sent.message);
+      }
+      // Root sequences are: [1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+      expect(roots.map((m) => m.sequence)).toEqual([1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+
+      // Balanced window around sequence 8 (limit 5): 2 older + anchor + 2 newer -> [10, 9, 8, 7, 6]
+      const aroundMid = await listMessages(admin.client, room.channel.id, "?around=8&limit=5");
+      expect(aroundMid.status).toBe(200);
+      expect(aroundMid.body.messages.map((m) => m.sequence)).toEqual([10, 9, 8, 7, 6]);
+      expect(aroundMid.body.hasOlder).toBe(true);
+      expect(aroundMid.body.hasNewer).toBe(true);
+      expect(aroundMid.body.nextBeforeCursor).toBe("6");
+      expect(aroundMid.body.nextCursor).toBe("6");
+      expect(aroundMid.body.nextAfterCursor).toBe("10");
+      expect(aroundMid.body.latestSequence).toBe(14);
+
+      // Page older from nextBeforeCursor -> [3, 2, 1] (skipping replies 4 & 5)
+      const olderPage = await listMessages(
+        admin.client,
+        room.channel.id,
+        `?before=${aroundMid.body.nextBeforeCursor}&limit=5`,
+      );
+      expect(olderPage.status).toBe(200);
+      expect(olderPage.body.messages.map((m) => m.sequence)).toEqual([3, 2, 1]);
+      expect(olderPage.body.hasOlder).toBe(false);
+      expect(olderPage.body.nextBeforeCursor).toBeNull();
+      expect(olderPage.body.hasNewer).toBe(true);
+      expect(olderPage.body.nextAfterCursor).toBe("3");
+
+      // Page newer from nextAfterCursor in steps of 2 until live tail
+      const newer1 = await listMessages(
+        admin.client,
+        room.channel.id,
+        `?after=${aroundMid.body.nextAfterCursor}&limit=2`,
+      );
+      expect(newer1.status).toBe(200);
+      expect(newer1.body.messages.map((m) => m.sequence)).toEqual([12, 11]);
+      expect(newer1.body.hasOlder).toBe(true);
+      expect(newer1.body.nextBeforeCursor).toBe("11");
+      expect(newer1.body.hasNewer).toBe(true);
+      expect(newer1.body.nextAfterCursor).toBe("12");
+
+      const newer2 = await listMessages(
+        admin.client,
+        room.channel.id,
+        `?after=${newer1.body.nextAfterCursor}&limit=2`,
+      );
+      expect(newer2.status).toBe(200);
+      expect(newer2.body.messages.map((m) => m.sequence)).toEqual([14, 13]);
+      expect(newer2.body.hasOlder).toBe(true);
+      expect(newer2.body.hasNewer).toBe(false);
+      expect(newer2.body.nextAfterCursor).toBeNull();
+
+      // Conflicting and malformed cursor combinations return 422 validation_failed.
+      for (const badQuery of [
+        "?before=10&after=5",
+        "?before=10&around=5",
+        "?after=5&around=10",
+        "?before=10&after=5&around=7",
+        "?after=0",
+        "?after=abc",
+        "?around=0",
+        "?around=-5",
+        "?around=abc",
+      ]) {
+        const rejected = await admin.client.get(`${messagePath(room.channel.id)}${badQuery}`);
+        expect(rejected.status, badQuery).toBe(422);
+        expect(rejected.json<ApiErrorBody>().error.code, badQuery).toBe("validation_failed");
+      }
+    });
+  });
+
+  it("enforces ADR-0003 access rules identically on around= and after= for private Channels, unjoined public Channels, and DMs", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const alice = await joinViaInvite(app, admin.client, {
+        email: "alice-anchored-acl@example.test",
+        handle: "alice-anchored",
+        displayName: "Alice Anchored",
+      });
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-anchored-acl@example.test",
+        handle: "bob-anchored",
+        displayName: "Bob Anchored",
+      });
+      const bobUserId = bob.response.json<AuthSessionResponse>().user.id;
+
+      const publicRoom = await createChannel(alice.client, {
+        slug: "anchored-public",
+        visibility: "public",
+      });
+      const privateRoom = await createChannel(alice.client, {
+        slug: "anchored-private",
+        visibility: "private",
+      });
+      await sendMessage(alice.client, publicRoom.channel.id, { body: "Public secret" });
+      await sendMessage(alice.client, privateRoom.channel.id, { body: "Private secret" });
+      const dm = await sendDirectMessage(alice.client, bobUserId, { body: "DM secret" });
+      await sendMessage(bob.client, dm.conversation.id, { body: "DM reply root" });
+
+      // Unknown conversation baseline for byte-identical 404 checks.
+      const unknownAround = await admin.client.get(`${messagePath("cnv_missing")}?around=1`);
+      const unknownAfter = await admin.client.get(`${messagePath("cnv_missing")}?after=1`);
+      expect(unknownAround.status).toBe(404);
+      expect(unknownAfter.status).toBe(404);
+
+      // Non-member Admin gets 403 channel_member_required on unjoined public Channel.
+      for (const query of ["?around=1", "?after=1"]) {
+        const res = await admin.client.get(`${messagePath(publicRoom.channel.id)}${query}`);
+        expect(res.status, query).toBe(403);
+        expect(res.json<ApiErrorBody>().error.code).toBe("channel_member_required");
+        expect(res.bodyText).not.toContain("Public secret");
+      }
+
+      // Non-member Admin gets byte-identical 404 on private Channel and non-participant DM.
+      for (const convId of [privateRoom.channel.id, dm.conversation.id]) {
+        const aroundRes = await admin.client.get(`${messagePath(convId)}?around=1`);
+        expect(aroundRes.status).toBe(404);
+        expect(aroundRes.bodyText).toBe(unknownAround.bodyText);
+
+        const afterRes = await admin.client.get(`${messagePath(convId)}?after=1`);
+        expect(afterRes.status).toBe(404);
+        expect(afterRes.bodyText).toBe(unknownAfter.bodyText);
+      }
+
+      // Authorized DM participant can read around=1 and after=1 cleanly.
+      const dmAround = await listMessages(bob.client, dm.conversation.id, "?around=1&limit=1");
+      expect(dmAround.status).toBe(200);
+      expect(dmAround.body.messages.map((m) => m.body)).toEqual(["DM secret"]);
+      expect(dmAround.body.hasOlder).toBe(false);
+      expect(dmAround.body.hasNewer).toBe(true);
+      expect(dmAround.body.nextAfterCursor).toBe("1");
+
+      const dmAfter = await listMessages(bob.client, dm.conversation.id, "?after=1&limit=10");
+      expect(dmAfter.status).toBe(200);
+      expect(dmAfter.body.messages.map((m) => m.body)).toEqual(["DM reply root"]);
+      expect(dmAfter.body.hasOlder).toBe(true);
+      expect(dmAfter.body.hasNewer).toBe(false);
+    });
   });
 });

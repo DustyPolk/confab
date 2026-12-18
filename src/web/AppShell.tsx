@@ -60,7 +60,7 @@ import {
   HOME_PATH,
   MENTIONS_PATH,
   SEARCH_PATH,
-  buildConversationThreadPath,
+  buildConversationMessagePath,
   channelPath,
   dmConversationPath,
   handleSpaLinkClick,
@@ -187,17 +187,47 @@ export function AppShell({
     route.kind === "home" || route.kind === "channel" || route.kind === "dm"
       ? route.threadRootId
       : null;
+  const targetMessageSequence =
+    route.kind === "home" || route.kind === "channel" || route.kind === "dm"
+      ? route.messageSequence
+      : null;
+  const targetReplyMessageId =
+    route.kind === "home" || route.kind === "channel" || route.kind === "dm"
+      ? route.replyMessageId
+      : null;
 
   const handleThreadRouteChange = useCallback(
     (rootMessageId: string | null): void => {
+      const currentPath = `${pathname}${search}`;
       if (rootMessageId === null) {
-        onNavigate(pathname, { replace: true });
+        onNavigate(
+          buildConversationMessagePath(currentPath, {
+            sequence: targetMessageSequence,
+          }),
+          { replace: true },
+        );
         return;
       }
-      onNavigate(buildConversationThreadPath(pathname, rootMessageId));
+      onNavigate(
+        buildConversationMessagePath(currentPath, {
+          sequence: targetMessageSequence,
+          threadRootId: rootMessageId,
+        }),
+      );
     },
-    [onNavigate, pathname],
+    [onNavigate, pathname, search, targetMessageSequence],
   );
+
+  const handleClearMessageAnchor = useCallback((): void => {
+    const currentPath = `${pathname}${search}`;
+    onNavigate(
+      buildConversationMessagePath(currentPath, {
+        threadRootId: initialThreadRootId,
+        replyId: targetReplyMessageId,
+      }),
+      { replace: true },
+    );
+  }, [initialThreadRootId, onNavigate, pathname, search, targetReplyMessageId]);
 
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
@@ -1041,6 +1071,9 @@ export function AppShell({
               onRefreshConversations={refreshConversations}
               onConversationReadState={handleConversationReadState}
               initialThreadRootId={initialThreadRootId}
+              targetMessageSequence={targetMessageSequence}
+              targetReplyMessageId={targetReplyMessageId}
+              onClearMessageAnchor={handleClearMessageAnchor}
               onThreadRouteChange={handleThreadRouteChange}
               onNavigate={onNavigate}
               onSignedOut={onSignedOut}
@@ -1055,6 +1088,9 @@ export function AppShell({
               onRefreshConversations={refreshConversations}
               onConversationReadState={handleConversationReadState}
               initialThreadRootId={initialThreadRootId}
+              targetMessageSequence={targetMessageSequence}
+              targetReplyMessageId={targetReplyMessageId}
+              onClearMessageAnchor={handleClearMessageAnchor}
               onThreadRouteChange={handleThreadRouteChange}
               onNavigate={onNavigate}
               onSignedOut={onSignedOut}

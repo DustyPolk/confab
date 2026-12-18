@@ -3,6 +3,7 @@
  * route parser shared by the web router, navigation shell, Worker link
  * builders, and tests.
  */
+import { formatSequenceCursor, parseSequenceCursor } from "./messages";
 import { CHANNEL_SLUG_PATTERN } from "./validation";
 
 export const HOME_PATH = "/";
@@ -35,7 +36,12 @@ export type DirectMessageRoute =
   | { kind: "conversation"; conversationId: string };
 
 export type AppRoute =
-  | { kind: "home"; threadRootId: string | null }
+  | {
+      kind: "home";
+      threadRootId: string | null;
+      messageSequence: number | null;
+      replyMessageId: string | null;
+    }
   | { kind: "setup" }
   | { kind: "sign_in" }
   | { kind: "invite" }
@@ -43,9 +49,21 @@ export type AppRoute =
   | { kind: "mentions" }
   | { kind: "search"; query: string }
   | { kind: "channel_directory" }
-  | { kind: "channel"; slug: string; threadRootId: string | null }
+  | {
+      kind: "channel";
+      slug: string;
+      threadRootId: string | null;
+      messageSequence: number | null;
+      replyMessageId: string | null;
+    }
   | { kind: "dm_new" }
-  | { kind: "dm"; conversationId: string; threadRootId: string | null }
+  | {
+      kind: "dm";
+      conversationId: string;
+      threadRootId: string | null;
+      messageSequence: number | null;
+      replyMessageId: string | null;
+    }
   | { kind: "admin_members" }
   | { kind: "admin_invites" }
   | { kind: "admin_workspace" }
@@ -165,18 +183,19 @@ export function buildSearchPath(query?: string): string {
 }
 
 export interface ConversationMessageLinkTarget {
-  /** Sequence of the target root Message in the Conversation. */
-  readonly sequence: number;
-  /** Optional Thread root ID when targeting a Reply inside a Thread. */
+  /** Optional sequence of the target root Message (`?message=<seq>`). */
+  readonly sequence?: number | null;
+  /** Optional Thread root ID (`?thread=<rootId>`). */
   readonly threadRootId?: string | null;
-  /** Optional Reply Message ID when targeting a specific Reply inside a Thread. */
+  /** Optional Reply Message ID (`?reply=<replyId>`). */
   readonly replyId?: string | null;
 }
 
 /**
- * Builds a Conversation route path anchored to a specific Message sequence
- * (`?message=<seq>`), and for Replies also deep-linking to the Thread and
- * Reply (`?message=<rootSeq>&thread=<rootId>&reply=<replyId>`).
+ * Builds a Conversation route path carrying any combination of `message`,
+ * `thread`, and `reply` deep-link parameters while preserving unrelated query
+ * parameters and any URL fragment. Existing `message`, `thread`, and `reply`
+ * parameters are replaced cleanly (or removed when omitted/null).
  */
 export function buildConversationMessagePath(
   conversationPath: string,
@@ -187,19 +206,76 @@ export function buildConversationMessagePath(
   const hash = hashIndex === -1 ? "" : conversationPath.slice(hashIndex);
   const queryIndex = withoutHash.indexOf("?");
   const base = queryIndex === -1 ? withoutHash : withoutHash.slice(0, queryIndex);
-  const params = new URLSearchParams(queryIndex === -1 ? "" : withoutHash.slice(queryIndex + 1));
-  params.set(MESSAGE_QUERY_PARAM, String(target.sequence));
-  if (target.threadRootId !== undefined && target.threadRootId !== null && target.threadRootId.length > 0) {
-    params.set(THREAD_QUERY_PARAM, target.threadRootId);
-  } else {
-    params.delete(THREAD_QUERY_PARAM);
+  const existing =
+    queryIndex === -1
+      ? []
+      : withoutHash
+          .slice(queryIndex + 1)
+          .split("&")
+          .filter((pair) => {
+            if (pair.length === 0) {
+              return false;
+            }
+            const key = pair.split("=")[0];
+            return (
+              key !== MESSAGE_QUERY_PARAM &&
+              key !== THREAD_QUERY_PARAM &&
+              key !== REPLY_QUERY_PARAM
+            );
+          });
+  if (
+    target.sequence !== undefined &&
+    target.sequence !== null &&
+    Number.isSafeInteger(target.sequence) &&
+    target.sequence >= 1
+  ) {
+    existing.push(
+      `${MESSAGE_QUERY_PARAM}=${encodeURIComponent(formatSequenceCursor(target.sequence))}`,
+    );
   }
-  if (target.replyId !== undefined && target.replyId !== null && target.replyId.length > 0) {
-    params.set(REPLY_QUERY_PARAM, target.replyId);
-  } else {
-    params.delete(REPLY_QUERY_PARAM);
+  const threadRootId = target.threadRootId?.trim() ?? "";
+  if (threadRootId.length > 0) {
+    existing.push(`${THREAD_QUERY_PARAM}=${encodeURIComponent(threadRootId)}`);
   }
-  return `${base}?${params.toString()}${hash}`;
+  const replyId = target.replyId?.trim() ?? "";
+  if (replyId.length > 0) {
+    existing.push(`${REPLY_QUERY_PARAM}=${encodeURIComponent(replyId)}`);
+  }
+  const querySuffix = existing.length > 0 ? `?${existing.join("&")}` : "";
+  return `${base}${querySuffix}${hash}`;
+}
+
+/**
+ * Parses a positive Message sequence from a location search string
+ * (`?message=<seq>` or `message=<seq>`). Returns null when absent or invalid.
+ */
+export function parseMessageSequenceQuery(search: string): number | null {
+  const query = search.startsWith("?") ? search.slice(1) : search;
+  if (query.length === 0) {
+    return null;
+  }
+  const value = new URLSearchParams(query).get(MESSAGE_QUERY_PARAM);
+  if (value === null) {
+    return null;
+  }
+  return parseSequenceCursor(value);
+}
+
+/**
+ * Parses the Thread Reply ID from a location search string (`?reply=...` or
+ * `reply=...`). Returns null when absent or blank.
+ */
+export function parseReplyMessageQuery(search: string): string | null {
+  const query = search.startsWith("?") ? search.slice(1) : search;
+  if (query.length === 0) {
+    return null;
+  }
+  const value = new URLSearchParams(query).get(REPLY_QUERY_PARAM);
+  if (value === null) {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length === 0 ? null : trimmed;
 }
 
 /** Parses the `?q=` query string on `/search`, returning `""` when absent. */
@@ -215,7 +291,12 @@ export function parseSearchRouteQuery(search: string): string {
 export function parseAppRoute(pathname: string, search = ""): AppRoute {
   switch (pathname) {
     case HOME_PATH:
-      return { kind: "home", threadRootId: parseThreadRootQuery(search) };
+      return {
+        kind: "home",
+        threadRootId: parseThreadRootQuery(search),
+        messageSequence: parseMessageSequenceQuery(search),
+        replyMessageId: parseReplyMessageQuery(search),
+      };
     case SETUP_PATH:
       return { kind: "setup" };
     case SIGN_IN_PATH:
@@ -241,7 +322,13 @@ export function parseAppRoute(pathname: string, search = ""): AppRoute {
     default: {
       const slug = parseChannelPath(pathname);
       if (slug !== null) {
-        return { kind: "channel", slug, threadRootId: parseThreadRootQuery(search) };
+        return {
+          kind: "channel",
+          slug,
+          threadRootId: parseThreadRootQuery(search),
+          messageSequence: parseMessageSequenceQuery(search),
+          replyMessageId: parseReplyMessageQuery(search),
+        };
       }
       const dm = parseDirectMessagePath(pathname);
       if (dm !== null && dm.kind === "conversation") {
@@ -249,6 +336,8 @@ export function parseAppRoute(pathname: string, search = ""): AppRoute {
           kind: "dm",
           conversationId: dm.conversationId,
           threadRootId: parseThreadRootQuery(search),
+          messageSequence: parseMessageSequenceQuery(search),
+          replyMessageId: parseReplyMessageQuery(search),
         };
       }
       return { kind: "unknown" };

@@ -25,6 +25,8 @@ export {
   parseAppRoute,
   parseChannelPath,
   parseDirectMessagePath,
+  parseMessageSequenceQuery,
+  parseReplyMessageQuery,
   parseSearchRouteQuery,
   parseThreadRootQuery,
   type AppRoute,

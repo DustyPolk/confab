@@ -60,6 +60,12 @@ export interface FetchPageTransportOptions {
   signal?: AbortSignal;
 }
 
+export interface FetchMessagesTransportOptions extends FetchPageTransportOptions {
+  after?: string | null;
+  around?: string | null;
+  limit?: number | null;
+}
+
 export interface MarkReadTransportInput {
   sequence?: number | null;
 }
@@ -74,7 +80,7 @@ export interface WebTransportPort {
   fetchConversations(signal?: AbortSignal): Promise<ConversationListResponse>;
   fetchMessages(
     conversationId: string,
-    options?: FetchPageTransportOptions,
+    options?: FetchMessagesTransportOptions,
   ): Promise<MessageListResponse>;
   markConversationRead(
     conversationId: string,

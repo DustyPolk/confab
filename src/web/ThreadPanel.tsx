@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AuthSessionResponse, MemberDirectoryEntry } from "../shared/api";
 import { formatThreadReplyCount } from "../shared/threads";
@@ -24,7 +24,12 @@ export interface ThreadPanelProps {
   onClose: () => void;
   onSignedOut: () => void;
   mentionCandidates: readonly MemberDirectoryEntry[];
+  /** Optional Reply ID from `?reply=` to scroll into view and briefly highlight. */
+  targetReplyMessageId?: string | null;
 }
+
+const HIGHLIGHT_DURATION_MS = 2800;
+const MAX_AUTO_REPLY_PAGE_LOADS = 10;
 
 /**
  * Slack-style docked right-hand Thread pane for one root Message, reading
@@ -40,10 +45,86 @@ export function ThreadPanel({
   onClose,
   onSignedOut,
   mentionCandidates,
+  targetReplyMessageId = null,
 }: ThreadPanelProps): React.JSX.Element {
   const userId = session.user.id;
   const { resolveUser } = useUserIdentity();
   const resetKey = `thread:${conversationId}:${thread.rootMessageId}`;
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [highlightedReplyId, setHighlightedReplyId] = useState<string | null>(null);
+  const scrolledReplyKeyRef = useRef<string | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoLoadCountRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    autoLoadCountRef.current = 0;
+  }, [thread.rootMessageId, targetReplyMessageId]);
+
+  useEffect(() => {
+    if (
+      targetReplyMessageId === null ||
+      !thread.loaded ||
+      thread.loading
+    ) {
+      return;
+    }
+    const jumpKey = `${thread.rootMessageId}:${targetReplyMessageId}`;
+    if (scrolledReplyKeyRef.current === jumpKey) {
+      return;
+    }
+    const hasReply = thread.entries.some(
+      (entry) => entry.kind === "sent" && entry.message.id === targetReplyMessageId,
+    );
+    if (!hasReply) {
+      if (
+        thread.older.hasMore &&
+        !thread.older.loading &&
+        thread.older.error === null &&
+        autoLoadCountRef.current < MAX_AUTO_REPLY_PAGE_LOADS
+      ) {
+        autoLoadCountRef.current += 1;
+        void engine.loadOlderReplies();
+      }
+      return;
+    }
+    scrolledReplyKeyRef.current = jumpKey;
+    setHighlightedReplyId(targetReplyMessageId);
+    const container = scrollRef.current;
+    if (container !== null) {
+      const targetEl = container.querySelector<HTMLElement>(
+        `[data-message-id="${CSS.escape(targetReplyMessageId)}"]`,
+      );
+      if (targetEl !== null) {
+        targetEl.scrollIntoView({ block: "center" });
+      }
+    }
+    if (highlightTimerRef.current !== null) {
+      clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = setTimeout(() => {
+      highlightTimerRef.current = null;
+      setHighlightedReplyId((current) => (current === targetReplyMessageId ? null : current));
+    }, HIGHLIGHT_DURATION_MS);
+  }, [
+    engine,
+    targetReplyMessageId,
+    thread.entries,
+    thread.loaded,
+    thread.loading,
+    thread.older.error,
+    thread.older.hasMore,
+    thread.older.loading,
+    thread.rootMessageId,
+  ]);
 
   useReadMarker({
     resetKey,
@@ -101,7 +182,7 @@ export function ThreadPanel({
         </button>
       </header>
 
-      <div className="thread-panel-scroll">
+      <div className="thread-panel-scroll" ref={scrollRef}>
         {thread.loadError !== null && root === null ? (
           <div className="channel-list-state">
             <div className="alert alert--error" role="alert">
@@ -177,6 +258,11 @@ export function ThreadPanel({
                     entry={entry}
                     currentUserId={userId}
                     compact={compact}
+                    highlighted={
+                      entry.kind === "sent" &&
+                      highlightedReplyId !== null &&
+                      entry.message.id === highlightedReplyId
+                    }
                     canModeratePublicChannel={canModeratePublicChannel}
                     onRetry={handleRetryReply}
                     retryDisabled={thread.sending}

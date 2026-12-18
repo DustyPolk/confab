@@ -331,8 +331,11 @@ export interface Message {
 
 /**
  * Response of GET /api/conversations/:conversationId/messages: root Messages
- * newest-first, with `nextCursor` to pass as `?before=` for the next older page
- * (null when the oldest Message has been reached). `latestSequence` is the
+ * newest-first, supporting bidirectional pagination (`before`, `after`, and
+ * `around`). `nextBeforeCursor` (mirrored as `nextCursor` for backward
+ * compatibility) is passed as `?before=` for the next older page (null when
+ * `hasOlder` is false). `nextAfterCursor` is passed as `?after=` for the next
+ * newer page (null when `hasNewer` is false). `latestSequence` is the
  * Conversation's per-Conversation sequence counter at the time of the
  * response; because Replies consume that sequence, clients use it to detect
  * missed events without assuming root sequences are contiguous.
@@ -340,6 +343,10 @@ export interface Message {
 export interface MessageListResponse {
   messages: Message[];
   nextCursor: string | null;
+  hasOlder: boolean;
+  hasNewer: boolean;
+  nextBeforeCursor: string | null;
+  nextAfterCursor: string | null;
   latestSequence: number;
 }
 

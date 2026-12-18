@@ -4,6 +4,7 @@ import type {
   ConversationSummary,
   Message,
   MessageAuthor,
+  MessageListResponse,
   ThreadReadState,
   ThreadSummary,
 } from "../../src/shared/api";
@@ -36,6 +37,30 @@ const BOB: MessageAuthor = {
   displayName: "Bob Builder",
   avatar: { initials: "BB", color: "#0f766e", imageUrl: null },
 };
+
+function makeMessagePage(
+  messages: Message[],
+  options: {
+    nextCursor?: string | null;
+    hasOlder?: boolean;
+    hasNewer?: boolean;
+    nextBeforeCursor?: string | null;
+    nextAfterCursor?: string | null;
+    latestSequence: number;
+  },
+): MessageListResponse {
+  const nextBeforeCursor = options.nextBeforeCursor ?? options.nextCursor ?? null;
+  const nextAfterCursor = options.nextAfterCursor ?? null;
+  return {
+    messages,
+    nextCursor: nextBeforeCursor,
+    hasOlder: options.hasOlder ?? nextBeforeCursor !== null,
+    hasNewer: options.hasNewer ?? nextAfterCursor !== null,
+    nextBeforeCursor,
+    nextAfterCursor,
+    latestSequence: options.latestSequence,
+  };
+}
 
 function makeMessage(overrides: Partial<Message> = {}): Message {
   const isReply = overrides.rootMessageId !== undefined && overrides.rootMessageId !== null;
@@ -173,9 +198,9 @@ describe("createConversationSyncEngine", () => {
     const transport = createInMemoryWebTransport({
       fetchMessages: async (_conversationId, options) => {
         if (options?.before === "cursor_2") {
-          return { messages: [msg1], nextCursor: null, latestSequence: 3 };
+          return makeMessagePage([msg1], { nextCursor: null, latestSequence: 3 });
         }
-        return { messages: [msg3, msg2], nextCursor: "cursor_2", latestSequence: 3 };
+        return makeMessagePage([msg3, msg2], { nextCursor: "cursor_2", latestSequence: 3 });
       },
     });
 
@@ -243,7 +268,7 @@ describe("createConversationSyncEngine", () => {
     let sendCount = 0;
 
     const transport = createInMemoryWebTransport({
-      fetchMessages: async () => ({ messages: [msg1], nextCursor: null, latestSequence: 1 }),
+      fetchMessages: async () => makeMessagePage([msg1], { nextCursor: null, latestSequence: 1 }),
       sendMessage: (_conversationId, _input) => {
         sendCount += 1;
         if (sendCount === 1) return firstAttempt.promise;
@@ -392,13 +417,13 @@ describe("createConversationSyncEngine", () => {
       fetchMessages: async () => {
         fetchCount += 1;
         if (fetchCount === 1) {
-          return { messages: [msg2, msg1], nextCursor: null, latestSequence: 2 };
+          return makeMessagePage([msg2, msg1], { nextCursor: null, latestSequence: 2 });
         }
         if (fetchCount === 2) {
           // Partial resync snapshot older than already-received live msg_6 -> triggers one follow-up refetch.
-          return { messages: [msg5, msg4], nextCursor: "cursor_3", latestSequence: 5 };
+          return makeMessagePage([msg5, msg4], { nextCursor: "cursor_3", latestSequence: 5 });
         }
-        return { messages: [msg6, msg5, msg4], nextCursor: "cursor_3", latestSequence: 6 };
+        return makeMessagePage([msg6, msg5, msg4], { nextCursor: "cursor_3", latestSequence: 6 });
       },
     });
 
@@ -483,13 +508,12 @@ describe("createConversationSyncEngine", () => {
       fetchMessages: async () => {
         timelineFetch += 1;
         if (timelineFetch === 1) {
-          return { messages: [rootInitial], nextCursor: null, latestSequence: 2 };
+          return makeMessagePage([rootInitial], { nextCursor: null, latestSequence: 2 });
         }
-        return {
-          messages: [rootMissed, rootAfterOffline],
+        return makeMessagePage([rootMissed, rootAfterOffline], {
           nextCursor: null,
           latestSequence: 4,
-        };
+        });
       },
       fetchThread: async () => {
         threadFetch += 1;
@@ -571,11 +595,7 @@ describe("createConversationSyncEngine", () => {
   });
 
   it("synchronizes root Messages, Replies, edits, Tombstones, Reactions, and Thread read state directly between Timeline and Thread", async () => {
-    const timelineDeferred = createDeferred<{
-      messages: Message[];
-      nextCursor: string | null;
-      latestSequence: number;
-    }>();
+    const timelineDeferred = createDeferred<MessageListResponse>();
 
     const rootV0 = makeMessage({
       id: "msg_root",
@@ -715,7 +735,7 @@ describe("createConversationSyncEngine", () => {
     expect(engine.getSnapshot().thread?.root?.thread?.replyCount).toBe(1);
 
     // Timeline finishes with stale rootV0 (replyCount: 0), yet pendingRootThreads preserves replyCount: 1!
-    timelineDeferred.resolve({ messages: [rootV0], nextCursor: null, latestSequence: 2 });
+    timelineDeferred.resolve(makeMessagePage([rootV0], { nextCursor: null, latestSequence: 2 }));
     await flushMicrotasks();
     const timelineRootAfterLoad = engine.getSnapshot().timeline.entries[0];
     expect(
@@ -776,11 +796,11 @@ describe("createConversationSyncEngine", () => {
     expect(rootAfterDelete?.kind === "sent" ? rootAfterDelete.message.deletedAt : null).not.toBeNull();
 
     // 409 message_deleted on Reaction triggers resync fetches and rethrows.
-    transport.handlers.fetchMessages = async () => ({
-      messages: [rootV1],
-      nextCursor: null,
-      latestSequence: 3,
-    });
+    transport.handlers.fetchMessages = async () =>
+      makeMessagePage([rootV1], {
+        nextCursor: null,
+        latestSequence: 3,
+      });
     const prevFetchMessages = transport.calls.fetchMessages.length;
     const prevFetchThreads = transport.calls.fetchThread.length;
     await expect(engine.addReaction("msg_deleted_target", "🔥")).rejects.toMatchObject({
@@ -855,11 +875,11 @@ describe("createConversationSyncEngine", () => {
     let root2Attempts = 0;
 
     const transport = createInMemoryWebTransport({
-      fetchMessages: async () => ({
-        messages: [root2, root1],
-        nextCursor: null,
-        latestSequence: 4,
-      }),
+      fetchMessages: async () =>
+        makeMessagePage([root2, root1], {
+          nextCursor: null,
+          latestSequence: 4,
+        }),
       fetchThread: async (_convId, rootId, options) => {
         if (rootId === "msg_root_1") {
           return firstRoot1Deferred.promise;
@@ -959,11 +979,10 @@ describe("createConversationSyncEngine", () => {
 
     const transport = createInMemoryWebTransport({
       async fetchMessages() {
-        return {
-          messages: [makeMessage({ id: "msg_root", sequence: 1 })],
+        return makeMessagePage([makeMessage({ id: "msg_root", sequence: 1 })], {
           nextCursor: null,
           latestSequence: 2,
-        };
+        });
       },
       markConversationRead() {
         return readDeferred.promise;
@@ -1021,6 +1040,246 @@ describe("createConversationSyncEngine", () => {
     });
     expect(await markPromise).toBe(1);
     expect(appliedStates).toEqual([]);
+
+    engine.dispose();
+  });
+
+  it("loads an anchored window via initialAnchorSequence, suppresses live tail append while applying edits/Tombstones/Reactions/Thread updates, pages both directions, and returns to live tail via jumpToLatest", async () => {
+    const msg1 = makeMessage({ id: "msg_1", sequence: 1, body: "one" });
+    const msg2 = makeMessage({ id: "msg_2", sequence: 2, body: "two" });
+    const msg3 = makeMessage({ id: "msg_3", sequence: 3, body: "three" });
+    const msg4 = makeMessage({ id: "msg_4", sequence: 4, body: "four" });
+    const msg5 = makeMessage({ id: "msg_5", sequence: 5, body: "five" });
+    const msg9 = makeMessage({ id: "msg_9", sequence: 9, body: "nine" });
+    const msg10 = makeMessage({ id: "msg_10", sequence: 10, body: "ten" });
+
+    const transport = createInMemoryWebTransport({
+      fetchMessages: async (_conversationId, options) => {
+        if (options?.around === "3") {
+          return makeMessagePage([msg4, msg3, msg2], {
+            hasOlder: true,
+            hasNewer: true,
+            nextBeforeCursor: "2",
+            nextAfterCursor: "4",
+            latestSequence: 10,
+          });
+        }
+        if (options?.before === "2") {
+          return makeMessagePage([msg1], {
+            hasOlder: false,
+            hasNewer: true,
+            nextBeforeCursor: null,
+            nextAfterCursor: "1",
+            latestSequence: 10,
+          });
+        }
+        if (options?.after === "4") {
+          return makeMessagePage([msg5], {
+            hasOlder: true,
+            hasNewer: true,
+            nextBeforeCursor: "5",
+            nextAfterCursor: "5",
+            latestSequence: 10,
+          });
+        }
+        if (options?.around === "1") {
+          return makeMessagePage([msg2, msg1], {
+            hasOlder: false,
+            hasNewer: true,
+            nextBeforeCursor: null,
+            nextAfterCursor: "2",
+            latestSequence: 11,
+          });
+        }
+        return makeMessagePage([msg10, msg9], {
+          hasOlder: true,
+          hasNewer: false,
+          nextBeforeCursor: "9",
+          nextAfterCursor: null,
+          latestSequence: 11,
+        });
+      },
+    });
+
+    const engine = createConversationSyncEngine({
+      target: { kind: "conversation", conversationId: "cnv_general" },
+      currentUser: ADA,
+      transport,
+      initialAnchorSequence: 3,
+    });
+    await flushMicrotasks();
+
+    expect(transport.calls.fetchMessages).toHaveLength(1);
+    expect(transport.calls.fetchMessages[0]?.options?.around).toBe("3");
+
+    const anchored = engine.getSnapshot().timeline;
+    expect(anchored.loaded).toBe(true);
+    expect(anchored.anchoredSequence).toBe(3);
+    expect(anchored.hasNewer).toBe(true);
+    expect(anchored.older.hasMore).toBe(true);
+    expect(anchored.newer.hasMore).toBe(true);
+    expect(anchored.latestSequence).toBe(10);
+    expect(anchored.newMessageCount).toBe(0);
+    expect(
+      anchored.entries.map((e) => (e.kind === "sent" ? e.message.sequence : -1)),
+    ).toEqual([2, 3, 4]);
+
+    // Live tail root message.created does NOT append to anchored entries or trigger a gap resync,
+    // but DOES advance latestSequence and newMessageCount.
+    const liveTail11 = makeMessage({ id: "msg_11", sequence: 11, author: BOB, body: "live 11" });
+    transport.realtime.emit(messageCreated(liveTail11));
+    await flushMicrotasks();
+    expect(transport.calls.fetchMessages).toHaveLength(1);
+    const afterTail = engine.getSnapshot().timeline;
+    expect(
+      afterTail.entries.map((e) => (e.kind === "sent" ? e.message.sequence : -1)),
+    ).toEqual([2, 3, 4]);
+    expect(afterTail.latestSequence).toBe(11);
+    expect(afterTail.newMessageCount).toBe(1);
+
+    // Edits, Reactions, Tombstones, and Thread updates on visible anchored Messages still apply live.
+    transport.realtime.emit(
+      messageUpdated({ ...msg3, body: "three edited", editedAt: "2026-12-16T12:10:00.000Z" }),
+    );
+    transport.realtime.emit(
+      reactionUpdated({
+        ...msg3,
+        body: "three edited",
+        editedAt: "2026-12-16T12:10:00.000Z",
+        reactions: [{ emoji: "🔥", count: 1, reactors: [BOB], reactedByMe: false }],
+        reactionsVersion: 1,
+      }),
+    );
+    transport.realtime.emit(
+      messageCreated(
+        makeMessage({ id: "msg_12_rep", sequence: 12, rootMessageId: "msg_3", author: BOB, body: "reply" }),
+        makeThreadSummary(1, 1),
+      ),
+    );
+    transport.realtime.emit(
+      messageDeleted({ ...msg4, body: "", deletedAt: "2026-12-16T12:11:00.000Z" }),
+    );
+    // Off-window edit/reaction should NOT pollute the anchored window or trigger refetch.
+    transport.realtime.emit(
+      messageUpdated(makeMessage({ id: "msg_99", sequence: 99, body: "off window" })),
+    );
+    transport.realtime.emit(
+      reactionUpdated(makeMessage({ id: "msg_100", sequence: 100, body: "off window react" })),
+    );
+    await flushMicrotasks();
+
+    expect(transport.calls.fetchMessages).toHaveLength(1);
+    const afterMutations = engine.getSnapshot().timeline;
+    expect(afterMutations.entries).toHaveLength(3);
+    const entry3 = afterMutations.entries[1];
+    expect(entry3?.kind === "sent" ? entry3.message.body : "").toBe("three edited");
+    expect(entry3?.kind === "sent" ? entry3.message.reactions : []).toHaveLength(1);
+    expect(entry3?.kind === "sent" ? entry3.message.thread?.replyCount : -1).toBe(1);
+    const entry4 = afterMutations.entries[2];
+    expect(entry4?.kind === "sent" ? entry4.message.deletedAt : null).not.toBeNull();
+    // Reply does not increment root newMessageCount.
+    expect(afterMutations.newMessageCount).toBe(1);
+
+    // Reconnect while anchored does NOT yank to latest.
+    transport.realtime.emitReconnect();
+    await flushMicrotasks();
+    expect(transport.calls.fetchMessages).toHaveLength(1);
+
+    // Bidirectional paging: loadOlder + loadNewer.
+    await engine.loadOlder();
+    await engine.loadNewer();
+    const afterPaging = engine.getSnapshot().timeline;
+    expect(
+      afterPaging.entries.map((e) => (e.kind === "sent" ? e.message.sequence : -1)),
+    ).toEqual([1, 2, 3, 4, 5]);
+    expect(afterPaging.older.hasMore).toBe(false);
+    expect(afterPaging.newer.hasMore).toBe(true);
+    expect(afterPaging.hasNewer).toBe(true);
+
+    // jumpToLatest returns to live tail mode and resumes appending live message.created events.
+    await engine.jumpToLatest();
+    const atLatest = engine.getSnapshot().timeline;
+    expect(atLatest.hasNewer).toBe(false);
+    expect(atLatest.anchoredSequence).toBeNull();
+    expect(atLatest.newMessageCount).toBe(0);
+    expect(
+      atLatest.entries.map((e) => (e.kind === "sent" ? e.message.sequence : -1)),
+    ).toEqual([9, 10]);
+
+    const live12 = makeMessage({ id: "msg_12", sequence: 12, author: BOB, body: "back in live" });
+    transport.realtime.emit(messageCreated(live12));
+    await flushMicrotasks();
+    expect(
+      engine.getSnapshot().timeline.entries.map((e) => (e.kind === "sent" ? e.message.sequence : -1)),
+    ).toEqual([9, 10, 12]);
+
+    // jumpToSequence jumps back into an older anchored window.
+    await engine.jumpToSequence(1);
+    const jumpedAgain = engine.getSnapshot().timeline;
+    expect(jumpedAgain.anchoredSequence).toBe(1);
+    expect(jumpedAgain.hasNewer).toBe(true);
+    expect(
+      jumpedAgain.entries.map((e) => (e.kind === "sent" ? e.message.sequence : -1)),
+    ).toEqual([1, 2]);
+
+    engine.dispose();
+  });
+
+  it("exits anchored mode automatically when loadNewer reaches the live tail", async () => {
+    const msg1 = makeMessage({ id: "msg_1", sequence: 1, body: "one" });
+    const msg2 = makeMessage({ id: "msg_2", sequence: 2, body: "two" });
+    const msg3 = makeMessage({ id: "msg_3", sequence: 3, body: "three" });
+
+    const transport = createInMemoryWebTransport({
+      fetchMessages: async (_conversationId, options) => {
+        if (options?.around === "1") {
+          return makeMessagePage([msg2, msg1], {
+            hasOlder: false,
+            hasNewer: true,
+            nextBeforeCursor: null,
+            nextAfterCursor: "2",
+            latestSequence: 3,
+          });
+        }
+        if (options?.after === "2") {
+          return makeMessagePage([msg3], {
+            hasOlder: true,
+            hasNewer: false,
+            nextBeforeCursor: "3",
+            nextAfterCursor: null,
+            latestSequence: 3,
+          });
+        }
+        return makeMessagePage([msg3, msg2, msg1], { nextCursor: null, latestSequence: 3 });
+      },
+    });
+
+    const engine = createConversationSyncEngine({
+      target: { kind: "conversation", conversationId: "cnv_general" },
+      currentUser: ADA,
+      transport,
+      initialAnchorSequence: 1,
+    });
+    await flushMicrotasks();
+
+    expect(engine.getSnapshot().timeline.hasNewer).toBe(true);
+    await engine.loadNewer();
+    const atTail = engine.getSnapshot().timeline;
+    expect(atTail.hasNewer).toBe(false);
+    expect(atTail.newer.hasMore).toBe(false);
+    expect(atTail.newMessageCount).toBe(0);
+    expect(
+      atTail.entries.map((e) => (e.kind === "sent" ? e.message.sequence : -1)),
+    ).toEqual([1, 2, 3]);
+
+    // Live events now append normally again.
+    transport.realtime.emit(
+      messageCreated(makeMessage({ id: "msg_4", sequence: 4, author: BOB, body: "four" })),
+    );
+    await flushMicrotasks();
+    expect(
+      engine.getSnapshot().timeline.entries.map((e) => (e.kind === "sent" ? e.message.sequence : -1)),
+    ).toEqual([1, 2, 3, 4]);
 
     engine.dispose();
   });
