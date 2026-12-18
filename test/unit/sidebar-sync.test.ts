@@ -36,6 +36,7 @@ function channelSummary(
     lastActivityAt: null,
     unreadCount: 0,
     unreadMentionCount: 0,
+    notificationPreference: "mentions",
     ...overrides,
   };
 }
@@ -61,6 +62,7 @@ function dmSummary(
     lastActivityAt,
     unreadCount: 0,
     unreadMentionCount: 0,
+    notificationPreference: "all",
     ...overrides,
   };
 }
@@ -148,7 +150,7 @@ describe("createSidebarSyncStore", () => {
       },
     });
 
-    expect(store.getSnapshot()).toEqual({ conversations: null, error: null });
+    expect(store.getSnapshot()).toEqual({ conversations: null, alertUnreadCount: 0, error: null });
     expect(transport.calls.fetchConversations).toHaveLength(1);
     expect(transport.realtime.eventListenerCount()).toBe(1);
     expect(transport.realtime.reconnectListenerCount()).toBe(1);
@@ -157,7 +159,11 @@ describe("createSidebarSyncStore", () => {
     initialDeferred.resolve({ conversations: [general] });
     await flushMicrotasks();
 
-    expect(store.getSnapshot()).toEqual({ conversations: [general], error: null });
+    expect(store.getSnapshot()).toEqual({
+      conversations: [general],
+      alertUnreadCount: 0,
+      error: null,
+    });
 
     // Non-401 error surfaces message without wiping loaded conversations.
     transport.handlers.fetchConversations = async () => {
@@ -451,6 +457,97 @@ describe("createSidebarSyncStore", () => {
       "cnv_general",
       "cnv_fresh",
     ]);
+
+    store.dispose();
+  });
+
+  it("folds notification-preference.updated live and during in-flight replay, and recomputes alertUnreadCount across preference and thread read-state updates", async () => {
+    const initialDeferred = createDeferred<{ conversations: ConversationSummary[] }>();
+    const transport = createInMemoryWebTransport({
+      fetchConversations: () => initialDeferred.promise,
+    });
+
+    const store = createSidebarSyncStore({ transport });
+
+    // Preference change arrives while initial GET /api/conversations is in flight.
+    transport.realtime.emit({
+      type: "notification-preference.updated",
+      payload: { conversationId: "cnv_general", level: "all" },
+    });
+
+    initialDeferred.resolve({
+      conversations: [
+        channelSummary("cnv_general", "general", {
+          notificationPreference: "mentions",
+          unreadCount: 2,
+          unreadMentionCount: 0,
+        }),
+        channelSummary("cnv_noisy", "noisy", {
+          notificationPreference: "mentions",
+          unreadCount: 4,
+          unreadMentionCount: 1,
+        }),
+        dmSummary("cnv_dm_bob", "bob", "2026-12-16T12:00:00.000Z", {
+          notificationPreference: "all",
+          unreadCount: 1,
+          unreadMentionCount: 0,
+        }),
+      ],
+    });
+    await flushMicrotasks();
+
+    // Replay applied #general -> "all":
+    // #general (all, 2) + #noisy (mentions, 1 mention) + dm_bob (all, 1) = 4
+    expect(
+      store.getSnapshot().conversations?.find((c) => c.id === "cnv_general")?.notificationPreference,
+    ).toBe("all");
+    expect(store.getSnapshot().alertUnreadCount).toBe(4);
+
+    // Participated Thread Reply arrives in #noisy (mentions): increments alertUnreadCount by 2.
+    transport.realtime.emit({
+      type: "read-state.updated",
+      payload: {
+        conversationId: "cnv_noisy",
+        conversationReadState: null,
+        threadReadState: {
+          conversationId: "cnv_noisy",
+          rootMessageId: "msg_root_1",
+          participant: true,
+          readSequence: 1,
+          latestSequence: 3,
+          unreadReplyCount: 2,
+          unreadMentionCount: 0,
+        },
+      },
+    });
+    expect(store.getSnapshot().alertUnreadCount).toBe(6);
+
+    // Muting #noisy via realtime suppresses both its mention and participated Thread Replies from alertUnreadCount.
+    transport.realtime.emit({
+      type: "notification-preference.updated",
+      payload: { conversationId: "cnv_noisy", level: "muted" },
+    });
+    expect(
+      store.getSnapshot().conversations?.find((c) => c.id === "cnv_noisy")?.notificationPreference,
+    ).toBe("muted");
+    expect(store.getSnapshot().alertUnreadCount).toBe(3);
+
+    // Local applyNotificationPreference switches #general back to "mentions" immediately.
+    store.applyNotificationPreference("cnv_general", "mentions");
+    expect(
+      store.getSnapshot().conversations?.find((c) => c.id === "cnv_general")?.notificationPreference,
+    ).toBe("mentions");
+    expect(store.getSnapshot().alertUnreadCount).toBe(1);
+
+    // Reading the DM clears the last alert-eligible unread item to 0.
+    store.applyConversationReadState({
+      conversationId: "cnv_dm_bob",
+      readSequence: 1,
+      latestSequence: 1,
+      unreadCount: 0,
+      unreadMentionCount: 0,
+    });
+    expect(store.getSnapshot().alertUnreadCount).toBe(0);
 
     store.dispose();
   });

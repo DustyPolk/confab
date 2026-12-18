@@ -343,6 +343,7 @@ describe("createConversationSyncEngine", () => {
       lastActivityAt: "2026-12-16T12:00:00.000Z",
       unreadCount: 0,
       unreadMentionCount: 0,
+      notificationPreference: "all",
     };
     const sentMsg = makeMessage({ id: "msg_dm_1", conversationId: "cnv_dm_bob", body: "Hi Bob" });
     const sentCallbacks: Array<{ conversation: ConversationSummary; message: Message }> = [];

@@ -28,6 +28,7 @@ import {
   buildMessageCreatedEvent,
   buildMessageDeletedEvent,
   buildMessageUpdatedEvent,
+  buildNotificationPreferenceUpdatedEvent,
   buildPresenceSnapshotEvent,
   buildPresenceUpdatedEvent,
   buildReactionUpdatedEvent,
@@ -170,6 +171,7 @@ function sampleDmSummary(): ConversationSummary {
     lastActivityAt: "2026-12-16T12:00:00.000Z",
     unreadCount: 0,
     unreadMentionCount: 0,
+    notificationPreference: "all",
   };
 }
 
@@ -188,6 +190,7 @@ function sampleChannelSummary(): ConversationSummary {
     lastActivityAt: null,
     unreadCount: 0,
     unreadMentionCount: 0,
+    notificationPreference: "mentions",
   };
 }
 
@@ -1274,6 +1277,44 @@ describe("user.updated events", () => {
         JSON.stringify(payload),
       ).toBeNull();
     }
+  });
+
+  it("builds and parses notification-preference.updated events and rejects malformed payloads", () => {
+    for (const level of ["all", "mentions", "muted"] as const) {
+      const event = buildNotificationPreferenceUpdatedEvent("cnv_room", level);
+      expect(event).toEqual({
+        type: "notification-preference.updated",
+        payload: { conversationId: "cnv_room", level },
+      });
+      expect(parseRealtimeEvent(JSON.parse(JSON.stringify(event)))).toEqual(event);
+    }
+
+    const invalidPayloads: unknown[] = [
+      {},
+      { conversationId: "", level: "muted" },
+      { conversationId: "cnv_room", level: "loud" },
+      { conversationId: "cnv_room", level: null },
+      { conversationId: "cnv_room", level: "muted", extra: true },
+      { conversationId: 123, level: "all" },
+    ];
+    for (const payload of invalidPayloads) {
+      expect(
+        parseRealtimeEvent({ type: "notification-preference.updated", payload }),
+        JSON.stringify(payload),
+      ).toBeNull();
+    }
+
+    // conversation.updated must also reject missing or invalid notificationPreference
+    expect(
+      parseRealtimeEvent({
+        type: "conversation.updated",
+        payload: {
+          conversationId: "cnv_chan",
+          conversation: { ...sampleChannelSummary(), notificationPreference: "invalid" },
+          removed: false,
+        },
+      }),
+    ).toBeNull();
   });
 });
 

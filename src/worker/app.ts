@@ -27,6 +27,7 @@ import {
   handleChannelMemberRemove,
   handleChannelMembersList,
   handleChannelsList,
+  handleConversationNotificationPreferencePut,
   handleConversationRead,
   handleConversationsList,
   handleMentionsList,
@@ -108,6 +109,11 @@ const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) => [
   r.member("POST", "/api/channels/:channelId/members", handleChannelMemberAdd),
   r.member("DELETE", "/api/channels/:channelId/members/:userId", handleChannelMemberRemove),
   r.member("GET", "/api/conversations", handleConversationsList),
+  r.member(
+    "PUT",
+    "/api/conversations/:conversationId/notifications",
+    handleConversationNotificationPreferencePut,
+  ),
   r.member("POST", "/api/conversations/:conversationId/read", handleConversationRead),
   r.member(
     "POST",

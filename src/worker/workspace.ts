@@ -135,8 +135,11 @@ import {
 } from "./domain/channels";
 import {
   listConversations as listConversationsInTransaction,
+  setConversationNotificationPreference as setConversationNotificationPreferenceInTransaction,
   type ListConversationsInput,
   type ListConversationsResult,
+  type SetConversationNotificationPreferenceInput,
+  type SetConversationNotificationPreferenceResult,
 } from "./domain/conversations";
 import {
   markConversationRead as markConversationReadInTransaction,
@@ -249,6 +252,7 @@ import {
   publishMessageCreated,
   publishMessageDeleted,
   publishMessageEdited,
+  publishNotificationPreferenceUpdated,
   publishReactionUpdated,
   publishReadStateUpdated,
   publishReplyCreated,
@@ -349,6 +353,14 @@ export class Workspace extends DurableObject<Env> {
         return;
       case "user.updated":
         publishUserUpdated(this.ctx, effect.user);
+        return;
+      case "notification-preference.updated":
+        publishNotificationPreferenceUpdated(
+          this.ctx,
+          effect.userId,
+          effect.conversationId,
+          effect.level,
+        );
         return;
       default: {
         const _exhaustive: never = effect;
@@ -983,6 +995,31 @@ export class Workspace extends DurableObject<Env> {
   /** Lists the acting Member's sidebar Conversation summaries. */
   async listConversations(input: ListConversationsInput): Promise<ListConversationsResult> {
     return this.runner.run((sql) => listConversationsInTransaction(sql, input));
+  }
+
+  /**
+   * Atomically updates the acting Member's Notification preference for one
+   * accessible Conversation and syncs it to all of their open sockets.
+   */
+  async setConversationNotificationPreference(
+    input: SetConversationNotificationPreferenceInput,
+  ): Promise<SetConversationNotificationPreferenceResult> {
+    return this.runner.run(
+      (sql, nowMs) => setConversationNotificationPreferenceInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "ok"
+          ? {
+              publishRealtime: [
+                {
+                  kind: "notification-preference.updated",
+                  userId: input.actingUserId,
+                  conversationId: result.conversationId,
+                  level: result.level,
+                },
+              ],
+            }
+          : undefined,
+    );
   }
 
   /**

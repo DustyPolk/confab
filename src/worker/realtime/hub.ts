@@ -16,6 +16,7 @@ import type {
   ConversationReadState,
   MemberDirectoryEntry,
   Message,
+  NotificationPreferenceLevel,
   ThreadReadState,
   ThreadSummary,
 } from "../../shared/api";
@@ -28,6 +29,7 @@ import {
   buildMessageCreatedEvent,
   buildMessageDeletedEvent,
   buildMessageUpdatedEvent,
+  buildNotificationPreferenceUpdatedEvent,
   buildPresenceSnapshotEvent,
   buildPresenceUpdatedEvent,
   buildReactionUpdatedEvent,
@@ -963,4 +965,20 @@ export function publishUserUpdated(
 ): void {
   const payload = JSON.stringify(buildUserUpdatedEvent(user));
   deliverToSockets(state, () => [payload]);
+}
+
+/**
+ * Publishes `notification-preference.updated` strictly to every active socket
+ * of the acting Member (all their open tabs) and to no other Member.
+ */
+export function publishNotificationPreferenceUpdated(
+  state: DurableObjectState,
+  userId: string,
+  conversationId: string,
+  level: NotificationPreferenceLevel,
+): void {
+  const payload = JSON.stringify(buildNotificationPreferenceUpdatedEvent(conversationId, level));
+  deliverToSockets(state, (_ctx, candidateUserId) =>
+    candidateUserId === userId ? [payload] : [],
+  );
 }

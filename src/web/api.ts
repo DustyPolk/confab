@@ -6,6 +6,7 @@ import type {
   ChannelDirectoryResponse,
   ChannelMemberListResponse,
   ConversationListResponse,
+  ConversationNotificationPreferenceResponse,
   ConversationReadResponse,
   CreateInviteResponse,
   CreateChannelResponse,
@@ -20,6 +21,7 @@ import type {
   MentionListResponse,
   MessageListResponse,
   MessageMutationResponse,
+  NotificationPreferenceLevel,
   PasswordChangeResponse,
   PasswordResetAcceptResponse,
   PasswordResetInspectResponse,
@@ -342,6 +344,24 @@ export function removeChannelMember(
 /** GET /api/conversations — sidebar summaries for the acting Member. */
 export function fetchConversations(signal?: AbortSignal): Promise<ConversationListResponse> {
   return requestJson<ConversationListResponse>("/api/conversations", { method: "GET", signal });
+}
+
+/**
+ * PUT /api/conversations/:conversationId/notifications — persists the acting
+ * Member's Notification preference (`all`, `mentions`, or `muted`) and syncs
+ * it across open tabs.
+ */
+export function updateConversationNotificationPreference(
+  conversationId: string,
+  level: NotificationPreferenceLevel,
+): Promise<ConversationNotificationPreferenceResponse> {
+  return requestJson<ConversationNotificationPreferenceResponse>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/notifications`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ level }),
+    },
+  );
 }
 
 export interface FetchMentionsOptions {

@@ -10,7 +10,9 @@ import {
   applyConversationReadStateToSummaries,
   applyConversationUpdated,
   applyMessageActivity,
+  applyNotificationPreferenceToSummaries,
   applySidebarEvent,
+  computeAlertUnreadCount,
   replaySidebarEvents,
   sortConversationSummaries,
   type SidebarRealtimeEvent,
@@ -35,6 +37,7 @@ function channelSummary(
     lastActivityAt: null,
     unreadCount: 0,
     unreadMentionCount: 0,
+    notificationPreference: "mentions",
     ...overrides,
   };
 }
@@ -60,6 +63,7 @@ function dmSummary(
     lastActivityAt,
     unreadCount: 0,
     unreadMentionCount: 0,
+    notificationPreference: "all",
     ...overrides,
   };
 }
@@ -475,5 +479,82 @@ describe("read-state.updated sidebar events", () => {
     };
     expect(applySidebarEvent(current, threadOnly)).toEqual(current);
     expect(applySidebarEvent(current, readStateEvent("cnv_missing"))).toEqual(current);
+  });
+});
+
+describe("notification-preference.updated and computeAlertUnreadCount", () => {
+  it("applies notification-preference.updated in place and reports unmatched Conversations", () => {
+    const current = [
+      channelSummary("cnv_room", "room", { notificationPreference: "mentions" }),
+      dmSummary("cnv_dm", "bob", "2026-12-16T12:00:00.000Z", { notificationPreference: "all" }),
+    ];
+    const updated = applyNotificationPreferenceToSummaries(current, {
+      conversationId: "cnv_room",
+      level: "muted",
+    });
+    expect(updated.matched).toBe(true);
+    expect(updated.conversations[0]?.notificationPreference).toBe("muted");
+    expect(updated.conversations[1]?.notificationPreference).toBe("all");
+    expect(current[0]?.notificationPreference).toBe("mentions");
+
+    const unmatched = applyNotificationPreferenceToSummaries(current, {
+      conversationId: "cnv_unknown",
+      level: "all",
+    });
+    expect(unmatched.matched).toBe(false);
+    expect(unmatched.conversations).toEqual(current);
+  });
+
+  it("computes alertUnreadCount respecting all, mentions (including participated Thread replies), and muted", () => {
+    const allChannel = channelSummary("cnv_all", "all", {
+      notificationPreference: "all",
+      unreadCount: 3,
+      unreadMentionCount: 1,
+    });
+    const mentionsChannel = channelSummary("cnv_mentions", "mentions", {
+      notificationPreference: "mentions",
+      unreadCount: 5,
+      unreadMentionCount: 2,
+    });
+    const mutedChannel = channelSummary("cnv_muted", "muted", {
+      notificationPreference: "muted",
+      unreadCount: 10,
+      unreadMentionCount: 4,
+    });
+    const dmAll = dmSummary("cnv_dm", "bob", "2026-12-16T12:00:00.000Z", {
+      notificationPreference: "all",
+      unreadCount: 1,
+      unreadMentionCount: 1,
+    });
+
+    // Without tracked Thread Replies:
+    // - allChannel: max(3, 1) = 3 (no double count for root mention)
+    // - mentionsChannel: 2 (only direct mentions, regular unreadCount ignored)
+    // - mutedChannel: 0 (muted suppresses all tab-title counts even with mentions)
+    // - dmAll: max(1, 1) = 1
+    expect(computeAlertUnreadCount([allChannel, mentionsChannel, mutedChannel, dmAll])).toBe(6);
+
+    // With tracked participated Thread Replies:
+    const threadUnread = new Map([
+      [
+        "cnv_mentions",
+        new Map([
+          ["root_1", { unreadReplyCount: 2, unreadMentionCount: 0 }], // +2 non-mention replies
+          ["root_2", { unreadReplyCount: 1, unreadMentionCount: 1 }], // already counted in unreadMentionCount
+        ]),
+      ],
+      [
+        "cnv_all",
+        new Map([["root_3", { unreadReplyCount: 1, unreadMentionCount: 0 }]]), // +1 reply
+      ],
+      [
+        "cnv_muted",
+        new Map([["root_4", { unreadReplyCount: 3, unreadMentionCount: 1 }]]), // muted -> 0
+      ],
+    ]);
+    // allChannel: 3 + 1 = 4; mentionsChannel: 2 + 2 = 4; mutedChannel: 0; dmAll: 1 => 9
+    expect(
+      computeAlertUnreadCount([allChannel, mentionsChannel, mutedChannel, dmAll], threadUnread),
+    ).toBe(9);
   });
 });

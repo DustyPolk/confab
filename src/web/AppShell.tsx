@@ -5,6 +5,7 @@ import type {
   ChannelSummary,
   ConversationReadState,
   ConversationSummary,
+  NotificationPreferenceLevel,
 } from "../shared/api";
 import {
   formatUnreadBadgeCount,
@@ -15,11 +16,20 @@ import { AdminInvitesPage } from "./AdminInvitesPage";
 import { AdminMembersPage } from "./AdminMembersPage";
 import { AdminWorkspacePage } from "./AdminWorkspacePage";
 import { ApiRequestError, signOut } from "./api";
+import {
+  createBrowserAlertController,
+  formatDocumentTitle,
+} from "./browser-alerts";
+import {
+  createDefaultBrowserAlertAdapter,
+  updateFaviconUnreadIndicator,
+} from "./browser-alerts-dom";
 import { ChannelDirectoryPage } from "./ChannelDirectoryPage";
 import { ChannelPage } from "./ChannelPage";
 import { DirectMessagePage } from "./DirectMessagePage";
 import {
   AtSignIcon,
+  BellOffIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CompassIcon,
@@ -232,7 +242,11 @@ export function AppShell({
     };
   }, [sidebarStore]);
 
-  const { conversations, error: conversationsError } = useSyncExternalStore(
+  const {
+    conversations,
+    alertUnreadCount,
+    error: conversationsError,
+  } = useSyncExternalStore(
     sidebarStore.subscribe,
     sidebarStore.getSnapshot,
     sidebarStore.getSnapshot,
@@ -249,6 +263,62 @@ export function AppShell({
     },
     [sidebarStore],
   );
+
+  const handleNotificationPreferenceChange = useCallback(
+    (conversationId: string, level: NotificationPreferenceLevel): void => {
+      sidebarStore.applyNotificationPreference(conversationId, level);
+    },
+    [sidebarStore],
+  );
+
+  const activeConversationId = useMemo((): string | null => {
+    if (dmConversationId !== null) {
+      return dmConversationId;
+    }
+    if (activeChannelSlug !== null) {
+      const matched = conversations?.find(
+        (entry) => entry.kind === "channel" && entry.channel?.slug === activeChannelSlug,
+      );
+      if (matched !== undefined) {
+        return matched.id;
+      }
+      if (activeChannelSlug === generalChannel.slug) {
+        return generalChannel.id;
+      }
+    }
+    return null;
+  }, [activeChannelSlug, conversations, dmConversationId, generalChannel.id, generalChannel.slug]);
+
+  const alertRefs = useRef({
+    currentUserId: session.user.id,
+    activeConversationId,
+    conversations,
+    onNavigate,
+  });
+  alertRefs.current = {
+    currentUserId: session.user.id,
+    activeConversationId,
+    conversations,
+    onNavigate,
+  };
+
+  const alertController = useMemo(
+    () =>
+      createBrowserAlertController({
+        adapter: createDefaultBrowserAlertAdapter(),
+        getCurrentUserId: () => alertRefs.current.currentUserId,
+        getActiveConversationId: () => alertRefs.current.activeConversationId,
+        getConversations: () => alertRefs.current.conversations,
+        onNavigate: (path) => alertRefs.current.onNavigate(path),
+      }),
+    [],
+  );
+
+  useEffect(() => {
+    return realtime.subscribe((event) => {
+      alertController.handleRealtimeEvent(event);
+    });
+  }, [alertController, realtime]);
 
   // Global Cmd/Ctrl+K Quick Switcher, Cmd/Ctrl+Shift+F Search, and Escape handling.
   useEffect(() => {
@@ -343,7 +413,7 @@ export function AppShell({
     } else if (isNamedChannelRoute && channelSlug !== null) {
       title = `#${channelSlug} · ${workspace.name} · Team Chat`;
     }
-    document.title = title;
+    document.title = formatDocumentTitle(title, alertUnreadCount);
   }, [
     workspace.name,
     isMembersView,
@@ -358,7 +428,18 @@ export function AppShell({
     resolveUser,
     channelSlug,
     isNamedChannelRoute,
+    alertUnreadCount,
   ]);
+
+  useEffect(() => {
+    updateFaviconUnreadIndicator(alertUnreadCount > 0);
+  }, [alertUnreadCount]);
+
+  useEffect(() => {
+    return () => {
+      updateFaviconUnreadIndicator(false);
+    };
+  }, []);
 
   async function handleSignOut(): Promise<void> {
     if (signingOut) {
@@ -438,6 +519,7 @@ export function AppShell({
             counterpart: resolveUser(conversation.dm.counterpart),
             unreadCount: conversation.unreadCount,
             unreadMentionCount: conversation.unreadMentionCount,
+            notificationPreference: conversation.notificationPreference,
           },
         ]
       : [],
@@ -446,7 +528,10 @@ export function AppShell({
     (total, conversation) => total + conversation.unreadMentionCount,
     0,
   );
-  const totalUnreadDms = directMessages.reduce((total, entry) => total + entry.unreadCount, 0);
+  const totalUnreadDms = directMessages.reduce(
+    (total, entry) => total + (entry.notificationPreference === "muted" ? 0 : entry.unreadCount),
+    0,
+  );
   const dmRailHref =
     directMessages.length > 0 ? dmConversationPath(directMessages[0]!.id) : DIRECT_MESSAGE_NEW_PATH;
   const adminRailHref = adminLinks[0]?.path ?? ADMIN_MEMBERS_PATH;
@@ -745,15 +830,20 @@ export function AppShell({
                         const lastActivityAt = summary?.lastActivityAt ?? null;
                         const unreadCount = summary?.unreadCount ?? 0;
                         const unreadMentionCount = summary?.unreadMentionCount ?? 0;
+                        const notificationPreference =
+                          summary?.notificationPreference ?? "mentions";
+                        const isMuted = notificationPreference === "muted";
+                        const showRegularUnread = !isMuted && unreadCount > 0;
                         const activityTitle =
                           lastActivityAt !== null
                             ? `#${channel.slug} · Last activity: ${formatLastActivityTitle(lastActivityAt)}`
                             : `#${channel.slug}`;
                         return (
                           <li
-                            className={`channel-item${unreadCount > 0 ? " channel-item--unread" : ""}${current ? " channel-item--active" : ""}`}
+                            className={`channel-item${showRegularUnread ? " channel-item--unread" : ""}${isMuted ? " is-muted" : ""}${current ? " channel-item--active" : ""}`}
                             key={channel.id}
                             data-conversation-id={channel.id}
+                            data-notification-preference={notificationPreference}
                           >
                             <a
                               className="channel-link"
@@ -771,12 +861,21 @@ export function AppShell({
                                 )}
                               </span>
                               <span className="channel-link-label">{channel.slug}</span>
+                              {isMuted ? (
+                                <span
+                                  className="sidebar-muted-icon"
+                                  aria-label="Muted"
+                                  title="Muted"
+                                >
+                                  <BellOffIcon size={12} />
+                                </span>
+                              ) : null}
                             </a>
-                            {unreadCount > 0 || unreadMentionCount > 0 ? (
+                            {showRegularUnread || unreadMentionCount > 0 ? (
                               <span className="sidebar-badges">
                                 {unreadMentionCount > 0 ? (
                                   <span
-                                    className="mention-badge"
+                                    className={`mention-badge${isMuted ? " mention-badge--muted" : ""}`}
                                     data-testid="conversation-mention-badge"
                                     data-unread-mention-count={unreadMentionCount}
                                     aria-label={formatUnreadMentionCount(unreadMentionCount)}
@@ -785,7 +884,7 @@ export function AppShell({
                                     @ {formatUnreadBadgeCount(unreadMentionCount)}
                                   </span>
                                 ) : null}
-                                {unreadCount > 0 ? (
+                                {showRegularUnread ? (
                                   <span
                                     className="unread-badge"
                                     data-testid="conversation-unread-badge"
@@ -867,15 +966,18 @@ export function AppShell({
                         {directMessages.map((entry) => {
                           const href = dmConversationPath(entry.id);
                           const current = dmConversationId === entry.id;
+                          const isMuted = entry.notificationPreference === "muted";
+                          const showRegularUnread = !isMuted && entry.unreadCount > 0;
                           const dmTitle =
                             entry.lastActivityAt !== null
                               ? `${entry.counterpart.displayName} (@${entry.counterpart.handle}) · Last activity: ${formatLastActivityTitle(entry.lastActivityAt)}`
                               : `${entry.counterpart.displayName} (@${entry.counterpart.handle})`;
                           return (
                             <li
-                              className={`dm-item${entry.unreadCount > 0 ? " dm-item--unread" : ""}${current ? " channel-item--active" : ""}`}
+                              className={`dm-item${showRegularUnread ? " dm-item--unread" : ""}${isMuted ? " is-muted" : ""}${current ? " channel-item--active" : ""}`}
                               key={entry.id}
                               data-conversation-id={entry.id}
+                              data-notification-preference={entry.notificationPreference}
                             >
                               <a
                                 className="channel-link dm-link"
@@ -892,12 +994,21 @@ export function AppShell({
                                 <span className="channel-link-label">
                                   {entry.counterpart.displayName}
                                 </span>
+                                {isMuted ? (
+                                  <span
+                                    className="sidebar-muted-icon"
+                                    aria-label="Muted"
+                                    title="Muted"
+                                  >
+                                    <BellOffIcon size={12} />
+                                  </span>
+                                ) : null}
                               </a>
-                              {entry.unreadCount > 0 || entry.unreadMentionCount > 0 ? (
+                              {showRegularUnread || entry.unreadMentionCount > 0 ? (
                                 <span className="sidebar-badges">
                                   {entry.unreadMentionCount > 0 ? (
                                     <span
-                                      className="mention-badge"
+                                      className={`mention-badge${isMuted ? " mention-badge--muted" : ""}`}
                                       data-testid="conversation-mention-badge"
                                       data-unread-mention-count={entry.unreadMentionCount}
                                       aria-label={formatUnreadMentionCount(
@@ -908,7 +1019,7 @@ export function AppShell({
                                       @ {formatUnreadBadgeCount(entry.unreadMentionCount)}
                                     </span>
                                   ) : null}
-                                  {entry.unreadCount > 0 ? (
+                                  {showRegularUnread ? (
                                     <span
                                       className="unread-badge"
                                       data-testid="conversation-unread-badge"
@@ -1040,6 +1151,7 @@ export function AppShell({
               conversationsError={conversationsError}
               onRefreshConversations={refreshConversations}
               onConversationReadState={handleConversationReadState}
+              onNotificationPreferenceChange={handleNotificationPreferenceChange}
               initialThreadRootId={initialThreadRootId}
               onThreadRouteChange={handleThreadRouteChange}
               onNavigate={onNavigate}
@@ -1054,6 +1166,7 @@ export function AppShell({
               conversationsError={conversationsError}
               onRefreshConversations={refreshConversations}
               onConversationReadState={handleConversationReadState}
+              onNotificationPreferenceChange={handleNotificationPreferenceChange}
               initialThreadRootId={initialThreadRootId}
               onThreadRouteChange={handleThreadRouteChange}
               onNavigate={onNavigate}
@@ -1150,6 +1263,7 @@ export function AppShell({
       {profileOpen ? (
         <ProfileDialog
           session={session}
+          alertController={alertController}
           onSessionChange={onSessionChange}
           onSignedOut={onSignedOut}
           onClose={closeProfile}

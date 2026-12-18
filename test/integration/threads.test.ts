@@ -1322,6 +1322,7 @@ describe("Threads in DMs and Conversation activity", () => {
         "id",
         "kind",
         "lastActivityAt",
+        "notificationPreference",
         "unreadCount",
         "unreadMentionCount",
       ]);

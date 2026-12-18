@@ -14,10 +14,14 @@
  * Reply Mentions (Tombstones excluded; Replies never inflate `unreadCount`).
  */
 import { deriveAvatar } from "../../shared/avatar";
-import type {
-  ChannelSummary,
-  ConversationSummary,
-  MemberDirectoryEntry,
+import {
+  defaultNotificationPreference,
+  isNotificationPreferenceLevel,
+  type ChannelSummary,
+  type ConversationKind,
+  type ConversationSummary,
+  type MemberDirectoryEntry,
+  type NotificationPreferenceLevel,
 } from "../../shared/api";
 import {
   directMessageCounterpartId,
@@ -25,6 +29,7 @@ import {
 } from "../../shared/dm";
 import { isActiveMember } from "./auth";
 import { listJoinedChannels } from "./channels";
+import { checkConversationAccess } from "./conversation-access";
 import { latestRootMessageCreatedAt } from "./messages";
 import { readConversationReadState } from "./read-state";
 import type { DomainSqlStorage } from "./sql-storage";
@@ -49,6 +54,56 @@ type CounterpartRow = {
   display_name: string;
   avatar_id: string | null;
 };
+
+type NotificationPreferenceRow = {
+  conversation_id: string;
+  level: string;
+};
+
+function readNotificationPreferencesForUser(
+  sql: DomainSqlStorage,
+  userId: string,
+): Map<string, NotificationPreferenceLevel> {
+  const preferences = new Map<string, NotificationPreferenceLevel>();
+  for (const row of sql
+    .exec<NotificationPreferenceRow>(
+      `SELECT conversation_id, level
+         FROM conversation_notification_preferences
+        WHERE user_id = ?`,
+      userId,
+    )
+    .toArray()) {
+    if (isNotificationPreferenceLevel(row.level)) {
+      preferences.set(row.conversation_id, row.level);
+    }
+  }
+  return preferences;
+}
+
+function readNotificationPreference(
+  sql: DomainSqlStorage,
+  userId: string,
+  conversationId: string,
+  kind: ConversationKind,
+  preferences?: ReadonlyMap<string, NotificationPreferenceLevel>,
+): NotificationPreferenceLevel {
+  if (preferences !== undefined) {
+    return preferences.get(conversationId) ?? defaultNotificationPreference(kind);
+  }
+  const row = sql
+    .exec<{ level: string }>(
+      `SELECT level
+         FROM conversation_notification_preferences
+        WHERE user_id = ? AND conversation_id = ?`,
+      userId,
+      conversationId,
+    )
+    .toArray()[0];
+  if (row !== undefined && isNotificationPreferenceLevel(row.level)) {
+    return row.level;
+  }
+  return defaultNotificationPreference(kind);
+}
 
 function dmPairFromRow(row: DmRow): DirectMessagePair {
   return { userLowId: row.user_low_id, userHighId: row.user_high_id };
@@ -84,6 +139,7 @@ export function buildDirectMessageSummary(
   sql: DomainSqlStorage,
   conversationId: string,
   actingUserId: string,
+  preferences?: ReadonlyMap<string, NotificationPreferenceLevel>,
 ): ConversationSummary | null {
   const row = sql
     .exec<DmRow>(
@@ -113,6 +169,13 @@ export function buildDirectMessageSummary(
     lastActivityAt: latestRootMessageCreatedAt(sql, row.conversation_id),
     unreadCount: readState.unreadCount,
     unreadMentionCount: readState.unreadMentionCount,
+    notificationPreference: readNotificationPreference(
+      sql,
+      actingUserId,
+      row.conversation_id,
+      "dm",
+      preferences,
+    ),
   };
 }
 
@@ -138,6 +201,7 @@ function channelConversationSummary(
   sql: DomainSqlStorage,
   channel: ChannelSummary,
   actingUserId: string,
+  preferences?: ReadonlyMap<string, NotificationPreferenceLevel>,
 ): ConversationSummary {
   const readState = readConversationReadState(sql, channel.id, actingUserId);
   return {
@@ -149,6 +213,13 @@ function channelConversationSummary(
     lastActivityAt: latestRootMessageCreatedAt(sql, channel.id),
     unreadCount: readState.unreadCount,
     unreadMentionCount: readState.unreadMentionCount,
+    notificationPreference: readNotificationPreference(
+      sql,
+      actingUserId,
+      channel.id,
+      "channel",
+      preferences,
+    ),
   };
 }
 
@@ -210,9 +281,15 @@ export function buildConversationSummaryForUser(
  * timestamps can tie, so equal-activity DMs fall back to counterpart Handle
  * and then Conversation ID for deterministic order.
  */
-function listDirectMessageSummaries(sql: DomainSqlStorage, actingUserId: string): ConversationSummary[] {
+function listDirectMessageSummaries(
+  sql: DomainSqlStorage,
+  actingUserId: string,
+  preferences: ReadonlyMap<string, NotificationPreferenceLevel>,
+): ConversationSummary[] {
   return listDmConversationIdsForUser(sql, actingUserId)
-    .map((conversationId) => buildDirectMessageSummary(sql, conversationId, actingUserId))
+    .map((conversationId) =>
+      buildDirectMessageSummary(sql, conversationId, actingUserId, preferences),
+    )
     .filter((summary): summary is ConversationSummary => summary !== null)
     .sort((left, right) => {
       const leftActivity = left.lastActivityAt ?? "";
@@ -241,11 +318,57 @@ export function listConversations(
   if (!isActiveMember(sql, input.actingUserId)) {
     return { status: "forbidden" };
   }
-  const channels: ConversationSummary[] = listJoinedChannels(sql, input.actingUserId).map((channel) =>
-    channelConversationSummary(sql, channel, input.actingUserId),
+  const preferences = readNotificationPreferencesForUser(sql, input.actingUserId);
+  const channels: ConversationSummary[] = listJoinedChannels(sql, input.actingUserId).map(
+    (channel) => channelConversationSummary(sql, channel, input.actingUserId, preferences),
   );
   return {
     status: "ok",
-    conversations: [...channels, ...listDirectMessageSummaries(sql, input.actingUserId)],
+    conversations: [...channels, ...listDirectMessageSummaries(sql, input.actingUserId, preferences)],
+  };
+}
+
+export interface SetConversationNotificationPreferenceInput {
+  actingUserId: string;
+  conversationId: string;
+  level: NotificationPreferenceLevel;
+}
+
+export type SetConversationNotificationPreferenceResult =
+  | { status: "ok"; conversationId: string; level: NotificationPreferenceLevel }
+  | { status: "forbidden" }
+  | { status: "not_found" }
+  | { status: "member_required" };
+
+/**
+ * Upserts the acting Member's Notification preference for one accessible
+ * Conversation inside the DO transaction, enforcing ADR-0003 Conversation
+ * access with no Admin override.
+ */
+export function setConversationNotificationPreference(
+  sql: DomainSqlStorage,
+  input: SetConversationNotificationPreferenceInput,
+  nowMs: number = Date.now(),
+): SetConversationNotificationPreferenceResult {
+  const access = checkConversationAccess(sql, input.conversationId, input.actingUserId);
+  if (access.status !== "allowed") {
+    return access;
+  }
+  const now = new Date(nowMs).toISOString();
+  sql.exec(
+    `INSERT INTO conversation_notification_preferences (user_id, conversation_id, level, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(user_id, conversation_id) DO UPDATE SET
+       level = excluded.level,
+       updated_at = excluded.updated_at`,
+    input.actingUserId,
+    input.conversationId,
+    input.level,
+    now,
+  );
+  return {
+    status: "ok",
+    conversationId: input.conversationId,
+    level: input.level,
   };
 }
