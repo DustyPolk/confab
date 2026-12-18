@@ -913,6 +913,7 @@ describe("Sidebar Conversation last-activity metadata", () => {
         "id",
         "kind",
         "lastActivityAt",
+        "notificationPreference",
         "unreadCount",
         "unreadMentionCount",
       ]);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import type { AuthSessionResponse } from "../shared/api";
 import {
@@ -19,14 +19,38 @@ import {
   uploadAvatar,
 } from "./api";
 import { AvatarCropper } from "./AvatarCropper";
+import type {
+  BrowserAlertController,
+  BrowserNotificationPermission,
+} from "./browser-alerts";
 import { CloseIcon } from "./Icons";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
 
-type ProfileTab = "profile" | "password";
+type ProfileTab = "profile" | "password" | "notifications";
+
+const PROFILE_TABS: readonly ProfileTab[] = ["profile", "password", "notifications"];
+
+function permissionStatusLabel(permission: BrowserNotificationPermission): string {
+  switch (permission) {
+    case "granted":
+      return "Granted";
+    case "denied":
+      return "Blocked by browser";
+    case "default":
+      return "Not requested";
+    case "unsupported":
+      return "Unsupported in this browser";
+    default: {
+      const _exhaustive: never = permission;
+      return _exhaustive;
+    }
+  }
+}
 
 interface ProfileDialogProps {
   session: AuthSessionResponse;
+  alertController: BrowserAlertController;
   onSessionChange: (session: AuthSessionResponse) => void;
   onSignedOut: () => void;
   onClose: () => void;
@@ -41,6 +65,7 @@ interface ProfileDialogProps {
  */
 export function ProfileDialog({
   session,
+  alertController,
   onSessionChange,
   onSignedOut,
   onClose,
@@ -49,6 +74,13 @@ export function ProfileDialog({
   const user = resolveUser(session.user);
   const { membership } = session;
   const roleLabel = membership.role === "admin" ? "Admin" : "Member";
+
+  const alertSnapshot = useSyncExternalStore(
+    alertController.subscribe,
+    alertController.getSnapshot,
+    alertController.getSnapshot,
+  );
+  const [requestingPermission, setRequestingPermission] = useState(false);
 
   const [activeTab, setActiveTab] = useState<ProfileTab>("profile");
 
@@ -76,6 +108,7 @@ export function ProfileDialog({
   const newPasswordRef = useRef<HTMLInputElement>(null);
   const profileTabRef = useRef<HTMLButtonElement>(null);
   const passwordTabRef = useRef<HTMLButtonElement>(null);
+  const notificationsTabRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     setDisplayName(user.displayName);
@@ -113,16 +146,85 @@ export function ProfileDialog({
     (event: React.KeyboardEvent<HTMLDivElement>): void => {
       if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
         event.preventDefault();
-        const nextTab: ProfileTab = activeTab === "profile" ? "password" : "profile";
+        const currentIndex = PROFILE_TABS.indexOf(activeTab);
+        const delta = event.key === "ArrowRight" ? 1 : -1;
+        const nextTab =
+          PROFILE_TABS[(currentIndex + delta + PROFILE_TABS.length) % PROFILE_TABS.length]!;
         handleSwitchTab(nextTab);
         if (nextTab === "profile") {
           profileTabRef.current?.focus();
-        } else {
+        } else if (nextTab === "password") {
           passwordTabRef.current?.focus();
+        } else {
+          notificationsTabRef.current?.focus();
         }
       }
     },
     [activeTab, handleSwitchTab],
+  );
+
+  const handleRequestPermission = useCallback(async (): Promise<void> => {
+    if (requestingPermission) {
+      return;
+    }
+    setRequestingPermission(true);
+    try {
+      const result = await alertController.requestPermission();
+      if (result === "granted") {
+        alertController.setSettings({
+          ...alertController.getSettings(),
+          desktopEnabled: true,
+        });
+      }
+    } finally {
+      setRequestingPermission(false);
+    }
+  }, [alertController, requestingPermission]);
+
+  const handleDesktopToggle = useCallback(
+    async (event: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
+      const checked = event.target.checked;
+      if (!checked) {
+        alertController.setSettings({
+          ...alertController.getSettings(),
+          desktopEnabled: false,
+        });
+        return;
+      }
+      const currentPermission = alertController.getPermission();
+      if (currentPermission === "granted") {
+        alertController.setSettings({
+          ...alertController.getSettings(),
+          desktopEnabled: true,
+        });
+        return;
+      }
+      if (currentPermission === "default") {
+        setRequestingPermission(true);
+        try {
+          const nextPermission = await alertController.requestPermission();
+          if (nextPermission === "granted") {
+            alertController.setSettings({
+              ...alertController.getSettings(),
+              desktopEnabled: true,
+            });
+          }
+        } finally {
+          setRequestingPermission(false);
+        }
+      }
+    },
+    [alertController],
+  );
+
+  const handleSoundToggle = useCallback(
+    (event: React.ChangeEvent<HTMLInputElement>): void => {
+      alertController.setSettings({
+        ...alertController.getSettings(),
+        soundEnabled: event.target.checked,
+      });
+    },
+    [alertController],
   );
 
   const handleDisplayNameChange = useCallback(
@@ -403,6 +505,20 @@ export function ProfileDialog({
           >
             Password
           </button>
+          <button
+            ref={notificationsTabRef}
+            id="profile-tab-notifications"
+            type="button"
+            role="tab"
+            data-testid="profile-tab-notifications"
+            className={`profile-tab${activeTab === "notifications" ? " profile-tab--active" : ""}`}
+            aria-selected={activeTab === "notifications"}
+            aria-controls="profile-panel-notifications"
+            tabIndex={activeTab === "notifications" ? 0 : -1}
+            onClick={() => handleSwitchTab("notifications")}
+          >
+            Notifications
+          </button>
         </div>
 
         <div className="profile-dialog-body">
@@ -561,7 +677,7 @@ export function ProfileDialog({
                 </div>
               )}
             </div>
-          ) : (
+          ) : activeTab === "password" ? (
             <div
               id="profile-panel-password"
               role="tabpanel"
@@ -646,6 +762,103 @@ export function ProfileDialog({
                   </button>
                 </div>
               </form>
+            </div>
+          ) : (
+            <div
+              id="profile-panel-notifications"
+              role="tabpanel"
+              aria-labelledby="profile-tab-notifications"
+              className="profile-notifications-panel"
+            >
+              <p className="field-hint">
+                These alert settings apply to this browser only. Per-Conversation mute and mention
+                preferences sync automatically across all your devices.
+              </p>
+
+              <div className="profile-notification-card">
+                <div className="profile-notification-row">
+                  <label className="profile-notification-toggle" htmlFor="notifications-desktop-enabled">
+                    <input
+                      id="notifications-desktop-enabled"
+                      type="checkbox"
+                      data-testid="desktop-notifications-toggle"
+                      checked={alertSnapshot.settings.desktopEnabled}
+                      disabled={
+                        requestingPermission ||
+                        alertSnapshot.permission === "denied" ||
+                        alertSnapshot.permission === "unsupported"
+                      }
+                      onChange={(event) => {
+                        void handleDesktopToggle(event);
+                      }}
+                    />
+                    <span className="profile-notification-copy">
+                      <span className="profile-notification-title">Desktop notifications</span>
+                      <span className="profile-notification-desc">
+                        Show a system notification when this tab is hidden or you are viewing
+                        another Conversation.
+                      </span>
+                    </span>
+                  </label>
+                </div>
+
+                <div className="profile-notification-permission-bar">
+                  <span className="profile-notification-permission-label">
+                    Browser permission:{" "}
+                    <strong data-testid="notification-permission-status">
+                      {permissionStatusLabel(alertSnapshot.permission)}
+                    </strong>
+                  </span>
+                  {alertSnapshot.permission === "default" ? (
+                    <button
+                      type="button"
+                      className="button button--ghost"
+                      data-testid="request-notification-permission"
+                      disabled={requestingPermission}
+                      onClick={() => {
+                        void handleRequestPermission();
+                      }}
+                    >
+                      {requestingPermission ? "Requesting…" : "Request permission"}
+                    </button>
+                  ) : null}
+                </div>
+
+                {alertSnapshot.permission === "denied" ? (
+                  <p className="field-hint" role="status">
+                    Notifications are blocked in your browser site settings. Allow notifications for
+                    this site to enable desktop alerts.
+                  </p>
+                ) : null}
+              </div>
+
+              <div className="profile-notification-card">
+                <div className="profile-notification-row">
+                  <label className="profile-notification-toggle" htmlFor="notifications-sound-enabled">
+                    <input
+                      id="notifications-sound-enabled"
+                      type="checkbox"
+                      data-testid="sound-notifications-toggle"
+                      checked={alertSnapshot.settings.soundEnabled}
+                      onChange={handleSoundToggle}
+                    />
+                    <span className="profile-notification-copy">
+                      <span className="profile-notification-title">Notification sound chime</span>
+                      <span className="profile-notification-desc">
+                        Play a subtle synthesized two-tone chime when an eligible message arrives.
+                      </span>
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    className="button button--ghost"
+                    data-testid="test-notification-chime"
+                    onClick={() => alertController.playTestChime()}
+                  >
+                    Test chime
+                  </button>
+                </div>
+              </div>
             </div>
           )}
         </div>

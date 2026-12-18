@@ -6,30 +6,32 @@
  * `isThreadSummary`, `isReactionSummaryList`, `isReservedMentionHandle`) so
  * exact-key, Avatar `imageUrl`, and email-free invariants stay single-source.
  */
-import type {
-  AdminActor,
-  Attachment,
-  AuthSessionResponse,
-  Avatar,
-  Capabilities,
-  ChannelSummary,
-  ConversationReadState,
-  ConversationSummary,
-  DirectMessageSummary,
-  MemberDirectoryEntry,
-  MemberSummary,
-  MembershipSummary,
-  MentionConversationContext,
-  MentionItem,
-  MentionThreadContext,
-  Message,
-  MessageMention,
-  PasswordResetSummary,
-  PublicUser,
-  ReactionSummary,
-  ThreadReadState,
-  ThreadSummary,
-  WorkspaceSummary,
+import {
+  isNotificationPreferenceLevel,
+  type AdminActor,
+  type Attachment,
+  type AuthSessionResponse,
+  type Avatar,
+  type Capabilities,
+  type ChannelSummary,
+  type ConversationNotificationPreferenceResponse,
+  type ConversationReadState,
+  type ConversationSummary,
+  type DirectMessageSummary,
+  type MemberDirectoryEntry,
+  type MemberSummary,
+  type MembershipSummary,
+  type MentionConversationContext,
+  type MentionItem,
+  type MentionThreadContext,
+  type Message,
+  type MessageMention,
+  type PasswordResetSummary,
+  type PublicUser,
+  type ReactionSummary,
+  type ThreadReadState,
+  type ThreadSummary,
+  type WorkspaceSummary,
 } from "../../src/shared/api";
 import { isAvatar } from "../../src/shared/avatar";
 import { isReservedMentionHandle } from "../../src/shared/mentions";
@@ -47,9 +49,11 @@ const CONVERSATION_KEYS = [
   "id",
   "kind",
   "lastActivityAt",
+  "notificationPreference",
   "unreadCount",
   "unreadMentionCount",
 ] as const;
+const NOTIFICATION_PREFERENCE_KEYS = ["conversationId", "level"] as const;
 const ATTACHMENT_KEYS = ["byteSize", "contentType", "filename", "id"] as const;
 const MESSAGE_KEYS = [
   "attachments",
@@ -233,7 +237,8 @@ export function assertConversationSummary(
     (record.kind !== "channel" && record.kind !== "dm") ||
     !isNullableString(record.lastActivityAt) ||
     !isNonNegativeInteger(record.unreadCount) ||
-    !isNonNegativeInteger(record.unreadMentionCount)
+    !isNonNegativeInteger(record.unreadMentionCount) ||
+    !isNotificationPreferenceLevel(record.notificationPreference)
   ) {
     fail(response, "Response is missing a valid Conversation summary");
   }
@@ -263,6 +268,22 @@ export function assertDmConversationSummary(
     fail(response, "Response is missing a DM Conversation summary");
   }
   return conversation;
+}
+
+export function assertNotificationPreferenceResponse(
+  response: ContractResponse,
+  value: unknown,
+): ConversationNotificationPreferenceResponse {
+  const record = assertRecordWithExactKeys(
+    response,
+    value,
+    NOTIFICATION_PREFERENCE_KEYS,
+    "Notification preference response",
+  );
+  if (!isNonEmptyString(record.conversationId) || !isNotificationPreferenceLevel(record.level)) {
+    fail(response, "Response is missing a valid Notification preference");
+  }
+  return record as unknown as ConversationNotificationPreferenceResponse;
 }
 
 export function assertAttachmentSummary(response: ContractResponse, value: unknown): Attachment {

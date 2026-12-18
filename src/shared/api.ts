@@ -63,6 +63,21 @@ export interface LeaveChannelResponse {
 }
 
 export type ConversationKind = "channel" | "dm";
+export type NotificationPreferenceLevel = "all" | "mentions" | "muted";
+
+/** Whether a value is a valid Conversation Notification preference level. */
+export function isNotificationPreferenceLevel(
+  value: unknown,
+): value is NotificationPreferenceLevel {
+  return value === "all" || value === "mentions" || value === "muted";
+}
+
+/** Default Notification preference when no explicit row exists: `all` for DMs, `mentions` for Channels. */
+export function defaultNotificationPreference(
+  kind: ConversationKind,
+): NotificationPreferenceLevel {
+  return kind === "dm" ? "all" : "mentions";
+}
 
 /**
  * Email-free display data for the other participant in a 1:1 DM, from the
@@ -102,6 +117,18 @@ export interface ConversationSummary {
    * Tombstones. Replies and Mentions never inflate `unreadCount`.
    */
   unreadMentionCount: number;
+  /**
+   * Acting Member's effective Notification preference for this Conversation
+   * (`all`, `mentions`, or `muted`), defaulting to `all` for DMs and
+   * `mentions` for Channels when no explicit preference is stored.
+   */
+  notificationPreference: NotificationPreferenceLevel;
+}
+
+/** Response of PUT /api/conversations/:conversationId/notifications. */
+export interface ConversationNotificationPreferenceResponse {
+  conversationId: string;
+  level: NotificationPreferenceLevel;
 }
 
 /** Response of GET /api/conversations: the acting Member's sidebar summaries. */
