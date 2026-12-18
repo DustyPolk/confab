@@ -114,6 +114,32 @@
   min-width: 0;
 }
 
+.slack-search-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 6px;
+  background: var(--chrome-search-bg);
+  color: var(--chrome-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.slack-search-trigger:hover {
+  background: var(--chrome-search-hover);
+}
+
+.slack-search-trigger--active {
+  background: var(--chrome-active);
+  border-color: rgb(255 255 255 / 28%);
+}
+
 .realtime-status {
   display: inline-flex;
   align-items: center;
@@ -944,8 +970,13 @@
     display: inline-flex;
   }
 
-  .slack-jump-kbd {
+  .slack-jump-kbd,
+  .slack-search-trigger-text {
     display: none;
+  }
+
+  .slack-search-trigger {
+    padding: 0 7px;
   }
 
   .slack-frame {

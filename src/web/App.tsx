@@ -38,6 +38,7 @@ function canVisitAuthenticatedRoute(
     case "home":
     case "reset":
     case "mentions":
+    case "search":
     case "channel_directory":
     case "channel":
     case "dm_new":

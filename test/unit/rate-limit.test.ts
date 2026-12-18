@@ -12,6 +12,7 @@ import {
   attachmentUploadRateLimitBucket,
   avatarUploadRateLimitBucket,
   channelCreateRateLimitBucket,
+  channelTopicRateLimitBucket,
   consumeRateLimit,
   consumeRateLimits,
   evaluateRateLimit,
@@ -24,6 +25,7 @@ import {
   passwordChangeRateLimitBucket,
   passwordResetAcceptRateLimitBucket,
   passwordResetInspectRateLimitBucket,
+  pinToggleRateLimitBucket,
   profileUpdateRateLimitBucket,
   pruneExpiredRateLimitBuckets,
   reactionToggleRateLimitBucket,
@@ -31,6 +33,7 @@ import {
   realtimeUpgradeRateLimitBucket,
   resetRateLimitBucketIfConfigured,
   resolveRateLimitBucketWindowSeconds,
+  searchRateLimitBucket,
   setupRateLimitBucket,
   signInEmailGlobalRateLimitBucket,
   signInIpRateLimitBucket,
@@ -160,6 +163,9 @@ describe("partitioned rate-limit bucket keys and expiry math", () => {
     expect(realtimeUpgradeIpRateLimitBucket("203.0.113.10")).toBe(
       "realtime_upgrade_ip:203.0.113.10",
     );
+    expect(searchRateLimitBucket("usr_123")).toBe("search:usr_123");
+    expect(channelTopicRateLimitBucket("usr_123")).toBe("channel_topic:usr_123");
+    expect(pinToggleRateLimitBucket("usr_123")).toBe("pin_toggle:usr_123");
   });
 
   it("resolves per-bucket expiry windows from configuration and falls back safely for legacy/unknown keys", () => {
@@ -177,6 +183,9 @@ describe("partitioned rate-limit bucket keys and expiry math", () => {
       PROFILE_UPDATE_RATE_LIMIT_WINDOW_SECONDS: "400",
       REALTIME_UPGRADE_RATE_LIMIT_WINDOW_SECONDS: "70",
       REALTIME_UPGRADE_IP_RATE_LIMIT_WINDOW_SECONDS: "75",
+      SEARCH_RATE_LIMIT_WINDOW_SECONDS: "80",
+      CHANNEL_TOPIC_RATE_LIMIT_WINDOW_SECONDS: "320",
+      PIN_TOGGLE_RATE_LIMIT_WINDOW_SECONDS: "85",
     };
 
     expect(resolveRateLimitBucketWindowSeconds("setup:203.0.113.1", env)).toBe(120);
@@ -194,6 +203,9 @@ describe("partitioned rate-limit bucket keys and expiry math", () => {
     expect(resolveRateLimitBucketWindowSeconds("profile_update:usr_1", env)).toBe(400);
     expect(resolveRateLimitBucketWindowSeconds("realtime_upgrade:usr_1", env)).toBe(70);
     expect(resolveRateLimitBucketWindowSeconds("realtime_upgrade_ip:203.0.113.1", env)).toBe(75);
+    expect(resolveRateLimitBucketWindowSeconds("search:usr_1", env)).toBe(80);
+    expect(resolveRateLimitBucketWindowSeconds("channel_topic:usr_1", env)).toBe(320);
+    expect(resolveRateLimitBucketWindowSeconds("pin_toggle:usr_1", env)).toBe(85);
     // Legacy pre-migration bucket names map to their matching policy or max window.
     expect(resolveRateLimitBucketWindowSeconds("sign_in_email:a@b.test", env)).toBe(60);
     expect(resolveRateLimitBucketWindowSeconds("setup", env)).toBe(120);

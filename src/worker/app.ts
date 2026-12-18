@@ -30,6 +30,7 @@ import {
   handleConversationRead,
   handleConversationsList,
   handleMentionsList,
+  handleSearch,
   handleThreadRead,
 } from "./routes/conversations";
 import {
@@ -114,6 +115,7 @@ const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) => [
     handleThreadRead,
   ),
   r.member("GET", "/api/mentions", handleMentionsList),
+  r.member("GET", "/api/search", handleSearch),
 
   // Messages, DMs, Threads & Reactions
   r.member("GET", "/api/conversations/:conversationId/messages", handleConversationMessagesList),

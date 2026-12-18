@@ -259,4 +259,187 @@ describe("application migrations", () => {
 
     db.close();
   });
+
+  it("includes Migration 16 for FTS5 search, Channel topics, Pins, and Notification preferences", () => {
+    const migration = MIGRATIONS.find((candidate) => candidate.version === 16);
+    expect(migration).toBeDefined();
+    expect(migration?.name).toBe("v02_search_topics_pins_notifications");
+    const sql = migration?.statements.join("\n") ?? "";
+    expect(sql).toContain("CREATE VIRTUAL TABLE message_search_fts USING fts5");
+    expect(sql).toContain("ALTER TABLE channels ADD COLUMN topic TEXT DEFAULT NULL");
+    expect(sql).toContain("CREATE TABLE conversation_pins");
+    expect(sql).toContain("conversation_pins_conversation_pinned_idx");
+    expect(sql).toContain("conversation_pins_require_live_message");
+    expect(sql).toContain("conversation_pins_conversation_matches");
+    expect(sql).toContain("conversation_pins_immutable");
+    expect(sql).toContain("conversation_pins_limit");
+    expect(sql).toContain("CREATE TABLE conversation_notification_preferences");
+    expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(16);
+  });
+
+  it("applies Migration 16 additively over a v15 database, backfills FTS5, and enforces topic, Pin, and Notification constraints", () => {
+    const db = new DatabaseSync(":memory:");
+    db.exec("PRAGMA foreign_keys = ON");
+
+    const nowIso = "2026-12-17T12:00:00.000Z";
+    for (const migration of MIGRATIONS.filter((candidate) => candidate.version <= 15)) {
+      for (const statement of migration.statements) {
+        db.exec(statement);
+      }
+    }
+
+    // Seed pre-Migration-16 state: live root with 2 ordered attachments, live reply,
+    // tombstoned message, pending attachment, and a second channel.
+    db.exec(`
+      INSERT INTO workspace (singleton, id, name, created_at, updated_at)
+      VALUES (1, 'wsp_1', 'Migration 16 Test', '${nowIso}', '${nowIso}');
+      INSERT INTO users (id, email, handle, display_name, password_hash, created_at, updated_at) VALUES
+        ('usr_a', 'a@example.test', 'alice', 'Alice', 'hash', '${nowIso}', '${nowIso}'),
+        ('usr_b', 'b@example.test', 'bob', 'Bob', 'hash', '${nowIso}', '${nowIso}');
+      INSERT INTO memberships (user_id, workspace_id, role, status, created_at, updated_at) VALUES
+        ('usr_a', 'wsp_1', 'admin', 'active', '${nowIso}', '${nowIso}'),
+        ('usr_b', 'wsp_1', 'member', 'active', '${nowIso}', '${nowIso}');
+      INSERT INTO conversations (id, kind, last_sequence, created_at) VALUES
+        ('cnv_general', 'channel', 30, '${nowIso}'),
+        ('cnv_other', 'channel', 1, '${nowIso}');
+      INSERT INTO channels (conversation_id, slug, visibility, is_general, created_at) VALUES
+        ('cnv_general', 'general', 'public', 1, '${nowIso}'),
+        ('cnv_other', 'other', 'public', 0, '${nowIso}');
+      INSERT INTO messages (id, conversation_id, author_id, sequence, body, client_message_id, root_message_id, created_at, deleted_at) VALUES
+        ('msg_live', 'cnv_general', 'usr_a', 1, 'Deployment checklist ready', 'cid_live', NULL, '${nowIso}', NULL),
+        ('msg_reply', 'cnv_general', 'usr_b', 2, 'Rollout verified in staging', 'cid_reply', 'msg_live', '${nowIso}', NULL),
+        ('msg_tomb', 'cnv_general', 'usr_a', 3, '', 'cid_tomb', NULL, '${nowIso}', '${nowIso}'),
+        ('msg_other', 'cnv_other', 'usr_a', 1, 'Other channel post', 'cid_other', NULL, '${nowIso}', NULL);
+      INSERT INTO attachments (
+        id, uploader_id, object_key, filename, content_type, byte_size, status,
+        conversation_id, message_id, position, created_at, expires_at, attached_at
+      ) VALUES
+        ('att_2', 'usr_a', 'attachments/k2', 'second-notes.txt', 'text/plain', 10, 'attached', 'cnv_general', 'msg_live', 1, '${nowIso}', '${nowIso}', '${nowIso}'),
+        ('att_1', 'usr_a', 'attachments/k1', 'first-runbook.pdf', 'application/pdf', 20, 'attached', 'cnv_general', 'msg_live', 0, '${nowIso}', '${nowIso}', '${nowIso}'),
+        ('att_pending', 'usr_a', 'attachments/kp', 'pending-secret.pdf', 'application/pdf', 20, 'pending', NULL, NULL, NULL, '${nowIso}', '${nowIso}', NULL);
+    `);
+
+    // Apply Migration 16+ additively.
+    for (const migration of MIGRATIONS.filter((candidate) => candidate.version >= 16)) {
+      for (const statement of migration.statements) {
+        db.exec(statement);
+      }
+    }
+
+    // 1. FTS5 backfill contains only live Messages with ordered Attachment filenames.
+    const ftsRows = db
+      .prepare(
+        "SELECT message_id, conversation_id, body, attachment_names FROM message_search_fts ORDER BY message_id ASC",
+      )
+      .all() as Array<{
+      message_id: string;
+      conversation_id: string;
+      body: string;
+      attachment_names: string;
+    }>;
+    expect(ftsRows).toEqual([
+      {
+        message_id: "msg_live",
+        conversation_id: "cnv_general",
+        body: "Deployment checklist ready",
+        attachment_names: "first-runbook.pdf second-notes.txt",
+      },
+      {
+        message_id: "msg_other",
+        conversation_id: "cnv_other",
+        body: "Other channel post",
+        attachment_names: "",
+      },
+      {
+        message_id: "msg_reply",
+        conversation_id: "cnv_general",
+        body: "Rollout verified in staging",
+        attachment_names: "",
+      },
+    ]);
+
+    // FTS5 MATCH finds both body tokens and attachment filename tokens.
+    expect(
+      db
+        .prepare("SELECT message_id FROM message_search_fts WHERE message_search_fts MATCH ?")
+        .all('"runbook"*'),
+    ).toEqual([expect.objectContaining({ message_id: "msg_live" })]);
+    expect(
+      db
+        .prepare("SELECT message_id FROM message_search_fts WHERE message_search_fts MATCH ?")
+        .all('"staging"*'),
+    ).toEqual([expect.objectContaining({ message_id: "msg_reply" })]);
+
+    // 2. channels.topic defaults to NULL, accepts 1..250 chars, rejects empty or > 250 chars.
+    const defaultTopic = db
+      .prepare("SELECT topic FROM channels WHERE conversation_id = 'cnv_general'")
+      .get() as { topic: string | null };
+    expect(defaultTopic.topic).toBeNull();
+    expect(() =>
+      db.prepare("UPDATE channels SET topic = ? WHERE conversation_id = 'cnv_general'").run("a".repeat(250)),
+    ).not.toThrow();
+    expect(() =>
+      db.prepare("UPDATE channels SET topic = ? WHERE conversation_id = 'cnv_general'").run(null),
+    ).not.toThrow();
+    expect(() =>
+      db.prepare("UPDATE channels SET topic = ? WHERE conversation_id = 'cnv_general'").run(""),
+    ).toThrow();
+    expect(() =>
+      db.prepare("UPDATE channels SET topic = ? WHERE conversation_id = 'cnv_general'").run("a".repeat(251)),
+    ).toThrow();
+    // Identity fields remain strictly immutable after Migration 16.
+    expect(() =>
+      db.prepare("UPDATE channels SET slug = 'renamed' WHERE conversation_id = 'cnv_other'").run(),
+    ).toThrow(/channels cannot be modified/);
+
+    // 3. conversation_pins triggers: live Message, Conversation match, immutability, 25-pin cap.
+    const insertPin = db.prepare(
+      `INSERT INTO conversation_pins (conversation_id, message_id, pinned_by, pinned_at)
+       VALUES (?, ?, ?, ?)`,
+    );
+    // Reject Tombstone.
+    expect(() => insertPin.run("cnv_general", "msg_tomb", "usr_a", nowIso)).toThrow(/live Message/);
+    // Reject wrong Conversation.
+    expect(() => insertPin.run("cnv_other", "msg_live", "usr_a", nowIso)).toThrow(
+      /must match the Message conversation/,
+    );
+    // Valid Pin + immutability check.
+    expect(() => insertPin.run("cnv_general", "msg_live", "usr_a", nowIso)).not.toThrow();
+    expect(() =>
+      db
+        .prepare("UPDATE conversation_pins SET pinned_by = 'usr_b' WHERE message_id = 'msg_live'")
+        .run(),
+    ).toThrow(/immutable/);
+
+    // Fill up to 25 Pins in cnv_general (1 already inserted + 24 more).
+    const insertMessage = db.prepare(
+      `INSERT INTO messages (id, conversation_id, author_id, sequence, body, client_message_id, created_at)
+       VALUES (?, 'cnv_general', 'usr_a', ?, 'pin candidate', ?, ?)`,
+    );
+    for (let index = 1; index <= 25; index += 1) {
+      insertMessage.run(`msg_pin_${index}`, 3 + index, `cid_pin_${index}`, nowIso);
+    }
+    for (let index = 1; index <= 24; index += 1) {
+      insertPin.run("cnv_general", `msg_pin_${index}`, "usr_a", nowIso);
+    }
+    // 26th Pin in cnv_general is rejected.
+    expect(() => insertPin.run("cnv_general", "msg_pin_25", "usr_a", nowIso)).toThrow(/25 Pins/);
+    // Another Conversation can still pin.
+    expect(() => insertPin.run("cnv_other", "msg_other", "usr_a", nowIso)).not.toThrow();
+    // Removing 1 Pin drops cnv_general to 24 and lets the 25th succeed.
+    db.prepare("DELETE FROM conversation_pins WHERE conversation_id = 'cnv_general' AND message_id = 'msg_pin_1'").run();
+    expect(() => insertPin.run("cnv_general", "msg_pin_25", "usr_a", nowIso)).not.toThrow();
+
+    // 4. conversation_notification_preferences constraint.
+    const insertPref = db.prepare(
+      `INSERT INTO conversation_notification_preferences (user_id, conversation_id, level, updated_at)
+       VALUES (?, ?, ?, ?)`,
+    );
+    expect(() => insertPref.run("usr_a", "cnv_general", "all", nowIso)).not.toThrow();
+    expect(() => insertPref.run("usr_b", "cnv_general", "mentions", nowIso)).not.toThrow();
+    expect(() => insertPref.run("usr_a", "cnv_other", "muted", nowIso)).not.toThrow();
+    expect(() => insertPref.run("usr_b", "cnv_other", "loud", nowIso)).toThrow();
+
+    db.close();
+  });
 });

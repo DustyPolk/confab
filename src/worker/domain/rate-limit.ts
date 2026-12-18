@@ -115,6 +115,9 @@ const POLICY_BUCKET_PREFIX: Readonly<Record<RateLimitPolicyName, string>> = {
   profileUpdate: "profile_update:",
   realtimeUpgrade: "realtime_upgrade:",
   realtimeUpgradeIp: "realtime_upgrade_ip:",
+  search: "search:",
+  channelTopic: "channel_topic:",
+  pinToggle: "pin_toggle:",
 };
 
 /** Fixed-window bucket key builders partitioned by IP, (IP, email), email, or User ID. */
@@ -227,6 +230,21 @@ export function realtimeUpgradeRateLimitBucket(userId: string): string {
 /** Unauthenticated WebSocket upgrades are throttled per client IP. */
 export function realtimeUpgradeIpRateLimitBucket(clientIp: string): string {
   return `${POLICY_BUCKET_PREFIX.realtimeUpgradeIp}${clientIp}`;
+}
+
+/** Full-text Message search queries are throttled per Member. */
+export function searchRateLimitBucket(userId: string): string {
+  return `${POLICY_BUCKET_PREFIX.search}${userId}`;
+}
+
+/** Channel topic updates are throttled per Member. */
+export function channelTopicRateLimitBucket(userId: string): string {
+  return `${POLICY_BUCKET_PREFIX.channelTopic}${userId}`;
+}
+
+/** Conversation Pin additions and removals are throttled per Member. */
+export function pinToggleRateLimitBucket(userId: string): string {
+  return `${POLICY_BUCKET_PREFIX.pinToggle}${userId}`;
 }
 
 const BUCKET_PREFIX_POLICY: ReadonlyArray<readonly [string, RateLimitPolicyName]> = [

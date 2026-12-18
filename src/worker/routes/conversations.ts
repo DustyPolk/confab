@@ -12,9 +12,11 @@ import type {
   LeaveChannelResponse,
   MentionListResponse,
   RemoveChannelMemberResponse,
+  SearchResponse,
   ThreadReadResponse,
 } from "../../shared/api";
 import { parseMentionPageQuery } from "../../shared/mentions";
+import { parseSearchPageQuery } from "../../shared/search";
 import {
   validateAddChannelMemberInput,
   validateCreateChannelInput,
@@ -393,4 +395,49 @@ export async function handleMentionsList({
     nextCursor: result.nextCursor,
   };
   return jsonResponse(body);
+}
+
+/**
+ * GET /api/search — rate-limited, ADR-0003-scoped full-text Message search
+ * newest-first with inline filters (`in:#slug`, `from:@handle`, `has:attachment`),
+ * safe FTS5 escaping, cursor pagination, and plain-text highlight metadata.
+ */
+export async function handleSearch({
+  request,
+  auth,
+  workspace,
+}: ApiAuthContext): Promise<Response> {
+  const { searchParams } = new URL(request.url);
+  const page = parseSearchPageQuery({
+    q: searchParams.get("q"),
+    before: searchParams.get("before"),
+    limit: searchParams.get("limit"),
+  });
+  if (!page.ok) {
+    return validationErrorResponse(page.fields);
+  }
+
+  const result = await workspace.searchMessages({
+    actingUserId: auth.identity.user.id,
+    parsed: page.values.parsed,
+    before: page.values.before,
+    limit: page.values.limit,
+  });
+  switch (result.status) {
+    case "ok": {
+      const body: SearchResponse = {
+        query: result.query,
+        results: result.results,
+        nextCursor: result.nextCursor,
+      };
+      return jsonResponse(body);
+    }
+    case "forbidden":
+      return activeMembershipRequiredResponse();
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many Search requests. Try again later.",
+      );
+  }
 }
