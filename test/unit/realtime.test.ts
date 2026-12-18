@@ -185,6 +185,7 @@ function sampleChannelSummary(): ConversationSummary {
       visibility: "public",
       isGeneral: true,
       joined: true,
+      topic: null,
     },
     dm: null,
     lastActivityAt: null,

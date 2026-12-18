@@ -2015,6 +2015,229 @@
   border-top: 1px solid var(--border-subtle);
 }
 
+/* Channel topic header control & dialog */
+
+.conversation-subtitle--topic {
+  color: var(--text);
+}
+
+.channel-topic-edit-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 100ms ease, color 100ms ease, border-color 100ms ease;
+}
+
+.channel-topic-edit-btn:hover,
+.channel-topic-edit-btn:focus-visible {
+  background: var(--surface-hover);
+  border-color: var(--border);
+  color: var(--text-strong);
+}
+
+.channel-topic-dialog {
+  max-width: 480px;
+}
+
+.channel-topic-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 20px 20px;
+}
+
+.channel-topic-textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 76px;
+  padding: 9px 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--canvas-bg);
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.channel-topic-textarea:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+}
+
+.channel-topic-counter {
+  margin: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.channel-topic-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.channel-topic-actions-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Pins header trigger, pinned Message indicator & docked Pins pane */
+
+.pins-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.message-pinned-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.conversation-pins {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px 20px;
+}
+
+.pins-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 12px 4px;
+}
+
+.pins-empty-icon {
+  color: var(--text-subtle);
+}
+
+.pins-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pin-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--canvas-bg);
+}
+
+.pin-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pin-card-author {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pin-card-author-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+
+.pin-card-time {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.pin-reply-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+}
+
+.pin-card-body {
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.pin-card-attachments {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.pin-card-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.pin-card-meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.pin-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pin-action-link,
+.pin-action-btn {
+  padding: 4px 8px;
+  font-size: 12.5px;
+}
+
 /* Overlay right pane on narrower viewports (<= 1060px) */
 
 @media (max-width: 1060px) {
@@ -2032,6 +2255,13 @@
 @media (max-width: 640px) {
   .conversation-header {
     padding: 8px 12px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .conversation-header-actions {
+    flex-wrap: wrap;
+    gap: 6px;
   }
 
   .conversation-subtitle {

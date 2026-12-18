@@ -30,6 +30,7 @@ import {
   buildMessageDeletedEvent,
   buildMessageUpdatedEvent,
   buildNotificationPreferenceUpdatedEvent,
+  buildPinUpdatedEvent,
   buildPresenceSnapshotEvent,
   buildPresenceUpdatedEvent,
   buildReactionUpdatedEvent,
@@ -37,6 +38,7 @@ import {
   buildSessionRevokedEvent,
   buildThreadReadStateUpdatedEvent,
   buildUserUpdatedEvent,
+  type PinUpdatedPayload,
   type RealtimeRevocationReason,
 } from "../../shared/realtime";
 import { buildSessionCookie, readSessionToken } from "../auth/session";
@@ -114,6 +116,7 @@ export interface PublishMessageDeletedInput {
   message: Message;
   rootThread: ThreadSummary | null;
   removedMentionUserIds: readonly string[];
+  unpinnedPinCount?: number | null;
 }
 
 export interface PublishReplyCreatedInput {
@@ -801,12 +804,23 @@ export function publishMessageDeleted(
   state: DurableObjectState,
   input: PublishMessageDeletedInput,
 ): void {
-  const { message, rootThread, removedMentionUserIds } = input;
+  const { message, rootThread, removedMentionUserIds, unpinnedPinCount = null } = input;
   const conversationId = message.conversationId;
   const rootMessageId = message.rootMessageId;
   const authorId = message.author.id;
   const removedMentions = new Set(removedMentionUserIds);
   const authorSelfMentioned = removedMentions.has(authorId);
+  const pinUpdatedPayload =
+    unpinnedPinCount !== null
+      ? JSON.stringify(
+          buildPinUpdatedEvent({
+            conversationId,
+            action: "unpinned",
+            messageId: message.id,
+            pinCount: unpinnedPinCount,
+          }),
+        )
+      : null;
 
   deliverToSockets(state, (ctx, userId) => {
     if (!ctx.hasConversationAccess(conversationId, userId)) {
@@ -816,6 +830,9 @@ export function publishMessageDeleted(
     const viewerMessage = findMessageById(ctx.sql, message.id, userId);
     if (viewerMessage !== null) {
       payloads.push(JSON.stringify(buildMessageDeletedEvent(viewerMessage, rootThread)));
+    }
+    if (pinUpdatedPayload !== null) {
+      payloads.push(pinUpdatedPayload);
     }
     if (rootMessageId === null) {
       if (userId !== authorId || authorSelfMentioned) {
@@ -911,13 +928,23 @@ export function publishReactionUpdated(
 
 /**
  * Publishes `conversation.updated` (or removal when access was lost) to the
- * sockets of the affected active Members only.
+ * sockets of the affected active Members, or to all currently authorized
+ * Conversation members when `affectedUserIds` is omitted (e.g. topic updates).
  */
 export function publishConversationUpdated(
   state: DurableObjectState,
   conversationId: string,
-  affectedUserIds: readonly string[],
+  affectedUserIds?: readonly string[],
 ): void {
+  if (affectedUserIds === undefined) {
+    deliverToSockets(state, (ctx, userId) => {
+      if (!ctx.hasConversationAccess(conversationId, userId)) {
+        return [];
+      }
+      return [buildConversationSummaryEventJson(ctx.sql, conversationId, userId)];
+    });
+    return;
+  }
   const affected = new Set(affectedUserIds);
   if (affected.size === 0) {
     return;
@@ -965,6 +992,20 @@ export function publishUserUpdated(
 ): void {
   const payload = JSON.stringify(buildUserUpdatedEvent(user));
   deliverToSockets(state, () => [payload]);
+}
+
+/**
+ * Publishes `pin.updated` to all currently authorized active sockets in
+ * `payload.conversationId` (strictly enforcing ADR-0003).
+ */
+export function publishPinUpdated(
+  state: DurableObjectState,
+  pinPayload: PinUpdatedPayload,
+): void {
+  const payload = JSON.stringify(buildPinUpdatedEvent(pinPayload));
+  deliverToSockets(state, (ctx, userId) =>
+    ctx.hasConversationAccess(pinPayload.conversationId, userId) ? [payload] : [],
+  );
 }
 
 /**

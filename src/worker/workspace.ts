@@ -118,6 +118,7 @@ import {
   listChannelMembers as listChannelMembersInTransaction,
   listPublicChannels as listPublicChannelsInTransaction,
   removeChannelMember as removeChannelMemberInTransaction,
+  updateChannelTopic as updateChannelTopicInTransaction,
   type AddChannelMemberInput,
   type AddChannelMemberResult,
   type CreateChannelInput,
@@ -132,6 +133,8 @@ import {
   type ListPublicChannelsResult,
   type RemoveChannelMemberInput,
   type RemoveChannelMemberResult,
+  type UpdateChannelTopicInput,
+  type UpdateChannelTopicResult,
 } from "./domain/channels";
 import {
   listConversations as listConversationsInTransaction,
@@ -181,6 +184,17 @@ import {
   type RemoveReactionInput,
   type RemoveReactionResult,
 } from "./domain/reactions";
+import {
+  listConversationPins as listConversationPinsInTransaction,
+  pinMessage as pinMessageInTransaction,
+  unpinMessage as unpinMessageInTransaction,
+  type ListConversationPinsInput,
+  type ListConversationPinsResult,
+  type PinMessageInput,
+  type PinMessageResult,
+  type UnpinMessageInput,
+  type UnpinMessageResult,
+} from "./domain/pins";
 import {
   sendDirectMessage as sendDirectMessageInTransaction,
   type SendDirectMessageInput,
@@ -253,6 +267,7 @@ import {
   publishMessageDeleted,
   publishMessageEdited,
   publishNotificationPreferenceUpdated,
+  publishPinUpdated,
   publishReactionUpdated,
   publishReadStateUpdated,
   publishReplyCreated,
@@ -353,6 +368,9 @@ export class Workspace extends DurableObject<Env> {
         return;
       case "user.updated":
         publishUserUpdated(this.ctx, effect.user);
+        return;
+      case "pin.updated":
+        publishPinUpdated(this.ctx, effect.payload);
         return;
       case "notification-preference.updated":
         publishNotificationPreferenceUpdated(
@@ -992,6 +1010,33 @@ export class Workspace extends DurableObject<Env> {
     );
   }
 
+  /**
+   * Updates or clears a Channel's topic (Admin-only on `#general`, active
+   * Channel members on all other Channels) and broadcasts `conversation.updated`
+   * to currently authorized Channel members when the topic changed.
+   */
+  async updateChannelTopic(input: UpdateChannelTopicInput): Promise<UpdateChannelTopicResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        updateChannelTopicInTransaction(
+          sql,
+          input,
+          resolveRateLimit(this.env, "channelTopic"),
+          nowMs,
+        ),
+      (result) =>
+        result.status === "forbidden"
+          ? undefined
+          : {
+              publishRealtime:
+                result.status === "updated" && result.changed
+                  ? [{ kind: "conversation.updated", conversationId: input.channelId }]
+                  : undefined,
+              maintenance: "ensure_alarm",
+            },
+    );
+  }
+
   /** Lists the acting Member's sidebar Conversation summaries. */
   async listConversations(input: ListConversationsInput): Promise<ListConversationsResult> {
     return this.runner.run((sql) => listConversationsInTransaction(sql, input));
@@ -1090,6 +1135,77 @@ export class Workspace extends DurableObject<Env> {
               ],
             }
           : undefined,
+    );
+  }
+
+  /** Lists pinned live Messages newest-pinned-first for an authorized Conversation member. */
+  async listConversationPins(
+    input: ListConversationPinsInput,
+  ): Promise<ListConversationPinsResult> {
+    return this.runner.run((sql) => listConversationPinsInTransaction(sql, input));
+  }
+
+  /**
+   * Atomically pins a live Message in a Conversation, enforcing `pinToggle`
+   * rate limits, post access, and the 25-pin cap, and broadcasts `pin.updated`
+   * to authorized Conversation members when a new Pin was created.
+   */
+  async pinMessage(input: PinMessageInput): Promise<PinMessageResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        pinMessageInTransaction(sql, input, resolveRateLimit(this.env, "pinToggle"), nowMs),
+      (result) =>
+        result.status === "forbidden"
+          ? undefined
+          : {
+              publishRealtime:
+                result.status === "pinned"
+                  ? [
+                      {
+                        kind: "pin.updated",
+                        payload: {
+                          conversationId: input.conversationId,
+                          action: "pinned",
+                          messageId: input.messageId,
+                          pinCount: result.pinCount,
+                        },
+                      },
+                    ]
+                  : undefined,
+              maintenance: "ensure_alarm",
+            },
+    );
+  }
+
+  /**
+   * Atomically unpins a live Message in a Conversation, enforcing `pinToggle`
+   * rate limits and post access, and broadcasts `pin.updated` when a Pin row
+   * was actually removed.
+   */
+  async unpinMessage(input: UnpinMessageInput): Promise<UnpinMessageResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        unpinMessageInTransaction(sql, input, resolveRateLimit(this.env, "pinToggle"), nowMs),
+      (result) =>
+        result.status === "forbidden"
+          ? undefined
+          : {
+              publishRealtime:
+                result.status === "ok" && result.removed
+                  ? [
+                      {
+                        kind: "pin.updated",
+                        payload: {
+                          conversationId: input.conversationId,
+                          action: "unpinned",
+                          messageId: input.messageId,
+                          pinCount: result.pinCount,
+                        },
+                      },
+                    ]
+                  : undefined,
+              maintenance: "ensure_alarm",
+            },
     );
   }
 
@@ -1195,6 +1311,7 @@ export class Workspace extends DurableObject<Env> {
                     message: result.message,
                     rootThread: result.rootThread,
                     removedMentionUserIds: result.removedMentionUserIds,
+                    unpinnedPinCount: result.unpinnedPinCount,
                   },
                 },
               ],

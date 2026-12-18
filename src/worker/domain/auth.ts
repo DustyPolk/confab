@@ -50,6 +50,7 @@ export interface SessionIdentity {
     visibility: ChannelVisibility;
     isGeneral: boolean;
     joined: boolean;
+    topic: string | null;
   };
 }
 
@@ -130,8 +131,8 @@ export function readGeneralChannel(
   userId: string,
 ): SessionIdentity["generalChannel"] | null {
   const rows = sql
-    .exec<{ id: string; slug: string; visibility: string; is_general: number }>(
-      "SELECT conversation_id AS id, slug, visibility, is_general FROM channels WHERE is_general = 1",
+    .exec<{ id: string; slug: string; visibility: string; is_general: number; topic: string | null }>(
+      "SELECT conversation_id AS id, slug, visibility, is_general, topic FROM channels WHERE is_general = 1",
     )
     .toArray();
   const row = rows[0];
@@ -151,6 +152,7 @@ export function readGeneralChannel(
     visibility: row.visibility === "private" ? "private" : "public",
     isGeneral: row.is_general === 1,
     joined: joinedRows.length > 0,
+    topic: row.topic ?? null,
   };
 }
 

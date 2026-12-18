@@ -1,27 +1,34 @@
 /**
  * Channels, Conversation sidebar summaries, Read positions, and Mentions routes.
  */
-import type {
-  AddChannelMemberResponse,
-  ChannelDirectoryResponse,
-  ChannelMemberListResponse,
-  ConversationListResponse,
-  ConversationNotificationPreferenceResponse,
-  ConversationReadResponse,
-  CreateChannelResponse,
-  JoinChannelResponse,
-  LeaveChannelResponse,
-  MentionListResponse,
-  RemoveChannelMemberResponse,
-  SearchResponse,
-  ThreadReadResponse,
+import {
+  MAX_PINS_PER_CONVERSATION,
+  type AddChannelMemberResponse,
+  type ChannelDirectoryResponse,
+  type ChannelMemberListResponse,
+  type ConversationListResponse,
+  type ConversationNotificationPreferenceResponse,
+  type ConversationPinsResponse,
+  type ConversationReadResponse,
+  type CreateChannelResponse,
+  type JoinChannelResponse,
+  type LeaveChannelResponse,
+  type MentionListResponse,
+  type PinMessageResponse,
+  type RemoveChannelMemberResponse,
+  type SearchResponse,
+  type ThreadReadResponse,
+  type UnpinMessageResponse,
+  type UpdateChannelTopicResponse,
 } from "../../shared/api";
 import { parseMentionPageQuery } from "../../shared/mentions";
 import { parseSearchPageQuery } from "../../shared/search";
 import {
   validateAddChannelMemberInput,
+  validateChannelTopicInput,
   validateCreateChannelInput,
   validateNotificationPreferenceInput,
+  validatePinMessageInput,
   validateReadPositionInput,
 } from "../../shared/validation";
 import { resolveRateLimit } from "../config";
@@ -33,6 +40,7 @@ import {
   errorResponse,
   jsonResponse,
   memberNotFoundResponse,
+  messageNotFoundResponse,
   rateLimitedResponse,
   readJsonObject,
   threadNotFoundResponse,
@@ -247,6 +255,58 @@ export async function handleChannelMemberAdd({
       return memberNotFoundResponse();
     case "member_not_active":
       return memberNotActiveResponse();
+  }
+}
+
+/**
+ * PATCH /api/channels/:channelId/topic — updates or clears a Channel's topic.
+ * Admin-only on `#general` (`403 forbidden` for ordinary Members); active
+ * Channel membership required on all other Channels (`403 channel_member_required`
+ * for unjoined public Channels, `404 channel_not_found` for inaccessible private
+ * Channels with zero Admin override per ADR-0003).
+ */
+export async function handleChannelTopicPatch({
+  request,
+  auth,
+  workspace,
+  params,
+}: ApiAuthContext<{ readonly channelId: string }>): Promise<Response> {
+  const body = await readJsonObject(request);
+  if (!body.ok) {
+    return body.response;
+  }
+
+  const validation = validateChannelTopicInput(body.value);
+  if (!validation.ok) {
+    return validationErrorResponse(validation.fields);
+  }
+
+  const result = await workspace.updateChannelTopic({
+    actingUserId: auth.identity.user.id,
+    channelId: params.channelId,
+    topic: validation.values.topic,
+  });
+
+  switch (result.status) {
+    case "updated": {
+      const responseBody: UpdateChannelTopicResponse = { channel: result.channel };
+      return jsonResponse(responseBody);
+    }
+    case "admin_required":
+      return errorResponse(
+        403,
+        "forbidden",
+        "Only Admins can edit the #general Channel topic.",
+      );
+    case "forbidden":
+    case "not_found":
+    case "member_required":
+      return conversationAccessErrorResponse(result.status);
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many Channel topic updates. Try again later.",
+      );
   }
 }
 
@@ -481,6 +541,154 @@ export async function handleSearch({
       return rateLimitedResponse(
         result.retryAfterSeconds,
         "Too many Search requests. Try again later.",
+      );
+  }
+}
+
+function dmPinParticipantNotActiveResponse(): Response {
+  return errorResponse(
+    409,
+    "member_not_active",
+    "Pins cannot be changed in a DM with a deactivated Member.",
+  );
+}
+
+function pinMessageDeletedResponse(): Response {
+  return errorResponse(409, "message_deleted", "Deleted Messages cannot be pinned or unpinned.");
+}
+
+function pinLimitReachedResponse(): Response {
+  return errorResponse(
+    422,
+    "pin_limit_reached",
+    `A Conversation can have at most ${MAX_PINS_PER_CONVERSATION} Pins.`,
+  );
+}
+
+/** GET /api/conversations/:conversationId/pins — lists pinned live Messages newest-pinned-first. */
+export async function handleConversationPinsList({
+  auth,
+  workspace,
+  params,
+}: ApiAuthContext<{ readonly conversationId: string }>): Promise<Response> {
+  const result = await workspace.listConversationPins({
+    actingUserId: auth.identity.user.id,
+    conversationId: params.conversationId,
+  });
+  switch (result.status) {
+    case "ok": {
+      const body: ConversationPinsResponse = { pins: result.pins };
+      return jsonResponse(body);
+    }
+    case "forbidden":
+    case "not_found":
+    case "member_required":
+      return conversationAccessErrorResponse(result.status);
+  }
+}
+
+/**
+ * POST /api/conversations/:conversationId/pins — pins a live Message in the
+ * Conversation (201 on new Pin, 200 idempotently if already pinned).
+ */
+export async function handleConversationPinAdd({
+  request,
+  auth,
+  workspace,
+  params,
+}: ApiAuthContext<{ readonly conversationId: string }>): Promise<Response> {
+  const body = await readJsonObject(request);
+  if (!body.ok) {
+    return body.response;
+  }
+
+  const validation = validatePinMessageInput(body.value);
+  if (!validation.ok) {
+    return validationErrorResponse(validation.fields);
+  }
+
+  const result = await workspace.pinMessage({
+    actingUserId: auth.identity.user.id,
+    conversationId: params.conversationId,
+    messageId: validation.values.messageId,
+  });
+
+  switch (result.status) {
+    case "pinned": {
+      const responseBody: PinMessageResponse = {
+        pin: result.pin,
+        pinCount: result.pinCount,
+      };
+      return jsonResponse(responseBody, { status: 201 });
+    }
+    case "already_pinned": {
+      const responseBody: PinMessageResponse = {
+        pin: result.pin,
+        pinCount: result.pinCount,
+      };
+      return jsonResponse(responseBody);
+    }
+    case "forbidden":
+    case "not_found":
+    case "member_required":
+      return conversationAccessErrorResponse(result.status);
+    case "dm_participant_not_active":
+      return dmPinParticipantNotActiveResponse();
+    case "message_not_found":
+      return messageNotFoundResponse();
+    case "message_deleted":
+      return pinMessageDeletedResponse();
+    case "pin_limit_reached":
+      return pinLimitReachedResponse();
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many Pin updates. Try again later.",
+      );
+  }
+}
+
+/**
+ * DELETE /api/conversations/:conversationId/pins/:messageId — removes a Pin
+ * from a live Message in the Conversation (idempotent 200).
+ */
+export async function handleConversationPinRemove({
+  auth,
+  workspace,
+  params,
+}: ApiAuthContext<{
+  readonly conversationId: string;
+  readonly messageId: string;
+}>): Promise<Response> {
+  const result = await workspace.unpinMessage({
+    actingUserId: auth.identity.user.id,
+    conversationId: params.conversationId,
+    messageId: params.messageId,
+  });
+
+  switch (result.status) {
+    case "ok": {
+      const responseBody: UnpinMessageResponse = {
+        removed: result.removed,
+        messageId: result.messageId,
+        pinCount: result.pinCount,
+      };
+      return jsonResponse(responseBody);
+    }
+    case "forbidden":
+    case "not_found":
+    case "member_required":
+      return conversationAccessErrorResponse(result.status);
+    case "dm_participant_not_active":
+      return dmPinParticipantNotActiveResponse();
+    case "message_not_found":
+      return messageNotFoundResponse();
+    case "message_deleted":
+      return pinMessageDeletedResponse();
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many Pin updates. Try again later.",
       );
   }
 }

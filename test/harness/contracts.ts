@@ -15,6 +15,7 @@ import {
   type Capabilities,
   type ChannelSummary,
   type ConversationNotificationPreferenceResponse,
+  type ConversationPin,
   type ConversationReadState,
   type ConversationSummary,
   type DirectMessageSummary,
@@ -41,7 +42,8 @@ import type { HttpResponse } from "./http";
 
 export type ContractResponse = Pick<HttpResponse, "bodyText">;
 
-const CHANNEL_KEYS = ["id", "isGeneral", "joined", "slug", "visibility"] as const;
+const CHANNEL_KEYS = ["id", "isGeneral", "joined", "slug", "topic", "visibility"] as const;
+const CONVERSATION_PIN_KEYS = ["message", "pinnedAt", "pinnedBy", "rootSequence"] as const;
 const DM_SUMMARY_KEYS = ["counterpart"] as const;
 const CONVERSATION_KEYS = [
   "channel",
@@ -206,11 +208,45 @@ export function assertChannelSummary(response: ContractResponse, value: unknown)
     !isNonEmptyString(record.slug) ||
     (record.visibility !== "public" && record.visibility !== "private") ||
     typeof record.isGeneral !== "boolean" ||
-    typeof record.joined !== "boolean"
+    typeof record.joined !== "boolean" ||
+    !isNullableString(record.topic) ||
+    (typeof record.topic === "string" &&
+      (Array.from(record.topic).length < 1 || Array.from(record.topic).length > 250))
   ) {
     fail(response, "Response is missing a valid Channel summary");
   }
   return record as unknown as ChannelSummary;
+}
+
+export function assertConversationPin(response: ContractResponse, value: unknown): ConversationPin {
+  const record = assertRecordWithExactKeys(
+    response,
+    value,
+    CONVERSATION_PIN_KEYS,
+    "Conversation Pin",
+  );
+  if (
+    typeof record.pinnedAt !== "string" ||
+    !Number.isFinite(Date.parse(record.pinnedAt)) ||
+    (record.rootSequence !== null &&
+      (typeof record.rootSequence !== "number" ||
+        !Number.isInteger(record.rootSequence) ||
+        record.rootSequence < 1))
+  ) {
+    fail(response, "Response is missing a valid Conversation Pin");
+  }
+  const message = assertMessageSummary(response, record.message);
+  if (message.deletedAt !== null) {
+    fail(response, "Conversation Pin exposed a Tombstone");
+  }
+  if (message.rootMessageId === null && record.rootSequence !== null) {
+    fail(response, "Root Conversation Pin must have null rootSequence");
+  }
+  if (message.rootMessageId !== null && record.rootSequence === null) {
+    fail(response, "Reply Conversation Pin must include parent rootSequence");
+  }
+  assertMemberDirectoryEntry(response, record.pinnedBy);
+  return record as unknown as ConversationPin;
 }
 
 export function assertDirectMessageSummary(

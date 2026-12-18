@@ -7,6 +7,7 @@ import type {
   ChannelMemberListResponse,
   ConversationListResponse,
   ConversationNotificationPreferenceResponse,
+  ConversationPinsResponse,
   ConversationReadResponse,
   CreateInviteResponse,
   CreateChannelResponse,
@@ -25,6 +26,7 @@ import type {
   PasswordChangeResponse,
   PasswordResetAcceptResponse,
   PasswordResetInspectResponse,
+  PinMessageResponse,
   ReactionMutationResponse,
   RemoveChannelMemberResponse,
   RevokeInviteResponse,
@@ -36,6 +38,8 @@ import type {
   SetupStatusResponse,
   ThreadResponse,
   ThreadReadResponse,
+  UnpinMessageResponse,
+  UpdateChannelTopicResponse,
   UpdateMemberResponse,
   UpdateWorkspaceResponse,
   UploadAttachmentResponse,
@@ -338,6 +342,50 @@ export function removeChannelMember(
 ): Promise<RemoveChannelMemberResponse> {
   return requestJson<RemoveChannelMemberResponse>(
     `/api/channels/${encodeURIComponent(channelId)}/members/${encodeURIComponent(userId)}`,
+    { method: "DELETE" },
+  );
+}
+
+/** PATCH /api/channels/:channelId/topic — updates or clears a Channel's topic. */
+export function updateChannelTopic(
+  channelId: string,
+  topic: string | null,
+): Promise<UpdateChannelTopicResponse> {
+  return requestJson<UpdateChannelTopicResponse>(
+    `/api/channels/${encodeURIComponent(channelId)}/topic`,
+    { method: "PATCH", body: JSON.stringify({ topic }) },
+  );
+}
+
+/** GET /api/conversations/:conversationId/pins — lists pinned Messages newest-pinned-first. */
+export function fetchConversationPins(
+  conversationId: string,
+  signal?: AbortSignal,
+): Promise<ConversationPinsResponse> {
+  return requestJson<ConversationPinsResponse>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/pins`,
+    { method: "GET", signal },
+  );
+}
+
+/** POST /api/conversations/:conversationId/pins — pins a live Message in a Conversation. */
+export function pinMessage(
+  conversationId: string,
+  messageId: string,
+): Promise<PinMessageResponse> {
+  return requestJson<PinMessageResponse>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/pins`,
+    { method: "POST", body: JSON.stringify({ messageId }) },
+  );
+}
+
+/** DELETE /api/conversations/:conversationId/pins/:messageId — removes a Pin from a live Message. */
+export function unpinMessage(
+  conversationId: string,
+  messageId: string,
+): Promise<UnpinMessageResponse> {
+  return requestJson<UnpinMessageResponse>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/pins/${encodeURIComponent(messageId)}`,
     { method: "DELETE" },
   );
 }

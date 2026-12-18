@@ -16,13 +16,21 @@ import {
   leaveChannel,
 } from "./api";
 import { ChannelMembersPanel } from "./ChannelMembersPanel";
+import { ChannelTopicDialog } from "./ChannelTopicDialog";
+import { ConversationPinsPanel } from "./ConversationPinsPanel";
 import { ConversationTimeline } from "./ConversationTimeline";
-import { HashIcon, LockIcon, UsersIcon } from "./Icons";
+import { HashIcon, LockIcon, PencilIcon, PinIcon, UsersIcon } from "./Icons";
 import { NotificationPreferencePicker } from "./NotificationPreferencePicker";
 import { useRealtime } from "./realtime";
+import { useConversationPins } from "./use-conversation-pins";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
-import { CHANNEL_DIRECTORY_PATH, handleSpaLinkClick } from "./router";
+import {
+  CHANNEL_DIRECTORY_PATH,
+  HOME_PATH,
+  channelPath,
+  handleSpaLinkClick,
+} from "./router";
 
 interface ChannelPageProps {
   session: AuthSessionResponse;
@@ -85,7 +93,8 @@ export function ChannelPage({
   const [joinError, setJoinError] = useState<string | null>(null);
   const [leaving, setLeaving] = useState(false);
   const [leaveError, setLeaveError] = useState<string | null>(null);
-  const [membersOpen, setMembersOpen] = useState(false);
+  const [rightPaneMode, setRightPaneMode] = useState<"none" | "members" | "pins">("none");
+  const [topicDialogOpen, setTopicDialogOpen] = useState(false);
   const [memberPreview, setMemberPreview] = useState<MemberDirectoryEntry[] | null>(null);
 
   useEffect(() => {
@@ -127,13 +136,14 @@ export function ChannelPage({
     setLeaveError(null);
     setJoining(false);
     setLeaving(false);
-    setMembersOpen(false);
+    setRightPaneMode("none");
+    setTopicDialogOpen(false);
     setMemberPreview(null);
   }, [slug]);
 
   useEffect(() => {
     if (initialThreadRootId !== null) {
-      setMembersOpen(false);
+      setRightPaneMode("none");
     }
   }, [initialThreadRootId]);
 
@@ -176,6 +186,11 @@ export function ChannelPage({
     await onRefreshConversations();
   }, [onRefreshConversations]);
 
+  const pins = useConversationPins(joinedChannelId, {
+    onSignedOut,
+    onAccessLost: handleAccessLost,
+  });
+
   const handleSelfRemoved = useCallback(async (): Promise<void> => {
     await onRefreshConversations();
     onNavigate(CHANNEL_DIRECTORY_PATH);
@@ -184,7 +199,7 @@ export function ChannelPage({
   const handleThreadRouteChange = useCallback(
     (rootMessageId: string | null): void => {
       if (rootMessageId !== null) {
-        setMembersOpen(false);
+        setRightPaneMode("none");
       }
       onThreadRouteChange?.(rootMessageId);
     },
@@ -192,14 +207,36 @@ export function ChannelPage({
   );
 
   const handleToggleMembers = useCallback((): void => {
-    setMembersOpen((open) => {
-      const next = !open;
-      if (next && initialThreadRootId !== null) {
+    setRightPaneMode((current) => {
+      const next = current === "members" ? "none" : "members";
+      if (next !== "none" && initialThreadRootId !== null) {
         onThreadRouteChange?.(null);
       }
       return next;
     });
   }, [initialThreadRootId, onThreadRouteChange]);
+
+  const handleTogglePins = useCallback((): void => {
+    setRightPaneMode((current) => {
+      const next = current === "pins" ? "none" : "pins";
+      if (next !== "none" && initialThreadRootId !== null) {
+        onThreadRouteChange?.(null);
+      }
+      return next;
+    });
+  }, [initialThreadRootId, onThreadRouteChange]);
+
+  const handleTopicUpdated = useCallback(
+    async (updatedChannel: ChannelSummary): Promise<void> => {
+      setDirectory((current) =>
+        current === null
+          ? current
+          : current.map((entry) => (entry.id === updatedChannel.id ? updatedChannel : entry)),
+      );
+      await onRefreshConversations();
+    },
+    [onRefreshConversations],
+  );
 
   async function handleJoin(): Promise<void> {
     if (joining || publicChannel === null) {
@@ -272,7 +309,12 @@ export function ChannelPage({
 
   if (joinedChannel !== null) {
     const previewAvatars = (memberPreview ?? []).slice(0, 3);
-    const subtitle = channelSubtitle(joinedChannel, session.workspace.name);
+    const hasTopic = joinedChannel.topic !== null;
+    const subtitle = joinedChannel.topic ?? channelSubtitle(joinedChannel, session.workspace.name);
+    const canEditTopic = joinedChannel.isGeneral ? session.membership.role === "admin" : true;
+    const membersOpen = rightPaneMode === "members";
+    const pinsOpen = rightPaneMode === "pins";
+    const baseChannelPath = joinedChannel.isGeneral ? HOME_PATH : channelPath(joinedChannel.slug);
 
     return (
       <div className="channel-view">
@@ -294,9 +336,26 @@ export function ChannelPage({
                   {joinedChannel.visibility === "public" ? "Public" : "Private"}
                 </span>
               )}
-              <p className="conversation-subtitle" title={subtitle}>
+              <p
+                className={`conversation-subtitle${hasTopic ? " conversation-subtitle--topic" : ""}`}
+                data-testid={hasTopic ? "channel-topic" : "channel-default-subtitle"}
+                title={subtitle}
+              >
                 {subtitle}
               </p>
+              {canEditTopic ? (
+                <button
+                  type="button"
+                  className="channel-topic-edit-btn"
+                  data-testid="edit-channel-topic-button"
+                  aria-label={hasTopic ? "Edit channel topic" : "Add channel topic"}
+                  title={hasTopic ? "Edit channel topic" : "Add channel topic"}
+                  onClick={() => setTopicDialogOpen(true)}
+                >
+                  <PencilIcon size={13} />
+                  <span>{hasTopic ? "Edit topic" : "Set topic"}</span>
+                </button>
+              ) : null}
             </div>
           </div>
 
@@ -307,6 +366,24 @@ export function ChannelPage({
               onPreferenceChange={onNotificationPreferenceChange}
               onSignedOut={onSignedOut}
             />
+
+            <button
+              type="button"
+              className="channel-members-trigger conversation-pins-trigger"
+              data-testid="conversation-pins-toggle"
+              aria-expanded={pinsOpen}
+              aria-label={pins.pinCount > 0 ? `Pins (${pins.pinCount})` : "Pins"}
+              title="View pinned messages"
+              onClick={handleTogglePins}
+            >
+              <PinIcon size={14} />
+              <span>Pins</span>
+              {pins.pinCount > 0 ? (
+                <span className="pins-count-badge" data-testid="conversation-pins-count">
+                  {pins.pinCount}
+                </span>
+              ) : null}
+            </button>
 
             <button
               type="button"
@@ -374,6 +451,9 @@ export function ChannelPage({
           targetReplyMessageId={targetReplyMessageId}
           onClearMessageAnchor={onClearMessageAnchor}
           onThreadRouteChange={handleThreadRouteChange}
+          pinnedMessageIds={pins.pinnedMessageIds}
+          onPinMessage={pins.pinMessage}
+          onUnpinMessage={pins.unpinMessage}
           rightPane={
             membersOpen ? (
               <ChannelMembersPanel
@@ -382,12 +462,33 @@ export function ChannelPage({
                 onSignedOut={onSignedOut}
                 onSelfRemoved={handleSelfRemoved}
                 onAccessLost={handleAccessLost}
-                onClose={() => setMembersOpen(false)}
+                onClose={() => setRightPaneMode("none")}
                 onMembersChange={setMemberPreview}
+              />
+            ) : pinsOpen ? (
+              <ConversationPinsPanel
+                conversationPath={baseChannelPath}
+                currentUserId={session.user.id}
+                pins={pins.pins}
+                loading={pins.loading}
+                error={pins.error}
+                onRetry={pins.retry}
+                onUnpin={pins.unpinMessage}
+                onNavigate={onNavigate}
+                onClose={() => setRightPaneMode("none")}
               />
             ) : null
           }
         />
+
+        {topicDialogOpen ? (
+          <ChannelTopicDialog
+            channel={joinedChannel}
+            onClose={() => setTopicDialogOpen(false)}
+            onUpdated={handleTopicUpdated}
+            onSignedOut={onSignedOut}
+          />
+        ) : null}
       </div>
     );
   }
@@ -489,7 +590,8 @@ export function ChannelPage({
               <h2 aria-label={`#${publicChannel.slug}`}>{publicChannel.slug}</h2>
               <span className="visibility-badge visibility-badge--public">Public</span>
               <p className="conversation-subtitle">
-                Public Channel in {session.workspace.name}. Join to see its Members and Messages.
+                {publicChannel.topic ??
+                  `Public Channel in ${session.workspace.name}. Join to see its Members and Messages.`}
               </p>
             </div>
           </div>

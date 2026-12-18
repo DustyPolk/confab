@@ -7,6 +7,7 @@ import { validateMessageComposition } from "../shared/validation";
 import { ApiRequestError } from "./api";
 import {
   PencilIcon,
+  PinIcon,
   ReplyThreadIcon,
   SmilePlusIcon,
   TrashIcon,
@@ -96,6 +97,12 @@ export interface MessageItemProps {
   onAddReaction?: (messageId: string, emoji: string) => Promise<void>;
   /** Removes the acting Member's own Reaction; rejects with an API error on failure. */
   onRemoveReaction?: (messageId: string, emoji: string) => Promise<void>;
+  /** Whether this Message is currently pinned in the Conversation. */
+  isPinned?: boolean;
+  /** Pins this Message in the Conversation; rejects with an API error on failure. */
+  onPinMessage?: (messageId: string) => Promise<void>;
+  /** Unpins this Message from the Conversation; rejects with an API error on failure. */
+  onUnpinMessage?: (messageId: string) => Promise<void>;
 }
 
 /**
@@ -118,6 +125,9 @@ export function MessageItem({
   onDeleteMessage,
   onAddReaction,
   onRemoveReaction,
+  isPinned = false,
+  onPinMessage,
+  onUnpinMessage,
 }: MessageItemProps): React.JSX.Element {
   const { resolveUser } = useUserIdentity();
   const sentMessage = entry.kind === "sent" ? entry.message : null;
@@ -139,6 +149,8 @@ export function MessageItem({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [pinning, setPinning] = useState(false);
+  const [pinError, setPinError] = useState<string | null>(null);
 
   const itemRef = useRef<HTMLLIElement>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -165,6 +177,8 @@ export function MessageItem({
       setSavingEdit(false);
       setConfirmingDelete(false);
       setDeleteError(null);
+      setPinning(false);
+      setPinError(null);
     }
   }, [isTombstone]);
 
@@ -227,8 +241,42 @@ export function MessageItem({
     onDeleteMessage !== undefined &&
     !editing;
   const canReplyInBar = canOpenThread && !isTombstone;
+  const canPin =
+    sentMessage !== null &&
+    !isTombstone &&
+    onPinMessage !== undefined &&
+    onUnpinMessage !== undefined;
   const showHoverBar =
-    !isTombstone && !editing && !confirmingDelete && (canReact || canReplyInBar || canEdit || canDelete);
+    !isTombstone &&
+    !editing &&
+    !confirmingDelete &&
+    (canReact || canReplyInBar || canPin || canEdit || canDelete);
+
+  async function togglePin(): Promise<void> {
+    if (sentMessage === null || isTombstone || pinning) {
+      return;
+    }
+    setPinning(true);
+    setPinError(null);
+    try {
+      if (isPinned) {
+        await onUnpinMessage?.(sentMessage.id);
+      } else {
+        await onPinMessage?.(sentMessage.id);
+      }
+    } catch (error) {
+      setPinError(
+        actionErrorMessage(
+          error,
+          isPinned
+            ? "Could not unpin the message. Please try again."
+            : "Could not pin the message. Please try again.",
+        ),
+      );
+    } finally {
+      setPinning(false);
+    }
+  }
 
   function openThread(): void {
     if (entry.kind === "sent") {
@@ -331,6 +379,7 @@ export function MessageItem({
       data-message-id={view.messageId ?? undefined}
       data-message-sequence={sentMessage !== null ? sentMessage.sequence : undefined}
       data-highlighted={highlighted ? "true" : undefined}
+      data-pinned={isPinned && !isTombstone ? "true" : undefined}
       data-tombstone={isTombstone ? "true" : undefined}
       data-compact={isCompactRow ? "true" : undefined}
     >
@@ -389,6 +438,23 @@ export function MessageItem({
               onClick={openThread}
             >
               <ReplyThreadIcon size={16} />
+            </button>
+          ) : null}
+
+          {canPin ? (
+            <button
+              type="button"
+              className={`hover-action-btn${isPinned ? " hover-action-btn--active" : ""}`}
+              data-testid="message-pin-button"
+              aria-label={isPinned ? "Unpin message" : "Pin message"}
+              aria-pressed={isPinned}
+              title={isPinned ? "Unpin message" : "Pin message"}
+              disabled={pinning || deleting}
+              onClick={() => {
+                void togglePin();
+              }}
+            >
+              <PinIcon size={15} />
             </button>
           ) : null}
 
@@ -468,6 +534,12 @@ export function MessageItem({
                 <time className="sr-only" dateTime={view.editedAt}>
                   {formatMessageTimestamp(view.editedAt)}
                 </time>
+              </span>
+            ) : null}
+            {isPinned && !isTombstone ? (
+              <span className="message-pinned-badge" data-testid="message-pinned-badge">
+                <PinIcon size={11} />
+                <span>Pinned</span>
               </span>
             ) : null}
             {view.state === "pending" ? (
@@ -559,6 +631,12 @@ export function MessageItem({
                 </time>
               </span>
             ) : null}
+            {isCompactRow && isPinned && !isTombstone ? (
+              <span className="message-pinned-badge" data-testid="message-pinned-badge">
+                <PinIcon size={11} />
+                <span>Pinned</span>
+              </span>
+            ) : null}
             {isCompactRow && view.state === "pending" ? (
               <span className="message-state message-state--pending">Sending…</span>
             ) : isCompactRow && view.state === "failed" ? (
@@ -619,6 +697,12 @@ export function MessageItem({
         {deleteError !== null ? (
           <p className="message-error" role="alert">
             {deleteError}
+          </p>
+        ) : null}
+
+        {pinError !== null ? (
+          <p className="message-error" role="alert">
+            {pinError}
           </p>
         ) : null}
 

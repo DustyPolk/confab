@@ -83,6 +83,7 @@ function channelConversation(
       visibility: "public",
       isGeneral: slug === "general",
       joined: true,
+      topic: null,
     },
     dm: null,
     lastActivityAt: "2026-12-17T10:00:00.000Z",

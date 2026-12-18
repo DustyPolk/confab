@@ -28,7 +28,7 @@ import type {
   ThreadReadState,
   ThreadSummary,
 } from "../shared/api";
-import type { RealtimeRevocationReason } from "../shared/realtime";
+import type { PinUpdatedPayload, RealtimeRevocationReason } from "../shared/realtime";
 
 export type SocketCloseEffect =
   | {
@@ -69,6 +69,7 @@ export type RealtimePublishEffect =
         readonly message: Message;
         readonly rootThread: ThreadSummary | null;
         readonly removedMentionUserIds: readonly string[];
+        readonly unpinnedPinCount?: number | null;
       };
     }
   | {
@@ -86,7 +87,12 @@ export type RealtimePublishEffect =
   | {
       readonly kind: "conversation.updated";
       readonly conversationId: string;
-      readonly affectedUserIds: readonly string[];
+      /**
+       * When provided, delivers `conversation.updated` (or removal) only to
+       * these Users; when omitted, broadcasts to all currently authorized
+       * members of `conversationId`.
+       */
+      readonly affectedUserIds?: readonly string[];
     }
   | {
       readonly kind: "read-state.updated";
@@ -99,6 +105,10 @@ export type RealtimePublishEffect =
   | {
       readonly kind: "user.updated";
       readonly user: MemberDirectoryEntry;
+    }
+  | {
+      readonly kind: "pin.updated";
+      readonly payload: PinUpdatedPayload;
     }
   | {
       readonly kind: "notification-preference.updated";

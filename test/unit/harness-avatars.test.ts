@@ -74,6 +74,7 @@ function sessionPayload(imageUrl: string | null): AuthSessionResponse {
       visibility: "public",
       isGeneral: true,
       joined: true,
+      topic: null,
     },
     capabilities: {
       manageWorkspace: true,

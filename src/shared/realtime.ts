@@ -208,6 +208,21 @@ export interface PresenceUpdatedPayload {
   status: PresenceStatus;
 }
 
+/** Whether a `pin.updated` event reflects a Message being pinned or unpinned. */
+export type PinUpdatedAction = "pinned" | "unpinned";
+
+/**
+ * `pin.updated` broadcasts a Conversation-level Pin addition or removal (including
+ * automatic unpinning when a pinned Message becomes a Tombstone) to authorized
+ * Conversation members.
+ */
+export interface PinUpdatedPayload {
+  conversationId: string;
+  action: PinUpdatedAction;
+  messageId: string;
+  pinCount: number;
+}
+
 /**
  * `notification-preference.updated` carries the acting Member's updated
  * Notification preference for one Conversation. Delivered strictly to the
@@ -242,6 +257,7 @@ export type PresenceUpdatedEvent = RealtimeEventEnvelope<
   "presence.updated",
   PresenceUpdatedPayload
 >;
+export type PinUpdatedEvent = RealtimeEventEnvelope<"pin.updated", PinUpdatedPayload>;
 export type NotificationPreferenceUpdatedEvent = RealtimeEventEnvelope<
   "notification-preference.updated",
   NotificationPreferenceUpdatedPayload
@@ -259,6 +275,7 @@ export type RealtimeEvent =
   | UserUpdatedEvent
   | PresenceSnapshotEvent
   | PresenceUpdatedEvent
+  | PinUpdatedEvent
   | NotificationPreferenceUpdatedEvent
   | SessionRevokedEvent;
 export type RealtimeEventType = RealtimeEvent["type"];
@@ -496,6 +513,19 @@ export function buildPresenceUpdatedEvent(
   };
 }
 
+/** Builds one `pin.updated` envelope for a Conversation Pin addition or removal. */
+export function buildPinUpdatedEvent(payload: PinUpdatedPayload): PinUpdatedEvent {
+  return {
+    type: "pin.updated",
+    payload: {
+      conversationId: payload.conversationId,
+      action: payload.action,
+      messageId: payload.messageId,
+      pinCount: payload.pinCount,
+    },
+  };
+}
+
 /**
  * Builds one `notification-preference.updated` envelope for the acting
  * Member's updated Conversation Notification preference.
@@ -580,6 +610,7 @@ const MENTION_REFERENCE_KEYS = ["avatar", "displayName", "handle", "id"] as cons
 const USER_UPDATED_PAYLOAD_KEYS = ["user"] as const;
 const PRESENCE_SNAPSHOT_PAYLOAD_KEYS = ["onlineUserIds"] as const;
 const PRESENCE_UPDATED_PAYLOAD_KEYS = ["status", "userId"] as const;
+const PIN_UPDATED_PAYLOAD_KEYS = ["action", "conversationId", "messageId", "pinCount"] as const;
 const NOTIFICATION_PREFERENCE_UPDATED_PAYLOAD_KEYS = ["conversationId", "level"] as const;
 
 function isUniqueNonEmptyStringList(value: unknown): value is string[] {
@@ -725,8 +756,13 @@ function isConversationSummary(value: unknown): value is ConversationSummary {
   if (value.kind !== "channel" && value.kind !== "dm") {
     return false;
   }
-  if (value.kind === "channel" && !isRecord(value.channel)) {
-    return false;
+  if (value.kind === "channel") {
+    if (!isRecord(value.channel)) {
+      return false;
+    }
+    if (value.channel.topic !== null && typeof value.channel.topic !== "string") {
+      return false;
+    }
   }
   if (value.kind === "dm" && !isRecord(value.dm)) {
     return false;
@@ -955,6 +991,29 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
     return {
       type: "presence.updated",
       payload: { userId: payload.userId, status: payload.status },
+    };
+  }
+
+  if (raw.type === "pin.updated") {
+    if (
+      !hasExactKeys(payload, PIN_UPDATED_PAYLOAD_KEYS) ||
+      typeof payload.conversationId !== "string" ||
+      payload.conversationId.length === 0 ||
+      (payload.action !== "pinned" && payload.action !== "unpinned") ||
+      typeof payload.messageId !== "string" ||
+      payload.messageId.length === 0 ||
+      !isNonNegativeInteger(payload.pinCount)
+    ) {
+      return null;
+    }
+    return {
+      type: "pin.updated",
+      payload: {
+        conversationId: payload.conversationId,
+        action: payload.action,
+        messageId: payload.messageId,
+        pinCount: payload.pinCount,
+      },
     };
   }
 

@@ -32,6 +32,7 @@ function channelSummary(
       visibility: "public",
       isGeneral: slug === "general",
       joined: true,
+      topic: null,
     },
     dm: null,
     lastActivityAt: null,

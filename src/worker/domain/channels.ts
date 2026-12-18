@@ -15,8 +15,13 @@ import type {
   ChannelVisibility,
   MemberDirectoryEntry,
 } from "../../shared/api";
-import { isActiveMember } from "./auth";
-import { channelCreateRateLimitBucket, consumeRateLimit } from "./rate-limit";
+import type { RateLimitConfig } from "../config";
+import { isActiveAdmin, isActiveMember } from "./auth";
+import {
+  channelCreateRateLimitBucket,
+  channelTopicRateLimitBucket,
+  consumeRateLimit,
+} from "./rate-limit";
 import { initializeConversationReadPosition } from "./read-state";
 import type { DomainSqlStorage } from "./sql-storage";
 
@@ -25,6 +30,7 @@ type ChannelRow = {
   slug: string;
   visibility: string;
   is_general: number;
+  topic: string | null;
   joined: number;
 };
 
@@ -38,6 +44,7 @@ const PUBLIC_CHANNEL_SELECT = `SELECT
     c.slug,
     c.visibility,
     c.is_general,
+    c.topic,
     EXISTS (
       SELECT 1
         FROM channel_members cm
@@ -57,6 +64,7 @@ const JOINED_CHANNEL_SELECT = `SELECT
     c.slug,
     c.visibility,
     c.is_general,
+    c.topic,
     1 AS joined
   FROM channel_members cm
   JOIN channels c ON c.conversation_id = cm.conversation_id
@@ -72,18 +80,20 @@ type ChannelLookupRow = {
   slug: string;
   visibility: string;
   is_general: number;
+  topic: string | null;
 };
 
 const CHANNEL_LOOKUP_SELECT = `SELECT
     conversation_id AS id,
     slug,
     visibility,
-    is_general
+    is_general,
+    topic
   FROM channels
  WHERE conversation_id = ?`;
 
 function channelSummaryFromRow(
-  row: Pick<ChannelLookupRow, "id" | "slug" | "visibility" | "is_general">,
+  row: Pick<ChannelLookupRow, "id" | "slug" | "visibility" | "is_general" | "topic">,
   joined: boolean,
 ): ChannelSummary {
   return {
@@ -92,6 +102,7 @@ function channelSummaryFromRow(
     visibility: row.visibility === "private" ? "private" : "public",
     isGeneral: Number(row.is_general) === 1,
     joined,
+    topic: row.topic ?? null,
   };
 }
 
@@ -263,6 +274,7 @@ export function createChannel(
       visibility: input.visibility,
       isGeneral: false,
       joined: true,
+      topic: null,
     },
   };
 }
@@ -524,4 +536,79 @@ export function removeChannelMember(
     );
   }
   return { status: "removed", removed: wasMember };
+}
+
+export interface UpdateChannelTopicInput {
+  actingUserId: string;
+  channelId: string;
+  /** Validated trimmed topic (1-250 Unicode code points) or null to clear. */
+  topic: string | null;
+}
+
+export type UpdateChannelTopicResult =
+  | { status: "updated"; channel: ChannelSummary; changed: boolean }
+  | { status: "forbidden" }
+  | { status: "admin_required" }
+  | { status: "not_found" }
+  | { status: "member_required" }
+  | { status: "rate_limited"; retryAfterSeconds: number };
+
+/**
+ * Updates or clears a Channel's topic inside the caller's Workspace DO
+ * transaction. Rules:
+ * - active Membership is required (`forbidden` otherwise);
+ * - per-Member `channelTopic` rate limit is consumed;
+ * - `#general` requires active `Admin` authority (`admin_required` for ordinary Members);
+ * - all other Channels require active Channel membership (`member_required`
+ *   for unjoined public Channels, `not_found` for inaccessible private Channels
+ *   with zero Admin override per ADR-0003).
+ */
+export function updateChannelTopic(
+  sql: DomainSqlStorage,
+  input: UpdateChannelTopicInput,
+  rateLimit: RateLimitConfig,
+  nowMs: number = Date.now(),
+): UpdateChannelTopicResult {
+  if (!isActiveMember(sql, input.actingUserId)) {
+    return { status: "forbidden" };
+  }
+  const rate = consumeRateLimit(
+    sql,
+    {
+      bucket: channelTopicRateLimitBucket(input.actingUserId),
+      maxAttempts: rateLimit.maxAttempts,
+      windowSeconds: rateLimit.windowSeconds,
+    },
+    nowMs,
+  );
+  if (!rate.allowed) {
+    return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
+  }
+
+  const row = readChannelRow(sql, input.channelId);
+  if (row === undefined) {
+    return { status: "not_found" };
+  }
+  if (Number(row.is_general) === 1) {
+    if (!isActiveAdmin(sql, input.actingUserId)) {
+      return { status: "admin_required" };
+    }
+  } else if (!isChannelMember(sql, input.channelId, input.actingUserId)) {
+    return row.visibility === "private" ? { status: "not_found" } : { status: "member_required" };
+  }
+
+  const currentTopic = row.topic ?? null;
+  const changed = currentTopic !== input.topic;
+  if (changed) {
+    sql.exec(
+      "UPDATE channels SET topic = ? WHERE conversation_id = ?",
+      input.topic,
+      input.channelId,
+    );
+  }
+  return {
+    status: "updated",
+    changed,
+    channel: channelSummaryFromRow({ ...row, topic: input.topic }, true),
+  };
 }

@@ -56,6 +56,7 @@ function item(overrides: Partial<MentionItem> = {}): MentionItem {
         visibility: "public",
         isGeneral: false,
         joined: true,
+        topic: null,
       },
       dm: null,
     },

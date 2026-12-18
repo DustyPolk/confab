@@ -108,6 +108,7 @@ describe("Public Channel directory", () => {
           visibility: "public",
           isGeneral: true,
           joined: true,
+          topic: null,
         },
       ]);
       const general = body.channels[0];
@@ -117,6 +118,7 @@ describe("Public Channel directory", () => {
         "isGeneral",
         "joined",
         "slug",
+        "topic",
         "visibility",
       ]);
 
@@ -183,6 +185,7 @@ describe("Channel creation", () => {
         "isGeneral",
         "joined",
         "slug",
+        "topic",
         "visibility",
       ]);
       expect(publicBody.channel.id).toMatch(/^cnv_[A-Za-z0-9_-]{16}$/);
@@ -192,6 +195,7 @@ describe("Channel creation", () => {
         visibility: "public",
         isGeneral: false,
         joined: true,
+        topic: null,
       } satisfies ChannelSummary);
 
       // A second public Channel by an ordinary Member sorts by slug after #general.
@@ -215,6 +219,7 @@ describe("Channel creation", () => {
         visibility: "private",
         isGeneral: false,
         joined: true,
+        topic: null,
       });
 
       // The public directory lists public Channels only, with per-Member joined state.

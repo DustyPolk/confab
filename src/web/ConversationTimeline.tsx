@@ -63,8 +63,14 @@ export interface ConversationTimelineProps {
     conversation: ConversationSummary,
     message: Message,
   ) => void | Promise<void>;
-  /** Optional mutually-exclusive right pane (e.g. Channel Members) shown when no Thread is open. */
+  /** Optional mutually-exclusive right pane (e.g. Channel Members or Pins) shown when no Thread is open. */
   rightPane?: ReactNode;
+  /** Set of currently pinned Message IDs in this Conversation. */
+  pinnedMessageIds?: ReadonlySet<string>;
+  /** Pins a live Message in this Conversation. */
+  onPinMessage?: (messageId: string) => Promise<void>;
+  /** Unpins a live Message in this Conversation. */
+  onUnpinMessage?: (messageId: string) => Promise<void>;
 }
 
 /**
@@ -93,6 +99,9 @@ export function ConversationTimeline({
   onDirectMessageSent,
   mentionScope,
   rightPane = null,
+  pinnedMessageIds,
+  onPinMessage,
+  onUnpinMessage,
 }: ConversationTimelineProps): React.JSX.Element {
   const conversationId = target.kind === "conversation" ? target.conversationId : null;
   const resetKey =
@@ -389,6 +398,13 @@ export function ConversationTimeline({
                           onDeleteMessage={engine.deleteMessage}
                           onAddReaction={engine.addReaction}
                           onRemoveReaction={engine.removeReaction}
+                          isPinned={
+                            entry.kind === "sent" &&
+                            pinnedMessageIds !== undefined &&
+                            pinnedMessageIds.has(entry.message.id)
+                          }
+                          onPinMessage={onPinMessage}
+                          onUnpinMessage={onUnpinMessage}
                         />
                       </Fragment>
                     );
@@ -453,6 +469,9 @@ export function ConversationTimeline({
           onSignedOut={onSignedOut}
           mentionCandidates={mentionCandidates}
           targetReplyMessageId={targetReplyMessageId}
+          pinnedMessageIds={pinnedMessageIds}
+          onPinMessage={onPinMessage}
+          onUnpinMessage={onUnpinMessage}
         />
       ) : rightPane !== null ? (
         rightPane
