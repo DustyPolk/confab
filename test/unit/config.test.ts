@@ -509,6 +509,33 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       partition: "ip",
       resetOnSuccess: false,
     },
+    {
+      policy: "search",
+      maxEnvVar: "SEARCH_RATE_LIMIT_MAX",
+      windowEnvVar: "SEARCH_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 60,
+      defaultWindowSeconds: 60,
+      partition: "user",
+      resetOnSuccess: false,
+    },
+    {
+      policy: "channelTopic",
+      maxEnvVar: "CHANNEL_TOPIC_RATE_LIMIT_MAX",
+      windowEnvVar: "CHANNEL_TOPIC_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 20,
+      defaultWindowSeconds: 900,
+      partition: "user",
+      resetOnSuccess: false,
+    },
+    {
+      policy: "pinToggle",
+      maxEnvVar: "PIN_TOGGLE_RATE_LIMIT_MAX",
+      windowEnvVar: "PIN_TOGGLE_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 60,
+      defaultWindowSeconds: 60,
+      partition: "user",
+      resetOnSuccess: false,
+    },
   ];
 
   it("preserves every documented environment variable name, partition, resetOnSuccess flag, and deployment default", () => {

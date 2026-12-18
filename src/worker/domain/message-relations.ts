@@ -39,6 +39,7 @@ import {
   removeMentionsForMessage,
   type MentionReconciliationDelta,
 } from "./mentions";
+import { removeMessageFromSearchIndex, updateMessageSearchIndex } from "./search-index";
 import type { DomainSqlStorage } from "./sql-storage";
 
 export interface MessageRelationContext {
@@ -77,6 +78,7 @@ export function removeMessageRelations(
   context: MessageRelationContext,
 ): string[] {
   removeMessageAttachments(sql, { messageId: context.messageId, at: context.at });
+  removeMessageFromSearchIndex(sql, context.messageId);
   // Reaction rows are keyed by Message; deleting them here leaves the
   // Tombstone content-free and inert for Reactions. `messages.reactions_version`
   // is intentionally left at its last value: a Tombstone is terminal and
@@ -106,6 +108,11 @@ export function reconcileMessageRelations(
   context: MessageRelationContext,
   body: string,
 ): MentionReconciliationDelta {
+  updateMessageSearchIndex(sql, {
+    messageId: context.messageId,
+    conversationId: context.conversationId,
+    body,
+  });
   const delta = reconcileMentionsForBody(sql, {
     messageId: context.messageId,
     conversationId: context.conversationId,

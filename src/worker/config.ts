@@ -176,6 +176,18 @@ export interface ConfigEnv {
   REALTIME_UPGRADE_IP_RATE_LIMIT_MAX?: string;
   /** Unauthenticated WebSocket upgrade throttling: window length in seconds (positive integer). */
   REALTIME_UPGRADE_IP_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Message search throttling: maximum queries per window, per Member (positive integer). */
+  SEARCH_RATE_LIMIT_MAX?: string;
+  /** Message search throttling: window length in seconds (positive integer). */
+  SEARCH_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Channel topic update throttling: maximum attempts per window, per Member (positive integer). */
+  CHANNEL_TOPIC_RATE_LIMIT_MAX?: string;
+  /** Channel topic update throttling: window length in seconds (positive integer). */
+  CHANNEL_TOPIC_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Conversation Pin mutation throttling: maximum attempts per window, per Member (positive integer). */
+  PIN_TOGGLE_RATE_LIMIT_MAX?: string;
+  /** Conversation Pin mutation throttling: window length in seconds (positive integer). */
+  PIN_TOGGLE_RATE_LIMIT_WINDOW_SECONDS?: string;
   /**
    * Pending Avatar upload reservation lifetime in seconds (positive integer;
    * default 900). Interrupted uploads older than this are swept by the DO alarm.
@@ -395,6 +407,30 @@ export const RATE_LIMIT_POLICIES = {
     defaultMaxAttempts: 60,
     defaultWindowSeconds: 60,
     partition: "ip",
+    resetOnSuccess: false,
+  },
+  search: {
+    maxEnvVar: "SEARCH_RATE_LIMIT_MAX",
+    windowEnvVar: "SEARCH_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
+    defaultWindowSeconds: 60,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  channelTopic: {
+    maxEnvVar: "CHANNEL_TOPIC_RATE_LIMIT_MAX",
+    windowEnvVar: "CHANNEL_TOPIC_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 20,
+    defaultWindowSeconds: 900,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  pinToggle: {
+    maxEnvVar: "PIN_TOGGLE_RATE_LIMIT_MAX",
+    windowEnvVar: "PIN_TOGGLE_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
+    defaultWindowSeconds: 60,
+    partition: "user",
     resetOnSuccess: false,
   },
 } as const satisfies Record<string, RateLimitPolicyDefinition>;

@@ -152,6 +152,11 @@ import {
   type ListMentionsResult,
 } from "./domain/mention-view";
 import {
+  searchMessages as searchMessagesInTransaction,
+  type SearchMessagesInput,
+  type SearchMessagesResult,
+} from "./domain/search";
+import {
   deleteMessage as deleteMessageInTransaction,
   editMessage as editMessageInTransaction,
   listMessages as listMessagesInTransaction,
@@ -1054,6 +1059,18 @@ export class Workspace extends DurableObject<Env> {
   /** Lists main-timeline root Messages newest-first for a Conversation member. */
   async listMessages(input: ListMessagesInput): Promise<ListMessagesResult> {
     return this.runner.run((sql) => listMessagesInTransaction(sql, input));
+  }
+
+  /**
+   * Executes one rate-limited, ADR-0003-scoped full-text Search page inside
+   * the Workspace DO SQLite transaction.
+   */
+  async searchMessages(input: SearchMessagesInput): Promise<SearchMessagesResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        searchMessagesInTransaction(sql, input, resolveRateLimit(this.env, "search"), nowMs),
+      (result) => (result.status === "forbidden" ? undefined : { maintenance: "ensure_alarm" }),
+    );
   }
 
   /**

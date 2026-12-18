@@ -11,6 +11,7 @@ export const SIGN_IN_PATH = "/signin";
 export const INVITE_PATH = "/invite";
 export const RESET_PATH = "/reset";
 export const MENTIONS_PATH = "/mentions";
+export const SEARCH_PATH = "/search";
 export const CHANNEL_DIRECTORY_PATH = "/channels";
 export const DIRECT_MESSAGE_NEW_PATH = "/dm/new";
 export const ADMIN_MEMBERS_PATH = "/admin/members";
@@ -19,6 +20,12 @@ export const ADMIN_WORKSPACE_PATH = "/admin/workspace";
 
 /** Query parameter that deep-links a Conversation route to an open Thread root. */
 export const THREAD_QUERY_PARAM = "thread";
+/** Query parameter that anchors a Conversation route around a target Message sequence. */
+export const MESSAGE_QUERY_PARAM = "message";
+/** Query parameter that highlights a specific Reply inside an opened Thread panel. */
+export const REPLY_QUERY_PARAM = "reply";
+/** Query parameter carrying the Search query string on `/search`. */
+export const SEARCH_QUERY_PARAM = "q";
 
 const CHANNEL_PATH_PATTERN = /^\/channels\/([^/]+)$/;
 const DM_CONVERSATION_PATH_PATTERN = /^\/dm\/([^/]+)$/;
@@ -34,6 +41,7 @@ export type AppRoute =
   | { kind: "invite" }
   | { kind: "reset" }
   | { kind: "mentions" }
+  | { kind: "search"; query: string }
   | { kind: "channel_directory" }
   | { kind: "channel"; slug: string; threadRootId: string | null }
   | { kind: "dm_new" }
@@ -142,6 +150,67 @@ export function parseThreadRootQuery(search: string): string | null {
   return trimmed.length === 0 ? null : trimmed;
 }
 
+/**
+ * Builds the SPA path for `/search`, optionally encoding an initial query
+ * string in `?q=`.
+ */
+export function buildSearchPath(query?: string): string {
+  const trimmed = query?.trim() ?? "";
+  if (trimmed.length === 0) {
+    return SEARCH_PATH;
+  }
+  const params = new URLSearchParams();
+  params.set(SEARCH_QUERY_PARAM, trimmed);
+  return `${SEARCH_PATH}?${params.toString()}`;
+}
+
+export interface ConversationMessageLinkTarget {
+  /** Sequence of the target root Message in the Conversation. */
+  readonly sequence: number;
+  /** Optional Thread root ID when targeting a Reply inside a Thread. */
+  readonly threadRootId?: string | null;
+  /** Optional Reply Message ID when targeting a specific Reply inside a Thread. */
+  readonly replyId?: string | null;
+}
+
+/**
+ * Builds a Conversation route path anchored to a specific Message sequence
+ * (`?message=<seq>`), and for Replies also deep-linking to the Thread and
+ * Reply (`?message=<rootSeq>&thread=<rootId>&reply=<replyId>`).
+ */
+export function buildConversationMessagePath(
+  conversationPath: string,
+  target: ConversationMessageLinkTarget,
+): string {
+  const hashIndex = conversationPath.indexOf("#");
+  const withoutHash = hashIndex === -1 ? conversationPath : conversationPath.slice(0, hashIndex);
+  const hash = hashIndex === -1 ? "" : conversationPath.slice(hashIndex);
+  const queryIndex = withoutHash.indexOf("?");
+  const base = queryIndex === -1 ? withoutHash : withoutHash.slice(0, queryIndex);
+  const params = new URLSearchParams(queryIndex === -1 ? "" : withoutHash.slice(queryIndex + 1));
+  params.set(MESSAGE_QUERY_PARAM, String(target.sequence));
+  if (target.threadRootId !== undefined && target.threadRootId !== null && target.threadRootId.length > 0) {
+    params.set(THREAD_QUERY_PARAM, target.threadRootId);
+  } else {
+    params.delete(THREAD_QUERY_PARAM);
+  }
+  if (target.replyId !== undefined && target.replyId !== null && target.replyId.length > 0) {
+    params.set(REPLY_QUERY_PARAM, target.replyId);
+  } else {
+    params.delete(REPLY_QUERY_PARAM);
+  }
+  return `${base}?${params.toString()}${hash}`;
+}
+
+/** Parses the `?q=` query string on `/search`, returning `""` when absent. */
+export function parseSearchRouteQuery(search: string): string {
+  const query = search.startsWith("?") ? search.slice(1) : search;
+  if (query.length === 0) {
+    return "";
+  }
+  return new URLSearchParams(query).get(SEARCH_QUERY_PARAM) ?? "";
+}
+
 /** Parses an SPA pathname and optional search string into a typed route variant. */
 export function parseAppRoute(pathname: string, search = ""): AppRoute {
   switch (pathname) {
@@ -157,6 +226,8 @@ export function parseAppRoute(pathname: string, search = ""): AppRoute {
       return { kind: "reset" };
     case MENTIONS_PATH:
       return { kind: "mentions" };
+    case SEARCH_PATH:
+      return { kind: "search", query: parseSearchRouteQuery(search) };
     case CHANNEL_DIRECTORY_PATH:
       return { kind: "channel_directory" };
     case DIRECT_MESSAGE_NEW_PATH:

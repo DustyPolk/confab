@@ -79,6 +79,7 @@ import {
   messageEditRateLimitBucket,
   messageSendRateLimitBucket,
 } from "./rate-limit";
+import { indexMessageForSearch } from "./search-index";
 import { queryInBatches } from "./sql-batch";
 import type { DomainSqlStorage } from "./sql-storage";
 
@@ -710,6 +711,12 @@ export function insertMessageInConversation(
     messageId: input.messageId,
     attachmentIds: input.attachmentIds,
     nowMs,
+  });
+  indexMessageForSearch(sql, {
+    messageId: input.messageId,
+    conversationId: input.conversationId,
+    body: input.body,
+    hasAttachments: input.attachmentIds.length > 0,
   });
   const resolvedMentions = insertMentionsForBody(sql, {
     messageId: input.messageId,
