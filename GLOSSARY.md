@@ -38,6 +38,10 @@ _Avoid_: Full name, nickname
 A User's visual identity across the Workspace: either an uploaded image or a generated initials fallback colored from their Handle.
 _Avoid_: Profile picture, photo, thumbnail
 
+**Presence**:
+Whether an active Member currently has a live session connected to the Workspace (`online` or `offline`).
+_Avoid_: Status, availability, activity state
+
 **Invite**:
 A single-use, expiring link bound to an email that lets the invitee create a User and active Membership.
 _Avoid_: Invitation, signup link
@@ -55,6 +59,10 @@ _Avoid_: Room, chat
 **Channel**:
 A named Conversation in the Workspace. Public channels are discoverable and self-joinable; private channels are visible only to their members.
 _Avoid_: Room, group, server
+
+**Channel topic**:
+A short human-readable description of a Channel's current purpose, shown in the Channel header.
+_Avoid_: Channel description, subtitle, purpose
 
 **Channel member**:
 A User with access to a Channel; channel membership grants posting and full retained history.
@@ -96,6 +104,10 @@ _Avoid_: Like, emoji
 A file shared as part of a Message.
 _Avoid_: File, upload
 
+**Pin**:
+A live Message highlighted at the Conversation level for quick reference by Conversation members.
+_Avoid_: Bookmark, starred message
+
 **Tombstone**:
 The placeholder left in a Conversation when a Message is deleted, preserving ordering and any Thread.
 _Avoid_: Deleted message
@@ -109,3 +121,7 @@ _Avoid_: Read receipt, cursor
 **Unread**:
 A Message after a Member's read position in a Conversation, or in a Thread the Member participates in, that the Member did not author.
 _Avoid_: New message
+
+**Notification preference**:
+A Member's per-Conversation setting controlling whether new Messages trigger alerts (`all`, `mentions`, or `muted`).
+_Avoid_: Alert level, mute state, subscription mode
