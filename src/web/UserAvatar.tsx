@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import type { Avatar } from "../shared/api";
+import type { PresenceStatus } from "../shared/realtime";
 
 export type UserAvatarSize = "xs" | "sm" | "default" | "md" | "large" | "xl";
 
@@ -11,6 +12,8 @@ export interface UserAvatarProps {
   testId?: string;
   /** Accessible label when the Avatar stands alone; omitted for decorative Avatars. */
   alt?: string;
+  /** Opt-in live Presence indicator (`online` renders a crisp green dot; omitted/null hides Presence). */
+  presence?: PresenceStatus | null;
 }
 
 function sizeClassName(size: UserAvatarSize): string {
@@ -41,6 +44,7 @@ export function UserAvatar({
   className,
   testId,
   alt,
+  presence,
 }: UserAvatarProps): React.JSX.Element {
   const [imageFailed, setImageFailed] = useState(false);
 
@@ -56,6 +60,7 @@ export function UserAvatar({
       className={classes}
       data-testid={testId}
       data-has-image={showImage ? "true" : "false"}
+      data-presence={presence ?? undefined}
       style={{ backgroundColor: avatar.color }}
       aria-hidden={alt === undefined ? "true" : undefined}
     >
@@ -70,6 +75,9 @@ export function UserAvatar({
       ) : (
         avatar.initials
       )}
+      {presence === "online" ? (
+        <span className="avatar-presence-dot" data-testid="presence-dot" aria-hidden="true" />
+      ) : null}
     </span>
   );
 }

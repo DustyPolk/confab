@@ -15,6 +15,7 @@ import {
 import { SetupPage } from "./SetupPage";
 import { SignInPage } from "./SignInPage";
 import { RealtimeProvider } from "./realtime";
+import { PresenceProvider } from "./presence";
 import { UserIdentityProvider } from "./user-identity";
 import type { AuthSessionResponse, MemberDirectoryEntry } from "../shared/api";
 
@@ -295,14 +296,16 @@ export function App(): React.JSX.Element {
         session={state.session}
         onCurrentUserUpdated={handleCurrentUserUpdated}
       >
-        <AppShell
-          session={state.session}
-          pathname={pathname}
-          search={search}
-          onNavigate={navigate}
-          onSessionChange={handleSessionChange}
-          onSignedOut={handleSignedOut}
-        />
+        <PresenceProvider session={state.session}>
+          <AppShell
+            session={state.session}
+            pathname={pathname}
+            search={search}
+            onNavigate={navigate}
+            onSessionChange={handleSessionChange}
+            onSignedOut={handleSignedOut}
+          />
+        </PresenceProvider>
       </UserIdentityProvider>
     </RealtimeProvider>
   );
