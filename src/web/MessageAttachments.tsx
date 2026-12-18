@@ -10,7 +10,7 @@
  * with Conversation-access checks, `X-Content-Type-Options: nosniff`, and an
  * attachment/inline disposition; no public or presigned URL is ever rendered.
  */
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { Attachment } from "../shared/api";
 import {
@@ -19,6 +19,8 @@ import {
   isInlinePreviewContentType,
   mediaTypeOf,
 } from "../shared/attachments";
+import { ExpandIcon } from "./Icons";
+import { ImageLightbox } from "./ImageLightbox";
 
 function contentTypeLabel(contentType: string): string {
   return mediaTypeOf(contentType) || contentType || "file";
@@ -54,9 +56,17 @@ function AttachmentDownloadCard({
   );
 }
 
-function AttachmentImage({ attachment }: { attachment: Attachment }): React.JSX.Element {
+function AttachmentImage({
+  attachment,
+  onOpenLightbox,
+}: {
+  attachment: Attachment;
+  onOpenLightbox?: (returnFocusTo: HTMLElement | null) => void;
+}): React.JSX.Element {
   const [previewState, setPreviewState] = useState<"loading" | "loaded" | "error">("loading");
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const href = attachmentDownloadPath(attachment.id);
+  const isInteractive = previewState === "loaded" && onOpenLightbox !== undefined;
   const caption = (
     <figcaption className="attachment-image-caption">
       <span className="attachment-filename">{attachment.filename}</span>
@@ -96,19 +106,42 @@ function AttachmentImage({ attachment }: { attachment: Attachment }): React.JSX.
           Loading preview…
         </p>
       ) : null}
-      <img
-        className="attachment-image-element"
-        src={href}
-        alt={`Preview of ${attachment.filename}`}
-        loading="lazy"
-        onLoad={() => {
-          setPreviewState("loaded");
-        }}
-        onError={() => {
-          setPreviewState("error");
-        }}
-        data-testid="attachment-image-element"
-      />
+      <div className="attachment-image-media">
+        <img
+          className={`attachment-image-element${isInteractive ? " attachment-image-element--interactive" : ""}`}
+          src={href}
+          alt={`Preview of ${attachment.filename}`}
+          loading="lazy"
+          onClick={
+            isInteractive
+              ? () => {
+                  onOpenLightbox(triggerRef.current);
+                }
+              : undefined
+          }
+          onLoad={() => {
+            setPreviewState("loaded");
+          }}
+          onError={() => {
+            setPreviewState("error");
+          }}
+          data-testid="attachment-image-element"
+        />
+        {isInteractive ? (
+          <button
+            ref={triggerRef}
+            type="button"
+            className="attachment-image-open-btn"
+            aria-label={`View ${attachment.filename} full size`}
+            title="View full size"
+            onClick={() => {
+              onOpenLightbox(triggerRef.current);
+            }}
+          >
+            <ExpandIcon size={14} />
+          </button>
+        ) : null}
+      </div>
       {caption}
     </figure>
   );
@@ -125,6 +158,25 @@ export function MessageAttachments({
   attachments,
   optimisticStatus = null,
 }: MessageAttachmentsProps): React.JSX.Element | null {
+  const [lightbox, setLightbox] = useState<{
+    index: number;
+    returnFocusTo: HTMLElement | null;
+  } | null>(null);
+
+  const inlineImages = useMemo(
+    () =>
+      optimisticStatus === null
+        ? attachments.filter((attachment) => isInlinePreviewContentType(attachment.contentType))
+        : [],
+    [attachments, optimisticStatus],
+  );
+
+  useEffect(() => {
+    if (lightbox !== null && inlineImages.length === 0) {
+      setLightbox(null);
+    }
+  }, [inlineImages.length, lightbox]);
+
   if (attachments.length === 0) {
     return null;
   }
@@ -135,33 +187,54 @@ export function MessageAttachments({
       aria-label="Attachments"
       data-testid="message-attachments"
     >
-      {attachments.map((attachment) => (
-        <div key={attachment.id} className="attachment-item">
-          {optimisticStatus !== null ? (
-            <div
-              className="attachment-card attachment-card--pending"
-              data-testid="attachment-pending-card"
-              data-attachment-state={optimisticStatus}
-            >
-              <span className="attachment-card-icon" aria-hidden="true">
-                {optimisticStatus === "failed" ? "!" : "↑"}
-              </span>
-              <span className="attachment-card-copy">
-                <span className="attachment-filename">{attachment.filename}</span>
-                <span className="attachment-meta">
-                  {contentTypeLabel(attachment.contentType)} ·{" "}
-                  {formatAttachmentSize(attachment.byteSize)} ·{" "}
-                  {optimisticStatus === "failed" ? "Not sent" : "Sending…"}
+      {attachments.map((attachment) => {
+        const inlineIndex =
+          optimisticStatus === null
+            ? inlineImages.findIndex((candidate) => candidate.id === attachment.id)
+            : -1;
+        return (
+          <div key={attachment.id} className="attachment-item">
+            {optimisticStatus !== null ? (
+              <div
+                className="attachment-card attachment-card--pending"
+                data-testid="attachment-pending-card"
+                data-attachment-state={optimisticStatus}
+              >
+                <span className="attachment-card-icon" aria-hidden="true">
+                  {optimisticStatus === "failed" ? "!" : "↑"}
                 </span>
-              </span>
-            </div>
-          ) : isInlinePreviewContentType(attachment.contentType) ? (
-            <AttachmentImage attachment={attachment} />
-          ) : (
-            <AttachmentDownloadCard attachment={attachment} />
-          )}
-        </div>
-      ))}
+                <span className="attachment-card-copy">
+                  <span className="attachment-filename">{attachment.filename}</span>
+                  <span className="attachment-meta">
+                    {contentTypeLabel(attachment.contentType)} ·{" "}
+                    {formatAttachmentSize(attachment.byteSize)} ·{" "}
+                    {optimisticStatus === "failed" ? "Not sent" : "Sending…"}
+                  </span>
+                </span>
+              </div>
+            ) : inlineIndex >= 0 ? (
+              <AttachmentImage
+                attachment={attachment}
+                onOpenLightbox={(returnFocusTo) => {
+                  setLightbox({ index: inlineIndex, returnFocusTo });
+                }}
+              />
+            ) : (
+              <AttachmentDownloadCard attachment={attachment} />
+            )}
+          </div>
+        );
+      })}
+      {lightbox !== null && inlineImages.length > 0 ? (
+        <ImageLightbox
+          images={inlineImages}
+          initialIndex={lightbox.index}
+          returnFocusTo={lightbox.returnFocusTo}
+          onClose={() => {
+            setLightbox(null);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
