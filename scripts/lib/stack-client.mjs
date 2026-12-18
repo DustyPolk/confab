@@ -656,15 +656,22 @@ export class StackClient {
     return response.json().message;
   }
 
-  async listMessages(conversationId, { limit, before, after } = {}) {
+  async listMessages(conversationId, { limit, before, after, around } = {}) {
     const params = new URLSearchParams();
     if (limit !== undefined) params.set("limit", String(limit));
     if (before !== undefined) params.set("before", String(before));
     if (after !== undefined) params.set("after", String(after));
+    if (around !== undefined) params.set("around", String(around));
     const query = params.toString();
     const path = `/api/conversations/${encodeURIComponent(conversationId)}/messages${query ? `?${query}` : ""}`;
     const response = await this.get(path);
     response.assertStatus(200, `list Messages in ${conversationId}`);
+    return response.json();
+  }
+
+  async deleteMessage(messageId) {
+    const response = await this.delete(`/api/messages/${encodeURIComponent(messageId)}`);
+    response.assertStatus(200, `delete Message ${messageId}`);
     return response.json();
   }
 
@@ -748,6 +755,61 @@ export class StackClient {
     const response = await this.get("/api/mentions");
     response.assertStatus(200, "GET /api/mentions");
     return response.json().mentions ?? [];
+  }
+
+  async searchMessages(queryOrOptions, options = {}) {
+    const { q, limit, before } =
+      typeof queryOrOptions === "string"
+        ? { q: queryOrOptions, ...options }
+        : (queryOrOptions ?? {});
+    const params = new URLSearchParams();
+    if (q !== undefined) params.set("q", String(q));
+    if (limit !== undefined) params.set("limit", String(limit));
+    if (before !== undefined) params.set("before", String(before));
+    const queryString = params.toString();
+    const response = await this.get(`/api/search${queryString ? `?${queryString}` : ""}`);
+    response.assertStatus(200, `GET /api/search (${q ?? ""})`);
+    return response.json();
+  }
+
+  async updateChannelTopic(channelId, topic) {
+    const response = await this.patch(`/api/channels/${encodeURIComponent(channelId)}/topic`, {
+      json: { topic },
+    });
+    response.assertStatus(200, `update Channel topic for ${channelId}`);
+    return response.json().channel;
+  }
+
+  async listPins(conversationId) {
+    const response = await this.get(`/api/conversations/${encodeURIComponent(conversationId)}/pins`);
+    response.assertStatus(200, `list Pins in ${conversationId}`);
+    return response.json().pins ?? [];
+  }
+
+  async pinMessage(conversationId, messageId, { expectedStatus = [200, 201] } = {}) {
+    const response = await this.post(
+      `/api/conversations/${encodeURIComponent(conversationId)}/pins`,
+      { json: { messageId } },
+    );
+    response.assertStatus(expectedStatus, `pin Message ${messageId} in ${conversationId}`);
+    return response.json();
+  }
+
+  async unpinMessage(conversationId, messageId) {
+    const response = await this.delete(
+      `/api/conversations/${encodeURIComponent(conversationId)}/pins/${encodeURIComponent(messageId)}`,
+    );
+    response.assertStatus(200, `unpin Message ${messageId} in ${conversationId}`);
+    return response.json();
+  }
+
+  async setNotificationPreference(conversationId, level) {
+    const response = await this.put(
+      `/api/conversations/${encodeURIComponent(conversationId)}/notifications`,
+      { json: { level } },
+    );
+    response.assertStatus(200, `set Notification preference ${level} on ${conversationId}`);
+    return response.json();
   }
 
   async uploadAttachment({

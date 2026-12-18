@@ -182,8 +182,14 @@ export class StackClient {
   ): Promise<any>;
   listMessages(
     conversationId: string,
-    options?: { limit?: number; before?: string | number; after?: string | number },
+    options?: {
+      limit?: number;
+      before?: string | number;
+      after?: string | number;
+      around?: string | number;
+    },
   ): Promise<any>;
+  deleteMessage(messageId: string): Promise<any>;
   sendReply(
     conversationId: string,
     rootMessageId: string,
@@ -213,6 +219,23 @@ export class StackClient {
     options?: { sequence?: number },
   ): Promise<any>;
   listMentions(): Promise<any[]>;
+  searchMessages(
+    query: string,
+    options?: { limit?: number; before?: string },
+  ): Promise<any>;
+  searchMessages(options: { q: string; limit?: number; before?: string }): Promise<any>;
+  updateChannelTopic(channelId: string, topic: string | null): Promise<any>;
+  listPins(conversationId: string): Promise<any[]>;
+  pinMessage(
+    conversationId: string,
+    messageId: string,
+    options?: { expectedStatus?: number | readonly number[] },
+  ): Promise<any>;
+  unpinMessage(conversationId: string, messageId: string): Promise<any>;
+  setNotificationPreference(
+    conversationId: string,
+    level: "all" | "mentions" | "muted",
+  ): Promise<{ conversationId: string; level: "all" | "mentions" | "muted" }>;
   uploadAttachment(input: {
     bytes: Buffer | Uint8Array;
     filename?: string;

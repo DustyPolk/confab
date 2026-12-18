@@ -24,6 +24,11 @@
 //   - User Avatar upload/download through Caddy: real PNG Avatar upload,
 //     authenticated Member fetch (200, exact bytes, immutable private cache,
 //     nosniff, sandbox CSP), unauthenticated 401, and persistence across restart
+//   - v0.2 daily-driver features through Caddy: FTS5 Search (Message body,
+//     Attachment filename, Tombstone exclusion, private-Channel isolation),
+//     Channel topic update, Conversation Pin persistence, Notification
+//     preference persistence, live presence.snapshot / pin.updated /
+//     notification-preference.updated events, and post-restart persistence
 //   - Caddy active health checks against /api/health and 503 failover/recovery
 //   - graceful workerd stop, /data volume ownership, and data persistence
 //     across a workerd restart (backups/restores are verified in ticket 18)
@@ -87,6 +92,7 @@ let smokeBobClient;
 let smokeGeneralChannelId;
 let smokeAttachment;
 let smokeAvatar;
+let smokeV02State;
 
 const projectName = process.env.SMOKE_PROJECT ?? `team-chat-smoke-${Date.now().toString(36)}-${process.pid}`;
 const keepStack = process.env.SMOKE_KEEP === "1";
@@ -1242,6 +1248,170 @@ async function checkAvatarsThroughCaddy() {
   return `uploaded PNG User Avatar (${avatarBytes.length} bytes), authenticated Member fetch 200 through Caddy with exact bytes + Cache-Control "${AVATAR_CACHE_CONTROL}" + nosniff + sandbox CSP, unauthenticated 401`;
 }
 
+async function checkV02DailyDriverThroughCaddy(ca) {
+  assert(
+    smokeAdminClient !== undefined &&
+      smokeBobClient !== undefined &&
+      typeof smokeGeneralChannelId === "string",
+    "v0.2 smoke requires authenticated Admin and Member sessions",
+  );
+
+  const bobMe = await smokeBobClient.getMe();
+  const bobUserId = bobMe.user?.id;
+  assert(typeof bobUserId === "string", "v0.2 smoke could not determine Bob's User ID");
+
+  const topic = "Production smoke v0.2 Channel topic";
+  const searchBodyToken = "constellation";
+  const searchAttachmentFilename = "smoke-v02-handbook.txt";
+  const searchAttachmentToken = "smoke-v02-handbook";
+  const tombstonedToken = "ephemeraltombstonecanary";
+
+  const bobRealtime = await openCaddyWebSocket(ca, smokeBobClient.cookieHeader());
+  try {
+    // Ephemeral online Presence snapshot arrives immediately on /ws connect.
+    const presenceSnapshot = await waitForWebSocketEvent(
+      bobRealtime,
+      (candidate) =>
+        candidate !== null &&
+        candidate.type === "presence.snapshot" &&
+        Array.isArray(candidate.payload?.onlineUserIds) &&
+        candidate.payload.onlineUserIds.includes(bobUserId),
+      "an initial presence.snapshot event carrying Bob's User ID through Caddy",
+    );
+    assert(
+      presenceSnapshot.payload.onlineUserIds.includes(bobUserId),
+      `presence.snapshot did not include Bob: ${JSON.stringify(presenceSnapshot)}`,
+    );
+
+    // Channel topic update on #general by Admin + live conversation.updated event.
+    const updatedChannel = await smokeAdminClient.updateChannelTopic(smokeGeneralChannelId, topic);
+    assert(
+      updatedChannel?.topic === topic,
+      `unexpected #general Channel topic response: ${JSON.stringify(updatedChannel)}`,
+    );
+    await waitForWebSocketEvent(
+      bobRealtime,
+      (candidate) =>
+        candidate !== null &&
+        candidate.type === "conversation.updated" &&
+        candidate.payload?.conversationId === smokeGeneralChannelId &&
+        candidate.payload?.conversation?.channel?.topic === topic,
+      "a live conversation.updated event for the #general Channel topic through Caddy",
+    );
+
+    // Full-text Search: Message body, Attachment filename, Tombstone exclusion,
+    // and private-Channel isolation (ADR-0003).
+    const handbookUpload = await smokeAdminClient.uploadAttachment({
+      bytes: Buffer.from("Smoke v0.2 handbook bytes"),
+      filename: searchAttachmentFilename,
+      contentType: "text/plain",
+    });
+    const runbookMessage = await smokeAdminClient.sendMessage(smokeGeneralChannelId, {
+      body: `Smoke v0.2 ${searchBodyToken} runbook`,
+      clientMessageId: "smoke-v02-runbook-1",
+      attachmentIds: [handbookUpload.attachment.id],
+      expectedStatus: 201,
+    });
+    const doomedMessage = await smokeAdminClient.sendMessage(smokeGeneralChannelId, {
+      body: `Temporary ${tombstonedToken} message to delete`,
+      clientMessageId: "smoke-v02-tombstone-1",
+      expectedStatus: 201,
+    });
+
+    const bodySearch = await smokeBobClient.searchMessages(`${searchBodyToken} in:#general`);
+    assert(
+      bodySearch.results?.some((item) => item.messageId === runbookMessage.id),
+      `Search by Message body missed runbook Message: ${JSON.stringify(bodySearch)}`,
+    );
+    const attachmentSearch = await smokeBobClient.searchMessages(
+      `${searchAttachmentToken} has:attachment`,
+    );
+    assert(
+      attachmentSearch.results?.some((item) => item.messageId === runbookMessage.id),
+      `Search by Attachment filename missed runbook Message: ${JSON.stringify(attachmentSearch)}`,
+    );
+    const preDeleteSearch = await smokeBobClient.searchMessages(tombstonedToken);
+    assert(
+      preDeleteSearch.results?.some((item) => item.messageId === doomedMessage.id),
+      `Search before Tombstone missed doomed Message: ${JSON.stringify(preDeleteSearch)}`,
+    );
+    await smokeAdminClient.deleteMessage(doomedMessage.id);
+    const postDeleteSearch = await smokeBobClient.searchMessages(tombstonedToken);
+    assert(
+      Array.isArray(postDeleteSearch.results) && postDeleteSearch.results.length === 0,
+      `Tombstoned Message was still returned by Search: ${JSON.stringify(postDeleteSearch)}`,
+    );
+    const privateLeakSearch = await smokeBobClient.searchMessages("Private smoke canary");
+    assert(
+      Array.isArray(privateLeakSearch.results) && privateLeakSearch.results.length === 0,
+      `Search leaked private Channel Message to non-member Bob: ${JSON.stringify(privateLeakSearch)}`,
+    );
+
+    // Conversation Pin add + list + live pin.updated event.
+    const pinResult = await smokeAdminClient.pinMessage(smokeGeneralChannelId, runbookMessage.id, {
+      expectedStatus: 201,
+    });
+    assert(
+      pinResult.pin?.message?.id === runbookMessage.id && pinResult.pinCount === 1,
+      `unexpected Pin response: ${JSON.stringify(pinResult)}`,
+    );
+    await waitForWebSocketEvent(
+      bobRealtime,
+      (candidate) =>
+        candidate !== null &&
+        candidate.type === "pin.updated" &&
+        candidate.payload?.conversationId === smokeGeneralChannelId &&
+        candidate.payload?.action === "pinned" &&
+        candidate.payload?.messageId === runbookMessage.id &&
+        candidate.payload?.pinCount === 1,
+      "a live pin.updated event through Caddy",
+    );
+    const pins = await smokeBobClient.listPins(smokeGeneralChannelId);
+    assert(
+      pins.length === 1 && pins[0].message?.id === runbookMessage.id,
+      `unexpected #general Pins list: ${JSON.stringify(pins)}`,
+    );
+
+    // Notification preference update + live notification-preference.updated event.
+    const notifResult = await smokeBobClient.setNotificationPreference(
+      smokeGeneralChannelId,
+      "muted",
+    );
+    assert(
+      notifResult.conversationId === smokeGeneralChannelId && notifResult.level === "muted",
+      `unexpected Notification preference response: ${JSON.stringify(notifResult)}`,
+    );
+    await waitForWebSocketEvent(
+      bobRealtime,
+      (candidate) =>
+        candidate !== null &&
+        candidate.type === "notification-preference.updated" &&
+        candidate.payload?.conversationId === smokeGeneralChannelId &&
+        candidate.payload?.level === "muted",
+      "a live notification-preference.updated event through Caddy",
+    );
+    const bobConversations = await smokeBobClient.listConversations();
+    const bobGeneral = bobConversations.find((c) => c.id === smokeGeneralChannelId);
+    assert(
+      bobGeneral?.channel?.topic === topic && bobGeneral?.notificationPreference === "muted",
+      `Bob's #general summary did not reflect topic and muted Notification preference: ${JSON.stringify(bobGeneral)}`,
+    );
+
+    smokeV02State = {
+      topic,
+      pinnedMessageId: runbookMessage.id,
+      searchBodyToken,
+      searchAttachmentToken,
+      tombstonedToken,
+      notificationPreference: "muted",
+    };
+  } finally {
+    await closeWebSocket(bobRealtime.socket);
+  }
+
+  return `presence.snapshot, FTS5 Search (body + Attachment filename + Tombstone exclusion + private-Channel isolation), #general Channel topic, Conversation Pin + pin.updated, and muted Notification preference + notification-preference.updated verified through Caddy`;
+}
+
 async function checkCaddyAccessLogs() {
   const streams = await poll(
     async () => {
@@ -1574,6 +1744,49 @@ async function checkHealthFailoverAndDataPersistence() {
     `unauthenticated Avatar download after workerd restart returned ${unauthenticatedAvatarAfterRestart.status}`,
   );
 
+  // v0.2 Search (including Attachment filename + Tombstone exclusion), Channel
+  // topic, Pin, and Notification preference must also survive the workerd restart.
+  assert(smokeV02State !== undefined, "v0.2 smoke state is missing before the restart check");
+  const bodySearchAfterRestart = await smokeBobClient.searchMessages(
+    `${smokeV02State.searchBodyToken} in:#general`,
+  );
+  assert(
+    bodySearchAfterRestart.results?.some((item) => item.messageId === smokeV02State.pinnedMessageId),
+    `Search by Message body lost result after restart: ${JSON.stringify(bodySearchAfterRestart)}`,
+  );
+  const attachmentSearchAfterRestart = await smokeBobClient.searchMessages(
+    `${smokeV02State.searchAttachmentToken} has:attachment`,
+  );
+  assert(
+    attachmentSearchAfterRestart.results?.some(
+      (item) => item.messageId === smokeV02State.pinnedMessageId,
+    ),
+    `Search by Attachment filename lost result after restart: ${JSON.stringify(attachmentSearchAfterRestart)}`,
+  );
+  const tombstonedSearchAfterRestart = await smokeBobClient.searchMessages(
+    smokeV02State.tombstonedToken,
+  );
+  assert(
+    Array.isArray(tombstonedSearchAfterRestart.results) &&
+      tombstonedSearchAfterRestart.results.length === 0,
+    `Tombstoned Message reappeared in Search after restart: ${JSON.stringify(tombstonedSearchAfterRestart)}`,
+  );
+  const conversationsAfterRestart = await smokeBobClient.listConversations();
+  const generalAfterRestart = conversationsAfterRestart.find((c) => c.id === smokeGeneralChannelId);
+  assert(
+    generalAfterRestart?.channel?.topic === smokeV02State.topic,
+    `#general Channel topic lost across restart: ${JSON.stringify(generalAfterRestart?.channel)}`,
+  );
+  assert(
+    generalAfterRestart?.notificationPreference === smokeV02State.notificationPreference,
+    `Bob's #general Notification preference lost across restart: ${JSON.stringify(generalAfterRestart?.notificationPreference)}`,
+  );
+  const pinsAfterRestart = await smokeBobClient.listPins(smokeGeneralChannelId);
+  assert(
+    pinsAfterRestart.length === 1 && pinsAfterRestart[0].message?.id === smokeV02State.pinnedMessageId,
+    `#general Pins lost across restart: ${JSON.stringify(pinsAfterRestart)}`,
+  );
+
   await poll(
     async () => {
       const entries = caddyAccessEntries(serviceLogStreams("caddy").stdout);
@@ -1603,7 +1816,7 @@ async function checkHealthFailoverAndDataPersistence() {
     assert(!caddyAfter.combined.includes(canary), `Caddy logs leaked canary ${canary} during failover`);
   }
 
-  return `graceful SIGTERM exit 0 in ${stopElapsedMs}ms; Caddy returned 503 while down and recovered to 200; ${afterSqlite.length} Workspace SQLite files and ${afterR2.length} local R2 files persisted in /data volume across restart; seeded Attachment and User Avatar still streamed after restart`;
+  return `graceful SIGTERM exit 0 in ${stopElapsedMs}ms; Caddy returned 503 while down and recovered to 200; ${afterSqlite.length} Workspace SQLite files and ${afterR2.length} local R2 files persisted in /data volume across restart; seeded Attachment, User Avatar, Search, Channel topic, Pin, and Notification preference persisted after restart`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1688,6 +1901,10 @@ async function main() {
     checks.push(["Attachment upload/download through Caddy", () => checkAttachmentsThroughCaddy()]);
     checks.push(["cross-feature chat through Caddy", () => checkCrossFeatureChatThroughCaddy(ca)]);
     checks.push(["User Avatar upload/download through Caddy", () => checkAvatarsThroughCaddy()]);
+    checks.push([
+      "v0.2 Search, Channel topic, Pins, and Notification preferences through Caddy",
+      () => checkV02DailyDriverThroughCaddy(ca),
+    ]);
     checks.push(["Caddy JSON access logs", () => checkCaddyAccessLogs()]);
     checks.push(["application logs and active health checks", () => checkAppLogsAndActiveHealthChecks()]);
     checks.push(["health failover, recovery, data persistence", () => checkHealthFailoverAndDataPersistence()]);

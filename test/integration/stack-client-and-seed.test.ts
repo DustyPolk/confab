@@ -125,6 +125,159 @@ describe("Operational StackClient and scripts/seed-dev.mjs against real workerd"
     expect(attachmentAfter.rawBody.equals(attachmentBytes)).toBe(true);
   });
 
+  it("persists Search (including Attachment filename & Tombstone exclusion), Channel topics, Pins, and Notification preferences across a real workerd restart via StackClient", async () => {
+    const persistentDataDir = fs.mkdtempSync(path.join(tmpdir(), "team-chat-stack-client-v02-"));
+    dirsToClean.push(persistentDataDir);
+
+    const app = await startApp({ dataDir: persistentDataDir });
+    appsToStop.push(app);
+
+    const admin = new StackClient(app.baseUrl);
+    const setupToken = await waitForSetupToken(() => app.logs.stdout.text, {
+      timeoutMs: 10_000,
+      intervalMs: 50,
+    });
+    await admin.setupWorkspace({
+      setupToken,
+      workspaceName: "Stack Client v0.2 Workspace",
+      email: "v02-admin@example.test",
+      handle: "v02-admin",
+      displayName: "V02 Admin",
+      password: "v02-admin-password-123",
+    });
+
+    const { client: bob } = await admin.inviteAndAccept({
+      email: "v02-bob@example.test",
+      handle: "v02-bob",
+      displayName: "V02 Bob",
+      password: "v02-bob-password-123",
+    });
+
+    const general = await admin.getGeneralChannel();
+    const engineering = await admin.createChannel({ slug: "engineering", visibility: "public" });
+    await bob.joinChannel(engineering.id);
+
+    // Channel topics: Admin updates #general, Bob updates #engineering.
+    const generalTopic = "Workspace-wide announcements and release notes";
+    const engineeringTopic = "Architecture, deployments, and ops drills";
+    const updatedGeneral = await admin.updateChannelTopic(general.id, generalTopic);
+    expect(updatedGeneral.topic).toBe(generalTopic);
+    const updatedEngineering = await bob.updateChannelTopic(engineering.id, engineeringTopic);
+    expect(updatedEngineering.topic).toBe(engineeringTopic);
+
+    // Messages, Reply, Attachment filename, and a Message that will be Tombstoned.
+    const attachment = await admin.uploadAttachment({
+      bytes: Buffer.from("quarterly-roadmap-bytes"),
+      filename: "quarterly-roadmap-2026.txt",
+      contentType: "text/plain",
+    });
+    const rootWithAttachment = await admin.sendMessage(general.id, {
+      body: "Quarterly nebula milestone recap",
+      attachmentIds: [attachment.attachment.id],
+      expectedStatus: 201,
+    });
+    const reply = await admin.sendReply(general.id, rootWithAttachment.id, {
+      body: "Follow-up comet checklist inside thread",
+      expectedStatus: 201,
+    });
+    const doomedMessage = await admin.sendMessage(engineering.id, {
+      body: "Ephemeral tombstone-search-canary to delete",
+      expectedStatus: 201,
+    });
+
+    // Pins: pin root + Reply in #general, then unpin the Reply so only root remains pinned.
+    const pinnedRoot = await admin.pinMessage(general.id, rootWithAttachment.id, {
+      expectedStatus: 201,
+    });
+    expect(pinnedRoot.pin.message.id).toBe(rootWithAttachment.id);
+    expect(pinnedRoot.pinCount).toBe(1);
+
+    const pinnedReply = await bob.pinMessage(general.id, reply.id, { expectedStatus: 201 });
+    expect(pinnedReply.pin.message.id).toBe(reply.id);
+    expect(pinnedReply.pin.rootSequence).toBe(rootWithAttachment.sequence);
+    expect(pinnedReply.pinCount).toBe(2);
+
+    const pinsBeforeUnpin = await bob.listPins(general.id);
+    expect(pinsBeforeUnpin.map((p) => p.message.id)).toEqual([reply.id, rootWithAttachment.id]);
+
+    const unpinned = await admin.unpinMessage(general.id, reply.id);
+    expect(unpinned.removed).toBe(true);
+    expect(unpinned.pinCount).toBe(1);
+
+    // Search pre-restart: body, Reply body, Attachment filename, and Tombstone exclusion.
+    const preBodySearch = await bob.searchMessages("nebula in:#general");
+    expect(preBodySearch.results.map((r: any) => r.messageId)).toContain(rootWithAttachment.id);
+
+    const preAttachmentSearch = await bob.searchMessages("quarterly-roadmap-2026 has:attachment");
+    expect(preAttachmentSearch.results.map((r: any) => r.messageId)).toContain(
+      rootWithAttachment.id,
+    );
+
+    const preDoomedSearch = await bob.searchMessages("tombstone-search-canary");
+    expect(preDoomedSearch.results.map((r: any) => r.messageId)).toContain(doomedMessage.id);
+
+    await admin.deleteMessage(doomedMessage.id);
+    const postDeleteSearch = await bob.searchMessages("tombstone-search-canary");
+    expect(postDeleteSearch.results).toEqual([]);
+
+    // Notification preferences: Bob mutes #general and sets #engineering to "all".
+    const mutedGeneral = await bob.setNotificationPreference(general.id, "muted");
+    expect(mutedGeneral).toEqual({ conversationId: general.id, level: "muted" });
+    const allEngineering = await bob.setNotificationPreference(engineering.id, "all");
+    expect(allEngineering).toEqual({ conversationId: engineering.id, level: "all" });
+
+    // Anchored message windowing (`around=`) works via StackClient.
+    const aroundWindow = await bob.listMessages(general.id, {
+      around: rootWithAttachment.sequence,
+      limit: 10,
+    });
+    expect(aroundWindow.messages.some((m: any) => m.id === rootWithAttachment.id)).toBe(true);
+
+    // Restart workerd on the exact same dataDir and verify all v0.2 state persists.
+    await app.stop();
+    appsToStop.pop();
+
+    const restarted = await startApp({ dataDir: persistentDataDir });
+    appsToStop.push(restarted);
+
+    const restartedBob = new StackClient(restarted.baseUrl);
+    await restartedBob.signIn({
+      email: "v02-bob@example.test",
+      password: "v02-bob-password-123",
+    });
+
+    // Search persists across restart (body, Reply, Attachment filename, Tombstone excluded).
+    const afterBodySearch = await restartedBob.searchMessages("nebula in:#general from:@v02-admin");
+    expect(afterBodySearch.results.map((r: any) => r.messageId)).toEqual([rootWithAttachment.id]);
+
+    const afterReplySearch = await restartedBob.searchMessages("comet");
+    expect(afterReplySearch.results.map((r: any) => r.messageId)).toEqual([reply.id]);
+
+    const afterAttachmentSearch = await restartedBob.searchMessages(
+      "quarterly-roadmap-2026 has:attachment",
+    );
+    expect(afterAttachmentSearch.results.map((r: any) => r.messageId)).toEqual([
+      rootWithAttachment.id,
+    ]);
+
+    const afterTombstoneSearch = await restartedBob.searchMessages("tombstone-search-canary");
+    expect(afterTombstoneSearch.results).toEqual([]);
+
+    // Channel topics & Notification preferences persist across restart.
+    const conversationsAfter = await restartedBob.listConversations();
+    const generalAfter = conversationsAfter.find((c) => c.id === general.id);
+    const engineeringAfter = conversationsAfter.find((c) => c.id === engineering.id);
+    expect(generalAfter?.channel?.topic).toBe(generalTopic);
+    expect(generalAfter?.notificationPreference).toBe("muted");
+    expect(engineeringAfter?.channel?.topic).toBe(engineeringTopic);
+    expect(engineeringAfter?.notificationPreference).toBe("all");
+
+    // Pins persist across restart (only the root remains pinned).
+    const pinsAfter = await restartedBob.listPins(general.id);
+    expect(pinsAfter).toHaveLength(1);
+    expect(pinsAfter[0].message.id).toBe(rootWithAttachment.id);
+  });
+
   it("executes scripts/seed-dev.mjs idempotently twice against real workerd and serves seeded PNG Avatars", async () => {
     const app = await startApp();
     appsToStop.push(app);

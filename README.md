@@ -6,13 +6,19 @@ local R2 Attachment storage, Caddy TLS ingress, and a React + Vite single-page a
 Postgres, MinIO, S3, SMTP, or external CDN; the entire application runs as one Worker, one Durable
 Object, and static assets served by workerd.
 
-**Core capabilities:** token-gated first-run setup; email/password sign-in and profile/password
-management; single-use 7-day Invite and password-reset links; Admin Member and Workspace
-administration; public and private Channels (`#general` default) and fixed 1:1 DMs; root Messages,
-one-level Threads and Replies, inline edits, Tombstones, Unicode Reactions, streamed Attachments,
-safe Markdown formatting, and structured `@handle` Mentions; derived Conversation, Thread, and
-Mention unread indicators with a `/mentions` view; real-time WebSocket delivery; and host-side
-quiesced backups, verified restores, and upgrades.
+**Core capabilities:** token-gated first-run setup; email/password sign-in, profile/password
+management, and uploaded User Avatars with live identity updates; single-use 7-day Invite and
+password-reset links; Admin Member and Workspace administration; public and private Channels
+(`#general` default) with editable Channel topics, Conversation Pins, and fixed 1:1 DMs; root
+Messages, one-level Threads and Replies, inline edits, Tombstones, Unicode Reactions, streamed
+Attachments (including clipboard image paste, drag-and-drop uploads, and an inline image
+Lightbox), safe Markdown formatting, and structured `@handle` Mentions; in-DO FTS5 full-text
+Search (`/search`) and anchored jump-to-message pagination (`around=`/`after=`); server-persisted
+per-Conversation Notification preferences (`all`, `mentions`, `muted`) with tab-title/favicon
+unread indicators and optional per-device desktop notifications and sound chimes; derived
+Conversation, Thread, and Mention unread indicators with a `/mentions` view; real-time WebSocket
+delivery with ephemeral online Presence; and host-side quiesced backups, verified restores, and
+upgrades.
 
 ## Pinned toolchain
 
@@ -92,10 +98,11 @@ sudo env TEAM_CHAT_BACKUP_DIR=/var/backups/team-chat \
   node scripts/restore.mjs --snapshot nightly-2026-12-13
 ```
 
-`scripts/restore.mjs` verifies manifest checksums, allowlisted config entry names, safe non-setuid
-file modes, and two-container Compose structure in memory before touching disk, restores `/data`
-with `65532:65532` ownership, validates health and image identity, and rolls back modified and
-newly created files on failure. Systemd templates live in `deploy/systemd/` and
+`scripts/restore.mjs` verifies manifest checksums, allowlisted config entry names and exact
+canonical repository paths, strict Compose `projectName` grammar, safe non-setuid file modes, and a
+strict in-memory two-container Compose allowlist before touching disk, restores `/data` with
+`65532:65532` ownership, validates health and image identity, and rolls back modified and newly
+created files on failure. Systemd templates live in `deploy/systemd/` and
 `env/backup.env.example`.
 
 See [docs/deployment.md](docs/deployment.md) for the complete deployment, TLS, hardening,
@@ -107,12 +114,13 @@ scheduling, restore, and upgrade runbooks.
   Workspace Durable Object (`team-chat`, SQLite + hibernatable WebSockets) and local R2 `FILES`
   binding (`<data-dir>/r2/`). Worker-first routes are `/api`, `/api/*`, `/ws`, `/ws/*`, and
   `/assets/*`; all other paths serve the built SPA (`dist/web`) with SPA fallback.
-- **Persistence:** Versioned SQLite migrations (`1`–`12`, next is `13`) apply automatically inside
+- **Persistence:** Versioned SQLite migrations (`1`–`16`, next is `17`) apply automatically inside
   one `transactionSync` at Workspace DO startup. Workspace SQLite (`<data-dir>/team-chat-Workspace/`)
   and local R2 bytes (`<data-dir>/r2/`) form one indivisible backup unit.
 - **ADRs and terminology:** See [GLOSSARY.md](GLOSSARY.md) for canonical domain terms and
-  [docs/adr/](docs/adr/) for architectural decisions (workerd runtime, single-Workspace DO,
-  private Conversation isolation, Admin boundaries, and local R2 Attachment storage).
+  [docs/adr/](docs/adr/) for architectural decisions (`0001`–`0007`: workerd runtime,
+  single-Workspace DO, private Conversation isolation, invite-only local auth, local R2 Attachment
+  storage, in-DO FTS5 Message search, and ephemeral WebSocket Presence).
 
 ### Project layout
 
@@ -125,39 +133,50 @@ src/
     dm.ts                  Canonical unordered DM participant pairs
     markdown.ts            Linear-time O(N) safe Markdown subset parser & @handle tokenizer
     mentions.ts            Direct @handle rules, autocomplete helpers, Mentions pagination
-    messages.ts            Cursor pagination, sequence slicing, idempotency compatibility
+    messages.ts            Cursor pagination (before/after/around), sequence slicing, idempotency
     one-time-token-link.ts Shared Invite & password-reset fragment link builders/parsers
-    reactions.ts           Unicode emoji validation and Reaction summary aggregation
+    reactions.ts           Unicode emoji validation, 50-distinct-emoji cap, Reaction aggregation
     read-state.ts          Shared Mention unread rule, read-advance math, label formatters
-    realtime.ts            Realtime frame schemas, close codes/reasons, reconnect backoff
-    routes.ts              Unified SPA route constants, builders, and parseAppRoute
+    realtime.ts            Realtime frame schemas (incl. Presence, Pins, Notification prefs), backoff
+    routes.ts              Unified SPA route constants, builders, jump-to-message params, parser
+    search.ts              Safe FTS5 query parser, inline filters, highlight ranges, cursor helpers
     threads.ts             Thread summary helpers and ?thread= deep-link helpers
     validation.ts          Field and payload validators across all endpoints
   worker/                  Worker + Workspace Durable Object (TypeScript)
-    index.ts, app.ts       Worker entrypoint and Worker-first dispatcher (central Origin guard)
-    http.ts                Streaming byte-capped JSON reader, session/Admin guards, canonical errors
-    config.ts, env.ts      Typed rate-limit policy table, Attachment/WS quotas, APP_URL & Env bindings
+    index.ts, app.ts       Worker entrypoint and declarative Worker-first dispatcher
+    router.ts              Declarative route table with central Origin/method/auth gates
+    http.ts, http-body.ts  Streaming byte-capped JSON reader, session/Admin guards, canonical errors
+    http-security.ts       Centralized baseline security headers and response-kind CSP policy
+    config.ts, env.ts      Authoritative Abuse-Control policy table, IPv6 /64 canonicalizer, quotas
     logging.ts             Allowlist-only JSON stdout logger (requests, health, Workspace DO, setup)
-    migrations.ts          Versioned SQLite migrations (1–12) and migration planner
-    static-assets.ts       /assets/* immutable caching and baseline security headers
+    migrations.ts          Versioned SQLite migrations (1–16) and migration planner
+    do-effects.ts          Unified DO SQLite transaction and post-commit side-effect runner
+    static-assets.ts       /assets/* immutable 200-only caching, SPA HTML CSP, SVG sandbox CSP
     workspace.ts           Workspace DO RPCs, maintenance alarm, and WebSocket hibernation hooks
-    auth/                  Session cookies, shared one-time-token lifecycle, session DTO presentation
+    auth/                  Interval-rolled session cookies, one-time-token lifecycle, DTO builders
     security/              PBKDF2-HMAC-SHA-256 password hashing and 256-bit random/SHA-256 tokens
     storage/attachments.ts Single local R2 containment module (put/get/delete/head probe/cleanup)
-    realtime/              Single-pass memoized fanout hub, per-User WS quotas, upgrade validation
-    routes/                Narrow declarative HTTP and /ws route handlers
-    domain/                Transactional SQLite domain modules (auth, channels, dms, messages,
-                           threads, reactions, mentions, mention-view, read-state, attachments,
-                           invites, password-resets, members, setup, workspace, rate-limit, sql-batch)
+    realtime/              Single-pass upgrade & memoized fanout hub, ephemeral Presence, 1008 close
+    routes/                Declarative HTTP and /ws route handlers
+    domain/                Transactional SQLite domain modules (auth, avatars, channels,
+                           conversation-access, conversations, dms, invites, local-r2, members,
+                           mentions, mention-view, message-relations, messages, password-resets,
+                           pins, rate-limit, reactions, read-state, search, search-index, setup,
+                           sql-batch, threads, workspace)
   web/                     Self-contained React + Vite SPA
-    App.tsx, AppShell.tsx  Top-level router, navigation shell, sidebar badges
-    MessageStream.tsx      Unified Conversation & Thread stream controller, composer, optimistic retry
-    ConversationTimeline.tsx, ThreadPanel.tsx, MessageItem.tsx, MarkdownBody.tsx
-    MentionAutocomplete.tsx, MessageAttachments.tsx, AttachmentComposer.tsx, ReactionBar.tsx, EmojiPicker.tsx
+    App.tsx, AppShell.tsx  Top-level router, navigation shell, sidebar badges, Quick Switcher
+    conversation-sync.ts   Anchored-window Conversation/Thread sync engine, Jump to latest, retry
+    sidebar-sync.ts        Sidebar store with Notification preference folding & alertUnreadCount
+    presence-store.ts, user-identity-store.ts, browser-alerts.ts, browser-alerts-dom.ts
+    MessageStream.tsx, ConversationTimeline.tsx, ThreadPanel.tsx, ConversationPinsPanel.tsx
+    MessageItem.tsx, MarkdownBody.tsx, ImageLightbox.tsx, ChannelTopicDialog.tsx
+    NotificationPreferencePicker.tsx, SearchPage.tsx, QuickSwitcher.tsx, AvatarCropper.tsx
+    MentionAutocomplete.tsx, MessageAttachments.tsx, AttachmentComposer.tsx, composer-media.ts
+    ReactionBar.tsx, EmojiPicker.tsx, UserAvatar.tsx, MemberPicker.tsx, ProfileDialog.tsx
     SetupPage.tsx, SignInPage.tsx, InvitePage.tsx, ResetPage.tsx, MentionsPage.tsx
     ChannelDirectoryPage.tsx, ChannelPage.tsx, ChannelMembersPanel.tsx, DirectMessagePage.tsx, NewDirectMessagePage.tsx
-    AdminInvitesPage.tsx, AdminMembersPage.tsx, AdminWorkspacePage.tsx, ProfileDialog.tsx, MemberPicker.tsx
-    api.ts, realtime.tsx, router.ts, use-fragment-token-inspection.ts, use-attachment-drafts.ts, use-read-marker.ts
+    AdminInvitesPage.tsx, AdminMembersPage.tsx, AdminWorkspacePage.tsx
+    api.ts, realtime.tsx, router.ts, transport.ts, use-attachment-drafts.ts, use-conversation-pins.ts, use-read-marker.ts
 scripts/                   Build, dev-stack check, production smoke, quiesced backup/restore & drill
 docker/                    dev.Dockerfile, production.Dockerfile, Caddyfile
 env/                       development.env, production.env.example, backup.env.example
@@ -168,35 +187,55 @@ docs/                      Deployment runbook, V1 feature reference, test invent
 
 ## Security hardening
 
-- **Authentication & credentials:** PBKDF2-HMAC-SHA-256 (`600,000` iterations, 16-byte random salt,
-  32-byte key) with dummy verification on unknown emails; 256-bit random setup, session, Invite,
-  and password-reset tokens stored as SHA-256 hashes only; `HttpOnly; SameSite=Lax` rolling 30-day
-  session cookies (`Secure` in production/HTTPS); password changes rotate the current session
-  cookie while revoking all prior sessions and stale WebSockets.
-- **HTTP request & edge defense-in-depth:** Central `Origin` enforcement on every non-safe HTTP
-  method (`POST`, `PATCH`, `PUT`, `DELETE`) and `/ws` against `APP_URL`; incremental streaming JSON
-  body byte-capping (`413 payload_too_large` before buffering chunked payloads); Caddy and Worker
-  baseline security headers (`Strict-Transport-Security` on HTTPS, `X-Frame-Options: DENY`,
-  `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, strict
-  SPA `Content-Security-Policy`) while preserving `Content-Security-Policy: default-src 'none'; sandbox`
-  on `/api/attachments/*` downloads.
-- **Private Conversation opacity (ADR-0003):** Private Channels and DMs are invisible to
-  non-members (including Admins). Message edit/delete and Reaction routes return byte-identical
-  `404 message_not_found` for nonexistent IDs and inaccessible private Conversation Messages.
-  Pending password-reset summaries expose `createdBy` so peer Admins can audit reset-link issuance.
-- **Partitioned rate limiting & resource quotas:** Caddy overwrites `X-Team-Chat-Client-Ip` with
-  `{remote_host}` (trusted only when `TRUST_PROXY_CLIENT_IP=true`). Unauthenticated endpoints
-  partition by client IP (and normalized target email for sign-in, resetting only the matching
-  email bucket on success). Per-Member limits guard Channel creation and Attachment uploads;
-  per-Member pending Attachment caps, a Workspace total Attachment byte quota, and a per-User `/ws`
-  socket cap prevent single-node exhaustion. Inline Markdown and Mention scanning runs in linear
-  `O(N)` time. The DO maintenance alarm sweeps expired pending Attachments, retried R2 deletes,
-  expired/revoked sessions, and expired rate-limit buckets.
+- **Authentication & interval-rolled sessions:** PBKDF2-HMAC-SHA-256 (`600,000` iterations,
+  16-byte random salt, 32-byte key) with dummy verification on unknown emails; 256-bit random
+  setup, session, Invite, and password-reset tokens stored as SHA-256 hashes only;
+  `HttpOnly; SameSite=Lax` 30-day session cookies (`Secure` in production/HTTPS) whose server-side
+  `last_used_at`/`expires_at` roll forward at most once per hour (`SESSION_ROLL_INTERVAL_MS`),
+  avoiding SQLite write churn on every read; single-pass `/ws` upgrade authentication + quota/rate
+  checks in one DO transaction; password changes rotate the current session cookie while revoking
+  all prior sessions and stale WebSockets.
+- **Centralized HTTP security headers & tight CSP:** Central `Origin` enforcement on every
+  non-safe HTTP method (`POST`, `PATCH`, `PUT`, `DELETE`) and `/ws` against `APP_URL`; incremental
+  streaming JSON body byte-capping (`413 payload_too_large` before buffering chunked payloads);
+  centralized `src/worker/http-security.ts` matching `docker/Caddyfile` (`Strict-Transport-Security`
+  on HTTPS, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
+  `Referrer-Policy: no-referrer`, `Permissions-Policy`, strict SPA `Content-Security-Policy` with
+  `connect-src` narrowed to `'self'` plus the exact `APP_URL`-derived `ws:`/`wss:` origin and
+  `img-src 'self' blob:`, `Content-Security-Policy: default-src 'none'; sandbox` on static SVGs,
+  `/api/attachments/*`, and `/api/avatars/*` downloads, and 200-only immutable caching on
+  `/assets/*`).
+- **Uniform DO access, ADR-0003 opacity & WebSocket discipline:** Private Channels and DMs are
+  invisible to non-members (including Admins) across timelines, Search, Pins, Channel topics, and
+  Read positions. Message edit/delete, Reaction, and Pin routes return byte-identical
+  `404 message_not_found` for nonexistent IDs and inaccessible private Conversation Messages; Search
+  filters against current Conversation membership in SQL before pagination and returns empty results
+  for inaccessible `in:#slug` / `from:@handle` filters. Deactivated DM participants are blocked from
+  posting or mutating Pins (`409 member_not_active`) while keeping history and existing Pins
+  readable. `/ws` is strictly server-push (unsolicited client frames immediately close the socket
+  with WebSocket code `1008`). Pending password-reset summaries expose `createdBy` so peer Admins
+  can audit reset-link issuance.
+- **Abuse control (Migration 15) & unified local-R2 quotas:** Caddy overwrites
+  `X-Team-Chat-Client-Ip` with `{remote_host}` (trusted only when `TRUST_PROXY_CLIENT_IP=true`);
+  IPv4-mapped IPv6 addresses normalize to IPv4 and native IPv6 addresses canonicalize to their
+  expanded `/64` prefix. Sign-in uses three isolated buckets: per-`(client IP, email)` (cleared on
+  matching success so another IP cannot lock out a legitimate User), per-IP, and a high-threshold
+  global per-email emergency cap (`100 / 900s`). Admin mutations (`adminInvite`, `adminMember`,
+  `adminWorkspace`) enforce `resetOnSuccess: false`. Per-Member throttles guard Channel creation,
+  Attachment/Avatar uploads, Message sends/edits, Reaction toggles (plus a Migration 15 storage-layer
+  50-distinct-emoji Reaction cap per Message), Display name updates, `/ws` upgrades (per-User and
+  per-IP), Search queries, Channel topic updates, and Pin mutations. Avatar uploads reserve pending
+  slots before reading request bodies and share a unified Workspace-wide local-R2 byte quota
+  (`ATTACHMENT_WORKSPACE_MAX_BYTES`) with Attachments, bounded by per-Member pending caps. Inline
+  Markdown and Mention scanning runs in linear `O(N)` time, and the DO maintenance alarm sweeps
+  expired pending Attachments/Avatars, retried R2 deletes, expired/revoked sessions, and indexed
+  expired `rate_limit_buckets` in bounded batches.
 - **Safe logging & verified restores:** Application logs write allowlist-only JSON lines to stdout
   (never headers, cookies, query strings, passwords, tokens, raw error messages, or Message bodies;
   the first-run setup token while setup is required is the sole deliberate exception). Snapshot
-  restores validate allowlisted config names, non-setuid file modes, and two-container Compose
-  definitions in memory before writing to disk.
+  restores validate allowlisted config names, exact canonical repository paths, Compose
+  `projectName` grammar, non-setuid file modes, and a strict in-memory two-container Compose
+  allowlist before writing to disk.
 
 ## Configuration reference
 
@@ -206,28 +245,41 @@ defaults.
 
 | Binding | Required | Default | Purpose |
 | --- | --- | --- | --- |
-| `APP_URL` | Yes | — | Public origin (`scheme://host[:port]`) for absolute links and `Origin` checks. |
+| `APP_URL` | Yes | — | Public origin (`scheme://host[:port]`) for absolute links, `Origin` checks, and SPA CSP `connect-src`. |
 | `ENVIRONMENT` | No | — | `production` marks session cookies `Secure` by default. |
 | `SESSION_COOKIE_SECURE` | No | derived | Explicit `true`/`false` override for the session cookie `Secure` flag. |
-| `TRUST_PROXY_CLIENT_IP` | No | `false` | Opt-in (`true` behind Caddy) to partition unauthenticated rate limits by `X-Team-Chat-Client-Ip`. |
+| `TRUST_PROXY_CLIENT_IP` | No | `false` | Opt-in (`true` behind Caddy) to partition unauthenticated rate limits by canonicalized `X-Team-Chat-Client-Ip` (IPv6 `/64`). |
 | `SETUP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Setup attempts per client IP. |
-| `SIGN_IN_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Sign-in attempts per target email (cleared on matching success). |
+| `SIGN_IN_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Sign-in attempts per `(client IP, email)` (cleared on matching success). |
 | `SIGN_IN_IP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `50` / `900` | Sign-in attempts per client IP (not cleared on success). |
-| `PASSWORD_CHANGE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Password-change attempts per User. |
+| `SIGN_IN_EMAIL_GLOBAL_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `100` / `900` | High-threshold global per-email sign-in circuit breaker (not cleared on success). |
+| `PASSWORD_CHANGE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Password-change attempts per User (cleared on success). |
 | `INVITE_INSPECT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Invite inspection attempts per client IP. |
 | `INVITE_ACCEPT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Invite acceptance attempts per client IP. |
-| `ADMIN_INVITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Invite create/revoke attempts per Admin. |
+| `ADMIN_INVITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Invite create/revoke attempts per Admin (`resetOnSuccess: false`). |
 | `PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Password-reset inspection attempts per client IP. |
 | `PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Password-reset acceptance attempts per client IP. |
-| `ADMIN_MEMBER_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Member update & reset-link creation attempts per Admin. |
-| `ADMIN_WORKSPACE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Workspace rename attempts per Admin (not cleared on success). |
-| `CHANNEL_CREATE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Channel creation attempts per Member (not cleared on success). |
+| `ADMIN_MEMBER_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Member update & reset-link creation attempts per Admin (`resetOnSuccess: false`). |
+| `ADMIN_WORKSPACE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Workspace rename attempts per Admin (`resetOnSuccess: false`). |
+| `CHANNEL_CREATE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Channel creation attempts per Member (`resetOnSuccess: false`). |
 | `ATTACHMENT_UPLOAD_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `900` | Attachment upload attempts per Member. |
+| `AVATAR_UPLOAD_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `900` | User Avatar upload attempts per Member. |
+| `AVATAR_PENDING_TTL_SECONDS` | No | `900` | Pending Avatar upload reservation lifetime before alarm expiry (15 minutes). |
+| `AVATAR_PENDING_MAX_COUNT` | No | `2` | Per-Member cap on concurrent in-flight pending Avatar reservations. |
+| `MESSAGE_SEND_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Message and Thread Reply creation attempts per Member. |
+| `MESSAGE_EDIT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Message editing attempts per Member. |
+| `REACTION_TOGGLE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Reaction add/remove attempts per Member (hard 50-distinct-emoji cap per Message). |
+| `PROFILE_UPDATE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `20` / `900` | Display name update attempts per Member. |
+| `REALTIME_UPGRADE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | `/ws` WebSocket upgrade attempts per authenticated User. |
+| `REALTIME_UPGRADE_IP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Unauthenticated `/ws` WebSocket upgrade attempts per client IP. |
+| `SEARCH_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Full-text Message search queries per Member (`GET /api/search`). |
+| `CHANNEL_TOPIC_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `20` / `900` | Channel topic update attempts per Member (`PATCH /api/channels/:id/topic`). |
+| `PIN_TOGGLE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Conversation Pin add/remove attempts per Member (hard 25-Pin cap per Conversation). |
 | `ATTACHMENT_PENDING_TTL_SECONDS` | No | `86400` | Unclaimed pending Attachment lifetime before alarm expiry. |
-| `ATTACHMENT_CLEANUP_SWEEP_SECONDS` | No | `60` | Workspace DO maintenance alarm cadence (Attachments, sessions, rate limits). |
+| `ATTACHMENT_CLEANUP_SWEEP_SECONDS` | No | `60` | Workspace DO maintenance alarm cadence (Attachments, Avatars, sessions, rate limits). |
 | `ATTACHMENT_PENDING_MAX_COUNT` | No | `20` | Per-Member cap on unclaimed pending Attachment count. |
 | `ATTACHMENT_PENDING_MAX_BYTES` | No | `262144000` | Per-Member cap on unclaimed pending Attachment bytes (250 MB). |
-| `ATTACHMENT_WORKSPACE_MAX_BYTES` | No | `5368709120` | Workspace-wide total Attachment byte quota (5 GB). |
+| `ATTACHMENT_WORKSPACE_MAX_BYTES` | No | `5368709120` | Unified Workspace-wide local-R2 byte quota across Attachments and Avatars (5 GB). |
 | `MAX_WEBSOCKETS_PER_USER` | No | `16` | Maximum concurrent `/ws` connections per User (`429 rate_limited` above cap). |
 
 Caddy and Compose production variables (`TEAM_CHAT_DOMAIN`, `TEAM_CHAT_ACME_EMAIL`, backup paths)
@@ -258,8 +310,8 @@ Set `TEAM_CHAT_SKIP_BUILD=1` to reuse an existing `dist/` build when iterating o
 ## Documentation
 
 - [GLOSSARY.md](GLOSSARY.md) — canonical domain vocabulary
-- [docs/adr/](docs/adr/) — Architecture Decision Records (`0001`–`0005`)
+- [docs/adr/](docs/adr/) — Architecture Decision Records (`0001`–`0007`)
 - [docs/deployment.md](docs/deployment.md) — production deployment, TLS, hardening, logging, backups, restore, and upgrade runbooks
-- [docs/v1-feature-reference.md](docs/v1-feature-reference.md) — detailed V1 HTTP API contracts, feature specifications, schema migrations (`1`–`12`), and V1 ticket-by-ticket history
+- [docs/v1-feature-reference.md](docs/v1-feature-reference.md) — detailed HTTP API contracts, realtime events, feature specifications, and schema migrations (`1`–`16`) through `v0.2`
 - [docs/test-inventory.md](docs/test-inventory.md) — black-box harness design and historical test-suite inventory
-- [docs/release-notes.md](docs/release-notes.md) — V1 release verification evidence, known limitations, and deferred scope
+- [docs/release-notes.md](docs/release-notes.md) — release notes through `v0.1.0-beta.2` and `v0.2`, verification evidence, known limitations, and out-of-scope boundaries
