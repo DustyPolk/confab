@@ -31,7 +31,10 @@ import { isActiveMember } from "./auth";
 import { listJoinedChannels } from "./channels";
 import { checkConversationAccess } from "./conversation-access";
 import { latestRootMessageCreatedAt } from "./messages";
-import { readConversationReadState } from "./read-state";
+import {
+  countUnreadConversationThreadReplies,
+  readConversationReadState,
+} from "./read-state";
 import type { DomainSqlStorage } from "./sql-storage";
 
 export interface ListConversationsInput {
@@ -169,6 +172,11 @@ export function buildDirectMessageSummary(
     lastActivityAt: latestRootMessageCreatedAt(sql, row.conversation_id),
     unreadCount: readState.unreadCount,
     unreadMentionCount: readState.unreadMentionCount,
+    unreadThreadReplyCount: countUnreadConversationThreadReplies(
+      sql,
+      row.conversation_id,
+      actingUserId,
+    ),
     notificationPreference: readNotificationPreference(
       sql,
       actingUserId,
@@ -213,6 +221,7 @@ function channelConversationSummary(
     lastActivityAt: latestRootMessageCreatedAt(sql, channel.id),
     unreadCount: readState.unreadCount,
     unreadMentionCount: readState.unreadMentionCount,
+    unreadThreadReplyCount: countUnreadConversationThreadReplies(sql, channel.id, actingUserId),
     notificationPreference: readNotificationPreference(
       sql,
       actingUserId,

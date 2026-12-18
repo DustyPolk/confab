@@ -212,38 +212,48 @@ export interface TrackedThreadUnread {
  * Notification preference:
  * - `"muted"`: always `0` (suppresses tab-title counts, alerts, and chimes).
  * - `"mentions"`: direct unread Mentions (`unreadMentionCount`) plus
- *   non-mention unread Replies in participated Threads.
+ *   non-mention unread Replies in participated Threads (preserving server-
+ *   derived `unreadThreadReplyCount` across reloads without double-counting
+ *   live tracked Threads).
  * - `"all"`: all unread root Messages/Mentions (without double-counting root
- *   Mentions) plus unread Replies in participated Threads.
+ *   Mentions) plus unread Replies in participated Threads and any live
+ *   non-participated Replies observed in this session.
  */
 export function computeConversationAlertUnreadCount(
   conversation: ConversationSummary,
   trackedThreads?: ReadonlyMap<string, TrackedThreadUnread>,
+  liveAllThreadReplyCount = 0,
 ): number {
   const preference: NotificationPreferenceLevel = conversation.notificationPreference;
   if (preference === "muted") {
     return 0;
   }
 
-  let trackedReplies = 0;
   let trackedReplyMentions = 0;
   let trackedNonMentionReplies = 0;
   if (trackedThreads !== undefined) {
     for (const thread of trackedThreads.values()) {
       const replies = Math.max(0, thread.unreadReplyCount);
       const mentions = Math.max(0, thread.unreadMentionCount);
-      trackedReplies += replies;
       trackedReplyMentions += mentions;
       trackedNonMentionReplies += Math.max(0, replies - mentions);
     }
   }
 
+  const persistedNonMentionReplies = Math.max(0, conversation.unreadThreadReplyCount);
+  const effectiveNonMentionReplies = Math.max(
+    persistedNonMentionReplies,
+    trackedNonMentionReplies,
+  );
+
   if (preference === "mentions") {
-    return Math.max(0, conversation.unreadMentionCount) + trackedNonMentionReplies;
+    return Math.max(0, conversation.unreadMentionCount) + effectiveNonMentionReplies;
   }
 
   const rootMentions = Math.max(0, conversation.unreadMentionCount - trackedReplyMentions);
-  return Math.max(Math.max(0, conversation.unreadCount), rootMentions) + trackedReplies;
+  const rootUnreads = Math.max(Math.max(0, conversation.unreadCount), rootMentions);
+  const participatedReplies = effectiveNonMentionReplies + trackedReplyMentions;
+  return rootUnreads + participatedReplies + Math.max(0, liveAllThreadReplyCount);
 }
 
 /**
@@ -253,6 +263,7 @@ export function computeConversationAlertUnreadCount(
 export function computeAlertUnreadCount(
   conversations: readonly ConversationSummary[] | null,
   threadUnreadByConversation?: ReadonlyMap<string, ReadonlyMap<string, TrackedThreadUnread>>,
+  liveAllThreadReplyCountsByConversation?: ReadonlyMap<string, number>,
 ): number {
   if (conversations === null) {
     return 0;
@@ -262,6 +273,7 @@ export function computeAlertUnreadCount(
     total += computeConversationAlertUnreadCount(
       conversation,
       threadUnreadByConversation?.get(conversation.id),
+      liveAllThreadReplyCountsByConversation?.get(conversation.id) ?? 0,
     );
   }
   return total;

@@ -770,8 +770,9 @@ function isConversationSummary(value: unknown): value is ConversationSummary {
   return (
     typeof value.id === "string" &&
     (value.lastActivityAt === null || typeof value.lastActivityAt === "string") &&
-    typeof value.unreadCount === "number" &&
-    typeof value.unreadMentionCount === "number" &&
+    isNonNegativeInteger(value.unreadCount) &&
+    isNonNegativeInteger(value.unreadMentionCount) &&
+    isNonNegativeInteger(value.unreadThreadReplyCount) &&
     isNotificationPreferenceLevel(value.notificationPreference)
   );
 }

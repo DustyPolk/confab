@@ -370,10 +370,10 @@ async function seedState() {
     roomRoot2Text: `Room root two before backup ${suffix}`,
     roomReactionEmoji: "🚀",
     generalTopic: `General backup topic ${suffix}`,
-    roomTopic: `Backup room topic ${suffix}`,
+    channelTopic: `Backup Channel topic ${suffix}`,
     tombstonedSearchToken: `backuptombstonecanary${suffix}`,
     bobGeneralNotifPref: "all",
-    bobRoomNotifPref: "muted",
+    bobChannelNotifPref: "muted",
   };
   state.message1Text = `Pre-backup history canary one ${suffix}`;
   state.message2Text = `Pre-backup attachment canary two ${suffix}`;
@@ -550,10 +550,10 @@ async function seedState() {
     updatedGeneral?.topic === state.generalTopic,
     `unexpected #general Channel topic response: ${JSON.stringify(updatedGeneral)}`,
   );
-  const updatedRoom = await client.updateChannelTopic(state.channel.id, state.roomTopic);
+  const updatedChannel = await client.updateChannelTopic(state.channel.id, state.channelTopic);
   assert(
-    updatedRoom?.topic === state.roomTopic,
-    `unexpected Room Channel topic response: ${JSON.stringify(updatedRoom)}`,
+    updatedChannel?.topic === state.channelTopic,
+    `unexpected Channel topic response: ${JSON.stringify(updatedChannel)}`,
   );
 
   const pinnedGeneral = await client.pinMessage(state.conversationId, state.messages.message1.id, {
@@ -563,12 +563,12 @@ async function seedState() {
     pinnedGeneral.pin?.message?.id === state.messages.message1.id && pinnedGeneral.pinCount === 1,
     `unexpected #general Pin response: ${JSON.stringify(pinnedGeneral)}`,
   );
-  const pinnedRoom = await client.pinMessage(state.channel.id, state.roomRoot1.id, {
+  const pinnedChannel = await client.pinMessage(state.channel.id, state.roomRoot1.id, {
     expectedStatus: 201,
   });
   assert(
-    pinnedRoom.pin?.message?.id === state.roomRoot1.id && pinnedRoom.pinCount === 1,
-    `unexpected Room Pin response: ${JSON.stringify(pinnedRoom)}`,
+    pinnedChannel.pin?.message?.id === state.roomRoot1.id && pinnedChannel.pinCount === 1,
+    `unexpected Channel Pin response: ${JSON.stringify(pinnedChannel)}`,
   );
 
   const doomedMessage = await client.sendMessage(state.conversationId, {
@@ -588,7 +588,7 @@ async function seedState() {
   );
 
   await bobClient.setNotificationPreference(state.conversationId, state.bobGeneralNotifPref);
-  await bobClient.setNotificationPreference(state.channel.id, state.bobRoomNotifPref);
+  await bobClient.setNotificationPreference(state.channel.id, state.bobChannelNotifPref);
 
   const seedBodySearch = await bobClient.searchMessages(`canary one ${suffix} in:#general`);
   assert(
@@ -608,7 +608,7 @@ async function seedState() {
     `seeded Search missed Thread Reply match: ${JSON.stringify(seedReplySearch)}`,
   );
   note(
-    `seeded v0.2 Channel topics, Conversation Pins, Notification preferences (${state.bobGeneralNotifPref}/${state.bobRoomNotifPref}), and FTS5 Search index`,
+    `seeded v0.2 Channel topics, Conversation Pins, Notification preferences (${state.bobGeneralNotifPref}/${state.bobChannelNotifPref}), and FTS5 Search index`,
   );
   note(
     `seeded Messages: root1 seq ${state.messages.message1.sequence}, root2 seq ${state.messages.message2.sequence}, reply seq ${state.reply.sequence}`,
@@ -752,12 +752,12 @@ async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodie
     `${label}: Bob's restored #general Notification preference was ${JSON.stringify(bobGeneral.notificationPreference)} (expected ${JSON.stringify(seeded.bobGeneralNotifPref)})`,
   );
   assert(
-    bobRoom.channel?.topic === seeded.roomTopic,
-    `${label}: restored Room Channel topic was ${JSON.stringify(bobRoom.channel?.topic)} (expected ${JSON.stringify(seeded.roomTopic)})`,
+    bobRoom.channel?.topic === seeded.channelTopic,
+    `${label}: restored Channel topic was ${JSON.stringify(bobRoom.channel?.topic)} (expected ${JSON.stringify(seeded.channelTopic)})`,
   );
   assert(
-    bobRoom.notificationPreference === seeded.bobRoomNotifPref,
-    `${label}: Bob's restored Room Notification preference was ${JSON.stringify(bobRoom.notificationPreference)} (expected ${JSON.stringify(seeded.bobRoomNotifPref)})`,
+    bobRoom.notificationPreference === seeded.bobChannelNotifPref,
+    `${label}: Bob's restored Channel Notification preference was ${JSON.stringify(bobRoom.notificationPreference)} (expected ${JSON.stringify(seeded.bobChannelNotifPref)})`,
   );
   assert(
     bobRoom.unreadCount === 1,
@@ -839,10 +839,10 @@ async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodie
     generalPins.some((pin) => pin.message?.id === seeded.messages.message1.id),
     `${label}: restored #general Pins missing seeded root1: ${JSON.stringify(generalPins)}`,
   );
-  const roomPins = await bobClient.listPins(seeded.channel.id);
+  const channelPins = await bobClient.listPins(seeded.channel.id);
   assert(
-    roomPins.length === 1 && roomPins[0].message?.id === seeded.roomRoot1.id,
-    `${label}: restored Room Pins mismatch: ${JSON.stringify(roomPins)}`,
+    channelPins.length === 1 && channelPins[0].message?.id === seeded.roomRoot1.id,
+    `${label}: restored Channel Pins mismatch: ${JSON.stringify(channelPins)}`,
   );
   const restoredBodySearch = await bobClient.searchMessages(`canary one ${suffix} in:#general`);
   assert(
@@ -1249,7 +1249,7 @@ async function runRollbackFailurePhase(restored) {
   });
   const liveRollbackTopic = `Post-restore rollback Channel topic ${suffix}`;
   const rollbackChannel = await restored.boundary.client.createChannel({
-    slug: `rollback-room-${suffix}`,
+    slug: `rollback-channel-${suffix}`,
     visibility: "public",
   });
   await restored.boundary.client.updateChannelTopic(rollbackChannel.id, liveRollbackTopic);

@@ -1333,6 +1333,7 @@ describe("Threads in DMs and Conversation activity", () => {
         "notificationPreference",
         "unreadCount",
         "unreadMentionCount",
+        "unreadThreadReplyCount",
       ]);
 
       // Create a second DM after the first DM's activity so ordering is unambiguous.

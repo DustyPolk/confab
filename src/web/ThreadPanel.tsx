@@ -7,6 +7,7 @@ import { CloseIcon } from "./Icons";
 import { groupTimelineEntries } from "./message-grouping";
 import { MessageItem } from "./MessageItem";
 import {
+  HIGHLIGHT_DURATION_MS,
   MessageStreamComposer,
   MessageStreamOlderPagination,
   useMessageComposer,
@@ -34,7 +35,6 @@ export interface ThreadPanelProps {
   onUnpinMessage?: (messageId: string) => Promise<void>;
 }
 
-const HIGHLIGHT_DURATION_MS = 2800;
 const MAX_AUTO_REPLY_PAGE_LOADS = 10;
 
 /**

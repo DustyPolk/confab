@@ -19,6 +19,8 @@ import {
   joinViaInvite,
   realtimeEventsOfType,
   sendDirectMessage,
+  sendMessage,
+  sendReply,
   startApp,
   uniquePassword,
   waitForRealtimeEvent,
@@ -376,5 +378,91 @@ describe("Conversation Notification preferences (live workerd)", () => {
     } finally {
       await rm(dataDir, { recursive: true, force: true });
     }
+  });
+
+  it("derives unreadThreadReplyCount for participated non-Mention Thread Replies across reload without double-counting Mentions", async () => {
+    await withApp(async (app) => {
+      const setup = await completeFirstRunSetup(app, ADMIN_INPUT);
+      expect(setup.response.status).toBe(201);
+      const bob = await joinViaInvite(app, setup.client, {
+        email: "bob-thread-unread@example.test",
+        handle: "bob-thread-unread",
+        displayName: "Bob Thread Unread",
+        password: uniquePassword("bob-thread-unread"),
+      });
+      const room = await createChannel(setup.client, {
+        slug: "thread-unread-room",
+        visibility: "public",
+      });
+      expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+
+      // 1. Bob starts a Thread (so Bob participates in it).
+      const bobRoot = await sendMessage(bob.client, room.channel.id, {
+        body: "Bob's thread root",
+      });
+      // Admin also starts a separate Thread Bob does NOT participate in.
+      const adminRoot = await sendMessage(setup.client, room.channel.id, {
+        body: "Admin's unparticipated root",
+      });
+      expect(
+        (await bob.client.post(`/api/conversations/${room.channel.id}/read`, { json: {} })).status,
+      ).toBe(200);
+
+      // 2. Admin posts:
+      // - 2 non-mention Replies in Bob's participated Thread
+      // - 1 direct @mention Reply in Bob's participated Thread (must count ONLY in unreadMentionCount)
+      // - 1 Reply in Bob's participated Thread that gets Tombstoned (must NOT count)
+      // - 1 Reply in Admin's unparticipated Thread (must NOT count)
+      await sendReply(setup.client, room.channel.id, bobRoot.message.id, {
+        body: "First non-mention reply",
+      });
+      await sendReply(setup.client, room.channel.id, bobRoot.message.id, {
+        body: "Second non-mention reply",
+      });
+      await sendReply(setup.client, room.channel.id, bobRoot.message.id, {
+        body: "Direct mention @bob-thread-unread in thread",
+      });
+      const doomedReply = await sendReply(setup.client, room.channel.id, bobRoot.message.id, {
+        body: "Soon to be deleted reply",
+      });
+      expect((await setup.client.delete(`/api/messages/${doomedReply.message.id}`)).status).toBe(
+        200,
+      );
+      await sendReply(setup.client, room.channel.id, adminRoot.message.id, {
+        body: "Reply in unparticipated thread",
+      });
+
+      // Fresh GET /api/conversations (simulating a full page reload):
+      // Bob sees unreadCount: 0, unreadMentionCount: 1, unreadThreadReplyCount: 2.
+      const bobBeforeRead = (await listConversations(bob.client)).find(
+        (entry) => entry.id === room.channel.id,
+      );
+      expect(bobBeforeRead).toBeDefined();
+      expect(bobBeforeRead?.unreadCount).toBe(0);
+      expect(bobBeforeRead?.unreadMentionCount).toBe(1);
+      expect(bobBeforeRead?.unreadThreadReplyCount).toBe(2);
+
+      // Admin authored those replies so Admin's unreadThreadReplyCount stays 0.
+      const adminSummary = (await listConversations(setup.client)).find(
+        (entry) => entry.id === room.channel.id,
+      );
+      expect(adminSummary?.unreadThreadReplyCount).toBe(0);
+
+      // Marking Bob's participated Thread read clears both unreadThreadReplyCount and the Reply Mention.
+      expect(
+        (
+          await bob.client.post(
+            `/api/conversations/${room.channel.id}/threads/${bobRoot.message.id}/read`,
+            { json: {} },
+          )
+        ).status,
+      ).toBe(200);
+      const bobAfterRead = (await listConversations(bob.client)).find(
+        (entry) => entry.id === room.channel.id,
+      );
+      expect(bobAfterRead?.unreadCount).toBe(0);
+      expect(bobAfterRead?.unreadMentionCount).toBe(0);
+      expect(bobAfterRead?.unreadThreadReplyCount).toBe(0);
+    });
   });
 });

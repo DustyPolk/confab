@@ -1,12 +1,23 @@
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+
 import { describe, expect, it } from "vitest";
 
 import {
+  REALTIME_CLOSE_REASONS,
   buildPresenceSnapshotEvent,
   buildPresenceUpdatedEvent,
   buildSessionRevokedEvent,
   buildUserUpdatedEvent,
+  parseRealtimeEventJson,
 } from "../../src/shared/realtime";
 import { createPresenceStore, EMPTY_PRESENCE_PROJECTION } from "../../src/web/presence-store";
+import type { DomainSqlStorage, DomainSqlValue } from "../../src/worker/domain/sql-storage";
+import { MIGRATIONS } from "../../src/worker/migrations";
+import {
+  appendOfflinePresenceDeliveries,
+  partitionAuthorizedSockets,
+  type SocketDelivery,
+} from "../../src/worker/realtime/delivery";
 import { createInMemoryRealtimePort } from "./in-memory-realtime";
 
 describe("createPresenceStore", () => {
@@ -162,5 +173,133 @@ describe("createPresenceStore", () => {
 
     realtime.emit(buildPresenceUpdatedEvent("usr_bob", "online"));
     expect(store.getSnapshot().isOnline("usr_bob")).toBe(false);
+  });
+});
+
+function createDeliveryTestSql() {
+  const db = new DatabaseSync(":memory:");
+  db.exec("PRAGMA foreign_keys = ON");
+  for (const migration of MIGRATIONS) {
+    for (const statement of migration.statements) {
+      db.exec(statement);
+    }
+  }
+  const sql: DomainSqlStorage = {
+    exec<T extends Record<string, DomainSqlValue>>(query: string, ...bindings: unknown[]) {
+      const statement = db.prepare(query);
+      const params = bindings as SQLInputValue[];
+      if (/^\s*SELECT\b/i.test(query)) {
+        const rows = statement.all(...params) as T[];
+        return {
+          toArray: () => rows,
+          one: () => {
+            if (rows.length !== 1) {
+              throw new Error(`Expected 1 row, received ${rows.length}`);
+            }
+            return rows[0]!;
+          },
+        };
+      }
+      statement.run(...params);
+      return {
+        toArray: () => [] as T[],
+        one: () => {
+          throw new Error("Statement did not return a row");
+        },
+      };
+    },
+  };
+
+  const now = new Date().toISOString();
+  const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  db.prepare(
+    `INSERT INTO workspace (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)`,
+  ).run("wks_1", "Hub Test Workspace", now, now);
+
+  function seedMember(id: string, handle: string, sessionId: string, expiresAt = future): void {
+    db.prepare(
+      `INSERT INTO users (id, email, handle, display_name, password_hash, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(id, `${handle}@example.test`, handle, handle, "hash", now, now);
+    db.prepare(
+      `INSERT INTO memberships (user_id, workspace_id, role, status, created_at, updated_at)
+       VALUES (?, 'wks_1', 'member', 'active', ?, ?)`,
+    ).run(id, now, now);
+    db.prepare(
+      `INSERT INTO sessions (id, user_id, token_hash, created_at, last_used_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(sessionId, id, `tok_${sessionId}`, now, now, expiresAt);
+  }
+
+  function addSession(userId: string, sessionId: string, expiresAt = future): void {
+    db.prepare(
+      `INSERT INTO sessions (id, user_id, token_hash, created_at, last_used_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(sessionId, userId, `tok_${sessionId}`, now, now, expiresAt);
+  }
+
+  return { db, sql, seedMember, addSession };
+}
+
+describe("Realtime Hub socket partitioning and passive offline Presence planning", () => {
+  it("classifies expired sockets as revocations and appends presence.updated (offline) only for Users with zero remaining active sockets", () => {
+    const harness = createDeliveryTestSql();
+    const nowMs = Date.now();
+    const past = new Date(nowMs - 60_000).toISOString();
+    harness.seedMember("usr_alice", "alice", "ses_alice");
+    harness.seedMember("usr_bob", "bob", "ses_bob_expired", past);
+    harness.seedMember("usr_carol", "carol", "ses_carol_active");
+    harness.addSession("usr_carol", "ses_carol_expired", past);
+
+    const partitioned = partitionAuthorizedSockets(
+      harness.sql,
+      [
+        { webSocket: "ws_alice", identity: { userId: "usr_alice", sessionId: "ses_alice" } },
+        { webSocket: "ws_bob_expired", identity: { userId: "usr_bob", sessionId: "ses_bob_expired" } },
+        { webSocket: "ws_carol_active", identity: { userId: "usr_carol", sessionId: "ses_carol_active" } },
+        { webSocket: "ws_carol_expired", identity: { userId: "usr_carol", sessionId: "ses_carol_expired" } },
+        { webSocket: "ws_malformed", identity: null },
+      ],
+      nowMs,
+    );
+
+    expect(partitioned.authorized.map((entry) => entry.webSocket)).toEqual([
+      "ws_alice",
+      "ws_carol_active",
+    ]);
+    expect(partitioned.revocations).toEqual([
+      { webSocket: "ws_bob_expired", reason: REALTIME_CLOSE_REASONS.sessionRevoked },
+      { webSocket: "ws_carol_expired", reason: REALTIME_CLOSE_REASONS.sessionRevoked },
+      { webSocket: "ws_malformed", reason: REALTIME_CLOSE_REASONS.sessionRevoked },
+    ]);
+    expect([...partitioned.onlineUserIds].sort()).toEqual(["usr_alice", "usr_carol"]);
+    expect([...partitioned.revokedUserIds].sort()).toEqual(["usr_bob", "usr_carol"]);
+
+    const deliveries: SocketDelivery<string>[] = [];
+    appendOfflinePresenceDeliveries(
+      deliveries,
+      partitioned.authorized.map((entry) => entry.webSocket),
+      partitioned.revokedUserIds,
+      partitioned.onlineUserIds,
+    );
+
+    // Bob had 0 active sockets left -> offline broadcast to Alice and Carol.
+    // Carol still has ws_carol_active -> NO offline broadcast for Carol.
+    expect(
+      deliveries.map((entry) => ({
+        webSocket: entry.webSocket,
+        event: parseRealtimeEventJson(entry.payload),
+      })),
+    ).toEqual([
+      {
+        webSocket: "ws_alice",
+        event: { type: "presence.updated", payload: { userId: "usr_bob", status: "offline" } },
+      },
+      {
+        webSocket: "ws_carol_active",
+        event: { type: "presence.updated", payload: { userId: "usr_bob", status: "offline" } },
+      },
+    ]);
+    harness.db.close();
   });
 });

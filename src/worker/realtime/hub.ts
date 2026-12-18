@@ -48,7 +48,7 @@ import {
   resolveMaxWebSocketsPerUser,
   resolveRateLimit,
 } from "../config";
-import { authenticateRealtimeUpgrade, checkSessionUsability } from "../domain/auth";
+import { authenticateRealtimeUpgrade } from "../domain/auth";
 import { buildConversationSummaryForUser } from "../domain/conversations";
 import { checkConversationAccess } from "../domain/conversation-access";
 import { findMessageById } from "../domain/messages";
@@ -56,6 +56,13 @@ import { readConversationReadState, readThreadReadState } from "../domain/read-s
 import type { Env } from "../env";
 import { errorResponse, rateLimitedResponse, unauthenticatedResponse } from "../http";
 import { hashSessionToken } from "../security/tokens";
+import {
+  appendOfflinePresenceDeliveries,
+  partitionAuthorizedSockets,
+  socketRevocationReason,
+  type SocketCandidate,
+  type SocketIdentity,
+} from "./delivery";
 import { validateRealtimeUpgradeRequest } from "./upgrade";
 
 const SOCKET_USER_TAG_PREFIX = "user:";
@@ -71,16 +78,7 @@ const SESSION_ROTATED_CLOSE_REASON = "session_rotated";
  */
 const notifiedDisconnectedSockets = new WeakSet<WebSocket>();
 
-interface SocketIdentity {
-  userId: string;
-  sessionId: string;
-}
-
-interface SocketEntry {
-  webSocket: WebSocket;
-  /** Null when the socket's tags are missing or malformed; such sockets are never authorized. */
-  identity: SocketIdentity | null;
-}
+type SocketEntry = SocketCandidate<WebSocket>;
 
 interface DeliveryPlan {
   deliveries: Array<{ webSocket: WebSocket; payload: string }>;
@@ -243,66 +241,38 @@ function publishPresenceOnConnect(
   }
 
   const plan = state.storage.transactionSync((): DeliveryPlan => {
-    const sql = state.storage.sql;
-    const now = Date.now();
-    const result: DeliveryPlan = { deliveries: [], revocations: [] };
-    const revocationBySessionUser = new Map<string, RealtimeRevocationReason | null>();
-    const authorizedOtherSockets: WebSocket[] = [];
-    const onlineUserIds = new Set<string>([userId]);
-    const revokedUserIds = new Set<string>();
-    let hadOtherActiveSocketForUser = false;
-
-    for (const { webSocket, identity } of otherSockets) {
-      if (identity === null) {
-        result.revocations.push({ webSocket, reason: REALTIME_CLOSE_REASONS.sessionRevoked });
-        continue;
-      }
-      const sessionKey = `${identity.sessionId}\0${identity.userId}`;
-      let revocation = revocationBySessionUser.get(sessionKey);
-      if (revocation === undefined) {
-        revocation = socketRevocationReason(sql, identity, now);
-        revocationBySessionUser.set(sessionKey, revocation);
-      }
-      if (revocation !== null) {
-        result.revocations.push({ webSocket, reason: revocation });
-        revokedUserIds.add(identity.userId);
-        continue;
-      }
-      authorizedOtherSockets.push(webSocket);
-      onlineUserIds.add(identity.userId);
-      if (identity.userId === userId) {
-        hadOtherActiveSocketForUser = true;
-      }
-    }
+    const { authorized, revocations, onlineUserIds, revokedUserIds } = partitionAuthorizedSockets(
+      state.storage.sql,
+      otherSockets,
+      Date.now(),
+    );
+    const deliveries: DeliveryPlan["deliveries"] = [];
+    const hadOtherActiveSocketForUser = onlineUserIds.has(userId);
+    onlineUserIds.add(userId);
+    const authorizedOtherSockets = authorized.map((entry) => entry.webSocket);
 
     const snapshotPayload = JSON.stringify(buildPresenceSnapshotEvent([...onlineUserIds]));
-    result.deliveries.push({ webSocket: acceptedSocket, payload: snapshotPayload });
+    deliveries.push({ webSocket: acceptedSocket, payload: snapshotPayload });
 
     if (!hadOtherActiveSocketForUser && authorizedOtherSockets.length > 0) {
       const onlinePayload = JSON.stringify(buildPresenceUpdatedEvent(userId, "online"));
       for (const webSocket of authorizedOtherSockets) {
-        result.deliveries.push({ webSocket, payload: onlinePayload });
+        deliveries.push({ webSocket, payload: onlinePayload });
       }
     }
 
-    if (authorizedOtherSockets.length > 0 && revokedUserIds.size > 0) {
-      const staleOfflineUserIds = [...revokedUserIds]
-        .filter((candidateId) => !onlineUserIds.has(candidateId))
-        .sort();
-      for (const offlineUserId of staleOfflineUserIds) {
-        const offlinePayload = JSON.stringify(buildPresenceUpdatedEvent(offlineUserId, "offline"));
-        for (const webSocket of authorizedOtherSockets) {
-          result.deliveries.push({ webSocket, payload: offlinePayload });
-        }
-      }
+    if (revokedUserIds.size > 0) {
+      appendOfflinePresenceDeliveries(
+        deliveries,
+        authorizedOtherSockets,
+        revokedUserIds,
+        onlineUserIds,
+      );
     }
 
-    return result;
+    return { deliveries, revocations };
   });
 
-  for (const { webSocket } of plan.revocations) {
-    notifiedDisconnectedSockets.add(webSocket);
-  }
   sendDeliveries(plan);
 }
 
@@ -326,53 +296,24 @@ function broadcastPresenceOfflineIfLastSocket(
   }
 
   const plan = state.storage.transactionSync((): DeliveryPlan => {
-    const sql = state.storage.sql;
-    const now = Date.now();
-    const result: DeliveryPlan = { deliveries: [], revocations: [] };
-    const revocationBySessionUser = new Map<string, RealtimeRevocationReason | null>();
-    const authorizedSockets: WebSocket[] = [];
-    const stillOnlineUserIds = new Set<string>();
-
-    for (const { webSocket, identity } of remainingSockets) {
-      if (identity === null) {
-        result.revocations.push({ webSocket, reason: REALTIME_CLOSE_REASONS.sessionRevoked });
-        continue;
-      }
-      const sessionKey = `${identity.sessionId}\0${identity.userId}`;
-      let revocation = revocationBySessionUser.get(sessionKey);
-      if (revocation === undefined) {
-        revocation = socketRevocationReason(sql, identity, now);
-        revocationBySessionUser.set(sessionKey, revocation);
-      }
-      if (revocation !== null) {
-        result.revocations.push({ webSocket, reason: revocation });
-        candidates.add(identity.userId);
-        continue;
-      }
-      authorizedSockets.push(webSocket);
-      stillOnlineUserIds.add(identity.userId);
+    const { authorized, revocations, onlineUserIds, revokedUserIds } = partitionAuthorizedSockets(
+      state.storage.sql,
+      remainingSockets,
+      Date.now(),
+    );
+    const deliveries: DeliveryPlan["deliveries"] = [];
+    for (const revokedUserId of revokedUserIds) {
+      candidates.add(revokedUserId);
     }
-
-    if (authorizedSockets.length === 0) {
-      return result;
-    }
-
-    const offlineUserIds = [...candidates]
-      .filter((userId) => !stillOnlineUserIds.has(userId))
-      .sort();
-    for (const offlineUserId of offlineUserIds) {
-      const offlinePayload = JSON.stringify(buildPresenceUpdatedEvent(offlineUserId, "offline"));
-      for (const webSocket of authorizedSockets) {
-        result.deliveries.push({ webSocket, payload: offlinePayload });
-      }
-    }
-
-    return result;
+    appendOfflinePresenceDeliveries(
+      deliveries,
+      authorized.map((entry) => entry.webSocket),
+      candidates,
+      onlineUserIds,
+    );
+    return { deliveries, revocations };
   });
 
-  for (const { webSocket } of plan.revocations) {
-    notifiedDisconnectedSockets.add(webSocket);
-  }
   sendDeliveries(plan);
 }
 
@@ -393,26 +334,9 @@ export function handleSocketDisconnected(state: DurableObjectState, webSocket: W
   broadcastPresenceOfflineIfLastSocket(state, [identity.userId], new Set([webSocket]));
 }
 
-/**
- * Classifies a socket's User/session against current state; null when the
- * socket may still receive events.
- */
-function socketRevocationReason(
-  sql: SqlStorage,
-  identity: SocketIdentity,
-  nowMs: number,
-): RealtimeRevocationReason | null {
-  const usability = checkSessionUsability(sql, identity.sessionId, identity.userId, nowMs);
-  if (usability === "active") {
-    return null;
-  }
-  return usability === "membership_deactivated"
-    ? REALTIME_CLOSE_REASONS.membershipDeactivated
-    : REALTIME_CLOSE_REASONS.sessionRevoked;
-}
-
 function sendDeliveries(plan: DeliveryPlan): void {
   for (const { webSocket, reason } of plan.revocations) {
+    notifiedDisconnectedSockets.add(webSocket);
     revokeSocket(webSocket, reason);
   }
   for (const { webSocket, payload } of plan.deliveries) {
@@ -431,7 +355,8 @@ function sendDeliveries(plan: DeliveryPlan): void {
  * memoizes session/Membership revocation per `(sessionId, userId)` and
  * Conversation access per `(conversationId, userId)`, and memoizes serialized
  * JSON frames per `userId` so multiple tabs of the same User share one
- * computation and one frame set.
+ * computation and one frame set. Passively revoked sockets whose User has no
+ * remaining active socket also emit `presence.updated` (`"offline"`).
  */
 function deliverToSockets(
   state: DurableObjectState,
@@ -444,9 +369,12 @@ function deliverToSockets(
 
   const plan = state.storage.transactionSync((): DeliveryPlan => {
     const sql = state.storage.sql;
-    const now = Date.now();
-    const result: DeliveryPlan = { deliveries: [], revocations: [] };
-    const revocationBySessionUser = new Map<string, RealtimeRevocationReason | null>();
+    const { authorized, revocations, onlineUserIds, revokedUserIds } = partitionAuthorizedSockets(
+      sql,
+      sockets,
+      Date.now(),
+    );
+    const deliveries: DeliveryPlan["deliveries"] = [];
     const accessByConversationUser = new Map<string, boolean>();
     const payloadsByUser = new Map<string, readonly string[]>();
 
@@ -464,32 +392,27 @@ function deliverToSockets(
       },
     };
 
-    for (const { webSocket, identity } of sockets) {
-      if (identity === null) {
-        result.revocations.push({ webSocket, reason: REALTIME_CLOSE_REASONS.sessionRevoked });
-        continue;
-      }
-      const sessionKey = `${identity.sessionId}\0${identity.userId}`;
-      let revocation = revocationBySessionUser.get(sessionKey);
-      if (revocation === undefined) {
-        revocation = socketRevocationReason(sql, identity, now);
-        revocationBySessionUser.set(sessionKey, revocation);
-      }
-      if (revocation !== null) {
-        result.revocations.push({ webSocket, reason: revocation });
-        continue;
-      }
+    for (const { webSocket, identity } of authorized) {
       let payloads = payloadsByUser.get(identity.userId);
       if (payloads === undefined) {
         payloads = buildPayloadsForUser(ctx, identity.userId);
         payloadsByUser.set(identity.userId, payloads);
       }
       for (const payload of payloads) {
-        result.deliveries.push({ webSocket, payload });
+        deliveries.push({ webSocket, payload });
       }
     }
 
-    return result;
+    if (revokedUserIds.size > 0) {
+      appendOfflinePresenceDeliveries(
+        deliveries,
+        authorized.map((entry) => entry.webSocket),
+        revokedUserIds,
+        onlineUserIds,
+      );
+    }
+
+    return { deliveries, revocations };
   });
 
   sendDeliveries(plan);

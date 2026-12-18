@@ -256,21 +256,19 @@ export function AppShell({
     () =>
       createSidebarSyncStore({
         transport,
+        currentUserId: session.user.id,
         deferConnect: true,
       }),
     [transport],
   );
 
   useEffect(() => {
-    sidebarStore.setOnSignedOut(onSignedOut);
-  }, [sidebarStore, onSignedOut]);
+    sidebarStore.setCurrentUserId(session.user.id);
+  }, [sidebarStore, session.user.id]);
 
   useEffect(() => {
-    sidebarStore.connect();
-    return () => {
-      sidebarStore.dispose();
-    };
-  }, [sidebarStore]);
+    sidebarStore.setOnSignedOut(onSignedOut);
+  }, [sidebarStore, onSignedOut]);
 
   const {
     conversations,
@@ -319,16 +317,21 @@ export function AppShell({
     return null;
   }, [activeChannelSlug, conversations, dmConversationId, generalChannel.id, generalChannel.slug]);
 
+  useEffect(() => {
+    if (activeConversationId === null) {
+      return;
+    }
+    sidebarStore.clearLiveThreadReplies(activeConversationId);
+  }, [sidebarStore, activeConversationId, initialThreadRootId]);
+
   const alertRefs = useRef({
     currentUserId: session.user.id,
     activeConversationId,
-    conversations,
     onNavigate,
   });
   alertRefs.current = {
     currentUserId: session.user.id,
     activeConversationId,
-    conversations,
     onNavigate,
   };
 
@@ -338,17 +341,26 @@ export function AppShell({
         adapter: createDefaultBrowserAlertAdapter(),
         getCurrentUserId: () => alertRefs.current.currentUserId,
         getActiveConversationId: () => alertRefs.current.activeConversationId,
-        getConversations: () => alertRefs.current.conversations,
+        getConversations: () => sidebarStore.getSnapshot().conversations,
         onNavigate: (path) => alertRefs.current.onNavigate(path),
       }),
-    [],
+    [sidebarStore],
   );
 
+  // Connect sidebarStore before subscribing alertController so `conversation.updated`
+  // and `notification-preference.updated` are folded synchronously into
+  // `sidebarStore.getSnapshot().conversations` before `alertController` evaluates
+  // any back-to-back `message.created` event.
   useEffect(() => {
-    return realtime.subscribe((event) => {
+    sidebarStore.connect();
+    const unsubscribeAlerts = transport.realtime.subscribe((event) => {
       alertController.handleRealtimeEvent(event);
     });
-  }, [alertController, realtime]);
+    return () => {
+      unsubscribeAlerts();
+      sidebarStore.dispose();
+    };
+  }, [sidebarStore, alertController, transport]);
 
   // Global Cmd/Ctrl+K Quick Switcher, Cmd/Ctrl+Shift+F Search, and Escape handling.
   useEffect(() => {

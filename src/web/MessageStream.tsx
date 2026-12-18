@@ -53,6 +53,9 @@ import {
   type AttachmentDraftController,
 } from "./use-attachment-drafts";
 
+/** Duration (ms) to highlight an anchored root Message or Thread Reply after jumping to it. */
+export const HIGHLIGHT_DURATION_MS = 2800;
+
 export interface UseConversationSyncOptions {
   target: ConversationSyncTarget;
   session: AuthSessionResponse;

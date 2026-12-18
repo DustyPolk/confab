@@ -42,6 +42,8 @@ export interface SidebarSyncSnapshot {
 
 export interface CreateSidebarSyncOptions {
   transport: WebTransportPort;
+  /** Acting Member's User ID, used to exclude own Replies/Mentions from live `"all"` alert counts. */
+  currentUserId?: string;
   /** Called when a sidebar fetch receives HTTP 401. */
   onSignedOut?: () => void;
   /** Coalescing delay for fallback sidebar refreshes (ms). Defaults to 20. */
@@ -68,6 +70,14 @@ export interface SidebarSyncStore {
   applyConversationReadState(state: ConversationReadState): void;
   /** Applies a local Notification preference update immediately (e.g. after PUT). */
   applyNotificationPreference(conversationId: string, level: NotificationPreferenceLevel): void;
+  /**
+   * Clears live non-participated `"all"` Thread Reply counts for one
+   * Conversation (or one Thread within it when `rootMessageId` is given), e.g.
+   * when the Member opens that Conversation or Thread.
+   */
+  clearLiveThreadReplies(conversationId: string, rootMessageId?: string): void;
+  /** Updates the acting Member's User ID without recreating the store. */
+  setCurrentUserId(userId: string | undefined): void;
   /** Updates the 401 sign-out callback without recreating the store. */
   setOnSignedOut(callback: (() => void) | undefined): void;
 }
@@ -75,12 +85,16 @@ export interface SidebarSyncStore {
 export function createSidebarSyncStore(options: CreateSidebarSyncOptions): SidebarSyncStore {
   const { transport } = options;
   const refreshDebounceMs = options.refreshDebounceMs ?? DEFAULT_SIDEBAR_REFRESH_DEBOUNCE_MS;
+  let currentUserId = options.currentUserId;
   let onSignedOut = options.onSignedOut;
 
   let conversations: ConversationSummary[] | null = null;
   let error: string | null = null;
   let alertUnreadCount = 0;
   const threadUnreadByConversation = new Map<string, Map<string, TrackedThreadUnread>>();
+  // Tracks live non-participated Replies by others in `"all"` Conversations:
+  // conversationId -> rootMessageId -> Map<messageId, sequence>.
+  const liveAllThreadRepliesByConversation = new Map<string, Map<string, Map<string, number>>>();
   let snapshot: SidebarSyncSnapshot = { conversations, alertUnreadCount, error };
 
   let connected = false;
@@ -95,10 +109,25 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
 
   const listeners = new Set<() => void>();
 
+  function countLiveAllThreadReplies(): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const [conversationId, byRoot] of liveAllThreadRepliesByConversation) {
+      let total = 0;
+      for (const replyMap of byRoot.values()) {
+        total += replyMap.size;
+      }
+      if (total > 0) {
+        counts.set(conversationId, total);
+      }
+    }
+    return counts;
+  }
+
   function publish(): void {
     const nextAlertUnreadCount = computeAlertUnreadCount(
       conversations,
       threadUnreadByConversation,
+      countLiveAllThreadReplies(),
     );
     if (
       snapshot.conversations === conversations &&
@@ -114,7 +143,93 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
     }
   }
 
+  function recordLiveAllThreadReply(
+    conversationId: string,
+    rootMessageId: string,
+    messageId: string,
+    sequence: number,
+  ): boolean {
+    let byRoot = liveAllThreadRepliesByConversation.get(conversationId);
+    if (byRoot === undefined) {
+      byRoot = new Map<string, Map<string, number>>();
+      liveAllThreadRepliesByConversation.set(conversationId, byRoot);
+    }
+    let replyMap = byRoot.get(rootMessageId);
+    if (replyMap === undefined) {
+      replyMap = new Map<string, number>();
+      byRoot.set(rootMessageId, replyMap);
+    }
+    if (replyMap.get(messageId) === sequence) {
+      return false;
+    }
+    replyMap.set(messageId, sequence);
+    return true;
+  }
+
+  function removeLiveAllThreadReply(
+    conversationId: string,
+    rootMessageId: string,
+    messageId: string,
+  ): boolean {
+    const byRoot = liveAllThreadRepliesByConversation.get(conversationId);
+    const replyMap = byRoot?.get(rootMessageId);
+    if (byRoot === undefined || replyMap === undefined || !replyMap.delete(messageId)) {
+      return false;
+    }
+    if (replyMap.size === 0) {
+      byRoot.delete(rootMessageId);
+      if (byRoot.size === 0) {
+        liveAllThreadRepliesByConversation.delete(conversationId);
+      }
+    }
+    return true;
+  }
+
+  function clearLiveAllThreadRepliesForTarget(
+    conversationId: string,
+    rootMessageId?: string,
+  ): boolean {
+    const byRoot = liveAllThreadRepliesByConversation.get(conversationId);
+    if (byRoot === undefined) {
+      return false;
+    }
+    if (rootMessageId === undefined) {
+      return liveAllThreadRepliesByConversation.delete(conversationId);
+    }
+    if (!byRoot.delete(rootMessageId)) {
+      return false;
+    }
+    if (byRoot.size === 0) {
+      liveAllThreadRepliesByConversation.delete(conversationId);
+    }
+    return true;
+  }
+
+  function pruneLiveAllThreadRepliesUpTo(conversationId: string, readSequence: number): boolean {
+    const byRoot = liveAllThreadRepliesByConversation.get(conversationId);
+    if (byRoot === undefined) {
+      return false;
+    }
+    let changed = false;
+    for (const [rootId, replyMap] of [...byRoot.entries()]) {
+      for (const [messageId, seq] of [...replyMap.entries()]) {
+        if (seq <= readSequence) {
+          replyMap.delete(messageId);
+          changed = true;
+        }
+      }
+      if (replyMap.size === 0) {
+        byRoot.delete(rootId);
+      }
+    }
+    if (byRoot.size === 0) {
+      liveAllThreadRepliesByConversation.delete(conversationId);
+    }
+    return changed;
+  }
+
   function applyTrackedThreadReadState(threadState: ThreadReadState): void {
+    clearLiveAllThreadRepliesForTarget(threadState.conversationId, threadState.rootMessageId);
     const shouldClear =
       !threadState.participant ||
       (threadState.unreadReplyCount <= 0 && threadState.unreadMentionCount <= 0);
@@ -143,6 +258,11 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
     for (const conversationId of [...threadUnreadByConversation.keys()]) {
       if (!activeIds.has(conversationId)) {
         threadUnreadByConversation.delete(conversationId);
+      }
+    }
+    for (const conversationId of [...liveAllThreadRepliesByConversation.keys()]) {
+      if (!activeIds.has(conversationId)) {
+        liveAllThreadRepliesByConversation.delete(conversationId);
       }
     }
   }
@@ -190,7 +310,13 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
       const queued = eventBuffer
         .filter((entry) => entry.seq > cursor)
         .map((entry) => entry.event);
+      threadUnreadByConversation.clear();
       const replayed = replaySidebarEventsWithMatch(result.conversations, queued);
+      for (const queuedEvent of queued) {
+        if (queuedEvent.type === "read-state.updated" && queuedEvent.payload.threadReadState !== null) {
+          applyTrackedThreadReadState(queuedEvent.payload.threadReadState);
+        }
+      }
       conversations = replayed.conversations;
       pruneTrackedThreads(conversations);
       error = null;
@@ -224,6 +350,10 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
   }
 
   function handleConversationReadState(state: ConversationReadState): void {
+    pruneLiveAllThreadRepliesUpTo(state.conversationId, state.readSequence);
+    if (state.unreadCount === 0) {
+      clearLiveAllThreadRepliesForTarget(state.conversationId);
+    }
     if (conversations === null) {
       scheduleRefresh();
       return;
@@ -255,11 +385,18 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
     }
   }
 
+  function handleClearLiveThreadReplies(conversationId: string, rootMessageId?: string): void {
+    if (clearLiveAllThreadRepliesForTarget(conversationId, rootMessageId)) {
+      publish();
+    }
+  }
+
   function handleRealtimeEvent(event: RealtimeEvent): void {
     if (event.type === "conversation.updated") {
       recordEvent(event);
+      threadUnreadByConversation.delete(event.payload.conversationId);
       if (event.payload.removed) {
-        threadUnreadByConversation.delete(event.payload.conversationId);
+        liveAllThreadRepliesByConversation.delete(event.payload.conversationId);
       }
       if (conversations === null) {
         if (inFlightLoads === 0) {
@@ -290,6 +427,28 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
     }
     if (event.type === "message.created") {
       if (event.payload.rootMessageId !== null) {
+        const { conversationId, rootMessageId, sequence, message } = event.payload;
+        if (currentUserId !== undefined && message.author.id === currentUserId) {
+          if (clearLiveAllThreadRepliesForTarget(conversationId, rootMessageId)) {
+            publish();
+          }
+          return;
+        }
+        if (
+          currentUserId !== undefined &&
+          message.mentions.some((mention) => mention.id === currentUserId)
+        ) {
+          return;
+        }
+        if (threadUnreadByConversation.get(conversationId)?.has(rootMessageId) === true) {
+          return;
+        }
+        const conversation = conversations?.find((entry) => entry.id === conversationId);
+        if (conversation !== undefined && conversation.notificationPreference === "all") {
+          if (recordLiveAllThreadReply(conversationId, rootMessageId, message.id, sequence)) {
+            publish();
+          }
+        }
         return;
       }
       recordEvent(event);
@@ -308,11 +467,29 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
       publish();
       return;
     }
+    if (event.type === "message.deleted") {
+      if (
+        event.payload.rootMessageId !== null &&
+        removeLiveAllThreadReply(
+          event.payload.conversationId,
+          event.payload.rootMessageId,
+          event.payload.message.id,
+        )
+      ) {
+        publish();
+      }
+      return;
+    }
     if (event.type === "read-state.updated") {
       const readState = event.payload.conversationReadState;
       const threadState = event.payload.threadReadState;
+      recordEvent(event);
       if (threadState !== null) {
         applyTrackedThreadReadState(threadState);
+        const existing = conversations?.find((entry) => entry.id === threadState.conversationId);
+        if (existing !== undefined && existing.unreadThreadReplyCount > 0) {
+          scheduleRefresh();
+        }
       }
       if (readState === null) {
         if (conversations !== null) {
@@ -320,7 +497,7 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
         }
         return;
       }
-      recordEvent(event);
+      pruneLiveAllThreadRepliesUpTo(readState.conversationId, readState.readSequence);
       if (conversations === null) {
         if (inFlightLoads === 0) {
           scheduleRefresh();
@@ -394,6 +571,10 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
     },
     applyConversationReadState: handleConversationReadState,
     applyNotificationPreference: handleNotificationPreference,
+    clearLiveThreadReplies: handleClearLiveThreadReplies,
+    setCurrentUserId(userId) {
+      currentUserId = userId;
+    },
     setOnSignedOut(callback) {
       onSignedOut = callback;
     },

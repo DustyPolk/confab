@@ -171,6 +171,7 @@ function sampleDmSummary(): ConversationSummary {
     lastActivityAt: "2026-12-16T12:00:00.000Z",
     unreadCount: 0,
     unreadMentionCount: 0,
+    unreadThreadReplyCount: 0,
     notificationPreference: "all",
   };
 }
@@ -191,6 +192,7 @@ function sampleChannelSummary(): ConversationSummary {
     lastActivityAt: null,
     unreadCount: 0,
     unreadMentionCount: 0,
+    unreadThreadReplyCount: 0,
     notificationPreference: "mentions",
   };
 }

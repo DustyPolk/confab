@@ -37,6 +37,7 @@ function channelSummary(
     lastActivityAt: null,
     unreadCount: 0,
     unreadMentionCount: 0,
+    unreadThreadReplyCount: 0,
     notificationPreference: "mentions",
     ...overrides,
   };
@@ -63,6 +64,7 @@ function dmSummary(
     lastActivityAt,
     unreadCount: 0,
     unreadMentionCount: 0,
+    unreadThreadReplyCount: 0,
     notificationPreference: "all",
     ...overrides,
   };
@@ -549,6 +551,216 @@ describe("createSidebarSyncStore", () => {
       unreadMentionCount: 0,
     });
     expect(store.getSnapshot().alertUnreadCount).toBe(0);
+
+    store.dispose();
+  });
+
+  it("preserves participated Thread unread Replies across reloads and tracks live non-participated Thread Replies in 'all' Conversations", async () => {
+    vi.useFakeTimers();
+
+    let serverThreadReplies = 2;
+    const transport = createInMemoryWebTransport({
+      fetchConversations: async () => ({
+        conversations: [
+          channelSummary("cnv_mentions", "mentions", {
+            notificationPreference: "mentions",
+            unreadCount: 3,
+            unreadMentionCount: 1,
+            unreadThreadReplyCount: serverThreadReplies,
+          }),
+          channelSummary("cnv_all", "all", {
+            notificationPreference: "all",
+            unreadCount: 0,
+            unreadMentionCount: 0,
+            unreadThreadReplyCount: 0,
+          }),
+        ],
+      }),
+    });
+
+    const store = createSidebarSyncStore({
+      transport,
+      currentUserId: "usr_bob",
+      refreshDebounceMs: 20,
+    });
+    await flushMicrotasks();
+
+    // Reload baseline: #mentions has 1 mention + 2 persisted non-mention participated Thread Replies = 3.
+    expect(store.getSnapshot().alertUnreadCount).toBe(3);
+
+    // A 3rd non-mention Reply arrives in that participated Thread -> max(2, 3) = 3 (no double-count!).
+    serverThreadReplies = 3;
+    transport.realtime.emit({
+      type: "read-state.updated",
+      payload: {
+        conversationId: "cnv_mentions",
+        conversationReadState: null,
+        threadReadState: {
+          conversationId: "cnv_mentions",
+          rootMessageId: "root_1",
+          participant: true,
+          readSequence: 1,
+          latestSequence: 4,
+          unreadReplyCount: 3,
+          unreadMentionCount: 0,
+        },
+      },
+    });
+    expect(store.getSnapshot().alertUnreadCount).toBe(4);
+    await vi.advanceTimersByTimeAsync(20);
+    await flushMicrotasks();
+    expect(store.getSnapshot().alertUnreadCount).toBe(4);
+
+    // Reading the participated Thread clears serverThreadReplies to 0 via the coalesced refresh.
+    serverThreadReplies = 0;
+    transport.realtime.emit({
+      type: "read-state.updated",
+      payload: {
+        conversationId: "cnv_mentions",
+        conversationReadState: null,
+        threadReadState: {
+          conversationId: "cnv_mentions",
+          rootMessageId: "root_1",
+          participant: true,
+          readSequence: 4,
+          latestSequence: 4,
+          unreadReplyCount: 0,
+          unreadMentionCount: 0,
+        },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    await flushMicrotasks();
+    // Only the 1 unreadMentionCount remains.
+    expect(store.getSnapshot().alertUnreadCount).toBe(1);
+
+    // Non-participated Reply by another author in an "all" Channel increments alertUnreadCount!
+    transport.realtime.emit(
+      messageCreatedEvent(
+        makeMessage({
+          id: "reply_all_1",
+          conversationId: "cnv_all",
+          rootMessageId: "root_unparticipated",
+          sequence: 10,
+          author: {
+            id: "usr_ada",
+            handle: "ada",
+            displayName: "Ada",
+            avatar: { initials: "AD", color: "#0369a1", imageUrl: null },
+          },
+        }),
+      ),
+    );
+    expect(store.getSnapshot().alertUnreadCount).toBe(2);
+
+    // Own Reply in the "all" Channel NEVER increments alertUnreadCount.
+    transport.realtime.emit(
+      messageCreatedEvent(
+        makeMessage({
+          id: "reply_own_1",
+          conversationId: "cnv_all",
+          rootMessageId: "root_other",
+          sequence: 11,
+          author: {
+            id: "usr_bob",
+            handle: "bob",
+            displayName: "Bob",
+            avatar: { initials: "BO", color: "#0369a1", imageUrl: null },
+          },
+        }),
+      ),
+    );
+    expect(store.getSnapshot().alertUnreadCount).toBe(2);
+
+    // Non-participated Reply in a "mentions" Channel does NOT increment alertUnreadCount.
+    transport.realtime.emit(
+      messageCreatedEvent(
+        makeMessage({
+          id: "reply_mentions_ignored",
+          conversationId: "cnv_mentions",
+          rootMessageId: "root_mentions_unparticipated",
+          sequence: 12,
+        }),
+      ),
+    );
+    expect(store.getSnapshot().alertUnreadCount).toBe(2);
+
+    // A second non-participated Reply in a different Thread in #all increments to 3.
+    transport.realtime.emit(
+      messageCreatedEvent(
+        makeMessage({
+          id: "reply_all_2",
+          conversationId: "cnv_all",
+          rootMessageId: "root_unparticipated_2",
+          sequence: 13,
+        }),
+      ),
+    );
+    expect(store.getSnapshot().alertUnreadCount).toBe(3);
+
+    // If the Thread is actually participated (companion threadReadState arrives right after),
+    // it promotes cleanly without double-counting.
+    transport.realtime.emit({
+      type: "read-state.updated",
+      payload: {
+        conversationId: "cnv_all",
+        conversationReadState: null,
+        threadReadState: {
+          conversationId: "cnv_all",
+          rootMessageId: "root_unparticipated_2",
+          participant: true,
+          readSequence: 5,
+          latestSequence: 13,
+          unreadReplyCount: 1,
+          unreadMentionCount: 0,
+        },
+      },
+    });
+    expect(store.getSnapshot().alertUnreadCount).toBe(3);
+
+    // Reading the participated Thread clears it (drops from 3 -> 2).
+    transport.realtime.emit({
+      type: "read-state.updated",
+      payload: {
+        conversationId: "cnv_all",
+        conversationReadState: null,
+        threadReadState: {
+          conversationId: "cnv_all",
+          rootMessageId: "root_unparticipated_2",
+          participant: true,
+          readSequence: 13,
+          latestSequence: 13,
+          unreadReplyCount: 0,
+          unreadMentionCount: 0,
+        },
+      },
+    });
+    expect(store.getSnapshot().alertUnreadCount).toBe(2);
+
+    // Reading the Conversation up to sequence 10 clears the non-participated Reply at seq 10!
+    store.applyConversationReadState({
+      conversationId: "cnv_all",
+      readSequence: 10,
+      latestSequence: 13,
+      unreadCount: 0,
+      unreadMentionCount: 0,
+    });
+    expect(store.getSnapshot().alertUnreadCount).toBe(1);
+
+    // Another live non-participated Reply can also be cleared directly when opening that Thread.
+    transport.realtime.emit(
+      messageCreatedEvent(
+        makeMessage({
+          id: "reply_all_3",
+          conversationId: "cnv_all",
+          rootMessageId: "root_open_me",
+          sequence: 14,
+        }),
+      ),
+    );
+    expect(store.getSnapshot().alertUnreadCount).toBe(2);
+    store.clearLiveThreadReplies("cnv_all", "root_open_me");
+    expect(store.getSnapshot().alertUnreadCount).toBe(1);
 
     store.dispose();
   });

@@ -2142,6 +2142,7 @@ describe("conversation.updated fanout", () => {
             lastActivityAt: null,
             unreadCount: 0,
             unreadMentionCount: 0,
+            unreadThreadReplyCount: 0,
             notificationPreference: "mentions",
           });
         }
@@ -3178,4 +3179,140 @@ describe("ephemeral online Presence", () => {
       }
     });
   });
+
+  it("broadcasts presence.updated (offline) once when deliverToSockets passively revokes a User's last expired socket", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-presence-passive-expire-"));
+    const findWorkspaceSqlitePath = async (): Promise<string> => {
+      const doDir = path.join(dataDir, "team-chat-Workspace");
+      const entries = await readdir(doDir);
+      for (const entry of entries) {
+        if (!entry.endsWith(".sqlite")) {
+          continue;
+        }
+        const candidate = path.join(doDir, entry);
+        const db = new DatabaseSync(candidate, { readOnly: true });
+        try {
+          const table = db
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sessions'")
+            .get() as { name?: string } | undefined;
+          if (table?.name === "sessions") {
+            return candidate;
+          }
+        } finally {
+          db.close();
+        }
+      }
+      throw new Error(`No Workspace SQLite database found under ${doDir}`);
+    };
+
+    try {
+      let bobToken = "";
+      let bobId = "";
+      let generalId = "";
+
+      const first = await startApp({ dataDir });
+      try {
+        const admin = await setupAdmin(first);
+        const bob = await joinViaInvite(first, admin.client, {
+          email: "bob-passive-expire@example.test",
+          handle: "bob-passive-expire",
+          displayName: "Bob Passive Expire",
+        });
+        bobToken = bob.client.jar.get("team_chat_session") ?? "";
+        bobId = bob.response.json<AuthSessionResponse>().user.id;
+        generalId = admin.session.generalChannel.id;
+      } finally {
+        await first.stop();
+      }
+
+      // Shorten Bob's session lifetime so it stays valid long enough to upgrade /ws,
+      // then passively expires by wall clock before the next fanout without rolling.
+      const sqlitePath = await findWorkspaceSqlitePath();
+      const nowMs = Date.now();
+      const bobExpiresAtMs = nowMs + 2_500;
+      {
+        const db = new DatabaseSync(sqlitePath);
+        try {
+          db.prepare(
+            "UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE user_id = ?",
+          ).run(new Date(nowMs).toISOString(), new Date(bobExpiresAtMs).toISOString(), bobId);
+        } finally {
+          db.close();
+        }
+      }
+
+      const second = await startApp({ dataDir });
+      try {
+        const adminClient = second.client();
+        expect(
+          (
+            await adminClient.post("/api/auth/login", {
+              json: { email: ADMIN_INPUT.email, password: ADMIN_INPUT.password },
+            })
+          ).status,
+        ).toBe(200);
+        const adminSocket = await connectRealtime(second, adminClient);
+        const bobSocket = await connectWebSocket(second.baseUrl, "/ws", {
+          headers: { cookie: `team_chat_session=${bobToken}` },
+        });
+        const sockets: AppWebSocket[] = [adminSocket, bobSocket];
+        try {
+          await waitForRealtimeEvent(
+            adminSocket,
+            "presence.updated",
+            (event) => event.payload.userId === bobId && event.payload.status === "online",
+          );
+
+          // Wait until Bob's session has passively expired by wall clock.
+          await pollUntil(() => Date.now() > bobExpiresAtMs + 100, {
+            timeoutMs: 6_000,
+            intervalMs: 50,
+            description: "Bob's session to passively expire",
+          });
+
+          // Trigger a normal fanout via deliverToSockets -> revokes Bob's expired socket
+          // and broadcasts presence.updated ("offline") to Admin.
+          const trigger = await sendMessage(adminClient, generalId, {
+            body: "Trigger passive socket revocation",
+          });
+          await waitForSessionRevoked(bobSocket, "session_revoked");
+          expect(await bobSocket.closed).toEqual({
+            code: 4001,
+            reason: "session_revoked",
+          });
+          await waitForRealtimeEvent(
+            adminSocket,
+            "presence.updated",
+            (event) => event.payload.userId === bobId && event.payload.status === "offline",
+          );
+          await waitForRealtimeEvent(
+            adminSocket,
+            "message.created",
+            (event) => event.payload.message.id === trigger.message.id,
+          );
+
+          // Fence after close confirms workerd's webSocketClose did NOT emit a duplicate offline event.
+          const fence = await sendMessage(adminClient, generalId, {
+            body: "Fence after passive offline broadcast",
+          });
+          await waitForRealtimeEvent(
+            adminSocket,
+            "message.created",
+            (event) => event.payload.message.id === fence.message.id,
+          );
+          expect(
+            realtimeEventsOfType(adminSocket, "presence.updated").filter(
+              (event) => event.payload.userId === bobId && event.payload.status === "offline",
+            ),
+          ).toHaveLength(1);
+        } finally {
+          await closeAll(sockets);
+        }
+      } finally {
+        await second.stop();
+      }
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

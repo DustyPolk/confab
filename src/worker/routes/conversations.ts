@@ -554,7 +554,7 @@ function dmPinParticipantNotActiveResponse(): Response {
 }
 
 function pinMessageDeletedResponse(): Response {
-  return errorResponse(409, "message_deleted", "Deleted Messages cannot be pinned or unpinned.");
+  return errorResponse(409, "message_deleted", "Tombstoned Messages cannot be pinned or unpinned.");
 }
 
 function pinLimitReachedResponse(): Response {

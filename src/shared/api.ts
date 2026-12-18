@@ -125,6 +125,15 @@ export interface ConversationSummary {
    */
   unreadMentionCount: number;
   /**
+   * Derived unread non-Mention Reply count for the acting Member across
+   * Threads they participate in within this Conversation: non-Tombstone
+   * Replies by others after each participated Thread's read position,
+   * excluding Replies that directly mention the acting Member (already
+   * counted in `unreadMentionCount`) so tab-title / favicon alert counts
+   * never double-count across reloads.
+   */
+  unreadThreadReplyCount: number;
+  /**
    * Acting Member's effective Notification preference for this Conversation
    * (`all`, `mentions`, or `muted`), defaulting to `all` for DMs and
    * `mentions` for Channels when no explicit preference is stored.

@@ -12,6 +12,7 @@ import { useMentionCandidates } from "./MentionAutocomplete";
 import { groupTimelineEntries } from "./message-grouping";
 import { MessageItem } from "./MessageItem";
 import {
+  HIGHLIGHT_DURATION_MS,
   MessageStreamComposer,
   MessageStreamNewerPagination,
   MessageStreamOlderPagination,
@@ -273,7 +274,7 @@ export function ConversationTimeline({
     highlightTimerRef.current = setTimeout(() => {
       highlightTimerRef.current = null;
       setHighlightedMessageId((current) => (current === targetId ? null : current));
-    }, 2800);
+    }, HIGHLIGHT_DURATION_MS);
   }, [conversationId, targetMessageSequence, timeline.entries, timeline.loaded, timeline.loading]);
 
   // Auto-scroll to bottom on initial load of a Conversation (when not anchored),

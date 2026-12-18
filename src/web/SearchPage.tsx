@@ -64,11 +64,8 @@ function destinationFor(
   const conversationLabel =
     conversation.kind === "channel" && conversation.channel !== null
       ? `#${conversation.channel.slug}`
-      : `Direct message with ${counterpartName}`;
-  const contextLabel =
-    conversation.kind === "channel" && conversation.channel !== null
-      ? conversationLabel
-      : conversationLabel.replace(/^Direct message with /, "direct message with ");
+      : `DM with ${counterpartName}`;
+  const contextLabel = conversationLabel;
 
   if (item.thread !== null) {
     return {
@@ -374,8 +371,7 @@ export function SearchPage({
       <header className="conversation-header conversation-header--stacked search-header">
         <h2>Search</h2>
         <p className="conversation-subtitle">
-          Search Messages, Replies, and Attachment filenames across your Channels and direct
-          messages.
+          Search Messages, Replies, and Attachment filenames across your Channels and DMs.
         </p>
       </header>
 
@@ -393,7 +389,7 @@ export function SearchPage({
                 data-testid="search-query-input"
                 aria-label="Search messages"
                 maxLength={SEARCH_QUERY_MAX_LENGTH}
-                placeholder='Search messages, files, or try in:#general from:@handle has:attachment "exact phrase"…'
+                placeholder='Search Messages, Attachments, or try in:#general from:@handle has:attachment "exact phrase"…'
                 value={inputValue}
                 onChange={(event) => {
                   setInputValue(event.target.value);
@@ -531,7 +527,7 @@ export function SearchPage({
             </p>
           ) : submittedQuery.length === 0 && results === null ? (
             <div className="conversation-empty search-empty">
-              <p className="empty-title">Find past messages and files</p>
+              <p className="empty-title">Find past Messages and Attachments</p>
               <p className="muted">
                 Combine words, quoted <code>&quot;exact phrases&quot;</code>, and filters like{" "}
                 <code>in:#general</code>, <code>from:@handle</code>, or <code>has:attachment</code>.

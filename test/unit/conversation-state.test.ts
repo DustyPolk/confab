@@ -38,6 +38,7 @@ function channelSummary(
     lastActivityAt: null,
     unreadCount: 0,
     unreadMentionCount: 0,
+    unreadThreadReplyCount: 0,
     notificationPreference: "mentions",
     ...overrides,
   };
@@ -64,6 +65,7 @@ function dmSummary(
     lastActivityAt,
     unreadCount: 0,
     unreadMentionCount: 0,
+    unreadThreadReplyCount: 0,
     notificationPreference: "all",
     ...overrides,
   };
@@ -557,5 +559,37 @@ describe("notification-preference.updated and computeAlertUnreadCount", () => {
     expect(
       computeAlertUnreadCount([allChannel, mentionsChannel, mutedChannel, dmAll], threadUnread),
     ).toBe(9);
+
+    // Reload-persisted unreadThreadReplyCount preserves participated non-mention Replies
+    // without double-counting live tracked Threads, and live non-participated Replies count only for "all".
+    const reloadedMentions = channelSummary("cnv_mentions_reload", "mentions-reload", {
+      notificationPreference: "mentions",
+      unreadCount: 4,
+      unreadMentionCount: 1,
+      unreadThreadReplyCount: 2,
+    });
+    const reloadedAll = channelSummary("cnv_all_reload", "all-reload", {
+      notificationPreference: "all",
+      unreadCount: 1,
+      unreadMentionCount: 0,
+      unreadThreadReplyCount: 2,
+    });
+    const liveAllReplies = new Map([
+      ["cnv_all_reload", 2],
+      ["cnv_mentions_reload", 5], // ignored because preference is "mentions"
+    ]);
+    // reloadedMentions: 1 mention + max(2 persisted, 0 tracked) = 3
+    // reloadedAll: 1 root + max(2 persisted, 0 tracked) + 2 live non-participated = 5
+    expect(computeAlertUnreadCount([reloadedMentions, reloadedAll], undefined, liveAllReplies)).toBe(
+      8,
+    );
+    // Live tracked Thread with 3 non-mention replies overrides persisted 2 (max(2, 3) = 3, never 2+3=5).
+    const liveTracked = new Map([
+      [
+        "cnv_mentions_reload",
+        new Map([["root_a", { unreadReplyCount: 3, unreadMentionCount: 0 }]]),
+      ],
+    ]);
+    expect(computeAlertUnreadCount([reloadedMentions], liveTracked)).toBe(4);
   });
 });

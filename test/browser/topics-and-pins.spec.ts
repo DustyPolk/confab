@@ -220,7 +220,9 @@ test("pins and unpins Messages live, enforces right-pane mutual exclusion, jumps
         await expect(adminPage).toHaveURL(
           new RegExp(`[?&]message=${oldRoot.message.sequence}(?:&|$)`),
         );
-        const anchoredRow = adminPage.locator(`[data-message-id="${oldRoot.message.id}"]`);
+        const anchoredRow = adminPage.locator(
+          `.message-item[data-message-id="${oldRoot.message.id}"]`,
+        );
         await expect(anchoredRow).toBeVisible();
         await expect(adminPage.getByTestId("jump-to-latest-bar")).toBeVisible();
 

@@ -29,7 +29,7 @@ import {
   checkConversationAccess,
   checkConversationPostAccess,
 } from "./conversation-access";
-import { MESSAGE_SELECT, toMessages, type MessageRow } from "./messages";
+import { toMessages, type MessageRow } from "./messages";
 import { consumeRateLimit, pinToggleRateLimitBucket } from "./rate-limit";
 import type { DomainSqlStorage } from "./sql-storage";
 
@@ -149,9 +149,6 @@ function findConversationMessageRow(
     .toArray()[0];
   return row ?? null;
 }
-
-// Keep MESSAGE_SELECT referenced cleanly so column parity with PinRow stays obvious.
-void MESSAGE_SELECT;
 
 export interface ListConversationPinsInput {
   actingUserId: string;

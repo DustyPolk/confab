@@ -147,6 +147,45 @@ function countUnreadConversationMentions(
 }
 
 /**
+ * Counts unread non-Mention Replies across all Threads the acting Member
+ * participates in within one Conversation: non-Tombstone Replies by others
+ * after each participated Thread's read position, excluding Replies that
+ * directly mention the acting Member (already counted in `unreadMentionCount`)
+ * so sidebar/tab-title alert unread counts never double-count.
+ */
+export function countUnreadConversationThreadReplies(
+  sql: DomainSqlStorage,
+  conversationId: string,
+  viewerUserId: string,
+): number {
+  const row = sql
+    .exec<CountRow>(
+      `SELECT COUNT(*) AS count
+         FROM thread_participants tp
+         JOIN messages m
+           ON m.conversation_id = tp.conversation_id
+          AND m.root_message_id = tp.root_message_id
+        WHERE tp.conversation_id = ?
+          AND tp.user_id = ?
+          AND m.deleted_at IS NULL
+          AND m.author_id != ?
+          AND m.sequence > tp.read_sequence
+          AND NOT EXISTS (
+            SELECT 1
+              FROM message_mentions mm
+             WHERE mm.mentioned_user_id = ?
+               AND mm.message_id = m.id
+          )`,
+      conversationId,
+      viewerUserId,
+      viewerUserId,
+      viewerUserId,
+    )
+    .toArray()[0];
+  return Number(row?.count ?? 0);
+}
+
+/**
  * Counts unread Reply Mentions in one Thread for a participating Member:
  * Reply Mentions of that root after the participant's Thread read position.
  * Root Mentions belong to the Conversation and are never counted here.

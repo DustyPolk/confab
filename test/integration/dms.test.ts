@@ -80,6 +80,7 @@ const CONVERSATION_SUMMARY_KEYS = [
   "notificationPreference",
   "unreadCount",
   "unreadMentionCount",
+  "unreadThreadReplyCount",
 ];
 
 const DM_SUMMARY_KEYS = ["counterpart"];
@@ -316,6 +317,7 @@ describe("1:1 DM creation with the first Message", () => {
           lastActivityAt: null,
           unreadCount: 0,
           unreadMentionCount: 0,
+          unreadThreadReplyCount: 0,
           notificationPreference: "mentions",
         },
         conversation,
@@ -330,6 +332,7 @@ describe("1:1 DM creation with the first Message", () => {
         lastActivityAt: null,
         unreadCount: 0,
         unreadMentionCount: 0,
+        unreadThreadReplyCount: 0,
         notificationPreference: "mentions",
       });
       // A newly created DM starts with the creator at the first Message and the
@@ -342,6 +345,7 @@ describe("1:1 DM creation with the first Message", () => {
         lastActivityAt: message.createdAt,
         unreadCount: 1,
         unreadMentionCount: 0,
+        unreadThreadReplyCount: 0,
         notificationPreference: "all",
       });
       assertDmSummaryShape(bobAfter.conversations[1]!);
@@ -1607,6 +1611,7 @@ describe("DM Message history, bounds, and Conversation sidebar order", () => {
         lastActivityAt: bobSecond.message.createdAt,
         unreadCount: 0,
         unreadMentionCount: 0,
+        unreadThreadReplyCount: 0,
         notificationPreference: "all",
       });
       assertDmSummaryShape(bobEntry!);
@@ -1618,6 +1623,7 @@ describe("DM Message history, bounds, and Conversation sidebar order", () => {
         lastActivityAt: carolDm.message.createdAt,
         unreadCount: 0,
         unreadMentionCount: 0,
+        unreadThreadReplyCount: 0,
         notificationPreference: "all",
       });
       expectEmailFree(stateAfterBob.bodyText, [

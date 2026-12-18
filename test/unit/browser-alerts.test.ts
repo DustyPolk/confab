@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import type { ConversationSummary, Message } from "../../src/shared/api";
-import type { MessageCreatedEvent, ReadStateUpdatedEvent } from "../../src/shared/realtime";
+import type {
+  ConversationUpdatedEvent,
+  MessageCreatedEvent,
+  NotificationPreferenceUpdatedEvent,
+  ReadStateUpdatedEvent,
+} from "../../src/shared/realtime";
 import {
   NOTIFICATION_SETTINGS_STORAGE_KEY,
   createBrowserAlertController,
@@ -12,6 +17,8 @@ import {
   type BrowserNotificationPermission,
   type DesktopNotificationPayload,
 } from "../../src/web/browser-alerts";
+import { createSidebarSyncStore } from "../../src/web/sidebar-sync";
+import { createInMemoryWebTransport, flushMicrotasks } from "./in-memory-transport";
 
 interface SpyAdapter extends BrowserAlertAdapter {
   permission: BrowserNotificationPermission;
@@ -89,6 +96,7 @@ function channelConversation(
     lastActivityAt: "2026-12-17T10:00:00.000Z",
     unreadCount: 0,
     unreadMentionCount: 0,
+    unreadThreadReplyCount: 0,
     notificationPreference,
   };
 }
@@ -114,6 +122,7 @@ function dmConversation(
     lastActivityAt: "2026-12-17T10:00:00.000Z",
     unreadCount: 0,
     unreadMentionCount: 0,
+    unreadThreadReplyCount: 0,
     notificationPreference,
   };
 }
@@ -500,5 +509,113 @@ describe("createBrowserAlertController", () => {
     );
     expect(adapter.notifications).toHaveLength(1);
     expect(adapter.chimeCount).toBe(1);
+  });
+
+  it("evaluates back-to-back conversation.updated (brand-new DM) and notification-preference.updated synchronously via sidebarStore.getSnapshot()", async () => {
+    const adapter = createSpyAdapter({ permission: "granted", hidden: false });
+    saveDeviceNotificationSettings(adapter, { desktopEnabled: true, soundEnabled: true });
+
+    const general = channelConversation("cnv_general", "general", "mentions");
+    const alerts = channelConversation("cnv_alerts", "alerts", "mentions");
+    const transport = createInMemoryWebTransport({
+      fetchConversations: async () => ({ conversations: [general, alerts] }),
+    });
+
+    const sidebarStore = createSidebarSyncStore({
+      transport,
+      currentUserId: "usr_bob",
+      deferConnect: true,
+    });
+    const navigated: string[] = [];
+    const controller = createBrowserAlertController({
+      adapter,
+      getCurrentUserId: () => "usr_bob",
+      getActiveConversationId: () => "cnv_general",
+      getConversations: () => sidebarStore.getSnapshot().conversations,
+      onNavigate: (path) => navigated.push(path),
+    });
+
+    // Mirror AppShell's subscriber order: sidebarStore connects first, then alertController.
+    sidebarStore.connect();
+    const unsubscribeAlerts = transport.realtime.subscribe((event) => {
+      controller.handleRealtimeEvent(event);
+    });
+    await flushMicrotasks();
+
+    // 1. Brand-new DM arrives as back-to-back conversation.updated + message.created
+    // with ZERO React render or microtask yield in between -> fires synchronously!
+    const brandNewDm = dmConversation("cnv_dm_carol", "carol", "Carol", "all");
+    const dmCreatedEvent: ConversationUpdatedEvent = {
+      type: "conversation.updated",
+      payload: {
+        conversationId: brandNewDm.id,
+        conversation: brandNewDm,
+        removed: false,
+      },
+    };
+    transport.realtime.emit(dmCreatedEvent);
+    transport.realtime.emit(
+      messageCreated(
+        makeMessage({
+          id: "msg_dm_first",
+          conversationId: brandNewDm.id,
+          sequence: 1,
+          author: {
+            id: "usr_carol",
+            handle: "carol",
+            displayName: "Carol",
+            avatar: { initials: "CA", color: "#0369a1", imageUrl: null },
+          },
+          body: "Hey Bob, quick question!",
+        }),
+      ),
+    );
+    expect(adapter.notifications).toHaveLength(1);
+    expect(adapter.notifications[0]?.title).toBe("Carol");
+    expect(adapter.notifications[0]?.body).toBe("Hey Bob, quick question!");
+    expect(adapter.chimeCount).toBe(1);
+
+    // 2. Back-to-back notification-preference.updated ("mentions" -> "all") + message.created
+    // also takes effect synchronously without waiting for a React render.
+    const prefToAll: NotificationPreferenceUpdatedEvent = {
+      type: "notification-preference.updated",
+      payload: { conversationId: alerts.id, level: "all" },
+    };
+    transport.realtime.emit(prefToAll);
+    transport.realtime.emit(
+      messageCreated(
+        makeMessage({
+          id: "msg_alerts_1",
+          conversationId: alerts.id,
+          sequence: 2,
+          body: "Pager firing",
+        }),
+      ),
+    );
+    expect(adapter.notifications).toHaveLength(2);
+    expect(adapter.notifications[1]?.title).toBe("#alerts");
+    expect(adapter.chimeCount).toBe(2);
+
+    // 3. Back-to-back mute + message.created suppresses the alert synchronously.
+    const prefToMuted: NotificationPreferenceUpdatedEvent = {
+      type: "notification-preference.updated",
+      payload: { conversationId: alerts.id, level: "muted" },
+    };
+    transport.realtime.emit(prefToMuted);
+    transport.realtime.emit(
+      messageCreated(
+        makeMessage({
+          id: "msg_alerts_2",
+          conversationId: alerts.id,
+          sequence: 3,
+          body: "Should be muted immediately",
+        }),
+      ),
+    );
+    expect(adapter.notifications).toHaveLength(2);
+    expect(adapter.chimeCount).toBe(2);
+
+    unsubscribeAlerts();
+    sidebarStore.dispose();
   });
 });
