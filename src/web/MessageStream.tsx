@@ -5,6 +5,8 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ClipboardEvent,
+  type DragEvent,
   type KeyboardEvent,
   type RefObject,
 } from "react";
@@ -17,6 +19,11 @@ import {
   insertMentionTrigger,
   type MarkdownFormatAction,
 } from "./composer-formatting";
+import {
+  extractClipboardImageFiles,
+  extractDroppedFiles,
+  hasDraggedFiles,
+} from "./composer-media";
 import {
   createConversationSyncEngine,
   type ConversationSyncCallbacks,
@@ -34,6 +41,7 @@ import {
   CodeIcon,
   ItalicIcon,
   LinkIcon,
+  PaperclipIcon,
   QuoteIcon,
   SendIcon,
   StrikethroughIcon,
@@ -185,6 +193,7 @@ export interface MessageStreamComposerController {
   applyFormat: (action: MarkdownFormatAction) => void;
   insertMention: () => void;
   handleKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
+  handlePaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
 }
 
 /**
@@ -336,6 +345,21 @@ export function useMessageComposer({
     [mention, applyFormat, handleSend],
   );
 
+  const handlePaste = useCallback(
+    (event: ClipboardEvent<HTMLTextAreaElement>): void => {
+      if (composerDisabled) {
+        return;
+      }
+      const pastedImages = extractClipboardImageFiles(event.clipboardData);
+      if (pastedImages.length === 0) {
+        return;
+      }
+      event.preventDefault();
+      attachmentDrafts.addFiles(pastedImages);
+    },
+    [attachmentDrafts, composerDisabled],
+  );
+
   const submit = useCallback((): void => {
     void handleSend();
   }, [handleSend]);
@@ -353,6 +377,7 @@ export function useMessageComposer({
     applyFormat,
     insertMention,
     handleKeyDown,
+    handlePaste,
   };
 }
 
@@ -488,7 +513,75 @@ export function MessageStreamComposer({
     applyFormat,
     insertMention,
     handleKeyDown,
+    handlePaste,
   } = controller;
+
+  const [isDragActive, setIsDragActive] = useState(false);
+  const dragDepthRef = useRef(0);
+
+  useEffect(() => {
+    if (composerDisabled) {
+      dragDepthRef.current = 0;
+      setIsDragActive(false);
+    }
+  }, [composerDisabled]);
+
+  const handleDragEnter = useCallback(
+    (event: DragEvent<HTMLDivElement>): void => {
+      if (composerDisabled || !hasDraggedFiles(event.dataTransfer)) {
+        return;
+      }
+      event.preventDefault();
+      dragDepthRef.current += 1;
+      setIsDragActive(true);
+    },
+    [composerDisabled],
+  );
+
+  const handleDragOver = useCallback(
+    (event: DragEvent<HTMLDivElement>): void => {
+      if (composerDisabled || !hasDraggedFiles(event.dataTransfer)) {
+        return;
+      }
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+      setIsDragActive(true);
+    },
+    [composerDisabled],
+  );
+
+  const handleDragLeave = useCallback(
+    (event: DragEvent<HTMLDivElement>): void => {
+      if (dragDepthRef.current <= 0) {
+        return;
+      }
+      event.preventDefault();
+      dragDepthRef.current -= 1;
+      if (dragDepthRef.current === 0) {
+        setIsDragActive(false);
+      }
+    },
+    [],
+  );
+
+  const handleDrop = useCallback(
+    (event: DragEvent<HTMLDivElement>): void => {
+      if (!hasDraggedFiles(event.dataTransfer)) {
+        return;
+      }
+      event.preventDefault();
+      dragDepthRef.current = 0;
+      setIsDragActive(false);
+      if (composerDisabled) {
+        return;
+      }
+      const droppedFiles = extractDroppedFiles(event.dataTransfer);
+      if (droppedFiles.length > 0) {
+        attachmentDrafts.addFiles(droppedFiles);
+      }
+    },
+    [attachmentDrafts, composerDisabled],
+  );
 
   useEffect(() => {
     const textarea = textareaRef.current;
@@ -500,7 +593,13 @@ export function MessageStreamComposer({
   }, [draft, textareaRef]);
 
   return (
-    <div className="composer-dock">
+    <div
+      className="composer-dock"
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
       <form
         className={className}
         noValidate
@@ -526,7 +625,21 @@ export function MessageStreamComposer({
           </p>
         ) : null}
 
-        <div className="slack-composer-box">
+        <div
+          className={`slack-composer-box${isDragActive ? " slack-composer-box--drag-active" : ""}`}
+        >
+          {isDragActive ? (
+            <div
+              className="composer-drop-overlay"
+              data-testid="composer-drop-overlay"
+              role="status"
+            >
+              <span className="composer-drop-overlay-pill">
+                <PaperclipIcon size={16} />
+                <span>Drop files to attach</span>
+              </span>
+            </div>
+          ) : null}
           <div className="composer-toolbar" role="toolbar" aria-label="Formatting">
             <button
               type="button"
@@ -626,6 +739,7 @@ export function MessageStreamComposer({
             aria-activedescendant={mention.activeOptionId}
             onChange={mention.handleChange}
             onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
             onBlur={mention.handleBlur}
             onSelect={mention.syncCaret}
             onClick={mention.syncCaret}

@@ -239,6 +239,7 @@ import {
   acceptRealtimeUpgrade,
   closeSocketsForSession,
   closeSocketsForUser,
+  handleSocketDisconnected,
   publishConversationUpdated,
   publishMessageCreated,
   publishMessageDeleted,
@@ -395,9 +396,10 @@ export class Workspace extends DurableObject<Env> {
     } catch {
       // The socket is already closing or closed.
     }
+    handleSocketDisconnected(this.ctx, webSocket);
   }
 
-  /** Completes the close handshake for a closing client socket. */
+  /** Completes the close handshake for a closing client socket and updates Presence. */
   override async webSocketClose(
     webSocket: WebSocket,
     code: number,
@@ -409,9 +411,11 @@ export class Workspace extends DurableObject<Env> {
     } catch {
       // The socket is already closed.
     }
+    handleSocketDisconnected(this.ctx, webSocket);
   }
 
-  override async webSocketError(_webSocket: WebSocket, _error: unknown): Promise<void> {
+  override async webSocketError(webSocket: WebSocket, _error: unknown): Promise<void> {
+    handleSocketDisconnected(this.ctx, webSocket);
   }
 
   /**

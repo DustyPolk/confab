@@ -122,6 +122,30 @@ export function ChevronRightIcon({ size = 14, ...props }: IconProps): React.JSX.
   );
 }
 
+export function ChevronLeftIcon({ size = 14, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M12.5 5.5L8 10l4.5 4.5" />
+    </svg>
+  );
+}
+
+export function DownloadIcon({ size = 16, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M10 3.5v9M6.5 9.2L10 12.7l3.5-3.5M4 15.8h12" />
+    </svg>
+  );
+}
+
+export function ExpandIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M12.5 3.5h4v4M7.5 16.5h-4v-4M16.5 3.5l-5 5M3.5 16.5l5-5" />
+    </svg>
+  );
+}
+
 export function UsersIcon({ size = 16, ...props }: IconProps): React.JSX.Element {
   return (
     <svg {...iconAttrs(size, props)}>

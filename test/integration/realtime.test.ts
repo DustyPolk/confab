@@ -172,7 +172,11 @@ describe("realtime WebSocket authentication and Origin checks", () => {
     await withApp(async (app) => {
       const admin = await setupAdmin(app);
       const socket = await connectWebSocket(app.baseUrl, "/ws", { jar: admin.client.jar });
-      expect(socket.messages).toEqual([]);
+      const initialPresence = await waitForRealtimeEvent(socket, "presence.snapshot");
+      expect(initialPresence).toEqual({
+        type: "presence.snapshot",
+        payload: { onlineUserIds: [admin.session.user.id] },
+      });
 
       // The upgrade authenticates and rolls the session; HTTP stays usable and
       // re-issues the rolling cookie while the socket is open.
@@ -1000,27 +1004,43 @@ describe("message.created fanout", () => {
           code: 1008,
           reason: "Policy Violation",
         });
-        expect(realtimeEvents(jsonSenderSocket)).toEqual([]);
+        expect(
+          realtimeEvents(jsonSenderSocket).filter(
+            (entry) => entry.type !== "presence.snapshot" && entry.type !== "presence.updated",
+          ),
+        ).toEqual([]);
 
         rawTextSenderSocket.sendRaw("not-json");
         expect(await rawTextSenderSocket.closed).toEqual({
           code: 1008,
           reason: "Policy Violation",
         });
-        expect(realtimeEvents(rawTextSenderSocket)).toEqual([]);
+        expect(
+          realtimeEvents(rawTextSenderSocket).filter(
+            (entry) => entry.type !== "presence.snapshot" && entry.type !== "presence.updated",
+          ),
+        ).toEqual([]);
 
         binarySenderSocket.sendRaw(Buffer.from([0xde, 0xad, 0xbe, 0xef]));
         expect(await binarySenderSocket.closed).toEqual({
           code: 1008,
           reason: "Policy Violation",
         });
-        expect(realtimeEvents(binarySenderSocket)).toEqual([]);
+        expect(
+          realtimeEvents(binarySenderSocket).filter(
+            (entry) => entry.type !== "presence.snapshot" && entry.type !== "presence.updated",
+          ),
+        ).toEqual([]);
 
         // The well-behaved observer socket stays open and receives only HTTP-backed events.
         const real = await sendMessage(admin.client, room.channel.id, { body: "Via HTTP only" });
         const event = await waitForRealtimeEvent(observerSocket, "message.created");
         expect(event.payload.message.id).toBe(real.message.id);
-        expect(realtimeEvents(observerSocket)).toEqual([
+        expect(
+          realtimeEvents(observerSocket).filter(
+            (entry) => entry.type !== "presence.snapshot" && entry.type !== "presence.updated",
+          ),
+        ).toEqual([
           {
             type: "message.created",
             payload: {
@@ -1811,6 +1831,8 @@ describe("message.updated and message.deleted fanout", () => {
               event.type !== "session.revoked" &&
               event.type !== "conversation.updated" &&
               event.type !== "user.updated" &&
+              event.type !== "presence.snapshot" &&
+              event.type !== "presence.updated" &&
               event.payload.conversationId !== admin.session.generalChannel.id,
           ),
         ).toEqual([]);
@@ -1901,6 +1923,8 @@ describe("message.updated and message.deleted fanout", () => {
               event.type !== "session.revoked" &&
               event.type !== "conversation.updated" &&
               event.type !== "user.updated" &&
+              event.type !== "presence.snapshot" &&
+              event.type !== "presence.updated" &&
               event.payload.conversationId !== admin.session.generalChannel.id,
           ),
         ).toEqual([]);
@@ -2911,6 +2935,245 @@ describe("realtime user.updated broadcasts", () => {
         expect(realtimeEventsOfType(daveSocket, "user.updated")).toEqual([]);
       } finally {
         await closeAll([adminSocket, bobTab1, bobTab2, carolSocket, daveSocket]);
+      }
+    });
+  });
+});
+
+describe("ephemeral online Presence", () => {
+  it("pushes immediate presence.snapshot on connect and broadcasts 0->1 online and 1->0 offline transitions across multi-tab close", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-presence@example.test",
+        handle: "bob-presence",
+        displayName: "Bob Presence",
+      });
+      const adminId = admin.session.user.id;
+      const bobId = bob.response.json<AuthSessionResponse>().user.id;
+
+      const adminSocket = await connectRealtime(app, admin.client);
+      const sockets: AppWebSocket[] = [adminSocket];
+      try {
+        // Admin is the only connected Member -> snapshot includes only Admin.
+        const adminSnapshot = await waitForRealtimeEvent(adminSocket, "presence.snapshot");
+        expect(adminSnapshot).toEqual({
+          type: "presence.snapshot",
+          payload: { onlineUserIds: [adminId] },
+        });
+        expect(realtimeEventsOfType(adminSocket, "presence.updated")).toEqual([]);
+
+        // Bob opens tab 1 (0 -> 1): Bob receives snapshot with both IDs; Admin receives online diff.
+        const bobTab1 = await connectRealtime(app, bob.client);
+        sockets.push(bobTab1);
+        const bobTab1Snapshot = await waitForRealtimeEvent(bobTab1, "presence.snapshot");
+        expect(bobTab1Snapshot).toEqual({
+          type: "presence.snapshot",
+          payload: { onlineUserIds: [adminId, bobId].sort() },
+        });
+        const bobOnline = await waitForRealtimeEvent(
+          adminSocket,
+          "presence.updated",
+          (event) => event.payload.userId === bobId && event.payload.status === "online",
+        );
+        expect(bobOnline).toEqual({
+          type: "presence.updated",
+          payload: { userId: bobId, status: "online" },
+        });
+
+        // Bob opens tab 2 (1 -> 2): Bob tab 2 gets snapshot, but NO extra online diff is sent to Admin.
+        const bobTab2 = await connectRealtime(app, bob.client);
+        sockets.push(bobTab2);
+        const bobTab2Snapshot = await waitForRealtimeEvent(bobTab2, "presence.snapshot");
+        expect(bobTab2Snapshot).toEqual({
+          type: "presence.snapshot",
+          payload: { onlineUserIds: [adminId, bobId].sort() },
+        });
+
+        // Closing Bob's tab 1 (2 -> 1) leaves Bob online: NO offline diff is emitted.
+        await bobTab1.close();
+        const fenceWhileOneTabOpen = await sendMessage(admin.client, admin.session.generalChannel.id, {
+          body: "Fence while Bob still has tab 2",
+        });
+        await waitForRealtimeEvent(
+          adminSocket,
+          "message.created",
+          (event) => event.payload.message.id === fenceWhileOneTabOpen.message.id,
+        );
+        expect(realtimeEventsOfType(adminSocket, "presence.updated")).toEqual([
+          { type: "presence.updated", payload: { userId: bobId, status: "online" } },
+        ]);
+
+        // Closing Bob's last tab (1 -> 0) broadcasts offline to Admin.
+        await bobTab2.close();
+        const bobOffline = await waitForRealtimeEvent(
+          adminSocket,
+          "presence.updated",
+          (event) => event.payload.userId === bobId && event.payload.status === "offline",
+        );
+        expect(bobOffline).toEqual({
+          type: "presence.updated",
+          payload: { userId: bobId, status: "offline" },
+        });
+        expect(realtimeEventsOfType(adminSocket, "presence.updated")).toEqual([
+          { type: "presence.updated", payload: { userId: bobId, status: "online" } },
+          { type: "presence.updated", payload: { userId: bobId, status: "offline" } },
+        ]);
+
+        // Unsolicited client frames still close with 1008 Policy Violation and transition the sender offline.
+        const bobTab3 = await connectRealtime(app, bob.client);
+        sockets.push(bobTab3);
+        await waitForRealtimeEvent(
+          adminSocket,
+          "presence.updated",
+          () =>
+            realtimeEventsOfType(adminSocket, "presence.updated").filter(
+              (event) => event.payload.userId === bobId && event.payload.status === "online",
+            ).length === 2,
+        );
+        bobTab3.sendRaw("client-frame-not-allowed");
+        expect(await bobTab3.closed).toEqual({ code: 1008, reason: "Policy Violation" });
+        await waitForRealtimeEvent(
+          adminSocket,
+          "presence.updated",
+          () =>
+            realtimeEventsOfType(adminSocket, "presence.updated").filter(
+              (event) => event.payload.userId === bobId && event.payload.status === "offline",
+            ).length === 2,
+        );
+      } finally {
+        await closeAll(sockets);
+      }
+    });
+  });
+
+  it("broadcasts offline synchronously on logout, password reset, and Deactivation, and excludes deactivated Users from snapshots", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await joinViaInvite(app, admin.client, {
+        email: "bob-pres-revoke@example.test",
+        handle: "bob-pres-revoke",
+        displayName: "Bob Revoke",
+      });
+      const carol = await joinViaInvite(app, admin.client, {
+        email: "carol-pres-revoke@example.test",
+        handle: "carol-pres-revoke",
+        displayName: "Carol Revoke",
+      });
+      const dave = await joinViaInvite(app, admin.client, {
+        email: "dave-pres-revoke@example.test",
+        handle: "dave-pres-revoke",
+        displayName: "Dave Revoke",
+      });
+      const adminId = admin.session.user.id;
+      const bobId = bob.response.json<AuthSessionResponse>().user.id;
+      const carolId = carol.response.json<AuthSessionResponse>().user.id;
+      const daveId = dave.response.json<AuthSessionResponse>().user.id;
+
+      // Bob also signs in on a second independent device session.
+      const bobDevice2 = app.client();
+      expect(
+        (
+          await bobDevice2.post("/api/auth/login", {
+            json: { email: bob.email, password: bob.password },
+          })
+        ).status,
+      ).toBe(200);
+
+      const adminSocket = await connectRealtime(app, admin.client);
+      const bobDev1Socket = await connectRealtime(app, bob.client);
+      const bobDev2Socket = await connectRealtime(app, bobDevice2);
+      const carolSocket = await connectRealtime(app, carol.client);
+      const daveSocket = await connectRealtime(app, dave.client);
+      const sockets: AppWebSocket[] = [
+        adminSocket,
+        bobDev1Socket,
+        bobDev2Socket,
+        carolSocket,
+        daveSocket,
+      ];
+
+      try {
+        for (const userId of [bobId, carolId, daveId]) {
+          await waitForRealtimeEvent(
+            adminSocket,
+            "presence.updated",
+            (event) => event.payload.userId === userId && event.payload.status === "online",
+          );
+        }
+
+        // 1. Bob logs out of Device 1 only -> stays online because Device 2 is still connected.
+        expect((await bob.client.post("/api/auth/logout")).status).toBe(200);
+        await waitForSessionRevoked(bobDev1Socket, "session_revoked");
+        const fenceAfterDev1Logout = await sendMessage(admin.client, admin.session.generalChannel.id, {
+          body: "Fence after Bob device 1 logout",
+        });
+        await waitForRealtimeEvent(
+          adminSocket,
+          "message.created",
+          (event) => event.payload.message.id === fenceAfterDev1Logout.message.id,
+        );
+        expect(
+          realtimeEventsOfType(adminSocket, "presence.updated").filter(
+            (event) => event.payload.userId === bobId && event.payload.status === "offline",
+          ),
+        ).toEqual([]);
+
+        // Bob logs out of Device 2 -> 1 -> 0 triggers immediate offline broadcast.
+        expect((await bobDevice2.post("/api/auth/logout")).status).toBe(200);
+        await waitForSessionRevoked(bobDev2Socket, "session_revoked");
+        await waitForRealtimeEvent(
+          adminSocket,
+          "presence.updated",
+          (event) => event.payload.userId === bobId && event.payload.status === "offline",
+        );
+
+        // 2. Carol completes a password reset -> revokes all sessions -> offline broadcast.
+        const reset = await createPasswordReset(admin.client, carolId);
+        expect(
+          (await acceptPasswordReset(app.client(), reset.token, uniquePassword("carol-reset")))
+            .status,
+        ).toBe(200);
+        await waitForSessionRevoked(carolSocket, "session_revoked");
+        await waitForRealtimeEvent(
+          adminSocket,
+          "presence.updated",
+          (event) => event.payload.userId === carolId && event.payload.status === "offline",
+        );
+
+        // 3. Admin deactivates Dave -> revokes all sockets -> immediate offline broadcast.
+        expect(
+          (
+            await admin.client.patch(`/api/admin/members/${daveId}`, {
+              json: { status: "deactivated" },
+            })
+          ).status,
+        ).toBe(200);
+        await waitForSessionRevoked(daveSocket, "membership_deactivated");
+        await waitForRealtimeEvent(
+          adminSocket,
+          "presence.updated",
+          (event) => event.payload.userId === daveId && event.payload.status === "offline",
+        );
+
+        // 4. A freshly connecting Member sees only active connected Members in presence.snapshot.
+        const adminSecondTab = await connectRealtime(app, admin.client);
+        sockets.push(adminSecondTab);
+        const freshSnapshot = await waitForRealtimeEvent(adminSecondTab, "presence.snapshot");
+        expect(freshSnapshot).toEqual({
+          type: "presence.snapshot",
+          payload: { onlineUserIds: [adminId] },
+        });
+        expect(freshSnapshot.payload.onlineUserIds).not.toContain(bobId);
+        expect(freshSnapshot.payload.onlineUserIds).not.toContain(carolId);
+        expect(freshSnapshot.payload.onlineUserIds).not.toContain(daveId);
+
+        // No email addresses ever appear in Presence events.
+        expect(JSON.stringify(realtimeEventsOfType(adminSocket, "presence.updated"))).not.toContain(
+          "@example.test",
+        );
+      } finally {
+        await closeAll(sockets);
       }
     });
   });

@@ -469,6 +469,7 @@
 /* Workspace Sidebar */
 
 .slack-sidebar {
+  --avatar-presence-ring: var(--sidebar-bg);
   display: flex;
   flex-direction: column;
   width: var(--sidebar-width);
@@ -629,6 +630,7 @@
 
 .channel-item--active,
 .channel-item--active:hover {
+  --avatar-presence-ring: var(--sidebar-active-bg);
   background: var(--sidebar-active-bg);
 }
 

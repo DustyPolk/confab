@@ -28,6 +28,8 @@ import {
   buildMessageCreatedEvent,
   buildMessageDeletedEvent,
   buildMessageUpdatedEvent,
+  buildPresenceSnapshotEvent,
+  buildPresenceUpdatedEvent,
   buildReactionUpdatedEvent,
   buildReadStateUpdatedEvent,
   buildSessionRevokedEvent,
@@ -56,6 +58,14 @@ const SOCKET_USER_TAG_PREFIX = "user:";
 const SOCKET_SESSION_TAG_PREFIX = "session:";
 const SESSION_ROTATED_CLOSE_CODE = 1000;
 const SESSION_ROTATED_CLOSE_REASON = "session_rotated";
+
+/**
+ * Deduplicates Presence offline broadcasts when a socket is closed by the
+ * server (revocation, rotation, or 1008 policy close) and `workerd` later
+ * invokes `webSocketClose` / `webSocketError` for the same live JS instance.
+ * Holds weak references only (zero timers, zero SQLite state, zero leaks).
+ */
+const notifiedDisconnectedSockets = new WeakSet<WebSocket>();
 
 interface SocketIdentity {
   userId: string;
@@ -183,13 +193,19 @@ function revokeSocket(webSocket: WebSocket, reason: RealtimeRevocationReason): v
   closeSocket(webSocket, closeCodeForReason(reason), reason);
 }
 
-function listSockets(state: DurableObjectState, tag?: string): SocketEntry[] {
+function listSockets(
+  state: DurableObjectState,
+  tag?: string,
+  excludeSockets?: ReadonlySet<WebSocket>,
+): SocketEntry[] {
   const webSockets = tag === undefined ? state.getWebSockets() : state.getWebSockets(tag);
   const entries: SocketEntry[] = [];
   for (const webSocket of webSockets) {
     if (
       webSocket.readyState === WebSocket.CLOSING ||
-      webSocket.readyState === WebSocket.CLOSED
+      webSocket.readyState === WebSocket.CLOSED ||
+      notifiedDisconnectedSockets.has(webSocket) ||
+      excludeSockets?.has(webSocket) === true
     ) {
       continue;
     }
@@ -199,6 +215,177 @@ function listSockets(state: DurableObjectState, tag?: string): SocketEntry[] {
     });
   }
   return entries;
+}
+
+/**
+ * Pushes an immediate `presence.snapshot` frame to a newly accepted socket and
+ * broadcasts `presence.updated` (`"online"`) to all other authorized active
+ * sockets when the Member transitions from 0 to 1 active sockets.
+ */
+function publishPresenceOnConnect(
+  state: DurableObjectState,
+  acceptedSocket: WebSocket,
+  userId: string,
+): void {
+  const otherSockets = listSockets(state, undefined, new Set([acceptedSocket]));
+  if (otherSockets.length === 0) {
+    try {
+      acceptedSocket.send(JSON.stringify(buildPresenceSnapshotEvent([userId])));
+    } catch {
+      // The socket closed before the initial snapshot could be written.
+    }
+    return;
+  }
+
+  const plan = state.storage.transactionSync((): DeliveryPlan => {
+    const sql = state.storage.sql;
+    const now = Date.now();
+    const result: DeliveryPlan = { deliveries: [], revocations: [] };
+    const revocationBySessionUser = new Map<string, RealtimeRevocationReason | null>();
+    const authorizedOtherSockets: WebSocket[] = [];
+    const onlineUserIds = new Set<string>([userId]);
+    const revokedUserIds = new Set<string>();
+    let hadOtherActiveSocketForUser = false;
+
+    for (const { webSocket, identity } of otherSockets) {
+      if (identity === null) {
+        result.revocations.push({ webSocket, reason: REALTIME_CLOSE_REASONS.sessionRevoked });
+        continue;
+      }
+      const sessionKey = `${identity.sessionId}\0${identity.userId}`;
+      let revocation = revocationBySessionUser.get(sessionKey);
+      if (revocation === undefined) {
+        revocation = socketRevocationReason(sql, identity, now);
+        revocationBySessionUser.set(sessionKey, revocation);
+      }
+      if (revocation !== null) {
+        result.revocations.push({ webSocket, reason: revocation });
+        revokedUserIds.add(identity.userId);
+        continue;
+      }
+      authorizedOtherSockets.push(webSocket);
+      onlineUserIds.add(identity.userId);
+      if (identity.userId === userId) {
+        hadOtherActiveSocketForUser = true;
+      }
+    }
+
+    const snapshotPayload = JSON.stringify(buildPresenceSnapshotEvent([...onlineUserIds]));
+    result.deliveries.push({ webSocket: acceptedSocket, payload: snapshotPayload });
+
+    if (!hadOtherActiveSocketForUser && authorizedOtherSockets.length > 0) {
+      const onlinePayload = JSON.stringify(buildPresenceUpdatedEvent(userId, "online"));
+      for (const webSocket of authorizedOtherSockets) {
+        result.deliveries.push({ webSocket, payload: onlinePayload });
+      }
+    }
+
+    if (authorizedOtherSockets.length > 0 && revokedUserIds.size > 0) {
+      const staleOfflineUserIds = [...revokedUserIds]
+        .filter((candidateId) => !onlineUserIds.has(candidateId))
+        .sort();
+      for (const offlineUserId of staleOfflineUserIds) {
+        const offlinePayload = JSON.stringify(buildPresenceUpdatedEvent(offlineUserId, "offline"));
+        for (const webSocket of authorizedOtherSockets) {
+          result.deliveries.push({ webSocket, payload: offlinePayload });
+        }
+      }
+    }
+
+    return result;
+  });
+
+  for (const { webSocket } of plan.revocations) {
+    notifiedDisconnectedSockets.add(webSocket);
+  }
+  sendDeliveries(plan);
+}
+
+/**
+ * Checks remaining live authorized sockets for each candidate User and
+ * synchronously broadcasts `presence.updated` (`"offline"`) to all remaining
+ * authorized sockets when a Member has 0 active sockets left.
+ */
+function broadcastPresenceOfflineIfLastSocket(
+  state: DurableObjectState,
+  candidateUserIds: Iterable<string>,
+  excludedSockets?: ReadonlySet<WebSocket>,
+): void {
+  const candidates = new Set(candidateUserIds);
+  if (candidates.size === 0) {
+    return;
+  }
+  const remainingSockets = listSockets(state, undefined, excludedSockets);
+  if (remainingSockets.length === 0) {
+    return;
+  }
+
+  const plan = state.storage.transactionSync((): DeliveryPlan => {
+    const sql = state.storage.sql;
+    const now = Date.now();
+    const result: DeliveryPlan = { deliveries: [], revocations: [] };
+    const revocationBySessionUser = new Map<string, RealtimeRevocationReason | null>();
+    const authorizedSockets: WebSocket[] = [];
+    const stillOnlineUserIds = new Set<string>();
+
+    for (const { webSocket, identity } of remainingSockets) {
+      if (identity === null) {
+        result.revocations.push({ webSocket, reason: REALTIME_CLOSE_REASONS.sessionRevoked });
+        continue;
+      }
+      const sessionKey = `${identity.sessionId}\0${identity.userId}`;
+      let revocation = revocationBySessionUser.get(sessionKey);
+      if (revocation === undefined) {
+        revocation = socketRevocationReason(sql, identity, now);
+        revocationBySessionUser.set(sessionKey, revocation);
+      }
+      if (revocation !== null) {
+        result.revocations.push({ webSocket, reason: revocation });
+        candidates.add(identity.userId);
+        continue;
+      }
+      authorizedSockets.push(webSocket);
+      stillOnlineUserIds.add(identity.userId);
+    }
+
+    if (authorizedSockets.length === 0) {
+      return result;
+    }
+
+    const offlineUserIds = [...candidates]
+      .filter((userId) => !stillOnlineUserIds.has(userId))
+      .sort();
+    for (const offlineUserId of offlineUserIds) {
+      const offlinePayload = JSON.stringify(buildPresenceUpdatedEvent(offlineUserId, "offline"));
+      for (const webSocket of authorizedSockets) {
+        result.deliveries.push({ webSocket, payload: offlinePayload });
+      }
+    }
+
+    return result;
+  });
+
+  for (const { webSocket } of plan.revocations) {
+    notifiedDisconnectedSockets.add(webSocket);
+  }
+  sendDeliveries(plan);
+}
+
+/**
+ * Handles a WebSocket close, error, or 1008 policy close: marks the socket
+ * disconnected and synchronously broadcasts `presence.updated` (`"offline"`) if
+ * it was the Member's last active socket.
+ */
+export function handleSocketDisconnected(state: DurableObjectState, webSocket: WebSocket): void {
+  if (notifiedDisconnectedSockets.has(webSocket)) {
+    return;
+  }
+  const identity = parseSocketTags(state.getTags(webSocket));
+  notifiedDisconnectedSockets.add(webSocket);
+  if (identity === null) {
+    return;
+  }
+  broadcastPresenceOfflineIfLastSocket(state, [identity.userId], new Set([webSocket]));
 }
 
 /**
@@ -410,6 +597,7 @@ export async function acceptRealtimeUpgrade(
     );
   });
   for (const { webSocket, reason } of staleRevocations) {
+    notifiedDisconnectedSockets.add(webSocket);
     revokeSocket(webSocket, reason);
   }
   if (authOutcome.status === "unauthenticated") {
@@ -444,6 +632,7 @@ export async function acceptRealtimeUpgrade(
       sessionId: session.sessionId,
     }),
   );
+  publishPresenceOnConnect(state, pair[1], session.identity.user.id);
   const headers = session.rolled
     ? {
         "set-cookie": buildSessionCookie(sessionToken, {
@@ -468,10 +657,18 @@ export function closeSocketsForSession(
   sessionId: string,
   reason: RealtimeRevocationReason = REALTIME_CLOSE_REASONS.sessionRevoked,
 ): void {
+  const affectedUserIds = new Set<string>();
+  const closedSockets = new Set<WebSocket>();
   for (const { webSocket, identity } of listSockets(state, sessionSocketTag(sessionId))) {
     if (identity?.sessionId === sessionId) {
+      notifiedDisconnectedSockets.add(webSocket);
+      closedSockets.add(webSocket);
+      affectedUserIds.add(identity.userId);
       revokeSocket(webSocket, reason);
     }
+  }
+  if (affectedUserIds.size > 0) {
+    broadcastPresenceOfflineIfLastSocket(state, affectedUserIds, closedSockets);
   }
 }
 
@@ -491,6 +688,7 @@ export function closeSocketsForUser(
   } = {},
 ): void {
   const reason = options.reason ?? REALTIME_CLOSE_REASONS.sessionRevoked;
+  const closedSockets = new Set<WebSocket>();
   for (const { webSocket, identity } of listSockets(state, userSocketTag(userId))) {
     if (identity?.userId !== userId) {
       continue;
@@ -498,6 +696,8 @@ export function closeSocketsForUser(
     if (options.exceptSessionId !== undefined && identity.sessionId === options.exceptSessionId) {
       continue;
     }
+    notifiedDisconnectedSockets.add(webSocket);
+    closedSockets.add(webSocket);
     if (
       options.rotatedSessionId !== undefined &&
       identity.sessionId === options.rotatedSessionId
@@ -506,6 +706,9 @@ export function closeSocketsForUser(
       continue;
     }
     revokeSocket(webSocket, reason);
+  }
+  if (closedSockets.size > 0) {
+    broadcastPresenceOfflineIfLastSocket(state, [userId], closedSockets);
   }
 }
 

@@ -9,6 +9,7 @@ import {
   joinViaInvite,
   sendDirectMessage,
   sendMessage,
+  sendReply,
   uniquePassword,
   uploadPendingAttachment,
   type HttpClient,
@@ -474,6 +475,403 @@ test("shows Attachments to current members and denies non-members at the browser
     expect(await carolPage.content()).not.toContain("private-secret.png");
 
     await Promise.all([bobContext.close(), carolContext.close()]);
+    expect(monitor.externalRequests).toEqual([]);
+    expect(monitor.consoleErrors).toEqual([]);
+    expect(monitor.failedRequests).toEqual([]);
+  });
+});
+
+async function dispatchClipboardImagePaste(
+  target: Locator,
+  file: { name: string; mimeType: string; bytes: Buffer },
+): Promise<boolean> {
+  return target.evaluate(
+    (element, payload) => {
+      const dt = new DataTransfer();
+      dt.items.add(
+        new File([new Uint8Array(payload.bytes)], payload.name, { type: payload.mimeType }),
+      );
+      const event = new ClipboardEvent("paste", {
+        clipboardData: dt,
+        bubbles: true,
+        cancelable: true,
+      });
+      element.dispatchEvent(event);
+      return event.defaultPrevented;
+    },
+    { name: file.name, mimeType: file.mimeType, bytes: Array.from(file.bytes) },
+  );
+}
+
+async function dispatchDragFiles(
+  target: Locator,
+  eventType: "dragenter" | "dragover" | "dragleave" | "drop",
+  files: ReadonlyArray<{ name: string; mimeType: string; bytes: Buffer }>,
+): Promise<boolean> {
+  return target.evaluate(
+    (element, payload) => {
+      const dt = new DataTransfer();
+      for (const file of payload.files) {
+        dt.items.add(
+          new File([new Uint8Array(file.bytes)], file.name, { type: file.mimeType }),
+        );
+      }
+      const event = new DragEvent(payload.eventType, {
+        dataTransfer: dt,
+        bubbles: true,
+        cancelable: true,
+      });
+      element.dispatchEvent(event);
+      return event.defaultPrevented;
+    },
+    {
+      eventType,
+      files: files.map((file) => ({
+        name: file.name,
+        mimeType: file.mimeType,
+        bytes: Array.from(file.bytes),
+      })),
+    },
+  );
+}
+
+test("pastes clipboard images and drags/drops files across Channel, DM, and Thread Reply composers", async ({
+  page,
+}) => {
+  await withApp(async (app) => {
+    const adminEmail = "composer-media-admin@example.test";
+    const adminPassword = uniquePassword("composer-media-admin");
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "Composer Media Workspace",
+      email: adminEmail,
+      handle: "composer-media-admin",
+      displayName: "Composer Media Admin",
+      password: adminPassword,
+    });
+    expect(setup.response.status).toBe(201);
+    const bob = await joinViaInvite(app, setup.client, {
+      email: "bob-composer-media@example.test",
+      handle: "bob-composer-media",
+      displayName: "Bob Media",
+      password: uniquePassword("bob-composer-media"),
+    });
+    const bobId = bob.response.json<{ user: { id: string } }>().user.id;
+    const room = await createChannel(setup.client, {
+      slug: "composer-media",
+      visibility: "public",
+    });
+    await sendMessage(setup.client, room.channel.id, { body: "Root for paste and drop" });
+    const dm = await sendDirectMessage(setup.client, bobId, { body: "DM root for media" });
+
+    const monitor = monitorPage(page, app, [401]);
+    await signInThroughUi(page, app, adminEmail, adminPassword);
+    await channelsNav(page).getByRole("link", { name: "#composer-media" }).click();
+
+    const region = timeline(page, "composer-media");
+    const composerInput = region.getByLabel("Message text");
+    await expect(composerInput).toBeEnabled();
+
+    // Plain-text paste must remain untouched (not prevented, no attachment drafts).
+    const plainTextPrevented = await composerInput.evaluate((element) => {
+      const dt = new DataTransfer();
+      dt.setData("text/plain", "just plain text");
+      const event = new ClipboardEvent("paste", {
+        clipboardData: dt,
+        bubbles: true,
+        cancelable: true,
+      });
+      element.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    expect(plainTextPrevented).toBe(false);
+    await expect(region.getByTestId("attachment-draft")).toHaveCount(0);
+
+    // Pasting a generic clipboard image generates a deterministic pasted-image-YYYYMMDD-HHMMSS.png name.
+    const imagePastePrevented = await dispatchClipboardImagePaste(composerInput, {
+      name: "image.png",
+      mimeType: "image/png",
+      bytes: PNG_BYTES,
+    });
+    expect(imagePastePrevented).toBe(true);
+    const pastedDraft = region.getByTestId("attachment-draft");
+    await expect(pastedDraft).toHaveCount(1);
+    await expect(pastedDraft).toHaveAttribute("data-attachment-state", "uploaded");
+    const generatedName = await pastedDraft.getAttribute("data-attachment-name");
+    expect(generatedName).toMatch(/^pasted-image-\d{8}-\d{6}\.png$/);
+
+    await region.getByRole("button", { name: "Send" }).click();
+    const pastedMessage = messageItems(page, "composer-media").filter({
+      has: page.getByRole("img", { name: `Preview of ${generatedName}` }),
+    });
+    await expect(pastedMessage).toHaveCount(1);
+    await expect(pastedMessage.getByTestId("attachment-image")).toHaveAttribute(
+      "data-preview-state",
+      "loaded",
+    );
+
+    // Dragging files shows a non-flickering drop overlay across nested children and uploads on drop.
+    const composerDock = region.locator(".composer-dock");
+    const dropFiles = [
+      {
+        name: "dropped-spec.txt",
+        mimeType: "text/plain",
+        bytes: Buffer.from("dropped file payload"),
+      },
+    ];
+    await dispatchDragFiles(composerDock, "dragenter", dropFiles);
+    await expect(region.getByTestId("composer-drop-overlay")).toBeVisible();
+    // Moving into nested textarea then firing dragleave on outer must keep overlay visible.
+    await dispatchDragFiles(composerInput, "dragenter", dropFiles);
+    await dispatchDragFiles(composerDock, "dragleave", dropFiles);
+    await expect(region.getByTestId("composer-drop-overlay")).toBeVisible();
+    // Dropping clears the overlay and uploads through the Attachment pipeline.
+    await dispatchDragFiles(composerDock, "drop", dropFiles);
+    await expect(region.getByTestId("composer-drop-overlay")).toHaveCount(0);
+    const droppedDraft = draftFor(region, "dropped-spec.txt");
+    await expect(droppedDraft).toHaveAttribute("data-attachment-state", "uploaded");
+    await region.getByRole("button", { name: "Send" }).click();
+    await expect(
+      messageItems(page, "composer-media").filter({ hasText: "dropped-spec.txt" }),
+    ).toHaveCount(1);
+
+    // Dragging an empty file enforces the existing Attachment validation error.
+    await dispatchDragFiles(composerDock, "drop", [
+      { name: "empty-drop.txt", mimeType: "text/plain", bytes: Buffer.alloc(0) },
+    ]);
+    await expect(region.getByText("Attachments cannot be empty.")).toBeVisible();
+    await expect(region.getByTestId("attachment-draft")).toHaveCount(0);
+
+    // Thread Reply composer supports clipboard image paste and drag-and-drop.
+    const rootItem = messageItems(page, "composer-media").filter({
+      hasText: "Root for paste and drop",
+    });
+    await rootItem.hover();
+    await rootItem.getByRole("button", { name: "Reply", exact: true }).click();
+    const threadRegion = page.getByRole("region", { name: "Thread", exact: true });
+    await expect(threadRegion).toBeVisible();
+    const threadInput = threadRegion.getByLabel("Reply text");
+    await expect(threadInput).toBeEnabled();
+    await dispatchClipboardImagePaste(threadInput, {
+      name: "",
+      mimeType: "image/png",
+      bytes: PNG_BYTES,
+    });
+    const threadPastedDraft = threadRegion.getByTestId("attachment-draft");
+    await expect(threadPastedDraft).toHaveCount(1);
+    await expect(threadPastedDraft).toHaveAttribute("data-attachment-state", "uploaded");
+    const threadGeneratedName = await threadPastedDraft.getAttribute("data-attachment-name");
+    expect(threadGeneratedName).toMatch(/^pasted-image-\d{8}-\d{6}\.png$/);
+
+    const threadDock = threadRegion.locator(".composer-dock");
+    await dispatchDragFiles(threadDock, "dragenter", [
+      { name: "thread-drop.txt", mimeType: "text/plain", bytes: Buffer.from("thread drop") },
+    ]);
+    await expect(threadRegion.getByTestId("composer-drop-overlay")).toBeVisible();
+    await dispatchDragFiles(threadDock, "drop", [
+      { name: "thread-drop.txt", mimeType: "text/plain", bytes: Buffer.from("thread drop") },
+    ]);
+    await expect(threadRegion.getByTestId("composer-drop-overlay")).toHaveCount(0);
+    await expect(draftFor(threadRegion, "thread-drop.txt")).toHaveAttribute(
+      "data-attachment-state",
+      "uploaded",
+    );
+    await threadRegion.getByRole("button", { name: "Send reply" }).click();
+    const threadReply = threadRegion
+      .getByRole("list", { name: "Replies" })
+      .getByRole("listitem")
+      .filter({ hasText: "thread-drop.txt" });
+    await expect(threadReply).toHaveCount(1);
+    await expect(
+      threadReply.getByRole("img", { name: `Preview of ${threadGeneratedName}` }),
+    ).toBeVisible();
+
+    // DM composer supports clipboard image paste and drag-and-drop.
+    await directMessagesNav(page).getByRole("link", { name: /Bob Media/ }).click();
+    await expect(page).toHaveURL(`${app.baseUrl}/dm/${dm.conversation.id}`);
+    const dmRegion = page.getByRole("region", { name: "Messages with Bob Media" });
+    const dmInput = dmRegion.getByLabel("Message text");
+    await expect(dmInput).toBeEnabled();
+    await dispatchClipboardImagePaste(dmInput, {
+      name: "dm-shot.png",
+      mimeType: "image/png",
+      bytes: PNG_BYTES,
+    });
+    await expect(draftFor(dmRegion, "dm-shot.png")).toHaveAttribute(
+      "data-attachment-state",
+      "uploaded",
+    );
+    await dispatchDragFiles(dmRegion.locator(".composer-dock"), "drop", [
+      { name: "dm-drop.txt", mimeType: "text/plain", bytes: Buffer.from("dm drop") },
+    ]);
+    await expect(draftFor(dmRegion, "dm-drop.txt")).toHaveAttribute(
+      "data-attachment-state",
+      "uploaded",
+    );
+    await dmRegion.getByRole("button", { name: "Send" }).click();
+    const dmSent = dmRegion
+      .getByRole("list", { name: "Messages" })
+      .getByRole("listitem")
+      .filter({ hasText: "dm-drop.txt" });
+    await expect(dmSent).toHaveCount(1);
+    await expect(dmSent.getByRole("img", { name: "Preview of dm-shot.png" })).toBeVisible();
+
+    expect(monitor.externalRequests).toEqual([]);
+    expect(monitor.consoleErrors).toEqual([]);
+    expect(monitor.failedRequests).toEqual([]);
+  });
+});
+
+test("opens loaded inline raster image Attachments in a keyboard-accessible ImageLightbox with navigation, download, and focus restoration", async ({
+  page,
+}) => {
+  await withApp(async (app) => {
+    const { adminEmail, adminPassword, channelId, adminClient } = await setupAdminAndChannel(
+      app,
+      "browser-lightbox",
+    );
+
+    // Seed a Message with 2 inline raster images + 1 non-image file, plus a Thread Reply with 1 image.
+    const firstUpload = await uploadPendingAttachment(adminClient, {
+      filename: "first-shot.png",
+      contentType: "image/png",
+      bytes: PNG_BYTES,
+    });
+    const noteUpload = await uploadPendingAttachment(adminClient, {
+      filename: "notes.txt",
+      contentType: "text/plain",
+      bytes: Buffer.from("not an image"),
+    });
+    const secondUpload = await uploadPendingAttachment(adminClient, {
+      filename: "second-shot.png",
+      contentType: "image/png",
+      bytes: PNG_BYTES,
+    });
+    const seededRoot = await sendMessage(adminClient, channelId, {
+      body: "Two screenshots and a note",
+      attachmentIds: [
+        firstUpload.attachment.id,
+        noteUpload.attachment.id,
+        secondUpload.attachment.id,
+      ],
+    });
+    const replyUpload = await uploadPendingAttachment(adminClient, {
+      filename: "reply-shot.png",
+      contentType: "image/png",
+      bytes: PNG_BYTES,
+    });
+    await sendReply(adminClient, channelId, seededRoot.message.id, {
+      body: "Single image in thread",
+      attachmentIds: [replyUpload.attachment.id],
+    });
+
+    const monitor = monitorPage(page, app, [401]);
+    await signInThroughUi(page, app, adminEmail, adminPassword);
+    await channelsNav(page).getByRole("link", { name: "#browser-lightbox" }).click();
+
+    const region = timeline(page, "browser-lightbox");
+    const item = messageItems(page, "browser-lightbox").filter({
+      hasText: "Two screenshots and a note",
+    });
+    await expect(
+      item.locator('[data-testid="attachment-image"][data-preview-state="loaded"]'),
+    ).toHaveCount(2);
+
+    // Clicking the first loaded inline image opens the Lightbox modal.
+    await item.getByRole("img", { name: "Preview of first-shot.png" }).click();
+    const lightbox = page.getByTestId("image-lightbox");
+    await expect(lightbox).toBeVisible();
+    await expect(lightbox).toHaveAttribute("role", "dialog");
+    await expect(lightbox).toHaveAttribute("aria-modal", "true");
+    await expect(lightbox).toContainText("first-shot.png");
+    await expect(lightbox).toContainText("70 B");
+    await expect(lightbox).toContainText("1 / 2");
+
+    const lightboxImage = lightbox.getByTestId("image-lightbox-image");
+    await expect(lightboxImage).toHaveAttribute(
+      "src",
+      `/api/attachments/${firstUpload.attachment.id}`,
+    );
+    await expect
+      .poll(async () =>
+        lightboxImage.evaluate((img) => (img as HTMLImageElement).naturalWidth),
+      )
+      .toBeGreaterThan(0);
+
+    // Direct Download link inside the Lightbox downloads exact bytes.
+    const downloadLink = lightbox.getByRole("link", { name: "Download first-shot.png" });
+    await expect(downloadLink).toHaveAttribute(
+      "href",
+      `/api/attachments/${firstUpload.attachment.id}`,
+    );
+    const [download] = await Promise.all([page.waitForEvent("download"), downloadLink.click()]);
+    expect(download.suggestedFilename()).toBe("first-shot.png");
+    const downloadedPath = await download.path();
+    expect(downloadedPath).not.toBeNull();
+    expect((await readFile(downloadedPath ?? "")).equals(PNG_BYTES)).toBe(true);
+
+    // ArrowRight / ArrowLeft and Next / Previous buttons navigate only across inline images.
+    await page.keyboard.press("ArrowRight");
+    await expect(lightbox).toContainText("second-shot.png");
+    await expect(lightbox).toContainText("2 / 2");
+    await expect(lightboxImage).toHaveAttribute(
+      "src",
+      `/api/attachments/${secondUpload.attachment.id}`,
+    );
+
+    await page.keyboard.press("ArrowLeft");
+    await expect(lightbox).toContainText("first-shot.png");
+    await expect(lightbox).toContainText("1 / 2");
+
+    await lightbox.getByRole("button", { name: "Next image" }).click();
+    await expect(lightbox).toContainText("second-shot.png");
+    await lightbox.getByRole("button", { name: "Previous image" }).click();
+    await expect(lightbox).toContainText("first-shot.png");
+
+    // Escape closes the Lightbox and restores focus to the image's keyboard trigger.
+    await page.keyboard.press("Escape");
+    await expect(lightbox).toHaveCount(0);
+    const firstTrigger = item.getByRole("button", { name: "View first-shot.png full size" });
+    await expect(firstTrigger).toBeFocused();
+
+    // Keyboard activation (Enter) re-opens Lightbox; Close button dismisses and restores focus.
+    await page.keyboard.press("Enter");
+    await expect(lightbox).toBeVisible();
+    await lightbox.getByRole("button", { name: "Close image preview" }).click();
+    await expect(lightbox).toHaveCount(0);
+    await expect(firstTrigger).toBeFocused();
+
+    // Clicking the backdrop dismisses the Lightbox.
+    await item.getByRole("img", { name: "Preview of second-shot.png" }).click();
+    await expect(lightbox).toBeVisible();
+    await expect(lightbox).toContainText("second-shot.png");
+    await page.getByTestId("image-lightbox-backdrop").click({ position: { x: 8, y: 8 } });
+    await expect(lightbox).toHaveCount(0);
+
+    // Thread panel inline image opens single-image Lightbox without prev/next controls.
+    await item.hover();
+    await item.getByRole("button", { name: "Reply", exact: true }).click();
+    const threadRegion = page.getByRole("region", { name: "Thread", exact: true });
+    await expect(threadRegion).toBeVisible();
+    const replyItem = threadRegion
+      .getByRole("list", { name: "Replies" })
+      .getByRole("listitem")
+      .filter({ hasText: "Single image in thread" });
+    await expect(replyItem.getByTestId("attachment-image")).toHaveAttribute(
+      "data-preview-state",
+      "loaded",
+    );
+    await replyItem.getByRole("img", { name: "Preview of reply-shot.png" }).click();
+    await expect(lightbox).toBeVisible();
+    await expect(lightbox).toContainText("reply-shot.png");
+    await expect(lightbox.getByRole("button", { name: "Previous image" })).toHaveCount(0);
+    await expect(lightbox.getByRole("button", { name: "Next image" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(lightbox).toHaveCount(0);
+    await expect(
+      replyItem.getByRole("button", { name: "View reply-shot.png full size" }),
+    ).toBeFocused();
+
+    await expect(region).toBeVisible();
     expect(monitor.externalRequests).toEqual([]);
     expect(monitor.consoleErrors).toEqual([]);
     expect(monitor.failedRequests).toEqual([]);

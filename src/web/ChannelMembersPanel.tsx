@@ -13,6 +13,7 @@ import {
 } from "./api";
 import { CloseIcon } from "./Icons";
 import { MemberPicker } from "./MemberPicker";
+import { usePresence } from "./presence";
 import { useRealtime } from "./realtime";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
@@ -53,6 +54,7 @@ export function ChannelMembersPanel({
 }: ChannelMembersPanelProps): React.JSX.Element {
   const { reconnectCount } = useRealtime();
   const { resolveUser } = useUserIdentity();
+  const presence = usePresence();
   const seenReconnectCount = useRef(reconnectCount);
   const [members, setMembers] = useState<MemberDirectoryEntry[] | null>(null);
   const [membersError, setMembersError] = useState<string | null>(null);
@@ -291,7 +293,10 @@ export function ChannelMembersPanel({
                 const isSelf = member.id === session.user.id;
                 return (
                   <li className="channel-member-row" key={member.id}>
-                    <UserAvatar avatar={member.avatar} />
+                    <UserAvatar
+                      avatar={member.avatar}
+                      presence={presence.statusOf(member.id)}
+                    />
                     <span className="channel-member-copy">
                       <span className="channel-member-name-line">
                         <span className="channel-member-name">{member.displayName}</span>

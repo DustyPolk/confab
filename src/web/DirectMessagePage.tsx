@@ -6,6 +6,7 @@ import type {
   ConversationSummary,
 } from "../shared/api";
 import { ConversationTimeline } from "./ConversationTimeline";
+import { usePresence } from "./presence";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
 import { DIRECT_MESSAGE_NEW_PATH, handleSpaLinkClick } from "./router";
@@ -59,6 +60,7 @@ export function DirectMessagePage({
   onSignedOut,
 }: DirectMessagePageProps): React.JSX.Element {
   const { resolveUser } = useUserIdentity();
+  const presence = usePresence();
   const conversation =
     conversations?.find(
       (entry) => entry.kind === "dm" && entry.id === conversationId && entry.dm !== null,
@@ -80,6 +82,7 @@ export function DirectMessagePage({
               size="sm"
               className="dm-header-avatar"
               testId="dm-counterpart-avatar"
+              presence={presence.statusOf(counterpart.id)}
             />
             <div className="dm-header-copy">
               <h2>{counterpart.displayName}</h2>

@@ -46,6 +46,7 @@ import { NewDirectMessagePage } from "./NewDirectMessagePage";
 import { ProfileDialog } from "./ProfileDialog";
 import { UserAvatar } from "./UserAvatar";
 import { QuickSwitcher } from "./QuickSwitcher";
+import { usePresence } from "./presence";
 import { useRealtime, useWebTransport } from "./realtime";
 import { createSidebarSyncStore } from "./sidebar-sync";
 import { useUserIdentity } from "./user-identity";
@@ -152,6 +153,7 @@ export function AppShell({
 }: AppShellProps): React.JSX.Element {
   const { membership, workspace, generalChannel } = session;
   const { resolveUser } = useUserIdentity();
+  const presence = usePresence();
   const user = resolveUser(session.user);
   const realtime = useRealtime();
   const transport = useWebTransport();
@@ -878,7 +880,11 @@ export function AppShell({
                                 aria-current={current ? "page" : undefined}
                                 onClick={(event) => handleNavClick(event, href)}
                               >
-                                <UserAvatar avatar={entry.counterpart.avatar} size="xs" />
+                                <UserAvatar
+                                  avatar={entry.counterpart.avatar}
+                                  size="xs"
+                                  presence={presence.statusOf(entry.counterpart.id)}
+                                />
                                 <span className="channel-link-label">
                                   {entry.counterpart.displayName}
                                 </span>

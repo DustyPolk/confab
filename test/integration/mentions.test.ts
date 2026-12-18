@@ -650,7 +650,11 @@ describe("mention realtime delivery and reconnect", () => {
 
         // A Member who never had Channel access received no Conversation events,
         // and no event payload leaked an email address.
-        expect(realtimeEvents(carolSocket)).toEqual([]);
+        expect(
+          realtimeEvents(carolSocket).filter(
+            (event) => event.type !== "presence.snapshot" && event.type !== "presence.updated",
+          ),
+        ).toEqual([]);
         for (const event of realtimeEvents(adminSocket)) {
           expect(JSON.stringify(event)).not.toContain("@example.test");
         }
@@ -663,7 +667,11 @@ describe("mention realtime delivery and reconnect", () => {
         });
         const reconnectSocket = await connectRealtime(app, bob.client);
         sockets.push(reconnectSocket);
-        expect(realtimeEvents(reconnectSocket)).toEqual([]);
+        expect(
+          realtimeEvents(reconnectSocket).filter(
+            (event) => event.type !== "presence.snapshot" && event.type !== "presence.updated",
+          ),
+        ).toEqual([]);
         const history = await listMessages(bob.client, room.channel.id);
         const recovered = history.body.messages.find(
           (message) => message.id === offlineRoot.message.id,
