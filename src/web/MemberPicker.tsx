@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { MemberDirectoryEntry } from "../shared/api";
 import { ApiRequestError, fetchMembers } from "./api";
+import { usePresence } from "./presence";
 import { useRealtime } from "./realtime";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
@@ -51,6 +52,7 @@ export function MemberPicker({
 }: MemberPickerProps): React.JSX.Element {
   const { reconnectCount } = useRealtime();
   const { resolveUser } = useUserIdentity();
+  const presence = usePresence();
   const seenReconnectCount = useRef(reconnectCount);
   const [loaded, setLoaded] = useState<MemberDirectoryEntry[] | null>(members === undefined ? null : [...members]);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -249,7 +251,10 @@ export function MemberPicker({
 
       {resolvedSelected !== null ? (
         <div className="member-picker-selected" data-testid={`${id}-selected`}>
-          <UserAvatar avatar={resolvedSelected.avatar} />
+          <UserAvatar
+            avatar={resolvedSelected.avatar}
+            presence={presence.statusOf(resolvedSelected.id)}
+          />
           <span className="member-picker-selected-copy">
             <span className="member-picker-name">{resolvedSelected.displayName}</span>
             <span className="member-picker-handle">@{resolvedSelected.handle}</span>
@@ -334,7 +339,10 @@ export function MemberPicker({
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => choose(member)}
               >
-                <UserAvatar avatar={member.avatar} />
+                <UserAvatar
+                  avatar={member.avatar}
+                  presence={presence.statusOf(member.id)}
+                />
                 <span className="member-picker-option-copy">
                   <span className="member-picker-name">{member.displayName}</span>
                   <span className="member-picker-handle">@{member.handle}</span>
