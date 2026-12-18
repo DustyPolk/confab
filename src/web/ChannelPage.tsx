@@ -36,6 +36,9 @@ interface ChannelPageProps {
     level: NotificationPreferenceLevel,
   ) => void;
   initialThreadRootId?: string | null;
+  targetMessageSequence?: number | null;
+  targetReplyMessageId?: string | null;
+  onClearMessageAnchor?: () => void;
   onThreadRouteChange?: (rootMessageId: string | null) => void;
   onNavigate: (path: string) => void;
   onSignedOut: () => void;
@@ -66,6 +69,9 @@ export function ChannelPage({
   onConversationReadState,
   onNotificationPreferenceChange,
   initialThreadRootId = null,
+  targetMessageSequence = null,
+  targetReplyMessageId = null,
+  onClearMessageAnchor,
   onThreadRouteChange,
   onNavigate,
   onSignedOut,
@@ -364,6 +370,9 @@ export function ChannelPage({
           mentionScope={{ kind: "channel", channelId: joinedChannel.id }}
           onConversationReadState={onConversationReadState}
           initialThreadRootId={initialThreadRootId}
+          targetMessageSequence={targetMessageSequence}
+          targetReplyMessageId={targetReplyMessageId}
+          onClearMessageAnchor={onClearMessageAnchor}
           onThreadRouteChange={handleThreadRouteChange}
           rightPane={
             membersOpen ? (

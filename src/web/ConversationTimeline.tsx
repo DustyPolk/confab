@@ -13,6 +13,7 @@ import { groupTimelineEntries } from "./message-grouping";
 import { MessageItem } from "./MessageItem";
 import {
   MessageStreamComposer,
+  MessageStreamNewerPagination,
   MessageStreamOlderPagination,
   useConversationSync,
   useMessageComposer,
@@ -52,6 +53,12 @@ export interface ConversationTimelineProps {
   onConversationReadState?: (state: ConversationReadState) => void;
   initialThreadRootId?: string | null;
   onThreadRouteChange?: (rootMessageId: string | null) => void;
+  /** Optional root Message sequence from `?message=` to anchor, scroll to, and highlight. */
+  targetMessageSequence?: number | null;
+  /** Optional Reply ID from `?reply=` to scroll to and highlight inside the open Thread. */
+  targetReplyMessageId?: string | null;
+  /** Clears `?message=` from the current URL when jumping back to the live tail. */
+  onClearMessageAnchor?: () => void;
   onDirectMessageSent?: (
     conversation: ConversationSummary,
     message: Message,
@@ -80,6 +87,9 @@ export function ConversationTimeline({
   onConversationReadState,
   initialThreadRootId = null,
   onThreadRouteChange,
+  targetMessageSequence = null,
+  targetReplyMessageId = null,
+  onClearMessageAnchor,
   onDirectMessageSent,
   mentionScope,
   rightPane = null,
@@ -93,10 +103,23 @@ export function ConversationTimeline({
   const [selectedRootId, setSelectedRootId] = useState<string | null>(
     initialThreadRootId ?? null,
   );
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const pinnedToBottomRef = useRef(true);
+  const pinnedToBottomRef = useRef(targetMessageSequence === null);
+  const scrollToBottomOnLoadRef = useRef(false);
+  const scrolledTargetKeyRef = useRef<string | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevConversationIdRef = useRef<string | null>(null);
   const prevLastKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setSelectedRootId(initialThreadRootId ?? null);
@@ -139,6 +162,7 @@ export function ConversationTimeline({
     target,
     session,
     selectedThreadRootId: conversationId !== null ? selectedRootId : null,
+    targetMessageSequence,
     callbacks: syncCallbacks,
   });
 
@@ -167,6 +191,18 @@ export function ConversationTimeline({
     void engine.loadOlder();
   }, [engine]);
 
+  const handleLoadNewer = useCallback((): void => {
+    void engine.loadNewer();
+  }, [engine]);
+
+  const handleJumpToLatest = useCallback((): void => {
+    scrollToBottomOnLoadRef.current = true;
+    scrolledTargetKeyRef.current = null;
+    setHighlightedMessageId(null);
+    onClearMessageAnchor?.();
+    void engine.jumpToLatest();
+  }, [engine, onClearMessageAnchor]);
+
   const handleRetry = useCallback(
     (entry: LocalEntry): void => {
       void engine.retry(entry);
@@ -187,8 +223,53 @@ export function ConversationTimeline({
     return last.kind === "sent" ? last.message.id : `local:${last.clientMessageId}`;
   }, [timeline.entries]);
 
-  // Auto-scroll to bottom on initial load of a Conversation and when new
-  // messages arrive while near the bottom; never yank scroll when reading history.
+  // Scroll to and briefly highlight the targeted root Message when jumping via `?message=<seq>`.
+  useEffect(() => {
+    if (
+      conversationId === null ||
+      targetMessageSequence === null ||
+      !timeline.loaded ||
+      timeline.loading
+    ) {
+      return;
+    }
+    const jumpKey = `${conversationId}:${targetMessageSequence}`;
+    if (scrolledTargetKeyRef.current === jumpKey) {
+      return;
+    }
+    const match = timeline.entries.find(
+      (entry) => entry.kind === "sent" && entry.message.sequence === targetMessageSequence,
+    );
+    if (match === undefined || match.kind !== "sent") {
+      return;
+    }
+    scrolledTargetKeyRef.current = jumpKey;
+    pinnedToBottomRef.current = false;
+    const targetId = match.message.id;
+    setHighlightedMessageId(targetId);
+
+    const container = scrollRef.current;
+    if (container !== null) {
+      const targetEl = container.querySelector<HTMLElement>(
+        `[data-message-id="${CSS.escape(targetId)}"]`,
+      );
+      if (targetEl !== null) {
+        targetEl.scrollIntoView({ block: "center" });
+      }
+    }
+
+    if (highlightTimerRef.current !== null) {
+      clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = setTimeout(() => {
+      highlightTimerRef.current = null;
+      setHighlightedMessageId((current) => (current === targetId ? null : current));
+    }, 2800);
+  }, [conversationId, targetMessageSequence, timeline.entries, timeline.loaded, timeline.loading]);
+
+  // Auto-scroll to bottom on initial load of a Conversation (when not anchored),
+  // after clicking "Jump to latest", and when new messages arrive while near the
+  // bottom; never yank scroll when viewing history or an anchored window.
   useEffect(() => {
     const container = scrollRef.current;
     if (container === null || timeline.loading) {
@@ -199,11 +280,22 @@ export function ConversationTimeline({
     prevConversationIdRef.current = conversationId;
     prevLastKeyRef.current = lastEntryKey;
 
+    if (scrollToBottomOnLoadRef.current && !timeline.hasNewer) {
+      scrollToBottomOnLoadRef.current = false;
+      container.scrollTop = container.scrollHeight;
+      pinnedToBottomRef.current = true;
+      return;
+    }
+
+    if (timeline.hasNewer || targetMessageSequence !== null) {
+      return;
+    }
+
     if (conversationChanged || (newestChanged && pinnedToBottomRef.current)) {
       container.scrollTop = container.scrollHeight;
       pinnedToBottomRef.current = true;
     }
-  }, [conversationId, lastEntryKey, timeline.loading]);
+  }, [conversationId, lastEntryKey, targetMessageSequence, timeline.hasNewer, timeline.loading]);
 
   const handleScroll = useCallback((): void => {
     const container = scrollRef.current;
@@ -284,6 +376,11 @@ export function ConversationTimeline({
                           entry={entry}
                           currentUserId={userId}
                           compact={compact}
+                          highlighted={
+                            entry.kind === "sent" &&
+                            highlightedMessageId !== null &&
+                            entry.message.id === highlightedMessageId
+                          }
                           canModeratePublicChannel={canModeratePublicChannel}
                           onOpenThread={conversationId !== null ? handleOpenThread : undefined}
                           onRetry={handleRetry}
@@ -298,9 +395,38 @@ export function ConversationTimeline({
                   })}
                 </ol>
               )}
+
+              <MessageStreamNewerPagination
+                newer={timeline.newer}
+                onLoad={handleLoadNewer}
+              />
             </>
           )}
         </div>
+
+        {timeline.hasNewer ? (
+          <div
+            className="jump-to-latest-bar"
+            data-testid="jump-to-latest-bar"
+            role="status"
+          >
+            <span className="jump-to-latest-copy" data-testid="jump-to-latest-copy">
+              {timeline.newMessageCount > 0
+                ? `Viewing older messages · ${timeline.newMessageCount} new ${
+                    timeline.newMessageCount === 1 ? "message" : "messages"
+                  }`
+                : "Viewing older messages"}
+            </span>
+            <button
+              type="button"
+              className="button button--primary jump-to-latest-btn"
+              data-testid="jump-to-latest-button"
+              onClick={handleJumpToLatest}
+            >
+              Jump to latest
+            </button>
+          </div>
+        ) : null}
 
         <MessageStreamComposer
           controller={composer}
@@ -326,6 +452,7 @@ export function ConversationTimeline({
           onClose={handleCloseThread}
           onSignedOut={onSignedOut}
           mentionCandidates={mentionCandidates}
+          targetReplyMessageId={targetReplyMessageId}
         />
       ) : rightPane !== null ? (
         rightPane

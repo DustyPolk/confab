@@ -374,6 +374,10 @@ describe("1:1 DM creation with the first Message", () => {
       expect(aliceRead.body).toEqual({
         messages: [message],
         nextCursor: null,
+        hasOlder: false,
+        hasNewer: false,
+        nextBeforeCursor: null,
+        nextAfterCursor: null,
         latestSequence: 1,
       });
       expectEmailFree(aliceRead.bodyText, [
@@ -388,6 +392,10 @@ describe("1:1 DM creation with the first Message", () => {
       expect(bobRead.body).toEqual({
         messages: [{ ...message, threadParticipant: false }],
         nextCursor: null,
+        hasOlder: false,
+        hasNewer: false,
+        nextBeforeCursor: null,
+        nextAfterCursor: null,
         latestSequence: 1,
       });
       expectEmailFree(bobRead.bodyText, [
@@ -1500,6 +1508,10 @@ describe("DM Message history, bounds, and Conversation sidebar order", () => {
       expect((await listMessages(alice.client, dmId, "?before=1")).body).toEqual({
         messages: [],
         nextCursor: null,
+        hasOlder: false,
+        hasNewer: false,
+        nextBeforeCursor: null,
+        nextAfterCursor: null,
         latestSequence: 106,
       });
       expect(

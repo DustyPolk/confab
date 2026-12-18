@@ -207,11 +207,13 @@ test("shows loading, error, and empty Mentions states, then live root and Reply 
     await expect(navBadge).toHaveAttribute("data-unread-mention-count", "2");
     await expect(navBadge).toHaveText("@ 2");
 
-    // A root Mention links to the Conversation: opening it clears the root
-    // Mention's unread status and the Conversation unread badge, while the Reply
-    // Mention stays unread because its Thread was not read.
+    // A root Mention links to the Conversation anchored at that Message: opening
+    // it clears the root Mention's unread status and the Conversation unread badge,
+    // while the Reply Mention stays unread because its Thread was not read.
     await oldestItem.getByTestId("mention-open-link").click();
-    await expect(page).toHaveURL(`${app.baseUrl}/channels/mentions-browser-room`);
+    await expect(page).toHaveURL(
+      `${app.baseUrl}/channels/mentions-browser-room?message=${rootMention.message.sequence}`,
+    );
     await expect(page.getByRole("main").getByRole("heading", { level: 2, name: "#mentions-browser-room" })).toBeVisible();
     await expect(timeline(page, "mentions-browser-room").getByText("Root ping @bob-mentions", { exact: true })).toBeVisible();
     await expect(
@@ -227,11 +229,11 @@ test("shows loading, error, and empty Mentions states, then live root and Reply 
     await expect(readRootItem.getByTestId("mention-read-state")).toHaveText("Read");
     await expect(mentionItems(page).first()).toHaveAttribute("data-unread", "true");
 
-    // A Reply Mention links directly to its Thread: the Thread opens with the
-    // root and Reply, and opening it clears the Reply Mention and its badges.
+    // A Reply Mention links directly to its Thread and Reply: the Thread opens
+    // with the root and Reply, and opening it clears the Reply Mention and its badges.
     await mentionItems(page).first().getByTestId("mention-open-link").click();
     await expect(page).toHaveURL(
-      `${app.baseUrl}/channels/mentions-browser-room?thread=${plainRoot.message.id}`,
+      `${app.baseUrl}/channels/mentions-browser-room?thread=${plainRoot.message.id}&reply=${replyMention.message.id}`,
     );
     await expect(threadRegion(page)).toBeVisible();
     await expect(threadRegion(page).getByText("Plain root", { exact: true })).toBeVisible();
@@ -506,7 +508,9 @@ test("syncs mention badges, live Mention edits/deletes, DM mentions, and mention
         await expect(mentionsNavBadge(tab)).toHaveAttribute("data-unread-mention-count", "1");
       }
       await dmItem.getByTestId("mention-open-link").click();
-      await expect(tabTwo).toHaveURL(`${app.baseUrl}/dm/${dmId}`);
+      await expect(tabTwo).toHaveURL(
+        `${app.baseUrl}/dm/${dmId}?message=${dmMention.message.sequence}`,
+      );
       await expect(
         tabTwo.getByRole("region", { name: "Messages with Live Admin" }).getByText("DM ping @bob-live"),
       ).toBeVisible();
@@ -657,15 +661,16 @@ test("reconnect re-fetches Mentions, and a fresh Thread deep link opens the Thre
     );
     await expect(mentionsNavBadge(page)).toHaveAttribute("data-unread-mention-count", "2");
 
-    // Fresh direct load of `/channels/:slug?thread=<rootId>` opens the Thread
-    // panel with the Reply, advances read state, and clears the Thread mention.
+    // Fresh direct load of `/channels/:slug?thread=<rootId>&reply=<replyId>` opens
+    // the Thread panel with the Reply highlighted, advances read state, and clears
+    // the Thread mention.
     const deepLinkHref = await replyItem.getByTestId("mention-open-link").getAttribute("href");
     expect(deepLinkHref).toBe(
-      `/channels/mentions-reconnect-room?thread=${encodeURIComponent(threadRoot.message.id)}`,
+      `/channels/mentions-reconnect-room?thread=${encodeURIComponent(threadRoot.message.id)}&reply=${encodeURIComponent(threadReply.message.id)}`,
     );
     await page.goto(`${app.baseUrl}${deepLinkHref}`);
     await expect(page).toHaveURL(
-      `${app.baseUrl}/channels/mentions-reconnect-room?thread=${threadRoot.message.id}`,
+      `${app.baseUrl}/channels/mentions-reconnect-room?thread=${threadRoot.message.id}&reply=${threadReply.message.id}`,
     );
     await expect(threadRegion(page)).toBeVisible();
     await expect(threadRegion(page).getByText("Thread root for deep link", { exact: true })).toBeVisible();
@@ -692,7 +697,9 @@ test("reconnect re-fetches Mentions, and a fresh Thread deep link opens the Thre
     const dmAfterRead = mentionItems(page).filter({ hasText: "DM ping @bob-reconnect" });
     await expect(dmAfterRead).toHaveAttribute("data-unread", "true");
     await dmAfterRead.getByTestId("mention-open-link").click();
-    await expect(page).toHaveURL(`${app.baseUrl}/dm/${dmId}`);
+    await expect(page).toHaveURL(
+      `${app.baseUrl}/dm/${dmId}?message=${dmMention.message.sequence}`,
+    );
     await expect(
       page.getByRole("region", { name: "Messages with Reconnect Admin" }).getByText("DM ping @bob-reconnect"),
     ).toBeVisible();

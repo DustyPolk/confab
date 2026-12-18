@@ -41,8 +41,10 @@ import type {
   ThreadSummary,
 } from "../../shared/api";
 import {
+  buildAroundWindow,
+  formatSequenceCursor,
   isCompatibleMessageReplay,
-  paginateBySequence,
+  type MessageWindowCursor,
 } from "../../shared/messages";
 import { buildReactionsByMessage } from "../../shared/reactions";
 import type { RateLimitConfig } from "../config";
@@ -477,8 +479,13 @@ export function assignNextSequence(sql: DomainSqlStorage, conversationId: string
 export interface ListMessagesInput {
   actingUserId: string;
   conversationId: string;
-  /** Sequence cursor: return root Messages strictly older than this sequence. */
-  beforeSequence: number | null;
+  /** Mutually exclusive pagination cursor (`latest`, `before`, `after`, or `around`). */
+  cursor?: MessageWindowCursor;
+  /**
+   * Backward-compatible shorthand for `{ kind: "before", sequence }`. Ignored
+   * when `cursor` is explicitly provided.
+   */
+  beforeSequence?: number | null;
   /** Validated page size (default 50, capped at 100 by the route). */
   limit: number;
 }
@@ -488,6 +495,10 @@ export type ListMessagesResult =
       status: "ok";
       messages: Message[];
       nextCursor: string | null;
+      hasOlder: boolean;
+      hasNewer: boolean;
+      nextBeforeCursor: string | null;
+      nextAfterCursor: string | null;
       /** Conversation sequence counter at snapshot time (includes Replies). */
       latestSequence: number;
     }
@@ -495,43 +506,41 @@ export type ListMessagesResult =
   | { status: "not_found" }
   | { status: "member_required" };
 
+function hasRootMessageBeyond(
+  sql: DomainSqlStorage,
+  conversationId: string,
+  direction: "older" | "newer",
+  sequence: number,
+): boolean {
+  const operator = direction === "older" ? "<" : ">";
+  const rows = sql
+    .exec<{ found: number }>(
+      `SELECT 1 AS found
+         FROM messages
+        WHERE conversation_id = ?
+          AND root_message_id IS NULL
+          AND sequence ${operator} ?
+        LIMIT 1`,
+      conversationId,
+      sequence,
+    )
+    .toArray();
+  return rows.length > 0;
+}
+
 /**
  * Lists main-timeline root Messages for a Conversation member, newest-first by
- * sequence. One lookahead row determines whether older Messages exist; the
- * returned cursor is the oldest root sequence on the page so the next page
- * begins strictly before it with no gaps or duplicates. Replies consume
- * Conversation sequences, so root sequences are not contiguous; `latestSequence`
- * exposes the Conversation frontier for client gap detection.
+ * sequence. Supports `latest` (newest page), `before=<seq>` (older page),
+ * `after=<seq>` (newer page), and `around=<seq>` (balanced window centered on
+ * `<seq>`). Lookahead rows determine `hasOlder`/`hasNewer` and cursors so
+ * bidirectional paging never produces gaps or duplicates even when Replies
+ * occupy intervening Conversation sequences.
  */
 export function listMessages(sql: DomainSqlStorage, input: ListMessagesInput): ListMessagesResult {
   const access = checkConversationAccess(sql, input.conversationId, input.actingUserId);
   if (access.status !== "allowed") {
     return access;
   }
-
-  const rows =
-    input.beforeSequence === null
-      ? sql
-          .exec<MessageRow>(
-            `${MESSAGE_SELECT}
-              WHERE m.conversation_id = ? AND m.root_message_id IS NULL
-              ORDER BY m.sequence DESC
-              LIMIT ?`,
-            input.conversationId,
-            input.limit + 1,
-          )
-          .toArray()
-      : sql
-          .exec<MessageRow>(
-            `${MESSAGE_SELECT}
-              WHERE m.conversation_id = ? AND m.root_message_id IS NULL AND m.sequence < ?
-              ORDER BY m.sequence DESC
-              LIMIT ?`,
-            input.conversationId,
-            input.beforeSequence,
-            input.limit + 1,
-          )
-          .toArray();
 
   const conversation = sql
     .exec<{ last_sequence: number }>(
@@ -542,13 +551,142 @@ export function listMessages(sql: DomainSqlStorage, input: ListMessagesInput): L
   if (conversation === undefined) {
     return { status: "not_found" };
   }
+  const latestSequence = Number(conversation.last_sequence);
 
-  const page = paginateBySequence(toMessages(sql, rows, input.actingUserId), input.limit);
+  const cursor: MessageWindowCursor =
+    input.cursor ??
+    (input.beforeSequence !== undefined && input.beforeSequence !== null
+      ? { kind: "before", sequence: input.beforeSequence }
+      : { kind: "latest" });
+
+  let pageRows: MessageRow[];
+  let hasOlder = false;
+  let hasNewer = false;
+  let nextBeforeCursor: string | null = null;
+  let nextAfterCursor: string | null = null;
+
+  switch (cursor.kind) {
+    case "latest": {
+      const rows = sql
+        .exec<MessageRow>(
+          `${MESSAGE_SELECT}
+            WHERE m.conversation_id = ? AND m.root_message_id IS NULL
+            ORDER BY m.sequence DESC
+            LIMIT ?`,
+          input.conversationId,
+          input.limit + 1,
+        )
+        .toArray();
+      hasOlder = rows.length > input.limit;
+      pageRows = rows.slice(0, input.limit);
+      const oldest = pageRows[pageRows.length - 1];
+      nextBeforeCursor =
+        hasOlder && oldest !== undefined ? formatSequenceCursor(Number(oldest.sequence)) : null;
+      hasNewer = false;
+      nextAfterCursor = null;
+      break;
+    }
+    case "before": {
+      const rows = sql
+        .exec<MessageRow>(
+          `${MESSAGE_SELECT}
+            WHERE m.conversation_id = ? AND m.root_message_id IS NULL AND m.sequence < ?
+            ORDER BY m.sequence DESC
+            LIMIT ?`,
+          input.conversationId,
+          cursor.sequence,
+          input.limit + 1,
+        )
+        .toArray();
+      hasOlder = rows.length > input.limit;
+      pageRows = rows.slice(0, input.limit);
+      const oldest = pageRows[pageRows.length - 1];
+      const newest = pageRows[0];
+      nextBeforeCursor =
+        hasOlder && oldest !== undefined ? formatSequenceCursor(Number(oldest.sequence)) : null;
+      if (newest !== undefined) {
+        const newestSeq = Number(newest.sequence);
+        hasNewer = hasRootMessageBeyond(sql, input.conversationId, "newer", newestSeq);
+        nextAfterCursor = hasNewer ? formatSequenceCursor(newestSeq) : null;
+      }
+      break;
+    }
+    case "after": {
+      const rowsAsc = sql
+        .exec<MessageRow>(
+          `${MESSAGE_SELECT}
+            WHERE m.conversation_id = ? AND m.root_message_id IS NULL AND m.sequence > ?
+            ORDER BY m.sequence ASC
+            LIMIT ?`,
+          input.conversationId,
+          cursor.sequence,
+          input.limit + 1,
+        )
+        .toArray();
+      hasNewer = rowsAsc.length > input.limit;
+      pageRows = rowsAsc.slice(0, input.limit).reverse();
+      const oldest = pageRows[pageRows.length - 1];
+      const newest = pageRows[0];
+      nextAfterCursor =
+        hasNewer && newest !== undefined ? formatSequenceCursor(Number(newest.sequence)) : null;
+      if (oldest !== undefined) {
+        const oldestSeq = Number(oldest.sequence);
+        hasOlder = hasRootMessageBeyond(sql, input.conversationId, "older", oldestSeq);
+        nextBeforeCursor = hasOlder ? formatSequenceCursor(oldestSeq) : null;
+      }
+      break;
+    }
+    case "around": {
+      const olderAndAnchorDesc = sql
+        .exec<MessageRow>(
+          `${MESSAGE_SELECT}
+            WHERE m.conversation_id = ? AND m.root_message_id IS NULL AND m.sequence <= ?
+            ORDER BY m.sequence DESC
+            LIMIT ?`,
+          input.conversationId,
+          cursor.sequence,
+          input.limit + 1,
+        )
+        .toArray();
+      const newerAsc = sql
+        .exec<MessageRow>(
+          `${MESSAGE_SELECT}
+            WHERE m.conversation_id = ? AND m.root_message_id IS NULL AND m.sequence > ?
+            ORDER BY m.sequence ASC
+            LIMIT ?`,
+          input.conversationId,
+          cursor.sequence,
+          input.limit + 1,
+        )
+        .toArray();
+      const windowed = buildAroundWindow(
+        olderAndAnchorDesc.map((row) => ({ sequence: Number(row.sequence), row })),
+        newerAsc.map((row) => ({ sequence: Number(row.sequence), row })),
+        cursor.sequence,
+        input.limit,
+      );
+      pageRows = windowed.items.map((item) => item.row);
+      hasOlder = windowed.hasOlder;
+      hasNewer = windowed.hasNewer;
+      nextBeforeCursor = windowed.nextBeforeCursor;
+      nextAfterCursor = windowed.nextAfterCursor;
+      break;
+    }
+    default: {
+      const _exhaustive: never = cursor;
+      return _exhaustive;
+    }
+  }
+
   return {
     status: "ok",
-    messages: page.items,
-    nextCursor: page.nextCursor,
-    latestSequence: Number(conversation.last_sequence),
+    messages: toMessages(sql, pageRows, input.actingUserId),
+    nextCursor: nextBeforeCursor,
+    hasOlder,
+    hasNewer,
+    nextBeforeCursor,
+    nextAfterCursor,
+    latestSequence,
   };
 }
 

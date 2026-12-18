@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { startApp, type RunningApp } from "../harness";
+import { startApp, type RunningApp, type StartAppOptions } from "../harness";
 
 export interface BrowserMonitor {
   externalRequests: string[];
@@ -50,8 +50,11 @@ export function monitorPage(
   return monitor;
 }
 
-export async function withApp(fn: (app: RunningApp) => Promise<void>): Promise<void> {
-  const app = await startApp();
+export async function withApp(
+  fn: (app: RunningApp) => Promise<void>,
+  options?: StartAppOptions,
+): Promise<void> {
+  const app = await startApp(options);
   try {
     await fn(app);
   } finally {

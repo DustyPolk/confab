@@ -18,7 +18,7 @@ import type {
   ThreadReadState,
   ThreadSummary,
 } from "../shared/api";
-import { createClientMessageId } from "../shared/messages";
+import { createClientMessageId, formatSequenceCursor } from "../shared/messages";
 import type {
   MessageCreatedEvent,
   MessageDeletedEvent,
@@ -62,12 +62,27 @@ export interface StreamOlderSnapshot {
   readonly error: string | null;
 }
 
+export interface StreamNewerSnapshot {
+  readonly hasMore: boolean;
+  readonly loading: boolean;
+  readonly error: string | null;
+}
+
 export interface TimelineSyncSnapshot {
   readonly loading: boolean;
   readonly loaded: boolean;
   readonly loadError: string | null;
   readonly entries: readonly TimelineEntry[];
   readonly older: StreamOlderSnapshot;
+  readonly newer: StreamNewerSnapshot;
+  /** Sequence currently targeted by an anchored jump, or null in live tail mode. */
+  readonly anchoredSequence: number | null;
+  /** True when newer root Messages exist beyond the currently loaded window. */
+  readonly hasNewer: boolean;
+  /** Highest observed Conversation sequence (including live tail events while anchored). */
+  readonly latestSequence: number | null;
+  /** Live root Messages observed while viewing an anchored historical window (`hasNewer === true`). */
+  readonly newMessageCount: number;
   readonly sending: boolean;
   readonly knownReadSequence: number | null;
   readonly newestReadableSequence: number | null;
@@ -110,6 +125,8 @@ export interface CreateConversationSyncOptions {
   transport: WebTransportPort;
   callbacks?: ConversationSyncCallbacks;
   initialThreadRootId?: string | null;
+  /** Optional root sequence to anchor the initial window around (`?around=<seq>`). */
+  initialAnchorSequence?: number | null;
   /**
    * When true, defers subscribing to realtime and starting initial HTTP loads
    * until `connect()` is called (useful under React StrictMode).
@@ -139,6 +156,9 @@ export interface ConversationSyncEngine {
   // Timeline operations
   retryLoad(): void;
   loadOlder(): Promise<void>;
+  loadNewer(): Promise<void>;
+  jumpToSequence(sequence: number): Promise<void>;
+  jumpToLatest(): Promise<void>;
   send(input: SendMessageCommand): Promise<void>;
   retry(entry: LocalEntry): Promise<void>;
   markConversationRead(sequence: number): Promise<number | null>;
@@ -194,6 +214,7 @@ interface InternalThreadState {
 
 const TIMELINE_LOAD_ERROR = "Could not load messages. Please try again.";
 const TIMELINE_OLDER_ERROR = "Could not load older messages. Please try again.";
+const TIMELINE_NEWER_ERROR = "Could not load newer messages. Please try again.";
 const TIMELINE_SEND_ERROR = "Could not send the message. Please try again.";
 const THREAD_LOAD_ERROR = "Could not load this Thread. Please try again.";
 const THREAD_OLDER_ERROR = "Could not load older replies. Please try again.";
@@ -266,12 +287,25 @@ export function createConversationSyncEngine(
   // Timeline state
   let timelineRawEntries: TimelineEntry[] = [];
   let timelineNextCursor: string | null = null;
+  let timelineNextAfterCursor: string | null = null;
+  let timelineHasNewer = false;
+  let timelineAnchoredSequence: number | null =
+    conversationId !== null &&
+    options.initialAnchorSequence !== undefined &&
+    options.initialAnchorSequence !== null &&
+    Number.isSafeInteger(options.initialAnchorSequence) &&
+    options.initialAnchorSequence >= 1
+      ? options.initialAnchorSequence
+      : null;
   let timelineObservedSequence: number | null = null;
+  let timelineNewMessageCount = 0;
   let timelineLoading = target.kind === "conversation";
   let timelineLoaded = target.kind === "new_dm";
   let timelineLoadError: string | null = null;
   let timelineLoadingOlder = false;
   let timelineOlderError: string | null = null;
+  let timelineLoadingNewer = false;
+  let timelineNewerError: string | null = null;
   let timelineSending = false;
   let timelineKnownReadSequence: number | null = null;
   let conversationReadRealtimeSeq = 0;
@@ -308,6 +342,15 @@ export function createConversationSyncEngine(
         loading: timelineLoadingOlder,
         error: timelineOlderError,
       },
+      newer: {
+        hasMore: timelineHasNewer && timelineNextAfterCursor !== null,
+        loading: timelineLoadingNewer,
+        error: timelineNewerError,
+      },
+      anchoredSequence: timelineAnchoredSequence,
+      hasNewer: timelineHasNewer,
+      latestSequence: timelineObservedSequence,
+      newMessageCount: timelineNewMessageCount,
       sending: timelineSending,
       knownReadSequence: timelineKnownReadSequence,
       newestReadableSequence:
@@ -552,10 +595,11 @@ export function createConversationSyncEngine(
         timelineObservedSequence,
         page.latestSequence,
       );
+      const pageNextBefore = page.nextBeforeCursor ?? page.nextCursor;
       const merged = mergeFetchedNewestPage(
         timelineRawEntries,
         timelineNextCursor,
-        { messages: page.messages, nextCursor: page.nextCursor },
+        { messages: page.messages, nextCursor: pageNextBefore },
         currentUser.id,
         { resync: loadOptions.resync === true },
       );
@@ -569,6 +613,11 @@ export function createConversationSyncEngine(
       timelineRawEntries = applyPendingRootThreads(merged.entries);
       seedViewerStates(rootMessagesFromEntries(merged.entries));
       timelineNextCursor = merged.nextCursor;
+      timelineHasNewer = false;
+      timelineNextAfterCursor = null;
+      timelineNewMessageCount = 0;
+      timelineLoadingNewer = false;
+      timelineNewerError = null;
       timelineLoadError = null;
       timelineLoaded = true;
       timelineLoading = false;
@@ -577,6 +626,68 @@ export function createConversationSyncEngine(
       if (merged.needsRefetch && loadOptions.allowRefetch !== false) {
         void loadNewestTimeline({ allowRefetch: false });
       }
+    } catch (caught) {
+      if (seq !== timelineReloadSeq || loadOptions.signal?.aborted === true) {
+        return;
+      }
+      if (surfaceError) {
+        timelineLoading = false;
+      }
+      await handleStreamRequestError(caught, {
+        fallbackMessage: TIMELINE_LOAD_ERROR,
+        publishOnUnauthorized: surfaceError,
+        onError: surfaceError
+          ? (message) => {
+              timelineLoadError = message;
+            }
+          : undefined,
+      });
+    }
+  }
+
+  async function loadAroundTimeline(
+    sequence: number,
+    loadOptions: { surfaceError?: boolean; signal?: AbortSignal } = {},
+  ): Promise<void> {
+    if (conversationId === null) {
+      return;
+    }
+    const seq = ++timelineReloadSeq;
+    const surfaceError = loadOptions.surfaceError === true;
+    try {
+      const page = await transport.fetchMessages(conversationId, {
+        around: formatSequenceCursor(sequence),
+        signal: loadOptions.signal,
+      });
+      if (seq !== timelineReloadSeq || loadOptions.signal?.aborted === true) {
+        return;
+      }
+      timelineObservedSequence = trackObservedSequence(
+        timelineObservedSequence,
+        page.latestSequence,
+      );
+      const localEntries = timelineRawEntries.filter(
+        (entry): entry is LocalEntry => entry.kind === "local",
+      );
+      let nextEntries: TimelineEntry[] = [...localEntries];
+      for (const message of page.messages) {
+        nextEntries = reconcileMessage(nextEntries, message, currentUser.id);
+      }
+      replaceViewerStatesFromPage(page.messages);
+      timelineRawEntries = applyPendingRootThreads(nextEntries);
+      seedViewerStates(rootMessagesFromEntries(timelineRawEntries));
+      timelineNextCursor = page.nextBeforeCursor ?? page.nextCursor;
+      timelineHasNewer = page.hasNewer;
+      timelineNextAfterCursor = page.hasNewer ? page.nextAfterCursor : null;
+      timelineNewMessageCount = 0;
+      timelineLoadingOlder = false;
+      timelineOlderError = null;
+      timelineLoadingNewer = false;
+      timelineNewerError = null;
+      timelineLoadError = null;
+      timelineLoaded = true;
+      timelineLoading = false;
+      publish();
     } catch (caught) {
       if (seq !== timelineReloadSeq || loadOptions.signal?.aborted === true) {
         return;
@@ -617,7 +728,7 @@ export function createConversationSyncEngine(
       }
       seedViewerStates(page.messages);
       timelineRawEntries = applyPendingRootThreads(nextEntries);
-      timelineNextCursor = page.nextCursor;
+      timelineNextCursor = page.nextBeforeCursor ?? page.nextCursor;
       timelineLoadingOlder = false;
       publish();
     } catch (caught) {
@@ -633,6 +744,141 @@ export function createConversationSyncEngine(
         },
       });
     }
+  }
+
+  async function loadNewerTimeline(): Promise<void> {
+    const cursor = timelineNextAfterCursor;
+    if (
+      timelineLoadingNewer ||
+      !timelineHasNewer ||
+      cursor === null ||
+      conversationId === null
+    ) {
+      return;
+    }
+    const generation = timelineGeneration;
+    timelineLoadingNewer = true;
+    timelineNewerError = null;
+    publish();
+
+    try {
+      const page = await transport.fetchMessages(conversationId, { after: cursor });
+      if (generation !== timelineGeneration) {
+        return;
+      }
+      timelineObservedSequence = trackObservedSequence(
+        timelineObservedSequence,
+        page.latestSequence,
+      );
+      let nextEntries = timelineRawEntries;
+      for (const message of page.messages) {
+        nextEntries = reconcileMessage(nextEntries, message, currentUser.id);
+      }
+      seedViewerStates(page.messages);
+      timelineRawEntries = applyPendingRootThreads(nextEntries);
+      timelineHasNewer = page.hasNewer;
+      timelineNextAfterCursor = page.hasNewer ? page.nextAfterCursor : null;
+      if (!page.hasNewer) {
+        timelineNewMessageCount = 0;
+        timelineAnchoredSequence = null;
+      }
+      timelineLoadingNewer = false;
+      publish();
+
+      if (
+        !page.hasNewer &&
+        timelineObservedSequence !== null &&
+        timelineObservedSequence > page.latestSequence
+      ) {
+        void loadNewestTimeline();
+      }
+    } catch (caught) {
+      if (generation !== timelineGeneration) {
+        return;
+      }
+      timelineLoadingNewer = false;
+      await handleStreamRequestError(caught, {
+        fallbackMessage: TIMELINE_NEWER_ERROR,
+        publishOnUnauthorized: true,
+        onError: (message) => {
+          timelineNewerError = message;
+        },
+      });
+    }
+  }
+
+  async function jumpToSequence(sequence: number): Promise<void> {
+    if (conversationId === null || !Number.isSafeInteger(sequence) || sequence < 1) {
+      return;
+    }
+    if (
+      timelineLoaded &&
+      !timelineLoading &&
+      timelineRawEntries.some(
+        (entry) => entry.kind === "sent" && entry.message.sequence === sequence,
+      )
+    ) {
+      timelineAnchoredSequence = sequence;
+      publish();
+      return;
+    }
+    timelineAbortController?.abort();
+    timelineGeneration += 1;
+    timelineReloadSeq += 1;
+    timelineRawEntries = [];
+    timelineNextCursor = null;
+    timelineNextAfterCursor = null;
+    timelineHasNewer = false;
+    timelineAnchoredSequence = sequence;
+    timelineNewMessageCount = 0;
+    timelineLoadingOlder = false;
+    timelineOlderError = null;
+    timelineLoadingNewer = false;
+    timelineNewerError = null;
+    timelineLoadError = null;
+    timelineLoading = true;
+    timelineLoaded = false;
+    publish();
+    if (!connected) {
+      return;
+    }
+    const controller = new AbortController();
+    timelineAbortController = controller;
+    await loadAroundTimeline(sequence, { surfaceError: true, signal: controller.signal });
+  }
+
+  async function jumpToLatest(): Promise<void> {
+    if (conversationId === null) {
+      return;
+    }
+    timelineAbortController?.abort();
+    timelineGeneration += 1;
+    timelineReloadSeq += 1;
+    timelineObservedSequence = null;
+    timelineRawEntries = [];
+    timelineNextCursor = null;
+    timelineNextAfterCursor = null;
+    timelineHasNewer = false;
+    timelineAnchoredSequence = null;
+    timelineNewMessageCount = 0;
+    timelineLoadingOlder = false;
+    timelineOlderError = null;
+    timelineLoadingNewer = false;
+    timelineNewerError = null;
+    timelineLoadError = null;
+    timelineLoading = true;
+    timelineLoaded = false;
+    publish();
+    if (!connected) {
+      return;
+    }
+    const controller = new AbortController();
+    timelineAbortController = controller;
+    await loadNewestTimeline({
+      surfaceError: true,
+      refreshViewerStates: true,
+      signal: controller.signal,
+    });
   }
 
   // --- Thread loading & pagination ---
@@ -775,8 +1021,18 @@ export function createConversationSyncEngine(
           timelineObservedSequence,
           result.message.sequence,
         );
+        const wasAnchored = timelineHasNewer;
+        if (wasAnchored) {
+          timelineHasNewer = false;
+          timelineNextAfterCursor = null;
+          timelineAnchoredSequence = null;
+          timelineNewMessageCount = 0;
+        }
         reconcileTimelineMessage(result.message);
         publish();
+        if (wasAnchored) {
+          void loadNewestTimeline({ resync: true, refreshViewerStates: true });
+        }
         await callbacks.onRefreshConversations?.();
       } else {
         const result = await transport.sendDirectMessage(target.recipient.id, {
@@ -1044,7 +1300,11 @@ export function createConversationSyncEngine(
       applyMutationToStreams(result.message, null);
     } catch (caught) {
       if (caught instanceof ApiRequestError && caught.code === "message_deleted") {
-        void loadNewestTimeline();
+        if (timelineHasNewer && timelineAnchoredSequence !== null) {
+          void loadAroundTimeline(timelineAnchoredSequence);
+        } else {
+          void loadNewestTimeline();
+        }
         if (activeThread !== null) {
           void loadNewestThread();
         }
@@ -1085,6 +1345,13 @@ export function createConversationSyncEngine(
     const { message, rootMessageId: eventRootId } = event.payload;
     if (event.type === "message.created") {
       if (eventRootId === null) {
+        if (timelineHasNewer) {
+          const newestLoaded = newestSentSequence(timelineRawEntries);
+          if (!known && (unseenNewer || newestLoaded === null || message.sequence > newestLoaded)) {
+            timelineNewMessageCount += 1;
+          }
+          return;
+        }
         seedViewerStates([message]);
         reconcileTimelineMessage(message);
       } else if (event.payload.rootThread !== null) {
@@ -1094,6 +1361,13 @@ export function createConversationSyncEngine(
     }
     if (event.type === "message.updated" || event.type === "message.deleted") {
       if (eventRootId === null) {
+        if (timelineHasNewer) {
+          if (known) {
+            seedViewerStates([message]);
+            reconcileTimelineMessage(message);
+          }
+          return;
+        }
         if (known || unseenNewer) {
           seedViewerStates([message]);
           reconcileTimelineMessage(message);
@@ -1108,7 +1382,7 @@ export function createConversationSyncEngine(
       if (known) {
         seedViewerStates([message]);
         reconcileTimelineMessage(message);
-      } else if (unseenNewer) {
+      } else if (unseenNewer && !timelineHasNewer) {
         void loadNewestTimeline();
       }
     }
@@ -1216,7 +1490,7 @@ export function createConversationSyncEngine(
 
     publish();
 
-    if (timelineGap && !timelineLoading) {
+    if (timelineGap && !timelineLoading && !timelineHasNewer) {
       void loadNewestTimeline({ resync: true });
     }
     if (currentThread !== null && threadGap && !currentThread.loading) {
@@ -1228,7 +1502,7 @@ export function createConversationSyncEngine(
     if (conversationId === null) {
       return;
     }
-    if (!timelineLoading) {
+    if (!timelineLoading && !timelineHasNewer) {
       void loadNewestTimeline({
         refreshViewerStates: true,
         surfaceError: false,
@@ -1255,7 +1529,14 @@ export function createConversationSyncEngine(
     timelineLoaded = false;
     timelineLoadError = null;
     publish();
-    void loadNewestTimeline({ surfaceError: true, signal: controller.signal });
+    if (timelineAnchoredSequence !== null) {
+      void loadAroundTimeline(timelineAnchoredSequence, {
+        surfaceError: true,
+        signal: controller.signal,
+      });
+    } else {
+      void loadNewestTimeline({ surfaceError: true, signal: controller.signal });
+    }
   }
 
   function startInitialThreadLoad(threadState: InternalThreadState): void {
@@ -1281,11 +1562,16 @@ export function createConversationSyncEngine(
     timelineObservedSequence = null;
     timelineRawEntries = [];
     timelineNextCursor = null;
+    timelineNextAfterCursor = null;
+    timelineHasNewer = false;
+    timelineNewMessageCount = 0;
     timelineKnownReadSequence = null;
     viewerThreadStates = {};
     timelineLoadError = null;
     timelineOlderError = null;
     timelineLoadingOlder = false;
+    timelineNewerError = null;
+    timelineLoadingNewer = false;
     timelineSending = false;
     if (connected) {
       startInitialTimelineLoad();
@@ -1409,6 +1695,9 @@ export function createConversationSyncEngine(
     },
     retryLoad,
     loadOlder: loadOlderTimeline,
+    loadNewer: loadNewerTimeline,
+    jumpToSequence,
+    jumpToLatest,
     send: sendTimelineMessage,
     retry: retryTimelineMessage,
     markConversationRead,
