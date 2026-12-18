@@ -7,6 +7,7 @@ import {
   type ChannelDirectoryResponse,
   type ChannelMemberListResponse,
   type ConversationListResponse,
+  type ConversationNotificationPreferenceResponse,
   type ConversationPinsResponse,
   type ConversationReadResponse,
   type CreateChannelResponse,
@@ -26,6 +27,7 @@ import {
   validateAddChannelMemberInput,
   validateChannelTopicInput,
   validateCreateChannelInput,
+  validateNotificationPreferenceInput,
   validatePinMessageInput,
   validateReadPositionInput,
 } from "../../shared/validation";
@@ -352,6 +354,47 @@ export async function handleConversationsList({
   }
   const body: ConversationListResponse = { conversations: result.conversations };
   return jsonResponse(body);
+}
+
+/**
+ * PUT /api/conversations/:conversationId/notifications — updates the acting
+ * Member's Notification preference (`all`, `mentions`, or `muted`) for an
+ * accessible Conversation and syncs across their open tabs.
+ */
+export async function handleConversationNotificationPreferencePut({
+  request,
+  auth,
+  workspace,
+  params,
+}: ApiAuthContext<{ readonly conversationId: string }>): Promise<Response> {
+  const body = await readJsonObject(request);
+  if (!body.ok) {
+    return body.response;
+  }
+
+  const validation = validateNotificationPreferenceInput(body.value);
+  if (!validation.ok) {
+    return validationErrorResponse(validation.fields);
+  }
+
+  const result = await workspace.setConversationNotificationPreference({
+    actingUserId: auth.identity.user.id,
+    conversationId: params.conversationId,
+    level: validation.values.level,
+  });
+  switch (result.status) {
+    case "ok": {
+      const responseBody: ConversationNotificationPreferenceResponse = {
+        conversationId: result.conversationId,
+        level: result.level,
+      };
+      return jsonResponse(responseBody);
+    }
+    case "forbidden":
+    case "not_found":
+    case "member_required":
+      return conversationAccessErrorResponse(result.status);
+  }
 }
 
 /**

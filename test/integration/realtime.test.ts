@@ -2142,6 +2142,7 @@ describe("conversation.updated fanout", () => {
             lastActivityAt: null,
             unreadCount: 0,
             unreadMentionCount: 0,
+            notificationPreference: "mentions",
           });
         }
 

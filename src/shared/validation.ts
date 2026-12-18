@@ -2,7 +2,13 @@
  * Pure validation helpers shared by the Worker (server authority) and the web
  * client (inline feedback). Limits come from the product spec.
  */
-import type { ChannelVisibility, MembershipStatus, Role } from "./api";
+import {
+  isNotificationPreferenceLevel,
+  type ChannelVisibility,
+  type MembershipStatus,
+  type NotificationPreferenceLevel,
+  type Role,
+} from "./api";
 import {
   ATTACHMENT_ID_MAX_LENGTH,
   ATTACHMENT_ID_PATTERN,
@@ -1286,4 +1292,42 @@ export function validateReadPositionInput(
     return { ok: false, fields: Object.fromEntries(errors) };
   }
   return { ok: true, values: { sequence } };
+}
+
+export interface NotificationPreferenceFormValues {
+  level: NotificationPreferenceLevel;
+}
+
+export type NotificationPreferenceFieldErrors = Record<string, string>;
+
+export type NotificationPreferenceValidationResult =
+  | { ok: true; values: NotificationPreferenceFormValues }
+  | { ok: false; fields: NotificationPreferenceFieldErrors };
+
+/**
+ * Validates `PUT /api/conversations/:conversationId/notifications`: requires
+ * `{ "level": "all" | "mentions" | "muted" }` and rejects extra fields so a
+ * caller cannot attempt to override another User or Conversation from the body.
+ */
+export function validateNotificationPreferenceInput(
+  raw: Record<string, unknown> | NotificationPreferenceFormValues,
+): NotificationPreferenceValidationResult {
+  const record = raw as Record<string, unknown>;
+  const errors = new Map<string, string>();
+
+  for (const key of Object.keys(record)) {
+    if (key !== "level") {
+      errors.set(key, "Only a notification preference level can be submitted.");
+    }
+  }
+
+  const rawLevel = record.level;
+  if (!isNotificationPreferenceLevel(rawLevel)) {
+    errors.set("level", 'Notification preference must be "all", "mentions", or "muted".');
+  }
+
+  if (errors.size > 0) {
+    return { ok: false, fields: Object.fromEntries(errors) };
+  }
+  return { ok: true, values: { level: rawLevel as NotificationPreferenceLevel } };
 }

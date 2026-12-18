@@ -123,6 +123,7 @@ function validDmConversation(overrides: Partial<ConversationSummary> = {}): Conv
     lastActivityAt: "2026-12-17T10:00:00.000Z",
     unreadCount: 0,
     unreadMentionCount: 0,
+    notificationPreference: "all",
     ...overrides,
   };
 }
@@ -244,9 +245,17 @@ describe("harness contract assertions", () => {
       lastActivityAt: null,
       unreadCount: 0,
       unreadMentionCount: 0,
+      notificationPreference: "mentions",
     };
     expect(assertConversationSummary(RESPONSE, channelConv)).toEqual(channelConv);
     expect(() => assertDmConversationSummary(RESPONSE, channelConv)).toThrow();
+    expect(() =>
+      assertConversationSummary(RESPONSE, { ...channelConv, notificationPreference: "loud" }),
+    ).toThrow();
+    expect(() => {
+      const { notificationPreference: _omit, ...missingPref } = channelConv;
+      return assertConversationSummary(RESPONSE, missingPref);
+    }).toThrow();
 
     const dmConv = validDmConversation();
     expect(assertDmConversationSummary(RESPONSE, dmConv)).toEqual(dmConv);

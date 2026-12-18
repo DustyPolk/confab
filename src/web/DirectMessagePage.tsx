@@ -4,10 +4,12 @@ import type {
   AuthSessionResponse,
   ConversationReadState,
   ConversationSummary,
+  NotificationPreferenceLevel,
 } from "../shared/api";
 import { ConversationPinsPanel } from "./ConversationPinsPanel";
 import { ConversationTimeline } from "./ConversationTimeline";
 import { PinIcon } from "./Icons";
+import { NotificationPreferencePicker } from "./NotificationPreferencePicker";
 import { usePresence } from "./presence";
 import { useConversationPins } from "./use-conversation-pins";
 import { useUserIdentity } from "./user-identity";
@@ -24,6 +26,10 @@ interface DirectMessagePageProps {
   onRefreshConversations: () => Promise<ConversationSummary[] | null>;
   /** Reports updated Conversation read state so the sidebar badge clears. */
   onConversationReadState?: (state: ConversationReadState) => void;
+  onNotificationPreferenceChange?: (
+    conversationId: string,
+    level: NotificationPreferenceLevel,
+  ) => void;
   /** Thread root from a `?thread=` deep link; opens the Thread panel on load. */
   initialThreadRootId?: string | null;
   /** Optional root Message sequence from `?message=` to anchor, scroll to, and highlight. */
@@ -54,6 +60,7 @@ export function DirectMessagePage({
   conversationsError,
   onRefreshConversations,
   onConversationReadState,
+  onNotificationPreferenceChange,
   initialThreadRootId = null,
   targetMessageSequence = null,
   targetReplyMessageId = null,
@@ -130,8 +137,14 @@ export function DirectMessagePage({
               </p>
             </div>
           </div>
-
           <div className="conversation-header-actions">
+            <NotificationPreferencePicker
+              conversationId={conversationId}
+              level={conversation.notificationPreference}
+              onPreferenceChange={onNotificationPreferenceChange}
+              onSignedOut={onSignedOut}
+            />
+
             <button
               type="button"
               className="channel-members-trigger conversation-pins-trigger"

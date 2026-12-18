@@ -8,12 +8,18 @@
  * Unknown Conversations or an unloaded sidebar let the caller fall back to
  * `GET /api/conversations`.
  */
-import type { ConversationReadState, ConversationSummary } from "../shared/api";
+import type {
+  ConversationReadState,
+  ConversationSummary,
+  NotificationPreferenceLevel,
+} from "../shared/api";
 import type {
   ConversationUpdatedEvent,
   ConversationUpdatedPayload,
   MessageCreatedEvent,
   MessageCreatedPayload,
+  NotificationPreferenceUpdatedEvent,
+  NotificationPreferenceUpdatedPayload,
   ReadStateUpdatedEvent,
 } from "../shared/realtime";
 
@@ -163,11 +169,110 @@ export function applyConversationReadStateToSummaries(
   return { conversations: matched ? next : [...conversations], matched };
 }
 
+export interface NotificationPreferenceUpdate {
+  conversations: ConversationSummary[];
+  /** False when the Conversation is not in the current sidebar state. */
+  matched: boolean;
+}
+
+/**
+ * Applies one Member-specific Notification preference update to the sidebar:
+ * only the matching Conversation's `notificationPreference` changes; ordering
+ * and activity stay untouched. Unmatched Conversations are reported so the
+ * caller can schedule a fallback refresh.
+ */
+export function applyNotificationPreferenceToSummaries(
+  conversations: readonly ConversationSummary[],
+  payload: NotificationPreferenceUpdatedPayload,
+): NotificationPreferenceUpdate {
+  let matched = false;
+  const next = conversations.map((conversation) => {
+    if (conversation.id !== payload.conversationId) {
+      return conversation;
+    }
+    matched = true;
+    if (conversation.notificationPreference === payload.level) {
+      return conversation;
+    }
+    return {
+      ...conversation,
+      notificationPreference: payload.level,
+    };
+  });
+  return { conversations: matched ? next : [...conversations], matched };
+}
+
+export interface TrackedThreadUnread {
+  readonly unreadReplyCount: number;
+  readonly unreadMentionCount: number;
+}
+
+/**
+ * Computes the alert-eligible unread count for one Conversation respecting its
+ * Notification preference:
+ * - `"muted"`: always `0` (suppresses tab-title counts, alerts, and chimes).
+ * - `"mentions"`: direct unread Mentions (`unreadMentionCount`) plus
+ *   non-mention unread Replies in participated Threads.
+ * - `"all"`: all unread root Messages/Mentions (without double-counting root
+ *   Mentions) plus unread Replies in participated Threads.
+ */
+export function computeConversationAlertUnreadCount(
+  conversation: ConversationSummary,
+  trackedThreads?: ReadonlyMap<string, TrackedThreadUnread>,
+): number {
+  const preference: NotificationPreferenceLevel = conversation.notificationPreference;
+  if (preference === "muted") {
+    return 0;
+  }
+
+  let trackedReplies = 0;
+  let trackedReplyMentions = 0;
+  let trackedNonMentionReplies = 0;
+  if (trackedThreads !== undefined) {
+    for (const thread of trackedThreads.values()) {
+      const replies = Math.max(0, thread.unreadReplyCount);
+      const mentions = Math.max(0, thread.unreadMentionCount);
+      trackedReplies += replies;
+      trackedReplyMentions += mentions;
+      trackedNonMentionReplies += Math.max(0, replies - mentions);
+    }
+  }
+
+  if (preference === "mentions") {
+    return Math.max(0, conversation.unreadMentionCount) + trackedNonMentionReplies;
+  }
+
+  const rootMentions = Math.max(0, conversation.unreadMentionCount - trackedReplyMentions);
+  return Math.max(Math.max(0, conversation.unreadCount), rootMentions) + trackedReplies;
+}
+
+/**
+ * Computes the total alert-eligible unread count across all sidebar
+ * Conversations (used for the browser tab title and favicon indicator).
+ */
+export function computeAlertUnreadCount(
+  conversations: readonly ConversationSummary[] | null,
+  threadUnreadByConversation?: ReadonlyMap<string, ReadonlyMap<string, TrackedThreadUnread>>,
+): number {
+  if (conversations === null) {
+    return 0;
+  }
+  let total = 0;
+  for (const conversation of conversations) {
+    total += computeConversationAlertUnreadCount(
+      conversation,
+      threadUnreadByConversation?.get(conversation.id),
+    );
+  }
+  return total;
+}
+
 /** Sidebar-affecting realtime events that can be queued across a Conversations fetch. */
 export type SidebarRealtimeEvent =
   | ConversationUpdatedEvent
   | MessageCreatedEvent
-  | ReadStateUpdatedEvent;
+  | ReadStateUpdatedEvent
+  | NotificationPreferenceUpdatedEvent;
 
 export interface SidebarEventReplayResult {
   conversations: ConversationSummary[];
@@ -191,6 +296,9 @@ function applySidebarEventWithMatch(
       return { conversations: [...conversations], matched: true };
     }
     return applyConversationReadStateToSummaries(conversations, readState);
+  }
+  if (event.type === "notification-preference.updated") {
+    return applyNotificationPreferenceToSummaries(conversations, event.payload);
   }
   if (event.payload.rootMessageId !== null) {
     return { conversations: [...conversations], matched: true };

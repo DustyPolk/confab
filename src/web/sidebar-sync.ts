@@ -7,14 +7,22 @@
  * refreshes for unknown Conversations, local Conversation read-state patching,
  * and offline WebSocket reconnect reconciliation behind `WebTransportPort`.
  */
-import type { ConversationReadState, ConversationSummary } from "../shared/api";
+import type {
+  ConversationReadState,
+  ConversationSummary,
+  NotificationPreferenceLevel,
+  ThreadReadState,
+} from "../shared/api";
 import type { RealtimeEvent } from "../shared/realtime";
 import {
   applyConversationReadStateToSummaries,
   applyConversationUpdated,
   applyMessageActivity,
+  applyNotificationPreferenceToSummaries,
+  computeAlertUnreadCount,
   replaySidebarEventsWithMatch,
   type SidebarRealtimeEvent,
+  type TrackedThreadUnread,
 } from "./conversation-state";
 import { ApiRequestError, type WebTransportPort } from "./transport";
 
@@ -28,6 +36,7 @@ const FALLBACK_LOAD_ERROR = "Could not load Channels. Please try again.";
 
 export interface SidebarSyncSnapshot {
   readonly conversations: ConversationSummary[] | null;
+  readonly alertUnreadCount: number;
   readonly error: string | null;
 }
 
@@ -57,6 +66,8 @@ export interface SidebarSyncStore {
   refresh(): Promise<ConversationSummary[] | null>;
   /** Applies a local Conversation read-state update immediately (e.g. after marking read). */
   applyConversationReadState(state: ConversationReadState): void;
+  /** Applies a local Notification preference update immediately (e.g. after PUT). */
+  applyNotificationPreference(conversationId: string, level: NotificationPreferenceLevel): void;
   /** Updates the 401 sign-out callback without recreating the store. */
   setOnSignedOut(callback: (() => void) | undefined): void;
 }
@@ -68,7 +79,9 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
 
   let conversations: ConversationSummary[] | null = null;
   let error: string | null = null;
-  let snapshot: SidebarSyncSnapshot = { conversations, error };
+  let alertUnreadCount = 0;
+  const threadUnreadByConversation = new Map<string, Map<string, TrackedThreadUnread>>();
+  let snapshot: SidebarSyncSnapshot = { conversations, alertUnreadCount, error };
 
   let connected = false;
   let requestSeq = 0;
@@ -83,12 +96,54 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
   const listeners = new Set<() => void>();
 
   function publish(): void {
-    if (snapshot.conversations === conversations && snapshot.error === error) {
+    const nextAlertUnreadCount = computeAlertUnreadCount(
+      conversations,
+      threadUnreadByConversation,
+    );
+    if (
+      snapshot.conversations === conversations &&
+      snapshot.alertUnreadCount === nextAlertUnreadCount &&
+      snapshot.error === error
+    ) {
       return;
     }
-    snapshot = { conversations, error };
+    alertUnreadCount = nextAlertUnreadCount;
+    snapshot = { conversations, alertUnreadCount, error };
     for (const listener of [...listeners]) {
       listener();
+    }
+  }
+
+  function applyTrackedThreadReadState(threadState: ThreadReadState): void {
+    const shouldClear =
+      !threadState.participant ||
+      (threadState.unreadReplyCount <= 0 && threadState.unreadMentionCount <= 0);
+    const existingMap = threadUnreadByConversation.get(threadState.conversationId);
+    if (shouldClear) {
+      if (existingMap !== undefined) {
+        existingMap.delete(threadState.rootMessageId);
+        if (existingMap.size === 0) {
+          threadUnreadByConversation.delete(threadState.conversationId);
+        }
+      }
+      return;
+    }
+    const conversationThreads = existingMap ?? new Map<string, TrackedThreadUnread>();
+    conversationThreads.set(threadState.rootMessageId, {
+      unreadReplyCount: threadState.unreadReplyCount,
+      unreadMentionCount: threadState.unreadMentionCount,
+    });
+    if (existingMap === undefined) {
+      threadUnreadByConversation.set(threadState.conversationId, conversationThreads);
+    }
+  }
+
+  function pruneTrackedThreads(activeConversations: readonly ConversationSummary[]): void {
+    const activeIds = new Set(activeConversations.map((entry) => entry.id));
+    for (const conversationId of [...threadUnreadByConversation.keys()]) {
+      if (!activeIds.has(conversationId)) {
+        threadUnreadByConversation.delete(conversationId);
+      }
     }
   }
 
@@ -137,6 +192,7 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
         .map((entry) => entry.event);
       const replayed = replaySidebarEventsWithMatch(result.conversations, queued);
       conversations = replayed.conversations;
+      pruneTrackedThreads(conversations);
       error = null;
       publish();
       if (replayed.hasUnmatched) {
@@ -180,9 +236,31 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
     }
   }
 
+  function handleNotificationPreference(
+    conversationId: string,
+    level: NotificationPreferenceLevel,
+  ): void {
+    if (conversations === null) {
+      scheduleRefresh();
+      return;
+    }
+    const update = applyNotificationPreferenceToSummaries(conversations, {
+      conversationId,
+      level,
+    });
+    conversations = update.conversations;
+    publish();
+    if (!update.matched) {
+      scheduleRefresh();
+    }
+  }
+
   function handleRealtimeEvent(event: RealtimeEvent): void {
     if (event.type === "conversation.updated") {
       recordEvent(event);
+      if (event.payload.removed) {
+        threadUnreadByConversation.delete(event.payload.conversationId);
+      }
       if (conversations === null) {
         if (inFlightLoads === 0) {
           scheduleRefresh();
@@ -192,6 +270,22 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
       conversations = applyConversationUpdated(conversations, event.payload);
       error = null;
       publish();
+      return;
+    }
+    if (event.type === "notification-preference.updated") {
+      recordEvent(event);
+      if (conversations === null) {
+        if (inFlightLoads === 0) {
+          scheduleRefresh();
+        }
+        return;
+      }
+      const update = applyNotificationPreferenceToSummaries(conversations, event.payload);
+      conversations = update.conversations;
+      publish();
+      if (!update.matched) {
+        scheduleRefresh();
+      }
       return;
     }
     if (event.type === "message.created") {
@@ -216,7 +310,14 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
     }
     if (event.type === "read-state.updated") {
       const readState = event.payload.conversationReadState;
+      const threadState = event.payload.threadReadState;
+      if (threadState !== null) {
+        applyTrackedThreadReadState(threadState);
+      }
       if (readState === null) {
+        if (conversations !== null) {
+          publish();
+        }
         return;
       }
       recordEvent(event);
@@ -292,6 +393,7 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
       return loadConversations();
     },
     applyConversationReadState: handleConversationReadState,
+    applyNotificationPreference: handleNotificationPreference,
     setOnSignedOut(callback) {
       onSignedOut = callback;
     },

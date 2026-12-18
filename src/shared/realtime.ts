@@ -7,14 +7,16 @@
  * ignored by older clients, and every event is self-contained so no replay log
  * is needed. Reconnecting clients re-fetch authoritative state over HTTP.
  */
-import type {
-  ConversationReadState,
-  ConversationSummary,
-  MemberDirectoryEntry,
-  Message,
-  MessageMention,
-  ThreadReadState,
-  ThreadSummary,
+import {
+  isNotificationPreferenceLevel,
+  type ConversationReadState,
+  type ConversationSummary,
+  type MemberDirectoryEntry,
+  type Message,
+  type MessageMention,
+  type NotificationPreferenceLevel,
+  type ThreadReadState,
+  type ThreadSummary,
 } from "./api";
 import { hasExactKeys, isAvatar } from "./avatar";
 import { isReservedMentionHandle } from "./mentions";
@@ -221,6 +223,16 @@ export interface PinUpdatedPayload {
   pinCount: number;
 }
 
+/**
+ * `notification-preference.updated` carries the acting Member's updated
+ * Notification preference for one Conversation. Delivered strictly to the
+ * acting Member's own open sockets (every tab), never to other Members.
+ */
+export interface NotificationPreferenceUpdatedPayload {
+  conversationId: string;
+  level: NotificationPreferenceLevel;
+}
+
 export type MessageCreatedEvent = RealtimeEventEnvelope<"message.created", MessageCreatedPayload>;
 export type MessageUpdatedEvent = RealtimeEventEnvelope<"message.updated", MessageUpdatedPayload>;
 export type MessageDeletedEvent = RealtimeEventEnvelope<"message.deleted", MessageDeletedPayload>;
@@ -246,6 +258,10 @@ export type PresenceUpdatedEvent = RealtimeEventEnvelope<
   PresenceUpdatedPayload
 >;
 export type PinUpdatedEvent = RealtimeEventEnvelope<"pin.updated", PinUpdatedPayload>;
+export type NotificationPreferenceUpdatedEvent = RealtimeEventEnvelope<
+  "notification-preference.updated",
+  NotificationPreferenceUpdatedPayload
+>;
 export type SessionRevokedEvent = RealtimeEventEnvelope<"session.revoked", SessionRevokedPayload>;
 
 /** Event types known to this build. */
@@ -260,6 +276,7 @@ export type RealtimeEvent =
   | PresenceSnapshotEvent
   | PresenceUpdatedEvent
   | PinUpdatedEvent
+  | NotificationPreferenceUpdatedEvent
   | SessionRevokedEvent;
 export type RealtimeEventType = RealtimeEvent["type"];
 
@@ -509,6 +526,20 @@ export function buildPinUpdatedEvent(payload: PinUpdatedPayload): PinUpdatedEven
   };
 }
 
+/**
+ * Builds one `notification-preference.updated` envelope for the acting
+ * Member's updated Conversation Notification preference.
+ */
+export function buildNotificationPreferenceUpdatedEvent(
+  conversationId: string,
+  level: NotificationPreferenceLevel,
+): NotificationPreferenceUpdatedEvent {
+  return {
+    type: "notification-preference.updated",
+    payload: { conversationId, level },
+  };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -580,6 +611,7 @@ const USER_UPDATED_PAYLOAD_KEYS = ["user"] as const;
 const PRESENCE_SNAPSHOT_PAYLOAD_KEYS = ["onlineUserIds"] as const;
 const PRESENCE_UPDATED_PAYLOAD_KEYS = ["status", "userId"] as const;
 const PIN_UPDATED_PAYLOAD_KEYS = ["action", "conversationId", "messageId", "pinCount"] as const;
+const NOTIFICATION_PREFERENCE_UPDATED_PAYLOAD_KEYS = ["conversationId", "level"] as const;
 
 function isUniqueNonEmptyStringList(value: unknown): value is string[] {
   if (!Array.isArray(value)) {
@@ -739,7 +771,8 @@ function isConversationSummary(value: unknown): value is ConversationSummary {
     typeof value.id === "string" &&
     (value.lastActivityAt === null || typeof value.lastActivityAt === "string") &&
     typeof value.unreadCount === "number" &&
-    typeof value.unreadMentionCount === "number"
+    typeof value.unreadMentionCount === "number" &&
+    isNotificationPreferenceLevel(value.notificationPreference)
   );
 }
 
@@ -981,6 +1014,21 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
         messageId: payload.messageId,
         pinCount: payload.pinCount,
       },
+    };
+  }
+
+  if (raw.type === "notification-preference.updated") {
+    if (
+      !hasExactKeys(payload, NOTIFICATION_PREFERENCE_UPDATED_PAYLOAD_KEYS) ||
+      typeof payload.conversationId !== "string" ||
+      payload.conversationId.length === 0 ||
+      !isNotificationPreferenceLevel(payload.level)
+    ) {
+      return null;
+    }
+    return {
+      type: "notification-preference.updated",
+      payload: { conversationId: payload.conversationId, level: payload.level },
     };
   }
 

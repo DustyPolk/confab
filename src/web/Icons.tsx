@@ -358,3 +358,31 @@ export function PinIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
     </svg>
   );
 }
+
+export function BellIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M14.8 13.5H5.2c.8-.9 1.3-2 1.3-3.5V8.6a3.5 3.5 0 0 1 7 0V10c0 1.5.5 2.6 1.3 3.5Z" />
+      <path d="M8.5 15.8a1.8 1.8 0 0 0 3 0" />
+    </svg>
+  );
+}
+
+export function BellOffIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M7.3 5.5a3.5 3.5 0 0 1 6.2 2.3V10c0 1.1.3 2 .8 2.8" />
+      <path d="M12.2 13.5H5.2c.8-.9 1.3-2 1.3-3.5V8.6c0-.4.1-.8.2-1.2" />
+      <path d="M8.5 15.8a1.8 1.8 0 0 0 3 0" />
+      <path d="M3.8 3.8l12.4 12.4" />
+    </svg>
+  );
+}
+
+export function CheckIcon({ size = 14, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M4.5 10.5l3.6 3.5 7.4-8" />
+    </svg>
+  );
+}

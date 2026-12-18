@@ -6,6 +6,7 @@ import type {
   ConversationReadState,
   ConversationSummary,
   MemberDirectoryEntry,
+  NotificationPreferenceLevel,
 } from "../shared/api";
 import {
   ApiRequestError,
@@ -19,6 +20,7 @@ import { ChannelTopicDialog } from "./ChannelTopicDialog";
 import { ConversationPinsPanel } from "./ConversationPinsPanel";
 import { ConversationTimeline } from "./ConversationTimeline";
 import { HashIcon, LockIcon, PencilIcon, PinIcon, UsersIcon } from "./Icons";
+import { NotificationPreferencePicker } from "./NotificationPreferencePicker";
 import { useRealtime } from "./realtime";
 import { useConversationPins } from "./use-conversation-pins";
 import { useUserIdentity } from "./user-identity";
@@ -37,6 +39,10 @@ interface ChannelPageProps {
   conversationsError: string | null;
   onRefreshConversations: () => Promise<ConversationSummary[] | null>;
   onConversationReadState?: (state: ConversationReadState) => void;
+  onNotificationPreferenceChange?: (
+    conversationId: string,
+    level: NotificationPreferenceLevel,
+  ) => void;
   initialThreadRootId?: string | null;
   targetMessageSequence?: number | null;
   targetReplyMessageId?: string | null;
@@ -69,6 +75,7 @@ export function ChannelPage({
   conversationsError,
   onRefreshConversations,
   onConversationReadState,
+  onNotificationPreferenceChange,
   initialThreadRootId = null,
   targetMessageSequence = null,
   targetReplyMessageId = null,
@@ -141,13 +148,16 @@ export function ChannelPage({
   }, [initialThreadRootId]);
 
   const generalChannel = session.generalChannel;
-  const conversationChannel =
+  const channelConversation =
     conversations?.find(
       (conversation) => conversation.kind === "channel" && conversation.channel?.slug === slug,
-    )?.channel ?? null;
+    ) ?? null;
+  const conversationChannel = channelConversation?.channel ?? null;
   const joinedChannel =
     conversationChannel ??
     (slug === generalChannel.slug && generalChannel.joined ? generalChannel : null);
+  const notificationPreference: NotificationPreferenceLevel =
+    channelConversation?.notificationPreference ?? "mentions";
   const publicChannel = directory?.find((channel) => channel.slug === slug) ?? null;
 
   const joinedChannelId = joinedChannel?.id ?? null;
@@ -350,6 +360,13 @@ export function ChannelPage({
           </div>
 
           <div className="conversation-header-actions">
+            <NotificationPreferencePicker
+              conversationId={joinedChannel.id}
+              level={notificationPreference}
+              onPreferenceChange={onNotificationPreferenceChange}
+              onSignedOut={onSignedOut}
+            />
+
             <button
               type="button"
               className="channel-members-trigger conversation-pins-trigger"

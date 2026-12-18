@@ -24,6 +24,7 @@ import type {
   ConversationReadState,
   MemberDirectoryEntry,
   Message,
+  NotificationPreferenceLevel,
   ThreadReadState,
   ThreadSummary,
 } from "../shared/api";
@@ -108,6 +109,12 @@ export type RealtimePublishEffect =
   | {
       readonly kind: "pin.updated";
       readonly payload: PinUpdatedPayload;
+    }
+  | {
+      readonly kind: "notification-preference.updated";
+      readonly userId: string;
+      readonly conversationId: string;
+      readonly level: NotificationPreferenceLevel;
     };
 
 export type AuditLogEffect = {
