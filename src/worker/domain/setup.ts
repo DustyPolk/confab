@@ -266,6 +266,7 @@ export function completeSetup(
         visibility: "public",
         isGeneral: true,
         joined: true,
+        topic: null,
       },
     },
   };

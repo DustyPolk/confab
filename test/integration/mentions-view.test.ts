@@ -141,6 +141,7 @@ describe("GET /api/mentions", () => {
           visibility: "public",
           isGeneral: false,
           joined: true,
+          topic: null,
         },
         dm: null,
       });

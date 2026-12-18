@@ -40,6 +40,13 @@ export interface ChannelSummary {
   visibility: ChannelVisibility;
   isGeneral: boolean;
   joined: boolean;
+  /** Optional Channel topic (1-250 Unicode code points), or null when unset. */
+  topic: string | null;
+}
+
+/** Response of PATCH /api/channels/:channelId/topic. */
+export interface UpdateChannelTopicResponse {
+  channel: ChannelSummary;
 }
 
 /** Response of GET /api/channels: public Channels only, `#general` first. */
@@ -353,6 +360,42 @@ export interface MessageListResponse {
 /** Response of POST /api/conversations/:conversationId/messages: the canonical Message. */
 export interface SendMessageResponse {
   message: Message;
+}
+
+/** Maximum number of pinned Messages allowed in a single Conversation. */
+export const MAX_PINS_PER_CONVERSATION = 25;
+
+/**
+ * One pinned Message inside a Conversation. `message` is the canonical
+ * viewer-specific Message DTO (always live; Tombstones are auto-unpinned),
+ * `pinnedBy` is an email-free author/directory reference, `pinnedAt` is the
+ * ISO timestamp when the Pin was created, and `rootSequence` is the parent
+ * Thread root's Conversation sequence for a pinned Reply (null for roots) so
+ * click-to-jump can build `?message=<rootSeq>&thread=<rootId>&reply=<replyId>`.
+ */
+export interface ConversationPin {
+  message: Message;
+  pinnedBy: MessageAuthor;
+  pinnedAt: string;
+  rootSequence: number | null;
+}
+
+/** Response of GET /api/conversations/:conversationId/pins (newest-pinned-first). */
+export interface ConversationPinsResponse {
+  pins: ConversationPin[];
+}
+
+/** Response of POST /api/conversations/:conversationId/pins (201 created, 200 idempotent). */
+export interface PinMessageResponse {
+  pin: ConversationPin;
+  pinCount: number;
+}
+
+/** Response of DELETE /api/conversations/:conversationId/pins/:messageId (200 idempotent). */
+export interface UnpinMessageResponse {
+  removed: boolean;
+  messageId: string;
+  pinCount: number;
 }
 
 /**

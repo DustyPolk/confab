@@ -180,8 +180,8 @@ export function buildConversationSummaryForUser(
     return null;
   }
   const channelRow = sql
-    .exec<{ id: string; slug: string; visibility: string; is_general: number }>(
-      `SELECT c.conversation_id AS id, c.slug, c.visibility, c.is_general
+    .exec<{ id: string; slug: string; visibility: string; is_general: number; topic: string | null }>(
+      `SELECT c.conversation_id AS id, c.slug, c.visibility, c.is_general, c.topic
          FROM channel_members cm
          JOIN channels c ON c.conversation_id = cm.conversation_id
         WHERE cm.user_id = ? AND c.conversation_id = ?`,
@@ -200,6 +200,7 @@ export function buildConversationSummaryForUser(
       visibility: channelRow.visibility === "private" ? "private" : "public",
       isGeneral: Number(channelRow.is_general) === 1,
       joined: true,
+      topic: channelRow.topic ?? null,
     },
     userId,
   );

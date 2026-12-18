@@ -56,6 +56,7 @@ function validChannel(overrides: Partial<ChannelSummary> = {}): ChannelSummary {
     visibility: "public",
     isGeneral: true,
     joined: true,
+    topic: null,
     ...overrides,
   };
 }

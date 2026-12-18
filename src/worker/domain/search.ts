@@ -67,6 +67,7 @@ type SearchPageRow = {
   channel_slug: string | null;
   channel_visibility: string | null;
   channel_is_general: number | null;
+  channel_topic: string | null;
   dm_user_low_id: string | null;
   dm_user_high_id: string | null;
 };
@@ -174,6 +175,7 @@ function readSearchPage(
       ch.slug AS channel_slug,
       ch.visibility AS channel_visibility,
       ch.is_general AS channel_is_general,
+      ch.topic AS channel_topic,
       d.user_low_id AS dm_user_low_id,
       d.user_high_id AS dm_user_high_id
     ${fromClause}
@@ -264,6 +266,7 @@ function buildConversationContext(
       visibility: row.channel_visibility,
       isGeneral: Number(row.channel_is_general) === 1,
       joined: true,
+      topic: row.channel_topic ?? null,
     };
     return { id: row.conversation_id, kind: "channel", channel, dm: null };
   }

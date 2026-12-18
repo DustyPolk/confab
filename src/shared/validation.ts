@@ -19,6 +19,7 @@ export const HANDLE_PATTERN = /^[a-z0-9_-]{2,32}$/;
 export const CHANNEL_SLUG_MIN_LENGTH = 1;
 export const CHANNEL_SLUG_MAX_LENGTH = 50;
 export const CHANNEL_SLUG_PATTERN = /^[a-z0-9-]{1,50}$/;
+export const CHANNEL_TOPIC_MAX_LENGTH = 250;
 /** The fixed `#general` Channel slug; no other Channel may use it. */
 export const RESERVED_CHANNEL_SLUG = "general";
 export const PASSWORD_MIN_LENGTH = 12;
@@ -624,6 +625,114 @@ export function validateCreateChannelInput(
       visibility: visibility as ChannelVisibility,
     },
   };
+}
+
+export interface UpdateChannelTopicFormValues {
+  topic: string | null;
+}
+
+export type UpdateChannelTopicFieldErrors = Record<string, string>;
+
+export type UpdateChannelTopicValidationResult =
+  | { ok: true; values: UpdateChannelTopicFormValues }
+  | { ok: false; fields: UpdateChannelTopicFieldErrors };
+
+/**
+ * Channel topic: optional human-readable text of 1-250 Unicode code points
+ * after trimming; empty or whitespace-only strings normalize to `null`.
+ */
+export function validateChannelTopic(raw: string | null): ValidationResult<string | null> {
+  if (raw === null) {
+    return { ok: true, value: null };
+  }
+  const value = raw.trim();
+  if (value.length === 0) {
+    return { ok: true, value: null };
+  }
+  if (hasControlCharacters(value)) {
+    return invalid("Channel topic must not contain control characters.");
+  }
+  if (characterLength(value) > CHANNEL_TOPIC_MAX_LENGTH) {
+    return invalid(`Channel topic must be ${CHANNEL_TOPIC_MAX_LENGTH} characters or fewer.`);
+  }
+  return { ok: true, value };
+}
+
+/**
+ * Validates a `PATCH /api/channels/:channelId/topic` body: accepts only
+ * `{ "topic": string | null }`, rejects missing or wrong-typed `topic`, and
+ * rejects any unknown fields without echoing submitted values.
+ */
+export function validateChannelTopicInput(
+  raw: Record<string, unknown> | { topic?: unknown },
+): UpdateChannelTopicValidationResult {
+  const record = raw as Record<string, unknown>;
+  const fields: UpdateChannelTopicFieldErrors = {};
+
+  for (const key of Object.keys(record)) {
+    if (key !== "topic") {
+      fields[key] = "Unsupported field.";
+    }
+  }
+
+  if (!Object.hasOwn(record, "topic")) {
+    fields.topic = "Channel topic field is required (use null or empty string to clear).";
+    return { ok: false, fields };
+  }
+
+  const rawTopic = record.topic;
+  if (rawTopic !== null && typeof rawTopic !== "string") {
+    fields.topic = "Channel topic must be text or null.";
+    return { ok: false, fields };
+  }
+
+  const validated = validateChannelTopic(rawTopic);
+  if (!validated.ok) {
+    fields.topic = validated.message;
+  }
+
+  if (!validated.ok || Object.keys(fields).length > 0) {
+    return { ok: false, fields };
+  }
+  return { ok: true, values: { topic: validated.value } };
+}
+
+export interface PinMessageFormValues {
+  messageId: string;
+}
+
+export type PinMessageFieldErrors = Record<string, string>;
+
+export type PinMessageValidationResult =
+  | { ok: true; values: PinMessageFormValues }
+  | { ok: false; fields: PinMessageFieldErrors };
+
+/**
+ * Validates a `POST /api/conversations/:conversationId/pins` body: accepts
+ * only `{ "messageId": string }` (trimmed non-empty) and rejects unknown fields
+ * without echoing submitted values.
+ */
+export function validatePinMessageInput(
+  raw: Record<string, unknown> | { messageId?: unknown },
+): PinMessageValidationResult {
+  const record = raw as Record<string, unknown>;
+  const fields: PinMessageFieldErrors = {};
+
+  for (const key of Object.keys(record)) {
+    if (key !== "messageId") {
+      fields[key] = "Unsupported field.";
+    }
+  }
+
+  const messageId = readStringField(record, "messageId").trim();
+  if (messageId.length === 0) {
+    fields.messageId = "Message ID is required.";
+  }
+
+  if (Object.keys(fields).length > 0 || messageId.length === 0) {
+    return { ok: false, fields };
+  }
+  return { ok: true, values: { messageId } };
 }
 
 export interface AddChannelMemberFormValues {

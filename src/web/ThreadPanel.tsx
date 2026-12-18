@@ -26,6 +26,12 @@ export interface ThreadPanelProps {
   mentionCandidates: readonly MemberDirectoryEntry[];
   /** Optional Reply ID from `?reply=` to scroll into view and briefly highlight. */
   targetReplyMessageId?: string | null;
+  /** Set of currently pinned Message IDs in this Conversation. */
+  pinnedMessageIds?: ReadonlySet<string>;
+  /** Pins a live Message in this Conversation. */
+  onPinMessage?: (messageId: string) => Promise<void>;
+  /** Unpins a live Message in this Conversation. */
+  onUnpinMessage?: (messageId: string) => Promise<void>;
 }
 
 const HIGHLIGHT_DURATION_MS = 2800;
@@ -46,6 +52,9 @@ export function ThreadPanel({
   onSignedOut,
   mentionCandidates,
   targetReplyMessageId = null,
+  pinnedMessageIds,
+  onPinMessage,
+  onUnpinMessage,
 }: ThreadPanelProps): React.JSX.Element {
   const userId = session.user.id;
   const { resolveUser } = useUserIdentity();
@@ -224,6 +233,13 @@ export function ThreadPanel({
                 onDeleteMessage={engine.deleteMessage}
                 onAddReaction={engine.addReaction}
                 onRemoveReaction={engine.removeReaction}
+                isPinned={
+                  rootEntry.kind === "sent" &&
+                  pinnedMessageIds !== undefined &&
+                  pinnedMessageIds.has(rootEntry.message.id)
+                }
+                onPinMessage={onPinMessage}
+                onUnpinMessage={onUnpinMessage}
               />
             </ol>
 
@@ -270,6 +286,13 @@ export function ThreadPanel({
                     onDeleteMessage={engine.deleteMessage}
                     onAddReaction={engine.addReaction}
                     onRemoveReaction={engine.removeReaction}
+                    isPinned={
+                      entry.kind === "sent" &&
+                      pinnedMessageIds !== undefined &&
+                      pinnedMessageIds.has(entry.message.id)
+                    }
+                    onPinMessage={onPinMessage}
+                    onUnpinMessage={onUnpinMessage}
                   />
                 ))}
               </ol>

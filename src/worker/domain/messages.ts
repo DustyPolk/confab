@@ -1158,6 +1158,11 @@ export type DeleteMessageResult =
        * targeted live Mention-count and Thread participation updates.
        */
       removedMentionUserIds: string[];
+      /**
+       * Remaining Pin count in the Conversation if the deleted Message was
+       * pinned and auto-unpinned; null when the Message was not pinned.
+       */
+      unpinnedPinCount: number | null;
     }
   | { status: "forbidden" }
   | { status: "not_found" }
@@ -1223,7 +1228,10 @@ export function deleteMessage(
     deletedAt,
     input.messageId,
   );
-  const removedMentionUserIds = removeMessageRelations(sql, relationContext(row, deletedAt));
+  const { removedMentionUserIds, unpinnedPinCount } = removeMessageRelations(
+    sql,
+    relationContext(row, deletedAt),
+  );
 
   let rootThread: ThreadSummary | null = null;
   if (row.root_message_id !== null) {
@@ -1239,5 +1247,6 @@ export function deleteMessage(
     message: requireMessageById(sql, input.messageId, input.actingUserId),
     rootThread,
     removedMentionUserIds,
+    unpinnedPinCount,
   };
 }

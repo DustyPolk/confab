@@ -350,3 +350,11 @@ export function SlidersIcon({ size = 16, ...props }: IconProps): React.JSX.Eleme
     </svg>
   );
 }
+
+export function PinIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M12.2 3.3l4.5 4.5-1.5 1.5-1.1-.4-3.1 3.1.4 1.6-1.3 1.3-3-3-3.6 3.6-.7-.7 3.6-3.6-3-3 1.3-1.3 1.6.4 3.1-3.1-.4-1.1 1.5-1.5Z" />
+    </svg>
+  );
+}

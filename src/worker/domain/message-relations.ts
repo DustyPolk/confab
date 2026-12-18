@@ -73,10 +73,21 @@ function threadRootMessageId(context: Pick<MessageRelationContext, "messageId" |
  * Mentioned User IDs whose Mentions were removed so the caller can update their
  * Conversation and Thread unread state.
  */
+export interface RemovedMessageRelations {
+  /** Mentioned User IDs whose Mentions were removed with the Tombstone. */
+  removedMentionUserIds: string[];
+  /**
+   * Remaining Pin count in the Conversation when the Tombstoned Message was
+   * pinned and automatically unpinned in the same transaction; null when the
+   * Message was not pinned.
+   */
+  unpinnedPinCount: number | null;
+}
+
 export function removeMessageRelations(
   sql: DomainSqlStorage,
   context: MessageRelationContext,
-): string[] {
+): RemovedMessageRelations {
   removeMessageAttachments(sql, { messageId: context.messageId, at: context.at });
   removeMessageFromSearchIndex(sql, context.messageId);
   // Reaction rows are keyed by Message; deleting them here leaves the
@@ -84,6 +95,32 @@ export function removeMessageRelations(
   // is intentionally left at its last value: a Tombstone is terminal and
   // exposes `reactions: []`.
   sql.exec("DELETE FROM message_reactions WHERE message_id = ?", context.messageId);
+  // Conversation Pin rows are removed atomically in the same transaction so a
+  // Tombstone never lingers in the Pins list and callers can broadcast
+  // `pin.updated` alongside `message.deleted`.
+  const wasPinned =
+    sql
+      .exec<{ present: number }>(
+        "SELECT 1 AS present FROM conversation_pins WHERE conversation_id = ? AND message_id = ?",
+        context.conversationId,
+        context.messageId,
+      )
+      .toArray().length > 0;
+  let unpinnedPinCount: number | null = null;
+  if (wasPinned) {
+    sql.exec(
+      "DELETE FROM conversation_pins WHERE conversation_id = ? AND message_id = ?",
+      context.conversationId,
+      context.messageId,
+    );
+    const countRow = sql
+      .exec<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM conversation_pins WHERE conversation_id = ?",
+        context.conversationId,
+      )
+      .one();
+    unpinnedPinCount = Number(countRow.count);
+  }
   // Mention rows are deleted in the same transaction so a Tombstone exposes no
   // Mentions to reads, Thread views, or realtime events.
   const removedMentionUserIds = removeMentionsForMessage(sql, context.messageId);
@@ -92,7 +129,7 @@ export function removeMessageRelations(
     conversationId: context.conversationId,
     userIds: removedMentionUserIds,
   });
-  return removedMentionUserIds;
+  return { removedMentionUserIds, unpinnedPinCount };
 }
 
 /**

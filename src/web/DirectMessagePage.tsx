@@ -1,15 +1,18 @@
-import { useCallback } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import type {
   AuthSessionResponse,
   ConversationReadState,
   ConversationSummary,
 } from "../shared/api";
+import { ConversationPinsPanel } from "./ConversationPinsPanel";
 import { ConversationTimeline } from "./ConversationTimeline";
+import { PinIcon } from "./Icons";
 import { usePresence } from "./presence";
+import { useConversationPins } from "./use-conversation-pins";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
-import { DIRECT_MESSAGE_NEW_PATH, handleSpaLinkClick } from "./router";
+import { DIRECT_MESSAGE_NEW_PATH, dmConversationPath, handleSpaLinkClick } from "./router";
 
 interface DirectMessagePageProps {
   session: AuthSessionResponse;
@@ -61,6 +64,7 @@ export function DirectMessagePage({
 }: DirectMessagePageProps): React.JSX.Element {
   const { resolveUser } = useUserIdentity();
   const presence = usePresence();
+  const [pinsOpen, setPinsOpen] = useState(false);
   const conversation =
     conversations?.find(
       (entry) => entry.kind === "dm" && entry.id === conversationId && entry.dm !== null,
@@ -68,9 +72,44 @@ export function DirectMessagePage({
   const rawCounterpart = conversation?.dm?.counterpart ?? null;
   const counterpart = rawCounterpart !== null ? resolveUser(rawCounterpart) : null;
 
+  useEffect(() => {
+    setPinsOpen(false);
+  }, [conversationId]);
+
+  useEffect(() => {
+    if (initialThreadRootId !== null) {
+      setPinsOpen(false);
+    }
+  }, [initialThreadRootId]);
+
   const handleAccessLost = useCallback(async (): Promise<void> => {
     await onRefreshConversations();
   }, [onRefreshConversations]);
+
+  const pins = useConversationPins(conversation !== null ? conversationId : null, {
+    onSignedOut,
+    onAccessLost: handleAccessLost,
+  });
+
+  const handleThreadRouteChange = useCallback(
+    (rootMessageId: string | null): void => {
+      if (rootMessageId !== null) {
+        setPinsOpen(false);
+      }
+      onThreadRouteChange?.(rootMessageId);
+    },
+    [onThreadRouteChange],
+  );
+
+  const handleTogglePins = useCallback((): void => {
+    setPinsOpen((open) => {
+      const next = !open;
+      if (next && initialThreadRootId !== null) {
+        onThreadRouteChange?.(null);
+      }
+      return next;
+    });
+  }, [initialThreadRootId, onThreadRouteChange]);
 
   if (conversation !== null && counterpart !== null) {
     return (
@@ -91,6 +130,26 @@ export function DirectMessagePage({
               </p>
             </div>
           </div>
+
+          <div className="conversation-header-actions">
+            <button
+              type="button"
+              className="channel-members-trigger conversation-pins-trigger"
+              data-testid="conversation-pins-toggle"
+              aria-expanded={pinsOpen}
+              aria-label={pins.pinCount > 0 ? `Pins (${pins.pinCount})` : "Pins"}
+              title="View pinned messages"
+              onClick={handleTogglePins}
+            >
+              <PinIcon size={14} />
+              <span>Pins</span>
+              {pins.pinCount > 0 ? (
+                <span className="pins-count-badge" data-testid="conversation-pins-count">
+                  {pins.pinCount}
+                </span>
+              ) : null}
+            </button>
+          </div>
         </header>
 
         <ConversationTimeline
@@ -108,7 +167,25 @@ export function DirectMessagePage({
           targetMessageSequence={targetMessageSequence}
           targetReplyMessageId={targetReplyMessageId}
           onClearMessageAnchor={onClearMessageAnchor}
-          onThreadRouteChange={onThreadRouteChange}
+          onThreadRouteChange={handleThreadRouteChange}
+          pinnedMessageIds={pins.pinnedMessageIds}
+          onPinMessage={pins.pinMessage}
+          onUnpinMessage={pins.unpinMessage}
+          rightPane={
+            pinsOpen ? (
+              <ConversationPinsPanel
+                conversationPath={dmConversationPath(conversationId)}
+                currentUserId={session.user.id}
+                pins={pins.pins}
+                loading={pins.loading}
+                error={pins.error}
+                onRetry={pins.retry}
+                onUnpin={pins.unpinMessage}
+                onNavigate={onNavigate}
+                onClose={() => setPinsOpen(false)}
+              />
+            ) : null
+          }
         />
       </div>
     );

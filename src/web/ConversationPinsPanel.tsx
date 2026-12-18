@@ -1,0 +1,218 @@
+import { useState } from "react";
+
+import type { ConversationPin } from "../shared/api";
+import { ApiRequestError } from "./api";
+import { CloseIcon, PaperclipIcon, PinIcon } from "./Icons";
+import { MarkdownBody } from "./MarkdownBody";
+import { formatMessageTimestamp } from "./MessageItem";
+import { buildConversationMessagePath, handleSpaLinkClick } from "./router";
+import { useUserIdentity } from "./user-identity";
+import { UserAvatar } from "./UserAvatar";
+
+export interface ConversationPinsPanelProps {
+  /** Base Conversation SPA path (`/` for `#general`, `/channels/:slug`, or `/dm/:id`). */
+  conversationPath: string;
+  currentUserId: string;
+  pins: ConversationPin[] | null;
+  loading: boolean;
+  error: string | null;
+  onRetry: () => void;
+  onUnpin: (messageId: string) => Promise<void>;
+  onNavigate: (path: string) => void;
+  onClose: () => void;
+}
+
+function pinJumpHref(conversationPath: string, pin: ConversationPin): string {
+  if (pin.message.rootMessageId !== null) {
+    return buildConversationMessagePath(conversationPath, {
+      sequence: pin.rootSequence ?? pin.message.sequence,
+      threadRootId: pin.message.rootMessageId,
+      replyId: pin.message.id,
+    });
+  }
+  return buildConversationMessagePath(conversationPath, {
+    sequence: pin.message.sequence,
+  });
+}
+
+/**
+ * Docked right-hand Conversation Pins pane (mutually exclusive with Thread and
+ * Channel Members panes). Lists pinned live Messages newest-pinned-first with
+ * who pinned them, an Unpin control, and click-to-jump navigation to the
+ * pinned root Message or Thread Reply.
+ */
+export function ConversationPinsPanel({
+  conversationPath,
+  currentUserId,
+  pins,
+  loading,
+  error,
+  onRetry,
+  onUnpin,
+  onNavigate,
+  onClose,
+}: ConversationPinsPanelProps): React.JSX.Element {
+  const { resolveUser } = useUserIdentity();
+  const [unpinningId, setUnpinningId] = useState<string | null>(null);
+  const [unpinError, setUnpinError] = useState<string | null>(null);
+
+  async function handleUnpin(messageId: string): Promise<void> {
+    if (unpinningId !== null) {
+      return;
+    }
+    setUnpinningId(messageId);
+    setUnpinError(null);
+    try {
+      await onUnpin(messageId);
+    } catch (caught) {
+      if (caught instanceof ApiRequestError) {
+        setUnpinError(caught.message);
+      } else {
+        setUnpinError("Could not unpin the message. Please try again.");
+      }
+    } finally {
+      setUnpinningId(null);
+    }
+  }
+
+  return (
+    <aside
+      className="right-pane"
+      role="region"
+      aria-labelledby="conversation-pins-heading"
+      data-testid="conversation-pins-panel"
+    >
+      <header className="right-pane-head">
+        <div className="right-pane-title">
+          <h3 id="conversation-pins-heading">Pinned messages</h3>
+          {pins !== null ? (
+            <span className="thread-panel-count" data-testid="pins-panel-count">
+              {pins.length}
+            </span>
+          ) : null}
+        </div>
+        <button
+          type="button"
+          className="button--icon"
+          aria-label="Close pins"
+          title="Close pins"
+          onClick={onClose}
+        >
+          <CloseIcon size={17} />
+        </button>
+      </header>
+
+      <div className="right-pane-scroll">
+        <section className="conversation-pins">
+          {unpinError !== null ? (
+            <div className="alert alert--error" role="alert">
+              {unpinError}
+            </div>
+          ) : null}
+
+          {error !== null ? (
+            <div className="channel-members-state">
+              <div className="alert alert--error" role="alert">
+                {error}
+              </div>
+              <button className="button button--ghost" type="button" onClick={onRetry}>
+                Try again
+              </button>
+            </div>
+          ) : loading && pins === null ? (
+            <p className="muted" role="status">
+              Loading pinned messages…
+            </p>
+          ) : pins === null || pins.length === 0 ? (
+            <div className="pins-empty">
+              <PinIcon size={20} className="pins-empty-icon" />
+              <p className="empty-title">No pinned messages yet</p>
+              <p className="muted">
+                Pin important messages from the hover menu to keep them easy to find.
+              </p>
+            </div>
+          ) : (
+            <ul className="pins-list" data-testid="pins-list">
+              {pins.map((pin) => {
+                const author = resolveUser(pin.message.author);
+                const pinnedBy = resolveUser(pin.pinnedBy);
+                const jumpHref = pinJumpHref(conversationPath, pin);
+                const isReply = pin.message.rootMessageId !== null;
+                return (
+                  <li
+                    key={pin.message.id}
+                    className="pin-card"
+                    data-testid="pin-item"
+                    data-message-id={pin.message.id}
+                  >
+                    <div className="pin-card-head">
+                      <UserAvatar avatar={author.avatar} size="sm" />
+                      <div className="pin-card-author">
+                        <span className="pin-card-author-name">{author.displayName}</span>
+                        <time className="pin-card-time" dateTime={pin.message.createdAt}>
+                          {formatMessageTimestamp(pin.message.createdAt)}
+                        </time>
+                        {pin.message.editedAt !== null ? (
+                          <span className="message-edited">(edited)</span>
+                        ) : null}
+                        {isReply ? <span className="pin-reply-badge">Reply</span> : null}
+                      </div>
+                    </div>
+
+                    {pin.message.body.length > 0 ? (
+                      <div className="pin-card-body message-body message-body--markdown">
+                        <MarkdownBody
+                          body={pin.message.body}
+                          mentions={pin.message.mentions}
+                          currentUserId={currentUserId}
+                        />
+                      </div>
+                    ) : null}
+
+                    {pin.message.attachments.length > 0 ? (
+                      <p className="pin-card-attachments muted">
+                        <PaperclipIcon size={13} />
+                        <span>
+                          {pin.message.attachments.map((att) => att.filename).join(", ")}
+                        </span>
+                      </p>
+                    ) : null}
+
+                    <div className="pin-card-footer">
+                      <span className="pin-card-meta">
+                        Pinned by {pinnedBy.displayName} ·{" "}
+                        <time dateTime={pin.pinnedAt}>{formatMessageTimestamp(pin.pinnedAt)}</time>
+                      </span>
+                      <div className="pin-card-actions">
+                        <a
+                          className="button button--ghost pin-action-link"
+                          data-testid="pin-jump-button"
+                          href={jumpHref}
+                          onClick={(event) => handleSpaLinkClick(event, jumpHref, onNavigate)}
+                        >
+                          {isReply ? "Jump to reply" : "Jump to message"}
+                        </a>
+                        <button
+                          type="button"
+                          className="button button--ghost pin-action-btn"
+                          data-testid="pin-unpin-button"
+                          aria-label={`Unpin message by ${author.displayName}`}
+                          disabled={unpinningId !== null}
+                          onClick={() => {
+                            void handleUnpin(pin.message.id);
+                          }}
+                        >
+                          {unpinningId === pin.message.id ? "Unpinning…" : "Unpin"}
+                        </button>
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      </div>
+    </aside>
+  );
+}
