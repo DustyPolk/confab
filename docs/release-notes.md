@@ -1,9 +1,22 @@
-# Team Chat V1 release notes
+# Team Chat release notes
 
-> **Beta release readiness updates (`integration/beta-release-readiness`):** see
-> [Beta release readiness](#beta-release-readiness) below for the Slack-inspired UI overhaul,
-> uploaded User Avatars (migrations 13–14), live `user.updated` identity projection, architectural
-> refactors, and unified operational tooling layered on top of V1.
+> **Post-V1 milestones layered on top of V1:**
+> - [v0.2 — Daily-driver features & beta release polish (Migration 16)](#v02--daily-driver-features--beta-release-polish-migration-16):
+>   in-DO FTS5 Search (`GET /api/search` + `/search`, ADR-0006), anchored `around=`/`after=`
+>   pagination and jump-to-message, server-persisted per-Conversation Notification preferences
+>   (`all`/`mentions`/`muted`) with tab-title/favicon unread indicators and browser alerts, ephemeral
+>   online Presence (`presence.snapshot`/`presence.updated`, ADR-0007), editable Channel topics,
+>   Conversation Pins (`pin.updated`), composer image paste/drag-and-drop, image Lightbox, and
+>   extended operational smoke and backup/restore drills.
+> - [v0.1.0-beta.2 — Security hardening (Migration 15)](#v010-beta2--security-hardening-migration-15):
+>   IPv6 `/64` canonicalization, dual-IP sign-in isolation + global emergency cap, Admin
+>   `resetOnSuccess: false`, 50-distinct-emoji Reaction cap, pre-body Avatar admission + unified
+>   Workspace local-R2 quota, 1-hour interval-rolled sessions + single-pass `/ws` upgrade,
+>   centralized HTTP security headers + tight SPA/SVG CSP, uniform DO access + `1008` unsolicited
+>   client frame close, and snapshot restore canonical paths + strict Compose allowlist.
+> - [Beta release readiness (Migrations 13–14)](#beta-release-readiness): Slack-inspired UI
+>   overhaul, uploaded User Avatars, live `user.updated` identity projection, declarative Worker
+>   router, unified DO effects runner, decoupled Web sync stores, and `StackClient` / `pnpm seed:dev`.
 
 **Release:** Team Chat V1 (tickets 01–19) plus post-release review follow-up fixes
 **Release date:** 2026-12-16
@@ -100,25 +113,30 @@ deploy, or automatic rollback: a restart briefly stops workerd and Caddy returns
 
 Migrations are application-owned, versioned, idempotent SQL executed in a single transaction when
 the Workspace DO starts; a newer-than-code schema is refused (downgrade refusal), and there are no
-down migrations. **V1 ships migrations 1–12; the next free migration number is 13.**
+down migrations. **V1 shipped migrations 1–12; Beta readiness, `v0.1.0-beta.2`, and `v0.2` add
+migrations 13–16. The next free migration number is 17.**
 
 | Version | Name | Delivered by | Adds |
 | --- | --- | --- | --- |
-| 1 | `baseline` | 01 | core schema foundation |
-| 2 | `identity_sessions_and_general_channel` | 03 | Users, Memberships, Sessions, Channels, `#general` |
-| 3 | `invitations` | 05 | hashed single-use invites |
-| 4 | `password_resets` | 06 | hashed single-use password-reset tokens |
-| 5 | `messages` | 08 | Messages, sequences, idempotency, Thread columns, triggers |
-| 6 | `direct_messages` | 09 | fixed two-participant DM pairs |
-| 7 | `thread_metadata_version` | 12 | `messages.thread_version` for versioned Thread metadata |
-| 8 | `attachments` | 13 | Attachment metadata + `attachment_cleanup` queue |
-| 9 | `message_reactions` | 14 | `message_reactions` + `messages.reactions_version` |
-| 10 | `read_state_and_thread_participants` | 15 | `conversation_read_positions`, `thread_participants`, triggers, backfill |
-| 11 | `message_mentions` | 16 | structured `message_mentions` with access/live-Message triggers |
-| 12 | `mention_thread_participation` | 17 | mention ordering index plus backfill of mention-created Thread participants |
+| 1 | `baseline` | V1 / 01 | core schema foundation |
+| 2 | `identity_sessions_and_general_channel` | V1 / 03 | Users, Memberships, Sessions, Channels, `#general` |
+| 3 | `invitations` | V1 / 05 | hashed single-use Invites |
+| 4 | `password_resets` | V1 / 06 | hashed single-use password-reset tokens |
+| 5 | `messages` | V1 / 08 | Messages, sequences, idempotency, Thread columns, triggers |
+| 6 | `direct_messages` | V1 / 09 | fixed two-participant DM pairs |
+| 7 | `thread_metadata_version` | V1 / 12 | `messages.thread_version` for versioned Thread metadata |
+| 8 | `attachments` | V1 / 13 | Attachment metadata + `attachment_cleanup` queue |
+| 9 | `message_reactions` | V1 / 14 | `message_reactions` + `messages.reactions_version` |
+| 10 | `read_state_and_thread_participants` | V1 / 15 | `conversation_read_positions`, `thread_participants`, triggers, backfill |
+| 11 | `message_mentions` | V1 / 16 | structured `message_mentions` with access/live-Message triggers |
+| 12 | `mention_thread_participation` | V1 / 17 | Mention ordering index plus backfill of mention-created Thread participants |
+| 13 | `user_avatars` | Beta readiness | nullable `users.avatar_*` columns, consistency triggers, `avatar_cleanup` queue |
+| 14 | `pending_avatars` | Beta readiness | `pending_avatars` pre-write upload reservations with TTL expiry index |
+| 15 | `abuse_control_and_reaction_cap` | `v0.1.0-beta.2` | indexed `rate_limit_buckets.expires_at` + 50-distinct-emoji `message_reactions` cap trigger |
+| 16 | `v02_search_topics_pins_notifications` | `v0.2` | `message_search_fts` (FTS5 + backfill), `messages_created_id_idx`, `channels.topic`, `conversation_pins` (25-Pin cap + live/immutable triggers), `conversation_notification_preferences` |
 
-`LATEST_SCHEMA_VERSION` is **12**; `/api/health`'s `storage` check passes only when the Workspace DO
-schema is migrated to 12. Upgrades must take a verified quiesced backup and preserve the previous
+`LATEST_SCHEMA_VERSION` is **16**; `/api/health`'s `storage` check passes only when the Workspace DO
+schema is migrated to 16. Upgrades must take a verified quiesced backup and preserve the previous
 image; rollback restores the previous data
 directory and pinned image (workerd never migrates state backward). See
 [deployment.md](deployment.md#upgrade-procedure), [Schema migrations](deployment.md#schema-migrations),
@@ -459,6 +477,121 @@ projection, consolidates internal Worker/DO/Web boundaries, and unifies operatio
   backup, restore, and rollback), and the new idempotent local development seeder `pnpm seed:dev`
   (`scripts/seed-dev.mjs`).
 
+## v0.1.0-beta.2 — Security hardening (Migration 15)
+
+Tagged at `v0.1.0-beta.2` (`dd9966f`), this security-hardening milestone deepens abuse controls,
+session/WebSocket discipline, HTTP security policy, local-R2 admission, and snapshot restore safety
+without changing external deployment topology:
+
+- **Migration 15 (`abuse_control_and_reaction_cap`):** adds an indexed `rate_limit_buckets.expires_at`
+  column so the DO maintenance alarm prunes expired windows in bounded batches, and adds the
+  storage-layer `message_reactions_distinct_emoji_limit` trigger capping each Message at **50
+  distinct Reaction emoji** (additional Members reacting with an existing emoji remain allowed;
+  exceeding 50 returns `422 reaction_limit_reached`).
+- **IPv6 `/64` canonicalization, dual-IP sign-in isolation & Admin throttling:** `canonicalizeClientIp`
+  normalizes IPv4-mapped IPv6 addresses to IPv4 and canonicalizes native IPv6 addresses to their
+  expanded `/64` prefix (`<h1:h2:h3:h4>::/64`). Sign-in partitions across three buckets: targeted
+  per-`(client IP, email)` (`SIGN_IN_RATE_LIMIT_*`, `10 / 900s`, cleared only on matching success so
+  attackers on another IP cannot lock out a legitimate User), per-IP (`SIGN_IN_IP_RATE_LIMIT_*`,
+  `50 / 900s`, never cleared on success), and a high-threshold global per-email emergency circuit
+  breaker (`SIGN_IN_EMAIL_GLOBAL_RATE_LIMIT_*`, `100 / 900s`, never cleared on success). Admin
+  mutation policies (`adminInvite`, `adminMember`, `adminWorkspace`) and `channelCreate` enforce
+  `resetOnSuccess: false`.
+- **Per-Member mutation throttles:** authoritative `RATE_LIMIT_POLICIES` adds per-Member limits for
+  Message/Reply sends (`MESSAGE_SEND_RATE_LIMIT_*`, `120 / 60s`), Message edits
+  (`MESSAGE_EDIT_RATE_LIMIT_*`, `60 / 60s`), Reaction toggles (`REACTION_TOGGLE_RATE_LIMIT_*`,
+  `120 / 60s`), Display name updates (`PROFILE_UPDATE_RATE_LIMIT_*`, `20 / 900s`), and `/ws`
+  upgrades (`REALTIME_UPGRADE_RATE_LIMIT_*` per User and `REALTIME_UPGRADE_IP_RATE_LIMIT_*` per IP,
+  both `60 / 60s`).
+- **Pre-body Avatar admission & unified Workspace local-R2 quota:** `src/worker/domain/local-r2.ts`
+  unifies Attachment and Avatar storage admission under one Workspace-wide local-R2 byte quota
+  (`ATTACHMENT_WORKSPACE_MAX_BYTES`, default 5 GiB). Avatar uploads reserve a pending slot before
+  reading request bodies, bounded by `AVATAR_PENDING_MAX_COUNT` (default 2) and
+  `AVATAR_PENDING_TTL_SECONDS` (default 900s), with bounded maintenance cleanup batches.
+- **Interval-rolled sessions & single-pass `/ws` upgrade:** active sessions roll `last_used_at` and
+  `expires_at` forward at most once per hour (`SESSION_ROLL_INTERVAL_MS = 3600000`) instead of
+  writing SQLite on every authenticated read; `/ws` upgrades authenticate, check IP/User upgrade
+  rate limits, and enforce `MAX_WEBSOCKETS_PER_USER` in a single Workspace DO pass.
+- **Centralized HTTP security policy & tight CSP:** `src/worker/http-security.ts` centralizes
+  baseline headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`, `Permissions-Policy`) matching `docker/Caddyfile`, narrows the SPA
+  `Content-Security-Policy` to `connect-src 'self' <ws(s)://APP_URL>` and `img-src 'self' blob:`,
+  applies `Content-Security-Policy: default-src 'none'; sandbox` to static SVGs as well as
+  Attachment and Avatar downloads, and emits `Cache-Control: public, max-age=31536000, immutable`
+  strictly on HTTP `200` static asset responses.
+- **Uniform DO access & WebSocket `1008` frame discipline:** Conversation access helpers
+  (`src/worker/domain/conversation-access.ts`) enforce uniform ADR-0003 opacity and deactivated-DM
+  posting denials (`409 member_not_active`), and `/ws` immediately closes any socket that sends an
+  unsolicited client frame with WebSocket close code `1008` (`policy_violation`).
+- **Snapshot restore canonical paths, `projectName` validation & Compose allowlist:**
+  `scripts/lib/backup.mjs` and `scripts/lib/compose.mjs` verify allowlisted config names against
+  exact canonical repository paths, validate Compose `projectName` grammar, enforce non-setuid file
+  modes, and parse/validate `compose.yaml` and rendered Compose JSON against a strict two-container
+  (`caddy`, `workerd`) structural allowlist in memory before writing to disk.
+
+## v0.2 — Daily-driver features & beta release polish (Migration 16)
+
+Layered on `v0.1.0-beta.2`, `v0.2` closes the four everyday team-chat gaps while preserving the
+single-node `workerd` + singleton Workspace DO + local R2 architecture (ADRs `0001`–`0007`):
+
+- **Migration 16 (`v02_search_topics_pins_notifications`):** single additive, idempotent upgrade
+  adding the `message_search_fts` FTS5 virtual table (`unicode61` tokenizer, backfilled from live
+  Messages and ordered attached filenames), `messages_created_id_idx`, nullable `channels.topic`
+  (1–250 Unicode code points; replaces `channels_immutable` so only `topic` is mutable),
+  `conversation_pins` (live-Message, Conversation-match, 25-Pin cap, and immutability triggers),
+  and `conversation_notification_preferences` (`all`/`mentions`/`muted`, zero backfill rows).
+  `LATEST_SCHEMA_VERSION` is now **16** (next free migration: **17**).
+- **In-DO FTS5 Search & `/search` view (ADR-0006):** `GET /api/search` indexes live Message bodies,
+  Reply bodies, and Attachment filenames atomically on Message create/edit/Tombstone, supports
+  `in:#slug`, `from:@handle`, and `has:attachment` filters (including filter-only queries), quoted
+  `"exact phrases"` and safe FTS5 escaping, newest-first `(createdAt, messageId)` cursor pagination
+  (default 25, max 50), plain-text highlight ranges (rendered via React text nodes, never raw HTML),
+  per-Member rate limiting (`SEARCH_RATE_LIMIT_*`, `60 / 60s`), and strict SQL-level ADR-0003
+  privacy filtering returning zero results for inaccessible Channels/Handles. Accessible via `/search`,
+  top-bar button (`Cmd/Ctrl+Shift+F`), and Quick Switcher.
+- **Anchored Message windowing & jump-to-message:** `GET /api/conversations/:conversationId/messages`
+  adds mutually exclusive `around=<seq>` and `after=<seq>` cursors alongside `before=<seq>`,
+  returning `hasOlder`, `hasNewer`, `nextBeforeCursor`, `nextAfterCursor`, and `latestSequence`
+  (keeping `nextCursor` for backward compatibility). Clicking any Search result, Pin, or Mention
+  navigates via `?message=<rootSeq>&thread=<rootId>&reply=<replyId>` into an anchored timeline
+  window with brief highlight, bidirectional paging, suppressed tail-jumping while anchored, and a
+  "Jump to latest" pill.
+- **Notification preferences, Conversation muting & browser alerts:** `PUT /api/conversations/:conversationId/notifications`
+  persists per-`(Membership, Conversation)` Notification preferences (`all`, `mentions`, `muted`;
+  defaulting to `all` for DMs and `mentions` for Channels), surfaced on `ConversationSummary` and
+  synced live across tabs via targeted `notification-preference.updated` events. Muted Conversations
+  appear dimmed in the sidebar and suppress desktop notifications, sound chimes, tab-title/favicon
+  unread indicators, and regular unread badges (retaining only a subtle silent `@` badge for direct
+  Mentions). Per-device desktop notification and synthesized Web Audio chime toggles live in
+  `ProfileDialog` (zero external audio files, preserving strict CSP), with quick per-Conversation
+  pickers in Conversation headers and click-to-focus/navigate on desktop alerts.
+- **Ephemeral online Presence (ADR-0007):** derived strictly from hibernatable Workspace DO
+  WebSocket `user:<id>` tags with zero SQLite tables, zero writes, and zero timers, keeping `/ws`
+  strictly server-push (`1008` close on client frames). Pushes `presence.snapshot` on connect and
+  synchronous `presence.updated` (`online`/`offline`) on `0 → 1` and `1 → 0` socket transitions
+  (including logout and Deactivation), rendered as a green online dot on `UserAvatar` for active
+  Members.
+- **Channel topics & Conversation Pins:** `PATCH /api/channels/:channelId/topic` updates or clears
+  a Channel topic (1–250 code points; Admin-only on `#general`, any active Channel member on other
+  Channels; rate-limited via `CHANNEL_TOPIC_RATE_LIMIT_*`, `20 / 900s`), broadcast via
+  `conversation.updated`. `GET/POST/DELETE /api/conversations/:conversationId/pins` manages up to 25
+  live pinned Messages (roots or Replies) per Conversation (`422 pin_limit_reached`, `409 message_deleted`,
+  `409 member_not_active` on deactivated DMs, rate-limited via `PIN_TOGGLE_RATE_LIMIT_*`, `60 / 60s`),
+  auto-unpins on Tombstone, broadcasts `pin.updated`, and displays in a docked `ConversationPinsPanel`
+  with click-to-jump navigation.
+- **Composer media QoL & image Lightbox:** clipboard image paste (`Ctrl/Cmd+V`, deterministic
+  `pasted-image-YYYYMMDD-HHMMSS.<ext>` naming) and drag-and-drop Attachment uploads across Channel,
+  DM, and Thread Reply composers reusing the existing 25 MB / 10-file Attachment pipeline, plus a
+  keyboard-accessible `ImageLightbox` modal (`Esc`, `ArrowLeft`/`ArrowRight`, metadata caption, and
+  authenticated Download link).
+- **Operational `StackClient`, smoke & backup/restore coverage:** `scripts/lib/stack-client.mjs`
+  adds typed helpers for Search (`searchMessages`), Channel topics (`updateChannelTopic`), Pins
+  (`listPins`, `pinMessage`, `unpinMessage`), and Notification preferences
+  (`setNotificationPreference`). Both `scripts/smoke-production.mjs` and
+  `scripts/test-backup-restore.mjs` verify Search (body, Attachment filename, Tombstone exclusion),
+  Channel topics, Pins, and Notification preferences across restarts, quiesced backups, restores,
+  and rollbacks.
+
 ## Known limitations and interpretations
 
 - **Mention autocomplete:** the composer uses an inline accessible listbox over the active,
@@ -516,44 +649,55 @@ projection, consolidates internal Worker/DO/Web boundaries, and unifies operatio
   Replies are unread while earlier Replies are not. Root Mentions clear when the Conversation is
   read; Reply Mentions clear when the Thread (or Conversation+Thread) is read. Thread unread never
   inflates Conversation unread.
-- **Deep-link semantics:** `?thread=<rootMessageId>` is the only Conversation query parameter;
-  malformed/empty values fall back to the Conversation, and an unknown/inaccessible root shows the
+- **Deep-link semantics:** Conversation URLs support `?thread=<rootMessageId>` (V1) plus `v0.2`
+  jump-to-message parameters `?message=<rootSeq>` and `?reply=<replyId>`. Malformed/empty values
+  fall back cleanly to the Conversation, and an unknown/inaccessible root shows the
   Thread-unavailable state. Opening a Thread pushes a history entry; closing replaces it without
   the query.
-- **Rate limits and password KDF:** sign-in, setup, invite/reset, and password-change limits are
-  deployment configuration (defaults in README/deployment); passwords are PBKDF2-HMAC-SHA-256 via Web
-  Crypto, 600,000 iterations, with salted hashes (recorded in the README security section). No MFA, SSO, or
-  account recovery email in V1.
+- **Rate limits and password KDF:** sign-in (per-`(IP, email)`, per-IP, and global per-email),
+  setup, invite/reset, password-change, Admin mutation, Channel creation/topic, Message send/edit,
+  Reaction toggle, Pin toggle, Search, Profile update, Attachment/Avatar upload, and `/ws` upgrade
+  limits are deployment configuration (defaults in `README.md` and `env/production.env.example`);
+  passwords are PBKDF2-HMAC-SHA-256 via Web Crypto, 600,000 iterations, with salted hashes. No MFA,
+  SSO, or account recovery email.
 - **Restore vs migration testing:** the operational drill restores same-version data including
-  migrations 9–12; schema upgrade/backfill behavior is covered by in-memory migration unit tests
-  (`test/unit/migrations.test.ts`, `read-state-migration.test.ts`,
-  `mention-participation-migration.test.ts`) and running-app schema assertions, not by restoring an
-  older snapshot into a newer binary.
-- **Other V1 boundaries:** no search, link previews, custom emoji, rich profiles, message
-  retention, or Admin audit log; DMs cannot be hidden/left/closed; Channels cannot be
-  renamed/archived/deleted; no standalone Threads inbox or mark-unread. Exact visual design and
-  component library remain implementation choices; workerd `--experimental` remains a
-  pinned-version risk.
+  migrations 9–16 (Reactions, read positions, Mentions, Thread participation, User Avatars, FTS5
+  Search, Channel topics, Pins, and Notification preferences); schema upgrade/backfill behavior is
+  covered by in-memory migration unit tests (`test/unit/migrations.test.ts`,
+  `read-state-migration.test.ts`, `mention-participation-migration.test.ts`) and running-app schema
+  assertions, not by restoring an older snapshot into a newer binary.
+- **Current `v0.2` boundaries:** no typing indicators, custom user status/away/DND modes, link
+  previews/URL unfurling, custom emoji, personal saved bookmarks, VAPID/Web Push Service Workers,
+  email digests, rich profiles, message retention, or Admin audit log; DMs cannot be
+  hidden/left/closed; Channels cannot be renamed/archived/deleted; no standalone Threads inbox or
+  mark-unread. Exact visual design and component library remain implementation choices; workerd
+  `--experimental` remains a pinned-version risk.
 
-## Approved deferred / out-of-scope list (remains out of V1)
+## Approved deferred / out-of-scope list
 
-**Product features deferred from V1:** full-text search/indexing/UI; email or push notifications,
-digests, browser/mobile push, and any notification delivery outside the Mentions view and unread
-indicators; presence, typing indicators, custom status, per-Message read receipts, mark-unread,
-Thread follow/unfollow, and a standalone Threads inbox; huddles, audio/video calls, screen sharing,
-and live media; bots, apps, workflows, slash commands, webhooks, incoming/outgoing integrations,
-and automation; external guests, Slack Connect, federation, multi-Workspace or multi-tenant
-deployments, account switching, and self-signup; native desktop/mobile applications, offline-first
-local storage, service workers, and background sync; Channel rename/archive/delete,
-topics/descriptions, Channel owners or per-Channel roles, and private-Channel discovery; group DMs,
-self-DMs, and DM hiding/closing; pinned Messages, bookmarks/saved items, forwarding, scheduling,
-drafts, translation, rich-text WYSIWYG editing, raw HTML, embeds, link previews, and custom emoji;
-Channel-wide `@channel`, `@here`, or group mentions and mention notifications beyond the Mentions
-view/derived indicators; avatar uploads, Workspace icons, rich profiles, a browsable member
-directory, custom themes/branding, and localization; Message retention/auto-expiry policies,
-Workspace export/import, hard User deletion, self-serve account deletion, and Workspace deletion;
-Admin audit logs, break-glass access, private-Channel or DM Admin override, per-Channel moderation
-roles, and role hierarchy beyond Admin/Member.
+> Note: several items originally deferred from V1 shipped in Beta readiness (`v0.1.0-beta.1`) and
+> `v0.2` — specifically uploaded User Avatars (migrations 13–14), in-DO FTS5 Search, per-Conversation
+> Notification preferences with browser `Notification` API alerts and sound chimes, ephemeral online
+> Presence, Channel topics, Conversation Pins, clipboard image paste / drag-and-drop uploads, and
+> inline image Lightbox. The items below remain out of scope through `v0.2`.
+
+**Product features remaining out of scope:** external search engines (Meilisearch, Typesense,
+Elasticsearch — ADR-0006); mobile push notifications (VAPID/Web Push Service Workers), email
+notifications/digests, and native desktop/mobile apps; typing indicators (ADR-0007), custom user
+status strings/emoji, manual Appear-offline/Away or Do Not Disturb schedules, per-Message read
+receipts, mark-unread, Thread follow/unfollow, and a standalone Threads inbox; huddles, audio/video
+calls, screen sharing, and live media; bots, apps, workflows, slash commands, webhooks,
+incoming/outgoing integrations, and automation; external guests, Slack Connect, federation,
+multi-Workspace or multi-tenant deployments, account switching, and self-signup; offline-first
+local storage, service workers, and background sync; Channel rename/archive/delete, Channel owners
+or per-Channel roles, and private-Channel discovery; group DMs, self-DMs, and DM hiding/closing;
+personal private bookmarks separate from Conversation Pins, forwarding, scheduling, drafts,
+translation, rich-text WYSIWYG editing, raw HTML, embeds, link previews/URL unfurling, and custom
+emoji; Channel-wide `@channel`, `@here`, or group mentions; Workspace icons, rich profiles, a
+browsable member directory, custom themes/branding, and localization; Message retention/auto-expiry
+policies, Workspace export/import, hard User deletion, self-serve account deletion, and Workspace
+deletion; Admin audit logs, break-glass access, private-Channel or DM Admin override, per-Channel
+moderation roles, and role hierarchy beyond Admin/Member.
 
 **Delivery, operations, and infrastructure deferred from V1:** multi-node workerd clustering, high
 availability, Kubernetes, zero-downtime deploys, Postgres, MinIO/S3/external object stores,

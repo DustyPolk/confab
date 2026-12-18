@@ -511,4 +511,177 @@ describe("StackClient TLS/SNI support and high-level Workspace flows", () => {
     const anonDownload = await admin.fork().downloadAvatar(updated.user.avatar.imageUrl);
     expect(anonDownload.status).toBe(401);
   });
+
+  it("drives v0.2 Workspace flows (search, anchored messages, Channel topics, Pins, Notification preferences, and message deletion)", async () => {
+    const recorded: Array<{ method: string; url: string; bodyText: string; headers: http.IncomingHttpHeaders }> = [];
+
+    const { url } = await startHttpServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const raw = Buffer.concat(chunks);
+        recorded.push({
+          method: req.method ?? "",
+          url: req.url ?? "",
+          bodyText: raw.toString("utf8"),
+          headers: req.headers,
+        });
+        const route = `${req.method} ${req.url}`;
+
+        if (route === "GET /api/search?q=release+notes+in%3A%23general&limit=10&before=cur_1") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              query: "release notes in:#general",
+              results: [{ messageId: "msg_1", message: { id: "msg_1", body: "release notes" } }],
+              nextCursor: null,
+            }),
+          );
+          return;
+        }
+        if (route === "GET /api/search?q=canary") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ query: "canary", results: [], nextCursor: null }));
+          return;
+        }
+        if (route === "GET /api/conversations/chn_gen/messages?limit=25&around=42") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              messages: [{ id: "msg_42", sequence: 42 }],
+              nextCursor: "30",
+              hasOlder: true,
+              hasNewer: true,
+              nextBeforeCursor: "30",
+              nextAfterCursor: "54",
+              latestSequence: 100,
+            }),
+          );
+          return;
+        }
+        if (route === "PATCH /api/channels/chn_gen/topic") {
+          const parsed = JSON.parse(raw.toString("utf8")) as { topic: string | null };
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              channel: {
+                id: "chn_gen",
+                slug: "general",
+                visibility: "public",
+                isGeneral: true,
+                joined: true,
+                topic: parsed.topic,
+              },
+            }),
+          );
+          return;
+        }
+        if (route === "POST /api/conversations/chn_gen/pins") {
+          const parsed = JSON.parse(raw.toString("utf8")) as { messageId: string };
+          const status = parsed.messageId === "msg_existing" ? 200 : 201;
+          res.writeHead(status, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              pin: {
+                message: { id: parsed.messageId, body: "Pinned body" },
+                pinnedBy: { id: "usr_admin", handle: "admin", displayName: "Admin" },
+                pinnedAt: "2026-12-18T00:00:00.000Z",
+                rootSequence: null,
+              },
+              pinCount: 1,
+            }),
+          );
+          return;
+        }
+        if (route === "GET /api/conversations/chn_gen/pins") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              pins: [
+                {
+                  message: { id: "msg_1", body: "Pinned body" },
+                  pinnedBy: { id: "usr_admin", handle: "admin", displayName: "Admin" },
+                  pinnedAt: "2026-12-18T00:00:00.000Z",
+                  rootSequence: null,
+                },
+              ],
+            }),
+          );
+          return;
+        }
+        if (route === "DELETE /api/conversations/chn_gen/pins/msg_1") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ removed: true, messageId: "msg_1", pinCount: 0 }));
+          return;
+        }
+        if (route === "PUT /api/conversations/chn_gen/notifications") {
+          const parsed = JSON.parse(raw.toString("utf8")) as { level: string };
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ conversationId: "chn_gen", level: parsed.level }));
+          return;
+        }
+        if (route === "DELETE /api/messages/msg_del") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              message: { id: "msg_del", body: "", deletedAt: "2026-12-18T00:00:01.000Z" },
+              rootThread: null,
+            }),
+          );
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+
+    const client = new StackClient(url);
+
+    const searchResult = await client.searchMessages("release notes in:#general", {
+      limit: 10,
+      before: "cur_1",
+    });
+    expect(searchResult.results).toHaveLength(1);
+    expect(searchResult.results[0].messageId).toBe("msg_1");
+
+    const objectSearch = await client.searchMessages({ q: "canary" });
+    expect(objectSearch.results).toEqual([]);
+
+    const anchored = await client.listMessages("chn_gen", { limit: 25, around: 42 });
+    expect(anchored.hasOlder).toBe(true);
+    expect(anchored.hasNewer).toBe(true);
+    expect(anchored.messages[0].sequence).toBe(42);
+
+    const updatedTopic = await client.updateChannelTopic("chn_gen", "Daily engineering standup");
+    expect(updatedTopic.topic).toBe("Daily engineering standup");
+    const clearedTopic = await client.updateChannelTopic("chn_gen", null);
+    expect(clearedTopic.topic).toBeNull();
+
+    const pinned = await client.pinMessage("chn_gen", "msg_1", { expectedStatus: 201 });
+    expect(pinned.pin.message.id).toBe("msg_1");
+    expect(pinned.pinCount).toBe(1);
+
+    const idempotentPin = await client.pinMessage("chn_gen", "msg_existing");
+    expect(idempotentPin.pin.message.id).toBe("msg_existing");
+
+    const pins = await client.listPins("chn_gen");
+    expect(pins).toHaveLength(1);
+    expect(pins[0].message.id).toBe("msg_1");
+
+    const unpinned = await client.unpinMessage("chn_gen", "msg_1");
+    expect(unpinned.removed).toBe(true);
+    expect(unpinned.pinCount).toBe(0);
+
+    const notif = await client.setNotificationPreference("chn_gen", "muted");
+    expect(notif).toEqual({ conversationId: "chn_gen", level: "muted" });
+
+    const deleted = await client.deleteMessage("msg_del");
+    expect(deleted.message.deletedAt).toBe("2026-12-18T00:00:01.000Z");
+
+    // Mutating helpers must attach the same-origin CSRF Origin header.
+    const topicReq = recorded.find((r) => r.method === "PATCH" && r.url === "/api/channels/chn_gen/topic");
+    expect(topicReq?.headers.origin).toBe(url);
+    const notifReq = recorded.find((r) => r.method === "PUT" && r.url === "/api/conversations/chn_gen/notifications");
+    expect(notifReq?.headers.origin).toBe(url);
+  });
 });

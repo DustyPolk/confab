@@ -1,8 +1,8 @@
-# Team Chat V1 Feature & API Reference
+# Team Chat Feature & API Reference (V1 through v0.2)
 
-Detailed HTTP API contracts, feature rules, schema migrations (1–12), and the V1 ticket-by-ticket
-delivery record. For quick-start, architecture, V1.1 security hardening, configuration, and
-day-to-day commands, see the root [README.md](../README.md).
+Detailed HTTP API contracts, realtime event payloads, feature rules, schema migrations (1–16), and
+the V1 ticket-by-ticket delivery record. For quick-start, architecture, security hardening summary,
+configuration, and day-to-day commands, see the root [README.md](../README.md).
 
 > **Note on V1.1 hardening updates:** V1.1 preserves backward-compatible V1 product behavior while
 > adding central non-safe-method Origin enforcement, streaming JSON body caps, Caddy + Worker
@@ -21,6 +21,15 @@ day-to-day commands, see the root [README.md](../README.md).
 > `AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS`, `AVATAR_PENDING_TTL_SECONDS`), the Slack-inspired UI
 > overhaul with tabbed profile modal and square Avatar cropper, and the idempotent `pnpm seed:dev`
 > local Workspace seeder built on `scripts/lib/stack-client.mjs`.
+
+> **Note on `v0.1.0-beta.2` (Migration 15) and `v0.2` (Migration 16):** See
+> [Security hardening (v0.1.0-beta.2, Migration 15)](#security-hardening-v010-beta2-migration-15),
+> [Full-text Search and anchored jump-to-message (v0.2)](#full-text-search-and-anchored-jump-to-message-v02),
+> [Notification preferences, Conversation muting, and browser alerts (v0.2)](#notification-preferences-conversation-muting-and-browser-alerts-v02),
+> [Ephemeral online Presence (v0.2)](#ephemeral-online-presence-v02),
+> [Channel topics and Conversation Pins (v0.2)](#channel-topics-and-conversation-pins-v02),
+> [Composer media QoL and image Lightbox (v0.2)](#composer-media-qol-and-image-lightbox-v02), and
+> [Schema migrations (1–16)](#schema-migrations-116) below.
 
 ## Setup, session, and profile API
 
@@ -1929,7 +1938,194 @@ email, SMTP, or self-service signup.
   screen generates and copies one-time reset links through the MemberPicker and displays each
   Member's latest link status (Pending/Used/Revoked/Expired with its timing).
 
-## Schema migrations (1–14)
+## Security hardening (v0.1.0-beta.2, Migration 15)
+
+`v0.1.0-beta.2` consolidates Abuse-Control policies, session rolling, HTTP headers, local-R2
+admission, WebSocket frame discipline, and snapshot restore validation:
+
+- **IPv6 `/64` client IP canonicalization:** when `TRUST_PROXY_CLIENT_IP=true`,
+  `canonicalizeClientIp` normalizes IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) to dotted-quad
+  IPv4 and canonicalizes native IPv6 addresses (full, compressed, bracketed, or zone-qualified) to
+  their expanded `/64` network prefix (`<h1:h2:h3:h4>::/64`); unparseable values fall back safely to
+  `"direct"`.
+- **Dual-IP sign-in isolation & global emergency cap:** `POST /api/auth/login` enforces three
+  independent rate-limit buckets: per-`(client IP, email)` (`SIGN_IN_RATE_LIMIT_*`, `10 / 900s`,
+  reset only on matching success so failed attempts from another IP never lock out a User's
+  legitimate IP), per-IP (`SIGN_IN_IP_RATE_LIMIT_*`, `50 / 900s`, never reset on success), and a
+  high-threshold global per-email emergency circuit breaker
+  (`SIGN_IN_EMAIL_GLOBAL_RATE_LIMIT_*`, `100 / 900s`, never reset on success).
+- **Admin & per-Member mutation throttles:** `adminInvite`, `adminMember`, `adminWorkspace`, and
+  `channelCreate` enforce `resetOnSuccess: false`. Per-Member throttles guard `messageSend`
+  (`120 / 60s`), `messageEdit` (`60 / 60s`), `reactionToggle` (`120 / 60s`), `profileUpdate`
+  (`20 / 900s`), `realtimeUpgrade` (`60 / 60s` per User), and `realtimeUpgradeIp` (`60 / 60s` per
+  client IP). Every policy is declared in `RATE_LIMIT_POLICIES` (`src/worker/config.ts`) and
+  documented in `env/production.env.example`.
+- **50-distinct-emoji Reaction cap:** enforced in domain logic and by Migration 15's
+  `message_reactions_distinct_emoji_limit` trigger (`422 reaction_limit_reached`); additional
+  Members reacting with an already-present emoji on a 50-emoji Message remain allowed.
+- **Pre-body Avatar admission & unified local-R2 quota:** `PUT /api/auth/me/avatar` checks
+  `avatarUpload` throttling, per-Member pending Avatar reservation caps (`AVATAR_PENDING_MAX_COUNT`,
+  default `2`), and the unified Workspace-wide local-R2 byte quota
+  (`ATTACHMENT_WORKSPACE_MAX_BYTES`, default `5 GiB`, shared across live/pending Attachments and
+  active/pending Avatars) before reading request bodies, with bounded DO-alarm cleanup batches.
+- **Interval-rolled sessions & single-pass `/ws` upgrade:** `SESSION_ROLL_INTERVAL_MS` (`3600000`,
+  1 hour) bounds `sessions.last_used_at` / `expires_at` writes and refreshed `Set-Cookie` headers to
+  at most once per hour per active session. `/ws` upgrades authenticate the session, check IP/User
+  upgrade rate limits, and enforce `MAX_WEBSOCKETS_PER_USER` (`16`) in one Workspace DO pass.
+- **Centralized HTTP security headers & tight CSP:** `src/worker/http-security.ts` applies baseline
+  headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`, `Permissions-Policy`) across all Worker responses matching
+  `docker/Caddyfile`, narrows SPA HTML `Content-Security-Policy` to
+  `connect-src 'self' <ws(s)://APP_URL>` and `img-src 'self' blob:`, applies
+  `Content-Security-Policy: default-src 'none'; sandbox` to static SVGs as well as Attachment and
+  Avatar downloads, and emits `Cache-Control: public, max-age=31536000, immutable` only on HTTP
+  `200` `/assets/*` responses.
+- **Uniform DO access & `1008` WebSocket frame discipline:** `src/worker/domain/conversation-access.ts`
+  centralizes ADR-0003 Conversation access and deactivated-DM posting denials
+  (`409 member_not_active`). `/ws` remains strictly server-push: any unsolicited client WebSocket
+  frame immediately closes the socket with WebSocket close code `1008`.
+- **Snapshot restore canonical paths, `projectName` grammar & Compose allowlist:**
+  `scripts/lib/backup.mjs` and `scripts/lib/compose.mjs` verify allowlisted config entry names
+  against exact canonical repository paths, validate Compose `projectName` grammar, forbid
+  setuid/setgid/sticky/world-writable modes, and validate both `compose.yaml` and rendered Compose
+  JSON against a strict two-container (`caddy`, `workerd`) structural allowlist in memory before
+  touching disk.
+
+## Full-text Search and anchored jump-to-message (v0.2)
+
+Governed by [ADR-0006](adr/0006-in-do-fts5-message-search.md), full-text Search runs on SQLite FTS5
+inside the singleton Workspace Durable Object and is maintained synchronously inside Message create,
+edit, and Tombstone transactions.
+
+- **Endpoint:** `GET /api/search?q=<query>&limit=<1..50>&before=<cursor>` (authenticated `member`
+  route, rate-limited per Member via `SEARCH_RATE_LIMIT_*`, default `60 / 60s`).
+- **Query grammar (`src/shared/search.ts`):**
+  - Inline filters (case-insensitive keys): `in:#slug` (or `in:slug`), `from:@handle` (or
+    `from:handle`), and `has:attachment`. Filter-only queries (e.g., `in:#general has:attachment`)
+    execute directly against `messages` without requiring an FTS5 `MATCH` clause.
+  - Free text supports quoted `"exact phrases"` and whitespace-separated prefix terms (length >= 2);
+    every token/phrase is safely escaped so arbitrary punctuation or FTS5 operators (`NEAR`, `NOT`,
+    `AND`, `:`, `^`, `*`, unbalanced quotes) never fail.
+  - Queries longer than 256 characters or containing neither text nor any filter return
+    `422 validation_failed`.
+- **ADR-0003 privacy & ordering:** SQL joins filter strictly to the caller's joined
+  `channel_members` and `dm_conversations` *before* pagination, excluding Tombstones
+  (`deleted_at IS NULL`) immediately. Filtering by an unknown or inaccessible Channel or Handle
+  returns `200` with `{ query, results: [], nextCursor: null }` (zero existence leakage, including
+  for Admins). Results order newest-first by `(created_at DESC, id DESC)` with opaque cursor
+  pagination (default limit `25`, max `50`).
+- **Response (`SearchResponse`):** `{ query, results: SearchResultItem[], nextCursor }` where each
+  item carries `messageId`, `conversation` (`MentionConversationContext`), `thread`
+  (`SearchThreadContext | null` including `rootSequence` for Replies), canonical viewer-specific
+  `message`, and plain-text `highlights` (`bodyExcerpt`, UTF-16 `bodyRanges`, and matched
+  `attachments` filename highlight ranges — never raw HTML).
+- **Anchored Message windowing (`GET /api/conversations/:conversationId/messages`):**
+  - Accepts optional mutually exclusive cursor parameters: `before=<seq>` (older page),
+    `after=<seq>` (newer page), or `around=<seq>` (balanced window centered on `<seq>`). Passing
+    more than one cursor param returns `422 validation_failed`.
+  - Returns `{ messages, nextCursor, hasOlder, hasNewer, nextBeforeCursor, nextAfterCursor, latestSequence }`
+    (retaining `nextCursor` mirroring `nextBeforeCursor` for backward compatibility).
+- **Web UI (`/search` & anchored timeline):** reachable from the top-bar Search button
+  (`Cmd/Ctrl+Shift+F`) and Quick Switcher. Clicking a Search result, Pin, or Mention navigates to
+  `/channels/:slug?message=<rootSeq>` (or `&thread=<rootId>&reply=<replyId>` for Replies, and
+  equivalently `/dm/:id?...`), loading an anchored window in `ConversationSyncEngine` with a brief
+  highlight, bidirectional paging, suppressed live-tail auto-jumping while `hasNewer` is true, and a
+  "Jump to latest" pill.
+
+## Notification preferences, Conversation muting, and browser alerts (v0.2)
+
+- **Endpoint:** `PUT /api/conversations/:conversationId/notifications` (authenticated `member`
+  route, same-origin CSRF, body `{ "level": "all" | "mentions" | "muted" }`). Requires current
+  Conversation access inside the DO transaction; persists to
+  `conversation_notification_preferences` and returns `{ conversationId, level }`.
+- **Defaults & sidebar projection:** every `ConversationSummary` from `GET /api/conversations` and
+  `conversation.updated` carries `notificationPreference: "all" | "mentions" | "muted"`. Absence of
+  a stored row resolves to `"all"` for DMs and `"mentions"` for Channels.
+- **Realtime sync:** updates emit a targeted `notification-preference.updated` frame
+  (`{ type: "notification-preference.updated", payload: { conversationId, level } }`) strictly to
+  the acting Member's open WebSockets across tabs.
+- **Mute semantics & browser alerts:**
+  - `muted` Conversations appear dimmed in the sidebar, hide regular unread counts, silence desktop
+    notifications, sound chimes, and tab-title/favicon unread counts, and show only a subtle silent
+    `@` badge if directly mentioned.
+  - `mentions` Conversations keep sidebar unread counts while triggering desktop alerts, chimes, and
+    tab-title/favicon unread counts only for direct Mentions and unread Replies in Threads the
+    Member participates in.
+  - `all` Conversations alert on every new Message or Reply from another Member.
+  - Per-device desktop notification (`window.Notification`, with permission prompt/status in
+    `ProfileDialog`) and synthesized two-tone Web Audio chime toggles are stored in `localStorage`
+    (zero external media requests, preserving strict CSP). Alerts fire only when the tab is hidden
+    or viewing a different Conversation (never for own Messages), and clicking a desktop
+    notification focuses the window and navigates to that Conversation or Thread.
+
+## Ephemeral online Presence (v0.2)
+
+Governed by [ADR-0007](adr/0007-ephemeral-websocket-presence.md):
+
+- **Zero-storage DO derivation:** active online User IDs are derived solely from the Workspace DO's
+  hibernatable WebSocket `user:<id>` tags (filtering out revoked/deactivated sockets), requiring
+  zero SQLite tables, zero database writes, and zero timers while keeping `/ws` strictly
+  server-push (`1008` closure on client frames).
+- **Realtime frames:**
+  - `presence.snapshot`: `{ type: "presence.snapshot", payload: { onlineUserIds: string[] } }`
+    pushed immediately to each newly accepted `/ws` socket (deduplicated, sorted).
+  - `presence.updated`: `{ type: "presence.updated", payload: { userId: string, status: "online" | "offline" } }`
+    broadcast to other authorized active sockets when a Member's active socket count crosses
+    `0 → 1` (first tab connects) or `1 → 0` (last tab closes, errors, signs out, or Membership is
+    deactivated).
+- **Web rendering:** presentation-free `PresenceStore` tracks online Member IDs (resetting cleanly
+  on sign-out and refreshing from `presence.snapshot` on reconnect) and renders a green online dot
+  on `UserAvatar` in DM sidebar rows, DM headers, `MemberPicker`, and `ChannelMembersPanel` — never
+  on deactivated Users.
+
+## Channel topics and Conversation Pins (v0.2)
+
+- **Channel topics (`PATCH /api/channels/:channelId/topic`):**
+  - Authenticated `member` route, body `{ "topic": string | null }` (trimmed; empty/whitespace string
+    normalizes to `null`; max 250 Unicode code points).
+  - `#general` requires an active `Admin` Membership (`403 forbidden` for ordinary Members); other
+    Channels allow any active Channel member (`403 channel_member_required` for unjoined public
+    Channels, `404 channel_not_found` for inaccessible private Channels with zero Admin override per
+    ADR-0003).
+  - Rate-limited per Member via `CHANNEL_TOPIC_RATE_LIMIT_*` (default `20 / 900s`). Returns
+    `200 { channel }` and broadcasts `conversation.updated` with the updated `channel.topic` (also
+    included on `GET /api/channels` and `GET /api/conversations`).
+- **Conversation Pins:**
+  - `GET /api/conversations/:conversationId/pins` — returns `{ pins: ConversationPin[] }` newest-pinned-first
+    (`{ message, pinnedBy, pinnedAt, rootSequence }`), access-checked via `checkConversationAccess`
+    (ADR-0003).
+  - `POST /api/conversations/:conversationId/pins` — body `{ "messageId": string }`, requires
+    `checkConversationPostAccess` (deactivated DMs return `409 member_not_active`), rate-limited via
+    `PIN_TOGGLE_RATE_LIMIT_*` (default `60 / 60s`), returns `201 { pin, pinCount }` on new Pin and
+    `200 { pin, pinCount }` idempotently if already pinned. Rejects Tombstones
+    (`409 message_deleted`), Messages in other Conversations (`404 message_not_found`), and more
+    than **25 Pins** per Conversation (`422 pin_limit_reached`, backed by Migration 16's trigger).
+  - `DELETE /api/conversations/:conversationId/pins/:messageId` — requires
+    `checkConversationPostAccess`, rate-limited via `PIN_TOGGLE_RATE_LIMIT_*`, idempotent
+    `200 { removed, messageId, pinCount }`.
+  - Tombstoning a pinned Message automatically deletes its `conversation_pins` row inside
+    `removeMessageRelations` and broadcasts `pin.updated` alongside `message.deleted`.
+  - Realtime event: `{ type: "pin.updated", payload: { conversationId, action: "pinned" | "unpinned", messageId, pinCount } }`
+    delivered to authorized Conversation members.
+  - Web UI: docked `ConversationPinsPanel` in the Conversation header (mutually exclusive with
+    `ThreadPanel` and `ChannelMembersPanel`), Pin/Unpin hover action on live Messages, and
+    click-to-jump navigation to root Messages or Thread Replies.
+
+## Composer media QoL and image Lightbox (v0.2)
+
+- **Clipboard image paste & drag-and-drop uploads:** `src/web/composer-media.ts`,
+  `useAttachmentDrafts`, and `MessageComposer` handle `onPaste` (extracting clipboard image `File`
+  items and assigning deterministic `pasted-image-YYYYMMDD-HHMMSS.<ext>` filenames when absent) and
+  drag-and-drop (`onDragEnter`/`onDragOver`/`onDragLeave`/`onDrop` with a drop-target overlay)
+  across Channel, DM, and Thread Reply composers, reusing the existing 25 MB / 10-file Attachment
+  validator and `/api/attachments` upload pipeline.
+- **Image Lightbox modal (`src/web/ImageLightbox.tsx`):** clicking any loaded inline raster image
+  Attachment opens a keyboard-accessible Lightbox modal (`Escape` / backdrop / Close button to
+  dismiss, `ArrowLeft`/`ArrowRight` and prev/next controls across all inline images on that
+  Message, filename/size caption, and a direct Download link to the authenticated
+  `/api/attachments/:id` endpoint with zero CSP changes).
+
+## Schema migrations (1–16)
 
 - **Migrations:** the Workspace DO creates `schema_migrations`, reads the highest applied version,
   and applies pending migrations from `MIGRATIONS` inside one `transactionSync` when it starts.
@@ -2085,16 +2281,48 @@ email, SMTP, or self-service signup.
     writing bytes so crashed or abandoned uploads are swept into `avatar_cleanup` by the Workspace
     DO maintenance alarm.
 
-  **Avatar configuration & local dev seeding:**
-  - `AVATAR_UPLOAD_RATE_LIMIT_MAX` (default `60`) and `AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS`
-    (default `900`) control per-Member Avatar upload throttling; `AVATAR_PENDING_TTL_SECONDS`
-    (default `900`) controls when abandoned `pending_avatars` reservations expire into
-    `avatar_cleanup`.
-  - `pnpm seed:dev` (`scripts/seed-dev.mjs`, built on `scripts/lib/stack-client.mjs`) idempotently
-    seeds a local development Workspace with sample Members, uploaded PNG Avatars, Channels,
-    Messages, Threads, Reactions, Mentions, and DMs via the public HTTP API.
+  Migration 15 (`abuse_control_and_reaction_cap`, `v0.1.0-beta.2`) adds indexed rate-limit expiry
+  and the storage-layer Reaction distinct-emoji cap:
+  - `rate_limit_buckets.expires_at` (`ALTER TABLE rate_limit_buckets ADD COLUMN expires_at TEXT`)
+    plus `rate_limit_buckets_expires_at_idx` so the Workspace DO maintenance alarm prunes expired
+    rate-limit buckets in bounded batches instead of full-table scans.
+  - `message_reactions_distinct_emoji_limit` `BEFORE INSERT` trigger on `message_reactions`
+    enforcing at most **50 distinct Reaction emoji** per Message while still allowing additional
+    Members to react with an emoji already present on that Message.
 
-  Later migrations append to `MIGRATIONS` starting at **15**; `LATEST_SCHEMA_VERSION` is **14**,
+  Migration 16 (`v02_search_topics_pins_notifications`, `v0.2`) adds full-text Search, Channel
+  topics, Conversation Pins, and Notification preferences in one atomic upgrade:
+  - `message_search_fts` — standalone SQLite FTS5 virtual table (`unicode61` tokenizer,
+    `message_id UNINDEXED`, `conversation_id UNINDEXED`, `body`, `attachment_names`), backfilled
+    from all existing live (`deleted_at IS NULL`) Messages and their ordered attached Attachment
+    filenames, and maintained synchronously on Message create, edit, and Tombstone.
+  - `messages_created_id_idx` — index on `messages(created_at DESC, id DESC)` backing newest-first
+    Search cursor pagination.
+  - `channels.topic` — nullable `TEXT DEFAULT NULL CHECK (topic IS NULL OR (length(topic) BETWEEN 1 AND 250))`;
+    replaces `channels_immutable` so only `topic` may be updated while Channel identity columns
+    (`conversation_id`, `slug`, `visibility`, `is_general`, `created_at`) remain immutable.
+  - `conversation_pins` — `(conversation_id, message_id)` primary key, `pinned_by`, `pinned_at`,
+    indexed by `(conversation_id, pinned_at DESC, message_id DESC)`, with triggers enforcing:
+    (a) live non-Tombstone Message (`conversation_pins_require_live_message`), (b) matching
+    Conversation (`conversation_pins_conversation_matches`), (c) at most **25 Pins** per
+    Conversation (`conversation_pins_limit`), and (d) row immutability (`conversation_pins_immutable`).
+  - `conversation_notification_preferences` — `(user_id, conversation_id)` primary key,
+    `level TEXT NOT NULL CHECK (level IN ('all', 'mentions', 'muted'))`, and `updated_at` (no
+    backfill rows needed; missing rows resolve to `'all'` for DMs and `'mentions'` for Channels).
+
+  **Operational tooling & `v0.2` configuration:**
+  - All Abuse-Control rate limits (`SIGN_IN_EMAIL_GLOBAL_*`, `AVATAR_*`, `MESSAGE_SEND_*`,
+    `MESSAGE_EDIT_*`, `REACTION_TOGGLE_*`, `PROFILE_UPDATE_*`, `REALTIME_UPGRADE_*`, `SEARCH_*`,
+    `CHANNEL_TOPIC_*`, `PIN_TOGGLE_*`) and unified local-R2 quotas (`AVATAR_PENDING_MAX_COUNT`,
+    `AVATAR_PENDING_TTL_SECONDS`, `ATTACHMENT_WORKSPACE_MAX_BYTES`) are declared in
+    `src/worker/config.ts` and documented in `env/production.env.example` and
+    [README.md](../README.md#configuration-reference).
+  - `scripts/lib/stack-client.mjs` exposes typed operational helpers (`searchMessages`,
+    `updateChannelTopic`, `listPins`, `pinMessage`, `unpinMessage`, `setNotificationPreference`,
+    `deleteMessage`, and `around` on `listMessages`) used by `scripts/smoke-production.mjs`,
+    `scripts/test-backup-restore.mjs`, and `scripts/seed-dev.mjs`.
+
+  Later migrations append to `MIGRATIONS` starting at **17**; `LATEST_SCHEMA_VERSION` is **16**,
   and the `schema_migrations` runner, downgrade refusal, and health storage-version check stay
   unchanged. workerd never migrates stored state itself.
 

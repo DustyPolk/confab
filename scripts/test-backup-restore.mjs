@@ -9,9 +9,10 @@
 //      User Avatar (migration 13 metadata + local R2 bytes), sends root
 //      Messages, a Thread Reply, and an Attachment in #general, plus two roots,
 //      a partial read position, a Reaction, and a Reply Mention in a second
-//      Channel through the public HTTP API. Together these prove migrations
-//      9–13 data (Reactions, read positions, Mentions, mention-created Thread
-//      participation, and uploaded User Avatars) restore with the rest of /data.
+//      Channel through the public HTTP API, and exercises v0.2 (migration 16)
+//      FTS5 Search (body, Attachment filename, Reply, Tombstone exclusion),
+//      Channel topics, Conversation Pins, and Notification preferences. Together
+//      these prove migrations 9–16 data restores with the rest of /data.
 //   3. Runs the real backup script for 11 injected backup dates (5 Sundays and
 //      6 other days), verifying 7 nightly + 4 weekly retention, weekly
 //      promotion independence, and integrity of every retained snapshot. It
@@ -368,6 +369,11 @@ async function seedState() {
     roomRoot1Text: `Room root one before backup ${suffix}`,
     roomRoot2Text: `Room root two before backup ${suffix}`,
     roomReactionEmoji: "🚀",
+    generalTopic: `General backup topic ${suffix}`,
+    roomTopic: `Backup room topic ${suffix}`,
+    tombstonedSearchToken: `backuptombstonecanary${suffix}`,
+    bobGeneralNotifPref: "all",
+    bobRoomNotifPref: "muted",
   };
   state.message1Text = `Pre-backup history canary one ${suffix}`;
   state.message2Text = `Pre-backup attachment canary two ${suffix}`;
@@ -536,6 +542,74 @@ async function seedState() {
   note(
     `seeded second-Channel read state (partial read), Reaction, Reply Mention, and mention-based Thread participation for @${state.bob.handle}`,
   );
+
+  // v0.2 (migration 16): Channel topics, Conversation Pins, Notification
+  // preferences, and FTS5 Search index (including Tombstone exclusion).
+  const updatedGeneral = await client.updateChannelTopic(state.conversationId, state.generalTopic);
+  assert(
+    updatedGeneral?.topic === state.generalTopic,
+    `unexpected #general Channel topic response: ${JSON.stringify(updatedGeneral)}`,
+  );
+  const updatedRoom = await client.updateChannelTopic(state.channel.id, state.roomTopic);
+  assert(
+    updatedRoom?.topic === state.roomTopic,
+    `unexpected Room Channel topic response: ${JSON.stringify(updatedRoom)}`,
+  );
+
+  const pinnedGeneral = await client.pinMessage(state.conversationId, state.messages.message1.id, {
+    expectedStatus: 201,
+  });
+  assert(
+    pinnedGeneral.pin?.message?.id === state.messages.message1.id && pinnedGeneral.pinCount === 1,
+    `unexpected #general Pin response: ${JSON.stringify(pinnedGeneral)}`,
+  );
+  const pinnedRoom = await client.pinMessage(state.channel.id, state.roomRoot1.id, {
+    expectedStatus: 201,
+  });
+  assert(
+    pinnedRoom.pin?.message?.id === state.roomRoot1.id && pinnedRoom.pinCount === 1,
+    `unexpected Room Pin response: ${JSON.stringify(pinnedRoom)}`,
+  );
+
+  const doomedMessage = await client.sendMessage(state.conversationId, {
+    body: `Pre-backup deleted ${state.tombstonedSearchToken}`,
+    expectedStatus: 201,
+  });
+  const preDeleteSearch = await bobClient.searchMessages(state.tombstonedSearchToken);
+  assert(
+    preDeleteSearch.results?.some((item) => item.messageId === doomedMessage.id),
+    `seeded Search did not index temporary Message before Tombstone: ${JSON.stringify(preDeleteSearch)}`,
+  );
+  await client.deleteMessage(doomedMessage.id);
+  const postDeleteSearch = await bobClient.searchMessages(state.tombstonedSearchToken);
+  assert(
+    Array.isArray(postDeleteSearch.results) && postDeleteSearch.results.length === 0,
+    `seeded Search still returned Tombstoned Message: ${JSON.stringify(postDeleteSearch)}`,
+  );
+
+  await bobClient.setNotificationPreference(state.conversationId, state.bobGeneralNotifPref);
+  await bobClient.setNotificationPreference(state.channel.id, state.bobRoomNotifPref);
+
+  const seedBodySearch = await bobClient.searchMessages(`canary one ${suffix} in:#general`);
+  assert(
+    seedBodySearch.results?.some((item) => item.messageId === state.messages.message1.id),
+    `seeded Search missed #general body match: ${JSON.stringify(seedBodySearch)}`,
+  );
+  const seedAttachmentSearch = await bobClient.searchMessages(
+    `restore-canary-${suffix} has:attachment`,
+  );
+  assert(
+    seedAttachmentSearch.results?.some((item) => item.messageId === state.messages.message2.id),
+    `seeded Search missed Attachment filename match: ${JSON.stringify(seedAttachmentSearch)}`,
+  );
+  const seedReplySearch = await bobClient.searchMessages(`Room reply mention ${suffix}`);
+  assert(
+    seedReplySearch.results?.some((item) => item.messageId === state.roomReply.id),
+    `seeded Search missed Thread Reply match: ${JSON.stringify(seedReplySearch)}`,
+  );
+  note(
+    `seeded v0.2 Channel topics, Conversation Pins, Notification preferences (${state.bobGeneralNotifPref}/${state.bobRoomNotifPref}), and FTS5 Search index`,
+  );
   note(
     `seeded Messages: root1 seq ${state.messages.message1.sequence}, root2 seq ${state.messages.message2.sequence}, reply seq ${state.reply.sequence}`,
   );
@@ -578,6 +652,10 @@ async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodie
   const conversations = await client.listConversations();
   const general = conversations.find((conversation) => conversation.id === seeded.conversationId);
   assert(general !== undefined, `${label}: restored #general Conversation missing from sidebar`);
+  assert(
+    general.channel?.topic === seeded.generalTopic,
+    `${label}: restored #general Channel topic was ${JSON.stringify(general.channel?.topic)} (expected ${JSON.stringify(seeded.generalTopic)})`,
+  );
 
   const timeline = await client.listMessages(seeded.conversationId, { limit: 50 });
   assert(Array.isArray(timeline.messages), `${label}: Message list response has no messages array`);
@@ -665,8 +743,22 @@ async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodie
   );
 
   const bobConversations = await bobClient.listConversations();
+  const bobGeneral = bobConversations.find((conversation) => conversation.id === seeded.conversationId);
   const bobRoom = bobConversations.find((conversation) => conversation.id === seeded.channel.id);
+  assert(bobGeneral !== undefined, `${label}: Bob's #general is missing from the restored sidebar`);
   assert(bobRoom !== undefined, `${label}: Bob's Room is missing from the restored sidebar`);
+  assert(
+    bobGeneral.notificationPreference === seeded.bobGeneralNotifPref,
+    `${label}: Bob's restored #general Notification preference was ${JSON.stringify(bobGeneral.notificationPreference)} (expected ${JSON.stringify(seeded.bobGeneralNotifPref)})`,
+  );
+  assert(
+    bobRoom.channel?.topic === seeded.roomTopic,
+    `${label}: restored Room Channel topic was ${JSON.stringify(bobRoom.channel?.topic)} (expected ${JSON.stringify(seeded.roomTopic)})`,
+  );
+  assert(
+    bobRoom.notificationPreference === seeded.bobRoomNotifPref,
+    `${label}: Bob's restored Room Notification preference was ${JSON.stringify(bobRoom.notificationPreference)} (expected ${JSON.stringify(seeded.bobRoomNotifPref)})`,
+  );
   assert(
     bobRoom.unreadCount === 1,
     `${label}: Bob's restored Room unreadCount was ${bobRoom.unreadCount} (expected 1 from the partial read)`,
@@ -741,8 +833,42 @@ async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodie
     `${label}: restored Mentions response leaked Bob's email`,
   );
 
+  // Verify v0.2 (migration 16) Pins and FTS5 Search index survived restore.
+  const generalPins = await client.listPins(seeded.conversationId);
+  assert(
+    generalPins.some((pin) => pin.message?.id === seeded.messages.message1.id),
+    `${label}: restored #general Pins missing seeded root1: ${JSON.stringify(generalPins)}`,
+  );
+  const roomPins = await bobClient.listPins(seeded.channel.id);
+  assert(
+    roomPins.length === 1 && roomPins[0].message?.id === seeded.roomRoot1.id,
+    `${label}: restored Room Pins mismatch: ${JSON.stringify(roomPins)}`,
+  );
+  const restoredBodySearch = await bobClient.searchMessages(`canary one ${suffix} in:#general`);
+  assert(
+    restoredBodySearch.results?.some((item) => item.messageId === seeded.messages.message1.id),
+    `${label}: restored Search missed #general body match: ${JSON.stringify(restoredBodySearch)}`,
+  );
+  const restoredAttachmentSearch = await bobClient.searchMessages(
+    `restore-canary-${suffix} has:attachment`,
+  );
+  assert(
+    restoredAttachmentSearch.results?.some((item) => item.messageId === seeded.messages.message2.id),
+    `${label}: restored Search missed Attachment filename match: ${JSON.stringify(restoredAttachmentSearch)}`,
+  );
+  const restoredReplySearch = await bobClient.searchMessages(`Room reply mention ${suffix}`);
+  assert(
+    restoredReplySearch.results?.some((item) => item.messageId === seeded.roomReply.id),
+    `${label}: restored Search missed Thread Reply match: ${JSON.stringify(restoredReplySearch)}`,
+  );
+  const restoredTombstoneSearch = await bobClient.searchMessages(seeded.tombstonedSearchToken);
+  assert(
+    Array.isArray(restoredTombstoneSearch.results) && restoredTombstoneSearch.results.length === 0,
+    `${label}: restored Search unexpectedly returned Tombstoned Message: ${JSON.stringify(restoredTombstoneSearch)}`,
+  );
+
   note(
-    `${label}: health 200, sign-in ok, history (2 roots + 1 Reply) ok, Attachment ${seeded.attachmentBytes.length} bytes and User Avatar ${seeded.avatarBytes.length} bytes round-tripped, second-Member partial read/Reaction/Mention/Thread participation ok`,
+    `${label}: health 200, sign-in ok, history (2 roots + 1 Reply) ok, Attachment ${seeded.attachmentBytes.length} bytes and User Avatar ${seeded.avatarBytes.length} bytes round-tripped, second-Member partial read/Reaction/Mention/Thread participation, and v0.2 Search/Channel topics/Pins/Notification preferences ok`,
   );
   return { client, timeline, thread, downloadResponse, avatarDownload, bobClient, bobRoom, bobMentions };
 }
@@ -1089,7 +1215,7 @@ async function runRestoreSuccessPhase() {
   const ownership = await verifyRestoredDataVolume("post-restore", manifest.image.app.id);
   const boundary = await verifySeededStateThroughPublicBoundary("post-restore");
   checkSummaries.push(
-    `restore after wiping live data: config restored, /data ${ownership.checked} entries owned 65532:65532, pinned image ${manifest.image.app.id}, health/sign-in/history/Reply/Attachment plus migrations 9–13 read-state/Reaction/Mention/Thread-participation/User-Avatar data verified`,
+    `restore after wiping live data: config restored, /data ${ownership.checked} entries owned 65532:65532, pinned image ${manifest.image.app.id}, health/sign-in/history/Reply/Attachment plus migrations 9–16 read-state/Reaction/Mention/Thread-participation/User-Avatar/Search/Channel-topic/Pin/Notification-preference data verified`,
   );
   return { boundary, manifest, ownership };
 }
@@ -1114,6 +1240,23 @@ async function runRollbackFailurePhase(restored) {
     `unexpected live Bob Avatar upload response: ${JSON.stringify(liveBobAvatarSession.user?.avatar)}`,
   );
   note(`uploaded post-restore live User Avatar ${liveBobAvatarUrl} for Bob not present in the snapshot`);
+
+  // Also add post-restore v0.2 state (Pin on live marker, new Channel with topic,
+  // and Admin's Notification preference on #general) to prove rollback preserves
+  // Search, Channel topics, Pins, and Notification preferences cleanly.
+  await restored.boundary.client.pinMessage(seeded.conversationId, marker.id, {
+    expectedStatus: 201,
+  });
+  const liveRollbackTopic = `Post-restore rollback Channel topic ${suffix}`;
+  const rollbackChannel = await restored.boundary.client.createChannel({
+    slug: `rollback-room-${suffix}`,
+    visibility: "public",
+  });
+  await restored.boundary.client.updateChannelTopic(rollbackChannel.id, liveRollbackTopic);
+  await restored.boundary.client.setNotificationPreference(seeded.conversationId, "all");
+  note(
+    `created post-restore live Pin on ${marker.id}, Channel #${rollbackChannel.slug} with topic, and Admin #general Notification preference "all"`,
+  );
 
   const envWithCanary = Buffer.concat([
     originalEnvContent,
@@ -1160,12 +1303,35 @@ async function runRollbackFailurePhase(restored) {
     liveBobAvatarBytes,
     { label: "post-rollback live Bob User Avatar download" },
   );
+  const rollbackMarkerSearch = await afterRollback.client.searchMessages(
+    `post-restore live marker ${suffix}`,
+  );
+  assert(
+    rollbackMarkerSearch.results?.some((item) => item.messageId === marker.id),
+    `rollback lost Search index entry for live marker Message ${marker.id}: ${JSON.stringify(rollbackMarkerSearch)}`,
+  );
+  const rollbackGeneralPins = await afterRollback.client.listPins(seeded.conversationId);
+  assert(
+    rollbackGeneralPins.some((pin) => pin.message?.id === marker.id),
+    `rollback lost live marker Pin ${marker.id}: ${JSON.stringify(rollbackGeneralPins)}`,
+  );
+  const rollbackAdminConversations = await afterRollback.client.listConversations();
+  const rollbackAdminGeneral = rollbackAdminConversations.find((c) => c.id === seeded.conversationId);
+  const rollbackChannelAfter = rollbackAdminConversations.find((c) => c.id === rollbackChannel.id);
+  assert(
+    rollbackAdminGeneral?.notificationPreference === "all",
+    `rollback lost Admin's live #general Notification preference: ${JSON.stringify(rollbackAdminGeneral?.notificationPreference)}`,
+  );
+  assert(
+    rollbackChannelAfter?.channel?.topic === liveRollbackTopic,
+    `rollback lost live rollback Channel topic: ${JSON.stringify(rollbackChannelAfter?.channel)}`,
+  );
   await verifyRestoredDataVolume("post-rollback", restored.manifest.image.app.id);
   note(
-    `failed restore exited ${failure.status}; rolled back data, configuration, and stack; health 200, pre-restore live Message ${marker.id}, Attachment, and both seeded & live User Avatars still intact`,
+    `failed restore exited ${failure.status}; rolled back data, configuration, and stack; health 200, pre-restore live Message ${marker.id}, Attachment, seeded & live User Avatars, and live Search/Channel-topic/Pin/Notification-preference state still intact`,
   );
   checkSummaries.push(
-    "failed restore rollback: non-zero exit, pre-restore data (live marker Message + Attachment + seeded & live User Avatars + read-state/Mention state), env configuration, and prior stack restored",
+    "failed restore rollback: non-zero exit, pre-restore data (live marker Message + Attachment + seeded & live User Avatars + read-state/Mention + v0.2 Search/Channel-topic/Pin/Notification-preference state), env configuration, and prior stack restored",
   );
 }
 
