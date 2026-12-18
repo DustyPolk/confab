@@ -184,6 +184,28 @@ export interface UserUpdatedPayload {
   user: MemberDirectoryEntry;
 }
 
+/** Whether an active Member currently has at least one live Workspace WebSocket. */
+export type PresenceStatus = "online" | "offline";
+
+/**
+ * `presence.snapshot` is sent immediately to a newly accepted `/ws` socket and
+ * carries the deduplicated list of currently online active Member IDs derived
+ * strictly from live authorized WebSocket `user:<id>` tags (ADR-0007).
+ */
+export interface PresenceSnapshotPayload {
+  onlineUserIds: string[];
+}
+
+/**
+ * `presence.updated` broadcasts an active Member's `online` or `offline`
+ * Presence transition when their live authorized socket count crosses `0 → 1`
+ * or `1 → 0`. Never carries emails, roles, or Conversation metadata.
+ */
+export interface PresenceUpdatedPayload {
+  userId: string;
+  status: PresenceStatus;
+}
+
 export type MessageCreatedEvent = RealtimeEventEnvelope<"message.created", MessageCreatedPayload>;
 export type MessageUpdatedEvent = RealtimeEventEnvelope<"message.updated", MessageUpdatedPayload>;
 export type MessageDeletedEvent = RealtimeEventEnvelope<"message.deleted", MessageDeletedPayload>;
@@ -200,6 +222,14 @@ export type ReadStateUpdatedEvent = RealtimeEventEnvelope<
   ReadStateUpdatedPayload
 >;
 export type UserUpdatedEvent = RealtimeEventEnvelope<"user.updated", UserUpdatedPayload>;
+export type PresenceSnapshotEvent = RealtimeEventEnvelope<
+  "presence.snapshot",
+  PresenceSnapshotPayload
+>;
+export type PresenceUpdatedEvent = RealtimeEventEnvelope<
+  "presence.updated",
+  PresenceUpdatedPayload
+>;
 export type SessionRevokedEvent = RealtimeEventEnvelope<"session.revoked", SessionRevokedPayload>;
 
 /** Event types known to this build. */
@@ -211,6 +241,8 @@ export type RealtimeEvent =
   | ConversationUpdatedEvent
   | ReadStateUpdatedEvent
   | UserUpdatedEvent
+  | PresenceSnapshotEvent
+  | PresenceUpdatedEvent
   | SessionRevokedEvent;
 export type RealtimeEventType = RealtimeEvent["type"];
 
@@ -421,6 +453,32 @@ export function buildUserUpdatedEvent(user: MemberDirectoryEntry): UserUpdatedEv
   };
 }
 
+/**
+ * Builds one `presence.snapshot` envelope with deduplicated, deterministically
+ * sorted active online Member IDs.
+ */
+export function buildPresenceSnapshotEvent(
+  onlineUserIds: readonly string[],
+): PresenceSnapshotEvent {
+  return {
+    type: "presence.snapshot",
+    payload: {
+      onlineUserIds: [...new Set(onlineUserIds)].sort(),
+    },
+  };
+}
+
+/** Builds one `presence.updated` envelope for an `online` or `offline` transition. */
+export function buildPresenceUpdatedEvent(
+  userId: string,
+  status: PresenceStatus,
+): PresenceUpdatedEvent {
+  return {
+    type: "presence.updated",
+    payload: { userId, status },
+  };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -489,6 +547,22 @@ function isAttachmentSummary(value: unknown): boolean {
 
 const MENTION_REFERENCE_KEYS = ["avatar", "displayName", "handle", "id"] as const;
 const USER_UPDATED_PAYLOAD_KEYS = ["user"] as const;
+const PRESENCE_SNAPSHOT_PAYLOAD_KEYS = ["onlineUserIds"] as const;
+const PRESENCE_UPDATED_PAYLOAD_KEYS = ["status", "userId"] as const;
+
+function isUniqueNonEmptyStringList(value: unknown): value is string[] {
+  if (!Array.isArray(value)) {
+    return false;
+  }
+  const seen = new Set<string>();
+  for (const entry of value) {
+    if (typeof entry !== "string" || entry.length === 0 || seen.has(entry)) {
+      return false;
+    }
+    seen.add(entry);
+  }
+  return true;
+}
 
 /**
  * Strict email-free User directory identity check for `user.updated` events:
@@ -821,6 +895,34 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
       return null;
     }
     return { type: "user.updated", payload: { user: payload.user } };
+  }
+
+  if (raw.type === "presence.snapshot") {
+    if (
+      !hasExactKeys(payload, PRESENCE_SNAPSHOT_PAYLOAD_KEYS) ||
+      !isUniqueNonEmptyStringList(payload.onlineUserIds)
+    ) {
+      return null;
+    }
+    return {
+      type: "presence.snapshot",
+      payload: { onlineUserIds: [...payload.onlineUserIds] },
+    };
+  }
+
+  if (raw.type === "presence.updated") {
+    if (
+      !hasExactKeys(payload, PRESENCE_UPDATED_PAYLOAD_KEYS) ||
+      typeof payload.userId !== "string" ||
+      payload.userId.length === 0 ||
+      (payload.status !== "online" && payload.status !== "offline")
+    ) {
+      return null;
+    }
+    return {
+      type: "presence.updated",
+      payload: { userId: payload.userId, status: payload.status },
+    };
   }
 
   if (raw.type === "session.revoked") {

@@ -790,3 +790,136 @@ test("propagates live Display name and Avatar changes across open tabs and teamm
     }
   });
 });
+
+test("displays live green online Presence dots across DM sidebar, DM header, Member picker, and Channel Members panel without reload", async ({
+  page,
+  browser,
+}) => {
+  await withApp(async (app) => {
+    const adminEmail = "presence-e2e-admin@example.test";
+    const adminPassword = uniquePassword("presence-e2e-admin");
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "Presence E2E Workspace",
+      email: adminEmail,
+      handle: "presence-admin",
+      displayName: "Presence Admin",
+      password: adminPassword,
+    });
+    expect(setup.response.status).toBe(201);
+
+    const bob = await joinViaInvite(app, setup.client, {
+      email: "bob-presence-e2e@example.test",
+      handle: "bob-presence",
+      displayName: "Bob Presence",
+    });
+    const bobId = bob.response.json<{ user: { id: string } }>().user.id;
+
+    const room = await createChannel(setup.client, {
+      slug: "presence-room",
+      visibility: "public",
+    });
+    expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+    await sendDirectMessage(setup.client, bobId, { body: "Seed DM for presence" });
+
+    const adminMonitor = monitorPage(page, app, [401]);
+    const bobContext = await browser.newContext();
+    const bobTab1 = await bobContext.newPage();
+    const bobMonitor1 = monitorPage(bobTab1, app, [401]);
+
+    try {
+      await signInThroughUi(page, app, adminEmail, adminPassword);
+      await waitForRealtimeConnected(page);
+
+      // While Bob is offline, his DM sidebar row, DM header, Channel Members row, and Member picker show no online dot.
+      const adminDmLink = directMessagesNav(page).getByRole("link", { name: /Bob Presence/ });
+      await expect(adminDmLink).toBeVisible();
+      await expect(adminDmLink.locator(".avatar")).toHaveAttribute("data-presence", "offline");
+      await expect(adminDmLink.getByTestId("presence-dot")).toHaveCount(0);
+
+      await adminDmLink.click();
+      await expect(page.getByTestId("dm-counterpart-avatar")).toHaveAttribute("data-presence", "offline");
+      await expect(page.getByTestId("dm-counterpart-avatar").getByTestId("presence-dot")).toHaveCount(0);
+
+      await channelsNav(page).getByRole("link", { name: "#presence-room" }).click();
+      const membersPanel = await openChannelMembers(page);
+      const adminMemberAvatar = membersPanel
+        .locator(".channel-member-row", { hasText: "@presence-admin" })
+        .locator(".avatar");
+      const bobMemberAvatar = membersPanel
+        .locator(".channel-member-row", { hasText: "@bob-presence" })
+        .locator(".avatar");
+      await expect(adminMemberAvatar).toHaveAttribute("data-presence", "online");
+      await expect(adminMemberAvatar.getByTestId("presence-dot")).toBeVisible();
+      await expect(bobMemberAvatar).toHaveAttribute("data-presence", "offline");
+      await expect(bobMemberAvatar.getByTestId("presence-dot")).toHaveCount(0);
+
+      // Bob signs in on a second browser context -> online dot appears live across every surface.
+      await signInThroughUi(bobTab1, app, bob.email, bob.password);
+      await waitForRealtimeConnected(bobTab1);
+
+      await expect(adminDmLink.locator(".avatar")).toHaveAttribute("data-presence", "online");
+      await expect(adminDmLink.getByTestId("presence-dot")).toBeVisible();
+      await expect(bobMemberAvatar).toHaveAttribute("data-presence", "online");
+      await expect(bobMemberAvatar.getByTestId("presence-dot")).toBeVisible();
+
+      // DM header shows Bob's live online dot.
+      await adminDmLink.click();
+      await expect(page.getByTestId("dm-counterpart-avatar")).toHaveAttribute("data-presence", "online");
+      await expect(page.getByTestId("dm-counterpart-avatar").getByTestId("presence-dot")).toBeVisible();
+
+      // Member picker shows Bob's live online dot.
+      await directMessagesNav(page).getByRole("link", { name: "New message" }).click();
+      await page.getByRole("combobox", { name: "To" }).focus();
+      const bobPickerOption = page.getByRole("option", { name: /Bob Presence/ });
+      await expect(bobPickerOption).toBeVisible();
+      await expect(bobPickerOption.locator(".avatar")).toHaveAttribute("data-presence", "online");
+      await expect(bobPickerOption.getByTestId("presence-dot")).toBeVisible();
+
+      // Multi-tab: Bob opens a second tab and closes the first -> Bob stays online.
+      const bobTab2 = await bobContext.newPage();
+      const bobMonitor2 = monitorPage(bobTab2, app, [401]);
+      await bobTab2.goto(`${app.baseUrl}/`);
+      await waitForRealtimeConnected(bobTab2);
+      await bobTab1.close();
+
+      await adminDmLink.click();
+      await expect(page.getByTestId("dm-counterpart-avatar")).toHaveAttribute("data-presence", "online");
+      await expect(adminDmLink.getByTestId("presence-dot")).toBeVisible();
+
+      // Bob signs out -> online dot clears live without reload.
+      await signOutThroughUi(bobTab2);
+      await expect(bobTab2).toHaveURL(`${app.baseUrl}/signin`);
+      await expect(adminDmLink.locator(".avatar")).toHaveAttribute("data-presence", "offline");
+      await expect(adminDmLink.getByTestId("presence-dot")).toHaveCount(0);
+      await expect(page.getByTestId("dm-counterpart-avatar")).toHaveAttribute("data-presence", "offline");
+      await expect(page.getByTestId("dm-counterpart-avatar").getByTestId("presence-dot")).toHaveCount(0);
+
+      // Bob signs back in, then Admin deactivates Bob -> online dot clears immediately and never displays.
+      await signInThroughUi(bobTab2, app, bob.email, bob.password);
+      await waitForRealtimeConnected(bobTab2);
+      await expect(adminDmLink.locator(".avatar")).toHaveAttribute("data-presence", "online");
+
+      expect(
+        (await setup.client.patch(`/api/admin/members/${bobId}`, { json: { status: "deactivated" } }))
+          .status,
+      ).toBe(200);
+      await expect(bobTab2).toHaveURL(`${app.baseUrl}/signin`);
+      await expect(adminDmLink.locator(".avatar")).toHaveAttribute("data-presence", "offline");
+      await expect(adminDmLink.getByTestId("presence-dot")).toHaveCount(0);
+      await expect(page.getByTestId("dm-counterpart-avatar")).toHaveAttribute("data-presence", "offline");
+      await expect(page.getByTestId("dm-counterpart-avatar").getByTestId("presence-dot")).toHaveCount(0);
+
+      expect(adminMonitor.externalRequests, "SPA must make no third-party requests").toEqual([]);
+      expect(adminMonitor.failedRequests, "no requests should fail during presence flow").toEqual([]);
+      expect(adminMonitor.consoleErrors, "no unexpected console errors during presence flow").toEqual([]);
+      expect(bobMonitor1.externalRequests, "SPA must make no third-party requests").toEqual([]);
+      expect(bobMonitor1.failedRequests, "no requests should fail during presence flow").toEqual([]);
+      expect(bobMonitor1.consoleErrors, "no unexpected console errors during presence flow").toEqual([]);
+      expect(bobMonitor2.externalRequests, "SPA must make no third-party requests").toEqual([]);
+      expect(bobMonitor2.failedRequests, "no requests should fail during presence flow").toEqual([]);
+      expect(bobMonitor2.consoleErrors, "no unexpected console errors during presence flow").toEqual([]);
+    } finally {
+      await bobContext.close();
+    }
+  });
+});

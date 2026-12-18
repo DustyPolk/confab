@@ -57,6 +57,7 @@
   --cta-contrast: #ffffff;
   --ok: #007a5a;
   --ok-bg: #e8f5f0;
+  --presence-online: #2bac76;
   --error: #e01e5a;
   --error-bg: #fdecef;
   --warning: #8a5a00;
@@ -306,7 +307,7 @@ code {
   width: 32px;
   height: 32px;
   border-radius: 6px;
-  overflow: hidden;
+  overflow: visible;
   color: #ffffff;
   font-size: 12px;
   font-weight: 700;
@@ -323,6 +324,18 @@ code {
   border-radius: inherit;
 }
 
+.avatar-presence-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--presence-online);
+  box-shadow: 0 0 0 2px var(--avatar-presence-ring, var(--canvas-bg));
+  pointer-events: none;
+}
+
 .avatar--xs {
   width: 20px;
   height: 20px;
@@ -330,11 +343,22 @@ code {
   font-size: 9px;
 }
 
+.avatar--xs .avatar-presence-dot {
+  width: 8px;
+  height: 8px;
+  box-shadow: 0 0 0 1.5px var(--avatar-presence-ring, var(--canvas-bg));
+}
+
 .avatar--sm {
   width: 24px;
   height: 24px;
   border-radius: 5px;
   font-size: 10px;
+}
+
+.avatar--sm .avatar-presence-dot {
+  width: 9px;
+  height: 9px;
 }
 
 .avatar--md {

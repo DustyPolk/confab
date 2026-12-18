@@ -28,6 +28,8 @@ import {
   buildMessageCreatedEvent,
   buildMessageDeletedEvent,
   buildMessageUpdatedEvent,
+  buildPresenceSnapshotEvent,
+  buildPresenceUpdatedEvent,
   buildReactionUpdatedEvent,
   buildRealtimeUrl,
   buildReadStateUpdatedEvent,
@@ -382,6 +384,31 @@ describe("realtime event builders", () => {
       "id",
     ]);
   });
+
+  it("builds presence.snapshot with deduplicated sorted User IDs and presence.updated for online/offline", () => {
+    const snapshot = buildPresenceSnapshotEvent(["usr_bob", "usr_ada", "usr_bob"]);
+    expect(snapshot).toEqual({
+      type: "presence.snapshot",
+      payload: {
+        onlineUserIds: ["usr_ada", "usr_bob"],
+      },
+    });
+    expect(Object.keys(snapshot.payload).sort()).toEqual(["onlineUserIds"]);
+
+    expect(buildPresenceSnapshotEvent([])).toEqual({
+      type: "presence.snapshot",
+      payload: { onlineUserIds: [] },
+    });
+
+    expect(buildPresenceUpdatedEvent("usr_ada", "online")).toEqual({
+      type: "presence.updated",
+      payload: { userId: "usr_ada", status: "online" },
+    });
+    expect(buildPresenceUpdatedEvent("usr_ada", "offline")).toEqual({
+      type: "presence.updated",
+      payload: { userId: "usr_ada", status: "offline" },
+    });
+  });
 });
 
 describe("parseRealtimeEvent", () => {
@@ -397,6 +424,9 @@ describe("parseRealtimeEvent", () => {
     const removedEvent = buildConversationRemovedEvent("cnv_chan");
     const revokedEvent = buildSessionRevokedEvent("session_revoked");
     const userUpdatedEvent = buildUserUpdatedEvent(REACTOR_ADA);
+    const presenceSnapshotEvent = buildPresenceSnapshotEvent(["usr_ada", "usr_bob"]);
+    const presenceOnlineEvent = buildPresenceUpdatedEvent("usr_ada", "online");
+    const presenceOfflineEvent = buildPresenceUpdatedEvent("usr_bob", "offline");
     const reactionEvent = buildReactionUpdatedEvent(reactedMessage());
     const reactionReplyEvent = buildReactionUpdatedEvent(
       reactedMessage({
@@ -422,6 +452,9 @@ describe("parseRealtimeEvent", () => {
       removedEvent,
       revokedEvent,
       userUpdatedEvent,
+      presenceSnapshotEvent,
+      presenceOnlineEvent,
+      presenceOfflineEvent,
     ]) {
       expect(parseRealtimeEvent(JSON.parse(JSON.stringify(event)))).toEqual(event);
       expect(parseRealtimeEventJson(JSON.stringify(event))).toEqual(event);
@@ -1165,6 +1198,79 @@ describe("user.updated events", () => {
     for (const payload of invalidPayloads) {
       expect(
         parseRealtimeEvent({ type: "user.updated", payload }),
+        JSON.stringify(payload),
+      ).toBeNull();
+    }
+  });
+
+  it("accepts valid presence.snapshot and presence.updated events and rejects malformed or extra-key payloads", () => {
+    expect(
+      parseRealtimeEvent({
+        type: "presence.snapshot",
+        payload: { onlineUserIds: [] },
+      }),
+    ).toEqual({
+      type: "presence.snapshot",
+      payload: { onlineUserIds: [] },
+    });
+    expect(
+      parseRealtimeEvent({
+        type: "presence.snapshot",
+        payload: { onlineUserIds: ["usr_ada", "usr_bob"] },
+      }),
+    ).toEqual({
+      type: "presence.snapshot",
+      payload: { onlineUserIds: ["usr_ada", "usr_bob"] },
+    });
+    expect(
+      parseRealtimeEvent({
+        type: "presence.updated",
+        payload: { userId: "usr_ada", status: "online" },
+      }),
+    ).toEqual({
+      type: "presence.updated",
+      payload: { userId: "usr_ada", status: "online" },
+    });
+    expect(
+      parseRealtimeEvent({
+        type: "presence.updated",
+        payload: { userId: "usr_ada", status: "offline" },
+      }),
+    ).toEqual({
+      type: "presence.updated",
+      payload: { userId: "usr_ada", status: "offline" },
+    });
+
+    const invalidSnapshotPayloads: unknown[] = [
+      {},
+      { onlineUserIds: null },
+      { onlineUserIds: "usr_ada" },
+      { onlineUserIds: [""] },
+      { onlineUserIds: [123] },
+      { onlineUserIds: ["usr_ada", "usr_ada"] },
+      { onlineUserIds: ["usr_ada"], extra: true },
+    ];
+    for (const payload of invalidSnapshotPayloads) {
+      expect(
+        parseRealtimeEvent({ type: "presence.snapshot", payload }),
+        JSON.stringify(payload),
+      ).toBeNull();
+    }
+
+    const invalidUpdatedPayloads: unknown[] = [
+      {},
+      { userId: "usr_ada" },
+      { status: "online" },
+      { userId: "", status: "online" },
+      { userId: 42, status: "online" },
+      { userId: "usr_ada", status: "away" },
+      { userId: "usr_ada", status: "idle" },
+      { userId: "usr_ada", status: true },
+      { userId: "usr_ada", status: "online", extra: true },
+    ];
+    for (const payload of invalidUpdatedPayloads) {
+      expect(
+        parseRealtimeEvent({ type: "presence.updated", payload }),
         JSON.stringify(payload),
       ).toBeNull();
     }
