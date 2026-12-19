@@ -197,7 +197,7 @@ export async function handleAuthLogin({
   }
 
   const session = await issueSessionToken();
-  const previousToken = readSessionToken(request);
+  const previousToken = readSessionToken(request, { secure: resolveCookieSecure(env) });
   const completion = await workspace.completeSignIn({
     userId: candidate.userId,
     expectedPasswordHash: candidate.passwordHash,

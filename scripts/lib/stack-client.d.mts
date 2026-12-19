@@ -3,7 +3,6 @@
 // run directly with Node without a build step.
 import type { IncomingHttpHeaders } from "node:http";
 
-export const SESSION_COOKIE_NAME: "team_chat_session";
 export const AVATAR_CACHE_CONTROL: "private, max-age=31536000, immutable";
 export const SANDBOX_CONTENT_SECURITY_POLICY: "default-src 'none'; sandbox";
 
@@ -119,6 +118,7 @@ export class StackClient {
   fork(overrides?: Partial<StackClientOptions>): StackClient;
   cookieHeader(): string;
   hasCookie(name: string): boolean;
+  hasSessionCookie(): boolean;
   getCookie(name: string): string | undefined;
   setCookie(name: string, value: string): void;
   clearCookies(): void;

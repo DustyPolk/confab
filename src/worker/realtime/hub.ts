@@ -405,7 +405,7 @@ export async function acceptRealtimeUpgrade(
     return { response: rejection, stateChanged: false };
   }
 
-  const sessionToken = readSessionToken(request);
+  const sessionToken = readSessionToken(request, { secure: resolveCookieSecure(env) });
   if (sessionToken === null) {
     return { response: unauthenticatedResponse(), stateChanged: false };
   }

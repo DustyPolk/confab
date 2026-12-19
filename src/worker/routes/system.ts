@@ -2,6 +2,7 @@
  * Deployment liveness (`/api/health`) and realtime WebSocket (`/ws`) routes.
  */
 import { readSessionToken } from "../auth/session";
+import { resolveCookieSecure } from "../config";
 import type { Env } from "../env";
 import {
   getWorkspace,
@@ -74,7 +75,7 @@ export async function handleRealtime(
   if (rejection !== null) {
     return rejection;
   }
-  if (readSessionToken(request) === null) {
+  if (readSessionToken(request, { secure: resolveCookieSecure(env) }) === null) {
     return unauthenticatedResponse();
   }
   return getWorkspace(ctx).fetch(request);

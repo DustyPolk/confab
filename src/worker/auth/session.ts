@@ -3,12 +3,12 @@
  *
  * A session is a server-side record for one User with an opaque 256-bit random
  * token whose SHA-256 hash is stored. The raw token exists only in the client's
- * `HttpOnly; SameSite=Lax` cookie (`Secure` in production). Sessions last 30
- * rolling days from the most recent authenticated request.
+ * `HttpOnly; SameSite=Lax` cookie (`Secure` and `__Host-` prefixed in
+ * production). Sessions last 30 rolling days from the most recent authenticated
+ * request.
  */
 import { generateSessionToken, hashSessionToken } from "../security/tokens";
 
-export const SESSION_COOKIE_NAME = "team_chat_session";
 export const SESSION_TTL_DAYS = 30;
 export const SESSION_TTL_SECONDS = SESSION_TTL_DAYS * 24 * 60 * 60;
 export const SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000;
@@ -24,6 +24,16 @@ export interface SessionTiming {
 
 export interface SessionCookieOptions {
   secure: boolean;
+}
+
+/**
+ * The session cookie's name. A Secure cookie takes the `__Host-` prefix, which
+ * browsers only accept host-only on `Path=/`, so a sibling subdomain cannot
+ * plant a same-named cookie that shadows it. Plain-HTTP development cannot set
+ * `__Host-` cookies and keeps the bare name.
+ */
+export function sessionCookieName(options: SessionCookieOptions): string {
+  return options.secure ? "__Host-team_chat_session" : "team_chat_session";
 }
 
 /** Computes the rolling expiry timestamp 30 days after `nowMs`. */
@@ -85,7 +95,7 @@ export function attachRolledSessionCookie(
 /** Serializes the session cookie: HttpOnly, SameSite=Lax, root path, 30-day Max-Age. */
 export function buildSessionCookie(token: string, options: SessionCookieOptions): string {
   const parts = [
-    `${SESSION_COOKIE_NAME}=${token}`,
+    `${sessionCookieName(options)}=${token}`,
     "Path=/",
     "HttpOnly",
     "SameSite=Lax",
@@ -99,7 +109,7 @@ export function buildSessionCookie(token: string, options: SessionCookieOptions)
 
 /** Serializes a cookie-clearing header for logout and revocation flows. */
 export function buildClearSessionCookie(options: SessionCookieOptions): string {
-  const parts = [`${SESSION_COOKIE_NAME}=`, "Path=/", "HttpOnly", "SameSite=Lax", "Max-Age=0"];
+  const parts = [`${sessionCookieName(options)}=`, "Path=/", "HttpOnly", "SameSite=Lax", "Max-Age=0"];
   if (options.secure) {
     parts.push("Secure");
   }
@@ -130,8 +140,8 @@ export function parseCookieValue(cookieHeader: string | null, name: string): str
 }
 
 /** Extracts the raw session token from a request's Cookie header. */
-export function readSessionToken(request: Request): string | null {
-  return parseCookieValue(request.headers.get("cookie"), SESSION_COOKIE_NAME);
+export function readSessionToken(request: Request, options: SessionCookieOptions): string | null {
+  return parseCookieValue(request.headers.get("cookie"), sessionCookieName(options));
 }
 
 /** Generates a new opaque session token and the hash to store server-side. */
