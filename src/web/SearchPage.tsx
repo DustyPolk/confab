@@ -1,3 +1,6 @@
+import { useAppMenuActions } from "./context-menu/app-actions";
+import { resolveMessageRegionMenu } from "./context-menu/message-region";
+import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
@@ -142,12 +145,14 @@ function HighlightedText({
  * `?message=<seq>` (plus `?thread=<rootId>&reply=<replyId>` for Replies).
  */
 export function SearchPage({
+  session,
   initialQuery,
   joinedChannels,
   onNavigate,
   onSignedOut,
 }: SearchPageProps): React.JSX.Element {
   const userIdentity = useUserIdentity();
+  const appActions = useAppMenuActions();
   const [inputValue, setInputValue] = useState(initialQuery);
   const [submittedQuery, setSubmittedQuery] = useState(initialQuery.trim());
   const [results, setResults] = useState<SearchResultItem[] | null>(null);
@@ -164,6 +169,23 @@ export function SearchPage({
   const requestSeq = useRef(0);
   const onSignedOutRef = useRef(onSignedOut);
   onSignedOutRef.current = onSignedOut;
+
+  const resultMenuTargets = useContextMenuTargets((target) =>
+    resolveMessageRegionMenu(target, {
+      viewerId: session.user.id,
+      canModeratePublicChannel: false,
+      wired: { openThread: false, edit: false, delete: false, react: false, pin: false },
+      findMessage: (messageId) =>
+        resultsRef.current?.find((item) => item.messageId === messageId)?.message ?? null,
+      isPinned: () => false,
+      linkPath: (message) => {
+        const item = resultsRef.current?.find((candidate) => candidate.messageId === message.id);
+        return item === undefined ? null : destinationFor(item, userIdentity).openHref;
+      },
+      navigate: onNavigate,
+      openDirectMessage: appActions?.openDirectMessage,
+    }),
+  );
 
   const commitResults = useCallback((next: SearchResultItem[] | null): void => {
     resultsRef.current = next;
@@ -547,7 +569,11 @@ export function SearchPage({
                 {nextCursor !== null ? "+" : ""} for &ldquo;{submittedQuery}&rdquo;
               </p>
 
-              <ol className="mention-list search-result-list" aria-label="Search results">
+              <ol
+                className="mention-list search-result-list"
+                aria-label="Search results"
+                {...resultMenuTargets}
+              >
                 {results.map((item) => {
                   const author = userIdentity.resolveUser(item.message.author);
                   const destination = destinationFor(item, userIdentity);
@@ -564,7 +590,7 @@ export function SearchPage({
                       data-message-id={item.messageId}
                       data-conversation-id={item.conversation.id}
                     >
-                      <div className="mention-head">
+                      <div className="mention-head" data-context-user-id={author.id}>
                         <UserAvatar avatar={author.avatar} className="mention-avatar" />
                         <div className="mention-head-copy">
                           <div className="mention-head-line">

@@ -1,3 +1,6 @@
+import { useAppMenuActions } from "./context-menu/app-actions";
+import { resolveMessageRegionMenu } from "./context-menu/message-region";
+import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { AuthSessionResponse, MentionItem } from "../shared/api";
@@ -125,7 +128,24 @@ export function MentionsPage({
   const userId = session.user.id;
   const { subscribe, reconnectCount } = useRealtime();
   const userIdentity = useUserIdentity();
+  const appActions = useAppMenuActions();
   const [items, setItems] = useState<MentionItem[] | null>(null);
+  const mentionMenuTargets = useContextMenuTargets((target) =>
+    resolveMessageRegionMenu(target, {
+      viewerId: userId,
+      canModeratePublicChannel: false,
+      wired: { openThread: false, edit: false, delete: false, react: false, pin: false },
+      findMessage: (messageId) =>
+        items?.find((item) => item.messageId === messageId)?.message ?? null,
+      isPinned: () => false,
+      linkPath: (message) => {
+        const item = items?.find((candidate) => candidate.messageId === message.id);
+        return item === undefined ? null : destinationFor(item, userIdentity).openHref;
+      },
+      navigate: onNavigate,
+      openDirectMessage: appActions?.openDirectMessage,
+    }),
+  );
   const itemsRef = useRef<MentionItem[] | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const nextCursorRef = useRef<string | null>(null);
@@ -379,7 +399,7 @@ export function MentionsPage({
               </p>
             </div>
           ) : (
-            <ol className="mention-list" aria-label="Mentions">
+            <ol className="mention-list" aria-label="Mentions" {...mentionMenuTargets}>
               {items.map((item) => {
                 const author = userIdentity.resolveUser(item.message.author);
                 const destination = destinationFor(item, userIdentity);
@@ -393,7 +413,7 @@ export function MentionsPage({
                     data-conversation-id={item.conversation.id}
                     data-unread={item.unread ? "true" : "false"}
                   >
-                    <div className="mention-head">
+                    <div className="mention-head" data-context-user-id={author.id}>
                       <UserAvatar avatar={author.avatar} className="mention-avatar" />
                       <div className="mention-head-copy">
                         <div className="mention-head-line">

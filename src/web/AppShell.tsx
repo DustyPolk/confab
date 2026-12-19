@@ -15,7 +15,13 @@ import {
 import { AdminInvitesPage } from "./AdminInvitesPage";
 import { AdminMembersPage } from "./AdminMembersPage";
 import { AdminWorkspacePage } from "./AdminWorkspacePage";
-import { ApiRequestError, signOut } from "./api";
+import {
+  ApiRequestError,
+  leaveChannel,
+  markConversationRead,
+  signOut,
+  updateConversationNotificationPreference,
+} from "./api";
 import {
   createBrowserAlertController,
   formatDocumentTitle,
@@ -52,6 +58,7 @@ import {
   UsersIcon,
 } from "./Icons";
 import { MentionsPage } from "./MentionsPage";
+import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
 import { NewDirectMessagePage } from "./NewDirectMessagePage";
 import { ProfileDialog } from "./ProfileDialog";
 import { SearchPage } from "./SearchPage";
@@ -67,6 +74,7 @@ import {
   ADMIN_WORKSPACE_PATH,
   CHANNEL_DIRECTORY_PATH,
   DIRECT_MESSAGE_NEW_PATH,
+  DM_RECIPIENT_QUERY_PARAM,
   HOME_PATH,
   MENTIONS_PATH,
   SEARCH_PATH,
@@ -76,6 +84,11 @@ import {
   handleSpaLinkClick,
   parseAppRoute,
 } from "./router";
+import { AppMenuActionsProvider, type AppMenuActions } from "./context-menu/app-actions";
+import { copyToClipboard } from "./context-menu/menu-clipboard";
+import { buildChannelMenu } from "./context-menu/menus/channel";
+import { buildDirectMessageMenu } from "./context-menu/menus/dm";
+import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
 import { useTheme, type ThemePreference } from "./theme";
 
 interface AppShellProps {
@@ -155,6 +168,9 @@ function ThemeIcon({ preference, size = 16 }: { preference: ThemePreference; siz
  *   and Admin links) that slides over as a drawer on mobile viewports (`<= 760px`).
  * - Rounded main Conversation / view canvas (`<main className="shell-main">`).
  */
+/** How long a sidebar menu action error stays on screen before it clears itself. */
+const MENU_ERROR_VISIBLE_MS = 5000;
+
 export function AppShell({
   session,
   pathname,
@@ -299,6 +315,25 @@ export function AppShell({
     [sidebarStore],
   );
 
+  const menuActions = useMemo<AppMenuActions>(
+    () => ({
+      openDirectMessage: (userId) => {
+        const existing = sidebarStore
+          .getSnapshot()
+          .conversations?.find(
+            (conversation) =>
+              conversation.kind === "dm" && conversation.dm?.counterpart.id === userId,
+          );
+        onNavigate(
+          existing !== undefined
+            ? dmConversationPath(existing.id)
+            : `${DIRECT_MESSAGE_NEW_PATH}?${DM_RECIPIENT_QUERY_PARAM}=${encodeURIComponent(userId)}`,
+        );
+      },
+    }),
+    [sidebarStore, onNavigate],
+  );
+
   const activeConversationId = useMemo((): string | null => {
     if (dmConversationId !== null) {
       return dmConversationId;
@@ -316,6 +351,121 @@ export function AppShell({
     }
     return null;
   }, [activeChannelSlug, conversations, dmConversationId, generalChannel.id, generalChannel.slug]);
+
+  const [menuActionError, setMenuActionError] = useState<string | null>(null);
+  /** A private Channel the sidebar menu asked to leave, waiting for the Member to confirm. */
+  const [pendingLeave, setPendingLeave] = useState<{ id: string; slug: string } | null>(null);
+  const [leavingFromMenu, setLeavingFromMenu] = useState(false);
+
+  // A menu error is a transient note about a gesture the Member has since moved past.
+  useEffect(() => {
+    if (menuActionError === null) {
+      return;
+    }
+    const timer = window.setTimeout(() => setMenuActionError(null), MENU_ERROR_VISIBLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [menuActionError]);
+  useEffect(() => {
+    setMenuActionError(null);
+    setPendingLeave(null);
+  }, [pathname, search]);
+
+  const runMenuAction = useCallback(
+    async (work: () => Promise<void>, fallback: string): Promise<void> => {
+      setMenuActionError(null);
+      try {
+        await work();
+      } catch (error) {
+        if (error instanceof ApiRequestError) {
+          if (error.status === 401) {
+            onSignedOut();
+            return;
+          }
+          setMenuActionError(error.message);
+          return;
+        }
+        setMenuActionError(fallback);
+      }
+    },
+    [onSignedOut],
+  );
+
+  const leaveFromMenu = useCallback(
+    (conversationId: string): Promise<void> =>
+      runMenuAction(async () => {
+        try {
+          await leaveChannel(conversationId);
+        } catch (error) {
+          // The Channel changed under the sidebar (removed, or access lost); show what is true now.
+          if (error instanceof ApiRequestError && (error.status === 403 || error.status === 404)) {
+            await refreshConversations();
+          }
+          throw error;
+        }
+        await refreshConversations();
+        if (activeConversationId === conversationId) {
+          onNavigate(CHANNEL_DIRECTORY_PATH);
+        }
+      }, "Could not leave the Channel. Please try again."),
+    [activeConversationId, onNavigate, refreshConversations, runMenuAction],
+  );
+
+  const sidebarMenuTargets = useContextMenuTargets((target) => {
+    const row = target.closest<HTMLElement>("li[data-conversation-id]");
+    const conversationId = row?.dataset.conversationId;
+    const summary = conversations?.find((entry) => entry.id === conversationId);
+    if (row === null || conversationId === undefined || summary === undefined) {
+      return null;
+    }
+    const href =
+      summary.kind === "channel" && summary.channel !== null
+        ? summary.channel.isGeneral
+          ? HOME_PATH
+          : channelPath(summary.channel.slug)
+        : dmConversationPath(summary.id);
+    const actions = {
+      open: () => navigateAndClose(href),
+      markRead: () => {
+        void runMenuAction(async () => {
+          const result = await markConversationRead(conversationId);
+          handleConversationReadState(result.readState);
+        }, "Could not mark the conversation as read.");
+      },
+      setNotificationPreference: (level: NotificationPreferenceLevel) => {
+        void runMenuAction(async () => {
+          const result = await updateConversationNotificationPreference(conversationId, level);
+          handleNotificationPreferenceChange(result.conversationId, result.level);
+        }, "Could not update the notification preference.");
+      },
+      copyLink: () => {
+        void copyToClipboard(new URL(href, window.location.origin).toString());
+      },
+    };
+    const common = {
+      hasUnread: summary.unreadCount > 0 || summary.unreadMentionCount > 0,
+      notificationPreference: summary.notificationPreference,
+    };
+    if (summary.kind === "dm") {
+      return buildDirectMessageMenu({ ...common, actions });
+    }
+    const channel = summary.channel;
+    return buildChannelMenu({
+      ...common,
+      isMember: channel !== null,
+      isGeneral: channel?.isGeneral ?? true,
+      actions: {
+        ...actions,
+        leave: () => {
+          if (channel?.visibility === "private") {
+            setMenuActionError(null);
+            setPendingLeave({ id: conversationId, slug: channel.slug });
+            return;
+          }
+          void leaveFromMenu(conversationId);
+        },
+      },
+    });
+  });
 
   useEffect(() => {
     if (activeConversationId === null) {
@@ -604,7 +754,7 @@ export function AppShell({
     }
   }
 
-  return (
+  const shell = (
     <div className="shell" data-realtime-status={realtime.status}>
       <header className="slack-topbar" role="banner">
         <div className="slack-topbar-left">
@@ -790,7 +940,7 @@ export function AppShell({
             </div>
           </div>
 
-          <aside className="slack-sidebar" aria-label="Workspace sidebar">
+          <aside className="slack-sidebar" aria-label="Workspace sidebar" {...sidebarMenuTargets}>
             <div className="slack-sidebar-header">
               <h1 className="slack-workspace-title" title={workspace.name}>
                 {workspace.name}
@@ -885,6 +1035,7 @@ export function AppShell({
                             className={`channel-item${showRegularUnread ? " channel-item--unread" : ""}${isMuted ? " is-muted" : ""}${current ? " channel-item--active" : ""}`}
                             key={channel.id}
                             data-conversation-id={channel.id}
+                            data-conversation-kind="channel"
                             data-notification-preference={notificationPreference}
                           >
                             <a
@@ -942,6 +1093,26 @@ export function AppShell({
                         );
                       })}
                     </ul>
+                    {pendingLeave !== null ? (
+                      <LeaveChannelConfirm
+                        slug={pendingLeave.slug}
+                        leaving={leavingFromMenu}
+                        onConfirm={() => {
+                          const { id } = pendingLeave;
+                          setLeavingFromMenu(true);
+                          void leaveFromMenu(id).finally(() => {
+                            setLeavingFromMenu(false);
+                            setPendingLeave(null);
+                          });
+                        }}
+                        onCancel={() => setPendingLeave(null)}
+                      />
+                    ) : null}
+                    {menuActionError !== null ? (
+                      <p className="sidebar-error-text" role="alert" data-testid="sidebar-menu-error">
+                        {menuActionError}
+                      </p>
+                    ) : null}
                     {conversationsError !== null ? (
                       <div className="sidebar-error">
                         <p className="sidebar-error-text" role="alert">
@@ -1019,6 +1190,7 @@ export function AppShell({
                               className={`dm-item${showRegularUnread ? " dm-item--unread" : ""}${isMuted ? " is-muted" : ""}${current ? " channel-item--active" : ""}`}
                               key={entry.id}
                               data-conversation-id={entry.id}
+                              data-conversation-kind="dm"
                               data-notification-preference={entry.notificationPreference}
                             >
                               <a
@@ -1180,6 +1352,7 @@ export function AppShell({
           ) : isNewDmView ? (
             <NewDirectMessagePage
               session={session}
+              preselectedUserId={new URLSearchParams(search).get(DM_RECIPIENT_QUERY_PARAM)}
               onRefreshConversations={refreshConversations}
               onNavigate={onNavigate}
               onSignedOut={onSignedOut}
@@ -1319,4 +1492,6 @@ export function AppShell({
       ) : null}
     </div>
   );
+
+  return <AppMenuActionsProvider value={menuActions}>{shell}</AppMenuActionsProvider>;
 }

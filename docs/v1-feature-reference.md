@@ -2125,6 +2125,66 @@ Governed by [ADR-0007](adr/0007-ephemeral-websocket-presence.md):
   Message, filename/size caption, and a direct Download link to the authenticated
   `/api/attachments/:id` endpoint with zero CSP changes).
 
+## Right-click context menus (v0.2)
+
+Right-clicking, pressing the ContextMenu key or Shift+F10 on a focused element, or long-pressing
+(about 500 ms) a row opens one shared menu. There are no new server endpoints: every action calls
+an API or UI flow that already existed, and an action the server would refuse is not offered.
+
+- **Primitive (`src/web/context-menu/`):** `ContextMenuProvider` mounts once in `App.tsx` and
+  holds the single open menu in an external store, so opening it re-renders no Message rows. Items
+  are `action`, `separator`, or `submenu` entries. Actions may also set `checked` (a radio choice,
+  used for Notification preference). The menu opens at the pointer, flips and clamps inside the
+  viewport, and opens submenus to the side. On a phone-width viewport a submenu stacks directly
+  below (or above) its parent item so the parent stays visible.
+- **Closing:** Escape, Tab, a pointer press outside, a wheel or touch-drag outside the menu, a
+  scroll key (PageUp, PageDown, Home, End, Space, ArrowUp, ArrowDown) pressed outside the menu,
+  window blur, resize, a route change, focus moving outside the menu (for example Ctrl+K opening
+  the Quick Switcher), and running an action. A programmatic scroll, such as the timeline following
+  a new message, does not close it. Escape in a submenu closes only that submenu and focuses its
+  parent item. Focus returns to the element that opened the menu, except when it left for a
+  dialog.
+- **Accessibility:** `role="menu"`, `menuitem`, `menuitemradio`, and `separator`;
+  `aria-haspopup` and `aria-expanded` on submenu parents; roving focus with ArrowUp, ArrowDown,
+  Home, and End; ArrowRight and ArrowLeft for submenus; Enter or Space to activate; typeahead by
+  first letter (leading emoji and spaces are ignored, so "t" reaches "👍 Thumbs up"); disabled
+  items are skipped. Keyboard navigation is the reducer in `menu-state.ts`.
+  The menu uses existing design tokens only, adds no colour tokens, and does not animate under
+  `prefers-reduced-motion`.
+- **Native menu is kept** for inputs, textareas, and contenteditable regions (the composer keeps
+  spellcheck and paste), when the right-clicked element overlaps a non-empty text selection, and
+  when Shift is held. Tombstones, optimistic (unsent) rows, and unknown targets also keep it. The
+  selection test uses the selection as it was when the secondary button went down, because Safari
+  on macOS selects the word under the pointer before it fires `contextmenu`; menus opened from the
+  keyboard read the live selection.
+- **Delegation, not props:** a list container spreads `useContextMenuTargets(resolve)`, which adds
+  one `contextmenu`, `keydown`, and touch listener set. The resolver reads `data-*` attributes
+  (`data-message-id`, `data-attachment-id`, `data-conversation-id`, `data-context-user-id`, the
+  mention chip's `data-mention-user-id`) and builds items with a pure builder from
+  `src/web/context-menu/menus/`. `MessageItem` gains no props and no context consumer; the row
+  listens for a `confab:message-command` DOM event for Edit, Delete, Pin, Reaction, and Lightbox
+  actions because it owns that state. `pnpm bench:timeline` still reports 0 `MessageItem` renders
+  per composer keystroke.
+- **One place for permissions:** `src/web/message-capabilities.ts` decides whether the viewer may
+  react, reply in a Thread, Pin, edit, or delete a Message; the hover action bar and the menu both
+  call it. Authors edit and delete their own Messages, and an Admin may also delete in public
+  Channels. `src/web/member-capabilities.ts` holds the last-active-Admin rule used by the Members
+  page hint and its menu.
+
+| Target | Where | Actions |
+| --- | --- | --- |
+| Message | timeline, Thread panel, Pins panel, Search, Mentions | Reply in thread, Add reaction (👍 👀 ✅ and More…), Copy text, Copy link to message, Pin or Unpin, Edit (author), Delete (author, or Admin in public Channels; same inline confirmation as the hover bar). Pins, Search, and Mentions offer the subset those views support plus Jump to message. A Tombstone has no Message menu. |
+| Link in a Message | Message bodies | Open link in new tab, Copy link address (replaces the Message menu on the link) |
+| Attachment | image or file card | Open image (Lightbox, loaded images only), Download, Copy link |
+| Channel row | sidebar | Open channel, Mark as read, Notifications (All messages, Mentions only, Muted), Copy link, Leave channel (danger; never for `#general`; a private Channel asks for an inline confirmation first, as the header Leave Channel button does; a 403 or 404 refreshes the sidebar, and a menu error clears on navigation or after five seconds) |
+| DM row | sidebar | Open conversation, Mark as read, Notifications, Copy link |
+| Member | avatar, author name, mention chip, Channel Members panel | Message (opens the DM, or `/dm/new?to=<userId>` when none exists; not offered for a deactivated Member; a `?to=` never replaces a recipient already picked, and an id with no active Member shows a notice), Copy handle |
+| Member card | Admin members page | the above plus Promote to Admin, Demote to Member, Deactivate, Reactivate; the last active Admin is never offered Demote or Deactivate |
+
+Not built because no API or UI flow backs them today: Mark unread from here (read positions only
+advance), Channel members and topic shortcuts from a sidebar row (those panels belong to the open
+Channel page), and Remove from Channel on member rows.
+
 ## Schema migrations (1–16)
 
 - **Migrations:** the Workspace DO creates `schema_migrations`, reads the highest applied version,

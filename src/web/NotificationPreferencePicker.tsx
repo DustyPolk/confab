@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { NotificationPreferenceLevel } from "../shared/api";
 import { ApiRequestError, updateConversationNotificationPreference } from "./api";
 import { BellIcon, BellOffIcon, CheckIcon, ChevronDownIcon } from "./Icons";
+import { NOTIFICATION_PREFERENCE_OPTIONS } from "./notification-preferences";
 
 interface NotificationPreferencePickerProps {
   conversationId: string;
@@ -11,34 +12,8 @@ interface NotificationPreferencePickerProps {
   onSignedOut: () => void;
 }
 
-const PREFERENCE_OPTIONS: ReadonlyArray<{
-  readonly level: NotificationPreferenceLevel;
-  readonly label: string;
-  readonly shortLabel: string;
-  readonly description: string;
-}> = [
-  {
-    level: "all",
-    label: "All messages",
-    shortLabel: "All",
-    description: "Alert for every new message and reply",
-  },
-  {
-    level: "mentions",
-    label: "Mentions only",
-    shortLabel: "Mentions",
-    description: "Alert for @mentions and participated threads",
-  },
-  {
-    level: "muted",
-    label: "Muted",
-    shortLabel: "Muted",
-    description: "Dim in sidebar and silence all alerts",
-  },
-];
-
 function optionForLevel(level: NotificationPreferenceLevel) {
-  return PREFERENCE_OPTIONS.find((option) => option.level === level) ?? PREFERENCE_OPTIONS[1]!;
+  return NOTIFICATION_PREFERENCE_OPTIONS.find((option) => option.level === level) ?? NOTIFICATION_PREFERENCE_OPTIONS[1]!;
 }
 
 /**
@@ -149,7 +124,7 @@ export function NotificationPreferencePicker({
           data-testid="notification-preference-menu"
         >
           <div className="notification-picker-heading">Notifications</div>
-          {PREFERENCE_OPTIONS.map((option) => {
+          {NOTIFICATION_PREFERENCE_OPTIONS.map((option) => {
             const selected = option.level === level;
             return (
               <button

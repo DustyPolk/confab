@@ -20,6 +20,7 @@ import {
   mediaTypeOf,
 } from "../shared/attachments";
 import { ExpandIcon } from "./Icons";
+import { onMessageCommand } from "./context-menu/message-commands";
 import { ImageLightbox } from "./ImageLightbox";
 
 function contentTypeLabel(contentType: string): string {
@@ -171,6 +172,27 @@ export function MessageAttachments({
     [attachments, optimisticStatus],
   );
 
+  const containerRef = useRef<HTMLDivElement>(null);
+  const inlineImagesRef = useRef(inlineImages);
+  inlineImagesRef.current = inlineImages;
+
+  // Context-menu "Open" arrives as a command so image rows need no extra props.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (container === null) {
+      return undefined;
+    }
+    return onMessageCommand(container, (command) => {
+      if (command.type !== "open-lightbox") {
+        return;
+      }
+      const index = inlineImagesRef.current.findIndex((image) => image.id === command.attachmentId);
+      if (index >= 0) {
+        setLightbox({ index, returnFocusTo: document.activeElement as HTMLElement | null });
+      }
+    });
+  }, []);
+
   useEffect(() => {
     if (lightbox !== null && inlineImages.length === 0) {
       setLightbox(null);
@@ -182,6 +204,7 @@ export function MessageAttachments({
   }
   return (
     <div
+      ref={containerRef}
       className="message-attachments"
       role="group"
       aria-label="Attachments"
@@ -193,7 +216,11 @@ export function MessageAttachments({
             ? inlineImages.findIndex((candidate) => candidate.id === attachment.id)
             : -1;
         return (
-          <div key={attachment.id} className="attachment-item">
+          <div
+            key={attachment.id}
+            className="attachment-item"
+            data-attachment-id={optimisticStatus === null ? attachment.id : undefined}
+          >
             {optimisticStatus !== null ? (
               <div
                 className="attachment-card attachment-card--pending"

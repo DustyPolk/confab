@@ -1,0 +1,47 @@
+/**
+ * What the viewing Member may do with one Message row. The hover action bar
+ * and the context menu both read this, so a permission is decided in one
+ * place. It never adds a rule: the server remains the authority (authors edit
+ * and delete their own Messages; an Admin may also delete in public Channels).
+ */
+export interface MessageCapabilityInput {
+  /** Author's User ID, or null for an optimistic local entry that is not sent yet. */
+  authorId: string | null;
+  deleted: boolean;
+  /** True for a root Message, which can host a Thread. */
+  isRoot: boolean;
+  viewerId: string;
+  /** Active Admin viewing a public Channel (may delete, never edit, others' Messages). */
+  canModeratePublicChannel: boolean;
+  /** Which operations the surrounding view wires up. */
+  wired: {
+    openThread: boolean;
+    edit: boolean;
+    delete: boolean;
+    react: boolean;
+    pin: boolean;
+  };
+}
+
+export interface MessageCapabilities {
+  isAuthor: boolean;
+  canReact: boolean;
+  canReplyInThread: boolean;
+  canPin: boolean;
+  canEdit: boolean;
+  canDelete: boolean;
+}
+
+export function resolveMessageCapabilities(input: MessageCapabilityInput): MessageCapabilities {
+  const sent = input.authorId !== null;
+  const live = sent && !input.deleted;
+  const isAuthor = sent && input.authorId === input.viewerId;
+  return {
+    isAuthor,
+    canReact: live && input.wired.react,
+    canReplyInThread: live && input.isRoot && input.wired.openThread,
+    canPin: live && input.wired.pin,
+    canEdit: live && isAuthor && input.wired.edit,
+    canDelete: live && (isAuthor || input.canModeratePublicChannel) && input.wired.delete,
+  };
+}

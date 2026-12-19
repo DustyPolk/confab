@@ -882,6 +882,12 @@ Presence, jump-to-message). Run them with `pnpm test` (Vitest) or `pnpm test:e2e
 | `harness-avatars.test.ts` | Harness Avatar fixtures and HTTP helpers |
 | `harness-contracts.test.ts` | Harness contract assertions |
 | `error-boundary.test.ts` | Top-level error boundary fallback panel |
+| `context-menu-position.test.ts` | Menu placement and submenu flip, clamp, and stacking |
+| `context-menu-state.test.ts` | Menu keyboard reducer (arrows, Home and End, typeahead, submenus, hover) and item composition |
+| `context-menu-gestures.test.ts` | Native-menu rules, ContextMenu and Shift+F10 keys, long-press timing |
+| `context-menu-message-builders.test.ts` | Message capabilities and the Message, link, and Attachment menus |
+| `context-menu-conversation-builders.test.ts` | Sidebar Channel and DM menus (no Leave for `#general`, none for non-members) |
+| `context-menu-member-builders.test.ts` | Member menu and the Admin role and status rules |
 
 ### Integration (`test/integration/`)
 
@@ -903,6 +909,7 @@ Presence, jump-to-message). Run them with `pnpm test` (Vitest) or `pnpm test:e2e
 | `notifications.spec.ts` | Channel and DM notification preferences, per-device ProfileDialog settings |
 | `jump-to-message.spec.ts` | `?message=` and Thread deep links anchor and highlight the target |
 | `slack-ui.spec.ts` | Quick Switcher, theme switcher, formatting toolbar, grouping, quick-reacts |
+| `context-menus.spec.ts` | Right-click menus: Message actions, sidebar menus, link, Attachment, and Member menus, Pins and Search rows, Admin member actions, keyboard flow, native menu kept, 390 px viewport, long press |
 
 Production smoke (`pnpm smoke:production`) runs twelve checks; see
 [deployment.md](deployment.md#automated-production-like-smoke).

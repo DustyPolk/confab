@@ -18,6 +18,11 @@ import {
   fetchSession,
   updateMember,
 } from "./api";
+import { useAppMenuActions } from "./context-menu/app-actions";
+import { copyToClipboard } from "./context-menu/menu-clipboard";
+import { buildMemberMenu } from "./context-menu/menus/member";
+import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
+import { isLastActiveAdmin, memberAdminCapabilities } from "./member-capabilities";
 import { UserAvatar } from "./UserAvatar";
 import { MemberPicker } from "./MemberPicker";
 import { useRealtime } from "./realtime";
@@ -129,6 +134,9 @@ export function AdminMembersPage({
   const resetLinkRef = useRef<HTMLInputElement>(null);
 
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
+  // Context-menu items capture this function when the menu opens, so the `busyAction` state they
+  // close over can be stale by the time one runs; the ref always reads the update in flight now.
+  const updateInFlightRef = useRef(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const refreshSession = useCallback(async (): Promise<void> => {
@@ -313,9 +321,10 @@ export function AdminMembersPage({
     member: MemberSummary,
     update: { role?: Role; status?: MembershipStatus },
   ): Promise<void> {
-    if (busyAction !== null) {
+    if (busyAction !== null || updateInFlightRef.current) {
       return;
     }
+    updateInFlightRef.current = true;
     const action: BusyAction["action"] =
       update.role !== undefined
         ? update.role === "admin"
@@ -377,6 +386,7 @@ export function AdminMembersPage({
         setActionError("Could not update the Member. Please try again.");
       }
     } finally {
+      updateInFlightRef.current = false;
       setBusyAction(null);
     }
   }
@@ -405,6 +415,35 @@ export function AdminMembersPage({
     (member) => member.role === "admin" && member.status === "active",
   ).length;
   const pendingInvites = (invites ?? []).filter((invite) => invite.status === "pending");
+
+  const appActions = useAppMenuActions();
+  const memberMenuTargets = useContextMenuTargets((target) => {
+    const userId = target.closest<HTMLElement>("li[data-context-user-id]")?.dataset.contextUserId;
+    const member = members?.find((entry) => entry.id === userId);
+    if (member === undefined) {
+      return null;
+    }
+    const resolved = resolveUser(member);
+    return buildMemberMenu({
+      isSelf: member.id === session.user.id,
+      canMessage: appActions !== null && member.status === "active",
+      admin: {
+        capabilities: memberAdminCapabilities(member, activeAdminCount),
+        actions: {
+          promote: () => void handleMemberAction(member, { role: "admin" }),
+          demote: () => void handleMemberAction(member, { role: "member" }),
+          deactivate: () => void handleMemberAction(member, { status: "deactivated" }),
+          reactivate: () => void handleMemberAction(member, { status: "active" }),
+        },
+      },
+      actions: {
+        message: () => appActions?.openDirectMessage(member.id),
+        copyHandle: () => {
+          void copyToClipboard(`@${resolved.handle}`);
+        },
+      },
+    });
+  });
 
   return (
     <div className="admin-view">
@@ -534,7 +573,7 @@ export function AdminMembersPage({
         ) : members.length === 0 ? (
           <p className="muted">No Members yet.</p>
         ) : (
-          <ul className="member-list">
+          <ul className="member-list" {...memberMenuTargets}>
             {members.map((member) => {
               const resolved = resolveUser(member);
               const busy =
@@ -549,7 +588,7 @@ export function AdminMembersPage({
                   ? `Deactivate ${resolved.displayName}`
                   : `Reactivate ${resolved.displayName}`;
               return (
-                <li className="member-card" key={resolved.id}>
+                <li className="member-card" key={resolved.id} data-context-user-id={resolved.id}>
                   <div className="member-card-main">
                     <UserAvatar avatar={resolved.avatar} className="member-card-avatar" />
                     <div className="member-card-identity">
@@ -577,9 +616,7 @@ export function AdminMembersPage({
                       <p className="member-card-reset">
                         Password reset: <ResetStatus reset={member.passwordReset} />
                       </p>
-                      {member.role === "admin" &&
-                      member.status === "active" &&
-                      activeAdminCount === 1 ? (
+                      {isLastActiveAdmin(member, activeAdminCount) ? (
                         <p className="member-card-hint">
                           Last active Admin: promote another Member before demoting or deactivating.
                         </p>
