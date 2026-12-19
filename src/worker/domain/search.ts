@@ -127,24 +127,33 @@ function readSearchPage(
       : `FROM messages m
          JOIN conversations c ON c.id = m.conversation_id`;
 
-  params.push(input.actingUserId);
+  // ADR-0003: joined Channels and DMs the caller takes part in, with no Admin
+  // override. A Member belongs to few Conversations, so SQLite builds this
+  // list once per query.
+  const readableConversations = `(
+    SELECT jc.conversation_id
+      FROM channel_members jc
+      JOIN channels jch ON jch.conversation_id = jc.conversation_id
+     WHERE jc.user_id = ?
+    UNION ALL
+    SELECT conversation_id FROM dm_conversations WHERE user_low_id = ? OR user_high_id = ?)`;
+  const readableParams = [input.actingUserId, input.actingUserId, input.actingUserId];
 
   const whereClauses: string[] = [];
   if (input.ftsQuery !== null) {
     whereClauses.push("message_search_fts MATCH ?");
     params.push(input.ftsQuery);
+    // Drops matches in unreadable Conversations on the index row, before the
+    // per-row Message lookup. FTS5 still walks every match of the query.
+    whereClauses.push(`message_search_fts.conversation_id IN ${readableConversations}`);
+    params.push(...readableParams);
   }
+  // The access rule itself. Without a text query it also lets SQLite reach
+  // Messages through a Conversation-keyed index, so unreadable Messages are
+  // never visited.
+  whereClauses.push(`m.conversation_id IN ${readableConversations}`);
+  params.push(...readableParams);
   whereClauses.push("m.deleted_at IS NULL");
-  whereClauses.push(
-    `(
-       (ch.conversation_id IS NOT NULL AND cm.user_id IS NOT NULL)
-       OR (
-         d.conversation_id IS NOT NULL
-         AND (d.user_low_id = ? OR d.user_high_id = ?)
-       )
-     )`,
-  );
-  params.push(input.actingUserId, input.actingUserId);
 
   if (input.channelSlug !== null) {
     whereClauses.push("ch.slug = ?");
@@ -180,9 +189,6 @@ function readSearchPage(
       d.user_high_id AS dm_user_high_id
     ${fromClause}
     LEFT JOIN channels ch ON ch.conversation_id = c.id
-    LEFT JOIN channel_members cm
-      ON cm.conversation_id = c.id
-     AND cm.user_id = ?
     LEFT JOIN dm_conversations d ON d.conversation_id = c.id
     WHERE ${whereClauses.join(" AND ")}
     ORDER BY m.created_at DESC, m.id DESC

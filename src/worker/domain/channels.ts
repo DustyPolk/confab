@@ -235,6 +235,8 @@ export function createChannel(
   if (!rate.allowed) {
     return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
   }
+  // Known, accepted limitation: slugs are unique across public and private
+  // Channels, so `slug_taken` lets any Member confirm a guessed private slug.
   const existing = sql
     .exec<{ present: number }>("SELECT 1 AS present FROM channels WHERE slug = ?", input.slug)
     .toArray();
