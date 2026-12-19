@@ -291,7 +291,9 @@ docs/                      Deployment runbook, V1 feature reference, test invent
 
 `workerd` reads bindings from the `--env-file` (`env/development.env` in dev, `env/production.env`
 in production; it does not read `.env` or `.dev.vars`). Invalid numeric values fall back to
-defaults.
+defaults. The one exception is the email settings (`SMTP_*`, `MAIL_FROM`): a partial or invalid
+combination stops the Worker with a configuration error naming the setting, because sending
+nothing silently would be worse.
 
 | Binding | Required | Default | Purpose |
 | --- | --- | --- | --- |
@@ -331,6 +333,11 @@ defaults.
 | `ATTACHMENT_PENDING_MAX_BYTES` | No | `262144000` | Per-Member cap on unclaimed pending Attachment bytes (250 MB). |
 | `ATTACHMENT_WORKSPACE_MAX_BYTES` | No | `5368709120` | Unified Workspace-wide local-R2 byte quota across Attachments and Avatars (5 GB). |
 | `MAX_WEBSOCKETS_PER_USER` | No | `16` | Maximum concurrent `/ws` connections per User (`429 rate_limited` above cap). |
+| `SMTP_HOST` | No | none | Outbound email: public DNS name of the SMTP submission server. Email is on only when this and `MAIL_FROM` are both set; one without the other stops the Worker with a configuration error. |
+| `SMTP_PORT` | No | `587` (`465` for `tls`) | Submission port. |
+| `SMTP_SECURITY` | No | `starttls` | `starttls` or `tls` (implicit TLS). There is no plaintext mode. |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` | No | none | SMTP credentials. Set both or neither. Never logged or returned by the API. |
+| `MAIL_FROM` | No | none | Sender: `ops@example.com` or `Confab <ops@example.com>`. |
 
 Caddy and Compose production variables (`CONFAB_DOMAIN`, `CONFAB_ACME_EMAIL`, backup paths)
 are documented in `env/production.env.example`, `env/backup.env.example`, and
