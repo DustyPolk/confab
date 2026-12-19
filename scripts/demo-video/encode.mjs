@@ -13,16 +13,14 @@ const root = fileURLToPath(new URL("../..", import.meta.url));
 const input = path.join(root, "test-results/demo-video/raw.webm");
 const mediaDir = path.join(root, "docs/media");
 const ffmpeg = process.env.FFMPEG ?? "ffmpeg";
-/** Seconds into the recording used for the poster frame. */
-const POSTER_AT = process.env.POSTER_AT ?? "24";
+/** Seconds before the end used for the poster frame (dark theme, attachment visible). */
+const POSTER_BEFORE_END = process.env.POSTER_BEFORE_END ?? "2";
 
 /** Seconds cut from the start: the recording opens on a blank page while the first load finishes. */
 const TRIM_START = "1";
 
-function run(args) {
-  execFileSync(ffmpeg, ["-y", "-loglevel", "error", "-ss", TRIM_START, "-i", input, ...args], {
-    stdio: "inherit",
-  });
+function run(args, seek = ["-ss", TRIM_START]) {
+  execFileSync(ffmpeg, ["-y", "-loglevel", "error", ...seek, "-i", input, ...args], { stdio: "inherit" });
 }
 
 mkdirSync(mediaDir, { recursive: true });
@@ -42,5 +40,5 @@ run([
   "-loop", "0",
   path.join(mediaDir, "demo.gif"),
 ]);
-run(["-ss", POSTER_AT, "-frames:v", "1", path.join(mediaDir, "demo-poster.png")]);
+run(["-frames:v", "1", path.join(mediaDir, "demo-poster.png")], ["-sseof", `-${POSTER_BEFORE_END}`]);
 console.log(`Wrote demo.mp4, demo.gif, demo-poster.png to ${mediaDir}`);

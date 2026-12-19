@@ -103,9 +103,10 @@ async function seedBusyChannel(app: RunningApp, adminClient: StackClient): Promi
   if (engineering === undefined) {
     throw new Error("seed-dev.mjs did not create #engineering");
   }
-  const [maya, devon, priya, alex] = await Promise.all(
-    ["maya", "devon", "priya", "alex"].map((h) => signInSample(app, h)),
-  );
+  const maya = await signInSample(app, "maya");
+  const devon = await signInSample(app, "devon");
+  const priya = await signInSample(app, "priya");
+  const alex = await signInSample(app, "alex");
   const lines: Array<[StackClient, string]> = [
     [alex, "Nightly backups verified: the restore drill finished in 4 minutes on a fresh volume."],
     [maya, "Nice. Can we add that drill to the release checklist?"],
@@ -316,11 +317,11 @@ test("record the README demo video", async ({ browser }) => {
     await beat(page, 700);
     await glideClick(page, menu.getByRole("button", { name: "Dark" }));
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-    await beat(page, 1200);
+    await beat(page, 1800);
     await page.keyboard.press("Escape");
     await glideClick(page, channelsNav.getByRole("link", { name: "#engineering" }));
     await expect(items.filter({ hasText: "release candidate build" })).toBeVisible();
-    await beat(page, 2800);
+    await beat(page, 4500);
 
     const video = page.video();
     await context.close();
