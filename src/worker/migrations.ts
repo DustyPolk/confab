@@ -19,6 +19,20 @@ export class MigrationPlanError extends Error {
   }
 }
 
+/**
+ * Search key layout (Migration 18): key = (SEARCH_KEY_CEILING_MS - ms) *
+ * SEARCH_KEY_SLOTS + slot, with ms clamped to 0..SEARCH_KEY_CEILING_MS. The
+ * largest key, at ms 0 and slot 1023, is exactly 2^53 - 1.
+ */
+export const SEARCH_KEY_SLOTS = 1024;
+export const SEARCH_KEY_CEILING_MS = 8_796_093_022_207;
+
+/** SQL for the first key of a created_at column's block, or NULL if SQLite cannot read it. */
+export function searchKeyBlock(createdAt: string): string {
+  const ms = `CAST(round(unixepoch(${createdAt}, 'subsec') * 1000) AS INTEGER)`;
+  return `((${SEARCH_KEY_CEILING_MS} - min(max(${ms}, 0), ${SEARCH_KEY_CEILING_MS})) * ${SEARCH_KEY_SLOTS})`;
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   {
     version: 1,
@@ -1212,32 +1226,28 @@ export const MIGRATIONS: readonly Migration[] = [
     name: "search_index_order_keys",
     statements: [
       // Each Message gets a search key, the rowid of its search index entry.
-      // Keys sort newest first: key = (3776860055551 - created_at in Unix ms)
-      // * 4096 + slot, where the slot (0-4095) tells apart Messages created in
-      // the same millisecond. FTS5 walks its index in ascending rowid order,
-      // so a page of Search is the first rows FTS5 returns rather than a sort
-      // of every match. Keys stay below 2^53 for instants from 2020-01-01
-      // through 2089-09-07, so JavaScript reads them exactly. A key never
-      // changes, so an edit or Tombstone finds its index entry by rowid.
+      // Keys sort newest first: key = (8796093022207 - ms) * 1024 + slot,
+      // where ms is created_at in Unix milliseconds clamped to 0 through
+      // 8796093022207 (1970-01-01T00:00:00.000Z through
+      // 2248-09-26T15:10:22.207Z) and the slot (0-1023) tells apart Messages
+      // in the same millisecond. Keys run from 0 to 2^53 - 1, so JavaScript
+      // reads them exactly. FTS5 walks its index in ascending rowid order, so
+      // a page of Search is the first rows FTS5 returns rather than a sort of
+      // every match. A key never changes, so an edit or Tombstone finds its
+      // index entry by rowid. Messages outside the range share the block of
+      // the nearest end, still newer or older than every Message inside it;
+      // Search sorts a block exactly when a page ends inside it. A Message
+      // whose created_at SQLite cannot read, or whose block already holds
+      // 1,024 keys, keeps a NULL key and is not searchable.
       `ALTER TABLE messages ADD COLUMN search_key INTEGER`,
-      // The CHECKs fail the migration, rolling it back, rather than store a
-      // key outside that range or a slot that spills into the next millisecond.
-      `CREATE TABLE message_search_key_backfill (
-        id TEXT PRIMARY KEY,
-        ms INTEGER NOT NULL CHECK (ms BETWEEN 1577836800000 AND 3776860055551),
-        slot INTEGER NOT NULL CHECK (slot BETWEEN 0 AND 4095)
-      )`,
-      `INSERT INTO message_search_key_backfill (id, ms, slot)
-      SELECT id, ms, ROW_NUMBER() OVER (PARTITION BY ms ORDER BY id) - 1
-        FROM (
-          SELECT id, CAST(round(unixepoch(created_at, 'subsec') * 1000) AS INTEGER) AS ms
-            FROM messages
-        )`,
       `UPDATE messages
-          SET search_key = (3776860055551 - b.ms) * 4096 + b.slot
-         FROM message_search_key_backfill b
-        WHERE b.id = messages.id`,
-      `DROP TABLE message_search_key_backfill`,
+          SET search_key = k.block + k.slot
+         FROM (
+           SELECT id, block, ROW_NUMBER() OVER (PARTITION BY block ORDER BY id) - 1 AS slot
+             FROM (SELECT id, ${searchKeyBlock("created_at")} AS block FROM messages)
+            WHERE block IS NOT NULL
+         ) k
+        WHERE k.id = messages.id AND k.slot < ${SEARCH_KEY_SLOTS}`,
       `CREATE UNIQUE INDEX messages_search_key_idx ON messages(search_key)`,
       `CREATE TRIGGER messages_search_key_immutable
       BEFORE UPDATE OF search_key ON messages
@@ -1271,7 +1281,7 @@ export const MIGRATIONS: readonly Migration[] = [
              AND a.status = 'attached'
         ), '')
       FROM messages m
-      WHERE m.deleted_at IS NULL
+      WHERE m.deleted_at IS NULL AND m.search_key IS NOT NULL
       ORDER BY m.search_key ASC`,
       // Index writes keep the Migration 16 shape, one row per Message keyed by
       // Message ID, through this view. Its triggers assign a Message's search
@@ -1281,6 +1291,8 @@ export const MIGRATIONS: readonly Migration[] = [
       SELECT m.id, m.conversation_id, f.body, f.attachment_names
         FROM message_search_index f
         JOIN messages m ON m.search_key = f.rowid`,
+      // A Message that cannot get a key (see above) is left out of the
+      // index rather than failing the send; indexMessageForSearch logs it.
       `CREATE TRIGGER message_search_fts_insert
       INSTEAD OF INSERT ON message_search_fts
       BEGIN
@@ -1288,33 +1300,25 @@ export const MIGRATIONS: readonly Migration[] = [
          WHERE NOT EXISTS (
            SELECT 1 FROM messages WHERE id = NEW.message_id AND conversation_id = NEW.conversation_id
          );
-        SELECT RAISE(ABORT, 'messages.created_at must be an instant from 2020 through 2089 to be searchable')
-          FROM messages
-         WHERE id = NEW.message_id
-           AND search_key IS NULL
-           AND COALESCE(CAST(round(unixepoch(created_at, 'subsec') * 1000) AS INTEGER), 0)
-               NOT BETWEEN 1577836800000 AND 3776860055551;
-        SELECT RAISE(ABORT, 'more than 4096 Messages share one millisecond')
-          FROM messages m
-         WHERE m.id = NEW.message_id
-           AND m.search_key IS NULL
-           AND EXISTS (
-             SELECT 1 FROM messages k
-              WHERE k.search_key = (3776860055551 - CAST(round(unixepoch(m.created_at, 'subsec') * 1000) AS INTEGER)) * 4096 + 4095
-           );
         UPDATE messages
            SET search_key = COALESCE(
              (SELECT MAX(k.search_key) + 1
                 FROM messages k
-               WHERE k.search_key BETWEEN (3776860055551 - CAST(round(unixepoch(messages.created_at, 'subsec') * 1000) AS INTEGER)) * 4096
-                                      AND (3776860055551 - CAST(round(unixepoch(messages.created_at, 'subsec') * 1000) AS INTEGER)) * 4096 + 4095),
-             (3776860055551 - CAST(round(unixepoch(created_at, 'subsec') * 1000) AS INTEGER)) * 4096
+               WHERE k.search_key BETWEEN ${searchKeyBlock("messages.created_at")}
+                                      AND ${searchKeyBlock("messages.created_at")} + ${SEARCH_KEY_SLOTS - 1}),
+             ${searchKeyBlock("messages.created_at")}
            )
-         WHERE id = NEW.message_id AND search_key IS NULL;
+         WHERE id = NEW.message_id
+           AND search_key IS NULL
+           AND ${searchKeyBlock("messages.created_at")} IS NOT NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM messages k
+              WHERE k.search_key = ${searchKeyBlock("messages.created_at")} + ${SEARCH_KEY_SLOTS - 1}
+           );
         INSERT INTO message_search_index (rowid, conversation, body, attachment_names)
         SELECT search_key, 'c' || hex(conversation_id), NEW.body, NEW.attachment_names
           FROM messages
-         WHERE id = NEW.message_id;
+         WHERE id = NEW.message_id AND search_key IS NOT NULL;
       END`,
       `CREATE TRIGGER message_search_fts_delete
       INSTEAD OF DELETE ON message_search_fts

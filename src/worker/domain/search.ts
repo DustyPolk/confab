@@ -38,6 +38,7 @@ import {
 } from "../../shared/search";
 import type { RateLimitConfig } from "../config";
 import { isActiveMember } from "./auth";
+import { SEARCH_KEY_CEILING_MS, SEARCH_KEY_SLOTS } from "../migrations";
 import { MESSAGE_SELECT, toMessages, type MessageRow } from "./messages";
 import { consumeRateLimit, searchRateLimitBucket } from "./rate-limit";
 import { queryInBatches } from "./sql-batch";
@@ -109,13 +110,6 @@ function resolveAuthorIdByHandle(sql: DomainSqlStorage, handle: string): string 
   return row?.id ?? null;
 }
 
-// Search keys (Migration 18): key = (SEARCH_KEY_CEILING_MS - created_at in
-// Unix ms) * SEARCH_KEY_SLOTS + slot, so ascending key order is newest first
-// and every Message created in one millisecond shares one block of keys.
-const SEARCH_KEY_CEILING_MS = 3_776_860_055_551;
-const SEARCH_KEY_FLOOR_MS = 1_577_836_800_000;
-const SEARCH_KEY_SLOTS = 4096;
-
 // ADR-0003: joined Channels and DMs the caller takes part in, with no Admin
 // override.
 const READABLE_CONVERSATIONS = `
@@ -171,10 +165,14 @@ export const SEARCH_ROUTING: SearchRouting = {
   filterProbeEntries: 16_384,
 };
 
-/** The first search key of a canonical `created_at` instant, or null if the cursor is not one. */
+/**
+ * The first search key of a canonical `created_at` instant inside the key
+ * range, or null (no key bound) for any other cursor. Out-of-range Messages
+ * share the block at the nearest end, so skipping no keys stays correct.
+ */
 function firstSearchKeyAt(createdAt: string): number | null {
   const ms = Date.parse(createdAt);
-  if (!Number.isFinite(ms) || ms < SEARCH_KEY_FLOOR_MS || ms > SEARCH_KEY_CEILING_MS) {
+  if (!Number.isFinite(ms) || ms < 0 || ms > SEARCH_KEY_CEILING_MS) {
     return null;
   }
   if (new Date(ms).toISOString() !== createdAt) {

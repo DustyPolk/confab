@@ -255,10 +255,12 @@ import {
   logSetupCompleted,
   logSetupRequired,
   logSharedClientIpKeyWarning,
+  logUnsearchableMessages,
   logWorkspaceError,
   type WorkspaceErrorMessage,
   type WorkspaceNamedError,
 } from "./logging";
+import { countUnsearchableMessages } from "./domain/search-index";
 import { LATEST_SCHEMA_VERSION, MIGRATIONS, planMigrations } from "./migrations";
 import {
   acceptRealtimeUpgrade,
@@ -332,6 +334,7 @@ export class Workspace extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => {
       try {
         this.migrate();
+        this.warnAboutUnsearchableMessages();
         await this.initializeSetupState();
         await this.ensureMaintenanceAlarm();
       } catch (error) {
@@ -619,6 +622,14 @@ export class Workspace extends DurableObject<Env> {
         );
       }
     });
+  }
+
+  /** Logs a warning while any live Message has no search index entry. */
+  private warnAboutUnsearchableMessages(): void {
+    const count = countUnsearchableMessages(this.ctx.storage.sql);
+    if (count > 0) {
+      logUnsearchableMessages(count);
+    }
   }
 
   /**

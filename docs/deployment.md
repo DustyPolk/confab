@@ -1949,9 +1949,10 @@ Do not upgrade without a recent verified backup and a preserved previous image.
   Workspace DO before it serves any request, so the first request after the upgrade waits for
   it. In local measurements the rebuild took about 1.2 seconds per 300,000 Messages, both in
   workerd (2.6 seconds for 600,000) and in `node:sqlite` (4.3 seconds for 1,000,000). Health
-  checks are not answered until it finishes, so allow for it in the upgrade window. The
-  migration refuses to run, and leaves the data at Migration 17, if a Message's `created_at` is
-  before 2020 or if more than 4,096 Messages share one millisecond.
+  checks are not answered until it finishes, so allow for it in the upgrade window. A Message
+  whose `created_at` SQLite cannot read, or the 1,025th Message in one millisecond, is left out
+  of the index rather than failing the migration; the Workspace then logs
+  `{"level":"warn","event":"search","msg":"messages not searchable","count":N}` at every start.
 - Back up before upgrading: an upgrade runs migrations in place and there are no down migrations.
   Rollback therefore restores the pre-upgrade data directory and the previous pinned image, not
   merely the old image against migrated data.

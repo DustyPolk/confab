@@ -79,7 +79,24 @@ export interface ConfigWarningLogEvent {
   msg: typeof SHARED_CLIENT_IP_KEY_WARNING;
 }
 
-export type AppLogEvent = RequestLogEvent | ErrorLogEvent | SetupLogEvent | ConfigWarningLogEvent;
+/**
+ * Live Messages Search cannot find: their created_at is unreadable, or 1,024
+ * Messages already share their search key block (see Migration 18).
+ */
+export interface UnsearchableMessagesLogEvent {
+  ts: string;
+  level: "warn";
+  event: "search";
+  msg: "messages not searchable";
+  count: number;
+}
+
+export type AppLogEvent =
+  | RequestLogEvent
+  | ErrorLogEvent
+  | SetupLogEvent
+  | ConfigWarningLogEvent
+  | UnsearchableMessagesLogEvent;
 
 export type LogWriter = (event: AppLogEvent) => void;
 
@@ -361,6 +378,20 @@ export function logSharedClientIpKeyWarning(write: LogWriter = defaultLogWriter)
       level: "warn",
       event: "config",
       msg: SHARED_CLIENT_IP_KEY_WARNING,
+    },
+    write,
+  );
+}
+
+/** Warns that `count` live Messages have no search index entry. */
+export function logUnsearchableMessages(count: number, write: LogWriter = defaultLogWriter): void {
+  writeSafely(
+    {
+      ts: new Date().toISOString(),
+      level: "warn",
+      event: "search",
+      msg: "messages not searchable",
+      count,
     },
     write,
   );

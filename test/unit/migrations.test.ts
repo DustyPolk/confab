@@ -2,10 +2,11 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import { describe, expect, it } from "vitest";
 
-import { parseSearchQuery } from "../../src/shared/search";
+import { parseSearchCursor, parseSearchQuery, type SearchCursor } from "../../src/shared/search";
 import { searchMessages } from "../../src/worker/domain/search";
 import {
   indexMessageForSearch,
+  countUnsearchableMessages,
   removeMessageFromSearchIndex,
   updateMessageSearchIndex,
 } from "../../src/worker/domain/search-index";
@@ -589,7 +590,7 @@ describe("application migrations", () => {
       migrate(db);
 
       const keyOf = (createdAt: string, slot: number) =>
-        (3_776_860_055_551 - Date.parse(createdAt)) * 4096 + slot;
+        (8_796_093_022_207 - Date.parse(createdAt)) * 1024 + slot;
       // Every Message, Tombstones included, has a key; keys sort newest first,
       // and Messages sharing a millisecond take slots in ID order.
       expect(db.prepare("SELECT id, search_key FROM messages ORDER BY search_key").all()).toEqual([
@@ -601,7 +602,9 @@ describe("application migrations", () => {
         { id: "msg_reply", search_key: keyOf("2026-12-17T12:00:02.000Z", 0) },
         { id: "msg_live", search_key: keyOf("2026-12-17T12:00:01.000Z", 0) },
       ]);
-      expect(Number.isSafeInteger(keyOf("2089-09-06T15:47:35.551Z", 4095))).toBe(true);
+      // The range ends exactly at the largest exact JavaScript integer.
+      expect(keyOf("1970-01-01T00:00:00.000Z", 1023)).toBe(Number.MAX_SAFE_INTEGER);
+      expect(keyOf("2248-09-26T15:10:22.207Z", 0)).toBe(0);
 
       // The index holds exactly the live Messages, with ordered claimed filenames.
       expect(db.prepare("SELECT message_id, conversation_id, body, attachment_names FROM message_search_fts ORDER BY message_id").all()).toEqual([
@@ -639,7 +642,7 @@ describe("application migrations", () => {
       indexMessageForSearch(sql, { messageId: "msg_new", conversationId: "cnv_General", body: "fresh rollout", hasAttachments: false });
       const key = (db.prepare("SELECT search_key FROM messages WHERE id = 'msg_new'").get() as { search_key: number }).search_key;
       // The third Message in that millisecond takes the next free slot.
-      expect(key % 4096).toBe(2);
+      expect(key % 1024).toBe(2);
       expect(search(db, "usr_a", "rollout")).toEqual(["msg_dm", "msg_tie_z", "msg_tie_a", "msg_new", "msg_edited", "msg_reply"]);
 
       db.prepare("UPDATE messages SET body = 'renamed launch', edited_at = ? WHERE id = 'msg_new'").run(nowIso);
@@ -687,12 +690,101 @@ describe("application migrations", () => {
       db.close();
     });
 
-    it("fails and rolls back rather than store a key for a timestamp outside 2020-2089", () => {
-      const db = v17("2019-12-31T23:59:59.999Z");
-      db.exec("BEGIN");
-      expect(() => migrate(db)).toThrow(/CHECK constraint failed/);
-      db.exec("ROLLBACK");
-      expect(db.prepare("SELECT type FROM sqlite_master WHERE name = 'message_search_fts'").get()).toEqual({ type: "table" });
+    it("indexes Messages from before 1970 or after 2248 at the nearest end of the key range, in order", () => {
+      const db = v17("1969-07-20T20:17:40.000Z");
+      migrate(db);
+      const sql = wrap(db);
+      const edges: Array<readonly [string, string]> = [
+        ["msg_e_epoch_a", "1970-01-01T00:00:00.000Z"],
+        ["msg_e_epoch_b", "1970-01-01T00:00:00.000Z"],
+        ["msg_e_epoch_next", "1970-01-01T00:00:00.001Z"],
+        ["msg_e_last", "2248-09-26T15:10:22.207Z"],
+        ["msg_e_last_prev", "2248-09-26T15:10:22.206Z"],
+        ["msg_e_after", "2248-09-26T15:10:22.208Z"],
+        ["msg_e_far", "9999-12-31T23:59:59.999Z"],
+        ["msg_e_before", "0001-01-01T00:00:00.000Z"],
+      ];
+      edges.forEach(([id, createdAt], index) => {
+        db.exec(`INSERT INTO messages (id, conversation_id, author_id, sequence, body, client_message_id, created_at)
+                 VALUES ('${id}', 'cnv_General', 'usr_a', ${10 + index}, 'edge checklist', 'cid_${id}', '${createdAt}')`);
+        indexMessageForSearch(sql, { messageId: id, conversationId: "cnv_General", body: "edge checklist", hasAttachments: false });
+      });
+      const keys = new Map(
+        (db.prepare("SELECT id, search_key FROM messages").all() as Array<{ id: string; search_key: number }>).map((row) => [row.id, row.search_key]),
+      );
+      // Inside the range each millisecond has its own block; outside it,
+      // Messages share the block of the nearest end, and every key is exact.
+      expect(keys.get("msg_e_last")).toBe(0);
+      expect(keys.get("msg_e_after")).toBe(1);
+      expect(keys.get("msg_e_far")).toBe(2);
+      expect(keys.get("msg_e_last_prev")).toBe(1024);
+      expect(keys.get("msg_e_epoch_next")).toBe(8_796_093_022_206 * 1024);
+      expect(keys.get("msg_live")).toBe(8_796_093_022_207 * 1024);
+      expect(keys.get("msg_e_epoch_a")).toBe(8_796_093_022_207 * 1024 + 1);
+      expect(keys.get("msg_e_before")).toBe(8_796_093_022_207 * 1024 + 3);
+      for (const key of keys.values()) expect(Number.isSafeInteger(key)).toBe(true);
+
+      // Newest first by (created_at DESC, id DESC), in one page and across
+      // pages that end inside a shared block.
+      const expected = [
+        "msg_e_far", "msg_e_after", "msg_e_last", "msg_e_last_prev",
+        "msg_e_epoch_next", "msg_e_epoch_b", "msg_e_epoch_a", "msg_live", "msg_e_before",
+      ];
+      const parsed = parseSearchQuery("checklist");
+      if (!parsed.ok) throw new Error(parsed.message);
+      for (const limit of [50, 1, 2, 3]) {
+        const ids: string[] = [];
+        let before: SearchCursor | null = null;
+        for (let page = 0; page < 20; page += 1) {
+          const result = searchMessages(
+            sql,
+            { actingUserId: "usr_a", parsed: parsed.value, before, limit },
+            { maxAttempts: 1_000, windowSeconds: 60 },
+            Date.parse(nowIso),
+          );
+          if (result.status !== "ok") throw new Error(result.status);
+          ids.push(...result.results.map((item) => item.messageId));
+          if (result.nextCursor === null) break;
+          before = parseSearchCursor(result.nextCursor);
+        }
+        expect(ids, `limit ${limit}`).toEqual(expected);
+      }
+      expect(countUnsearchableMessages(sql)).toBe(0);
+      db.close();
+    });
+
+    it("sends but does not index a Message whose block is full or whose created_at SQLite cannot read", () => {
+      const db = v17();
+      // 1,024 Messages already share one millisecond before the migration;
+      // the 1,025th gets no key instead of failing the migration.
+      const insert = db.prepare(`INSERT INTO messages (id, conversation_id, author_id, sequence, body, client_message_id, created_at)
+                                 VALUES (?, 'cnv_General', 'usr_b', ?, 'burst rollout', ?, '2030-01-01T00:00:00.000Z')`);
+      for (let i = 0; i < 1025; i += 1) {
+        const id = `msg_burst_${String(i).padStart(4, "0")}`;
+        insert.run(id, 100 + i, `cid_${id}`);
+      }
+      migrate(db);
+      const sql = wrap(db);
+      expect(db.prepare("SELECT search_key FROM messages WHERE id = 'msg_burst_1024'").get()).toEqual({ search_key: null });
+      expect(countUnsearchableMessages(sql)).toBe(1);
+
+      // After the migration, the same holds for a send into the full block
+      // and for a created_at SQLite cannot read: the send succeeds unindexed.
+      for (const [id, createdAt] of [["msg_burst_late", "2030-01-01T00:00:00.000Z"], ["msg_garbled", "not a time"]]) {
+        db.exec(`INSERT INTO messages (id, conversation_id, author_id, sequence, body, client_message_id, created_at)
+                 VALUES ('${id}', 'cnv_General', 'usr_b', ${id.length + 2000}, 'burst rollout', 'cid_${id}', '${createdAt}')`);
+        expect(() => indexMessageForSearch(sql, { messageId: id!, conversationId: "cnv_General", body: "burst rollout", hasAttachments: false })).not.toThrow();
+      }
+      expect(countUnsearchableMessages(sql)).toBe(3);
+      // Edits and Tombstones of an unindexed Message touch no index entry.
+      updateMessageSearchIndex(sql, { messageId: "msg_garbled", conversationId: "cnv_General", body: "still garbled" });
+      removeMessageFromSearchIndex(sql, "msg_burst_late");
+      expect(db.prepare("SELECT count(*) AS n FROM message_search_index").get()).toEqual({ n: 6 + 1024 });
+
+      const indexed = search(db, "usr_a", "burst");
+      expect(indexed).toHaveLength(50);
+      expect(indexed[0]).toBe("msg_burst_1023");
+      expect(indexed).not.toContain("msg_burst_1024");
       db.close();
     });
   });

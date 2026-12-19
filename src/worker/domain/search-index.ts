@@ -83,3 +83,17 @@ export function updateMessageSearchIndex(
 export function removeMessageFromSearchIndex(sql: DomainSqlStorage, messageId: string): void {
   sql.exec("DELETE FROM message_search_fts WHERE message_id = ?", messageId);
 }
+
+/**
+ * Counts live Messages without a search index entry: their created_at is
+ * unreadable, or their search key block was full (Migration 18). Reads only
+ * the NULL keys of the search key index.
+ */
+export function countUnsearchableMessages(sql: DomainSqlStorage): number {
+  const { n } = sql
+    .exec<{ n: number }>(
+      "SELECT count(*) AS n FROM messages WHERE search_key IS NULL AND deleted_at IS NULL",
+    )
+    .one();
+  return Number(n);
+}
