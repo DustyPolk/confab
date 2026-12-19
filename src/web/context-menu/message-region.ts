@@ -5,7 +5,6 @@ import {
   resolveMessageCapabilities,
   type MessageCapabilityInput,
 } from "../message-capabilities";
-import { messageJumpPath } from "../message-links";
 import { copyToClipboard } from "./menu-clipboard";
 import { dispatchMessageCommand } from "./message-commands";
 import { buildAttachmentMenu } from "./menus/attachment";
@@ -23,17 +22,15 @@ export interface MessageRegionDeps {
   /** Finds a loaded Message by ID; null for unknown or optimistic rows. */
   findMessage: (messageId: string) => Message | null;
   isPinned: (messageId: string) => boolean;
-  /** SPA path of the Conversation the region shows, or null when links cannot be built. */
-  conversationPath: (message: Message) => string | null;
-  /** Sequence of a Reply's root Message when the region knows it. */
-  rootSequence?: (message: Message) => number | null;
+  /** SPA deep-link path to the Message, or null when the region cannot build one. */
+  linkPath: (message: Message) => string | null;
   openThread?: (rootMessageId: string) => void;
   /** Opens a DM with a Member; absent outside the shell. */
   openDirectMessage?: (userId: string) => void;
   /** Replaces the pin toggle where the row has no local state (the Pins panel). */
   togglePin?: (message: Message) => void;
-  /** Navigates to the Message; adds "Jump to message" in lists that are not the timeline. */
-  jumpTo?: (message: Message) => void;
+  /** Navigates the SPA; adds "Jump to message" in lists that are not the timeline. */
+  navigate?: (path: string) => void;
 }
 
 function absoluteUrl(path: string): string {
@@ -115,17 +112,8 @@ function menuForMessage(
     canModeratePublicChannel: deps.canModeratePublicChannel,
     wired: deps.wired,
   });
-  const conversationPath = deps.conversationPath(message);
-  const linkPath =
-    conversationPath === null
-      ? null
-      : messageJumpPath(conversationPath, {
-          id: message.id,
-          sequence: message.sequence,
-          rootMessageId: message.rootMessageId,
-          rootSequence: deps.rootSequence?.(message) ?? null,
-        });
-  const jumpTo = deps.jumpTo;
+  const linkPath = deps.linkPath(message);
+  const navigate = deps.navigate;
   return buildMessageMenu({
     deleted: message.deletedAt !== null,
     hasText: message.body.length > 0,
@@ -136,7 +124,8 @@ function menuForMessage(
     ),
     canCopyLink: linkPath !== null,
     actions: {
-      open: jumpTo !== undefined ? () => jumpTo(message) : undefined,
+      open:
+        navigate !== undefined && linkPath !== null ? () => navigate(linkPath) : undefined,
       replyInThread: () => deps.openThread?.(message.id),
       react: (emoji) => dispatchMessageCommand(row, { type: "react", emoji }),
       moreReactions: () => dispatchMessageCommand(row, { type: "open-reaction-picker" }),

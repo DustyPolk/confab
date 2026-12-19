@@ -13,6 +13,7 @@ import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
 import type { ConversationSyncTarget } from "./conversation-sync";
 import { useMentionCandidates } from "./MentionAutocomplete";
 import { groupTimelineEntries } from "./message-grouping";
+import { messageJumpPath } from "./message-links";
 import { MessageItem } from "./MessageItem";
 import {
   HIGHLIGHT_DURATION_MS,
@@ -350,7 +351,8 @@ export function ConversationTimeline({
       },
       findMessage: (messageId) => findSentMessage(timeline.entries, messageId),
       isPinned: (messageId) => pinnedMessageIds?.has(messageId) ?? false,
-      conversationPath: () => conversationPath ?? null,
+      linkPath: (message) =>
+        conversationPath === undefined ? null : messageJumpPath(conversationPath, message),
       openThread: handleOpenThread,
       openDirectMessage: appActions?.openDirectMessage,
     }),

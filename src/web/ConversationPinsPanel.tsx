@@ -3,6 +3,9 @@ import { useState } from "react";
 import type { ConversationPin } from "../shared/api";
 import { ApiRequestError } from "./api";
 import { CloseIcon, PaperclipIcon, PinIcon } from "./Icons";
+import { useAppMenuActions } from "./context-menu/app-actions";
+import { resolveMessageRegionMenu } from "./context-menu/message-region";
+import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
 import { MarkdownBody } from "./MarkdownBody";
 import { formatMessageTimestamp } from "./MessageItem";
 import { messageJumpPath } from "./message-links";
@@ -72,6 +75,27 @@ export function ConversationPinsPanel({
     }
   }
 
+  const appActions = useAppMenuActions();
+  const menuTargets = useContextMenuTargets((target) =>
+    resolveMessageRegionMenu(target, {
+      viewerId: currentUserId,
+      canModeratePublicChannel: false,
+      wired: { openThread: false, edit: false, delete: false, react: false, pin: true },
+      findMessage: (messageId) =>
+        pins?.find((pin) => pin.message.id === messageId)?.message ?? null,
+      isPinned: () => true,
+      linkPath: (message) => {
+        const pin = pins?.find((candidate) => candidate.message.id === message.id);
+        return pin === undefined ? null : pinJumpHref(conversationPath, pin);
+      },
+      navigate: onNavigate,
+      togglePin: (message) => {
+        void handleUnpin(message.id);
+      },
+      openDirectMessage: appActions?.openDirectMessage,
+    }),
+  );
+
   return (
     <aside
       className="right-pane"
@@ -99,7 +123,7 @@ export function ConversationPinsPanel({
         </button>
       </header>
 
-      <div className="right-pane-scroll">
+      <div className="right-pane-scroll" {...menuTargets}>
         <section className="conversation-pins">
           {unpinError !== null ? (
             <div className="alert alert--error" role="alert">
@@ -142,7 +166,7 @@ export function ConversationPinsPanel({
                     data-testid="pin-item"
                     data-message-id={pin.message.id}
                   >
-                    <div className="pin-card-head">
+                    <div className="pin-card-head" data-context-user-id={author.id}>
                       <UserAvatar avatar={author.avatar} size="sm" />
                       <div className="pin-card-author">
                         <span className="pin-card-author-name">{author.displayName}</span>

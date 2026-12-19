@@ -8,6 +8,7 @@ import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
 import type { ConversationSyncEngine, ThreadSyncSnapshot } from "./conversation-sync";
 import { CloseIcon } from "./Icons";
 import { groupTimelineEntries } from "./message-grouping";
+import { messageJumpPath } from "./message-links";
 import { MessageItem } from "./MessageItem";
 import {
   HIGHLIGHT_DURATION_MS,
@@ -191,8 +192,10 @@ export function ThreadPanel({
         (rootEntry !== null ? findSentMessage([rootEntry], messageId) : null) ??
         findSentMessage(thread.entries, messageId),
       isPinned: (messageId) => pinnedMessageIds?.has(messageId) ?? false,
-      conversationPath: () => conversationPath ?? null,
-      rootSequence: () => root?.sequence ?? null,
+      linkPath: (message) =>
+        conversationPath === undefined
+          ? null
+          : messageJumpPath(conversationPath, { ...message, rootSequence: root?.sequence ?? null }),
       openDirectMessage: appActions?.openDirectMessage,
     }),
   );
