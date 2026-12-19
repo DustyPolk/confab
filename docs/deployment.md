@@ -1232,6 +1232,32 @@ Container logs are captured by the host's Docker logging driver (or journald) an
 If you use the default `json-file` driver without host rotation, configure rotation for the Docker
 daemon or the services.
 
+## Running behind a CDN or load balancer
+
+By default Caddy treats the direct TCP peer as the client and sends its address to the Worker in
+`X-Team-Chat-Client-Ip`, overwriting any value the client supplied. Behind a CDN or load balancer
+the peer is the proxy, so every user would share one rate-limit bucket. Tell Caddy which proxies to
+trust, and it derives the real client address from `X-Forwarded-For`; the Caddyfile forwards
+`{client_ip}`, which equals the peer address when no proxy is trusted.
+
+Add `servers` to the global options block in `docker/Caddyfile`, listing only your proxy's address
+ranges (never `0.0.0.0/0`, which lets any client choose its own address):
+
+```caddyfile
+{
+	servers {
+		trusted_proxies static 203.0.113.0/24 2001:db8::/32
+		# Needed for proxies that append to the right of X-Forwarded-For
+		# (HAProxy, Cloudflare, AWS ALB, CloudFront).
+		trusted_proxies_strict
+	}
+}
+```
+
+Use `private_ranges` in place of explicit CIDRs for a load balancer on a private network. If the
+proxy sets a different header, add `client_ip_headers` (for example `X-Real-IP`). Requests that
+do not arrive from a trusted proxy still resolve to their own peer address.
+
 ## Ingress behavior
 
 - Caddy `reverse_proxy` forwards all HTTP traffic and HTTP/1.1 WebSocket upgrades to
