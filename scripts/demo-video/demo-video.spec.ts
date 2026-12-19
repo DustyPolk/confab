@@ -120,6 +120,26 @@ async function seedBusyChannel(app: RunningApp, adminClient: StackClient): Promi
   }
 }
 
+/**
+ * seed-dev.mjs gives the Maya DM a single Message, so the DM scene would be empty. Continue the
+ * conversation before the recording starts; Maya's seeded opener stays the first Message.
+ */
+async function seedDmHistory(app: RunningApp, adminClient: StackClient, adminUserId: string): Promise<void> {
+  const maya = new StackClient(app.baseUrl);
+  const mayaSession = await maya.signIn({ email: "maya@demo.local", password: SAMPLE_PASSWORD });
+  const mayaId = mayaSession.user.id as string;
+  const lines: Array<[StackClient, string, string]> = [
+    [adminClient, mayaId, "Hi Maya, thanks for testing. DMs are working nicely on my end."],
+    [maya, adminUserId, "Great. Could you look at the onboarding copy before Friday's demo?"],
+    [adminClient, mayaId, "Sure, I will read it this afternoon and leave comments in the doc."],
+    [maya, adminUserId, "Perfect. I also moved the weekly demo to 2pm, same room as before."],
+    [adminClient, mayaId, "Got it, see you at 2."],
+  ];
+  for (const [i, [client, to, body]] of lines.entries()) {
+    await client.sendDm(to, { clientMessageId: `demo-video-dm-${i}`, body });
+  }
+}
+
 /** A visible pointer, since Playwright's recorded video does not draw the mouse. */
 async function installCursor(page: Page): Promise<void> {
   await page.addInitScript(() => {
@@ -182,7 +202,7 @@ test("record the README demo video", async ({ browser }) => {
     const password = uniquePassword("demo-admin");
     const email = "avery@demo.local";
     await completeFirstRunSetup(app, {
-      workspaceName: "Northwind",
+      workspaceName: "Confab",
       email,
       handle: "avery",
       displayName: "Avery Stone",
@@ -190,8 +210,9 @@ test("record the README demo video", async ({ browser }) => {
     });
     await runSeedScript(app.baseUrl, email, password);
     const admin = new StackClient(app.baseUrl);
-    await admin.signIn({ email, password });
+    const adminSession = await admin.signIn({ email, password });
     await seedBusyChannel(app, admin);
+    await seedDmHistory(app, admin, adminSession.user.id as string);
     const devon = await signInSample(app, "devon");
     const engineeringId = (await admin.listChannels()).find(
       (c: { slug: string }) => c.slug === "engineering",
@@ -308,6 +329,7 @@ test("record the README demo video", async ({ browser }) => {
     const dmNav = page.getByRole("navigation", { name: "Direct messages" });
     await glideClick(page, dmNav.getByRole("link", { name: /Maya Lin/ }));
     await expect(page.getByText("Just testing out 1:1 DMs")).toBeVisible();
+    await expect(page.getByText("see you at 2")).toBeVisible();
     await beat(page, 2200);
 
     // 10. Switch to the dark theme.
