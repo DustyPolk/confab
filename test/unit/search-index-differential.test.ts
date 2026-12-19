@@ -335,16 +335,21 @@ function legacySearchPage(db: DatabaseSync, actingUserId: string, q: string, bef
 }
 
 /**
- * Every way Search can reach a page: the production routing (which names
- * these few Conversations), always or never naming them, and naming them only
- * after an unnamed probe of one match per Conversation, which rarely fills a
- * page here.
+ * Every way Search can reach a page. Text: the production routing (which
+ * names these few Conversations), always or never naming them, and naming
+ * them only after an unnamed probe of one match per Conversation, which rarely
+ * fills a page here. No text: filters read through their own index, the
+ * index walk alone, and a one-entry walk that falls back to the Messages
+ * query.
  */
 const ROUTINGS: ReadonlyArray<readonly [string, SearchRouting]> = [
   ["production", SEARCH_ROUTING],
-  ["always named", { alwaysNameUpTo: 1_000_000, neverNameAbove: 1_000_000, probeMatchesPerConversation: 1 }],
-  ["never named", { alwaysNameUpTo: 0, neverNameAbove: 0, probeMatchesPerConversation: 1 }],
-  ["probe, then named", { alwaysNameUpTo: 0, neverNameAbove: 1_000_000, probeMatchesPerConversation: 1 }],
+  ["always named", { ...SEARCH_ROUTING, alwaysNameUpTo: 1_000_000, neverNameAbove: 1_000_000 }],
+  ["never named", { ...SEARCH_ROUTING, alwaysNameUpTo: 0, neverNameAbove: 0 }],
+  ["probe, then named", { ...SEARCH_ROUTING, alwaysNameUpTo: 0, neverNameAbove: 1_000_000, probeMatchesPerConversation: 1 }],
+  ["filters by their index", { ...SEARCH_ROUTING, sparseFilterBelow: 1_000_000 }],
+  ["filters by index walk", { ...SEARCH_ROUTING, sparseFilterBelow: 0, filterProbeEntries: 1_000_000 }],
+  ["filter walk, then Messages", { ...SEARCH_ROUTING, sparseFilterBelow: 0, filterProbeEntries: 1 }],
 ];
 
 function currentSearchPage(

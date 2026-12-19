@@ -519,7 +519,8 @@ describe("searchMessages and atomic FTS5 index maintenance (node:sqlite)", () =>
 });
 
 describe("searchMessages work stays inside the caller's Conversations", () => {
-  const PAGE_QUERY_MARKER = "FROM message_search_index f";
+  // Page queries read index entries, or Messages directly for a sparse filter.
+  const PAGE_QUERY_MARKERS = ["FROM message_search_index f", "m.search_key AS search_key"];
   const baseMs = Date.UTC(2026, 11, 18, 9, 0, 0);
   const generousLimit = { maxAttempts: 100, windowSeconds: 60 };
 
@@ -569,7 +570,7 @@ describe("searchMessages work stays inside the caller's Conversations", () => {
     const matches: string[] = [];
     const recording: DomainSqlStorage = {
       exec<T extends Record<string, DomainSqlValue>>(query: string, ...bindings: unknown[]) {
-        if (query.includes(PAGE_QUERY_MARKER)) {
+        if (PAGE_QUERY_MARKERS.some((marker) => query.includes(marker))) {
           const plan = db.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...(bindings as SQLInputValue[])) as {
             detail: string;
           }[];
@@ -632,12 +633,17 @@ describe("searchMessages work stays inside the caller's Conversations", () => {
   it("reaches Messages only through the caller's Conversations when there is no text query", () => {
     const { db, search, indexMatches } = setup();
     try {
-      for (const q of ["from:@bob", "has:attachment", "in:#general from:@bob"]) {
-        const { ids, plan, match } = search("usr_carol", q);
+      // Sparse filters read Messages through the author or Attachment index;
+      // neither path scans the Messages table.
+      for (const q of ["from:@bob", "has:attachment", "in:#general from:@bob", "in:#general"]) {
+        const { ids, plan } = search("usr_carol", q);
         expect(ids, q).toEqual(q === "has:attachment" ? [] : ["msg_general_1"]);
-        expect(indexMatches(match), q).toBe(1);
+        expect(plan.some((detail) => /^SEARCH (m|f)\b/.test(detail) || /^SCAN f\b/.test(detail)), `${q}\n${plan.join("\n")}`).toBe(true);
         expect(plan.some((detail) => /^SCAN m\b/.test(detail)), `${q}\n${plan.join("\n")}`).toBe(false);
       }
+      // A Channel filter alone walks only that Channel's index entries.
+      const general = search("usr_carol", "in:#general");
+      expect(indexMatches(general.match)).toBe(1);
       // A Channel the caller cannot read is not even queried.
       expect(search("usr_carol", "in:#secret rollout")).toMatchObject({ ids: [], pageQueries: 0 });
     } finally {

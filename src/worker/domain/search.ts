@@ -147,12 +147,28 @@ export interface SearchRouting {
    * so neither choice can cost much more than the other would have.
    */
   readonly probeMatchesPerConversation: number;
+  /**
+   * A Search with no text reads Messages through the author or Attachment
+   * index when its `from:` author has fewer readable Messages, or the
+   * Workspace fewer attached files, than this; each is then a short sorted
+   * read, as before Migration 18.
+   */
+  readonly sparseFilterBelow: number;
+  /**
+   * Otherwise it walks the readable index entries newest first, which fills a
+   * page at once when the filters are dense, but reads at most this many
+   * before falling back to the Messages query, so a dense filter whose
+   * readable Messages are all old costs at most this much more than before.
+   */
+  readonly filterProbeEntries: number;
 }
 
 export const SEARCH_ROUTING: SearchRouting = {
   alwaysNameUpTo: 4,
   neverNameAbove: 256,
   probeMatchesPerConversation: 48,
+  sparseFilterBelow: 2048,
+  filterProbeEntries: 16_384,
 };
 
 /** The first search key of a canonical `created_at` instant, or null if the cursor is not one. */
@@ -400,8 +416,29 @@ function inCreatedOrder(
     .toArray();
 }
 
-/** Without the search index: the page query before Migration 18. */
-function readFromMessages(sql: DomainSqlStorage, scope: PageScope, limit: number): SearchPageRow[] {
+/**
+ * Reads a page from Messages without the search index. With no `driver` it is
+ * the page query before Migration 18, planned by SQLite. With one, CROSS JOIN
+ * makes SQLite start from that filter's own rows: the author's Messages in
+ * each readable Conversation, or the attached files, then sort them.
+ */
+function readFromMessages(
+  sql: DomainSqlStorage,
+  input: SearchPageInput,
+  scope: PageScope,
+  limit: number,
+  driver: "author" | "attachment" | null,
+): SearchPageRow[] {
+  let from = "messages m";
+  const params: DomainSqlValue[] = [];
+  if (driver === "author") {
+    from = `(${READABLE_CONVERSATIONS}) r
+       CROSS JOIN messages m ON m.conversation_id = r.conversation_id AND m.author_id = ?`;
+    params.push(input.actingUserId, input.actingUserId, input.actingUserId, input.authorId);
+  } else if (driver === "attachment") {
+    from = `(SELECT DISTINCT message_id FROM attachments WHERE status = 'attached') a
+       CROSS JOIN messages m ON m.id = a.message_id`;
+  }
   return sql
     .exec<SearchPageRow>(
       `SELECT
@@ -417,17 +454,56 @@ function readFromMessages(sql: DomainSqlStorage, scope: PageScope, limit: number
          ch.topic AS channel_topic,
          d.user_low_id AS dm_user_low_id,
          d.user_high_id AS dm_user_high_id
-       FROM messages m
+       FROM ${from}
        JOIN conversations c ON c.id = m.conversation_id
        LEFT JOIN channels ch ON ch.conversation_id = c.id
        LEFT JOIN dm_conversations d ON d.conversation_id = c.id
        WHERE ${scope.clauses.join(" AND ")}
        ORDER BY m.created_at DESC, m.id DESC
        LIMIT ?`,
+      ...params,
       ...scope.params,
       limit,
     )
     .toArray();
+}
+
+/**
+ * Which filter of a Search with no text is sparse enough to read Messages
+ * through its own index, if any: the `from:` author's readable Messages, or
+ * the Workspace's attached files, counted up to `below`.
+ */
+function sparseFilter(
+  sql: DomainSqlStorage,
+  input: SearchPageInput,
+  below: number,
+): "author" | "attachment" | null {
+  if (input.authorId !== null) {
+    const { n } = sql
+      .exec<{ n: number }>(
+        `SELECT count(*) AS n FROM (
+           SELECT 1 FROM messages
+            WHERE conversation_id IN (${READABLE_CONVERSATIONS}) AND author_id = ?
+            LIMIT ?)`,
+        input.actingUserId,
+        input.actingUserId,
+        input.actingUserId,
+        input.authorId,
+        below,
+      )
+      .one();
+    if (Number(n) < below) return "author";
+  }
+  if (input.hasAttachment) {
+    const { n } = sql
+      .exec<{ n: number }>(
+        "SELECT count(*) AS n FROM (SELECT 1 FROM attachments WHERE status = 'attached' LIMIT ?)",
+        below,
+      )
+      .one();
+    if (Number(n) < below) return "attachment";
+  }
+  return null;
 }
 
 interface SearchPageInput {
@@ -466,11 +542,20 @@ function readSearchPage(
   const named = () => namedConversationsMatch(sql, input.actingUserId, input.channelSlug);
 
   if (input.ftsQuery === null) {
-    if (!nameable) {
-      return readFromMessages(sql, scope, limit);
+    const sparse = sparseFilter(sql, input, routing.sparseFilterBelow);
+    if (sparse !== null || !nameable) {
+      return readFromMessages(sql, input, scope, limit, sparse);
     }
     const match = named();
-    return inCreatedOrder(sql, readInKeyOrder(sql, match, scope, scope.fromKey, limit), limit, match, scope);
+    if (input.authorId === null && !input.hasAttachment) {
+      // Every readable index entry passes, so the walk stops at the page.
+      return inCreatedOrder(sql, readInKeyOrder(sql, match, scope, scope.fromKey, limit), limit, match, scope);
+    }
+    const probe = probeInKeyOrder(sql, match, scope, routing.filterProbeEntries, limit);
+    if (probe.rows.length === limit || probe.lastKey === null) {
+      return inCreatedOrder(sql, probe.rows, limit, match, scope);
+    }
+    return readFromMessages(sql, input, scope, limit, null);
   }
 
   const text = `{body attachment_names} : (${input.ftsQuery})`;
