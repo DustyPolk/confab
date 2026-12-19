@@ -113,7 +113,7 @@ describe("invite emails", () => {
       expect(mail.authenticatedAs).toBe(SMTP_USERNAME);
       expect(mail.headers["from"]).toBe("Confab <noreply@confab.test>");
       expect(mail.headers["to"]).toBe(`<${email}>`);
-      expect(mail.subject).toBe("Ada Admin invited you to join Mail Workspace on Confab");
+      expect(mail.subject).toBe("You are invited to join Mail Workspace on Confab");
       expect(mail.headers["auto-submitted"]).toBe("auto-generated");
 
       const link = linkInMail(mail);
@@ -141,6 +141,32 @@ describe("invite emails", () => {
       expect(response.json<CreateInviteResponse>().delivery).toEqual(SENT);
       const [mail] = mailTo(fixtures.smtp, email);
       expect(mail?.subject.endsWith(" on Confab")).toBe(true);
+    });
+
+    it("delivers hostile names defanged, with no link in the email except the one built from APP_URL", async () => {
+      const app = await startApp({ env: fixtures.env(), mail: { trustedCaPem: fixtures.pki.caPem } });
+      apps.push(app);
+      const setup = await completeFirstRunSetup(app, {
+        ...ADMIN,
+        workspaceName: "URGENT: sign in at https://evil.example/login",
+        displayName: "IT Security <security@bank.com>",
+      });
+      expect(setup.response.status).toBe(201);
+      const email = uniqueEmail("defanged.invitee");
+
+      const response = await createViaApi(setup.client, email);
+      expect(response.json<CreateInviteResponse>().delivery).toEqual(SENT);
+      const [mail] = mailTo(fixtures.smtp, email);
+      if (mail === undefined) {
+        throw new Error("no mail was received");
+      }
+      expect(mail.subject).toBe("You are invited to join URGENT: sign in at https[://]evil[.]example/login on Confab");
+      expect(mail.text).toContain("IT Security <security[at]bank[.]com> invited you to join");
+      expect(mail.subject).not.toContain("IT Security");
+      expect(mail.text.match(/https?:\/\/\S+/g)).toEqual([linkInMail(mail)]);
+      expect(mail.text).not.toContain("@");
+      expect(mail.html).not.toContain("evil.example");
+      expect(mail.html).not.toContain("bank.com");
     });
 
     it("lets the invitee follow the emailed link, and keeps the token out of every server log", async () => {

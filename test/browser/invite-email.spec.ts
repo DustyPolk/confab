@@ -69,7 +69,7 @@ test("Admin invites someone by email, and the invitee follows the emailed link t
     if (mail === undefined) {
       throw new Error("no mail was received");
     }
-    expect(mail.subject).toBe("Mail Admin invited you to join Mailroom on Confab");
+    expect(mail.subject).toBe("You are invited to join Mailroom on Confab");
     const emailedLink = linkInMail(mail);
     expect(emailedLink).toBe(shownLink);
     expect(new URL(emailedLink).origin).toBe(app.baseUrl);

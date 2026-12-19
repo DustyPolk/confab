@@ -6,6 +6,7 @@ import {
   buildTestEmail,
   cleanName,
   clipToUtf16Units,
+  defang,
   escapeHtml,
 } from "../../src/worker/mail/templates";
 
@@ -95,7 +96,7 @@ describe("invite email", () => {
   it("names the Workspace and the inviting Admin, carries the link and the 7-day expiry", () => {
     const message = buildInviteEmail(base);
     expect(message.to).toBe("ada@example.com");
-    expect(message.subject).toBe("Grace Hopper invited you to join Acme Chat on Confab");
+    expect(message.subject).toBe("You are invited to join Acme Chat on Confab");
     expect(message.text).toBe(
       [
         "Grace Hopper invited you to join Acme Chat on Confab.",
@@ -186,7 +187,7 @@ describe("invite email", () => {
 
   it("falls back for names that are empty after cleaning", () => {
     const message = buildInviteEmail({ ...base, workspaceName: "\r\n", inviterName: "\u0000" });
-    expect(message.subject).toBe("An Admin invited you to join a Workspace on Confab");
+    expect(message.subject).toBe("You are invited to join a Workspace on Confab");
   });
 
   it("omits the date when the expiry cannot be read, and keeps the 7 days", () => {
@@ -300,5 +301,96 @@ describe("every template builds for the longest names a Member or Workspace can 
   it.each(MAX_NAMES)("test email with %s as both names", (_label, name) => {
     const message = buildTestEmail({ to: "admin@example.com", workspaceName: name, adminName: name });
     expect(build(message)).toMatchObject({ ok: true });
+  });
+});
+
+const PHISHING_NAMES: ReadonlyArray<readonly [string, string]> = [
+  ["a sign-in lure with a URL", "URGENT: sign in at https://evil.example/login"],
+  ["a spoofed address", "IT Security <security@bank.com>"],
+  ["a bare host", "evil.example/login now"],
+  ["www", "www.evil.example"],
+  ["a scheme without slashes", "mailto:security@bank.com or tel:+15551234567"],
+  ["an IPv4 address", "go to 192.168.0.1/admin"],
+  ["fullwidth look-alikes", "security\uff20bank\uff0ecom and evil\uff0eexample"],
+  ["a host after an at sign", "me@evil.example"],
+];
+
+const ORDINARY_NAMES = [
+  "Acme Inc.",
+  "J. R. R. Tolkien",
+  "St. Mary's Reading Club",
+  "Dr. Strangelove",
+  "Mary-Jane O'Neil Jr.",
+  "Zo\u00eb \u65e5\u672c\u8a9e caf\u00e9",
+  "Release 2.0 crew",
+  "Wait... what?",
+  "Tom & Jerry",
+];
+
+/** Anything a mail client would turn into a link or an address, outside the one allowed link. */
+function linkableTokens(part: string, allowedUrl: string): string[] {
+  const rest = part.split(allowedUrl).join(" ").split(escapeHtml(allowedUrl)).join(" ");
+  return [
+    ...(rest.match(/[a-z][a-z0-9+.-]*:\/\/\S*/gi) ?? []),
+    ...(rest.match(/\bwww\./gi) ?? []),
+    ...(rest.match(/@/g) ?? []),
+    ...(rest.match(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g) ?? []),
+    ...(rest.match(/(?<![\p{L}\p{N}_-])(?:[\p{L}\p{N}_-]+\.)+\p{L}{2,}(?![\p{L}\p{N}_-])/gu) ?? []),
+  ];
+}
+
+describe("defang", () => {
+  it.each([
+    ["URGENT: sign in at https://evil.example/login", "URGENT: sign in at https[://]evil[.]example/login"],
+    ["IT Security <security@bank.com>", "IT Security <security[at]bank[.]com>"],
+    ["www.evil.example", "www[.]evil[.]example"],
+    ["go to 192.168.0.1/admin", "go to 192[.]168[.]0[.]1/admin"],
+    ["mailto:a@b.co", "mailto[:]a[at]b[.]co"],
+  ])("rewrites %s so nothing links", (input, expected) => {
+    expect(defang(input)).toBe(expected);
+  });
+
+  it.each(ORDINARY_NAMES)("leaves the ordinary name %s as it is", (name) => {
+    expect(defang(name)).toBe(name);
+  });
+});
+
+describe("a name cannot add a link or an address to an email", () => {
+  const base = {
+    to: "ada@example.com",
+    workspaceName: "Acme Chat",
+    inviterName: "Grace Hopper",
+    inviteUrl: URL,
+    expiresAt: EXPIRES,
+  };
+
+  it("leaves the inviting Admin's name out of the subject but keeps it in the body", () => {
+    const message = buildInviteEmail({ ...base, inviterName: "Zed Quux" });
+    expect(message.subject).not.toContain("Zed");
+    expect(message.text).toContain("Zed Quux invited you to join Acme Chat on Confab.");
+    expect(message.html).toContain("<strong>Zed Quux</strong>");
+  });
+
+  it.each(PHISHING_NAMES)("defangs %s in the invite email as either name", (_label, hostile) => {
+    const message = buildInviteEmail({ ...base, workspaceName: hostile, inviterName: hostile });
+    for (const part of [message.subject, message.text, message.html]) {
+      expect(linkableTokens(part, URL)).toEqual([]);
+    }
+    expect([...message.text.matchAll(/https?:\/\/\S+/g)].map((match) => match[0])).toEqual([URL]);
+    expect([...message.html.matchAll(/href="([^"]*)"/g)].map((match) => match[1])).toEqual([URL, URL]);
+  });
+
+  it.each(PHISHING_NAMES)("defangs %s in the test email as either name", (_label, hostile) => {
+    const message = buildTestEmail({ to: "admin@example.com", workspaceName: hostile, adminName: hostile });
+    for (const part of [message.subject, message.text, message.html]) {
+      expect(linkableTokens(part, URL)).toEqual([]);
+    }
+    expect(message.html).not.toMatch(/<a /);
+  });
+
+  it.each(ORDINARY_NAMES)("reads %s naturally in the subject and body", (name) => {
+    const message = buildInviteEmail({ ...base, workspaceName: name, inviterName: name });
+    expect(message.subject).toBe(`You are invited to join ${name} on Confab`);
+    expect(message.text).toContain(`${name} invited you to join ${name} on Confab.`);
   });
 });

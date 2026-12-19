@@ -2,7 +2,8 @@
  * The fixed email templates. Each is a pure function from validated values to
  * an `OutboundMessage`. The mail module treats `html` as opaque, so every
  * user-controlled value (Workspace name, display names) is HTML-escaped here
- * and collapsed to one clean line first; the text part never contains markup.
+ * and collapsed to one clean line first, and defanged so a mail client does not
+ * link it; the text part never contains markup.
  * Bodies are quoted-printable, so the templates stay ASCII.
  */
 import { TOKEN_LINK_TTL_DAYS } from "../auth/one-time-token";
@@ -30,7 +31,7 @@ export function cleanName(value: string, fallback: string): string {
     : collapsed;
 }
 
-/** The subject limit in `message.ts` is 300 UTF-16 units; two names of this size leave room for the fixed words. */
+/** The subject limit in `message.ts` is 300 UTF-16 units; a name of this size leaves room for the fixed words. */
 const SUBJECT_NAME_MAX_UNITS = 100;
 
 function graphemes(value: string): string[] {
@@ -60,6 +61,35 @@ export function clipToUtf16Units(value: string, maxUnits: number, fallback: stri
   }
   kept = kept.trimEnd();
   return kept === "" ? fallback : `${kept}${ELLIPSIS}`;
+}
+
+const WORD = String.raw`[\p{L}\p{N}_-]`;
+const HOST_LIKE = new RegExp(String.raw`(?<!${WORD})(?:${WORD}+[.\uff0e])+\p{L}{2,}(?!${WORD})`, "gu");
+const IPV4 = /(?<![\d.])\d{1,3}(?:[.\uff0e]\d{1,3}){3}(?![\d.])/g;
+const AT_SIGNS = /[@\uff20\ufe6b]/g;
+const SCHEME_SEPARATOR = /:\/\//g;
+const SCHEME_WITHOUT_SLASHES = /\b(mailto|tel|sms|sip|ftp|file|javascript|data):/gi;
+const WWW_PREFIX = /\bwww[.\uff0e]/gi;
+const DOTS = /[.\uff0e]/g;
+
+/**
+ * Makes a user-controlled name unable to become a link or an address in a mail
+ * client, which links bare hosts, `www.` and `user@host` on its own. The
+ * pieces that make a link are written in brackets, so `https://evil.example`
+ * reads as `https[://]evil[.]example` and `a@b.com` as `a[at]b[.]com`. Names
+ * with ordinary dots (`Acme Inc.`, `J. R. R. Tolkien`, `St. Mary's`) are
+ * untouched, because a dot only counts when it joins two words with no space
+ * and the last one is a word of two or more letters.
+ */
+export function defang(value: string): string {
+  const bracketDots = (match: string): string => match.replace(DOTS, "[.]");
+  return value
+    .replace(SCHEME_SEPARATOR, "[://]")
+    .replace(SCHEME_WITHOUT_SLASHES, "$1[:]")
+    .replace(AT_SIGNS, "[at]")
+    .replace(WWW_PREFIX, bracketDots)
+    .replace(HOST_LIKE, bracketDots)
+    .replace(IPV4, bracketDots);
 }
 
 const HTML_ESCAPES: Readonly<Record<string, string>> = {
@@ -98,8 +128,8 @@ export interface InviteEmailInput {
 const PRODUCT = "Confab";
 
 export function buildInviteEmail(input: InviteEmailInput): OutboundMessage {
-  const workspace = cleanName(input.workspaceName, "a Workspace");
-  const inviter = cleanName(input.inviterName, "An Admin");
+  const workspace = defang(cleanName(input.workspaceName, "a Workspace"));
+  const inviter = defang(cleanName(input.inviterName, "An Admin"));
   const expiry = formatExpiry(input.expiresAt);
   const expiryClause = `expires in ${String(TOKEN_LINK_TTL_DAYS)} days${expiry === "" ? "" : ` (on ${expiry})`}`;
 
@@ -132,7 +162,7 @@ export function buildInviteEmail(input: InviteEmailInput): OutboundMessage {
 
   return {
     to: input.to,
-    subject: `${clipToUtf16Units(inviter, SUBJECT_NAME_MAX_UNITS, "An Admin")} invited you to join ${clipToUtf16Units(workspace, SUBJECT_NAME_MAX_UNITS, "a Workspace")} on ${PRODUCT}`,
+    subject: `You are invited to join ${clipToUtf16Units(workspace, SUBJECT_NAME_MAX_UNITS, "a Workspace")} on ${PRODUCT}`,
     text,
     html,
   };
@@ -146,8 +176,8 @@ export interface TestEmailInput {
 }
 
 export function buildTestEmail(input: TestEmailInput): OutboundMessage {
-  const workspace = cleanName(input.workspaceName, "your Workspace");
-  const admin = cleanName(input.adminName, "an Admin");
+  const workspace = defang(cleanName(input.workspaceName, "your Workspace"));
+  const admin = defang(cleanName(input.adminName, "an Admin"));
 
   const text = [
     `This is a test message from ${workspace} on ${PRODUCT}.`,
