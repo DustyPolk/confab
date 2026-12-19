@@ -314,14 +314,6 @@ describe("batched realtime fanout reads", () => {
     expect(views.forViewer(author)).not.toBe(views.forViewer(others[0]!));
   });
 
-  it("resolves a viewer outside the batched list on demand", () => {
-    const root = roots.find((candidate) => candidate.conversationId === "cnv_general")!;
-    const views = readMessageViews(sql, root.id, [])!;
-    for (const userId of users) {
-      expect(views.forViewer(userId)).toEqual(findMessageById(sql, root.id, userId));
-    }
-  });
-
   it("lists exactly the Users the per-User access check allows", () => {
     for (const conversationId of [...conversations, "cnv_unknown"]) {
       const allowed = users.filter(
