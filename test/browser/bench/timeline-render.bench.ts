@@ -35,7 +35,9 @@ import { signInThroughUi, waitForRealtimeConnected, withApp } from "../support";
 //                 delta: JS plus style, layout, and paint work)
 //
 // Env: BENCH_KEYSTROKES (default 40), BENCH_EVENTS (default 6),
-//      BENCH_OUT (append one JSON line per run), BENCH_LABEL (run label).
+//      BENCH_OUT (append one JSON line per run), BENCH_LABEL (run label),
+//      BENCH_TRACE (write a Chromium trace of the typing scenario to this path;
+//      tracing slows the page, so do not report numbers from a traced run).
 
 const MESSAGE_COUNT = 300;
 const PAGE_SIZE = 50;
@@ -385,17 +387,32 @@ test("timeline render work with 300 loaded messages", async ({ page }) => {
       await composer.click();
       const text = "hello team this is a quick benchmark draft message ";
       const typing: BenchSample[] = [];
+      const browser = page.context().browser();
+      const tracePath = process.env.BENCH_TRACE;
+      if (tracePath !== undefined && browser !== null) {
+        await browser.startTracing(page, { path: tracePath, screenshots: false });
+      }
       for (let i = 0; i < WARMUP_KEYSTROKES + KEYSTROKES; i += 1) {
         const sample = await measure(page, cdp, () => page.keyboard.press(at([...text], i % text.length)));
         if (i >= WARMUP_KEYSTROKES) {
           typing.push(sample);
         }
       }
+      if (tracePath !== undefined && browser !== null) {
+        await browser.stopTracing();
+      }
       // The keystrokes reached the real composer.
       await expect(composer).toHaveValue(
         Array.from({ length: WARMUP_KEYSTROKES + KEYSTROKES }, (_, i) => at([...text], i % text.length)).join(""),
       );
       await composer.fill("");
+
+      const ownSend: BenchSample[] = [];
+      for (let i = 0; i < EVENTS; i += 1) {
+        await composer.fill(`Own message ${i}`);
+        ownSend.push(await measure(page, cdp, () => page.keyboard.press("Enter")));
+      }
+      await expect(composer).toHaveValue("");
 
       const incoming: BenchSample[] = [];
       for (let i = 0; i < EVENTS; i += 1) {
@@ -405,7 +422,10 @@ test("timeline render work with 300 loaded messages", async ({ page }) => {
           }),
         );
       }
-      await expect(rows).toHaveCount(MESSAGE_COUNT + EVENTS);
+      await expect(rows).toHaveCount(MESSAGE_COUNT + 2 * EVENTS);
+      await expect(region.locator('li.message-item[data-message-state="sent"]')).toHaveCount(
+        MESSAGE_COUNT + 2 * EVENTS,
+      );
 
       const emojis = ["🎉", "🚀", "👀", "✅", "🔥", "💯", "🙏", "😄"];
       const reactions: BenchSample[] = [];
@@ -449,6 +469,7 @@ test("timeline render work with 300 loaded messages", async ({ page }) => {
         loadedMessages: MESSAGE_COUNT,
         scenarios: {
           keystroke: summarize(typing),
+          ownSend: summarize(ownSend),
           messageCreated: summarize(incoming),
           reactionAdded: summarize(reactions),
           otherChannelMessage: summarize(otherChannel),
