@@ -1,0 +1,49 @@
+import {
+  AtSignIcon,
+  BellIcon,
+  BellOffIcon,
+  CheckIcon,
+  CopyIcon,
+  DownloadIcon,
+  ExpandIcon,
+  ExternalLinkIcon,
+  LinkIcon,
+  LogOutIcon,
+  MessageSquareIcon,
+  PencilIcon,
+  PinIcon,
+  ReplyThreadIcon,
+  ShieldIcon,
+  SmilePlusIcon,
+  TrashIcon,
+  UserIcon,
+  UsersIcon,
+} from "../Icons";
+import type { IconName } from "./types";
+
+const ICONS: Record<IconName, (props: { size: number }) => React.JSX.Element> = {
+  "at-sign": AtSignIcon,
+  bell: BellIcon,
+  "bell-off": BellOffIcon,
+  check: CheckIcon,
+  copy: CopyIcon,
+  download: DownloadIcon,
+  expand: ExpandIcon,
+  "external-link": ExternalLinkIcon,
+  link: LinkIcon,
+  "log-out": LogOutIcon,
+  message: MessageSquareIcon,
+  pencil: PencilIcon,
+  pin: PinIcon,
+  reply: ReplyThreadIcon,
+  shield: ShieldIcon,
+  "smile-plus": SmilePlusIcon,
+  trash: TrashIcon,
+  user: UserIcon,
+  users: UsersIcon,
+};
+
+export function MenuIcon({ name }: { name: IconName }): React.JSX.Element {
+  const Icon = ICONS[name];
+  return <Icon size={15} />;
+}

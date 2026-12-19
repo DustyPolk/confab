@@ -386,3 +386,20 @@ export function CheckIcon({ size = 14, ...props }: IconProps): React.JSX.Element
     </svg>
   );
 }
+
+export function CopyIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <rect x="7" y="7" width="9" height="9" rx="1.8" />
+      <path d="M13 7V5.8A1.8 1.8 0 0 0 11.2 4H5.8A1.8 1.8 0 0 0 4 5.8v5.4A1.8 1.8 0 0 0 5.8 13H7" />
+    </svg>
+  );
+}
+
+export function ExternalLinkIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M11.5 4h4.5v4.5M16 4l-6.5 6.5M14 11.5v3.2A1.3 1.3 0 0 1 12.7 16H5.3A1.3 1.3 0 0 1 4 14.7V7.3A1.3 1.3 0 0 1 5.3 6h3.2" />
+    </svg>
+  );
+}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { fetchSession, fetchSetupStatus } from "./api";
 import { AppShell } from "./AppShell";
+import { ContextMenuProvider } from "./context-menu/ContextMenuProvider";
 import { InvitePage } from "./InvitePage";
 import { ResetPage } from "./ResetPage";
 import {
@@ -298,14 +299,16 @@ export function App(): React.JSX.Element {
         onCurrentUserUpdated={handleCurrentUserUpdated}
       >
         <PresenceProvider session={state.session}>
-          <AppShell
-            session={state.session}
-            pathname={pathname}
-            search={search}
-            onNavigate={navigate}
-            onSessionChange={handleSessionChange}
-            onSignedOut={handleSignedOut}
-          />
+          <ContextMenuProvider routeKey={`${pathname}${search}`}>
+            <AppShell
+              session={state.session}
+              pathname={pathname}
+              search={search}
+              onNavigate={navigate}
+              onSessionChange={handleSessionChange}
+              onSignedOut={handleSignedOut}
+            />
+          </ContextMenuProvider>
         </PresenceProvider>
       </UserIdentityProvider>
     </RealtimeProvider>
