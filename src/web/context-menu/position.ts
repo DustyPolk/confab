@@ -48,13 +48,16 @@ export function placeMenu(
 }
 
 export interface SubmenuPlacement extends Placement {
-  side: "right" | "left";
+  /** `stacked` means neither side had room, so the submenu sits above or below its parent item. */
+  side: "right" | "left" | "stacked";
 }
 
 /**
  * Places a submenu beside its parent item: to the right by default, flipping
  * to the left when the right side has no room, with vertical alignment to the
- * parent item that also flips upward and clamps at the viewport edges.
+ * parent item that also flips upward and clamps at the viewport edges. When
+ * neither side has room (a phone-width viewport) the submenu stacks directly
+ * below the parent item, or above it, so the parent item stays visible.
  */
 export function placeSubmenu(
   parent: Rect,
@@ -63,14 +66,26 @@ export function placeSubmenu(
   margin: number = VIEWPORT_MARGIN,
 ): SubmenuPlacement {
   const rightStart = parent.right - SUBMENU_OVERLAP;
+  const leftStart = parent.left + SUBMENU_OVERLAP - size.width;
   const fitsRight = rightStart + size.width + margin <= viewport.width;
-  const side = fitsRight ? "right" : "left";
-  const left = fitsRight ? rightStart : parent.left + SUBMENU_OVERLAP - size.width;
+  const fitsLeft = leftStart >= margin;
+
+  if (!fitsRight && !fitsLeft) {
+    const fitsBelow = parent.bottom + size.height + margin <= viewport.height;
+    const top = fitsBelow ? parent.bottom : parent.top - size.height;
+    return {
+      side: "stacked",
+      left: clamp(parent.left, size.width, viewport.width, margin),
+      top: clamp(top, size.height, viewport.height, margin),
+    };
+  }
+
+  const left = fitsRight ? rightStart : leftStart;
   const alignedTop = parent.top - SUBMENU_VERTICAL_INSET;
-  const fitsBelow = alignedTop + size.height + margin <= viewport.height;
-  const top = fitsBelow ? alignedTop : parent.bottom + SUBMENU_VERTICAL_INSET - size.height;
+  const fitsVertically = alignedTop + size.height + margin <= viewport.height;
+  const top = fitsVertically ? alignedTop : parent.bottom + SUBMENU_VERTICAL_INSET - size.height;
   return {
-    side,
+    side: fitsRight ? "right" : "left",
     left: clamp(left, size.width, viewport.width, margin),
     top: clamp(top, size.height, viewport.height, margin),
   };

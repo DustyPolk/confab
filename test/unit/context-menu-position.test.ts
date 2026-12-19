@@ -69,13 +69,26 @@ describe("placeSubmenu", () => {
     expect(placed.top).toBe(477);
   });
 
-  it("clamps when neither side fits in a narrow viewport", () => {
+  it("stacks below the parent item when neither side has room, keeping the parent visible", () => {
+    const narrowParent = { left: 20, top: 100, right: 370, bottom: 132 };
     const placed = placeSubmenu(
-      { left: 20, top: 100, right: 370, bottom: 132 },
+      narrowParent,
       { width: 200, height: 100 },
       { width: 390, height: 700 },
     );
+    expect(placed.side).toBe("stacked");
+    expect(placed.top).toBe(narrowParent.bottom);
     expect(placed.left).toBeGreaterThanOrEqual(8);
     expect(placed.left + 200).toBeLessThanOrEqual(382);
+  });
+
+  it("stacks above the parent item when there is no room below either", () => {
+    const placed = placeSubmenu(
+      { left: 20, top: 640, right: 370, bottom: 672 },
+      { width: 200, height: 100 },
+      { width: 390, height: 700 },
+    );
+    expect(placed.side).toBe("stacked");
+    expect(placed.top + 100).toBeLessThanOrEqual(640);
   });
 });
