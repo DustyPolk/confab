@@ -1,0 +1,6 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    # Replace REPO with the final repository name before the first push.
+    url: https://github.com/DustyPolk/REPO/security/advisories/new
+    about: Do not open a public issue. Use the Security tab and choose "Report a vulnerability". See SECURITY.md.
