@@ -411,15 +411,22 @@ export async function sendOverSmtp(input: SmtpSendInput, deps: SmtpDeps): Promis
   const clock = deps.clock ?? Date.now;
   const budget = new Budget(timeouts.totalMs, clock);
 
-  let session: Session;
+  let socket: SmtpSocket;
   try {
-    const socket = deps.connect({
+    socket = deps.connect({
       host: input.config.host,
       port: input.config.port,
       security: input.config.security,
     });
+  } catch {
+    return { kind: "unreachable" };
+  }
+  let session: Session;
+  try {
     session = new Session(socket, budget, timeouts);
   } catch {
+    // The connection is open, so release it.
+    closeWithoutWaiting(socket);
     return { kind: "unreachable" };
   }
 

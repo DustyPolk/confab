@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { sendOverSmtp, type SmtpSendInput, type SmtpTimeouts } from "../../src/worker/mail/smtp";
+import { sendOverSmtp, type SmtpConnector, type SmtpSendInput, type SmtpTimeouts } from "../../src/worker/mail/smtp";
 import type { MailConfig, SendResult, SmtpStep } from "../../src/worker/mail/types";
 import { FakeSmtpServer, type FakeSmtpOptions, type FakeStep } from "./fake-smtp";
 
@@ -241,6 +241,28 @@ describe("connection failures", () => {
     const { result } = await run(config(), { connect: "refuse" });
     expect(result).toEqual({ kind: "unreachable" });
   });
+
+  it("closes a connected socket that the session cannot be built on, without waiting for close()", async () => {
+    let closes = 0;
+    const socket = {
+      readable: {
+        getReader(): never {
+          throw new Error("stream already locked");
+        },
+      },
+      writable: { getWriter: (): never => { throw new Error("stream already locked"); } },
+      opened: Promise.resolve(),
+      // Never settles, as on a blackholed connect: awaiting it would hang.
+      close: (): Promise<void> => {
+        closes += 1;
+        return new Promise<void>(() => undefined);
+      },
+      startTls: (): never => { throw new Error("not used"); },
+    } as unknown as ReturnType<SmtpConnector>;
+    const result = await sendOverSmtp(input(config()), { connect: () => socket, timeouts: FAST });
+    expect(result).toEqual({ kind: "unreachable" });
+    expect(closes).toBe(1);
+  }, STALL_TEST_TIMEOUT_MS);
 
   it("reports a connect() that throws as unreachable", async () => {
     const { result } = await run(config(), { connect: "throw" });
