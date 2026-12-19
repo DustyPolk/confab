@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 
 import type { LocalEntry, TimelineEntry } from "./timeline-state";
 import { formatUnreadReplyCount } from "../shared/read-state";
@@ -111,8 +111,12 @@ export interface MessageItemProps {
  * hover/focus action bar (3 quick-reacts, emoji picker, Reply in thread, Edit,
  * Delete), inline edit/delete confirmation, Slack reaction pills, and the
  * compact Thread summary bar.
+ *
+ * Memoized: a timeline renders hundreds of rows, and an unrelated parent update
+ * (a composer keystroke, a realtime event for another row) must not re-render
+ * every row. Callers keep entry identity and callback props stable.
  */
-export function MessageItem({
+export const MessageItem = memo(function MessageItem({
   entry,
   currentUserId,
   compact = false,
@@ -777,4 +781,4 @@ export function MessageItem({
       </div>
     </li>
   );
-}
+});

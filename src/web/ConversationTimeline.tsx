@@ -394,7 +394,7 @@ export function ConversationTimeline({
                           canModeratePublicChannel={canModeratePublicChannel}
                           onOpenThread={conversationId !== null ? handleOpenThread : undefined}
                           onRetry={handleRetry}
-                          retryDisabled={timeline.sending}
+                          retryDisabled={entry.kind === "local" && timeline.sending}
                           onEditMessage={engine.editMessage}
                           onDeleteMessage={engine.deleteMessage}
                           onAddReaction={engine.addReaction}
