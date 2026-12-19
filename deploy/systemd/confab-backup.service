@@ -1,0 +1,39 @@
+# systemd service for the Confab quiesced nightly backup.
+#
+# Install (edit paths below and in confab-backup.timer to match your host):
+#   sudo useradd --system --home /opt/confab --shell /usr/sbin/nologin confab
+#   sudo chown -R root:root /opt/confab
+#   sudo install -d -m 0700 -o root -g root /var/backups/confab
+#   sudo install -d -m 0755 /etc/confab
+#   sudo install -m 0600 env/backup.env.example /etc/confab/backup.env
+#   sudo editor /etc/confab/backup.env          # set CONFAB_BACKUP_DIR etc.
+#   sudo install -m 0644 deploy/systemd/confab-backup.service /etc/systemd/system/
+#   sudo install -m 0644 deploy/systemd/confab-backup.timer /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now confab-backup.timer
+#   sudo systemctl start confab-backup.service  # first run
+#   journalctl -u confab-backup.service -n 100
+#
+# The service runs as root by default because it needs the Docker socket and a
+# root-owned 0700 backup destination. To run as an operator in the docker group
+# instead, set User=/Group= and make CONFAB_BACKUP_DIR writable by that user.
+[Unit]
+Description=Confab quiesced backup
+Documentation=file:///opt/confab/docs/deployment.md
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/confab
+EnvironmentFile=/etc/confab/backup.env
+# Edit /usr/bin/node and the checkout path if Node.js 26 LTS or the repository
+# live elsewhere. The script uses only Node built-ins, Docker, and Docker Compose.
+ExecStart=/usr/bin/node /opt/confab/scripts/backup.mjs
+# The script briefly stops workerd to copy /data and restarts it in every path.
+# Allow time for large data directories; a failure exits non-zero, is recorded
+# by systemd, restarts workerd, and never prunes prior good snapshots.
+TimeoutStartSec=2h
+Nice=10
+# User=confab
+# Group=confab

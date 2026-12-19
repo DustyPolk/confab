@@ -293,7 +293,7 @@ describe("GET /api/search", () => {
   });
 
   it("rate-limits Search per Member via Abuse-Control without cross-talk and persists FTS5 across workerd restarts", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-search-restart-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-search-restart-"));
     try {
       let bobJar = new CookieJar();
       let messageId = "";

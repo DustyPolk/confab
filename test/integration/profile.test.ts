@@ -47,7 +47,7 @@ describe("profile display name", () => {
       const setup = await completeFirstRunSetup(app, setupInput());
       expect(setup.response.status).toBe(201);
       const before = setup.response.json<AuthSessionResponse>();
-      const tokenBefore = setup.client.jar.get("team_chat_session") ?? "";
+      const tokenBefore = setup.client.jar.get("confab_session") ?? "";
 
       const response = await setup.client.patch("/api/auth/me", {
         json: { displayName: "  Ada Byron  " },
@@ -77,7 +77,7 @@ describe("profile display name", () => {
       expect(response.setCookies).toHaveLength(1);
       const refreshed = parseSetCookie(response.setCookies[0] ?? "");
       expect(refreshed).toMatchObject({
-        name: "team_chat_session",
+        name: "confab_session",
         path: "/",
         httpOnly: true,
         sameSite: "lax",
@@ -117,14 +117,14 @@ describe("profile display name", () => {
   });
 
   it("persists a display name change across a restart", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-profile-persist-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-profile-persist-"));
     try {
       const first = await startApp({ dataDir });
       let cookie = "";
       try {
         const setup = await completeFirstRunSetup(first, setupInput());
         expect(setup.response.status).toBe(201);
-        cookie = setup.client.jar.get("team_chat_session") ?? "";
+        cookie = setup.client.jar.get("confab_session") ?? "";
         const patched = await setup.client.patch("/api/auth/me", {
           json: { displayName: "Persisted Name" },
         });
@@ -136,7 +136,7 @@ describe("profile display name", () => {
 
       const second = await startApp({ dataDir });
       try {
-        const client = second.client({ defaultHeaders: { cookie: `team_chat_session=${cookie}` } });
+        const client = second.client({ defaultHeaders: { cookie: `confab_session=${cookie}` } });
         const me = await client.get("/api/auth/me");
         expect(me.status).toBe(200);
         expect(me.json<AuthSessionResponse>().user.displayName).toBe("Persisted Name");
@@ -282,7 +282,7 @@ describe("password change", () => {
       expect(setup.response.status).toBe(201);
       const oldPassword = setup.input.password;
       const newPassword = uniquePassword("new-password");
-      const previousToken = setup.client.jar.get("team_chat_session") ?? "";
+      const previousToken = setup.client.jar.get("confab_session") ?? "";
 
       // Two other devices hold separate sessions for the same User.
       const otherDevice = app.client();
@@ -290,7 +290,7 @@ describe("password change", () => {
         json: { email: setup.input.email, password: oldPassword },
       });
       expect(otherSignIn.status).toBe(200);
-      const otherToken = otherDevice.jar.get("team_chat_session") ?? "";
+      const otherToken = otherDevice.jar.get("confab_session") ?? "";
       expect(otherToken).not.toBe(previousToken);
 
       const response = await setup.client.post("/api/auth/me/password", {
@@ -309,7 +309,7 @@ describe("password change", () => {
       expect(response.setCookies).toHaveLength(1);
       const rotated = parseSetCookie(response.setCookies[0] ?? "");
       expect(rotated).toMatchObject({
-        name: "team_chat_session",
+        name: "confab_session",
         path: "/",
         httpOnly: true,
         sameSite: "lax",
@@ -318,7 +318,7 @@ describe("password change", () => {
       });
       expect(rotated?.value).toMatch(/^sess_[A-Za-z0-9_-]{43}$/);
       expect(rotated?.value).not.toBe(previousToken);
-      expect(setup.client.jar.get("team_chat_session")).toBe(rotated?.value);
+      expect(setup.client.jar.get("confab_session")).toBe(rotated?.value);
 
       // The rotated session works immediately.
       const me = await setup.client.get("/api/auth/me");
@@ -327,7 +327,7 @@ describe("password change", () => {
 
       // The pre-rotation session token is revoked immediately even if replayed.
       const replayOldCurrent = app.client({
-        defaultHeaders: { cookie: `team_chat_session=${previousToken}` },
+        defaultHeaders: { cookie: `confab_session=${previousToken}` },
       });
       const oldCurrentMe = await replayOldCurrent.get("/api/auth/me");
       expect(oldCurrentMe.status).toBe(401);
@@ -360,7 +360,7 @@ describe("password change", () => {
   });
 
   it("stores only the new salted hash, persists the rotated session, and revokes prior sessions across restart", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-password-persist-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-password-persist-"));
     try {
       const oldPassword = uniquePassword("old-password");
       const newPassword = uniquePassword("new-password");
@@ -374,7 +374,7 @@ describe("password change", () => {
           password: oldPassword,
         });
         expect(setup.response.status).toBe(201);
-        previousToken = setup.client.jar.get("team_chat_session") ?? "";
+        previousToken = setup.client.jar.get("confab_session") ?? "";
         const other = first.client();
         expect(
           (
@@ -383,12 +383,12 @@ describe("password change", () => {
             })
           ).status,
         ).toBe(200);
-        otherToken = other.jar.get("team_chat_session") ?? "";
+        otherToken = other.jar.get("confab_session") ?? "";
         const changed = await setup.client.post("/api/auth/me/password", {
           json: { currentPassword: oldPassword, newPassword },
         });
         expect(changed.status).toBe(200);
-        rotatedToken = setup.client.jar.get("team_chat_session") ?? "";
+        rotatedToken = setup.client.jar.get("confab_session") ?? "";
         expect(rotatedToken).toBeTruthy();
         expect(rotatedToken).not.toBe(previousToken);
       } finally {
@@ -416,11 +416,11 @@ describe("password change", () => {
         expect(newLogin.status).toBe(200);
 
         // The rotated session survives restart while both prior sessions remain revoked.
-        const retained = second.client({ defaultHeaders: { cookie: `team_chat_session=${rotatedToken}` } });
+        const retained = second.client({ defaultHeaders: { cookie: `confab_session=${rotatedToken}` } });
         expect((await retained.get("/api/auth/me")).status).toBe(200);
-        const oldCurrent = second.client({ defaultHeaders: { cookie: `team_chat_session=${previousToken}` } });
+        const oldCurrent = second.client({ defaultHeaders: { cookie: `confab_session=${previousToken}` } });
         expect((await oldCurrent.get("/api/auth/me")).status).toBe(401);
-        const revoked = second.client({ defaultHeaders: { cookie: `team_chat_session=${otherToken}` } });
+        const revoked = second.client({ defaultHeaders: { cookie: `confab_session=${otherToken}` } });
         expect((await revoked.get("/api/auth/me")).status).toBe(401);
       } finally {
         await second.stop();

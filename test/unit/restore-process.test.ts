@@ -69,7 +69,7 @@ interface FixtureOptions {
 }
 
 function buildSnapshotFixture(options: FixtureOptions = {}) {
-  const root = mkTempDir("team-chat-restore-proc-");
+  const root = mkTempDir("confab-restore-proc-");
   const backupDir = path.join(root, "backups");
   const fakeRepoRoot = path.join(root, "repo");
   const externalDir = path.join(root, "external");
@@ -84,13 +84,13 @@ function buildSnapshotFixture(options: FixtureOptions = {}) {
   const composeTarget = path.join(fakeRepoRoot, "compose.yaml");
 
   // Data files
-  const sqliteMeta = writeSnapshotFile(snapshotDir, "data/team-chat-Workspace/metadata.sqlite", "sqlite-meta");
-  const sqliteDb = writeSnapshotFile(snapshotDir, "data/team-chat-Workspace/workspace.sqlite", "sqlite-data");
+  const sqliteMeta = writeSnapshotFile(snapshotDir, "data/confab-Workspace/metadata.sqlite", "sqlite-meta");
+  const sqliteDb = writeSnapshotFile(snapshotDir, "data/confab-Workspace/workspace.sqlite", "sqlite-data");
   const r2Lock = writeSnapshotFile(snapshotDir, "data/r2/lock", "");
   const r2Obj = writeSnapshotFile(snapshotDir, "data/r2/objects/att-1", "attachment-bytes");
 
   const composeText = options.composeYaml ?? REAL_COMPOSE_YAML;
-  const envText = options.envContent ?? "APP_URL=https://chat.example.test\nENVIRONMENT=production\nTEAM_CHAT_DOMAIN=chat.example.test\nTEAM_CHAT_ACME_EMAIL=ops@example.test\n";
+  const envText = options.envContent ?? "APP_URL=https://chat.example.test\nENVIRONMENT=production\nCONFAB_DOMAIN=chat.example.test\nCONFAB_ACME_EMAIL=ops@example.test\n";
 
   const composeMeta = writeSnapshotFile(snapshotDir, "config/files/compose.yaml", composeText);
   const envMeta = writeSnapshotFile(snapshotDir, "config/files/env", envText);
@@ -98,7 +98,7 @@ function buildSnapshotFixture(options: FixtureOptions = {}) {
   const wranglerMeta = writeSnapshotFile(snapshotDir, "config/files/wrangler.jsonc", REAL_WRANGLER_JSONC);
 
   const renderedCompose: Record<string, any> = {
-    name: "team-chat",
+    name: "confab",
     services: {
       workerd: {
         image: PINNED_IMAGES.app,
@@ -112,7 +112,7 @@ function buildSnapshotFixture(options: FixtureOptions = {}) {
           {
             type: "bind",
             source: envTarget,
-            target: "/etc/team-chat/production.env",
+            target: "/etc/confab/production.env",
             read_only: true,
           },
         ],
@@ -224,28 +224,28 @@ function buildSnapshotFixture(options: FixtureOptions = {}) {
     createdAt: "2026-12-13T08:00:05.123Z",
     promotedFrom: null,
     promotedAt: null,
-    tool: { name: "team-chat-backup", version: "1" },
+    tool: { name: "confab-backup", version: "1" },
     deployment: {
-      projectName: options.projectName ?? "team-chat",
+      projectName: options.projectName ?? "confab",
       composeFile: "compose.yaml",
       envFile: envTarget,
       services: ["caddy", "workerd"],
       dataMount: {
         type: "volume",
-        name: "team-chat_data",
-        source: "team-chat_data",
+        name: "confab_data",
+        source: "confab_data",
         target: "/data",
       },
       excludedVolumes: [],
-      composeEnv: { TEAM_CHAT_ENV_FILE: envTarget },
+      composeEnv: { CONFAB_ENV_FILE: envTarget },
     },
     worker: {
-      name: "team-chat",
+      name: "confab",
       durableObjectClass: "Workspace",
       storage: "sqlite",
-      sqliteDir: "team-chat-Workspace",
+      sqliteDir: "confab-Workspace",
       r2Binding: "FILES",
-      r2Bucket: "team-chat-attachments",
+      r2Bucket: "confab-attachments",
       r2Dir: "r2",
       assetsDir: "./dist/web",
     },
@@ -278,14 +278,14 @@ function buildSnapshotFixture(options: FixtureOptions = {}) {
     },
     data: {
       path: "data",
-      topLevel: ["r2", "team-chat-Workspace"],
+      topLevel: ["r2", "confab-Workspace"],
       fileCount: 4,
       totalBytes: sqliteMeta.size + sqliteDb.size + r2Lock.size + r2Obj.size,
       files: [
         { path: "r2/lock", size: r2Lock.size, sha256: r2Lock.sha256 },
         { path: "r2/objects/att-1", size: r2Obj.size, sha256: r2Obj.sha256 },
-        { path: "team-chat-Workspace/metadata.sqlite", size: sqliteMeta.size, sha256: sqliteMeta.sha256 },
-        { path: "team-chat-Workspace/workspace.sqlite", size: sqliteDb.size, sha256: sqliteDb.sha256 },
+        { path: "confab-Workspace/metadata.sqlite", size: sqliteMeta.size, sha256: sqliteMeta.sha256 },
+        { path: "confab-Workspace/workspace.sqlite", size: sqliteDb.size, sha256: sqliteDb.sha256 },
       ],
     },
     config: {
@@ -327,10 +327,10 @@ function runRestore(
       cwd: REPO_ROOT,
       env: {
         ...process.env,
-        TEAM_CHAT_REPO_ROOT: fixture.fakeRepoRoot,
-        TEAM_CHAT_BACKUP_DIR: fixture.backupDir,
-        TEAM_CHAT_COMPOSE_FILE: fixture.composeTarget,
-        TEAM_CHAT_ENV_FILE: fixture.envTarget,
+        CONFAB_REPO_ROOT: fixture.fakeRepoRoot,
+        CONFAB_BACKUP_DIR: fixture.backupDir,
+        CONFAB_COMPOSE_FILE: fixture.composeTarget,
+        CONFAB_ENV_FILE: fixture.envTarget,
         ...extraEnv,
       },
       encoding: "utf8",
@@ -450,7 +450,7 @@ describe("restore.mjs security & rollback process seam", () => {
 
     // 2. External scope on caddyfile targeting arbitrary host path
     {
-      const outsideTarget = path.join(mkTempDir("team-chat-outside-"), "pwn-cron");
+      const outsideTarget = path.join(mkTempDir("confab-outside-"), "pwn-cron");
       const fixture = buildSnapshotFixture({
         caddyfileScope: "external",
         caddyfileOriginalPath: outsideTarget,
@@ -533,7 +533,7 @@ describe("restore.mjs security & rollback process seam", () => {
 
     // 4. Direct resolveConfigRestoreTarget seam rejects non-canonical originalPath even without validateManifest
     {
-      const root = mkTempDir("team-chat-target-seam-");
+      const root = mkTempDir("confab-target-seam-");
       const repoRoot = path.join(root, "repo");
       fs.mkdirSync(repoRoot, { recursive: true });
       const targetConfig = {
@@ -574,7 +574,7 @@ describe("restore.mjs security & rollback process seam", () => {
     }
   });
 
-  it("rejects unsafe deployment projectName and TEAM_CHAT_PROJECT before invoking container tooling or writing files", () => {
+  it("rejects unsafe deployment projectName and CONFAB_PROJECT before invoking container tooling or writing files", () => {
     const installSentinelDocker = (root: string, markerFile: string) => {
       const binDir = path.join(root, "sentinel-bin");
       fs.mkdirSync(binDir, { recursive: true });
@@ -599,27 +599,27 @@ describe("restore.mjs security & rollback process seam", () => {
       expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
     }
 
-    // 2. Flag-like TEAM_CHAT_PROJECT environment override
+    // 2. Flag-like CONFAB_PROJECT environment override
     {
       const fixture = buildSnapshotFixture();
       const dockerCalled = path.join(fixture.root, "docker-called.txt");
       fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
       const res = runRestore(fixture, {
         PATH: installSentinelDocker(fixture.root, dockerCalled),
-        TEAM_CHAT_PROJECT: "-f/tmp/evil.yaml",
+        CONFAB_PROJECT: "-f/tmp/evil.yaml",
       });
       expect(res.status).not.toBe(0);
-      expect(res.output).toMatch(/project|TEAM_CHAT_PROJECT/i);
+      expect(res.output).toMatch(/project|CONFAB_PROJECT/i);
       expect(fs.existsSync(dockerCalled)).toBe(false);
       expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
     }
 
     // 3. composeArgs rejects unsafe project names directly
     expect(() => composeArgs({ composeFile: "/tmp/compose.yaml" }, "--evil", ["up"])).toThrow(/project/i);
-    expect(composeArgs({ composeFile: "/tmp/compose.yaml" }, "team-chat", ["up"])).toEqual([
+    expect(composeArgs({ composeFile: "/tmp/compose.yaml" }, "confab", ["up"])).toEqual([
       "compose",
       "-p",
-      "team-chat",
+      "confab",
       "-f",
       "/tmp/compose.yaml",
       "up",
@@ -690,8 +690,8 @@ describe("restore.mjs security & rollback process seam", () => {
     // Tampered raw compose.yaml publishing an unapproved proxy port (8787)
     {
       const tamperedCompose = REAL_COMPOSE_YAML.replace(
-        '      - "${TEAM_CHAT_HTTPS_BIND:-0.0.0.0}:443:443/udp"\n',
-        '      - "${TEAM_CHAT_HTTPS_BIND:-0.0.0.0}:443:443/udp"\n      - "0.0.0.0:8787:8787"\n',
+        '      - "${CONFAB_HTTPS_BIND:-0.0.0.0}:443:443/udp"\n',
+        '      - "${CONFAB_HTTPS_BIND:-0.0.0.0}:443:443/udp"\n      - "0.0.0.0:8787:8787"\n',
       );
       const fixture = buildSnapshotFixture({ composeYaml: tamperedCompose });
       fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
@@ -720,7 +720,7 @@ describe("restore.mjs security & rollback process seam", () => {
 
   it("rejects symlink escape inside repository root before writing any file", () => {
     const fixture = buildSnapshotFixture();
-    const escapeDir = mkTempDir("team-chat-symlink-escape-");
+    const escapeDir = mkTempDir("confab-symlink-escape-");
     // Replace repo/docker with a symlink pointing outside repoRoot
     fs.symlinkSync(escapeDir, path.join(fixture.fakeRepoRoot, "docker"));
     fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
@@ -767,13 +767,13 @@ describe("restore.mjs security & rollback process seam", () => {
   });
 
   it("ignores untrusted manifest originalPath for env and compose and restores only to operator-supplied CLI/env targets", () => {
-    const untrustedDir = mkTempDir("team-chat-untrusted-orig-");
+    const untrustedDir = mkTempDir("confab-untrusted-orig-");
     const untrustedEnvOrig = path.join(untrustedDir, "untrusted.env");
     const untrustedComposeOrig = path.join(untrustedDir, "untrusted-compose.yaml");
 
     const fixture = buildSnapshotFixture();
     // Rewrite manifest so env and compose record untrusted external originalPath values,
-    // while the operator points TEAM_CHAT_ENV_FILE and TEAM_CHAT_COMPOSE_FILE at operator targets.
+    // while the operator points CONFAB_ENV_FILE and CONFAB_COMPOSE_FILE at operator targets.
     const manifestPath = path.join(fixture.snapshotDir, "manifest.json");
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
     const composeEntry = manifest.config.files.find((f: any) => f.name === "compose");

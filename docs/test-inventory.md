@@ -1,4 +1,4 @@
-# Team Chat Test Seams & Historical Test Inventory
+# Confab Test Seams & Historical Test Inventory
 
 Detailed breakdown of the black-box test harness and V1 unit, integration, and browser test
 suites. For test commands and day-to-day workflows, see [README.md](../README.md#build-and-tests).
@@ -327,7 +327,7 @@ Coverage in these tickets:
   week 53), snapshot naming/parsing (`nightly-YYYY-MM-DD`, `weekly-YYYY-Www`), weekly promotion
   planning and weekday parsing, retention planning to 7 nightly + 4 weekly (ordering, protection,
   custom limits, invalid inputs), snapshot path safety and SHA-256 checks, JSONC parsing for
-  `wrangler.jsonc`, Worker state-layout extraction (`team-chat`/`Workspace`/sqlite/`FILES`/`r2/`),
+  `wrangler.jsonc`, Worker state-layout extraction (`confab`/`Workspace`/sqlite/`FILES`/`r2/`),
   manifest validation (schema, identity, quiescence, data/R2/SQLite presence, config scopes/modes,
   image/pinned metadata, excluded Caddy volumes), and weekly promotion manifest generation.
 - `test/integration/setup.test.ts` — fresh-start setup token logging, token rotation and stale-token

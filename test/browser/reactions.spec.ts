@@ -801,7 +801,7 @@ test("surfaces a failed Reaction request with Retry, disables controls while pen
 
 test("re-fetches Reactions after a forced reconnect and continues live updates", async ({ browser }) => {
   test.setTimeout(120_000);
-  const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-reactions-reconnect-"));
+  const dataDir = await mkdtemp(path.join(tmpdir(), "confab-reactions-reconnect-"));
   let app: RunningApp | undefined;
   let bobContext: BrowserContext | undefined;
   try {

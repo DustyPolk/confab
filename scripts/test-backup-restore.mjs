@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Operational backup/restore test for the self-hosted Team Chat production stack.
+// Operational backup/restore test for the self-hosted Confab production stack.
 //
 // This drives the real host-side scripts against a real production-like stack
 // on loopback (Caddy on plain HTTP at http://127.0.0.1):
@@ -35,12 +35,12 @@
 //   7. Removes all containers, volumes, networks, and temporary files.
 //
 // Requirements: Docker + Compose, the pinned images already buildable locally
-// (the test builds team-chat:production from docker/production.Dockerfile), and
+// (the test builds confab:production from docker/production.Dockerfile), and
 // free loopback TCP ports 80 and 443 (same prerequisite as pnpm smoke:production).
 //
 // Usage: pnpm test:backup-restore
 //        BACKUP_TEST_KEEP=1 pnpm test:backup-restore   # leave stack for debugging
-//        BACKUP_TEST_SKIP_BUILD=1 pnpm test:backup-restore  # reuse team-chat:production
+//        BACKUP_TEST_SKIP_BUILD=1 pnpm test:backup-restore  # reuse confab:production
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -128,17 +128,17 @@ const REPO_CONFIG_PATHS = [
 ];
 
 const suffix = `${Date.now().toString(36)}${crypto.randomBytes(2).toString("hex")}`;
-const projectName = `team-chat-backup-test-${suffix}`;
-const tmpDir = fs.mkdtempSync(path.join(tmpdir(), "team-chat-backup-restore-"));
+const projectName = `confab-backup-test-${suffix}`;
+const tmpDir = fs.mkdtempSync(path.join(tmpdir(), "confab-backup-restore-"));
 const envFile = path.join(tmpDir, "production.env");
 const backupDir = path.join(tmpDir, "backups");
 const failBinDir = path.join(tmpDir, "fail-bin");
 
 const composeEnv = {
   ...process.env,
-  TEAM_CHAT_ENV_FILE: envFile,
-  TEAM_CHAT_HTTP_BIND: LOCAL_HOST,
-  TEAM_CHAT_HTTPS_BIND: LOCAL_HOST,
+  CONFAB_ENV_FILE: envFile,
+  CONFAB_HTTP_BIND: LOCAL_HOST,
+  CONFAB_HTTPS_BIND: LOCAL_HOST,
 };
 
 let currentStep = "startup";
@@ -182,11 +182,11 @@ function compose(args, options = {}) {
 function scriptEnv(extra = {}) {
   return {
     ...composeEnv,
-    TEAM_CHAT_PROJECT: projectName,
-    TEAM_CHAT_COMPOSE_FILE: COMPOSE_FILE,
-    TEAM_CHAT_BACKUP_DIR: backupDir,
-    TEAM_CHAT_HEALTH_URL: HEALTH_URL,
-    TEAM_CHAT_HEALTH_TIMEOUT_SECONDS: "30",
+    CONFAB_PROJECT: projectName,
+    CONFAB_COMPOSE_FILE: COMPOSE_FILE,
+    CONFAB_BACKUP_DIR: backupDir,
+    CONFAB_HEALTH_URL: HEALTH_URL,
+    CONFAB_HEALTH_TIMEOUT_SECONDS: "30",
     ...extra,
   };
 }
@@ -447,7 +447,7 @@ async function seedState() {
 
   // Upload one Attachment (binary bytes) and claim it on root Message 2.
   state.attachmentBytes = Buffer.concat([
-    Buffer.from(`TEAM_CHAT_BACKUP_RESTORE_ATTACHMENT_CANARY_${suffix}:`, "utf8"),
+    Buffer.from(`CONFAB_BACKUP_RESTORE_ATTACHMENT_CANARY_${suffix}:`, "utf8"),
     Buffer.from(Array.from({ length: 4096 }, (_, index) => (index * 37 + 11) & 0xff)),
   ]);
   const uploadBody = await client.uploadAttachment({
@@ -889,7 +889,7 @@ async function verifyRestoredDataVolume(label, expectedImageId) {
   );
   assert(ownership.rootOwner === "65532:65532", `${label}: /data root owner is ${String(ownership.rootOwner)}`);
   assert(!ownership.safetyDirPresent, `${label}: ${RESTORE_SAFETY_DIR_NAME} is still present in /data`);
-  assert(ownership.topLevel.includes("team-chat-Workspace"), `${label}: /data lacks team-chat-Workspace/`);
+  assert(ownership.topLevel.includes("confab-Workspace"), `${label}: /data lacks confab-Workspace/`);
   assert(ownership.topLevel.includes("r2"), `${label}: /data lacks r2/`);
   assert(ownership.checked > 0, `${label}: no entries inspected in /data`);
   note(
@@ -939,7 +939,7 @@ function writeDockerFailureShim() {
 
 function runBackupForDate(date, extraEnv = {}) {
   return runNodeScript("backup.mjs", [], {
-    TEAM_CHAT_BACKUP_DATE: date,
+    CONFAB_BACKUP_DATE: date,
     ...extraEnv,
   });
 }
@@ -966,8 +966,8 @@ async function runRetentionPhase() {
   assert(volumeMount.startsWith("/"), `unexpected data volume mountpoint: ${JSON.stringify(volumeMount)}`);
   const destinationInsideVolume = path.join(volumeMount, "backups");
   const insideResult = runNodeScript("backup.mjs", [], {
-    TEAM_CHAT_BACKUP_DATE: BACKUP_DATES[0],
-    TEAM_CHAT_BACKUP_DIR: destinationInsideVolume,
+    CONFAB_BACKUP_DATE: BACKUP_DATES[0],
+    CONFAB_BACKUP_DIR: destinationInsideVolume,
   });
   assert(
     insideResult.status !== 0,
@@ -1132,7 +1132,7 @@ async function runRetentionPhase() {
     assert(manifest.image.app.id === container.state.imageId, `${snapshot.id}: image id mismatch`);
     assert(manifest.image.pinned.workerd === "1.20261214.1", `${snapshot.id}: unexpected workerd ${manifest.image.pinned.workerd}`);
     assert(manifest.image.pinned.caddy === "2.11.9", `${snapshot.id}: unexpected caddy ${manifest.image.pinned.caddy}`);
-    assert(manifest.worker.name === "team-chat" && manifest.worker.sqliteDir === "team-chat-Workspace", `${snapshot.id}: wrong Worker layout`);
+    assert(manifest.worker.name === "confab" && manifest.worker.sqliteDir === "confab-Workspace", `${snapshot.id}: wrong Worker layout`);
     assert(manifest.config.files.some((file) => file.name === "compose"), `${snapshot.id}: compose config missing`);
     assert(manifest.config.files.some((file) => file.name === "env"), `${snapshot.id}: env config missing`);
     assert(manifest.config.files.some((file) => file.name === "wrangler"), `${snapshot.id}: wrangler config missing`);
@@ -1178,7 +1178,7 @@ async function runRestoreSuccessPhase() {
   assert(fs.existsSync(backupDir), "backup directory disappeared when live data was wiped");
 
   const result = runNodeScript("restore.mjs", ["--snapshot", RESTORE_SNAPSHOT_ID], {
-    TEAM_CHAT_HEALTH_TIMEOUT_SECONDS: "30",
+    CONFAB_HEALTH_TIMEOUT_SECONDS: "30",
   });
   assert(
     result.status === 0,
@@ -1265,8 +1265,8 @@ async function runRollbackFailurePhase(restored) {
   fs.writeFileSync(envFile, envWithCanary);
   const failingHealthUrl = `http://${LOCAL_HOST}/api/health-unavailable`;
   const failure = runNodeScript("restore.mjs", ["--snapshot", RESTORE_SNAPSHOT_ID], {
-    TEAM_CHAT_HEALTH_URL: failingHealthUrl,
-    TEAM_CHAT_HEALTH_TIMEOUT_SECONDS: "3",
+    CONFAB_HEALTH_URL: failingHealthUrl,
+    CONFAB_HEALTH_TIMEOUT_SECONDS: "3",
   });
   assert(
     failure.status !== 0,
@@ -1358,7 +1358,7 @@ async function runCorruptSnapshotPreflightPhase(restored) {
 
   try {
     const failure = runNodeScript("restore.mjs", ["--snapshot", CORRUPT_SNAPSHOT_ID], {
-      TEAM_CHAT_HEALTH_TIMEOUT_SECONDS: "5",
+      CONFAB_HEALTH_TIMEOUT_SECONDS: "5",
     });
     assert(
       failure.status !== 0,
@@ -1402,7 +1402,7 @@ async function runImageMismatchPreflightPhase(restored) {
 
   try {
     const failure = runNodeScript("restore.mjs", ["--snapshot", IMAGE_MISMATCH_SNAPSHOT_ID], {
-      TEAM_CHAT_HEALTH_TIMEOUT_SECONDS: "5",
+      CONFAB_HEALTH_TIMEOUT_SECONDS: "5",
     });
     assert(
       failure.status !== 0,
@@ -1450,8 +1450,8 @@ async function runTamperedSnapshotPreflightPhase(restored) {
     fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 
     const failure = runNodeScript("restore.mjs", ["--snapshot", TAMPERED_SNAPSHOT_ID], {
-      TEAM_CHAT_ENV_FILE: sentinelEnvPath,
-      TEAM_CHAT_HEALTH_TIMEOUT_SECONDS: "5",
+      CONFAB_ENV_FILE: sentinelEnvPath,
+      CONFAB_HEALTH_TIMEOUT_SECONDS: "5",
     });
     assert(
       failure.status !== 0,
@@ -1531,9 +1531,9 @@ async function runTamperedSnapshotPreflightPhase(restored) {
     const freshEnvPath = path.join(tmpDir, "fresh-rollback-env.env");
     fs.rmSync(freshEnvPath, { force: true });
     const rollbackFailure = runNodeScript("restore.mjs", ["--snapshot", RESTORE_SNAPSHOT_ID], {
-      TEAM_CHAT_ENV_FILE: freshEnvPath,
-      TEAM_CHAT_HEALTH_URL: `http://${LOCAL_HOST}/api/health-unavailable`,
-      TEAM_CHAT_HEALTH_TIMEOUT_SECONDS: "3",
+      CONFAB_ENV_FILE: freshEnvPath,
+      CONFAB_HEALTH_URL: `http://${LOCAL_HOST}/api/health-unavailable`,
+      CONFAB_HEALTH_TIMEOUT_SECONDS: "3",
     });
     assert(
       rollbackFailure.status !== 0,
@@ -1613,7 +1613,7 @@ async function cleanup() {
     process.stdout.write(`  env file: ${envFile}\n`);
     process.stdout.write(`  backup dir: ${backupDir}\n`);
     process.stdout.write(
-      `  Tear down with: TEAM_CHAT_ENV_FILE=${envFile} TEAM_CHAT_HTTP_BIND=${LOCAL_HOST} TEAM_CHAT_HTTPS_BIND=${LOCAL_HOST} docker compose -p ${projectName} -f ${COMPOSE_FILE} down -v\n`,
+      `  Tear down with: CONFAB_ENV_FILE=${envFile} CONFAB_HTTP_BIND=${LOCAL_HOST} CONFAB_HTTPS_BIND=${LOCAL_HOST} docker compose -p ${projectName} -f ${COMPOSE_FILE} down -v\n`,
     );
     return;
   }
@@ -1651,8 +1651,8 @@ async function run() {
   originalEnvContent = Buffer.from(
     [
       `APP_URL=http://${LOCAL_HOST}`,
-      `TEAM_CHAT_DOMAIN=http://${LOCAL_HOST}`,
-      "TEAM_CHAT_ACME_EMAIL=ops@localhost.test",
+      `CONFAB_DOMAIN=http://${LOCAL_HOST}`,
+      "CONFAB_ACME_EMAIL=ops@localhost.test",
       "ENVIRONMENT=production",
       "",
     ].join("\n"),
@@ -1684,8 +1684,8 @@ async function run() {
   const image = ops.imageInfo(IMAGE);
   assert(image !== null && image.id !== null, `production image ${IMAGE} not found locally`);
   assert(
-    image.labels?.["org.team-chat.workerd-version"] === "1.20261214.1",
-    `production image workerd label is ${JSON.stringify(image.labels?.["org.team-chat.workerd-version"])}; expected 1.20261214.1`,
+    image.labels?.["org.confab.workerd-version"] === "1.20261214.1",
+    `production image workerd label is ${JSON.stringify(image.labels?.["org.confab.workerd-version"])}; expected 1.20261214.1`,
   );
   note(`pinned image ${IMAGE} = ${image.id} (workerd 1.20261214.1)`);
   assert(ops.imageInfo(WORKERD_IMAGE) !== null, `pinned base image ${WORKERD_IMAGE} is not present locally`);

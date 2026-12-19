@@ -55,8 +55,8 @@ describe("production-style app under pinned workerd", () => {
       const response = await app.client().get("/api/health");
       expect(response.status).toBe(200);
 
-      expect(readdirSync(app.dataDir)).toContain("team-chat-Workspace");
-      const doStateDir = path.join(app.dataDir, "team-chat-Workspace");
+      expect(readdirSync(app.dataDir)).toContain("confab-Workspace");
+      const doStateDir = path.join(app.dataDir, "confab-Workspace");
       expect(readdirSync(doStateDir).some((name) => name.endsWith(".sqlite"))).toBe(true);
     });
 

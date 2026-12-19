@@ -28,7 +28,7 @@ sed -e "s/workerd:8787/127.0.0.1:$port/" \
   -e 's/^\tadmin off/\tadmin off\n\thttp_port 18080\n\thttps_port 18443/' \
   "$root/docker/Caddyfile" >"$work/Caddyfile"
 "$engine" run -d --rm --name "$name" --network host \
-  -e TEAM_CHAT_DOMAIN=localhost -e TEAM_CHAT_ACME_EMAIL=ops@example.test \
+  -e CONFAB_DOMAIN=localhost -e CONFAB_ACME_EMAIL=ops@example.test \
   -v "$work/Caddyfile:/etc/caddy/Caddyfile:ro,Z" docker.io/library/caddy:2.11.9 >/dev/null
 
 for _ in $(seq 1 50); do

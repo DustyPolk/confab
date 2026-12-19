@@ -1,4 +1,4 @@
-# systemd timer for the Team Chat quiesced nightly backup.
+# systemd timer for the Confab quiesced nightly backup.
 #
 # Runs daily at 03:00 host local time (the documented off-hours default). The
 # backup briefly stops workerd while /data is copied, so Caddy returns 503 for
@@ -7,16 +7,16 @@
 #
 # Enable with:
 #   sudo systemctl daemon-reload
-#   sudo systemctl enable --now team-chat-backup.timer
-#   systemctl list-timers team-chat-backup.timer
+#   sudo systemctl enable --now confab-backup.timer
+#   systemctl list-timers confab-backup.timer
 [Unit]
-Description=Daily off-hours Team Chat quiesced backup
+Description=Daily off-hours Confab quiesced backup
 
 [Timer]
 OnCalendar=*-*-* 03:00:00
 Persistent=true
 AccuracySec=1min
-Unit=team-chat-backup.service
+Unit=confab-backup.service
 
 [Install]
 WantedBy=timers.target

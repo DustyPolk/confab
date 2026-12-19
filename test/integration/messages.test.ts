@@ -1187,7 +1187,7 @@ describe("Message preservation and attribution", () => {
 
 describe("Message persistence and logging", () => {
   it("persists Messages, sequences, lastActivityAt, and idempotency keys across restarts", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-messages-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-messages-"));
     try {
       let channelId = "";
       let messagesBefore: Message[] = [];

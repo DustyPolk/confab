@@ -135,7 +135,7 @@ test("accepts an invite link in a second browser context and lands in the authen
       await expect(inviteePage.getByText("That handle is already in use.")).toBeVisible();
       await expect(inviteePage).toHaveURL(`${app.baseUrl}/invite`);
       expect(
-        (await inviteeContext.cookies()).some((cookie) => cookie.name === "team_chat_session"),
+        (await inviteeContext.cookies()).some((cookie) => cookie.name === "confab_session"),
       ).toBe(false);
 
       // A free Handle accepts the invite and signs the new Member in.
@@ -154,7 +154,7 @@ test("accepts an invite link in a second browser context and lands in the authen
       await expect(inviteePage.locator("body")).not.toContainText(created.token);
 
       const cookies = await inviteeContext.cookies();
-      const sessionCookie = cookies.find((cookie) => cookie.name === "team_chat_session");
+      const sessionCookie = cookies.find((cookie) => cookie.name === "confab_session");
       expect(sessionCookie).toBeDefined();
       expect(sessionCookie?.httpOnly).toBe(true);
       expect(sessionCookie?.sameSite).toBe("Lax");

@@ -61,11 +61,11 @@ describe("protected routes and session authentication", () => {
       expect(anonymous.bodyText).not.toContain("setupToken");
 
       for (const cookie of [
-        "team_chat_session=sess_" + "A".repeat(43),
-        "team_chat_session=not-a-session-token",
-        "team_chat_session=",
+        "confab_session=sess_" + "A".repeat(43),
+        "confab_session=not-a-session-token",
+        "confab_session=",
         "other=1",
-        "team_chat_session=sess_" + "A".repeat(43) + "; extra=1",
+        "confab_session=sess_" + "A".repeat(43) + "; extra=1",
       ]) {
         const response = await client.get("/api/auth/me", { headers: { cookie } });
         expect(response.status, cookie).toBe(401);
@@ -93,14 +93,14 @@ describe("protected routes and session authentication", () => {
       const refreshed = parseSetCookie(me.setCookies[0] ?? "");
       expect(refreshed).not.toBeNull();
       expect(refreshed).toMatchObject({
-        name: "team_chat_session",
+        name: "confab_session",
         path: "/",
         httpOnly: true,
         sameSite: "lax",
         secure: false,
         maxAge: 2_592_000,
       });
-      expect(refreshed?.value).toBe(setup.client.jar.get("team_chat_session"));
+      expect(refreshed?.value).toBe(setup.client.jar.get("confab_session"));
       expect(refreshed?.value).toMatch(/^sess_[A-Za-z0-9_-]{43}$/);
 
       // The raw session token appears only in the cookie, never in JSON or logs.
@@ -126,7 +126,7 @@ describe("protected routes and session authentication", () => {
     await withApp(async (app) => {
       const setup = await completeFirstRunSetup(app, setupInput());
       expect(setup.response.status).toBe(201);
-      const rawToken = setup.client.jar.get("team_chat_session") ?? "";
+      const rawToken = setup.client.jar.get("confab_session") ?? "";
       expect(rawToken).toMatch(/^sess_/);
 
       const headerOnly = await app.client().get("/api/auth/me", {
@@ -169,7 +169,7 @@ describe("sign-in", () => {
       const setup = await completeFirstRunSetup(app, setupInput());
       expect(setup.response.status).toBe(201);
       const setupBody = setup.response.json<AuthSessionResponse>();
-      const setupToken = setup.client.jar.get("team_chat_session") ?? "";
+      const setupToken = setup.client.jar.get("confab_session") ?? "";
 
       const signInClient = app.client();
       const response = await signInClient.post("/api/auth/login", {
@@ -186,7 +186,7 @@ describe("sign-in", () => {
       const cookie = parseSetCookie(response.setCookies[0] ?? "");
       expect(cookie).not.toBeNull();
       expect(cookie).toMatchObject({
-        name: "team_chat_session",
+        name: "confab_session",
         path: "/",
         httpOnly: true,
         sameSite: "lax",
@@ -196,7 +196,7 @@ describe("sign-in", () => {
       const loginToken = cookie?.value ?? "";
       expect(loginToken).toMatch(/^sess_[A-Za-z0-9_-]{43}$/);
       expect(loginToken).not.toBe(setupToken);
-      expect(signInClient.jar.get("team_chat_session")).toBe(loginToken);
+      expect(signInClient.jar.get("confab_session")).toBe(loginToken);
 
       // The new session accesses the profile and survives as its own session.
       const me = await signInClient.get("/api/auth/me");
@@ -234,7 +234,7 @@ describe("sign-in", () => {
     await withApp(async (app) => {
       const setup = await completeFirstRunSetup(app, setupInput());
       expect(setup.response.status).toBe(201);
-      const firstToken = setup.client.jar.get("team_chat_session") ?? "";
+      const firstToken = setup.client.jar.get("confab_session") ?? "";
       expect(firstToken).toMatch(/^sess_/);
 
       // Repeating sign-in from the same browser presents the old cookie and
@@ -243,11 +243,11 @@ describe("sign-in", () => {
         json: { email: setup.input.email, password: setup.input.password },
       });
       expect(response.status).toBe(200);
-      const secondToken = setup.client.jar.get("team_chat_session") ?? "";
+      const secondToken = setup.client.jar.get("confab_session") ?? "";
       expect(secondToken).toMatch(/^sess_/);
       expect(secondToken).not.toBe(firstToken);
 
-      const stale = app.client({ defaultHeaders: { cookie: `team_chat_session=${firstToken}` } });
+      const stale = app.client({ defaultHeaders: { cookie: `confab_session=${firstToken}` } });
       expect((await stale.get("/api/auth/me")).status).toBe(401);
       expect((await setup.client.get("/api/auth/me")).status).toBe(200);
     });
@@ -436,7 +436,7 @@ describe("sign-in", () => {
           expect(response.headers.get("access-control-allow-origin"), label).toBeNull();
           expect(response.setCookies, label).toEqual([]);
         }
-        expect(client.jar.has("team_chat_session")).toBe(false);
+        expect(client.jar.has("confab_session")).toBe(false);
         expect(app.logs.combined.text).not.toContain("evil.example");
 
         // Rejected origins did not consume the configured two-attempt window.
@@ -554,10 +554,10 @@ describe("sign-in", () => {
         const wrongPassword = uniquePassword("wrong");
 
         const attackerIpA = app.client({
-          defaultHeaders: { "x-team-chat-client-ip": "203.0.113.10" },
+          defaultHeaders: { "x-confab-client-ip": "203.0.113.10" },
         });
         const legitimateIpB = app.client({
-          defaultHeaders: { "x-team-chat-client-ip": "203.0.113.20" },
+          defaultHeaders: { "x-confab-client-ip": "203.0.113.20" },
         });
 
         // Attacker on IP A spends 2 of 3 attempts guessing Admin's password.
@@ -670,7 +670,7 @@ describe("sign-in", () => {
         // Four distinct IPs each make 1 failed attempt (well under per-IP and per-(IP,email) caps).
         for (let octet = 1; octet <= 4; octet += 1) {
           const bot = app.client({
-            defaultHeaders: { "x-team-chat-client-ip": `198.51.100.${octet}` },
+            defaultHeaders: { "x-confab-client-ip": `198.51.100.${octet}` },
           });
           const res = await bot.post("/api/auth/login", {
             json: { email: setup.input.email, password: wrongPassword },
@@ -680,7 +680,7 @@ describe("sign-in", () => {
 
         // 5th attempt from a fresh IP hits the global per-email circuit breaker.
         const freshIp = app.client({
-          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.50" },
+          defaultHeaders: { "x-confab-client-ip": "198.51.100.50" },
         });
         const globalBlocked = await freshIp.post("/api/auth/login", {
           json: { email: setup.input.email, password: setup.input.password },
@@ -717,18 +717,18 @@ describe("sign-in", () => {
         const wrongPassword = uniquePassword("wrong");
 
         const v6Host1 = app.client({
-          defaultHeaders: { "x-team-chat-client-ip": "2001:db8:abcd:1::1" },
+          defaultHeaders: { "x-confab-client-ip": "2001:db8:abcd:1::1" },
         });
         const v6Host2 = app.client({
           defaultHeaders: {
-            "x-team-chat-client-ip": "[2001:0DB8:abcd:0001:ffff:ffff:ffff:ffff%eth0]",
+            "x-confab-client-ip": "[2001:0DB8:abcd:0001:ffff:ffff:ffff:ffff%eth0]",
           },
         });
         const v6Host3 = app.client({
-          defaultHeaders: { "x-team-chat-client-ip": "2001:db8:abcd:1:1234::5" },
+          defaultHeaders: { "x-confab-client-ip": "2001:db8:abcd:1:1234::5" },
         });
         const otherV6Prefix = app.client({
-          defaultHeaders: { "x-team-chat-client-ip": "2001:db8:abcd:2::1" },
+          defaultHeaders: { "x-confab-client-ip": "2001:db8:abcd:2::1" },
         });
 
         expect(
@@ -762,10 +762,10 @@ describe("sign-in", () => {
 
         // IPv4-mapped IPv6 shares the same bucket as plain IPv4.
         const v4Client = app.client({
-          defaultHeaders: { "x-team-chat-client-ip": "203.0.113.50" },
+          defaultHeaders: { "x-confab-client-ip": "203.0.113.50" },
         });
         const v4MappedClient = app.client({
-          defaultHeaders: { "x-team-chat-client-ip": "::ffff:203.0.113.50" },
+          defaultHeaders: { "x-confab-client-ip": "::ffff:203.0.113.50" },
         });
         expect(
           (
@@ -810,13 +810,13 @@ describe("sign-in", () => {
         for (let attempt = 1; attempt <= 2; attempt += 1) {
           const response = await app.client().post("/api/auth/login", {
             json: { email: `spoof-${attempt}@example.test`, password: wrongPassword },
-            headers: { "x-team-chat-client-ip": `203.0.113.${attempt}` },
+            headers: { "x-confab-client-ip": `203.0.113.${attempt}` },
           });
           expect(response.status).toBe(401);
         }
         const blocked = await app.client().post("/api/auth/login", {
           json: { email: "spoof-3@example.test", password: wrongPassword },
-          headers: { "x-team-chat-client-ip": "203.0.113.99" },
+          headers: { "x-confab-client-ip": "203.0.113.99" },
         });
         expect(blocked.status).toBe(429);
         expect(blocked.json<ApiErrorBody>().error.code).toBe("rate_limited");
@@ -860,7 +860,7 @@ describe("sign-in", () => {
         const cookieHeader = signIn.setCookies[0] ?? "";
         expect(cookieHeader).toContain("; Secure");
         expect(parseSetCookie(cookieHeader)).toMatchObject({
-          name: "__Host-team_chat_session",
+          name: "__Host-confab_session",
           httpOnly: true,
           sameSite: "lax",
           secure: true,
@@ -877,7 +877,7 @@ describe("sign-out", () => {
     await withApp(async (app) => {
       const setup = await completeFirstRunSetup(app, setupInput());
       expect(setup.response.status).toBe(201);
-      const setupToken = setup.client.jar.get("team_chat_session") ?? "";
+      const setupToken = setup.client.jar.get("confab_session") ?? "";
 
       // A second independent sign-in represents the same User on another device.
       const otherDevice = app.client();
@@ -885,7 +885,7 @@ describe("sign-out", () => {
         json: { email: setup.input.email, password: setup.input.password },
       });
       expect(otherSignIn.status).toBe(200);
-      const otherToken = otherDevice.jar.get("team_chat_session") ?? "";
+      const otherToken = otherDevice.jar.get("confab_session") ?? "";
       expect(otherToken).not.toBe(setupToken);
 
       const response = await setup.client.post("/api/auth/logout");
@@ -899,7 +899,7 @@ describe("sign-out", () => {
       const cleared = parseSetCookie(response.setCookies[0] ?? "");
       expect(cleared).not.toBeNull();
       expect(cleared).toMatchObject({
-        name: "team_chat_session",
+        name: "confab_session",
         value: "",
         path: "/",
         httpOnly: true,
@@ -907,11 +907,11 @@ describe("sign-out", () => {
         secure: false,
         maxAge: 0,
       });
-      expect(setup.client.jar.has("team_chat_session")).toBe(false);
+      expect(setup.client.jar.has("confab_session")).toBe(false);
 
       // The revoked session token no longer authenticates anything, even if a
       // client keeps sending the old cookie value.
-      const replay = app.client({ defaultHeaders: { cookie: `team_chat_session=${setupToken}` } });
+      const replay = app.client({ defaultHeaders: { cookie: `confab_session=${setupToken}` } });
       const meAfterLogout = await replay.get("/api/auth/me");
       expect(meAfterLogout.status).toBe(401);
       expect(meAfterLogout.json<ApiErrorBody>().error.code).toBe("unauthenticated");
@@ -936,7 +936,7 @@ describe("sign-out", () => {
     await withApp(async (app) => {
       const setup = await completeFirstRunSetup(app, setupInput());
       expect(setup.response.status).toBe(201);
-      const validToken = setup.client.jar.get("team_chat_session") ?? "";
+      const validToken = setup.client.jar.get("confab_session") ?? "";
 
       const anonymous = await app.client().post("/api/auth/logout");
       expect(anonymous.status).toBe(401);
@@ -959,11 +959,11 @@ describe("sign-out", () => {
       expect(app.logs.combined.text).not.toContain("evil.example");
 
       // Rejected origins and anonymous attempts did not revoke the session.
-      expect(setup.client.jar.get("team_chat_session")).toBe(validToken);
+      expect(setup.client.jar.get("confab_session")).toBe(validToken);
       expect((await setup.client.get("/api/auth/me")).status).toBe(200);
 
       const invalidCookie = app.client({
-        defaultHeaders: { cookie: "team_chat_session=sess_" + "A".repeat(43) },
+        defaultHeaders: { cookie: "confab_session=sess_" + "A".repeat(43) },
       });
       const invalidLogout = await invalidCookie.post("/api/auth/logout");
       expect(invalidLogout.status).toBe(401);
@@ -1010,7 +1010,7 @@ describe("sign-out", () => {
           origin: "https://chat.example.test",
         });
         expect(signIn.status).toBe(200);
-        const token = client.jar.get("__Host-team_chat_session") ?? "";
+        const token = client.jar.get("__Host-confab_session") ?? "";
 
         const logout = await client.post("/api/auth/logout", {
           origin: "https://chat.example.test",
@@ -1019,14 +1019,14 @@ describe("sign-out", () => {
         const clearedHeader = logout.setCookies[0] ?? "";
         expect(clearedHeader).toContain("; Secure");
         expect(parseSetCookie(clearedHeader)).toMatchObject({
-          name: "__Host-team_chat_session",
+          name: "__Host-confab_session",
           value: "",
           maxAge: 0,
           httpOnly: true,
           sameSite: "lax",
           secure: true,
         });
-        const replay = app.client({ defaultHeaders: { cookie: `__Host-team_chat_session=${token}` } });
+        const replay = app.client({ defaultHeaders: { cookie: `__Host-confab_session=${token}` } });
         expect((await replay.get("/api/auth/me")).status).toBe(401);
       },
       { env },
@@ -1035,7 +1035,7 @@ describe("sign-out", () => {
 });
 
 async function findWorkspaceSqlitePath(dataDir: string): Promise<string> {
-  const doDir = path.join(dataDir, "team-chat-Workspace");
+  const doDir = path.join(dataDir, "confab-Workspace");
   const entries = await readdir(doDir);
   for (const entry of entries) {
     if (!entry.endsWith(".sqlite")) {
@@ -1059,7 +1059,7 @@ async function findWorkspaceSqlitePath(dataDir: string): Promise<string> {
 
 describe("maintenance alarm pruning", () => {
   it("prunes expired/revoked sessions and expired rate-limit buckets without disturbing active state", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-alarm-prune-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-alarm-prune-"));
     const env = {
       TRUST_PROXY_CLIENT_IP: "true",
       ATTACHMENT_CLEANUP_SWEEP_SECONDS: "1",
@@ -1082,7 +1082,7 @@ describe("maintenance alarm pruning", () => {
       try {
         const setup = await completeFirstRunSetup(first, setupInput());
         expect(setup.response.status).toBe(201);
-        activeToken = setup.client.jar.get("team_chat_session") ?? "";
+        activeToken = setup.client.jar.get("confab_session") ?? "";
         activeUserId = setup.response.json<AuthSessionResponse>().user.id;
 
         // Create and revoke a second session via sign-in + logout.
@@ -1094,12 +1094,12 @@ describe("maintenance alarm pruning", () => {
             })
           ).status,
         ).toBe(200);
-        revokedToken = secondDevice.jar.get("team_chat_session") ?? "";
+        revokedToken = secondDevice.jar.get("confab_session") ?? "";
         expect((await secondDevice.post("/api/auth/logout")).status).toBe(200);
 
         // Create short-lived (1s) sign-in buckets that will expire before the sweep.
         const shortWindowClient = first.client({
-          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.70" },
+          defaultHeaders: { "x-confab-client-ip": "198.51.100.70" },
         });
         expect(
           (
@@ -1111,7 +1111,7 @@ describe("maintenance alarm pruning", () => {
 
         // Create a long-lived (60s) invite-inspect bucket that must survive the sweep.
         const longWindowClient = first.client({
-          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.71" },
+          defaultHeaders: { "x-confab-client-ip": "198.51.100.71" },
         });
         expect(
           (
@@ -1127,7 +1127,7 @@ describe("maintenance alarm pruning", () => {
         // Active session still authenticates; revoked session still fails.
         expect((await setup.client.get("/api/auth/me")).status).toBe(200);
         const revokedReplay = first.client({
-          defaultHeaders: { cookie: `team_chat_session=${revokedToken}` },
+          defaultHeaders: { cookie: `confab_session=${revokedToken}` },
         });
         expect((await revokedReplay.get("/api/auth/me")).status).toBe(401);
 
@@ -1194,7 +1194,7 @@ describe("maintenance alarm pruning", () => {
       try {
         await new Promise((resolve) => setTimeout(resolve, 1_800));
         const activeClient = second.client({
-          defaultHeaders: { cookie: `team_chat_session=${activeToken}` },
+          defaultHeaders: { cookie: `confab_session=${activeToken}` },
         });
         expect((await activeClient.get("/api/auth/me")).status).toBe(200);
       } finally {
@@ -1219,7 +1219,7 @@ describe("maintenance alarm pruning", () => {
   }, 20_000);
 
   it("skips session SQLite writes inside the 1-hour roll interval and refreshes Set-Cookie centrally when a session rolls", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-session-roll-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-session-roll-"));
     try {
       let token = "";
       let initialRow:
@@ -1232,7 +1232,7 @@ describe("maintenance alarm pruning", () => {
       try {
         const setup = await completeFirstRunSetup(first, setupInput());
         expect(setup.response.status).toBe(201);
-        token = setup.client.jar.get("team_chat_session") ?? "";
+        token = setup.client.jar.get("confab_session") ?? "";
         expect(token).toMatch(/^sess_/);
 
         // Wait briefly so any unintended timestamp write would be distinguishable.
@@ -1270,13 +1270,13 @@ describe("maintenance alarm pruning", () => {
       const second = await startApp({ dataDir });
       try {
         const client = second.client({
-          defaultHeaders: { cookie: `team_chat_session=${token}` },
+          defaultHeaders: { cookie: `confab_session=${token}` },
         });
         const rolledWorkspace = await client.get("/api/workspace");
         expect(rolledWorkspace.status).toBe(200);
         expect(rolledWorkspace.setCookies).toHaveLength(1);
         expect(parseSetCookie(rolledWorkspace.setCookies[0] ?? "")).toMatchObject({
-          name: "team_chat_session",
+          name: "confab_session",
           value: token,
           path: "/",
           httpOnly: true,
@@ -1320,7 +1320,7 @@ describe("maintenance alarm pruning", () => {
       const third = await startApp({ dataDir });
       try {
         const client = third.client({
-          defaultHeaders: { cookie: `team_chat_session=${token}` },
+          defaultHeaders: { cookie: `confab_session=${token}` },
         });
         // GET /api/auth/me already sets Set-Cookie; central router must NOT duplicate it when rolled.
         const me = await client.get("/api/auth/me");
@@ -1346,14 +1346,14 @@ describe("maintenance alarm pruning", () => {
       const fourth = await startApp({ dataDir });
       try {
         const client = fourth.client({
-          defaultHeaders: { cookie: `team_chat_session=${token}` },
+          defaultHeaders: { cookie: `confab_session=${token}` },
         });
         // POST /api/auth/logout clears the cookie; central router must NOT append a refreshed cookie.
         const logout = await client.post("/api/auth/logout");
         expect(logout.status).toBe(200);
         expect(logout.setCookies).toHaveLength(1);
         expect(parseSetCookie(logout.setCookies[0] ?? "")).toMatchObject({
-          name: "team_chat_session",
+          name: "confab_session",
           value: "",
           maxAge: 0,
         });

@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for your interest in Team Chat. This project is in beta, and bug reports, fixes, and small
+Thanks for your interest in Confab. This project is in beta, and bug reports, fixes, and small
 focused improvements are welcome.
 
 Please read the [Code of Conduct](CODE_OF_CONDUCT.md) first. Do not report security problems in a
@@ -60,7 +60,7 @@ pnpm build            # production build of the web app and the Worker
 
 Run `pnpm check` before you open a pull request. Add or update tests for behavior you change. The
 tests run against the real built bundle under the pinned workerd binary, so avoid mocking SQLite
-or HTTP. Set `TEAM_CHAT_SKIP_BUILD=1` to reuse an existing `dist/` while you iterate.
+or HTTP. Set `CONFAB_SKIP_BUILD=1` to reuse an existing `dist/` while you iterate.
 
 `pnpm smoke:production` and `pnpm test:backup-restore` need Docker and free ports 80 and 443. Run
 them if you change deployment, ingress, backup, or restore code.
@@ -75,7 +75,7 @@ them if you change deployment, ingress, backup, or restore code.
 ## Issues
 
 Use GitHub issues for bugs and feature requests, and pick the matching template. Include the
-version, how you run Team Chat, and steps to reproduce.
+version, how you run Confab, and steps to reproduce.
 
 The maintainers also keep planning notes as markdown files under `.scratch/<feature-slug>/`, with
 a `Status:` line in each file. See [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md) and

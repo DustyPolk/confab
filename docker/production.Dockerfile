@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# Multi-stage production image for Team Chat.
+# Multi-stage production image for Confab.
 #
 # Build stage (Node 26 LTS): installs locked dependencies, builds the Vite SPA
 # into dist/web, and prebundles the Worker into dist/worker/index.js.
@@ -8,7 +8,7 @@
 # Worker, the built SPA, and wrangler.jsonc. There is no shell, Node, package
 # manager, or build tool in the runtime image; wrangler.jsonc sets
 # `no_bundle: true`. State lives in the /data volume and configuration is read
-# from a read-only env file mounted at /etc/team-chat/production.env.
+# from a read-only env file mounted at /etc/confab/production.env.
 FROM node:26.12.1-trixie-slim AS build
 
 ENV PNPM_HOME=/pnpm \
@@ -31,10 +31,10 @@ RUN pnpm build
 
 FROM cloudflare/workerd:1.20261214.1 AS runtime
 
-LABEL org.opencontainers.image.title="team-chat" \
-      org.opencontainers.image.description="Self-hosted Team Chat production image" \
+LABEL org.opencontainers.image.title="confab" \
+      org.opencontainers.image.description="Self-hosted Confab production image" \
       org.opencontainers.image.version="0.2.0-beta.1" \
-      org.team-chat.workerd-version="1.20261214.1"
+      org.confab.workerd-version="1.20261214.1"
 
 WORKDIR /app
 
@@ -52,4 +52,4 @@ EXPOSE 8787
 # bindings from the read-only env file mounted by Compose. SIGTERM drains
 # requests and closes SQLite; Compose allows a 30-second stop grace period.
 ENTRYPOINT ["/usr/local/bin/workerd"]
-CMD ["serve", "/app/wrangler.jsonc", "--experimental", "--data-dir=/data", "--env-file=/etc/team-chat/production.env", "--socket-addr=http=*:8787"]
+CMD ["serve", "/app/wrangler.jsonc", "--experimental", "--data-dir=/data", "--env-file=/etc/confab/production.env", "--socket-addr=http=*:8787"]

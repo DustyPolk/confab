@@ -261,7 +261,7 @@ test("delivers live edits and Tombstones across contexts and re-fetches them aft
   browser,
 }) => {
   test.setTimeout(120_000);
-  const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-edits-reconnect-"));
+  const dataDir = await mkdtemp(path.join(tmpdir(), "confab-edits-reconnect-"));
   let app: RunningApp | undefined;
   let bobContext: BrowserContext | undefined;
   try {

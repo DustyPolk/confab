@@ -29,7 +29,7 @@ describe("attachment limits and protocol constants", () => {
     expect(ATTACHMENT_MAX_BYTES).toBe(25 * 1024 * 1024);
     expect(ATTACHMENT_MAX_BYTES).toBe(26_214_400);
     expect(ATTACHMENT_PENDING_TTL_SECONDS).toBe(24 * 60 * 60);
-    expect(ATTACHMENT_FILENAME_HEADER).toBe("X-Team-Chat-Filename");
+    expect(ATTACHMENT_FILENAME_HEADER).toBe("X-Confab-Filename");
   });
 
   it("reports shared client/server error messages", () => {

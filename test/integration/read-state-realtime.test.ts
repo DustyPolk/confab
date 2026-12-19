@@ -687,7 +687,7 @@ describe("read-state.updated realtime delivery", () => {
   });
 
   it("syncs read state across tabs, does not replay missed events on reconnect, and persists read positions across restarts", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-read-state-restart-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-read-state-restart-"));
     try {
       const bobEmail = "bob-read-persist@example.test";
       const bobHandle = "bob-read-persist";

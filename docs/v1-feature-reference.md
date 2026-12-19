@@ -1,4 +1,4 @@
-# Team Chat Feature & API Reference (V1 through v0.2)
+# Confab Feature & API Reference (V1 through v0.2)
 
 Detailed HTTP API contracts, realtime event payloads, feature rules, schema migrations (1–16), and
 the V1 ticket-by-ticket delivery record. For quick-start, architecture, security hardening summary,
@@ -122,7 +122,7 @@ non-participants, with both fields always `false`/`0` on Replies). Tombstoned ro
 | `GET /api/conversations` | Active session | Returns sidebar summaries for joined Channels (including `#general` and joined private Channels) followed by existing DMs newest-activity-first: `{ "conversations": [{ "id", "kind", "channel", "dm", "lastActivityAt", "unreadCount", "unreadMentionCount" }] }`. Channel entries keep `#general` first then slugs A–Z and carry `dm: null`; DM entries carry `channel: null` and `dm: { "counterpart": { "id", "handle", "displayName", "avatar" } }` (email-free, from the acting Member's perspective). DMs appear only after their first Message. `lastActivityAt` is the newest root Message row's timestamp (or `null`); Replies do not change it, and edits or deletions neither change it nor reorder DMs (a root Tombstone stays in place). `unreadCount` is derived from the acting Member's Conversation read position, Message authorship, and Tombstone state: root Messages after the position that the Member did not author and that are not Tombstones (Replies never contribute); joining or being added to a Channel, Channel creation auto-join, `#general` auto-join/invite acceptance, and a newly created DM's creator initialize the position at the newest sequence (a newly created DM leaves the recipient unread). `unreadMentionCount` is the acting Member's derived unread direct-Mention count for that Conversation: root Mentions after the Conversation read position plus Reply Mentions after their Thread participant read position, excluding Tombstones (mentions never inflate `unreadCount`). Both counts are recomputed on every read; inaccessible Conversations never appear and no Member's counts leak to another. |
 | `POST /api/password-resets/inspect` | Public | Requires a same-origin `Origin` and is throttled per deployment; accepts `token` only in the JSON body and returns `{ "valid": true, "email", "workspaceName", "expiresAt" }` for a valid pending link, or the generic `404 password_reset_unavailable` for every other state. |
 | `POST /api/password-resets/accept` | Public | Requires a same-origin `Origin` and is throttled per deployment; accepts `token` and `password` in the body (rejecting `email`, `handle`, or `displayName`), validates the password policy, installs a new salted hash, consumes the link, revokes every session for the User, and returns `{ "passwordReset": true }`. Starts no session; a stale cookie belonging to the reset User is cleared. |
-| `POST /api/attachments` | Active session | Requires a same-origin `Origin`. Accepts one raw file stream as the request body with a required `Content-Length` (bounded at 25 MB before reading and counted while streamed to local R2 through a known-length stream, never buffered whole), a required UTF-8 percent-encoded `X-Team-Chat-Filename` header, and a `Content-Type` (any valid media type; missing/blank defaults to `application/octet-stream`). Rejects unauthenticated (`401`), cross-origin (`403`), missing/invalid length (`400 invalid_upload`), empty (`400 empty_attachment`), over 25 MB (`413 attachment_too_large`), missing/malformed/path-like filename (`400 invalid_filename`), malformed Content-Type (`400 invalid_content_type`), incomplete/malformed streams (`400 invalid_upload`), and non-POST methods (`405`). Stores uploader-owned pending Attachment metadata with the configured pending expiry (default 24 hours) and an opaque random R2 object key (never the filename) and returns `201 { "attachment": { "id", "filename", "contentType", "byteSize" }, "expiresAt" }`. Pending Attachments are invisible to other Members and not downloadable; failed uploads are discarded and queued for R2 cleanup. Filenames, bodies, and file bytes are never logged. |
+| `POST /api/attachments` | Active session | Requires a same-origin `Origin`. Accepts one raw file stream as the request body with a required `Content-Length` (bounded at 25 MB before reading and counted while streamed to local R2 through a known-length stream, never buffered whole), a required UTF-8 percent-encoded `X-Confab-Filename` header, and a `Content-Type` (any valid media type; missing/blank defaults to `application/octet-stream`). Rejects unauthenticated (`401`), cross-origin (`403`), missing/invalid length (`400 invalid_upload`), empty (`400 empty_attachment`), over 25 MB (`413 attachment_too_large`), missing/malformed/path-like filename (`400 invalid_filename`), malformed Content-Type (`400 invalid_content_type`), incomplete/malformed streams (`400 invalid_upload`), and non-POST methods (`405`). Stores uploader-owned pending Attachment metadata with the configured pending expiry (default 24 hours) and an opaque random R2 object key (never the filename) and returns `201 { "attachment": { "id", "filename", "contentType", "byteSize" }, "expiresAt" }`. Pending Attachments are invisible to other Members and not downloadable; failed uploads are discarded and queued for R2 cleanup. Filenames, bodies, and file bytes are never logged. |
 | `GET /api/attachments/:attachmentId` | Active Member with current access to the Attachment's Conversation | Streams one attached Attachment's bytes from local R2 with its stored `Content-Type`, original filename (`Content-Disposition` ASCII fallback plus RFC 5987 `filename*`), `Content-Length`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, and a sandboxing CSP. PNG/JPEG/GIF/WebP (safe raster images only) use `inline` disposition; every other type, including SVG and HTML, uses `attachment` disposition. Requires an active session (`401` on missing/revoked/deactivated) and current Channel membership or DM participation; non-members, non-participant Admins, removed/left Members, pending/expired/deleted/unknown Attachments, and malformed IDs receive one byte-identical `404 attachment_not_found`, so nothing about existence or storage leaks. There are no public or presigned URLs. Non-GET methods are `405`. |
 | `GET /api/health` | Public | Lightweight liveness check of the Worker, Workspace DO, SQLite storage, and the local R2 `FILES` binding (a non-mutating `head` probe of a sentinel key that never creates an object); returns `200 { "status": "ok", "checks": { "worker": "ok", "workspace": "ok", "storage": "ok", "files": "ok" } }` only when all four checks pass, or structured `503` with `status: "error"` and the failing check marked `error`. No sensitive details. |
 | `GET /ws` | Active session, allowed `Origin` | Upgrades to the server-push realtime WebSocket. Non-GET is `405 method_not_allowed`; a non-upgrade request is `426 upgrade_required`; a missing or disallowed `Origin` is `403 origin_not_allowed` (checked before authentication); missing, invalid, revoked, or deactivated sessions are `401 unauthenticated`. All rejections are structured JSON before any upgrade. See [Realtime WebSocket events and reconnect](#realtime-websocket-events-and-reconnect). |
@@ -1399,7 +1399,7 @@ ticket 16 adds migration **11** (`message_mentions`), and ticket 17 adds migrati
 next migration number is **13**.
 
 - **Upload (`POST /api/attachments`):** requires an active session, a same-origin `Origin`, a
-  `Content-Length` header, `X-Team-Chat-Filename` (UTF-8 percent-encoded original filename via
+  `Content-Length` header, `X-Confab-Filename` (UTF-8 percent-encoded original filename via
   `encodeURIComponent`), and `Content-Type` (the file media type; omitted/blank defaults to
   `application/octet-stream`, malformed values are rejected). The request body is the raw file
   stream: the Worker checks the declared length against 25 MB before reading, then pipes the
@@ -1516,7 +1516,7 @@ after commits, and reconnecting clients re-fetch authoritative state over HTTP; 
 replay log and mutations remain HTTP-only.
 
 - **Endpoint and upgrade checks (`GET /ws`):** same-origin only, authenticated by the existing
-  `team_chat_session` cookie. Non-GET methods return `405 method_not_allowed`; a non-upgrade request
+  session cookie (`__Host-confab_session` on HTTPS deployments, `confab_session` on plain HTTP). Non-GET methods return `405 method_not_allowed`; a non-upgrade request
   returns `426 upgrade_required`; the `Origin` must serialize exactly `APP_URL`, otherwise
   `403 origin_not_allowed` is returned before authentication; missing, malformed, expired, revoked,
   or deactivated session cookies return `401 unauthenticated`. Every rejection is the standard
@@ -2329,7 +2329,7 @@ Governed by [ADR-0007](adr/0007-ephemeral-websocket-presence.md):
 
 ## Development status and V1 release
 
-Team Chat V1 (tickets 01–19) is complete. In scope for tickets 01–19 and done here: containerized Vite HMR + workerd watch development stack,
+Confab V1 (tickets 01–19) is complete. In scope for tickets 01–19 and done here: containerized Vite HMR + workerd watch development stack,
 pinned workerd with fixed Worker name and SQLite Workspace DO, migration runner foundation, built
 SPA served by workerd with SPA fallback, `/api/health`, black-box test harness, Vitest and Playwright
 configuration with unit/integration/browser tests, multi-stage production image, hardened production
@@ -2531,7 +2531,7 @@ Workspace SQLite and local R2, deployment configuration and rendered Compose cap
 ID/workerd/Caddy/Node metadata, git commit, quiescence checks, immediate restart in every path, and
 cleanup) with snapshot naming (`nightly/nightly-YYYY-MM-DD`, `weekly/weekly-YYYY-Www`), a
 SHA-256-verified manifest, Sunday-to-weekly promotion (hard-linked when supported), injected-date
-support (`TEAM_CHAT_BACKUP_DATE`/`--date`), and retention to 7 nightly + 4 weekly snapshots.
+support (`CONFAB_BACKUP_DATE`/`--date`), and retention to 7 nightly + 4 weekly snapshots.
 Failures exit non-zero, restart `workerd`, preserve prior snapshots, and never prune; a destination
 inside or containing the live data volume is refused; Caddy certificate volumes are recorded as
 excluded/reissuable. `scripts/restore.mjs` lists snapshots, verifies the selected snapshot
@@ -2541,7 +2541,7 @@ volume with `65532:65532` ownership via a short-lived root helper on the pinned 
 transactional rollback of the previous data), starts the same pinned version, waits for health,
 verifies ownership and image ID, and rolls back data/configuration/stack on post-replacement
 failure; corrupted/partial snapshots and image mismatches are rejected during preflight.
-`deploy/systemd/team-chat-backup.{service,timer}` and `env/backup.env.example` provide the daily
+`deploy/systemd/confab-backup.{service,timer}` and `env/backup.env.example` provide the daily
 03:00 host-time schedule and settings template (a cron equivalent is documented); the upgrade
 runbook records pinned versions, requires a verified prior backup and preserved previous image,
 covers application-owned SQLite migrations, verification, rollback by restoring the pre-upgrade

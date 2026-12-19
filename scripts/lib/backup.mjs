@@ -1,4 +1,4 @@
-// Pure helpers for Team Chat host-side backups and restores.
+// Pure helpers for Confab host-side backups and restores.
 //
 // This module has no filesystem, process, or Docker dependencies so that the
 // naming, promotion, retention, manifest, and wrangler-config rules can be
@@ -26,7 +26,7 @@ export const DEFAULT_RETENTION = Object.freeze({ nightly: 7, weekly: 4 });
 export const DEFAULT_WEEKLY_PROMOTION_WEEKDAY = 7;
 
 /** Documented default backup destination (a host path, outside the data volume). */
-export const DEFAULT_BACKUP_DIR = "/var/backups/team-chat";
+export const DEFAULT_BACKUP_DIR = "/var/backups/confab";
 
 /** Snapshot kinds and their backup-root subdirectory names. */
 export const SNAPSHOT_KINDS = Object.freeze(["nightly", "weekly"]);
@@ -43,14 +43,14 @@ export const BACKUP_LOCK_FILE = ".backup.lock";
 export const STAGING_PREFIX = ".staging-";
 
 /** Hidden directory inside the live data volume used to stage restore rollback. */
-export const RESTORE_SAFETY_DIR_NAME = ".team-chat-restore-old";
+export const RESTORE_SAFETY_DIR_NAME = ".confab-restore-old";
 
 /** Docker image label carrying the pinned workerd version baked into the app image. */
-export const WORKERD_VERSION_LABEL = "org.team-chat.workerd-version";
+export const WORKERD_VERSION_LABEL = "org.confab.workerd-version";
 
 /** Pinned production container image references and versions. */
 export const PINNED_IMAGES = Object.freeze({
-  app: "team-chat:production",
+  app: "confab:production",
   workerdVersion: "1.20261214.1",
   workerd: "cloudflare/workerd:1.20261214.1",
   caddyVersion: "2.11.9",
@@ -224,7 +224,7 @@ export function isValidBackupDate(value) {
 /**
  * Parses a strict YYYY-MM-DD backup date. Calendar dates are timezone-free:
  * the backup date is the host-local calendar date at backup time (or the
- * TEAM_CHAT_BACKUP_DATE override), and all derived weekday/ISO-week values use
+ * CONFAB_BACKUP_DATE override), and all derived weekday/ISO-week values use
  * that calendar date directly.
  */
 export function parseBackupDate(value, label = "backup date") {
@@ -708,7 +708,7 @@ export function parseJsonc(text) {
 /**
  * Extracts the stable Worker name and state layout from a parsed wrangler
  * config. The Worker name and Durable Object class determine workerd's
- * `team-chat-Workspace/` directory; the local R2 binding determines `r2/`.
+ * `confab-Workspace/` directory; the local R2 binding determines `r2/`.
  * Changing either invalidates existing state, so restores verify both.
  */
 export function extractWorkerStateLayout(wranglerConfig) {

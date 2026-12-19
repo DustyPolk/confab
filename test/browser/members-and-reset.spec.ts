@@ -66,7 +66,7 @@ test("Admin uses the MemberPicker to generate a reset link and a signed-in Membe
     await adminNav.getByRole("link", { name: "Members" }).click();
     await expect(page).toHaveURL(`${app.baseUrl}/admin/members`);
     await expect(page.getByRole("heading", { level: 2, name: "Members" })).toBeVisible();
-    await expect(page).toHaveTitle(`Members · ${workspaceName} · Team Chat`);
+    await expect(page).toHaveTitle(`Members · ${workspaceName} · Confab`);
 
     const aliceRow = page.getByRole("listitem").filter({ hasText: aliceEmail });
     await expect(aliceRow).toBeVisible();
@@ -187,7 +187,7 @@ test("Admin uses the MemberPicker to generate a reset link and a signed-in Membe
         alicePage.getByText("Your password has been updated. Sign in with your new password."),
       ).toBeVisible();
       expect(
-        (await aliceContext.cookies()).some((cookie) => cookie.name === "team_chat_session"),
+        (await aliceContext.cookies()).some((cookie) => cookie.name === "confab_session"),
       ).toBe(false);
 
       await alicePage.getByLabel("Email").fill(aliceEmail);
@@ -219,7 +219,7 @@ test("Admin uses the MemberPicker to generate a reset link and a signed-in Membe
       await expect(oldPage.getByRole("alert")).toContainText("Email or password is incorrect.");
       await expect(oldPage).toHaveURL(`${app.baseUrl}/signin`);
       expect(
-        (await oldContext.cookies()).some((cookie) => cookie.name === "team_chat_session"),
+        (await oldContext.cookies()).some((cookie) => cookie.name === "confab_session"),
       ).toBe(false);
       expect(oldMonitor.externalRequests).toEqual([]);
       expect(oldMonitor.failedRequests).toEqual([]);
@@ -475,7 +475,7 @@ test("Admin renames the Workspace and Members see the new name; non-Admins are d
     await adminNav.getByRole("link", { name: "Workspace" }).click();
     await expect(page).toHaveURL(`${app.baseUrl}/admin/workspace`);
     await expect(page.getByRole("heading", { level: 2, name: "Workspace settings" })).toBeVisible();
-    await expect(page).toHaveTitle(`Workspace · ${originalName} · Team Chat`);
+    await expect(page).toHaveTitle(`Workspace · ${originalName} · Confab`);
     const nameInput = page.getByRole("textbox", { name: "Workspace name" });
     await expect(nameInput).toHaveValue(originalName);
     await expect(page.getByRole("heading", { level: 1, name: originalName })).toBeVisible();
@@ -494,7 +494,7 @@ test("Admin renames the Workspace and Members see the new name; non-Admins are d
     await page.getByRole("button", { name: "Save workspace name" }).click();
     await expect(page.getByText("Workspace name updated.")).toBeVisible();
     await expect(page.getByRole("heading", { level: 1, name: renamedName })).toBeVisible();
-    await expect(page).toHaveTitle(`Workspace · ${renamedName} · Team Chat`);
+    await expect(page).toHaveTitle(`Workspace · ${renamedName} · Confab`);
     await expect(nameInput).toHaveValue(renamedName);
 
     // Reloading keeps the renamed Workspace.

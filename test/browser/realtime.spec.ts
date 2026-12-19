@@ -373,7 +373,7 @@ test("reconnects after a forced connection drop and re-fetches the Message misse
   browser,
 }) => {
   test.setTimeout(90_000);
-  const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-realtime-reconnect-"));
+  const dataDir = await mkdtemp(path.join(tmpdir(), "confab-realtime-reconnect-"));
   let app: RunningApp | undefined;
   let bobContext: BrowserContext | undefined;
   try {

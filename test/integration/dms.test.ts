@@ -1680,7 +1680,7 @@ describe("DM Message history, bounds, and Conversation sidebar order", () => {
 
 describe("DM persistence", () => {
   it("persists DM Conversations, participant pair, history, sidebar metadata, and idempotency across restarts", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-dms-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-dms-"));
     try {
       let dmId = "";
       let bobUserId = "";

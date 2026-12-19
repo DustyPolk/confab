@@ -59,15 +59,15 @@ const ALLOWED_COMPOSE_PORT_OBJECT_KEYS = new Set([
 ]);
 const APPROVED_CADDY_PORT_BINDINGS = new Set(["80/tcp", "443/tcp", "443/udp"]);
 const APPROVED_RENDERED_CADDY_ENV_KEY_PATTERN =
-  /^(?:APP_URL|ENVIRONMENT|TRUST_PROXY_CLIENT_IP|SESSION_COOKIE_SECURE|MAX_WEBSOCKETS_PER_USER|TEAM_CHAT_[A-Z0-9_]+|ATTACHMENT_[A-Z0-9_]+|AVATAR_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_RATE_LIMIT_(?:MAX|WINDOW_SECONDS))$/;
+  /^(?:APP_URL|ENVIRONMENT|TRUST_PROXY_CLIENT_IP|SESSION_COOKIE_SECURE|MAX_WEBSOCKETS_PER_USER|CONFAB_[A-Z0-9_]+|ATTACHMENT_[A-Z0-9_]+|AVATAR_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_RATE_LIMIT_(?:MAX|WINDOW_SECONDS))$/;
 const ALLOWED_RESTART_POLICIES = new Set(["unless-stopped", "always", "on-failure", "no"]);
 const PINNED_CADDY_IMAGE_PATTERN =
   /^caddy:[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?(?:@sha256:[0-9a-f]{64})?$/;
 const PINNED_IMAGE_TAG_OR_DIGEST_PATTERN =
   /^[a-z0-9][a-z0-9._/-]*(?::[A-Za-z0-9][A-Za-z0-9._-]{0,127}|@sha256:[0-9a-f]{64})(?:@sha256:[0-9a-f]{64})?$/;
 const APPROVED_RAW_ENV_SOURCES = new Set([
-  "${TEAM_CHAT_ENV_FILE:-./env/production.env}",
-  "${TEAM_CHAT_ENV_FILE}",
+  "${CONFAB_ENV_FILE:-./env/production.env}",
+  "${CONFAB_ENV_FILE}",
   "./env/production.env",
   "env/production.env",
 ]);
@@ -723,7 +723,7 @@ function validateRenderedCaddyEnvironment(environment, problems) {
     return;
   }
   if (!isPlainObject(environment)) {
-    problems.push("services.caddy.environment must be an object of approved Team Chat variables when expanded by Compose.");
+    problems.push("services.caddy.environment must be an object of approved Confab variables when expanded by Compose.");
     return;
   }
   for (const [key, value] of Object.entries(environment)) {
@@ -828,7 +828,7 @@ function isApprovedRawPortBindHost(hostPart, targetPort) {
     return isValidIpv6(hostPart.slice(1, -1));
   }
   if (hostPart.startsWith("${") && hostPart.endsWith("}")) {
-    const expectedVar = targetPort === 80 ? "TEAM_CHAT_HTTP_BIND" : "TEAM_CHAT_HTTPS_BIND";
+    const expectedVar = targetPort === 80 ? "CONFAB_HTTP_BIND" : "CONFAB_HTTPS_BIND";
     const inner = hostPart.slice(2, -1);
     if (inner === expectedVar) {
       return true;
@@ -1111,10 +1111,10 @@ export function validateComposeConfig(compose, options = {}) {
           } else {
             hasDataVolume = true;
           }
-        } else if (vol.target === "/etc/team-chat/production.env") {
+        } else if (vol.target === "/etc/confab/production.env") {
           if (vol.type !== "bind" || !vol.readOnly || !isApprovedEnvSource(vol.source, checkOptions)) {
             problems.push(
-              `services.workerd /etc/team-chat/production.env mount must be a read-only bind from the approved env file (found ${JSON.stringify(vol)}).`,
+              `services.workerd /etc/confab/production.env mount must be a read-only bind from the approved env file (found ${JSON.stringify(vol)}).`,
             );
           } else {
             hasEnvBind = true;
@@ -1129,7 +1129,7 @@ export function validateComposeConfig(compose, options = {}) {
         problems.push("services.workerd must mount a named Docker volume at /data.");
       }
       if (!hasEnvBind) {
-        problems.push("services.workerd must mount the approved production env file read-only at /etc/team-chat/production.env.");
+        problems.push("services.workerd must mount the approved production env file read-only at /etc/confab/production.env.");
       }
     }
   }

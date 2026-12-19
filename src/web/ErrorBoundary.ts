@@ -16,12 +16,12 @@ function CrashPanel(): React.JSX.Element {
     createElement(
       "main",
       { className: "auth-card auth-card--narrow" },
-      createElement("p", { className: "eyebrow" }, "Team Chat"),
+      createElement("p", { className: "eyebrow" }, "Confab"),
       createElement("h1", null, "Something went wrong"),
       createElement(
         "div",
         { className: "alert alert--error", role: "alert" },
-        "Team Chat hit an unexpected error. Reloading usually fixes it.",
+        "Confab hit an unexpected error. Reloading usually fixes it.",
       ),
       createElement(
         "button",

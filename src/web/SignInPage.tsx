@@ -40,7 +40,7 @@ export function SignInPage({ onAuthenticated, notice = null }: SignInPageProps):
   const formRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
-    document.title = "Sign in · Team Chat";
+    document.title = "Sign in · Confab";
   }, []);
 
   function focusField(name: FieldName): void {
@@ -120,7 +120,7 @@ export function SignInPage({ onAuthenticated, notice = null }: SignInPageProps):
             />
           </svg>
         </span>
-        <span className="brand-name">Team Chat</span>
+        <span className="brand-name">Confab</span>
       </div>
 
       <main className="auth-card auth-card--narrow">
@@ -128,7 +128,7 @@ export function SignInPage({ onAuthenticated, notice = null }: SignInPageProps):
           <p className="eyebrow">Welcome back</p>
           <h1>Sign in</h1>
           <p className="auth-intro">
-            Sign in with the email and password for your Team Chat account.
+            Sign in with the email and password for your Confab account.
           </p>
         </header>
 
@@ -204,7 +204,7 @@ export function SignInPage({ onAuthenticated, notice = null }: SignInPageProps):
         </form>
       </main>
 
-      <p className="auth-footer">Team Chat</p>
+      <p className="auth-footer">Confab</p>
     </div>
   );
 }

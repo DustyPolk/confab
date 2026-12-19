@@ -18,11 +18,11 @@ import { MIGRATIONS } from "../../src/worker/migrations";
  * Prints the median of RUNS timings and the page query's plan for each query.
  *
  * Opt-in because it builds a large fixture:
- *   TEAM_CHAT_SECURITY_BENCH=1 TEAM_CHAT_SKIP_BUILD=1 npx vitest run test/unit/security-search-scan-audit.test.ts
- * Set TEAM_CHAT_SECURITY_BENCH_MESSAGES to change the fixture size (default 300000).
+ *   CONFAB_SECURITY_BENCH=1 CONFAB_SKIP_BUILD=1 npx vitest run test/unit/security-search-scan-audit.test.ts
+ * Set CONFAB_SECURITY_BENCH_MESSAGES to change the fixture size (default 300000).
  */
 
-const MESSAGE_COUNT = Number(process.env.TEAM_CHAT_SECURITY_BENCH_MESSAGES ?? 300_000);
+const MESSAGE_COUNT = Number(process.env.CONFAB_SECURITY_BENCH_MESSAGES ?? 300_000);
 const RUNS = 5;
 const T0 = Date.UTC(2026, 0, 1);
 const QUERIES = ["status", "roadmap quarterly", "st", "from:@victim", "has:attachment", "in:#general status"];
@@ -96,7 +96,7 @@ function fixture(shape: Shape): { sql: DomainSqlStorage; plans: Map<string, stri
   return { sql, plans };
 }
 
-describe.skipIf(process.env.TEAM_CHAT_SECURITY_BENCH !== "1")("security audit: search scan cost", () => {
+describe.skipIf(process.env.CONFAB_SECURITY_BENCH !== "1")("security audit: search scan cost", () => {
   for (const shape of ["hidden", "visible"] as const) {
     it(`measures how long one Search page holds the Workspace DO (${shape})`, () => {
       const { sql, plans } = fixture(shape);

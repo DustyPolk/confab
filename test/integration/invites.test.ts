@@ -312,7 +312,7 @@ describe("Admin invitation management", () => {
 
       // An invalid session cookie is treated exactly like no session.
       const stale = app.client({
-        defaultHeaders: { cookie: `team_chat_session=sess_${"A".repeat(43)}` },
+        defaultHeaders: { cookie: `confab_session=sess_${"A".repeat(43)}` },
       });
       expect((await stale.get("/api/admin/invites")).status).toBe(401);
       expect((await stale.delete(`/api/admin/invites/${inviteId}`)).status).toBe(401);
@@ -619,10 +619,10 @@ describe("Public invite inspection", () => {
         const admin = await setupAdmin(app);
         const invited = await createInvite(admin.client, "reset-inspect@example.test");
         const ipA = app.client({
-          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.31" },
+          defaultHeaders: { "x-confab-client-ip": "198.51.100.31" },
         });
         const ipB = app.client({
-          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.32" },
+          defaultHeaders: { "x-confab-client-ip": "198.51.100.32" },
         });
 
         expect((await inspectInvite(ipA, `inv_${"R".repeat(43)}`)).status).toBe(404);
@@ -687,7 +687,7 @@ describe("Invite acceptance", () => {
       const cookie = parseSetCookie(accepted.setCookies[0] ?? "");
       expect(cookie).not.toBeNull();
       expect(cookie).toMatchObject({
-        name: "team_chat_session",
+        name: "confab_session",
         path: "/",
         httpOnly: true,
         sameSite: "lax",
@@ -696,8 +696,8 @@ describe("Invite acceptance", () => {
       });
       const sessionToken = cookie?.value ?? "";
       expect(sessionToken).toMatch(/^sess_[A-Za-z0-9_-]{43}$/);
-      expect(sessionToken).not.toBe(admin.client.jar.get("team_chat_session"));
-      expect(invitee.jar.get("team_chat_session")).toBe(sessionToken);
+      expect(sessionToken).not.toBe(admin.client.jar.get("confab_session"));
+      expect(invitee.jar.get("confab_session")).toBe(sessionToken);
 
       const body = accepted.json<AuthSessionResponse>();
       expect(Object.keys(body).sort()).toEqual([
@@ -1359,10 +1359,10 @@ describe("Invite acceptance", () => {
         const firstPassword = uniquePassword("reset-one");
         const secondPassword = uniquePassword("reset-two");
         const ipA = app.client({
-          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.41" },
+          defaultHeaders: { "x-confab-client-ip": "198.51.100.41" },
         });
         const ipB = app.client({
-          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.42" },
+          defaultHeaders: { "x-confab-client-ip": "198.51.100.42" },
         });
 
         expect(
@@ -1411,7 +1411,7 @@ describe("Invite acceptance", () => {
   it("rotates out any session presented on the accepting request", async () => {
     await withApp(async (app) => {
       const admin = await setupAdmin(app);
-      const adminToken = admin.client.jar.get("team_chat_session") ?? "";
+      const adminToken = admin.client.jar.get("confab_session") ?? "";
       const created = await createInvite(admin.client, "rotate-invitee@example.test");
 
       // A failed acceptance leaves the presented session untouched.
@@ -1430,12 +1430,12 @@ describe("Invite acceptance", () => {
         password: uniquePassword("rotate"),
       });
       expect(accepted.status).toBe(201);
-      const memberToken = admin.client.jar.get("team_chat_session") ?? "";
+      const memberToken = admin.client.jar.get("confab_session") ?? "";
       expect(memberToken).toMatch(/^sess_[A-Za-z0-9_-]{43}$/);
       expect(memberToken).not.toBe(adminToken);
 
       const oldSession = app.client({
-        defaultHeaders: { cookie: `team_chat_session=${adminToken}` },
+        defaultHeaders: { cookie: `confab_session=${adminToken}` },
       });
       expect((await oldSession.get("/api/auth/me")).status).toBe(401);
       const me = await admin.client.get("/api/auth/me");
@@ -1446,7 +1446,7 @@ describe("Invite acceptance", () => {
   });
 
   it("keeps raw invite tokens out of storage, logs, GET paths, and query parameters", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-invite-privacy-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-invite-privacy-"));
     try {
       const email = "privacy-invitee@example.test";
       const handle = "privacy-invitee";
@@ -1458,7 +1458,7 @@ describe("Invite acceptance", () => {
       const app = await startApp({ dataDir });
       try {
         const admin = await setupAdmin(app);
-        adminToken = admin.client.jar.get("team_chat_session") ?? "";
+        adminToken = admin.client.jar.get("confab_session") ?? "";
         const created = await createInvite(admin.client, email);
         token = created.token;
         inviteUrl = created.inviteUrl;
@@ -1510,7 +1510,7 @@ describe("Invite acceptance", () => {
           password,
         });
         expect(accepted.status).toBe(201);
-        memberToken = memberClient.jar.get("team_chat_session") ?? "";
+        memberToken = memberClient.jar.get("confab_session") ?? "";
         expect(memberToken).toMatch(/^sess_/);
         expect(accepted.bodyText).not.toContain(token);
         expect(accepted.bodyText).not.toContain(password);
@@ -1551,7 +1551,7 @@ describe("Invite acceptance", () => {
   });
 
   it("persists used invites and reserved email/handle identities across restarts", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-invite-restart-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-invite-restart-"));
     try {
       const email = "persist-invitee@example.test";
       const handle = "persist-invitee";
@@ -1674,7 +1674,7 @@ describe("Invite acceptance", () => {
         const cookieHeader = accepted.setCookies[0] ?? "";
         expect(cookieHeader).toContain("; Secure");
         expect(parseSetCookie(cookieHeader)).toMatchObject({
-          name: "__Host-team_chat_session",
+          name: "__Host-confab_session",
           httpOnly: true,
           sameSite: "lax",
           secure: true,

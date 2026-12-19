@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Host-side quiesced backup for the self-hosted Team Chat production stack.
+// Host-side quiesced backup for the self-hosted Confab production stack.
 //
 // What it does (see docs/deployment.md, "Backups, restore, and upgrades"):
 //   1. Stops the Compose `workerd` service gracefully (SIGTERM, Compose's 30s
@@ -21,16 +21,16 @@
 //   node scripts/backup.mjs [--date YYYY-MM-DD]
 //
 // Configuration (environment; also see env/backup.env.example):
-//   TEAM_CHAT_BACKUP_DIR       Backup destination (default /var/backups/team-chat)
-//   TEAM_CHAT_PROJECT          Compose project name (default from compose.yaml)
-//   TEAM_CHAT_COMPOSE_FILE     Compose file (default <repo>/compose.yaml)
-//   TEAM_CHAT_ENV_FILE         Production env file (default <repo>/env/production.env)
-//   TEAM_CHAT_BACKUP_DATE      Override backup calendar date (tests/deterministic runs)
-//   TEAM_CHAT_WEEKLY_PROMOTION_WEEKDAY  ISO weekday or name (default sunday/7)
-//   TEAM_CHAT_RETENTION_NIGHTLY / TEAM_CHAT_RETENTION_WEEKLY  (defaults 7 / 4)
-//   TEAM_CHAT_HEALTH_URL       Optional health URL polled after restart
-//   TEAM_CHAT_HEALTH_CA        Optional CA bundle for an internal-CA health URL
-//   TEAM_CHAT_HEALTH_TIMEOUT_SECONDS  (default 60)
+//   CONFAB_BACKUP_DIR       Backup destination (default /var/backups/confab)
+//   CONFAB_PROJECT          Compose project name (default from compose.yaml)
+//   CONFAB_COMPOSE_FILE     Compose file (default <repo>/compose.yaml)
+//   CONFAB_ENV_FILE         Production env file (default <repo>/env/production.env)
+//   CONFAB_BACKUP_DATE      Override backup calendar date (tests/deterministic runs)
+//   CONFAB_WEEKLY_PROMOTION_WEEKDAY  ISO weekday or name (default sunday/7)
+//   CONFAB_RETENTION_NIGHTLY / CONFAB_RETENTION_WEEKLY  (defaults 7 / 4)
+//   CONFAB_HEALTH_URL       Optional health URL polled after restart
+//   CONFAB_HEALTH_CA        Optional CA bundle for an internal-CA health URL
+//   CONFAB_HEALTH_TIMEOUT_SECONDS  (default 60)
 //
 // Requirements: Node.js 26 LTS (no pnpm install needed; scripts use only Node
 // built-ins) plus host Docker and `docker compose` access.
@@ -55,30 +55,30 @@ import * as ops from "./lib/ops.mjs";
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "..");
 const logger = ops.createLogger("backup");
-const TOOL_NAME = "team-chat-backup";
+const TOOL_NAME = "confab-backup";
 const TOOL_VERSION = "1";
 
-const HELP = `Quiesced host-side backup for Team Chat.
+const HELP = `Quiesced host-side backup for Confab.
 
 Usage:
   node scripts/backup.mjs [--date YYYY-MM-DD]
 
 Options:
-  --date YYYY-MM-DD   Override the backup calendar date (also TEAM_CHAT_BACKUP_DATE)
+  --date YYYY-MM-DD   Override the backup calendar date (also CONFAB_BACKUP_DATE)
   -h, --help          Show this help
 
 Environment:
-  TEAM_CHAT_BACKUP_DIR                 Backup destination (default ${"/var/backups/team-chat"})
-  TEAM_CHAT_PROJECT                    Compose project name (default from compose.yaml)
-  TEAM_CHAT_COMPOSE_FILE               Compose file (default <repo>/compose.yaml)
-  TEAM_CHAT_ENV_FILE                   Production env file (default <repo>/env/production.env)
-  TEAM_CHAT_BACKUP_DATE                Backup calendar date override (YYYY-MM-DD)
-  TEAM_CHAT_WEEKLY_PROMOTION_WEEKDAY   Weekly promotion weekday (default sunday / 7)
-  TEAM_CHAT_RETENTION_NIGHTLY          Nightly snapshots to keep (default 7)
-  TEAM_CHAT_RETENTION_WEEKLY           Weekly snapshots to keep (default 4)
-  TEAM_CHAT_HEALTH_URL                 Optional /api/health URL polled after restart
-  TEAM_CHAT_HEALTH_CA                  Optional CA bundle for an internal-CA health URL
-  TEAM_CHAT_HEALTH_TIMEOUT_SECONDS     Health wait after restart (default 60)
+  CONFAB_BACKUP_DIR                 Backup destination (default ${"/var/backups/confab"})
+  CONFAB_PROJECT                    Compose project name (default from compose.yaml)
+  CONFAB_COMPOSE_FILE               Compose file (default <repo>/compose.yaml)
+  CONFAB_ENV_FILE                   Production env file (default <repo>/env/production.env)
+  CONFAB_BACKUP_DATE                Backup calendar date override (YYYY-MM-DD)
+  CONFAB_WEEKLY_PROMOTION_WEEKDAY   Weekly promotion weekday (default sunday / 7)
+  CONFAB_RETENTION_NIGHTLY          Nightly snapshots to keep (default 7)
+  CONFAB_RETENTION_WEEKLY           Weekly snapshots to keep (default 4)
+  CONFAB_HEALTH_URL                 Optional /api/health URL polled after restart
+  CONFAB_HEALTH_CA                  Optional CA bundle for an internal-CA health URL
+  CONFAB_HEALTH_TIMEOUT_SECONDS     Health wait after restart (default 60)
 
 The backup stops the workerd service briefly, copies the whole /data directory
 (SQLite and local R2 together), deployment configuration, and pinned image
@@ -511,7 +511,7 @@ main().then(
   () => {},
   (error) => {
     logger.error(ops.formatError(error));
-    if (process.env.TEAM_CHAT_DEBUG === "1" && error instanceof Error && error.stack) {
+    if (process.env.CONFAB_DEBUG === "1" && error instanceof Error && error.stack) {
       process.stderr.write(`${error.stack}\n`);
     }
     process.exitCode = 1;

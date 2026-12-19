@@ -33,7 +33,7 @@ export interface SessionCookieOptions {
  * `__Host-` cookies and keeps the bare name.
  */
 export function sessionCookieName(options: SessionCookieOptions): string {
-  return options.secure ? "__Host-team_chat_session" : "team_chat_session";
+  return options.secure ? "__Host-confab_session" : "confab_session";
 }
 
 /** Computes the rolling expiry timestamp 30 days after `nowMs`. */

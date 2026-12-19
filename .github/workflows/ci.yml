@@ -38,7 +38,7 @@ jobs:
       - name: Integration tests
         run: pnpm test:integration
         env:
-          TEAM_CHAT_SKIP_BUILD: "1"
+          CONFAB_SKIP_BUILD: "1"
 
       - name: Install Chromium
         run: pnpm exec playwright install --with-deps chromium
@@ -46,7 +46,7 @@ jobs:
       - name: End-to-end tests
         run: pnpm test:e2e
         env:
-          TEAM_CHAT_SKIP_BUILD: "1"
+          CONFAB_SKIP_BUILD: "1"
 
       - name: Upload Playwright report
         if: failure()

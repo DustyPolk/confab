@@ -307,9 +307,9 @@ describe("browser-facing surface security", () => {
   });
 
   // The server trusts the first session cookie value in the Cookie header. A
-  // sibling subdomain can plant `team_chat_session=<attacker token>;
+  // sibling subdomain can plant `confab_session=<attacker token>;
   // Domain=<parent>; Path=/api`, which browsers send before the host-only
-  // cookie. Secure deployments name the cookie `__Host-team_chat_session`,
+  // cookie. Secure deployments name the cookie `__Host-confab_session`,
   // which browsers refuse to accept with a Domain attribute, and ignore the
   // bare name, so the planted cookie cannot fix the victim's session.
   it("binds the Secure session cookie to the exact host so a sibling subdomain cannot shadow it", async () => {
@@ -329,10 +329,10 @@ describe("browser-facing surface security", () => {
         const [cookieName, victimToken] = sessionCookie(admin.response.setCookies);
         const [, attackerToken] = sessionCookie(attacker.response.setCookies);
 
-        expect(cookieName).toBe("__Host-team_chat_session");
+        expect(cookieName).toBe("__Host-confab_session");
 
         const shadowed = await app.client().get("/api/auth/me", {
-          headers: { cookie: `team_chat_session=${attackerToken}; ${cookieName}=${victimToken}` },
+          headers: { cookie: `confab_session=${attackerToken}; ${cookieName}=${victimToken}` },
         });
         expect(shadowed.status).toBe(200);
         expect(shadowed.json<AuthSessionResponse>().user.id).toBe(
@@ -340,7 +340,7 @@ describe("browser-facing surface security", () => {
         );
 
         const bareNameOnly = await app.client().get("/api/auth/me", {
-          headers: { cookie: `team_chat_session=${victimToken}` },
+          headers: { cookie: `confab_session=${victimToken}` },
         });
         expect(bareNameOnly.status).toBe(401);
       },

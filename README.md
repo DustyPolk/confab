@@ -1,6 +1,6 @@
-# Team Chat
+# Confab
 
-A self-hosted Slack-style team chat for a small team, running as one workerd Worker, one SQLite
+A self-hosted Slack-style chat for a small team, running as one workerd Worker, one SQLite
 Durable Object, and a React app, with no external database or services.
 
 **Status:** beta, `0.2.0-beta.1`. Expect rough edges and read [SECURITY.md](SECURITY.md) before
@@ -114,13 +114,13 @@ Useful dev commands:
 ## Production deployment & operations
 
 The production stack (`compose.yaml`) runs on a single Linux host: Caddy `2.11.9` publishes ports
-80/443, manages automatic TLS, attaches security headers, overwrites `X-Team-Chat-Client-Ip` with
-`{remote_host}`, writes JSON access logs, health-checks `/api/health`, and proxies HTTP and
+80/443, manages automatic TLS, attaches security headers, overwrites `X-Confab-Client-Ip` with
+`{client_ip}`, writes JSON access logs, health-checks `/api/health`, and proxies HTTP and
 WebSockets to a hardened `cloudflare/workerd:1.20261214.1` container (UID/GID `65532`, read-only
 root filesystem, `cap_drop: ALL`, named `/data` volume, `0640` read-only env file).
 
 ```sh
-cp env/production.env.example env/production.env   # edit APP_URL, TEAM_CHAT_DOMAIN, TEAM_CHAT_ACME_EMAIL
+cp env/production.env.example env/production.env   # edit APP_URL, CONFAB_DOMAIN, CONFAB_ACME_EMAIL
 chmod 0640 env/production.env
 docker compose up -d --build
 docker compose logs workerd | grep "first-run setup required"
@@ -136,10 +136,10 @@ weekly** snapshots. Operations scripts use only Node 26 built-ins plus `docker`/
 (no `pnpm install` required on the host).
 
 ```sh
-sudo TEAM_CHAT_BACKUP_DIR=/var/backups/team-chat node scripts/backup.mjs
-sudo env TEAM_CHAT_BACKUP_DIR=/var/backups/team-chat node scripts/restore.mjs --list
-sudo env TEAM_CHAT_BACKUP_DIR=/var/backups/team-chat \
-  TEAM_CHAT_HEALTH_URL=https://chat.example.com/api/health \
+sudo CONFAB_BACKUP_DIR=/var/backups/confab node scripts/backup.mjs
+sudo env CONFAB_BACKUP_DIR=/var/backups/confab node scripts/restore.mjs --list
+sudo env CONFAB_BACKUP_DIR=/var/backups/confab \
+  CONFAB_HEALTH_URL=https://chat.example.com/api/health \
   node scripts/restore.mjs --snapshot nightly-2026-12-13
 ```
 
@@ -156,11 +156,11 @@ scheduling, restore, and upgrade runbooks.
 ## Architecture
 
 - **Single-node topology:** Caddy (TLS/edge headers) → workerd Worker (`src/worker/`) → singleton
-  Workspace Durable Object (`team-chat`, SQLite + hibernatable WebSockets) and local R2 `FILES`
+  Workspace Durable Object (`confab`, SQLite + hibernatable WebSockets) and local R2 `FILES`
   binding (`<data-dir>/r2/`). Worker-first routes are `/api`, `/api/*`, `/ws`, `/ws/*`, and
   `/assets/*`; all other paths serve the built SPA (`dist/web`) with SPA fallback.
 - **Persistence:** Versioned SQLite migrations (`1`–`16`, next is `17`) apply automatically inside
-  one `transactionSync` at Workspace DO startup. Workspace SQLite (`<data-dir>/team-chat-Workspace/`)
+  one `transactionSync` at Workspace DO startup. Workspace SQLite (`<data-dir>/confab-Workspace/`)
   and local R2 bytes (`<data-dir>/r2/`) form one indivisible backup unit.
 - **ADRs and terminology:** See [GLOSSARY.md](GLOSSARY.md) for canonical domain terms and
   [docs/adr/](docs/adr/) for architectural decisions (`0001`–`0007`: workerd runtime,
@@ -261,7 +261,7 @@ docs/                      Deployment runbook, V1 feature reference, test invent
   with WebSocket code `1008`). Pending password-reset summaries expose `createdBy` so peer Admins
   can audit reset-link issuance.
 - **Abuse control (Migration 15) & unified local-R2 quotas:** Caddy overwrites
-  `X-Team-Chat-Client-Ip` with `{remote_host}` (trusted only when `TRUST_PROXY_CLIENT_IP=true`);
+  `X-Confab-Client-Ip` with `{client_ip}` (trusted only when `TRUST_PROXY_CLIENT_IP=true`);
   IPv4-mapped IPv6 addresses normalize to IPv4 and native IPv6 addresses canonicalize to their
   expanded `/64` prefix. Sign-in uses three isolated buckets: per-`(client IP, email)` (cleared on
   matching success so another IP cannot lock out a legitimate User), per-IP, and a high-threshold
@@ -293,7 +293,7 @@ defaults.
 | `APP_URL` | Yes | none | Public origin (`scheme://host[:port]`) for absolute links, `Origin` checks, and SPA CSP `connect-src`. |
 | `ENVIRONMENT` | No | none | `production` marks session cookies `Secure` by default. |
 | `SESSION_COOKIE_SECURE` | No | derived | Explicit `true`/`false` override for the session cookie `Secure` flag. |
-| `TRUST_PROXY_CLIENT_IP` | No | `false` | Opt-in (`true` behind Caddy) to partition unauthenticated rate limits by canonicalized `X-Team-Chat-Client-Ip` (IPv6 `/64`). |
+| `TRUST_PROXY_CLIENT_IP` | No | `false` | Opt-in (`true` behind Caddy) to partition unauthenticated rate limits by canonicalized `X-Confab-Client-Ip` (IPv6 `/64`). |
 | `SETUP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Setup attempts per client IP. |
 | `SIGN_IN_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Sign-in attempts per `(client IP, email)` (cleared on matching success). |
 | `SIGN_IN_IP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `50` / `900` | Sign-in attempts per client IP (not cleared on success). |
@@ -327,7 +327,7 @@ defaults.
 | `ATTACHMENT_WORKSPACE_MAX_BYTES` | No | `5368709120` | Unified Workspace-wide local-R2 byte quota across Attachments and Avatars (5 GB). |
 | `MAX_WEBSOCKETS_PER_USER` | No | `16` | Maximum concurrent `/ws` connections per User (`429 rate_limited` above cap). |
 
-Caddy and Compose production variables (`TEAM_CHAT_DOMAIN`, `TEAM_CHAT_ACME_EMAIL`, backup paths)
+Caddy and Compose production variables (`CONFAB_DOMAIN`, `CONFAB_ACME_EMAIL`, backup paths)
 are documented in `env/production.env.example`, `env/backup.env.example`, and
 [docs/deployment.md](docs/deployment.md).
 
@@ -350,7 +350,7 @@ pnpm smoke:production      # Docker production stack smoke (Docker + free loopba
 pnpm test:backup-restore   # Real backup/restore/retention/rollback drill (Docker + free 80/443)
 ```
 
-Set `TEAM_CHAT_SKIP_BUILD=1` to reuse an existing `dist/` build when iterating on tests.
+Set `CONFAB_SKIP_BUILD=1` to reuse an existing `dist/` build when iterating on tests.
 
 ## Documentation
 

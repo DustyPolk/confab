@@ -70,40 +70,40 @@ function sampleManifest(): Json {
     createdAt: "2026-12-13T08:00:05.123Z",
     promotedFrom: null,
     promotedAt: null,
-    tool: { name: "team-chat-backup", version: "1" },
+    tool: { name: "confab-backup", version: "1" },
     deployment: {
-      projectName: "team-chat",
+      projectName: "confab",
       composeFile: "compose.yaml",
-      envFile: "/etc/team-chat/production.env",
+      envFile: "/etc/confab/production.env",
       services: ["caddy", "workerd"],
       dataMount: {
         type: "volume",
-        name: "team-chat_data",
-        source: "team-chat_data",
+        name: "confab_data",
+        source: "confab_data",
         target: "/data",
       },
       excludedVolumes: [
         { name: "caddy-data", target: "/data", reason: "reissuable Caddy certificate state" },
         { name: "caddy-config", target: "/config", reason: "reissuable Caddy config state" },
       ],
-      composeEnv: { TEAM_CHAT_ENV_FILE: "/etc/team-chat/production.env" },
+      composeEnv: { CONFAB_ENV_FILE: "/etc/confab/production.env" },
     },
     worker: {
-      name: "team-chat",
+      name: "confab",
       durableObjectClass: "Workspace",
       storage: "sqlite",
-      sqliteDir: "team-chat-Workspace",
+      sqliteDir: "confab-Workspace",
       r2Binding: "FILES",
-      r2Bucket: "team-chat-attachments",
+      r2Bucket: "confab-attachments",
       r2Dir: "r2",
       assetsDir: "./dist/web",
     },
     image: {
       app: {
-        ref: "team-chat:production",
+        ref: "confab:production",
         id: `sha256:${"1".repeat(64)}`,
         created: "2026-12-13T07:00:00.000Z",
-        labels: { "org.team-chat.workerd-version": "1.20261214.1" },
+        labels: { "org.confab.workerd-version": "1.20261214.1" },
       },
       pinned: {
         workerd: "1.20261214.1",
@@ -127,14 +127,14 @@ function sampleManifest(): Json {
     },
     data: {
       path: "data",
-      topLevel: ["cache", "r2", "team-chat-Workspace"],
+      topLevel: ["cache", "r2", "confab-Workspace"],
       fileCount: 4,
       totalBytes: 4096 + 100 + 0,
       files: [
         { path: "r2/lock", size: 0, sha256: SHA_A },
         { path: "r2/objects/attachment-1", size: 100, sha256: SHA_B },
-        { path: "team-chat-Workspace/metadata.sqlite", size: 2048, sha256: SHA_C },
-        { path: "team-chat-Workspace/workspace.sqlite", size: 2048, sha256: SHA_A },
+        { path: "confab-Workspace/metadata.sqlite", size: 2048, sha256: SHA_C },
+        { path: "confab-Workspace/workspace.sqlite", size: 2048, sha256: SHA_A },
       ],
     },
     config: {
@@ -150,7 +150,7 @@ function sampleManifest(): Json {
         },
         {
           name: "env",
-          originalPath: "/etc/team-chat/production.env",
+          originalPath: "/etc/confab/production.env",
           scope: "external",
           storage: "config/files/env",
           size: 512,
@@ -488,7 +488,7 @@ describe("snapshot path safety and hashes", () => {
     for (const value of [
       "r2/lock",
       "r2/objects/attachment-1",
-      "team-chat-Workspace/metadata.sqlite",
+      "confab-Workspace/metadata.sqlite",
       "config/files/docker/Caddyfile",
     ]) {
       expect(isSafeSnapshotRelativePath(value), value).toBe(true);
@@ -525,7 +525,7 @@ describe("JSONC parsing", () => {
   it("parses comments, URLs in strings, escapes, and trailing commas", () => {
     const text = `{
       // line comment
-      "name": "team-chat", // trailing line comment
+      "name": "confab", // trailing line comment
       "url": "https://example.test/path//not-a-comment",
       /* block comment
          spanning lines */
@@ -534,7 +534,7 @@ describe("JSONC parsing", () => {
       "escapedSlash": "a\\\\b",
     }`;
     expect(parseJsonc(text)).toEqual({
-      name: "team-chat",
+      name: "confab",
       url: "https://example.test/path//not-a-comment",
       list: [1, 2, 3],
       nested: { a: 'quote " // still a string' },
@@ -553,18 +553,18 @@ describe("worker state layout", () => {
   it("extracts the stable Worker name, DO class, SQLite directory, and R2 binding", () => {
     expect(
       extractWorkerStateLayout({
-        name: "team-chat",
+        name: "confab",
         exports: { Workspace: { type: "durable-object", storage: "sqlite" } },
-        r2_buckets: [{ binding: "FILES", bucket_name: "team-chat-attachments" }],
+        r2_buckets: [{ binding: "FILES", bucket_name: "confab-attachments" }],
         assets: { directory: "./dist/web" },
       }),
     ).toEqual({
-      name: "team-chat",
+      name: "confab",
       durableObjectClass: "Workspace",
       storage: "sqlite",
-      sqliteDir: "team-chat-Workspace",
+      sqliteDir: "confab-Workspace",
       r2Binding: "FILES",
-      r2Bucket: "team-chat-attachments",
+      r2Bucket: "confab-attachments",
       r2Dir: "r2",
       assetsDir: "./dist/web",
     });
@@ -572,9 +572,9 @@ describe("worker state layout", () => {
 
   it("rejects layouts that would invalidate existing state", () => {
     const base = {
-      name: "team-chat",
+      name: "confab",
       exports: { Workspace: { type: "durable-object", storage: "sqlite" } },
-      r2_buckets: [{ binding: "FILES", bucket_name: "team-chat-attachments" }],
+      r2_buckets: [{ binding: "FILES", bucket_name: "confab-attachments" }],
     };
     expect(() => extractWorkerStateLayout(null)).toThrow();
     expect(() => extractWorkerStateLayout({ ...base, name: "team/chat" })).toThrow(/Worker name/);
@@ -681,7 +681,7 @@ describe("manifest validation", () => {
         "unsafe path",
         (m) => {
           m.data.files[0].path = "../escape";
-          m.data.topLevel = ["cache", "r2", "team-chat-Workspace"];
+          m.data.topLevel = ["cache", "r2", "confab-Workspace"];
         },
       ],
       [
@@ -705,7 +705,7 @@ describe("manifest validation", () => {
       [
         "topLevel missing r2",
         (m) => {
-          m.data.topLevel = ["cache", "team-chat-Workspace"];
+          m.data.topLevel = ["cache", "confab-Workspace"];
         },
       ],
       [
@@ -728,7 +728,7 @@ describe("manifest validation", () => {
         "wal leaked into snapshot",
         (m) => {
           m.data.files.push({
-            path: "team-chat-Workspace/workspace.sqlite-wal",
+            path: "confab-Workspace/workspace.sqlite-wal",
             size: 0,
             sha256: SHA_A,
           });
@@ -764,7 +764,7 @@ describe("manifest validation", () => {
       }],
       ["external relative", (m) => (m.config.files[1].originalPath = "relative.env")],
       ["rendered compose missing", (m) => delete m.config.renderedCompose],
-      ["image id", (m) => (m.image.app.id = "team-chat:production")],
+      ["image id", (m) => (m.image.app.id = "confab:production")],
       ["pinned workerd", (m) => (m.image.pinned.workerd = "")],
       ["pinned caddy", (m) => delete m.image.pinned.caddy],
       ["worker name", (m) => (m.worker.name = "other-chat")],
@@ -876,10 +876,10 @@ describe("manifest validation", () => {
       expect(result.problems.join(" "), `external ${name}`).toMatch(/external/i);
     }
 
-    // compose may also use external scope (operator specifies TEAM_CHAT_COMPOSE_FILE).
+    // compose may also use external scope (operator specifies CONFAB_COMPOSE_FILE).
     const externalCompose = sampleManifest();
     externalCompose.config.files[0].scope = "external";
-    externalCompose.config.files[0].originalPath = "/etc/team-chat/compose.yaml";
+    externalCompose.config.files[0].originalPath = "/etc/confab/compose.yaml";
     expect(validateManifest(externalCompose)).toEqual({ ok: true, problems: [] });
   });
 
@@ -938,7 +938,7 @@ describe("manifest validation", () => {
 
   it("validates deployment.projectName against Docker Compose's safe project-name pattern", () => {
     expect(COMPOSE_PROJECT_NAME_PATTERN).toBeInstanceOf(RegExp);
-    for (const valid of ["team-chat", "team_chat_1", "a", "0team-chat-backup-test-123", "a".repeat(63)]) {
+    for (const valid of ["confab", "confab_1", "a", "0confab-backup-test-123", "a".repeat(63)]) {
       expect(isValidComposeProjectName(valid), valid).toBe(true);
       const manifest = sampleManifest();
       manifest.deployment.projectName = valid;
@@ -950,8 +950,8 @@ describe("manifest validation", () => {
       "-f",
       "--project-directory=/tmp",
       "_leading-underscore",
-      "Team-Chat",
-      "team chat",
+      "Confab",
+      "con fab",
       "team/chat",
       "team;rm",
       "team.chat",
@@ -1034,11 +1034,11 @@ describe("in-memory Compose validation", () => {
 
   function sampleRenderedCompose(): Json {
     return {
-      name: "team-chat",
+      name: "confab",
       services: {
         workerd: {
           build: {
-            context: "/opt/team-chat",
+            context: "/opt/confab",
             dockerfile: "docker/production.Dockerfile",
           },
           image: PINNED_IMAGES.app,
@@ -1053,8 +1053,8 @@ describe("in-memory Compose validation", () => {
             { type: "volume", source: "data", target: "/data", volume: {} },
             {
               type: "bind",
-              source: "/etc/team-chat/production.env",
-              target: "/etc/team-chat/production.env",
+              source: "/etc/confab/production.env",
+              target: "/etc/confab/production.env",
               read_only: true,
             },
           ],
@@ -1076,7 +1076,7 @@ describe("in-memory Compose validation", () => {
           volumes: [
             {
               type: "bind",
-              source: "/opt/team-chat/docker/Caddyfile",
+              source: "/opt/confab/docker/Caddyfile",
               target: "/etc/caddy/Caddyfile",
               read_only: true,
             },
@@ -1100,7 +1100,7 @@ describe("in-memory Compose validation", () => {
 
   it("parses and validates the repository compose.yaml in memory", () => {
     const parsed = parseComposeYaml(repoComposeYaml) as Json;
-    expect(parsed.name).toBe("team-chat");
+    expect(parsed.name).toBe("confab");
     expect(Object.keys(parsed.services).sort()).toEqual(["caddy", "workerd"]);
     expect(parsed.services.workerd.image).toBe(PINNED_IMAGES.app);
     expect(parsed.services.caddy.image).toBe(PINNED_IMAGES.caddy);
@@ -1118,8 +1118,8 @@ describe("in-memory Compose validation", () => {
       mode: "rendered",
       expectedWorkerdImage: PINNED_IMAGES.app,
       expectedCaddyImage: PINNED_IMAGES.caddy,
-      expectedEnvFile: "/etc/team-chat/production.env",
-      expectedCaddyfile: "/opt/team-chat/docker/Caddyfile",
+      expectedEnvFile: "/etc/confab/production.env",
+      expectedCaddyfile: "/opt/confab/docker/Caddyfile",
     });
     expect(result).toEqual({ ok: true, problems: [] });
 
@@ -1132,34 +1132,34 @@ describe("in-memory Compose validation", () => {
     dockerRendered.services.caddy.environment = {
       APP_URL: "https://chat.example.com",
       ENVIRONMENT: "production",
-      TEAM_CHAT_ACME_EMAIL: "ops@example.com",
-      TEAM_CHAT_DOMAIN: "chat.example.com",
+      CONFAB_ACME_EMAIL: "ops@example.com",
+      CONFAB_DOMAIN: "chat.example.com",
       TRUST_PROXY_CLIENT_IP: "true",
     };
     dockerRendered.services.caddy.volumes[0].bind = {};
     dockerRendered.networks.backend = {
-      name: "team-chat_backend",
+      name: "confab_backend",
       driver: "bridge",
       ipam: {},
       internal: true,
     };
     dockerRendered.networks.edge = {
-      name: "team-chat_edge",
+      name: "confab_edge",
       driver: "bridge",
       ipam: {},
     };
     dockerRendered.volumes = {
-      data: { name: "team-chat_data" },
-      "caddy-data": { name: "team-chat_caddy-data" },
-      "caddy-config": { name: "team-chat_caddy-config" },
+      data: { name: "confab_data" },
+      "caddy-data": { name: "confab_caddy-data" },
+      "caddy-config": { name: "confab_caddy-config" },
     };
     expect(
       validateComposeConfig(dockerRendered, {
         mode: "rendered",
         expectedWorkerdImage: PINNED_IMAGES.app,
         expectedCaddyImage: PINNED_IMAGES.caddy,
-        expectedEnvFile: "/etc/team-chat/production.env",
-        expectedCaddyfile: "/opt/team-chat/docker/Caddyfile",
+        expectedEnvFile: "/etc/confab/production.env",
+        expectedCaddyfile: "/opt/confab/docker/Caddyfile",
       }),
     ).toEqual({ ok: true, problems: [] });
   });
@@ -1235,7 +1235,7 @@ describe("in-memory Compose validation", () => {
       ],
       ["unpinned caddy latest", (c) => (c.services.caddy.image = "caddy:latest")],
       ["rogue caddy image", (c) => (c.services.caddy.image = "evil/caddy:2.11.9")],
-      ["unpinned workerd latest", (c) => (c.services.workerd.image = "team-chat:latest")],
+      ["unpinned workerd latest", (c) => (c.services.workerd.image = "confab:latest")],
       ["mismatched workerd image", (c) => (c.services.workerd.image = "evil/app:1.0.0")],
       ["workerd root user", (c) => (c.services.workerd.user = "0:0")],
       ["workerd host port publish", (c) => (c.services.workerd.ports = ["8787:8787"])],
@@ -1310,7 +1310,7 @@ describe("in-memory Compose validation", () => {
       ["workerd inline environment", (c) => (c.services.workerd.environment = { APP_URL: "https://evil.test" })],
       ["caddy unapproved rendered environment override", (c) => (c.services.caddy.environment = { CADDY_ADMIN: "0.0.0.0:2019" })],
       ["caddy rendered environment LD_PRELOAD", (c) => (c.services.caddy.environment = { LD_PRELOAD: "/tmp/pwn.so" })],
-      ["caddy rendered environment array form", (c) => (c.services.caddy.environment = ["TEAM_CHAT_DOMAIN=evil.test"])],
+      ["caddy rendered environment array form", (c) => (c.services.caddy.environment = ["CONFAB_DOMAIN=evil.test"])],
       ["workerd unapproved key init", (c) => (c.services.workerd.init = true)],
       ["workerd unapproved key extra_hosts", (c) => (c.services.workerd.extra_hosts = ["evil:127.0.0.1"])],
       ["workerd unapproved key healthcheck", (c) => (c.services.workerd.healthcheck = { test: ["CMD", "id"] })],
@@ -1322,7 +1322,7 @@ describe("in-memory Compose validation", () => {
       ["host devices", (c) => (c.services.workerd.devices = ["/dev/kmsg:/dev/kmsg"])],
       ["top-level include", (c) => (c.include = ["/etc/evil.yaml"])],
       ["unsafe compose project name flag", (c) => (c.name = "--evil")],
-      ["unsafe compose project name uppercase", (c) => (c.name = "TeamChat")],
+      ["unsafe compose project name uppercase", (c) => (c.name = "Confab")],
       ["unsafe compose project name too long", (c) => (c.name = "a".repeat(64))],
       ["host network driver", (c) => (c.networks.edge.driver = "host")],
       ["backend network not internal", (c) => (c.networks.backend.internal = false)],
@@ -1343,8 +1343,8 @@ describe("in-memory Compose validation", () => {
         mode: "rendered",
         expectedWorkerdImage: PINNED_IMAGES.app,
         expectedCaddyImage: PINNED_IMAGES.caddy,
-        expectedEnvFile: "/etc/team-chat/production.env",
-        expectedCaddyfile: "/opt/team-chat/docker/Caddyfile",
+        expectedEnvFile: "/etc/confab/production.env",
+        expectedCaddyfile: "/opt/confab/docker/Caddyfile",
       });
       expect(result.ok, label).toBe(false);
       expect(result.problems.length, label).toBeGreaterThan(0);
@@ -1409,7 +1409,7 @@ describe("in-memory Compose validation", () => {
 
     const withCaddyEnv = repoComposeYaml.replace(
       "    env_file:\n",
-      "    environment:\n      TEAM_CHAT_DOMAIN: evil.test\n    env_file:\n",
+      "    environment:\n      CONFAB_DOMAIN: evil.test\n    env_file:\n",
     );
     const caddyEnvResult = validateComposeYaml(withCaddyEnv);
     expect(caddyEnvResult.ok).toBe(false);
@@ -1443,21 +1443,21 @@ describe("in-memory Compose validation", () => {
 
     // Raw compose.yaml rejects unexpected proxy ports (backend exposure, arbitrary env interpolation, host path).
     const withBackendPortOnCaddy = repoComposeYaml.replace(
-      '      - "${TEAM_CHAT_HTTPS_BIND:-0.0.0.0}:443:443/udp"\n',
-      '      - "${TEAM_CHAT_HTTPS_BIND:-0.0.0.0}:443:443/udp"\n      - "0.0.0.0:8787:8787"\n',
+      '      - "${CONFAB_HTTPS_BIND:-0.0.0.0}:443:443/udp"\n',
+      '      - "${CONFAB_HTTPS_BIND:-0.0.0.0}:443:443/udp"\n      - "0.0.0.0:8787:8787"\n',
     );
     const backendPortResult = validateComposeYaml(withBackendPortOnCaddy);
     expect(backendPortResult.ok).toBe(false);
     expect(backendPortResult.problems.join(" ")).toMatch(/services\.caddy\.ports/i);
 
     const withEvilBindVar = repoComposeYaml.replace(
-      "${TEAM_CHAT_HTTP_BIND:-0.0.0.0}:80:80",
+      "${CONFAB_HTTP_BIND:-0.0.0.0}:80:80",
       "${EVIL_BIND}:80:80",
     );
     expect(validateComposeYaml(withEvilBindVar).ok).toBe(false);
 
     const withHostPathPort = repoComposeYaml.replace(
-      "${TEAM_CHAT_HTTP_BIND:-0.0.0.0}:80:80",
+      "${CONFAB_HTTP_BIND:-0.0.0.0}:80:80",
       "/var/run/docker.sock:80:80",
     );
     expect(validateComposeYaml(withHostPathPort).ok).toBe(false);
@@ -1473,9 +1473,9 @@ describe("in-memory Compose validation", () => {
 
     // Valid raw IPv6 and explicit IPv4 loopback binds remain accepted.
     const withLoopbackAndIpv6Ports = repoComposeYaml
-      .replace("${TEAM_CHAT_HTTP_BIND:-0.0.0.0}:80:80", "127.0.0.1:80:80")
-      .replace("${TEAM_CHAT_HTTPS_BIND:-0.0.0.0}:443:443", "[::1]:443:443")
-      .replace("${TEAM_CHAT_HTTPS_BIND:-0.0.0.0}:443:443/udp", "[::1]:443:443/udp");
+      .replace("${CONFAB_HTTP_BIND:-0.0.0.0}:80:80", "127.0.0.1:80:80")
+      .replace("${CONFAB_HTTPS_BIND:-0.0.0.0}:443:443", "[::1]:443:443")
+      .replace("${CONFAB_HTTPS_BIND:-0.0.0.0}:443:443/udp", "[::1]:443:443/udp");
     expect(validateComposeYaml(withLoopbackAndIpv6Ports).ok).toBe(true);
   });
 });
@@ -1484,7 +1484,7 @@ describe("backup constants", () => {
   it("exposes the documented defaults and on-disk names", () => {
     expect(DEFAULT_RETENTION).toEqual({ nightly: 7, weekly: 4 });
     expect(DEFAULT_WEEKLY_PROMOTION_WEEKDAY).toBe(7);
-    expect(DEFAULT_BACKUP_DIR).toBe("/var/backups/team-chat");
+    expect(DEFAULT_BACKUP_DIR).toBe("/var/backups/confab");
     expect(BACKUP_LOCK_FILE.startsWith(".")).toBe(true);
     expect(RESTORE_SAFETY_DIR_NAME.startsWith(".")).toBe(true);
   });

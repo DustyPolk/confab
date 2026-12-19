@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Production-like smoke for the self-hosted Team Chat stack (compose.yaml).
+// Production-like smoke for the self-hosted Confab stack (compose.yaml).
 //
 // Builds the multi-stage production image, starts workerd + Caddy on loopback
 // with Caddy's internal CA for `localhost` (no public DNS or ACME needed), and
@@ -94,9 +94,9 @@ let smokeAttachment;
 let smokeAvatar;
 let smokeV02State;
 
-const projectName = process.env.SMOKE_PROJECT ?? `team-chat-smoke-${Date.now().toString(36)}-${process.pid}`;
+const projectName = process.env.SMOKE_PROJECT ?? `confab-smoke-${Date.now().toString(36)}-${process.pid}`;
 const keepStack = process.env.SMOKE_KEEP === "1";
-const tmpDir = mkdtempSync(path.join(tmpdir(), "team-chat-production-smoke-"));
+const tmpDir = mkdtempSync(path.join(tmpdir(), "confab-production-smoke-"));
 const localEnvFile = path.join(tmpDir, "production.env");
 const rootCaFile = path.join(tmpDir, "caddy-root-ca.crt");
 
@@ -106,9 +106,9 @@ const composeConfig = {
 };
 
 const composeEnv = {
-  TEAM_CHAT_ENV_FILE: localEnvFile,
-  TEAM_CHAT_HTTP_BIND: "127.0.0.1",
-  TEAM_CHAT_HTTPS_BIND: "127.0.0.1",
+  CONFAB_ENV_FILE: localEnvFile,
+  CONFAB_HTTP_BIND: "127.0.0.1",
+  CONFAB_HTTPS_BIND: "127.0.0.1",
 };
 
 function assert(condition, message) {
@@ -372,7 +372,7 @@ async function checkProductionImage() {
     `runtime image does not launch workerd: entrypoint=${JSON.stringify(entrypoint)} cmd=${JSON.stringify(cmd)}`,
   );
   const args = [...entrypoint, ...cmd];
-  for (const flag of ["serve", "/app/wrangler.jsonc", "--experimental", "--data-dir=/data", "--env-file=/etc/team-chat/production.env"]) {
+  for (const flag of ["serve", "/app/wrangler.jsonc", "--experimental", "--data-dir=/data", "--env-file=/etc/confab/production.env"]) {
     assert(args.includes(flag), `runtime image command is missing ${flag}: ${JSON.stringify(args)}`);
   }
   assert(
@@ -431,7 +431,7 @@ async function checkComposeConfiguration() {
   assert(stopGrace === "30s", `workerd stop_grace_period was ${JSON.stringify(workerd.stop_grace_period)}`);
   assert(!workerd.ports || workerd.ports.length === 0, "workerd must not publish any host ports");
 
-  const envMount = (workerd.volumes ?? []).find((mount) => mount.target === "/etc/team-chat/production.env");
+  const envMount = (workerd.volumes ?? []).find((mount) => mount.target === "/etc/confab/production.env");
   assert(envMount !== undefined, "workerd has no env file mount");
   assert(envMount.type === "bind" && envMount.read_only === true, "workerd env file mount is not a read-only bind");
   assert(
@@ -514,7 +514,7 @@ async function checkContainerHardening() {
   const dataMount = (workerd.Mounts ?? []).find((mount) => mount.Destination === "/data");
   assert(dataMount !== undefined && dataMount.Type === "volume", "workerd /data is not a named volume mount");
   assert(dataMount.RW === true, "workerd /data volume mount is not writable");
-  const envMount = (workerd.Mounts ?? []).find((mount) => mount.Destination === "/etc/team-chat/production.env");
+  const envMount = (workerd.Mounts ?? []).find((mount) => mount.Destination === "/etc/confab/production.env");
   assert(envMount !== undefined, "workerd env file mount is missing");
   assert(envMount.RW === false && envMount.Type === "bind", "workerd env file mount is not read-only");
 
@@ -560,14 +560,14 @@ async function checkContainerHardening() {
     "/usr/local/bin/node",
     NODE_IMAGE,
     "-e",
-    'const fs=require("node:fs");for(const p of ["/data","/data/team-chat-Workspace"]){const s=fs.statSync(p);console.log(s.uid+":"+s.gid+" "+p)}',
+    'const fs=require("node:fs");for(const p of ["/data","/data/confab-Workspace"]){const s=fs.statSync(p);console.log(s.uid+":"+s.gid+" "+p)}',
   ]);
   assert(
     stat.stdout.includes("65532:65532 /data"),
     `data volume ownership was ${JSON.stringify(stat.stdout.trim())}`,
   );
   assert(
-    stat.stdout.includes("65532:65532 /data/team-chat-Workspace"),
+    stat.stdout.includes("65532:65532 /data/confab-Workspace"),
     `Workspace state ownership was ${JSON.stringify(stat.stdout.trim())}`,
   );
 
@@ -668,12 +668,12 @@ async function checkTlsAndIngress(ca) {
   );
   assertCaddySecurityHeaders(notFound, "HTTPS /api/does-not-exist");
 
-  // Edge IP-header overwrite: sending distinct spoofed X-Team-Chat-Client-Ip
+  // Edge IP-header overwrite: sending distinct spoofed X-Confab-Client-Ip
   // values from the same client must NOT bypass per-IP rate limiting because
-  // Caddy overwrites X-Team-Chat-Client-Ip with {remote_host}.
+  // Caddy overwrites X-Confab-Client-Ip with {client_ip}.
   for (let attempt = 1; attempt <= 10; attempt += 1) {
     const inspect = await client.post("/api/invites/inspect", {
-      headers: { "X-Team-Chat-Client-Ip": `203.0.113.${attempt}` },
+      headers: { "X-Confab-Client-Ip": `203.0.113.${attempt}` },
       json: { token: "inv_smoke-spoof-ip-check-token" },
     });
     assert(
@@ -682,12 +682,12 @@ async function checkTlsAndIngress(ca) {
     );
   }
   const throttled = await client.post("/api/invites/inspect", {
-    headers: { "X-Team-Chat-Client-Ip": "203.0.113.11" },
+    headers: { "X-Confab-Client-Ip": "203.0.113.11" },
     json: { token: "inv_smoke-spoof-ip-check-token" },
   });
   assert(
     throttled.status === 429 && throttled.json().error?.code === "rate_limited",
-    `spoofed X-Team-Chat-Client-Ip bypassed per-IP rate limit through Caddy: ${throttled.status} ${throttled.text.slice(0, 200)}`,
+    `spoofed X-Confab-Client-Ip bypassed per-IP rate limit through Caddy: ${throttled.status} ${throttled.text.slice(0, 200)}`,
   );
   assert(
     Number(throttled.headers["retry-after"]) > 0,
@@ -757,7 +757,7 @@ async function checkTlsAndIngress(ca) {
   });
   assert(canaryPost.status === 405, `canary POST /api/health returned ${canaryPost.status}`);
 
-  return `TLS internal CA (${health.tls.protocol}, issuer "${issuer}"), HTTP 308->HTTPS, Caddy security headers (HSTS, X-Frame-Options, nosniff, Referrer-Policy, Permissions-Policy, SPA CSP), spoofed X-Team-Chat-Client-Ip overwritten at edge (429 on 11th inspect), SPA + fallback, gzip+zstd assets, Worker-first API 404, /ws rejects unauthenticated 401 and foreign Origin 403 through Caddy, canaries sent`;
+  return `TLS internal CA (${health.tls.protocol}, issuer "${issuer}"), HTTP 308->HTTPS, Caddy security headers (HSTS, X-Frame-Options, nosniff, Referrer-Policy, Permissions-Policy, SPA CSP), spoofed X-Confab-Client-Ip overwritten at edge (429 on 11th inspect), SPA + fallback, gzip+zstd assets, Worker-first API 404, /ws rejects unauthenticated 401 and foreign Origin 403 through Caddy, canaries sent`;
 }
 
 async function checkRealtimeThroughCaddy(ca) {
@@ -925,7 +925,7 @@ async function checkAttachmentsThroughCaddy() {
   const crossOriginUpload = await smokeAdminClient.post("/api/attachments", {
     headers: {
       "Content-Type": "text/plain",
-      "X-Team-Chat-Filename": "cross-origin.txt",
+      "X-Confab-Filename": "cross-origin.txt",
       Origin: "https://evil.example",
     },
     body: Buffer.from("blocked"),
@@ -1648,7 +1648,7 @@ async function copyDataDir(destination) {
 
 async function checkHealthFailoverAndDataPersistence() {
   const beforeFiles = await copyDataDir(path.join(tmpDir, "data-before"));
-  const beforeSqlite = beforeFiles.filter((file) => file.includes("team-chat-Workspace/") && file.endsWith(".sqlite"));
+  const beforeSqlite = beforeFiles.filter((file) => file.includes("confab-Workspace/") && file.endsWith(".sqlite"));
   assert(beforeSqlite.length > 0, `no Workspace SQLite files found in /data before restart: ${JSON.stringify(beforeFiles)}`);
   const beforeR2 = beforeFiles.filter((file) => file.startsWith("r2/") && !file.endsWith("/"));
   assert(beforeR2.length > 0, `no local R2 Attachment objects found in /data before restart: ${JSON.stringify(beforeFiles)}`);
@@ -1703,7 +1703,7 @@ async function checkHealthFailoverAndDataPersistence() {
   );
 
   const afterFiles = await copyDataDir(path.join(tmpDir, "data-after"));
-  const afterSqlite = afterFiles.filter((file) => file.includes("team-chat-Workspace/") && file.endsWith(".sqlite"));
+  const afterSqlite = afterFiles.filter((file) => file.includes("confab-Workspace/") && file.endsWith(".sqlite"));
   for (const file of beforeSqlite) {
     assert(afterFiles.includes(file), `Workspace file ${file} did not survive the restart (after: ${JSON.stringify(afterSqlite)})`);
   }
@@ -1839,7 +1839,7 @@ async function cleanup() {
     console.log(`SMOKE_KEEP=1: leaving stack project ${projectName} running.`);
     console.log(`  env file: ${localEnvFile}`);
     console.log(`  Caddy root CA: ${rootCaFile}`);
-    console.log(`  Tear down with: TEAM_CHAT_ENV_FILE=${localEnvFile} docker compose -p ${projectName} -f ${COMPOSE_FILE} down -v`);
+    console.log(`  Tear down with: CONFAB_ENV_FILE=${localEnvFile} docker compose -p ${projectName} -f ${COMPOSE_FILE} down -v`);
     return;
   }
   try {
@@ -1874,8 +1874,8 @@ async function main() {
       "APP_URL=https://localhost",
       "ENVIRONMENT=production",
       "TRUST_PROXY_CLIENT_IP=true",
-      "TEAM_CHAT_DOMAIN=localhost",
-      "TEAM_CHAT_ACME_EMAIL=ops@localhost.test",
+      "CONFAB_DOMAIN=localhost",
+      "CONFAB_ACME_EMAIL=ops@localhost.test",
       "",
     ].join("\n"),
     "utf8",

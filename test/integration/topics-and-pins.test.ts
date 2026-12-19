@@ -220,7 +220,7 @@ describe("Channel topics HTTP & realtime contract", () => {
   });
 
   it("enforces the per-Member channelTopic rate limit with Retry-After and persists topics across restarts", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-topic-persist-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-topic-persist-"));
     try {
       let generalId = "";
       await withApp(
@@ -531,7 +531,7 @@ describe("Conversation pins HTTP & realtime contract", () => {
   });
 
   it("enforces the 25-pin cap, per-Member pinToggle rate limit, and persists Pins across restarts", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-pins-cap-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-pins-cap-"));
     try {
       let generalId = "";
       let firstMessageId = "";

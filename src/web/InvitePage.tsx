@@ -83,11 +83,11 @@ export function InvitePage({ onAuthenticated }: InvitePageProps): React.JSX.Elem
 
   useEffect(() => {
     if (phase.phase === "ready") {
-      document.title = `Join ${phase.workspaceName} · Team Chat`;
+      document.title = `Join ${phase.workspaceName} · Confab`;
     } else if (phase.phase === "unavailable") {
-      document.title = "Invite unavailable · Team Chat";
+      document.title = "Invite unavailable · Confab";
     } else {
-      document.title = "Invite · Team Chat";
+      document.title = "Invite · Confab";
     }
   }, [phase]);
 
@@ -192,7 +192,7 @@ export function InvitePage({ onAuthenticated }: InvitePageProps): React.JSX.Elem
             />
           </svg>
         </span>
-        <span className="brand-name">Team Chat</span>
+        <span className="brand-name">Confab</span>
       </div>
 
       <main className="auth-card">
@@ -342,7 +342,7 @@ export function InvitePage({ onAuthenticated }: InvitePageProps): React.JSX.Elem
         ) : null}
       </main>
 
-      <p className="auth-footer">Team Chat</p>
+      <p className="auth-footer">Confab</p>
     </div>
   );
 }

@@ -70,7 +70,7 @@ export interface SetupCompletedLogEvent {
 export type SetupLogEvent = SetupRequiredLogEvent | SetupCompletedLogEvent;
 
 const SHARED_CLIENT_IP_KEY_WARNING =
-  "TRUST_PROXY_CLIENT_IP is not true in production: every client shares one rate-limit bucket, so one client can lock everyone out of sign-in. Run workerd behind a proxy that overwrites X-Team-Chat-Client-Ip and set TRUST_PROXY_CLIENT_IP=true.";
+  "TRUST_PROXY_CLIENT_IP is not true in production: every client shares one rate-limit bucket, so one client can lock everyone out of sign-in. Run workerd behind a proxy that overwrites X-Confab-Client-Ip and set TRUST_PROXY_CLIENT_IP=true.";
 
 export interface ConfigWarningLogEvent {
   ts: string;

@@ -589,7 +589,7 @@ test("opens and replies in a DM Thread and re-fetches Thread pages after a recon
   browser,
 }) => {
   test.setTimeout(90_000);
-  const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-thread-reconnect-"));
+  const dataDir = await mkdtemp(path.join(tmpdir(), "confab-thread-reconnect-"));
   let app: RunningApp | undefined;
   let bobContext: BrowserContext | undefined;
   try {

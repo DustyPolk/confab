@@ -76,7 +76,7 @@ test("starts a DM from the New message picker only when the first Message is sen
     // New message opens the picker route; no Conversation exists yet.
     await dmNav.getByRole("link", { name: "New message" }).click();
     await expect(page).toHaveURL(`${app.baseUrl}/dm/new`);
-    await expect(page).toHaveTitle(`New message · ${workspaceName} · Team Chat`);
+    await expect(page).toHaveTitle(`New message · ${workspaceName} · Confab`);
     await expect(
       page.getByRole("main").getByRole("heading", { level: 2, name: "New direct message" }),
     ).toBeVisible();
@@ -133,7 +133,7 @@ test("starts a DM from the New message picker only when the first Message is sen
     await expect(page.getByTestId("dm-counterpart-avatar")).toBeVisible();
     await expect(page.getByRole("main").getByRole("heading", { name: "Members" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Leave Channel" })).toHaveCount(0);
-    await expect(page).toHaveTitle(`Direct message with Bob Browser · ${workspaceName} · Team Chat`);
+    await expect(page).toHaveTitle(`Direct message with Bob Browser · ${workspaceName} · Confab`);
 
     const region = dmRegion(page, "Bob Browser");
     const firstItem = dmItems(page, "Bob Browser").filter({ hasText: "Hello from the new DM" });

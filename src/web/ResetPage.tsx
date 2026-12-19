@@ -33,11 +33,11 @@ export function ResetPage({ signedIn, onResetComplete }: ResetPageProps): React.
 
   useEffect(() => {
     if (phase.phase === "ready") {
-      document.title = `Reset password · ${phase.workspaceName} · Team Chat`;
+      document.title = `Reset password · ${phase.workspaceName} · Confab`;
     } else if (phase.phase === "unavailable") {
-      document.title = "Reset link unavailable · Team Chat";
+      document.title = "Reset link unavailable · Confab";
     } else {
-      document.title = "Reset password · Team Chat";
+      document.title = "Reset password · Confab";
     }
   }, [phase]);
 
@@ -89,7 +89,7 @@ export function ResetPage({ signedIn, onResetComplete }: ResetPageProps): React.
   }
 
   const fallbackHref = signedIn ? HOME_PATH : SIGN_IN_PATH;
-  const fallbackLabel = signedIn ? "Back to Team Chat" : "Go to sign in";
+  const fallbackLabel = signedIn ? "Back to Confab" : "Go to sign in";
 
   return (
     <div className="auth-layout">
@@ -102,7 +102,7 @@ export function ResetPage({ signedIn, onResetComplete }: ResetPageProps): React.
             />
           </svg>
         </span>
-        <span className="brand-name">Team Chat</span>
+        <span className="brand-name">Confab</span>
       </div>
 
       <main className="auth-card">
@@ -245,7 +245,7 @@ export function ResetPage({ signedIn, onResetComplete }: ResetPageProps): React.
         ) : null}
       </main>
 
-      <p className="auth-footer">Team Chat</p>
+      <p className="auth-footer">Confab</p>
     </div>
   );
 }

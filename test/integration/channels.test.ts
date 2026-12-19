@@ -1741,7 +1741,7 @@ describe("Channel Members", () => {
 
 describe("Channel persistence and concurrency", () => {
   it("persists Channels, memberships, and removals across restarts and resolves concurrent duplicate creates with one winner", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-channels-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-channels-"));
     try {
       const first = await startApp({ dataDir });
       let adminPassword = "";

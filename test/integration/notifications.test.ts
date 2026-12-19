@@ -331,7 +331,7 @@ describe("Conversation Notification preferences (live workerd)", () => {
   });
 
   it("persists Notification preferences across a full workerd restart", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-notif-restart-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-notif-restart-"));
     try {
       let roomId = "";
       let dmId = "";

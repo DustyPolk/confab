@@ -249,7 +249,7 @@ describe("Attachment upload limits, malformed uploads, and protocol enforcement"
         origin: null,
         headers: {
           "content-type": "text/plain",
-          "x-team-chat-filename": "no-origin.txt",
+          "x-confab-filename": "no-origin.txt",
         },
       });
       expectError(missingOrigin, 403, "origin_not_allowed");
@@ -258,7 +258,7 @@ describe("Attachment upload limits, malformed uploads, and protocol enforcement"
         body: testBytes(8),
         headers: {
           "content-type": "text/plain",
-          "x-team-chat-filename": "anonymous.txt",
+          "x-confab-filename": "anonymous.txt",
         },
       });
       expectError(anonymous, 401, "unauthenticated");
@@ -508,7 +508,7 @@ describe("Attachment download paths, denial, and logging hygiene", () => {
         expect(stream).not.toContain(filenameCanary);
         expect(stream).not.toContain(bodyCanary);
         expect(stream).not.toContain("Canary message");
-        expect(stream).not.toContain("x-team-chat-filename");
+        expect(stream).not.toContain("x-confab-filename");
       }
     });
   });
@@ -667,7 +667,7 @@ describe("Attachment 25 MB boundary", () => {
       const malformedFilename = await uploadAttachment(admin.client, {
         filename: "ignored.txt",
         bytes: testBytes(10),
-        headers: { "x-team-chat-filename": "SECRET_BAD_HEADER%ZZ" },
+        headers: { "x-confab-filename": "SECRET_BAD_HEADER%ZZ" },
       });
       expectError(malformedFilename, 400, "invalid_filename");
       expect(malformedFilename.bodyText).not.toContain("SECRET_BAD_HEADER");
@@ -675,7 +675,7 @@ describe("Attachment 25 MB boundary", () => {
       const pathFilename = await uploadAttachment(admin.client, {
         filename: "ignored.txt",
         bytes: testBytes(10),
-        headers: { "x-team-chat-filename": "..%2FSECRET_PATH.txt" },
+        headers: { "x-confab-filename": "..%2FSECRET_PATH.txt" },
       });
       expectError(pathFilename, 400, "invalid_filename");
       expect(pathFilename.bodyText).not.toContain("SECRET_PATH");
@@ -708,7 +708,7 @@ describe("Attachment 25 MB boundary", () => {
 
 describe("Attachment upload throttling, per-Member pending caps, and Workspace byte quota", () => {
   it("enforces per-Member upload rate limiting (429 rate_limited) without blocking other Members", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-att-rate-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-att-rate-"));
     try {
       const acceptedCanary = "ACCEPTED_ATTACHMENT_CANARY_RATE";
       const rejectedCanary = "RATE_LIMITED_ATTACHMENT_CANARY_429";
@@ -760,7 +760,7 @@ describe("Attachment upload throttling, per-Member pending caps, and Workspace b
   });
 
   it("enforces per-Member pending Attachment count and byte caps and frees them on claim", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-att-cap-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-att-cap-"));
     try {
       const acceptedCanary = "ACCEPTED_PENDING_CANARY_BYTES";
       const overBytesCanary = "PENDING_BYTES_CAP_CANARY_413_A";
@@ -840,7 +840,7 @@ describe("Attachment upload throttling, per-Member pending caps, and Workspace b
   });
 
   it("enforces the Workspace total Attachment byte quota across pending + claimed files and recovers quota on delete and expiry", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-att-quota-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-att-quota-"));
     try {
       const recoveredCanary = "RECOVERED_AFTER_EXPIRY_CANARY";
       const quotaCanary = "WORKSPACE_QUOTA_CANARY_507_REJECTED_PAYLOAD_000000";

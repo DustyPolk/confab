@@ -16,7 +16,7 @@ export interface UploadAttachmentOptions {
   origin?: string | null;
   /** Extra headers for negative tests (for example a malformed filename header). */
   headers?: Record<string, string>;
-  /** Omit the `X-Team-Chat-Filename` header entirely (malformed upload). */
+  /** Omit the `X-Confab-Filename` header entirely (malformed upload). */
   omitFilename?: boolean;
   /**
    * Send the bytes as a chunked stream without Content-Length (malformed
@@ -41,10 +41,10 @@ export function uploadAttachment(
     headers[name] = value;
   }
   const hasFilenameHeader = Object.keys(headers).some(
-    (name) => name.toLowerCase() === "x-team-chat-filename",
+    (name) => name.toLowerCase() === "x-confab-filename",
   );
   if (options.omitFilename !== true && !hasFilenameHeader) {
-    headers["x-team-chat-filename"] = encodeURIComponent(options.filename);
+    headers["x-confab-filename"] = encodeURIComponent(options.filename);
   }
 
   if (options.streamed === true) {

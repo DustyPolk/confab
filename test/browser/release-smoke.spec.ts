@@ -30,7 +30,7 @@ import {
 } from "./support";
 
 /**
- * Cross-feature release smoke for Team Chat v1.
+ * Cross-feature release smoke for Confab v1.
  *
  * Unlike the focused per-ticket browser suites, this file walks the complete v1
  * journey through the built SPA served by workerd. It covers first-run setup
@@ -50,7 +50,7 @@ const PNG_BYTES = Buffer.from(
 );
 const RELEASE_PNG_BYTES = PNG_BYTES;
 const RELEASE_FILE_BYTES = Buffer.from(
-  "Team Chat release attachment: exact bytes must round-trip.\n",
+  "Confab release attachment: exact bytes must round-trip.\n",
   "utf8",
 );
 
@@ -915,7 +915,7 @@ test("reconciles edits, deletes, Reactions, reads, and Mentions after a reconnec
   browser,
 }) => {
   test.setTimeout(150_000);
-  const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-release-reconnect-"));
+  const dataDir = await mkdtemp(path.join(tmpdir(), "confab-release-reconnect-"));
   let app: RunningApp | undefined;
   let bobContext: BrowserContext | undefined;
   try {

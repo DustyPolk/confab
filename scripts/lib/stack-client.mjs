@@ -9,7 +9,7 @@ import zlib from "node:zlib";
 import { poll, requestHttp } from "./ops.mjs";
 
 // A Secure (https) stack names the session cookie with the `__Host-` prefix.
-const SESSION_COOKIE_NAMES = Object.freeze(["team_chat_session", "__Host-team_chat_session"]);
+const SESSION_COOKIE_NAMES = Object.freeze(["confab_session", "__Host-confab_session"]);
 export const AVATAR_CACHE_CONTROL = "private, max-age=31536000, immutable";
 export const SANDBOX_CONTENT_SECURITY_POLICY = "default-src 'none'; sandbox";
 export const DEFAULT_AVATAR_PALETTE = Object.freeze({
@@ -828,7 +828,7 @@ export class StackClient {
       body: bytes,
       headers: {
         "Content-Type": contentType,
-        "X-Team-Chat-Filename": headerFilename,
+        "X-Confab-Filename": headerFilename,
       },
     });
     response.assertStatus(201, `upload Attachment ${filename ?? headerFilename}`);

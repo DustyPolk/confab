@@ -9,7 +9,7 @@
  *   while it is forwarded to R2 without buffering the whole file.
  * - `Content-Type` is the file's media type. When omitted or blank it defaults
  *   to `application/octet-stream`; present but malformed values are rejected.
- * - `X-Team-Chat-Filename` carries the original filename as UTF-8 percent
+ * - `X-Confab-Filename` carries the original filename as UTF-8 percent
  *   encoding (`encodeURIComponent`). Missing, malformed, path-like, control-
  *   character, or overlong filenames are rejected.
  *
@@ -26,7 +26,7 @@ export const ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
 export const ATTACHMENT_PENDING_TTL_SECONDS = 24 * 60 * 60;
 export const ATTACHMENT_FILENAME_MAX_LENGTH = 255;
 /** Request header carrying the percent-encoded original filename on upload. */
-export const ATTACHMENT_FILENAME_HEADER = "X-Team-Chat-Filename";
+export const ATTACHMENT_FILENAME_HEADER = "X-Confab-Filename";
 export const ATTACHMENT_CONTENT_TYPE_MAX_LENGTH = 200;
 export const ATTACHMENT_ID_MAX_LENGTH = 128;
 /** Opaque Attachment IDs are URL-safe and bounded; the server never derives them from filenames. */
@@ -156,7 +156,7 @@ export function encodeAttachmentFilenameHeader(filename: string): string {
 const FILENAME_HEADER_PATTERN = /^[A-Za-z0-9%._~!*'()-]{1,1024}$/;
 
 /**
- * Decodes and validates the percent-encoded `X-Team-Chat-Filename` header.
+ * Decodes and validates the percent-encoded `X-Confab-Filename` header.
  * Raw non-ASCII bytes, malformed escapes, and path-like names are rejected.
  */
 export function decodeAttachmentFilenameHeader(

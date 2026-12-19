@@ -1,4 +1,6 @@
-# Team Chat release notes
+# Confab release notes
+
+Before the public release of 0.2.0-beta.1, this project was called "Team Chat", so older commits and records use that name.
 
 > **Post-V1 milestones layered on top of V1:**
 > - [v0.2 — Daily-driver features & beta release polish (Migration 16)](#v02--daily-driver-features--beta-release-polish-migration-16):
@@ -18,11 +20,11 @@
 >   overhaul, uploaded User Avatars, live `user.updated` identity projection, declarative Worker
 >   router, unified DO effects runner, decoupled Web sync stores, and `StackClient` / `pnpm seed:dev`.
 
-**Release:** Team Chat V1 (tickets 01–19) plus post-release review follow-up fixes
+**Release:** Confab V1 (tickets 01–19) plus post-release review follow-up fixes
 **Release date:** 2026-12-16
-**Branch:** `integration/team-chat-v1` (final V1 integration branch; `review/v1-fixes` merged at
+**Branch:** final V1 integration branch (`review/v1-fixes` merged at
 `4a45fa1`; post-release dev-stack fixes at `0939977` and `ff21f26`)
-**Release tree:** `4a45fa1` (final `integration/team-chat-v1` tip `3b5a960` plus review follow-up
+**Release tree:** `4a45fa1` (final V1 integration tip `3b5a960` plus review follow-up
 code `11adb47` and docs `5c442d4`; its tree is identical to the `review/v1-fixes` tip `5c442d4`).
 The full release pass was re-run on `4a45fa1`. Post-release dev-stack fixes (`0939977` and
 `ff21f26`, items 7–8 below) changed only `vite.config.ts` dev proxy matching,
@@ -32,11 +34,28 @@ typecheck, production build, Vitest (769 tests), `pnpm dev:check`, a Chromium lo
 page, and a 25-second idle stability check of the setup token. The final integration tip is a
 docs-only commit after `ff21f26`.
 
-Team Chat V1 is the first complete release of the self-hosted, single-Workspace, Slack-style team
+Confab V1 is the first complete release of the self-hosted, single-Workspace, Slack-style team
 chat. It runs as one pinned `workerd` process serving the React/Vite SPA, the HTTP API, and the
 WebSocket event stream, with one SQLite-backed Workspace Durable Object for all Workspace state and
 workerd's local R2 binding for Attachment bytes, fronted by Caddy for TLS, compression, JSON access
 logs, and active health checks.
+
+## Upgrade notes for 0.2.0-beta.1
+
+- Every user signs in once after upgrading, because the session cookie was renamed to
+  `confab_session` (`__Host-confab_session` on HTTPS deployments).
+
+## Security fixes in 0.2.0-beta.1
+
+- Invitation and reset links created by an Admin are revoked when that Admin is deactivated or
+  demoted.
+- Password reset links are revoked when the password changes.
+- The first-run setup token no longer changes while the server sits idle.
+- The session cookie uses the `__Host-` prefix on HTTPS deployments.
+- The app sends the HSTS header itself, and Caddy replaces the upstream value rather than adding a
+  second one.
+- The development server binds to localhost only.
+- Search work is bounded to the caller's own conversations, including filter-only queries.
 
 ## What is in V1
 
@@ -95,7 +114,7 @@ logs, and active health checks.
 
 | Component | Pinned value | Notes |
 | --- | --- | --- |
-| workerd runtime | `1.20261214.1` | npm binary for tests/harness; `cloudflare/workerd:1.20261214.1` production image; image label `org.team-chat.workerd-version=1.20261214.1` |
+| workerd runtime | `1.20261214.1` | npm binary for tests/harness; `cloudflare/workerd:1.20261214.1` production image; image label `org.confab.workerd-version=1.20261214.1` |
 | Caddy ingress | `2.11.9` | TLS/ACME, WebSocket proxy, compression, JSON access logs, active `/api/health` checks; certificate/ACME volumes are excluded from backups and reissuable |
 | Node | `26.12.1-trixie-slim` build stage; Node.js 26 LTS host requirement | Host Node 26+ for build/tests; `scripts/backup.mjs`/`scripts/restore.mjs` need Node.js 26 LTS plus host `docker`/`docker compose` (no `pnpm install` required) |
 | pnpm | `12.29.0` | `packageManager` field with `allowBuilds` in `pnpm-workspace.yaml` |
@@ -103,7 +122,7 @@ logs, and active health checks.
 | TypeScript / Vitest | `7.0.2` / `5.1.2` | |
 | Playwright | `1.66.0` | Chromium only (headless); no cross-browser parity claims |
 | esbuild | `0.28.2` | Prebundles the Worker; runtime image is distroless with no shell/Node/pnpm |
-| Worker / state layout | Worker `team-chat`; DO `Workspace` (SQLite) in `team-chat-Workspace/`; local R2 binding `FILES` in `r2/`; data at `/data` | Keep stable across upgrades and restores; workerd does not migrate stored state |
+| Worker / state layout | Worker `confab`; DO `Workspace` (SQLite) in `confab-Workspace/`; local R2 binding `FILES` in `r2/`; data at `/data` | Keep stable across upgrades and restores; workerd does not migrate stored state |
 
 workerd `--experimental` is required for local R2 and static assets in the pinned version; re-test
 both when considering a workerd upgrade. The single-node deployment has no HA, zero-downtime
@@ -145,7 +164,7 @@ and [Rollback](deployment.md#rollback).
 ## Release verification
 
 This section is **V1 evidence only**; no v0.2 run is recorded here. All commands were run **sequentially** in the main checkout on the final merged
-`integration/team-chat-v1` release tree (`4a45fa1`, tree identical to the `review/v1-fixes` tip
+V1 integration release tree (`4a45fa1`, tree identical to the `review/v1-fixes` tip
 `5c442d4`) with Docker + free loopback ports 80/443, then resources were cleaned up. The only change
 after the pass is documentation (README, deployment, and this file); after that docs-only commit,
 `pnpm typecheck` and `pnpm test` were re-run on the clean tree and passed (60 files / 769 tests).
@@ -159,7 +178,7 @@ after the pass is documentation (README, deployment, and this file); after that 
 | `pnpm smoke:production` | PASS | **10 checks** (V1 smoke; the script now runs 12) through the real production image + Caddy ([details](#production-smoke)) |
 | `pnpm test:backup-restore` | PASS | Real backup/restore/retention/failure drill with migration 9–12 data ([details](#backuprestore-drill)) |
 
-Cleanup after the release pass: no `team-chat-smoke-*` or `team-chat-backup-test-*` containers,
+Cleanup after the release pass: no `confab-smoke-*` or `confab-backup-test-*` containers,
 volumes, or networks; no listeners on loopback 80/443; temporary smoke/drill directories removed;
 no labeled Docker resources left by either project; the working tree clean after the docs commit.
 
@@ -185,7 +204,7 @@ no labeled Docker resources left by either project; the working tree clean after
 
 `pnpm smoke:production` builds the real production image, runs workerd + Caddy on loopback 80/443
 with Caddy's internal CA for `localhost`, and passed all **10 checks** of the V1 smoke (the script now registers 12; project
-`team-chat-smoke-mxqxew52-1764173`, 25s wall including the production image build):
+`confab-smoke-mxqxew52-1764173`, 25s wall including the production image build):
 
 - Production image pinned to workerd `1.20261214.1` with no shell/Node/pnpm; Compose and container
   hardening (non-root 65532, read-only rootfs, `cap_drop: ALL`, no published workerd ports, private
@@ -211,7 +230,7 @@ with Caddy's internal CA for `localhost`, and passed all **10 checks** of the V1
 ### Backup/restore drill
 
 `pnpm test:backup-restore` passed in **39.3s** (wall 41s, including the production image build)
-with project `team-chat-backup-test-mxqxfjg7acd3`:
+with project `confab-backup-test-mxqxfjg7acd3`:
 
 - Pinned image `sha256:170874ecdba96342bb0b739769638e9176df14e239cdb5f44af0664851a0a419` built and
   stack healthy; destination inside the live `/data` volume refused before stopping workerd;
@@ -251,7 +270,7 @@ history. The failed-restore rollback and both preflight rejections re-verify the
 ### Manual / by-hand checks
 
 - `node scripts/backup.mjs --help`, `node scripts/restore.mjs --help`, and empty
-  `TEAM_CHAT_BACKUP_DIR` `node scripts/restore.mjs --list` behave as documented; the host here runs
+  `CONFAB_BACKUP_DIR` `node scripts/restore.mjs --list` behave as documented; the host here runs
   Node 27-alpha, while the documented operations-host requirement is Node.js 26 LTS.
 - No third-party requests, failed requests, or unexpected console errors in the browser suites
   (expected unauthenticated `401` boot probes and controlled failure responses are filtered per
@@ -312,7 +331,7 @@ sync fix, the release journey, and verification coverage.
 ## Review follow-up fixes (post-V1 code review)
 
 A final two-axis code review (Standards and Spec) of the V1 integration branch accepted a bounded
-follow-up pass. All six review items are included in the final `integration/team-chat-v1` release
+follow-up pass. All six review items are included in the final V1 integration release
 (code, tests, and script assertions in `11adb47`; documentation in `5c442d4` and the final
 docs-only pointer commit; merged at `4a45fa1`) and covered by the verification above; broader
 refactors and renames were explicitly accepted or deferred and are listed at the end of this
@@ -377,7 +396,7 @@ Docker/Vite setup after release.
    containment boundary for a future store swap; README's Attachments/Operations section points to
    it.
 6. **Release notes, docs, and backup-drill summary consistency.** These notes now point at the
-   final `integration/team-chat-v1` release plus review fixes rather than only the ticket-19
+   final V1 integration release plus review fixes rather than only the ticket-19
    branch/tree, record the updated counts/timings and the six fixes, reconcile the schema-version
    wording for `/api/health`, and document the accepted test-seam exceptions and remaining
    limitations below. `scripts/test-backup-restore.mjs` now derives the retention summary's pruned
@@ -531,7 +550,7 @@ without changing external deployment topology:
 
 ## v0.2 — Daily-driver features & beta release polish (Migration 16)
 
-Layered on `v0.1.0-beta.2`, `v0.2` closes the four everyday team-chat gaps while preserving the
+Layered on `v0.1.0-beta.2`, `v0.2` closes the four everyday confab gaps while preserving the
 single-node `workerd` + singleton Workspace DO + local R2 architecture (ADRs `0001`–`0007`):
 
 - **Migration 16 (`v02_search_topics_pins_notifications`):** single additive, idempotent upgrade

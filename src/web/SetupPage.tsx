@@ -105,7 +105,7 @@ export function SetupPage({ onAuthenticated, onSetupClosed }: SetupPageProps): R
   const formRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
-    document.title = "Set up your Workspace · Team Chat";
+    document.title = "Set up your Workspace · Confab";
   }, []);
 
   function focusField(name: FieldName): void {
@@ -185,7 +185,7 @@ export function SetupPage({ onAuthenticated, onSetupClosed }: SetupPageProps): R
             />
           </svg>
         </span>
-        <span className="brand-name">Team Chat</span>
+        <span className="brand-name">Confab</span>
       </div>
 
       <main className="auth-card">
@@ -264,7 +264,7 @@ export function SetupPage({ onAuthenticated, onSetupClosed }: SetupPageProps): R
         </form>
       </main>
 
-      <p className="auth-footer">Team Chat</p>
+      <p className="auth-footer">Confab</p>
     </div>
   );
 }

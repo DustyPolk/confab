@@ -92,7 +92,7 @@ describe("startApp lifecycle", () => {
   });
 
   it("reuses a caller-provided data directory across restarts and leaves it in place", async () => {
-    const customDataDir = await mkdtemp(path.join(tmpdir(), "team-chat-restart-"));
+    const customDataDir = await mkdtemp(path.join(tmpdir(), "confab-restart-"));
     try {
       expect(readdirSync(customDataDir)).toEqual([]);
 
@@ -100,12 +100,12 @@ describe("startApp lifecycle", () => {
       runningApps.push(first);
       expect(first.dataDir).toBe(customDataDir);
       expect((await first.client().get("/api/health")).status).toBe(200);
-      expect(readdirSync(customDataDir)).toContain("team-chat-Workspace");
+      expect(readdirSync(customDataDir)).toContain("confab-Workspace");
       await first.stop();
 
       // A caller-provided data directory survives stop().
       expect(existsSync(customDataDir)).toBe(true);
-      expect(readdirSync(customDataDir)).toContain("team-chat-Workspace");
+      expect(readdirSync(customDataDir)).toContain("confab-Workspace");
 
       // Restarting against the same directory re-runs startup (and migrations) cleanly.
       const second = await startApp({ dataDir: customDataDir });

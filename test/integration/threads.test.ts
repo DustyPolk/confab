@@ -1388,7 +1388,7 @@ describe("Threads in DMs and Conversation activity", () => {
 
 describe("Thread persistence and logging", () => {
   it("persists Threads, Replies, metadata, and idempotency across restarts", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-threads-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-threads-"));
     try {
       let channelId = "";
       let rootId = "";
@@ -1488,7 +1488,7 @@ describe("Thread persistence and logging", () => {
         clientMessageId: keyCanary,
       });
       expect(sent.message.sequence).toBe(2);
-      const sessionToken = admin.client.jar.get("team_chat_session");
+      const sessionToken = admin.client.jar.get("confab_session");
       expect(sessionToken).toBeTruthy();
 
       type RequestLogEvent = { event?: string; method?: string; path?: string; status?: number };

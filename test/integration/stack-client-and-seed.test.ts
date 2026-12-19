@@ -31,7 +31,7 @@ afterEach(async () => {
 
 describe("Operational StackClient and scripts/seed-dev.mjs against real workerd", () => {
   it("runs setup, invites, attachments, and User Avatar upload/download/restart persistence via StackClient", async () => {
-    const persistentDataDir = fs.mkdtempSync(path.join(tmpdir(), "team-chat-stack-client-restart-"));
+    const persistentDataDir = fs.mkdtempSync(path.join(tmpdir(), "confab-stack-client-restart-"));
     dirsToClean.push(persistentDataDir);
 
     const app = await startApp({ dataDir: persistentDataDir });
@@ -126,7 +126,7 @@ describe("Operational StackClient and scripts/seed-dev.mjs against real workerd"
   });
 
   it("persists Search (including Attachment filename & Tombstone exclusion), Channel topics, Pins, and Notification preferences across a real workerd restart via StackClient", async () => {
-    const persistentDataDir = fs.mkdtempSync(path.join(tmpdir(), "team-chat-stack-client-v02-"));
+    const persistentDataDir = fs.mkdtempSync(path.join(tmpdir(), "confab-stack-client-v02-"));
     dirsToClean.push(persistentDataDir);
 
     const app = await startApp({ dataDir: persistentDataDir });
