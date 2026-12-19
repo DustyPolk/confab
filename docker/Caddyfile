@@ -64,7 +64,7 @@
 	# Attachment, Avatar, and static SVG `default-src 'none'; sandbox` CSP
 	# without duplication).
 	@https protocol https
-	header @https Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	header @https >Strict-Transport-Security "max-age=31536000; includeSubDomains"
 
 	header {
 		defer
