@@ -81,6 +81,7 @@ import {
   clearSetupTokenIfPresent,
   completeSetup as completeSetupInTransaction,
   getSetupStatus as readSetupStatus,
+  readSetupTokenHash,
   storeSetupToken,
   workspaceExists,
   type CompleteSetupInput,
@@ -291,6 +292,13 @@ const CREATE_SCHEMA_MIGRATIONS_TABLE = `CREATE TABLE IF NOT EXISTS schema_migrat
   name TEXT NOT NULL,
   applied_at TEXT NOT NULL
 )`;
+
+/**
+ * Hash of the setup token this workerd process logged. Module scope outlives
+ * an idle Durable Object eviction but not a process restart, so a re-created
+ * DO keeps the logged token while a restart still rotates it.
+ */
+let loggedSetupTokenHash: string | null = null;
 
 /**
  * The single Workspace Durable Object: the transaction boundary and single
@@ -606,8 +614,9 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * While no Workspace exists, generates a fresh setup token, stores only its
-   * hash, and logs the setup URL and token to stdout. Restarting the DO before
-   * setup therefore rotates the token and invalidates the previous one. Once a
+   * hash, and logs the setup URL and token to stdout. Restarting workerd before
+   * setup therefore rotates the token and invalidates the previous one, while a
+   * DO re-created in the same process keeps the token it already logged. Once a
    * Workspace exists, any stale token hash is cleared and nothing is logged.
    */
   private async initializeSetupState(): Promise<void> {
@@ -619,9 +628,13 @@ export class Workspace extends DurableObject<Env> {
       return;
     }
 
+    if (loggedSetupTokenHash !== null && readSetupTokenHash(sql) === loggedSetupTokenHash) {
+      return;
+    }
     const setupToken = generateSetupToken();
     const tokenHash = await hashSetupToken(setupToken);
     this.ctx.storage.transactionSync(() => storeSetupToken(sql, tokenHash, now));
+    loggedSetupTokenHash = tokenHash;
 
     const setupUrl = resolveSetupUrl(this.env);
     if (setupUrl === null) {

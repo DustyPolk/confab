@@ -27,7 +27,7 @@ export function getSetupStatus(sql: SqlStorage): SetupStatus {
 }
 
 /** Returns the currently stored setup token hash, if any. */
-function readSetupTokenHash(sql: SqlStorage): string | null {
+export function readSetupTokenHash(sql: SqlStorage): string | null {
   const rows = sql
     .exec<{ token_hash: string | null }>("SELECT token_hash FROM setup_state WHERE singleton = 1")
     .toArray();
