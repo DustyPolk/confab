@@ -8,7 +8,9 @@
  * - per-Member `search` rate limiting via the Abuse-Control module;
  * - Conversation access filtering strictly inside SQL *before* cursor
  *   pagination: only joined Channels (via `channel_members`) and participating
- *   DMs (via `dm_conversations`) are visible, with zero Admin override;
+ *   DMs (via `dm_conversations`) are visible, with zero Admin override. The
+ *   FTS5 query names only those Conversations (Migration 18), so a page never
+ *   visits a match the caller cannot read;
  * - zero existence leakage: unknown or unjoined `in:#slug`, unknown
  *   `from:@handle`, and conflicting filters return `200` with `results: []`
  *   and `nextCursor: null`;
@@ -59,6 +61,7 @@ export type SearchMessagesResult =
   | { readonly status: "rate_limited"; readonly retryAfterSeconds: number };
 
 type SearchPageRow = {
+  search_key: number;
   message_id: string;
   created_at: string;
   conversation_id: string;
@@ -106,6 +109,67 @@ function resolveAuthorIdByHandle(sql: DomainSqlStorage, handle: string): string 
   return row?.id ?? null;
 }
 
+// Search keys (Migration 18): key = (SEARCH_KEY_CEILING_MS - created_at in
+// Unix ms) * SEARCH_KEY_SLOTS + slot, so ascending key order is newest first
+// and every Message created in one millisecond shares one block of keys.
+const SEARCH_KEY_CEILING_MS = 3_776_860_055_551;
+const SEARCH_KEY_FLOOR_MS = 1_577_836_800_000;
+const SEARCH_KEY_SLOTS = 4096;
+
+// ADR-0003: joined Channels and DMs the caller takes part in, with no Admin
+// override.
+const READABLE_CONVERSATIONS = `
+    SELECT jc.conversation_id
+      FROM channel_members jc
+      JOIN channels jch ON jch.conversation_id = jc.conversation_id
+     WHERE jc.user_id = ?
+    UNION ALL
+    SELECT conversation_id FROM dm_conversations WHERE user_low_id = ? OR user_high_id = ?`;
+
+/** The first search key of a canonical `created_at` instant, or null if the cursor is not one. */
+function firstSearchKeyAt(createdAt: string): number | null {
+  const ms = Date.parse(createdAt);
+  if (!Number.isFinite(ms) || ms < SEARCH_KEY_FLOOR_MS || ms > SEARCH_KEY_CEILING_MS) {
+    return null;
+  }
+  if (new Date(ms).toISOString() !== createdAt) {
+    return null;
+  }
+  return (SEARCH_KEY_CEILING_MS - ms) * SEARCH_KEY_SLOTS;
+}
+
+/**
+ * The index tokens of the caller's readable Conversations, narrowed to one
+ * Channel for `in:`. Migration 18 indexes each Conversation as
+ * `'c' || hex(conversation_id)`.
+ */
+function readableConversationTokens(
+  sql: DomainSqlStorage,
+  actingUserId: string,
+  channelSlug: string | null,
+): string[] {
+  const params: DomainSqlValue[] = [actingUserId, actingUserId, actingUserId];
+  let query = `SELECT 'c' || hex(r.conversation_id) AS token FROM (${READABLE_CONVERSATIONS}) r`;
+  if (channelSlug !== null) {
+    query += " JOIN channels ch ON ch.conversation_id = r.conversation_id WHERE ch.slug = ?";
+    params.push(channelSlug);
+  }
+  return sql
+    .exec<{ token: string }>(query, ...params)
+    .toArray()
+    .map((row) => row.token);
+}
+
+/**
+ * Reads one Search page, newest first by `(created_at DESC, id DESC)`.
+ *
+ * The FTS5 query names the caller's Conversations, so FTS5 only visits
+ * readable matches, and returns them in search key order, so SQLite stops
+ * after `limit + 1` rows. Key order is `created_at` order except among
+ * Messages created in the same millisecond; when another Message shares the
+ * last row's millisecond, the page is read again over that millisecond and
+ * everything newer, sorted exactly.
+ */
 function readSearchPage(
   sql: DomainSqlStorage,
   input: {
@@ -118,43 +182,23 @@ function readSearchPage(
     readonly limit: number;
   },
 ): SearchPageRow[] {
-  const params: DomainSqlValue[] = [];
-  const fromClause =
-    input.ftsQuery !== null
-      ? `FROM message_search_fts
-         JOIN messages m ON m.id = message_search_fts.message_id
-         JOIN conversations c ON c.id = m.conversation_id`
-      : `FROM messages m
-         JOIN conversations c ON c.id = m.conversation_id`;
-
-  // ADR-0003: joined Channels and DMs the caller takes part in, with no Admin
-  // override. A Member belongs to few Conversations, so SQLite builds this
-  // list once per query.
-  const readableConversations = `(
-    SELECT jc.conversation_id
-      FROM channel_members jc
-      JOIN channels jch ON jch.conversation_id = jc.conversation_id
-     WHERE jc.user_id = ?
-    UNION ALL
-    SELECT conversation_id FROM dm_conversations WHERE user_low_id = ? OR user_high_id = ?)`;
-  const readableParams = [input.actingUserId, input.actingUserId, input.actingUserId];
-
-  const whereClauses: string[] = [];
-  if (input.ftsQuery !== null) {
-    whereClauses.push("message_search_fts MATCH ?");
-    params.push(input.ftsQuery);
-    // Drops matches in unreadable Conversations on the index row, before the
-    // per-row Message lookup. FTS5 still walks every match of the query.
-    whereClauses.push(`message_search_fts.conversation_id IN ${readableConversations}`);
-    params.push(...readableParams);
+  const tokens = readableConversationTokens(sql, input.actingUserId, input.channelSlug);
+  if (tokens.length === 0) {
+    return [];
   }
-  // The access rule itself. Without a text query it also lets SQLite reach
-  // Messages through a Conversation-keyed index, so unreadable Messages are
-  // never visited.
-  whereClauses.push(`m.conversation_id IN ${readableConversations}`);
-  params.push(...readableParams);
-  whereClauses.push("m.deleted_at IS NULL");
+  const conversationMatch = `conversation : (${tokens.join(" OR ")})`;
+  const match =
+    input.ftsQuery === null
+      ? conversationMatch
+      : `${conversationMatch} AND {body attachment_names} : (${input.ftsQuery})`;
 
+  const whereClauses = [
+    "message_search_index MATCH ?",
+    // The access rule itself, checked again on the Message row.
+    `m.conversation_id IN (${READABLE_CONVERSATIONS})`,
+    "m.deleted_at IS NULL",
+  ];
+  const params: DomainSqlValue[] = [match, input.actingUserId, input.actingUserId, input.actingUserId];
   if (input.channelSlug !== null) {
     whereClauses.push("ch.slug = ?");
     params.push(input.channelSlug);
@@ -171,11 +215,15 @@ function readSearchPage(
   if (input.before !== null) {
     whereClauses.push("(m.created_at < ? OR (m.created_at = ? AND m.id < ?))");
     params.push(input.before.createdAt, input.before.createdAt, input.before.messageId);
+    const firstKey = firstSearchKeyAt(input.before.createdAt);
+    if (firstKey !== null) {
+      whereClauses.push("f.rowid >= ?");
+      params.push(firstKey);
+    }
   }
 
-  params.push(input.limit + 1);
-
-  const query = `SELECT
+  const select = `SELECT
+      f.rowid AS search_key,
       m.id AS message_id,
       m.created_at AS created_at,
       m.conversation_id AS conversation_id,
@@ -187,14 +235,48 @@ function readSearchPage(
       ch.topic AS channel_topic,
       d.user_low_id AS dm_user_low_id,
       d.user_high_id AS dm_user_high_id
-    ${fromClause}
+    FROM message_search_index f
+    JOIN messages m ON m.search_key = f.rowid
+    JOIN conversations c ON c.id = m.conversation_id
     LEFT JOIN channels ch ON ch.conversation_id = c.id
     LEFT JOIN dm_conversations d ON d.conversation_id = c.id
-    WHERE ${whereClauses.join(" AND ")}
-    ORDER BY m.created_at DESC, m.id DESC
-    LIMIT ?`;
+    WHERE ${whereClauses.join(" AND ")}`;
 
-  return sql.exec<SearchPageRow>(query, ...params).toArray();
+  const rows = sql
+    .exec<SearchPageRow>(
+      `SELECT * FROM (${select} ORDER BY f.rowid ASC LIMIT ?)
+        ORDER BY created_at DESC, message_id DESC`,
+      ...params,
+      input.limit + 1,
+    )
+    .toArray();
+  if (rows.length <= input.limit) {
+    return rows;
+  }
+
+  const lastKey = Math.max(...rows.map((row) => Number(row.search_key)));
+  const lastKeyOfMillisecond =
+    Math.floor(lastKey / SEARCH_KEY_SLOTS) * SEARCH_KEY_SLOTS + SEARCH_KEY_SLOTS - 1;
+  const sharesMillisecond = sql
+    .exec<{ found: number }>(
+      "SELECT 1 AS found FROM messages WHERE search_key > ? AND search_key <= ? LIMIT 1",
+      lastKey,
+      lastKeyOfMillisecond,
+    )
+    .toArray();
+  if (sharesMillisecond.length === 0) {
+    return rows;
+  }
+  return sql
+    .exec<SearchPageRow>(
+      `${select} AND f.rowid <= ?
+        ORDER BY m.created_at DESC, m.id DESC
+        LIMIT ?`,
+      ...params,
+      lastKeyOfMillisecond,
+      input.limit + 1,
+    )
+    .toArray();
 }
 
 function readMessageRows(

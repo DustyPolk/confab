@@ -4,6 +4,10 @@
  * transaction alongside the Message write so the search index never drifts
  * from live Message bodies or Attachment filenames and Tombstones vanish
  * immediately.
+ *
+ * `message_search_fts` is a view over the FTS5 table `message_search_index`
+ * (Migration 18). Its triggers find an entry by the Message's search key, so
+ * deleting by `message_id` is a primary-key lookup, not an index scan.
  */
 import type { DomainSqlStorage } from "./sql-storage";
 

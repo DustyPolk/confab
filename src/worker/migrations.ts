@@ -1207,6 +1207,123 @@ export const MIGRATIONS: readonly Migration[] = [
         ON message_mentions(conversation_id, mentioned_user_id, message_id)`,
     ],
   },
+  {
+    version: 18,
+    name: "search_index_order_keys",
+    statements: [
+      // Each Message gets a search key, the rowid of its search index entry.
+      // Keys sort newest first: key = (3776860055551 - created_at in Unix ms)
+      // * 4096 + slot, where the slot (0-4095) tells apart Messages created in
+      // the same millisecond. FTS5 walks its index in ascending rowid order,
+      // so a page of Search is the first rows FTS5 returns rather than a sort
+      // of every match. Keys stay below 2^53 for instants from 2020-01-01
+      // through 2089-09-07, so JavaScript reads them exactly. A key never
+      // changes, so an edit or Tombstone finds its index entry by rowid.
+      `ALTER TABLE messages ADD COLUMN search_key INTEGER`,
+      // The CHECKs fail the migration, rolling it back, rather than store a
+      // key outside that range or a slot that spills into the next millisecond.
+      `CREATE TABLE message_search_key_backfill (
+        id TEXT PRIMARY KEY,
+        ms INTEGER NOT NULL CHECK (ms BETWEEN 1577836800000 AND 3776860055551),
+        slot INTEGER NOT NULL CHECK (slot BETWEEN 0 AND 4095)
+      )`,
+      `INSERT INTO message_search_key_backfill (id, ms, slot)
+      SELECT id, ms, ROW_NUMBER() OVER (PARTITION BY ms ORDER BY id) - 1
+        FROM (
+          SELECT id, CAST(round(unixepoch(created_at, 'subsec') * 1000) AS INTEGER) AS ms
+            FROM messages
+        )`,
+      `UPDATE messages
+          SET search_key = (3776860055551 - b.ms) * 4096 + b.slot
+         FROM message_search_key_backfill b
+        WHERE b.id = messages.id`,
+      `DROP TABLE message_search_key_backfill`,
+      `CREATE UNIQUE INDEX messages_search_key_idx ON messages(search_key)`,
+      `CREATE TRIGGER messages_search_key_immutable
+      BEFORE UPDATE OF search_key ON messages
+      WHEN OLD.search_key IS NOT NULL AND NEW.search_key IS NOT OLD.search_key
+      BEGIN
+        SELECT RAISE(ABORT, 'messages.search_key cannot change once assigned');
+      END`,
+      // The Migration 16 index kept the Conversation as an UNINDEXED column, so
+      // FTS5 visited every match in the Workspace, and deleted entries by an
+      // UNINDEXED Message ID, so every edit and Tombstone scanned the index.
+      // The rebuilt index stores the Conversation as one token,
+      // 'c' || hex(conversation_id), so a query names the caller's
+      // Conversations and FTS5 skips every other match. It is rebuilt from the
+      // live Messages, newest first, which is ascending key order.
+      `DROP TABLE message_search_fts`,
+      `CREATE VIRTUAL TABLE message_search_index USING fts5(
+        conversation,
+        body,
+        attachment_names,
+        tokenize='unicode61'
+      )`,
+      `INSERT INTO message_search_index (rowid, conversation, body, attachment_names)
+      SELECT
+        m.search_key,
+        'c' || hex(m.conversation_id),
+        m.body,
+        COALESCE((
+          SELECT GROUP_CONCAT(a.filename, ' ' ORDER BY a.position ASC)
+            FROM attachments a
+           WHERE a.message_id = m.id
+             AND a.status = 'attached'
+        ), '')
+      FROM messages m
+      WHERE m.deleted_at IS NULL
+      ORDER BY m.search_key ASC`,
+      // Index writes keep the Migration 16 shape, one row per Message keyed by
+      // Message ID, through this view. Its triggers assign a Message's search
+      // key on first index and translate the Conversation to its token, so no
+      // writer can store an entry under the wrong rowid or token.
+      `CREATE VIEW message_search_fts (message_id, conversation_id, body, attachment_names) AS
+      SELECT m.id, m.conversation_id, f.body, f.attachment_names
+        FROM message_search_index f
+        JOIN messages m ON m.search_key = f.rowid`,
+      `CREATE TRIGGER message_search_fts_insert
+      INSTEAD OF INSERT ON message_search_fts
+      BEGIN
+        SELECT RAISE(ABORT, 'message_search_fts requires an existing Message in the same Conversation')
+         WHERE NOT EXISTS (
+           SELECT 1 FROM messages WHERE id = NEW.message_id AND conversation_id = NEW.conversation_id
+         );
+        SELECT RAISE(ABORT, 'messages.created_at must be an instant from 2020 through 2089 to be searchable')
+          FROM messages
+         WHERE id = NEW.message_id
+           AND search_key IS NULL
+           AND COALESCE(CAST(round(unixepoch(created_at, 'subsec') * 1000) AS INTEGER), 0)
+               NOT BETWEEN 1577836800000 AND 3776860055551;
+        SELECT RAISE(ABORT, 'more than 4096 Messages share one millisecond')
+          FROM messages m
+         WHERE m.id = NEW.message_id
+           AND m.search_key IS NULL
+           AND EXISTS (
+             SELECT 1 FROM messages k
+              WHERE k.search_key = (3776860055551 - CAST(round(unixepoch(m.created_at, 'subsec') * 1000) AS INTEGER)) * 4096 + 4095
+           );
+        UPDATE messages
+           SET search_key = COALESCE(
+             (SELECT MAX(k.search_key) + 1
+                FROM messages k
+               WHERE k.search_key BETWEEN (3776860055551 - CAST(round(unixepoch(messages.created_at, 'subsec') * 1000) AS INTEGER)) * 4096
+                                      AND (3776860055551 - CAST(round(unixepoch(messages.created_at, 'subsec') * 1000) AS INTEGER)) * 4096 + 4095),
+             (3776860055551 - CAST(round(unixepoch(created_at, 'subsec') * 1000) AS INTEGER)) * 4096
+           )
+         WHERE id = NEW.message_id AND search_key IS NULL;
+        INSERT INTO message_search_index (rowid, conversation, body, attachment_names)
+        SELECT search_key, 'c' || hex(conversation_id), NEW.body, NEW.attachment_names
+          FROM messages
+         WHERE id = NEW.message_id;
+      END`,
+      `CREATE TRIGGER message_search_fts_delete
+      INSTEAD OF DELETE ON message_search_fts
+      BEGIN
+        DELETE FROM message_search_index
+         WHERE rowid = (SELECT search_key FROM messages WHERE id = OLD.message_id);
+      END`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

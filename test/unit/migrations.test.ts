@@ -319,8 +319,8 @@ describe("application migrations", () => {
         ('att_pending', 'usr_a', 'attachments/kp', 'pending-secret.pdf', 'application/pdf', 20, 'pending', NULL, NULL, NULL, '${nowIso}', '${nowIso}', NULL);
     `);
 
-    // Apply Migration 16+ additively.
-    for (const migration of MIGRATIONS.filter((candidate) => candidate.version >= 16)) {
+    // Apply Migrations 16 and 17; Migration 18 rebuilds the index and has its own test.
+    for (const migration of MIGRATIONS.filter((candidate) => candidate.version >= 16 && candidate.version <= 17)) {
       for (const statement of migration.statements) {
         db.exec(statement);
       }
