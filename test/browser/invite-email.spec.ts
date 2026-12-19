@@ -164,39 +164,60 @@ test("Admin resends a pending invite: the old emailed link stops working and the
   });
 });
 
-test("an uncopied link cannot be replaced: Create and Resend wait until it is copied or dismissed", async ({
+test("a link that was not emailed cannot be replaced: Create and Resend wait until it is copied or dismissed", async ({
   page,
 }) => {
-  await withMailApp(async (app, admin) => {
-    const other = "other-pending@example.test";
-    expect((await admin.post("/api/admin/invites", { json: { email: other } })).status).toBe(201);
-    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: app.baseUrl });
+  await withMailApp(
+    async (app, admin) => {
+      const other = "other-pending@example.test";
+      expect((await admin.post("/api/admin/invites", { json: { email: other } })).status).toBe(201);
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: app.baseUrl });
+      await openInvites(page, app);
+
+      await page.getByLabel("Email").fill("first-link@example.test");
+      await page.getByRole("button", { name: "Create invite" }).click();
+      await expect(page.getByRole("heading", { name: "Invite created, but the email was not sent" })).toBeVisible();
+      const firstLink = await page.getByLabel("Invite link").inputValue();
+
+      await page.getByRole("textbox", { name: "Email", exact: true }).fill("second-link@example.test");
+      await expect(page.getByRole("button", { name: "Create invite" })).toBeDisabled();
+      await expect(page.getByRole("button", { name: `Resend invite to ${other}` })).toBeDisabled();
+      await expect(page.getByText(/until you copy or dismiss this link/)).toBeVisible();
+      expect(await page.getByLabel("Invite link").inputValue()).toBe(firstLink);
+
+      await page.getByRole("button", { name: "Copy link" }).click();
+      await expect(page.getByText("Copied to clipboard.")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Create invite" })).toBeEnabled();
+      await expect(page.getByRole("button", { name: `Resend invite to ${other}` })).toBeEnabled();
+
+      await page.getByRole("button", { name: `Resend invite to ${other}` }).click();
+      await expect(page.getByRole("heading", { name: "Invite resent, but the email was not sent" })).toBeVisible();
+      expect(await page.getByLabel("Invite link").inputValue()).not.toBe(firstLink);
+
+      await expect(page.getByRole("button", { name: "Create invite" })).toBeDisabled();
+      await page.getByRole("button", { name: "Dismiss" }).click();
+      await expect(page.getByRole("button", { name: "Create invite" })).toBeEnabled();
+    },
+    { SMTP_PASSWORD: "not-the-password" },
+  );
+});
+
+test("after an invite is emailed the Admin can invite the next person without dismissing anything", async ({
+  page,
+}) => {
+  await withMailApp(async (app) => {
     await openInvites(page, app);
 
-    const firstEmail = "first-link@example.test";
-    await page.getByLabel("Email").fill(firstEmail);
+    await page.getByLabel("Email").fill("batch-one@example.test");
     await page.getByRole("button", { name: "Create invite" }).click();
-    await expect(page.getByRole("heading", { name: "Invite created" })).toBeVisible();
-    const firstLink = await page.getByLabel("Invite link").inputValue();
+    await expect(page.getByText("Emailed to batch-one@example.test.")).toBeVisible();
+    await expect(page.getByText(/until you copy or dismiss this link/)).toHaveCount(0);
 
-    await page.getByLabel("Email").fill("second-link@example.test");
-    await expect(page.getByRole("button", { name: "Create invite" })).toBeDisabled();
-    await expect(page.getByRole("button", { name: `Resend invite to ${other}` })).toBeDisabled();
-    await expect(page.getByText(/until you copy or dismiss this link/)).toBeVisible();
-    expect(await page.getByLabel("Invite link").inputValue()).toBe(firstLink);
-
-    await page.getByRole("button", { name: "Copy link" }).click();
-    await expect(page.getByText("Copied to clipboard.")).toBeVisible();
+    await page.getByLabel("Email").fill("batch-two@example.test");
     await expect(page.getByRole("button", { name: "Create invite" })).toBeEnabled();
-    await expect(page.getByRole("button", { name: `Resend invite to ${other}` })).toBeEnabled();
-
-    await page.getByRole("button", { name: `Resend invite to ${other}` }).click();
-    await expect(page.getByRole("heading", { name: "Invite resent" })).toBeVisible();
-    expect(await page.getByLabel("Invite link").inputValue()).not.toBe(firstLink);
-
-    await expect(page.getByRole("button", { name: "Create invite" })).toBeDisabled();
-    await page.getByRole("button", { name: "Dismiss" }).click();
-    await expect(page.getByRole("button", { name: "Create invite" })).toBeEnabled();
+    await page.getByRole("button", { name: "Create invite" }).click();
+    await expect(page.getByText("Emailed to batch-two@example.test.")).toBeVisible();
+    await expect.poll(() => mailTo(fixtures.smtp, "batch-two@example.test").length).toBe(1);
   });
 });
 

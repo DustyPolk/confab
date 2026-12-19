@@ -95,10 +95,10 @@ export function AdminInvitesPage({
   const linkInputRef = useRef<HTMLInputElement>(null);
   const resultHeadingRef = useRef<HTMLHeadingElement>(null);
 
-  // The link is shown once. While one that has not been copied is on screen,
-  // another create or resend would replace it and lose it, so they wait until
-  // the Admin copies it or dismisses it.
-  const linkAtRisk = created !== null && !copied;
+  // The link is shown once. An emailed link already reached its invitee, so
+  // replacing it on screen loses nothing. One that was not emailed exists only
+  // here: another create or resend waits until the Admin copies or dismisses it.
+  const linkAtRisk = created !== null && created.delivery.status !== "sent" && !copied;
   const sendBlocked = creating || resendingId !== null || linkAtRisk;
 
   // The button that was pressed is disabled while the request runs and the row
