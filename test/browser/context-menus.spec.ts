@@ -578,6 +578,54 @@ test("keeps the browser menu in the composer, over selected text, and with Shift
   });
 });
 
+test("opens our menu when the browser selects the word under the pointer between button-down and contextmenu (Safari order)", async ({
+  page,
+}) => {
+  await withApp(async (app) => {
+    const workspace = await seedWorkspace(app);
+    const own = await sendMessage(workspace.admin.client, workspace.roomId, {
+      body: "Selectable body text here",
+    });
+    const monitor = monitorPage(page, app, [401]);
+    await signInAndOpenRoom(page, app, workspace.admin.email, workspace.admin.password);
+    const text = messageRow(page, own.message.id).getByText("Selectable body text here");
+
+    // Safari order: secondary button down, then the browser selects the word, then contextmenu.
+    const safariOrder = (preselect: boolean): Promise<boolean> =>
+      text.evaluate((element, preselected) => {
+        const selectAll = (): void => {
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          const selection = window.getSelection()!;
+          selection.removeAllRanges();
+          selection.addRange(range);
+        };
+        if (preselected) {
+          selectAll();
+        } else {
+          window.getSelection()?.removeAllRanges();
+        }
+        const init = { bubbles: true, cancelable: true, button: 2, buttons: 2, clientX: 40, clientY: 40 };
+        element.dispatchEvent(new PointerEvent("pointerdown", init));
+        element.dispatchEvent(new MouseEvent("mousedown", init));
+        selectAll();
+        const event = new MouseEvent("contextmenu", init);
+        element.dispatchEvent(event);
+        return event.defaultPrevented;
+      }, preselect);
+
+    expect(await safariOrder(false)).toBe(true);
+    await expect(menu(page)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(menu(page)).toHaveCount(0);
+
+    // A selection that existed before the press still keeps the native menu.
+    expect(await safariOrder(true)).toBe(false);
+    await expect(menu(page)).toHaveCount(0);
+    expect(monitor.consoleErrors).toEqual([]);
+  });
+});
+
 test("keeps menus inside a 390px viewport, opens on long press, and respects reduced motion", async ({
   browser,
 }) => {

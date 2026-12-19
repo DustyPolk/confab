@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createLongPress,
   isContextMenuKey,
+  selectionOverlapAtDecision,
   shouldKeepNativeMenu,
 } from "../../src/web/context-menu/gestures";
 
@@ -17,6 +18,34 @@ describe("shouldKeepNativeMenu", () => {
     expect(shouldKeepNativeMenu({ ...base, editableTarget: true })).toBe(true);
     expect(shouldKeepNativeMenu({ ...base, selectionOverlapsTarget: true })).toBe(true);
     expect(shouldKeepNativeMenu({ ...base, shiftKey: true })).toBe(true);
+  });
+});
+
+describe("selectionOverlapAtDecision", () => {
+  const base = { shiftKey: false, editableTarget: false };
+  const keepsNative = (input: { atPress: boolean | null; now: boolean }) =>
+    shouldKeepNativeMenu({ ...base, selectionOverlapsTarget: selectionOverlapAtDecision(input) });
+
+  it("opens our menu when Safari selects the word between button-down and contextmenu", () => {
+    expect(keepsNative({ atPress: false, now: true })).toBe(false);
+  });
+
+  it("keeps the native menu for a selection that existed when the button went down", () => {
+    expect(keepsNative({ atPress: true, now: true })).toBe(true);
+  });
+
+  it("keeps the order where the selection never changes (Chrome)", () => {
+    expect(keepsNative({ atPress: false, now: false })).toBe(false);
+    expect(keepsNative({ atPress: true, now: true })).toBe(true);
+  });
+
+  it("ignores a selection that was cleared by the press itself", () => {
+    expect(keepsNative({ atPress: true, now: false })).toBe(true);
+  });
+
+  it("reads the live selection when no press was recorded (keyboard-opened menu)", () => {
+    expect(keepsNative({ atPress: null, now: true })).toBe(true);
+    expect(keepsNative({ atPress: null, now: false })).toBe(false);
   });
 });
 

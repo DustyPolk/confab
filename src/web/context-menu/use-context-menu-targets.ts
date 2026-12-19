@@ -1,7 +1,12 @@
 import { useMemo, useRef } from "react";
 
 import { isEditableTarget, selectionOverlaps } from "./dom-gestures";
-import { createLongPress, isContextMenuKey, shouldKeepNativeMenu } from "./gestures";
+import {
+  createLongPress,
+  isContextMenuKey,
+  selectionOverlapAtDecision,
+  shouldKeepNativeMenu,
+} from "./gestures";
 import { useContextMenuController } from "./ContextMenuProvider";
 import type { ContextMenuItem } from "./types";
 
@@ -13,6 +18,8 @@ import type { ContextMenuItem } from "./types";
 export type ContextMenuResolver = (target: Element) => readonly ContextMenuItem[] | null;
 
 export interface ContextMenuTargetProps {
+  onPointerDown: (event: React.PointerEvent<HTMLElement>) => void;
+  onMouseDown: (event: React.MouseEvent<HTMLElement>) => void;
   onContextMenu: (event: React.MouseEvent<HTMLElement>) => void;
   onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => void;
   onTouchStart: (event: React.TouchEvent<HTMLElement>) => void;
@@ -41,6 +48,14 @@ export function useContextMenuTargets(resolve: ContextMenuResolver): ContextMenu
 
   return useMemo(() => {
     let pressTarget: Element | null = null;
+    /** Selection state when the secondary button went down; consumed by the next `contextmenu`. */
+    let selectionAtPress: boolean | null = null;
+    function recordPress(event: { button: number; target: EventTarget | null }): void {
+      selectionAtPress =
+        event.button === 2 && event.target instanceof Element
+          ? selectionOverlaps(event.target)
+          : null;
+    }
     const longPress = createLongPress({
       onTrigger: (point) => {
         const target = pressTarget;
@@ -63,7 +78,11 @@ export function useContextMenuTargets(resolve: ContextMenuResolver): ContextMenu
     });
 
     return {
+      onPointerDown: recordPress,
+      onMouseDown: recordPress,
       onContextMenu(event) {
+        const atPress = selectionAtPress;
+        selectionAtPress = null;
         if (event.defaultPrevented || !(event.target instanceof Element)) {
           return;
         }
@@ -72,7 +91,10 @@ export function useContextMenuTargets(resolve: ContextMenuResolver): ContextMenu
           shouldKeepNativeMenu({
             shiftKey: event.shiftKey,
             editableTarget: isEditableTarget(target),
-            selectionOverlapsTarget: selectionOverlaps(target),
+            selectionOverlapsTarget: selectionOverlapAtDecision({
+              atPress,
+              now: selectionOverlaps(target),
+            }),
           })
         ) {
           return;
@@ -91,6 +113,7 @@ export function useContextMenuTargets(resolve: ContextMenuResolver): ContextMenu
         });
       },
       onKeyDown(event) {
+        selectionAtPress = null;
         if (
           event.defaultPrevented ||
           !isContextMenuKey(event) ||

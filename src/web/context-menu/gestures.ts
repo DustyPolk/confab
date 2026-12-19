@@ -21,6 +21,26 @@ export function shouldKeepNativeMenu(input: NativeMenuInput): boolean {
   return input.shiftKey || input.editableTarget || input.selectionOverlapsTarget;
 }
 
+export interface SelectionOverlapInput {
+  /**
+   * Whether a selection overlapped the target when the secondary button went
+   * down, or null when no press was recorded (keyboard-opened menus).
+   */
+  atPress: boolean | null;
+  /** Whether a selection overlaps the target now, at `contextmenu` time. */
+  now: boolean;
+}
+
+/**
+ * Safari on macOS selects the word or link under the pointer before it fires
+ * `contextmenu`, so reading the selection then cannot tell a deliberate
+ * selection from that side effect. The state at button-down is the truth when
+ * it was recorded; only a menu that no press opened falls back to the live read.
+ */
+export function selectionOverlapAtDecision(input: SelectionOverlapInput): boolean {
+  return input.atPress ?? input.now;
+}
+
 /** True for the keyboard gestures that open a context menu: the ContextMenu key and Shift+F10. */
 export function isContextMenuKey(event: { key: string; shiftKey: boolean }): boolean {
   return event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey);
