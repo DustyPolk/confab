@@ -348,18 +348,28 @@ describe("browser-facing surface security", () => {
     );
   });
 
-  // FINDING (low): HSTS is only added by docker/Caddyfile. A Worker reached
-  // through any other TLS terminator sends no Strict-Transport-Security even
-  // when APP_URL is https, so the first plain-HTTP visit can be downgraded.
-  // Flip `it.fails` to `it` once the Worker emits HSTS for https APP_URLs.
-  it.fails("sends HSTS from the Worker itself when APP_URL is https", async () => {
+  // A Worker reached through a TLS terminator other than the shipped Caddy
+  // must still send HSTS when APP_URL is https, so the first plain-HTTP visit
+  // cannot be downgraded.
+  it("sends HSTS from the Worker itself when APP_URL is https", async () => {
     await withApp(
       async (app) => {
-        const root = await app.client().get("/");
-        expect(root.status).toBe(200);
-        expect(root.headers.get("strict-transport-security")).toMatch(/max-age=\d{7,}/);
+        for (const path of ["/", "/api/health", "/api/nope"]) {
+          const response = await app.client().get(path);
+          expect(response.headers.get("strict-transport-security"), path).toBe(
+            "max-age=31536000; includeSubDomains",
+          );
+        }
       },
       { env: { APP_URL: "https://chat.example.test" } },
     );
+  });
+
+  it("does not send HSTS when APP_URL is plain http", async () => {
+    await withApp(async (app) => {
+      const root = await app.client().get("/");
+      expect(root.status).toBe(200);
+      expect(root.headers.get("strict-transport-security")).toBeNull();
+    });
   });
 });

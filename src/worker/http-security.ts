@@ -18,6 +18,27 @@ export const BASELINE_SECURITY_HEADERS = {
   "permissions-policy": "camera=(), geolocation=(), microphone=(), payment=(), usb=()",
 } as const;
 
+/** HSTS value, matching the one `docker/Caddyfile` sends. */
+export const STRICT_TRANSPORT_SECURITY = "max-age=31536000; includeSubDomains";
+
+/**
+ * Adds Strict-Transport-Security when `APP_URL` is https, so a deployment
+ * behind any TLS terminator gets HSTS, not only one behind the shipped Caddy.
+ * WebSocket upgrade (101) responses pass through untouched.
+ */
+export function withStrictTransportSecurity(response: Response, env: ConfigEnv): Response {
+  if (response.status === 101 || resolveAppOrigin(env)?.startsWith("https://") !== true) {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  headers.set("strict-transport-security", STRICT_TRANSPORT_SECURITY);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 /** Strict sandbox CSP for Attachment/Avatar downloads and direct static SVG navigation. */
 export const SANDBOX_CONTENT_SECURITY_POLICY = "default-src 'none'; sandbox";
 
