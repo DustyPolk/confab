@@ -59,7 +59,7 @@ export interface AttachmentQuotas {
 export const DEFAULT_MAX_WEBSOCKETS_PER_USER = 16;
 
 /**
- * Header overwritten by Caddy production ingress with `{remote_host}` on every
+ * Header overwritten by Caddy production ingress with `{client_ip}` on every
  * proxied request. Ignored by the Worker unless `TRUST_PROXY_CLIENT_IP=true`.
  */
 export const TRUSTED_CLIENT_IP_HEADER = "x-confab-client-ip";

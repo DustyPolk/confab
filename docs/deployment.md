@@ -101,7 +101,7 @@ automatically.
 | `CONFAB_ACME_EMAIL` | yes | Caddy global `email` | ACME account email. Use a real operations mailbox in production; any syntactically valid address is accepted for local testing. |
 | `ENVIRONMENT` | yes | workerd app | `production` in production; marks session cookies `Secure` by default. |
 | `SESSION_COOKIE_SECURE` | no | derived | Optional `true`/`false` override for the session cookie `Secure` attribute. Defaults to `Secure` when `ENVIRONMENT=production` or `APP_URL` is `https://`; set `false` only for local HTTP production-like runs. |
-| `TRUST_PROXY_CLIENT_IP` | yes in production | workerd app | Set `true`. The Worker then keys unauthenticated rate limits (setup, sign-in, invite and reset links) on the `X-Confab-Client-Ip` header. Without it every client shares one `direct` bucket, so one anonymous client can lock everyone out of sign-in, and workerd logs a startup warning when `ENVIRONMENT=production`. The flag is safe only when workerd is unreachable except through a proxy that overwrites `X-Confab-Client-Ip` on every request, as the shipped Caddy does with `{remote_host}` and the shipped Compose file does by never publishing workerd's port. Running workerd in production without such a proxy is not supported. |
+| `TRUST_PROXY_CLIENT_IP` | yes in production | workerd app | Set `true`. The Worker then keys unauthenticated rate limits (setup, sign-in, invite and reset links) on the `X-Confab-Client-Ip` header. Without it every client shares one `direct` bucket, so one anonymous client can lock everyone out of sign-in, and workerd logs a startup warning when `ENVIRONMENT=production`. The flag is safe only when workerd is unreachable except through a proxy that overwrites `X-Confab-Client-Ip` on every request, as the shipped Caddy does with `{client_ip}` and the shipped Compose file does by never publishing workerd's port. Running workerd in production without such a proxy is not supported. |
 | `SETUP_RATE_LIMIT_MAX` | no | `10` | Optional first-run setup throttling: attempts allowed per window (positive integer). |
 | `SETUP_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional first-run setup throttling window length in seconds (positive integer). |
 | `SIGN_IN_RATE_LIMIT_MAX` | no | `10` | Optional sign-in throttling: attempts allowed per window (positive integer). A successful sign-in clears the window. |
@@ -152,7 +152,7 @@ token from the host's `docker compose logs workerd` output rather than sharing l
 ### Sign-in, sessions, and profile in production
 
 After setup, Users sign in at `APP_URL/signin` with their email and password. A successful sign-in
-starts a fresh server-side session carried in the `confab_session` cookie: `HttpOnly`,
+starts a fresh server-side session carried in the session cookie (`__Host-confab_session` on HTTPS deployments, `confab_session` on plain HTTP): `HttpOnly`,
 `SameSite=Lax`, `Path=/`, `Max-Age=2592000`, and `Secure` by default in production (see
 `SESSION_COOKIE_SECURE` above). Sessions last 30 rolling days from the latest authenticated request;
 every authenticated request (any protected HTTP route or `/ws` upgrade) rolls the server-side
@@ -230,7 +230,7 @@ also revoke a pending invite from the same screen.
   exhausted windows return `429 rate_limited` with `Retry-After`, and rejected origins and invalid
   payloads do not consume attempts. Successful inspection/acceptance and successful Admin
   create/revoke clear the relevant window.
-- **Acceptance session:** the new Member receives the same `confab_session` cookie
+- **Acceptance session:** the new Member receives the same session cookie (`__Host-confab_session` on HTTPS, `confab_session` on plain HTTP)
   (`HttpOnly`, `SameSite=Lax`, `Secure` in production, 30 rolling days); any session presented on
   the accepting request is rotated out and any WebSocket authenticated by it is closed with
   `session.revoked`/`4001 session_revoked` (a presented cookie matching no active session closes
@@ -992,7 +992,7 @@ Connected browser tabs receive live Message and Conversation updates over one au
 same-origin WebSocket per tab at `/ws`. Mutations remain HTTP; the WebSocket is server-push only and
 keeps no replay log. Quick reference:
 
-- **Upgrade contract:** `GET /ws` requires the `confab_session` cookie and an `Origin` exactly
+- **Upgrade contract:** `GET /ws` requires the session cookie (`__Host-confab_session` on HTTPS deployments, `confab_session` on plain HTTP) and an `Origin` exactly
   matching `APP_URL`. Non-GET returns `405 method_not_allowed`; a non-upgrade request returns
   `426 upgrade_required`; a missing or foreign `Origin` returns `403 origin_not_allowed` before
   authentication; a missing, invalid, expired, revoked, or deactivated session returns
@@ -1582,7 +1582,7 @@ Retention is conservative on failure:
   Attachment bytes.
 - **Permissions:** snapshots contain all Workspace data (including private Channels and DMs) and
   deployment configuration. Keep `CONFAB_BACKUP_DIR` mode `0700` owned by the backup/restore
-  operator (root for the systemd unit). `CONFAB_ENV_FILE` must remain readable by `workerd`
+  operator (root for the systemd unit). A backup run tightens an existing backup directory to mode `0700`. `CONFAB_ENV_FILE` must remain readable by `workerd`
   (UID/GID `65532`) without world access; `0640` with group `65532` (`chown root:65532 ... && chmod 640 ...`)
   is the documented mode.
 - **No repository storage:** never point the backup directory at the repository checkout or Docker
@@ -2363,7 +2363,7 @@ a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/hea
   (`test/browser/release-smoke.spec.ts`), the production smoke (`pnpm smoke:production`; ten checks at the V1 release, twelve since v0.2),
   and the operational backup/restore drill (`pnpm test:backup-restore`, including migration 9–12
   data) passed on the release tree. The post-V1 code-review follow-up is also verified on the final
-  merged `integration/confab-v1` tree (`4a45fa1`, tree identical to the `review/v1-fixes` tip
+  merged V1 integration tree (`4a45fa1`, tree identical to the `review/v1-fixes` tip
   `5c442d4`): 60 Vitest files / 769 tests, 67 Chromium tests, the V1 ten-check smoke, and the
   backup/restore drill all passed, covering invite-acceptance socket rotation, the R2 `files` health
   check, arbitrary-Unicode emoji picker entry, and the documentation/ADR reconciliation. Exact

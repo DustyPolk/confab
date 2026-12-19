@@ -5,10 +5,29 @@ All notable changes to Confab are recorded here. The format follows
 minor versions may change behavior. Detailed notes, verification evidence, and known limitations
 are in [docs/release-notes.md](docs/release-notes.md).
 
+Before the public release of 0.2.0-beta.1, this project was called "Team Chat", so older commits and records use that name.
+
 ## [0.2.0-beta.1] - 2026-12-19
 
 First public beta. It includes everything from the V1 release and the earlier beta milestones
 listed below. The database schema is at migration 16.
+
+### Upgrade notes
+
+- Every user signs in once after upgrading, because the session cookie was renamed to
+  `confab_session` (`__Host-confab_session` on HTTPS deployments).
+
+### Security
+
+- Invitation and reset links created by an Admin are revoked when that Admin is deactivated or
+  demoted.
+- Password reset links are revoked when the password changes.
+- The first-run setup token no longer changes while the server sits idle.
+- The session cookie uses the `__Host-` prefix on HTTPS deployments.
+- The app sends the HSTS header itself, and Caddy replaces the upstream value rather than adding a
+  second one.
+- The development server binds to localhost only.
+- Search work is bounded to the caller's own conversations, including filter-only queries.
 
 ### Added
 

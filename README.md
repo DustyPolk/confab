@@ -115,7 +115,7 @@ Useful dev commands:
 
 The production stack (`compose.yaml`) runs on a single Linux host: Caddy `2.11.9` publishes ports
 80/443, manages automatic TLS, attaches security headers, overwrites `X-Confab-Client-Ip` with
-`{remote_host}`, writes JSON access logs, health-checks `/api/health`, and proxies HTTP and
+`{client_ip}`, writes JSON access logs, health-checks `/api/health`, and proxies HTTP and
 WebSockets to a hardened `cloudflare/workerd:1.20261214.1` container (UID/GID `65532`, read-only
 root filesystem, `cap_drop: ALL`, named `/data` volume, `0640` read-only env file).
 
@@ -261,7 +261,7 @@ docs/                      Deployment runbook, V1 feature reference, test invent
   with WebSocket code `1008`). Pending password-reset summaries expose `createdBy` so peer Admins
   can audit reset-link issuance.
 - **Abuse control (Migration 15) & unified local-R2 quotas:** Caddy overwrites
-  `X-Confab-Client-Ip` with `{remote_host}` (trusted only when `TRUST_PROXY_CLIENT_IP=true`);
+  `X-Confab-Client-Ip` with `{client_ip}` (trusted only when `TRUST_PROXY_CLIENT_IP=true`);
   IPv4-mapped IPv6 addresses normalize to IPv4 and native IPv6 addresses canonicalize to their
   expanded `/64` prefix. Sign-in uses three isolated buckets: per-`(client IP, email)` (cleared on
   matching success so another IP cannot lock out a legitimate User), per-IP, and a high-threshold

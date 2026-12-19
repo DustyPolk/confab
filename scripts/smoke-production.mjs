@@ -670,7 +670,7 @@ async function checkTlsAndIngress(ca) {
 
   // Edge IP-header overwrite: sending distinct spoofed X-Confab-Client-Ip
   // values from the same client must NOT bypass per-IP rate limiting because
-  // Caddy overwrites X-Confab-Client-Ip with {remote_host}.
+  // Caddy overwrites X-Confab-Client-Ip with {client_ip}.
   for (let attempt = 1; attempt <= 10; attempt += 1) {
     const inspect = await client.post("/api/invites/inspect", {
       headers: { "X-Confab-Client-Ip": `203.0.113.${attempt}` },

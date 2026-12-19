@@ -1,5 +1,7 @@
 # Confab release notes
 
+Before the public release of 0.2.0-beta.1, this project was called "Team Chat", so older commits and records use that name.
+
 > **Post-V1 milestones layered on top of V1:**
 > - [v0.2 — Daily-driver features & beta release polish (Migration 16)](#v02--daily-driver-features--beta-release-polish-migration-16):
 >   in-DO FTS5 Search (`GET /api/search` + `/search`, ADR-0006), anchored `around=`/`after=`
@@ -20,9 +22,9 @@
 
 **Release:** Confab V1 (tickets 01–19) plus post-release review follow-up fixes
 **Release date:** 2026-12-16
-**Branch:** `integration/confab-v1` (final V1 integration branch; `review/v1-fixes` merged at
+**Branch:** final V1 integration branch (`review/v1-fixes` merged at
 `4a45fa1`; post-release dev-stack fixes at `0939977` and `ff21f26`)
-**Release tree:** `4a45fa1` (final `integration/confab-v1` tip `3b5a960` plus review follow-up
+**Release tree:** `4a45fa1` (final V1 integration tip `3b5a960` plus review follow-up
 code `11adb47` and docs `5c442d4`; its tree is identical to the `review/v1-fixes` tip `5c442d4`).
 The full release pass was re-run on `4a45fa1`. Post-release dev-stack fixes (`0939977` and
 `ff21f26`, items 7–8 below) changed only `vite.config.ts` dev proxy matching,
@@ -37,6 +39,23 @@ chat. It runs as one pinned `workerd` process serving the React/Vite SPA, the HT
 WebSocket event stream, with one SQLite-backed Workspace Durable Object for all Workspace state and
 workerd's local R2 binding for Attachment bytes, fronted by Caddy for TLS, compression, JSON access
 logs, and active health checks.
+
+## Upgrade notes for 0.2.0-beta.1
+
+- Every user signs in once after upgrading, because the session cookie was renamed to
+  `confab_session` (`__Host-confab_session` on HTTPS deployments).
+
+## Security fixes in 0.2.0-beta.1
+
+- Invitation and reset links created by an Admin are revoked when that Admin is deactivated or
+  demoted.
+- Password reset links are revoked when the password changes.
+- The first-run setup token no longer changes while the server sits idle.
+- The session cookie uses the `__Host-` prefix on HTTPS deployments.
+- The app sends the HSTS header itself, and Caddy replaces the upstream value rather than adding a
+  second one.
+- The development server binds to localhost only.
+- Search work is bounded to the caller's own conversations, including filter-only queries.
 
 ## What is in V1
 
@@ -145,7 +164,7 @@ and [Rollback](deployment.md#rollback).
 ## Release verification
 
 This section is **V1 evidence only**; no v0.2 run is recorded here. All commands were run **sequentially** in the main checkout on the final merged
-`integration/confab-v1` release tree (`4a45fa1`, tree identical to the `review/v1-fixes` tip
+V1 integration release tree (`4a45fa1`, tree identical to the `review/v1-fixes` tip
 `5c442d4`) with Docker + free loopback ports 80/443, then resources were cleaned up. The only change
 after the pass is documentation (README, deployment, and this file); after that docs-only commit,
 `pnpm typecheck` and `pnpm test` were re-run on the clean tree and passed (60 files / 769 tests).
@@ -312,7 +331,7 @@ sync fix, the release journey, and verification coverage.
 ## Review follow-up fixes (post-V1 code review)
 
 A final two-axis code review (Standards and Spec) of the V1 integration branch accepted a bounded
-follow-up pass. All six review items are included in the final `integration/confab-v1` release
+follow-up pass. All six review items are included in the final V1 integration release
 (code, tests, and script assertions in `11adb47`; documentation in `5c442d4` and the final
 docs-only pointer commit; merged at `4a45fa1`) and covered by the verification above; broader
 refactors and renames were explicitly accepted or deferred and are listed at the end of this
@@ -377,7 +396,7 @@ Docker/Vite setup after release.
    containment boundary for a future store swap; README's Attachments/Operations section points to
    it.
 6. **Release notes, docs, and backup-drill summary consistency.** These notes now point at the
-   final `integration/confab-v1` release plus review fixes rather than only the ticket-19
+   final V1 integration release plus review fixes rather than only the ticket-19
    branch/tree, record the updated counts/timings and the six fixes, reconcile the schema-version
    wording for `/api/health`, and document the accepted test-seam exceptions and remaining
    limitations below. `scripts/test-backup-restore.mjs` now derives the retention summary's pruned

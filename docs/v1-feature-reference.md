@@ -1516,7 +1516,7 @@ after commits, and reconnecting clients re-fetch authoritative state over HTTP; 
 replay log and mutations remain HTTP-only.
 
 - **Endpoint and upgrade checks (`GET /ws`):** same-origin only, authenticated by the existing
-  `confab_session` cookie. Non-GET methods return `405 method_not_allowed`; a non-upgrade request
+  session cookie (`__Host-confab_session` on HTTPS deployments, `confab_session` on plain HTTP). Non-GET methods return `405 method_not_allowed`; a non-upgrade request
   returns `426 upgrade_required`; the `Origin` must serialize exactly `APP_URL`, otherwise
   `403 origin_not_allowed` is returned before authentication; missing, malformed, expired, revoked,
   or deactivated session cookies return `401 unauthenticated`. Every rejection is the standard
