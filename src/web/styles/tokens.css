@@ -1,16 +1,14 @@
 /* Team Chat design tokens.
- * One source per token: light-dark(light, dark) resolves against the root color-scheme,
- * which data-theme (set by src/web/theme.ts) switches. Chrome (top bar, rail, sidebar)
- * stays slate in both themes; the canvas follows the theme. Contrast pairs are enforced by
+ * Light values live on :root; the :root[data-theme="dark"] block overrides every token that
+ * differs. theme.ts always sets data-theme. Chrome (top bar, rail, sidebar) stays slate in
+ * both themes; the canvas follows the theme. Contrast pairs are enforced by
  * scripts/check-contrast.mjs, so keep text and surface tokens as hex values. */
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
   /* Chrome: top bar & far-left rail */
-  --chrome-bg: light-dark(#171b24, #11141a);
-  --chrome-bg-deep: light-dark(#10131a, #0b0d12);
-  --chrome-border: rgb(255 255 255 / 10%);
+  --chrome-bg: #171b24;
   --chrome-text: #e6e9ef;
   --chrome-text-muted: #a9b0bd;
   --chrome-hover: rgb(255 255 255 / 10%);
@@ -29,7 +27,7 @@
   --focus-on-chrome: #a5b4fc;
 
   /* Workspace sidebar */
-  --sidebar-bg: light-dark(#1f2430, #181b22);
+  --sidebar-bg: #1f2430;
   --sidebar-border: rgb(255 255 255 / 9%);
   --sidebar-text: #c3c9d4;
   --sidebar-text-bright: #ffffff;
@@ -40,64 +38,63 @@
 
   /* Selected rows: same fill in both themes so white text always clears 4.5:1 */
   --selected-bg: #3b5bdb;
-  --selected-text: #ffffff;
+  --selected-text: var(--on-fill);
   --sidebar-active-bg: var(--selected-bg);
   --sidebar-active-text: var(--selected-text);
   --on-fill: #ffffff;
 
   /* Canvas & surfaces */
-  --bg: light-dark(#ffffff, #16181d);
-  --canvas-bg: light-dark(#ffffff, #16181d);
+  --bg: #ffffff;
+  --canvas-bg: var(--bg);
   --canvas-frame-border: rgb(255 255 255 / 8%);
-  --surface: light-dark(#ffffff, #1d2026);
-  --surface-muted: light-dark(#f6f7f9, #1a1d22);
-  --surface-hover: light-dark(#eceff4, #282c34);
-  --surface-subtle: light-dark(#e9ecf1, #24272e);
-  --input-bg: light-dark(#ffffff, #1d2026);
-  --border: light-dark(#dde1e8, #2f333c);
-  --border-subtle: light-dark(#eaecf0, #262a31);
-  --border-strong: light-dark(#858ea0, #6c7383);
+  --surface: #ffffff;
+  --surface-muted: #f6f7f9;
+  --surface-hover: #eceff4;
+  --surface-subtle: #e9ecf1;
+  --input-bg: var(--surface);
+  --border: #dde1e8;
+  --border-subtle: #eaecf0;
+  --border-strong: #858ea0;
 
   /* Text */
-  --text: light-dark(#1f2530, #d7dae0);
-  --text-strong: light-dark(#10141c, #f3f4f6);
-  --text-muted: light-dark(#4f5b6e, #a3a9b5);
-  --text-subtle: light-dark(#5f6a7c, #8e95a3);
+  --text: #1f2530;
+  --text-strong: #10141c;
+  --text-muted: #4f5b6e;
+  --text-subtle: #5f6a7c;
 
   /* Accent (indigo) and semantic colors; green is reserved for success */
-  --accent: light-dark(#3b5bdb, #7b93f5);
-  --accent-hover: light-dark(#2f4ac0, #9aadf8);
-  --accent-contrast: light-dark(#ffffff, #0f1220);
-  --accent-soft: light-dark(#edf0fd, #232a4d);
-  --accent-soft-border: light-dark(#a9b8f3, #4a5ba8);
+  --accent: #3b5bdb;
+  --accent-hover: #2f4ac0;
+  --accent-soft: #edf0fd;
+  --accent-soft-border: #a9b8f3;
   --cta: #3b5bdb;
-  --cta-hover: light-dark(#2f4ac0, #4a69e8);
-  --cta-contrast: #ffffff;
-  --ok: light-dark(#17724a, #52c98f);
-  --ok-bg: light-dark(#e6f4ed, #1b2f27);
-  --presence-online: light-dark(#2f9e6b, #52c98f);
-  --error: light-dark(#b4163a, #ff9aae);
-  --error-bg: light-dark(#fdecef, #3a2029);
+  --cta-hover: #2f4ac0;
+  --cta-contrast: var(--on-fill);
+  --ok: #17724a;
+  --ok-bg: #e6f4ed;
+  --presence-online: #2f9e6b;
+  --error: #b4163a;
+  --error-bg: #fdecef;
   --error-solid: #c4223f;
-  --warning: light-dark(#7a4f00, #f2c744);
-  --warning-bg: light-dark(#fef4d6, #33301f);
-  --mention-bg: light-dark(#e7ebfc, #262d52);
-  --mention-text: light-dark(#2f4ac0, #a9b8fb);
-  --mention-self-bg: light-dark(#fbebb5, #4a4220);
-  --mention-self-text: light-dark(#6b4500, #f7d972);
-  --code-inline-text: light-dark(#b4163a, #f0a35e);
-  --code-bg: light-dark(#f6f7f9, #1d2026);
+  --warning: #7a4f00;
+  --warning-bg: #fef4d6;
+  --mention-bg: #e7ebfc;
+  --mention-text: #2f4ac0;
+  --mention-self-bg: #fbebb5;
+  --mention-self-text: #6b4500;
+  --code-inline-text: #b4163a;
+  --code-bg: #f6f7f9;
 
   /* Focus, shadows & typography */
-  --focus-ring: light-dark(rgb(59 91 219 / 28%), rgb(123 147 245 / 36%));
-  --shadow-ink: light-dark(rgb(16 20 28), rgb(0 0 0));
+  --focus-ring: rgb(59 91 219 / 28%);
+  --shadow-ink: rgb(16 20 28);
   --shadow-sm: 0 1px 2px color-mix(in srgb, var(--shadow-ink) 12%, transparent),
     0 1px 1px color-mix(in srgb, var(--shadow-ink) 6%, transparent);
   --shadow-md: 0 4px 16px color-mix(in srgb, var(--shadow-ink) 16%, transparent),
     0 1px 3px color-mix(in srgb, var(--shadow-ink) 10%, transparent);
   --shadow-lg: 0 12px 36px color-mix(in srgb, var(--shadow-ink) 26%, transparent),
     0 2px 8px color-mix(in srgb, var(--shadow-ink) 14%, transparent);
-  --backdrop: light-dark(rgb(16 20 28 / 52%), rgb(0 0 0 / 68%));
+  --backdrop: rgb(16 20 28 / 52%);
 
   --font-sans:
     ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
@@ -111,7 +108,6 @@
   --space-3: 12px;
   --space-4: 16px;
   --space-6: 24px;
-  --space-8: 32px;
 
   /* Radius */
   --radius-sm: 4px;
@@ -126,9 +122,6 @@
   --text-md: 15px;
   --text-lead: 16px;
   --text-lg: 18px;
-  --text-xl: 22px;
-  --text-2xl: 28px;
-  --weight-regular: 400;
   --weight-medium: 500;
   --weight-semibold: 600;
   --weight-bold: 700;
@@ -160,12 +153,54 @@
   --right-pane-width: 390px;
 }
 
-:root[data-theme="light"] {
-  color-scheme: light;
-}
-
 :root[data-theme="dark"] {
   color-scheme: dark;
+
+  --chrome-bg: #11141a;
+  --sidebar-bg: #181b22;
+  --bg: #16181d;
+  --surface: #1d2026;
+  --surface-muted: #1a1d22;
+  --surface-hover: #282c34;
+  --surface-subtle: #24272e;
+  --border: #2f333c;
+  --border-subtle: #262a31;
+  --border-strong: #6c7383;
+  --text: #d7dae0;
+  --text-strong: #f3f4f6;
+  --text-muted: #a3a9b5;
+  --text-subtle: #8e95a3;
+  --accent: #7b93f5;
+  --accent-hover: #9aadf8;
+  --accent-soft: #232a4d;
+  --accent-soft-border: #4a5ba8;
+  --cta-hover: #4a69e8;
+  --ok: #52c98f;
+  --ok-bg: #1b2f27;
+  --presence-online: #52c98f;
+  --error: #ff9aae;
+  --error-bg: #3a2029;
+  --warning: #f2c744;
+  --warning-bg: #33301f;
+  --mention-bg: #262d52;
+  --mention-text: #a9b8fb;
+  --mention-self-bg: #4a4220;
+  --mention-self-text: #f7d972;
+  --code-inline-text: #f0a35e;
+  --code-bg: #1d2026;
+  --focus-ring: rgb(123 147 245 / 36%);
+  --shadow-ink: rgb(0 0 0);
+  --backdrop: rgb(0 0 0 / 68%);
+}
+
+/* Before theme.ts runs (the module script loads after first paint) data-theme is unset, so
+ * follow the OS for the only tokens the empty page shows. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --bg: #16181d;
+    --text: #d7dae0;
+  }
 }
 
 /* Popovers and dialogs: 120ms fade with a 2px rise */

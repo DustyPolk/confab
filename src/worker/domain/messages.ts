@@ -73,7 +73,6 @@ import {
   type MessageRelationContext,
 } from "./message-relations";
 import {
-  readThreadReadState,
   readThreadReadStates,
   readThreadViewerStates,
   registerThreadParticipant,
@@ -450,10 +449,7 @@ export function findMessageById(
   messageId: string,
   viewerUserId: string,
 ): Message | null {
-  const row = sql
-    .exec<MessageRow>(`${MESSAGE_SELECT} WHERE m.id = ?`, messageId)
-    .toArray()[0];
-  return row === undefined ? null : toMessage(sql, row, viewerUserId);
+  return readMessageViews(sql, messageId, [viewerUserId])?.forViewer(viewerUserId) ?? null;
 }
 
 /** One Message as seen by each of several viewers. */
@@ -473,6 +469,7 @@ export interface MessageViews {
  * (`reactions[].reactedByMe`, and `threadParticipant` / `unreadReplyCount` on
  * roots) are resolved per viewer, with Thread participation for every listed
  * viewer read in batched queries. Returns null when the Message does not exist.
+ * `forViewer` throws for a viewer outside `viewerUserIds`.
  * Any new viewer-specific Message field must be resolved here too.
  */
 export function readMessageViews(
@@ -497,10 +494,9 @@ export function readMessageViews(
     forViewer(viewerUserId) {
       let threadState = NO_THREAD_VIEWER_STATE;
       if (isRoot) {
-        let state = threadStates.get(viewerUserId);
+        const state = threadStates.get(viewerUserId);
         if (state === undefined) {
-          state = readThreadReadState(sql, neutral.conversationId, neutral.id, viewerUserId);
-          threadStates.set(viewerUserId, state);
+          throw new Error(`readMessageViews: viewer ${viewerUserId} was not in the batched viewer list`);
         }
         if (state.participant) {
           threadState = { threadParticipant: true, unreadReplyCount: state.unreadReplyCount };

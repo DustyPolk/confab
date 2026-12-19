@@ -661,7 +661,7 @@ so the next migration number is **13**.
 Any root Message in a Channel or DM can root a single-level Thread. Replies are normal Messages
 with `rootMessageId` set to that root; Replies cannot themselves be replied to, and a Reply ID or a
 root from another Conversation is rejected identically to an unknown root. Threads reuse migration
-5's `messages.root_message_id`, `messages_timeline_idx`, same-Conversation root-reference trigger,
+5's `messages.root_message_id`, the timeline index (`messages_timeline_covering_idx` since migration 17), same-Conversation root-reference trigger,
 and immutable identity/ordering triggers; ticket 11 adds no migration, ticket 12 adds migration
 **7** (`messages.thread_version`) for versioned Thread metadata, ticket 13 adds migration **8**
 (`attachments` and `attachment_cleanup`) for Attachments, ticket 14 adds migration **9**
@@ -2170,8 +2170,9 @@ Governed by [ADR-0007](adr/0007-ephemeral-websocket-presence.md):
     (`>= 1`), `body` (`length(body) <= 10000` code points), `client_message_id` (1–128
     characters), nullable `root_message_id` (Threads), `created_at`, nullable `edited_at` and
     `deleted_at` (edits and Tombstones), with `UNIQUE (conversation_id, sequence)` and
-    `UNIQUE (author_id, client_message_id)` for idempotency. `messages_timeline_idx` covers
-    `(conversation_id, root_message_id, sequence)` for main-timeline and Thread pages.
+    `UNIQUE (author_id, client_message_id)` for idempotency. `messages_timeline_covering_idx` covers
+    `(conversation_id, root_message_id, sequence, deleted_at, author_id)` for main-timeline and Thread pages
+    and the unread counts (migration 17; it replaced migration 5's `messages_timeline_idx`).
     Triggers keep Message identity/ordering fields immutable, forbid hard deletion, require a
     `root_message_id` to reference a root Message in the same Conversation (one-level Threads), and
     keep `conversations.last_sequence` monotonic. Ticket 03's `conversations` table already owned

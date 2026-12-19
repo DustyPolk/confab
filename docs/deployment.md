@@ -456,7 +456,7 @@ starts on upgrade and are safe on an existing data directory.
 Any root Message in a Channel or DM can root a single-level Thread. Replies are normal Messages with
 `rootMessageId` set; a Reply cannot be replied to, and a Reply ID or a root from another
 Conversation is rejected like an unknown root. Ticket 11 reuses migration 5's
-`messages.root_message_id` column, `messages_timeline_idx` index, and root-reference/immutable
+`messages.root_message_id` column, timeline index (`messages_timeline_covering_idx` since migration 17), and root-reference/immutable
 triggers, so it adds no migration, env binding, or persistence; ticket 12 adds migration 7
 (`messages.thread_version`) for versioned Thread metadata, ticket 13 adds migration 8
 (`attachments` and `attachment_cleanup`) for Attachments, ticket 14 adds migration 9

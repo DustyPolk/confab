@@ -1,7 +1,7 @@
 /**
  * Runtime-independent realtime socket partitioning and Presence offline
  * delivery helpers shared across `publishPresenceOnConnect`,
- * `broadcastPresenceOfflineIfLastSocket`, and `deliverToSockets`.
+ * `broadcastPresenceOfflineIfLastSocket`, and `planDeliveries`.
  *
  * Uses `DomainSqlStorage` and generic socket handles so it runs both inside
  * the Cloudflare Durable Object (`hub.ts`) and in fast Node unit tests.
@@ -12,6 +12,7 @@ import {
   type RealtimeRevocationReason,
 } from "../../shared/realtime";
 import { checkSessionUsabilities, checkSessionUsability, type SessionUsability } from "../domain/auth";
+import { listConversationAccessUserIds } from "../domain/conversation-access";
 import type { DomainSqlStorage } from "../domain/sql-storage";
 
 export interface SocketIdentity {
@@ -138,4 +139,103 @@ export function appendOfflinePresenceDeliveries<TSocket>(
       deliveries.push({ webSocket, payload: offlinePayload });
     }
   }
+}
+
+export interface DeliveryPlan<TSocket> {
+  deliveries: SocketDelivery<TSocket>[];
+  revocations: SocketRevocation<TSocket>[];
+}
+
+export interface DeliveryContext<TSql extends DomainSqlStorage = DomainSqlStorage> {
+  readonly sql: TSql;
+  /** Conversation access for this pass, read once per Conversation. */
+  hasConversationAccess(conversationId: string, userId: string): boolean;
+  /** The authorized Users with access to `conversationId`, in socket order. */
+  usersWithAccess(conversationId: string): string[];
+}
+
+/** Builds one User's serialized frames, in delivery order. */
+export type PayloadBuilder = (userId: string) => readonly string[];
+
+/**
+ * Serializes each distinct event source once: `readMessageViews` shares one
+ * Message object between viewers whose views match, so most Users reuse the
+ * same frame.
+ */
+export function memoizeJson<T extends object>(buildEvent: (value: T) => unknown): (value: T) => string {
+  const cache = new Map<T, string>();
+  return (value) => {
+    let json = cache.get(value);
+    if (json === undefined) {
+      json = JSON.stringify(buildEvent(value));
+      cache.set(value, json);
+    }
+    return json;
+  };
+}
+
+/**
+ * Single-pass delivery planner shared by every Realtime Hub publisher; the hub
+ * runs it inside one SQLite `transactionSync`. Scans the sockets once, reads
+ * session/Membership revocation and Conversation access for every connected
+ * User in batches, then calls `prepare` once with every authorized User so the
+ * publisher can read shared state in batched queries before building each
+ * User's frames. Frames are memoized per `userId` so multiple tabs of the same
+ * User share one frame set. Passively revoked sockets whose User has no
+ * remaining active socket also emit `presence.updated` (`"offline"`).
+ */
+export function planDeliveries<TSocket, TSql extends DomainSqlStorage>(
+  sql: TSql,
+  sockets: readonly SocketCandidate<TSocket>[],
+  prepare: (ctx: DeliveryContext<TSql>) => PayloadBuilder,
+  nowMs: number,
+): DeliveryPlan<TSocket> {
+  const { authorized, revocations, onlineUserIds, revokedUserIds } = partitionAuthorizedSockets(
+    sql,
+    sockets,
+    nowMs,
+  );
+  const deliveries: SocketDelivery<TSocket>[] = [];
+  const accessByConversation = new Map<string, ReadonlySet<string>>();
+  const payloadsByUser = new Map<string, readonly string[]>();
+  const userIds = [...new Set(authorized.map((entry) => entry.identity.userId))];
+
+  const accessFor = (conversationId: string): ReadonlySet<string> => {
+    let access = accessByConversation.get(conversationId);
+    if (access === undefined) {
+      access = listConversationAccessUserIds(sql, conversationId);
+      accessByConversation.set(conversationId, access);
+    }
+    return access;
+  };
+  const buildPayloads = prepare({
+    sql,
+    hasConversationAccess: (conversationId, userId) => accessFor(conversationId).has(userId),
+    usersWithAccess: (conversationId) => {
+      const access = accessFor(conversationId);
+      return userIds.filter((userId) => access.has(userId));
+    },
+  });
+
+  for (const { webSocket, identity } of authorized) {
+    let payloads = payloadsByUser.get(identity.userId);
+    if (payloads === undefined) {
+      payloads = buildPayloads(identity.userId);
+      payloadsByUser.set(identity.userId, payloads);
+    }
+    for (const payload of payloads) {
+      deliveries.push({ webSocket, payload });
+    }
+  }
+
+  if (revokedUserIds.size > 0) {
+    appendOfflinePresenceDeliveries(
+      deliveries,
+      authorized.map((entry) => entry.webSocket),
+      revokedUserIds,
+      onlineUserIds,
+    );
+  }
+
+  return { deliveries, revocations };
 }

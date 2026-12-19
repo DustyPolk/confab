@@ -1,5 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { expect, test, type Page } from "@playwright/test";
 
@@ -13,7 +14,7 @@ import {
 } from "../../test/harness";
 import { ensureMobileNavOpen, openProfileDialog, withApp } from "../../test/browser/support";
 
-const OUT = path.resolve("test-results/ui-polish");
+const OUT = fileURLToPath(new URL("../../test-results/ui-polish", import.meta.url));
 const THEMES = ["light", "dark"] as const;
 const VIEWPORTS = [
   { name: "1280", width: 1280, height: 800 },

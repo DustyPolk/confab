@@ -909,15 +909,14 @@ Production smoke (`pnpm smoke:production`) runs twelve checks; see
 
 ### v0.2 verification evidence
 
-Run in a single worktree on branch `ship-polish`, after the error-boundary and code-splitting
-changes. Only commands whose numbers were produced in that worktree are listed.
+Run in a single worktree on branch `ship-polish`, after the error-boundary change. Only commands whose numbers were produced in that worktree are listed.
 
 | Command | Result |
 | --- | --- |
 | `pnpm typecheck` | pass (worker, web, Node/test, browser-test projects) |
 | `pnpm test` | pass: 84 files / 991 tests in the clean run; 3 other runs on a loaded host each had 1-2 timing-related failures (e.g. `test/integration/avatars.test.ts` spoofed-Content-Type case) that did not repeat |
 | `pnpm test:e2e` | 79 of 80 Chromium tests passed; `dms.spec.ts` "starts a DM from the New message picker" failed once on an aborted `POST /read` request and passed on an isolated re-run |
-| `pnpm build` | pass; initial JS 479.28 kB (134.16 kB gzip), down from 531.63 kB (145.11 kB gzip) before code splitting |
+| `pnpm build` | pass; one JS chunk, 531.56 kB (145.10 kB gzip) |
 
 `pnpm smoke:production` and `pnpm test:backup-restore` were not run for v0.2 here (they need Docker
 and loopback ports 80/443), so this section records no results for them.
