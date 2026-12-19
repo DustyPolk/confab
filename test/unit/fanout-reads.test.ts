@@ -2,7 +2,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import { describe, expect, it } from "vitest";
 
-import { checkSessionUsabilities } from "../../src/worker/domain/auth";
+import { checkSessionUsabilities, checkSessionUsability } from "../../src/worker/domain/auth";
 import {
   checkConversationAccess,
   listConversationAccessUserIds,
@@ -355,5 +355,141 @@ describe("batched realtime fanout reads", () => {
       "session_revoked",
       "active",
     ]);
+  });
+});
+
+describe("batched realtime fanout reads across batch boundaries", () => {
+  const USER_COUNT = 300;
+  const POSITION_COUNT = 280;
+  const db = new DatabaseSync(":memory:");
+  db.exec("PRAGMA foreign_keys = ON");
+  for (const migration of MIGRATIONS) {
+    for (const statement of migration.statements) {
+      db.exec(statement);
+    }
+  }
+  const sql: DomainSqlStorage = {
+    exec<T extends Record<string, DomainSqlValue>>(query: string, ...bindings: unknown[]) {
+      const rows = db.prepare(query).all(...(bindings as SQLInputValue[])) as T[];
+      return { toArray: () => rows, one: () => rows[0]! };
+    },
+  };
+  const at = iso(T0);
+  const users = Array.from({ length: USER_COUNT }, (_, index) => `usr_${String(index).padStart(3, "0")}`);
+  const conversationId = "cnv_big";
+  const rootId = "msg_root";
+  const insertMessage = db.prepare(
+    `INSERT INTO messages (id, conversation_id, author_id, sequence, body, client_message_id, root_message_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+
+  db.prepare(
+    "INSERT INTO workspace (singleton, id, name, created_at, updated_at) VALUES (1, 'wsp_1', 'Big', ?, ?)",
+  ).run(at, at);
+  db.prepare("INSERT INTO conversations (id, kind, last_sequence, created_at) VALUES (?, 'channel', 0, ?)").run(
+    conversationId,
+    at,
+  );
+  db.prepare(
+    "INSERT INTO channels (conversation_id, slug, visibility, is_general, created_at) VALUES (?, 'big', 'public', 0, ?)",
+  ).run(conversationId, at);
+  for (const [index, userId] of users.entries()) {
+    db.prepare(
+      "INSERT INTO users (id, email, handle, display_name, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, 'hash', ?, ?)",
+    ).run(userId, `${userId}@example.test`, `h${index}`, `User ${index}`, at, at);
+    db.prepare(
+      "INSERT INTO memberships (user_id, workspace_id, role, status, created_at, updated_at) VALUES (?, 'wsp_1', 'member', ?, ?, ?)",
+    ).run(userId, index % 37 === 36 ? "deactivated" : "active", at, at);
+    db.prepare("INSERT INTO channel_members (conversation_id, user_id, joined_at) VALUES (?, ?, ?)").run(
+      conversationId,
+      userId,
+      at,
+    );
+  }
+
+  // 320 roots (sequence 1..320) by rotating authors, a Thread of 120 Replies on the first root,
+  // and a Mention on every seventh message.
+  const rootCount = 320;
+  const replyCount = 120;
+  for (let sequence = 1; sequence <= rootCount; sequence += 1) {
+    const id = sequence === 1 ? rootId : `msg_r${sequence}`;
+    insertMessage.run(id, conversationId, users[sequence % USER_COUNT]!, sequence, `root ${sequence}`, `cm_${id}`, null, at);
+  }
+  for (let reply = 1; reply <= replyCount; reply += 1) {
+    const sequence = rootCount + reply;
+    insertMessage.run(
+      `msg_p${reply}`,
+      conversationId,
+      users[(reply * 7) % USER_COUNT]!,
+      sequence,
+      `reply ${reply}`,
+      `cm_p${reply}`,
+      rootId,
+      at,
+    );
+  }
+  const lastSequence = rootCount + replyCount;
+  db.prepare("UPDATE conversations SET last_sequence = ? WHERE id = ?").run(lastSequence, conversationId);
+  for (let sequence = 7; sequence <= lastSequence; sequence += 7) {
+    const id = sequence <= rootCount ? (sequence === 1 ? rootId : `msg_r${sequence}`) : `msg_p${sequence - rootCount}`;
+    db.prepare(
+      "INSERT OR IGNORE INTO message_mentions (message_id, conversation_id, mentioned_user_id, created_at) VALUES (?, ?, ?, ?)",
+    ).run(id, conversationId, users[(sequence * 13) % USER_COUNT]!, at);
+  }
+  db.prepare(
+    "DELETE FROM message_mentions WHERE message_id IN (SELECT id FROM messages WHERE sequence % 11 = 5)",
+  ).run();
+  db.prepare("UPDATE messages SET deleted_at = ?, body = '' WHERE sequence % 11 = 5").run(at);
+  // 280 distinct Conversation positions (0..279); the last 20 Users have none.
+  for (let index = 0; index < POSITION_COUNT; index += 1) {
+    db.prepare(
+      "INSERT INTO conversation_read_positions (conversation_id, user_id, read_sequence, updated_at) VALUES (?, ?, ?, ?)",
+    ).run(conversationId, users[index]!, index, at);
+  }
+  // Thread participation for every Member, each at its own position in the Reply range.
+  for (const [index, userId] of users.entries()) {
+    db.prepare(
+      `INSERT INTO thread_participants (root_message_id, conversation_id, user_id, source, read_sequence, joined_at, updated_at)
+       VALUES (?, ?, ?, 'reply_author', ?, ?, ?)`,
+    ).run(rootId, conversationId, userId, rootCount + (index % (replyCount + 1)), at, at);
+  }
+
+  it("reads 300 Users' Conversation and Thread read states exactly as the per-User definitions", () => {
+    expect(new Set(db.prepare("SELECT read_sequence FROM conversation_read_positions").all().map((row) => row.read_sequence as number)).size).toBe(POSITION_COUNT);
+    const conversationStates = readConversationReadStates(sql, conversationId, users);
+    expect(conversationStates.size).toBe(USER_COUNT);
+    const threadStates = readThreadReadStates(sql, conversationId, rootId, users);
+    expect(threadStates.size).toBe(USER_COUNT);
+    for (const userId of users) {
+      expect(conversationStates.get(userId), userId).toEqual(
+        referenceConversationReadState(db, conversationId, userId),
+      );
+      expect(threadStates.get(userId), userId).toEqual(
+        referenceThreadReadState(db, conversationId, rootId, userId),
+      );
+    }
+  });
+
+  it("classifies 300 sockets' sessions like the single-session rules", () => {
+    const now = T0 + 1_000;
+    const insert = db.prepare(
+      "INSERT INTO sessions (id, user_id, token_hash, created_at, last_used_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    );
+    const identities = users.map((userId, index) => {
+      const sessionId = `ses_${index}`;
+      const revoked = index % 5 === 1 ? iso(T0) : null;
+      const expires = index % 7 === 2 ? iso(T0) : iso(T0 + 86_400_000);
+      insert.run(sessionId, userId, `h_${index}`, at, at, expires, revoked);
+      // Every ninth socket claims another User's session.
+      return { sessionId, userId: index % 9 === 4 ? users[(index + 1) % USER_COUNT]! : userId };
+    });
+    const batched = checkSessionUsabilities(sql, identities, now);
+    expect(batched).toHaveLength(USER_COUNT);
+    expect(new Set(batched)).toEqual(new Set(["active", "session_revoked", "membership_deactivated"]));
+    identities.forEach((identity, index) => {
+      expect(batched[index], identity.sessionId).toBe(
+        checkSessionUsability(sql, identity.sessionId, identity.userId, now),
+      );
+    });
   });
 });
