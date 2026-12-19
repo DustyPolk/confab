@@ -245,7 +245,7 @@ export function ResetPage({ signedIn, onResetComplete }: ResetPageProps): React.
         ) : null}
       </main>
 
-      <p className="auth-footer">Team Chat · Self-hosted on workerd</p>
+      <p className="auth-footer">Team Chat</p>
     </div>
   );
 }
