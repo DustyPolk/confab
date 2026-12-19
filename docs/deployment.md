@@ -1280,6 +1280,13 @@ do not arrive from a trusted proxy still resolve to their own peer address.
 - Caddy actively probes `GET /api/health` every 5 seconds with a 2 second timeout and expects
   `200`. When workerd is unavailable, Caddy marks the upstream down and returns `503` (fail closed)
   until the health check recovers.
+- Caddy's `reverse_proxy` has no default upstream response timeout (`response_header_timeout` and
+  `read_timeout` are unset, `dial_timeout` is 3 s), and the Caddyfile sets none, so Caddy itself
+  does not cut a slow request short. A request that waits on the mail server is the longest the API
+  makes: an Admin's invite, resend or test email waits at most 25 seconds for the send, well under
+  Caddy's one-minute `write_idle` default and the idle limits of a CDN or load balancer in front.
+  If your own proxy cuts requests sooner than 25 seconds, the invite page says the invite may have
+  been created and asks the Admin to check the list before trying again.
 - Caddy proxies `/ws` upgrades automatically. The app rejects non-GET (`405`), non-upgrade (`426`),
   foreign-Origin (`403`), and unauthenticated (`401`) requests as structured JSON through the
   proxy; authenticated same-origin upgrades return `101` and receive `message.created` and

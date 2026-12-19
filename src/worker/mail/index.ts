@@ -10,9 +10,16 @@ import { createMailer } from "./mailer";
 import { toEmailDelivery } from "./outcome";
 import { resolutionFor } from "./resolution";
 import { workerdConnector } from "./transport";
-import type { Mailer, OutboundMessage } from "./types";
+import type { Mailer, OutboundMessage, SendOptions } from "./types";
 
-export type { Mailer, OutboundMessage, SendResult } from "./types";
+export type { Mailer, OutboundMessage, SendOptions, SendResult } from "./types";
+
+/**
+ * Total time an Admin's request waits for a send. The reverse proxy and the
+ * browser both give up on a slow request, and a retry after that would make a
+ * second invite and a second email, so the wait stays well under any of them.
+ */
+export const ADMIN_SEND_DEADLINE_MS = 25_000;
 export { MailConfigurationError } from "./config";
 export { hasInvalidMailConfiguration, isEmailEnabled } from "./resolution";
 export { buildInviteEmail, buildTestEmail } from "./templates";
@@ -43,6 +50,8 @@ export function mailerFor(env: ConfigEnv): Mailer {
  *   stateless Worker. Callers invoke this only after the Workspace Durable
  *   Object call that made the thing being emailed has returned, so the SMTP
  *   conversation never holds the Durable Object's transaction or input gate.
+ * - `options.deadlineMs` bounds the wait for one call; a send that nobody is
+ *   waiting on keeps the mailer's longer default.
  * - A failure is an outcome, never an exception: the thing already created (an
  *   invite) stays valid and the Admin can share its link by hand.
  * - Only the result kind and step reach the log, never an address or a body.
@@ -51,13 +60,14 @@ export async function deliverEmail(
   env: ConfigEnv,
   purpose: MailPurpose,
   buildMessage: () => OutboundMessage,
+  options?: SendOptions,
 ): Promise<EmailDelivery> {
   const mailer = mailerFor(env);
   if (!mailer.enabled) {
     return { status: "not_configured" };
   }
   try {
-    const result = await mailer.send(buildMessage());
+    const result = await mailer.send(buildMessage(), options);
     logMailSend(purpose, result);
     return toEmailDelivery(result);
   } catch {

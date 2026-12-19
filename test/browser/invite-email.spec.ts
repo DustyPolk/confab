@@ -160,6 +160,59 @@ test("Admin resends a pending invite: the old emailed link stops working and the
   });
 });
 
+test("when the create request fails after the server made the invite, the page says so and shows the invite", async ({
+  page,
+}) => {
+  await withMailApp(async (app) => {
+    await openInvites(page, app);
+    const inviteeEmail = "dropped-response@example.test";
+    await page.route("**/api/admin/invites", async (route) => {
+      if (route.request().method() === "POST") {
+        await route.fetch();
+        await route.abort("connectionreset");
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.getByLabel("Email").fill(inviteeEmail);
+    await page.getByRole("button", { name: "Create invite" }).click();
+
+    await expect(page.getByRole("alert").filter({ hasText: "the invite may have been created and emailed" })).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "Check it before trying again" })).toBeVisible();
+    await expect(page.getByText("Could not create the invite")).toHaveCount(0);
+    await expect(page.getByText("Could not reach the server")).toHaveCount(0);
+    const created = page.getByRole("listitem").filter({ hasText: inviteeEmail });
+    await expect(created.getByText("Pending", { exact: true })).toBeVisible();
+    await expect(created.getByRole("button", { name: `Resend invite to ${inviteeEmail}` })).toBeVisible();
+    expect(mailTo(fixtures.smtp, inviteeEmail)).toHaveLength(1);
+  });
+});
+
+test("when the resend request fails after the server replaced the link, the page says so and shows the new list", async ({
+  page,
+}) => {
+  await withMailApp(async (app) => {
+    await openInvites(page, app);
+    const inviteeEmail = "dropped-resend@example.test";
+    await page.getByLabel("Email").fill(inviteeEmail);
+    await page.getByRole("button", { name: "Create invite" }).click();
+    await expect(page.getByRole("status").filter({ hasText: `Emailed to ${inviteeEmail}.` })).toBeVisible();
+    await page.getByRole("button", { name: "Dismiss" }).click();
+
+    await page.route("**/api/admin/invites/*/resend", async (route) => {
+      await route.fetch();
+      await route.abort("connectionreset");
+    });
+    await page.getByRole("button", { name: `Resend invite to ${inviteeEmail}` }).click();
+
+    await expect(page.getByRole("alert").filter({ hasText: "the invite may have been resent" })).toBeVisible();
+    const items = page.getByRole("listitem").filter({ hasText: inviteeEmail });
+    await expect(items.getByText("Revoked", { exact: true })).toHaveCount(1);
+    await expect(items.getByText("Pending", { exact: true })).toHaveCount(1);
+  });
+});
+
 test("when the email cannot be sent the invite still exists and the Admin is told to copy the link", async ({
   page,
 }) => {

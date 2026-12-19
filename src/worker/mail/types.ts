@@ -103,11 +103,17 @@ export interface DisabledMailer {
   readonly enabled: false;
 }
 
+/** Per-send settings. A caller that is waiting on the result sets a shorter budget than the default. */
+export interface SendOptions {
+  /** Total time for the whole conversation, in milliseconds. Defaults to the mailer's own limit. */
+  readonly deadlineMs?: number;
+}
+
 export interface EnabledMailer {
   readonly enabled: true;
   /** The bare sender address, safe to show an operator. */
   readonly fromAddress: string;
-  send(message: OutboundMessage): Promise<SendResult>;
+  send(message: OutboundMessage, options?: SendOptions): Promise<SendResult>;
 }
 
 /**

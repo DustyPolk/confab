@@ -1,7 +1,7 @@
 import { addressDomain, isDnsName } from "./address";
 import { buildMessage } from "./message";
 import { sendOverSmtp, type SmtpConnector, type SmtpTimeouts } from "./smtp";
-import type { MailConfig, Mailer, OutboundMessage, SendResult } from "./types";
+import type { MailConfig, Mailer, OutboundMessage, SendOptions, SendResult } from "./types";
 
 export interface MailerDeps {
   readonly connect: SmtpConnector;
@@ -51,7 +51,7 @@ export function createMailer(config: MailConfig | null, deps: MailerDeps): Maile
   return {
     enabled: true,
     fromAddress: config.from.address,
-    async send(message: OutboundMessage): Promise<SendResult> {
+    async send(message: OutboundMessage, options?: SendOptions): Promise<SendResult> {
       const built = buildMessage({
         from: config.from,
         message,
@@ -71,7 +71,10 @@ export function createMailer(config: MailConfig | null, deps: MailerDeps): Maile
           data: built.raw,
           messageId: built.messageId,
         },
-        { connect: deps.connect, timeouts: deps.timeouts },
+        {
+          connect: deps.connect,
+          timeouts: options?.deadlineMs === undefined ? deps.timeouts : { ...deps.timeouts, totalMs: options.deadlineMs },
+        },
       );
     },
   };

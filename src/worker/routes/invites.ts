@@ -44,7 +44,7 @@ import {
   type ApiAuthContext,
   type ApiPublicContext,
 } from "../http";
-import { buildInviteEmail, deliverEmail } from "../mail";
+import { ADMIN_SEND_DEADLINE_MS, buildInviteEmail, deliverEmail } from "../mail";
 import { hashPassword } from "../security/password";
 import {
   generateId,
@@ -147,6 +147,7 @@ export async function handleAdminInviteCreate({
           inviteUrl,
           expiresAt: result.invite.expiresAt,
         }),
+        { deadlineMs: ADMIN_SEND_DEADLINE_MS },
       );
       const responseBody: CreateInviteResponse = {
         invite: result.invite,
@@ -209,6 +210,7 @@ export async function handleAdminInviteResend({
           inviteUrl,
           expiresAt: result.invite.expiresAt,
         }),
+        { deadlineMs: ADMIN_SEND_DEADLINE_MS },
       );
       const responseBody: ResendInviteResponse = {
         invite: result.invite,

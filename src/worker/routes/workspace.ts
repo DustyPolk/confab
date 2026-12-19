@@ -40,7 +40,7 @@ import {
   type ApiAuthContext,
   type ApiPublicContext,
 } from "../http";
-import { buildTestEmail, deliverEmail, isEmailEnabled } from "../mail";
+import { ADMIN_SEND_DEADLINE_MS, buildTestEmail, deliverEmail, isEmailEnabled } from "../mail";
 import { hashPassword } from "../security/password";
 import {
   generateId,
@@ -251,6 +251,7 @@ export async function handleAdminEmailTest({
           workspaceName: authorization.workspaceName,
           adminName: authorization.adminName,
         }),
+        { deadlineMs: ADMIN_SEND_DEADLINE_MS },
       );
       const body: SendTestEmailResponse = { recipient: authorization.recipient, delivery };
       return jsonResponse(body);

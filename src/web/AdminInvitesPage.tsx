@@ -9,6 +9,7 @@ import type {
 import { validateCreateInviteInput } from "../shared/validation";
 import { ApiRequestError, createInvite, fetchInvites, resendInvite, revokeInvite } from "./api";
 import { describeEmailFailure } from "./email-delivery";
+import { mayHaveReachedTheServer } from "./request-outcome";
 
 interface AdminInvitesPageProps {
   session: AuthSessionResponse;
@@ -32,6 +33,11 @@ function formatTimestamp(iso: string | null): string {
   }
   return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
+
+const CREATE_MAY_HAVE_WORKED =
+  "The request did not finish, so the invite may have been created and emailed. The list below is up to date. Check it before trying again.";
+const RESEND_MAY_HAVE_WORKED =
+  "The request did not finish, so the invite may have been resent, which replaces its link. The list below is up to date. Check it before trying again.";
 
 function describeInviteTiming(invite: InviteSummary): string {
   switch (invite.status) {
@@ -166,12 +172,31 @@ export function AdminInvitesPage({
           setEmailError(error.fields.email);
           return;
         }
+        if (mayHaveReachedTheServer(error)) {
+          setFormError(CREATE_MAY_HAVE_WORKED);
+          void refreshInvites();
+          return;
+        }
         setFormError(error.message);
       } else {
-        setFormError("Could not create the invite. Please try again.");
+        setFormError(CREATE_MAY_HAVE_WORKED);
+        void refreshInvites();
       }
     } finally {
       setCreating(false);
+    }
+  }
+
+  /** Reloads the list without clearing it, to show what a request that did not finish really did. */
+  async function refreshInvites(): Promise<void> {
+    try {
+      const result = await fetchInvites();
+      setInvites(result.invites);
+      setListError(null);
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.status === 401) {
+        onSignedOut();
+      }
     }
   }
 
@@ -219,13 +244,19 @@ export function AdminInvitesPage({
           onSignedOut();
           return;
         }
+        if (mayHaveReachedTheServer(error)) {
+          setRevokeError(RESEND_MAY_HAVE_WORKED);
+          void refreshInvites();
+          return;
+        }
         setRevokeError(error.message);
         // The invite may have been used or revoked since the list loaded.
         if (error.status === 409 || error.status === 404) {
           setListAttempt((attempt) => attempt + 1);
         }
       } else {
-        setRevokeError("Could not resend the invite. Please try again.");
+        setRevokeError(RESEND_MAY_HAVE_WORKED);
+        void refreshInvites();
       }
     } finally {
       setResendingId(null);
