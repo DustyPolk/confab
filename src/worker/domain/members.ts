@@ -240,6 +240,8 @@ export type UpdateMemberResult =
  * - Deactivation revokes every session for the User and every pending reset
  *   link in the same transaction, while preserving the User, Membership row,
  *   authored content, and `#general` membership.
+ * - Deactivation or demotion from Admin revokes every pending invite and reset
+ *   link the target created, in the same transaction.
  * - Reactivation restores the active status and ensures `#general` membership.
  * - Role changes take effect immediately because every request re-reads the
  *   Membership and Admin transactions re-check `isActiveAdmin`.
@@ -355,6 +357,21 @@ export function updateMember(
           // old history is not counted as Unread.
           ensureConversationReadPosition(sql, general.id, input.targetUserId, nowMs);
         }
+      }
+    }
+    if (newRole !== "admin" || newStatus !== "active") {
+      // A link outlives the Admin power that minted it, so losing that power
+      // revokes every pending invite and reset link the target created.
+      for (const table of ["invites", "password_resets"] as const) {
+        sql.exec(
+          `UPDATE ${table}
+              SET revoked_at = ?, revoked_by = ?
+            WHERE created_by = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?`,
+          now,
+          input.actingUserId,
+          input.targetUserId,
+          now,
+        );
       }
     }
   }

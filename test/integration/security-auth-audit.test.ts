@@ -29,7 +29,7 @@ async function withApp<T>(fn: (app: RunningApp) => Promise<T>, options?: StartAp
 }
 
 describe("security audit: authentication", () => {
-  it("FINDING: a deactivated Admin keeps working password-reset and invite links they minted, and takes over another Admin", async () => {
+  it("deactivating an Admin revokes the reset and invite links they minted, so they cannot take over another Admin", async () => {
     await withApp(async (app) => {
       const setup = await completeFirstRunSetup(app);
       expect(setup.response.status).toBe(201);
@@ -56,7 +56,6 @@ describe("security audit: authentication", () => {
       ).toBe(200);
       expect((await rogue.client.get("/api/auth/me")).status).toBe(401);
 
-      // FINDING: the rogue's reset link for the root Admin still works.
       const attacker = app.client();
       const takeoverPassword = "attacker-chosen-password-1";
       const accepted = await attacker.post("/api/password-resets/accept", {
@@ -64,23 +63,16 @@ describe("security audit: authentication", () => {
       });
       // eslint-disable-next-line no-console
       console.log(`[audit] reset link minted by deactivated Admin -> ${accepted.status}`);
-      expect(accepted.status).toBe(200);
+      expect(accepted.status).toBe(404);
 
       const signIn = await attacker.post("/api/auth/login", {
         json: { email: setup.input.email, password: takeoverPassword },
       });
       // eslint-disable-next-line no-console
-      console.log(
-        `[audit] sign-in as root Admin with attacker password -> ${signIn.status} role=${String(
-          signIn.status === 200 ? signIn.json<AuthSessionResponse>().membership.role : "-",
-        )}`,
-      );
-      expect(signIn.status).toBe(200);
-      expect(signIn.json<AuthSessionResponse>().membership.role).toBe("admin");
-      // The real root Admin was signed out by the reset.
-      expect((await root.get("/api/auth/me")).status).toBe(401);
+      console.log(`[audit] sign-in as root Admin with attacker password -> ${signIn.status}`);
+      expect(signIn.status).toBe(401);
+      expect((await root.get("/api/auth/me")).status).toBe(200);
 
-      // FINDING: the rogue's invite also still works, giving a fresh account.
       const joined = await acceptInvite(app.client(), invite.token, {
         handle: uniqueHandle("backdoor"),
         displayName: "Backdoor",
@@ -88,7 +80,38 @@ describe("security audit: authentication", () => {
       });
       // eslint-disable-next-line no-console
       console.log(`[audit] invite minted by deactivated Admin -> ${joined.status}`);
-      expect(joined.status).toBe(201);
+      expect(joined.status).toBe(404);
+    });
+  });
+
+  it("demoting an Admin revokes the reset and invite links they minted", async () => {
+    await withApp(async (app) => {
+      const setup = await completeFirstRunSetup(app);
+      const root = setup.client;
+      const rootUser = setup.response.json<AuthSessionResponse>().user;
+      const rogue = await joinViaInvite(app, root);
+      const rogueId = rogue.response.json<AuthSessionResponse>().user.id;
+      expect(
+        (await root.patch(`/api/admin/members/${rogueId}`, { json: { role: "admin" } })).status,
+      ).toBe(200);
+      const reset = await createPasswordReset(rogue.client, rootUser.id);
+      const invite = await createInvite(rogue.client, uniqueEmail("demoted"));
+
+      expect(
+        (await root.patch(`/api/admin/members/${rogueId}`, { json: { role: "member" } })).status,
+      ).toBe(200);
+
+      const accepted = await app.client().post("/api/password-resets/accept", {
+        json: { token: reset.token, password: "attacker-chosen-password-1" },
+      });
+      expect(accepted.status).toBe(404);
+      const joined = await acceptInvite(app.client(), invite.token, {
+        handle: uniqueHandle("demoted"),
+        displayName: "Demoted",
+        password: "demoted-password-123",
+      });
+      expect(joined.status).toBe(404);
+      expect((await root.get("/api/auth/me")).status).toBe(200);
     });
   });
 
