@@ -1,0 +1,222 @@
+# Outbound email: invite emails and self-service password reset
+
+Status: decisions 1 to 5 approved by the owner on 2026-12-19 (recommended options). Phase 0 prototype finished (see PHASE0-RESULTS.md). Phase 1 built (see its section).
+
+## Goal
+
+An invited person gets their invite by email, and a Member who forgets their password can reset it
+without asking an Admin. A deployment with no mail settings behaves exactly as it does today.
+
+## Out of scope
+
+Email verification of addresses, email notifications for mentions or unread messages, changing a
+Member's email, inbound email, magic-link sign-in, and SSO.
+
+## Facts this plan rests on
+
+- ADR 0004 chose "no SMTP in v1". Admins deliver invite and reset links by hand. This plan needs a
+  new ADR that supersedes that part.
+- `compose.yaml` puts workerd on an `internal: true` network. It has no route to the internet today.
+  That is a deliberate hardening and sending mail has to open it.
+- workerd's default outbound service allows public addresses only (`workerd.capnp`), so a mail relay
+  on a private address is blocked unless the config allows it.
+- Cloudflare's docs describe `connect()` from `cloudflare:sockets` with `secureTransport: "starttls"`
+  and `startTls()`. They also say the hosted platform blocks port 25. Whether self-hosted workerd
+  1.20261214.1, started from `wrangler.jsonc` with `--experimental`, behaves the same is not yet
+  tested.
+- Reset and invite tokens already exist: single use, stored as SHA-256 hashes, raw token only in the
+  URL fragment, generic 404 for every bad token.
+
+## Decisions (recommended option first)
+
+| # | Decision | Recommended | Alternative | Why |
+| - | -------- | ----------- | ----------- | --- |
+| 1 | Transport | SMTP submission (port 587 STARTTLS or 465 TLS, AUTH) written against workerd TCP sockets | HTTP API adapters (Resend, Postmark, SES) | One implementation works with every provider and with a self-hosted mail server. HTTP adapters mean one integration per vendor. |
+| 2 | Network egress | Opt-in Compose override file that adds an egress network to workerd | Always give workerd egress | Deployments that do not use email keep today's no-internet isolation. |
+| 3 | Where mail is sent | From the stateless Worker after the Durable Object commits, never inside the Durable Object's transaction | Outbox table with retries from an alarm | No retry queue in the first version. An invite shows the Admin "sent" or "failed, copy the link". A reset can simply be requested again. |
+| 4 | Self-service reset lifetime | 1 hour, single use | 7 days like Admin-made links | An emailed link sits in a mailbox, so it should be short lived. |
+| 5 | Enabling | On only when `SMTP_HOST` and `MAIL_FROM` are both set. Partial settings stop startup with a clear error | Feature flag | No half-configured state. |
+
+## Phase 0: prototype (throwaway, outside the repository)
+
+Prove or refute, with runs:
+
+1. A Worker in self-hosted workerd can open a TCP socket, speak SMTP, upgrade with STARTTLS, and
+   authenticate. Test against a local fake SMTP server and a TLS handshake with a public submission
+   server (no account, no mail sent).
+2. What the default outbound rules block (loopback, private ranges, port 25) and whether the
+   `wrangler.jsonc` launch path can change them.
+3. Whether TLS certificate verification can be relied on and how a test server with a self-signed
+   certificate can be used.
+
+Exit: transport decision 1 is confirmed, or it flips to HTTP adapters or to a small relay container.
+The rest of the plan does not change shape either way because the mail module hides the transport.
+
+## Phase 0 result (run on 2026-12-19, workerd 1.20261214.1, launched like the app)
+
+Decision 1 stands: SMTP over TCP sockets works. Constraints the design must respect:
+
+- The mail host must have a public address and a certificate from a publicly trusted CA. Loopback,
+  LAN, VPN, and container-network addresses are refused, and no option trusts a private CA. Changing
+  that needs a Cap'n Proto launch config instead of `wrangler.jsonc`. A relay container is therefore
+  not an option, and a mail server on a private network is unsupported in this version.
+- Ports 587 (STARTTLS) and 465 (TLS) both worked against a public server, with hostname verification
+  enforced. Port 25 is not blocked in self-hosted workerd.
+- Tests cannot reach a fake SMTP server under the production launch. The SMTP client is unit-tested
+  against an in-memory socket, and one harness test runs the mail module under a Cap'n Proto config
+  that allows local addresses and trusts a test CA. How the end-to-end flows observe mail is a
+  Phase 1 design item.
+- Every SMTP step needs its own timer, and `close()` must not be awaited: awaiting it on a connect
+  that never completes held a request open for 132 seconds.
+- Connection refused, unknown host, and a policy block give the same error text. Errors are reported
+  by the step that failed, and the details are in workerd's stderr.
+- Work in `waitUntil` is dropped when workerd stops. A reset email requested just before a restart
+  can be lost. That is accepted under decision 3 and must be documented.
+- `fetch()` to public HTTPS APIs works under the same rules and stays the fallback transport.
+
+## Phase 1: mail module (no user-visible change)
+
+Status: built on branch `feature/mail-module`. ADR 0008 records the decision.
+
+### What was built
+
+- `src/worker/mail/` holds the module. `types.ts` names the shapes:
+  - `MailConfig` (host, port, `security: "starttls" | "tls"`, `credentials: {username, password} | null`,
+    `from: {address, name | null}`). It only exists when email is on.
+  - `OutboundMessage` (to, subject, text, html), one recipient per message.
+  - `SendResult`, one union with these kinds: `sent`, `rejected` (step and reply code),
+    `unreachable`, `timeout` (step, step or overall limit), `tls_failed` (STARTTLS not offered, refused,
+    or handshake failed), `auth_failed` (not offered or rejected, with code), `protocol_error` (step and
+    connection closed, malformed reply, or reply too large), `invalid_message` (which field).
+  - `Mailer = DisabledMailer | EnabledMailer`. Only `EnabledMailer` has `send`, so a caller must
+    branch on `mailer.enabled`. `send` never throws and never retries.
+- `message.ts`, `mime.ts`, `address.ts`: the pure message builder. CR, LF, NUL and the other C0
+  controls in a subject, display name, or body are rejected, never passed through. An address must be
+  one ASCII addr-spec. Non-ASCII subjects and names become RFC 2047 words. Bodies are quoted-printable.
+- `smtp.ts`: the SMTP client over `SmtpSocket` (readable, writable, `opened`, `startTls()`, `close()`).
+  Every await races a timer, `close()` is never awaited, reads are size bounded, and TLS that was
+  requested and not established ends the send before AUTH or MAIL.
+- `config.ts`: `resolveMailConfig(env)` returns `{ok: true, config: MailConfig | null}` or a list of
+  problems. A problem is a setting name plus an issue code from a closed table, so no setting value
+  can reach a log.
+- `index.ts`: `mailerFor(env)` is where route handlers get the mailer. `assertMailConfiguration(env)`
+  runs at the top of every request in `src/worker/index.ts`, logs the problems once, and throws, so a
+  bad configuration fails every request and the health check.
+
+### Decisions made during the build
+
+- Invalid settings fail requests, not the process. Nothing in workerd runs code with `env` before the
+  first request, and the existing settings never failed startup (they fall back to defaults), so there
+  was no precedent to copy. The health check fails, and the logs name the settings.
+- `SMTP_PORT` defaults to 587 for `starttls` and 465 for `tls`. The brief said 587 for both, which
+  would silently misconfigure implicit TLS.
+- `MAIL_FROM` takes `addr` or `Display Name <addr>`, so there is no seventh setting.
+- `SMTP_HOST` must be a DNS name. An IP address is refused because the connection is made by name and
+  the certificate can only be checked against that name.
+
+### How Phases 2 and 3 observe mail
+
+The production launch cannot reach a local fake SMTP server (loopback and private addresses are
+refused, and a private CA is not trusted). Options compared:
+
+| | A. Launch the test app under a generated Cap'n Proto config | B. Capture transport compiled into the Worker | C. Assert on the API response only |
+| --- | --- | --- | --- |
+| What the tests see | The real bytes a real SMTP server received, over real TLS | The message object, before any socket | The invite or reset link the Admin API already returns |
+| Production Worker bytes tested | Yes, `dist/worker/index.js` unchanged | No, unless the capture code ships in production | Yes |
+| Can it be enabled in production | No. It exists only in test code that builds a config file | Only if something prevents it (see below) | n/a |
+| New attack surface | None | A place holding raw invite and reset links, and a way to read them | None |
+| Proves mail was sent | Yes, end to end through the module | Partly: skips sockets, TLS, AUTH, MIME | No |
+| Cost | A config generator of about 150 lines, one parity test | A capture sink, a read endpoint, a build split | Tiny |
+| Risk | The launch differs from `wrangler.jsonc`, so a drift test is needed | The tested bundle differs from the shipped one, or capture ships | Cannot catch a send bug |
+
+Recommendation: **A**. Evidence gathered in Phase 1: the full app boots under a hand-written Cap'n
+Proto config with a `bucket` service plus the bundled `/workerd/r2.js` worker for `FILES`, an `assets`
+service for `ASSETS` (with `AssetWorker` as the binding entrypoint and `run_worker_first`), and a
+`localDisk` for the Durable Object. `/api/health` returned all four checks `ok`, `/`, `/login` and a
+hashed asset were served, and the setup token was logged as usual. So the earlier worry that the
+config would have to reimplement R2 and assets was wrong for this workerd version.
+
+Why the capture transport (B) lost: it needs a build-time or run-time switch. A run-time switch (an env
+setting) cannot be made impossible in production, because anyone can put a setting in
+`production.env`. Only a separate test bundle makes it impossible, and then the tests no longer run the
+bundle that ships, which breaks this repository's rule that tests run the production-style build. It
+also adds a store of raw links and an endpoint to read them. If a capture transport were ever added
+anyway, what would have to enforce "not in production" is: it lives only in a second esbuild output
+(`dist-test/`), the production build never imports it, and a unit test greps `dist/worker/index.js`
+for its marker and fails if found. That is a lot of machinery to avoid writing about 150 lines of
+config generation.
+
+How A works, so Phase 2 can start:
+
+- Add `test/harness/capnp-launch.ts`. It reads `wrangler.jsonc` (JSONC), builds a `.capnp` text from
+  `main`, `compatibility_date`, `exports` (Durable Objects), `r2_buckets`, and `assets`, and fails
+  loudly on any key it does not map. That is the drift guard.
+- `startApp({ mail: { host: "localhost", ... } })` switches that app to the generated config with
+  `network = (allow = ["public", "local"], tlsOptions = (trustBrowserCas = true, trustedCertificates =
+  [<test CA>]))`. Every other test keeps the production launch.
+- Embedded paths in a `.capnp` file are resolved relative to the file, not absolute, so the generator
+  links `dist` next to the config.
+- The fake SMTP server and throwaway CA from Phase 1 (`test/harness/fake-smtp-server.ts`,
+  `test-pki.ts`) are reused. The Playwright forgot-password test starts the app the same way and reads
+  the mail from the fake server.
+- One parity test runs the same requests under both launches and compares status, headers, and body
+  shape, so a launch difference shows up as a failure.
+
+Not measured: attachment upload and download through the bundled R2 worker under this config, and
+restart with an existing data directory. Phase 2 must run the attachment integration tests under the
+capnp launch once before relying on it.
+
+### Verification
+
+Unit tests cover the builder (injection payloads in the subject, display name, and recipient), the SMTP
+client against an in-memory server (both security modes, no STARTTLS, bad credentials, rejected
+recipient, a stall at every step, dropped connections, garbage and oversized replies), and the
+configuration. One integration test runs a Worker containing only the mail module in real workerd and
+asserts the exact bytes a real fake SMTP server received over STARTTLS and implicit TLS. Another proves
+the app answers identically with and without mail settings and that no credential reaches a log.
+
+## Phase 2: invite emails
+
+- Creating an invite also sends it when email is on. The Admin page shows sent or failed and keeps
+  the copy-link control. A resend action issues a fresh link, because raw tokens are not stored.
+- "Send test email" on the Admin Workspace page, so an operator can prove the settings.
+- Links are built from `APP_URL`, never from the request's Host header.
+
+## Phase 3: self-service password reset
+
+- `POST /api/password-resets/request` takes an email. The response is always the same generic 202,
+  whether or not the address belongs to an active Member, and the mail is sent after the response so
+  timing does not reveal it either.
+- Throttled per client IP and per target address, so the endpoint cannot be used to flood a mailbox.
+- Requesting again revokes the earlier unused self-service link. Deactivated Members get nothing.
+- Completing a reset already ends the Member's other sessions and revokes pending links; a test
+  pins that.
+- The sign-in page shows "Forgot password?" only when email is on. Otherwise it keeps today's "ask
+  an Admin" text.
+- No schema change is expected. `password_resets.created_by` is required, and a self-service link
+  records the Member themself as its creator. The Admin page must then show "requested by the
+  Member" instead of an Admin's name.
+
+## Phase 4: deployment, docs, and review
+
+- Compose override for egress, env example, `docs/deployment.md`, feature reference, README,
+  CHANGELOG, SECURITY.md, and ADR 0008.
+- The docs say plainly that a mailbox now protects each account, and that SPF and DKIM are set up at
+  the mail provider.
+- Independent security review of the whole change before it merges. It adds a public endpoint and
+  outbound network access.
+
+## Verification
+
+Each phase lands as its own pull request with the full gate (`pnpm check`, build, integration, e2e).
+New tests: header injection, account enumeration by response and by timing, throttling, token reuse,
+Host header spoofing, behaviour with email off, and a browser test of the whole forgot-password flow
+against the fake server. Real delivery to a real mailbox needs the owner's mail account and is the
+one check that cannot run here.
+
+## Risks
+
+- Sockets from self-hosted workerd may not work as documented for the hosted platform (Phase 0).
+- Opening egress widens what a compromised Worker could reach. The override keeps it opt-in.
+- Self-service reset moves account security to the mailbox. Short lifetime, single use, and
+  throttling limit that.

@@ -1,0 +1,32 @@
+# Optional outbound email over SMTP submission, sent from the Worker, with no retry queue
+
+Confab can send email through one SMTP submission server (port 587 with STARTTLS, or 465 with implicit TLS, with optional `AUTH`). It is off unless `SMTP_HOST` and `MAIL_FROM` are both set, and a deployment with neither behaves exactly as before. This supersedes the "no SMTP" part of ADR-0004: Admins can still deliver invite and reset links by hand, and deployments without mail settings must. Email exists so an invited person can get their Invite by email and a Member can reset a forgotten password without asking an Admin (later phases wire those in; this decision covers the mail module and its configuration).
+
+The Worker talks SMTP itself over `cloudflare:sockets`, and sends only from the stateless Worker after the Workspace Durable Object has committed, never inside the DO's transaction. A send returns one `SendResult` that says which SMTP step failed and why; callers decide what that means. Nothing is retried or queued: an Admin sees "sent" or "failed, copy the link", and a Member can request a reset again.
+
+## Constraint: a public host and a publicly trusted certificate
+
+Measured against self-hosted workerd 1.20261214.1 launched the way the app launches (`workerd serve wrangler.jsonc --experimental`):
+
+- The mail host must resolve to a public address. Loopback, LAN, VPN, and container-network addresses are refused by workerd's default outbound rules, and the `wrangler.jsonc` launch has no setting that changes that.
+- The server certificate must chain to a publicly trusted CA and match the host name. No JavaScript option trusts a private CA or turns verification off. `SMTP_HOST` must therefore be a DNS name, not an IP address, because the connection is made by name.
+- A mail server on a private network, with a private-CA or self-signed certificate, is unsupported. Supporting it would mean moving the production launch to a Cap'n Proto config, which would also have to express assets, R2, and the Durable Object.
+- There is no plaintext mode. If TLS was requested and cannot be established, nothing is authenticated or sent, and the client never falls back.
+
+Every SMTP step is raced against a timer and `close()` is never awaited, because closing a connect that never completes held a request open for 132 seconds. Refused connections, unknown hosts, and policy blocks are indistinguishable from the Worker, so failures are classified by the SMTP step that failed.
+
+## Considered Options
+
+- **HTTP API adapters (Resend, Postmark, SES)** — public `fetch()` works under the same launch and stays the fallback, but it means one integration per vendor. SMTP works with every provider and with a self-hosted server on a public name.
+- **A relay container on the Compose network** — rejected: its address is private, so workerd would refuse it.
+- **An outbox table drained by the DO alarm, with retries** — durable across restarts, but a second delivery system to build, test, and operate. Deferred; the one-time cost of a lost reset email is a second click.
+- **Always give workerd internet egress** — rejected. Compose keeps workerd on an `internal: true` network today. Egress becomes an opt-in override file for deployments that turn email on.
+
+## Consequences
+
+- A mailbox now protects each account once self-service password reset ships. Reset links are short lived and single use, and requests are throttled, but an attacker with the mailbox has the account.
+- Work in `ctx.waitUntil` is dropped when workerd stops (measured: 51 ms after SIGTERM). A reset email requested just before a restart or deploy can be lost. This is accepted and documented; invite emails are awaited so the Admin sees the real result.
+- Invalid email settings stop the Worker: every request fails with a `ConfigurationError`, the logs name the offending settings (never their values), and the health check fails. A deployment is never half configured.
+- Credentials live only in the env file and are never logged, returned by the API, or placed in a `SendResult`.
+- SPF and DKIM are set up at the mail provider. Confab cannot do that for the operator.
+- Tests cannot reach a local fake SMTP server under the production launch. The SMTP client is unit-tested against an in-memory socket, and a Worker containing only the mail module is run in real workerd under a Cap'n Proto config that allows local addresses and trusts a test CA. See the Phase 1 section of the outbound email plan for how the later phases observe mail.
