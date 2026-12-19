@@ -851,3 +851,73 @@ Coverage in these tickets:
   from migrations 9–12; run with `pnpm test:backup-restore`; see
   [Backups, restore, and upgrades](#backups-restore-and-upgrades) and
   [docs/deployment.md](docs/deployment.md#backups)).
+
+## Test files added after V1
+
+These files exist under `test/` and were missing from the inventory above. They cover V1.x
+hardening, `v0.1.0-beta.2`, and `v0.2` (Search, Channel topics, Pins, Notification preferences,
+Presence, jump-to-message). Run them with `pnpm test` (Vitest) or `pnpm test:e2e` (Playwright).
+
+### Unit (`test/unit/`)
+
+| File | Covers |
+| --- | --- |
+| `search.test.ts` | Search query and cursor parsing, highlight splitting |
+| `topics-and-pins.test.ts` | Channel topic and Pin validation, `pin.updated` events |
+| `presence.test.ts` | Presence store, Realtime Hub socket partitioning, passive offline planning |
+| `user-identity.test.ts` | User identity store |
+| `sidebar-sync.test.ts` | Sidebar sync store |
+| `conversation-sync.test.ts` | Conversation sync engine |
+| `router.test.ts` | Worker router path matching, decoding, and 405 allowlists |
+| `browser-alerts.test.ts` | Document title formatting, device alert settings, alert controller |
+| `composer-media.test.ts` | Pasted-image names, clipboard and drag-and-drop file extraction |
+| `slack-ui-helpers.test.ts` | Timeline grouping, composer formatting helpers |
+| `avatar-lifecycle.test.ts` | Avatar reservation, rate limiting, orphan-safe cleanup |
+| `local-r2-storage.test.ts` | Local-R2 storage module (ADR-0005) |
+| `http-body.test.ts` | Content-Length parsing, bounded byte and JSON readers |
+| `one-time-token.test.ts` | One-time token lifetimes and expiry |
+| `do-effects.test.ts` | Durable Object transaction-and-effect runner, maintenance alarm |
+| `restore-process.test.ts` | `restore.mjs` security and rollback process seam |
+| `stack-client.test.ts` | `StackClient` transport, cookies, CSRF headers, TLS/SNI, Avatar helpers |
+| `harness-avatars.test.ts` | Harness Avatar fixtures and HTTP helpers |
+| `harness-contracts.test.ts` | Harness contract assertions |
+| `error-boundary.test.ts` | Top-level error boundary fallback panel |
+
+### Integration (`test/integration/`)
+
+| File | Covers |
+| --- | --- |
+| `search.test.ts` | `GET /api/search` |
+| `topics-and-pins.test.ts` | Channel topic and Pin HTTP and realtime contract |
+| `notifications.test.ts` | Conversation Notification preferences |
+| `avatars.test.ts` | User Avatars API |
+| `http-hardening.test.ts` | Request hardening, byte-capped JSON, opaque private-Conversation 404s |
+| `stack-client-and-seed.test.ts` | `StackClient` and `scripts/seed-dev.mjs` against real workerd |
+
+### Browser (`test/browser/`)
+
+| File | Covers |
+| --- | --- |
+| `search.spec.ts` | `/search` via top bar, shortcut, and Quick Switcher; filters; safe highlights |
+| `topics-and-pins.spec.ts` | Live Channel topic edits, Pin and unpin, jump to pinned Message |
+| `notifications.spec.ts` | Channel and DM notification preferences, per-device ProfileDialog settings |
+| `jump-to-message.spec.ts` | `?message=` and Thread deep links anchor and highlight the target |
+| `slack-ui.spec.ts` | Quick Switcher, theme switcher, formatting toolbar, grouping, quick-reacts |
+
+Production smoke (`pnpm smoke:production`) runs twelve checks; see
+[deployment.md](deployment.md#automated-production-like-smoke).
+
+### v0.2 verification evidence
+
+Run in a single worktree on branch `ship-polish`, after the error-boundary and code-splitting
+changes. Only commands whose numbers were produced in that worktree are listed.
+
+| Command | Result |
+| --- | --- |
+| `pnpm typecheck` | pass (worker, web, Node/test, browser-test projects) |
+| `pnpm test` | pass: 84 files / 991 tests in the clean run; 3 other runs on a loaded host each had 1-2 timing-related failures (e.g. `test/integration/avatars.test.ts` spoofed-Content-Type case) that did not repeat |
+| `pnpm test:e2e` | 79 of 80 Chromium tests passed; `dms.spec.ts` "starts a DM from the New message picker" failed once on an aborted `POST /read` request and passed on an isolated re-run |
+| `pnpm build` | pass; initial JS 479.28 kB (134.16 kB gzip), down from 531.63 kB (145.11 kB gzip) before code splitting |
+
+`pnpm smoke:production` and `pnpm test:backup-restore` were not run for v0.2 here (they need Docker
+and loopback ports 80/443), so this section records no results for them.
