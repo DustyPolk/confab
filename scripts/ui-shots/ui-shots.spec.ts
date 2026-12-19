@@ -30,7 +30,7 @@ for (const theme of THEMES) {
     test(`ui shots ${theme} ${vp.name}`, async ({ page }) => {
       await mkdir(OUT, { recursive: true });
       await page.setViewportSize({ width: vp.width, height: vp.height });
-      await page.addInitScript((t) => window.localStorage.setItem("team-chat-theme", t), theme);
+      await page.addInitScript((t) => window.localStorage.setItem("confab-theme", t), theme);
       await withApp(async (app) => {
         const password = uniquePassword("shots-admin");
         const setup = await completeFirstRunSetup(app, {

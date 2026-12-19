@@ -207,16 +207,16 @@ function threadReadStateEvent(
 
 describe("formatDocumentTitle and device settings storage", () => {
   it("prefixes alert-eligible unread counts onto the document title and clears at zero", () => {
-    expect(formatDocumentTitle("#general · Acme · Team Chat", 0)).toBe(
-      "#general · Acme · Team Chat",
+    expect(formatDocumentTitle("#general · Acme · Confab", 0)).toBe(
+      "#general · Acme · Confab",
     );
-    expect(formatDocumentTitle("#general · Acme · Team Chat", -1)).toBe(
-      "#general · Acme · Team Chat",
+    expect(formatDocumentTitle("#general · Acme · Confab", -1)).toBe(
+      "#general · Acme · Confab",
     );
-    expect(formatDocumentTitle("#general · Acme · Team Chat", 3)).toBe(
-      "(3) #general · Acme · Team Chat",
+    expect(formatDocumentTitle("#general · Acme · Confab", 3)).toBe(
+      "(3) #general · Acme · Confab",
     );
-    expect(formatDocumentTitle("Acme · Team Chat", 120)).toBe("(99+) Acme · Team Chat");
+    expect(formatDocumentTitle("Acme · Confab", 120)).toBe("(99+) Acme · Confab");
   });
 
   it("persists and loads per-device settings cleanly and recovers from malformed storage", () => {

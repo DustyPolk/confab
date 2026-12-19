@@ -126,7 +126,7 @@ describe("realtime WebSocket authentication and Origin checks", () => {
 
       const invalid = await rejection(
         connectWebSocket(app.baseUrl, "/ws", {
-          headers: { cookie: "team_chat_session=sess_not-a-real-session" },
+          headers: { cookie: "confab_session=sess_not-a-real-session" },
         }),
       );
       expectErrorBody(invalid, 401, "unauthenticated");
@@ -182,7 +182,7 @@ describe("realtime WebSocket authentication and Origin checks", () => {
       // re-issues the rolling cookie while the socket is open.
       const me = await admin.client.get("/api/auth/me");
       expect(me.status).toBe(200);
-      expect(me.headers.get("set-cookie")).toContain("team_chat_session=");
+      expect(me.headers.get("set-cookie")).toContain("confab_session=");
       expect(me.headers.get("set-cookie")).toContain("Max-Age=2592000");
 
       await socket.close();
@@ -241,12 +241,12 @@ describe("realtime WebSocket authentication and Origin checks", () => {
         ).status,
       ).toBe(200);
 
-      const bobToken = bob.client.jar.get("team_chat_session");
-      const carolOldToken = carol.client.jar.get("team_chat_session");
-      const carolOtherToken = carolOther.jar.get("team_chat_session");
-      const daveToken = dave.client.jar.get("team_chat_session");
-      const erinToken = erin.client.jar.get("team_chat_session");
-      const frankOldToken = frank.client.jar.get("team_chat_session");
+      const bobToken = bob.client.jar.get("confab_session");
+      const carolOldToken = carol.client.jar.get("confab_session");
+      const carolOtherToken = carolOther.jar.get("confab_session");
+      const daveToken = dave.client.jar.get("confab_session");
+      const erinToken = erin.client.jar.get("confab_session");
+      const frankOldToken = frank.client.jar.get("confab_session");
       for (const token of [
         bobToken,
         carolOldToken,
@@ -265,7 +265,7 @@ describe("realtime WebSocket authentication and Origin checks", () => {
       const daveSocket = await connectRealtime(app, dave.client);
       const erinSocket = await connectRealtime(app, erin.client);
       const frankOldSocket = await connectWebSocket(app.baseUrl, "/ws", {
-        headers: { cookie: `team_chat_session=${frankOldToken}` },
+        headers: { cookie: `confab_session=${frankOldToken}` },
       });
       const graceSocket = await connectRealtime(app, grace.client);
       const revokedSockets = [
@@ -290,7 +290,7 @@ describe("realtime WebSocket authentication and Origin checks", () => {
           })
         ).status,
       ).toBe(200);
-      const carolNewToken = carol.client.jar.get("team_chat_session");
+      const carolNewToken = carol.client.jar.get("confab_session");
       expect(carolNewToken).toBeTruthy();
       expect(carolNewToken).not.toBe(carolOldToken);
       // 3. Password reset revokes every session for the Member.
@@ -313,7 +313,7 @@ describe("realtime WebSocket authentication and Origin checks", () => {
           })
         ).status,
       ).toBe(200);
-      const frankNewToken = frank.client.jar.get("team_chat_session");
+      const frankNewToken = frank.client.jar.get("confab_session");
       expect(frankNewToken).toBeTruthy();
       expect(frankNewToken).not.toBe(frankOldToken);
 
@@ -373,7 +373,7 @@ describe("realtime WebSocket authentication and Origin checks", () => {
       ]) {
         const reconnect = await rejection(
           connectWebSocket(app.baseUrl, "/ws", {
-            headers: { cookie: `team_chat_session=${token}` },
+            headers: { cookie: `confab_session=${token}` },
           }),
         );
         expectErrorBody(reconnect, 401, "unauthenticated");
@@ -474,7 +474,7 @@ describe("realtime WebSocket authentication and Origin checks", () => {
         handle: "bob-invite-rotate",
         displayName: "Bob Invite Rotate",
       });
-      const bobOldToken = bob.client.jar.get("team_chat_session");
+      const bobOldToken = bob.client.jar.get("confab_session");
       expect(typeof bobOldToken).toBe("string");
       const adminSocket = await connectRealtime(app, admin.client);
       const bobOldSocket = await connectRealtime(app, bob.client);
@@ -488,7 +488,7 @@ describe("realtime WebSocket authentication and Origin checks", () => {
         password: uniquePassword("rotated-invitee"),
       });
       expect(accepted.status).toBe(201);
-      const inviteeToken = bob.client.jar.get("team_chat_session");
+      const inviteeToken = bob.client.jar.get("confab_session");
       expect(inviteeToken).toMatch(/^sess_[A-Za-z0-9_-]{43}$/);
       expect(inviteeToken).not.toBe(bobOldToken);
 
@@ -502,7 +502,7 @@ describe("realtime WebSocket authentication and Origin checks", () => {
       // session works over HTTP and WebSocket and receives later events.
       const reconnect = await rejection(
         connectWebSocket(app.baseUrl, "/ws", {
-          headers: { cookie: `team_chat_session=${bobOldToken}` },
+          headers: { cookie: `confab_session=${bobOldToken}` },
         }),
       );
       expectErrorBody(reconnect, 401, "unauthenticated");
@@ -545,7 +545,7 @@ describe("realtime WebSocket authentication and Origin checks", () => {
       // second invite still succeeds and leaves unrelated sockets connected.
       const staleInvite = await createInvite(admin.client, "stale-cookie-invitee@example.test");
       const staleClient = app.client({
-        defaultHeaders: { cookie: "team_chat_session=sess_not-a-real-session" },
+        defaultHeaders: { cookie: "confab_session=sess_not-a-real-session" },
       });
       const staleAccepted = await acceptInvite(staleClient, staleInvite.token, {
         handle: "stale-cookie-invitee",
@@ -621,7 +621,7 @@ describe("realtime delivery semantics", () => {
       const admin = await setupAdmin(app);
       const room = await createChannel(admin.client, { slug: "realtime-logging", visibility: "public" });
       const bodyCanary = "REALTIME_LOG_BODY_CANARY_7f3a";
-      const token = admin.client.jar.get("team_chat_session");
+      const token = admin.client.jar.get("confab_session");
       expect(token).toBeTruthy();
       const socket = await connectRealtime(app, admin.client);
       const sent = await sendMessage(admin.client, room.channel.id, { body: bodyCanary });
@@ -2545,7 +2545,7 @@ describe("per-User WebSocket connection quota", () => {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const missingCookie = await rejection(
           connectWebSocket(app.baseUrl, "/ws", {
-            headers: { "x-team-chat-client-ip": "2001:db8:abcd:1::1" },
+            headers: { "x-confab-client-ip": "2001:db8:abcd:1::1" },
           }),
         );
         expectErrorBody(missingCookie, 401, "unauthenticated");
@@ -2555,8 +2555,8 @@ describe("per-User WebSocket connection quota", () => {
       const bad1 = await rejection(
         connectWebSocket(app.baseUrl, "/ws", {
           headers: {
-            cookie: "team_chat_session=sess_invalid_1",
-            "x-team-chat-client-ip": "2001:db8:abcd:1::1",
+            cookie: "confab_session=sess_invalid_1",
+            "x-confab-client-ip": "2001:db8:abcd:1::1",
           },
         }),
       );
@@ -2565,8 +2565,8 @@ describe("per-User WebSocket connection quota", () => {
       const bad2 = await rejection(
         connectWebSocket(app.baseUrl, "/ws", {
           headers: {
-            cookie: "team_chat_session=sess_invalid_2",
-            "x-team-chat-client-ip": "2001:db8:abcd:1::ffff",
+            cookie: "confab_session=sess_invalid_2",
+            "x-confab-client-ip": "2001:db8:abcd:1::ffff",
           },
         }),
       );
@@ -2575,8 +2575,8 @@ describe("per-User WebSocket connection quota", () => {
       const ipThrottled = await rejection(
         connectWebSocket(app.baseUrl, "/ws", {
           headers: {
-            cookie: "team_chat_session=sess_invalid_3",
-            "x-team-chat-client-ip": "2001:db8:abcd:1:1234::5",
+            cookie: "confab_session=sess_invalid_3",
+            "x-confab-client-ip": "2001:db8:abcd:1:1234::5",
           },
         }),
       );
@@ -2590,8 +2590,8 @@ describe("per-User WebSocket connection quota", () => {
       const otherPrefix = await rejection(
         connectWebSocket(app.baseUrl, "/ws", {
           headers: {
-            cookie: "team_chat_session=sess_invalid_4",
-            "x-team-chat-client-ip": "2001:db8:abcd:2::1",
+            cookie: "confab_session=sess_invalid_4",
+            "x-confab-client-ip": "2001:db8:abcd:2::1",
           },
         }),
       );
@@ -2600,7 +2600,7 @@ describe("per-User WebSocket connection quota", () => {
       // An authenticated User from the throttled /64 still upgrades cleanly.
       const adminFromSamePrefix = await connectWebSocket(app.baseUrl, "/ws", {
         jar: admin.client.jar,
-        headers: { "x-team-chat-client-ip": "2001:db8:abcd:1::99" },
+        headers: { "x-confab-client-ip": "2001:db8:abcd:1::99" },
       });
       sockets.push(adminFromSamePrefix);
     } finally {
@@ -2610,9 +2610,9 @@ describe("per-User WebSocket connection quota", () => {
   });
 
   it("refreshes Set-Cookie on a rolled /ws 101 upgrade and does not roll sessions on rejected 429 upgrades", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-ws-session-roll-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-ws-session-roll-"));
     const findWorkspaceSqlitePath = async (): Promise<string> => {
-      const doDir = path.join(dataDir, "team-chat-Workspace");
+      const doDir = path.join(dataDir, "confab-Workspace");
       for (const entry of await readdir(doDir)) {
         if (!entry.endsWith(".sqlite")) {
           continue;
@@ -2643,11 +2643,11 @@ describe("per-User WebSocket connection quota", () => {
       const first = await startApp({ dataDir });
       try {
         const admin = await setupAdmin(first);
-        token = admin.client.jar.get("team_chat_session") ?? "";
+        token = admin.client.jar.get("confab_session") ?? "";
         expect(token).toMatch(/^sess_/);
 
         const initialSocket = await connectWebSocket(first.baseUrl, "/ws", {
-          headers: { cookie: `team_chat_session=${token}` },
+          headers: { cookie: `confab_session=${token}` },
         });
         try {
           expect(initialSocket.upgradeHeaders.getSetCookie()).toEqual([]);
@@ -2698,13 +2698,13 @@ describe("per-User WebSocket connection quota", () => {
       });
       try {
         const rolledSocket = await connectWebSocket(second.baseUrl, "/ws", {
-          headers: { cookie: `team_chat_session=${token}` },
+          headers: { cookie: `confab_session=${token}` },
         });
         try {
           const setCookies = rolledSocket.upgradeHeaders.getSetCookie();
           expect(setCookies).toHaveLength(1);
           expect(parseSetCookie(setCookies[0] ?? "")).toMatchObject({
-            name: "team_chat_session",
+            name: "confab_session",
             value: token,
             path: "/",
             httpOnly: true,
@@ -2717,7 +2717,7 @@ describe("per-User WebSocket connection quota", () => {
         }
 
         const unrolledSocket = await connectWebSocket(second.baseUrl, "/ws", {
-          headers: { cookie: `team_chat_session=${token}` },
+          headers: { cookie: `confab_session=${token}` },
         });
         try {
           expect(unrolledSocket.upgradeHeaders.getSetCookie()).toEqual([]);
@@ -2775,7 +2775,7 @@ describe("per-User WebSocket connection quota", () => {
       try {
         const throttled = await rejection(
           connectWebSocket(third.baseUrl, "/ws", {
-            headers: { cookie: `team_chat_session=${token}` },
+            headers: { cookie: `confab_session=${token}` },
           }),
         );
         expectErrorBody(throttled, 429, "rate_limited");
@@ -3181,9 +3181,9 @@ describe("ephemeral online Presence", () => {
   });
 
   it("broadcasts presence.updated (offline) once when deliverToSockets passively revokes a User's last expired socket", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-presence-passive-expire-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-presence-passive-expire-"));
     const findWorkspaceSqlitePath = async (): Promise<string> => {
-      const doDir = path.join(dataDir, "team-chat-Workspace");
+      const doDir = path.join(dataDir, "confab-Workspace");
       const entries = await readdir(doDir);
       for (const entry of entries) {
         if (!entry.endsWith(".sqlite")) {
@@ -3218,7 +3218,7 @@ describe("ephemeral online Presence", () => {
           handle: "bob-passive-expire",
           displayName: "Bob Passive Expire",
         });
-        bobToken = bob.client.jar.get("team_chat_session") ?? "";
+        bobToken = bob.client.jar.get("confab_session") ?? "";
         bobId = bob.response.json<AuthSessionResponse>().user.id;
         generalId = admin.session.generalChannel.id;
       } finally {
@@ -3253,7 +3253,7 @@ describe("ephemeral online Presence", () => {
         ).toBe(200);
         const adminSocket = await connectRealtime(second, adminClient);
         const bobSocket = await connectWebSocket(second.baseUrl, "/ws", {
-          headers: { cookie: `team_chat_session=${bobToken}` },
+          headers: { cookie: `confab_session=${bobToken}` },
         });
         const sockets: AppWebSocket[] = [adminSocket, bobSocket];
         try {

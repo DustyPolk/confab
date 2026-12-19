@@ -16,7 +16,7 @@ body:
   - type: dropdown
     id: setup
     attributes:
-      label: How you run Team Chat
+      label: How you run Confab
       options:
         - Docker development stack (compose.dev.yaml)
         - Production Compose stack (compose.yaml)

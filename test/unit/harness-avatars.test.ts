@@ -65,7 +65,7 @@ function sessionPayload(imageUrl: string | null): AuthSessionResponse {
     },
     workspace: {
       id: "wks_01",
-      name: "Team Chat",
+      name: "Confab",
       createdAt: "2026-12-17T09:00:00.000Z",
     },
     generalChannel: {

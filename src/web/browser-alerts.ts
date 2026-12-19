@@ -16,7 +16,7 @@ import {
   dmConversationPath,
 } from "../shared/routes";
 
-export const NOTIFICATION_SETTINGS_STORAGE_KEY = "team-chat:notification-settings";
+export const NOTIFICATION_SETTINGS_STORAGE_KEY = "confab:notification-settings";
 export const DEFAULT_FAVICON_HREF = "/favicon.svg";
 export const UNREAD_FAVICON_HREF = "/favicon-unread.svg";
 
@@ -261,7 +261,7 @@ export function createBrowserAlertController(
       adapter.showNotification({
         title,
         body,
-        tag: `team-chat:${message.id}`,
+        tag: `confab:${message.id}`,
         targetPath,
         onClick: () => {
           adapter.focusWindow();

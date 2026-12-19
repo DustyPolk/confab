@@ -1,4 +1,4 @@
-# Self-hosted production stack for Team Chat.
+# Self-hosted production stack for Confab.
 #
 #   cp env/production.env.example env/production.env   # then edit it
 #   docker compose up -d --build
@@ -10,14 +10,14 @@
 #
 # Local verification without public DNS uses Caddy's internal CA for
 # `localhost`; see docs/deployment.md or run `pnpm smoke:production`.
-name: team-chat
+name: confab
 
 services:
   workerd:
     build:
       context: .
       dockerfile: docker/production.Dockerfile
-    image: team-chat:production
+    image: confab:production
     restart: unless-stopped
     user: "65532:65532"
     # Read-only root filesystem; only the named /data volume is writable.
@@ -37,8 +37,8 @@ services:
       # Configuration and bindings are read-only inside the container.
       # workerd does not read .env/.dev.vars; it is given this file explicitly.
       - type: bind
-        source: ${TEAM_CHAT_ENV_FILE:-./env/production.env}
-        target: /etc/team-chat/production.env
+        source: ${CONFAB_ENV_FILE:-./env/production.env}
+        target: /etc/confab/production.env
         read_only: true
     networks:
       - backend
@@ -59,12 +59,12 @@ services:
     depends_on:
       - workerd
     env_file:
-      - path: ${TEAM_CHAT_ENV_FILE:-./env/production.env}
+      - path: ${CONFAB_ENV_FILE:-./env/production.env}
         required: true
     ports:
-      - "${TEAM_CHAT_HTTP_BIND:-0.0.0.0}:80:80"
-      - "${TEAM_CHAT_HTTPS_BIND:-0.0.0.0}:443:443"
-      - "${TEAM_CHAT_HTTPS_BIND:-0.0.0.0}:443:443/udp"
+      - "${CONFAB_HTTP_BIND:-0.0.0.0}:80:80"
+      - "${CONFAB_HTTPS_BIND:-0.0.0.0}:443:443"
+      - "${CONFAB_HTTPS_BIND:-0.0.0.0}:443:443/udp"
     volumes:
       - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data

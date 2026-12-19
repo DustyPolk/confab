@@ -41,7 +41,7 @@ async function startHttpServer(
 }
 
 function generateLocalhostTlsPair(): { key: string; cert: string } {
-  const dir = fs.mkdtempSync(path.join(tmpdir(), "team-chat-stack-client-tls-"));
+  const dir = fs.mkdtempSync(path.join(tmpdir(), "confab-stack-client-tls-"));
   tempDirs.push(dir);
   const keyPath = path.join(dir, "key.pem");
   const certPath = path.join(dir, "cert.pem");
@@ -107,7 +107,7 @@ describe("StackClient transport, cookies, and same-origin CSRF headers", () => {
         res.writeHead(200, {
           "content-type": "application/json",
           "set-cookie": [
-            "team_chat_session=sess_abc123; Path=/; HttpOnly; SameSite=Lax",
+            "confab_session=sess_abc123; Path=/; HttpOnly; SameSite=Lax",
             "theme=dark; Path=/",
           ],
         });
@@ -117,7 +117,7 @@ describe("StackClient transport, cookies, and same-origin CSRF headers", () => {
       if (req.url === "/logout") {
         res.writeHead(200, {
           "content-type": "application/json",
-          "set-cookie": "team_chat_session=; Path=/; Max-Age=0",
+          "set-cookie": "confab_session=; Path=/; Max-Age=0",
         });
         res.end(JSON.stringify({ ok: true }));
         return;
@@ -131,30 +131,30 @@ describe("StackClient transport, cookies, and same-origin CSRF headers", () => {
     expect(login.status).toBe(200);
     expect(login.ok).toBe(true);
     expect(login.json()).toEqual({ ok: true });
-    expect(client.hasCookie("team_chat_session")).toBe(true);
-    expect(client.getCookie("team_chat_session")).toBe("sess_abc123");
-    expect(client.cookieHeader()).toBe("team_chat_session=sess_abc123; theme=dark");
+    expect(client.hasCookie("confab_session")).toBe(true);
+    expect(client.getCookie("confab_session")).toBe("sess_abc123");
+    expect(client.cookieHeader()).toBe("confab_session=sess_abc123; theme=dark");
 
     // GET omits Origin and sends stored Cookie header.
     await client.get("/me");
     expect(seenRequests[0]?.origin).toBe(url);
     expect(seenRequests[1]?.origin).toBeUndefined();
-    expect(seenRequests[1]?.cookie).toBe("team_chat_session=sess_abc123; theme=dark");
+    expect(seenRequests[1]?.cookie).toBe("confab_session=sess_abc123; theme=dark");
 
     // Forked client shares target config without inheriting cookies.
     const anon = client.fork();
-    expect(anon.hasCookie("team_chat_session")).toBe(false);
+    expect(anon.hasCookie("confab_session")).toBe(false);
     await anon.get("/public");
     expect(seenRequests[2]?.cookie).toBeUndefined();
 
     // Explicit Cookie override does not overwrite or leak the client's jar.
     await client.get("/canary", { headers: { Cookie: "session=canary" } });
     expect(seenRequests[3]?.cookie).toBe("session=canary");
-    expect(client.getCookie("team_chat_session")).toBe("sess_abc123");
+    expect(client.getCookie("confab_session")).toBe("sess_abc123");
 
     // Max-Age=0 deletes the session cookie while keeping other cookies.
     await client.post("/logout");
-    expect(client.hasCookie("team_chat_session")).toBe(false);
+    expect(client.hasCookie("confab_session")).toBe(false);
     expect(client.hasCookie("theme")).toBe(true);
     await client.get("/after-logout");
     expect(seenRequests[5]?.cookie).toBe("theme=dark");
@@ -368,7 +368,7 @@ describe("StackClient TLS/SNI support and high-level Workspace flows", () => {
         if (route === "POST /api/setup") {
           res.writeHead(201, {
             "content-type": "application/json",
-            "set-cookie": "team_chat_session=admin_sess; Path=/; HttpOnly",
+            "set-cookie": "confab_session=admin_sess; Path=/; HttpOnly",
           });
           res.end(
             JSON.stringify({
@@ -388,7 +388,7 @@ describe("StackClient TLS/SNI support and high-level Workspace flows", () => {
         if (route === "POST /api/invites/accept") {
           res.writeHead(201, {
             "content-type": "application/json",
-            "set-cookie": "team_chat_session=bob_sess; Path=/; HttpOnly",
+            "set-cookie": "confab_session=bob_sess; Path=/; HttpOnly",
           });
           res.end(
             JSON.stringify({
@@ -435,7 +435,7 @@ describe("StackClient TLS/SNI support and high-level Workspace flows", () => {
           return;
         }
         if (route === "GET /api/avatars/avt_1") {
-          if (!req.headers.cookie?.includes("team_chat_session=")) {
+          if (!req.headers.cookie?.includes("confab_session=")) {
             res.writeHead(401, { "content-type": "application/json" });
             res.end(JSON.stringify({ error: { code: "unauthenticated" } }));
             return;
@@ -465,7 +465,7 @@ describe("StackClient TLS/SNI support and high-level Workspace flows", () => {
       password: "admin-password-123",
     });
     expect(setupSession.user.id).toBe("usr_admin");
-    expect(admin.getCookie("team_chat_session")).toBe("admin_sess");
+    expect(admin.getCookie("confab_session")).toBe("admin_sess");
 
     const { client: bob, session: bobSession, invite } = await admin.inviteAndAccept({
       email: "bob@example.test",
@@ -475,7 +475,7 @@ describe("StackClient TLS/SNI support and high-level Workspace flows", () => {
     });
     expect(invite.token).toBe("inv_testtoken1234567890");
     expect(bobSession.user.id).toBe("usr_bob");
-    expect(bob.getCookie("team_chat_session")).toBe("bob_sess");
+    expect(bob.getCookie("confab_session")).toBe("bob_sess");
 
     const channel = await admin.createChannel({ slug: "engineering", visibility: "public" });
     expect(channel.id).toBe("chn_eng");
@@ -487,7 +487,7 @@ describe("StackClient TLS/SNI support and high-level Workspace flows", () => {
     });
     expect(upload.attachment.id).toBe("att_1");
     const uploadReq = recorded.find((r) => r.url === "/api/attachments");
-    expect(uploadReq?.headers["x-team-chat-filename"]).toBe("test%20file.bin");
+    expect(uploadReq?.headers["x-confab-filename"]).toBe("test%20file.bin");
 
     const msg = await admin.sendMessage(channel.id, {
       body: "hello",

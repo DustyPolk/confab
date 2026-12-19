@@ -8,14 +8,14 @@
 # Source is bind-mounted for hot reload. Rebuild the image when package.json or
 # pnpm-lock.yaml changes. Development data lives in the dev-data volume;
 # reset it with `docker compose -f compose.dev.yaml down -v`.
-name: team-chat-dev
+name: confab-dev
 
 services:
   workerd:
     build:
       context: .
       dockerfile: docker/dev.Dockerfile
-    image: team-chat-dev:local
+    image: confab-dev:local
     working_dir: /app
     command:
       - /usr/local/bin/workerd
@@ -35,7 +35,7 @@ services:
       - dev-data:/data
 
   web:
-    image: team-chat-dev:local
+    image: confab-dev:local
     working_dir: /app
     depends_on:
       - workerd

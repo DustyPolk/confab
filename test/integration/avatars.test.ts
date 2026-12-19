@@ -82,7 +82,7 @@ function pngWithCanary(canary: string): Uint8Array {
 }
 
 async function findWorkspaceSqlitePath(dataDir: string): Promise<string> {
-  const doDir = path.join(dataDir, "team-chat-Workspace");
+  const doDir = path.join(dataDir, "confab-Workspace");
   const entries = await readdir(doDir);
   for (const entry of entries) {
     if (!entry.endsWith(".sqlite")) {
@@ -602,7 +602,7 @@ describe("User Avatars API", () => {
   });
 
   it("enforces per-Member Avatar upload rate limiting (429 + Retry-After), preserves existing Avatar, and awaits superseded cleanup", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-avatar-rate-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-avatar-rate-"));
     try {
       const replacedCanary = "AVATAR_REPLACED_CANARY_MUST_BE_SWEPT_01";
       const activeCanary = "AVATAR_ACTIVE_CANARY_MUST_STAY_02";
@@ -677,7 +677,7 @@ describe("User Avatars API", () => {
   });
 
   it("awaits R2 deletion when removing an Avatar and aborts oversized chunked or truncated uploads without leaking bytes", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-avatar-cleanup-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-avatar-cleanup-"));
     try {
       const removedCanary = "AVATAR_REMOVED_CANARY_MUST_BE_DELETED_01";
       const keptCanary = "AVATAR_KEPT_BEFORE_CHUNKS_CANARY_02";
@@ -760,7 +760,7 @@ describe("User Avatars API", () => {
   });
 
   it("tracks pending_avatars reservations, sweeps expired orphans via the workerd DO alarm, and preserves active Avatars", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-avatar-pending-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-avatar-pending-"));
     const env = {
       AVATAR_PENDING_TTL_SECONDS: "1",
       ATTACHMENT_CLEANUP_SWEEP_SECONDS: "1",
@@ -779,7 +779,7 @@ describe("User Avatars API", () => {
       try {
         const setup = await completeFirstRunSetup(first, setupInput());
         expect(setup.response.status).toBe(201);
-        sessionToken = setup.client.jar.get("team_chat_session") ?? "";
+        sessionToken = setup.client.jar.get("confab_session") ?? "";
         userId = setup.response.json<AuthSessionResponse>().user.id;
 
         // Upload an Avatar through the real Worker so genuine local R2 bytes exist on disk.
@@ -854,7 +854,7 @@ describe("User Avatars API", () => {
       const second = await startApp({ dataDir, env });
       try {
         const client = second.client({
-          defaultHeaders: { cookie: `team_chat_session=${sessionToken}` },
+          defaultHeaders: { cookie: `confab_session=${sessionToken}` },
         });
         expect((await downloadAvatar(client, `/api/avatars/${orphanAvatarId}`)).status).toBe(404);
 
@@ -1139,7 +1139,7 @@ describe("User Avatars API", () => {
   });
 
   it("drains >100 queued rows across both attachment_cleanup and avatar_cleanup in bounded batches via the workerd DO alarm", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-bounded-cleanup-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-bounded-cleanup-"));
     const env = {
       ATTACHMENT_CLEANUP_SWEEP_SECONDS: "1",
     };

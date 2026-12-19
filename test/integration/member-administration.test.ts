@@ -940,7 +940,7 @@ describe("Admin member-management throttling", () => {
 
 describe("Member administration persistence", () => {
   it("persists roles and deactivation across restarts and keeps identity reserved", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-members-restart-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-members-restart-"));
     try {
       const aliceEmail = "alice-persist@example.test";
       const aliceHandle = "alice-persist";

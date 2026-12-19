@@ -223,7 +223,7 @@ async function startAppOnce(options: StartAppOptions): Promise<RunningApp> {
   const startupTimeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
   const stopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
   const ownsDataDir = options.dataDir === undefined;
-  const tempDir = await mkdtemp(path.join(tmpdir(), "team-chat-app-"));
+  const tempDir = await mkdtemp(path.join(tmpdir(), "confab-app-"));
   const dataDir = ownsDataDir ? path.join(tempDir, "data") : path.resolve(options.dataDir ?? "");
   const envFile = path.join(tempDir, "app.env");
 

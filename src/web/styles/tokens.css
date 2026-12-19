@@ -1,4 +1,4 @@
-/* Team Chat design tokens.
+/* Confab design tokens.
  * Light values live on :root; the :root[data-theme="dark"] block overrides every token that
  * differs. theme.ts always sets data-theme. Chrome (top bar, rail, sidebar) stays slate in
  * both themes; the canvas follows the theme. Contrast pairs are enforced by

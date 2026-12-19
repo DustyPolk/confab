@@ -1,6 +1,6 @@
 # Production deployment and operations
 
-Team Chat runs as a small self-hosted Docker Compose stack on one Linux host: pinned
+Confab runs as a small self-hosted Docker Compose stack on one Linux host: pinned
 `cloudflare/workerd` serves the built React/Vite SPA, the HTTP API, and the realtime endpoint, and
 Caddy terminates TLS and proxies traffic to workerd over a private network. There is no Postgres,
 MinIO, S3, SMTP, CDN, or managed service, and workerd stores all Workspace state (SQLite plus local
@@ -38,7 +38,7 @@ Prerequisites:
 
 ```sh
 cp env/production.env.example env/production.env
-# Edit APP_URL, TEAM_CHAT_DOMAIN, and TEAM_CHAT_ACME_EMAIL; keep APP_URL matching TEAM_CHAT_DOMAIN.
+# Edit APP_URL, CONFAB_DOMAIN, and CONFAB_ACME_EMAIL; keep APP_URL matching CONFAB_DOMAIN.
 sudo chown root:65532 env/production.env && sudo chmod 640 env/production.env
 
 docker compose up -d --build
@@ -67,18 +67,18 @@ test exercise the stack and the recovery path locally.
 | `compose.yaml` | Production stack: hardened workerd + Caddy on private networks |
 | `docker/Caddyfile` | TLS, HTTP/WebSocket proxy, compression, JSON access logs, active health checks |
 | `env/production.env.example` | Required configuration template (copy to gitignored `env/production.env`) |
-| `env/backup.env.example` | Host-side backup/restore settings template (copy to `/etc/team-chat/backup.env`) |
+| `env/backup.env.example` | Host-side backup/restore settings template (copy to `/etc/confab/backup.env`) |
 | `scripts/backup.mjs` | Host-side quiesced backup: stop workerd, copy `/data` + config + image metadata, restart, commit, promote weekly, prune 7 nightly + 4 weekly |
 | `scripts/restore.mjs` | Host-side restore: verify snapshot, restore config + `/data` with UID/GID 65532, start pinned image, verify health, roll back on failure |
 | `scripts/test-backup-restore.mjs` | Operational backup/restore test against the real production stack (retention with injected dates, failure/rollback paths) |
 | `scripts/lib/backup.mjs` | Pure backup naming, promotion, retention, manifest, JSONC, and Worker state-layout helpers |
 | `scripts/lib/ops.mjs` | Shared host operations helpers (Docker/Compose, snapshots, config capture, restore helper, health polling) |
-| `deploy/systemd/team-chat-backup.{service,timer}` | Off-hours systemd timer/service templates for nightly backups |
+| `deploy/systemd/confab-backup.{service,timer}` | Off-hours systemd timer/service templates for nightly backups |
 | `scripts/smoke-production.mjs` | Production-like smoke covering image, stack, TLS, ingress, logs, health, persistence |
 
 Topology:
 
-- **workerd** runs from `team-chat:production` on the internal `backend` network. It has no host
+- **workerd** runs from `confab:production` on the internal `backend` network. It has no host
   ports and no internet route. It listens on `:8787` only for Caddy and serves the SPA, `/api/*`,
   and `/ws`.
 - **Caddy** `2.11.9` joins `backend` and the public `edge` network, publishes ports 80/443, obtains
@@ -90,18 +90,18 @@ Topology:
 ## Configuration
 
 `env/production.env` is required. Compose mounts it read-only into workerd at
-`/etc/team-chat/production.env`, passes the same file to workerd with `--env-file`, and loads it
+`/etc/confab/production.env`, passes the same file to workerd with `--env-file`, and loads it
 into Caddy for the site address and ACME identity. workerd does not read `.env` or `.dev.vars`
 automatically.
 
 | Variable | Required | Consumed by | Meaning |
 | --- | --- | --- | --- |
-| `APP_URL` | yes | workerd app | Public origin used for absolute links (the first-run setup URL and one-time invite and password-reset links) and for the allowed `Origin` of state-changing requests. Must be the exact origin users visit and must match `TEAM_CHAT_DOMAIN`. The request `Host` header is never used to build links or authorize requests. |
-| `TEAM_CHAT_DOMAIN` | yes | Caddy site address | Public DNS name for automatic HTTPS. For local HTTPS testing use `localhost` (Caddy internal CA); for plain HTTP use `http://localhost`. |
-| `TEAM_CHAT_ACME_EMAIL` | yes | Caddy global `email` | ACME account email. Use a real operations mailbox in production; any syntactically valid address is accepted for local testing. |
+| `APP_URL` | yes | workerd app | Public origin used for absolute links (the first-run setup URL and one-time invite and password-reset links) and for the allowed `Origin` of state-changing requests. Must be the exact origin users visit and must match `CONFAB_DOMAIN`. The request `Host` header is never used to build links or authorize requests. |
+| `CONFAB_DOMAIN` | yes | Caddy site address | Public DNS name for automatic HTTPS. For local HTTPS testing use `localhost` (Caddy internal CA); for plain HTTP use `http://localhost`. |
+| `CONFAB_ACME_EMAIL` | yes | Caddy global `email` | ACME account email. Use a real operations mailbox in production; any syntactically valid address is accepted for local testing. |
 | `ENVIRONMENT` | yes | workerd app | `production` in production; marks session cookies `Secure` by default. |
 | `SESSION_COOKIE_SECURE` | no | derived | Optional `true`/`false` override for the session cookie `Secure` attribute. Defaults to `Secure` when `ENVIRONMENT=production` or `APP_URL` is `https://`; set `false` only for local HTTP production-like runs. |
-| `TRUST_PROXY_CLIENT_IP` | yes in production | workerd app | Set `true`. The Worker then keys unauthenticated rate limits (setup, sign-in, invite and reset links) on the `X-Team-Chat-Client-Ip` header. Without it every client shares one `direct` bucket, so one anonymous client can lock everyone out of sign-in, and workerd logs a startup warning when `ENVIRONMENT=production`. The flag is safe only when workerd is unreachable except through a proxy that overwrites `X-Team-Chat-Client-Ip` on every request, as the shipped Caddy does with `{remote_host}` and the shipped Compose file does by never publishing workerd's port. Running workerd in production without such a proxy is not supported. |
+| `TRUST_PROXY_CLIENT_IP` | yes in production | workerd app | Set `true`. The Worker then keys unauthenticated rate limits (setup, sign-in, invite and reset links) on the `X-Confab-Client-Ip` header. Without it every client shares one `direct` bucket, so one anonymous client can lock everyone out of sign-in, and workerd logs a startup warning when `ENVIRONMENT=production`. The flag is safe only when workerd is unreachable except through a proxy that overwrites `X-Confab-Client-Ip` on every request, as the shipped Caddy does with `{remote_host}` and the shipped Compose file does by never publishing workerd's port. Running workerd in production without such a proxy is not supported. |
 | `SETUP_RATE_LIMIT_MAX` | no | `10` | Optional first-run setup throttling: attempts allowed per window (positive integer). |
 | `SETUP_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional first-run setup throttling window length in seconds (positive integer). |
 | `SIGN_IN_RATE_LIMIT_MAX` | no | `10` | Optional sign-in throttling: attempts allowed per window (positive integer). A successful sign-in clears the window. |
@@ -129,9 +129,9 @@ Compose-level variables (set in the shell or `.env`, not inside `env/production.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `TEAM_CHAT_ENV_FILE` | `./env/production.env` | Path to the env file mounted into workerd and loaded into Caddy |
-| `TEAM_CHAT_HTTP_BIND` | `0.0.0.0` | Host address for published port 80 |
-| `TEAM_CHAT_HTTPS_BIND` | `0.0.0.0` | Host address for published ports 443/tcp and 443/udp |
+| `CONFAB_ENV_FILE` | `./env/production.env` | Path to the env file mounted into workerd and loaded into Caddy |
+| `CONFAB_HTTP_BIND` | `0.0.0.0` | Host address for published port 80 |
+| `CONFAB_HTTPS_BIND` | `0.0.0.0` | Host address for published ports 443/tcp and 443/udp |
 
 The bind-mounted `env/production.env` and `docker/Caddyfile` must be readable by the containers:
 prefer `0640` with group `65532` (`chown root:65532 env/production.env && chmod 640 env/production.env`)
@@ -152,7 +152,7 @@ token from the host's `docker compose logs workerd` output rather than sharing l
 ### Sign-in, sessions, and profile in production
 
 After setup, Users sign in at `APP_URL/signin` with their email and password. A successful sign-in
-starts a fresh server-side session carried in the `team_chat_session` cookie: `HttpOnly`,
+starts a fresh server-side session carried in the `confab_session` cookie: `HttpOnly`,
 `SameSite=Lax`, `Path=/`, `Max-Age=2592000`, and `Secure` by default in production (see
 `SESSION_COOKIE_SECURE` above). Sessions last 30 rolling days from the latest authenticated request;
 every authenticated request (any protected HTTP route or `/ws` upgrade) rolls the server-side
@@ -230,7 +230,7 @@ also revoke a pending invite from the same screen.
   exhausted windows return `429 rate_limited` with `Retry-After`, and rejected origins and invalid
   payloads do not consume attempts. Successful inspection/acceptance and successful Admin
   create/revoke clear the relevant window.
-- **Acceptance session:** the new Member receives the same `team_chat_session` cookie
+- **Acceptance session:** the new Member receives the same `confab_session` cookie
   (`HttpOnly`, `SameSite=Lax`, `Secure` in production, 30 rolling days); any session presented on
   the accepting request is rotated out and any WebSocket authenticated by it is closed with
   `session.revoked`/`4001 session_revoked` (a presented cookie matching no active session closes
@@ -915,7 +915,7 @@ number is 13.
 
 Attachments store file bytes in workerd's local R2 through the `FILES` binding (declared in both
 `wrangler.jsonc` and `wrangler.dev.jsonc` as `r2_buckets: [{ "binding": "FILES", "bucket_name":
-"team-chat-attachments" }]`). No S3, MinIO, Cloudflare account, or sidecar service is involved.
+"confab-attachments" }]`). No S3, MinIO, Cloudflare account, or sidecar service is involved.
 Bytes live under `<data-dir>/r2/` in the `/data` volume; Attachment metadata lives in the Workspace
 DO's SQLite database. Migration 8 adds the `attachments` and `attachment_cleanup` tables,
 migration 9 adds Reaction storage, migration 10 adds read-state/Thread-participant tables, and
@@ -925,7 +925,7 @@ mention-participant backfill; all run automatically on upgrade and the next migr
 
 - **Uploads:** `POST /api/attachments` accepts one raw file stream for an active Member with a
   same-origin `Origin`, a required `Content-Length`, a UTF-8 percent-encoded
-  `X-Team-Chat-Filename`, and a `Content-Type` (missing/blank defaults to
+  `X-Confab-Filename`, and a `Content-Type` (missing/blank defaults to
   `application/octet-stream`; malformed values `400`). The declared length is bounded at 25 MB
   before reading (`413 attachment_too_large`); the body is piped through a counting
   `TransformStream` into a `FixedLengthStream` and `R2.put` without buffering the whole file. Empty
@@ -979,7 +979,7 @@ mention-participant backfill; all run automatically on upgrade and the next migr
   structured `503`, alongside upload/download failures and retried cleanup.
   Application logs never include Attachment
   filenames, bytes, request headers, or bodies; request events show only `/api/attachments` and
-  `/api/attachments/<opaque id>`. `/data` now contains both `team-chat-Workspace/` (SQLite) and
+  `/api/attachments/<opaque id>`. `/data` now contains both `confab-Workspace/` (SQLite) and
   `r2/` (Attachment bytes): backups must copy the whole data directory while workerd is stopped;
   restoring only SQLite loses Attachment bytes and restoring only R2 loses Messages/metadata.
   Keep the Worker name, pinned workerd version, R2 binding name, and state layout stable across
@@ -992,7 +992,7 @@ Connected browser tabs receive live Message and Conversation updates over one au
 same-origin WebSocket per tab at `/ws`. Mutations remain HTTP; the WebSocket is server-push only and
 keeps no replay log. Quick reference:
 
-- **Upgrade contract:** `GET /ws` requires the `team_chat_session` cookie and an `Origin` exactly
+- **Upgrade contract:** `GET /ws` requires the `confab_session` cookie and an `Origin` exactly
   matching `APP_URL`. Non-GET returns `405 method_not_allowed`; a non-upgrade request returns
   `426 upgrade_required`; a missing or foreign `Origin` returns `403 origin_not_allowed` before
   authentication; a missing, invalid, expired, revoked, or deactivated session returns
@@ -1171,7 +1171,7 @@ status (`Pending`, `Used`, `Revoked`, `Expired`) and never raw tokens, hashes, o
 
 ## TLS requirements
 
-- **Automatic HTTPS for a public domain.** Set `TEAM_CHAT_DOMAIN=chat.example.com` and
+- **Automatic HTTPS for a public domain.** Set `CONFAB_DOMAIN=chat.example.com` and
   `APP_URL=https://chat.example.com`. Caddy automatically obtains and renews certificates via ACME.
   The domain must resolve to this host and ports 80/tcp and 443/tcp must be reachable; Caddy uses
   port 80 for HTTP-01 challenges and the automatic HTTP→HTTPS redirect and port 443 for HTTPS
@@ -1179,17 +1179,17 @@ status (`Pending`, `Used`, `Revoked`, `Expired`) and never raw tokens, hashes, o
 - **HTTPS is the public ingress.** `APP_URL` must use `https://` in production so generated links
   and future `Secure` cookies match the public origin. Plain HTTP requests to port 80 are answered
   with a `308 Permanent Redirect` to the HTTPS origin.
-- **ACME identity.** `TEAM_CHAT_ACME_EMAIL` is passed to Caddy's global `email` option. DNS,
+- **ACME identity.** `CONFAB_ACME_EMAIL` is passed to Caddy's global `email` option. DNS,
   firewall, and NAT must allow inbound 80/443 and outbound ACME/OCSP traffic from the `edge` network.
 - **Local CA or HTTP equivalent.** No public DNS is needed for verification:
-  - With `TEAM_CHAT_DOMAIN=localhost` and `APP_URL=https://localhost`, Caddy automatically uses its
+  - With `CONFAB_DOMAIN=localhost` and `APP_URL=https://localhost`, Caddy automatically uses its
     internal CA, serves HTTPS on 443, and redirects HTTP to HTTPS. The root certificate lives in the
     `caddy-data` volume at `/data/caddy/pki/authorities/local/root.crt`; extract it with
     `docker cp` and pass it to `curl --cacert` or install it in a test trust store. Caddy's attempt
     to install its root into the container trust store is disabled (`skip_install_trust`) because the
     root filesystem is read-only; browsers will warn until the root is trusted locally.
-  - With `TEAM_CHAT_DOMAIN=http://localhost` and `APP_URL=http://localhost`, Caddy serves plain HTTP
-    on port 80 with no TLS. `TEAM_CHAT_ACME_EMAIL` is still required by the Caddyfile's global
+  - With `CONFAB_DOMAIN=http://localhost` and `APP_URL=http://localhost`, Caddy serves plain HTTP
+    on port 80 with no TLS. `CONFAB_ACME_EMAIL` is still required by the Caddyfile's global
     configuration but no certificate is obtained.
 - **Certificates are reissuable and excluded from application backups.** `caddy-data` and
   `caddy-config` hold only Caddy's certificate/ACME state; `data` is the authoritative application
@@ -1213,7 +1213,7 @@ Production image (`docker/production.Dockerfile`):
   `wrangler.jsonc`; only `dist/worker/index.js`, `dist/web/`, and `wrangler.jsonc` are copied.
   There is no shell, Node, pnpm, esbuild, or source in the runtime image.
 - Runs as UID/GID `65532` with a read-only root filesystem. Only the named `/data` volume is
-  writable; configuration is a read-only bind mount at `/etc/team-chat/production.env`.
+  writable; configuration is a read-only bind mount at `/etc/confab/production.env`.
 - `cap_drop: [ALL]`, `no-new-privileges:true`, no published host ports, and no in-container Docker
   healthcheck (the distroless image has no shell or HTTP client).
 - `stop_grace_period: 30s` gives SIGTERM time to drain requests and close SQLite cleanly before
@@ -1227,7 +1227,7 @@ Caddy:
   with only `NET_BIND_SERVICE` added for binding 80/443, `no-new-privileges:true`, admin API
   disabled, and its local trust-store installation disabled.
 - Publishes only 80/443 (TCP, plus UDP 443 for HTTP/3), bound to all interfaces in production, or to
-  `127.0.0.1` for local verification via `TEAM_CHAT_HTTP_BIND` / `TEAM_CHAT_HTTPS_BIND`.
+  `127.0.0.1` for local verification via `CONFAB_HTTP_BIND` / `CONFAB_HTTPS_BIND`.
 
 Container logs are captured by the host's Docker logging driver (or journald) and rotated there.
 If you use the default `json-file` driver without host rotation, configure rotation for the Docker
@@ -1236,7 +1236,7 @@ daemon or the services.
 ## Running behind a CDN or load balancer
 
 By default Caddy treats the direct TCP peer as the client and sends its address to the Worker in
-`X-Team-Chat-Client-Ip`, overwriting any value the client supplied. Behind a CDN or load balancer
+`X-Confab-Client-Ip`, overwriting any value the client supplied. Behind a CDN or load balancer
 the peer is the proxy, so every user would share one rate-limit bucket. Tell Caddy which proxies to
 trust, and it derives the real client address from `X-Forwarded-For`; the Caddyfile forwards
 `{client_ip}`, which equals the peer address when no proxy is trusted.
@@ -1288,7 +1288,7 @@ marked `error` when any check fails. It exposes no configuration, paths, token, 
 
 Caddy is the in-stack active prober. There is intentionally no in-container Docker healthcheck
 (the workerd image is distroless). For external alerting, point an uptime probe at
-`https://<TEAM_CHAT_DOMAIN>/api/health` and alert on non-200 or on Caddy's `503` responses. Caddy
+`https://<CONFAB_DOMAIN>/api/health` and alert on non-200 or on Caddy's `503` responses. Caddy
 runtime and access logs are JSON on the host's Docker logging output.
 
 ## Logging
@@ -1353,13 +1353,13 @@ you need to distinguish container stdout from stderr.
 
 ## Data, persistence, and operations
 
-- `/data` contains `team-chat-Workspace/` (SQLite state for the single Workspace Durable Object)
+- `/data` contains `confab-Workspace/` (SQLite state for the single Workspace Durable Object)
   and `r2/` (local R2 Attachment bytes). The named volume is created from the image and is owned
-  by `65532:65532`; with the default project name it is `team-chat_data`. Attachment metadata is
+  by `65532:65532`; with the default project name it is `confab_data`. Attachment metadata is
   in SQLite while the bytes are in `r2/`; the two are one state unit and must be backed up and
   restored together. The Workerd R2 binding name (`FILES`) is part of this directory's layout;
   changing it or the Worker name invalidates existing Attachment bytes.
-- The Worker name is fixed as `team-chat` in `wrangler.jsonc`; Durable Object storage keys include
+- The Worker name is fixed as `confab` in `wrangler.jsonc`; Durable Object storage keys include
   it, so changing the Worker name or workerd's state layout invalidates existing data.
 - workerd never migrates stored state. The application owns versioned SQLite migrations, executed
   when the Workspace DO starts; running an older app against newer data is refused. Migrations 5
@@ -1400,14 +1400,14 @@ you need to distinguish container stdout from stderr.
   every path, and retains 7 nightly + 4 weekly snapshots. `scripts/restore.mjs` restores the data,
   configuration, and pinned image with `65532:65532` ownership and rolls back on failure. See
   [Backups](#backups), [Restore](#restore), and [Upgrade procedure](#upgrade-procedure).
-  `team-chat_data` is the authoritative state; `caddy-data`/`caddy-config` are reissuable and
+  `confab_data` is the authoritative state; `caddy-data`/`caddy-config` are reissuable and
   excluded.
 - The setup token rotates on restart until the first Admin completes setup; complete first-run
   setup before exposing a fresh deployment publicly.
 
 ## Backups
 
-Team Chat backups are a host-side, **quiesced** copy of the entire state directory plus deployment
+Confab backups are a host-side, **quiesced** copy of the entire state directory plus deployment
 configuration and pinned image metadata. There is no hot copy, database hot backup, filesystem
 snapshot, or built-in remote backup service in v1: `scripts/backup.mjs` briefly stops `workerd`,
 copies the whole `/data` directory (Workspace SQLite and local R2 Attachment bytes together), and
@@ -1430,10 +1430,10 @@ Host prerequisites for `scripts/backup.mjs` and `scripts/restore.mjs`:
 - Node.js 26 LTS on the host (the repository's pinned minimum). No `pnpm install` is required for
   the operations scripts because they import only `node:*` built-ins and sibling `.mjs` files;
   `pnpm backup`, `pnpm restore`, and `pnpm test:backup-restore` are convenience wrappers.
-- A repository checkout containing `compose.yaml`, the env file (`TEAM_CHAT_ENV_FILE`, default
+- A repository checkout containing `compose.yaml`, the env file (`CONFAB_ENV_FILE`, default
   `env/production.env`), `docker/Caddyfile`, `docker/production.Dockerfile`, `wrangler.jsonc`, and
   `package.json`/`pnpm-lock.yaml`/`scripts/build.mjs` for rebuild reproducibility.
-- A backup destination path on the host (`TEAM_CHAT_BACKUP_DIR`, default `/var/backups/team-chat`)
+- A backup destination path on the host (`CONFAB_BACKUP_DIR`, default `/var/backups/confab`)
   separate from the live data volume; see [Destination and permissions](#destination-and-permissions).
 
 ### What a backup captures
@@ -1452,17 +1452,17 @@ Host prerequisites for `scripts/backup.mjs` and `scripts/restore.mjs`:
    quiescent data and leaves the service stopped; a previous non-zero exit code (unclean shutdown)
    makes the backup refuse until the service has been started and stopped gracefully.
 3. **Full data copy:** `docker cp <workerd>:/data/.` copies the entire `/data` directory, including
-   `team-chat-Workspace/` (SQLite metadata and Workspace DO database), `r2/` (local R2 objects,
+   `confab-Workspace/` (SQLite metadata and Workspace DO database), `r2/` (local R2 objects,
    blobs, and lock files), and `cache/`.
 4. **Immediate restart in every path:** `workerd` is started again immediately after the copy
    attempt, whether the copy succeeded or failed, before the snapshot is validated or committed.
-   When `TEAM_CHAT_HEALTH_URL` is set, the script waits for `/api/health` to return `200`; otherwise
+   When `CONFAB_HEALTH_URL` is set, the script waits for `/api/health` to return `200`; otherwise
    it verifies the container is running. A stop/copy/validation/commit failure, or an interrupt
    (`SIGINT`/`SIGTERM`), restarts `workerd`, removes partial staging, and exits non-zero. The
    maintenance window is therefore the stop + copy + restart time; see
    [Maintenance window](#maintenance-window-and-failure-behavior).
 5. **Quiescence checks:** the copied data must contain no `*.sqlite-wal` or `*.sqlite-shm` files,
-   must contain at least one SQLite database under `team-chat-Workspace/`, and must contain local R2
+   must contain at least one SQLite database under `confab-Workspace/`, and must contain local R2
    files under `r2/`. The manifest records SQLite/R2 counts and the graceful stop exit code.
 6. **Manifest and atomic commit:** every data and configuration file is hashed (SHA-256) into
    `manifest.json`. The snapshot is built in a hidden `.staging-*` directory and renamed into place
@@ -1476,12 +1476,12 @@ In addition to `/data`, the snapshot records:
 
 | Captured item | Details |
 | --- | --- |
-| Deployment configuration files | `compose.yaml`, the env file (`TEAM_CHAT_ENV_FILE`), `docker/Caddyfile`, `docker/production.Dockerfile`, `wrangler.jsonc`, `package.json`, `pnpm-lock.yaml`, and `scripts/build.mjs` (when present). Repo-relative files are stored under `config/files/<repo path>`; an env/compose file outside the repo is stored under `config/files/<name>` and its absolute path is recorded. File modes are recorded and restored. |
+| Deployment configuration files | `compose.yaml`, the env file (`CONFAB_ENV_FILE`), `docker/Caddyfile`, `docker/production.Dockerfile`, `wrangler.jsonc`, `package.json`, `pnpm-lock.yaml`, and `scripts/build.mjs` (when present). Repo-relative files are stored under `config/files/<repo path>`; an env/compose file outside the repo is stored under `config/files/<name>` and its absolute path is recorded. File modes are recorded and restored. |
 | Rendered Compose | `config/compose.rendered.json` from `docker compose config --format json`, recording the resolved services, images, mounts, ports, project name, and excluded volumes. Metadata only; it is not restored as a source file. |
 | Pinned image metadata | The production image ref and exact image ID (`image.app`), pinned `workerd` version and base image ref/ID (`image.pinned.workerd`, `image.workerdBase`), Caddy version and image ref/ID (`image.pinned.caddy`, `image.caddy`), Node build image tag, the Git commit/branch/dirty state when available, and `package.json` version. |
-| Worker state layout | Worker name `team-chat`, Durable Object class `Workspace` with `sqlite` storage, SQLite directory `team-chat-Workspace/`, local R2 binding `FILES`, bucket `team-chat-attachments`, and R2 directory `r2/`. Restore verifies these against both the manifest and the restored `wrangler.jsonc`. |
+| Worker state layout | Worker name `confab`, Durable Object class `Workspace` with `sqlite` storage, SQLite directory `confab-Workspace/`, local R2 binding `FILES`, bucket `confab-attachments`, and R2 directory `r2/`. Restore verifies these against both the manifest and the restored `wrangler.jsonc`. |
 | Quiescence and timing | Whether `workerd` was running, graceful stop exit code/duration, maintenance window duration, and WAL/SHM counts. |
-| Deployment metadata | Compose project name, original compose/env paths, services, `/data` mount type/volume or bind source, Compose-level environment variables that affect paths (`TEAM_CHAT_ENV_FILE`, `TEAM_CHAT_HTTP_BIND`, `TEAM_CHAT_HTTPS_BIND`), and the excluded Caddy volumes. |
+| Deployment metadata | Compose project name, original compose/env paths, services, `/data` mount type/volume or bind source, Compose-level environment variables that affect paths (`CONFAB_ENV_FILE`, `CONFAB_HTTP_BIND`, `CONFAB_HTTPS_BIND`), and the excluded Caddy volumes. |
 
 **Explicitly excluded and reissuable:** the Caddy certificate/ACME/autosave volumes (`caddy-data`,
 `caddy-config`) are **not** backed up. Their names are recorded in `config.excludedVolumes` and
@@ -1494,7 +1494,7 @@ available locally (or rebuilt from the recorded commit with the same pinned `wor
 ### Snapshot layout and naming
 
 ```text
-<TEAM_CHAT_BACKUP_DIR>/
+<CONFAB_BACKUP_DIR>/
   nightly/
     nightly-YYYY-MM-DD/
       manifest.json
@@ -1509,12 +1509,12 @@ available locally (or rebuilt from the recorded commit with the same pinned `wor
       config/...
 ```
 
-`TEAM_CHAT_BACKUP_DIR` defaults to `/var/backups/team-chat`. The backup directory is created with
+`CONFAB_BACKUP_DIR` defaults to `/var/backups/confab`. The backup directory is created with
 mode `0700`; it contains private chat data and deployment configuration. A warning is logged if an
 existing destination is accessible to group or other users.
 
 - **Nightly id:** `nightly-YYYY-MM-DD`, where the backup date is the host-local calendar date at run
-  time. Use `TEAM_CHAT_BACKUP_DATE=YYYY-MM-DD` (or `scripts/backup.mjs --date YYYY-MM-DD`) to inject
+  time. Use `CONFAB_BACKUP_DATE=YYYY-MM-DD` (or `scripts/backup.mjs --date YYYY-MM-DD`) to inject
   a deterministic date for tests or manual runs. Dates are validated as real calendar dates.
 - **Weekly id:** `weekly-YYYY-Www`, where `YYYY-Www` is the ISO-8601 week of the promoted nightly's
   backup date. The weekly directory sits under `weekly/`.
@@ -1529,7 +1529,7 @@ existing destination is accessible to group or other users.
 ### Weekly promotion rules
 
 - **Promotion day:** Sunday by default (ISO weekday 7). Change it with
-  `TEAM_CHAT_WEEKLY_PROMOTION_WEEKDAY` (ISO number `1`-`7` or a name such as `sunday`, `mon`).
+  `CONFAB_WEEKLY_PROMOTION_WEEKDAY` (ISO number `1`-`7` or a name such as `sunday`, `mon`).
 - After a nightly snapshot commits, if its backup date falls on the promotion weekday, the script
   creates `weekly/weekly-YYYY-Www` for that date's ISO week. The weekly snapshot is a complete,
   independently restorable snapshot: its manifest has `kind: "weekly"`, `id`, `promotedFrom:
@@ -1550,7 +1550,7 @@ their manifests and applies:
 
 - **Nightly:** keep the newest **7** snapshots by backup date; prune older ones oldest-first.
 - **Weekly:** keep the newest **4** snapshots by ISO week; prune older ones oldest-first.
-- `TEAM_CHAT_RETENTION_NIGHTLY` / `TEAM_CHAT_RETENTION_WEEKLY` override the counts (defaults
+- `CONFAB_RETENTION_NIGHTLY` / `CONFAB_RETENTION_WEEKLY` override the counts (defaults
   `7`/`4`). The new nightly (and its weekly promotion) is always protected from pruning.
 
 A Sunday snapshot normally counts as both a nightly and that week's weekly, so the retained set is
@@ -1572,7 +1572,7 @@ Retention is conservative on failure:
 
 ### Destination and permissions
 
-- **Separate from live data:** `TEAM_CHAT_BACKUP_DIR` must not be the live `/data` volume or a path
+- **Separate from live data:** `CONFAB_BACKUP_DIR` must not be the live `/data` volume or a path
   inside it, and must not contain the live data volume; the script refuses both cases before
   stopping `workerd`. Prefer a different filesystem, disk, or host for host-loss protection. The
   script warns if the destination is inside Docker's storage (`/var/lib/docker`).
@@ -1581,8 +1581,8 @@ Retention is conservative on failure:
   links are unavailable, budget roughly 11 copies of `/data`. `/data` size is dominated by
   Attachment bytes.
 - **Permissions:** snapshots contain all Workspace data (including private Channels and DMs) and
-  deployment configuration. Keep `TEAM_CHAT_BACKUP_DIR` mode `0700` owned by the backup/restore
-  operator (root for the systemd unit). `TEAM_CHAT_ENV_FILE` must remain readable by `workerd`
+  deployment configuration. Keep `CONFAB_BACKUP_DIR` mode `0700` owned by the backup/restore
+  operator (root for the systemd unit). `CONFAB_ENV_FILE` must remain readable by `workerd`
   (UID/GID `65532`) without world access; `0640` with group `65532` (`chown root:65532 ... && chmod 640 ...`)
   is the documented mode.
 - **No repository storage:** never point the backup directory at the repository checkout or Docker
@@ -1594,47 +1594,47 @@ Run the backup daily at **03:00 host time** by default, off-hours for your team.
 and timer are provided under `deploy/systemd/`:
 
 ```sh
-sudo install -d -m 0700 -o root -g root /var/backups/team-chat
-sudo install -d -m 0755 /etc/team-chat
-sudo install -m 0600 env/backup.env.example /etc/team-chat/backup.env
-sudo editor /etc/team-chat/backup.env        # set TEAM_CHAT_BACKUP_DIR, TEAM_CHAT_HEALTH_URL, etc.
-sudo install -m 0644 deploy/systemd/team-chat-backup.service /etc/systemd/system/
-sudo install -m 0644 deploy/systemd/team-chat-backup.timer /etc/systemd/system/
+sudo install -d -m 0700 -o root -g root /var/backups/confab
+sudo install -d -m 0755 /etc/confab
+sudo install -m 0600 env/backup.env.example /etc/confab/backup.env
+sudo editor /etc/confab/backup.env        # set CONFAB_BACKUP_DIR, CONFAB_HEALTH_URL, etc.
+sudo install -m 0644 deploy/systemd/confab-backup.service /etc/systemd/system/
+sudo install -m 0644 deploy/systemd/confab-backup.timer /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now team-chat-backup.timer
-sudo systemctl start team-chat-backup.service    # run once now to verify
-journalctl -u team-chat-backup.service -n 100
+sudo systemctl enable --now confab-backup.timer
+sudo systemctl start confab-backup.service    # run once now to verify
+journalctl -u confab-backup.service -n 100
 ```
 
-Edit the unit paths (`/opt/team-chat`, `/usr/bin/node`) if the checkout or Node 26 binary live
+Edit the unit paths (`/opt/confab`, `/usr/bin/node`) if the checkout or Node 26 binary live
 elsewhere. `OnCalendar=*-*-* 03:00:00` with `Persistent=true` runs a missed backup after host
 downtime. Backups still run when Docker is up; if `docker` is unavailable the service fails
 visibly and no snapshots are pruned.
 
-Equivalent cron entry (if you prefer cron, e.g. `/etc/cron.d/team-chat-backup`, mode `0644`):
+Equivalent cron entry (if you prefer cron, e.g. `/etc/cron.d/confab-backup`, mode `0644`):
 
 ```cron
 SHELL=/bin/sh
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-0 3 * * * root cd /opt/team-chat && sh -c '. /etc/team-chat/backup.env; exec /usr/bin/node scripts/backup.mjs' >>/var/log/team-chat-backup.log 2>&1
+0 3 * * * root cd /opt/confab && sh -c '. /etc/confab/backup.env; exec /usr/bin/node scripts/backup.mjs' >>/var/log/confab-backup.log 2>&1
 ```
 
-`/etc/team-chat/backup.env` is shell-compatible `KEY=value`; see `env/backup.env.example`. Ensure
+`/etc/confab/backup.env` is shell-compatible `KEY=value`; see `env/backup.env.example`. Ensure
 the cron log is rotated (or use systemd/journald, which captures the same stdout/stderr). The
 backup date is the host-local date at run time, so the 03:00 schedule determines both the snapshot
 name and which day is promoted to weekly. For a manual run:
 
 ```sh
-sudo sh -c '. /etc/team-chat/backup.env; exec node scripts/backup.mjs'
+sudo sh -c '. /etc/confab/backup.env; exec node scripts/backup.mjs'
 # or from the repository with a minimal environment:
-sudo TEAM_CHAT_BACKUP_DIR=/var/backups/team-chat \
-  TEAM_CHAT_HEALTH_URL=https://chat.example.com/api/health \
+sudo CONFAB_BACKUP_DIR=/var/backups/confab \
+  CONFAB_HEALTH_URL=https://chat.example.com/api/health \
   node scripts/backup.mjs
 ```
 
-`TEAM_CHAT_HEALTH_URL` is optional; set it to the public `/api/health` URL so the script verifies
+`CONFAB_HEALTH_URL` is optional; set it to the public `/api/health` URL so the script verifies
 the app came back after the restart. For local Caddy internal-CA deployments, also set
-`TEAM_CHAT_HEALTH_CA` to Caddy's root certificate.
+`CONFAB_HEALTH_CA` to Caddy's root certificate.
 
 ### Maintenance window and failure behavior
 
@@ -1668,7 +1668,7 @@ example:
 
 ```sh
 # Example only; choose your own tool, schedule, retention, and encryption.
-rsync -aH --delete /var/backups/team-chat/ backup-host:/srv/backups/team-chat/
+rsync -aH --delete /var/backups/confab/ backup-host:/srv/backups/confab/
 ```
 
 Copy `manifest.json`, `data/`, and `config/` together so the snapshot remains verifiable and
@@ -1690,29 +1690,29 @@ list snapshots and rolls back on failure. It is exercised end-to-end by
 - Docker + Compose access and Node.js 26 LTS on the host (same as backups). The scripts need no
   `pnpm install`.
 - The snapshot's recorded **pinned app image** available locally under the image ref in the
-  snapshot (normally `team-chat:production`), matching the recorded image ID (`manifest.json` →
+  snapshot (normally `confab:production`), matching the recorded image ID (`manifest.json` →
   `image.app.id`). If an upgrade overwrote the tag, retag the recorded image
-  (`docker tag <recorded-image-id> team-chat:production`) or load a saved image; the manifest also
+  (`docker tag <recorded-image-id> confab:production`) or load a saved image; the manifest also
   records the Git commit and pinned `workerd` version for rebuilding.
 - The pinned Caddy image (`caddy:2.11.9` by default) present locally. It is also used as the
-  short-lived restore helper container (`TEAM_CHAT_HELPER_IMAGE` overrides the helper image for a
+  short-lived restore helper container (`CONFAB_HELPER_IMAGE` overrides the helper image for a
   custom stack).
-- Write access to the configuration targets: the env file and Compose file (`TEAM_CHAT_ENV_FILE`,
-  `TEAM_CHAT_COMPOSE_FILE`), plus the recorded repository paths (`docker/Caddyfile`,
+- Write access to the configuration targets: the env file and Compose file (`CONFAB_ENV_FILE`,
+  `CONFAB_COMPOSE_FILE`), plus the recorded repository paths (`docker/Caddyfile`,
   `docker/production.Dockerfile`, `wrangler.jsonc`, `package.json`, `pnpm-lock.yaml`,
   `scripts/build.mjs`). On a new host, run restore from a checkout at the recorded commit so the
   recorded paths exist.
 - The Compose project name. By default restore uses the project name recorded in the manifest
-  (`team-chat`); set `TEAM_CHAT_PROJECT=<name>` when the stack runs under another project or when
+  (`confab`); set `CONFAB_PROJECT=<name>` when the stack runs under another project or when
   intentionally restoring under a new project name on a new host. Compose-level binds
-  (`TEAM_CHAT_HTTP_BIND`, `TEAM_CHAT_HTTPS_BIND`) come from the current environment as usual.
-- Optional: `TEAM_CHAT_HEALTH_URL` (and `TEAM_CHAT_HEALTH_CA` for a local internal CA) to wait for
+  (`CONFAB_HTTP_BIND`, `CONFAB_HTTPS_BIND`) come from the current environment as usual.
+- Optional: `CONFAB_HEALTH_URL` (and `CONFAB_HEALTH_CA` for a local internal CA) to wait for
   `/api/health` and fail/roll back when it never returns `200`.
 
 ### Listing snapshots
 
 ```sh
-sudo env TEAM_CHAT_BACKUP_DIR=/var/backups/team-chat node scripts/restore.mjs --list
+sudo env CONFAB_BACKUP_DIR=/var/backups/confab node scripts/restore.mjs --list
 ```
 
 The listing prints kind, snapshot id, backup date, ISO week, file count/bytes, pinned workerd
@@ -1725,14 +1725,14 @@ restore.
 In-place restore on the running host:
 
 ```sh
-sudo env TEAM_CHAT_BACKUP_DIR=/var/backups/team-chat \
-  TEAM_CHAT_HEALTH_URL=https://chat.example.com/api/health \
+sudo env CONFAB_BACKUP_DIR=/var/backups/confab \
+  CONFAB_HEALTH_URL=https://chat.example.com/api/health \
   node scripts/restore.mjs --snapshot nightly-2026-12-13
 ```
 
-`TEAM_CHAT_RESTORE_SNAPSHOT=<id>` can replace `--snapshot`; a positional id is also accepted.
-`--allow-image-mismatch` (or `TEAM_CHAT_ALLOW_IMAGE_MISMATCH=1`) accepts a locally rebuilt image
-whose ID differs from the recorded image **only if** its `org.team-chat.workerd-version` label
+`CONFAB_RESTORE_SNAPSHOT=<id>` can replace `--snapshot`; a positional id is also accepted.
+`--allow-image-mismatch` (or `CONFAB_ALLOW_IMAGE_MISMATCH=1`) accepts a locally rebuilt image
+whose ID differs from the recorded image **only if** its `org.confab.workerd-version` label
 matches the snapshot's pinned `workerd` version; it is intended for new-host recovery after
 rebuilding the recorded commit, not for rolling back an upgrade. Use the exact recorded image when
 available.
@@ -1742,15 +1742,15 @@ available.
 1. **Full preflight verification (no live changes):** validates the manifest, verifies the exact
    set and SHA-256 of every data file, configuration file, and rendered Compose file, checks the
    snapshot's `wrangler.jsonc` against the manifest Worker state layout, and confirms the snapshot
-   data contains `team-chat-Workspace/` and `r2/`. It checks that the recorded pinned app image ID
+   data contains `confab-Workspace/` and `r2/`. It checks that the recorded pinned app image ID
    and Caddy image are present locally and that the helper image exists. Any failure exits non-zero
    without stopping `workerd` or touching `/data`.
 2. **Configuration restore:** validates allowlisted configuration names, non-special bounded file
    modes (`0640` max for `env`, `0644` max for config files, `0755` max for `buildScript`),
    strict repository containment (no symlink escape), and the full two-service `compose.yaml`
    structure in memory before writing any file. Saves current configuration files in memory, then
-   restores the snapshot's env file and Compose file to operator-supplied `TEAM_CHAT_ENV_FILE` /
-   `TEAM_CHAT_COMPOSE_FILE` targets and the remaining allowlisted configuration files to their
+   restores the snapshot's env file and Compose file to operator-supplied `CONFAB_ENV_FILE` /
+   `CONFAB_COMPOSE_FILE` targets and the remaining allowlisted configuration files to their
    contained repository paths. Restored Compose is rendered and validated (`workerd`/Caddy image
    refs match the snapshot, restored `wrangler.jsonc` layout matches). The env file is checked for
    non-world-readable `0640` permissions with group `65532`; a warning is logged otherwise.
@@ -1762,7 +1762,7 @@ available.
    period; exit code `0` is required before `/data` is touched.
 5. **Whole data replacement with ownership:** a short-lived root helper container
    (`--network none`, mounting the data volume and the snapshot read-only) moves the current
-   `/data` entries to the hidden `.team-chat-restore-old` safety directory inside the volume, copies
+   `/data` entries to the hidden `.confab-restore-old` safety directory inside the volume, copies
    the entire snapshot `data/` directory in, and runs `chown -R 65532:65532 /data` plus
    `chmod -R u+rwX /data`. If the copy or chown fails, the helper rolls the previous data back
    before returning non-zero. A pre-existing safety directory aborts the restore instead of being
@@ -1771,9 +1771,9 @@ available.
    recreates the stack from the restored configuration and image (Caddy certificate volumes are
    reused if present or created fresh). The running `workerd` container's image ID must equal the
    snapshot's recorded image ID.
-7. **Health verification and cleanup:** when `TEAM_CHAT_HEALTH_URL` is set, the script waits for
+7. **Health verification and cleanup:** when `CONFAB_HEALTH_URL` is set, the script waits for
    `200`; without it, it verifies the container is running and stays running briefly. The helper
-   removes `.team-chat-restore-old`, then the script inspects `/data` and verifies the root and all
+   removes `.confab-restore-old`, then the script inspects `/data` and verifies the root and all
    entries are owned by `65532:65532`, the safety directory is gone, and the Worker state
    directories are present.
 
@@ -1809,16 +1809,16 @@ ownership, configuration, and pinned-image checks against the real stack.
    snapshot copy containing `manifest.json`, `data/`, and `config/` together.
 2. Make the pinned images available: either transfer the recorded image (`docker save` /
    `docker load`, preserving its image ID), or build the recorded commit with
-   `docker compose build workerd` and compare the image's `org.team-chat.workerd-version` label and
+   `docker compose build workerd` and compare the image's `org.confab.workerd-version` label and
    commit; pull the pinned Caddy image (`docker pull caddy:2.11.9`).
-3. Place the snapshot under the new host's `TEAM_CHAT_BACKUP_DIR` (`nightly/nightly-YYYY-MM-DD/`
+3. Place the snapshot under the new host's `CONFAB_BACKUP_DIR` (`nightly/nightly-YYYY-MM-DD/`
    or `weekly/weekly-YYYY-Www/`).
 4. Run restore with the desired Compose project name and, if the env file lives somewhere other
-   than the default, `TEAM_CHAT_ENV_FILE`/`TEAM_CHAT_COMPOSE_FILE`. Restore writes the snapshot's
+   than the default, `CONFAB_ENV_FILE`/`CONFAB_COMPOSE_FILE`. Restore writes the snapshot's
    env file and Compose file to those targets, creates the project's network/volume, restores
    `/data` with `65532:65532` ownership, and starts the stack. If the rebuilt image ID differs from
    the recorded ID and the pinned `workerd` version label matches, use `--allow-image-mismatch` or
-   `TEAM_CHAT_ALLOW_IMAGE_MISMATCH=1`.
+   `CONFAB_ALLOW_IMAGE_MISMATCH=1`.
 5. Point DNS/ports at the host, let Caddy issue certificates fresh (Caddy volumes were excluded),
    and complete the verification steps above.
 
@@ -1827,35 +1827,35 @@ ownership, configuration, and pinned-image checks against the real stack.
 | Case | Behavior and recovery |
 | --- | --- |
 | Snapshot missing, corrupted, partial, or manifest inconsistent | Rejected during preflight checksum/layout verification before any live change; exit non-zero. Choose another nightly/weekly snapshot; never hand-edit a snapshot to "fix" a checksum. |
-| Recorded pinned image absent or ID mismatch | Rejected before any live change. Retag the recorded image (`docker tag <recorded-id> team-chat:production`), load the saved image, or rebuild the recorded commit and use `--allow-image-mismatch` only when the `workerd` version label matches. |
-| Pinned Caddy image or helper image absent | Rejected before any live change; pull the pinned image (`docker pull caddy:2.11.9`) or set `TEAM_CHAT_HELPER_IMAGE`. |
+| Recorded pinned image absent or ID mismatch | Rejected before any live change. Retag the recorded image (`docker tag <recorded-id> confab:production`), load the saved image, or rebuild the recorded commit and use `--allow-image-mismatch` only when the `workerd` version label matches. |
+| Pinned Caddy image or helper image absent | Rejected before any live change; pull the pinned image (`docker pull caddy:2.11.9`) or set `CONFAB_HELPER_IMAGE`. |
 | Restored Compose mounts a different `/data` volume than the existing container | Rejected before stopping `workerd`; previous config is restored. Use the original Compose project/volume mapping or remove the old container. |
 | `workerd` fails to stop gracefully | Aborts before data replacement, restores previous configuration, restarts the previous container, exits non-zero. Check `docker compose logs workerd`; a SIGKILL exit (`137`) means the data was not quiesced. |
-| Copy or `chown` failure inside the restore helper | Helper rolls the previous data back from `.team-chat-restore-old`; the script restores previous configuration and the previous stack; exits non-zero. Check disk space and volume permissions. |
-| Start or health check fails after data replacement | Full rollback: the restored stack is stopped, the previous data is moved back from `.team-chat-restore-old`, previous configuration is restored, and the previous stack is started again; exit non-zero. The snapshot remains intact for another attempt. |
+| Copy or `chown` failure inside the restore helper | Helper rolls the previous data back from `.confab-restore-old`; the script restores previous configuration and the previous stack; exits non-zero. Check disk space and volume permissions. |
+| Start or health check fails after data replacement | Full rollback: the restored stack is stopped, the previous data is moved back from `.confab-restore-old`, previous configuration is restored, and the previous stack is started again; exit non-zero. The snapshot remains intact for another attempt. |
 | Failure on a new host with no previous container | The helper rolls `/data` back to its prior (empty) contents, newly created configuration files are deleted, the restored containers are removed, and the snapshot remains intact. Fix the cause and rerun restore. |
-| Interrupted restore (process killed, host crash) | The previous data may still be in `/data/.team-chat-restore-old`; configuration may be the snapshot's version. A re-run refuses while the safety directory exists. Recover manually (below) or remove the safety directory and rerun restore; the snapshot is intact. |
+| Interrupted restore (process killed, host crash) | The previous data may still be in `/data/.confab-restore-old`; configuration may be the snapshot's version. A re-run refuses while the safety directory exists. Recover manually (below) or remove the safety directory and rerun restore; the snapshot is intact. |
 | Restored env file unreadable by `workerd` | Restore warns when the env file is world-accessible or not readable by UID/GID `65532`; prefer `chown root:65532 env/production.env && chmod 640 env/production.env` and restart workerd. |
 | Caddy certificates missing after restore | Expected: `caddy-data`/`caddy-config` are excluded. Caddy reissues certificates; internal-CA roots change and clients must re-trust. ACME rate limits still apply. |
 | Wrong or incomplete manual data copy | Restoring only SQLite or only `r2/` loses Messages/metadata or Attachment bytes. Re-run the restore script against the full snapshot; ownership must be `65532:65532` and the Worker name/state layout must be unchanged. |
 
 #### Interrupted or partial restore
 
-The restore helper moves the previous `/data` contents into `/data/.team-chat-restore-old` before
+The restore helper moves the previous `/data` contents into `/data/.confab-restore-old` before
 copying, and removes that directory only after health verification succeeds. If the process or host
 is interrupted mid-restore:
 
 ```sh
 # Inspect the data volume without starting workerd (adjust project name).
-PROJECT=team-chat
+PROJECT=confab
 docker run --rm --user 0:0 --network none \
   --mount "type=volume,source=${PROJECT}_data,target=/data,volume-nocopy" \
-  --entrypoint /bin/sh caddy:2.11.9 -c 'ls -la /data; ls -la /data/.team-chat-restore-old 2>/dev/null || true'
+  --entrypoint /bin/sh caddy:2.11.9 -c 'ls -la /data; ls -la /data/.confab-restore-old 2>/dev/null || true'
 ```
 
 Then either:
 
-- **Retry the restore:** stop `workerd`, remove `/data/.team-chat-restore-old` (the safety copy of
+- **Retry the restore:** stop `workerd`, remove `/data/.confab-restore-old` (the safety copy of
   the previous state), and rerun `scripts/restore.mjs --snapshot <id>`. The snapshot is intact.
 - **Roll back manually:** stop `workerd`, move the safety entries back into `/data`, chown to
   `65532:65532`, restore the previous configuration files (which may mean rerunning a restore of
@@ -1873,11 +1873,11 @@ returns `503` and WebSockets reconnect), and the application owns all schema mig
 
 | Component | Pinned value | Recorded in |
 | --- | --- | --- |
-| workerd runtime | `cloudflare/workerd:1.20261214.1` (image label `org.team-chat.workerd-version=1.20261214.1`) | `docker/production.Dockerfile`, `wrangler.jsonc`/`package.json`, image label, snapshot `image.pinned.workerd` |
+| workerd runtime | `cloudflare/workerd:1.20261214.1` (image label `org.confab.workerd-version=1.20261214.1`) | `docker/production.Dockerfile`, `wrangler.jsonc`/`package.json`, image label, snapshot `image.pinned.workerd` |
 | Caddy ingress | `caddy:2.11.9` | `compose.yaml`, snapshot `image.pinned.caddy` |
 | Build stage Node | `node:26.12.1-trixie-slim` | `docker/production.Dockerfile`, snapshot `image.pinned.nodeBuildImage` |
-| Application image | `team-chat:production` with an exact image ID per build | snapshot `image.app.id` and `image.app.ref` |
-| Worker name / state layout | Worker `team-chat`; Durable Object `Workspace` (`storage: sqlite`) in `team-chat-Workspace/`; local R2 binding `FILES` in `r2/` | `wrangler.jsonc`, snapshot `worker` |
+| Application image | `confab:production` with an exact image ID per build | snapshot `image.app.id` and `image.app.ref` |
+| Worker name / state layout | Worker `confab`; Durable Object `Workspace` (`storage: sqlite`) in `confab-Workspace/`; local R2 binding `FILES` in `r2/` | `wrangler.jsonc`, snapshot `worker` |
 | SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. V1 ships migrations 1–12: tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 15 adds migration 10 (`conversation_read_positions`/`thread_participants`, with backfill); ticket 16 adds migration 11 (`message_mentions`); ticket 17 adds migration 12 (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). The next free migration number is **13**; later changes append migrations 13+, listed in the README and `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, README |
 
 Keep the Worker name, `Workspace` Durable Object class, SQLite storage layout, local R2 binding
@@ -1890,13 +1890,13 @@ version; re-test both when considering a workerd upgrade.
 
 1. **Record the current version and image:** note the current Git commit
    (`git rev-parse HEAD`), pinned `workerd`/Caddy versions, and the exact production image ID
-   (`docker image inspect team-chat:production --format '{{.Id}}'`). **Preserve the old image**
-   before rebuilding: tag it (`docker tag team-chat:production team-chat:previous`) and/or save it
-   (`docker save team-chat:production | gzip > team-chat-previous.tar.gz`). Rebuilding overwrites
-   `team-chat:production`; the snapshot records the old image ID for rollback, but the old image
+   (`docker image inspect confab:production --format '{{.Id}}'`). **Preserve the old image**
+   before rebuilding: tag it (`docker tag confab:production confab:previous`) and/or save it
+   (`docker save confab:production | gzip > confab-previous.tar.gz`). Rebuilding overwrites
+   `confab:production`; the snapshot records the old image ID for rollback, but the old image
    bytes must still exist locally (or be rebuilt/loaded) to roll back.
 2. **Take a quiesced pre-upgrade backup and verify it:** run `scripts/backup.mjs` (or start the
-   `team-chat-backup.service`), confirm exit `0`, health `200`, and a complete `nightly` snapshot
+   `confab-backup.service`), confirm exit `0`, health `200`, and a complete `nightly` snapshot
    with a valid manifest for today. Copy it offsite if you have an offsite process. Record the
    snapshot id (for example `nightly-2026-12-13`) as the rollback target.
 3. **Review the new release:** inspect the diff of `docker/production.Dockerfile`,
@@ -1951,15 +1951,15 @@ Do not upgrade without a recent verified backup and a preserved previous image.
 Rollback restores the pre-upgrade snapshot (data directory, deployment configuration, and pinned
 image) and starts the previous version:
 
-1. **Ensure the previous image is available:** if `team-chat:production` now points at the new
-   image, retag the recorded old image ID (`docker tag <recorded-old-image-id> team-chat:production`)
-   or load the saved image (`docker load < team-chat-previous.tar.gz`). Restore refuses to start
+1. **Ensure the previous image is available:** if `confab:production` now points at the new
+   image, retag the recorded old image ID (`docker tag <recorded-old-image-id> confab:production`)
+   or load the saved image (`docker load < confab-previous.tar.gz`). Restore refuses to start
    when the image ID does not match the snapshot.
 2. **Restore the pre-upgrade snapshot:**
 
    ```sh
-   sudo env TEAM_CHAT_BACKUP_DIR=/var/backups/team-chat \
-     TEAM_CHAT_HEALTH_URL=https://chat.example.com/api/health \
+   sudo env CONFAB_BACKUP_DIR=/var/backups/confab \
+     CONFAB_HEALTH_URL=https://chat.example.com/api/health \
      node scripts/restore.mjs --snapshot <pre-upgrade-snapshot-id>
    ```
 
@@ -1976,7 +1976,7 @@ image) and starts the previous version:
 
 If the restore script cannot run, the manual equivalent is: stop `workerd`, copy the snapshot's
 `data/` into the `/data` volume and `chown -R 65532:65532 /data`, copy the snapshot's configuration
-files back, retag the old pinned image as `team-chat:production`, and `docker compose up -d` — but
+files back, retag the old pinned image as `confab:production`, and `docker compose up -d` — but
 prefer `scripts/restore.mjs`, which verifies checksums, ownership, configuration, and health and
 rolls back on failure.
 
@@ -2009,9 +2009,9 @@ pnpm test:backup-restore     # real backup/restore/retention/failure drill (free
   rejection, and restoration of Messages, Thread Reply, Attachment, read state, Reactions,
   Mentions, and mention-based Thread participation (migrations 9–12 data).
 - Run the two Docker suites **sequentially** with free loopback 80/443; both build/tag
-  `team-chat:production` and create uniquely named Compose projects. Do not run them concurrently
-  with another worktree's smoke or backup/restore run. Confirm no `team-chat-smoke-*` or
-  `team-chat-backup-test-*` containers, volumes, or networks remain afterwards.
+  `confab:production` and create uniquely named Compose projects. Do not run them concurrently
+  with another worktree's smoke or backup/restore run. Confirm no `confab-smoke-*` or
+  `confab-backup-test-*` containers, volumes, or networks remain afterwards.
 
 See [Verification](#verification) for details, including the operational backup/restore test.
 
@@ -2024,8 +2024,8 @@ pnpm smoke:production
 ```
 
 The smoke (`scripts/smoke-production.mjs`) requires Docker and free loopback ports 80/443. It uses a
-unique Compose project `team-chat-smoke-*`, builds the real production image, runs workerd and Caddy
-with `TEAM_CHAT_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and runs twelve checks:
+unique Compose project `confab-smoke-*`, builds the real production image, runs workerd and Caddy
+with `CONFAB_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and runs twelve checks:
 
 1. Production image: pinned workerd version, non-root user `65532:65532`, runtime command/args, and
    that `/bin/sh`, Node, and pnpm are absent from the runtime image.
@@ -2090,8 +2090,8 @@ pnpm test:backup-restore
 The operational test (`scripts/test-backup-restore.mjs`) drives the real `scripts/backup.mjs` and
 `scripts/restore.mjs` against a real production-like stack. Like the production smoke it requires
 Docker + Compose and free loopback ports 80/443, uses a unique Compose project
-`team-chat-backup-test-*`, builds the pinned production image (set `BACKUP_TEST_SKIP_BUILD=1` to
-reuse an existing `team-chat:production`), and runs the stack with Caddy on plain HTTP at
+`confab-backup-test-*`, builds the pinned production image (set `BACKUP_TEST_SKIP_BUILD=1` to
+reuse an existing `confab:production`), and runs the stack with Caddy on plain HTTP at
 `http://127.0.0.1` (no public DNS or TLS needed). It verifies:
 
 1. **Seeded state through the public boundary:** first-run setup; an Admin invite accepted by a
@@ -2112,7 +2112,7 @@ reuse an existing `team-chat:production`), and runs the stack with Caddy on plai
    exit non-zero and report the error; `workerd` is restarted, health returns to `200`, partial
    staging/lock artifacts are removed, no snapshot is created for that date, and prior snapshots
    are neither modified nor pruned. The failure date is then retried successfully.
-5. **Retention with injected backup dates:** 12 successful backups with `TEAM_CHAT_BACKUP_DATE`
+5. **Retention with injected backup dates:** 12 successful backups with `CONFAB_BACKUP_DATE`
    (the already-stopped `2026-11-14` snapshot plus five Sundays and six other days,
    `2026-11-15` through `2026-12-13`) end with exactly 7 nightly snapshots
    (`2026-12-07`..`2026-12-13`) and 4 weekly snapshots (`W47`..`W50`); `nightly-2026-11-14/15/22/29`,
@@ -2150,10 +2150,10 @@ through the public API and Caddy after restore and rollback.
 # env/production.env for a local internal-CA run:
 #   APP_URL=https://localhost
 #   ENVIRONMENT=production
-#   TEAM_CHAT_DOMAIN=localhost
-#   TEAM_CHAT_ACME_EMAIL=ops@localhost.test
+#   CONFAB_DOMAIN=localhost
+#   CONFAB_ACME_EMAIL=ops@localhost.test
 
-TEAM_CHAT_HTTP_BIND=127.0.0.1 TEAM_CHAT_HTTPS_BIND=127.0.0.1 docker compose up -d --build
+CONFAB_HTTP_BIND=127.0.0.1 CONFAB_HTTPS_BIND=127.0.0.1 docker compose up -d --build
 
 docker cp "$(docker compose ps -q caddy):/data/caddy/pki/authorities/local/root.crt" /tmp/caddy-root.crt
 curl --cacert /tmp/caddy-root.crt -fsS https://localhost/api/health
@@ -2161,8 +2161,8 @@ curl --cacert /tmp/caddy-root.crt -I -H 'Accept-Encoding: gzip' https://localhos
 curl -I http://localhost/          # 308 to https://localhost/
 ```
 
-For plain HTTP instead, set `TEAM_CHAT_DOMAIN=http://localhost` and `APP_URL=http://localhost` (keep
-a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/health`.
+For plain HTTP instead, set `CONFAB_DOMAIN=http://localhost` and `APP_URL=http://localhost` (keep
+a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/health`.
 
 ### Related checks
 
@@ -2257,25 +2257,25 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 | Symptom | Likely cause and fix |
 | --- | --- |
 | `open /etc/caddy/Caddyfile: permission denied` | Host file mode is too restrictive for Caddy with all capabilities dropped. `chmod 644 docker/Caddyfile`. |
-| workerd exits immediately with an env-file error | `env/production.env` missing, unreadable by UID/GID `65532`, or `TEAM_CHAT_*` missing. Copy the template and set `chown root:65532 env/production.env && chmod 640 env/production.env`. |
-| Caddy does not get a certificate | Domain does not resolve to the host, ports 80/443 are blocked, or `TEAM_CHAT_DOMAIN` does not match `APP_URL`. Check `docker compose logs caddy` and DNS. |
+| workerd exits immediately with an env-file error | `env/production.env` missing, unreadable by UID/GID `65532`, or `CONFAB_*` missing. Copy the template and set `chown root:65532 env/production.env && chmod 640 env/production.env`. |
+| Caddy does not get a certificate | Domain does not resolve to the host, ports 80/443 are blocked, or `CONFAB_DOMAIN` does not match `APP_URL`. Check `docker compose logs caddy` and DNS. |
 | Caddy returns `503` | Its active health check against `/api/health` is failing; workerd logs show application errors. During startup or a workerd restart a brief 503 window is expected. |
-| Ports 80/443 already in use | Stop the conflicting service, or use `TEAM_CHAT_HTTP_BIND`/`TEAM_CHAT_HTTPS_BIND` for a loopback/local run. `pnpm smoke:production` and `pnpm test:backup-restore` require free loopback 80/443. |
+| Ports 80/443 already in use | Stop the conflicting service, or use `CONFAB_HTTP_BIND`/`CONFAB_HTTPS_BIND` for a loopback/local run. `pnpm smoke:production` and `pnpm test:backup-restore` require free loopback 80/443. |
 | Caddy/browser warns about the certificate locally | Caddy's internal CA root is not trusted on the client. Extract `root.crt` from `caddy-data` or use the `--cacert`/`SSL_CERT_FILE` mechanism. |
 | State looks reset | Ensure the `data` volume is still mounted at `/data` and the Worker name/config is unchanged; `docker compose down -v` deletes the volume. |
-| Backup exits with “Another backup or restore operation appears to be running” | The exclusive `.backup.lock` in `TEAM_CHAT_BACKUP_DIR` is held by a running backup/restore or was left by a crash. Wait for the running operation; if you have confirmed no operation is active, remove the stale lock file and rerun. |
+| Backup exits with “Another backup or restore operation appears to be running” | The exclusive `.backup.lock` in `CONFAB_BACKUP_DIR` is held by a running backup/restore or was left by a crash. Wait for the running operation; if you have confirmed no operation is active, remove the stale lock file and rerun. |
 | Backup host crashed or was killed while `workerd` was stopped | Start the stack (`docker compose up -d`), confirm `/api/health`, remove the stale `.backup.lock` after confirming no backup is running, and rerun. Stale `.staging-*` artifacts are cleaned on the next run; prior snapshots remain intact. |
 | Backup says workerd is not running and its previous exit code was non-zero | The service is already stopped from an unclean shutdown (for example SIGKILL), so the data directory cannot be assumed quiescent. Start the stack, confirm health, and rerun the backup so it can stop workerd gracefully; prior snapshots are untouched. |
-| Backup fails with “Backup destination … is inside the live data volume” | `TEAM_CHAT_BACKUP_DIR` is inside (or contains) the `/data` volume mount. Point it at a separate host path such as `/var/backups/team-chat`; the backup refuses before stopping workerd. |
+| Backup fails with “Backup destination … is inside the live data volume” | `CONFAB_BACKUP_DIR` is inside (or contains) the `/data` volume mount. Point it at a separate host path such as `/var/backups/confab`; the backup refuses before stopping workerd. |
 | Backup fails with “workerd did not stop gracefully” or SQLite WAL/SHM remaining | The container exited non-zero or did not checkpoint cleanly (for example a SIGKILL after the 30s grace period). The backup stops before committing; prior snapshots are untouched and workerd was restarted. Check `docker compose logs workerd`, then rerun. |
 | Backup fails with “Failed to copy /data” | `docker cp` failed (for example destination disk full or permission error). Workerd was restarted and prior snapshots were not pruned; free space/fix permissions and rerun. Stale staging is cleaned on the next run. |
-| Weekly snapshot missing for a week | The nightly for the promotion weekday did not run successfully, or weekly promotion failed (reported non-zero after committing that night's nightly). Prior weeklies remain; check the backup log and run a manual backup. Choose a promotion weekday your schedule reliably hits (`TEAM_CHAT_WEEKLY_PROMOTION_WEEKDAY`). |
+| Weekly snapshot missing for a week | The nightly for the promotion weekday did not run successfully, or weekly promotion failed (reported non-zero after committing that night's nightly). Prior weeklies remain; check the backup log and run a manual backup. Choose a promotion weekday your schedule reliably hits (`CONFAB_WEEKLY_PROMOTION_WEEKDAY`). |
 | Backup directory contains unrecognized/invalid snapshot directories | They are warned about, excluded from retention counts, and never deleted automatically. Inspect the manifest/paths (for example a partial manual copy) before removing them; valid snapshots are unaffected. |
 | Restore fails with “Snapshot … failed integrity verification” | The snapshot is corrupt or partial (missing/extra file, size or SHA-256 mismatch, or manifest inconsistency). Nothing live was changed. Pick another nightly/weekly snapshot; do not edit snapshots to bypass checksums. |
-| Restore fails with “does not match the snapshot's recorded pinned image” | `team-chat:production` no longer points at the image ID recorded in the snapshot (for example an upgrade rebuilt it). Retag the recorded image (`docker tag <recorded-id> team-chat:production`) or load the saved image; rebuild from the recorded commit and use `--allow-image-mismatch` only when the pinned `workerd` version label matches. |
-| Restore fails with “Could not render the Compose configuration” or a mount mismatch | The restored Compose/env files are inconsistent with the existing stack, or `TEAM_CHAT_ENV_FILE`/`TEAM_CHAT_COMPOSE_FILE` point at the wrong place. Restore previous configuration was attempted; check those paths and the Compose project name (`TEAM_CHAT_PROJECT`), then retry. |
-| Restore fails with “A previous restore safety directory exists” | A previous restore was interrupted; `/data/.team-chat-restore-old` contains the prior data. Follow [Interrupted or partial restore](#interrupted-or-partial-restore): recover or remove the safety directory, then rerun restore. |
-| Restore health check times out and rolls back | The restored service did not become healthy in `TEAM_CHAT_HEALTH_TIMEOUT_SECONDS` (for example APP_URL/Origin misconfiguration, migration error, or unreadable env file). The script restores the previous data/config/stack when there was one. Check `docker compose logs workerd` and the restore output, fix the cause, and retry; the snapshot is intact. |
+| Restore fails with “does not match the snapshot's recorded pinned image” | `confab:production` no longer points at the image ID recorded in the snapshot (for example an upgrade rebuilt it). Retag the recorded image (`docker tag <recorded-id> confab:production`) or load the saved image; rebuild from the recorded commit and use `--allow-image-mismatch` only when the pinned `workerd` version label matches. |
+| Restore fails with “Could not render the Compose configuration” or a mount mismatch | The restored Compose/env files are inconsistent with the existing stack, or `CONFAB_ENV_FILE`/`CONFAB_COMPOSE_FILE` point at the wrong place. Restore previous configuration was attempted; check those paths and the Compose project name (`CONFAB_PROJECT`), then retry. |
+| Restore fails with “A previous restore safety directory exists” | A previous restore was interrupted; `/data/.confab-restore-old` contains the prior data. Follow [Interrupted or partial restore](#interrupted-or-partial-restore): recover or remove the safety directory, then rerun restore. |
+| Restore health check times out and rolls back | The restored service did not become healthy in `CONFAB_HEALTH_TIMEOUT_SECONDS` (for example APP_URL/Origin misconfiguration, migration error, or unreadable env file). The script restores the previous data/config/stack when there was one. Check `docker compose logs workerd` and the restore output, fix the cause, and retry; the snapshot is intact. |
 | Restore reports `/data` entries not owned by `65532:65532` | A manual copy or helper image problem left wrong ownership; workerd can fail to read/write state. Rerun restore (it chowns recursively) or run the same helper `chown -R 65532:65532 /data` against the volume. |
 | Caddy issues new certificates or serves an untrusted certificate after restore | Expected: `caddy-data`/`caddy-config` are excluded from backups and reissuable. Public ACME certificates are reissued (mind ACME rate limits); local internal-CA roots change, so re-extract/trust `caddy-data`'s `root.crt`. |
 | Restore/backup script fails with a Docker permission error | The operations host user lacks Docker socket access. Run as root, add the user to the `docker` group, or use `sudo`; the scripts require host Docker access. |
@@ -2299,10 +2299,10 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
 | A Message shows “Failed to send” | The send request failed (for example a network drop or an expected server error). The Message is still local to the tab; click `Retry` to resend it with the same idempotency key. Retrying after a lost response returns the original Message instead of duplicating it. |
 | A Message is rejected as empty or over 10,000 characters | Text-only Messages must be non-empty; empty/whitespace bodies are valid only when at least one Attachment is included. Message bodies are limited to 10,000 Unicode code points; shorten the text or attach a file. |
 | A send returns `409 client_message_id_conflict` | The client reused an idempotency key for a different Conversation, body, root, or ordered Attachment list. The app generates a fresh key per send; retries reuse their original key and Attachment IDs/order. Reload and compose a new Message if a stale client caused the conflict. |
-| An Attachment upload is rejected | Common causes: file larger than 25 MB (`413 attachment_too_large`), empty file (`400 empty_attachment`), missing/unknown length (`400 invalid_upload`, the upload must send `Content-Length`), or a missing/malformed `X-Team-Chat-Filename`/`Content-Type` (`400 invalid_filename`/`invalid_content_type`). The composer validates count (10), size, and empty files before uploading and shows the server message otherwise. |
+| An Attachment upload is rejected | Common causes: file larger than 25 MB (`413 attachment_too_large`), empty file (`400 empty_attachment`), missing/unknown length (`400 invalid_upload`, the upload must send `Content-Length`), or a missing/malformed `X-Confab-Filename`/`Content-Type` (`400 invalid_filename`/`invalid_content_type`). The composer validates count (10), size, and empty files before uploading and shows the server message otherwise. |
 | An Attachment shows “expired” or “unavailable” when sending | Pending uploads expire after 24 hours (`ATTACHMENT_PENDING_TTL_SECONDS`) or were already claimed by another Message; expired metadata is removed by the maintenance alarm (`ATTACHMENT_CLEANUP_SWEEP_SECONDS`). Remove the failed Attachment and upload the file again. |
 | An Attachment download returns `404 attachment_not_found` | The Attachment is pending, expired, deleted with its Message, unknown, or belongs to a Conversation the signed-in Member cannot currently access (private Channels and DMs are outside Admin reach; leaving/removal/deactivation revokes access immediately). One generic not-found is returned for every case so existence never leaks. |
-| Attachment bytes are missing after a restore or data move | Attachment metadata is in Workspace SQLite and bytes are in `<data-dir>/r2/`; restore the entire `/data` directory (both `team-chat-Workspace/` and `r2/`) with matching ownership and the same pinned workerd version, Worker name, and `FILES` binding. Restoring only SQLite or only R2 loses one half. |
+| Attachment bytes are missing after a restore or data move | Attachment metadata is in Workspace SQLite and bytes are in `<data-dir>/r2/`; restore the entire `/data` directory (both `confab-Workspace/` and `r2/`) with matching ownership and the same pinned workerd version, Worker name, and `FILES` binding. Restoring only SQLite or only R2 loses one half. |
 | A Message shows a pending/failed Attachment preview or card | Pending Attachments are not downloadable before the Message is sent, so optimistic local Messages render non-clickable cards; after the send reconciles, safe raster images preview inline and other files become download cards. A preview failure falls back to a download card. |
 | Edits or deletes return `403 not_message_author` | Only the Message author may edit, and only the author (except an Admin moderating a public Channel) may delete. Admins never get edit access to others' Messages and have no delete override in private Channels or DMs. Ask the author to edit/delete, or use Workspace-level administration for abuse. |
 | Edit, delete, or a new Reply returns `409 message_deleted` | The target Message is already a Tombstone. Tombstones are inert: they cannot be edited, deleted again, or replied to, and the UI hides those actions. `View thread` on a Tombstoned root still lets you read existing Replies. |
@@ -2363,7 +2363,7 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
   (`test/browser/release-smoke.spec.ts`), the production smoke (`pnpm smoke:production`; ten checks at the V1 release, twelve since v0.2),
   and the operational backup/restore drill (`pnpm test:backup-restore`, including migration 9–12
   data) passed on the release tree. The post-V1 code-review follow-up is also verified on the final
-  merged `integration/team-chat-v1` tree (`4a45fa1`, tree identical to the `review/v1-fixes` tip
+  merged `integration/confab-v1` tree (`4a45fa1`, tree identical to the `review/v1-fixes` tip
   `5c442d4`): 60 Vitest files / 769 tests, 67 Chromium tests, the V1 ten-check smoke, and the
   backup/restore drill all passed, covering invite-acceptance socket rotation, the R2 `files` health
   check, arbitrary-Unicode emoji picker entry, and the documentation/ADR reconciliation. Exact

@@ -1,5 +1,5 @@
 {
-  "name": "team-chat",
+  "name": "confab",
   "version": "0.2.0-beta.1",
   "private": true,
   "license": "MIT",
@@ -18,7 +18,7 @@
     "test": "vitest run",
     "check": "pnpm typecheck && pnpm check:contrast && pnpm test:unit",
     "check:contrast": "node scripts/check-contrast.mjs",
-    "test:unit": "TEAM_CHAT_SKIP_BUILD=1 vitest run test/unit",
+    "test:unit": "CONFAB_SKIP_BUILD=1 vitest run test/unit",
     "test:integration": "vitest run test/integration",
     "test:e2e": "playwright test",
     "bench:fanout": "node scripts/bench/send-fanout.mjs",

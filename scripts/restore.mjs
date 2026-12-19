@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Host-side restore for the self-hosted Team Chat production stack.
+// Host-side restore for the self-hosted Confab production stack.
 //
 // What it does (see docs/deployment.md, "Backups, restore, and upgrades"):
 //   1. Verifies the selected snapshot completely (manifest, exact data/config
@@ -12,7 +12,7 @@
 //      swaps /data contents for the snapshot's data directory (staging the
 //      previous data inside the volume), sets UID/GID 65532 ownership, and
 //      starts the same pinned version with the restored Compose configuration.
-//   4. Waits for health when TEAM_CHAT_HEALTH_URL is set, checks the running
+//   4. Waits for health when CONFAB_HEALTH_URL is set, checks the running
 //      image ID, verifies /data ownership, and removes the temporary
 //      pre-restore data copy.
 //   5. On a failure after data replacement, rolls /data, configuration, and the
@@ -22,13 +22,13 @@
 // Usage:
 //   node scripts/restore.mjs --list
 //   node scripts/restore.mjs --snapshot nightly-2026-12-13
-//   TEAM_CHAT_RESTORE_SNAPSHOT=weekly-2026-W50 node scripts/restore.mjs
+//   CONFAB_RESTORE_SNAPSHOT=weekly-2026-W50 node scripts/restore.mjs
 //
 // Configuration environment variables match scripts/backup.mjs:
-//   TEAM_CHAT_BACKUP_DIR, TEAM_CHAT_PROJECT, TEAM_CHAT_COMPOSE_FILE,
-//   TEAM_CHAT_ENV_FILE, TEAM_CHAT_HEALTH_URL, TEAM_CHAT_HEALTH_CA,
-//   TEAM_CHAT_HEALTH_TIMEOUT_SECONDS, TEAM_CHAT_HELPER_IMAGE,
-//   TEAM_CHAT_ALLOW_IMAGE_MISMATCH=1.
+//   CONFAB_BACKUP_DIR, CONFAB_PROJECT, CONFAB_COMPOSE_FILE,
+//   CONFAB_ENV_FILE, CONFAB_HEALTH_URL, CONFAB_HEALTH_CA,
+//   CONFAB_HEALTH_TIMEOUT_SECONDS, CONFAB_HELPER_IMAGE,
+//   CONFAB_ALLOW_IMAGE_MISMATCH=1.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,12 +51,12 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "..");
 const logger = ops.createLogger("restore");
 
-const HELP = `Restore a Team Chat snapshot (data, deployment configuration, pinned image).
+const HELP = `Restore a Confab snapshot (data, deployment configuration, pinned image).
 
 Usage:
   node scripts/restore.mjs --list
   node scripts/restore.mjs --snapshot <nightly-YYYY-MM-DD | weekly-YYYY-Www>
-  TEAM_CHAT_RESTORE_SNAPSHOT=<id> node scripts/restore.mjs
+  CONFAB_RESTORE_SNAPSHOT=<id> node scripts/restore.mjs
 
 Options:
   --list                  List snapshots in the backup directory
@@ -67,19 +67,19 @@ Options:
   -h, --help              Show this help
 
 Environment:
-  TEAM_CHAT_BACKUP_DIR     Backup destination (default /var/backups/team-chat)
-  TEAM_CHAT_PROJECT        Compose project (default from the snapshot's manifest)
-  TEAM_CHAT_COMPOSE_FILE   Compose file target (default <repo>/compose.yaml)
-  TEAM_CHAT_ENV_FILE       Env file target (default <repo>/env/production.env)
-  TEAM_CHAT_HEALTH_URL     /api/health URL to poll after starting workerd
-  TEAM_CHAT_HEALTH_CA      CA bundle for an internal-CA health URL
-  TEAM_CHAT_HEALTH_TIMEOUT_SECONDS  Health wait (default 60)
-  TEAM_CHAT_HELPER_IMAGE   Image with /bin/sh used for /data ownership restore
-  TEAM_CHAT_ALLOW_IMAGE_MISMATCH=1  Same as --allow-image-mismatch
+  CONFAB_BACKUP_DIR     Backup destination (default /var/backups/confab)
+  CONFAB_PROJECT        Compose project (default from the snapshot's manifest)
+  CONFAB_COMPOSE_FILE   Compose file target (default <repo>/compose.yaml)
+  CONFAB_ENV_FILE       Env file target (default <repo>/env/production.env)
+  CONFAB_HEALTH_URL     /api/health URL to poll after starting workerd
+  CONFAB_HEALTH_CA      CA bundle for an internal-CA health URL
+  CONFAB_HEALTH_TIMEOUT_SECONDS  Health wait (default 60)
+  CONFAB_HELPER_IMAGE   Image with /bin/sh used for /data ownership restore
+  CONFAB_ALLOW_IMAGE_MISMATCH=1  Same as --allow-image-mismatch
 
-The restore requires the snapshot's recorded pinned app image (team-chat:production)
+The restore requires the snapshot's recorded pinned app image (confab:production)
 and pinned Caddy image to be available locally. Configuration is restored to
-the paths selected by TEAM_CHAT_COMPOSE_FILE and TEAM_CHAT_ENV_FILE; other
+the paths selected by CONFAB_COMPOSE_FILE and CONFAB_ENV_FILE; other
 allowlisted files return to their recorded repository paths. The whole data
 directory (SQLite and local R2 together) is restored with 65532:65532 ownership.
 `;
@@ -376,7 +376,7 @@ async function restoreSnapshot({ config, info }) {
   }
   if (ops.imageInfo(helperImage) === null) {
     throw new Error(
-      `Helper image ${helperImage} is not present locally; it is required to restore /data ownership. Pull it or set TEAM_CHAT_HELPER_IMAGE.`,
+      `Helper image ${helperImage} is not present locally; it is required to restore /data ownership. Pull it or set CONFAB_HELPER_IMAGE.`,
     );
   }
   logger.info(
@@ -849,7 +849,7 @@ async function restoreSnapshot({ config, info }) {
     logger.info(
       config.healthUrl !== null
         ? `  Health: ${config.healthUrl} returned HTTP 200`
-        : "  Health: workerd container is running (set TEAM_CHAT_HEALTH_URL to verify /api/health automatically)",
+        : "  Health: workerd container is running (set CONFAB_HEALTH_URL to verify /api/health automatically)",
     );
     logger.info(
       "Verify the restore by signing in, opening Channel history, and downloading an Attachment. If Caddy certificate volumes were lost, Caddy reissues certificates automatically.",
@@ -926,7 +926,7 @@ async function main() {
   const selector = options.snapshot ?? config.restoreSnapshotOverride;
   if (selector === undefined || selector === null || selector === "") {
     throw new Error(
-      "Choose a snapshot with --snapshot <id> (for example nightly-2026-12-13) or set TEAM_CHAT_RESTORE_SNAPSHOT. Use --list to list available snapshots.",
+      "Choose a snapshot with --snapshot <id> (for example nightly-2026-12-13) or set CONFAB_RESTORE_SNAPSHOT. Use --list to list available snapshots.",
     );
   }
   const info = parseSnapshotId(selector);
@@ -942,7 +942,7 @@ main().then(
   () => {},
   (error) => {
     logger.error(ops.formatError(error));
-    if (process.env.TEAM_CHAT_DEBUG === "1" && error instanceof Error && error.stack) {
+    if (process.env.CONFAB_DEBUG === "1" && error instanceof Error && error.stack) {
       process.stderr.write(`${error.stack}\n`);
     }
     process.exitCode = 1;

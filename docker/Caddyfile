@@ -1,15 +1,15 @@
-# Production Caddy ingress for Team Chat.
+# Production Caddy ingress for Confab.
 #
 # Caddy terminates TLS on ports 80/443 and proxies everything to workerd over
 # the private Compose network. Caddy never serves the SPA itself: workerd serves
 # the built SPA, the HTTP API, and authenticated WebSocket upgrades on /ws.
 #
 # Configuration comes from the env file loaded by Compose:
-#   TEAM_CHAT_DOMAIN      site address / public DNS name; automatic HTTPS via
+#   CONFAB_DOMAIN      site address / public DNS name; automatic HTTPS via
 #                         ACME for public names. Use `localhost` to exercise
 #                         Caddy's internal CA locally, or `http://localhost`
 #                         for plain HTTP.
-#   TEAM_CHAT_ACME_EMAIL  ACME account email (required by the global options).
+#   CONFAB_ACME_EMAIL  ACME account email (required by the global options).
 #
 # Logs:
 #   - access logs: JSON lines on stdout (captured by Docker)
@@ -21,7 +21,7 @@
 {
 	admin off
 	skip_install_trust
-	email {$TEAM_CHAT_ACME_EMAIL}
+	email {$CONFAB_ACME_EMAIL}
 
 	log default {
 		output stderr
@@ -35,7 +35,7 @@
 	}
 }
 
-{$TEAM_CHAT_DOMAIN} {
+{$CONFAB_DOMAIN} {
 	# Caddy provides compression for static assets and API responses; workerd's
 	# static assets and local R2 do not compress on their own.
 	encode zstd gzip
@@ -72,7 +72,7 @@
 		X-Frame-Options "DENY"
 		Referrer-Policy "no-referrer"
 		Permissions-Policy "camera=(), geolocation=(), microphone=(), payment=(), usb=()"
-		?Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self' wss://{$TEAM_CHAT_DOMAIN}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
+		?Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self' wss://{$CONFAB_DOMAIN}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
 	}
 
 	reverse_proxy workerd:8787 {
@@ -81,7 +81,7 @@
 		# {client_ip} equals the direct peer address unless `trusted_proxies` is
 		# configured (see docs/deployment.md, "Running behind a CDN or load
 		# balancer"), in which case it is the real client behind those proxies.
-		header_up X-Team-Chat-Client-Ip {client_ip}
+		header_up X-Confab-Client-Ip {client_ip}
 		# Active health probe of the application health endpoint. workerd is
 		# distroless, so there is no in-container Docker healthcheck.
 		health_uri /api/health

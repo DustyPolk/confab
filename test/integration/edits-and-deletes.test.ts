@@ -1085,7 +1085,7 @@ describe("edit/delete persistence and logging", () => {
   });
 
   it("persists edits and Tombstones across a real restart", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-edits-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-edits-"));
     try {
       let channelId = "";
       let editedId = "";

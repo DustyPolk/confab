@@ -62,7 +62,7 @@ export const DEFAULT_MAX_WEBSOCKETS_PER_USER = 16;
  * Header overwritten by Caddy production ingress with `{remote_host}` on every
  * proxied request. Ignored by the Worker unless `TRUST_PROXY_CLIENT_IP=true`.
  */
-export const TRUSTED_CLIENT_IP_HEADER = "x-team-chat-client-ip";
+export const TRUSTED_CLIENT_IP_HEADER = "x-confab-client-ip";
 
 /** Non-spoofable fallback client key when trusted-proxy forwarding is disabled or absent. */
 export const DIRECT_CLIENT_IP_KEY = "direct";
@@ -88,7 +88,7 @@ export interface ConfigEnv {
   SESSION_COOKIE_SECURE?: string;
   /**
    * Explicit opt-in flag ("true") enabling trusted client IP extraction from
-   * `X-Team-Chat-Client-Ip` set by Caddy production ingress. Defaults to false
+   * `X-Confab-Client-Ip` set by Caddy production ingress. Defaults to false
    * so direct deployments never trust client-supplied headers.
    */
   TRUST_PROXY_CLIENT_IP?: string;
@@ -538,7 +538,7 @@ export function resolveCookieSecure(env: ConfigEnv): boolean {
 
 /**
  * Whether the Worker trusts the dedicated proxy-overwritten client IP header
- * (`X-Team-Chat-Client-Ip`). Must be explicitly opted in via
+ * (`X-Confab-Client-Ip`). Must be explicitly opted in via
  * `TRUST_PROXY_CLIENT_IP=true` (enabled in production behind Caddy).
  */
 export function resolveTrustProxyClientIp(env: ConfigEnv): boolean {

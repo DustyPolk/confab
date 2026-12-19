@@ -627,7 +627,7 @@ describe("Password-reset acceptance", () => {
           })
         ).status,
       ).toBe(200);
-      const oldAdminToken = admin.client.jar.get("team_chat_session") ?? "";
+      const oldAdminToken = admin.client.jar.get("confab_session") ?? "";
 
       const created = await createPasswordReset(admin.client, aliceId);
       const reset = created.response.json<CreatePasswordResetResponse>().reset;
@@ -793,7 +793,7 @@ describe("Password-reset acceptance", () => {
       expect(acceptedOwn.setCookies).toHaveLength(1);
       const cleared = parseSetCookie(acceptedOwn.setCookies[0] ?? "");
       expect(cleared).toMatchObject({
-        name: "team_chat_session",
+        name: "confab_session",
         value: "",
         path: "/",
         httpOnly: true,
@@ -804,7 +804,7 @@ describe("Password-reset acceptance", () => {
 
       // Another User's session can also open the reset link without losing
       // their own session; only the target's sessions are revoked.
-      const adminTokenBefore = admin.client.jar.get("team_chat_session") ?? "";
+      const adminTokenBefore = admin.client.jar.get("confab_session") ?? "";
       const secondReset = await createPasswordReset(admin.client, aliceId);
       const acceptedByOther = await acceptReset(
         admin.client,
@@ -813,7 +813,7 @@ describe("Password-reset acceptance", () => {
       );
       expect(acceptedByOther.status).toBe(200);
       expect(acceptedByOther.setCookies).toEqual([]);
-      expect(admin.client.jar.get("team_chat_session")).toBe(adminTokenBefore);
+      expect(admin.client.jar.get("confab_session")).toBe(adminTokenBefore);
       expect((await admin.client.get("/api/auth/me")).status).toBe(200);
       expect((await admin.client.get("/api/admin/members")).status).toBe(200);
     });
@@ -1051,10 +1051,10 @@ describe("Password-reset acceptance", () => {
         const aliceId = alice.response.json<AuthSessionResponse>().user.id;
         const created = await createPasswordReset(admin.client, aliceId);
         const ipA = app.client({
-          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.51" },
+          defaultHeaders: { "x-confab-client-ip": "198.51.100.51" },
         });
         const ipB = app.client({
-          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.52" },
+          defaultHeaders: { "x-confab-client-ip": "198.51.100.52" },
         });
 
         expect((await inspectPasswordReset(ipA, `rst_${"R".repeat(43)}`)).status).toBe(404);
@@ -1168,10 +1168,10 @@ describe("Password-reset acceptance", () => {
         const aliceReset = await createPasswordReset(admin.client, aliceId);
         const bobReset = await createPasswordReset(admin.client, bobId);
         const ipA = app.client({
-          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.61" },
+          defaultHeaders: { "x-confab-client-ip": "198.51.100.61" },
         });
         const ipB = app.client({
-          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.62" },
+          defaultHeaders: { "x-confab-client-ip": "198.51.100.62" },
         });
 
         // Failure then success exhausts IP A's 2-attempt budget without resetting it.
@@ -1281,7 +1281,7 @@ describe("Password-reset acceptance", () => {
 
 describe("Password-reset token privacy", () => {
   it("keeps raw reset tokens out of storage, logs, GET paths, and query parameters", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-reset-privacy-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-reset-privacy-"));
     try {
       const email = "privacy-reset@example.test";
       const handle = "privacy-reset";
@@ -1295,7 +1295,7 @@ describe("Password-reset token privacy", () => {
       const app = await startApp({ dataDir });
       try {
         const admin = await setupAdmin(app);
-        adminToken = admin.client.jar.get("team_chat_session") ?? "";
+        adminToken = admin.client.jar.get("confab_session") ?? "";
         const member = await joinViaInvite(app, admin.client, {
           email,
           handle,
@@ -1303,7 +1303,7 @@ describe("Password-reset token privacy", () => {
           password: oldPassword,
         });
         const memberId = member.response.json<AuthSessionResponse>().user.id;
-        memberToken = member.client.jar.get("team_chat_session") ?? "";
+        memberToken = member.client.jar.get("confab_session") ?? "";
         const created = await createPasswordReset(admin.client, memberId);
         token = created.token;
         resetUrl = created.resetUrl;

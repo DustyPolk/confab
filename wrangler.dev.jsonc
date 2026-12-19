@@ -3,7 +3,7 @@
 // proxies /api and /ws here. Keep name, compatibility_date, and exports in
 // sync with wrangler.jsonc: the Worker name is part of stored Durable Object keys.
 {
-  "name": "team-chat",
+  "name": "confab",
   "main": "./src/worker/index.ts",
   "compatibility_date": "2026-12-01",
   "exports": {
@@ -17,7 +17,7 @@
   "r2_buckets": [
     {
       "binding": "FILES",
-      "bucket_name": "team-chat-attachments"
+      "bucket_name": "confab-attachments"
     }
   ]
 }

@@ -10,7 +10,7 @@ initializeTheme();
 
 const container = document.getElementById("root");
 if (container === null) {
-  throw new Error("Could not find the #root element to mount Team Chat.");
+  throw new Error("Could not find the #root element to mount Confab.");
 }
 
 createRoot(container).render(

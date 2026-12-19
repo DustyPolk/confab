@@ -1,6 +1,6 @@
-# Team Chat
+# Confab
 
-The domain language for this self-hosted team-chat application.
+The domain language for this self-hosted confab application.
 
 ## Language
 

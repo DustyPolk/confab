@@ -208,7 +208,7 @@ describe("resolveCookieSecure", () => {
 
 describe("trusted client IP forwarding configuration", () => {
   it("defaults to untrusted and enables only on explicit TRUST_PROXY_CLIENT_IP=true", () => {
-    expect(TRUSTED_CLIENT_IP_HEADER).toBe("x-team-chat-client-ip");
+    expect(TRUSTED_CLIENT_IP_HEADER).toBe("x-confab-client-ip");
     expect(DIRECT_CLIENT_IP_KEY).toBe("direct");
     expect(resolveTrustProxyClientIp({})).toBe(false);
     expect(resolveTrustProxyClientIp({ ENVIRONMENT: "production" })).toBe(false);

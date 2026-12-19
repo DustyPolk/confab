@@ -745,7 +745,7 @@ export interface UploadAttachmentOptions {
  * Uploads one file as a pending Attachment through `POST /api/attachments`
  * using XMLHttpRequest so the composer can show real upload progress. Raw file
  * bytes are the request body, `Content-Type` is the file media type, and
- * `X-Team-Chat-Filename` carries the percent-encoded original filename.
+ * `X-Confab-Filename` carries the percent-encoded original filename.
  */
 export function uploadAttachment(options: UploadAttachmentOptions): Promise<UploadAttachmentResponse> {
   const { file, onProgress, signal } = options;

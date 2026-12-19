@@ -719,7 +719,7 @@ describe("live mention counts, participation, and read-state delivery", () => {
   }, 30_000);
 
   it("persists Mentions, participation, and unread mention state across restart and reconciles after reconnect", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-mention-realtime-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-mention-realtime-"));
     let bobPassword = "";
     let bobEmail = "";
     let adminEmail = "";

@@ -97,7 +97,7 @@ test("completes first-run setup in the browser and lands in the authenticated sh
 
     await expect(page.getByRole("alert")).toContainText(/invalid or has expired/i);
     await expect(page).toHaveURL(`${app.baseUrl}/setup`);
-    expect((await page.context().cookies()).some((cookie) => cookie.name === "team_chat_session")).toBe(
+    expect((await page.context().cookies()).some((cookie) => cookie.name === "confab_session")).toBe(
       false,
     );
 
@@ -114,7 +114,7 @@ test("completes first-run setup in the browser and lands in the authenticated sh
 
     // The HttpOnly session cookie keeps the Admin signed in across a reload.
     const cookies = await page.context().cookies();
-    const sessionCookie = cookies.find((cookie) => cookie.name === "team_chat_session");
+    const sessionCookie = cookies.find((cookie) => cookie.name === "confab_session");
     expect(sessionCookie).toBeDefined();
     expect(sessionCookie?.httpOnly).toBe(true);
     expect(sessionCookie?.sameSite).toBe("Lax");

@@ -69,7 +69,7 @@ test("creates a public Channel in the directory, joins and leaves a public Chann
     await channelsNav(page).getByRole("link", { name: "Browse channels" }).click();
     await expect(page).toHaveURL(`${app.baseUrl}/channels`);
     await expect(page.getByRole("heading", { level: 2, name: "Channel directory" })).toBeVisible();
-    await expect(page).toHaveTitle(`Channels · ${workspaceName} · Team Chat`);
+    await expect(page).toHaveTitle(`Channels · ${workspaceName} · Confab`);
 
     // Public Channels include #general (joined) and Bob's public Channel (not joined, join affordance).
     const generalRow = channelRows(page).filter({ hasText: "#general" });

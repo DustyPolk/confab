@@ -571,7 +571,7 @@ test("reconnect re-fetches Mentions, and a fresh Thread deep link opens the Thre
   browser,
 }) => {
   test.setTimeout(90_000);
-  const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-mentions-reconnect-"));
+  const dataDir = await mkdtemp(path.join(tmpdir(), "confab-mentions-reconnect-"));
   let app: RunningApp | undefined;
   let bobContext: BrowserContext | undefined;
   try {

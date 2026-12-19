@@ -575,7 +575,7 @@ describe("createRouter — declarative auth gating (public, member, admin)", () 
     );
     expect(rolledMember.status).toBe(200);
     expect(rolledMember.headers.getSetCookie()).toEqual([
-      "__Host-team_chat_session=sess_tok; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000; Secure",
+      "__Host-confab_session=sess_tok; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000; Secure",
     ]);
 
     // Rolled authenticated admin PATCH automatically attaches refreshed Set-Cookie.
@@ -590,7 +590,7 @@ describe("createRouter — declarative auth gating (public, member, admin)", () 
     );
     expect(rolledAdmin.status).toBe(200);
     expect(rolledAdmin.headers.getSetCookie()).toEqual([
-      "__Host-team_chat_session=sess_admin; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000; Secure",
+      "__Host-confab_session=sess_admin; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000; Secure",
     ]);
 
     // Handler that already cleared or rotated Set-Cookie keeps ONLY its own Set-Cookie.
@@ -604,7 +604,7 @@ describe("createRouter — declarative auth gating (public, member, admin)", () 
       null,
     );
     expect(logout.headers.getSetCookie()).toEqual([
-      "__Host-team_chat_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure",
+      "__Host-confab_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure",
     ]);
 
     const rotated = await router.handle(
@@ -617,7 +617,7 @@ describe("createRouter — declarative auth gating (public, member, admin)", () 
       null,
     );
     expect(rotated.headers.getSetCookie()).toEqual([
-      "__Host-team_chat_session=sess_new; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000; Secure",
+      "__Host-confab_session=sess_new; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000; Secure",
     ]);
 
     // Handler returning 401 never receives a refreshed cookie even if auth rolled.
@@ -781,10 +781,10 @@ describe("HTTP security policy — CSP and static assets", () => {
 
     expect(caddyCsp).toContain("img-src 'self' blob:;");
     expect(caddyCsp).not.toContain("data:");
-    expect(caddyCsp).toContain("connect-src 'self' wss://{$TEAM_CHAT_DOMAIN};");
+    expect(caddyCsp).toContain("connect-src 'self' wss://{$CONFAB_DOMAIN};");
     expect(caddyCsp).not.toMatch(/\bws:\b/);
     expect(caddyCsp).not.toMatch(/\bwss:\s/);
-    expect(caddyCsp.replace("{$TEAM_CHAT_DOMAIN}", "chat.example.test")).toBe(
+    expect(caddyCsp.replace("{$CONFAB_DOMAIN}", "chat.example.test")).toBe(
       buildSpaContentSecurityPolicy({ APP_URL: "https://chat.example.test" }),
     );
   });

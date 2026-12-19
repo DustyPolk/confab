@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Team Chat is in beta. Only the latest release on the 0.2.x line receives security fixes.
+Confab is in beta. Only the latest release on the 0.2.x line receives security fixes.
 
 | Version | Supported |
 | --- | --- |
@@ -27,7 +27,7 @@ publicly. Fixes are released through a GitHub security advisory.
 
 ## Security model
 
-Team Chat is a self-hosted, single-Workspace chat server for a small team. The operator controls
+Confab is a self-hosted, single-Workspace chat server for a small team. The operator controls
 the host, the `APP_URL`, and the deployment configuration. The points below summarize what the code
 enforces. The detailed list is in the "Security hardening" section of [README.md](README.md), and the
 operator runbook is in [docs/deployment.md](docs/deployment.md).

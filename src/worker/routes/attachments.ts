@@ -2,7 +2,7 @@
  * Attachment upload and streaming download endpoints.
  *
  * `POST /api/attachments` accepts one raw file stream for an active Member,
- * requiring a `Content-Length`, a percent-encoded `X-Team-Chat-Filename`
+ * requiring a `Content-Length`, a percent-encoded `X-Confab-Filename`
  * header, and a `Content-Type`. The declared length is bounded at 25 MB before
  * reading; the request stream is counted while piped through a
  * `FixedLengthStream` into R2 under an opaque random object key.

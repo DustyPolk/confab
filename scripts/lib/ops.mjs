@@ -334,7 +334,7 @@ export function realOrResolved(target) {
 
 /**
  * Resolves host-side backup/restore configuration from environment variables.
- * `TEAM_CHAT_BACKUP_DIR` defaults to /var/backups/team-chat. Relative paths in
+ * `CONFAB_BACKUP_DIR` defaults to /var/backups/confab. Relative paths in
  * explicit environment values resolve against the current working directory;
  * built-in defaults resolve against the repository root.
  */
@@ -342,22 +342,22 @@ export function resolveOpsConfig({ env = process.env, defaultRepoRoot } = {}) {
   if (typeof defaultRepoRoot !== "string" || defaultRepoRoot.length === 0) {
     throw new Error("resolveOpsConfig requires defaultRepoRoot.");
   }
-  const repoRoot = path.resolve(env.TEAM_CHAT_REPO_ROOT || defaultRepoRoot);
-  const composeFile = env.TEAM_CHAT_COMPOSE_FILE
-    ? path.resolve(env.TEAM_CHAT_COMPOSE_FILE)
+  const repoRoot = path.resolve(env.CONFAB_REPO_ROOT || defaultRepoRoot);
+  const composeFile = env.CONFAB_COMPOSE_FILE
+    ? path.resolve(env.CONFAB_COMPOSE_FILE)
     : path.join(repoRoot, "compose.yaml");
-  const envFile = env.TEAM_CHAT_ENV_FILE
-    ? path.resolve(env.TEAM_CHAT_ENV_FILE)
+  const envFile = env.CONFAB_ENV_FILE
+    ? path.resolve(env.CONFAB_ENV_FILE)
     : path.join(repoRoot, "env", "production.env");
-  const backupDir = env.TEAM_CHAT_BACKUP_DIR
-    ? path.resolve(env.TEAM_CHAT_BACKUP_DIR)
+  const backupDir = env.CONFAB_BACKUP_DIR
+    ? path.resolve(env.CONFAB_BACKUP_DIR)
     : DEFAULT_BACKUP_DIR;
   const projectOverride =
-    typeof env.TEAM_CHAT_PROJECT === "string" && env.TEAM_CHAT_PROJECT.trim() !== ""
-      ? env.TEAM_CHAT_PROJECT.trim()
+    typeof env.CONFAB_PROJECT === "string" && env.CONFAB_PROJECT.trim() !== ""
+      ? env.CONFAB_PROJECT.trim()
       : null;
   if (projectOverride !== null) {
-    assertValidComposeProjectName(projectOverride, "TEAM_CHAT_PROJECT");
+    assertValidComposeProjectName(projectOverride, "CONFAB_PROJECT");
   }
   return {
     repoRoot,
@@ -365,52 +365,52 @@ export function resolveOpsConfig({ env = process.env, defaultRepoRoot } = {}) {
     envFile,
     backupDir,
     projectOverride,
-    allowImageMismatch: parseBooleanEnv(env.TEAM_CHAT_ALLOW_IMAGE_MISMATCH, false),
-    healthUrl: typeof env.TEAM_CHAT_HEALTH_URL === "string" && env.TEAM_CHAT_HEALTH_URL.trim() !== "" ? env.TEAM_CHAT_HEALTH_URL.trim() : null,
-    healthCaPath: env.TEAM_CHAT_HEALTH_CA ? path.resolve(env.TEAM_CHAT_HEALTH_CA) : null,
+    allowImageMismatch: parseBooleanEnv(env.CONFAB_ALLOW_IMAGE_MISMATCH, false),
+    healthUrl: typeof env.CONFAB_HEALTH_URL === "string" && env.CONFAB_HEALTH_URL.trim() !== "" ? env.CONFAB_HEALTH_URL.trim() : null,
+    healthCaPath: env.CONFAB_HEALTH_CA ? path.resolve(env.CONFAB_HEALTH_CA) : null,
     healthTimeoutMs: parsePositiveNumber(
-      env.TEAM_CHAT_HEALTH_TIMEOUT_SECONDS,
+      env.CONFAB_HEALTH_TIMEOUT_SECONDS,
       60,
-      "TEAM_CHAT_HEALTH_TIMEOUT_SECONDS",
+      "CONFAB_HEALTH_TIMEOUT_SECONDS",
     ) * 1000,
     backupDateOverride:
-      typeof env.TEAM_CHAT_BACKUP_DATE === "string" && env.TEAM_CHAT_BACKUP_DATE.trim() !== ""
-        ? env.TEAM_CHAT_BACKUP_DATE.trim()
+      typeof env.CONFAB_BACKUP_DATE === "string" && env.CONFAB_BACKUP_DATE.trim() !== ""
+        ? env.CONFAB_BACKUP_DATE.trim()
         : null,
-    promotionWeekdayRaw: env.TEAM_CHAT_WEEKLY_PROMOTION_WEEKDAY,
+    promotionWeekdayRaw: env.CONFAB_WEEKLY_PROMOTION_WEEKDAY,
     keepNightly: parsePositiveInteger(
-      env.TEAM_CHAT_RETENTION_NIGHTLY,
+      env.CONFAB_RETENTION_NIGHTLY,
       DEFAULT_RETENTION.nightly,
-      "TEAM_CHAT_RETENTION_NIGHTLY",
+      "CONFAB_RETENTION_NIGHTLY",
     ),
     keepWeekly: parsePositiveInteger(
-      env.TEAM_CHAT_RETENTION_WEEKLY,
+      env.CONFAB_RETENTION_WEEKLY,
       DEFAULT_RETENTION.weekly,
-      "TEAM_CHAT_RETENTION_WEEKLY",
+      "CONFAB_RETENTION_WEEKLY",
     ),
     restoreSnapshotOverride:
-      typeof env.TEAM_CHAT_RESTORE_SNAPSHOT === "string" && env.TEAM_CHAT_RESTORE_SNAPSHOT.trim() !== ""
-        ? env.TEAM_CHAT_RESTORE_SNAPSHOT.trim()
+      typeof env.CONFAB_RESTORE_SNAPSHOT === "string" && env.CONFAB_RESTORE_SNAPSHOT.trim() !== ""
+        ? env.CONFAB_RESTORE_SNAPSHOT.trim()
         : null,
     helperImageOverride:
-      typeof env.TEAM_CHAT_HELPER_IMAGE === "string" && env.TEAM_CHAT_HELPER_IMAGE.trim() !== ""
-        ? env.TEAM_CHAT_HELPER_IMAGE.trim()
+      typeof env.CONFAB_HELPER_IMAGE === "string" && env.CONFAB_HELPER_IMAGE.trim() !== ""
+        ? env.CONFAB_HELPER_IMAGE.trim()
         : null,
     copyTimeoutMs: parsePositiveNumber(
-      env.TEAM_CHAT_COPY_TIMEOUT_SECONDS,
+      env.CONFAB_COPY_TIMEOUT_SECONDS,
       COPY_TIMEOUT_MS / 1000,
-      "TEAM_CHAT_COPY_TIMEOUT_SECONDS",
+      "CONFAB_COPY_TIMEOUT_SECONDS",
     ) * 1000,
   };
 }
 
-const COMPOSE_ENV_KEYS = ["TEAM_CHAT_ENV_FILE", "TEAM_CHAT_HTTP_BIND", "TEAM_CHAT_HTTPS_BIND"];
+const COMPOSE_ENV_KEYS = ["CONFAB_ENV_FILE", "CONFAB_HTTP_BIND", "CONFAB_HTTPS_BIND"];
 
 /** Environment passed to Compose so its interpolation matches resolved paths. */
 export function composeEnvFor(config, extra = {}) {
   return {
     ...extra,
-    TEAM_CHAT_ENV_FILE: config.envFile,
+    CONFAB_ENV_FILE: config.envFile,
   };
 }
 
@@ -442,7 +442,7 @@ export function runCompose(config, projectName, args, options = {}) {
 
 /**
  * Renders the Compose configuration as JSON. Returns the parsed config, the
- * resolved project name, and the raw JSON text. Uses `TEAM_CHAT_ENV_FILE`
+ * resolved project name, and the raw JSON text. Uses `CONFAB_ENV_FILE`
  * pointing at the resolved env file so binds match what backup/restore sees.
  */
 export function renderCompose(config, { projectName = config.projectOverride, cwd, env } = {}) {
@@ -1441,18 +1441,18 @@ export function checkImageCompatibility({ manifest, imageRef, allowMismatch, log
       `Image ${JSON.stringify(imageRef)} does not match the snapshot's recorded pinned image. ` +
         `Snapshot image: ${recorded.id} (workerd ${recordedWorkerd}${gitCommit ? `, commit ${gitCommit}` : ""}); local image: ${info.id} (workerd ${labelVersion ?? "unknown"}). ` +
         `Restore requires the same pinned version. Tag the recorded image (docker tag ${recorded.id} ${imageRef}), rebuild from the recorded commit, ` +
-        `or rerun with TEAM_CHAT_ALLOW_IMAGE_MISMATCH=1 to accept a rebuilt image with the same pinned workerd version.`,
+        `or rerun with CONFAB_ALLOW_IMAGE_MISMATCH=1 to accept a rebuilt image with the same pinned workerd version.`,
     );
   }
   if (labelVersion !== null && labelVersion !== recordedWorkerd) {
     throw new Error(
       `Image ${JSON.stringify(imageRef)} reports workerd ${labelVersion}, but the snapshot was taken with workerd ${recordedWorkerd}. ` +
-        `Even with TEAM_CHAT_ALLOW_IMAGE_MISMATCH=1 the pinned workerd version must match.`,
+        `Even with CONFAB_ALLOW_IMAGE_MISMATCH=1 the pinned workerd version must match.`,
     );
   }
   if (logger !== undefined) {
     logger.warn(
-      `Image ${JSON.stringify(imageRef)} ID ${info.id} differs from the snapshot's recorded ID ${recorded.id}; continuing because TEAM_CHAT_ALLOW_IMAGE_MISMATCH is set (workerd ${labelVersion ?? "label unavailable"}).`,
+      `Image ${JSON.stringify(imageRef)} ID ${info.id} differs from the snapshot's recorded ID ${recorded.id}; continuing because CONFAB_ALLOW_IMAGE_MISMATCH is set (workerd ${labelVersion ?? "label unavailable"}).`,
     );
   }
   return { image: info, exact: false };
@@ -1917,12 +1917,12 @@ export function assertBackupDestinationSeparate({ backupDir, dataMount, logger }
   const dataResolved = realOrResolved(dataMount.hostPath);
   if (pathInside(dataResolved, backupResolved)) {
     throw new Error(
-      `Backup destination ${backupDir} is inside the live data volume (${dataMount.hostPath}). Choose a separate host directory such as /var/backups/team-chat; a backup must not live inside the data it protects.`,
+      `Backup destination ${backupDir} is inside the live data volume (${dataMount.hostPath}). Choose a separate host directory such as /var/backups/confab; a backup must not live inside the data it protects.`,
     );
   }
   if (pathInside(backupResolved, dataResolved)) {
     throw new Error(
-      `Backup destination ${backupDir} contains the live data volume (${dataMount.hostPath}). Choose a separate host directory such as /var/backups/team-chat.`,
+      `Backup destination ${backupDir} contains the live data volume (${dataMount.hostPath}). Choose a separate host directory such as /var/backups/confab.`,
     );
   }
   if (backupResolved.startsWith("/var/lib/docker/")) {
@@ -1987,7 +1987,7 @@ export function collectDataManifest(dataDir) {
 }
 
 /**
- * Verifies that copied data looks like a quiesced Team Chat data directory for
+ * Verifies that copied data looks like a quiesced Confab data directory for
  * the expected Worker name and state layout: both SQLite and local R2 present,
  * no remaining SQLite WAL/SHM files.
  */

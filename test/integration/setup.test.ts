@@ -90,7 +90,7 @@ describe("first-run setup state", () => {
   });
 
   it("rotates the setup token on restart while no Workspace exists", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-setup-restart-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-setup-restart-"));
     try {
       let firstInfo: SetupInfo | undefined;
       const first = await startApp({ dataDir });
@@ -125,7 +125,7 @@ describe("first-run setup state", () => {
   });
 
   it("stores no plaintext copy of the setup token in the data directory", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-setup-hash-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-setup-hash-"));
     try {
       let token = "";
       const app = await startApp({ dataDir });
@@ -231,7 +231,7 @@ describe("setup token and input validation", () => {
   });
 
   it("rejects an invalid setup token with a clear error and accepts the rotated token after restart", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-setup-stale-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-setup-stale-"));
     try {
       let firstInfo: SetupInfo | undefined;
       const first = await startApp({ dataDir });
@@ -475,10 +475,10 @@ describe("setup throttling", () => {
       async (app) => {
         const info = await waitForSetupInfo(app);
         const attackerIpA = app.client({
-          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.10" },
+          defaultHeaders: { "x-confab-client-ip": "198.51.100.10" },
         });
         const adminIpB = app.client({
-          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.20" },
+          defaultHeaders: { "x-confab-client-ip": "198.51.100.20" },
         });
 
         for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -499,19 +499,19 @@ describe("setup throttling", () => {
       },
     );
 
-    // Without TRUST_PROXY_CLIENT_IP=true, changing X-Team-Chat-Client-Ip cannot evade throttling.
+    // Without TRUST_PROXY_CLIENT_IP=true, changing X-Confab-Client-Ip cannot evade throttling.
     await withApp(
       async (app) => {
         const info = await waitForSetupInfo(app);
         for (let attempt = 1; attempt <= 2; attempt += 1) {
           const spoofed = app.client({
-            defaultHeaders: { "x-team-chat-client-ip": `198.51.100.${attempt}` },
+            defaultHeaders: { "x-confab-client-ip": `198.51.100.${attempt}` },
           });
           const response = await postSetup(spoofed, setupPayload(wrongToken("G")));
           expect(response.status).toBe(403);
         }
         const spoofedFinal = app.client({
-          defaultHeaders: { "x-team-chat-client-ip": "198.51.100.99" },
+          defaultHeaders: { "x-confab-client-ip": "198.51.100.99" },
         });
         const limited = await postSetup(spoofedFinal, setupPayload(info.setupToken));
         expect(limited.status).toBe(429);
@@ -547,7 +547,7 @@ describe("setup completion", () => {
       const cookie = parseSetCookie(response.setCookies[0] ?? "");
       expect(cookie).not.toBeNull();
       expect(cookie).toMatchObject({
-        name: "team_chat_session",
+        name: "confab_session",
         path: "/",
         httpOnly: true,
         sameSite: "lax",
@@ -556,7 +556,7 @@ describe("setup completion", () => {
       });
       const sessionToken = cookie?.value ?? "";
       expect(sessionToken).toMatch(/^sess_[A-Za-z0-9_-]{43}$/);
-      expect(client.jar.get("team_chat_session")).toBe(sessionToken);
+      expect(client.jar.get("confab_session")).toBe(sessionToken);
 
       const body = response.json<AuthSessionResponse>();
       expect(Object.keys(body).sort()).toEqual([
@@ -712,7 +712,7 @@ describe("setup completion", () => {
   });
 
   it("creates #general with the Admin as a member and keeps setup closed across restarts", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-setup-persist-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-setup-persist-"));
     try {
       const first = await startApp({ dataDir });
       let setup: Awaited<ReturnType<typeof completeFirstRunSetup>> | undefined;
@@ -759,7 +759,7 @@ describe("setup completion", () => {
         const me = await client.get("/api/auth/me");
         expect(me.status).toBe(200);
         expect(me.json<AuthSessionResponse>()).toEqual(setupBody);
-        expect(me.setCookies[0]).toContain("team_chat_session=");
+        expect(me.setCookies[0]).toContain("confab_session=");
       } finally {
         await second.stop();
       }
@@ -792,7 +792,7 @@ describe("setup completion", () => {
   });
 
   it("does not log passwords or session tokens and stores only hashes", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-setup-secrets-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-setup-secrets-"));
     try {
       const password = uniquePassword("super-secret-pw");
       let setupToken = "";
@@ -811,7 +811,7 @@ describe("setup completion", () => {
           }),
         );
         expect(response.status).toBe(201);
-        sessionToken = client.jar.get("team_chat_session") ?? "";
+        sessionToken = client.jar.get("confab_session") ?? "";
         expect(sessionToken).toMatch(/^sess_/);
         expect((await client.get("/api/auth/me")).status).toBe(200);
       } finally {
@@ -857,7 +857,7 @@ describe("setup completion", () => {
         const cookieHeader = response.setCookies[0] ?? "";
         expect(cookieHeader).toContain("; Secure");
         expect(parseSetCookie(cookieHeader)).toMatchObject({
-          name: "__Host-team_chat_session",
+          name: "__Host-confab_session",
           httpOnly: true,
           sameSite: "lax",
           secure: true,
@@ -888,7 +888,7 @@ describe("setup completion", () => {
         const cookieHeader = response.setCookies[0] ?? "";
         expect(cookieHeader).not.toContain("Secure");
         expect(parseSetCookie(cookieHeader)).toMatchObject({
-          name: "team_chat_session",
+          name: "confab_session",
           secure: false,
           httpOnly: true,
           sameSite: "lax",

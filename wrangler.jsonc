@@ -2,7 +2,7 @@
 // the black-box test harness. The Worker is prebundled (dist/worker/index.js)
 // with esbuild before workerd starts, so `no_bundle` is required.
 {
-  "name": "team-chat",
+  "name": "confab",
   "main": "./dist/worker/index.js",
   "compatibility_date": "2026-12-01",
   "no_bundle": true,
@@ -18,7 +18,7 @@
   "r2_buckets": [
     {
       "binding": "FILES",
-      "bucket_name": "team-chat-attachments"
+      "bucket_name": "confab-attachments"
     }
   ],
   "assets": {

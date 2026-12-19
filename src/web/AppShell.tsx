@@ -428,21 +428,21 @@ export function AppShell({
   }, [pathname]);
 
   useEffect(() => {
-    let title = `${workspace.name} · Team Chat`;
+    let title = `${workspace.name} · Confab`;
     if (isMembersView) {
-      title = `Members · ${workspace.name} · Team Chat`;
+      title = `Members · ${workspace.name} · Confab`;
     } else if (isInvitesView) {
-      title = `Invitations · ${workspace.name} · Team Chat`;
+      title = `Invitations · ${workspace.name} · Confab`;
     } else if (isWorkspaceView) {
-      title = `Workspace · ${workspace.name} · Team Chat`;
+      title = `Workspace · ${workspace.name} · Confab`;
     } else if (isDirectoryView) {
-      title = `Channels · ${workspace.name} · Team Chat`;
+      title = `Channels · ${workspace.name} · Confab`;
     } else if (isMentionsView) {
-      title = `Mentions · ${workspace.name} · Team Chat`;
+      title = `Mentions · ${workspace.name} · Confab`;
     } else if (isSearchView) {
-      title = `Search · ${workspace.name} · Team Chat`;
+      title = `Search · ${workspace.name} · Confab`;
     } else if (isNewDmView) {
-      title = `New message · ${workspace.name} · Team Chat`;
+      title = `New message · ${workspace.name} · Confab`;
     } else if (dmConversationId !== null) {
       const rawCounterpart =
         conversations?.find((entry) => entry.kind === "dm" && entry.id === dmConversationId)?.dm
@@ -450,10 +450,10 @@ export function AppShell({
       const counterpart = rawCounterpart !== null ? resolveUser(rawCounterpart) : null;
       title =
         counterpart !== null
-          ? `Direct message with ${counterpart.displayName} · ${workspace.name} · Team Chat`
-          : `Direct message · ${workspace.name} · Team Chat`;
+          ? `Direct message with ${counterpart.displayName} · ${workspace.name} · Confab`
+          : `Direct message · ${workspace.name} · Confab`;
     } else if (isNamedChannelRoute && channelSlug !== null) {
-      title = `#${channelSlug} · ${workspace.name} · Team Chat`;
+      title = `#${channelSlug} · ${workspace.name} · Confab`;
     }
     document.title = formatDocumentTitle(title, alertUnreadCount);
   }, [

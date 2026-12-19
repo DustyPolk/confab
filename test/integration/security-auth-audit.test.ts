@@ -166,14 +166,14 @@ describe("security audit: authentication", () => {
     );
   });
 
-  it("unsupported configuration: with TRUST_PROXY_CLIENT_IP=true and workerd reachable directly, a spoofed X-Team-Chat-Client-Ip resets per-IP throttles on every request", async () => {
+  it("unsupported configuration: with TRUST_PROXY_CLIENT_IP=true and workerd reachable directly, a spoofed X-Confab-Client-Ip resets per-IP throttles on every request", async () => {
     await withApp(
       async (app) => {
         const setup = await completeFirstRunSetup(app);
         expect(setup.response.status).toBe(201);
 
         // Without rotation the targeted (ip, email) bucket stops guessing at 10.
-        const fixed = app.client({ defaultHeaders: { "x-team-chat-client-ip": "198.51.100.7" } });
+        const fixed = app.client({ defaultHeaders: { "x-confab-client-ip": "198.51.100.7" } });
         const statuses: number[] = [];
         for (let attempt = 0; attempt < 11; attempt += 1) {
           statuses.push(
@@ -191,7 +191,7 @@ describe("security audit: authentication", () => {
         let rotatedAllowed = 0;
         for (let attempt = 0; attempt < 40; attempt += 1) {
           const client = app.client({
-            defaultHeaders: { "x-team-chat-client-ip": `203.0.113.${attempt + 1}` },
+            defaultHeaders: { "x-confab-client-ip": `203.0.113.${attempt + 1}` },
           });
           const response = await client.post("/api/auth/login", {
             json: { email: setup.input.email, password: `rotated-${attempt}-password` },
@@ -209,7 +209,7 @@ describe("security audit: authentication", () => {
         // locks the real owner out from any IP.
         for (let attempt = 0; attempt < 50; attempt += 1) {
           const client = app.client({
-            defaultHeaders: { "x-team-chat-client-ip": `192.0.2.${attempt + 1}` },
+            defaultHeaders: { "x-confab-client-ip": `192.0.2.${attempt + 1}` },
           });
           expect(
             (
@@ -219,7 +219,7 @@ describe("security audit: authentication", () => {
             ).status,
           ).toBe(401);
         }
-        const owner = app.client({ defaultHeaders: { "x-team-chat-client-ip": "100.64.0.1" } });
+        const owner = app.client({ defaultHeaders: { "x-confab-client-ip": "100.64.0.1" } });
         const locked = await owner.post("/api/auth/login", {
           json: { email: setup.input.email, password: setup.input.password },
         });

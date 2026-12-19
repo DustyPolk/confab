@@ -131,7 +131,7 @@ describe("Workspace reads and renames", () => {
   });
 
   it("lets an Admin rename the Workspace and reflects it in sessions, other Members, and restarts", async () => {
-    const dataDir = await mkdtemp(path.join(tmpdir(), "team-chat-workspace-rename-"));
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-workspace-rename-"));
     try {
       const first = await startApp({ dataDir });
       let workspaceId = "";

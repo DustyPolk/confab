@@ -127,7 +127,7 @@ test("signs in with email and password, keeps the session across reload, and sig
     await expect(page.getByRole("alert")).toContainText(/email or password is incorrect/i);
     await expect(page).toHaveURL(`${app.baseUrl}/signin`);
     expect(
-      (await page.context().cookies()).some((cookie) => cookie.name === "team_chat_session"),
+      (await page.context().cookies()).some((cookie) => cookie.name === "confab_session"),
     ).toBe(false);
     await expect(page.locator("body")).not.toContainText(workspaceName);
 
@@ -142,7 +142,7 @@ test("signs in with email and password, keeps the session across reload, and sig
 
     // The session lives in the HttpOnly/SameSite cookie and survives a reload.
     const cookie = (await page.context().cookies()).find(
-      (candidate) => candidate.name === "team_chat_session",
+      (candidate) => candidate.name === "confab_session",
     );
     expect(cookie).toBeDefined();
     expect(cookie?.httpOnly).toBe(true);
@@ -162,7 +162,7 @@ test("signs in with email and password, keeps the session across reload, and sig
     await expect(page).toHaveURL(`${app.baseUrl}/signin`);
     await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
     expect(
-      (await page.context().cookies()).some((cookie) => cookie.name === "team_chat_session"),
+      (await page.context().cookies()).some((cookie) => cookie.name === "confab_session"),
     ).toBe(false);
 
     await page.goto(app.baseUrl);

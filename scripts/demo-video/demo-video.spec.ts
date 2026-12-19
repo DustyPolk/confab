@@ -201,7 +201,7 @@ test("record the README demo video", async ({ browser }) => {
       viewport: VIEWPORT,
       recordVideo: { dir: rawDir, size: VIEWPORT },
     });
-    await context.addInitScript(() => window.localStorage.setItem("team-chat-theme", "light"));
+    await context.addInitScript(() => window.localStorage.setItem("confab-theme", "light"));
     const page = await context.newPage();
     await installCursor(page);
 
