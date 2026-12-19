@@ -309,6 +309,8 @@ the logs name the setting, because sending nothing silently would be worse.
 | `INVITE_INSPECT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Invite inspection attempts per client IP. |
 | `INVITE_ACCEPT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Invite acceptance attempts per client IP. |
 | `ADMIN_INVITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Invite create/revoke attempts per Admin (`resetOnSuccess: false`). |
+| `ADMIN_INVITE_RESEND_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Invite resend attempts per Admin; each can send an email, so it has its own budget (`resetOnSuccess: false`). |
+| `ADMIN_EMAIL_TEST_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `5` / `900` | Admin "Send test email" attempts per Admin (`resetOnSuccess: false`). |
 | `PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Password-reset inspection attempts per client IP. |
 | `PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Password-reset acceptance attempts per client IP. |
 | `ADMIN_MEMBER_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Member update & reset-link creation attempts per Admin (`resetOnSuccess: false`). |

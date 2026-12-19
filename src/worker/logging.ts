@@ -13,6 +13,7 @@
 
 import { applyBaselineSecurityHeaders } from "./http-security";
 import { describeMailConfigProblem, type MailConfigProblem } from "./mail/config";
+import type { SendResult, SmtpStep } from "./mail/types";
 
 export type LogLevel = "info" | "warn" | "error";
 
@@ -92,12 +93,33 @@ export interface MailConfigInvalidLogEvent {
   problems: string[];
 }
 
+/** Which feature asked for an email. A fixed set, so nothing user-supplied reaches the log. */
+export type MailPurpose = "invite" | "invite_resend" | "test";
+
+/**
+ * The outcome of one send. Carries the result `kind`, the SMTP step, and a
+ * reply code or reason where the module reports one: never an address, a
+ * message, a server's reply text, or a setting value.
+ */
+export interface MailSendLogEvent {
+  ts: string;
+  level: "info" | "warn";
+  event: "mail";
+  msg: "mail sent" | "mail send failed";
+  purpose: MailPurpose;
+  result: SendResult["kind"] | "internal_error";
+  step?: SmtpStep;
+  code?: number;
+  reason?: string;
+}
+
 export type AppLogEvent =
   | RequestLogEvent
   | ErrorLogEvent
   | SetupLogEvent
   | ConfigWarningLogEvent
-  | MailConfigInvalidLogEvent;
+  | MailConfigInvalidLogEvent
+  | MailSendLogEvent;
 
 export type LogWriter = (event: AppLogEvent) => void;
 
@@ -399,6 +421,36 @@ export function logMailConfigInvalid(
     },
     write,
   );
+}
+
+/** Logs one send outcome with the fields of `SendResult` that are safe to keep. */
+export function logMailSend(
+  purpose: MailPurpose,
+  result: SendResult | { readonly kind: "internal_error" },
+  write: LogWriter = defaultLogWriter,
+): void {
+  const event: MailSendLogEvent = {
+    ts: new Date().toISOString(),
+    level: result.kind === "sent" ? "info" : "warn",
+    event: "mail",
+    msg: result.kind === "sent" ? "mail sent" : "mail send failed",
+    purpose,
+    result: result.kind,
+  };
+  if (result.kind === "rejected") {
+    event.step = result.step;
+    event.code = result.code;
+  } else if (result.kind === "timeout" || result.kind === "protocol_error") {
+    event.step = result.step;
+  } else if (result.kind === "tls_failed" || result.kind === "auth_failed") {
+    event.reason = result.reason;
+    if (result.code !== null) {
+      event.code = result.code;
+    }
+  } else if (result.kind === "invalid_message") {
+    event.reason = result.field;
+  }
+  writeSafely(event, write);
 }
 
 /**

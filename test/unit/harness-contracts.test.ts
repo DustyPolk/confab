@@ -195,6 +195,7 @@ function validAuthSession(overrides: Partial<AuthSessionResponse> = {}): AuthSes
       startDirectMessages: true,
       manageOwnProfile: true,
     },
+    emailEnabled: false,
     ...overrides,
   };
 }

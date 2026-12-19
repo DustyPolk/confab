@@ -4,7 +4,9 @@ import {
   type AuthSessionResponse,
   type MemberDirectoryEntry,
 } from "../../shared/api";
+import type { ConfigEnv } from "../config";
 import type { SessionIdentity } from "../domain/auth";
+import { isEmailEnabled } from "../mail/resolution";
 
 /**
  * Maps an authenticated User record to its email-free public Workspace
@@ -21,10 +23,11 @@ export function toUserDirectoryIdentity(user: SessionIdentity["user"]): MemberDi
 
 /**
  * Maps an authenticated identity to the public API session response, adding
- * the derived Avatar and effective capabilities. Never includes password
- * hashes, token hashes, or another User's email.
+ * the derived Avatar, effective capabilities, and whether email is on. Never
+ * includes password hashes, token hashes, another User's email, or any mail
+ * setting beyond that one boolean.
  */
-export function toAuthSessionResponse(identity: SessionIdentity): AuthSessionResponse {
+export function toAuthSessionResponse(identity: SessionIdentity, env: ConfigEnv): AuthSessionResponse {
   return {
     user: {
       id: identity.user.id,
@@ -42,5 +45,6 @@ export function toAuthSessionResponse(identity: SessionIdentity): AuthSessionRes
     workspace: identity.workspace,
     generalChannel: identity.generalChannel,
     capabilities: deriveCapabilities(identity.membership.role),
+    emailEnabled: isEmailEnabled(env),
   };
 }

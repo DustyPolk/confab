@@ -114,6 +114,10 @@ automatically.
 | `INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional invite acceptance throttling window length in seconds (positive integer). |
 | `ADMIN_INVITE_RATE_LIMIT_MAX` | no | `10` | Optional per-Admin invite create/revoke throttling: attempts allowed per window (positive integer). A successful create or revoke clears that Admin's window. |
 | `ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional Admin invite throttling window length in seconds (positive integer). |
+| `ADMIN_INVITE_RESEND_RATE_LIMIT_MAX` | no | `10` | Optional per-Admin invite resend throttling: attempts allowed per window (positive integer). Each resend can send an email, so it has a budget apart from create/revoke. Every attempt counts. |
+| `ADMIN_INVITE_RESEND_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional Admin invite resend throttling window length in seconds (positive integer). |
+| `ADMIN_EMAIL_TEST_RATE_LIMIT_MAX` | no | `5` | Optional per-Admin "Send test email" throttling: attempts allowed per window (positive integer). The message goes only to the Admin's own address. Every attempt counts. |
+| `ADMIN_EMAIL_TEST_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional "Send test email" throttling window length in seconds (positive integer). |
 | `PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX` | no | `10` | Optional password-reset inspection throttling per deployment: attempts allowed per window (positive integer). A valid pending reset inspection clears the window. |
 | `PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional password-reset inspection throttling window length in seconds (positive integer). |
 | `PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX` | no | `10` | Optional password-reset acceptance throttling per deployment: attempts allowed per window (positive integer). A successful acceptance clears the window. |

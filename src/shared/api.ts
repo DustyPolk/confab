@@ -628,13 +628,22 @@ export interface Capabilities {
   manageOwnProfile: boolean;
 }
 
-/** Response of GET /api/auth/me and POST /api/setup. */
+/**
+ * Response of GET /api/auth/me and POST /api/setup (and every other response
+ * that starts a session).
+ */
 export interface AuthSessionResponse {
   user: PublicUser;
   membership: MembershipSummary;
   workspace: WorkspaceSummary;
   generalChannel: ChannelSummary;
   capabilities: Capabilities;
+  /**
+   * Whether this deployment can send email (`SMTP_HOST` and `MAIL_FROM` are
+   * set). Only the boolean is exposed: the host, username, and sender address
+   * are never part of any response.
+   */
+  emailEnabled: boolean;
 }
 
 export interface SetupStatusResponse {
@@ -677,10 +686,66 @@ export interface InviteListResponse {
   invites: InviteSummary[];
 }
 
-/** Response of POST /api/admin/invites; the only response that carries a raw invite token. */
+/**
+ * Why an email Confab tried to send was not delivered, in terms an operator can
+ * act on. Derived from the mail module's `SendResult`; never carries server
+ * text, which could name an account or a credential.
+ */
+export type EmailFailureReason =
+  /** The server refused the username and password, or offers no login Confab supports. */
+  | "auth_failed"
+  /** TLS was required and could not be established. Nothing was sent. */
+  | "tls_failed"
+  /** No connection: refused, unknown host, or a blocked address. */
+  | "unreachable"
+  /** The server stopped answering. */
+  | "timeout"
+  /** The server refused the recipient address. */
+  | "recipient_rejected"
+  /** The server refused the sender, the message, or the connection itself. */
+  | "server_rejected"
+  /** The server hung up or sent something that is not SMTP. */
+  | "protocol_error"
+  /** The message was refused before any connection was made. */
+  | "invalid_message"
+  /** Something unexpected went wrong inside Confab. */
+  | "internal_error";
+
+/** What happened when an Admin action tried to send an email. */
+export type EmailDelivery =
+  /** Email is off in this deployment, so nothing was sent. */
+  | { status: "not_configured" }
+  /** The mail server accepted the message for delivery. This is not proof it reached the inbox. */
+  | { status: "sent" }
+  | { status: "failed"; reason: EmailFailureReason };
+
+/**
+ * Response of POST /api/admin/invites; the only response that carries a raw
+ * invite token. The invite exists whatever `delivery` says: a failed send never
+ * rolls it back, and the Admin can still share `inviteUrl` by hand.
+ */
 export interface CreateInviteResponse {
   invite: InviteSummary;
   inviteUrl: string;
+  delivery: EmailDelivery;
+}
+
+/**
+ * Response of POST /api/admin/invites/:inviteId/resend. The previous pending
+ * invite is revoked in the same transaction that creates `invite`, so its link
+ * stops working at once.
+ */
+export interface ResendInviteResponse {
+  invite: InviteSummary;
+  revokedInvite: InviteSummary;
+  inviteUrl: string;
+  delivery: EmailDelivery;
+}
+
+/** Response of POST /api/admin/email/test. The message goes only to the signed-in Admin's own address. */
+export interface SendTestEmailResponse {
+  recipient: string;
+  delivery: EmailDelivery;
 }
 
 /** Response of DELETE /api/admin/invites/:inviteId. */

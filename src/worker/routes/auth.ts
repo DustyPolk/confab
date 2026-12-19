@@ -211,7 +211,7 @@ export async function handleAuthLogin({
     return invalidCredentialsResponse();
   }
 
-  return jsonResponse(toAuthSessionResponse(completion.identity), {
+  return jsonResponse(toAuthSessionResponse(completion.identity, env), {
     headers: {
       "set-cookie": buildSessionCookie(session.token, {
         secure: resolveCookieSecure(env),
@@ -226,7 +226,7 @@ export async function handleAuthLogin({
  * rolling 30-day session cookie.
  */
 export function handleAuthMeGet({ env, auth }: ApiAuthContext): Response {
-  return jsonResponse(toAuthSessionResponse(auth.identity), {
+  return jsonResponse(toAuthSessionResponse(auth.identity, env), {
     headers: {
       "set-cookie": buildSessionCookie(auth.sessionToken, {
         secure: resolveCookieSecure(env),
@@ -271,7 +271,7 @@ export async function handleAuthMePatch({
     return unauthenticatedResponse();
   }
 
-  return jsonResponse(toAuthSessionResponse(result.identity), {
+  return jsonResponse(toAuthSessionResponse(result.identity, env), {
     headers: {
       "set-cookie": buildSessionCookie(auth.sessionToken, {
         secure: resolveCookieSecure(env),
@@ -489,7 +489,7 @@ export async function handleAvatarUpload({
       );
     }
 
-    return jsonResponse(toAuthSessionResponse(result.identity), {
+    return jsonResponse(toAuthSessionResponse(result.identity, env), {
       headers: {
         "set-cookie": buildSessionCookie(auth.sessionToken, {
           secure: resolveCookieSecure(env),
@@ -515,7 +515,7 @@ export async function handleAvatarRemove({
     return unauthenticatedResponse();
   }
 
-  return jsonResponse(toAuthSessionResponse(result.identity), {
+  return jsonResponse(toAuthSessionResponse(result.identity, env), {
     headers: {
       "set-cookie": buildSessionCookie(auth.sessionToken, {
         secure: resolveCookieSecure(env),

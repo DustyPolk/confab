@@ -133,6 +133,14 @@ export interface ConfigEnv extends MailEnv {
   PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX?: string;
   /** Password-reset acceptance throttling: window length in seconds (positive integer). */
   PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Admin invite resend throttling (each attempt can send an email): maximum attempts per window, per Admin (positive integer). */
+  ADMIN_INVITE_RESEND_RATE_LIMIT_MAX?: string;
+  /** Admin invite resend throttling: window length in seconds (positive integer). */
+  ADMIN_INVITE_RESEND_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Admin "Send test email" throttling: maximum attempts per window, per Admin (positive integer). */
+  ADMIN_EMAIL_TEST_RATE_LIMIT_MAX?: string;
+  /** Admin "Send test email" throttling: window length in seconds (positive integer). */
+  ADMIN_EMAIL_TEST_RATE_LIMIT_WINDOW_SECONDS?: string;
   /** Admin Member-management throttling: maximum attempts per window, per Admin (positive integer). */
   ADMIN_MEMBER_RATE_LIMIT_MAX?: string;
   /** Admin Member-management throttling: window length in seconds (positive integer). */
@@ -302,6 +310,27 @@ export const RATE_LIMIT_POLICIES = {
     maxEnvVar: "ADMIN_INVITE_RATE_LIMIT_MAX",
     windowEnvVar: "ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 10,
+    defaultWindowSeconds: 900,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  // Every attempt can send an email, so resend has a bucket of its own: it
+  // does not share the create/revoke budget, and a flood of resends cannot be
+  // hidden among invite creations.
+  adminInviteResend: {
+    maxEnvVar: "ADMIN_INVITE_RESEND_RATE_LIMIT_MAX",
+    windowEnvVar: "ADMIN_INVITE_RESEND_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 10,
+    defaultWindowSeconds: 900,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  // The test email goes only to the Admin's own address, but each attempt holds
+  // an SMTP connection for up to a minute when the server is unreachable.
+  adminEmailTest: {
+    maxEnvVar: "ADMIN_EMAIL_TEST_RATE_LIMIT_MAX",
+    windowEnvVar: "ADMIN_EMAIL_TEST_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 5,
     defaultWindowSeconds: 900,
     partition: "user",
     resetOnSuccess: false,

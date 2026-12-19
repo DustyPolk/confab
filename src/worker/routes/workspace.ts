@@ -6,6 +6,7 @@ import type {
   AdminMemberListResponse,
   CreatePasswordResetResponse,
   MemberDirectoryResponse,
+  SendTestEmailResponse,
   UpdateMemberResponse,
   UpdateWorkspaceResponse,
   WorkspaceResponse,
@@ -39,6 +40,7 @@ import {
   type ApiAuthContext,
   type ApiPublicContext,
 } from "../http";
+import { buildTestEmail, deliverEmail, isEmailEnabled } from "../mail";
 import { hashPassword } from "../security/password";
 import {
   generateId,
@@ -147,7 +149,7 @@ export async function handleSetupComplete({
 
   switch (completion.status) {
     case "created":
-      return jsonResponse(toAuthSessionResponse(completion.identity), {
+      return jsonResponse(toAuthSessionResponse(completion.identity, env), {
         status: 201,
         headers: {
           "set-cookie": buildSessionCookie(session.token, {
@@ -211,6 +213,48 @@ export async function handleWorkspacePatch({
       );
     case "unavailable":
       return notFoundResponse("Workspace not found.");
+  }
+}
+
+/**
+ * POST /api/admin/email/test — sends one fixed test message to the signed-in
+ * Admin's own address, so an operator can prove the email settings. Takes no
+ * input: the recipient is read from storage inside the Durable Object, never
+ * from the request, so this cannot send anything to another address.
+ */
+export async function handleAdminEmailTest({
+  env,
+  auth,
+  workspace,
+}: ApiAuthContext): Promise<Response> {
+  if (!isEmailEnabled(env)) {
+    return errorResponse(409, "email_not_configured", "Email is not configured for this deployment.");
+  }
+  const limits = resolveRateLimit(env, "adminEmailTest");
+  const authorization = await workspace.authorizeTestEmail({
+    actingUserId: auth.identity.user.id,
+    maxAttempts: limits.maxAttempts,
+    windowSeconds: limits.windowSeconds,
+  });
+  switch (authorization.status) {
+    case "forbidden":
+      return adminRequiredResponse();
+    case "rate_limited":
+      return rateLimitedResponse(
+        authorization.retryAfterSeconds,
+        "Too many test emails. Try again later.",
+      );
+    case "ok": {
+      const delivery = await deliverEmail(env, "test", () =>
+        buildTestEmail({
+          to: authorization.recipient,
+          workspaceName: authorization.workspaceName,
+          adminName: authorization.adminName,
+        }),
+      );
+      const body: SendTestEmailResponse = { recipient: authorization.recipient, delivery };
+      return jsonResponse(body);
+    }
   }
 }
 

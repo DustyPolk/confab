@@ -702,6 +702,7 @@ describe("Invite acceptance", () => {
       const body = accepted.json<AuthSessionResponse>();
       expect(Object.keys(body).sort()).toEqual([
         "capabilities",
+        "emailEnabled",
         "generalChannel",
         "membership",
         "user",
