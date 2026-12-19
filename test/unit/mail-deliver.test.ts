@@ -71,4 +71,27 @@ describe("deliverEmail", () => {
       deliverEmail({ APP_URL: "https://chat.example.com" } as ConfigEnv, "invite", () => MESSAGE),
     ).resolves.toEqual({ status: "not_configured" });
   });
+
+  it("never throws: an unusable mail configuration is an internal_error outcome, not an exception", async () => {
+    const logged = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const invalid = { APP_URL: "https://chat.example.com", SMTP_HOST: "smtp.example.com" } as ConfigEnv;
+
+    await expect(deliverEmail(invalid, "invite", () => MESSAGE)).resolves.toEqual({
+      status: "failed",
+      reason: "internal_error",
+    });
+    expect(logged.mock.calls.map((call) => String(call[0])).some((line) => line.includes("internal_error"))).toBe(true);
+  });
+
+  it("never throws when building the message throws", async () => {
+    quietLogs();
+    sockets.current = () => {
+      throw new Error("must not connect");
+    };
+    await expect(
+      deliverEmail(ENABLED, "invite", () => {
+        throw new Error("template bug");
+      }),
+    ).resolves.toEqual({ status: "failed", reason: "internal_error" });
+  });
 });

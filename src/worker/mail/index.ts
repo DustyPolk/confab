@@ -46,6 +46,7 @@ export function mailerFor(env: ConfigEnv): Mailer {
  * touches the mailer, so the rules live here once:
  *
  * - Email off means nothing is built and nothing is sent (`not_configured`).
+ * - It never throws, whatever goes wrong while resolving the mailer or building the message.
  * - The send is awaited, so the Admin sees the real result, and it runs in the
  *   stateless Worker. Callers invoke this only after the Workspace Durable
  *   Object call that made the thing being emailed has returned, so the SMTP
@@ -62,17 +63,19 @@ export async function deliverEmail(
   buildMessage: () => OutboundMessage,
   options?: SendOptions,
 ): Promise<EmailDelivery> {
-  const mailer = mailerFor(env);
-  if (!mailer.enabled) {
-    return { status: "not_configured" };
-  }
   try {
+    const mailer = mailerFor(env);
+    if (!mailer.enabled) {
+      return { status: "not_configured" };
+    }
     const result = await mailer.send(buildMessage(), options);
     logMailSend(purpose, result);
     return toEmailDelivery(result);
   } catch {
-    // `send` never throws and the templates are pure, so this is a bug. Report
-    // it as an outcome rather than turning a created invite into a 500.
+    // The Worker entry rejects an invalid mail configuration before any
+    // handler runs, `send` never throws, and the templates are pure, so this
+    // is a bug. Report it as an outcome rather than turning a created invite
+    // into a 500.
     logMailSend(purpose, { kind: "internal_error" });
     return { status: "failed", reason: "internal_error" };
   }
