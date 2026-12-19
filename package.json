@@ -24,6 +24,7 @@
     "bench:fanout": "node scripts/bench/send-fanout.mjs",
     "bench:timeline": "playwright test --config test/browser/bench/playwright.config.ts",
     "shots": "playwright test --config scripts/ui-shots.config.ts",
+    "demo:video": "playwright test --config scripts/demo-video/playwright.config.ts && node scripts/demo-video/encode.mjs",
     "test:all": "pnpm test && pnpm test:e2e",
     "smoke:production": "node scripts/smoke-production.mjs",
     "backup": "node scripts/backup.mjs",
