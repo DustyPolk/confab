@@ -11,7 +11,7 @@ import {
   buildPresenceUpdatedEvent,
   type RealtimeRevocationReason,
 } from "../../shared/realtime";
-import { checkSessionUsability } from "../domain/auth";
+import { checkSessionUsabilities, checkSessionUsability, type SessionUsability } from "../domain/auth";
 import type { DomainSqlStorage } from "../domain/sql-storage";
 
 export interface SocketIdentity {
@@ -56,7 +56,10 @@ export function socketRevocationReason(
   identity: SocketIdentity,
   nowMs: number,
 ): RealtimeRevocationReason | null {
-  const usability = checkSessionUsability(sql, identity.sessionId, identity.userId, nowMs);
+  return revocationReasonFor(checkSessionUsability(sql, identity.sessionId, identity.userId, nowMs));
+}
+
+function revocationReasonFor(usability: SessionUsability): RealtimeRevocationReason | null {
   if (usability === "active") {
     return null;
   }
@@ -66,8 +69,8 @@ export function socketRevocationReason(
 }
 
 /**
- * Classifies candidate sockets in a single SQLite snapshot pass, memoizing
- * session/Membership revocation per `(sessionId, userId)`. Returns authorized
+ * Classifies candidate sockets in a single SQLite snapshot pass, reading
+ * session/Membership state once per distinct `(sessionId, userId)` in batches. Returns authorized
  * sockets, revocations to close, active online User IDs, and User IDs that had
  * at least one socket revoked during the scan.
  */
@@ -80,19 +83,26 @@ export function partitionAuthorizedSockets<TSocket>(
   const revocations: SocketRevocation<TSocket>[] = [];
   const onlineUserIds = new Set<string>();
   const revokedUserIds = new Set<string>();
+  const sessionKey = (identity: SocketIdentity) => `${identity.sessionId}\0${identity.userId}`;
+  const distinctIdentities = new Map<string, SocketIdentity>();
+  for (const { identity } of sockets) {
+    if (identity !== null) {
+      distinctIdentities.set(sessionKey(identity), identity);
+    }
+  }
+  const identities = [...distinctIdentities.values()];
+  const usabilities = checkSessionUsabilities(sql, identities, nowMs);
   const revocationBySessionUser = new Map<string, RealtimeRevocationReason | null>();
+  identities.forEach((identity, index) => {
+    revocationBySessionUser.set(sessionKey(identity), revocationReasonFor(usabilities[index]!));
+  });
 
   for (const { webSocket, identity } of sockets) {
     if (identity === null) {
       revocations.push({ webSocket, reason: REALTIME_CLOSE_REASONS.sessionRevoked });
       continue;
     }
-    const sessionKey = `${identity.sessionId}\0${identity.userId}`;
-    let revocation = revocationBySessionUser.get(sessionKey);
-    if (revocation === undefined) {
-      revocation = socketRevocationReason(sql, identity, nowMs);
-      revocationBySessionUser.set(sessionKey, revocation);
-    }
+    const revocation = revocationBySessionUser.get(sessionKey(identity)) ?? null;
     if (revocation !== null) {
       revocations.push({ webSocket, reason: revocation });
       revokedUserIds.add(identity.userId);

@@ -23,6 +23,7 @@ import {
   signInIpRateLimitBucket,
   signInRateLimitBucket,
 } from "./rate-limit";
+import { queryInBatches } from "./sql-batch";
 import type { DomainSqlStorage } from "./sql-storage";
 
 export interface SessionIdentity {
@@ -722,25 +723,88 @@ function isSessionUsableForUser(
   return memberships[0]?.status === "active";
 }
 
+/** A socket's claimed session and owning User. */
+export interface SessionOwner {
+  readonly sessionId: string;
+  readonly userId: string;
+}
+
+type SessionStateRow = { id: string; user_id: string; expires_at: string; revoked_at: string | null };
+
+function classifySessionUsability(
+  identity: SessionOwner,
+  session: SessionStateRow | undefined,
+  membershipStatus: string | undefined,
+  nowMs: number,
+): SessionUsability {
+  if (membershipStatus !== undefined && membershipStatus !== "active") {
+    return "membership_deactivated";
+  }
+  if (
+    session === undefined ||
+    session.user_id !== identity.userId ||
+    !isSessionActive({ expiresAt: session.expires_at, revokedAt: session.revoked_at }, nowMs) ||
+    membershipStatus !== "active"
+  ) {
+    return "session_revoked";
+  }
+  return "active";
+}
+
 /**
- * Re-checks a realtime socket's owning User and session against current state.
- * Fanout re-authorizes every socket with this inside the DO transaction so a
- * socket whose session was revoked or whose Membership was deactivated stops
- * receiving events even before its close frame completes.
+ * Re-checks realtime sockets' owning Users and sessions against current state,
+ * returning one classification per identity in input order. Fanout
+ * re-authorizes every socket with this inside the DO transaction so a socket
+ * whose session was revoked or whose Membership was deactivated stops
+ * receiving events even before its close frame completes. Session and
+ * Membership rows are read in batches, so the cost does not grow by one query
+ * per socket.
  */
+export function checkSessionUsabilities(
+  sql: DomainSqlStorage,
+  identities: readonly SessionOwner[],
+  nowMs: number = Date.now(),
+): SessionUsability[] {
+  const sessions = new Map<string, SessionStateRow>();
+  for (const row of queryInBatches<SessionStateRow, string>(
+    sql,
+    identities.map((identity) => identity.sessionId),
+    (placeholders, batch) => ({
+      query: `SELECT id, user_id, expires_at, revoked_at FROM sessions WHERE id IN (${placeholders})`,
+      params: batch,
+    }),
+  )) {
+    sessions.set(row.id, row);
+  }
+  const membershipStatuses = new Map<string, string>();
+  for (const row of queryInBatches<{ user_id: string; status: string }, string>(
+    sql,
+    identities.map((identity) => identity.userId),
+    (placeholders, batch) => ({
+      query: `SELECT user_id, status FROM memberships WHERE user_id IN (${placeholders})`,
+      params: batch,
+    }),
+  )) {
+    membershipStatuses.set(row.user_id, row.status);
+  }
+  return identities.map((identity) =>
+    classifySessionUsability(
+      identity,
+      sessions.get(identity.sessionId),
+      membershipStatuses.get(identity.userId),
+      nowMs,
+    ),
+  );
+}
+
+/** Single-socket form of `checkSessionUsabilities`. */
 export function checkSessionUsability(
   sql: DomainSqlStorage,
   sessionId: string,
   userId: string,
   nowMs: number = Date.now(),
 ): SessionUsability {
-  const memberships = sql
-    .exec<{ status: string }>("SELECT status FROM memberships WHERE user_id = ?", userId)
-    .toArray();
-  if (memberships[0] !== undefined && memberships[0].status !== "active") {
-    return "membership_deactivated";
-  }
-  return isSessionUsableForUser(sql, sessionId, userId, nowMs) ? "active" : "session_revoked";
+  return checkSessionUsabilities(sql, [{ sessionId, userId }], nowMs)[0]!;
 }
 
 export interface BeginPasswordChangeInput {

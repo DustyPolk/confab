@@ -1175,6 +1175,38 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    version: 17,
+    name: "unread_count_indexes",
+    statements: [
+      // Unread counts (Conversation, Thread, and sidebar Thread Reply counts)
+      // filter Messages by Conversation, Thread root, and sequence range, then
+      // skip Tombstones and the viewer's own Messages. The original timeline
+      // index lacked `deleted_at` and `author_id`, so every counted row cost a
+      // table read. This index extends it with both columns so the counts walk
+      // the index alone; it serves every timeline and Thread page query the
+      // original served, so the original is dropped.
+      `CREATE INDEX messages_timeline_covering_idx
+        ON messages(conversation_id, root_message_id, sequence, deleted_at, author_id)`,
+      `DROP INDEX messages_timeline_idx`,
+      // Conversation unread counts subtract the viewer's own live roots after
+      // their read position; this index finds exactly those rows.
+      `CREATE INDEX messages_author_timeline_idx
+        ON messages(conversation_id, author_id, root_message_id, sequence, deleted_at)`,
+      // Sidebar unread Thread Reply counts walk one Member's participated
+      // Threads inside one Conversation. This index finds them directly and
+      // carries the Thread read position; it also serves every lookup the
+      // User-only index served, so that index is dropped.
+      `CREATE INDEX thread_participants_user_conversation_idx
+        ON thread_participants(user_id, conversation_id, root_message_id, read_sequence)`,
+      `DROP INDEX thread_participants_user_id_idx`,
+      // Unread Mention counts select one Member's Mentions inside one
+      // Conversation; without this index SQLite walks every Mention in the
+      // Conversation (or every Mention of the Member) to find them.
+      `CREATE INDEX message_mentions_conversation_user_idx
+        ON message_mentions(conversation_id, mentioned_user_id, message_id)`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

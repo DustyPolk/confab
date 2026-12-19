@@ -6,11 +6,12 @@
  * Sockets are accepted with `ctx.acceptWebSocket` and tagged with their User
  * and session id, so they survive DO hibernation/eviction without an in-memory
  * registry. Every publish runs inside one post-commit SQLite transaction,
- * memoizes session/Membership revocation per `(sessionId, userId)` and
- * Conversation access per `(conversationId, userId)`, and delivers both
- * Conversation/Message frames and affected-User `read-state.updated` frames in
- * a single snapshot pass. Events are best-effort after commit with no replay
- * log; reconnecting clients re-fetch authoritative state over HTTP.
+ * reads session/Membership state and Conversation access for every connected
+ * User in batched queries, reads the published Message and the affected
+ * Users' read state once per publish rather than once per User, and delivers
+ * both Conversation/Message frames and affected-User `read-state.updated`
+ * frames in a single snapshot pass. Events are best-effort after commit with
+ * no replay log; reconnecting clients re-fetch authoritative state over HTTP.
  */
 import type {
   ConversationReadState,
@@ -50,9 +51,9 @@ import {
 } from "../config";
 import { authenticateRealtimeUpgrade } from "../domain/auth";
 import { buildConversationSummaryForUser } from "../domain/conversations";
-import { checkConversationAccess } from "../domain/conversation-access";
-import { findMessageById } from "../domain/messages";
-import { readConversationReadState, readThreadReadState } from "../domain/read-state";
+import { listConversationAccessUserIds } from "../domain/conversation-access";
+import { readMessageViews } from "../domain/messages";
+import { readConversationReadStates, readThreadReadStates } from "../domain/read-state";
 import type { Env } from "../env";
 import { errorResponse, rateLimitedResponse, unauthenticatedResponse } from "../http";
 import { hashSessionToken } from "../security/tokens";
@@ -87,8 +88,30 @@ interface DeliveryPlan {
 
 interface DeliveryContext {
   readonly sql: SqlStorage;
-  /** Memoized Conversation access check per `(conversationId, userId)` for this pass. */
+  /** Conversation access for this pass, read once per Conversation. */
   hasConversationAccess(conversationId: string, userId: string): boolean;
+  /** The authorized Users with access to `conversationId`, in socket order. */
+  usersWithAccess(conversationId: string): string[];
+}
+
+/** Builds one User's serialized frames, in delivery order. */
+type PayloadBuilder = (userId: string) => readonly string[];
+
+/**
+ * Serializes each distinct event source once: `readMessageViews` shares one
+ * Message object between viewers whose views match, so most Users reuse the
+ * same frame.
+ */
+function memoizeJson<T extends object>(buildEvent: (value: T) => unknown): (value: T) => string {
+  const cache = new Map<T, string>();
+  return (value) => {
+    let json = cache.get(value);
+    if (json === undefined) {
+      json = JSON.stringify(buildEvent(value));
+      cache.set(value, json);
+    }
+    return json;
+  };
 }
 
 export interface PublishMessageCreatedInput {
@@ -352,15 +375,17 @@ function sendDeliveries(plan: DeliveryPlan): void {
 /**
  * Single-pass post-commit delivery engine shared by every Realtime Hub
  * publisher. Opens one SQLite `transactionSync`, scans accepted sockets once,
- * memoizes session/Membership revocation per `(sessionId, userId)` and
- * Conversation access per `(conversationId, userId)`, and memoizes serialized
- * JSON frames per `userId` so multiple tabs of the same User share one
- * computation and one frame set. Passively revoked sockets whose User has no
- * remaining active socket also emit `presence.updated` (`"offline"`).
+ * reads session/Membership revocation and Conversation access for every
+ * connected User in batches, then calls `prepare` once with every authorized
+ * User so the publisher can read shared state in batched queries before
+ * building each User's frames. Frames are memoized per `userId` so multiple
+ * tabs of the same User share one frame set. Passively revoked sockets whose
+ * User has no remaining active socket also emit `presence.updated`
+ * (`"offline"`).
  */
 function deliverToSockets(
   state: DurableObjectState,
-  buildPayloadsForUser: (ctx: DeliveryContext, userId: string) => readonly string[],
+  prepare: (ctx: DeliveryContext) => PayloadBuilder,
 ): void {
   const sockets = listSockets(state);
   if (sockets.length === 0) {
@@ -375,27 +400,32 @@ function deliverToSockets(
       Date.now(),
     );
     const deliveries: DeliveryPlan["deliveries"] = [];
-    const accessByConversationUser = new Map<string, boolean>();
+    const accessByConversation = new Map<string, ReadonlySet<string>>();
     const payloadsByUser = new Map<string, readonly string[]>();
+    const userIds = [...new Set(authorized.map((entry) => entry.identity.userId))];
 
+    const accessFor = (conversationId: string): ReadonlySet<string> => {
+      let access = accessByConversation.get(conversationId);
+      if (access === undefined) {
+        access = listConversationAccessUserIds(sql, conversationId);
+        accessByConversation.set(conversationId, access);
+      }
+      return access;
+    };
     const ctx: DeliveryContext = {
       sql,
-      hasConversationAccess(conversationId: string, userId: string): boolean {
-        const key = `${conversationId}\0${userId}`;
-        const cached = accessByConversationUser.get(key);
-        if (cached !== undefined) {
-          return cached;
-        }
-        const allowed = checkConversationAccess(sql, conversationId, userId).status === "allowed";
-        accessByConversationUser.set(key, allowed);
-        return allowed;
+      hasConversationAccess: (conversationId, userId) => accessFor(conversationId).has(userId),
+      usersWithAccess: (conversationId) => {
+        const access = accessFor(conversationId);
+        return userIds.filter((userId) => access.has(userId));
       },
     };
+    const buildPayloads = prepare(ctx);
 
     for (const { webSocket, identity } of authorized) {
       let payloads = payloadsByUser.get(identity.userId);
       if (payloads === undefined) {
-        payloads = buildPayloadsForUser(ctx, identity.userId);
+        payloads = buildPayloads(identity.userId);
         payloadsByUser.set(identity.userId, payloads);
       }
       for (const payload of payloads) {
@@ -659,23 +689,34 @@ export function publishMessageCreated(
       ? null
       : new Set(input.createdConversationUserIds);
 
-  deliverToSockets(state, (ctx, userId) => {
-    const payloads: string[] = [];
-    if (createdConversationUsers !== null && createdConversationUsers.has(userId)) {
-      payloads.push(buildConversationSummaryEventJson(ctx.sql, conversationId, userId));
-    }
-    if (!ctx.hasConversationAccess(conversationId, userId)) {
+  deliverToSockets(state, (ctx) => {
+    const recipients = ctx.usersWithAccess(conversationId);
+    const views = readMessageViews(ctx.sql, message.id, recipients);
+    const readStates = readConversationReadStates(
+      ctx.sql,
+      conversationId,
+      recipients.filter((userId) => userId !== authorId || authorSelfMentioned),
+    );
+    const createdJson = memoizeJson((viewerMessage: Message) =>
+      buildMessageCreatedEvent(viewerMessage, null),
+    );
+    return (userId) => {
+      const payloads: string[] = [];
+      if (createdConversationUsers !== null && createdConversationUsers.has(userId)) {
+        payloads.push(buildConversationSummaryEventJson(ctx.sql, conversationId, userId));
+      }
+      if (!ctx.hasConversationAccess(conversationId, userId)) {
+        return payloads;
+      }
+      if (views !== null) {
+        payloads.push(createdJson(views.forViewer(userId)));
+      }
+      const readState = readStates.get(userId);
+      if (readState !== undefined) {
+        payloads.push(JSON.stringify(buildConversationReadStateUpdatedEvent(readState)));
+      }
       return payloads;
-    }
-    const viewerMessage = findMessageById(ctx.sql, message.id, userId);
-    if (viewerMessage !== null) {
-      payloads.push(JSON.stringify(buildMessageCreatedEvent(viewerMessage, null)));
-    }
-    if (userId !== authorId || authorSelfMentioned) {
-      const readState = readConversationReadState(ctx.sql, conversationId, userId);
-      payloads.push(JSON.stringify(buildConversationReadStateUpdatedEvent(readState)));
-    }
-    return payloads;
+    };
   });
 }
 
@@ -698,22 +739,37 @@ export function publishMessageEdited(
     ...mentionChanges.removedUserIds,
   ]);
 
-  deliverToSockets(state, (ctx, userId) => {
-    if (!ctx.hasConversationAccess(conversationId, userId)) {
-      return [];
-    }
-    const payloads: string[] = [];
-    const viewerMessage = findMessageById(ctx.sql, message.id, userId);
-    if (viewerMessage !== null && viewerMessage.deletedAt === null) {
-      payloads.push(JSON.stringify(buildMessageUpdatedEvent(viewerMessage, rootThread)));
-    }
-    if (affectedUserIds.has(userId)) {
-      const readState = readConversationReadState(ctx.sql, conversationId, userId);
-      payloads.push(JSON.stringify(buildConversationReadStateUpdatedEvent(readState)));
-      const threadState = readThreadReadState(ctx.sql, conversationId, threadRootId, userId);
-      payloads.push(JSON.stringify(buildThreadReadStateUpdatedEvent(threadState)));
-    }
-    return payloads;
+  deliverToSockets(state, (ctx) => {
+    const recipients = ctx.usersWithAccess(conversationId);
+    const views = readMessageViews(ctx.sql, message.id, recipients);
+    const affectedRecipients = recipients.filter((userId) => affectedUserIds.has(userId));
+    const readStates = readConversationReadStates(ctx.sql, conversationId, affectedRecipients);
+    const threadStates = readThreadReadStates(
+      ctx.sql,
+      conversationId,
+      threadRootId,
+      affectedRecipients,
+    );
+    const updatedJson = memoizeJson((viewerMessage: Message) =>
+      buildMessageUpdatedEvent(viewerMessage, rootThread),
+    );
+    return (userId) => {
+      if (!ctx.hasConversationAccess(conversationId, userId)) {
+        return [];
+      }
+      const payloads: string[] = [];
+      const viewerMessage = views?.forViewer(userId) ?? null;
+      if (viewerMessage !== null && viewerMessage.deletedAt === null) {
+        payloads.push(updatedJson(viewerMessage));
+      }
+      if (affectedUserIds.has(userId)) {
+        payloads.push(
+          JSON.stringify(buildConversationReadStateUpdatedEvent(readStates.get(userId)!)),
+          JSON.stringify(buildThreadReadStateUpdatedEvent(threadStates.get(userId)!)),
+        );
+      }
+      return payloads;
+    };
   });
 }
 
@@ -745,40 +801,60 @@ export function publishMessageDeleted(
         )
       : null;
 
-  deliverToSockets(state, (ctx, userId) => {
-    if (!ctx.hasConversationAccess(conversationId, userId)) {
-      return [];
-    }
-    const payloads: string[] = [];
-    const viewerMessage = findMessageById(ctx.sql, message.id, userId);
-    if (viewerMessage !== null) {
-      payloads.push(JSON.stringify(buildMessageDeletedEvent(viewerMessage, rootThread)));
-    }
-    if (pinUpdatedPayload !== null) {
-      payloads.push(pinUpdatedPayload);
-    }
-    if (rootMessageId === null) {
-      if (userId !== authorId || authorSelfMentioned) {
-        const readState = readConversationReadState(ctx.sql, conversationId, userId);
-        payloads.push(JSON.stringify(buildConversationReadStateUpdatedEvent(readState)));
+  deliverToSockets(state, (ctx) => {
+    const recipients = ctx.usersWithAccess(conversationId);
+    const views = readMessageViews(ctx.sql, message.id, recipients);
+    const nonAuthorRecipients = recipients.filter(
+      (userId) => userId !== authorId || authorSelfMentioned,
+    );
+    const removedMentionRecipients = recipients.filter((userId) => removedMentions.has(userId));
+    const readStates = readConversationReadStates(
+      ctx.sql,
+      conversationId,
+      rootMessageId === null ? nonAuthorRecipients : removedMentionRecipients,
+    );
+    const threadStates = readThreadReadStates(
+      ctx.sql,
+      conversationId,
+      rootMessageId ?? message.id,
+      rootMessageId === null ? removedMentionRecipients : nonAuthorRecipients,
+    );
+    const deletedJson = memoizeJson((viewerMessage: Message) =>
+      buildMessageDeletedEvent(viewerMessage, rootThread),
+    );
+    return (userId) => {
+      if (!ctx.hasConversationAccess(conversationId, userId)) {
+        return [];
       }
-      if (removedMentions.has(userId)) {
-        const threadState = readThreadReadState(ctx.sql, conversationId, message.id, userId);
-        payloads.push(JSON.stringify(buildThreadReadStateUpdatedEvent(threadState)));
+      const payloads: string[] = [];
+      if (views !== null) {
+        payloads.push(deletedJson(views.forViewer(userId)));
       }
-    } else {
-      if (userId !== authorId || authorSelfMentioned) {
-        const threadState = readThreadReadState(ctx.sql, conversationId, rootMessageId, userId);
-        if (threadState.participant || removedMentions.has(userId)) {
+      if (pinUpdatedPayload !== null) {
+        payloads.push(pinUpdatedPayload);
+      }
+      const readState = readStates.get(userId);
+      const threadState = threadStates.get(userId);
+      if (rootMessageId === null) {
+        if (readState !== undefined) {
+          payloads.push(JSON.stringify(buildConversationReadStateUpdatedEvent(readState)));
+        }
+        if (threadState !== undefined) {
           payloads.push(JSON.stringify(buildThreadReadStateUpdatedEvent(threadState)));
         }
+      } else {
+        if (
+          threadState !== undefined &&
+          (threadState.participant || removedMentions.has(userId))
+        ) {
+          payloads.push(JSON.stringify(buildThreadReadStateUpdatedEvent(threadState)));
+        }
+        if (readState !== undefined) {
+          payloads.push(JSON.stringify(buildConversationReadStateUpdatedEvent(readState)));
+        }
       }
-      if (removedMentions.has(userId)) {
-        const readState = readConversationReadState(ctx.sql, conversationId, userId);
-        payloads.push(JSON.stringify(buildConversationReadStateUpdatedEvent(readState)));
-      }
-    }
-    return payloads;
+      return payloads;
+    };
   });
 }
 
@@ -800,26 +876,43 @@ export function publishReplyCreated(
   const mentionedUserIds = new Set(message.mentions.map((mention) => mention.id));
   const authorSelfMentioned = mentionedUserIds.has(authorId);
 
-  deliverToSockets(state, (ctx, userId) => {
-    if (!ctx.hasConversationAccess(conversationId, userId)) {
-      return [];
-    }
-    const payloads: string[] = [];
-    const viewerMessage = findMessageById(ctx.sql, message.id, userId);
-    if (viewerMessage !== null) {
-      payloads.push(JSON.stringify(buildMessageCreatedEvent(viewerMessage, rootThread)));
-    }
-    if (rootMessageId !== null && (userId !== authorId || authorSelfMentioned)) {
-      const threadState = readThreadReadState(ctx.sql, conversationId, rootMessageId, userId);
-      if (threadState.participant) {
+  deliverToSockets(state, (ctx) => {
+    const recipients = ctx.usersWithAccess(conversationId);
+    const views = readMessageViews(ctx.sql, message.id, recipients);
+    const nonAuthorRecipients =
+      rootMessageId === null
+        ? []
+        : recipients.filter((userId) => userId !== authorId || authorSelfMentioned);
+    const threadStates =
+      rootMessageId === null
+        ? new Map<string, ThreadReadState>()
+        : readThreadReadStates(ctx.sql, conversationId, rootMessageId, nonAuthorRecipients);
+    const readStates = readConversationReadStates(
+      ctx.sql,
+      conversationId,
+      nonAuthorRecipients.filter((userId) => mentionedUserIds.has(userId)),
+    );
+    const createdJson = memoizeJson((viewerMessage: Message) =>
+      buildMessageCreatedEvent(viewerMessage, rootThread),
+    );
+    return (userId) => {
+      if (!ctx.hasConversationAccess(conversationId, userId)) {
+        return [];
+      }
+      const payloads: string[] = [];
+      if (views !== null) {
+        payloads.push(createdJson(views.forViewer(userId)));
+      }
+      const threadState = threadStates.get(userId);
+      if (threadState?.participant === true) {
         payloads.push(JSON.stringify(buildThreadReadStateUpdatedEvent(threadState)));
       }
-      if (mentionedUserIds.has(userId)) {
-        const readState = readConversationReadState(ctx.sql, conversationId, userId);
+      const readState = readStates.get(userId);
+      if (readState !== undefined) {
         payloads.push(JSON.stringify(buildConversationReadStateUpdatedEvent(readState)));
       }
-    }
-    return payloads;
+      return payloads;
+    };
   });
 }
 
@@ -833,19 +926,21 @@ export function publishReactionUpdated(
   conversationId: string,
   messageId: string,
 ): void {
-  deliverToSockets(state, (ctx, userId) => {
-    if (!ctx.hasConversationAccess(conversationId, userId)) {
-      return [];
-    }
-    const message = findMessageById(ctx.sql, messageId, userId);
-    if (
-      message === null ||
-      message.deletedAt !== null ||
-      message.conversationId !== conversationId
-    ) {
-      return [];
-    }
-    return [JSON.stringify(buildReactionUpdatedEvent(message))];
+  deliverToSockets(state, (ctx) => {
+    const views = readMessageViews(ctx.sql, messageId, ctx.usersWithAccess(conversationId));
+    const reactionJson = memoizeJson((viewerMessage: Message) =>
+      buildReactionUpdatedEvent(viewerMessage),
+    );
+    return (userId) => {
+      if (views === null || !ctx.hasConversationAccess(conversationId, userId)) {
+        return [];
+      }
+      const message = views.forViewer(userId);
+      if (message.deletedAt !== null || message.conversationId !== conversationId) {
+        return [];
+      }
+      return [reactionJson(message)];
+    };
   });
 }
 
@@ -860,7 +955,7 @@ export function publishConversationUpdated(
   affectedUserIds?: readonly string[],
 ): void {
   if (affectedUserIds === undefined) {
-    deliverToSockets(state, (ctx, userId) => {
+    deliverToSockets(state, (ctx) => (userId) => {
       if (!ctx.hasConversationAccess(conversationId, userId)) {
         return [];
       }
@@ -872,7 +967,7 @@ export function publishConversationUpdated(
   if (affected.size === 0) {
     return;
   }
-  deliverToSockets(state, (ctx, userId) => {
+  deliverToSockets(state, (ctx) => (userId) => {
     if (!affected.has(userId)) {
       return [];
     }
@@ -897,7 +992,7 @@ export function publishReadStateUpdated(
     return;
   }
   const payload = JSON.stringify(event);
-  deliverToSockets(state, (_ctx, candidateUserId) =>
+  deliverToSockets(state, () => (candidateUserId) =>
     candidateUserId === userId ? [payload] : [],
   );
 }
@@ -914,7 +1009,7 @@ export function publishUserUpdated(
   user: MemberDirectoryEntry,
 ): void {
   const payload = JSON.stringify(buildUserUpdatedEvent(user));
-  deliverToSockets(state, () => [payload]);
+  deliverToSockets(state, () => () => [payload]);
 }
 
 /**
@@ -926,7 +1021,7 @@ export function publishPinUpdated(
   pinPayload: PinUpdatedPayload,
 ): void {
   const payload = JSON.stringify(buildPinUpdatedEvent(pinPayload));
-  deliverToSockets(state, (ctx, userId) =>
+  deliverToSockets(state, (ctx) => (userId) =>
     ctx.hasConversationAccess(pinPayload.conversationId, userId) ? [payload] : [],
   );
 }
@@ -942,7 +1037,7 @@ export function publishNotificationPreferenceUpdated(
   level: NotificationPreferenceLevel,
 ): void {
   const payload = JSON.stringify(buildNotificationPreferenceUpdatedEvent(conversationId, level));
-  deliverToSockets(state, (_ctx, candidateUserId) =>
+  deliverToSockets(state, () => (candidateUserId) =>
     candidateUserId === userId ? [payload] : [],
   );
 }
