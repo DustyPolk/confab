@@ -93,6 +93,16 @@ export function AdminInvitesPage({
 
   const emailInputRef = useRef<HTMLInputElement>(null);
   const linkInputRef = useRef<HTMLInputElement>(null);
+  const resultHeadingRef = useRef<HTMLHeadingElement>(null);
+
+  // The button that was pressed is disabled while the request runs and the row
+  // that held Resend is replaced when it finishes, so focus would fall to the
+  // page. The result heading is the next thing to read.
+  useEffect(() => {
+    if (created !== null) {
+      resultHeadingRef.current?.focus();
+    }
+  }, [created]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -377,7 +387,7 @@ export function AdminInvitesPage({
           }
           aria-labelledby="invite-created-heading"
         >
-          <h3 id="invite-created-heading">
+          <h3 id="invite-created-heading" ref={resultHeadingRef} tabIndex={-1}>
             {created.delivery.status === "failed"
               ? created.resent
                 ? "Invite resent, but the email was not sent"

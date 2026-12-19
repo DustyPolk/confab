@@ -59,6 +59,8 @@ test("Admin invites someone by email, and the invitee follows the emailed link t
     await page.getByLabel("Email").fill(inviteeEmail);
     await page.getByRole("button", { name: "Create invite" }).click();
     await expect(page.getByRole("status").filter({ hasText: `Emailed to ${inviteeEmail}.` })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Invite created" })).toBeFocused();
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe("invite-created-heading");
     const shownLink = await page.getByLabel("Invite link").inputValue();
     await expect(page.getByRole("button", { name: "Copy link" })).toBeVisible();
     const pending = page.getByRole("listitem").filter({ hasText: inviteeEmail });
@@ -134,6 +136,8 @@ test("Admin resends a pending invite: the old emailed link stops working and the
 
     await page.getByRole("button", { name: `Resend invite to ${inviteeEmail}` }).click();
     await expect(page.getByRole("heading", { name: "Invite resent" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Invite resent" })).toBeFocused();
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe("invite-created-heading");
     await expect(page.getByText(/The previous link no longer works/)).toBeVisible();
     const mails = await waitForMailTo(fixtures.smtp, inviteeEmail, { count: 2 });
     expect(mails).toHaveLength(2);
