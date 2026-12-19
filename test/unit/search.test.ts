@@ -517,3 +517,120 @@ describe("searchMessages and atomic FTS5 index maintenance (node:sqlite)", () =>
     }
   });
 });
+
+describe("searchMessages work stays inside the caller's Conversations", () => {
+  const PAGE_QUERY_MARKER = "ORDER BY m.created_at DESC, m.id DESC";
+  const baseMs = Date.UTC(2026, 11, 18, 9, 0, 0);
+  const generousLimit = { maxAttempts: 100, windowSeconds: 60 };
+
+  /**
+   * Builds a Workspace where Carol has joined only #general and Bob also
+   * belongs to #secret, and records the query plan of each Search page query.
+   */
+  function setup() {
+    const { db, sql } = createSearchTestDb();
+    const nowIso = new Date(baseMs).toISOString();
+    db.exec(`
+      INSERT INTO workspace (singleton, id, name, created_at, updated_at)
+      VALUES (1, 'wsp_1', 'Search Plan Workspace', '${nowIso}', '${nowIso}');
+      INSERT INTO users (id, email, handle, display_name, password_hash, created_at, updated_at) VALUES
+        ('usr_bob', 'bob@example.test', 'bob', 'Bob User', 'hash', '${nowIso}', '${nowIso}'),
+        ('usr_carol', 'carol@example.test', 'carol', 'Carol User', 'hash', '${nowIso}', '${nowIso}');
+      INSERT INTO memberships (user_id, workspace_id, role, status, created_at, updated_at) VALUES
+        ('usr_bob', 'wsp_1', 'member', 'active', '${nowIso}', '${nowIso}'),
+        ('usr_carol', 'wsp_1', 'member', 'active', '${nowIso}', '${nowIso}');
+      INSERT INTO conversations (id, kind, last_sequence, created_at) VALUES
+        ('cnv_general', 'channel', 0, '${nowIso}'),
+        ('cnv_secret', 'channel', 0, '${nowIso}');
+      INSERT INTO channels (conversation_id, slug, visibility, is_general, created_at) VALUES
+        ('cnv_general', 'general', 'public', 1, '${nowIso}'),
+        ('cnv_secret', 'secret', 'private', 0, '${nowIso}');
+      INSERT INTO channel_members (conversation_id, user_id, joined_at) VALUES
+        ('cnv_general', 'usr_bob', '${nowIso}'),
+        ('cnv_general', 'usr_carol', '${nowIso}'),
+        ('cnv_secret', 'usr_bob', '${nowIso}');
+    `);
+    const posts = [
+      ["cnv_secret", "msg_secret_1", "rollout plan for the vault"],
+      ["cnv_general", "msg_general_1", "rollout plan for everyone"],
+      ["cnv_secret", "msg_secret_2", "rollout plan revised"],
+    ] as const;
+    posts.forEach(([conversationId, messageId, body], index) => {
+      const sent = sendMessage(
+        sql,
+        { actingUserId: "usr_bob", conversationId, messageId, body, attachmentIds: [], clientMessageId: `cid_${messageId}` },
+        generousLimit,
+        baseMs + (index + 1) * 1_000,
+      );
+      expect(sent.status).toBe("created");
+    });
+
+    const plans: string[][] = [];
+    const recording: DomainSqlStorage = {
+      exec<T extends Record<string, DomainSqlValue>>(query: string, ...bindings: unknown[]) {
+        if (query.includes(PAGE_QUERY_MARKER)) {
+          const plan = db.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...(bindings as SQLInputValue[])) as {
+            detail: string;
+          }[];
+          plans.push(plan.map((row) => row.detail));
+        }
+        return sql.exec<T>(query, ...bindings);
+      },
+    };
+    const search = (actingUserId: string, q: string) => {
+      const parsed = parseSearchQuery(q);
+      if (!parsed.ok) throw new Error(parsed.message);
+      plans.length = 0;
+      const result = searchMessages(
+        recording,
+        { actingUserId, parsed: parsed.value, before: null, limit: 25 },
+        generousLimit,
+        baseMs + 10_000,
+      );
+      if (result.status !== "ok") throw new Error(`search returned ${result.status}`);
+      expect(plans).toHaveLength(1);
+      return { ids: result.results.map((item) => item.messageId), plan: plans[0]! };
+    };
+    return { db, search };
+  }
+
+  it("drops text matches in unreadable Conversations on the index row, before any Message lookup", () => {
+    const { db, search } = setup();
+    try {
+      expect(search("usr_bob", "rollout").ids).toEqual(["msg_secret_2", "msg_general_1", "msg_secret_1"]);
+
+      const { ids, plan } = search("usr_carol", "rollout");
+      expect(ids).toEqual(["msg_general_1"]);
+      // SQLite lists a subquery under the loop that evaluates it. The readable
+      // Conversation list must be consulted inside the FTS5 scan, ahead of the
+      // Message lookup, so an unreadable match never costs a Message read.
+      const ftsScan = plan.findIndex((detail) => detail.startsWith("SCAN message_search_fts"));
+      const messageLookup = plan.findIndex((detail) => detail.startsWith("SEARCH m "));
+      const readableList = plan.findIndex((detail) => detail.startsWith("LIST SUBQUERY"));
+      expect(ftsScan, plan.join("\n")).toBeGreaterThanOrEqual(0);
+      expect(readableList, plan.join("\n")).toBeGreaterThan(ftsScan);
+      expect(messageLookup, plan.join("\n")).toBeGreaterThan(readableList);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("reaches Messages only through the caller's Conversations when there is no text query", () => {
+    const { db, search } = setup();
+    try {
+      for (const q of ["from:@bob", "has:attachment", "in:#general from:@bob"]) {
+        const { ids, plan } = search("usr_carol", q);
+        expect(ids, q).toEqual(q === "has:attachment" ? [] : ["msg_general_1"]);
+        // No walk over every Message in the Workspace: each Message read is an
+        // index search keyed by one of the caller's Conversation IDs.
+        expect(plan.some((detail) => /^SCAN m\b/.test(detail)), `${q}\n${plan.join("\n")}`).toBe(false);
+        expect(
+          plan.some((detail) => /^SEARCH m USING .*\(conversation_id=\?/.test(detail)),
+          `${q}\n${plan.join("\n")}`,
+        ).toBe(true);
+      }
+    } finally {
+      db.close();
+    }
+  });
+});
