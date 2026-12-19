@@ -1998,11 +1998,12 @@ pnpm smoke:production
 
 The smoke (`scripts/smoke-production.mjs`) requires Docker and free loopback ports 80/443. It uses a
 unique Compose project `team-chat-smoke-*`, builds the real production image, runs workerd and Caddy
-with `TEAM_CHAT_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and runs ten checks:
+with `TEAM_CHAT_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and runs twelve checks:
 
 1. Production image: pinned workerd version, non-root user `65532:65532`, runtime command/args, and
    that `/bin/sh`, Node, and pnpm are absent from the runtime image.
-2. Compose configuration and container state: only `caddy` and `workerd`; workerd non-root,
+2. Compose configuration and container state (two checks, compose configuration and container
+   hardening): only `caddy` and `workerd`; workerd non-root,
    read-only rootfs, `cap_drop: ALL`, no host ports, read-only env file, named `/data` volume, 30s
    stop grace period, private internal `backend` network; Caddy `2.11.9` read-only with
    `NET_BIND_SERVICE` only and loopback-published 80/443; `/data` owned by `65532:65532`.
@@ -2029,14 +2030,22 @@ with `TEAM_CHAT_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and 
    (mention-based Thread participation, unread Reply, live Reply event), reads the Thread (combined
    Thread/Conversation read state), and verifies a private Channel created by Admin is absent from
    the second Member's directory and returns `404` for non-member Message reads.
-7. Caddy JSON access/runtime logs: JSON-only, TLS metadata, statuses/duration, no request/response
+7. User Avatar upload/download through Caddy: an authenticated Member fetches the Avatar with
+   exact bytes, immutable private caching, `nosniff`, the sandbox CSP, and Caddy security headers;
+   an unauthenticated fetch returns `401`.
+8. v0.2 daily-driver features through Caddy: the ephemeral online Presence snapshot on `/ws`
+   connect, a `#general` Channel topic update with a live `conversation.updated` event, full-text
+   Search (Message body, Attachment filename, Tombstone exclusion, private-Channel isolation), a
+   Conversation Pin with a live `pin.updated` event, and a muted Notification preference with its
+   live update event.
+9. Caddy JSON access/runtime logs: JSON-only, TLS metadata, statuses/duration, no request/response
    headers, and no canary cookies, `Authorization` headers, or bodies in any log, including
    Attachment upload/download entries.
-8. Application logs: JSON request events on stdout with expected levels and fields (including
+10. Application logs: JSON request events on stdout with expected levels and fields (including
    `/ws` `401`/`403`/`101` and Attachment upload/download), plain-text workerd runtime line on
    stderr, no canary secrets or Attachment filenames/bytes, and periodic Caddy active health-check
    requests observed at the configured ~5s interval with no client traffic.
-9. Failover and persistence: graceful `docker compose stop workerd` (SIGTERM, exit 0), Caddy
+11. Failover and persistence: graceful `docker compose stop workerd` (SIGTERM, exit 0), Caddy
    returning `503` after its health check fails and recording it, workerd restart with health
    recovering to `200`, Workspace SQLite files and local R2 Attachment files persisting in `/data`
    across the restart, and the seeded Attachment still streaming successfully after the restart.
@@ -2324,11 +2333,11 @@ a syntactically valid `TEAM_CHAT_ACME_EMAIL`) and request `http://localhost/api/
   transaction. DMs have no group, self, hide, leave, or close behavior. V1 ships migrations 1–12;
   the next migration number is **13**.
 - Ticket 19's release verification is complete: the cross-feature Chromium journey
-  (`test/browser/release-smoke.spec.ts`), the ten-check production smoke (`pnpm smoke:production`),
+  (`test/browser/release-smoke.spec.ts`), the production smoke (`pnpm smoke:production`; ten checks at the V1 release, twelve since v0.2),
   and the operational backup/restore drill (`pnpm test:backup-restore`, including migration 9–12
   data) passed on the release tree. The post-V1 code-review follow-up is also verified on the final
   merged `integration/team-chat-v1` tree (`4a45fa1`, tree identical to the `review/v1-fixes` tip
-  `5c442d4`): 60 Vitest files / 769 tests, 67 Chromium tests, the ten-check smoke, and the
+  `5c442d4`): 60 Vitest files / 769 tests, 67 Chromium tests, the V1 ten-check smoke, and the
   backup/restore drill all passed, covering invite-acceptance socket rotation, the R2 `files` health
   check, arbitrary-Unicode emoji picker entry, and the documentation/ADR reconciliation. Exact
   commands, results, test counts, pinned versions, cross-feature audit/fixes, review follow-ups,

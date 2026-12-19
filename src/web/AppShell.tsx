@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import type {
   AuthSessionResponse,
@@ -12,9 +21,6 @@ import {
   formatUnreadMentionCount,
   formatUnreadMessageCount,
 } from "../shared/read-state";
-import { AdminInvitesPage } from "./AdminInvitesPage";
-import { AdminMembersPage } from "./AdminMembersPage";
-import { AdminWorkspacePage } from "./AdminWorkspacePage";
 import { ApiRequestError, signOut } from "./api";
 import {
   createBrowserAlertController,
@@ -53,8 +59,6 @@ import {
 } from "./Icons";
 import { MentionsPage } from "./MentionsPage";
 import { NewDirectMessagePage } from "./NewDirectMessagePage";
-import { ProfileDialog } from "./ProfileDialog";
-import { SearchPage } from "./SearchPage";
 import { UserAvatar } from "./UserAvatar";
 import { QuickSwitcher } from "./QuickSwitcher";
 import { usePresence } from "./presence";
@@ -88,6 +92,28 @@ interface AppShellProps {
   onNavigate: (path: string, options?: { replace?: boolean }) => void;
   onSessionChange: (session: AuthSessionResponse) => void;
   onSignedOut: () => void;
+}
+
+const AdminInvitesPage = lazy(() =>
+  import("./AdminInvitesPage").then((m) => ({ default: m.AdminInvitesPage })),
+);
+const AdminMembersPage = lazy(() =>
+  import("./AdminMembersPage").then((m) => ({ default: m.AdminMembersPage })),
+);
+const AdminWorkspacePage = lazy(() =>
+  import("./AdminWorkspacePage").then((m) => ({ default: m.AdminWorkspacePage })),
+);
+const ProfileDialog = lazy(() =>
+  import("./ProfileDialog").then((m) => ({ default: m.ProfileDialog })),
+);
+const SearchPage = lazy(() => import("./SearchPage").then((m) => ({ default: m.SearchPage })));
+
+function RouteLoading(): React.JSX.Element {
+  return (
+    <p className="muted" role="status">
+      Loading…
+    </p>
+  );
 }
 
 interface AdminNavLink {
@@ -1141,86 +1167,88 @@ export function AppShell({
         </div>
 
         <main className="shell-main">
-          {isMembersView ? (
-            <AdminMembersPage
-              session={session}
-              onSessionChange={onSessionChange}
-              onSignedOut={onSignedOut}
-              onNavigate={onNavigate}
-            />
-          ) : isInvitesView ? (
-            <AdminInvitesPage session={session} onSignedOut={onSignedOut} />
-          ) : isWorkspaceView ? (
-            <AdminWorkspacePage
-              session={session}
-              onSessionChange={onSessionChange}
-              onSignedOut={onSignedOut}
-            />
-          ) : isDirectoryView ? (
-            <ChannelDirectoryPage
-              session={session}
-              onRefreshConversations={refreshConversations}
-              onNavigate={onNavigate}
-              onSignedOut={onSignedOut}
-            />
-          ) : isMentionsView ? (
-            <MentionsPage
-              session={session}
-              onNavigate={onNavigate}
-              onSignedOut={onSignedOut}
-            />
-          ) : isSearchView ? (
-            <SearchPage
-              session={session}
-              initialQuery={searchQuery}
-              joinedChannels={joinedChannels}
-              onNavigate={onNavigate}
-              onSignedOut={onSignedOut}
-            />
-          ) : isNewDmView ? (
-            <NewDirectMessagePage
-              session={session}
-              onRefreshConversations={refreshConversations}
-              onNavigate={onNavigate}
-              onSignedOut={onSignedOut}
-            />
-          ) : dmConversationId !== null ? (
-            <DirectMessagePage
-              key={dmConversationId}
-              session={session}
-              conversationId={dmConversationId}
-              conversations={conversations}
-              conversationsError={conversationsError}
-              onRefreshConversations={refreshConversations}
-              onConversationReadState={handleConversationReadState}
-              onNotificationPreferenceChange={handleNotificationPreferenceChange}
-              initialThreadRootId={initialThreadRootId}
-              targetMessageSequence={targetMessageSequence}
-              targetReplyMessageId={targetReplyMessageId}
-              onClearMessageAnchor={handleClearMessageAnchor}
-              onThreadRouteChange={handleThreadRouteChange}
-              onNavigate={onNavigate}
-              onSignedOut={onSignedOut}
-            />
-          ) : (
-            <ChannelPage
-              key={channelSlug ?? generalChannel.slug}
-              session={session}
-              slug={channelSlug ?? generalChannel.slug}
-              conversations={conversations}
-              conversationsError={conversationsError}
-              onRefreshConversations={refreshConversations}
-              onConversationReadState={handleConversationReadState}
-              onNotificationPreferenceChange={handleNotificationPreferenceChange}
-              initialThreadRootId={initialThreadRootId}
-              targetMessageSequence={targetMessageSequence}
-              targetReplyMessageId={targetReplyMessageId}
-              onClearMessageAnchor={handleClearMessageAnchor}
-              onThreadRouteChange={handleThreadRouteChange}
-              onNavigate={onNavigate}
-              onSignedOut={onSignedOut}
-            />
-          )}
+          <Suspense fallback={<RouteLoading />}>
+            {isMembersView ? (
+              <AdminMembersPage
+                session={session}
+                onSessionChange={onSessionChange}
+                onSignedOut={onSignedOut}
+                onNavigate={onNavigate}
+              />
+            ) : isInvitesView ? (
+              <AdminInvitesPage session={session} onSignedOut={onSignedOut} />
+            ) : isWorkspaceView ? (
+              <AdminWorkspacePage
+                session={session}
+                onSessionChange={onSessionChange}
+                onSignedOut={onSignedOut}
+              />
+            ) : isDirectoryView ? (
+              <ChannelDirectoryPage
+                session={session}
+                onRefreshConversations={refreshConversations}
+                onNavigate={onNavigate}
+                onSignedOut={onSignedOut}
+              />
+            ) : isMentionsView ? (
+              <MentionsPage
+                session={session}
+                onNavigate={onNavigate}
+                onSignedOut={onSignedOut}
+              />
+            ) : isSearchView ? (
+              <SearchPage
+                session={session}
+                initialQuery={searchQuery}
+                joinedChannels={joinedChannels}
+                onNavigate={onNavigate}
+                onSignedOut={onSignedOut}
+              />
+            ) : isNewDmView ? (
+              <NewDirectMessagePage
+                session={session}
+                onRefreshConversations={refreshConversations}
+                onNavigate={onNavigate}
+                onSignedOut={onSignedOut}
+              />
+            ) : dmConversationId !== null ? (
+              <DirectMessagePage
+                key={dmConversationId}
+                session={session}
+                conversationId={dmConversationId}
+                conversations={conversations}
+                conversationsError={conversationsError}
+                onRefreshConversations={refreshConversations}
+                onConversationReadState={handleConversationReadState}
+                onNotificationPreferenceChange={handleNotificationPreferenceChange}
+                initialThreadRootId={initialThreadRootId}
+                targetMessageSequence={targetMessageSequence}
+                targetReplyMessageId={targetReplyMessageId}
+                onClearMessageAnchor={handleClearMessageAnchor}
+                onThreadRouteChange={handleThreadRouteChange}
+                onNavigate={onNavigate}
+                onSignedOut={onSignedOut}
+              />
+            ) : (
+              <ChannelPage
+                key={channelSlug ?? generalChannel.slug}
+                session={session}
+                slug={channelSlug ?? generalChannel.slug}
+                conversations={conversations}
+                conversationsError={conversationsError}
+                onRefreshConversations={refreshConversations}
+                onConversationReadState={handleConversationReadState}
+                onNotificationPreferenceChange={handleNotificationPreferenceChange}
+                initialThreadRootId={initialThreadRootId}
+                targetMessageSequence={targetMessageSequence}
+                targetReplyMessageId={targetReplyMessageId}
+                onClearMessageAnchor={handleClearMessageAnchor}
+                onThreadRouteChange={handleThreadRouteChange}
+                onNavigate={onNavigate}
+                onSignedOut={onSignedOut}
+              />
+            )}
+          </Suspense>
         </main>
       </div>
 
@@ -1309,13 +1337,15 @@ export function AppShell({
       ) : null}
 
       {profileOpen ? (
-        <ProfileDialog
-          session={session}
-          alertController={alertController}
-          onSessionChange={onSessionChange}
-          onSignedOut={onSignedOut}
-          onClose={closeProfile}
-        />
+        <Suspense fallback={null}>
+          <ProfileDialog
+            session={session}
+            alertController={alertController}
+            onSessionChange={onSessionChange}
+            onSignedOut={onSignedOut}
+            onClose={closeProfile}
+          />
+        </Suspense>
       ) : null}
     </div>
   );
