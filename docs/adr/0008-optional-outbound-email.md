@@ -26,7 +26,7 @@ Every SMTP step is raced against a timer and `close()` is never awaited, because
 
 - A mailbox now protects each account once self-service password reset ships. Reset links are short lived and single use, and requests are throttled, but an attacker with the mailbox has the account.
 - Work in `ctx.waitUntil` is dropped when workerd stops (measured: 51 ms after SIGTERM). A reset email requested just before a restart or deploy can be lost. This is accepted and documented; invite emails are awaited so the Admin sees the real result.
-- Invalid email settings stop the Worker: every request fails with a `ConfigurationError`, the logs name the offending settings (never their values), and the health check fails. A deployment is never half configured.
+- Invalid email settings stop the Worker: every request, the health check included, answers `503` with code `configuration_error` and no details, and the logs name the offending settings once (never their values). A deployment is never half configured.
 - Credentials live only in the env file and are never logged, returned by the API, or placed in a `SendResult`.
 - SPF and DKIM are set up at the mail provider. Confab cannot do that for the operator.
 - Tests cannot reach a local fake SMTP server under the production launch. The SMTP client is unit-tested against an in-memory socket, and a Worker containing only the mail module is run in real workerd under a Cap'n Proto config that allows local addresses and trusts a test CA. See the Phase 1 section of the outbound email plan for how the later phases observe mail.

@@ -13,8 +13,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 - Optional outbound email settings: `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY` (`starttls` or
   `tls`), `SMTP_USERNAME`, `SMTP_PASSWORD`, and `MAIL_FROM`. Email is on only when `SMTP_HOST` and
-  `MAIL_FROM` are both set. A partial or invalid combination stops the Worker with an error that
-  names the setting and never repeats a value. The mail host must be a public DNS name with a
+  `MAIL_FROM` are both set. A partial or invalid combination makes every request, the health check
+  included, answer `503` with code `configuration_error`; the logs name the setting once and never
+  repeat a value. The mail host must be a public DNS name with a
   publicly trusted certificate, and there is no plaintext mode. This release adds the mail module
   only: nothing sends email yet, and a deployment without these settings behaves as before. See
   ADR 0008.

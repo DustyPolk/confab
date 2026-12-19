@@ -1,3 +1,5 @@
+import { createServer } from "node:net";
+
 import { describe, expect, it } from "vitest";
 
 import { AppStartupError, completeFirstRunSetup, startApp, type RunningApp } from "../harness";
@@ -63,6 +65,17 @@ async function observe(app: RunningApp): Promise<Observation[]> {
   return observations;
 }
 
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() => (address !== null && typeof address === "object" ? resolve(address.port) : reject(new Error("no port"))));
+    });
+  });
+}
+
 describe("email settings", () => {
   it("change nothing a user can observe in Phase 1, and the credentials never reach logs or responses", async () => {
     const off = await startApp();
@@ -105,6 +118,52 @@ describe("email settings", () => {
     expect(text).not.toContain(PASSWORD);
     expect(text).not.toContain(USERNAME);
     expect(text).not.toContain("192.0.2.10");
+  }, 30_000);
+
+  it("answers every request, health check included, with 503 configuration_error and no details, and logs once", async () => {
+    const port = await freePort();
+    const base = `http://127.0.0.1:${String(port)}`;
+    const starting = startApp({
+      port,
+      env: { ...MAIL_ENV, SMTP_HOST: "192.0.2.10" },
+      startupTimeoutMs: 4_000,
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    const seen: { path: string; status: number; contentType: string | null; text: string }[] = [];
+    const deadline = Date.now() + 3_500;
+    while (seen.length < 6 && Date.now() < deadline) {
+      for (const path of ["/api/health", "/", "/api/auth/me"]) {
+        try {
+          const response = await fetch(`${base}${path}`, { signal: AbortSignal.timeout(500) });
+          seen.push({
+            path,
+            status: response.status,
+            contentType: response.headers.get("content-type"),
+            text: await response.text(),
+          });
+        } catch {
+          // workerd is not listening yet
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+
+    const failure = await starting;
+    expect(failure).toBeInstanceOf(AppStartupError);
+    expect(seen.length).toBeGreaterThanOrEqual(6);
+    for (const entry of seen) {
+      expect(entry.status, entry.path).toBe(503);
+      expect(entry.contentType).toContain("application/json");
+      expect(JSON.parse(entry.text)).toEqual({
+        error: { code: "configuration_error", message: "The server is not configured correctly." },
+      });
+      expect(entry.text).not.toMatch(/SMTP|MAIL|192\.0\.2\.10/);
+    }
+    const logs = (failure as AppStartupError).message;
+    expect(logs.match(/mail configuration invalid/g)).toHaveLength(1);
   }, 30_000);
 
   describe("through workerd's --env-file parser", () => {

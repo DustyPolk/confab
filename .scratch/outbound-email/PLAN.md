@@ -99,9 +99,10 @@ Status: built on branch `feature/mail-module`. ADR 0008 records the decision.
 - `config.ts`: `resolveMailConfig(env)` returns `{ok: true, config: MailConfig | null}` or a list of
   problems. A problem is a setting name plus an issue code from a closed table, so no setting value
   can reach a log.
-- `index.ts`: `mailerFor(env)` is where route handlers get the mailer. `assertMailConfiguration(env)`
-  runs at the top of every request in `src/worker/index.ts`, logs the problems once, and throws, so a
-  bad configuration fails every request and the health check.
+- `index.ts`: `mailerFor(env)` is where route handlers get the mailer. `resolution.ts` memoizes the
+  validation per isolate. `hasInvalidMailConfiguration(env)` runs at the top of every request in
+  `src/worker/index.ts`, logs the problems once, and the Worker answers 503 `configuration_error`
+  with no details, so a bad configuration fails every request and the health check.
 
 ### Decisions made during the build
 
