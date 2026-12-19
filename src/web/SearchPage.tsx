@@ -12,12 +12,14 @@ import type {
 } from "../shared/api";
 import {
   SEARCH_QUERY_MAX_LENGTH,
+  computeHighlightRanges,
   parseSearchQuery,
   splitTextWithHighlights,
   updateSearchQueryFilter,
 } from "../shared/search";
 import { ApiRequestError, fetchMembers, fetchSearch } from "./api";
 import { CloseIcon, PaperclipIcon, SearchIcon } from "./Icons";
+import { MarkdownBody } from "./MarkdownBody";
 import { formatMessageTimestamp } from "./MessageItem";
 import { UserAvatar } from "./UserAvatar";
 import { useUserIdentity } from "./user-identity";
@@ -155,6 +157,11 @@ export function SearchPage({
   const appActions = useAppMenuActions();
   const [inputValue, setInputValue] = useState(initialQuery);
   const [submittedQuery, setSubmittedQuery] = useState(initialQuery.trim());
+  const renderMatchedText = useMemo(() => {
+    const parsed = parseSearchQuery(submittedQuery);
+    const terms = parsed.ok ? parsed.value.terms : [];
+    return (text: string) => <HighlightedText text={text} ranges={computeHighlightRanges(text, terms)} />;
+  }, [submittedQuery]);
   const [results, setResults] = useState<SearchResultItem[] | null>(null);
   const resultsRef = useRef<SearchResultItem[] | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -626,12 +633,17 @@ export function SearchPage({
                       ) : null}
 
                       {item.highlights.bodyExcerpt.length > 0 ? (
-                        <p className="search-result-snippet mention-body" data-testid="search-result-body">
-                          <HighlightedText
-                            text={item.highlights.bodyExcerpt}
-                            ranges={item.highlights.bodyRanges}
+                        <div
+                          className="search-result-snippet message-body message-body--markdown mention-body"
+                          data-testid="search-result-body"
+                        >
+                          <MarkdownBody
+                            body={item.highlights.bodyExcerpt}
+                            mentions={item.message.mentions}
+                            currentUserId={session.user.id}
+                            renderText={renderMatchedText}
                           />
-                        </p>
+                        </div>
                       ) : null}
 
                       {item.message.attachments.length > 0 ? (
