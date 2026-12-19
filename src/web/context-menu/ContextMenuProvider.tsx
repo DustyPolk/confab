@@ -29,7 +29,7 @@ import type { ContextMenuActionItem, OpenContextMenuRequest } from "./types";
 
 export interface ContextMenuController {
   open: (request: OpenContextMenuRequest) => void;
-  close: () => void;
+  close: (options?: { restoreFocus?: boolean }) => void;
 }
 
 const NOOP_CONTROLLER: ContextMenuController = { open: () => {}, close: () => {} };
@@ -74,7 +74,7 @@ function createMenuStore() {
       nextId += 1;
       emit();
     },
-    close(): void {
+    close(options?: { restoreFocus?: boolean }): void {
       const closing = current;
       if (closing === null) {
         return;
@@ -82,7 +82,7 @@ function createMenuStore() {
       current = null;
       emit();
       const target = closing.request.restoreFocusTo;
-      if (target !== null && target.isConnected) {
+      if (options?.restoreFocus !== false && target !== null && target.isConnected) {
         target.focus({ preventScroll: true });
       }
     },
@@ -131,7 +131,12 @@ function ContextMenuHost({
     return null;
   }
   return createPortal(
-    <MenuSurface key={open.id} request={open.request} onClose={store.close} />,
+    <MenuSurface
+      key={open.id}
+      request={open.request}
+      onClose={() => store.close()}
+      onFocusLeft={() => store.close({ restoreFocus: false })}
+    />,
     document.body,
   );
 }
@@ -151,9 +156,12 @@ const TYPEAHEAD_KEY = /^[\p{L}\p{N}]$/u;
 function MenuSurface({
   request,
   onClose,
+  onFocusLeft,
 }: {
   request: OpenContextMenuRequest;
   onClose: () => void;
+  /** Focus went to something outside the menu (a dialog, the Quick Switcher); do not pull it back. */
+  onFocusLeft: () => void;
 }): React.JSX.Element {
   const rootRef = useRef<HTMLDivElement>(null);
   const [state, dispatch] = useReducer(menuReducer, undefined, () =>
@@ -287,6 +295,12 @@ function MenuSurface({
       ref={rootRef}
       className="context-menu-root"
       onKeyDown={handleKeyDown}
+      onBlur={(event) => {
+        const next = event.relatedTarget;
+        if (next instanceof Node && rootRef.current?.contains(next) !== true) {
+          onFocusLeft();
+        }
+      }}
       onContextMenu={(event) => event.preventDefault()}
     >
       {state.levels.map((level, levelIndex) => (

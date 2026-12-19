@@ -784,3 +784,27 @@ test("keeps a menu open when another member's message auto-scrolls the timeline,
     expect(monitor.consoleErrors).toEqual([]);
   });
 });
+
+test("closes the menu when focus moves to the Quick Switcher and lets Escape close the dialog", async ({
+  page,
+}) => {
+  await withApp(async (app) => {
+    const workspace = await seedWorkspace(app);
+    const own = await sendMessage(workspace.admin.client, workspace.roomId, { body: "Focus target" });
+    const monitor = monitorPage(page, app, [401]);
+    await signInAndOpenRoom(page, app, workspace.admin.email, workspace.admin.password);
+
+    await messageRow(page, own.message.id).click({ button: "right" });
+    await expect(menu(page)).toBeVisible();
+    await page.keyboard.press("Control+k");
+    const quickSwitcher = page.getByTestId("quick-switcher");
+    await expect(quickSwitcher).toBeVisible();
+    await expect(menu(page)).toHaveCount(0);
+    // Closing the menu must not pull focus back out of the dialog.
+    await expect(quickSwitcher.locator("input")).toBeFocused();
+
+    await page.keyboard.press("Escape");
+    await expect(quickSwitcher).toHaveCount(0);
+    expect(monitor.consoleErrors).toEqual([]);
+  });
+});
