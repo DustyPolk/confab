@@ -164,6 +164,48 @@ export function checkConversationAccess(
 }
 
 /**
+ * Lists every User for whom `checkConversationAccess` returns `allowed`:
+ * active Members with a Channel membership row, or the active participants of
+ * a DM. Realtime fanout uses this to check every connected User against one
+ * snapshot in a constant number of queries.
+ */
+export function listConversationAccessUserIds(
+  sql: DomainSqlStorage,
+  conversationId: string,
+): ReadonlySet<string> {
+  const audience = readConversationAudience(sql, conversationId);
+  if (audience === null) {
+    return new Set();
+  }
+  if (audience.kind === "channel") {
+    return new Set(
+      sql
+        .exec<{ user_id: string }>(
+          `SELECT cm.user_id
+             FROM channel_members cm
+             JOIN memberships ms ON ms.user_id = cm.user_id
+            WHERE cm.conversation_id = ? AND ms.status = 'active'`,
+          conversationId,
+        )
+        .toArray()
+        .map((row) => row.user_id),
+    );
+  }
+  return new Set(
+    sql
+      .exec<{ user_id: string }>(
+        `SELECT ms.user_id
+           FROM dm_conversations dm
+           JOIN memberships ms ON ms.user_id IN (dm.user_low_id, dm.user_high_id)
+          WHERE dm.conversation_id = ? AND ms.status = 'active'`,
+        conversationId,
+      )
+      .toArray()
+      .map((row) => row.user_id),
+  );
+}
+
+/**
  * Resolves whether `actingUserId` may create a new Message or Thread Reply in
  * a Conversation. Enforces `checkConversationAccess` and, for DMs, additionally
  * requires the other DM participant to hold an active Membership so posting

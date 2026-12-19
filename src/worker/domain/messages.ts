@@ -38,6 +38,7 @@ import type {
   MessageAuthor,
   MessageMention,
   ReactionSummary,
+  ThreadReadState,
   ThreadSummary,
 } from "../../shared/api";
 import {
@@ -72,6 +73,8 @@ import {
   type MessageRelationContext,
 } from "./message-relations";
 import {
+  readThreadReadState,
+  readThreadReadStates,
   readThreadViewerStates,
   registerThreadParticipant,
   type ThreadViewerState,
@@ -451,6 +454,79 @@ export function findMessageById(
     .exec<MessageRow>(`${MESSAGE_SELECT} WHERE m.id = ?`, messageId)
     .toArray()[0];
   return row === undefined ? null : toMessage(sql, row, viewerUserId);
+}
+
+/** One Message as seen by each of several viewers. */
+export interface MessageViews {
+  /**
+   * The canonical Message for `viewerUserId`, equal to
+   * `findMessageById(sql, messageId, viewerUserId)` at the snapshot it was read
+   * in. Viewers whose viewer-specific fields match share one object, so callers
+   * can serialize once per distinct view.
+   */
+  forViewer(viewerUserId: string): Message;
+}
+
+/**
+ * Reads one Message for many viewers at once (realtime fanout): the
+ * viewer-neutral DTO is hydrated once, and only the viewer-specific fields
+ * (`reactions[].reactedByMe`, and `threadParticipant` / `unreadReplyCount` on
+ * roots) are resolved per viewer, with Thread participation for every listed
+ * viewer read in batched queries. Returns null when the Message does not exist.
+ * Any new viewer-specific Message field must be resolved here too.
+ */
+export function readMessageViews(
+  sql: DomainSqlStorage,
+  messageId: string,
+  viewerUserIds: readonly string[],
+): MessageViews | null {
+  const row = sql
+    .exec<MessageRow>(`${MESSAGE_SELECT} WHERE m.id = ?`, messageId)
+    .toArray()[0];
+  if (row === undefined) {
+    return null;
+  }
+  const neutral = toMessage(sql, row, "");
+  const isRoot = neutral.rootMessageId === null;
+  const threadStates = isRoot
+    ? readThreadReadStates(sql, neutral.conversationId, neutral.id, viewerUserIds)
+    : new Map<string, ThreadReadState>();
+  const views = new Map<string, Message>();
+
+  return {
+    forViewer(viewerUserId) {
+      let threadState = NO_THREAD_VIEWER_STATE;
+      if (isRoot) {
+        let state = threadStates.get(viewerUserId);
+        if (state === undefined) {
+          state = readThreadReadState(sql, neutral.conversationId, neutral.id, viewerUserId);
+          threadStates.set(viewerUserId, state);
+        }
+        if (state.participant) {
+          threadState = { threadParticipant: true, unreadReplyCount: state.unreadReplyCount };
+        }
+      }
+      const reactedByMe = neutral.reactions.map((summary) =>
+        summary.reactors.some((reactor) => reactor.id === viewerUserId),
+      );
+      const key = `${threadState.threadParticipant ? 1 : 0}:${threadState.unreadReplyCount}:${reactedByMe
+        .map((reacted) => (reacted ? 1 : 0))
+        .join("")}`;
+      let view = views.get(key);
+      if (view === undefined) {
+        view = {
+          ...neutral,
+          reactions: neutral.reactions.map((summary, index) =>
+            reactedByMe[index] ? { ...summary, reactedByMe: true } : summary,
+          ),
+          threadParticipant: threadState.threadParticipant,
+          unreadReplyCount: threadState.unreadReplyCount,
+        };
+        views.set(key, view);
+      }
+      return view;
+    },
+  };
 }
 
 /**

@@ -80,70 +80,111 @@ function readConversationReadSequence(
   return row === undefined ? 0 : Number(row.read_sequence);
 }
 
-/** Counts unread root Messages after `readSequence`, excluding own Messages and Tombstones. */
-function countUnreadConversationMessages(
-  sql: DomainSqlStorage,
-  conversationId: string,
-  viewerUserId: string,
-  readSequence: number,
-): number {
-  const row = sql
-    .exec<CountRow>(
-      `SELECT COUNT(*) AS count
-         FROM messages m
-        WHERE m.conversation_id = ?
-          AND m.root_message_id IS NULL
-          AND m.deleted_at IS NULL
-          AND m.author_id != ?
-          AND m.sequence > ?`,
-      conversationId,
-      viewerUserId,
-      readSequence,
-    )
-    .toArray()[0];
-  return Number(row?.count ?? 0);
+/**
+ * Builds the VALUES rows (column `column1`) for batched per-Member reads: one
+ * bound parameter per User, so `queryInBatches` keeps every statement under
+ * the Durable Object bound-parameter cap.
+ */
+function viewerRows(batch: readonly string[]): string {
+  return batch.map(() => "(?)").join(", ");
 }
 
+type ConversationReadStateRow = {
+  user_id: string;
+  read_sequence: number;
+  unread_count: number;
+  unread_mention_count: number;
+};
+
 /**
- * Counts unread direct Mentions for one Member in one Conversation: root
- * Mentions whose Message is after the Conversation read position, plus Reply
- * Mentions whose Message is after that Thread participant's read position.
- * Tombstoned Messages never count. A Reply Mention whose participant row is
- * missing counts as unread (position 0) rather than silently disappearing.
+ * Reads derived Conversation read state for several Members in one snapshot:
+ * one statement for the Conversation's newest sequence plus one statement per
+ * batch of Members, whatever the number of Members. Returns one entry per
+ * distinct input User.
+ *
+ * `latestSequence` is the Conversation's sequence counter (including Replies);
+ * `readSequence` is the stored position, or 0 when none exists; `unreadCount`
+ * counts root Messages after `readSequence` excluding the Member's own Messages
+ * and Tombstones; `unreadMentionCount` counts root Mentions after
+ * `readSequence` plus Reply Mentions after their Thread's participant read
+ * position. Tombstoned Messages never count, and a Reply Mention whose
+ * participant row is missing counts as unread (position 0) rather than
+ * silently disappearing.
  */
-function countUnreadConversationMentions(
+export function readConversationReadStates(
+  sql: DomainSqlStorage,
+  conversationId: string,
+  viewerUserIds: readonly string[],
+): Map<string, ConversationReadState> {
+  const states = new Map<string, ConversationReadState>();
+  if (viewerUserIds.length === 0) {
+    return states;
+  }
+  const latestSequence = readConversationLatestSequence(sql, conversationId) ?? 0;
+  for (const row of queryInBatches<ConversationReadStateRow, string>(
+    sql,
+    viewerUserIds,
+    (_placeholders, batch) => ({
+      query: `SELECT
+                p.user_id,
+                p.read_sequence,
+                (SELECT COUNT(*)
+                   FROM messages m
+                  WHERE m.conversation_id = p.conversation_id
+                    AND m.root_message_id IS NULL
+                    AND m.deleted_at IS NULL
+                    AND m.author_id != p.user_id
+                    AND m.sequence > p.read_sequence) AS unread_count,
+                (SELECT COUNT(*)
+                   FROM message_mentions mm
+                   JOIN messages m ON m.id = mm.message_id
+                  WHERE mm.conversation_id = p.conversation_id
+                    AND mm.mentioned_user_id = p.user_id
+                    AND m.deleted_at IS NULL
+                    AND (
+                      (m.root_message_id IS NULL AND m.sequence > p.read_sequence)
+                      OR (
+                        m.root_message_id IS NOT NULL
+                        AND NOT EXISTS (
+                          SELECT 1
+                            FROM thread_participants tp
+                           WHERE tp.root_message_id = m.root_message_id
+                             AND tp.user_id = mm.mentioned_user_id
+                             AND m.sequence <= tp.read_sequence
+                        )
+                      )
+                    )) AS unread_mention_count
+                FROM (
+                  SELECT
+                    v.column1 AS user_id,
+                    t.conversation_id,
+                    COALESCE(rp.read_sequence, 0) AS read_sequence
+                  FROM (VALUES ${viewerRows(batch)}) v
+                  CROSS JOIN (SELECT ? AS conversation_id) t
+                  LEFT JOIN conversation_read_positions rp
+                    ON rp.conversation_id = t.conversation_id AND rp.user_id = v.column1
+                ) p`,
+      params: [...batch, conversationId],
+    }),
+  )) {
+    states.set(row.user_id, {
+      conversationId,
+      readSequence: Number(row.read_sequence),
+      latestSequence,
+      unreadCount: Number(row.unread_count),
+      unreadMentionCount: Number(row.unread_mention_count),
+    });
+  }
+  return states;
+}
+
+/** Reads one Member's derived Conversation read state (see `readConversationReadStates`). */
+export function readConversationReadState(
   sql: DomainSqlStorage,
   conversationId: string,
   viewerUserId: string,
-  readSequence: number,
-): number {
-  const row = sql
-    .exec<CountRow>(
-      `SELECT COUNT(*) AS count
-         FROM message_mentions mm
-         JOIN messages m ON m.id = mm.message_id
-        WHERE mm.conversation_id = ?
-          AND mm.mentioned_user_id = ?
-          AND m.deleted_at IS NULL
-          AND (
-            (m.root_message_id IS NULL AND m.sequence > ?)
-            OR (
-              m.root_message_id IS NOT NULL
-              AND NOT EXISTS (
-                SELECT 1
-                  FROM thread_participants tp
-                 WHERE tp.root_message_id = m.root_message_id
-                   AND tp.user_id = mm.mentioned_user_id
-                   AND m.sequence <= tp.read_sequence
-              )
-            )
-          )`,
-      conversationId,
-      viewerUserId,
-      readSequence,
-    )
-    .toArray()[0];
-  return Number(row?.count ?? 0);
+): ConversationReadState {
+  return readConversationReadStates(sql, conversationId, [viewerUserId]).get(viewerUserId)!;
 }
 
 /**
@@ -183,70 +224,6 @@ export function countUnreadConversationThreadReplies(
     )
     .toArray()[0];
   return Number(row?.count ?? 0);
-}
-
-/**
- * Counts unread Reply Mentions in one Thread for a participating Member:
- * Reply Mentions of that root after the participant's Thread read position.
- * Root Mentions belong to the Conversation and are never counted here.
- */
-function countUnreadThreadMentions(
-  sql: DomainSqlStorage,
-  conversationId: string,
-  rootMessageId: string,
-  viewerUserId: string,
-  readSequence: number,
-): number {
-  const row = sql
-    .exec<CountRow>(
-      `SELECT COUNT(*) AS count
-         FROM message_mentions mm
-         JOIN messages m ON m.id = mm.message_id
-        WHERE mm.mentioned_user_id = ?
-          AND m.conversation_id = ?
-          AND m.root_message_id = ?
-          AND m.deleted_at IS NULL
-          AND m.sequence > ?`,
-      viewerUserId,
-      conversationId,
-      rootMessageId,
-      readSequence,
-    )
-    .toArray()[0];
-  return Number(row?.count ?? 0);
-}
-
-/**
- * Reads one Member's derived Conversation read state. `latestSequence` is the
- * Conversation's sequence counter (including Replies); `unreadCount` counts
- * root Messages after `readSequence` excluding the Member's own Messages and
- * Tombstones; `unreadMentionCount` counts root Mentions after `readSequence`
- * plus Reply Mentions after their Thread's participant read position.
- */
-export function readConversationReadState(
-  sql: DomainSqlStorage,
-  conversationId: string,
-  viewerUserId: string,
-): ConversationReadState {
-  const latestSequence = readConversationLatestSequence(sql, conversationId) ?? 0;
-  const readSequence = readConversationReadSequence(sql, conversationId, viewerUserId);
-  return {
-    conversationId,
-    readSequence,
-    latestSequence,
-    unreadCount: countUnreadConversationMessages(
-      sql,
-      conversationId,
-      viewerUserId,
-      readSequence,
-    ),
-    unreadMentionCount: countUnreadConversationMentions(
-      sql,
-      conversationId,
-      viewerUserId,
-      readSequence,
-    ),
-  };
 }
 
 /**
@@ -291,49 +268,36 @@ function readThreadParticipantReadSequence(
   return row === undefined ? null : Number(row.read_sequence);
 }
 
-/** Counts unread Replies for a participant after `readSequence`. */
-function countUnreadThreadReplies(
-  sql: DomainSqlStorage,
-  conversationId: string,
-  rootMessageId: string,
-  viewerUserId: string,
-  readSequence: number,
-): number {
-  const row = sql
-    .exec<CountRow>(
-      `SELECT COUNT(*) AS count
-         FROM messages m
-        WHERE m.conversation_id = ?
-          AND m.root_message_id = ?
-          AND m.deleted_at IS NULL
-          AND m.author_id != ?
-          AND m.sequence > ?`,
-      conversationId,
-      rootMessageId,
-      viewerUserId,
-      readSequence,
-    )
-    .toArray()[0];
-  return Number(row?.count ?? 0);
-}
+type ThreadReadStateRow = {
+  user_id: string;
+  read_sequence: number;
+  unread_reply_count: number;
+  unread_mention_count: number;
+};
 
 /**
- * Reads one Member's viewer-specific Thread read state for a root Message.
- * Non-participants get `participant: false`, `readSequence: null`, and
- * `unreadReplyCount: 0` and `unreadMentionCount: 0`; participants get their
- * stored position, derived unread Reply count, and derived unread Reply Mention
- * count.
+ * Reads viewer-specific Thread read state for a root Message for several
+ * Members in one snapshot: one statement for the Thread's newest sequence plus
+ * one statement per batch of Members. Returns one entry per distinct input
+ * User. Non-participants get `participant: false`, `readSequence: null`, and
+ * zero unread counts; participants get their stored position, the unread
+ * Replies by others after it (Tombstones excluded), and the unread Reply
+ * Mentions after it. Root Mentions belong to the Conversation and never count
+ * here.
  */
-export function readThreadReadState(
+export function readThreadReadStates(
   sql: DomainSqlStorage,
   conversationId: string,
   rootMessageId: string,
-  viewerUserId: string,
-): ThreadReadState {
+  viewerUserIds: readonly string[],
+): Map<string, ThreadReadState> {
+  const states = new Map<string, ThreadReadState>();
+  if (viewerUserIds.length === 0) {
+    return states;
+  }
   const latestSequence = readThreadLatestSequence(sql, conversationId, rootMessageId);
-  const readSequence = readThreadParticipantReadSequence(sql, rootMessageId, viewerUserId);
-  if (readSequence === null) {
-    return {
+  for (const userId of viewerUserIds) {
+    states.set(userId, {
       conversationId,
       rootMessageId,
       participant: false,
@@ -341,29 +305,58 @@ export function readThreadReadState(
       latestSequence,
       unreadReplyCount: 0,
       unreadMentionCount: 0,
-    };
+    });
   }
-  return {
-    conversationId,
-    rootMessageId,
-    participant: true,
-    readSequence,
-    latestSequence,
-    unreadReplyCount: countUnreadThreadReplies(
-      sql,
+  for (const row of queryInBatches<ThreadReadStateRow, string>(
+    sql,
+    viewerUserIds,
+    (_placeholders, batch) => ({
+      query: `SELECT
+                tp.user_id,
+                tp.read_sequence,
+                (SELECT COUNT(*)
+                   FROM messages m
+                  WHERE m.conversation_id = t.conversation_id
+                    AND m.root_message_id = t.root_message_id
+                    AND m.deleted_at IS NULL
+                    AND m.author_id != tp.user_id
+                    AND m.sequence > tp.read_sequence) AS unread_reply_count,
+                (SELECT COUNT(*)
+                   FROM message_mentions mm
+                   JOIN messages m ON m.id = mm.message_id
+                  WHERE mm.mentioned_user_id = tp.user_id
+                    AND m.conversation_id = t.conversation_id
+                    AND m.root_message_id = t.root_message_id
+                    AND m.deleted_at IS NULL
+                    AND m.sequence > tp.read_sequence) AS unread_mention_count
+                FROM (VALUES ${viewerRows(batch)}) v
+                CROSS JOIN (SELECT ? AS conversation_id, ? AS root_message_id) t
+                JOIN thread_participants tp
+                  ON tp.root_message_id = t.root_message_id AND tp.user_id = v.column1`,
+      params: [...batch, conversationId, rootMessageId],
+    }),
+  )) {
+    states.set(row.user_id, {
       conversationId,
       rootMessageId,
-      viewerUserId,
-      readSequence,
-    ),
-    unreadMentionCount: countUnreadThreadMentions(
-      sql,
-      conversationId,
-      rootMessageId,
-      viewerUserId,
-      readSequence,
-    ),
-  };
+      participant: true,
+      readSequence: Number(row.read_sequence),
+      latestSequence,
+      unreadReplyCount: Number(row.unread_reply_count),
+      unreadMentionCount: Number(row.unread_mention_count),
+    });
+  }
+  return states;
+}
+
+/** Reads one Member's viewer-specific Thread read state (see `readThreadReadStates`). */
+export function readThreadReadState(
+  sql: DomainSqlStorage,
+  conversationId: string,
+  rootMessageId: string,
+  viewerUserId: string,
+): ThreadReadState {
+  return readThreadReadStates(sql, conversationId, rootMessageId, [viewerUserId]).get(viewerUserId)!;
 }
 
 export interface ThreadViewerState {

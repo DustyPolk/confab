@@ -68,9 +68,17 @@ const db = new DatabaseSync(":memory:");
 db.exec("PRAGMA foreign_keys = ON");
 const statements = new Map<string, StatementSync>();
 let statementCount = 0;
+let capturePlans = false;
+const fanoutPlans = new Map<string, string[]>();
 const sql = {
   exec(query: string, ...bindings: unknown[]) {
     statementCount += 1;
+    if (capturePlans && /COUNT\(/.test(query) && !fanoutPlans.has(query)) {
+      fanoutPlans.set(
+        query,
+        (db.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...(bindings as SQLInputValue[])) as Array<{ detail: string }>).map((row) => row.detail),
+      );
+    }
     let statement = statements.get(query);
     if (statement === undefined) {
       statement = db.prepare(query);
@@ -372,8 +380,10 @@ function rootSend(conversation: SeedConversation, author: string, body: string, 
 // ---------------------------------------------------------------------------
 const midChannel = [...otherChannels].sort((left, right) => Math.abs(left.members.length - 60) - Math.abs(right.members.length - 60))[0]!;
 for (let count = 0; count < WARMUP_SENDS; count += 1) {
+  capturePlans = count === WARMUP_SENDS - 1;
   rootSend(general, users[count]!, `warmup ${count}`, false);
 }
+capturePlans = false;
 const sent = [];
 for (let count = 0; count < TIMED_SENDS; count += 1) {
   const author = users[(count * 37) % USERS]!;
@@ -478,6 +488,10 @@ plans.unreadMessages = (
 plans.unreadMentions = (
   db.prepare(`EXPLAIN QUERY PLAN SELECT COUNT(*) AS count FROM message_mentions mm JOIN messages m ON m.id = mm.message_id WHERE mm.conversation_id = ? AND mm.mentioned_user_id = ? AND m.deleted_at IS NULL AND ((m.root_message_id IS NULL AND m.sequence > ?) OR (m.root_message_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM thread_participants tp WHERE tp.root_message_id = m.root_message_id AND tp.user_id = mm.mentioned_user_id AND m.sequence <= tp.read_sequence)))`).all("cnv_general", planUser, 0) as Array<{ detail: string }>
 ).map((row) => row.detail);
+const compact = (query: string) => query.replace(/\s+/g, " ").trim();
+for (const [query, plan] of fanoutPlans) {
+  plans[`fanout: ${compact(query).slice(0, 160)}`] = plan;
+}
 process.stdout.write(
   `${JSON.stringify({
     label: args.get("label") ?? "run",
