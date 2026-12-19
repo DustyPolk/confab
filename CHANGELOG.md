@@ -29,6 +29,17 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   edit, and delete. The Notification preference options and the last-Admin rule are also shared.
 - A new direct message opened with `?to=` no longer replaces a recipient you picked first, and
   shows a notice when that Member is not active.
+- Search reads only Messages in the caller's own Channels and DMs and stops after one page. In
+  local tests, a common-word search over 600,000 Messages takes about 37 ms instead of about
+  415 ms, and editing or deleting a Message no longer scans the Search index.
+- Search results render Message formatting (bold, italics, code, links) the way the timeline
+  does, instead of showing the raw Markdown. Matched words are still highlighted.
+
+### Upgrade notes
+
+- Migration 18 rebuilds the Search index when the server starts. The first request waits for the
+  rebuild, which took about 1.2 seconds per 300,000 Messages in local tests. Take a backup before
+  upgrading: rolling back to an earlier version needs a restore of that backup.
 
 ## [0.2.0-beta.1] - 2026-12-19
 

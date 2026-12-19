@@ -2371,6 +2371,19 @@ Channel page), and Remove from Channel on member rows.
     `level TEXT NOT NULL CHECK (level IN ('all', 'mentions', 'muted'))`, and `updated_at` (no
     backfill rows needed; missing rows resolve to `'all'` for DMs and `'mentions'` for Channels).
 
+  Migration 18 (`search_index_order_keys`) rebuilds the Search index so that a Search reads only
+  readable matches, one page at a time:
+  - `messages.search_key` — immutable, unique, and assigned when a Message is first indexed. It is
+    `(3776860055551 − created_at in Unix ms) × 4096 + n`, where `n` counts earlier-indexed
+    Messages in the same millisecond, so ascending key order is newest first.
+  - `message_search_index` — FTS5 table (`unicode61`) keyed by `search_key`, with columns
+    `conversation` (`'c' || hex(conversation_id)`), `body`, and `attachment_names`. Search matches
+    the caller's readable Conversations in the `conversation` column, so FTS5 skips everything
+    else, and the user's terms only in `body` and `attachment_names`.
+  - `message_search_fts` — now a view over the index with `INSTEAD OF` insert and delete triggers,
+    so the writers in `src/worker/domain/search-index.ts` are unchanged and an edit or Tombstone
+    deletes one index row by key.
+
   **Operational tooling & `v0.2` configuration:**
   - All Abuse-Control rate limits (`SIGN_IN_EMAIL_GLOBAL_*`, `AVATAR_*`, `MESSAGE_SEND_*`,
     `MESSAGE_EDIT_*`, `REACTION_TOGGLE_*`, `PROFILE_UPDATE_*`, `REALTIME_UPGRADE_*`, `SEARCH_*`,
