@@ -26,7 +26,7 @@ const PNG_BYTES = Buffer.from(
 
 interface Workspace {
   admin: { client: HttpClient; email: string; password: string };
-  alice: { client: HttpClient; email: string; password: string };
+  alice: { client: HttpClient; email: string; password: string; userId: string };
   roomId: string;
 }
 
@@ -49,7 +49,12 @@ async function seedWorkspace(app: RunningApp): Promise<Workspace> {
   expect((await alice.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
   return {
     admin: { client: setup.client, email: "ctx-admin@example.test", password: adminPassword },
-    alice: { client: alice.client, email: alice.email, password: alice.password },
+    alice: {
+      client: alice.client,
+      email: alice.email,
+      password: alice.password,
+      userId: alice.response.json<{ user: { id: string } }>().user.id,
+    },
     roomId: room.channel.id,
   };
 }
@@ -811,6 +816,58 @@ test("closes the menu when focus moves to the Quick Switcher and lets Escape clo
 
     await page.keyboard.press("Escape");
     await expect(quickSwitcher).toHaveCount(0);
+    expect(monitor.consoleErrors).toEqual([]);
+  });
+});
+
+test("keeps a hand-picked recipient over ?to= and explains a ?to= that matches no active member", async ({
+  page,
+}) => {
+  await withApp(async (app) => {
+    const workspace = await seedWorkspace(app);
+    const bob = await joinViaInvite(app, workspace.admin.client, {
+      email: "ctx-bob@example.test",
+      handle: "ctx-bob",
+      displayName: "Ctx Bob",
+    });
+    const monitor = monitorPage(page, app, [401]);
+    await signInThroughUi(page, app, workspace.admin.email, workspace.admin.password);
+    await waitForRealtimeConnected(page);
+
+    // The picker loads first; the page's own preselect lookup is held until after the manual pick.
+    let membersRequests = 0;
+    let release: () => void = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/api/members", async (route) => {
+      membersRequests += 1;
+      if (membersRequests === 2) {
+        await released;
+      }
+      await route.fallback();
+    });
+    await page.goto(`${app.baseUrl}/dm/new?to=${workspace.alice.userId}`);
+    await page.getByRole("combobox", { name: "To" }).focus();
+    await page.getByRole("option", { name: new RegExp(bob.displayName) }).click();
+    await expect(page.getByTestId("new-dm-member-selected")).toContainText("Ctx Bob");
+    release();
+    await expect.poll(() => membersRequests).toBeGreaterThanOrEqual(2);
+    await page.waitForTimeout(300);
+    await expect(page.getByTestId("new-dm-member-selected")).toContainText("Ctx Bob");
+    await expect(page.getByTestId("new-dm-member-selected")).not.toContainText("Ctx Alice");
+    await expect(page.getByTestId("new-dm-preselect-missing")).toHaveCount(0);
+    await page.unroute("**/api/members");
+
+    // An id that is not an active member leaves the picker empty and says why.
+    await page.goto(`${app.baseUrl}/dm/new?to=usr_doesnotexist0000`);
+    await expect(page.getByTestId("new-dm-preselect-missing")).toBeVisible();
+    await expect(page.getByTestId("new-dm-member-selected")).toHaveCount(0);
+
+    // A valid id still preselects.
+    await page.goto(`${app.baseUrl}/dm/new?to=${workspace.alice.userId}`);
+    await expect(page.getByTestId("new-dm-member-selected")).toContainText("Ctx Alice");
+    await expect(page.getByTestId("new-dm-preselect-missing")).toHaveCount(0);
     expect(monitor.consoleErrors).toEqual([]);
   });
 });

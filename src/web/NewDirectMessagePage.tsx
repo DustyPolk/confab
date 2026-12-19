@@ -38,8 +38,10 @@ export function NewDirectMessagePage({
   const { resolveUser } = useUserIdentity();
   const [selected, setSelected] = useState<MemberDirectoryEntry | null>(null);
   const resolvedSelected = selected !== null ? resolveUser(selected) : null;
+  const [preselectMissing, setPreselectMissing] = useState(false);
 
   useEffect(() => {
+    setPreselectMissing(false);
     if (preselectedUserId === null || preselectedUserId === session.user.id) {
       return;
     }
@@ -47,9 +49,15 @@ export function NewDirectMessagePage({
     void fetchMembers(controller.signal)
       .then((result) => {
         const match = result.members.find((member) => member.id === preselectedUserId);
-        if (match !== undefined && !controller.signal.aborted) {
-          setSelected(match);
+        if (controller.signal.aborted) {
+          return;
         }
+        if (match === undefined) {
+          setPreselectMissing(true);
+          return;
+        }
+        // A recipient the user picked by hand while this loaded wins over the link.
+        setSelected((current) => current ?? match);
       })
       .catch(() => {
         // The picker stays available; a failed preselect only skips the shortcut.
@@ -112,6 +120,11 @@ export function NewDirectMessagePage({
           <p className="muted">
             Select an active Member above to open an empty direct message composer.
           </p>
+          {preselectMissing ? (
+            <p className="muted" role="status" data-testid="new-dm-preselect-missing">
+              That Member is not available, so no one is selected. They may have been deactivated.
+            </p>
+          ) : null}
         </div>
       )}
     </div>
