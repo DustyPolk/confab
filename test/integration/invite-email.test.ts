@@ -116,7 +116,6 @@ describe("invite emails", () => {
       expect(mail.subject).toBe("Ada Admin invited you to join Mail Workspace on Confab");
       expect(mail.headers["auto-submitted"]).toBe("auto-generated");
 
-      // The same link in both parts, built from APP_URL, token in the fragment.
       const link = linkInMail(mail);
       expect(link).toBe(body.inviteUrl);
       expect(link).toBe(`${app.baseUrl}/invite#${token}`);
@@ -229,17 +228,14 @@ describe("invite emails", () => {
       expect(response.status).toBe(201);
       const body = response.json<CreateInviteResponse>();
       expect(body.delivery).toEqual({ status: "failed", reason });
-      // No credential, host, port, or server text can be in the response.
       for (const secret of [SMTP_PASSWORD, SMTP_USERNAME, "localhost", String(fixtures.smtp.starttlsPort), "noreply@confab.test"]) {
         expect(response.bodyText).not.toContain(secret);
       }
-      // The invite was not rolled back or revoked, and its link works.
       expect(body.invite.status).toBe("pending");
       expect((await pendingFor(admin, email)).map((invite) => invite.id)).toEqual([body.invite.id]);
       const token = extractInviteToken(body.inviteUrl);
       expect((await inspect(app, token)).status).toBe(200);
       expect((await accept(app, token)).status).toBe(201);
-      // The log says what failed, never to whom or with what.
       expect(app.logs.combined.text).toMatch(new RegExp(`"event":"mail","msg":"mail send failed","purpose":"invite","result":"${logKind(reason)}"`));
       for (const secret of [SMTP_PASSWORD, email]) {
         expect(app.logs.combined.text).not.toContain(secret);
@@ -329,12 +325,10 @@ describe("invite emails", () => {
       expect(linkInMail(mails[0] ?? failMissing())).toBe(created.inviteUrl);
       expect(linkInMail(mails[1] ?? failMissing())).toBe(body.inviteUrl);
 
-      // Old link is dead, new link accepts.
       expect((await inspect(app, oldToken)).status).toBe(404);
       expect((await accept(app, oldToken)).status).toBe(404);
       expect((await inspect(app, newToken)).status).toBe(200);
 
-      // Listing and statuses stay coherent: one revoked, one pending.
       const list = (await admin.get("/api/admin/invites")).json<InviteListResponse>();
       const forEmail = list.invites.filter((invite) => invite.email === email);
       expect(forEmail.map((invite) => invite.status).sort()).toEqual(["pending", "revoked"]);
@@ -466,7 +460,6 @@ describe("invite emails", () => {
       const secondId = second.response.json<AuthSessionResponse>().user.id;
       const promote = await admin.patch(`/api/admin/members/${secondId}`, { json: { role: "admin" } });
       expect(promote.status).toBe(200);
-      // The promoted Admin can send, and the same attempt later fails once demoted.
       expect((await createViaApi(second.client, uniqueEmail("by.second.admin"))).status).toBe(201);
 
       const before = fixtures.smtp.messages.length;
@@ -480,20 +473,16 @@ describe("invite emails", () => {
         expect(responses.map((response) => response.status)).toEqual([status, status, status]);
       };
 
-      // A plain Member: 403. No session: 401.
       await expectNoSend(member.client, 403);
       await expectNoSend(app.client(), 401);
 
-      // A demoted Admin keeps their session but loses the authority at once.
       expect((await admin.patch(`/api/admin/members/${secondId}`, { json: { role: "member" } })).status).toBe(200);
       await expectNoSend(second.client, 403);
 
-      // A deactivated Admin has no session left.
       expect((await admin.patch(`/api/admin/members/${secondId}`, { json: { role: "admin" } })).status).toBe(200);
       expect((await admin.patch(`/api/admin/members/${secondId}`, { json: { status: "deactivated" } })).status).toBe(200);
       await expectNoSend(second.client, 401);
 
-      // Only the promoted Admin's earlier send, before any of this, reached the server.
       expect(fixtures.smtp.messages.length).toBe(before);
       expect(mailTo(fixtures.smtp, target)).toEqual([]);
     });
@@ -581,18 +570,15 @@ describe("invite emails", () => {
       expect(body.invite.status).toBe("pending");
       expect((await admin.get("/api/auth/me")).json<AuthSessionResponse>().emailEnabled).toBe(false);
 
-      // Resend still works by hand: a fresh link, nothing sent.
       const resent = await admin.post(`/api/admin/invites/${body.invite.id}/resend`);
       expect(resent.status).toBe(201);
       expect(resent.json<ResendInviteResponse>().delivery).toEqual({ status: "not_configured" });
       expect((await inspect(app, extractInviteToken(body.inviteUrl))).status).toBe(404);
 
-      // There is nothing to test, and the answer says so without consuming a send.
       const test = await admin.post("/api/admin/email/test");
       expect(test.status).toBe(409);
       expect(test.json<ApiErrorBody>().error.code).toBe("email_not_configured");
 
-      // Nothing mail-related is ever logged.
       expect(app.logs.combined.text).not.toContain('"event":"mail"');
       expect(fixtures.smtp.messages.length).toBe(before);
     });

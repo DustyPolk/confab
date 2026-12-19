@@ -169,7 +169,6 @@ describe("generated Cap'n Proto launch is a faithful stand-in", () => {
       return {
         status: response.status,
         headers,
-        // Normalize the random port, then ids and timestamps that differ per run.
         body: response.bodyText
           .split(`127.0.0.1:${String(app.port)}`)
           .join("<host>")

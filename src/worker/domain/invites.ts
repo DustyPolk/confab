@@ -188,9 +188,7 @@ export function createInvite(
 }
 
 export interface ResendInviteInput {
-  /** The pending invite whose link is being replaced. */
   inviteId: string;
-  /** Id for the replacement invite. */
   newInviteId: string;
   /** SHA-256 hash of the replacement's raw token; the raw token never reaches storage. */
   newTokenHash: string;

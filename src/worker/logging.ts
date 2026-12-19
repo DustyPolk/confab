@@ -93,14 +93,8 @@ export interface MailConfigInvalidLogEvent {
   problems: string[];
 }
 
-/** Which feature asked for an email. A fixed set, so nothing user-supplied reaches the log. */
 export type MailPurpose = "invite" | "invite_resend" | "test";
 
-/**
- * The outcome of one send. Carries the result `kind`, the SMTP step, and a
- * reply code or reason where the module reports one: never an address, a
- * message, a server's reply text, or a setting value.
- */
 export interface MailSendLogEvent {
   ts: string;
   level: "info" | "warn";
@@ -423,7 +417,6 @@ export function logMailConfigInvalid(
   );
 }
 
-/** Logs one send outcome with the fields of `SendResult` that are safe to keep. */
 export function logMailSend(
   purpose: MailPurpose,
   result: SendResult | { readonly kind: "internal_error" },

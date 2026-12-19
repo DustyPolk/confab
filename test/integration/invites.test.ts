@@ -101,7 +101,7 @@ describe("Admin invitation management", () => {
       expect(created.setCookies).toEqual([]);
 
       const body = created.json<CreateInviteResponse>();
-      expect(Object.keys(body).sort()).toEqual(["invite", "inviteUrl"]);
+      expect(Object.keys(body).sort()).toEqual(["delivery", "invite", "inviteUrl"]);
       expect(body.invite.id).toMatch(INVITE_ID_PATTERN);
       expect(body.invite).toMatchObject({
         email: "invitee@example.test",

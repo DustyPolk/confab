@@ -6,10 +6,10 @@
  * Bodies are quoted-printable, so the templates stay ASCII.
  */
 import { TOKEN_LINK_TTL_DAYS } from "../auth/one-time-token";
+import { DISPLAY_NAME_MAX_LENGTH, WORKSPACE_NAME_MAX_LENGTH } from "../../shared/validation";
 import type { OutboundMessage } from "./types";
 
-/** Longest name placed in a subject or body. Names are at most 80 characters when valid. */
-const MAX_NAME_CHARACTERS = 80;
+const MAX_NAME_CHARACTERS = Math.max(DISPLAY_NAME_MAX_LENGTH, WORKSPACE_NAME_MAX_LENGTH);
 const ELLIPSIS = "...";
 
 /**
@@ -19,7 +19,6 @@ const ELLIPSIS = "...";
  */
 const UNSAFE_NAME_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu;
 
-/** One clean line: unsafe characters become spaces, runs collapse, the ends are trimmed, and length is capped. */
 export function cleanName(value: string, fallback: string): string {
   const collapsed = value.replace(UNSAFE_NAME_CHARACTERS, " ").replace(/\s+/g, " ").trim();
   if (collapsed === "") {
@@ -57,7 +56,6 @@ export interface InviteEmailInput {
   /** The invited address, already validated. */
   readonly to: string;
   readonly workspaceName: string;
-  /** Display name of the Admin who issued this invite. */
   readonly inviterName: string;
   /** The one-time link, built from `APP_URL`. Its token is in the fragment. */
   readonly inviteUrl: string;

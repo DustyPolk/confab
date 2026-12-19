@@ -48,12 +48,10 @@ function describeInviteTiming(invite: InviteSummary): string {
   }
 }
 
-/** The invite whose one-time link is on screen, with what happened when its email was sent. */
 interface CreatedInvite {
   invite: InviteSummary;
   inviteUrl: string;
   delivery: EmailDelivery;
-  /** True when this link replaced an earlier one, which no longer works. */
   resent: boolean;
 }
 
@@ -63,9 +61,8 @@ interface CreatedInvite {
  * and derived statuses, and revoke pending invites. When the deployment can
  * send email, the invite is also emailed, a failed send says so and leaves the
  * link to copy, and a pending invite can be resent (a fresh link replaces the
- * old one). With email off the screen is exactly what it always was. Non-Admins
- * never reach this screen; the API and Workspace DO enforce Admin authority
- * independently.
+ * old one). Non-Admins never reach this screen; the API and Workspace DO
+ * enforce Admin authority independently.
  */
 export function AdminInvitesPage({
   session,
@@ -496,7 +493,6 @@ export function AdminInvitesPage({
   );
 }
 
-/** What happened to the email, in words, above the link that is still shown only once. */
 function CreatedNote({ created }: { created: CreatedInvite }): React.JSX.Element {
   const { delivery, invite, resent } = created;
   switch (delivery.status) {

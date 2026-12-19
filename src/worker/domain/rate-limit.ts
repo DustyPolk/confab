@@ -176,12 +176,10 @@ export function adminInviteRateLimitBucket(userId: string): string {
   return `${POLICY_BUCKET_PREFIX.adminInvite}${userId}`;
 }
 
-/** Invite resends (each can send an email) are throttled per Admin, apart from create and revoke. */
 export function adminInviteResendRateLimitBucket(userId: string): string {
   return `${POLICY_BUCKET_PREFIX.adminInviteResend}${userId}`;
 }
 
-/** "Send test email" attempts are throttled per Admin. */
 export function adminEmailTestRateLimitBucket(userId: string): string {
   return `${POLICY_BUCKET_PREFIX.adminEmailTest}${userId}`;
 }

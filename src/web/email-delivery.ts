@@ -7,11 +7,6 @@ export interface EmailFailureText {
   hint: string;
 }
 
-/**
- * What an Admin should read when an email could not be sent. The reasons come
- * from the API's typed outcome; the text never repeats anything a mail server
- * said, because the API does not return it.
- */
 export function describeEmailFailure(reason: EmailFailureReason): EmailFailureText {
   switch (reason) {
     case "auth_failed":

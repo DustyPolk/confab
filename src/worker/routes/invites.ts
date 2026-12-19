@@ -139,9 +139,6 @@ export async function handleAdminInviteCreate({
 
   switch (result.status) {
     case "created": {
-      // The invite is committed. Only now does any network I/O start, in this
-      // stateless Worker and not inside the Durable Object. Whatever the send
-      // does, the invite stays valid and the Admin still gets `inviteUrl`.
       const delivery = await deliverEmail(env, "invite", () =>
         buildInviteEmail({
           to: result.invite.email,

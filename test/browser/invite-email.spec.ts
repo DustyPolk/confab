@@ -55,7 +55,6 @@ test("Admin invites someone by email, and the invitee follows the emailed link t
     await openInvites(page, app);
     await expect(page.getByText(/Each invite is emailed to the address it is bound to/)).toBeVisible();
 
-    // Creating the invite emails it and says so, while keeping the link to copy.
     const inviteeEmail = "emailed-invitee@example.test";
     await page.getByLabel("Email").fill(inviteeEmail);
     await page.getByRole("button", { name: "Create invite" }).click();
@@ -66,7 +65,6 @@ test("Admin invites someone by email, and the invitee follows the emailed link t
     await expect(pending.getByText("Pending", { exact: true })).toBeVisible();
     await expect(pending.getByRole("button", { name: `Resend invite to ${inviteeEmail}` })).toBeVisible();
 
-    // The message the invitee received.
     const [mail] = await waitForMailTo(fixtures.smtp, inviteeEmail);
     if (mail === undefined) {
       throw new Error("no mail was received");
@@ -77,7 +75,6 @@ test("Admin invites someone by email, and the invitee follows the emailed link t
     expect(new URL(emailedLink).origin).toBe(app.baseUrl);
     const token = new URL(emailedLink).hash.slice(1);
 
-    // The invitee follows the emailed link in their own browser.
     const inviteeContext = await browser.newContext();
     const inviteePage = await inviteeContext.newPage();
     const requests: string[] = [];
@@ -102,7 +99,6 @@ test("Admin invites someone by email, and the invitee follows the emailed link t
       await expect(inviteePage).toHaveURL(`${app.baseUrl}/`);
       await expect(inviteePage.getByRole("heading", { level: 1, name: "Mailroom" })).toBeVisible();
 
-      // The token travelled in a request body only: no URL, no Referer, no log line carries it.
       await expect.poll(() => requests.length).toBeGreaterThan(0);
       expect(requests.filter((url) => url.includes(token))).toEqual([]);
       expect(referers.filter((referer) => referer.includes(token))).toEqual([]);
@@ -113,7 +109,6 @@ test("Admin invites someone by email, and the invitee follows the emailed link t
       await inviteeContext.close();
     }
 
-    // The Admin's list now shows the invite used.
     await page.reload();
     await expect(
       page.getByRole("listitem").filter({ hasText: inviteeEmail }).getByText("Used", { exact: false }).first(),
@@ -147,7 +142,6 @@ test("Admin resends a pending invite: the old emailed link stops working and the
       throw new Error("missing mail");
     }
 
-    // One pending invite remains; the replaced one is revoked.
     const items = page.getByRole("listitem").filter({ hasText: inviteeEmail });
     await expect(items.getByText("Pending", { exact: true })).toHaveCount(1);
     await expect(items.getByText("Revoked", { exact: true })).toHaveCount(1);
@@ -190,12 +184,10 @@ test("when the email cannot be sent the invite still exists and the Admin is tol
       await expect(page.locator("body")).not.toContainText(SMTP_PASSWORD);
       expect(monitor.consoleErrors).toEqual([]);
 
-      // The longer text still fits a phone-width screen.
       await page.setViewportSize({ width: 375, height: 800 });
       expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
       await page.setViewportSize({ width: 1280, height: 720 });
 
-      // The same settings fail the Workspace page's test email with the same hint.
       await page.getByRole("navigation", { name: "Administration" }).getByRole("link", { name: "Workspace" }).click();
       await page.getByRole("button", { name: "Send test email" }).click();
       await expect(page.getByRole("alert").filter({ hasText: "Test email not sent." })).toBeVisible();

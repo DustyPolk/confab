@@ -1,12 +1,6 @@
 import type { EmailDelivery } from "../../shared/api";
 import type { SendResult } from "./types";
 
-/**
- * Turns the mail module's `SendResult` into the typed outcome the API returns
- * to an Admin. Only the failure category survives: reply codes, steps, and any
- * server text stay in the Worker (the log gets `kind` and the step), so a
- * response can never echo what a mail server said.
- */
 export function toEmailDelivery(result: SendResult): EmailDelivery {
   switch (result.kind) {
     case "sent":

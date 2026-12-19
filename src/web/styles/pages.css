@@ -1172,7 +1172,6 @@
   color: var(--text);
 }
 
-/* The invite exists but its email was not sent: the link below is the way to deliver it. */
 .invite-created--failed {
   border-color: color-mix(in srgb, var(--warning) 40%, var(--border));
   background: var(--warning-bg);

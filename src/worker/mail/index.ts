@@ -1,7 +1,6 @@
 /**
  * Entry point for route handlers: `mailerFor(env)` returns the resolved
- * `Mailer`. Invite emails and the Admin test email call it; later phases add
- * password reset.
+ * `Mailer`.
  */
 import type { EmailDelivery } from "../../shared/api";
 import { resolveAppOrigin, type ConfigEnv } from "../config";

@@ -137,17 +137,13 @@ describe("invite email", () => {
   it.each(HOSTILE_NAMES)("keeps %s inert as the Workspace name and the inviter name", (_label, hostile) => {
     const message = buildInviteEmail({ ...base, workspaceName: hostile, inviterName: hostile });
 
-    // No raw hostile markup survives into the HTML part.
     expect(message.html).not.toMatch(/<script/i);
     expect(message.html).not.toMatch(/<img/i);
     expect(message.html.match(/<a /g)).toHaveLength(2);
     expect(tagNames(message.html)).toEqual(INVITE_TAGS);
-    // The subject is one clean line.
     expect(message.subject).not.toMatch(/[\u0000-\u001f\u007f\u2028\u2029\u202a-\u202e]/);
-    // The text part carries the name as plain text and adds nothing of its own.
     expect(message.text.split("\n")[0]).not.toMatch(/[\r\u0000-\u0008\u000b-\u001f]/);
 
-    // The mail module accepts it, and the finished message has no injected header or extra part.
     const built = buildMessage({
       from: { address: "noreply@confab.test", name: "Confab" },
       message,

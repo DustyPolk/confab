@@ -74,9 +74,8 @@ export function mailTo(smtp: StartedFakeSmtpServer, address: string): ReceivedMa
 }
 
 /**
- * Waits for the n-th message to an address. An awaited send has already
- * finished when its response returns, but a later phase sends after the
- * response, so tests poll instead of asserting right away.
+ * Waits for the n-th message to an address. Polls because the fake server
+ * records a message slightly after the sender's connection closes.
  */
 export function waitForMailTo(
   smtp: StartedFakeSmtpServer,
@@ -93,7 +92,6 @@ export function waitForMailTo(
   );
 }
 
-/** The one-time link in a message's text part. */
 export function linkInMail(mail: ReceivedMail): string {
   const match = /https?:\/\/\S+#\S+/.exec(mail.text);
   if (match === null) {
