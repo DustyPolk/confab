@@ -4,5 +4,5 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": ["node"]
   },
-  "include": ["test/browser/**/*.ts", "scripts/ui-shots/**/*.ts", "scripts/ui-shots.config.ts"]
+  "include": ["test/browser/**/*.ts", "scripts/ui-shots/**/*.ts", "scripts/ui-shots.config.ts", "scripts/demo-video/**/*.ts"]
 }
