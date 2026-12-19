@@ -246,6 +246,11 @@ const MAX_NAMES: ReadonlyArray<readonly [string, string]> = [
   ["80 angle brackets", "<".repeat(80)],
 ];
 
+/** True when every surrogate is half of a pair. */
+function isWellFormed(value: string): boolean {
+  return !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(value);
+}
+
 describe("clipToUtf16Units", () => {
   it("leaves a value that fits alone", () => {
     expect(clipToUtf16Units("Acme", 10, "x")).toBe("Acme");
@@ -255,7 +260,7 @@ describe("clipToUtf16Units", () => {
     const clipped = clipToUtf16Units("\u{1F600}".repeat(80), 100, "x");
     expect(clipped.length).toBeLessThanOrEqual(100);
     expect(clipped.endsWith("...")).toBe(true);
-    expect(clipped.isWellFormed()).toBe(true);
+    expect(isWellFormed(clipped)).toBe(true);
     expect(clipped.slice(0, -3)).toBe("\u{1F600}".repeat((clipped.length - 3) / 2));
   });
 
@@ -294,7 +299,7 @@ describe("every template builds for the longest names a Member or Workspace can 
       expiresAt: EXPIRES,
     });
     expect(message.subject.length).toBeLessThanOrEqual(300);
-    expect(message.subject.isWellFormed()).toBe(true);
+    expect(isWellFormed(message.subject)).toBe(true);
     expect(build(message)).toMatchObject({ ok: true });
   });
 
