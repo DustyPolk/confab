@@ -910,3 +910,109 @@ test("sends no second member update from a menu opened before the first one star
     expect(monitor.consoleErrors).toEqual([]);
   });
 });
+
+test("asks before leaving a private Channel from the sidebar menu and the header, and leaves public ones at once", async ({
+  page,
+}) => {
+  await withApp(async (app) => {
+    const workspace = await seedWorkspace(app);
+    const secret = await createChannel(workspace.admin.client, {
+      slug: "secret-room",
+      visibility: "private",
+    });
+    expect(
+      (await workspace.admin.client.post(`/api/channels/${secret.channel.id}/members`, {
+        json: { userId: workspace.alice.userId },
+      })).status,
+    ).toBeLessThan(300);
+    const monitor = monitorPage(page, app, [401]);
+    await signInAndOpenRoom(page, app, workspace.alice.email, workspace.alice.password);
+    const leaves: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && request.url().endsWith("/leave")) {
+        leaves.push(request.url());
+      }
+    });
+
+    const channels = page.getByRole("navigation", { name: "Channels" });
+    const secretRow = channels.locator(`li[data-conversation-id="${secret.channel.id}"]`);
+    const confirm = page.getByRole("group", { name: "Confirm leave channel" });
+
+    // Sidebar menu: the item only asks; Cancel keeps the Member in the Channel.
+    await secretRow.getByRole("link").click({ button: "right" });
+    await menuItem(page, "Leave channel").click();
+    await expect(confirm).toBeVisible();
+    await expect(confirm).toContainText("Someone will need to add you back");
+    expect(leaves).toEqual([]);
+    await confirm.getByRole("button", { name: "Cancel" }).click();
+    await expect(confirm).toHaveCount(0);
+    await expect(secretRow).toHaveCount(1);
+    expect(leaves).toEqual([]);
+
+    // Header button asks too.
+    await secretRow.getByRole("link").click();
+    await expect(page.getByRole("main").getByRole("heading", { level: 2, name: "#secret-room" })).toBeVisible();
+    await page.getByRole("button", { name: "Leave Channel" }).click();
+    await expect(confirm).toBeVisible();
+    expect(leaves).toEqual([]);
+    await confirm.getByRole("button", { name: "Cancel" }).click();
+    await expect(confirm).toHaveCount(0);
+    await page.getByRole("button", { name: "Leave Channel" }).click();
+    await confirm.getByRole("button", { name: "Confirm leave" }).click();
+    await expect(page).toHaveURL(`${app.baseUrl}/channels`);
+    await expect(secretRow).toHaveCount(0);
+    expect(leaves).toHaveLength(1);
+
+    // Public Channels keep the one-click leave from the menu.
+    const roomRow = channels.locator("li.channel-item", { hasText: "menus-room" }).first();
+    await roomRow.getByRole("link").click({ button: "right" });
+    await menuItem(page, "Leave channel").click();
+    await expect(roomRow).toHaveCount(0);
+    expect(leaves).toHaveLength(2);
+    await expect(confirm).toHaveCount(0);
+    expect(monitor.consoleErrors).toEqual([]);
+  });
+});
+
+test("refreshes conversations after a 404 from the menu's leave and clears the error on navigation or after a few seconds", async ({
+  page,
+}) => {
+  await withApp(async (app) => {
+    const workspace = await seedWorkspace(app);
+    const monitor = monitorPage(page, app, [401, 404]);
+    await signInAndOpenRoom(page, app, workspace.alice.email, workspace.alice.password);
+    const refreshes: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "GET" && new URL(request.url()).pathname === "/api/conversations") {
+        refreshes.push(request.url());
+      }
+    });
+    await page.route("**/api/channels/*/leave", (route) =>
+      route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        body: JSON.stringify({ error: { code: "not_found", message: "That Channel is gone." } }),
+      }),
+    );
+    const channels = page.getByRole("navigation", { name: "Channels" });
+    const roomRow = channels.locator("li.channel-item", { hasText: "menus-room" }).first();
+    const error = page.getByTestId("sidebar-menu-error");
+
+    await roomRow.getByRole("link").click({ button: "right" });
+    const before = refreshes.length;
+    await menuItem(page, "Leave channel").click();
+    await expect(error).toContainText("That Channel is gone.");
+    await expect.poll(() => refreshes.length).toBeGreaterThan(before);
+
+    // Navigating clears it.
+    await channels.getByRole("link", { name: "#general", exact: true }).click();
+    await expect(error).toHaveCount(0);
+
+    // Otherwise it clears itself.
+    await roomRow.getByRole("link").click({ button: "right" });
+    await menuItem(page, "Leave channel").click();
+    await expect(error).toBeVisible();
+    await expect(error).toHaveCount(0, { timeout: 9_000 });
+    expect(monitor.consoleErrors).toEqual([]);
+  });
+});

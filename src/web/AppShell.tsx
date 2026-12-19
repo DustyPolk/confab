@@ -58,6 +58,7 @@ import {
   UsersIcon,
 } from "./Icons";
 import { MentionsPage } from "./MentionsPage";
+import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
 import { NewDirectMessagePage } from "./NewDirectMessagePage";
 import { ProfileDialog } from "./ProfileDialog";
 import { SearchPage } from "./SearchPage";
@@ -167,6 +168,9 @@ function ThemeIcon({ preference, size = 16 }: { preference: ThemePreference; siz
  *   and Admin links) that slides over as a drawer on mobile viewports (`<= 760px`).
  * - Rounded main Conversation / view canvas (`<main className="shell-main">`).
  */
+/** How long a sidebar menu action error stays on screen before it clears itself. */
+const MENU_ERROR_VISIBLE_MS = 5000;
+
 export function AppShell({
   session,
   pathname,
@@ -349,6 +353,22 @@ export function AppShell({
   }, [activeChannelSlug, conversations, dmConversationId, generalChannel.id, generalChannel.slug]);
 
   const [menuActionError, setMenuActionError] = useState<string | null>(null);
+  /** A private Channel the sidebar menu asked to leave, waiting for the Member to confirm. */
+  const [pendingLeave, setPendingLeave] = useState<{ id: string; slug: string } | null>(null);
+  const [leavingFromMenu, setLeavingFromMenu] = useState(false);
+
+  // A menu error is a transient note about a gesture the Member has since moved past.
+  useEffect(() => {
+    if (menuActionError === null) {
+      return;
+    }
+    const timer = window.setTimeout(() => setMenuActionError(null), MENU_ERROR_VISIBLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [menuActionError]);
+  useEffect(() => {
+    setMenuActionError(null);
+    setPendingLeave(null);
+  }, [pathname, search]);
 
   const runMenuAction = useCallback(
     async (work: () => Promise<void>, fallback: string): Promise<void> => {
@@ -368,6 +388,26 @@ export function AppShell({
       }
     },
     [onSignedOut],
+  );
+
+  const leaveFromMenu = useCallback(
+    (conversationId: string): Promise<void> =>
+      runMenuAction(async () => {
+        try {
+          await leaveChannel(conversationId);
+        } catch (error) {
+          // The Channel changed under the sidebar (removed, or access lost); show what is true now.
+          if (error instanceof ApiRequestError && (error.status === 403 || error.status === 404)) {
+            await refreshConversations();
+          }
+          throw error;
+        }
+        await refreshConversations();
+        if (activeConversationId === conversationId) {
+          onNavigate(CHANNEL_DIRECTORY_PATH);
+        }
+      }, "Could not leave the Channel. Please try again."),
+    [activeConversationId, onNavigate, refreshConversations, runMenuAction],
   );
 
   const sidebarMenuTargets = useContextMenuTargets((target) => {
@@ -416,13 +456,12 @@ export function AppShell({
       actions: {
         ...actions,
         leave: () => {
-          void runMenuAction(async () => {
-            await leaveChannel(conversationId);
-            await refreshConversations();
-            if (activeConversationId === conversationId) {
-              onNavigate(CHANNEL_DIRECTORY_PATH);
-            }
-          }, "Could not leave the Channel. Please try again.");
+          if (channel?.visibility === "private") {
+            setMenuActionError(null);
+            setPendingLeave({ id: conversationId, slug: channel.slug });
+            return;
+          }
+          void leaveFromMenu(conversationId);
         },
       },
     });
@@ -1054,6 +1093,21 @@ export function AppShell({
                         );
                       })}
                     </ul>
+                    {pendingLeave !== null ? (
+                      <LeaveChannelConfirm
+                        slug={pendingLeave.slug}
+                        leaving={leavingFromMenu}
+                        onConfirm={() => {
+                          const { id } = pendingLeave;
+                          setLeavingFromMenu(true);
+                          void leaveFromMenu(id).finally(() => {
+                            setLeavingFromMenu(false);
+                            setPendingLeave(null);
+                          });
+                        }}
+                        onCancel={() => setPendingLeave(null)}
+                      />
+                    ) : null}
                     {menuActionError !== null ? (
                       <p className="sidebar-error-text" role="alert" data-testid="sidebar-menu-error">
                         {menuActionError}

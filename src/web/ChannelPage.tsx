@@ -19,6 +19,7 @@ import { ChannelMembersPanel } from "./ChannelMembersPanel";
 import { ChannelTopicDialog } from "./ChannelTopicDialog";
 import { ConversationPinsPanel } from "./ConversationPinsPanel";
 import { ConversationTimeline } from "./ConversationTimeline";
+import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
 import { HashIcon, LockIcon, PencilIcon, PinIcon, UsersIcon } from "./Icons";
 import { NotificationPreferencePicker } from "./NotificationPreferencePicker";
 import { useRealtime } from "./realtime";
@@ -93,6 +94,7 @@ export function ChannelPage({
   const [joinError, setJoinError] = useState<string | null>(null);
   const [leaving, setLeaving] = useState(false);
   const [leaveError, setLeaveError] = useState<string | null>(null);
+  const [confirmingLeave, setConfirmingLeave] = useState(false);
   const [rightPaneMode, setRightPaneMode] = useState<"none" | "members" | "pins">("none");
   const [topicDialogOpen, setTopicDialogOpen] = useState(false);
   const [memberPreview, setMemberPreview] = useState<MemberDirectoryEntry[] | null>(null);
@@ -161,6 +163,10 @@ export function ChannelPage({
   const publicChannel = directory?.find((channel) => channel.slug === slug) ?? null;
 
   const joinedChannelId = joinedChannel?.id ?? null;
+
+  useEffect(() => {
+    setConfirmingLeave(false);
+  }, [joinedChannelId]);
 
   // Lightweight preview load for the Channel header's overlapping avatar stack & count.
   useEffect(() => {
@@ -278,6 +284,7 @@ export function ChannelPage({
     const channel = joinedChannel;
     setLeaving(true);
     setLeaveError(null);
+    setConfirmingLeave(false);
     try {
       await leaveChannel(channel.id);
       await onRefreshConversations();
@@ -415,8 +422,12 @@ export function ChannelPage({
               <button
                 className="button button--ghost"
                 type="button"
-                disabled={leaving}
+                disabled={leaving || confirmingLeave}
                 onClick={() => {
+                  if (joinedChannel.visibility === "private") {
+                    setConfirmingLeave(true);
+                    return;
+                  }
                   void handleLeave();
                 }}
               >
@@ -425,6 +436,17 @@ export function ChannelPage({
             ) : null}
           </div>
         </header>
+
+        {confirmingLeave ? (
+          <LeaveChannelConfirm
+            slug={joinedChannel.slug}
+            leaving={leaving}
+            onConfirm={() => {
+              void handleLeave();
+            }}
+            onCancel={() => setConfirmingLeave(false)}
+          />
+        ) : null}
 
         {leaveError !== null ? (
           <div className="alert alert--error header-alert" role="alert">
