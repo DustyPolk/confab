@@ -64,8 +64,11 @@ function step(items: readonly ContextMenuItem[], from: number | null, delta: 1 |
   return null;
 }
 
-function labelOf(item: ContextMenuItem): string | null {
-  return item.kind === "separator" ? null : item.label;
+/** Leading emoji, punctuation, and spaces are decoration; typeahead matches the first letter or digit after them. */
+const LEADING_DECORATION = /^[^\p{L}\p{N}]+/u;
+
+function typeaheadTextOf(item: ContextMenuItem): string | null {
+  return item.kind === "separator" ? null : item.label.replace(LEADING_DECORATION, "");
 }
 
 function withLast(state: MenuState, change: (level: MenuLevel) => MenuLevel): MenuState {
@@ -117,7 +120,7 @@ export function menuReducer(state: MenuState, action: MenuAction): MenuState {
       for (let offset = 1; offset <= count; offset += 1) {
         const index = (start + offset) % count;
         const item = level.items[index]!;
-        if (isFocusable(item) && labelOf(item)?.toLowerCase().startsWith(needle) === true) {
+        if (isFocusable(item) && typeaheadTextOf(item)?.toLowerCase().startsWith(needle) === true) {
           return moveTo(state, index);
         }
       }

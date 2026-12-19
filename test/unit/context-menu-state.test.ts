@@ -126,6 +126,20 @@ describe("menuReducer", () => {
     expect(run(state, { type: "typeahead", key: "z" })).toBe(state);
   });
 
+  it("matches typeahead against the label without its leading emoji and spaces", () => {
+    const reactions: ContextMenuItem[] = [
+      action("up", "👍 Thumbs up", noop),
+      action("heart", "❤️ Heart", noop),
+      action("done", "✅ Done", noop),
+      action("more", "More…", noop),
+    ];
+    const state = initMenuState(reactions, false);
+    expect(activeId(run(state, { type: "typeahead", key: "t" }))).toBe("up");
+    expect(activeId(run(state, { type: "typeahead", key: "h" }))).toBe("heart");
+    expect(activeId(run(state, { type: "typeahead", key: "d" }))).toBe("done");
+    expect(activeId(run(state, { type: "typeahead", key: "m" }))).toBe("more");
+  });
+
   it("exposes the highlighted action only when it is enabled", () => {
     const state = initMenuState(sample(), true);
     expect(activeAction(state)?.id).toBe("reply");
