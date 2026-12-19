@@ -15,7 +15,13 @@ import {
 import { AdminInvitesPage } from "./AdminInvitesPage";
 import { AdminMembersPage } from "./AdminMembersPage";
 import { AdminWorkspacePage } from "./AdminWorkspacePage";
-import { ApiRequestError, signOut } from "./api";
+import {
+  ApiRequestError,
+  leaveChannel,
+  markConversationRead,
+  signOut,
+  updateConversationNotificationPreference,
+} from "./api";
 import {
   createBrowserAlertController,
   formatDocumentTitle,
@@ -78,6 +84,10 @@ import {
   parseAppRoute,
 } from "./router";
 import { AppMenuActionsProvider, type AppMenuActions } from "./context-menu/app-actions";
+import { copyToClipboard } from "./context-menu/menu-clipboard";
+import { buildChannelMenu } from "./context-menu/menus/channel";
+import { buildDirectMessageMenu } from "./context-menu/menus/dm";
+import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
 import { useTheme, type ThemePreference } from "./theme";
 
 interface AppShellProps {
@@ -337,6 +347,86 @@ export function AppShell({
     }
     return null;
   }, [activeChannelSlug, conversations, dmConversationId, generalChannel.id, generalChannel.slug]);
+
+  const [menuActionError, setMenuActionError] = useState<string | null>(null);
+
+  const runMenuAction = useCallback(
+    async (work: () => Promise<void>, fallback: string): Promise<void> => {
+      setMenuActionError(null);
+      try {
+        await work();
+      } catch (error) {
+        if (error instanceof ApiRequestError) {
+          if (error.status === 401) {
+            onSignedOut();
+            return;
+          }
+          setMenuActionError(error.message);
+          return;
+        }
+        setMenuActionError(fallback);
+      }
+    },
+    [onSignedOut],
+  );
+
+  const sidebarMenuTargets = useContextMenuTargets((target) => {
+    const row = target.closest<HTMLElement>("li[data-conversation-id]");
+    const conversationId = row?.dataset.conversationId;
+    const summary = conversations?.find((entry) => entry.id === conversationId);
+    if (row === null || conversationId === undefined || summary === undefined) {
+      return null;
+    }
+    const href =
+      summary.kind === "channel" && summary.channel !== null
+        ? summary.channel.isGeneral
+          ? HOME_PATH
+          : channelPath(summary.channel.slug)
+        : dmConversationPath(summary.id);
+    const actions = {
+      open: () => navigateAndClose(href),
+      markRead: () => {
+        void runMenuAction(async () => {
+          const result = await markConversationRead(conversationId);
+          handleConversationReadState(result.readState);
+        }, "Could not mark the conversation as read.");
+      },
+      setNotificationPreference: (level: NotificationPreferenceLevel) => {
+        void runMenuAction(async () => {
+          const result = await updateConversationNotificationPreference(conversationId, level);
+          handleNotificationPreferenceChange(result.conversationId, result.level);
+        }, "Could not update the notification preference.");
+      },
+      copyLink: () => {
+        void copyToClipboard(new URL(href, window.location.origin).toString());
+      },
+    };
+    const common = {
+      hasUnread: summary.unreadCount > 0 || summary.unreadMentionCount > 0,
+      notificationPreference: summary.notificationPreference,
+    };
+    if (summary.kind === "dm") {
+      return buildDirectMessageMenu({ ...common, actions });
+    }
+    const channel = summary.channel;
+    return buildChannelMenu({
+      ...common,
+      isMember: channel !== null,
+      isGeneral: channel?.isGeneral ?? true,
+      actions: {
+        ...actions,
+        leave: () => {
+          void runMenuAction(async () => {
+            await leaveChannel(conversationId);
+            await refreshConversations();
+            if (activeConversationId === conversationId) {
+              onNavigate(CHANNEL_DIRECTORY_PATH);
+            }
+          }, "Could not leave the Channel. Please try again.");
+        },
+      },
+    });
+  });
 
   useEffect(() => {
     if (activeConversationId === null) {
@@ -811,7 +901,7 @@ export function AppShell({
             </div>
           </div>
 
-          <aside className="slack-sidebar" aria-label="Workspace sidebar">
+          <aside className="slack-sidebar" aria-label="Workspace sidebar" {...sidebarMenuTargets}>
             <div className="slack-sidebar-header">
               <h1 className="slack-workspace-title" title={workspace.name}>
                 {workspace.name}
@@ -906,6 +996,7 @@ export function AppShell({
                             className={`channel-item${showRegularUnread ? " channel-item--unread" : ""}${isMuted ? " is-muted" : ""}${current ? " channel-item--active" : ""}`}
                             key={channel.id}
                             data-conversation-id={channel.id}
+                            data-conversation-kind="channel"
                             data-notification-preference={notificationPreference}
                           >
                             <a
@@ -963,6 +1054,11 @@ export function AppShell({
                         );
                       })}
                     </ul>
+                    {menuActionError !== null ? (
+                      <p className="sidebar-error-text" role="alert" data-testid="sidebar-menu-error">
+                        {menuActionError}
+                      </p>
+                    ) : null}
                     {conversationsError !== null ? (
                       <div className="sidebar-error">
                         <p className="sidebar-error-text" role="alert">
@@ -1040,6 +1136,7 @@ export function AppShell({
                               className={`dm-item${showRegularUnread ? " dm-item--unread" : ""}${isMuted ? " is-muted" : ""}${current ? " channel-item--active" : ""}`}
                               key={entry.id}
                               data-conversation-id={entry.id}
+                              data-conversation-kind="dm"
                               data-notification-preference={entry.notificationPreference}
                             >
                               <a

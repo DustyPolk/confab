@@ -185,3 +185,78 @@ test("shows a non-author no Edit or Delete and gives an Admin Delete only on oth
     }
   });
 });
+
+test("changes Notification preference, marks read, copies a link, and hides Leave for #general from the sidebar menu", async ({
+  page,
+  context,
+}) => {
+  await withApp(async (app) => {
+    const workspace = await seedWorkspace(app);
+    const quiet = await createChannel(workspace.admin.client, {
+      slug: "quiet-room",
+      visibility: "public",
+    });
+    expect((await workspace.alice.client.post(`/api/channels/${quiet.channel.id}/join`)).status).toBe(
+      200,
+    );
+    await sendMessage(workspace.alice.client, quiet.channel.id, { body: "Unread one" });
+    await sendMessage(workspace.alice.client, quiet.channel.id, { body: "Unread two" });
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const monitor = monitorPage(page, app, [401]);
+    await signInThroughUi(page, app, workspace.admin.email, workspace.admin.password);
+    await waitForRealtimeConnected(page);
+
+    const channels = page.getByRole("navigation", { name: "Channels" });
+    const quietRow = channels.locator(`li[data-conversation-id="${quiet.channel.id}"]`);
+    await expect(quietRow.getByTestId("conversation-unread-badge")).toBeVisible();
+
+    await quietRow.getByRole("link").click({ button: "right" });
+    await expect(menu(page)).toBeVisible();
+    await expect(menuItem(page, "Leave channel")).toBeVisible();
+    await menuItem(page, "Notifications").hover();
+    const submenu = page.getByTestId("context-submenu");
+    await expect(submenu.getByRole("menuitemradio", { name: "Mentions only" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    await submenu.getByRole("menuitemradio", { name: "Muted" }).click();
+    await expect(quietRow).toHaveAttribute("data-notification-preference", "muted");
+
+    await quietRow.getByRole("link").click({ button: "right" });
+    await menuItem(page, "Notifications").hover();
+    await expect(
+      page.getByTestId("context-submenu").getByRole("menuitemradio", { name: "Muted" }),
+    ).toHaveAttribute("aria-checked", "true");
+    await page.keyboard.press("Escape");
+
+    // Muted rows hide their unread badge, so switch back to count unread, then mark it read.
+    await quietRow.getByRole("link").click({ button: "right" });
+    await menuItem(page, "Notifications").hover();
+    await page.getByTestId("context-submenu").getByRole("menuitemradio", { name: "All messages" }).click();
+    await expect(quietRow).toHaveAttribute("data-notification-preference", "all");
+    await expect(quietRow.getByTestId("conversation-unread-badge")).toBeVisible();
+    await quietRow.getByRole("link").click({ button: "right" });
+    await menuItem(page, "Mark as read").click();
+    await expect(quietRow.getByTestId("conversation-unread-badge")).toHaveCount(0);
+
+    await quietRow.getByRole("link").click({ button: "right" });
+    await menuItem(page, "Copy link").click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+      `${app.baseUrl}/channels/quiet-room`,
+    );
+
+    // #general can be opened and muted but never left.
+    const generalRow = channels.locator("li.channel-item", { hasText: "general" }).first();
+    await generalRow.getByRole("link").click({ button: "right" });
+    await expect(menuItem(page, "Open channel")).toBeVisible();
+    await expect(menuItem(page, "Leave channel")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+
+    // Leaving a Channel removes its row and sends the Member to the directory.
+    await quietRow.getByRole("link").click({ button: "right" });
+    await menuItem(page, "Leave channel").click();
+    await expect(quietRow).toHaveCount(0);
+    expect(monitor.consoleErrors).toEqual([]);
+    expect(monitor.failedRequests).toEqual([]);
+  });
+});
