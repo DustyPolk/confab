@@ -1674,7 +1674,7 @@ describe("Invite acceptance", () => {
         const cookieHeader = accepted.setCookies[0] ?? "";
         expect(cookieHeader).toContain("; Secure");
         expect(parseSetCookie(cookieHeader)).toMatchObject({
-          name: "team_chat_session",
+          name: "__Host-team_chat_session",
           httpOnly: true,
           sameSite: "lax",
           secure: true,

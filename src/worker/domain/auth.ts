@@ -859,8 +859,9 @@ export type CompletePasswordChangeResult =
 
 /**
  * Atomically installs the new salted password hash, revokes every prior session
- * for the User (including the old current session), inserts a freshly minted
- * rotated session, and clears the password-change throttling window.
+ * for the User (including the old current session) and every pending reset link
+ * for them, inserts a freshly minted rotated session, and clears the
+ * password-change throttling window.
  */
 export function completePasswordChange(
   sql: DomainSqlStorage,
@@ -886,6 +887,15 @@ export function completePasswordChange(
     input.userId,
   );
   revokeSessionsForUser(sql, input.userId, { nowMs });
+  sql.exec(
+    `UPDATE password_resets
+        SET revoked_at = ?, revoked_by = ?
+      WHERE user_id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?`,
+    now,
+    input.userId,
+    input.userId,
+    now,
+  );
   sql.exec(
     `INSERT INTO sessions (id, user_id, token_hash, created_at, last_used_at, expires_at, revoked_at)
      VALUES (?, ?, ?, ?, ?, ?, NULL)`,

@@ -8,7 +8,8 @@ import zlib from "node:zlib";
 
 import { poll, requestHttp } from "./ops.mjs";
 
-export const SESSION_COOKIE_NAME = "team_chat_session";
+// A Secure (https) stack names the session cookie with the `__Host-` prefix.
+const SESSION_COOKIE_NAMES = Object.freeze(["team_chat_session", "__Host-team_chat_session"]);
 export const AVATAR_CACHE_CONTROL = "private, max-age=31536000, immutable";
 export const SANDBOX_CONTENT_SECURITY_POLICY = "default-src 'none'; sandbox";
 export const DEFAULT_AVATAR_PALETTE = Object.freeze({
@@ -385,6 +386,10 @@ export class StackClient {
     return this.cookies.has(name);
   }
 
+  hasSessionCookie() {
+    return SESSION_COOKIE_NAMES.some((name) => this.cookies.has(name));
+  }
+
   getCookie(name) {
     return this.cookies.get(name);
   }
@@ -532,7 +537,7 @@ export class StackClient {
       json: { setupToken, workspaceName, email, handle, displayName, password },
     });
     response.assertStatus(201, "first-run setup");
-    if (!this.hasCookie(SESSION_COOKIE_NAME)) {
+    if (!this.hasSessionCookie()) {
       throw new Error("first-run setup did not set a session cookie");
     }
     return response.json();
@@ -543,7 +548,7 @@ export class StackClient {
       json: { email, password },
     });
     response.assertStatus(200, "User sign-in");
-    if (!this.hasCookie(SESSION_COOKIE_NAME)) {
+    if (!this.hasSessionCookie()) {
       throw new Error("User sign-in did not set a session cookie");
     }
     return response.json();
@@ -570,7 +575,7 @@ export class StackClient {
       json: { token, handle, displayName, password },
     });
     response.assertStatus(201, `accept Invite for @${handle}`);
-    if (!this.hasCookie(SESSION_COOKIE_NAME)) {
+    if (!this.hasSessionCookie()) {
       throw new Error("Invite acceptance did not set a session cookie");
     }
     return response.json();

@@ -69,7 +69,17 @@ export interface SetupCompletedLogEvent {
 
 export type SetupLogEvent = SetupRequiredLogEvent | SetupCompletedLogEvent;
 
-export type AppLogEvent = RequestLogEvent | ErrorLogEvent | SetupLogEvent;
+const SHARED_CLIENT_IP_KEY_WARNING =
+  "TRUST_PROXY_CLIENT_IP is not true in production: every client shares one rate-limit bucket, so one client can lock everyone out of sign-in. Run workerd behind a proxy that overwrites X-Team-Chat-Client-Ip and set TRUST_PROXY_CLIENT_IP=true.";
+
+export interface ConfigWarningLogEvent {
+  ts: string;
+  level: "warn";
+  event: "config";
+  msg: typeof SHARED_CLIENT_IP_KEY_WARNING;
+}
+
+export type AppLogEvent = RequestLogEvent | ErrorLogEvent | SetupLogEvent | ConfigWarningLogEvent;
 
 export type LogWriter = (event: AppLogEvent) => void;
 
@@ -338,6 +348,19 @@ export function logWorkspaceError(
       event: "error",
       msg: input.msg,
       errorName,
+    },
+    write,
+  );
+}
+
+/** Warns that production rate limits share one client key (see `productionSharesOneClientIpKey`). */
+export function logSharedClientIpKeyWarning(write: LogWriter = defaultLogWriter): void {
+  writeSafely(
+    {
+      ts: new Date().toISOString(),
+      level: "warn",
+      event: "config",
+      msg: SHARED_CLIENT_IP_KEY_WARNING,
     },
     write,
   );

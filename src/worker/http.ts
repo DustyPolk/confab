@@ -1,5 +1,6 @@
 import type { ApiErrorBody } from "../shared/api";
 import { readSessionToken } from "./auth/session";
+import { resolveCookieSecure } from "./config";
 import type { SessionIdentity } from "./domain/auth";
 import { WORKSPACE_INSTANCE_NAME, type Env } from "./env";
 import {
@@ -214,9 +215,10 @@ export function isAdminIdentity(identity: SessionIdentity): boolean {
  */
 export async function authenticateRequest(
   request: Request,
+  env: Env,
   ctx: ExecutionContext,
 ): Promise<AuthenticationOutcome> {
-  const sessionToken = readSessionToken(request);
+  const sessionToken = readSessionToken(request, { secure: resolveCookieSecure(env) });
   if (sessionToken === null) {
     return { ok: false, response: unauthenticatedResponse() };
   }
@@ -247,9 +249,10 @@ export async function authenticateRequest(
  */
 export async function authenticateAdminRequest(
   request: Request,
+  env: Env,
   ctx: ExecutionContext,
 ): Promise<AuthenticationOutcome> {
-  const authentication = await authenticateRequest(request, ctx);
+  const authentication = await authenticateRequest(request, env, ctx);
   if (!authentication.ok) {
     return authentication;
   }
@@ -262,10 +265,10 @@ export async function authenticateAdminRequest(
 /** Router auth adapter for `member`-gated API endpoints. */
 export async function authenticateMemberContext(
   request: Request,
-  _env: Env,
+  env: Env,
   ctx: ExecutionContext,
 ): Promise<AuthOutcome<AuthContext>> {
-  const authentication = await authenticateRequest(request, ctx);
+  const authentication = await authenticateRequest(request, env, ctx);
   if (!authentication.ok) {
     return authentication;
   }
@@ -278,10 +281,10 @@ export async function authenticateMemberContext(
 /** Router auth adapter for `admin`-gated API endpoints. */
 export async function authenticateAdminContext(
   request: Request,
-  _env: Env,
+  env: Env,
   ctx: ExecutionContext,
 ): Promise<AuthOutcome<AuthContext>> {
-  const authentication = await authenticateAdminRequest(request, ctx);
+  const authentication = await authenticateAdminRequest(request, env, ctx);
   if (!authentication.ok) {
     return authentication;
   }

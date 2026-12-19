@@ -860,7 +860,7 @@ describe("sign-in", () => {
         const cookieHeader = signIn.setCookies[0] ?? "";
         expect(cookieHeader).toContain("; Secure");
         expect(parseSetCookie(cookieHeader)).toMatchObject({
-          name: "team_chat_session",
+          name: "__Host-team_chat_session",
           httpOnly: true,
           sameSite: "lax",
           secure: true,
@@ -1010,7 +1010,7 @@ describe("sign-out", () => {
           origin: "https://chat.example.test",
         });
         expect(signIn.status).toBe(200);
-        const token = client.jar.get("team_chat_session") ?? "";
+        const token = client.jar.get("__Host-team_chat_session") ?? "";
 
         const logout = await client.post("/api/auth/logout", {
           origin: "https://chat.example.test",
@@ -1019,14 +1019,14 @@ describe("sign-out", () => {
         const clearedHeader = logout.setCookies[0] ?? "";
         expect(clearedHeader).toContain("; Secure");
         expect(parseSetCookie(clearedHeader)).toMatchObject({
-          name: "team_chat_session",
+          name: "__Host-team_chat_session",
           value: "",
           maxAge: 0,
           httpOnly: true,
           sameSite: "lax",
           secure: true,
         });
-        const replay = app.client({ defaultHeaders: { cookie: `team_chat_session=${token}` } });
+        const replay = app.client({ defaultHeaders: { cookie: `__Host-team_chat_session=${token}` } });
         expect((await replay.get("/api/auth/me")).status).toBe(401);
       },
       { env },

@@ -857,7 +857,7 @@ describe("setup completion", () => {
         const cookieHeader = response.setCookies[0] ?? "";
         expect(cookieHeader).toContain("; Secure");
         expect(parseSetCookie(cookieHeader)).toMatchObject({
-          name: "team_chat_session",
+          name: "__Host-team_chat_session",
           httpOnly: true,
           sameSite: "lax",
           secure: true,
@@ -887,7 +887,12 @@ describe("setup completion", () => {
         expect(response.status).toBe(201);
         const cookieHeader = response.setCookies[0] ?? "";
         expect(cookieHeader).not.toContain("Secure");
-        expect(parseSetCookie(cookieHeader)).toMatchObject({ secure: false, httpOnly: true, sameSite: "lax" });
+        expect(parseSetCookie(cookieHeader)).toMatchObject({
+          name: "team_chat_session",
+          secure: false,
+          httpOnly: true,
+          sameSite: "lax",
+        });
       },
       { env: { ...productionEnv, SESSION_COOKIE_SECURE: "false" } },
     );

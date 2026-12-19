@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 
 import {
+  productionSharesOneClientIpKey,
   resolveAttachmentCleanupSweepSeconds,
   resolveAttachmentPendingTtlSeconds,
   resolveAttachmentQuotas,
@@ -81,6 +82,7 @@ import {
   clearSetupTokenIfPresent,
   completeSetup as completeSetupInTransaction,
   getSetupStatus as readSetupStatus,
+  readSetupTokenHash,
   storeSetupToken,
   workspaceExists,
   type CompleteSetupInput,
@@ -252,6 +254,7 @@ import {
   logHealthCheckFailure,
   logSetupCompleted,
   logSetupRequired,
+  logSharedClientIpKeyWarning,
   logWorkspaceError,
   type WorkspaceErrorMessage,
   type WorkspaceNamedError,
@@ -293,6 +296,16 @@ const CREATE_SCHEMA_MIGRATIONS_TABLE = `CREATE TABLE IF NOT EXISTS schema_migrat
 )`;
 
 /**
+ * Hash of the setup token this workerd process logged. Module scope outlives
+ * an idle Durable Object eviction but not a process restart, so a re-created
+ * DO keeps the logged token while a restart still rotates it.
+ */
+let loggedSetupTokenHash: string | null = null;
+
+/** Whether this workerd process has logged the shared client IP key warning. */
+let warnedSharedClientIpKey = false;
+
+/**
  * The single Workspace Durable Object: the transaction boundary and single
  * writer for all Workspace state, including SQLite schema migrations.
  */
@@ -312,6 +325,10 @@ export class Workspace extends DurableObject<Env> {
     // Run migrations and first-run setup state initialization before any RPC
     // is delivered, so a fresh deployment always has a current setup token (and
     // logs it) before the first request is answered.
+    if (!warnedSharedClientIpKey && productionSharesOneClientIpKey(env)) {
+      warnedSharedClientIpKey = true;
+      logSharedClientIpKeyWarning();
+    }
     ctx.blockConcurrencyWhile(async () => {
       try {
         this.migrate();
@@ -606,8 +623,9 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * While no Workspace exists, generates a fresh setup token, stores only its
-   * hash, and logs the setup URL and token to stdout. Restarting the DO before
-   * setup therefore rotates the token and invalidates the previous one. Once a
+   * hash, and logs the setup URL and token to stdout. Restarting workerd before
+   * setup therefore rotates the token and invalidates the previous one, while a
+   * DO re-created in the same process keeps the token it already logged. Once a
    * Workspace exists, any stale token hash is cleared and nothing is logged.
    */
   private async initializeSetupState(): Promise<void> {
@@ -619,9 +637,13 @@ export class Workspace extends DurableObject<Env> {
       return;
     }
 
+    if (loggedSetupTokenHash !== null && readSetupTokenHash(sql) === loggedSetupTokenHash) {
+      return;
+    }
     const setupToken = generateSetupToken();
     const tokenHash = await hashSetupToken(setupToken);
     this.ctx.storage.transactionSync(() => storeSetupToken(sql, tokenHash, now));
+    loggedSetupTokenHash = tokenHash;
 
     const setupUrl = resolveSetupUrl(this.env);
     if (setupUrl === null) {

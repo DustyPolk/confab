@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  SESSION_COOKIE_NAME,
   SESSION_ROLL_INTERVAL_MS,
   SESSION_TTL_DAYS,
   SESSION_TTL_MS,
@@ -14,6 +13,7 @@ import {
   isSessionExpired,
   parseCookieValue,
   rollSession,
+  sessionCookieName,
   shouldRollSession,
 } from "../../src/worker/auth/session";
 
@@ -26,7 +26,11 @@ describe("session lifetime helpers", () => {
     expect(SESSION_TTL_DAYS).toBe(30);
     expect(SESSION_TTL_SECONDS).toBe(2_592_000);
     expect(SESSION_TTL_MS).toBe(THIRTY_DAYS_MS);
-    expect(SESSION_COOKIE_NAME).toBe("team_chat_session");
+  });
+
+  it("names the Secure cookie with the __Host- prefix and the plain-HTTP cookie without it", () => {
+    expect(sessionCookieName({ secure: true })).toBe("__Host-team_chat_session");
+    expect(sessionCookieName({ secure: false })).toBe("team_chat_session");
   });
 
   it("computes expiry as 30 days after the injected current time", () => {
@@ -103,7 +107,7 @@ describe("session cookie helpers", () => {
     expect(rolled.status).toBe(200);
     expect(rolled.headers.get("x-custom")).toBe("1");
     expect(rolled.headers.get("set-cookie")).toBe(
-      "team_chat_session=sess_abc; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000; Secure",
+      "__Host-team_chat_session=sess_abc; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000; Secure",
     );
     expect(await rolled.json()).toEqual({ ok: true });
 
@@ -140,8 +144,10 @@ describe("session cookie helpers", () => {
     expect(cookie).not.toContain("Secure");
   });
 
-  it("adds Secure in production configuration", () => {
+  it("adds Secure and the __Host- prefix in production configuration", () => {
     const cookie = buildSessionCookie("sess_abc", { secure: true });
+    expect(cookie.startsWith("__Host-team_chat_session=sess_abc; Path=/;")).toBe(true);
+    expect(cookie).not.toContain("Domain=");
     expect(cookie).toContain("; Secure");
     expect(cookie).toContain("HttpOnly");
     expect(cookie).toContain("SameSite=Lax");
@@ -151,11 +157,15 @@ describe("session cookie helpers", () => {
     expect(buildClearSessionCookie({ secure: false })).toBe(
       "team_chat_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
     );
-    expect(buildClearSessionCookie({ secure: true })).toContain("; Secure");
+    expect(buildClearSessionCookie({ secure: true })).toBe(
+      "__Host-team_chat_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure",
+    );
   });
 });
 
 describe("cookie header parsing", () => {
+  const SESSION_COOKIE_NAME = "team_chat_session";
+
   it("finds a named cookie among multiple cookies", () => {
     expect(parseCookieValue("team_chat_session=sess_abc", SESSION_COOKIE_NAME)).toBe("sess_abc");
     expect(

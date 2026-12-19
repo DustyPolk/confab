@@ -294,7 +294,7 @@ export async function handleInviteAccept({
   // do we spend time on the password KDF.
   const passwordHash = await hashPassword(password);
   const session = await issueSessionToken();
-  const previousToken = readSessionToken(request);
+  const previousToken = readSessionToken(request, { secure: resolveCookieSecure(env) });
   const completion = await workspace.completeInviteAccept({
     tokenHash,
     handle,
@@ -423,7 +423,7 @@ export async function handlePasswordResetAccept({
   // Only after the token and Membership pass the preliminary check do we
   // spend time on the password KDF.
   const newPasswordHash = await hashPassword(password);
-  const presentedToken = readSessionToken(request);
+  const presentedToken = readSessionToken(request, { secure: resolveCookieSecure(env) });
   const presentedSessionTokenHash =
     presentedToken === null ? null : await hashSessionToken(presentedToken);
   const completion = await workspace.completePasswordResetAccept({
