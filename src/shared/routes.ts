@@ -23,6 +23,8 @@ export const ADMIN_WORKSPACE_PATH = "/admin/workspace";
 export const THREAD_QUERY_PARAM = "thread";
 /** Query parameter that anchors a Conversation route around a target Message sequence. */
 export const MESSAGE_QUERY_PARAM = "message";
+/** Query parameter on `/dm/new` that preselects the recipient by User ID. */
+export const DM_RECIPIENT_QUERY_PARAM = "to";
 /** Query parameter that highlights a specific Reply inside an opened Thread panel. */
 export const REPLY_QUERY_PARAM = "reply";
 /** Query parameter carrying the Search query string on `/search`. */

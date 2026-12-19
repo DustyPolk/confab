@@ -67,6 +67,7 @@ import {
   ADMIN_WORKSPACE_PATH,
   CHANNEL_DIRECTORY_PATH,
   DIRECT_MESSAGE_NEW_PATH,
+  DM_RECIPIENT_QUERY_PARAM,
   HOME_PATH,
   MENTIONS_PATH,
   SEARCH_PATH,
@@ -76,6 +77,7 @@ import {
   handleSpaLinkClick,
   parseAppRoute,
 } from "./router";
+import { AppMenuActionsProvider, type AppMenuActions } from "./context-menu/app-actions";
 import { useTheme, type ThemePreference } from "./theme";
 
 interface AppShellProps {
@@ -297,6 +299,25 @@ export function AppShell({
       sidebarStore.applyNotificationPreference(conversationId, level);
     },
     [sidebarStore],
+  );
+
+  const menuActions = useMemo<AppMenuActions>(
+    () => ({
+      openDirectMessage: (userId) => {
+        const existing = sidebarStore
+          .getSnapshot()
+          .conversations?.find(
+            (conversation) =>
+              conversation.kind === "dm" && conversation.dm?.counterpart.id === userId,
+          );
+        onNavigate(
+          existing !== undefined
+            ? dmConversationPath(existing.id)
+            : `${DIRECT_MESSAGE_NEW_PATH}?${DM_RECIPIENT_QUERY_PARAM}=${encodeURIComponent(userId)}`,
+        );
+      },
+    }),
+    [sidebarStore, onNavigate],
   );
 
   const activeConversationId = useMemo((): string | null => {
@@ -604,7 +625,7 @@ export function AppShell({
     }
   }
 
-  return (
+  const shell = (
     <div className="shell" data-realtime-status={realtime.status}>
       <header className="slack-topbar" role="banner">
         <div className="slack-topbar-left">
@@ -1180,6 +1201,7 @@ export function AppShell({
           ) : isNewDmView ? (
             <NewDirectMessagePage
               session={session}
+              preselectedUserId={new URLSearchParams(search).get(DM_RECIPIENT_QUERY_PARAM)}
               onRefreshConversations={refreshConversations}
               onNavigate={onNavigate}
               onSignedOut={onSignedOut}
@@ -1319,4 +1341,6 @@ export function AppShell({
       ) : null}
     </div>
   );
+
+  return <AppMenuActionsProvider value={menuActions}>{shell}</AppMenuActionsProvider>;
 }

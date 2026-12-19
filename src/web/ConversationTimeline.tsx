@@ -7,6 +7,9 @@ import type {
   MemberDirectoryEntry,
   Message,
 } from "../shared/api";
+import { useAppMenuActions } from "./context-menu/app-actions";
+import { findSentMessage, resolveMessageRegionMenu } from "./context-menu/message-region";
+import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
 import type { ConversationSyncTarget } from "./conversation-sync";
 import { useMentionCandidates } from "./MentionAutocomplete";
 import { groupTimelineEntries } from "./message-grouping";
@@ -72,6 +75,8 @@ export interface ConversationTimelineProps {
   onPinMessage?: (messageId: string) => Promise<void>;
   /** Unpins a live Message in this Conversation. */
   onUnpinMessage?: (messageId: string) => Promise<void>;
+  /** SPA path of this Conversation (`/`, `/channels/:slug`, `/dm/:id`); enables "Copy link to message". */
+  conversationPath?: string;
 }
 
 /**
@@ -103,6 +108,7 @@ export function ConversationTimeline({
   pinnedMessageIds,
   onPinMessage,
   onUnpinMessage,
+  conversationPath,
 }: ConversationTimelineProps): React.JSX.Element {
   const conversationId = target.kind === "conversation" ? target.conversationId : null;
   const resetKey =
@@ -330,6 +336,26 @@ export function ConversationTimeline({
     onThreadRouteChange?.(null);
   }, [onThreadRouteChange]);
 
+  const appActions = useAppMenuActions();
+  const messageMenuTargets = useContextMenuTargets((target) =>
+    resolveMessageRegionMenu(target, {
+      viewerId: userId,
+      canModeratePublicChannel,
+      wired: {
+        openThread: conversationId !== null,
+        edit: true,
+        delete: true,
+        react: true,
+        pin: onPinMessage !== undefined && onUnpinMessage !== undefined,
+      },
+      findMessage: (messageId) => findSentMessage(timeline.entries, messageId),
+      isPinned: (messageId) => pinnedMessageIds?.has(messageId) ?? false,
+      conversationPath: () => conversationPath ?? null,
+      openThread: handleOpenThread,
+      openDirectMessage: appActions?.openDirectMessage,
+    }),
+  );
+
   const threadOpen = conversationId !== null && thread !== null;
   const hasRightPane = threadOpen || rightPane !== null;
 
@@ -338,7 +364,12 @@ export function ConversationTimeline({
       className={`conversation-workspace${hasRightPane ? " conversation-workspace--thread-open" : ""}`}
     >
       <section className="channel-timeline" aria-label={regionLabel}>
-        <div className="timeline-scroll" ref={scrollRef} onScroll={handleScroll}>
+        <div
+          className="timeline-scroll"
+          ref={scrollRef}
+          onScroll={handleScroll}
+          {...messageMenuTargets}
+        >
           {timeline.loadError !== null ? (
             <div className="channel-list-state">
               <div className="alert alert--error" role="alert">
@@ -470,6 +501,7 @@ export function ConversationTimeline({
           onSignedOut={onSignedOut}
           mentionCandidates={mentionCandidates}
           targetReplyMessageId={targetReplyMessageId}
+          conversationPath={conversationPath}
           pinnedMessageIds={pinnedMessageIds}
           onPinMessage={onPinMessage}
           onUnpinMessage={onUnpinMessage}

@@ -5,7 +5,8 @@ import { ApiRequestError } from "./api";
 import { CloseIcon, PaperclipIcon, PinIcon } from "./Icons";
 import { MarkdownBody } from "./MarkdownBody";
 import { formatMessageTimestamp } from "./MessageItem";
-import { buildConversationMessagePath, handleSpaLinkClick } from "./router";
+import { messageJumpPath } from "./message-links";
+import { handleSpaLinkClick } from "./router";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
 
@@ -23,15 +24,11 @@ export interface ConversationPinsPanelProps {
 }
 
 function pinJumpHref(conversationPath: string, pin: ConversationPin): string {
-  if (pin.message.rootMessageId !== null) {
-    return buildConversationMessagePath(conversationPath, {
-      sequence: pin.rootSequence ?? pin.message.sequence,
-      threadRootId: pin.message.rootMessageId,
-      replyId: pin.message.id,
-    });
-  }
-  return buildConversationMessagePath(conversationPath, {
+  return messageJumpPath(conversationPath, {
+    id: pin.message.id,
     sequence: pin.message.sequence,
+    rootMessageId: pin.message.rootMessageId,
+    rootSequence: pin.rootSequence,
   });
 }
 

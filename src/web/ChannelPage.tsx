@@ -451,6 +451,7 @@ export function ChannelPage({
           targetReplyMessageId={targetReplyMessageId}
           onClearMessageAnchor={onClearMessageAnchor}
           onThreadRouteChange={handleThreadRouteChange}
+          conversationPath={baseChannelPath}
           pinnedMessageIds={pins.pinnedMessageIds}
           onPinMessage={pins.pinMessage}
           onUnpinMessage={pins.unpinMessage}

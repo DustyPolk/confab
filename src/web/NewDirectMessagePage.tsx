@@ -1,10 +1,11 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import type {
   AuthSessionResponse,
   ConversationSummary,
   MemberDirectoryEntry,
 } from "../shared/api";
+import { fetchMembers } from "./api";
 import { ConversationTimeline } from "./ConversationTimeline";
 import { MemberPicker } from "./MemberPicker";
 import { dmConversationPath } from "./router";
@@ -15,6 +16,8 @@ interface NewDirectMessagePageProps {
   onRefreshConversations: () => Promise<ConversationSummary[] | null>;
   onNavigate: (path: string) => void;
   onSignedOut: () => void;
+  /** Recipient User ID from `?to=` (the "Message" context-menu action); selected once loaded. */
+  preselectedUserId?: string | null;
 }
 
 /**
@@ -30,10 +33,31 @@ export function NewDirectMessagePage({
   onRefreshConversations,
   onNavigate,
   onSignedOut,
+  preselectedUserId = null,
 }: NewDirectMessagePageProps): React.JSX.Element {
   const { resolveUser } = useUserIdentity();
   const [selected, setSelected] = useState<MemberDirectoryEntry | null>(null);
   const resolvedSelected = selected !== null ? resolveUser(selected) : null;
+
+  useEffect(() => {
+    if (preselectedUserId === null || preselectedUserId === session.user.id) {
+      return;
+    }
+    const controller = new AbortController();
+    void fetchMembers(controller.signal)
+      .then((result) => {
+        const match = result.members.find((member) => member.id === preselectedUserId);
+        if (match !== undefined && !controller.signal.aborted) {
+          setSelected(match);
+        }
+      })
+      .catch(() => {
+        // The picker stays available; a failed preselect only skips the shortcut.
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [preselectedUserId, session.user.id]);
 
   const handleAccessLost = useCallback(async (): Promise<void> => {
     await onRefreshConversations();

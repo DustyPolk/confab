@@ -5,6 +5,8 @@ import { formatUnreadReplyCount } from "../shared/read-state";
 import { formatThreadReplyCount } from "../shared/threads";
 import { validateMessageComposition } from "../shared/validation";
 import { ApiRequestError } from "./api";
+import { onMessageCommand, type MessageCommand } from "./context-menu/message-commands";
+import { resolveMessageCapabilities } from "./message-capabilities";
 import {
   PencilIcon,
   PinIcon,
@@ -14,11 +16,11 @@ import {
 } from "./Icons";
 import { MarkdownBody } from "./MarkdownBody";
 import { MessageAttachments } from "./MessageAttachments";
+import { QUICK_REACTIONS } from "./quick-reactions";
 import { ReactionBar, useMessageReactions } from "./ReactionBar";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
 
-const QUICK_REACT_EMOJIS = ["👍", "👀", "✅"] as const;
 
 /** Formats a Message timestamp for compact display (local time zone). */
 export function formatMessageTimestamp(iso: string): string {
@@ -160,11 +162,21 @@ export const MessageItem = memo(function MessageItem({
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
   const addReactionButtonRef = useRef<HTMLButtonElement>(null);
 
-  const canReact =
-    sentMessage !== null &&
-    !isTombstone &&
-    onAddReaction !== undefined &&
-    onRemoveReaction !== undefined;
+  const capabilities = resolveMessageCapabilities({
+    authorId: sentMessage !== null ? sentMessage.author.id : null,
+    deleted: isTombstone,
+    isRoot: sentMessage !== null && sentMessage.rootMessageId === null,
+    viewerId: currentUserId,
+    canModeratePublicChannel,
+    wired: {
+      openThread: onOpenThread !== undefined,
+      edit: onEditMessage !== undefined,
+      delete: onDeleteMessage !== undefined,
+      react: onAddReaction !== undefined && onRemoveReaction !== undefined,
+      pin: onPinMessage !== undefined && onUnpinMessage !== undefined,
+    },
+  });
+  const canReact = capabilities.canReact;
 
   const reactions = useMessageReactions({
     message: canReact ? sentMessage : null,
@@ -230,26 +242,10 @@ export const MessageItem = memo(function MessageItem({
     canOpenThread && entry.kind === "sent" ? entry.message.unreadReplyCount : 0;
   const showUnreadReplies = rootThreadParticipant && unreadReplyCount > 0;
 
-  const isAuthor = sentMessage !== null && sentMessage.author.id === currentUserId;
-  const canEdit =
-    sentMessage !== null &&
-    !isTombstone &&
-    isAuthor &&
-    onEditMessage !== undefined &&
-    !editing &&
-    !confirmingDelete;
-  const canDelete =
-    sentMessage !== null &&
-    !isTombstone &&
-    (isAuthor || canModeratePublicChannel) &&
-    onDeleteMessage !== undefined &&
-    !editing;
-  const canReplyInBar = canOpenThread && !isTombstone;
-  const canPin =
-    sentMessage !== null &&
-    !isTombstone &&
-    onPinMessage !== undefined &&
-    onUnpinMessage !== undefined;
+  const canEdit = capabilities.canEdit && !editing && !confirmingDelete;
+  const canDelete = capabilities.canDelete && !editing;
+  const canReplyInBar = capabilities.canReplyInThread;
+  const canPin = capabilities.canPin;
   const showHoverBar =
     !isTombstone &&
     !editing &&
@@ -357,6 +353,49 @@ export const MessageItem = memo(function MessageItem({
     }
   }
 
+  const commandRef = useRef<(command: MessageCommand) => void>(() => {});
+  commandRef.current = (command) => {
+    switch (command.type) {
+      case "edit":
+        if (canEdit) {
+          startEdit();
+        }
+        break;
+      case "delete":
+        if (canDelete) {
+          startDelete();
+        }
+        break;
+      case "toggle-pin":
+        if (canPin) {
+          void togglePin();
+        }
+        break;
+      case "react":
+        if (canReact && !reactions.busy && !deleting) {
+          reactions.toggleEmoji(command.emoji);
+        }
+        break;
+      case "open-reaction-picker":
+        if (canReact && !reactions.pickerOpen) {
+          reactions.togglePicker();
+        }
+        break;
+      case "open-lightbox":
+        break;
+    }
+  };
+
+  useEffect(() => {
+    const row = itemRef.current;
+    if (row === null) {
+      return undefined;
+    }
+    return onMessageCommand(row, (command) => {
+      commandRef.current(command);
+    });
+  }, []);
+
   function handleEditKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>): void {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -396,7 +435,7 @@ export const MessageItem = memo(function MessageItem({
         >
           {canReact ? (
             <>
-              {QUICK_REACT_EMOJIS.map((emoji) => {
+              {QUICK_REACTIONS.map(({ emoji }) => {
                 const reacted = reactions.hasReactedWith(emoji);
                 return (
                   <button
@@ -492,7 +531,10 @@ export const MessageItem = memo(function MessageItem({
         </div>
       ) : null}
 
-      <div className="message-gutter">
+      <div
+        className="message-gutter"
+        data-context-user-id={!isTombstone && !isCompactRow ? author.id : undefined}
+      >
         {isTombstone ? (
           <span className="message-tombstone-icon" aria-hidden="true">
             <TrashIcon size={15} />
@@ -518,7 +560,11 @@ export const MessageItem = memo(function MessageItem({
       <div className="message-main">
         {!isCompactRow ? (
           <div className="message-head">
-            <span className="message-author" title={`@${author.handle}`}>
+            <span
+              className="message-author"
+              title={`@${author.handle}`}
+              data-context-user-id={isTombstone ? undefined : author.id}
+            >
               {author.displayName}
             </span>
             <time

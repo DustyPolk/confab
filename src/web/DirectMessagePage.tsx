@@ -181,6 +181,7 @@ export function DirectMessagePage({
           targetReplyMessageId={targetReplyMessageId}
           onClearMessageAnchor={onClearMessageAnchor}
           onThreadRouteChange={handleThreadRouteChange}
+          conversationPath={dmConversationPath(conversationId)}
           pinnedMessageIds={pins.pinnedMessageIds}
           onPinMessage={pins.pinMessage}
           onUnpinMessage={pins.unpinMessage}

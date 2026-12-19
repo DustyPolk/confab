@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AuthSessionResponse, MemberDirectoryEntry } from "../shared/api";
 import { formatThreadReplyCount } from "../shared/threads";
+import { useAppMenuActions } from "./context-menu/app-actions";
+import { findSentMessage, resolveMessageRegionMenu } from "./context-menu/message-region";
+import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
 import type { ConversationSyncEngine, ThreadSyncSnapshot } from "./conversation-sync";
 import { CloseIcon } from "./Icons";
 import { groupTimelineEntries } from "./message-grouping";
@@ -33,6 +36,8 @@ export interface ThreadPanelProps {
   onPinMessage?: (messageId: string) => Promise<void>;
   /** Unpins a live Message in this Conversation. */
   onUnpinMessage?: (messageId: string) => Promise<void>;
+  /** SPA path of this Conversation; enables "Copy link to message". */
+  conversationPath?: string;
 }
 
 const MAX_AUTO_REPLY_PAGE_LOADS = 10;
@@ -55,6 +60,7 @@ export function ThreadPanel({
   pinnedMessageIds,
   onPinMessage,
   onUnpinMessage,
+  conversationPath,
 }: ThreadPanelProps): React.JSX.Element {
   const userId = session.user.id;
   const { resolveUser } = useUserIdentity();
@@ -169,6 +175,28 @@ export function ThreadPanel({
   const replyCount = root?.thread?.replyCount ?? 0;
   const groupedReplies = useMemo(() => groupTimelineEntries(thread.entries), [thread.entries]);
 
+  const appActions = useAppMenuActions();
+  const messageMenuTargets = useContextMenuTargets((target) =>
+    resolveMessageRegionMenu(target, {
+      viewerId: userId,
+      canModeratePublicChannel,
+      wired: {
+        openThread: false,
+        edit: true,
+        delete: true,
+        react: true,
+        pin: onPinMessage !== undefined && onUnpinMessage !== undefined,
+      },
+      findMessage: (messageId) =>
+        (rootEntry !== null ? findSentMessage([rootEntry], messageId) : null) ??
+        findSentMessage(thread.entries, messageId),
+      isPinned: (messageId) => pinnedMessageIds?.has(messageId) ?? false,
+      conversationPath: () => conversationPath ?? null,
+      rootSequence: () => root?.sequence ?? null,
+      openDirectMessage: appActions?.openDirectMessage,
+    }),
+  );
+
   return (
     <aside className="thread-panel" data-testid="thread-panel" role="region" aria-label="Thread">
       <header className="thread-panel-head">
@@ -191,7 +219,7 @@ export function ThreadPanel({
         </button>
       </header>
 
-      <div className="thread-panel-scroll" ref={scrollRef}>
+      <div className="thread-panel-scroll" ref={scrollRef} {...messageMenuTargets}>
         {thread.loadError !== null && root === null ? (
           <div className="channel-list-state">
             <div className="alert alert--error" role="alert">
