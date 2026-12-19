@@ -1,0 +1,109 @@
+import { describe, expect, it } from "vitest";
+
+import { AppStartupError, completeFirstRunSetup, startApp, type RunningApp } from "../harness";
+
+const PASSWORD = "smtp-password-that-must-never-leak";
+const USERNAME = "smtp-user-that-must-never-leak";
+
+const MAIL_ENV = {
+  SMTP_HOST: "mail.example.test",
+  SMTP_PORT: "587",
+  SMTP_SECURITY: "starttls",
+  SMTP_USERNAME: USERNAME,
+  SMTP_PASSWORD: PASSWORD,
+  MAIL_FROM: "Confab <noreply@example.test>",
+} as const;
+
+interface Observation {
+  request: string;
+  status: number;
+  headers: Record<string, string>;
+  body: unknown;
+}
+
+/** Keys and value types only, so random IDs and timestamps do not matter. */
+function shapeOf(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.length === 0 ? [] : [shapeOf(value[0])];
+  }
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, shapeOf(inner)]));
+  }
+  return typeof value;
+}
+
+/** Drives the same requests an operator and an Admin would, and records what came back. */
+async function observe(app: RunningApp): Promise<Observation[]> {
+  const observations: Observation[] = [];
+  const record = (request: string, response: Awaited<ReturnType<ReturnType<RunningApp["client"]>["get"]>>, shape: boolean): void => {
+    const headers: Record<string, string> = {};
+    for (const [name, value] of response.headers.entries()) {
+      if (["date", "set-cookie", "content-length"].includes(name)) {
+        continue;
+      }
+      headers[name] = value.replaceAll(String(app.port), "PORT");
+    }
+    const text = response.bodyText.replaceAll(String(app.port), "PORT");
+    let body: unknown = text;
+    if ((response.headers.get("content-type") ?? "").includes("json")) {
+      body = shape ? shapeOf(JSON.parse(text)) : JSON.parse(text);
+    }
+    observations.push({ request, status: response.status, headers, body });
+  };
+
+  const anonymous = app.client();
+  for (const path of ["/api/health", "/api/setup", "/api/auth/me", "/api/no-such-route", "/", "/login"]) {
+    record(`GET ${path}`, await anonymous.get(path), false);
+  }
+
+  const { client } = await completeFirstRunSetup(app);
+  for (const path of ["/api/workspace", "/api/auth/me", "/api/members", "/api/admin/members", "/api/admin/invites", "/api/channels"]) {
+    record(`GET ${path} (admin)`, await client.get(path), true);
+  }
+  return observations;
+}
+
+describe("email settings", () => {
+  it("change nothing a user can observe in Phase 1, and the credentials never reach logs or responses", async () => {
+    const off = await startApp();
+    const on = await startApp({ env: MAIL_ENV });
+    try {
+      const withoutMail = await observe(off);
+      const withMail = await observe(on);
+
+      expect(withMail).toEqual(withoutMail);
+      expect(withoutMail.every((entry) => entry.status !== 500)).toBe(true);
+
+      for (const app of [off, on]) {
+        const logs = app.logs.combined.text;
+        expect(logs).not.toMatch(/smtp|mail/i);
+      }
+      const everything = JSON.stringify(withMail) + on.logs.combined.text;
+      expect(everything).not.toContain(PASSWORD);
+      expect(everything).not.toContain(USERNAME);
+    } finally {
+      await Promise.all([off.stop(), on.stop()]);
+    }
+  }, 60_000);
+
+  it.each([
+    ["SMTP_HOST without MAIL_FROM", { SMTP_HOST: "mail.example.test", SMTP_PASSWORD: PASSWORD }, ["SMTP_HOST", "MAIL_FROM", "SMTP_PASSWORD"]],
+    ["MAIL_FROM without SMTP_HOST", { MAIL_FROM: "noreply@example.test" }, ["MAIL_FROM", "SMTP_HOST"]],
+    ["an IP address as the host", { ...MAIL_ENV, SMTP_HOST: "192.0.2.10" }, ["SMTP_HOST", "DNS name"]],
+    ["a plaintext security mode", { ...MAIL_ENV, SMTP_SECURITY: "none" }, ["SMTP_SECURITY", "no plaintext mode"]],
+  ])("stop the Worker with a clear error for %s, without echoing a value", async (_label, env, expected) => {
+    const failure = await startApp({ env, startupTimeoutMs: 3_000 }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(AppStartupError);
+    const text = (failure as AppStartupError).message;
+    expect(text).toContain("mail configuration invalid");
+    for (const fragment of expected) {
+      expect(text).toContain(fragment);
+    }
+    expect(text).not.toContain(PASSWORD);
+    expect(text).not.toContain(USERNAME);
+    expect(text).not.toContain("192.0.2.10");
+  }, 30_000);
+});
