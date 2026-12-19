@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { completeFirstRunSetup, startApp, uniquePassword, type RunningApp } from "../harness";
+import { completeFirstRunSetup, startApp, uniquePassword, type HttpClient, type RunningApp } from "../harness";
 import { SMTP_PASSWORD, startMailFixtures, type MailFixtures } from "../harness/mail-fixtures";
 import { linkInMail, mailTo, waitForMailTo } from "../harness/received-mail";
 import { horizontalOverflow, monitorPage, signInThroughUi } from "./support";
@@ -24,7 +24,7 @@ test.afterAll(async () => {
 });
 
 async function withMailApp(
-  fn: (app: RunningApp) => Promise<void>,
+  fn: (app: RunningApp, admin: HttpClient) => Promise<void>,
   envOverrides: Record<string, string> = {},
 ): Promise<void> {
   const app = await startApp({
@@ -34,7 +34,7 @@ async function withMailApp(
   try {
     const setup = await completeFirstRunSetup(app, ADMIN);
     expect(setup.response.status).toBe(201);
-    await fn(app);
+    await fn(app, setup.client);
   } finally {
     await app.stop();
   }
@@ -161,6 +161,68 @@ test("Admin resends a pending invite: the old emailed link stops working and the
     } finally {
       await context.close();
     }
+  });
+});
+
+test("an uncopied link cannot be replaced: Create and Resend wait until it is copied or dismissed", async ({
+  page,
+}) => {
+  await withMailApp(async (app, admin) => {
+    const other = "other-pending@example.test";
+    expect((await admin.post("/api/admin/invites", { json: { email: other } })).status).toBe(201);
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: app.baseUrl });
+    await openInvites(page, app);
+
+    const firstEmail = "first-link@example.test";
+    await page.getByLabel("Email").fill(firstEmail);
+    await page.getByRole("button", { name: "Create invite" }).click();
+    await expect(page.getByRole("heading", { name: "Invite created" })).toBeVisible();
+    const firstLink = await page.getByLabel("Invite link").inputValue();
+
+    await page.getByLabel("Email").fill("second-link@example.test");
+    await expect(page.getByRole("button", { name: "Create invite" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: `Resend invite to ${other}` })).toBeDisabled();
+    await expect(page.getByText(/until you copy or dismiss this link/)).toBeVisible();
+    expect(await page.getByLabel("Invite link").inputValue()).toBe(firstLink);
+
+    await page.getByRole("button", { name: "Copy link" }).click();
+    await expect(page.getByText("Copied to clipboard.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Create invite" })).toBeEnabled();
+    await expect(page.getByRole("button", { name: `Resend invite to ${other}` })).toBeEnabled();
+
+    await page.getByRole("button", { name: `Resend invite to ${other}` }).click();
+    await expect(page.getByRole("heading", { name: "Invite resent" })).toBeVisible();
+    expect(await page.getByLabel("Invite link").inputValue()).not.toBe(firstLink);
+
+    await expect(page.getByRole("button", { name: "Create invite" })).toBeDisabled();
+    await page.getByRole("button", { name: "Dismiss" }).click();
+    await expect(page.getByRole("button", { name: "Create invite" })).toBeEnabled();
+  });
+});
+
+test("while one send is in flight no other send can start", async ({ page }) => {
+  await withMailApp(async (app, admin) => {
+    const other = "in-flight-other@example.test";
+    expect((await admin.post("/api/admin/invites", { json: { email: other } })).status).toBe(201);
+    await openInvites(page, app);
+
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/api/admin/invites", async (route) => {
+      if (route.request().method() === "POST") {
+        await held;
+      }
+      await route.continue();
+    });
+
+    await page.getByLabel("Email").fill("in-flight-new@example.test");
+    await page.getByRole("button", { name: "Create invite" }).click();
+    await expect(page.getByRole("button", { name: "Creating…" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: `Resend invite to ${other}` })).toBeDisabled();
+    release();
+    await expect(page.getByRole("heading", { name: "Invite created" })).toBeVisible();
   });
 });
 

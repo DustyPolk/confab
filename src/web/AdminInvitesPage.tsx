@@ -95,6 +95,12 @@ export function AdminInvitesPage({
   const linkInputRef = useRef<HTMLInputElement>(null);
   const resultHeadingRef = useRef<HTMLHeadingElement>(null);
 
+  // The link is shown once. While one that has not been copied is on screen,
+  // another create or resend would replace it and lose it, so they wait until
+  // the Admin copies it or dismisses it.
+  const linkAtRisk = created !== null && !copied;
+  const sendBlocked = creating || resendingId !== null || linkAtRisk;
+
   // The button that was pressed is disabled while the request runs and the row
   // that held Resend is replaced when it finishes, so focus would fall to the
   // page. The result heading is the next thing to read.
@@ -140,7 +146,7 @@ export function AdminInvitesPage({
 
   async function handleCreate(event: React.FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (creating) {
+    if (sendBlocked) {
       return;
     }
     const validation = validateCreateInviteInput({ email });
@@ -227,7 +233,7 @@ export function AdminInvitesPage({
   }
 
   async function handleResend(invite: InviteSummary): Promise<void> {
-    if (revokingId !== null || resendingId !== null) {
+    if (revokingId !== null || sendBlocked) {
       return;
     }
     setResendingId(invite.id);
@@ -371,7 +377,12 @@ export function AdminInvitesPage({
             ) : null}
           </div>
           <div className="form-actions">
-            <button className="button button--primary" type="submit" disabled={creating}>
+            <button
+              className="button button--primary"
+              type="submit"
+              disabled={sendBlocked}
+              aria-describedby={linkAtRisk ? "invite-link-guard" : undefined}
+            >
               {creating ? "Creating…" : "Create invite"}
             </button>
           </div>
@@ -431,6 +442,12 @@ export function AdminInvitesPage({
               Dismiss
             </button>
           </div>
+          {linkAtRisk ? (
+            <p className="field-hint" id="invite-link-guard">
+              Creating or resending another invite waits until you copy or dismiss this link, so it
+              is not lost.
+            </p>
+          ) : null}
           {copied ? (
             <p className="alert alert--success" role="status">
               Copied to clipboard.
@@ -491,7 +508,8 @@ export function AdminInvitesPage({
                       className="button button--ghost"
                       type="button"
                       aria-label={`Resend invite to ${invite.email}`}
-                      disabled={revokingId !== null || resendingId !== null}
+                      disabled={revokingId !== null || sendBlocked}
+                      aria-describedby={linkAtRisk ? "invite-link-guard" : undefined}
                       onClick={() => {
                         void handleResend(invite);
                       }}
