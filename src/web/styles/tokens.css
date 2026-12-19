@@ -9,8 +9,6 @@
 
   /* Chrome: top bar & far-left rail */
   --chrome-bg: #171b24;
-  --chrome-bg-deep: #10131a;
-  --chrome-border: rgb(255 255 255 / 10%);
   --chrome-text: #e6e9ef;
   --chrome-text-muted: #a9b0bd;
   --chrome-hover: rgb(255 255 255 / 10%);
@@ -40,20 +38,20 @@
 
   /* Selected rows: same fill in both themes so white text always clears 4.5:1 */
   --selected-bg: #3b5bdb;
-  --selected-text: #ffffff;
+  --selected-text: var(--on-fill);
   --sidebar-active-bg: var(--selected-bg);
   --sidebar-active-text: var(--selected-text);
   --on-fill: #ffffff;
 
   /* Canvas & surfaces */
   --bg: #ffffff;
-  --canvas-bg: #ffffff;
+  --canvas-bg: var(--bg);
   --canvas-frame-border: rgb(255 255 255 / 8%);
   --surface: #ffffff;
   --surface-muted: #f6f7f9;
   --surface-hover: #eceff4;
   --surface-subtle: #e9ecf1;
-  --input-bg: #ffffff;
+  --input-bg: var(--surface);
   --border: #dde1e8;
   --border-subtle: #eaecf0;
   --border-strong: #858ea0;
@@ -67,12 +65,11 @@
   /* Accent (indigo) and semantic colors; green is reserved for success */
   --accent: #3b5bdb;
   --accent-hover: #2f4ac0;
-  --accent-contrast: #ffffff;
   --accent-soft: #edf0fd;
   --accent-soft-border: #a9b8f3;
   --cta: #3b5bdb;
   --cta-hover: #2f4ac0;
-  --cta-contrast: #ffffff;
+  --cta-contrast: var(--on-fill);
   --ok: #17724a;
   --ok-bg: #e6f4ed;
   --presence-online: #2f9e6b;
@@ -111,7 +108,6 @@
   --space-3: 12px;
   --space-4: 16px;
   --space-6: 24px;
-  --space-8: 32px;
 
   /* Radius */
   --radius-sm: 4px;
@@ -126,9 +122,6 @@
   --text-md: 15px;
   --text-lead: 16px;
   --text-lg: 18px;
-  --text-xl: 22px;
-  --text-2xl: 28px;
-  --weight-regular: 400;
   --weight-medium: 500;
   --weight-semibold: 600;
   --weight-bold: 700;
@@ -164,15 +157,12 @@
   color-scheme: dark;
 
   --chrome-bg: #11141a;
-  --chrome-bg-deep: #0b0d12;
   --sidebar-bg: #181b22;
   --bg: #16181d;
-  --canvas-bg: #16181d;
   --surface: #1d2026;
   --surface-muted: #1a1d22;
   --surface-hover: #282c34;
   --surface-subtle: #24272e;
-  --input-bg: #1d2026;
   --border: #2f333c;
   --border-subtle: #262a31;
   --border-strong: #6c7383;
@@ -182,7 +172,6 @@
   --text-subtle: #8e95a3;
   --accent: #7b93f5;
   --accent-hover: #9aadf8;
-  --accent-contrast: #0f1220;
   --accent-soft: #232a4d;
   --accent-soft-border: #4a5ba8;
   --cta-hover: #4a69e8;
