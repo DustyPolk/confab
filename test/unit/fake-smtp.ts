@@ -287,7 +287,7 @@ export class FakeSmtpServer {
         if (body === null) {
           return;
         }
-        const data = `${body}\r\n`.replace(/(^|\r\n)\.\./g, "$1.");
+        const data = `${body}\r\n`.replace(/(^|\r\n)\./g, "$1");
         this.messages.push({ from: this.mailFrom, to: this.rcpt, data, tls: this.tls });
         await this.emit("data_end", "250 2.0.0 queued");
         return;
