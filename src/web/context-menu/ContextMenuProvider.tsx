@@ -268,6 +268,12 @@ function MenuSurface({
           return true;
         }
         case "Escape":
+          if (state.levels.length > 1) {
+            dispatch({ type: "close-submenu" });
+          } else {
+            onClose();
+          }
+          return true;
         case "Tab":
           onClose();
           return true;

@@ -521,7 +521,13 @@ test("runs a keyboard-only flow with Shift+F10, arrows, typeahead, Enter, Escape
     await expect(menuItem(page, "Notifications")).toBeFocused();
     await page.keyboard.press("Space");
     await expect(page.getByTestId("context-submenu")).toBeVisible();
+    // Escape in a submenu closes only that submenu and focuses its parent item; a second Escape closes the menu.
     await page.keyboard.press("Escape");
+    await expect(page.getByTestId("context-submenu")).toHaveCount(0);
+    await expect(menu(page)).toBeVisible();
+    await expect(menuItem(page, "Notifications")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(menu(page)).toHaveCount(0);
     await expect(generalLink).toBeFocused();
     expect(monitor.consoleErrors).toEqual([]);
   });
