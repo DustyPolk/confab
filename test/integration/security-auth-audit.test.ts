@@ -204,7 +204,7 @@ describe("security audit: authentication", () => {
     );
   }, 120_000);
 
-  it("FINDING: a Member's own password change leaves an Admin-issued reset link for them usable", async () => {
+  it("a Member's own password change revokes an Admin-issued reset link for them", async () => {
     await withApp(async (app) => {
       const setup = await completeFirstRunSetup(app);
       const member = await joinViaInvite(app, setup.client);
@@ -221,7 +221,7 @@ describe("security audit: authentication", () => {
       });
       // eslint-disable-next-line no-console
       console.log(`[audit] stale reset link after self password change -> ${accepted.status}`);
-      expect(accepted.status).toBe(200);
+      expect(accepted.status).toBe(404);
     });
   });
 
