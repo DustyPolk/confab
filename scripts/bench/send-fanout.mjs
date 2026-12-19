@@ -13,6 +13,12 @@
 // Usage:
 //   node scripts/bench/send-fanout.mjs [--runs 5] [--compare <baseline-checkout>]
 //                                      [--transcripts <dir>] [--json <file>]
+//                                      [--profile-queries 1] [--analyze 1]
+//
+// `--analyze 1` runs ANALYZE after seeding. The Workspace DO never does, so
+// the default (no statistics) is the production-like planner.
+// `--profile-queries 1` prints each run's SQLite time per query and operation
+// on stderr; the timing overhead inflates that run's numbers.
 //
 // `--compare` takes a second checkout (for example a `git worktree add` of the
 // baseline commit); runs then alternate baseline, current, baseline, ...
@@ -27,7 +33,7 @@ import { build } from "esbuild";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../..");
 
-const options = { runs: 5, compare: null, transcripts: null, json: null };
+const options = { runs: 5, compare: null, transcripts: null, json: null, "profile-queries": null, analyze: null };
 for (let index = 2; index < process.argv.length; index += 2) {
   const key = process.argv[index].replace(/^--/, "");
   const value = process.argv[index + 1];
@@ -35,7 +41,7 @@ for (let index = 2; index < process.argv.length; index += 2) {
     console.error(`Unknown or incomplete option --${key}`);
     process.exit(2);
   }
-  options[key] = key === "runs" ? Number(value) : path.resolve(value);
+  options[key] = key === "runs" ? Number(value) : key === "profile-queries" || key === "analyze" ? value : path.resolve(value);
 }
 
 const outDir = mkdtempSync(path.join(tmpdir(), "send-fanout-"));
@@ -83,6 +89,11 @@ const results = [];
 for (let run = 0; run < options.runs; run += 1) {
   for (const side of sides) {
     const runArgs = ["--label", side.name];
+    for (const flag of ["profile-queries", "analyze"]) {
+      if (options[flag] !== null) {
+        runArgs.push(`--${flag}`, options[flag]);
+      }
+    }
     if (options.transcripts !== null) {
       mkdirSync(options.transcripts, { recursive: true });
       runArgs.push("--transcript", path.join(options.transcripts, `${side.name}-${run}.txt`));
@@ -94,6 +105,9 @@ for (let run = 0; run < options.runs; run += 1) {
     if (child.status !== 0) {
       console.error(child.stderr);
       process.exit(1);
+    }
+    if (options["profile-queries"] !== null) {
+      process.stderr.write(`--- ${side.name} run ${run + 1} query profile\n${child.stderr}`);
     }
     const result = JSON.parse(child.stdout.trim().split("\n").at(-1));
     results.push({ side: side.name, run, ...result });

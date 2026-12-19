@@ -57,6 +57,7 @@ function mulberry32(seed: number): () => number {
   };
 }
 const random = mulberry32(20261219);
+const queryProfile = args.get("profile-queries") === "1" ? new Map<string, { calls: number; ms: number }>() : null;
 const pick = <T>(values: readonly T[]): T => values[Math.floor(random() * values.length)]!;
 const iso = (ms: number) => new Date(ms).toISOString();
 const pad = (value: number, width = 3) => String(value).padStart(width, "0");
@@ -69,6 +70,8 @@ db.exec("PRAGMA foreign_keys = ON");
 const statements = new Map<string, StatementSync>();
 let statementCount = 0;
 let capturePlans = false;
+// --profile-queries 1: per-query SQLite time by operation, reported on stderr (adds timing overhead).
+let activeLabel: string | null = null;
 const fanoutPlans = new Map<string, string[]>();
 const sql = {
   exec(query: string, ...bindings: unknown[]) {
@@ -84,7 +87,15 @@ const sql = {
       statement = db.prepare(query);
       statements.set(query, statement);
     }
+    const started = queryProfile === null ? 0 : performance.now();
     const rows = statement.all(...(bindings as SQLInputValue[])) as Record<string, never>[];
+    if (queryProfile !== null && activeLabel !== null) {
+      const key = `${activeLabel} | ${query.replace(/\s+/g, " ").trim().slice(0, 140)}`;
+      const entry = queryProfile.get(key) ?? { calls: 0, ms: 0 };
+      entry.calls += 1;
+      entry.ms += performance.now() - started;
+      queryProfile.set(key, entry);
+    }
     return {
       toArray: () => rows,
       one: () => {
@@ -264,7 +275,11 @@ for (const conversation of conversations) {
   }
 }
 db.exec("COMMIT");
-db.exec("ANALYZE");
+// The Workspace DO never runs ANALYZE, so by default the planner works without
+// statistics here too; `--analyze 1` shows what statistics would change.
+if (args.get("analyze") === "1") {
+  db.exec("ANALYZE");
+}
 
 // ---------------------------------------------------------------------------
 // Fake Durable Object state with hibernatable sockets (10% of Members hold two tabs).
@@ -330,9 +345,11 @@ let failures = 0;
 
 function measure<T>(label: string, work: () => T, record = true): T {
   const before = statementCount;
+  activeLabel = record ? label : null;
   const started = performance.now();
   const result = work();
   const ms = performance.now() - started;
+  activeLabel = null;
   if (record) {
     const list = samples.get(label) ?? [];
     list.push({ ms, statements: statementCount - before });
@@ -452,11 +469,13 @@ for (let count = 0; count < 6; count += 1) {
 // Sidebar reads for a spread of Members.
 for (let count = 0; count < SIDEBAR_USERS; count += 1) {
   const userId = users[(count * 41) % USERS]!;
+  capturePlans = count === 0;
   const result = measure("listConversations", () => transaction(() => listConversations(sql, { actingUserId: userId })));
   if (result.status !== "ok") {
     failures += 1;
     throw new Error("listConversations failed");
   }
+  capturePlans = false;
   transcript.push(`## listConversations ${userId}`);
   const serialized = JSON.stringify(result.conversations);
   transcript.push(serialized);
@@ -488,9 +507,15 @@ plans.unreadMessages = (
 plans.unreadMentions = (
   db.prepare(`EXPLAIN QUERY PLAN SELECT COUNT(*) AS count FROM message_mentions mm JOIN messages m ON m.id = mm.message_id WHERE mm.conversation_id = ? AND mm.mentioned_user_id = ? AND m.deleted_at IS NULL AND ((m.root_message_id IS NULL AND m.sequence > ?) OR (m.root_message_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM thread_participants tp WHERE tp.root_message_id = m.root_message_id AND tp.user_id = mm.mentioned_user_id AND m.sequence <= tp.read_sequence)))`).all("cnv_general", planUser, 0) as Array<{ detail: string }>
 ).map((row) => row.detail);
+if (queryProfile !== null) {
+  const rows = [...queryProfile].sort((left, right) => right[1].ms - left[1].ms).slice(0, 25);
+  for (const [key, entry] of rows) {
+    process.stderr.write(`${entry.ms.toFixed(2).padStart(9)} ms ${String(entry.calls).padStart(6)} calls  ${key}\n`);
+  }
+}
 const compact = (query: string) => query.replace(/\s+/g, " ").trim();
 for (const [query, plan] of fanoutPlans) {
-  plans[`fanout: ${compact(query).slice(0, 160)}`] = plan;
+  plans[compact(query).slice(0, 160)] = plan;
 }
 process.stdout.write(
   `${JSON.stringify({
