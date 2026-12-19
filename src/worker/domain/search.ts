@@ -126,6 +126,35 @@ const READABLE_CONVERSATIONS = `
     UNION ALL
     SELECT conversation_id FROM dm_conversations WHERE user_low_id = ? OR user_high_id = ?`;
 
+/**
+ * How a text Search reaches its matches. Naming the caller's Conversations in
+ * the FTS5 query makes FTS5 skip every match the caller cannot read, but FTS5
+ * loads one doclist per named Conversation (about 10 µs each) and parses an
+ * N-way OR in quadratic time: about 17 ms for 2,048 Conversations and 2.8 s
+ * for 50,000. Leaving them out costs one row per match newer than the page,
+ * readable or not (about 0.25 µs each), and never visits more rows than the
+ * query before Migration 18, which visited every match.
+ */
+export interface SearchRouting {
+  /** Up to this many readable Conversations, the query always names them. */
+  readonly alwaysNameUpTo: number;
+  /** Above this many, it never names them. */
+  readonly neverNameAbove: number;
+  /**
+   * Between the two, Search first reads this many matches per readable
+   * Conversation without naming them, and names them only if those matches
+   * did not fill the page. By then it has spent about what naming them costs,
+   * so neither choice can cost much more than the other would have.
+   */
+  readonly probeMatchesPerConversation: number;
+}
+
+export const SEARCH_ROUTING: SearchRouting = {
+  alwaysNameUpTo: 4,
+  neverNameAbove: 256,
+  probeMatchesPerConversation: 48,
+};
+
 /** The first search key of a canonical `created_at` instant, or null if the cursor is not one. */
 function firstSearchKeyAt(createdAt: string): number | null {
   const ms = Date.parse(createdAt);
@@ -139,91 +168,99 @@ function firstSearchKeyAt(createdAt: string): number | null {
 }
 
 /**
- * The index tokens of the caller's readable Conversations, narrowed to one
- * Channel for `in:`. Migration 18 indexes each Conversation as
- * `'c' || hex(conversation_id)`.
+ * How many Conversations the caller can read, narrowed to one Channel for
+ * `in:`, counting no further than `max + 1`.
  */
-function readableConversationTokens(
+function countReadableConversations(
   sql: DomainSqlStorage,
   actingUserId: string,
   channelSlug: string | null,
-): string[] {
+  max: number,
+): number {
+  const { query, params } = readableConversationQuery(actingUserId, channelSlug);
+  return Number(
+    sql
+      .exec<{ n: number }>(`SELECT count(*) AS n FROM (${query} LIMIT ?)`, ...params, max + 1)
+      .one().n,
+  );
+}
+
+/**
+ * The FTS5 clause naming the caller's readable Conversations (narrowed to one
+ * Channel for `in:`). Migration 18 indexes each Conversation as one token,
+ * `'c' || hex(conversation_id)`.
+ */
+function namedConversationsMatch(
+  sql: DomainSqlStorage,
+  actingUserId: string,
+  channelSlug: string | null,
+): string {
+  const { query, params } = readableConversationQuery(actingUserId, channelSlug);
+  const tokens = sql
+    .exec<{ token: string }>(`SELECT 'c' || hex(conversation_id) AS token FROM (${query})`, ...params)
+    .toArray()
+    .map((row) => row.token);
+  return `conversation : (${tokens.join(" OR ")})`;
+}
+
+function readableConversationQuery(
+  actingUserId: string,
+  channelSlug: string | null,
+): { readonly query: string; readonly params: DomainSqlValue[] } {
   const params: DomainSqlValue[] = [actingUserId, actingUserId, actingUserId];
-  let query = `SELECT 'c' || hex(r.conversation_id) AS token FROM (${READABLE_CONVERSATIONS}) r`;
+  let query = `SELECT r.conversation_id FROM (${READABLE_CONVERSATIONS}) r`;
   if (channelSlug !== null) {
     query += " JOIN channels ch ON ch.conversation_id = r.conversation_id WHERE ch.slug = ?";
     params.push(channelSlug);
   }
-  return sql
-    .exec<{ token: string }>(query, ...params)
-    .toArray()
-    .map((row) => row.token);
+  return { query, params };
 }
 
-/**
- * Reads one Search page, newest first by `(created_at DESC, id DESC)`.
- *
- * The FTS5 query names the caller's Conversations, so FTS5 only visits
- * readable matches, and returns them in search key order, so SQLite stops
- * after `limit + 1` rows. Key order is `created_at` order except among
- * Messages created in the same millisecond; when another Message shares the
- * last row's millisecond, the page is read again over that millisecond and
- * everything newer, sorted exactly.
- */
-function readSearchPage(
-  sql: DomainSqlStorage,
-  input: {
-    readonly actingUserId: string;
-    readonly ftsQuery: string | null;
-    readonly channelSlug: string | null;
-    readonly authorId: string | null;
-    readonly hasAttachment: boolean;
-    readonly before: SearchCursor | null;
-    readonly limit: number;
-  },
-): SearchPageRow[] {
-  const tokens = readableConversationTokens(sql, input.actingUserId, input.channelSlug);
-  if (tokens.length === 0) {
-    return [];
-  }
-  const conversationMatch = `conversation : (${tokens.join(" OR ")})`;
-  const match =
-    input.ftsQuery === null
-      ? conversationMatch
-      : `${conversationMatch} AND {body attachment_names} : (${input.ftsQuery})`;
+/** The page's access rule, filters, and cursor, as SQL over `m` (messages) and `ch` (channels). */
+interface PageScope {
+  readonly clauses: readonly string[];
+  readonly params: readonly DomainSqlValue[];
+  /** The first search key the cursor allows, or null to start at the newest. */
+  readonly fromKey: number | null;
+}
 
-  const whereClauses = [
-    "message_search_index MATCH ?",
-    // The access rule itself, checked again on the Message row.
+function pageScope(input: SearchPageInput): PageScope {
+  const clauses = [
+    // The access rule itself, checked on every Message row whatever reached it.
     `m.conversation_id IN (${READABLE_CONVERSATIONS})`,
     "m.deleted_at IS NULL",
   ];
-  const params: DomainSqlValue[] = [match, input.actingUserId, input.actingUserId, input.actingUserId];
+  const params: DomainSqlValue[] = [input.actingUserId, input.actingUserId, input.actingUserId];
   if (input.channelSlug !== null) {
-    whereClauses.push("ch.slug = ?");
+    clauses.push("ch.slug = ?");
     params.push(input.channelSlug);
   }
   if (input.authorId !== null) {
-    whereClauses.push("m.author_id = ?");
+    clauses.push("m.author_id = ?");
     params.push(input.authorId);
   }
   if (input.hasAttachment) {
-    whereClauses.push(
+    clauses.push(
       "EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id AND a.status = 'attached')",
     );
   }
+  let fromKey: number | null = null;
   if (input.before !== null) {
-    whereClauses.push("(m.created_at < ? OR (m.created_at = ? AND m.id < ?))");
+    clauses.push("(m.created_at < ? OR (m.created_at = ? AND m.id < ?))");
     params.push(input.before.createdAt, input.before.createdAt, input.before.messageId);
-    const firstKey = firstSearchKeyAt(input.before.createdAt);
-    if (firstKey !== null) {
-      whereClauses.push("f.rowid >= ?");
-      params.push(firstKey);
-    }
+    fromKey = firstSearchKeyAt(input.before.createdAt);
   }
+  return { clauses, params, fromKey };
+}
 
-  const select = `SELECT
-      f.rowid AS search_key,
+/**
+ * Page rows from index entries `from` (aliased `f`, whose search key is
+ * `key`). CROSS JOIN keeps the index entries as the outer loop: left to
+ * itself, SQLite may instead walk every readable Message by Conversation.
+ */
+function pageSelect(from: string, key: string, clauses: readonly string[]): string {
+  return `SELECT
+      ${key} AS search_key,
       m.id AS message_id,
       m.created_at AS created_at,
       m.conversation_id AS conversation_id,
@@ -235,25 +272,104 @@ function readSearchPage(
       ch.topic AS channel_topic,
       d.user_low_id AS dm_user_low_id,
       d.user_high_id AS dm_user_high_id
-    FROM message_search_index f
-    JOIN messages m ON m.search_key = f.rowid
+    FROM ${from}
+    CROSS JOIN messages m ON m.search_key = ${key}
     JOIN conversations c ON c.id = m.conversation_id
     LEFT JOIN channels ch ON ch.conversation_id = c.id
     LEFT JOIN dm_conversations d ON d.conversation_id = c.id
-    WHERE ${whereClauses.join(" AND ")}`;
+    WHERE ${clauses.join(" AND ")}`;
+}
 
-  const rows = sql
+/** The first `limit` rows in scope among the matches of `match`, in search key order. */
+function readInKeyOrder(
+  sql: DomainSqlStorage,
+  match: string,
+  scope: PageScope,
+  fromKey: number | null,
+  limit: number,
+): SearchPageRow[] {
+  const clauses = ["message_search_index MATCH ?", ...scope.clauses];
+  const params: DomainSqlValue[] = [match, ...scope.params];
+  if (fromKey !== null) {
+    clauses.push("f.rowid >= ?");
+    params.push(fromKey);
+  }
+  return sql
     .exec<SearchPageRow>(
-      `SELECT * FROM (${select} ORDER BY f.rowid ASC LIMIT ?)
-        ORDER BY created_at DESC, message_id DESC`,
+      `${pageSelect("message_search_index f", "f.rowid", clauses)} ORDER BY f.rowid LIMIT ?`,
       ...params,
-      input.limit + 1,
+      limit,
     )
     .toArray();
-  if (rows.length <= input.limit) {
-    return rows;
-  }
+}
 
+/**
+ * Like `readInKeyOrder`, but reads only the first `probeSize` matches of
+ * `match` from the cursor on. `lastKey` is the last of those matches when
+ * there were `probeSize` of them, and null when they were all of them.
+ */
+function probeInKeyOrder(
+  sql: DomainSqlStorage,
+  match: string,
+  scope: PageScope,
+  probeSize: number,
+  limit: number,
+): { readonly rows: SearchPageRow[]; readonly lastKey: number | null } {
+  const params: DomainSqlValue[] = [match];
+  let range = "";
+  if (scope.fromKey !== null) {
+    range = " AND rowid >= ?";
+    params.push(scope.fromKey);
+  }
+  // The summary row keeps the probe's size when no probed match is in scope.
+  const rows = sql
+    .exec<SearchPageRow & { probed: number; last_key: number | null }>(
+      `WITH probe AS MATERIALIZED (
+         SELECT rowid AS search_key FROM message_search_index
+          WHERE message_search_index MATCH ?${range}
+          ORDER BY rowid LIMIT ?
+       )
+       SELECT seen.probed, seen.last_key, page.*
+         FROM (SELECT count(*) AS probed, max(search_key) AS last_key FROM probe) seen
+         LEFT JOIN (${pageSelect("probe f", "f.search_key", scope.clauses)}
+                    ORDER BY f.search_key LIMIT ?) page ON 1`,
+      ...params,
+      probeSize,
+      ...scope.params,
+      limit,
+    )
+    .toArray();
+  const summary = rows[0]!;
+  return {
+    rows: rows.filter((row) => row.message_id !== null),
+    lastKey: Number(summary.probed) < probeSize ? null : Number(summary.last_key),
+  };
+}
+
+/** Newest first by `(created_at DESC, id DESC)`; both are ASCII, so code unit order is SQLite's. */
+function newestFirst(left: SearchPageRow, right: SearchPageRow): number {
+  if (left.created_at !== right.created_at) return left.created_at < right.created_at ? 1 : -1;
+  if (left.message_id !== right.message_id) return left.message_id < right.message_id ? 1 : -1;
+  return 0;
+}
+
+/**
+ * Orders the first `limit` rows in key order (or fewer, if that is all of
+ * them) by `(created_at DESC, id DESC)`. Key order is `created_at` order
+ * except among Messages created in the same millisecond; when another Message
+ * shares the last row's millisecond, the page is read again over that
+ * millisecond and everything newer, sorted exactly.
+ */
+function inCreatedOrder(
+  sql: DomainSqlStorage,
+  rows: SearchPageRow[],
+  limit: number,
+  match: string,
+  scope: PageScope,
+): SearchPageRow[] {
+  if (rows.length < limit) {
+    return rows.sort(newestFirst);
+  }
   const lastKey = Math.max(...rows.map((row) => Number(row.search_key)));
   const lastKeyOfMillisecond =
     Math.floor(lastKey / SEARCH_KEY_SLOTS) * SEARCH_KEY_SLOTS + SEARCH_KEY_SLOTS - 1;
@@ -265,18 +381,113 @@ function readSearchPage(
     )
     .toArray();
   if (sharesMillisecond.length === 0) {
-    return rows;
+    return rows.sort(newestFirst);
+  }
+  const clauses = ["message_search_index MATCH ?", ...scope.clauses, "f.rowid <= ?"];
+  const params: DomainSqlValue[] = [match, ...scope.params, lastKeyOfMillisecond];
+  if (scope.fromKey !== null) {
+    clauses.push("f.rowid >= ?");
+    params.push(scope.fromKey);
   }
   return sql
     .exec<SearchPageRow>(
-      `${select} AND f.rowid <= ?
+      `${pageSelect("message_search_index f", "f.rowid", clauses)}
         ORDER BY m.created_at DESC, m.id DESC
         LIMIT ?`,
       ...params,
-      lastKeyOfMillisecond,
-      input.limit + 1,
+      limit,
     )
     .toArray();
+}
+
+/** Without the search index: the page query before Migration 18. */
+function readFromMessages(sql: DomainSqlStorage, scope: PageScope, limit: number): SearchPageRow[] {
+  return sql
+    .exec<SearchPageRow>(
+      `SELECT
+         m.search_key AS search_key,
+         m.id AS message_id,
+         m.created_at AS created_at,
+         m.conversation_id AS conversation_id,
+         c.kind AS conversation_kind,
+         m.root_message_id AS root_message_id,
+         ch.slug AS channel_slug,
+         ch.visibility AS channel_visibility,
+         ch.is_general AS channel_is_general,
+         ch.topic AS channel_topic,
+         d.user_low_id AS dm_user_low_id,
+         d.user_high_id AS dm_user_high_id
+       FROM messages m
+       JOIN conversations c ON c.id = m.conversation_id
+       LEFT JOIN channels ch ON ch.conversation_id = c.id
+       LEFT JOIN dm_conversations d ON d.conversation_id = c.id
+       WHERE ${scope.clauses.join(" AND ")}
+       ORDER BY m.created_at DESC, m.id DESC
+       LIMIT ?`,
+      ...scope.params,
+      limit,
+    )
+    .toArray();
+}
+
+interface SearchPageInput {
+  readonly actingUserId: string;
+  readonly ftsQuery: string | null;
+  readonly channelSlug: string | null;
+  readonly authorId: string | null;
+  readonly hasAttachment: boolean;
+  readonly before: SearchCursor | null;
+  readonly limit: number;
+}
+
+/**
+ * Reads one Search page, newest first by `(created_at DESC, id DESC)`, plus
+ * one more row when more remain. Index entries come back in search key order,
+ * newest first, so SQLite stops once the page is full; `SearchRouting` says
+ * when the FTS5 query names the caller's Conversations.
+ */
+function readSearchPage(
+  sql: DomainSqlStorage,
+  input: SearchPageInput,
+  routing: SearchRouting,
+): SearchPageRow[] {
+  const limit = input.limit + 1;
+  const scope = pageScope(input);
+  const readable = countReadableConversations(
+    sql,
+    input.actingUserId,
+    input.channelSlug,
+    routing.neverNameAbove,
+  );
+  if (readable === 0) {
+    return [];
+  }
+  const nameable = readable <= routing.neverNameAbove;
+  const named = () => namedConversationsMatch(sql, input.actingUserId, input.channelSlug);
+
+  if (input.ftsQuery === null) {
+    if (!nameable) {
+      return readFromMessages(sql, scope, limit);
+    }
+    const match = named();
+    return inCreatedOrder(sql, readInKeyOrder(sql, match, scope, scope.fromKey, limit), limit, match, scope);
+  }
+
+  const text = `{body attachment_names} : (${input.ftsQuery})`;
+  if (nameable && readable <= routing.alwaysNameUpTo) {
+    const match = `${named()} AND ${text}`;
+    return inCreatedOrder(sql, readInKeyOrder(sql, match, scope, scope.fromKey, limit), limit, match, scope);
+  }
+  if (!nameable) {
+    return inCreatedOrder(sql, readInKeyOrder(sql, text, scope, scope.fromKey, limit), limit, text, scope);
+  }
+  const probe = probeInKeyOrder(sql, text, scope, routing.probeMatchesPerConversation * readable, limit);
+  if (probe.rows.length === limit || probe.lastKey === null) {
+    return inCreatedOrder(sql, probe.rows, limit, text, scope);
+  }
+  const match = `${named()} AND ${text}`;
+  const rest = readInKeyOrder(sql, match, scope, probe.lastKey + 1, limit - probe.rows.length);
+  return inCreatedOrder(sql, [...probe.rows, ...rest], limit, match, scope);
 }
 
 function readMessageRows(
@@ -405,6 +616,7 @@ export function searchMessages(
   input: SearchMessagesInput,
   rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
+  routing: SearchRouting = SEARCH_ROUTING,
 ): SearchMessagesResult {
   if (!isActiveMember(sql, input.actingUserId)) {
     return { status: "forbidden" };
@@ -444,7 +656,7 @@ export function searchMessages(
     hasAttachment: filters.hasAttachment,
     before: input.before,
     limit: input.limit,
-  });
+  }, routing);
 
   const hasMore = rows.length > input.limit;
   const pageRows = hasMore ? rows.slice(0, input.limit) : rows;

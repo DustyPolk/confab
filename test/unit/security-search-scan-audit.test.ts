@@ -23,7 +23,10 @@ import { MIGRATIONS } from "../../src/worker/migrations";
  * - `visible`: every Message sits in #general, which the searcher has joined
  *   (the ordinary case);
  * - `small`: Messages spread over 100 public Channels; the searcher has joined
- *   only the three smallest, which together hold 0.3% of the Messages.
+ *   only the three smallest, which together hold 0.3% of the Messages;
+ * - `many`: the searcher has joined MANY_CHANNELS public Channels, which hold
+ *   one Message in 1,000; the rest sit in the private Channel (how many
+ *   Conversations a Search can afford to name in its FTS5 query).
  * Every Message body contains "status", "roadmap", and "quarterly"; one in
  * 1,000 also contains "zebra"; one in 100 has an attached file `report-N.pdf`.
  *
@@ -39,6 +42,7 @@ import { MIGRATIONS } from "../../src/worker/migrations";
  *   CONFAB_SECURITY_BENCH=1 CONFAB_SKIP_BUILD=1 npx vitest run test/unit/security-search-scan-audit.test.ts --reporter=verbose
  * CONFAB_SECURITY_BENCH_SIZES  comma-separated Message counts (default 100000,300000)
  * CONFAB_SECURITY_BENCH_RUNS   timed runs per measurement (default 7)
+ * CONFAB_SECURITY_BENCH_MANY   Channels the searcher joins in the `many` shape (default 50000)
  * CONFAB_SECURITY_BENCH_OUT    optional path; one JSON line per measurement is appended
  */
 
@@ -52,8 +56,9 @@ const T0 = Date.UTC(2026, 0, 1);
 const LIMIT = 50;
 const SEARCHER = "usr_searcher";
 const SMALL_CHANNELS = ["ch097", "ch098", "ch099"] as const;
+const MANY_CHANNELS = Number(process.env.CONFAB_SECURITY_BENCH_MANY ?? 50_000);
 
-type Shape = "hidden" | "visible" | "small";
+type Shape = "hidden" | "visible" | "small" | "many";
 
 const QUERIES: Record<Shape, readonly string[]> = {
   hidden: ["status", "roadmap quarterly", "st", '"status update"', "zebra", "from:@author status", "from:@author", "has:attachment", "in:#private"],
@@ -72,6 +77,7 @@ const QUERIES: Record<Shape, readonly string[]> = {
     "in:#general",
   ],
   small: ["status", "roadmap quarterly", "st", '"status update"', "zebra", "in:#ch099 status", "from:@author", "has:attachment", "in:#ch099"],
+  many: ["status", "zebra", "in:#m00007 status", "from:@author", "has:attachment", "in:#m00007"],
 };
 
 interface Fixture {
@@ -85,6 +91,7 @@ interface Fixture {
 function conversationFor(shape: Shape, index: number): string {
   if (shape === "hidden") return "cnv_private";
   if (shape === "visible") return "cnv_general";
+  if (shape === "many") return index % 1000 === 0 ? `cnv_m${String((index / 1000) % MANY_CHANNELS).padStart(5, "0")}` : "cnv_private";
   if (index % 1000 === 0) return `cnv_${SMALL_CHANNELS[(index / 1000) % 3]}`;
   return `cnv_ch${String(index % 97).padStart(3, "0")}`;
 }
@@ -118,7 +125,7 @@ function fixture(shape: Shape, messageCount: number, schemaVersion = Infinity): 
     sql: {
       exec<T extends Record<string, DomainSqlValue>>(query: string, ...bindings: unknown[]) {
         const params = bindings as SQLInputValue[];
-        if (self.recordPlans && /^\s*SELECT\b/i.test(query) && query.includes("message_search") && !self.plans.has(query)) {
+        if (self.recordPlans && /^\s*(SELECT|WITH)\b/i.test(query) && query.includes("message_search") && !self.plans.has(query)) {
           const plan = db.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...params) as { detail: string }[];
           self.plans.set(query, plan.map((row) => row.detail));
         }
@@ -152,6 +159,11 @@ function fixture(shape: Shape, messageCount: number, schemaVersion = Infinity): 
       const slug = `ch${String(index).padStart(3, "0")}`;
       const members = (SMALL_CHANNELS as readonly string[]).includes(slug) ? ["usr_author", SEARCHER] : ["usr_author"];
       channels.push([`cnv_${slug}`, slug, "public", members]);
+    }
+  }
+  if (shape === "many") {
+    for (let index = 0; index < MANY_CHANNELS; index += 1) {
+      channels.push([`cnv_m${String(index).padStart(5, "0")}`, `m${String(index).padStart(5, "0")}`, "public", ["usr_author", SEARCHER]]);
     }
   }
   for (const [id, slug, visibility, members] of channels) {
@@ -317,7 +329,7 @@ describe.skipIf(process.env.CONFAB_SECURITY_BENCH !== "1")("security audit: sear
     it(`measures how long Migration 18 holds the Workspace DO while it rebuilds the index (${messages} Messages)`, () => {
       timeRebuild(messages);
     }, 3_600_000);
-    for (const shape of ["hidden", "visible", "small"] as const) {
+    for (const shape of ["hidden", "visible", "small", "many"] as const) {
       it(`measures how long Search and index writes hold the Workspace DO (${shape}, ${messages} Messages)`, () => {
         const f = fixture(shape, messages);
         try {

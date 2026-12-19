@@ -274,7 +274,7 @@ function createSearchTestDb(): { db: DatabaseSync; sql: DomainSqlStorage } {
     exec<T extends Record<string, DomainSqlValue>>(query: string, ...bindings: unknown[]) {
       const statement = db.prepare(query);
       const params = bindings as SQLInputValue[];
-      if (/^\s*SELECT\b/i.test(query)) {
+      if (/^\s*(SELECT|WITH)\b/i.test(query)) {
         const rows = statement.all(...params) as T[];
         return {
           toArray: () => rows,
@@ -617,15 +617,13 @@ describe("searchMessages work stays inside the caller's Conversations", () => {
       // two #secret matches are never visited, let alone looked up.
       expect(indexMatches(carol.match)).toBe(1);
       // FTS5 drives the page in search key order and each Message is found by
-      // key; the only sort is of the page itself, after the LIMIT.
+      // key; SQLite sorts nothing, and only the page itself is sorted after.
       const { plan } = carol;
       const ftsScan = plan.findIndex((detail) => /^SCAN f VIRTUAL TABLE INDEX \d+:M/.test(detail));
       const messageLookup = plan.findIndex((detail) => detail.startsWith("SEARCH m USING INDEX messages_search_key_idx"));
-      const pageScan = plan.findIndex((detail) => detail.startsWith("SCAN (subquery"));
       expect(ftsScan, plan.join("\n")).toBeGreaterThanOrEqual(0);
       expect(messageLookup, plan.join("\n")).toBeGreaterThan(ftsScan);
-      expect(plan.filter((detail) => detail === "USE TEMP B-TREE FOR ORDER BY"), plan.join("\n")).toHaveLength(1);
-      expect(plan.indexOf("USE TEMP B-TREE FOR ORDER BY"), plan.join("\n")).toBeGreaterThan(pageScan);
+      expect(plan, plan.join("\n")).not.toContain("USE TEMP B-TREE FOR ORDER BY");
     } finally {
       db.close();
     }
