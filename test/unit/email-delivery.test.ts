@@ -10,6 +10,7 @@ const REASONS: readonly EmailFailureReason[] = [
   "timeout",
   "recipient_rejected",
   "server_rejected",
+  "temporary_failure",
   "protocol_error",
   "invalid_message",
   "internal_error",
@@ -30,5 +31,11 @@ describe("describeEmailFailure", () => {
     expect(describeEmailFailure("tls_failed").hint).toContain("SMTP_SECURITY");
     expect(describeEmailFailure("unreachable").hint).toContain("SMTP_HOST");
     expect(describeEmailFailure("timeout").hint).toContain("SMTP_PORT");
+  });
+
+  it("tells the Admin to try again later for a temporary refusal, and to check the address only for a permanent one", () => {
+    expect(describeEmailFailure("temporary_failure").summary).toMatch(/try again later/);
+    expect(describeEmailFailure("temporary_failure").hint).not.toMatch(/Check the address/);
+    expect(describeEmailFailure("recipient_rejected").hint).toMatch(/Check the address/);
   });
 });

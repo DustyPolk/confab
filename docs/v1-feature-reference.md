@@ -224,8 +224,9 @@ self-signup, email delivery, or SMTP: an Admin copies the one-time link and shar
   `delivery` is always present. `not_configured` means email is off; `{ "status": "sent" }` means
   the mail server accepted the message; `{ "status": "failed", "reason": "…" }` means the invite
   exists and its link is valid but the email was not sent. Reasons are `auth_failed`, `tls_failed`,
-  `unreachable`, `timeout`, `recipient_rejected`, `server_rejected`, `protocol_error`,
-  `invalid_message`, and `internal_error`; the API never returns a mail server's reply text, a
+  `unreachable`, `timeout`, `recipient_rejected`, `server_rejected`, `temporary_failure` (a
+  temporary `4xx` refusal at any step; try again later), `protocol_error`, `invalid_message`, and
+  `internal_error`; the API never returns a mail server's reply text, a
   response code, or any setting. The SMTP conversation runs in the Worker after the Workspace DO
   has committed the invite, so a failed or slow send never rolls the invite back and never holds
   the DO. The email names the Workspace and the inviting Admin and carries the link with the

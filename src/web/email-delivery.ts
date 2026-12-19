@@ -34,6 +34,11 @@ export function describeEmailFailure(reason: EmailFailureReason): EmailFailureTe
         summary: "The mail server refused the recipient address.",
         hint: "Check the address. If it is right, the mail server may not accept mail for it.",
       };
+    case "temporary_failure":
+      return {
+        summary: "The mail server asked Confab to try again later.",
+        hint: "Wait a few minutes and send again. If it keeps happening, check the mail server's status and its sending limits.",
+      };
     case "server_rejected":
       return {
         summary: "The mail server refused the message.",

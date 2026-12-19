@@ -700,10 +700,12 @@ export type EmailFailureReason =
   | "unreachable"
   /** The server stopped answering. */
   | "timeout"
-  /** The server refused the recipient address. */
+  /** The server refused the recipient address for good (a `5xx` reply). */
   | "recipient_rejected"
-  /** The server refused the sender, the message, or the connection itself. */
+  /** The server refused the sender, the message, or the connection itself for good (a `5xx` reply). */
   | "server_rejected"
+  /** The server answered a step with a temporary `4xx` refusal and asked to try again later. */
+  | "temporary_failure"
   /** The server hung up or sent something that is not SMTP. */
   | "protocol_error"
   /** The message was refused before any connection was made. */
