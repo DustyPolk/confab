@@ -5,6 +5,8 @@ import type { MailConfig, SendResult, SmtpStep } from "../../src/worker/mail/typ
 import { FakeSmtpServer, type FakeSmtpOptions, type FakeStep } from "./fake-smtp";
 
 const FAST: Partial<SmtpTimeouts> = { connectMs: 150, stepMs: 150, dataMs: 250, totalMs: 3_000 };
+/** A stalled step must time out in well under a second, so a timer regression fails here, not at vitest's 30 s default. */
+const STALL_TEST_TIMEOUT_MS = 3_000;
 const MESSAGE = "Subject: hi\r\n\r\nbody\r\n";
 
 function config(overrides: Partial<MailConfig> = {}): MailConfig {
@@ -89,8 +91,11 @@ describe("happy path", () => {
 });
 
 describe("TLS is never skipped", () => {
-  it("stops before AUTH or MAIL when the server does not offer STARTTLS", async () => {
-    const { result, server } = await run(config(), { offerStarttls: false });
+  it.each([
+    ["with credentials", config()],
+    ["without credentials", config({ credentials: null })],
+  ])("stops before AUTH or MAIL when the server does not offer STARTTLS, %s", async (_label, cfg) => {
+    const { result, server } = await run(cfg, { offerStarttls: false });
     expect(result).toEqual({ kind: "tls_failed", reason: "starttls_not_offered", code: null });
     expect(verbs(server)).toEqual(["EHLO"]);
     expect(server.starttlsCalls).toBe(0);
@@ -203,12 +208,12 @@ describe("timeouts", () => {
     expect(result).toEqual({ kind: "timeout", step, limit: "step" });
     expect(Date.now() - started).toBeLessThan(1_500);
     expect(server.closes).toBe(1);
-  });
+  }, STALL_TEST_TIMEOUT_MS);
 
   it("times out an AUTH LOGIN exchange that stalls midway", async () => {
     const { result } = await run(config(), { authMechanisms: ["LOGIN"], actions: { auth_login_pass: "stall" } });
     expect(result).toEqual({ kind: "timeout", step: "auth", limit: "step" });
-  });
+  }, STALL_TEST_TIMEOUT_MS);
 
   it("gives up on a connect that never completes without waiting for close()", async () => {
     const server = new FakeSmtpServer({ connect: "hang" });
@@ -218,7 +223,7 @@ describe("timeouts", () => {
     // close() on this socket never settles, as on a blackholed connect.
     expect(Date.now() - started).toBeLessThan(1_000);
     expect(server.closes).toBe(1);
-  });
+  }, STALL_TEST_TIMEOUT_MS);
 
   it("enforces the overall deadline across slow but answering steps", async () => {
     const server = new FakeSmtpServer({ delayMs: 60 });
@@ -228,7 +233,7 @@ describe("timeouts", () => {
     });
     expect(result.kind).toBe("timeout");
     expect(result).toMatchObject({ limit: "overall" });
-  });
+  }, STALL_TEST_TIMEOUT_MS);
 });
 
 describe("connection failures", () => {

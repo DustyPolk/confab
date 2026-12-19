@@ -28,6 +28,12 @@ export interface StartedFakeSmtpServer {
   readonly starttlsPort: number;
   /** Port speaking SMTP inside TLS from the first byte. */
   readonly tlsPort: number;
+  /**
+   * Port that offers STARTTLS, answers it with 220, and then never starts TLS:
+   * it writes plaintext SMTP bytes where a TLS handshake belongs, and keeps
+   * recording any plaintext command a client sends back.
+   */
+  readonly injectPort: number;
   /** Port that accepts connections and never says a word. */
   readonly silentPort: number;
   readonly commands: SmtpCommandRecord[];
@@ -62,7 +68,7 @@ export async function startFakeSmtpServer(options: FakeSmtpServerOptions): Promi
   const expectedUser = options.username ?? "mailer";
   const expectedPassword = options.password ?? "correct-horse";
 
-  const serve = (initial: net.Socket, startSecure: boolean): void => {
+  const serve = (initial: net.Socket, startSecure: boolean, injectInsteadOfTls = false): void => {
     sockets.add(initial);
     initial.on("close", () => sockets.delete(initial));
     initial.on("error", () => undefined);
@@ -113,6 +119,13 @@ export async function startFakeSmtpServer(options: FakeSmtpServerOptions): Promi
             send("250-AUTH PLAIN LOGIN");
           }
           send("250 8BITMIME");
+        } else if (verb === "STARTTLS" && !secure && injectInsteadOfTls) {
+          send("220 2.0.0 ready to start TLS");
+          // Plaintext where the client expects a TLS handshake. A client that reads this as SMTP
+          // would carry on without TLS and send credentials in the clear.
+          setTimeout(() => {
+            socket.write("250-fake.test greets you\r\n250 AUTH PLAIN LOGIN\r\n");
+          }, 50);
         } else if (verb === "STARTTLS" && !secure) {
           send("220 2.0.0 ready to start TLS");
           socket.removeListener("data", onData);
@@ -153,6 +166,7 @@ export async function startFakeSmtpServer(options: FakeSmtpServerOptions): Promi
   };
 
   const starttlsServer = net.createServer((socket) => serve(socket, false));
+  const injectServer = net.createServer((socket) => serve(socket, false, true));
   const tlsServer = tls.createServer({ key: options.key, cert: options.cert }, (socket) => serve(socket, true));
   tlsServer.on("tlsClientError", () => undefined);
   const silentServer = net.createServer((socket) => {
@@ -161,14 +175,16 @@ export async function startFakeSmtpServer(options: FakeSmtpServerOptions): Promi
     socket.on("error", () => undefined);
   });
 
-  const [starttlsPort, tlsPort, silentPort] = await Promise.all([
+  const [starttlsPort, injectPort, tlsPort, silentPort] = await Promise.all([
     listen(starttlsServer),
+    listen(injectServer),
     listen(tlsServer),
     listen(silentServer),
   ]);
 
   return {
     starttlsPort,
+    injectPort,
     tlsPort,
     silentPort,
     commands,
@@ -178,7 +194,7 @@ export async function startFakeSmtpServer(options: FakeSmtpServerOptions): Promi
         socket.destroy();
       }
       await Promise.all(
-        [starttlsServer, tlsServer, silentServer].map(
+        [starttlsServer, injectServer, tlsServer, silentServer].map(
           (server) => new Promise<void>((resolve) => server.close(() => resolve())),
         ),
       );

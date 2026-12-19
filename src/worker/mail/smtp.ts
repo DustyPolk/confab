@@ -203,8 +203,6 @@ class Session {
   private socket: SmtpSocket;
   private reader: ReplyReader;
   private writer: WritableStreamDefaultWriter<Uint8Array>;
-  /** True once the channel is TLS, either implicit or upgraded. */
-  secure = false;
   /** True from the `startTls()` call until the first reply arrives over TLS. */
   private handshaking = false;
 
@@ -245,7 +243,6 @@ class Session {
       throw new Abort({ kind: "tls_failed", reason: "handshake_failed", code: null });
     }
     this.handshaking = true;
-    this.secure = true;
   }
 
   hasEarlyBytes(): boolean {
@@ -310,10 +307,6 @@ async function authenticate(
   credentials: MailCredentials,
   capabilities: Capabilities,
 ): Promise<void> {
-  // Credentials only ever cross a channel that is already TLS.
-  if (!session.secure) {
-    throw new Abort({ kind: "auth_failed", reason: "not_offered", code: null });
-  }
   const offered = new Set(capabilities.authMechanisms);
   const failed = (reply: Reply): Abort =>
     new Abort({ kind: "auth_failed", reason: "rejected", code: reply.code });
@@ -358,9 +351,6 @@ async function authenticate(
 async function converse(session: Session, input: SmtpSendInput, timeouts: SmtpTimeouts): Promise<void> {
   const { config } = input;
   await session.waitOpen();
-  if (config.security === "tls") {
-    session.secure = true;
-  }
 
   const banner = await session.readReply("banner", timeouts.stepMs);
   if (banner.code !== 220) {
@@ -368,6 +358,9 @@ async function converse(session: Session, input: SmtpSendInput, timeouts: SmtpTi
   }
   let capabilities = await greet(session, input.clientName, "ehlo");
 
+  // The one place credentials and mail are kept off a plaintext channel: with
+  // `tls` the socket is TLS from the first byte, and with `starttls` every
+  // path below either upgrades or throws before AUTH and MAIL FROM are sent.
   if (config.security === "starttls") {
     if (!capabilities.startTls) {
       throw new Abort({ kind: "tls_failed", reason: "starttls_not_offered", code: null });

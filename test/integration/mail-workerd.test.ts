@@ -160,13 +160,25 @@ describe("mail module in real workerd", () => {
     expect(verbs).toEqual(["EHLO", "STARTTLS"]);
   });
 
+  it("refuses plaintext bytes injected right after the 220 reply to STARTTLS, and never sends AUTH or MAIL", async () => {
+    const worker = await launch(baseEnv(smtp.injectPort, "starttls"));
+    const commandsBefore = smtp.commands.length;
+    const messagesBefore = smtp.messages.length;
+    const result = await send(worker, { stepMs: 2_000 });
+
+    expect(result).toEqual({ kind: "tls_failed", reason: "handshake_failed", code: null });
+    const verbs = smtp.commands.slice(commandsBefore).map((command) => command.line.split(" ")[0]);
+    expect(verbs).toEqual(["EHLO", "STARTTLS"]);
+    expect(smtp.messages.length).toBe(messagesBefore);
+  }, 15_000);
+
   it("times out a server that accepts the connection and never speaks, without hanging the request", async () => {
     const worker = await launch(baseEnv(smtp.silentPort, "starttls"));
     const started = Date.now();
     const result = await send(worker, { stepMs: 300, connectMs: 1_000 });
     expect(result).toEqual({ kind: "timeout", step: "banner", limit: "step" });
     expect(Date.now() - started).toBeLessThan(5_000);
-  });
+  }, 10_000);
 
   it("reports a port with nothing listening as unreachable", async () => {
     const probeServer = await startFakeSmtpServer({ key: pki.leafKey, cert: pki.leafCert });
