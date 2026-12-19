@@ -16,6 +16,10 @@ import { MemberPicker } from "./MemberPicker";
 import { usePresence } from "./presence";
 import { useRealtime } from "./realtime";
 import { useUserIdentity } from "./user-identity";
+import { useAppMenuActions } from "./context-menu/app-actions";
+import { copyToClipboard } from "./context-menu/menu-clipboard";
+import { buildMemberMenu } from "./context-menu/menus/member";
+import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
 import { UserAvatar } from "./UserAvatar";
 
 interface ChannelMembersPanelProps {
@@ -133,6 +137,25 @@ export function ChannelMembersPanel({
     [members, resolveUser],
   );
   const memberIds = useMemo(() => (members ?? []).map((member) => member.id), [members]);
+
+  const appActions = useAppMenuActions();
+  const memberMenuTargets = useContextMenuTargets((target) => {
+    const userId = target.closest<HTMLElement>("li[data-context-user-id]")?.dataset.contextUserId;
+    const member = resolvedMembers?.find((entry) => entry.id === userId);
+    if (member === undefined) {
+      return null;
+    }
+    return buildMemberMenu({
+      isSelf: member.id === session.user.id,
+      canMessage: appActions !== null,
+      actions: {
+        message: () => appActions?.openDirectMessage(member.id),
+        copyHandle: () => {
+          void copyToClipboard(`@${member.handle}`);
+        },
+      },
+    });
+  });
   const isGeneral = channel.isGeneral;
 
   const handleSelect = useCallback((member: MemberDirectoryEntry | null): void => {
@@ -288,11 +311,11 @@ export function ChannelMembersPanel({
           ) : resolvedMembers.length === 0 ? (
             <p className="muted">No active Members.</p>
           ) : (
-            <ul className="channel-member-list">
+            <ul className="channel-member-list" {...memberMenuTargets}>
               {resolvedMembers.map((member) => {
                 const isSelf = member.id === session.user.id;
                 return (
-                  <li className="channel-member-row" key={member.id}>
+                  <li className="channel-member-row" key={member.id} data-context-user-id={member.id}>
                     <UserAvatar
                       avatar={member.avatar}
                       presence={presence.statusOf(member.id)}
