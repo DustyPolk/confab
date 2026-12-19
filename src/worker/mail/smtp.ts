@@ -104,14 +104,16 @@ class Budget {
       work.catch(() => undefined);
       throw new Abort({ kind: "timeout", step, limit: "overall" });
     }
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const expired = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Abort({ kind: "timeout", step, limit })), ms);
     });
     try {
       return await Promise.race([work, expired]);
     } finally {
-      clearTimeout(timer);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
     }
   }
 }
