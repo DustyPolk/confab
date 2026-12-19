@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { startApp, type RunningApp } from "../harness";
+import { recordFailedRequests } from "./support";
 
 let app: RunningApp;
 
@@ -28,9 +29,7 @@ function monitorPage(page: Page): {
       externalRequests.push(url);
     }
   });
-  page.on("requestfailed", (request) => {
-    failedRequests.push(`${request.method()} ${request.url()}: ${request.failure()?.errorText ?? "failed"}`);
-  });
+  recordFailedRequests(page, failedRequests);
   page.on("console", (message) => {
     if (message.type() === "error") {
       consoleErrors.push(message.text());

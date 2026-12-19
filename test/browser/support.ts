@@ -9,6 +9,24 @@ export interface BrowserMonitor {
 }
 
 /**
+ * Records every failed request except the SPA's own cancellations.
+ *
+ * The SPA cancels its in-flight requests with AbortController when a view
+ * changes, and Chromium reports that as ERR_ABORTED. Whether a request is still
+ * in flight at that moment depends on machine speed, so it is not a failure.
+ * Network and server failures use other codes.
+ */
+export function recordFailedRequests(page: Page, failedRequests: string[]): void {
+  page.on("requestfailed", (request) => {
+    const errorText = request.failure()?.errorText ?? "failed";
+    if (errorText === "net::ERR_ABORTED") {
+      return;
+    }
+    failedRequests.push(`${request.method()} ${request.url()}: ${errorText}`);
+  });
+}
+
+/**
  * Monitors a browser page for third-party requests, failed requests, and
  * console errors. Expected HTTP error responses (for example an unauthenticated
  * session probe or an intentional 409) must be listed so only unexpected errors
@@ -26,11 +44,7 @@ export function monitorPage(
       monitor.externalRequests.push(url);
     }
   });
-  page.on("requestfailed", (request) => {
-    monitor.failedRequests.push(
-      `${request.method()} ${request.url()}: ${request.failure()?.errorText ?? "failed"}`,
-    );
-  });
+  recordFailedRequests(page, monitor.failedRequests);
   page.on("console", (message) => {
     if (message.type() !== "error") {
       return;
