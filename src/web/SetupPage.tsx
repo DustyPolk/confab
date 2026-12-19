@@ -264,7 +264,7 @@ export function SetupPage({ onAuthenticated, onSetupClosed }: SetupPageProps): R
         </form>
       </main>
 
-      <p className="auth-footer">Team Chat · Self-hosted on workerd</p>
+      <p className="auth-footer">Team Chat</p>
     </div>
   );
 }
