@@ -1,4 +1,4 @@
-/* Unified Slack aesthetic for Auth screens, Profile dialog, Mentions,
+/* Unified styling for Auth screens, Profile dialog, Mentions,
  * Channel directory, New DM, MemberPicker, and Admin pages. */
 
 /* Auth screens (Sign in, Setup, Invite, Reset, Loading, Error) */
@@ -12,7 +12,7 @@
   min-height: 100vh;
   min-height: 100dvh;
   padding: clamp(20px, 5vw, 44px) var(--space-4);
-  background: var(--canvas-bg);
+  background: var(--surface-muted);
 }
 
 .auth-brand {
@@ -36,7 +36,7 @@
   padding: clamp(22px, 4vw, 34px);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  background: var(--canvas-bg);
+  background: var(--surface);
   box-shadow: var(--shadow-md);
 }
 

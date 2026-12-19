@@ -2270,6 +2270,7 @@
   .conversation-header-actions {
     flex-wrap: wrap;
     gap: 6px;
+    max-width: 100%;
   }
 
   .conversation-subtitle {
