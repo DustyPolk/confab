@@ -703,24 +703,7 @@ function isSessionUsableForUser(
   userId: string,
   nowMs: number,
 ): boolean {
-  const sessions = sql
-    .exec<{ user_id: string; expires_at: string; revoked_at: string | null }>(
-      "SELECT user_id, expires_at, revoked_at FROM sessions WHERE id = ?",
-      sessionId,
-    )
-    .toArray();
-  const session = sessions[0];
-  if (
-    session === undefined ||
-    session.user_id !== userId ||
-    !isSessionActive({ expiresAt: session.expires_at, revokedAt: session.revoked_at }, nowMs)
-  ) {
-    return false;
-  }
-  const memberships = sql
-    .exec<{ status: string }>("SELECT status FROM memberships WHERE user_id = ?", userId)
-    .toArray();
-  return memberships[0]?.status === "active";
+  return checkSessionUsability(sql, sessionId, userId, nowMs) === "active";
 }
 
 /** A socket's claimed session and owning User. */
