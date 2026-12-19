@@ -207,6 +207,29 @@ the app answers identically with and without mail settings and that no credentia
 - Independent security review of the whole change before it merges. It adds a public endpoint and
   outbound network access.
 
+## Requirements carried into later phases (from the Phase 1 security review)
+
+No code for these yet. Each is a requirement on the phase named.
+
+- Phases 2 and 3: the mail module treats `html` as opaque, so every caller must HTML-escape the
+  Workspace name and any display name before putting it in the html body. A test per template.
+- Phase 2: "Send test email" needs its own Admin rate-limit policy (attempts per window, like the
+  other Admin mutations), so an Admin session cannot be used to flood a mailbox or hold sockets.
+- Before Phase 3's public endpoint: a global cap on concurrent sends. An abandoned connect to a
+  blackholed host holds a socket for about 130 s, so a burst of reset requests could exhaust the
+  isolate's connections.
+- Phase 4: stop giving the Caddy container the whole production env file (`compose.yaml`, the
+  `env_file` of the Caddy service, about lines 61-63). It would then hold `SMTP_PASSWORD`. Pass it
+  only `CONFAB_DOMAIN` and `CONFAB_ACME_EMAIL`.
+- Before Phase 2 relies on the Cap'n Proto test launch (option A above): it makes all outbound
+  traffic more permissive than production (`allow = ["public", "local"]`, a test CA) and passes
+  settings as text bindings, not through the `--env-file` path. Verify its attachment and restart
+  behaviour for the full app first, and keep one test that goes through the real `--env-file`.
+- Phases 2 and 3 tests: a reset mail is sent after the response, so a test must poll the fake server
+  for the message and never assert on it right after the response.
+- Settings that contain `#` or leading or trailing spaces must be double-quoted in the env file
+  (found in Phase 1; documented, and pinned by `test/integration/mail-config.test.ts`).
+
 ## Verification
 
 Each phase lands as its own pull request with the full gate (`pnpm check`, build, integration, e2e).
