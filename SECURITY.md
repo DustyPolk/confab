@@ -68,6 +68,9 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
 - This is beta software and has not had an independent security audit.
 - It is designed for a single host. There is no clustering, SSO, email verification, or built-in
   offsite backup.
+- Known, accepted limitation: Channel slugs are unique across public and private Channels, so a
+  Member who tries to create a Channel with a guessed slug learns whether a private Channel with
+  that slug exists.
 - The operator is responsible for host security, TLS and DNS, keeping `env/production.env` private,
   protecting the first-run setup token until setup is complete, and keeping Docker and the pinned
   images up to date.

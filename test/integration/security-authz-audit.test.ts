@@ -435,7 +435,7 @@ describe("security audit: authorization and data isolation", () => {
     });
   }, 120_000);
 
-  it("PoC (low): Channel creation reveals whether a private Channel slug exists", async () => {
+  it("accepted limitation (SECURITY.md): Channel creation answers slug_taken for an existing private Channel slug", async () => {
     await withApp(async (app) => {
       const w = await buildWorld(app);
       const taken = await w.eve.client.post("/api/channels", { json: { slug: w.privateSlug, visibility: "public" } });
