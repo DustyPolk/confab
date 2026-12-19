@@ -672,6 +672,8 @@ test("keeps menus inside a 390px viewport, opens on long press, and respects red
           sideSubmenuBox.y + sideSubmenuBox.height <= parentItemBox.y + 1,
       ).toBe(true);
       await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
+      await expect(menu(page)).toHaveCount(0);
       await roomLink.click();
       await expect(page.getByRole("main").getByRole("heading", { level: 2, name: "#menus-room" })).toBeVisible();
 
@@ -695,6 +697,8 @@ test("keeps menus inside a 390px viewport, opens on long press, and respects red
         await menu(page).evaluate((element) => getComputedStyle(element).animationName),
       ).toBe("none");
       await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
+      await expect(menu(page)).toHaveCount(0);
       expect(await horizontalOverflow(page)).toBe(0);
 
       // A long press opens the menu; a press that moves (a scroll) does not.
