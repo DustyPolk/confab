@@ -5,6 +5,7 @@ import {
   buildInviteEmail,
   buildTestEmail,
   cleanName,
+  clipToUtf16Units,
   escapeHtml,
 } from "../../src/worker/mail/templates";
 
@@ -225,5 +226,79 @@ describe("test email", () => {
     if (built.ok) {
       expect(built.raw.slice(0, built.raw.indexOf("\r\n\r\n"))).not.toMatch(/^Bcc:/im);
     }
+  });
+});
+
+/**
+ * Every value the validators accept as a Workspace name or display name: up to
+ * 80 code points. The handle is not used by any template.
+ */
+const MAX_NAMES: ReadonlyArray<readonly [string, string]> = [
+  ["80 emoji", "\u{1F600}".repeat(80)],
+  ["80 CJK characters", "\u65e5\u672c\u8a9e\u6f22".repeat(20)],
+  ["combining accents", "e\u0301".repeat(40)],
+  ["one base with 79 combining marks", `a${"\u0301".repeat(79)}`],
+  ["one base with 79 astral combining marks", `a${"\u{1D165}".repeat(79)}`],
+  ["80 code points of joined family emoji", Array.from("\u{1F468}\u200d\u{1F469}\u200d\u{1F467}\u200d".repeat(27)).slice(0, 80).join("")],
+  ["80 at signs", "@".repeat(80)],
+  ["80 dotted tokens", "a.bc ".repeat(16)],
+  ["80 angle brackets", "<".repeat(80)],
+];
+
+describe("clipToUtf16Units", () => {
+  it("leaves a value that fits alone", () => {
+    expect(clipToUtf16Units("Acme", 10, "x")).toBe("Acme");
+  });
+
+  it("cuts at a character boundary, keeps the result within the limit, and ends with an ellipsis", () => {
+    const clipped = clipToUtf16Units("\u{1F600}".repeat(80), 100, "x");
+    expect(clipped.length).toBeLessThanOrEqual(100);
+    expect(clipped.endsWith("...")).toBe(true);
+    expect(clipped.isWellFormed()).toBe(true);
+    expect(clipped.slice(0, -3)).toBe("\u{1F600}".repeat((clipped.length - 3) / 2));
+  });
+
+  it("never splits a grapheme", () => {
+    const family = "\u{1F468}\u200d\u{1F469}\u200d\u{1F467}";
+    const clipped = clipToUtf16Units(family.repeat(20), 40, "x");
+    expect(clipped.length).toBeLessThanOrEqual(40);
+    expect(clipped.slice(0, -3)).toBe(family.repeat((clipped.length - 3) / family.length));
+    const accented = clipToUtf16Units(`${"e\u0301".repeat(30)}`, 21, "x");
+    expect(accented.slice(0, -3)).toBe("e\u0301".repeat((accented.length - 3) / 2));
+  });
+
+  it("uses the fallback when even the first grapheme does not fit", () => {
+    expect(clipToUtf16Units(`a${"\u{1D165}".repeat(79)}`, 100, "a Workspace")).toBe("a Workspace");
+  });
+});
+
+describe("every template builds for the longest names a Member or Workspace can have", () => {
+  const sender = { address: "noreply@confab.test", name: "Confab" };
+  const build = (message: ReturnType<typeof buildInviteEmail>) =>
+    buildMessage({
+      from: sender,
+      message,
+      messageIdDomain: "chat.example.com",
+      now: new Date("2026-12-19T12:00:00Z"),
+      token: "abcdef0123456789",
+    });
+
+  it.each(MAX_NAMES)("invite email with %s as both names", (_label, name) => {
+    expect(Array.from(name).length).toBeLessThanOrEqual(80);
+    const message = buildInviteEmail({
+      to: "ada@example.com",
+      workspaceName: name,
+      inviterName: name,
+      inviteUrl: URL,
+      expiresAt: EXPIRES,
+    });
+    expect(message.subject.length).toBeLessThanOrEqual(300);
+    expect(message.subject.isWellFormed()).toBe(true);
+    expect(build(message)).toMatchObject({ ok: true });
+  });
+
+  it.each(MAX_NAMES)("test email with %s as both names", (_label, name) => {
+    const message = buildTestEmail({ to: "admin@example.com", workspaceName: name, adminName: name });
+    expect(build(message)).toMatchObject({ ok: true });
   });
 });

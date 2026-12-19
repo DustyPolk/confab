@@ -128,6 +128,21 @@ describe("invite emails", () => {
       expect(mail.html).toContain("<strong>Mail Workspace</strong>");
     });
 
+    it("emails an invite when the Workspace name and the Admin's display name are the longest allowed, in emoji", async () => {
+      const longName = "\u{1F600}".repeat(80);
+      const app = await startApp({ env: fixtures.env(), mail: { trustedCaPem: fixtures.pki.caPem } });
+      apps.push(app);
+      const setup = await completeFirstRunSetup(app, { ...ADMIN, workspaceName: longName, displayName: longName });
+      expect(setup.response.status).toBe(201);
+      const email = uniqueEmail("emoji.invitee");
+
+      const response = await createViaApi(setup.client, email);
+      expect(response.status).toBe(201);
+      expect(response.json<CreateInviteResponse>().delivery).toEqual(SENT);
+      const [mail] = mailTo(fixtures.smtp, email);
+      expect(mail?.subject.endsWith(" on Confab")).toBe(true);
+    });
+
     it("lets the invitee follow the emailed link, and keeps the token out of every server log", async () => {
       const { app } = await mailApp().then(async ({ app: started, admin }) => {
         const email = uniqueEmail("follow");

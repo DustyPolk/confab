@@ -30,6 +30,38 @@ export function cleanName(value: string, fallback: string): string {
     : collapsed;
 }
 
+/** The subject limit in `message.ts` is 300 UTF-16 units; two names of this size leave room for the fixed words. */
+const SUBJECT_NAME_MAX_UNITS = 100;
+
+function graphemes(value: string): string[] {
+  if (typeof Intl.Segmenter === "function") {
+    return Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value), (part) => part.segment);
+  }
+  return Array.from(value);
+}
+
+/**
+ * Shortens `value` to at most `maxUnits` UTF-16 units, cutting only between
+ * graphemes so no surrogate pair, emoji sequence or combining mark is split,
+ * and ending with an ellipsis. `fallback` stands in when not even the first
+ * grapheme fits.
+ */
+export function clipToUtf16Units(value: string, maxUnits: number, fallback: string): string {
+  if (value.length <= maxUnits) {
+    return value;
+  }
+  const room = maxUnits - ELLIPSIS.length;
+  let kept = "";
+  for (const grapheme of graphemes(value)) {
+    if (kept.length + grapheme.length > room) {
+      break;
+    }
+    kept += grapheme;
+  }
+  kept = kept.trimEnd();
+  return kept === "" ? fallback : `${kept}${ELLIPSIS}`;
+}
+
 const HTML_ESCAPES: Readonly<Record<string, string>> = {
   "&": "&amp;",
   "<": "&lt;",
@@ -100,7 +132,7 @@ export function buildInviteEmail(input: InviteEmailInput): OutboundMessage {
 
   return {
     to: input.to,
-    subject: `${inviter} invited you to join ${workspace} on ${PRODUCT}`,
+    subject: `${clipToUtf16Units(inviter, SUBJECT_NAME_MAX_UNITS, "An Admin")} invited you to join ${clipToUtf16Units(workspace, SUBJECT_NAME_MAX_UNITS, "a Workspace")} on ${PRODUCT}`,
     text,
     html,
   };
