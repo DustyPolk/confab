@@ -4,6 +4,7 @@ dist/
 
 # Local runtime state and logs
 .data/
+.wrangler/
 *.log
 
 # Local environment files (committed templates live under env/)

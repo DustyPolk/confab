@@ -88,7 +88,7 @@ logs, and active health checks.
   preflight verification and rollback, pre-upgrade checklist, and documented upgrade/rollback.
 - **Quality:** 60 Vitest files / 769 tests (pure-function units, harness self-tests, and running-app
   black-box integration tests against the built app under pinned workerd), 67 Chromium Playwright
-  tests against the built SPA, a ten-check production-stack smoke through Caddy, and an operational
+  tests against the built SPA, a production-stack smoke through Caddy (ten checks at V1, twelve since v0.2), and an operational
   backup/restore/retention/failure drill.
 
 ## Pinned versions and host requirements
@@ -144,7 +144,7 @@ and [Rollback](deployment.md#rollback).
 
 ## Release verification
 
-All commands were run **sequentially** in the main checkout on the final merged
+This section is **V1 evidence only**; no v0.2 run is recorded here. All commands were run **sequentially** in the main checkout on the final merged
 `integration/team-chat-v1` release tree (`4a45fa1`, tree identical to the `review/v1-fixes` tip
 `5c442d4`) with Docker + free loopback ports 80/443, then resources were cleaned up. The only change
 after the pass is documentation (README, deployment, and this file); after that docs-only commit,
@@ -156,7 +156,7 @@ after the pass is documentation (README, deployment, and this file); after that 
 | `pnpm typecheck` | PASS | Worker, web, Node/test, and browser-test TypeScript projects; 0.6s |
 | `pnpm test` | PASS | **60 files / 769 tests** (27.0s) |
 | `pnpm test:e2e` | PASS | **67 Chromium tests** (17 files; [details](#chromium-playwright-suite)) |
-| `pnpm smoke:production` | PASS | **10 checks** through the real production image + Caddy ([details](#production-smoke)) |
+| `pnpm smoke:production` | PASS | **10 checks** (V1 smoke; the script now runs 12) through the real production image + Caddy ([details](#production-smoke)) |
 | `pnpm test:backup-restore` | PASS | Real backup/restore/retention/failure drill with migration 9–12 data ([details](#backuprestore-drill)) |
 
 Cleanup after the release pass: no `team-chat-smoke-*` or `team-chat-backup-test-*` containers,
@@ -184,7 +184,7 @@ no labeled Docker resources left by either project; the working tree clean after
 ### Production smoke
 
 `pnpm smoke:production` builds the real production image, runs workerd + Caddy on loopback 80/443
-with Caddy's internal CA for `localhost`, and passed all **10 checks** (project
+with Caddy's internal CA for `localhost`, and passed all **10 checks** of the V1 smoke (the script now registers 12; project
 `team-chat-smoke-mxqxew52-1764173`, 25s wall including the production image build):
 
 - Production image pinned to workerd `1.20261214.1` with no shell/Node/pnpm; Compose and container
