@@ -11,6 +11,7 @@ import {
   expectSignedInIdentity,
   openProfileDialog,
   signOutThroughUi,
+  recordFailedRequests,
 } from "./support";
 
 interface BrowserMonitor {
@@ -31,11 +32,7 @@ function monitorPage(
       monitor.externalRequests.push(url);
     }
   });
-  page.on("requestfailed", (request) => {
-    monitor.failedRequests.push(
-      `${request.method()} ${request.url()}: ${request.failure()?.errorText ?? "failed"}`,
-    );
-  });
+  recordFailedRequests(page, monitor.failedRequests);
   page.on("console", (message) => {
     if (message.type() !== "error") {
       return;

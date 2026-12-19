@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { ensureMobileNavOpen, expectSignedInIdentity } from "./support";
+import { ensureMobileNavOpen, expectSignedInIdentity, recordFailedRequests } from "./support";
 
 import {
   acceptInvite,
@@ -30,11 +30,7 @@ function monitorPage(
       monitor.externalRequests.push(url);
     }
   });
-  page.on("requestfailed", (request) => {
-    monitor.failedRequests.push(
-      `${request.method()} ${request.url()}: ${request.failure()?.errorText ?? "failed"}`,
-    );
-  });
+  recordFailedRequests(page, monitor.failedRequests);
   page.on("console", (message) => {
     if (message.type() !== "error") {
       return;

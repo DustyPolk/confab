@@ -7,7 +7,7 @@ import {
   waitForSetupInfo,
   type RunningApp,
 } from "../harness";
-import { ensureMobileNavOpen, expectSignedInIdentity } from "./support";
+import { ensureMobileNavOpen, expectSignedInIdentity, recordFailedRequests } from "./support";
 
 interface BrowserMonitor {
   externalRequests: string[];
@@ -27,11 +27,7 @@ function monitorPage(
       monitor.externalRequests.push(url);
     }
   });
-  page.on("requestfailed", (request) => {
-    monitor.failedRequests.push(
-      `${request.method()} ${request.url()}: ${request.failure()?.errorText ?? "failed"}`,
-    );
-  });
+  recordFailedRequests(page, monitor.failedRequests);
   page.on("console", (message) => {
     if (message.type() !== "error") {
       return;
