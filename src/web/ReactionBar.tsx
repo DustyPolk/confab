@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 
 import type { Message } from "../shared/api";
 import { formatReactionReactors } from "../shared/reactions";
 import { ApiRequestError } from "./api";
-import { EmojiPicker } from "./EmojiPicker";
 import { SmilePlusIcon } from "./Icons";
 import { useUserIdentity } from "./user-identity";
+
+const EmojiPicker = lazy(() => import("./EmojiPicker").then((m) => ({ default: m.EmojiPicker })));
 
 type ReactionAction = "add" | "remove";
 
@@ -255,12 +256,14 @@ export function ReactionBar({
       ) : null}
 
       {pickerOpen ? (
-        <EmojiPicker
-          selectedEmojis={selectedEmojis}
-          disabled={busy || disabled}
-          onSelect={chooseFromPicker}
-          onClose={closePicker}
-        />
+        <Suspense fallback={null}>
+          <EmojiPicker
+            selectedEmojis={selectedEmojis}
+            disabled={busy || disabled}
+            onSelect={chooseFromPicker}
+            onClose={closePicker}
+          />
+        </Suspense>
       ) : null}
 
       {busy ? (
