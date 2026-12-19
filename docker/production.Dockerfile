@@ -33,6 +33,7 @@ FROM cloudflare/workerd:1.20261214.1 AS runtime
 
 LABEL org.opencontainers.image.title="team-chat" \
       org.opencontainers.image.description="Self-hosted Team Chat production image" \
+      org.opencontainers.image.version="0.2.0-beta.1" \
       org.team-chat.workerd-version="1.20261214.1"
 
 WORKDIR /app
