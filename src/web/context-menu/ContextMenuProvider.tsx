@@ -23,6 +23,7 @@ import {
   menuReducer,
   type MenuLevel,
 } from "./menu-state";
+import { carryRestoreFocus } from "./gestures";
 import { MenuIcon } from "./menu-icons";
 import { placeMenu, placeSubmenu, type Placement, type Rect } from "./position";
 import type { ContextMenuActionItem, OpenContextMenuRequest } from "./types";
@@ -70,7 +71,12 @@ function createMenuStore() {
       return current;
     },
     open(request: OpenContextMenuRequest): void {
-      current = { id: nextId, request };
+      const restoreFocusTo = carryRestoreFocus(
+        current?.request.restoreFocusTo ?? null,
+        request.restoreFocusTo,
+        (target) => target.isConnected && target.closest(".context-menu-root") === null,
+      );
+      current = { id: nextId, request: { ...request, restoreFocusTo } };
       nextId += 1;
       emit();
     },

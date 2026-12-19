@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 
 import { isEditableTarget, selectionOverlaps } from "./dom-gestures";
 import {
@@ -46,7 +46,7 @@ export function useContextMenuTargets(resolve: ContextMenuResolver): ContextMenu
   const controllerRef = useRef(controller);
   controllerRef.current = controller;
 
-  return useMemo(() => {
+  const { props, cancelLongPress } = useMemo(() => {
     let pressTarget: Element | null = null;
     /** Selection state when the secondary button went down; consumed by the next `contextmenu`. */
     let selectionAtPress: boolean | null = null;
@@ -77,7 +77,7 @@ export function useContextMenuTargets(resolve: ContextMenuResolver): ContextMenu
       },
     });
 
-    return {
+    const props: ContextMenuTargetProps = {
       onPointerDown: recordPress,
       onMouseDown: recordPress,
       onContextMenu(event) {
@@ -166,5 +166,15 @@ export function useContextMenuTargets(resolve: ContextMenuResolver): ContextMenu
         longPress.end();
       },
     };
+    return {
+      props,
+      cancelLongPress: () => {
+        longPress.end();
+      },
+    };
   }, []);
+
+  useEffect(() => cancelLongPress, [cancelLongPress]);
+
+  return props;
 }

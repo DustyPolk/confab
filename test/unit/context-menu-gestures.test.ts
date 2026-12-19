@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  carryRestoreFocus,
   createLongPress,
   isContextMenuKey,
   selectionOverlapAtDecision,
@@ -46,6 +47,24 @@ describe("selectionOverlapAtDecision", () => {
   it("reads the live selection when no press was recorded (keyboard-opened menu)", () => {
     expect(keepsNative({ atPress: null, now: true })).toBe(true);
     expect(keepsNative({ atPress: null, now: false })).toBe(false);
+  });
+});
+
+describe("carryRestoreFocus", () => {
+  const usable = (target: string): boolean => target !== "menu-item";
+
+  it("keeps the original trigger when the new one is a menu item that will unmount", () => {
+    expect(carryRestoreFocus("row", "menu-item", usable)).toBe("row");
+  });
+
+  it("keeps the original trigger when the new request has none", () => {
+    expect(carryRestoreFocus("row", null, usable)).toBe("row");
+  });
+
+  it("prefers a usable new trigger and takes the request as-is when nothing was open", () => {
+    expect(carryRestoreFocus("row", "other-row", usable)).toBe("other-row");
+    expect(carryRestoreFocus(null, "menu-item", usable)).toBe("menu-item");
+    expect(carryRestoreFocus<string>(null, null, usable)).toBeNull();
   });
 });
 

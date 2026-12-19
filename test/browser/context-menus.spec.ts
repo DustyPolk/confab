@@ -871,3 +871,42 @@ test("keeps a hand-picked recipient over ?to= and explains a ?to= that matches n
     expect(monitor.consoleErrors).toEqual([]);
   });
 });
+
+test("sends no second member update from a menu opened before the first one started", async ({ page }) => {
+  await withApp(async (app) => {
+    const workspace = await seedWorkspace(app);
+    const monitor = monitorPage(page, app, [401]);
+    await signInThroughUi(page, app, workspace.admin.email, workspace.admin.password);
+    await page.goto(`${app.baseUrl}/admin/members`);
+    const aliceCard = page.locator("li.member-card", { hasText: "@ctx-alice" });
+    await expect(aliceCard).toBeVisible();
+
+    const patches: string[] = [];
+    let release: () => void = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/api/admin/members/**", async (route) => {
+      if (route.request().method() === "PATCH") {
+        patches.push(route.request().postData() ?? "");
+        await released;
+      }
+      await route.fallback();
+    });
+
+    // The menu captures its actions when it opens. Start an update from the card without a
+    // pointer press (which would dismiss the menu), then choose from the still-open menu.
+    await rightClick(aliceCard);
+    await expect(menuItem(page, "Promote to Admin")).toBeVisible();
+    await aliceCard.locator(".member-card-actions button").first().evaluate((button) => {
+      (button as HTMLButtonElement).click();
+    });
+    await expect.poll(() => patches.length).toBe(1);
+    await menuItem(page, "Deactivate").click();
+    await page.waitForTimeout(300);
+    expect(patches).toHaveLength(1);
+    release();
+    await expect(aliceCard.locator(".role-badge")).toHaveText("Admin");
+    expect(monitor.consoleErrors).toEqual([]);
+  });
+});

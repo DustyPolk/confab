@@ -118,3 +118,20 @@ export function createLongPress(options: LongPressOptions): LongPress {
     },
   };
 }
+
+/**
+ * Picks the element focus returns to when a menu closes. A menu opened while
+ * another is open would otherwise record the old menu's own item as its
+ * trigger, and focus would fall to the body when that item unmounts. A usable
+ * new target wins; otherwise the original trigger is carried forward.
+ */
+export function carryRestoreFocus<T>(
+  original: T | null,
+  requested: T | null,
+  isUsable: (target: T) => boolean,
+): T | null {
+  if (requested !== null && isUsable(requested)) {
+    return requested;
+  }
+  return original ?? requested;
+}

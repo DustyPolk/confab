@@ -134,6 +134,9 @@ export function AdminMembersPage({
   const resetLinkRef = useRef<HTMLInputElement>(null);
 
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
+  // Context-menu items capture this function when the menu opens, so the `busyAction` state they
+  // close over can be stale by the time one runs; the ref always reads the update in flight now.
+  const updateInFlightRef = useRef(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const refreshSession = useCallback(async (): Promise<void> => {
@@ -318,9 +321,10 @@ export function AdminMembersPage({
     member: MemberSummary,
     update: { role?: Role; status?: MembershipStatus },
   ): Promise<void> {
-    if (busyAction !== null) {
+    if (busyAction !== null || updateInFlightRef.current) {
       return;
     }
+    updateInFlightRef.current = true;
     const action: BusyAction["action"] =
       update.role !== undefined
         ? update.role === "admin"
@@ -382,6 +386,7 @@ export function AdminMembersPage({
         setActionError("Could not update the Member. Please try again.");
       }
     } finally {
+      updateInFlightRef.current = false;
       setBusyAction(null);
     }
   }
