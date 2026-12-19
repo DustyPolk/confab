@@ -1,0 +1,76 @@
+# Security policy
+
+## Supported versions
+
+Team Chat is in beta. Only the latest release on the 0.2.x line receives security fixes.
+
+| Version | Supported |
+| --- | --- |
+| 0.2.x (beta) | Yes |
+| Earlier than 0.2 | No |
+
+## Reporting a vulnerability
+
+Please do not open a public issue for a security problem. Report it privately through GitHub:
+
+1. Open the repository's **Security** tab.
+2. Choose **Report a vulnerability**.
+3. Describe the problem, the version or commit you tested, and the steps to reproduce it.
+
+Useful details: the affected route or component, the account role needed (signed out, Member, or
+Admin), and whether the problem needs a specific deployment setting.
+
+Response times are best effort. This is a volunteer-maintained project with no service-level
+agreement. The maintainers aim to acknowledge a report within a few days and will keep you updated
+in the private advisory thread. Please allow time for a fix before you disclose the problem
+publicly. Fixes are released through a GitHub security advisory.
+
+## Security model
+
+Team Chat is a self-hosted, single-Workspace chat server for a small team. The operator controls
+the host, the `APP_URL`, and the deployment configuration. The points below summarize what the code
+enforces. The detailed list is in the "Security hardening" section of [README.md](README.md), and the
+operator runbook is in [docs/deployment.md](docs/deployment.md).
+
+- **Accounts:** there is no self-signup. The first Admin is created with a one-time setup token
+  printed in the startup logs, and setup closes permanently once it is used. Other people join
+  through single-use, 7-day Invite links created by an Admin. Admins can issue 7-day password-reset
+  links.
+- **Passwords and tokens:** passwords are hashed with salted PBKDF2-HMAC-SHA-256 (600,000
+  iterations). Setup, session, Invite, and password-reset tokens are 256-bit random values stored
+  only as SHA-256 hashes.
+- **Sessions:** server-side sessions in `HttpOnly; SameSite=Lax` cookies, marked `Secure` in
+  production. Changing a password revokes all other sessions and closes their WebSockets.
+- **Rate limiting:** sign-in, setup, Invite and reset links, uploads, message sends, search, and
+  WebSocket upgrades are rate limited. Limits are configurable through environment bindings.
+- **Origin and headers:** every non-safe HTTP method and the `/ws` upgrade must come from the
+  configured `APP_URL` origin. The Worker and Caddy set `Strict-Transport-Security` (on HTTPS),
+  `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and a
+  strict `Content-Security-Policy`. Attachment and Avatar downloads are served with
+  `Content-Security-Policy: default-src 'none'; sandbox`.
+- **Access control:** private Channels and direct messages are hidden from non-members, including
+  Admins. Inaccessible messages return the same `404` as nonexistent ones, and search filters by
+  current membership.
+- **Content handling:** Markdown is a safe subset. Raw HTML and embeds are never rendered, and
+  links are limited to `http:`, `https:`, and `mailto:`. Avatar uploads are validated by file
+  signature, not by request headers.
+- **Storage:** all state lives in one SQLite-backed Durable Object and a local R2 bucket on the
+  host. There is no external database, object store, or telemetry. Application logs are
+  allowlist-only JSON and exclude headers, cookies, tokens, passwords, and message bodies. The one
+  exception is the first-run setup token, which is logged while setup is still required.
+- **Production container:** the Compose stack runs workerd as a non-root user with a read-only root
+  filesystem and all Linux capabilities dropped. Caddy terminates TLS.
+- **Backups:** restores verify checksums, allowlisted file names, and a strict Compose structure
+  before writing to disk.
+
+### Known limits and operator responsibilities
+
+- This is beta software and has not had an independent security audit.
+- It is designed for a single host. There is no clustering, SSO, email verification, or built-in
+  offsite backup.
+- The operator is responsible for host security, TLS and DNS, keeping `env/production.env` private,
+  protecting the first-run setup token until setup is complete, and keeping Docker and the pinned
+  images up to date.
+- Reports about a deployment that does not follow [docs/deployment.md](docs/deployment.md)
+  (for example, running without Caddy or with `TRUST_PROXY_CLIENT_IP=true` and no trusted proxy)
+  may be treated as configuration issues rather than vulnerabilities.
