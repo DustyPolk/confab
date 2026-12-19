@@ -10,8 +10,8 @@
  * User in batched queries, reads the published Message and the affected
  * Users' read state once per publish rather than once per User, and delivers
  * both Conversation/Message frames and affected-User `read-state.updated`
- * frames in a single snapshot pass. Events are best-effort after commit with no replay
- * log; reconnecting clients re-fetch authoritative state over HTTP.
+ * frames in a single snapshot pass. Events are best-effort after commit with
+ * no replay log; reconnecting clients re-fetch authoritative state over HTTP.
  */
 import type {
   ConversationReadState,
@@ -88,8 +88,6 @@ interface DeliveryPlan {
 
 interface DeliveryContext {
   readonly sql: SqlStorage;
-  /** Distinct authorized User IDs in socket order. */
-  readonly userIds: readonly string[];
   /** Conversation access for this pass, read once per Conversation. */
   hasConversationAccess(conversationId: string, userId: string): boolean;
   /** The authorized Users with access to `conversationId`, in socket order. */
@@ -416,7 +414,6 @@ function deliverToSockets(
     };
     const ctx: DeliveryContext = {
       sql,
-      userIds,
       hasConversationAccess: (conversationId, userId) => accessFor(conversationId).has(userId),
       usersWithAccess: (conversationId) => {
         const access = accessFor(conversationId);
