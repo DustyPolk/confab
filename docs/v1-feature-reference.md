@@ -2017,8 +2017,10 @@ edit, and Tombstone transactions.
 - **Response (`SearchResponse`):** `{ query, results: SearchResultItem[], nextCursor }` where each
   item carries `messageId`, `conversation` (`MentionConversationContext`), `thread`
   (`SearchThreadContext | null` including `rootSequence` for Replies), canonical viewer-specific
-  `message`, and plain-text `highlights` (`bodyExcerpt`, UTF-16 `bodyRanges`, and matched
-  `attachments` filename highlight ranges — never raw HTML).
+  `message`, and plain-text `highlights` (matched `attachments` filename highlight ranges — never
+  raw HTML). The server sends no body excerpt: the web client builds a one-line, 240-character
+  excerpt from the parsed Markdown of `message.body`, centred on the first match, cut on the AST
+  so bold, italic, strike, and links stay balanced, and marks matches as React text.
 - **Anchored Message windowing (`GET /api/conversations/:conversationId/messages`):**
   - Accepts optional mutually exclusive cursor parameters: `before=<seq>` (older page),
     `after=<seq>` (newer page), or `around=<seq>` (balanced window centered on `<seq>`). Passing

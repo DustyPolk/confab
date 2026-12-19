@@ -2,6 +2,8 @@ import { Fragment, useMemo, type ReactNode } from "react";
 
 import type { MessageMention } from "../shared/api";
 import { parseMarkdown, type BlockNode, type InlineNode } from "../shared/markdown";
+import { buildSearchExcerpt } from "../shared/search-excerpt";
+import type { SearchTerm } from "../shared/search";
 import { useUserIdentity } from "./user-identity";
 
 export interface MarkdownBodyProps {
@@ -43,6 +45,48 @@ export function MarkdownBody({
   currentUserId,
   renderText = plainText,
 }: MarkdownBodyProps): React.JSX.Element {
+  const blocks = useMemo(() => parseMarkdown(body), [body]);
+  const context = useRenderContext(mentions, currentUserId, renderText);
+  return <>{renderBlocks(blocks, context)}</>;
+}
+
+export interface MarkdownExcerptProps extends Omit<MarkdownBodyProps, "renderText"> {
+  /** Search terms that centre the excerpt on the first match. */
+  terms: readonly SearchTerm[];
+  /** Visible-character budget of the excerpt, ellipses excluded. */
+  maxLength?: number;
+  renderText?: (text: string) => ReactNode;
+}
+
+/**
+ * Renders a one-line excerpt of a Message body with the same inline renderer
+ * as `MarkdownBody`, so formatting, links, and mentions look as they do in the
+ * timeline while the cut stays balanced (see `buildSearchExcerpt`).
+ */
+export function MarkdownExcerpt({
+  body,
+  mentions,
+  currentUserId,
+  terms,
+  maxLength,
+  renderText = plainText,
+}: MarkdownExcerptProps): React.JSX.Element | null {
+  const nodes = useMemo(
+    () => buildSearchExcerpt(parseMarkdown(body), terms, maxLength),
+    [body, terms, maxLength],
+  );
+  const context = useRenderContext(mentions, currentUserId, renderText);
+  if (nodes.length === 0) {
+    return null;
+  }
+  return <p className="markdown-paragraph">{renderInline(nodes, context)}</p>;
+}
+
+function useRenderContext(
+  mentions: readonly MessageMention[],
+  currentUserId: string | undefined,
+  renderText: (text: string) => ReactNode,
+): RenderContext {
   const { resolveUser } = useUserIdentity();
   const mentionByHandle = useMemo(() => {
     const map = new Map<string, MessageMention>();
@@ -51,9 +95,7 @@ export function MarkdownBody({
     }
     return map;
   }, [mentions, resolveUser]);
-  const blocks = useMemo(() => parseMarkdown(body), [body]);
-
-  return <>{renderBlocks(blocks, { mentionByHandle, currentUserId, renderText })}</>;
+  return { mentionByHandle, currentUserId, renderText };
 }
 
 function renderInline(nodes: readonly InlineNode[], context: RenderContext): ReactNode[] {

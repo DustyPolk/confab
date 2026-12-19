@@ -808,7 +808,7 @@ export function searchMessages(
     if (row.root_message_id !== null && thread === null) {
       continue;
     }
-    const highlights = buildSearchMatchHighlights(message.body, message.attachments, terms);
+    const highlights = buildSearchMatchHighlights(message.attachments, terms);
     results.push({
       messageId: message.id,
       conversation,

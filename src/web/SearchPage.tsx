@@ -15,11 +15,12 @@ import {
   computeHighlightRanges,
   parseSearchQuery,
   splitTextWithHighlights,
+  type SearchTerm,
   updateSearchQueryFilter,
 } from "../shared/search";
 import { ApiRequestError, fetchMembers, fetchSearch } from "./api";
 import { CloseIcon, PaperclipIcon, SearchIcon } from "./Icons";
-import { MarkdownBody } from "./MarkdownBody";
+import { MarkdownExcerpt } from "./MarkdownBody";
 import { formatMessageTimestamp } from "./MessageItem";
 import { UserAvatar } from "./UserAvatar";
 import { useUserIdentity } from "./user-identity";
@@ -157,11 +158,14 @@ export function SearchPage({
   const appActions = useAppMenuActions();
   const [inputValue, setInputValue] = useState(initialQuery);
   const [submittedQuery, setSubmittedQuery] = useState(initialQuery.trim());
-  const renderMatchedText = useMemo(() => {
+  const submittedTerms = useMemo<readonly SearchTerm[]>(() => {
     const parsed = parseSearchQuery(submittedQuery);
-    const terms = parsed.ok ? parsed.value.terms : [];
-    return (text: string) => <HighlightedText text={text} ranges={computeHighlightRanges(text, terms)} />;
+    return parsed.ok ? parsed.value.terms : [];
   }, [submittedQuery]);
+  const renderMatchedText = useMemo(() => {
+    const terms = submittedTerms;
+    return (text: string) => <HighlightedText text={text} ranges={computeHighlightRanges(text, terms)} />;
+  }, [submittedTerms]);
   const [results, setResults] = useState<SearchResultItem[] | null>(null);
   const resultsRef = useRef<SearchResultItem[] | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -632,13 +636,14 @@ export function SearchPage({
                         </a>
                       ) : null}
 
-                      {item.highlights.bodyExcerpt.length > 0 ? (
+                      {item.message.body.trim().length > 0 ? (
                         <div
                           className="search-result-snippet message-body message-body--markdown mention-body"
                           data-testid="search-result-body"
                         >
-                          <MarkdownBody
-                            body={item.highlights.bodyExcerpt}
+                          <MarkdownExcerpt
+                            body={item.message.body}
+                            terms={submittedTerms}
                             mentions={item.message.mentions}
                             currentUserId={session.user.id}
                             renderText={renderMatchedText}

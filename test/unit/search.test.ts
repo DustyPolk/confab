@@ -7,6 +7,7 @@ import {
   SEARCH_PAGE_MAX_LIMIT,
   SEARCH_QUERY_MAX_LENGTH,
   buildSearchMatchHighlights,
+  computeHighlightRanges,
   formatSearchCursor,
   parseSearchCursor,
   parseSearchPageQuery,
@@ -201,13 +202,12 @@ describe("parseSearchPageQuery and Search cursors", () => {
 });
 
 describe("buildSearchMatchHighlights and splitTextWithHighlights", () => {
-  it("produces non-overlapping plain-text ranges for body terms, quoted phrases, and Attachment filenames", () => {
+  it("reports Attachment filename ranges only and splits text into highlighted segments", () => {
     const parsed = parseSearchQuery('depl "rollout plan" runbook');
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
 
     const highlights = buildSearchMatchHighlights(
-      "Check the deployment rollout plan before shipping.",
       [
         { id: "att_1", filename: "runbook-v2.pdf" },
         { id: "att_2", filename: "diagram.png" },
@@ -215,13 +215,7 @@ describe("buildSearchMatchHighlights and splitTextWithHighlights", () => {
       parsed.value.terms,
     );
 
-    expect(highlights.bodyExcerpt).toBe("Check the deployment rollout plan before shipping.");
-    const bodySegments = splitTextWithHighlights(highlights.bodyExcerpt, highlights.bodyRanges);
-    expect(bodySegments.filter((segment) => segment.highlighted).map((segment) => segment.text)).toEqual([
-      "deployment",
-      "rollout plan",
-    ]);
-
+    expect(Object.keys(highlights)).toEqual(["attachments"]);
     expect(highlights.attachments).toHaveLength(1);
     expect(highlights.attachments[0]!.attachmentId).toBe("att_1");
     const attSegments = splitTextWithHighlights(
@@ -231,20 +225,15 @@ describe("buildSearchMatchHighlights and splitTextWithHighlights", () => {
     expect(attSegments.filter((segment) => segment.highlighted).map((segment) => segment.text)).toEqual([
       "runbook",
     ]);
-  });
 
-  it("centers long body excerpts around the first match with valid in-bounds ranges", () => {
-    const parsed = parseSearchQuery("needle");
-    expect(parsed.ok).toBe(true);
-    if (!parsed.ok) return;
-
-    const longBody = `${"alpha ".repeat(80)}found the needle right here${" omega".repeat(80)}`;
-    const highlights = buildSearchMatchHighlights(longBody, [], parsed.value.terms);
-    expect(highlights.bodyExcerpt.length).toBeLessThanOrEqual(244);
-    expect(highlights.bodyExcerpt).toContain("needle");
-    expect(highlights.bodyRanges).toHaveLength(1);
-    const range = highlights.bodyRanges[0]!;
-    expect(highlights.bodyExcerpt.slice(range.start, range.end)).toBe("needle");
+    const bodySegments = splitTextWithHighlights(
+      "Check the deployment rollout plan before shipping.",
+      computeHighlightRanges("Check the deployment rollout plan before shipping.", parsed.value.terms),
+    );
+    expect(bodySegments.filter((segment) => segment.highlighted).map((segment) => segment.text)).toEqual([
+      "deployment",
+      "rollout plan",
+    ]);
   });
 
   it("updates query filter tokens cleanly for UI filter controls", () => {

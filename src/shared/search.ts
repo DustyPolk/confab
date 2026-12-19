@@ -346,9 +346,19 @@ function mergeRanges(ranges: readonly SearchHighlightRange[]): SearchHighlightRa
   return merged;
 }
 
+interface PhraseEntry {
+  readonly words: readonly string[];
+  readonly prefixOnLast: boolean;
+}
+
 /**
  * Computes sorted, non-overlapping UTF-16 highlight ranges within `text` for
  * `terms`, matching SQLite FTS5 `unicode61` word/prefix/phrase semantics.
+ *
+ * Terms are indexed once so each text token costs a few hash lookups instead of
+ * a scan over every term: single exact words in a Set, single prefix words by
+ * distinct prefix length, and multi-word terms by their first word (verified
+ * word by word on a hit).
  */
 export function computeHighlightRanges(
   text: string,
@@ -362,36 +372,76 @@ export function computeHighlightRanges(
     return [];
   }
 
-  const rawRanges: SearchHighlightRange[] = [];
+  const exactWords = new Set<string>();
+  const prefixesByLength = new Map<number, Set<string>>();
+  const phrasesByFirstWord = new Map<string, PhraseEntry[]>();
   for (const term of terms) {
-    const queryWords = tokenizeWords(term.value).map((token) => token.lower);
-    if (queryWords.length === 0) {
+    const words = tokenizeWords(term.value).map((token) => token.lower);
+    if (words.length === 0) {
       continue;
     }
-    const allowPrefixOnLast =
+    const prefixOnLast =
       term.kind === "term" && characterLength(sanitizeFtsValue(term.value)) >= 2;
-    const maxStart = textTokens.length - queryWords.length;
-    for (let i = 0; i <= maxStart; i += 1) {
+    if (words.length === 1) {
+      const word = words[0]!;
+      if (prefixOnLast) {
+        let bucket = prefixesByLength.get(word.length);
+        if (bucket === undefined) {
+          bucket = new Set();
+          prefixesByLength.set(word.length, bucket);
+        }
+        bucket.add(word);
+      } else {
+        exactWords.add(word);
+      }
+      continue;
+    }
+    const first = words[0]!;
+    const entries = phrasesByFirstWord.get(first);
+    const entry = { words, prefixOnLast };
+    if (entries === undefined) {
+      phrasesByFirstWord.set(first, [entry]);
+    } else {
+      entries.push(entry);
+    }
+  }
+  const prefixLengths = [...prefixesByLength.keys()];
+
+  const rawRanges: SearchHighlightRange[] = [];
+  for (let i = 0; i < textTokens.length; i += 1) {
+    const token = textTokens[i]!;
+    let single = exactWords.has(token.lower);
+    if (!single) {
+      for (const length of prefixLengths) {
+        if (length <= token.lower.length && prefixesByLength.get(length)!.has(token.lower.slice(0, length))) {
+          single = true;
+          break;
+        }
+      }
+    }
+    if (single) {
+      rawRanges.push({ start: token.start, end: token.end });
+    }
+    const entries = phrasesByFirstWord.get(token.lower);
+    if (entries === undefined) {
+      continue;
+    }
+    for (const entry of entries) {
+      const last = entry.words.length - 1;
+      if (i + last >= textTokens.length) {
+        continue;
+      }
       let matched = true;
-      for (let j = 0; j < queryWords.length; j += 1) {
+      for (let j = 1; j <= last; j += 1) {
         const candidate = textTokens[i + j]!.lower;
-        const expected = queryWords[j]!;
-        const isLast = j === queryWords.length - 1;
-        if (isLast && allowPrefixOnLast) {
-          if (!candidate.startsWith(expected)) {
-            matched = false;
-            break;
-          }
-        } else if (candidate !== expected) {
+        const expected = entry.words[j]!;
+        if (j === last && entry.prefixOnLast ? !candidate.startsWith(expected) : candidate !== expected) {
           matched = false;
           break;
         }
       }
       if (matched) {
-        rawRanges.push({
-          start: textTokens[i]!.start,
-          end: textTokens[i + queryWords.length - 1]!.end,
-        });
+        rawRanges.push({ start: token.start, end: textTokens[i + last]!.end });
       }
     }
   }
@@ -400,59 +450,14 @@ export function computeHighlightRanges(
 }
 
 /**
- * Builds plain-text excerpt and UTF-16 highlight ranges for one Message's body
- * and matched Attachment filenames. Long bodies are centered around the first
- * matched range so the user sees the matching context immediately.
+ * Computes highlight ranges for the Attachment filenames that match `terms`.
+ * Body excerpts are built on the client from the parsed Markdown AST (see
+ * `search-excerpt.ts`), so the server only reports filename matches.
  */
 export function buildSearchMatchHighlights(
-  body: string,
   attachments: readonly Pick<Attachment, "id" | "filename">[],
   terms: readonly SearchTerm[],
-  maxLength: number = SEARCH_BODY_EXCERPT_LENGTH,
 ): SearchMatchHighlights {
-  const normalizedBody = body.replace(/\s+/g, " ").trim();
-  let bodyExcerpt = normalizedBody;
-  let bodyRanges: SearchHighlightRange[] = [];
-
-  if (normalizedBody.length > 0) {
-    const fullRanges = computeHighlightRanges(normalizedBody, terms);
-    if (normalizedBody.length <= maxLength) {
-      bodyExcerpt = normalizedBody;
-      bodyRanges = fullRanges;
-    } else {
-      const anchor = fullRanges[0]?.start ?? 0;
-      let sliceStart = Math.max(0, anchor - Math.floor(maxLength / 3));
-      let sliceEnd = Math.min(normalizedBody.length, sliceStart + maxLength);
-      if (sliceEnd - sliceStart < maxLength) {
-        sliceStart = Math.max(0, sliceEnd - maxLength);
-      }
-      // Snap window edges to word boundaries when possible without dropping the anchor.
-      if (sliceStart > 0) {
-        const nextSpace = normalizedBody.indexOf(" ", sliceStart);
-        if (nextSpace !== -1 && nextSpace < anchor && nextSpace - sliceStart < 24) {
-          sliceStart = nextSpace + 1;
-        }
-      }
-      if (sliceEnd < normalizedBody.length) {
-        const prevSpace = normalizedBody.lastIndexOf(" ", sliceEnd);
-        if (prevSpace > sliceStart && sliceEnd - prevSpace < 24) {
-          sliceEnd = prevSpace;
-        }
-      }
-
-      const prefix = sliceStart > 0 ? "…" : "";
-      const suffix = sliceEnd < normalizedBody.length ? "…" : "";
-      bodyExcerpt = `${prefix}${normalizedBody.slice(sliceStart, sliceEnd)}${suffix}`;
-      const offsetShift = prefix.length - sliceStart;
-      bodyRanges = fullRanges
-        .map((range) => ({
-          start: Math.max(sliceStart, range.start) + offsetShift,
-          end: Math.min(sliceEnd, range.end) + offsetShift,
-        }))
-        .filter((range) => range.start < range.end);
-    }
-  }
-
   const matchedAttachments: SearchAttachmentHighlight[] = [];
   for (const attachment of attachments) {
     const ranges = computeHighlightRanges(attachment.filename, terms);
@@ -464,12 +469,7 @@ export function buildSearchMatchHighlights(
       });
     }
   }
-
-  return {
-    bodyExcerpt,
-    bodyRanges,
-    attachments: matchedAttachments,
-  };
+  return { attachments: matchedAttachments };
 }
 
 /**
