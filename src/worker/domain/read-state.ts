@@ -92,24 +92,74 @@ function viewerRows(batch: readonly string[]): string {
 type ConversationReadStateRow = {
   user_id: string;
   read_sequence: number;
-  unread_count: number;
+  own_root_count: number;
   unread_mention_count: number;
 };
 
+type LiveRootRangeRow = { lower_sequence: number; live_root_count: number };
+
 /**
- * Reads derived Conversation read state for several Members in one snapshot:
- * one statement for the Conversation's newest sequence plus one statement per
- * batch of Members, whatever the number of Members. Returns one entry per
- * distinct input User.
+ * Counts live (non-Tombstone) root Messages after each of `readSequences`, by
+ * any author. Sorting the distinct positions splits the Conversation into
+ * adjacent sequence ranges that are counted once each, so the index walk
+ * covers the largest backlog once instead of once per Member.
+ */
+function countLiveRootsAfter(
+  sql: DomainSqlStorage,
+  conversationId: string,
+  readSequences: Iterable<number>,
+): Map<number, number> {
+  const lowerBounds = [...new Set(readSequences)].sort((left, right) => left - right);
+  const ranges = lowerBounds.map((lower, index) => ({
+    lower,
+    upper: lowerBounds[index + 1] ?? Number.MAX_SAFE_INTEGER,
+  }));
+  const countByLower = new Map<number, number>();
+  for (const row of queryInBatches<LiveRootRangeRow, { lower: number; upper: number }>(
+    sql,
+    ranges,
+    (_placeholders, batch) => ({
+      query: `SELECT
+                r.column1 AS lower_sequence,
+                (SELECT COUNT(*)
+                   FROM messages m
+                  WHERE m.conversation_id = t.conversation_id
+                    AND m.root_message_id IS NULL
+                    AND m.deleted_at IS NULL
+                    AND m.sequence > r.column1
+                    AND m.sequence <= r.column2) AS live_root_count
+                FROM (VALUES ${batch.map(() => "(?, ?)").join(", ")}) r
+                CROSS JOIN (SELECT ? AS conversation_id) t`,
+      params: [...batch.flatMap((range) => [range.lower, range.upper]), conversationId],
+    }),
+    // Two parameters per range plus the Conversation stay under the 100-parameter cap.
+    49,
+  )) {
+    countByLower.set(Number(row.lower_sequence), Number(row.live_root_count));
+  }
+  const after = new Map<number, number>();
+  let suffix = 0;
+  for (let index = lowerBounds.length - 1; index >= 0; index -= 1) {
+    const lower = lowerBounds[index]!;
+    suffix += countByLower.get(lower) ?? 0;
+    after.set(lower, suffix);
+  }
+  return after;
+}
+
+/**
+ * Reads derived Conversation read state for several Members in one snapshot,
+ * in a constant number of statements per batch of Members. Returns one entry
+ * per distinct input User.
  *
  * `latestSequence` is the Conversation's sequence counter (including Replies);
  * `readSequence` is the stored position, or 0 when none exists; `unreadCount`
  * counts root Messages after `readSequence` excluding the Member's own Messages
- * and Tombstones; `unreadMentionCount` counts root Mentions after
- * `readSequence` plus Reply Mentions after their Thread's participant read
- * position. Tombstoned Messages never count, and a Reply Mention whose
- * participant row is missing counts as unread (position 0) rather than
- * silently disappearing.
+ * and Tombstones (all live roots after the position, minus the Member's own);
+ * `unreadMentionCount` counts root Mentions after `readSequence` plus Reply
+ * Mentions after their Thread's participant read position. Tombstoned Messages
+ * never count, and a Reply Mention whose participant row is missing counts as
+ * unread (position 0) rather than silently disappearing.
  */
 export function readConversationReadStates(
   sql: DomainSqlStorage,
@@ -121,7 +171,7 @@ export function readConversationReadStates(
     return states;
   }
   const latestSequence = readConversationLatestSequence(sql, conversationId) ?? 0;
-  for (const row of queryInBatches<ConversationReadStateRow, string>(
+  const rows = queryInBatches<ConversationReadStateRow, string>(
     sql,
     viewerUserIds,
     (_placeholders, batch) => ({
@@ -131,10 +181,10 @@ export function readConversationReadStates(
                 (SELECT COUNT(*)
                    FROM messages m
                   WHERE m.conversation_id = p.conversation_id
+                    AND m.author_id = p.user_id
                     AND m.root_message_id IS NULL
                     AND m.deleted_at IS NULL
-                    AND m.author_id != p.user_id
-                    AND m.sequence > p.read_sequence) AS unread_count,
+                    AND m.sequence > p.read_sequence) AS own_root_count,
                 (SELECT COUNT(*)
                    FROM message_mentions mm
                    JOIN messages m ON m.id = mm.message_id
@@ -166,12 +216,19 @@ export function readConversationReadStates(
                 ) p`,
       params: [...batch, conversationId],
     }),
-  )) {
+  );
+  const liveRootsAfter = countLiveRootsAfter(
+    sql,
+    conversationId,
+    rows.map((row) => Number(row.read_sequence)),
+  );
+  for (const row of rows) {
+    const readSequence = Number(row.read_sequence);
     states.set(row.user_id, {
       conversationId,
-      readSequence: Number(row.read_sequence),
+      readSequence,
       latestSequence,
-      unreadCount: Number(row.unread_count),
+      unreadCount: (liveRootsAfter.get(readSequence) ?? 0) - Number(row.own_root_count),
       unreadMentionCount: Number(row.unread_mention_count),
     });
   }
@@ -201,9 +258,13 @@ export function countUnreadConversationThreadReplies(
 ): number {
   const row = sql
     .exec<CountRow>(
+      // CROSS JOIN fixes the join order: walk the Member's participated
+      // Threads first, then each Thread's Replies after its read position.
+      // Without statistics SQLite otherwise scans every Message in the
+      // Conversation.
       `SELECT COUNT(*) AS count
          FROM thread_participants tp
-         JOIN messages m
+         CROSS JOIN messages m
            ON m.conversation_id = tp.conversation_id
           AND m.root_message_id = tp.root_message_id
         WHERE tp.conversation_id = ?

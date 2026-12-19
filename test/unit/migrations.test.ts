@@ -442,4 +442,38 @@ describe("application migrations", () => {
 
     db.close();
   });
+
+  it("applies Migration 17 over a v16 database, replacing the timeline and participant indexes with covering ones", () => {
+    const db = new DatabaseSync(":memory:");
+    for (const migration of MIGRATIONS.filter((candidate) => candidate.version <= 16)) {
+      for (const statement of migration.statements) {
+        db.exec(statement);
+      }
+    }
+    const indexes = () =>
+      (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>)
+        .map((row) => row.name);
+    expect(indexes()).toContain("messages_timeline_idx");
+    expect(indexes()).toContain("thread_participants_user_id_idx");
+
+    const migration = MIGRATIONS.find((candidate) => candidate.version === 17);
+    expect(migration?.name).toBe("unread_count_indexes");
+    for (const statement of migration?.statements ?? []) {
+      db.exec(statement);
+    }
+
+    const after = indexes();
+    expect(after).toEqual(
+      expect.arrayContaining([
+        "messages_timeline_covering_idx",
+        "messages_author_timeline_idx",
+        "thread_participants_user_conversation_idx",
+        "message_mentions_conversation_user_idx",
+      ]),
+    );
+    expect(after).not.toContain("messages_timeline_idx");
+    expect(after).not.toContain("thread_participants_user_id_idx");
+    expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(17);
+    db.close();
+  });
 });
