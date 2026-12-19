@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 
 import {
+  productionSharesOneClientIpKey,
   resolveAttachmentCleanupSweepSeconds,
   resolveAttachmentPendingTtlSeconds,
   resolveAttachmentQuotas,
@@ -253,6 +254,7 @@ import {
   logHealthCheckFailure,
   logSetupCompleted,
   logSetupRequired,
+  logSharedClientIpKeyWarning,
   logWorkspaceError,
   type WorkspaceErrorMessage,
   type WorkspaceNamedError,
@@ -300,6 +302,9 @@ const CREATE_SCHEMA_MIGRATIONS_TABLE = `CREATE TABLE IF NOT EXISTS schema_migrat
  */
 let loggedSetupTokenHash: string | null = null;
 
+/** Whether this workerd process has logged the shared client IP key warning. */
+let warnedSharedClientIpKey = false;
+
 /**
  * The single Workspace Durable Object: the transaction boundary and single
  * writer for all Workspace state, including SQLite schema migrations.
@@ -320,6 +325,10 @@ export class Workspace extends DurableObject<Env> {
     // Run migrations and first-run setup state initialization before any RPC
     // is delivered, so a fresh deployment always has a current setup token (and
     // logs it) before the first request is answered.
+    if (!warnedSharedClientIpKey && productionSharesOneClientIpKey(env)) {
+      warnedSharedClientIpKey = true;
+      logSharedClientIpKeyWarning();
+    }
     ctx.blockConcurrencyWhile(async () => {
       try {
         this.migrate();

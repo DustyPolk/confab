@@ -1,7 +1,7 @@
 /**
- * Security audit PoCs for the authentication surface. Each test asserts the
- * behavior observed at audit time. Tests marked "FINDING" document a weakness:
- * once it is fixed, invert the marked assertions so the test guards the fix.
+ * Security audit regression tests for the authentication surface. Tests
+ * marked "unsupported configuration" document behavior that the deployment
+ * docs rule out rather than a weakness in a supported setup.
  */
 import { describe, expect, it } from "vitest";
 
@@ -14,6 +14,7 @@ import {
   startApp,
   uniqueEmail,
   uniqueHandle,
+  waitForSetupInfo,
   type RunningApp,
   type StartAppOptions,
 } from "../harness";
@@ -115,7 +116,7 @@ describe("security audit: authentication", () => {
     });
   });
 
-  it("FINDING: without TRUST_PROXY_CLIENT_IP every client shares the 'direct' bucket, so one anonymous client locks everyone out of sign-in", async () => {
+  it("unsupported configuration: without TRUST_PROXY_CLIENT_IP every client shares the 'direct' bucket, so one anonymous client locks everyone out of sign-in", async () => {
     await withApp(async (app) => {
       const setup = await completeFirstRunSetup(app);
       expect(setup.response.status).toBe(201);
@@ -139,7 +140,33 @@ describe("security audit: authentication", () => {
     });
   });
 
-  it("FINDING: with TRUST_PROXY_CLIENT_IP=true and workerd reachable directly, a spoofed X-Team-Chat-Client-Ip resets per-IP throttles on every request", async () => {
+  it("warns at startup when production runs without TRUST_PROXY_CLIENT_IP=true", async () => {
+    const production = { ENVIRONMENT: "production", APP_URL: "https://chat.example.test" };
+    const warnings = (app: RunningApp): string[] =>
+      app.logs.stdout.lines.filter((line) => line.includes('"event":"config"'));
+
+    await withApp(
+      async (app) => {
+        await waitForSetupInfo(app);
+        const lines = warnings(app);
+        // eslint-disable-next-line no-console
+        console.log(`[audit] production without TRUST_PROXY_CLIENT_IP -> ${lines.join(" | ")}`);
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toContain('"level":"warn"');
+        expect(lines[0]).toContain("TRUST_PROXY_CLIENT_IP");
+      },
+      { env: production },
+    );
+    await withApp(
+      async (app) => {
+        await waitForSetupInfo(app);
+        expect(warnings(app)).toHaveLength(0);
+      },
+      { env: { ...production, TRUST_PROXY_CLIENT_IP: "true" } },
+    );
+  });
+
+  it("unsupported configuration: with TRUST_PROXY_CLIENT_IP=true and workerd reachable directly, a spoofed X-Team-Chat-Client-Ip resets per-IP throttles on every request", async () => {
     await withApp(
       async (app) => {
         const setup = await completeFirstRunSetup(app);

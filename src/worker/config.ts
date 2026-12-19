@@ -545,6 +545,14 @@ export function resolveTrustProxyClientIp(env: ConfigEnv): boolean {
   return env.TRUST_PROXY_CLIENT_IP?.trim().toLowerCase() === "true";
 }
 
+/**
+ * Production without `TRUST_PROXY_CLIENT_IP=true` keys every unauthenticated
+ * rate limit on `"direct"`, so one client can lock everyone out of sign-in.
+ */
+export function productionSharesOneClientIpKey(env: ConfigEnv): boolean {
+  return env.ENVIRONMENT?.trim().toLowerCase() === "production" && !resolveTrustProxyClientIp(env);
+}
+
 const IPV4_OCTET_PATTERN = /^(?:0|[1-9][0-9]{0,2})$/;
 const IPV6_HEXTET_PATTERN = /^[0-9a-fA-F]{1,4}$/;
 const IPV6_ZONE_PATTERN = /^[A-Za-z0-9._-]+$/;
