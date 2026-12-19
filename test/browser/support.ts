@@ -27,9 +27,15 @@ export function monitorPage(
     }
   });
   page.on("requestfailed", (request) => {
-    monitor.failedRequests.push(
-      `${request.method()} ${request.url()}: ${request.failure()?.errorText ?? "failed"}`,
-    );
+    const errorText = request.failure()?.errorText ?? "failed";
+    // The SPA cancels its own in-flight requests with AbortController when a
+    // view changes, and Chromium reports that as ERR_ABORTED. Whether the
+    // request is still in flight at that moment depends on machine speed, so
+    // it is not a failure. Network and server failures use other codes.
+    if (errorText === "net::ERR_ABORTED") {
+      return;
+    }
+    monitor.failedRequests.push(`${request.method()} ${request.url()}: ${errorText}`);
   });
   page.on("console", (message) => {
     if (message.type() !== "error") {
