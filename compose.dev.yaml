@@ -61,13 +61,14 @@ services:
       - pnpm
       - exec
       - vite
-      - --host
-      - 0.0.0.0
       - --port
       - "5173"
       - --strictPort
     environment:
       WORKERD_URL: http://workerd:8787
+      # Bind all container interfaces so the published port works; the host
+      # side is published on 127.0.0.1 only (see ports below).
+      VITE_HOST: 0.0.0.0
     volumes:
       - ./src:/app/src
       - ./vite.config.ts:/app/vite.config.ts:ro

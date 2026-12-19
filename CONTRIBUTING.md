@@ -35,7 +35,7 @@ To run on the host instead, use two terminals:
 
 ```sh
 pnpm dev:worker   # workerd with --watch on 127.0.0.1:8787
-pnpm dev:web      # Vite dev server on port 5173
+pnpm dev:web      # Vite dev server on 127.0.0.1:5173 (loopback only; set VITE_HOST=0.0.0.0 to expose it)
 ```
 
 Fill a fresh Workspace with sample people, channels, and messages. This needs a running stack and
