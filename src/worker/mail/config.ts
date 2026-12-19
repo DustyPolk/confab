@@ -33,6 +33,7 @@ export type MailConfigIssue =
   | "from_without_host"
   | "host_not_dns_name"
   | "port_invalid"
+  | "port_security_mismatch"
   | "security_invalid"
   | "from_invalid"
   | "username_without_password"
@@ -52,6 +53,8 @@ const ISSUE_TEXT: Record<MailConfigIssue, string> = {
   host_not_dns_name:
     "must be a DNS name such as smtp.example.com, not an IP address or a URL, so the server certificate can be checked by name",
   port_invalid: "must be a port number from 1 to 65535",
+  port_security_mismatch:
+    "does not match SMTP_SECURITY: port 465 is for implicit TLS (SMTP_SECURITY=tls) and port 587 is for STARTTLS (SMTP_SECURITY=starttls)",
   security_invalid: "must be starttls or tls. There is no plaintext mode",
   from_invalid: "must be one address, such as ops@example.com or Confab <ops@example.com>",
   username_without_password: "is set, so SMTP_PASSWORD must be set too",
@@ -93,6 +96,9 @@ const SETTINGS: readonly MailSettingName[] = [
 ];
 
 const DEFAULT_PORT: Record<MailSecurity, number> = { starttls: 587, tls: 465 };
+
+/** The well-known port of the other mode. A server there waits for the wrong handshake, so the client stalls to a timeout. */
+const MISMATCHED_PORT: Record<MailSecurity, number> = { starttls: 465, tls: 587 };
 
 function present(value: string | undefined): value is string {
   return typeof value === "string" && value.trim().length > 0;
@@ -146,6 +152,10 @@ export function resolveMailConfig(env: MailEnv): MailConfigResolution {
     if (port === null) {
       problem("SMTP_PORT", "port_invalid");
     }
+  }
+
+  if (port !== null && security !== null && port === MISMATCHED_PORT[security]) {
+    problem("SMTP_PORT", "port_security_mismatch");
   }
 
   const from = fromSet ? parseSender(env.MAIL_FROM ?? "") : null;

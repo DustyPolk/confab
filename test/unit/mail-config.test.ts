@@ -114,6 +114,28 @@ describe("resolveMailConfig", () => {
     expect(problemsOf({ ...base, SMTP_PORT: port })).toEqual([{ setting: "SMTP_PORT", issue: "port_invalid" }]);
   });
 
+  it.each([
+    ["465", "starttls"],
+    ["587", "tls"],
+  ])("rejects port %s with SMTP_SECURITY %s, which waits for a banner that never comes", (port, security) => {
+    const problems = problemsOf({ ...base, SMTP_PORT: port, SMTP_SECURITY: security });
+    expect(problems).toEqual([{ setting: "SMTP_PORT", issue: "port_security_mismatch" }]);
+    const sentence = describeMailConfigProblem(problems[0] as MailConfigProblem);
+    expect(sentence).toContain("SMTP_PORT");
+    expect(sentence).toContain("SMTP_SECURITY");
+  });
+
+  it.each([
+    ["465", "tls"],
+    ["587", "starttls"],
+    ["25", "starttls"],
+    ["25", "tls"],
+    ["2465", "starttls"],
+    ["2587", "tls"],
+  ])("allows port %s with SMTP_SECURITY %s", (port, security) => {
+    expect(resolveMailConfig({ ...base, SMTP_PORT: port, SMTP_SECURITY: security }).ok).toBe(true);
+  });
+
   it.each(["none", "plain", "ssl", "false", "STARTTLS-OPTIONAL"])("rejects SMTP_SECURITY %j: there is no plaintext mode", (value) => {
     expect(problemsOf({ ...base, SMTP_SECURITY: value })).toEqual([{ setting: "SMTP_SECURITY", issue: "security_invalid" }]);
   });
