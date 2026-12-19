@@ -1,12 +1,4 @@
-import {
-  Suspense,
-  lazy,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import type { AuthSessionResponse } from "../shared/api";
 import {
@@ -26,6 +18,7 @@ import {
   updateDisplayName,
   uploadAvatar,
 } from "./api";
+import { AvatarCropper } from "./AvatarCropper";
 import type {
   BrowserAlertController,
   BrowserNotificationPermission,
@@ -62,10 +55,6 @@ interface ProfileDialogProps {
   onSignedOut: () => void;
   onClose: () => void;
 }
-
-const AvatarCropper = lazy(() =>
-  import("./AvatarCropper").then((m) => ({ default: m.AvatarCropper })),
-);
 
 /**
  * Slack-style profile modal opened from the Account menu. Splits editing into
@@ -540,24 +529,16 @@ export function ProfileDialog({
               aria-labelledby="profile-tab-profile"
             >
               {pendingCropFile !== null ? (
-                <Suspense
-                  fallback={
-                    <p className="muted" role="status">
-                      Loading…
-                    </p>
-                  }
-                >
-                  <AvatarCropper
-                    file={pendingCropFile}
-                    uploading={avatarBusy}
-                    error={avatarError}
-                    onCancel={() => {
-                      setPendingCropFile(null);
-                      setAvatarError(null);
-                    }}
-                    onSave={handleSaveCroppedAvatar}
-                  />
-                </Suspense>
+                <AvatarCropper
+                  file={pendingCropFile}
+                  uploading={avatarBusy}
+                  error={avatarError}
+                  onCancel={() => {
+                    setPendingCropFile(null);
+                    setAvatarError(null);
+                  }}
+                  onSave={handleSaveCroppedAvatar}
+                />
               ) : (
                 <div className="profile-split">
                   <div className="profile-primary-col">
