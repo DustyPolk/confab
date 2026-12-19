@@ -92,8 +92,8 @@ are ever sent.
 | `POST /api/invites/accept` | Public | Requires a same-origin `Origin` and is throttled; accepts `token`, `handle`, `displayName`, and `password` in the body (never an email); creates the User with the invite's bound email, an active Member Membership, `#general` membership, and a fresh session (rotating out and closing the WebSockets of any session cookie presented on the request); consumes the invite; returns `201` with the session state and `Set-Cookie`. |
 | `GET /api/admin/invites` | Admin | Lists invite metadata and derived status (`pending`, `used`, `revoked`, `expired`) newest-first; never returns raw tokens, token hashes, or invite URLs. |
 | `POST /api/admin/invites` | Admin | Requires a same-origin `Origin` and is throttled per Admin; accepts `email`, rejects emails already belonging to a User (`409 email_taken`), and returns `201` with invite metadata, the one-time `inviteUrl` whose raw token is in the URL fragment, and `delivery` (below). |
-| `POST /api/admin/invites/:inviteId/resend` | Admin | Requires a same-origin `Origin` and has its own per-Admin throttle (`adminInviteResend`, `10 / 900s`). Replaces a pending invite in one DO transaction: the old invite is revoked and a fresh invite for the same email is created (new 7-day expiry, `created_by` is the acting Admin), so two concurrent resends leave exactly one pending invite. Returns `200 { "invite", "revokedInvite", "inviteUrl", "delivery" }`. `404 invite_not_found` for unknown ids, `409 invite_not_pending` for used, revoked, or expired invites, `409 email_taken` if a User now owns the email, `429` when throttled. Works with email off (`delivery` is `not_configured`; the Admin copies the new link). |
-| `POST /api/admin/email/test` | Admin | Requires a same-origin `Origin`, has its own per-Admin throttle (`adminEmailTest`, `5 / 900s`), and accepts no input: the recipient is always the signed-in Admin's own stored email, never a request field. Returns `200 { "recipient", "delivery" }`, or `409 email_not_configured` when email is off. |
+| `POST /api/admin/invites/:inviteId/resend` | Admin | Requires a same-origin `Origin` and has its own per-Admin throttle (`adminInviteResend`, `10 / 900s`). Replaces a pending invite in one DO transaction: the old invite is revoked and a fresh invite for the same email is created (new 7-day expiry, `created_by` is the acting Admin), so two concurrent resends leave exactly one pending invite. Returns `201 { "invite", "revokedInvite", "inviteUrl", "delivery" }`. `403 forbidden` for a non-Admin, `404 invite_not_found` for unknown ids, `409 invite_not_pending` for used, revoked, or expired invites, `409 email_taken` if a User now owns the email, `429` when throttled (checked before the invite is looked up, so every attempt counts), `500 configuration_error` when `APP_URL` cannot build an invite link (nothing is changed). Works with email off (`delivery` is `not_configured`; the Admin copies the new link). |
+| `POST /api/admin/email/test` | Admin | Requires a same-origin `Origin`, has its own per-Admin throttle (`adminEmailTest`, `5 / 900s`), and accepts no input: the recipient is always the signed-in Admin's own stored email, never a request field. Returns `200 { "recipient", "delivery" }`, `403 forbidden` for a non-Admin, `409 email_not_configured` when email is off (checked first, so it does not use the throttle), or `429` when throttled. |
 | `DELETE /api/admin/invites/:inviteId` | Admin | Requires a same-origin `Origin` and is throttled per Admin; revokes a pending invite (`409 invite_not_pending` for used, revoked, or expired invites; `404 invite_not_found` for unknown ids) and returns the updated metadata. |
 | `GET /api/workspace` | Active session | Returns `{ "workspace": { "id", "name", "createdAt" } }`; unauthenticated and deactivated callers receive `401`. |
 | `PATCH /api/workspace` | Admin | Requires a same-origin `Origin` and is throttled per Admin; accepts `name` (1–80 characters, trimmed) and returns the updated Workspace summary. Persists across restart and is reflected in every later session/Workspace read. |
@@ -197,7 +197,8 @@ Behavior and session-response notes:
 ## Invitation API and flow
 
 Invitations are Admin-created, email-bound, single-use links that expire after 7 days. There is no
-self-signup, email delivery, or SMTP: an Admin copies the one-time link and shares it out of band.
+self-signup. With email off an Admin copies the one-time link and shares it out of band; with email
+on (`SMTP_HOST` and `MAIL_FROM`) the invite is also emailed, and the Admin can still copy the link.
 
 - **Creating an invite:** `POST /api/admin/invites` with `{ "email": "…" }` validates and normalizes
   the email, rejects an email that already belongs to any User (active or deactivated) with
@@ -229,8 +230,13 @@ self-signup, email delivery, or SMTP: an Admin copies the one-time link and shar
   `internal_error`; the API never returns a mail server's reply text, a
   response code, or any setting. The SMTP conversation runs in the Worker after the Workspace DO
   has committed the invite, so a failed or slow send never rolls the invite back and never holds
-  the DO. The email names the Workspace and the inviting Admin and carries the link with the
-  7-day expiry. Names are sanitized and HTML-escaped. Every send attempt (success or failure)
+  the DO. The send waits at most 25 seconds, so the create response never outlasts a proxy. The
+  subject is `You are invited to join <Workspace name> on Confab` and the body names the Workspace
+  and the inviting Admin and carries the link with the 7-day expiry. Names are collapsed to one
+  line, HTML-escaped, and defanged (`://`, `www.`, `@`, and dotted host-like words are written in
+  brackets, as in `evil[.]example`), so a name cannot add a link or an address; the only link is
+  the one built from `APP_URL`. A name in the subject is clipped to 100 UTF-16 units at a
+  character boundary. Every send attempt (success or failure)
   is logged as `{ event: "mail", purpose, result }` with no address, link, or body.
 
   `inviteUrl` is built from `APP_URL` (never the request `Host`) and is the only place the raw token
