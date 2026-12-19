@@ -9,7 +9,7 @@ interface ErrorBoundaryState {
 }
 
 /** Fallback shown when a render error escapes the whole SPA. */
-export function CrashPanel(): React.JSX.Element {
+function CrashPanel(): React.JSX.Element {
   return createElement(
     "div",
     { className: "auth-layout" },
