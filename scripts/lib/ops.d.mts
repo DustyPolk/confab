@@ -22,3 +22,10 @@ export function composeArgs(
   projectName: string | null | undefined,
   args: string[],
 ): string[];
+
+export interface BackupDirLogger {
+  info(message: string): void;
+  warn(message: string): void;
+}
+
+export function tightenBackupDirPermissions(backupDir: string, logger: BackupDirLogger): void;
