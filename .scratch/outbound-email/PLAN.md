@@ -1,6 +1,6 @@
 # Outbound email: invite emails and self-service password reset
 
-Status: decisions 1 to 5 approved by the owner on 2026-12-19 (recommended options). Phase 0 prototype finished (see PHASE0-RESULTS.md). Phase 1 built (see its section).
+Status: decisions 1 to 5 approved by the owner on 2026-12-19 (recommended options). Phase 0 prototype finished (see PHASE0-RESULTS.md). Phase 1 built (see its section). Phase 2 built on branch `feature/invite-email`.
 
 ## Goal
 
@@ -182,6 +182,20 @@ the app answers identically with and without mail settings and that no credentia
   the copy-link control. A resend action issues a fresh link, because raw tokens are not stored.
 - "Send test email" on the Admin Workspace page, so an operator can prove the settings.
 - Links are built from `APP_URL`, never from the request's Host header.
+
+Status: built on branch `feature/invite-email` (stacked on `feature/mail-module`). No schema change.
+
+- Create returns `delivery` (`not_configured`, `sent`, or `failed` with a typed reason). The DO
+  commits first; the SMTP send runs in the Worker afterwards.
+- Resend is `POST /api/admin/invites/:inviteId/resend`, pending invites only. One DO transaction
+  revokes the old invite and creates the new one.
+- `POST /api/admin/email/test` mails the signed-in Admin's own stored address and nothing else.
+- `emailEnabled` (one boolean) is on the session response.
+- New limits: `adminInviteResend` 10 per 900 s, `adminEmailTest` 5 per 900 s, per Admin.
+- Step 0 done: `test/harness/capnp-launch.ts` and `startApp({ mail })`. The Phase 1 "not measured"
+  items are now measured: attachments, avatars, restart on one data dir, and WebSockets work under
+  it, and one test still goes through the real `--env-file` launch.
+- Screenshots: `.scratch/outbound-email/phase2-screenshots/`.
 
 ## Phase 3: self-service password reset
 
