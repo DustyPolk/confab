@@ -98,8 +98,6 @@ export type SendResult =
   /** The message was refused before any connection, for example a header-injection attempt. */
   | { readonly kind: "invalid_message"; readonly field: InvalidMessageField };
 
-export type SendFailure = Exclude<SendResult, { readonly kind: "sent" }>;
-
 /** Email is off. There is nothing to send with, so callers must branch on `enabled`. */
 export interface DisabledMailer {
   readonly enabled: false;
