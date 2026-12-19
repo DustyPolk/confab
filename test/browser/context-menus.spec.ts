@@ -66,15 +66,8 @@ function messageRow(page: Page, messageId: string): Locator {
   return page.locator(`li[data-message-id="${messageId}"]`).first();
 }
 
-/**
- * Right-clicks after scrolling the target fully into view and letting the
- * resulting scroll events settle, because an open menu closes on scroll.
- */
 async function rightClick(target: Locator): Promise<void> {
   await target.scrollIntoViewIfNeeded();
-  await target.page().evaluate(
-    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
-  );
   await target.click({ button: "right" });
 }
 
@@ -722,7 +715,7 @@ test("keeps menus inside a 390px viewport, opens on long press, and respects red
   });
 });
 
-test("closes on outside press, scroll, resize, and route change", async ({ page }) => {
+test("closes on outside press, wheel scroll, resize, and route change", async ({ page }) => {
   await withApp(async (app) => {
     const workspace = await seedWorkspace(app);
     for (let index = 0; index < 25; index += 1) {
@@ -732,7 +725,6 @@ test("closes on outside press, scroll, resize, and route change", async ({ page 
     await signInAndOpenRoom(page, app, workspace.admin.email, workspace.admin.password);
     const rows = page.getByRole("list", { name: "Messages" }).getByRole("listitem");
     await expect(rows.last()).toContainText("Filler message 24");
-    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 
     await rows.last().getByTestId("message-body").click({ button: "right" });
     await expect(menu(page)).toBeVisible();
@@ -741,9 +733,9 @@ test("closes on outside press, scroll, resize, and route change", async ({ page 
 
     await rows.last().getByTestId("message-body").click({ button: "right" });
     await expect(menu(page)).toBeVisible();
-    await page.locator(".timeline-scroll").evaluate((element) => {
-      element.scrollTop = 0;
-    });
+    const scroller = (await page.locator(".timeline-scroll").boundingBox())!;
+    await page.mouse.move(scroller.x + 8, scroller.y + 8);
+    await page.mouse.wheel(0, -200);
     await expect(menu(page)).toHaveCount(0);
 
     await rows.last().getByTestId("message-body").click({ button: "right" });
@@ -754,6 +746,40 @@ test("closes on outside press, scroll, resize, and route change", async ({ page 
     await rows.last().getByTestId("message-body").click({ button: "right" });
     await expect(menu(page)).toBeVisible();
     await page.goBack();
+    await expect(menu(page)).toHaveCount(0);
+    expect(monitor.consoleErrors).toEqual([]);
+  });
+});
+
+test("keeps a menu open when another member's message auto-scrolls the timeline, and closes it on wheel", async ({
+  page,
+}) => {
+  await withApp(async (app) => {
+    const workspace = await seedWorkspace(app);
+    for (let index = 0; index < 25; index += 1) {
+      await sendMessage(workspace.admin.client, workspace.roomId, { body: `Filler message ${index}` });
+    }
+    const monitor = monitorPage(page, app, [401]);
+    await signInAndOpenRoom(page, app, workspace.admin.email, workspace.admin.password);
+    const rows = page.getByRole("list", { name: "Messages" }).getByRole("listitem");
+    await expect(rows.last()).toContainText("Filler message 24");
+    const scroller = page.locator(".timeline-scroll");
+    await expect
+      .poll(() => scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight))
+      .toBeLessThan(2);
+
+    await rows.last().getByTestId("message-body").click({ button: "right" });
+    await expect(menu(page)).toBeVisible();
+    const before = await scroller.evaluate((el) => el.scrollTop);
+
+    await sendMessage(workspace.alice.client, workspace.roomId, { body: "Arrived while the menu was open" });
+    await expect(page.getByText("Arrived while the menu was open")).toBeVisible();
+    expect(await scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(before);
+    await expect(menu(page)).toBeVisible();
+
+    const box = (await scroller.boundingBox())!;
+    await page.mouse.move(box.x + 8, box.y + 8);
+    await page.mouse.wheel(0, -120);
     await expect(menu(page)).toHaveCount(0);
     expect(monitor.consoleErrors).toEqual([]);
   });

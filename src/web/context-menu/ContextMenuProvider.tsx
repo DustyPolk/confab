@@ -136,6 +136,16 @@ function ContextMenuHost({
   );
 }
 
+const SCROLL_KEYS: ReadonlySet<string> = new Set([
+  "PageUp",
+  "PageDown",
+  "Home",
+  "End",
+  " ",
+  "ArrowUp",
+  "ArrowDown",
+]);
+
 const TYPEAHEAD_KEY = /^[\p{L}\p{N}]$/u;
 
 function MenuSurface({
@@ -158,7 +168,9 @@ function MenuSurface({
     [onClose],
   );
 
-  // Dismissal: outside pointer, scroll of the underlying page, window blur, and resize.
+  // Dismissal: outside pointer, the user's scroll intent (wheel, touch drag, scroll keys), window blur,
+  // and resize. A `scroll` event is not a signal: the timeline auto-scrolls when another Member's
+  // message arrives, and that must not close a menu the user is aiming at.
   useEffect(() => {
     function insideMenu(target: EventTarget | null): boolean {
       return target instanceof Node && rootRef.current?.contains(target) === true;
@@ -168,18 +180,27 @@ function MenuSurface({
         onClose();
       }
     }
-    function onScroll(event: Event): void {
+    function onScrollIntent(event: Event): void {
       if (!insideMenu(event.target)) {
         onClose();
       }
     }
+    function onScrollKey(event: KeyboardEvent): void {
+      if (SCROLL_KEYS.has(event.key) && !insideMenu(event.target)) {
+        onClose();
+      }
+    }
     document.addEventListener("pointerdown", onPointerDown, true);
-    document.addEventListener("scroll", onScroll, true);
+    document.addEventListener("wheel", onScrollIntent, { capture: true, passive: true });
+    document.addEventListener("touchmove", onScrollIntent, { capture: true, passive: true });
+    document.addEventListener("keydown", onScrollKey, true);
     window.addEventListener("blur", onClose);
     window.addEventListener("resize", onClose);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
-      document.removeEventListener("scroll", onScroll, true);
+      document.removeEventListener("wheel", onScrollIntent, true);
+      document.removeEventListener("touchmove", onScrollIntent, true);
+      document.removeEventListener("keydown", onScrollKey, true);
       window.removeEventListener("blur", onClose);
       window.removeEventListener("resize", onClose);
     };
