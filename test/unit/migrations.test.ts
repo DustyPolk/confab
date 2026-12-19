@@ -1,6 +1,15 @@
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import { describe, expect, it } from "vitest";
+
+import { parseSearchQuery } from "../../src/shared/search";
+import { searchMessages } from "../../src/worker/domain/search";
+import {
+  indexMessageForSearch,
+  removeMessageFromSearchIndex,
+  updateMessageSearchIndex,
+} from "../../src/worker/domain/search-index";
+import type { DomainSqlStorage, DomainSqlValue } from "../../src/worker/domain/sql-storage";
 
 import {
   LATEST_SCHEMA_VERSION,
@@ -475,5 +484,216 @@ describe("application migrations", () => {
     expect(after).not.toContain("thread_participants_user_id_idx");
     expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(17);
     db.close();
+  });
+
+  describe("Migration 18 search index rebuild", () => {
+    const nowIso = "2026-12-17T12:00:00.000Z";
+    const sameMs = "2026-12-17T12:00:05.123Z";
+    const migration18 = MIGRATIONS.find((candidate) => candidate.version === 18)!;
+
+    /** A v17 database as the Migration 16 index maintenance left it. */
+    function v17(createdAtOverride?: string): DatabaseSync {
+      const db = new DatabaseSync(":memory:");
+      db.exec("PRAGMA foreign_keys = ON");
+      for (const migration of MIGRATIONS.filter((candidate) => candidate.version <= 17)) {
+        for (const statement of migration.statements) db.exec(statement);
+      }
+      db.exec(`
+        INSERT INTO workspace (singleton, id, name, created_at, updated_at)
+        VALUES (1, 'wsp_1', 'Migration 18 Test', '${nowIso}', '${nowIso}');
+        INSERT INTO users (id, email, handle, display_name, password_hash, created_at, updated_at) VALUES
+          ('usr_a', 'a@example.test', 'alice', 'Alice', 'hash', '${nowIso}', '${nowIso}'),
+          ('usr_b', 'b@example.test', 'bob', 'Bob', 'hash', '${nowIso}', '${nowIso}');
+        INSERT INTO memberships (user_id, workspace_id, role, status, created_at, updated_at) VALUES
+          ('usr_a', 'wsp_1', 'admin', 'active', '${nowIso}', '${nowIso}'),
+          ('usr_b', 'wsp_1', 'member', 'active', '${nowIso}', '${nowIso}');
+        INSERT INTO conversations (id, kind, last_sequence, created_at) VALUES
+          ('cnv_General', 'channel', 6, '${nowIso}'),
+          ('cnv_dm', 'dm', 1, '${nowIso}');
+        INSERT INTO channels (conversation_id, slug, visibility, is_general, created_at) VALUES
+          ('cnv_General', 'general', 'public', 1, '${nowIso}');
+        INSERT INTO channel_members (conversation_id, user_id, joined_at) VALUES
+          ('cnv_General', 'usr_a', '${nowIso}'),
+          ('cnv_General', 'usr_b', '${nowIso}');
+        INSERT INTO dm_conversations (conversation_id, user_low_id, user_high_id, created_at)
+        VALUES ('cnv_dm', 'usr_a', 'usr_b', '${nowIso}');
+        INSERT INTO messages (id, conversation_id, author_id, sequence, body, client_message_id, root_message_id, created_at, edited_at, deleted_at) VALUES
+          ('msg_live', 'cnv_General', 'usr_a', 1, 'Deployment **checklist** ready', 'cid_live', NULL, '${createdAtOverride ?? "2026-12-17T12:00:01.000Z"}', NULL, NULL),
+          ('msg_reply', 'cnv_General', 'usr_b', 2, 'Rollout verified in staging', 'cid_reply', 'msg_live', '2026-12-17T12:00:02.000Z', NULL, NULL),
+          ('msg_edited', 'cnv_General', 'usr_a', 3, 'Rollout plan v2', 'cid_edited', NULL, '2026-12-17T12:00:03.000Z', '2026-12-17T12:10:00.000Z', NULL),
+          ('msg_tomb', 'cnv_General', 'usr_a', 4, '', 'cid_tomb', NULL, '2026-12-17T12:00:04.000Z', NULL, '2026-12-17T12:11:00.000Z'),
+          ('msg_tie_z', 'cnv_General', 'usr_b', 5, 'rollout tie zulu', 'cid_tie_z', NULL, '${sameMs}', NULL, NULL),
+          ('msg_tie_a', 'cnv_General', 'usr_b', 6, 'rollout tie alpha', 'cid_tie_a', NULL, '${sameMs}', NULL, NULL),
+          ('msg_dm', 'cnv_dm', 'usr_a', 1, 'private rollout note', 'cid_dm', NULL, '2026-12-17T12:00:06.000Z', NULL, NULL);
+        INSERT INTO attachments (
+          id, uploader_id, object_key, filename, content_type, byte_size, status,
+          conversation_id, message_id, position, created_at, expires_at, attached_at
+        ) VALUES
+          ('att_2', 'usr_a', 'attachments/k2', 'second-notes.txt', 'text/plain', 10, 'attached', 'cnv_General', 'msg_live', 1, '${nowIso}', '${nowIso}', '${nowIso}'),
+          ('att_1', 'usr_a', 'attachments/k1', 'first-runbook.pdf', 'application/pdf', 20, 'attached', 'cnv_General', 'msg_live', 0, '${nowIso}', '${nowIso}', '${nowIso}'),
+          ('att_pending', 'usr_a', 'attachments/kp', 'pending-secret.pdf', 'application/pdf', 20, 'pending', NULL, NULL, NULL, '${nowIso}', '${nowIso}', NULL);
+        INSERT INTO message_search_fts (message_id, conversation_id, body, attachment_names) VALUES
+          ('msg_live', 'cnv_General', 'Deployment **checklist** ready', 'first-runbook.pdf second-notes.txt'),
+          ('msg_reply', 'cnv_General', 'Rollout verified in staging', ''),
+          ('msg_edited', 'cnv_General', 'Rollout plan v2', ''),
+          ('msg_tie_z', 'cnv_General', 'rollout tie zulu', ''),
+          ('msg_tie_a', 'cnv_General', 'rollout tie alpha', ''),
+          ('msg_dm', 'cnv_dm', 'private rollout note', '');
+      `);
+      return db;
+    }
+
+    function migrate(db: DatabaseSync): void {
+      for (const statement of migration18.statements) db.exec(statement);
+    }
+
+    function wrap(db: DatabaseSync): DomainSqlStorage {
+      return {
+        exec<T extends Record<string, DomainSqlValue>>(query: string, ...bindings: unknown[]) {
+          const statement = db.prepare(query);
+          const params = bindings as SQLInputValue[];
+          const rows = (statement.columns().length > 0 ? statement.all(...params) : (statement.run(...params), [])) as T[];
+          return { toArray: () => rows, one: () => rows[0]! };
+        },
+      };
+    }
+
+    function search(db: DatabaseSync, actingUserId: string, q: string): string[] {
+      const parsed = parseSearchQuery(q);
+      if (!parsed.ok) throw new Error(parsed.message);
+      const result = searchMessages(
+        wrap(db),
+        { actingUserId, parsed: parsed.value, before: null, limit: 50 },
+        { maxAttempts: 1_000, windowSeconds: 60 },
+        Date.parse(nowIso),
+      );
+      if (result.status !== "ok") throw new Error(result.status);
+      return result.results.map((item) => item.messageId);
+    }
+
+    function indexState(db: DatabaseSync) {
+      return {
+        keys: db.prepare("SELECT id, search_key FROM messages ORDER BY search_key").all(),
+        entries: db.prepare("SELECT message_id, conversation_id, body, attachment_names FROM message_search_fts ORDER BY message_id").all(),
+        tokens: db.prepare("SELECT rowid, conversation FROM message_search_index ORDER BY rowid").all(),
+      };
+    }
+
+    it("is named and is the latest migration", () => {
+      expect(migration18.name).toBe("search_index_order_keys");
+      expect(LATEST_SCHEMA_VERSION).toBe(18);
+    });
+
+    it("rebuilds the index from live Messages with newest-first keys, Conversation tokens, and Attachment filenames", () => {
+      const db = v17();
+      migrate(db);
+
+      const keyOf = (createdAt: string, slot: number) =>
+        (3_776_860_055_551 - Date.parse(createdAt)) * 4096 + slot;
+      // Every Message, Tombstones included, has a key; keys sort newest first,
+      // and Messages sharing a millisecond take slots in ID order.
+      expect(db.prepare("SELECT id, search_key FROM messages ORDER BY search_key").all()).toEqual([
+        { id: "msg_dm", search_key: keyOf("2026-12-17T12:00:06.000Z", 0) },
+        { id: "msg_tie_a", search_key: keyOf(sameMs, 0) },
+        { id: "msg_tie_z", search_key: keyOf(sameMs, 1) },
+        { id: "msg_tomb", search_key: keyOf("2026-12-17T12:00:04.000Z", 0) },
+        { id: "msg_edited", search_key: keyOf("2026-12-17T12:00:03.000Z", 0) },
+        { id: "msg_reply", search_key: keyOf("2026-12-17T12:00:02.000Z", 0) },
+        { id: "msg_live", search_key: keyOf("2026-12-17T12:00:01.000Z", 0) },
+      ]);
+      expect(Number.isSafeInteger(keyOf("2089-09-06T15:47:35.551Z", 4095))).toBe(true);
+
+      // The index holds exactly the live Messages, with ordered claimed filenames.
+      expect(db.prepare("SELECT message_id, conversation_id, body, attachment_names FROM message_search_fts ORDER BY message_id").all()).toEqual([
+        { message_id: "msg_dm", conversation_id: "cnv_dm", body: "private rollout note", attachment_names: "" },
+        { message_id: "msg_edited", conversation_id: "cnv_General", body: "Rollout plan v2", attachment_names: "" },
+        { message_id: "msg_live", conversation_id: "cnv_General", body: "Deployment **checklist** ready", attachment_names: "first-runbook.pdf second-notes.txt" },
+        { message_id: "msg_reply", conversation_id: "cnv_General", body: "Rollout verified in staging", attachment_names: "" },
+        { message_id: "msg_tie_a", conversation_id: "cnv_General", body: "rollout tie alpha", attachment_names: "" },
+        { message_id: "msg_tie_z", conversation_id: "cnv_General", body: "rollout tie zulu", attachment_names: "" },
+      ]);
+      const tokens = new Set(
+        (db.prepare("SELECT conversation FROM message_search_index").all() as Array<{ conversation: string }>).map((row) => row.conversation),
+      );
+      expect(tokens).toEqual(new Set([`c${Buffer.from("cnv_General").toString("hex").toUpperCase()}`, `c${Buffer.from("cnv_dm").toString("hex").toUpperCase()}`]));
+      const objects = db.prepare("SELECT name, type FROM sqlite_master WHERE name IN ('message_search_fts', 'message_search_index')").all();
+      expect(objects).toEqual(expect.arrayContaining([
+        { name: "message_search_index", type: "table" },
+        { name: "message_search_fts", type: "view" },
+      ]));
+
+      // Newest first by (created_at DESC, id DESC), Tombstones excluded,
+      // filenames searchable, and the DM only for its participants.
+      expect(search(db, "usr_a", "rollout")).toEqual(["msg_dm", "msg_tie_z", "msg_tie_a", "msg_edited", "msg_reply"]);
+      expect(search(db, "usr_a", "runbook")).toEqual(["msg_live"]);
+      expect(search(db, "usr_b", "private")).toEqual(["msg_dm"]);
+      db.close();
+    });
+
+    it("keeps index writes working after the rebuild, by key, and keeps keys immutable", () => {
+      const db = v17();
+      migrate(db);
+      const sql = wrap(db);
+      db.exec(`INSERT INTO messages (id, conversation_id, author_id, sequence, body, client_message_id, created_at)
+               VALUES ('msg_new', 'cnv_General', 'usr_a', 7, 'fresh rollout', 'cid_new', '${sameMs}')`);
+      indexMessageForSearch(sql, { messageId: "msg_new", conversationId: "cnv_General", body: "fresh rollout", hasAttachments: false });
+      const key = (db.prepare("SELECT search_key FROM messages WHERE id = 'msg_new'").get() as { search_key: number }).search_key;
+      // The third Message in that millisecond takes the next free slot.
+      expect(key % 4096).toBe(2);
+      expect(search(db, "usr_a", "rollout")).toEqual(["msg_dm", "msg_tie_z", "msg_tie_a", "msg_new", "msg_edited", "msg_reply"]);
+
+      db.prepare("UPDATE messages SET body = 'renamed launch', edited_at = ? WHERE id = 'msg_new'").run(nowIso);
+      updateMessageSearchIndex(sql, { messageId: "msg_new", conversationId: "cnv_General", body: "renamed launch" });
+      expect(db.prepare("SELECT rowid FROM message_search_index WHERE body = 'renamed launch'").all()).toEqual([{ rowid: key }]);
+      expect(search(db, "usr_a", "launch")).toEqual(["msg_new"]);
+      expect(search(db, "usr_a", "fresh")).toEqual([]);
+
+      removeMessageFromSearchIndex(sql, "msg_new");
+      expect(search(db, "usr_a", "launch")).toEqual([]);
+      expect(db.prepare("SELECT count(*) AS n FROM message_search_index").get()).toEqual({ n: 6 });
+
+      expect(() => db.exec("UPDATE messages SET search_key = search_key + 1 WHERE id = 'msg_live'")).toThrow(/cannot change/);
+      expect(() => db.exec("INSERT INTO message_search_fts VALUES ('msg_live', 'cnv_General', 'dup', '')")).toThrow();
+      expect(() => db.exec("INSERT INTO message_search_fts VALUES ('msg_live', 'cnv_dm', 'wrong', '')")).toThrow(/same Conversation/);
+      db.close();
+    });
+
+    it("is all-or-nothing: an interrupted run leaves schema 17 intact and a rerun converges", () => {
+      const clean = v17();
+      migrate(clean);
+      const expected = indexState(clean);
+      clean.close();
+
+      const db = v17();
+      const v17Index = () => ({
+        schema: db.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY name").all(),
+        matches: db.prepare("SELECT message_id FROM message_search_fts WHERE message_search_fts MATCH 'rollout' ORDER BY message_id").all(),
+      });
+      const before = v17Index();
+      expect(before.matches).toHaveLength(5);
+      // The migration runner applies a migration inside one transaction. Stop
+      // after every prefix of the statements and roll back, as a crash would.
+      for (let stop = 1; stop < migration18.statements.length; stop += 1) {
+        db.exec("BEGIN");
+        for (const statement of migration18.statements.slice(0, stop)) db.exec(statement);
+        db.exec("ROLLBACK");
+        expect(v17Index(), `stopped after ${stop}`).toEqual(before);
+      }
+      db.exec("BEGIN");
+      migrate(db);
+      db.exec("COMMIT");
+      expect(indexState(db)).toEqual(expected);
+      expect(planMigrations(18)).toEqual([]);
+      db.close();
+    });
+
+    it("fails and rolls back rather than store a key for a timestamp outside 2020-2089", () => {
+      const db = v17("2019-12-31T23:59:59.999Z");
+      db.exec("BEGIN");
+      expect(() => migrate(db)).toThrow(/CHECK constraint failed/);
+      db.exec("ROLLBACK");
+      expect(db.prepare("SELECT type FROM sqlite_master WHERE name = 'message_search_fts'").get()).toEqual({ type: "table" });
+      db.close();
+    });
   });
 });

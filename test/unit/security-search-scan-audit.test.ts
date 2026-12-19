@@ -32,7 +32,8 @@ import { MIGRATIONS } from "../../src/worker/migrations";
  * can be compared for identical output), and the query plan of every search
  * statement. It also times re-indexing (edit) and removing (Tombstone) one
  * Message's search entry, each in its own transaction, on RUNS different
- * Messages.
+ * Messages, a page behind a cursor halfway back in time, and how long
+ * Migration 18 takes to rebuild the index of a schema 17 database.
  *
  * Opt-in because it builds large fixtures:
  *   CONFAB_SECURITY_BENCH=1 CONFAB_SKIP_BUILD=1 npx vitest run test/unit/security-search-scan-audit.test.ts --reporter=verbose
@@ -92,10 +93,10 @@ function messageId(index: number): string {
   return `msg_${String(index).padStart(8, "0")}`;
 }
 
-function fixture(shape: Shape, messageCount: number): Fixture {
+function fixture(shape: Shape, messageCount: number, schemaVersion = Infinity): Fixture {
   const started = performance.now();
   const db = new DatabaseSync(":memory:");
-  for (const migration of MIGRATIONS) {
+  for (const migration of MIGRATIONS.filter((candidate) => candidate.version <= schemaVersion)) {
     for (const statement of migration.statements) {
       db.exec(statement);
     }
@@ -214,12 +215,16 @@ function report(record: Record<string, unknown>): void {
   if (OUT !== undefined) appendFileSync(OUT, `${JSON.stringify(record)}\n`);
 }
 
-function timeSearch(f: Fixture, shape: Shape, messages: number, q: string, page: 1 | 2): string | null {
+function timeSearch(f: Fixture, shape: Shape, messages: number, q: string, page: 1 | 2 | "deep"): string | null {
   const parsed = parseSearchQuery(q);
   if (!parsed.ok) throw new Error(parsed.message);
   const rate = { maxAttempts: 1_000_000_000, windowSeconds: 60 };
   let before = null;
-  if (page === 2) {
+  if (page === "deep") {
+    // A cursor halfway back in time, as a client could send directly.
+    const middle = Math.floor(messages / 2);
+    before = { createdAt: new Date(T0 + middle * 1_000).toISOString(), messageId: messageId(middle) };
+  } else if (page === 2) {
     const first = searchMessages(f.sql, { actingUserId: SEARCHER, parsed: parsed.value, before: null, limit: LIMIT }, rate);
     if (first.status !== "ok" || first.nextCursor === null) return null;
     before = parseSearchCursor(first.nextCursor);
@@ -250,7 +255,8 @@ function timeSearch(f: Fixture, shape: Shape, messages: number, q: string, page:
     shape,
     messages,
     q,
-    page,
+    page: page === "deep" ? 2 : page,
+    deep: page === "deep",
     runs: samples.length,
     ...stats(samples),
     count: ids.length,
@@ -287,8 +293,30 @@ function timeIndexWrites(f: Fixture, shape: Shape, messages: number): void {
   report({ kind: "index-write", op: "delete", shape, messages, runs: remove.length, ...stats(remove) });
 }
 
+function timeRebuild(messages: number): void {
+  const latest = MIGRATIONS[MIGRATIONS.length - 1]!;
+  if (latest.version !== 18) return;
+  const samples: number[] = [];
+  for (let run = 0; run < Math.min(RUNS, 3); run += 1) {
+    const f = fixture("small", messages, 17);
+    try {
+      const started = performance.now();
+      f.db.exec("BEGIN");
+      for (const statement of latest.statements) f.db.exec(statement);
+      f.db.exec("COMMIT");
+      samples.push(performance.now() - started);
+    } finally {
+      f.db.close();
+    }
+  }
+  report({ kind: "migration", op: "rebuild", shape: "small", messages, runs: samples.length, ...stats(samples) });
+}
+
 describe.skipIf(process.env.CONFAB_SECURITY_BENCH !== "1")("security audit: search scan cost", () => {
   for (const messages of SIZES) {
+    it(`measures how long Migration 18 holds the Workspace DO while it rebuilds the index (${messages} Messages)`, () => {
+      timeRebuild(messages);
+    }, 3_600_000);
     for (const shape of ["hidden", "visible", "small"] as const) {
       it(`measures how long Search and index writes hold the Workspace DO (${shape}, ${messages} Messages)`, () => {
         const f = fixture(shape, messages);
@@ -298,6 +326,7 @@ describe.skipIf(process.env.CONFAB_SECURITY_BENCH !== "1")("security audit: sear
             const next = timeSearch(f, shape, messages, q, 1);
             if (next !== null && (q === "status" || q === "in:#general")) {
               timeSearch(f, shape, messages, q, 2);
+              timeSearch(f, shape, messages, q, "deep");
             }
           }
           timeIndexWrites(f, shape, messages);
