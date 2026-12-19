@@ -7,6 +7,22 @@ are in [docs/release-notes.md](docs/release-notes.md).
 
 Before the public release of 0.2.0-beta.1, this project was called "Team Chat", so older commits and records use that name.
 
+## [Unreleased]
+
+### Added
+
+- Right-click context menus, also opened with the ContextMenu key, Shift+F10, or a long press on
+  touch screens. They cover Messages (in the timeline, Thread panel, Pins, Search, and Mentions),
+  links, Attachments, sidebar Channel and DM rows, and Members, including the Admin member actions
+  on the Members page. Menus are keyboard navigable, stay inside the viewport, and respect
+  reduced motion. The browser's own menu is kept in inputs, over selected text, and with Shift
+  held.
+
+### Changed
+
+- The hover action bar and the new menus share one permission function for react, reply, pin,
+  edit, and delete. The Notification preference options and the last-Admin rule are also shared.
+
 ## [0.2.0-beta.1] - 2026-12-19
 
 First public beta. It includes everything from the V1 release and the earlier beta milestones

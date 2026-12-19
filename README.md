@@ -29,6 +29,9 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
 - **Pins and notifications:** up to 25 Pins per Conversation, per-Conversation notification
   preferences (`all`, `mentions`, `muted`), tab-title and favicon unread indicators, and optional
   desktop notifications and sound.
+- **Context menus:** right-click, ContextMenu key, Shift+F10, or long-press menus on Messages,
+  links, Attachments, sidebar Channels and DMs, and Members, with the browser menu kept in the
+  composer, over selected text, and with Shift held.
 - **Realtime:** live updates over WebSockets and online Presence.
 - **Operations:** Caddy with automatic TLS, hardened production containers, JSON logs, a health
   endpoint, and quiesced backups with verified restores.
