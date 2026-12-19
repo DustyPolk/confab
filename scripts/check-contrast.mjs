@@ -1,24 +1,31 @@
 #!/usr/bin/env node
 // Fails when a required text/background (or focus/border) pair in tokens.css is under its WCAG ratio.
-// Tokens are read from src/web/styles/tokens.css: `--name: #hex;` or `--name: light-dark(#light, #dark);`.
+// Light tokens are read from the `:root {` block and dark overrides from `:root[data-theme="dark"] {`
+// in src/web/styles/tokens.css; a token is `--name: #hex;` or `var(--other)`.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const cssPath = fileURLToPath(new URL("../src/web/styles/tokens.css", import.meta.url));
 const css = readFileSync(cssPath, "utf8");
-const rootBlock = css.slice(css.indexOf(":root {"), css.indexOf(":root[data-theme"));
 
+function readBlock(opener) {
+  const start = css.indexOf(opener);
+  if (start === -1) throw new Error(`tokens.css has no ${opener} block`);
+  const end = css.indexOf("\n}", start);
+  const tokens = new Map();
+  for (const m of css.slice(start, end).matchAll(/^\s*(--[\w-]+):\s*([^;]+);/gm)) tokens.set(m[1], m[2].trim());
+  return tokens;
+}
+
+const light = readBlock(":root {");
+const dark = readBlock(':root[data-theme="dark"] {');
 const hex = "#[0-9a-fA-F]{6}";
-const raw = new Map();
-for (const m of rootBlock.matchAll(/^\s*(--[\w-]+):\s*([^;]+);/gm)) raw.set(m[1], m[2].trim());
 
 function resolve(name, theme, depth = 0) {
-  const value = raw.get(name);
+  const value = (theme === "dark" ? dark.get(name) : undefined) ?? light.get(name);
   if (value === undefined || depth > 5) throw new Error(`Unknown token ${name}`);
   const alias = value.match(/^var\((--[\w-]+)\)$/);
   if (alias) return resolve(alias[1], theme, depth + 1);
-  const pair = value.match(new RegExp(`^light-dark\\((${hex}),\\s*(${hex})\\)$`));
-  if (pair) return theme === "light" ? pair[1] : pair[2];
   if (new RegExp(`^${hex}$`).test(value)) return value;
   throw new Error(`Token ${name} is not a hex value: ${value}`);
 }
