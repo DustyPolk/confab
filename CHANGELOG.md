@@ -1,0 +1,63 @@
+# Changelog
+
+All notable changes to Team Chat are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions are pre-1.0 beta releases, so
+minor versions may change behavior. Detailed notes, verification evidence, and known limitations
+are in [docs/release-notes.md](docs/release-notes.md).
+
+## [0.2.0-beta.1] - 2026-12-19
+
+First public beta. It includes everything from the V1 release and the earlier beta milestones
+listed below. The database schema is at migration 16.
+
+### Added
+
+- Full-text Message search (`GET /api/search` and the `/search` page) built on SQLite FTS5 inside
+  the Workspace Durable Object. It indexes Message bodies, Replies, and Attachment filenames, and
+  supports `in:#channel`, `from:@handle`, `has:attachment`, and quoted phrases. Results respect
+  Channel and DM privacy.
+- Anchored Message windows and jump-to-message from search results, Pins, and Mentions, using the
+  `around` and `after` cursors, with a "Jump to latest" control.
+- Per-Conversation notification preferences (`all`, `mentions`, `muted`) saved on the server and
+  synced across tabs. Muted Conversations are dimmed and silenced. Per-device desktop
+  notifications and sound chimes can be switched on in the profile dialog.
+- Tab-title and favicon unread indicators.
+- Online Presence, derived from open WebSockets with no extra database writes.
+- Editable Channel topics (1 to 250 characters) and Conversation Pins (up to 25 per
+  Conversation).
+- Clipboard image paste and drag-and-drop uploads in all composers, and a keyboard-accessible image
+  Lightbox.
+- Smoke and backup/restore drills now cover search, topics, Pins, and notification preferences.
+
+### Changed
+
+- Own palette and design tokens for the UI, plain theme tokens with a dark override block, and a
+  contrast check (`pnpm check:contrast`) in `pnpm check`.
+- Faster unread counts through covering indexes, batched realtime fanout reads, and memoized
+  timeline rows.
+- Production error boundary for the web app.
+
+### Earlier milestones included in this release
+
+- **0.1.0-beta.2, security hardening (migration 15):** IPv6 `/64` client IP canonicalization,
+  separate sign-in rate limit buckets with a global per-email emergency cap, per-Member throttles
+  for common actions, a 50-distinct-emoji Reaction cap per Message, a unified Workspace storage
+  quota with pre-body Avatar admission, sessions that roll forward at most hourly, a single-pass
+  WebSocket upgrade check, centralized security headers with a tight Content Security Policy,
+  uniform access responses for private Conversations, closing WebSockets on unsolicited client
+  frames, and stricter snapshot restore validation.
+- **0.1.0-beta.1, beta readiness (migrations 13 and 14):** a Slack-inspired UI overhaul, uploaded
+  User Avatars with live identity updates, a declarative Worker router, a unified Durable Object
+  effects runner, decoupled web sync stores, and the `pnpm seed:dev` sample data seeder.
+- **V1:** setup, invite-only accounts, Admin and Member roles, Channels and DMs, Threads and
+  Replies, edits and Tombstones, Reactions, safe Markdown and Mentions, read state and unread
+  counts, Attachments, realtime delivery, Caddy TLS ingress, quiesced backups, verified restores,
+  and upgrade runbooks.
+
+### Known limitations
+
+See the "Known limitations and interpretations" and "Approved deferred / out-of-scope list"
+sections of [docs/release-notes.md](docs/release-notes.md). Notable gaps: no email, SSO, bots,
+webhooks, mobile push, group DMs, message retention, or clustering.
+
+[0.2.0-beta.1]: docs/release-notes.md

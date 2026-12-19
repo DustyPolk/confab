@@ -1,24 +1,69 @@
 # Team Chat
 
-A self-hosted, single-Workspace, Slack-style team chat for a small team, built on open-source
-[workerd](https://github.com/cloudflare/workerd) with a SQLite-backed Workspace Durable Object,
-local R2 Attachment storage, Caddy TLS ingress, and a React + Vite single-page app. There is no
-Postgres, MinIO, S3, SMTP, or external CDN; the entire application runs as one Worker, one Durable
-Object, and static assets served by workerd.
+A self-hosted Slack-style team chat for a small team, running as one workerd Worker, one SQLite
+Durable Object, and a React app, with no external database or services.
 
-**Core capabilities:** token-gated first-run setup; email/password sign-in, profile/password
-management, and uploaded User Avatars with live identity updates; single-use 7-day Invite and
-password-reset links; Admin Member and Workspace administration; public and private Channels
-(`#general` default) with editable Channel topics, Conversation Pins, and fixed 1:1 DMs; root
-Messages, one-level Threads and Replies, inline edits, Tombstones, Unicode Reactions, streamed
-Attachments (including clipboard image paste, drag-and-drop uploads, and an inline image
-Lightbox), safe Markdown formatting, and structured `@handle` Mentions; in-DO FTS5 full-text
-Search (`/search`) and anchored jump-to-message pagination (`around=`/`after=`); server-persisted
-per-Conversation Notification preferences (`all`, `mentions`, `muted`) with tab-title/favicon
-unread indicators and optional per-device desktop notifications and sound chimes; derived
-Conversation, Thread, and Mention unread indicators with a `/mentions` view; real-time WebSocket
-delivery with ephemeral online Presence; and host-side quiesced backups, verified restores, and
-upgrades.
+**Status:** beta, `0.2.0-beta.1`. Expect rough edges and read [SECURITY.md](SECURITY.md) before
+you expose an instance to the internet.
+
+<!-- demo-video -->
+
+## Features
+
+- **Workspace and accounts:** one Workspace per deployment, token-gated first-run setup,
+  invite-only sign-up with single-use 7-day Invite links, Admin and Member roles, password-reset
+  links, profile editing, and uploaded Avatars.
+- **Channels and DMs:** public and private Channels (`#general` by default), editable Channel
+  topics, and 1:1 direct messages. Private Channels and DMs are invisible to non-members, Admins
+  included.
+- **Messages:** Threads and Replies, inline edits, deletes that leave a Tombstone, Unicode
+  Reactions, and a safe Markdown subset (no raw HTML or embeds).
+- **Mentions and unread state:** structured `@handle` Mentions, per-Conversation and per-Thread
+  unread indicators, and a `/mentions` view.
+- **Attachments:** up to 10 files per Message and 25 MB each, with clipboard image paste,
+  drag-and-drop, inline image previews, and a Lightbox.
+- **Search and navigation:** full-text Message search with `in:`, `from:`, and `has:attachment`
+  filters, plus jump-to-message from results, Pins, and Mentions.
+- **Pins and notifications:** up to 25 Pins per Conversation, per-Conversation notification
+  preferences (`all`, `mentions`, `muted`), tab-title and favicon unread indicators, and optional
+  desktop notifications and sound.
+- **Realtime:** live updates over WebSockets and online Presence.
+- **Operations:** Caddy with automatic TLS, hardened production containers, JSON logs, a health
+  endpoint, and quiesced backups with verified restores.
+
+See [docs/v1-feature-reference.md](docs/v1-feature-reference.md) for the full API and feature
+reference, and the out-of-scope list in [docs/release-notes.md](docs/release-notes.md) for what is
+not planned.
+
+## Quick start
+
+You need Docker with Compose and a few minutes. Open the project folder, then:
+
+```sh
+# 1. Start the development stack (the first run builds the image)
+docker compose -f compose.dev.yaml up --build
+
+# 2. In another terminal, find the one-time setup URL and token
+docker compose -f compose.dev.yaml logs workerd | grep setupToken
+```
+
+3. Open <http://localhost:5173/setup>, paste the setup token, and create your Workspace and first
+   Admin.
+4. Optional: with Node 26+ and `pnpm install` on the host, run `pnpm seed:dev` to fill the
+   Workspace with sample teammates, Channels, and Messages.
+
+To stop the stack, run `docker compose -f compose.dev.yaml down`, or add `-v` to also reset to a
+fresh first-run state. For a real deployment on a server with HTTPS, see
+[docs/deployment.md](docs/deployment.md) and the production section below.
+
+## Project links
+
+- [docs/deployment.md](docs/deployment.md): production deployment, TLS, backups, and upgrades
+- [SECURITY.md](SECURITY.md): supported versions, how to report a vulnerability, and the security model
+- [CONTRIBUTING.md](CONTRIBUTING.md): development workflow and tests
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md): community standards
+- [CHANGELOG.md](CHANGELOG.md): release history
+- [LICENSE](LICENSE): MIT
 
 ## Pinned toolchain
 
@@ -35,7 +80,7 @@ upgrades.
 
 All dependency versions are exact in `package.json` and locked in `pnpm-lock.yaml`.
 
-## Quick start (development)
+## Development stack
 
 Prerequisites: Docker Engine with Compose. `compose.dev.yaml` runs two containers built from
 `docker/dev.Dockerfile`:
@@ -245,8 +290,8 @@ defaults.
 
 | Binding | Required | Default | Purpose |
 | --- | --- | --- | --- |
-| `APP_URL` | Yes | — | Public origin (`scheme://host[:port]`) for absolute links, `Origin` checks, and SPA CSP `connect-src`. |
-| `ENVIRONMENT` | No | — | `production` marks session cookies `Secure` by default. |
+| `APP_URL` | Yes | none | Public origin (`scheme://host[:port]`) for absolute links, `Origin` checks, and SPA CSP `connect-src`. |
+| `ENVIRONMENT` | No | none | `production` marks session cookies `Secure` by default. |
 | `SESSION_COOKIE_SECURE` | No | derived | Explicit `true`/`false` override for the session cookie `Secure` flag. |
 | `TRUST_PROXY_CLIENT_IP` | No | `false` | Opt-in (`true` behind Caddy) to partition unauthenticated rate limits by canonicalized `X-Team-Chat-Client-Ip` (IPv6 `/64`). |
 | `SETUP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Setup attempts per client IP. |
@@ -289,7 +334,7 @@ are documented in `env/production.env.example`, `env/backup.env.example`, and
 ## Build and tests
 
 Tests run against the **production-style built bundle** (`dist/web` + `dist/worker/index.js`) under
-the pinned `workerd` binary — never mocks of SQLite or HTTP:
+the pinned `workerd` binary: never mocks of SQLite or HTTP:
 
 ```sh
 pnpm install
@@ -309,9 +354,9 @@ Set `TEAM_CHAT_SKIP_BUILD=1` to reuse an existing `dist/` build when iterating o
 
 ## Documentation
 
-- [GLOSSARY.md](GLOSSARY.md) — canonical domain vocabulary
-- [docs/adr/](docs/adr/) — Architecture Decision Records (`0001`–`0007`)
-- [docs/deployment.md](docs/deployment.md) — production deployment, TLS, hardening, logging, backups, restore, and upgrade runbooks
-- [docs/v1-feature-reference.md](docs/v1-feature-reference.md) — detailed HTTP API contracts, realtime events, feature specifications, and schema migrations (`1`–`16`) through `v0.2`
-- [docs/test-inventory.md](docs/test-inventory.md) — black-box harness design and historical test-suite inventory
-- [docs/release-notes.md](docs/release-notes.md) — release notes through `v0.1.0-beta.2` and `v0.2`, verification evidence, known limitations, and out-of-scope boundaries
+- [GLOSSARY.md](GLOSSARY.md): canonical domain vocabulary
+- [docs/adr/](docs/adr/): Architecture Decision Records (`0001`–`0007`)
+- [docs/deployment.md](docs/deployment.md): production deployment, TLS, hardening, logging, backups, restore, and upgrade runbooks
+- [docs/v1-feature-reference.md](docs/v1-feature-reference.md): detailed HTTP API contracts, realtime events, feature specifications, and schema migrations (`1`–`16`) through `v0.2`
+- [docs/test-inventory.md](docs/test-inventory.md): black-box harness design and historical test-suite inventory
+- [docs/release-notes.md](docs/release-notes.md): release notes through `v0.1.0-beta.2` and `v0.2`, verification evidence, known limitations, and out-of-scope boundaries
