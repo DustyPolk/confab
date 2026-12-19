@@ -70,6 +70,33 @@ for (const theme of THEMES) {
         await page.waitForTimeout(300);
         await shot(page, theme, vp.name, "02-channel");
 
+        // Right-click menus: an own message (Edit and Delete offered) with the reaction submenu open,
+        // then a sidebar Channel row with the Notifications submenu open.
+        const ownMessage = page
+          .getByRole("list", { name: "Messages" })
+          .getByRole("listitem")
+          .filter({ hasText: "Thanks, reading now" });
+        // An open menu closes on scroll, so let any scroll-into-view settle before the click.
+        await ownMessage.scrollIntoViewIfNeeded();
+        await page.waitForTimeout(300);
+        await ownMessage.getByTestId("message-body").click({ button: "right", position: { x: 20, y: 8 } });
+        await page.getByRole("menuitem", { name: "Add reaction" }).hover();
+        await expect(page.getByTestId("context-submenu")).toBeVisible();
+        await page.waitForTimeout(250);
+        await shot(page, theme, vp.name, "07-context-menu-message");
+        await page.keyboard.press("Escape");
+        await ensureMobileNavOpen(page);
+        const channelRow = page
+          .getByRole("navigation", { name: "Channels" })
+          .getByRole("link", { name: "#launch-plan" });
+        await channelRow.click({ button: "right" });
+        await page.getByRole("menuitem", { name: "Notifications" }).hover();
+        await expect(page.getByTestId("context-submenu")).toBeVisible();
+        await page.waitForTimeout(250);
+        await shot(page, theme, vp.name, "08-context-menu-sidebar");
+        await page.keyboard.press("Escape");
+        await page.getByRole("navigation", { name: "Channels" }).getByRole("link", { name: "#launch-plan" }).click();
+
         const item = page.getByRole("list", { name: "Messages" }).getByRole("listitem").filter({ hasText: "Kickoff notes" });
         await item.hover();
         await item.getByRole("button", { name: /Reply|thread/i }).first().click();
