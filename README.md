@@ -109,7 +109,7 @@ Useful dev commands:
 
 - Reset dev state to first-run setup: `docker compose -f compose.dev.yaml down -v`
 - Stop cleanly: `docker compose -f compose.dev.yaml down`
-- Run directly on a host with Node 26+ and `pnpm install`: `pnpm dev:worker` and `pnpm dev:web`
+- Run directly on a host with Node 26+ and `pnpm install`: `pnpm dev:worker` and `pnpm dev:web` (Vite binds 127.0.0.1; `VITE_HOST=0.0.0.0` opts in to LAN access)
 
 ## Production deployment & operations
 

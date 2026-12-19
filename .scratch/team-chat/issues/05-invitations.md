@@ -49,4 +49,4 @@
     - Test helpers: `test/harness/invites.ts` (`joinViaInvite`) is ready for creating Members in ticket 06 tests; add response body types to `test/integration/api-types.ts` and extend `test/browser/` with accessible selectors and `monitorPage`.
     - Routing/UI: authenticated routes are currently allowlisted in both `src/web/App.tsx` and `src/web/AppShell.tsx` (only `/` and `/admin/invites`); add the members/workspace Admin routes to both, gate them with the existing `capabilities.manageMembers`/`manageWorkspace`, and reuse the `AdminInvitesPage`/`styles.css` admin patterns.
     - Docs to update: README "Current state", API table, migration list (next 4), coverage list, and `docs/deployment.md` deferred-tickets/troubleshooting sections; add any new throttle env vars to both env files.
-- **Branch/worktree:** `ticket/05-invitations` and `/home/dustin/Projects/team-chat-worktrees/ticket-05` were left intact.
+- **Branch/worktree:** `ticket/05-invitations` and its ticket worktree were left intact.

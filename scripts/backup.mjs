@@ -156,7 +156,7 @@ async function runBackup({ config, plan, promotionWeekday }) {
 
   // ---- Backup directory and lock -------------------------------------------
   ops.ensureDirectory(config.backupDir, 0o700);
-  ops.warnIfBackupDirPermissive(config.backupDir, logger);
+  ops.tightenBackupDirPermissions(config.backupDir, logger);
   const lock = ops.acquireLock({
     backupDir: config.backupDir,
     purpose: `backup ${plan.nightlyId}`,

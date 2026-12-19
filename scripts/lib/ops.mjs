@@ -1890,6 +1890,25 @@ export function warnIfBackupDirPermissive(backupDir, logger) {
 }
 
 /**
+ * Tightens an existing backup base directory to 0700. `mkdir` only applies its
+ * mode when it creates the directory, so a pre-existing loose directory would
+ * otherwise stay readable by group/other. Falls back to a warning when the
+ * directory cannot be changed (for example, owned by another user).
+ */
+export function tightenBackupDirPermissions(backupDir, logger) {
+  try {
+    const mode = fs.statSync(backupDir).mode & 0o777;
+    if ((mode & 0o077) === 0) {
+      return;
+    }
+    fs.chmodSync(backupDir, 0o700);
+    logger.info(`Tightened backup directory ${backupDir} from mode ${mode.toString(8)} to 700.`);
+  } catch {
+    warnIfBackupDirPermissive(backupDir, logger);
+  }
+}
+
+/**
  * Checks that the backup destination is separate from the live data volume
  * (neither inside it nor containing it on the host filesystem).
  */

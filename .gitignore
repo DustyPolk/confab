@@ -22,3 +22,7 @@ blob-report/
 
 # Editor and OS noise
 .DS_Store
+
+# Local audit and agent tooling
+.audit/
+.claude/
