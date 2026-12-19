@@ -106,4 +106,47 @@ describe("email settings", () => {
     expect(text).not.toContain(USERNAME);
     expect(text).not.toContain("192.0.2.10");
   }, 30_000);
+
+  describe("through workerd's --env-file parser", () => {
+    // The harness writes `NAME=value` lines, so a value that carries its own
+    // double quotes reaches workerd quoted, as an operator would write it.
+    const quoted = (value: string): string => `"${value}"`;
+
+    async function startupFailure(env: Record<string, string>): Promise<string> {
+      const failure = await startApp({ env, startupTimeoutMs: 3_000 }).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(AppStartupError);
+      return (failure as AppStartupError).message;
+    }
+
+    it("keeps a double-quoted password that contains # and spaces whole", async () => {
+      // A value cut at `#` or trimmed would still boot, so prove it from the other side: the
+      // limit is 255 characters, and a quoted 256-character password with `#` near the front
+      // is rejected as too long only when the parser kept every character.
+      const base = { ...MAIL_ENV, MAIL_FROM: quoted("Confab <noreply@example.test>") };
+      const intact = ` p#ss w0rd # ${"x".repeat(255 - 14)} `;
+      expect(intact.length).toBe(255);
+      const app = await startApp({ env: { ...base, SMTP_PASSWORD: quoted(intact) } });
+      await app.stop();
+
+      const text = await startupFailure({ ...base, SMTP_PASSWORD: quoted(`${intact}y`) });
+      expect(text).toContain("SMTP_PASSWORD");
+      expect(text).toContain("1 to 255 characters");
+      expect(text).not.toContain("p#ss");
+    }, 60_000);
+
+    it("keeps the display name in a double-quoted MAIL_FROM", async () => {
+      const app = await startApp({ env: { ...MAIL_ENV, MAIL_FROM: quoted("Confab Chat <noreply@example.test>") } });
+      await app.stop();
+    }, 30_000);
+
+    it("loses an unquoted password that starts with #, which is why the docs say to quote it", async () => {
+      const text = await startupFailure({ ...MAIL_ENV, SMTP_PASSWORD: "#looks-like-a-comment" });
+      expect(text).toContain("SMTP_USERNAME");
+      expect(text).toContain("SMTP_PASSWORD must be set too");
+      expect(text).not.toContain("looks-like-a-comment");
+    }, 30_000);
+  });
 });

@@ -154,7 +154,9 @@ export function resolveMailConfig(env: MailEnv): MailConfigResolution {
   }
 
   const usernameSet = present(env.SMTP_USERNAME);
-  // A password may legitimately start or end with a space, so it is never trimmed.
+  // This module never trims a password: it may legitimately start or end with a
+  // space. workerd's `--env-file` parser does trim an unquoted value, and cuts
+  // it at `#`, so a password with either must be double-quoted in the env file.
   const passwordSet = typeof env.SMTP_PASSWORD === "string" && env.SMTP_PASSWORD.length > 0;
   const username = usernameSet ? (env.SMTP_USERNAME ?? "").trim() : "";
   const password = passwordSet ? (env.SMTP_PASSWORD ?? "") : "";

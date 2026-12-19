@@ -336,8 +336,8 @@ nothing silently would be worse.
 | `SMTP_HOST` | No | none | Outbound email: public DNS name of the SMTP submission server. Email is on only when this and `MAIL_FROM` are both set; one without the other stops the Worker with a configuration error. |
 | `SMTP_PORT` | No | `587` (`465` for `tls`) | Submission port. |
 | `SMTP_SECURITY` | No | `starttls` | `starttls` or `tls` (implicit TLS). There is no plaintext mode. |
-| `SMTP_USERNAME` / `SMTP_PASSWORD` | No | none | SMTP credentials. Set both or neither. Never logged or returned by the API. |
-| `MAIL_FROM` | No | none | Sender: `ops@example.com` or `Confab <ops@example.com>`. |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` | No | none | SMTP credentials. Set both or neither. Never logged or returned by the API. Double-quote `SMTP_PASSWORD` in the env file (`SMTP_PASSWORD="p#ss word"`): workerd cuts an unquoted value at `#` and trims surrounding spaces. |
+| `MAIL_FROM` | No | none | Sender: `ops@example.com` or `Confab <ops@example.com>`. Double-quote it when it has a display name. |
 
 Caddy and Compose production variables (`CONFAB_DOMAIN`, `CONFAB_ACME_EMAIL`, backup paths)
 are documented in `env/production.env.example`, `env/backup.env.example`, and
