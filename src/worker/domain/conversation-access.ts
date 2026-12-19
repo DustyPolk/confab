@@ -91,6 +91,9 @@ export function readConversationAudience(
  * sync for active Members). DMs require the acting Member to be one of the
  * fixed two participants stored for the DM Conversation; deactivated
  * participants lose access while the other participant keeps access.
+ * `listConversationAccessUserIds` restates this rule in set-based SQL; the
+ * "lists exactly the Users the per-User access check allows" test in
+ * test/unit/fanout-reads.test.ts keeps the two equal.
  */
 export function checkConversationAccess(
   sql: DomainSqlStorage,
@@ -167,7 +170,9 @@ export function checkConversationAccess(
  * Lists every User for whom `checkConversationAccess` returns `allowed`:
  * active Members with a Channel membership row, or the active participants of
  * a DM. Realtime fanout uses this to check every connected User against one
- * snapshot in a constant number of queries.
+ * snapshot in a constant number of queries. Mirrors `checkConversationAccess`
+ * (deriving it from that would cost one query set per User); the parity test
+ * "lists exactly the Users the per-User access check allows" guards drift.
  */
 export function listConversationAccessUserIds(
   sql: DomainSqlStorage,
