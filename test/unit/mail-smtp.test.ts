@@ -179,6 +179,7 @@ describe("rejections", () => {
     ["MAIL FROM", "mail", "550 5.7.1 sender not allowed", "mail_from", 550],
     ["RCPT TO", "rcpt", "550 5.1.1 no such user", "rcpt_to", 550],
     ["a transient RCPT TO failure", "rcpt", "451 4.3.0 try again later", "rcpt_to", 451],
+    ["a 2xx RCPT TO reply that is not 250 or 251", "rcpt", "252 2.5.2 cannot verify", "rcpt_to", 252],
     ["DATA", "data", "554 5.3.0 no data today", "data", 554],
     ["end of data", "data_end", "552 5.3.4 message too large", "data_end", 552],
     ["the banner", "banner", "554 5.3.2 go away", "banner", 554],
@@ -191,7 +192,8 @@ describe("rejections", () => {
   });
 });
 
-describe("timeouts", () => {
+// Concurrent, so a timer regression fails every stall test within one 3 s timeout, not one after another.
+describe.concurrent("timeouts", () => {
   it.each<[FakeStep, SmtpStep]>([
     ["banner", "banner"],
     ["ehlo", "ehlo"],
