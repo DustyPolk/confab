@@ -16,6 +16,7 @@ import {
   postMessage,
   sendMessage,
   tinyPngBytes,
+  retryEarlyClose,
   uploadAttachment,
   uploadPendingAttachment,
   type HttpClient,
@@ -633,10 +634,12 @@ describe("Attachment 25 MB boundary", () => {
       );
 
       // 25 MB + 1 is rejected before any bytes are stored.
-      const tooLarge = await uploadAttachment(admin.client, {
-        filename: "one-byte-over.bin",
-        bytes: attachmentBytes(ATTACHMENT_MAX_BYTES + 1, 9),
-      });
+      const tooLarge = await retryEarlyClose(() =>
+        uploadAttachment(admin.client, {
+          filename: "one-byte-over.bin",
+          bytes: attachmentBytes(ATTACHMENT_MAX_BYTES + 1, 9),
+        }),
+      );
       expectError(tooLarge, 413, "attachment_too_large");
       expect(tooLarge.json<ApiErrorBody>().error.message).toBe(ATTACHMENT_SIZE_ERROR);
 

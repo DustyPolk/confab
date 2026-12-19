@@ -17,6 +17,7 @@ import {
   type HttpClientOptions,
   type ParsedSetCookie,
   type RequestOptions,
+  retryEarlyClose,
 } from "./http";
 import {
   uniqueChannelSlug,
@@ -236,6 +237,7 @@ export {
   inspectPasswordReset,
   isBuilt,
   isCookieExpired,
+  retryEarlyClose,
   joinViaInvite,
   LogCapture,
   LogTimeoutError,

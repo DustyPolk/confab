@@ -312,3 +312,27 @@ export class HttpClient {
     return this.request("DELETE", pathOrUrl, options);
   }
 }
+
+/**
+ * Retries a request the server rejects before reading the whole body.
+ *
+ * The app answers an over-limit upload from its declared length and closes the
+ * connection. Node's fetch is then still writing the body and sometimes reports
+ * the broken pipe instead of the response that was already sent. Both outcomes
+ * mean the upload was refused, so the request is sent again to read the answer.
+ */
+export async function retryEarlyClose(
+  send: () => Promise<HttpResponse>,
+  attempts = 5,
+): Promise<HttpResponse> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await send();
+    } catch (error) {
+      const code = (error as { cause?: { code?: string } }).cause?.code;
+      if (attempt >= attempts || (code !== "EPIPE" && code !== "ECONNRESET")) {
+        throw error;
+      }
+    }
+  }
+}

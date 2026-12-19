@@ -34,6 +34,7 @@ import {
   pollUntil,
   putAvatar,
   removeAvatar,
+  retryEarlyClose,
   sendDirectMessage,
   sendMessage,
   sendReply,
@@ -468,10 +469,9 @@ describe("User Avatars API", () => {
 
       const oversized = new Uint8Array(MAX_AVATAR_BYTES + 1);
       oversized.set(minimalPngBytes(), 0);
-      const tooLarge = await putAvatar(setup.client, {
-        bytes: oversized,
-        contentType: "image/png",
-      });
+      const tooLarge = await retryEarlyClose(() =>
+        putAvatar(setup.client, { bytes: oversized, contentType: "image/png" }),
+      );
       expect(tooLarge.status).toBe(413);
       expect(tooLarge.json<ApiErrorBody>().error.code).toBe("avatar_too_large");
 
