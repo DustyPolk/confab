@@ -3,7 +3,7 @@
 A self-hosted Slack-style chat for a small team, running as one workerd Worker, one SQLite
 Durable Object, and a React app, with no external database or services.
 
-**Status:** beta, `0.2.0-beta.1`. Expect rough edges and read [SECURITY.md](SECURITY.md) before
+**Status:** beta, `0.2.0-beta.2`. Expect rough edges and read [SECURITY.md](SECURITY.md) before
 you expose an instance to the internet.
 
 [![Confab demo: sending messages, threads, reactions, search, and dark theme](docs/media/demo.gif)](docs/media/demo.mp4)
