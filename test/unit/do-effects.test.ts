@@ -295,6 +295,22 @@ describe("Maintenance alarm computation and scheduling", () => {
     ).toBeNull();
   });
 
+  it("schedules due work, such as the next search index rebuild unit, when it is due", () => {
+    const at = (dueWorkAt: number | null, hasCadenceWork: boolean) =>
+      computeNextMaintenanceAlarmAt({
+        nowMs: NOW,
+        sweepSeconds: SWEEP_SECONDS,
+        dueWorkAt,
+        hasCadenceWork,
+        nextSessionExpiryMs: NOW + 10_000,
+      });
+    expect(at(NOW + 1, true)).toBe(NOW + 1);
+    // A retry later than the cadence does not delay cadence work.
+    expect(at(NOW + 3_600_000, true)).toBe(CADENCE_AT);
+    expect(at(NOW + 3_600_000, false)).toBe(CADENCE_AT);
+    expect(at(null, false)).toBe(CADENCE_AT);
+  });
+
   it("schedules on the sweep cadence whenever cadence work exists, even if an active session expires later", () => {
     expect(
       computeNextMaintenanceAlarmAt({

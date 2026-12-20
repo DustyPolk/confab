@@ -161,13 +161,8 @@ describe("GET /api/search", () => {
       const rootHit = prefix.results[2]!;
       expect(rootHit.message.reactions).toHaveLength(1);
       expect(rootHit.message.reactions[0]!.reactedByMe).toBe(true);
-      expect(rootHit.highlights.bodyExcerpt).toContain('<script>alert("xss")</script>');
-      expect(rootHit.highlights.bodyExcerpt).not.toContain("<mark>");
-      expect(rootHit.highlights.bodyRanges.length).toBeGreaterThan(0);
-      const firstRange = rootHit.highlights.bodyRanges[0]!;
-      expect(rootHit.highlights.bodyExcerpt.slice(firstRange.start, firstRange.end).toLowerCase()).toBe(
-        "deployment",
-      );
+      expect(rootHit.message.body).toContain('<script>alert("xss")</script>');
+      expect(Object.keys(rootHit.highlights)).toEqual(["attachments"]);
 
       // Quoted exact phrase matches only exact consecutive words.
       const phrase = await fetchSearch(bob.client, { q: '"rollout checklist"' });
@@ -190,7 +185,6 @@ describe("GET /api/search", () => {
 
       const filterOnly = await fetchSearch(bob.client, { q: "in:#ops-search has:attachment" });
       expect(filterOnly.results.map((item) => item.messageId)).toEqual([root.message.id]);
-      expect(filterOnly.results[0]!.highlights.bodyRanges).toEqual([]);
 
       // Arbitrary punctuation & FTS5 operators never error.
       for (const special of ["NEAR", "NOT", "AND OR", "v0.2 C++ foo-bar", 'unbalanced "quote', "***", "body:secret"]) {

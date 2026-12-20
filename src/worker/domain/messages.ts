@@ -188,10 +188,12 @@ export function readThreadSummaries(
     sql,
     uniqueIds,
     (placeholders, batch) => ({
+      // The unary plus keeps SQLite on the primary key. Without it, a long ID
+      // list makes the planner walk every Message in the Conversation.
       query: `SELECT id, thread_version
                 FROM messages
-               WHERE conversation_id = ? AND id IN (${placeholders})`,
-      params: [conversationId, ...batch],
+               WHERE id IN (${placeholders}) AND +conversation_id = ?`,
+      params: [...batch, conversationId],
     }),
   )) {
     versions.set(row.id, Number(row.thread_version));

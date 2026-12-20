@@ -556,8 +556,6 @@ export interface SearchAttachmentHighlight {
  * frontend highlights matches via React text nodes without raw HTML.
  */
 export interface SearchMatchHighlights {
-  bodyExcerpt: string;
-  bodyRanges: SearchHighlightRange[];
   attachments: SearchAttachmentHighlight[];
 }
 

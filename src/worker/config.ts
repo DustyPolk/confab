@@ -201,6 +201,8 @@ export interface ConfigEnv extends MailEnv {
   SEARCH_RATE_LIMIT_MAX?: string;
   /** Message search throttling: window length in seconds (positive integer). */
   SEARCH_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Most Messages one search index rebuild unit indexes (positive integer); see `resolveSearchIndexRebuildUnitMessages`. */
+  SEARCH_INDEX_REBUILD_UNIT_MESSAGES?: string;
   /** Channel topic update throttling: maximum attempts per window, per Member (positive integer). */
   CHANNEL_TOPIC_RATE_LIMIT_MAX?: string;
   /** Channel topic update throttling: window length in seconds (positive integer). */
@@ -868,6 +870,15 @@ export function resolveAttachmentCleanupSweepSeconds(env: ConfigEnv): number {
     env.ATTACHMENT_CLEANUP_SWEEP_SECONDS,
     DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS,
   );
+}
+
+/**
+ * Reads the most Messages one unit of Migration 18's search index rebuild may
+ * index, falling back to `fallback`. Lowering it makes each unit, and so each
+ * pause it adds to requests, smaller; tests use it to rebuild in many units.
+ */
+export function resolveSearchIndexRebuildUnitMessages(env: ConfigEnv, fallback: number): number {
+  return positiveInteger(env.SEARCH_INDEX_REBUILD_UNIT_MESSAGES, fallback);
 }
 
 /**

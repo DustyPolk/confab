@@ -537,6 +537,13 @@ export async function handleSearch({
     }
     case "forbidden":
       return activeMembershipRequiredResponse();
+    case "rebuilding":
+      return errorResponse(
+        503,
+        "search_rebuilding",
+        "Search is unavailable while its index is rebuilt after an upgrade. Try again in a few minutes.",
+        { "retry-after": "60" },
+      );
     case "rate_limited":
       return rateLimitedResponse(
         result.retryAfterSeconds,

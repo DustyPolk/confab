@@ -24,6 +24,7 @@
     "bench:fanout": "node scripts/bench/send-fanout.mjs",
     "bench:load": "node scripts/bench/load/run.mjs",
     "bench:load:summary": "node scripts/bench/load/summarize.mjs",
+    "bench:write-floor": "node scripts/bench/write-floor.mjs",
     "bench:timeline": "playwright test --config test/browser/bench/playwright.config.ts",
     "shots": "playwright test --config scripts/ui-shots.config.ts",
     "demo:video": "playwright test --config scripts/demo-video/playwright.config.ts && node scripts/demo-video/encode.mjs",
