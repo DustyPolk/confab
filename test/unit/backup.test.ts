@@ -1164,6 +1164,69 @@ describe("in-memory Compose validation", () => {
     ).toEqual({ ok: true, problems: [] });
   });
 
+  describe("the compose.email.yaml egress network", () => {
+    const renderOptions = {
+      mode: "rendered",
+      expectedWorkerdImage: PINNED_IMAGES.app,
+      expectedCaddyImage: PINNED_IMAGES.caddy,
+      expectedEnvFile: "/etc/confab/production.env",
+      expectedCaddyfile: "/opt/confab/docker/Caddyfile",
+    } as const;
+
+    function withEgress(): Json {
+      const compose = sampleRenderedCompose();
+      compose.services.workerd.networks = { backend: null, egress: null };
+      compose.networks.egress = {
+        name: "confab_egress",
+        driver: "bridge",
+        driver_opts: { "com.docker.network.bridge.name": "confab-egress" },
+        ipam: {},
+      };
+      return compose;
+    }
+
+    it("accepts workerd on backend and the egress bridge the override declares", () => {
+      expect(validateComposeConfig(withEgress(), renderOptions)).toEqual({ ok: true, problems: [] });
+    });
+
+    it("matches what docker compose renders for compose.yaml plus compose.email.yaml", () => {
+      const override = parseComposeYaml(fs.readFileSync(path.join(repoRoot, "compose.email.yaml"), "utf8")) as Json;
+      expect(override.services.workerd.networks).toEqual(["egress"]);
+      expect(override.networks.egress.driver_opts).toEqual(withEgress().networks.egress.driver_opts);
+    });
+
+    it("rejects any other shape", () => {
+      const cases: Array<[string, (compose: Json) => void]> = [
+        ["egress without a pinned bridge name", (c) => delete c.networks.egress.driver_opts],
+        ["bridge name over 15 characters", (c) => (c.networks.egress.driver_opts["com.docker.network.bridge.name"] = "confab-egress-xx")],
+        ["bridge name with a slash", (c) => (c.networks.egress.driver_opts["com.docker.network.bridge.name"] = "br/0")],
+        ["extra driver option", (c) => (c.networks.egress.driver_opts["com.docker.network.bridge.gateway_mode_ipv4"] = "routed")],
+        ["non-bridge driver", (c) => (c.networks.egress.driver = "macvlan")],
+        ["external egress network", (c) => (c.networks.egress.external = true)],
+        ["caddy attached to egress", (c) => (c.services.caddy.networks = { edge: null, backend: null, egress: null })],
+        ["workerd on egress without backend", (c) => (c.services.workerd.networks = { egress: null })],
+        ["workerd on egress with no egress network declared", (c) => delete c.networks.egress],
+        ["workerd on edge as well", (c) => (c.services.workerd.networks = { backend: null, egress: null, edge: null })],
+      ];
+      for (const [label, mutate] of cases) {
+        const compose = withEgress();
+        mutate(compose);
+        const result = validateComposeConfig(compose, renderOptions);
+        expect(result.ok, label).toBe(false);
+      }
+    });
+
+    it("stays out of the raw compose.yaml a restore writes", () => {
+      const withRawEgress = repoComposeYaml.replace(
+        "    networks:\n      - backend\n",
+        "    networks:\n      - backend\n      - egress\n",
+      );
+      const result = validateComposeYaml(withRawEgress);
+      expect(result.ok).toBe(false);
+      expect(result.problems.join(" ")).toMatch(/services\.workerd\.networks/);
+    });
+  });
+
   it("rejects extra or missing services, privilege escalation, host namespaces, capabilities, mounts, and unpinned images", () => {
     const cases: Array<[string, (c: Json) => void]> = [
       [

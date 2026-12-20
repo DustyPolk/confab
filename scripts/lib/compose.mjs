@@ -1006,6 +1006,44 @@ function validateCaddyPorts(ports, mode, problems) {
   }
 }
 
+// The one network compose.email.yaml adds: a plain NAT bridge with a pinned
+// Linux interface name, so a host firewall rule can match it by name. Only a
+// rendered configuration may carry it; the raw compose.yaml a restore writes
+// keeps workerd on the internal network alone.
+const EGRESS_BRIDGE_NAME_OPTION = "com.docker.network.bridge.name";
+const LINUX_INTERFACE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$/;
+const ALLOWED_EGRESS_NETWORK_KEYS = new Set(["name", "driver", "driver_opts", "ipam"]);
+
+function validateEgressNetwork(networkDef, problems) {
+  if (!isPlainObject(networkDef)) {
+    problems.push("networks.egress must be an object.");
+    return;
+  }
+  for (const netKey of Object.keys(networkDef)) {
+    if (!ALLOWED_EGRESS_NETWORK_KEYS.has(netKey)) {
+      problems.push(`networks.egress.${netKey} is not allowed.`);
+    }
+  }
+  if (networkDef.driver !== "bridge") {
+    problems.push(`networks.egress.driver must be "bridge"; found ${JSON.stringify(networkDef.driver)}.`);
+  }
+  if (networkDef.ipam !== undefined && (!isPlainObject(networkDef.ipam) || Object.keys(networkDef.ipam).length > 0)) {
+    problems.push("networks.egress.ipam must be an empty object when present.");
+  }
+  const options = networkDef.driver_opts;
+  const optionKeys = isPlainObject(options) ? Object.keys(options) : [];
+  if (
+    optionKeys.length !== 1 ||
+    optionKeys[0] !== EGRESS_BRIDGE_NAME_OPTION ||
+    typeof options[EGRESS_BRIDGE_NAME_OPTION] !== "string" ||
+    !LINUX_INTERFACE_NAME_PATTERN.test(options[EGRESS_BRIDGE_NAME_OPTION])
+  ) {
+    problems.push(
+      `networks.egress.driver_opts must set only ${EGRESS_BRIDGE_NAME_OPTION} to an interface name of 15 characters or fewer; found ${JSON.stringify(options)}.`,
+    );
+  }
+}
+
 function extractServiceNetworkNames(networks) {
   if (Array.isArray(networks)) {
     if (!networks.every((entry) => typeof entry === "string" && entry.length > 0)) {
@@ -1105,9 +1143,12 @@ export function validateComposeConfig(compose, options = {}) {
       }
     }
     const workerdNetworks = extractServiceNetworkNames(workerd.networks);
-    if (workerdNetworks === null || workerdNetworks.length !== 1 || workerdNetworks[0] !== "backend") {
+    const workerdNetworkSet = workerdNetworks === null ? "" : [...workerdNetworks].sort().join(",");
+    if (workerdNetworkSet !== "backend" && !(mode === "rendered" && workerdNetworkSet === "backend,egress")) {
       problems.push(
-        `services.workerd.networks must explicitly restrict workerd to only ["backend"]; found ${JSON.stringify(workerd.networks)}.`,
+        mode === "rendered"
+          ? `services.workerd.networks must be ["backend"], or ["backend", "egress"] with compose.email.yaml; found ${JSON.stringify(workerd.networks)}.`
+          : `services.workerd.networks must explicitly restrict workerd to only ["backend"]; found ${JSON.stringify(workerd.networks)}.`,
       );
     }
     if (workerd.build !== undefined) {
@@ -1263,6 +1304,10 @@ export function validateComposeConfig(compose, options = {}) {
     problems.push("Compose networks must declare the edge and internal backend networks.");
   } else {
     for (const [networkName, networkDef] of Object.entries(compose.networks)) {
+      if (networkName === "egress" && mode === "rendered") {
+        validateEgressNetwork(networkDef, problems);
+        continue;
+      }
       if (!ALLOWED_COMPOSE_NETWORK_NAMES.has(networkName)) {
         problems.push(`networks.${networkName} is not in the allowed Compose networks set (backend, edge).`);
         continue;
@@ -1296,6 +1341,13 @@ export function validateComposeConfig(compose, options = {}) {
     }
     if (!isPlainObject(compose.networks.backend) || compose.networks.backend.internal !== true) {
       problems.push("networks.backend must be declared with internal: true.");
+    }
+    if (
+      services.workerd !== undefined &&
+      extractServiceNetworkNames(services.workerd.networks)?.includes("egress") &&
+      !Object.hasOwn(compose.networks, "egress")
+    ) {
+      problems.push("networks.egress must be declared when workerd is attached to it.");
     }
   }
 
