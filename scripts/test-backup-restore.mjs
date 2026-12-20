@@ -4,7 +4,9 @@
 // This drives the real host-side scripts against a real production-like stack
 // on loopback (Caddy on plain HTTP at http://127.0.0.1):
 //   1. Builds the pinned production image and starts compose.yaml on loopback
-//      with Caddy in front of workerd (same image, stack, and boundary).
+//      with Caddy in front of workerd (same image, stack, and boundary). The
+//      env file is set up as docs/deployment.md says: mode 0640, owned by the
+//      account running the test, group 65532 (set through the root helper).
 //   2. Completes first-run setup, invites and accepts a second Member, uploads a
 //      User Avatar (migration 13 metadata + local R2 bytes), sends root
 //      Messages, a Thread Reply, and an Attachment in #general, plus two roots,
@@ -21,18 +23,22 @@
 //      snapshots without pruning.
 //   4. Drifts the env file, wipes the live containers/volume (`compose down -v`),
 //      and runs the real restore script from the latest nightly snapshot. It
-//      verifies restored configuration, 65532:65532 /data ownership, the same
+//      verifies restored configuration (the env file keeps its owner, group
+//      65532, and mode 0640), 65532:65532 /data ownership, the same
 //      pinned image ID, and health, sign-in, Message history, Thread Reply,
 //      Attachment bytes, User Avatar metadata and bytes, read state, Reactions,
 //      and Mentions through the public boundary.
 //   5. Sends a post-restore live Message and uploads a post-restore live User
 //      Avatar, drifts the env file, and runs a deliberately failing restore
 //      (unreachable health URL) to verify rollback restores the pre-restore
-//      data, configuration, and stack; the live Message, Attachment, and User
-//      Avatars survive and health recovers.
-//   6. Copies a snapshot, corrupts a data byte, and verifies restore rejects it
-//      before touching live state.
-//   7. Removes all containers, volumes, networks, and temporary files.
+//      data, configuration (env file ownership included), and stack; the live
+//      Message, Attachment, and User Avatars survive and health recovers.
+//   6. Verifies that corrupt, image-mismatched, and tampered snapshots are
+//      rejected before touching live state.
+//   7. Wipes the stack and deletes the env file, as on a new host, and runs a
+//      failing restore: the rollback deletes the env file it created and
+//      leaves no restored container.
+//   8. Removes all containers, volumes, networks, and temporary files.
 //
 // Requirements: Docker + Compose, the pinned images already buildable locally
 // (the test builds confab:production from docker/production.Dockerfile), and
@@ -159,6 +165,7 @@ let seeded = null;
 let originalEnvContent = null;
 let repoHashesBefore = null;
 const checkSummaries = [];
+const OPERATOR_ENV_OWNER = { uid: process.getuid(), gid: 65532 };
 
 // ---------------------------------------------------------------------------
 // Small utilities
@@ -175,6 +182,13 @@ const poll = ops.poll;
 function step(title) {
   currentStep = title;
   process.stdout.write(`\n=== ${title} ===\n`);
+}
+
+function assertEnvFileOwnership(label) {
+  const stats = fs.statSync(envFile);
+  const found = `${stats.uid}:${stats.gid} mode 0${(stats.mode & 0o7777).toString(8)}`;
+  const expected = `${OPERATOR_ENV_OWNER.uid}:${OPERATOR_ENV_OWNER.gid} mode 0640`;
+  assert(found === expected, `${label}: env file is ${found}; expected ${expected}, which workerd (65532) can read and the operator can edit`);
 }
 
 function note(message) {
@@ -1213,11 +1227,7 @@ async function runRestoreSuccessPhase() {
     fs.readFileSync(envFile).equals(originalEnvContent),
     "restore did not restore the snapshot's env file contents",
   );
-  const restoredEnvMode = fs.statSync(envFile).mode & 0o7777;
-  assert(
-    (restoredEnvMode & 0o7007) === 0,
-    `restored env file mode 0${restoredEnvMode.toString(8)} must not have special or world-accessible bits`,
-  );
+  assertEnvFileOwnership("after restore");
   const repoHashesAfter = repoConfigHashes();
   for (const relative of REPO_CONFIG_PATHS) {
     assert(
@@ -1304,6 +1314,7 @@ async function runRollbackFailurePhase(restored) {
     fs.readFileSync(envFile).equals(envWithCanary),
     "failed restore did not roll back the env file configuration",
   );
+  assertEnvFileOwnership("after rollback");
   const afterRollback = await verifySeededStateThroughPublicBoundary("post-rollback", {
     extraMessageBodies: [markerText],
   });
@@ -1543,33 +1554,46 @@ async function runTamperedSnapshotPreflightPhase(restored) {
       /privileged/i,
     );
 
-    // Also verify rollback deletes a newly created env file (!previous.existed).
-    const freshEnvPath = path.join(tmpDir, "fresh-rollback-env.env");
-    fs.rmSync(freshEnvPath, { force: true });
-    const rollbackFailure = runNodeScript("restore.mjs", ["--snapshot", RESTORE_SNAPSHOT_ID], {
-      CONFAB_ENV_FILE: freshEnvPath,
-      CONFAB_HEALTH_URL: `http://${LOCAL_HOST}/api/health-unavailable`,
-      CONFAB_HEALTH_TIMEOUT_SECONDS: "3",
-    });
-    assert(
-      rollbackFailure.status !== 0,
-      `restore rollback with new env file unexpectedly exited 0:\n${truncate(combinedOutput(rollbackFailure))}`,
-    );
-    assert(
-      !fs.existsSync(freshEnvPath),
-      `restore rollback did not delete newly created env file ${freshEnvPath}`,
-    );
-
     assertCleanBackupRoot("after tampered snapshot rejections");
     await verifySeededStateThroughPublicBoundary("post-tampered-rejection");
     await verifyRestoredDataVolume("post-tampered-rejection", restored.manifest.image.app.id);
-    note("tampered snapshots (unknown name, external non-env/compose, setuid mode, privileged compose) rejected before disk write; rollback deleted newly created env file");
-    checkSummaries.push("tampered snapshot preflight & rollback cleanup: unknown config names, external paths, setuid modes, and privileged compose rejected before disk write; rollback deletes newly created config files");
+    note("tampered snapshots (unknown name, external non-env/compose, setuid mode, privileged compose) rejected before disk write");
+    checkSummaries.push("tampered snapshot preflight: unknown config names, external paths, setuid modes, and privileged compose rejected before disk write");
   } finally {
     fs.rmSync(target, { recursive: true, force: true });
     fs.rmSync(sentinelEnvPath, { force: true });
     fs.rmSync(escapeTarget, { force: true });
   }
+}
+
+// A new host: the checkout is in place, but there is no env file, container,
+// network, or volume. A restore that fails after the data swap must delete the
+// env file it created and leave no restored container running.
+async function runFreshHostRollbackPhase() {
+  compose(["down", "-v", "--remove-orphans", "--timeout", "30"], { timeoutMs: 120_000 });
+  await assertNoProjectResources("before the fresh-host restore");
+  fs.rmSync(envFile);
+  const failure = runNodeScript("restore.mjs", ["--snapshot", RESTORE_SNAPSHOT_ID], {
+    CONFAB_HEALTH_URL: `http://${LOCAL_HOST}/api/health-unavailable`,
+    CONFAB_HEALTH_TIMEOUT_SECONDS: "3",
+  });
+  const output = combinedOutput(failure);
+  assert(failure.status !== 0, `fresh-host restore with a failing health URL unexpectedly exited 0:\n${truncate(output)}`);
+  for (const expected of [
+    `Restored configuration env -> ${envFile} (mode 0640, owner ${OPERATOR_ENV_OWNER.uid}:65532`,
+    "Restore failed after replacing /data",
+    `Removed newly created configuration file ${envFile} during rollback.`,
+    "No previous workerd container existed",
+  ]) {
+    assert(output.includes(expected), `fresh-host restore output is missing ${JSON.stringify(expected)}:\n${truncate(output)}`);
+  }
+  assert(!fs.existsSync(envFile), `fresh-host rollback did not delete the env file it created at ${envFile}`);
+  const left = ops.listComposeContainers(projectName);
+  assert(left.length === 0, `fresh-host rollback left restored containers behind: ${JSON.stringify(left)}`);
+  // Put the env file back so cleanup's docker compose can run.
+  fs.writeFileSync(envFile, originalEnvContent, { mode: 0o640 });
+  note("fresh-host restore failed after the data swap; rollback deleted the env file it created and removed the restored containers");
+  checkSummaries.push("fresh-host rollback: a restore that fails after the data swap deletes the env file it created and leaves no container");
 }
 
 // ---------------------------------------------------------------------------
@@ -1674,10 +1698,14 @@ async function run() {
     ].join("\n"),
     "utf8",
   );
-  fs.writeFileSync(envFile, originalEnvContent, { mode: 0o644 });
+  fs.writeFileSync(envFile, originalEnvContent, { mode: 0o640 });
   repoHashesBefore = repoConfigHashes();
   await assertLoopbackPortsFree();
   ops.assertDockerAvailable();
+  // As docs/deployment.md tells an operator: the account that runs backup and
+  // restore owns the env file, and workerd reads it through group 65532.
+  ops.setFileOwner(envFile, OPERATOR_ENV_OWNER, { helperImage: CADDY_IMAGE });
+  assertEnvFileOwnership("the installed env file");
   note(`Compose project: ${projectName}`);
   note(`Backup destination: ${backupDir}`);
   note(`Env file: ${envFile}`);
@@ -1733,8 +1761,11 @@ async function run() {
   step("Verifying pinned image mismatch is rejected before touching live state");
   await runImageMismatchPreflightPhase(restored);
 
-  step("Verifying tampered snapshots are rejected before disk write and rollback deletes newly created files");
+  step("Verifying tampered snapshots are rejected before disk write");
   await runTamperedSnapshotPreflightPhase(restored);
+
+  step("Verifying a failed restore on a fresh host deletes the env file it created");
+  await runFreshHostRollbackPhase();
 
   step("Operational backup/restore test passed");
   note(`retained snapshot data total: ${retention.totalBytes} bytes across ${EXPECTED_KEPT_NIGHTLY.length + EXPECTED_KEPT_WEEKLY.length} snapshots`);
