@@ -22,7 +22,7 @@ await esbuild({
   format: "esm",
   platform: "neutral",
   target: "es2022",
-  external: ["cloudflare:workers"],
+  external: ["cloudflare:workers", "cloudflare:sockets"],
   legalComments: "none",
   logLevel: "warning",
 });

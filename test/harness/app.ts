@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { ensureBuilt } from "./build";
+import { writeCapnpLaunch } from "./capnp-launch";
 import { HttpClient, type HttpClientOptions } from "./http";
 import { LogCapture, type WaitForLogOptions } from "./logs";
 import { PROJECT_ROOT } from "./paths";
@@ -46,6 +47,13 @@ export interface StartAppOptions {
    * origin; defaults to a freshly reserved random port.
    */
   port?: number;
+  /**
+   * Launch this app under the generated Cap'n Proto config (see
+   * `capnp-launch.ts`) whose outbound network reaches local addresses and
+   * trusts `trustedCaPem`, so it can talk to the fake SMTP server. Every app
+   * that omits this keeps the production `wrangler.jsonc` launch, which cannot.
+   */
+  mail?: { trustedCaPem?: string };
 }
 
 export interface RunningApp {
@@ -257,20 +265,36 @@ async function startAppOnce(options: StartAppOptions): Promise<RunningApp> {
 
     const binary = resolveWorkerdBinary();
     const configPath = path.join(PROJECT_ROOT, "wrangler.jsonc");
+    let args: string[] = [
+      "serve",
+      configPath,
+      "--experimental",
+      `--data-dir=${dataDir}`,
+      `--env-file=${envFile}`,
+      `--socket-addr=http=127.0.0.1:${port}`,
+    ];
+    let cwd = PROJECT_ROOT;
+    // CONFAB_TEST_LAUNCH=capnp runs any suite under the generated launch, to prove it a faithful stand-in.
+    const mailLaunch = options.mail ?? (process.env["CONFAB_TEST_LAUNCH"] === "capnp" ? {} : undefined);
+    if (mailLaunch !== undefined) {
+      const launchDir = path.join(tempDir, "capnp");
+      const launch = await writeCapnpLaunch({
+        dir: launchDir,
+        dataDir,
+        port,
+        env: envValues,
+        trustedCaPem: mailLaunch.trustedCaPem,
+      });
+      args = [...launch.args];
+      cwd = launchDir;
+    }
 
     logs = createLogs();
     child = spawn(
       binary,
-      [
-        "serve",
-        configPath,
-        "--experimental",
-        `--data-dir=${dataDir}`,
-        `--env-file=${envFile}`,
-        `--socket-addr=http=127.0.0.1:${port}`,
-      ],
+      args,
       {
-        cwd: PROJECT_ROOT,
+        cwd,
         env: { ...process.env },
         stdio: ["ignore", "pipe", "pipe"],
       },

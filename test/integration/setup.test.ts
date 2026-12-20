@@ -561,6 +561,7 @@ describe("setup completion", () => {
       const body = response.json<AuthSessionResponse>();
       expect(Object.keys(body).sort()).toEqual([
         "capabilities",
+        "emailEnabled",
         "generalChannel",
         "membership",
         "user",

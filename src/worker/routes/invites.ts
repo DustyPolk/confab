@@ -8,6 +8,7 @@ import type {
   InviteListResponse,
   PasswordResetAcceptResponse,
   PasswordResetInspectResponse,
+  ResendInviteResponse,
   RevokeInviteResponse,
 } from "../../shared/api";
 import {
@@ -43,6 +44,7 @@ import {
   type ApiAuthContext,
   type ApiPublicContext,
 } from "../http";
+import { ADMIN_SEND_DEADLINE_MS, buildInviteEmail, deliverEmail } from "../mail";
 import { hashPassword } from "../security/password";
 import {
   generateId,
@@ -137,9 +139,20 @@ export async function handleAdminInviteCreate({
 
   switch (result.status) {
     case "created": {
+      const delivery = await deliverEmail(env, "invite", () =>
+        buildInviteEmail({
+          to: result.invite.email,
+          workspaceName: auth.identity.workspace.name,
+          inviterName: auth.identity.user.displayName,
+          inviteUrl,
+          expiresAt: result.invite.expiresAt,
+        }),
+        { deadlineMs: ADMIN_SEND_DEADLINE_MS },
+      );
       const responseBody: CreateInviteResponse = {
         invite: result.invite,
         inviteUrl,
+        delivery,
       };
       return jsonResponse(responseBody, { status: 201 });
     }
@@ -149,6 +162,81 @@ export async function handleAdminInviteCreate({
       return emailTakenResponse();
     case "rate_limited":
       return rateLimitedResponse(result.retryAfterSeconds, INVITE_RATE_LIMIT_MESSAGE);
+  }
+}
+
+/**
+ * POST /api/admin/invites/:inviteId/resend — replaces a pending invite with a
+ * fresh one for the same email and emails the new link. Raw tokens are never
+ * stored, so the old link cannot be sent again; the Durable Object revokes it
+ * and creates the replacement in one transaction. Like create, the response is
+ * the only place the new raw token appears, and a failed send changes nothing:
+ * the new invite stays valid and its link is returned for the Admin to share.
+ */
+export async function handleAdminInviteResend({
+  env,
+  auth,
+  workspace,
+  params,
+}: ApiAuthContext<{ readonly inviteId: string }>): Promise<Response> {
+  const rawToken = generateInviteToken();
+  const inviteUrl = resolveInviteUrl(env, rawToken);
+  if (inviteUrl === null) {
+    return errorResponse(
+      500,
+      "configuration_error",
+      "Invite links are not configured for this deployment.",
+    );
+  }
+  const tokenHash = await hashInviteToken(rawToken);
+
+  const limits = resolveRateLimit(env, "adminInviteResend");
+  const result = await workspace.resendInvite({
+    inviteId: params.inviteId,
+    newInviteId: generateId("inv"),
+    newTokenHash: tokenHash,
+    actingUserId: auth.identity.user.id,
+    maxAttempts: limits.maxAttempts,
+    windowSeconds: limits.windowSeconds,
+  });
+
+  switch (result.status) {
+    case "resent": {
+      const delivery = await deliverEmail(env, "invite_resend", () =>
+        buildInviteEmail({
+          to: result.invite.email,
+          workspaceName: auth.identity.workspace.name,
+          inviterName: auth.identity.user.displayName,
+          inviteUrl,
+          expiresAt: result.invite.expiresAt,
+        }),
+        { deadlineMs: ADMIN_SEND_DEADLINE_MS },
+      );
+      const responseBody: ResendInviteResponse = {
+        invite: result.invite,
+        revokedInvite: result.revokedInvite,
+        inviteUrl,
+        delivery,
+      };
+      return jsonResponse(responseBody, { status: 201 });
+    }
+    case "forbidden":
+      return adminRequiredResponse();
+    case "not_found":
+      return errorResponse(404, "invite_not_found", "Invite not found.");
+    case "not_pending":
+      return errorResponse(
+        409,
+        "invite_not_pending",
+        "Only pending invites can be resent.",
+      );
+    case "email_taken":
+      return emailTakenResponse();
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many invite resends. Try again later.",
+      );
   }
 }
 
@@ -309,7 +397,7 @@ export async function handleInviteAccept({
 
   switch (completion.status) {
     case "created":
-      return jsonResponse(toAuthSessionResponse(completion.identity), {
+      return jsonResponse(toAuthSessionResponse(completion.identity, env), {
         status: 201,
         headers: {
           "set-cookie": buildSessionCookie(session.token, {

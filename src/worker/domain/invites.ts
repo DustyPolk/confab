@@ -18,6 +18,7 @@ import { isActiveAdmin, readUserIdentity, type SessionIdentity } from "./auth";
 import { ensureConversationReadPosition } from "./read-state";
 import {
   adminInviteRateLimitBucket,
+  adminInviteResendRateLimitBucket,
   consumeRateLimit,
   inviteAcceptRateLimitBucket,
   inviteInspectRateLimitBucket,
@@ -184,6 +185,105 @@ export function createInvite(
     throw new Error("Invite was not readable after creation.");
   }
   return { status: "created", invite };
+}
+
+export interface ResendInviteInput {
+  inviteId: string;
+  newInviteId: string;
+  /** SHA-256 hash of the replacement's raw token; the raw token never reaches storage. */
+  newTokenHash: string;
+  actingUserId: string;
+  maxAttempts: number;
+  windowSeconds: number;
+}
+
+export type ResendInviteResult =
+  | { status: "resent"; invite: InviteSummary; revokedInvite: InviteSummary }
+  | { status: "forbidden" }
+  | { status: "not_found" }
+  | { status: "not_pending"; inviteStatus: InviteStatus }
+  | { status: "email_taken" }
+  | { status: "rate_limited"; retryAfterSeconds: number };
+
+/**
+ * Replaces a pending invite with a fresh one for the same email, atomically:
+ * the old row is revoked and the new row inserted in one transaction, so there
+ * is never a moment with two live links from one resend, and two concurrent
+ * resends of the same invite cannot both succeed (the second finds the old
+ * invite already revoked). Raw tokens are not stored, so a resend cannot
+ * re-deliver the old link; it issues a new one. Admin authority is re-checked
+ * here, and the attempt counts against the resend bucket before anything else,
+ * whatever happens to the email afterwards.
+ */
+export function resendInvite(
+  sql: SqlStorage,
+  input: ResendInviteInput,
+  nowMs: number = Date.now(),
+): ResendInviteResult {
+  if (!isActiveAdmin(sql, input.actingUserId)) {
+    return { status: "forbidden" };
+  }
+
+  const rate = consumeRateLimit(
+    sql,
+    {
+      bucket: adminInviteResendRateLimitBucket(input.actingUserId),
+      maxAttempts: input.maxAttempts,
+      windowSeconds: input.windowSeconds,
+    },
+    nowMs,
+  );
+  if (!rate.allowed) {
+    return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
+  }
+
+  const old = sql
+    .exec<{
+      id: string;
+      email: string;
+      expires_at: string;
+      used_at: string | null;
+      revoked_at: string | null;
+    }>("SELECT id, email, expires_at, used_at, revoked_at FROM invites WHERE id = ?", input.inviteId)
+    .toArray()[0];
+  if (old === undefined) {
+    return { status: "not_found" };
+  }
+  const inviteStatus = deriveOneTimeTokenStatus(timingFromRow(old), nowMs);
+  if (inviteStatus !== "pending") {
+    return { status: "not_pending", inviteStatus };
+  }
+  // The address may have joined through another invite since this one was made.
+  if (userEmailExists(sql, old.email)) {
+    return { status: "email_taken" };
+  }
+
+  const now = new Date(nowMs).toISOString();
+  sql.exec(
+    `UPDATE invites
+        SET revoked_at = ?, revoked_by = ?
+      WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL`,
+    now,
+    input.actingUserId,
+    old.id,
+  );
+  sql.exec(
+    `INSERT INTO invites (id, email, token_hash, created_by, created_at, expires_at, used_at, used_by, revoked_at, revoked_by)
+     VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL)`,
+    input.newInviteId,
+    old.email,
+    input.newTokenHash,
+    input.actingUserId,
+    now,
+    computeOneTimeTokenExpiry(nowMs),
+  );
+
+  const invite = readInviteSummaryById(sql, input.newInviteId, nowMs);
+  const revokedInvite = readInviteSummaryById(sql, old.id, nowMs);
+  if (invite === null || revokedInvite === null) {
+    throw new Error("Invites were not readable after a resend.");
+  }
+  return { status: "resent", invite, revokedInvite };
 }
 
 export interface ListInvitesInput {

@@ -12,6 +12,8 @@
  */
 
 import { applyBaselineSecurityHeaders } from "./http-security";
+import { describeMailConfigProblem, type MailConfigProblem } from "./mail/config";
+import type { SendResult, SmtpStep } from "./mail/types";
 
 export type LogLevel = "info" | "warn" | "error";
 
@@ -118,13 +120,41 @@ export type SearchIndexRebuildLogEvent =
       nextMessageId: string | null;
     };
 
+/**
+ * An invalid email configuration. `problems` holds fixed sentences built from
+ * setting names only, never from setting values.
+ */
+export interface MailConfigInvalidLogEvent {
+  ts: string;
+  level: "error";
+  event: "config";
+  msg: "mail configuration invalid";
+  problems: string[];
+}
+
+export type MailPurpose = "invite" | "invite_resend" | "test";
+
+export interface MailSendLogEvent {
+  ts: string;
+  level: "info" | "warn";
+  event: "mail";
+  msg: "mail sent" | "mail send failed";
+  purpose: MailPurpose;
+  result: SendResult["kind"] | "internal_error";
+  step?: SmtpStep;
+  code?: number;
+  reason?: string;
+}
+
 export type AppLogEvent =
   | RequestLogEvent
   | ErrorLogEvent
   | SetupLogEvent
   | ConfigWarningLogEvent
   | UnsearchableMessagesLogEvent
-  | SearchIndexRebuildLogEvent;
+  | SearchIndexRebuildLogEvent
+  | MailConfigInvalidLogEvent
+  | MailSendLogEvent;
 
 export type LogWriter = (event: AppLogEvent) => void;
 
@@ -468,6 +498,52 @@ export function logUnsearchableMessages(count: number, write: LogWriter = defaul
     },
     write,
   );
+}
+
+/** Logs an invalid email configuration once per process. Names settings, never values. */
+export function logMailConfigInvalid(
+  problems: readonly MailConfigProblem[],
+  write: LogWriter = defaultLogWriter,
+): void {
+  writeSafely(
+    {
+      ts: new Date().toISOString(),
+      level: "error",
+      event: "config",
+      msg: "mail configuration invalid",
+      problems: problems.map(describeMailConfigProblem),
+    },
+    write,
+  );
+}
+
+export function logMailSend(
+  purpose: MailPurpose,
+  result: SendResult | { readonly kind: "internal_error" },
+  write: LogWriter = defaultLogWriter,
+): void {
+  const event: MailSendLogEvent = {
+    ts: new Date().toISOString(),
+    level: result.kind === "sent" ? "info" : "warn",
+    event: "mail",
+    msg: result.kind === "sent" ? "mail sent" : "mail send failed",
+    purpose,
+    result: result.kind,
+  };
+  if (result.kind === "rejected") {
+    event.step = result.step;
+    event.code = result.code;
+  } else if (result.kind === "timeout" || result.kind === "protocol_error") {
+    event.step = result.step;
+  } else if (result.kind === "tls_failed" || result.kind === "auth_failed") {
+    event.reason = result.reason;
+    if (result.code !== null) {
+      event.code = result.code;
+    }
+  } else if (result.kind === "invalid_message") {
+    event.reason = result.field;
+  }
+  writeSafely(event, write);
 }
 
 /**

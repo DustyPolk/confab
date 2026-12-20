@@ -93,11 +93,17 @@ import {
   type SetupStatus,
 } from "./domain/setup";
 import {
+  authorizeTestEmail as authorizeTestEmailInTransaction,
+  type AuthorizeTestEmailInput,
+  type AuthorizeTestEmailResult,
+} from "./domain/admin-email";
+import {
   beginInviteAccept as beginInviteAcceptInTransaction,
   completeInviteAccept as completeInviteAcceptInTransaction,
   createInvite as createInviteInTransaction,
   inspectInvite as inspectInviteInTransaction,
   listInvites as listInvitesInTransaction,
+  resendInvite as resendInviteInTransaction,
   revokeInvite as revokeInviteInTransaction,
   type BeginInviteAcceptInput,
   type BeginInviteAcceptResult,
@@ -109,6 +115,8 @@ import {
   type InspectInviteResult,
   type ListInvitesInput,
   type ListInvitesResult,
+  type ResendInviteInput,
+  type ResendInviteResult,
   type RevokeInviteInput,
   type RevokeInviteResult,
 } from "./domain/invites";
@@ -280,6 +288,7 @@ import {
   acceptRealtimeUpgrade,
   closeSocketsForSession,
   closeSocketsForUser,
+  closeUnauthorizedSockets,
   handleSocketDisconnected,
   publishConversationUpdated,
   publishMessageCreated,
@@ -526,7 +535,8 @@ export class Workspace extends DurableObject<Env> {
   /**
    * Durable Object maintenance alarm: runs one unit of an unfinished search
    * index rebuild, sweeps expired pending Attachments, prunes expired/revoked
-   * sessions and expired rate-limit buckets, and retries queued R2 object
+   * sessions and expired rate-limit buckets, closes sockets whose session is
+   * no longer usable, and retries queued R2 object
    * deletions, then reschedules if work remains.
    */
   override async alarm(): Promise<void> {
@@ -670,6 +680,7 @@ export class Workspace extends DurableObject<Env> {
         pruneSessionsInTransaction(sql, nowMs);
         pruneExpiredRateLimitBucketsInTransaction(sql, this.env, nowMs);
       });
+      closeUnauthorizedSockets(this.ctx);
       const attachmentDrain = await this.drainCleanupQueue({
         table: "attachment_cleanup",
         retryMessage: "attachment cleanup retry scheduled",
@@ -1052,6 +1063,29 @@ export class Workspace extends DurableObject<Env> {
   /** Lists invite metadata and derived statuses for an active Admin. */
   async listInvites(input: ListInvitesInput): Promise<ListInvitesResult> {
     return this.runner.run((sql, nowMs) => listInvitesInTransaction(sql, input, nowMs));
+  }
+
+  /**
+   * Atomically re-checks Admin authority and the resend throttle, then revokes
+   * a pending invite and creates its replacement for the same email. The email
+   * is sent by the Worker after this call returns, never inside it.
+   */
+  async resendInvite(input: ResendInviteInput): Promise<ResendInviteResult> {
+    return this.runner.run(
+      (sql, nowMs) => resendInviteInTransaction(sql, input, nowMs),
+      () => ({ maintenance: "ensure_alarm" }),
+    );
+  }
+
+  /**
+   * Re-checks Admin authority, counts a "Send test email" attempt, and returns
+   * the Admin's own address. The Worker sends the message after this returns.
+   */
+  async authorizeTestEmail(input: AuthorizeTestEmailInput): Promise<AuthorizeTestEmailResult> {
+    return this.runner.run(
+      (sql, nowMs) => authorizeTestEmailInTransaction(sql, input, nowMs),
+      () => ({ maintenance: "ensure_alarm" }),
+    );
   }
 
   /** Revokes a pending invite for an active Admin. */

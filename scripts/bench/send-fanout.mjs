@@ -4,7 +4,7 @@
 // Bundles scripts/bench/send-fanout-entry.ts against the Worker sources of one
 // or more checkouts and runs each bundle in a fresh Node process, alternating
 // checkouts run by run so machine noise hits every side equally. Every run
-// seeds the same deterministic Workspace (200 Members, 50 Conversations, 50k
+// seeds the same deterministic Workspace (200 Members by default, 50 Conversations, 50k
 // Messages, 3k Mentions, an unread backlog), connects every Member over fake
 // hibernatable sockets, and reports per-operation DO time and SQL statement
 // counts. Every delivered frame and sidebar result is hashed; all runs must
@@ -14,6 +14,7 @@
 //   node scripts/bench/send-fanout.mjs [--runs 5] [--compare <baseline-checkout>]
 //                                      [--transcripts <dir>] [--json <file>]
 //                                      [--profile-queries 1] [--analyze 1]
+//                                      [--users 200]
 //
 // `--analyze 1` runs ANALYZE after seeding. The Workspace DO never does, so
 // the default (no statistics) is the production-like planner.
@@ -33,7 +34,7 @@ import { build } from "esbuild";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../..");
 
-const options = { runs: 5, compare: null, transcripts: null, json: null, "profile-queries": null, analyze: null };
+const options = { runs: 5, compare: null, transcripts: null, json: null, "profile-queries": null, analyze: null, users: null };
 for (let index = 2; index < process.argv.length; index += 2) {
   const key = process.argv[index].replace(/^--/, "");
   const value = process.argv[index + 1];
@@ -41,7 +42,7 @@ for (let index = 2; index < process.argv.length; index += 2) {
     console.error(`Unknown or incomplete option --${key}`);
     process.exit(2);
   }
-  options[key] = key === "runs" ? Number(value) : key === "profile-queries" || key === "analyze" ? value : path.resolve(value);
+  options[key] = key === "runs" ? Number(value) : key === "profile-queries" || key === "analyze" || key === "users" ? value : path.resolve(value);
 }
 
 const outDir = mkdtempSync(path.join(tmpdir(), "send-fanout-"));
@@ -89,7 +90,7 @@ const results = [];
 for (let run = 0; run < options.runs; run += 1) {
   for (const side of sides) {
     const runArgs = ["--label", side.name];
-    for (const flag of ["profile-queries", "analyze"]) {
+    for (const flag of ["profile-queries", "analyze", "users"]) {
       if (options[flag] !== null) {
         runArgs.push(`--${flag}`, options[flag]);
       }

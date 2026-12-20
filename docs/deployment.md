@@ -114,6 +114,10 @@ automatically.
 | `INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional invite acceptance throttling window length in seconds (positive integer). |
 | `ADMIN_INVITE_RATE_LIMIT_MAX` | no | `10` | Optional per-Admin invite create/revoke throttling: attempts allowed per window (positive integer). A successful create or revoke clears that Admin's window. |
 | `ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional Admin invite throttling window length in seconds (positive integer). |
+| `ADMIN_INVITE_RESEND_RATE_LIMIT_MAX` | no | `10` | Optional per-Admin invite resend throttling: attempts allowed per window (positive integer). Each resend can send an email, so it has a budget apart from create/revoke. Every attempt counts. |
+| `ADMIN_INVITE_RESEND_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional Admin invite resend throttling window length in seconds (positive integer). |
+| `ADMIN_EMAIL_TEST_RATE_LIMIT_MAX` | no | `5` | Optional per-Admin "Send test email" throttling: attempts allowed per window (positive integer). The message goes only to the Admin's own address. Every attempt counts. |
+| `ADMIN_EMAIL_TEST_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional "Send test email" throttling window length in seconds (positive integer). |
 | `PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX` | no | `10` | Optional password-reset inspection throttling per deployment: attempts allowed per window (positive integer). A valid pending reset inspection clears the window. |
 | `PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional password-reset inspection throttling window length in seconds (positive integer). |
 | `PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX` | no | `10` | Optional password-reset acceptance throttling per deployment: attempts allowed per window (positive integer). A successful acceptance clears the window. |
@@ -124,6 +128,11 @@ automatically.
 | `ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional Admin Workspace rename throttling window length in seconds (positive integer). |
 | `ATTACHMENT_PENDING_TTL_SECONDS` | no | `86400` | Optional pending Attachment lifetime in seconds. Unclaimed uploads expire after this period (24 hours by default); expired uploads are rejected on claim/download and removed with their local R2 objects by the Workspace DO maintenance alarm. Keep the default in production. |
 | `ATTACHMENT_CLEANUP_SWEEP_SECONDS` | no | `60` | Optional Attachment maintenance sweep cadence in seconds. The DO alarm sweeps expired pending uploads and retries failed R2 object deletions on this cadence (so cleanup retries happen within a minute, not after the pending TTL). Keep the default in production. |
+| `SMTP_HOST` | no | workerd app | Optional outbound email: DNS name of a public SMTP submission server with a publicly trusted certificate. Email is on only when `SMTP_HOST` and `MAIL_FROM` are both set; one without the other, or any other `SMTP_*` value without both, makes every request, the health check included, answer `503` with code `configuration_error` and no details. The logs name the setting once. With email on, invites are emailed, an Admin can resend one, and the Workspace page can send a test email to the Admin's own address. |
+| `SMTP_PORT` | no | workerd app | Submission port. Defaults to `587` for `starttls` and `465` for `tls`. Port `465` with `starttls`, or `587` with `tls`, is a startup error. |
+| `SMTP_SECURITY` | no | workerd app | `starttls` (default) or `tls` (implicit TLS). There is no plaintext mode. |
+| `SMTP_USERNAME`, `SMTP_PASSWORD` | no | workerd app | SMTP credentials. Set both or neither. They never appear in logs or API responses. Double-quote `SMTP_PASSWORD` in the env file (`SMTP_PASSWORD="p#ss word"`): workerd cuts an unquoted value at `#` and trims surrounding spaces, so the server would reject the shortened password with a 535. |
+| `MAIL_FROM` | no | workerd app | Sender, as `ops@example.com` or `Confab <ops@example.com>`. Double-quote it when it has a display name (`MAIL_FROM="Confab <ops@example.com>"`). |
 
 Compose-level variables (set in the shell or `.env`, not inside `env/production.env`):
 
@@ -186,7 +195,8 @@ than sign-in and the public setup/invite/reset inspection paths require an activ
 
 ### Invitations in production
 
-V1 has no SMTP, so Admins invite people out of band. A signed-in Admin opens
+Without email settings Admins invite people out of band; with `SMTP_HOST` and `MAIL_FROM` set the
+invite is also emailed. A signed-in Admin opens
 `APP_URL/admin/invites` (the `Invites` link under Administration in the shell) and creates an invite
 for an email address. Creating an invite returns a one-time link built from `APP_URL`:
 
@@ -1271,6 +1281,13 @@ do not arrive from a trusted proxy still resolve to their own peer address.
 - Caddy actively probes `GET /api/health` every 5 seconds with a 2 second timeout and expects
   `200`. When workerd is unavailable, Caddy marks the upstream down and returns `503` (fail closed)
   until the health check recovers.
+- Caddy's `reverse_proxy` has no default upstream response timeout (`response_header_timeout` and
+  `read_timeout` are unset, `dial_timeout` is 3 s), and the Caddyfile sets none, so Caddy itself
+  does not cut a slow request short. A request that waits on the mail server is the longest the API
+  makes: an Admin's invite, resend or test email waits at most 25 seconds for the send, well under
+  Caddy's one-minute `write_idle` default and the idle limits of a CDN or load balancer in front.
+  If your own proxy cuts requests sooner than 25 seconds, the invite page says the invite may have
+  been created and asks the Admin to check the list before trying again.
 - Caddy proxies `/ws` upgrades automatically. The app rejects non-GET (`405`), non-upgrade (`426`),
   foreign-Origin (`403`), and unauthenticated (`401`) requests as structured JSON through the
   proxy; authenticated same-origin upgrades return `101` and receive `message.created` and

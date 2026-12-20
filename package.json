@@ -22,6 +22,8 @@
     "test:integration": "vitest run test/integration",
     "test:e2e": "playwright test",
     "bench:fanout": "node scripts/bench/send-fanout.mjs",
+    "bench:load": "node scripts/bench/load/run.mjs",
+    "bench:load:summary": "node scripts/bench/load/summarize.mjs",
     "bench:timeline": "playwright test --config test/browser/bench/playwright.config.ts",
     "shots": "playwright test --config scripts/ui-shots.config.ts",
     "demo:video": "playwright test --config scripts/demo-video/playwright.config.ts && node scripts/demo-video/encode.mjs",

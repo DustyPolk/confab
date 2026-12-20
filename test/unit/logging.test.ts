@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
+import { resolveMailConfig } from "../../src/worker/mail/config";
 import {
   logHealthCheckFailure,
+  logMailConfigInvalid,
   logSetupCompleted,
   logSetupRequired,
   logWorkspaceError,
@@ -348,6 +350,28 @@ describe("application logging", () => {
         },
       ]);
       expect(JSON.stringify(events)).not.toContain("SECRET");
+    });
+  });
+
+  describe("logMailConfigInvalid", () => {
+    it("names the settings that are wrong and never repeats their values", () => {
+      const events: AppLogEvent[] = [];
+      const resolution = resolveMailConfig({
+        SMTP_HOST: "10.1.2.3",
+        SMTP_USERNAME: "SECRET_USER",
+        SMTP_PASSWORD: "SECRET_PASSWORD",
+        SMTP_PORT: "SECRET_PORT",
+        MAIL_FROM: "SECRET_FROM",
+      });
+      if (resolution.ok) {
+        throw new Error("expected an invalid configuration");
+      }
+      logMailConfigInvalid(resolution.problems, (event) => events.push(event));
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ level: "error", event: "config", msg: "mail configuration invalid" });
+      expect(JSON.stringify(events)).toContain("SMTP_HOST");
+      expect(JSON.stringify(events)).not.toContain("SECRET");
+      expect(JSON.stringify(events)).not.toContain("10.1.2.3");
     });
   });
 });

@@ -86,6 +86,7 @@ function sessionPayload(imageUrl: string | null): AuthSessionResponse {
       startDirectMessages: true,
       manageOwnProfile: true,
     },
+    emailEnabled: false,
   };
 }
 

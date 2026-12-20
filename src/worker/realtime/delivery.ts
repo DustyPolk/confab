@@ -1,6 +1,6 @@
 /**
- * Runtime-independent realtime socket partitioning and Presence offline
- * delivery helpers shared across `publishPresenceOnConnect`,
+ * Runtime-independent realtime socket partitioning, audience resolution, and
+ * Presence offline delivery helpers shared across `publishPresenceOnConnect`,
  * `broadcastPresenceOfflineIfLastSocket`, and `planDeliveries`.
  *
  * Uses `DomainSqlStorage` and generic socket handles so it runs both inside
@@ -12,7 +12,7 @@ import {
   type RealtimeRevocationReason,
 } from "../../shared/realtime";
 import { checkSessionUsabilities, checkSessionUsability, type SessionUsability } from "../domain/auth";
-import { listConversationAccessUserIds } from "../domain/conversation-access";
+import { readConversationMembers } from "../domain/conversation-access";
 import type { DomainSqlStorage } from "../domain/sql-storage";
 
 export interface SocketIdentity {
@@ -146,6 +146,64 @@ export interface DeliveryPlan<TSocket> {
   revocations: SocketRevocation<TSocket>[];
 }
 
+/**
+ * The Users a publish can reach, before authorization. The hub looks up only
+ * these Users' sockets (`user:<id>` tags), so authorization cost follows the
+ * audience instead of every connected socket. Each publisher's payload
+ * builder still decides who receives what; an audience only bounds which
+ * sockets are checked.
+ */
+export type Audience =
+  /** Every connected socket: `user.updated`. */
+  | { readonly kind: "workspace" }
+  /** These Users' sockets: read markers, notification preferences, named affected Members. */
+  | { readonly kind: "users"; readonly userIds: readonly string[] }
+  /**
+   * Every User attached to the Conversation, whatever their Membership status,
+   * so a deactivated member's open socket is still revoked.
+   */
+  | { readonly kind: "conversation"; readonly conversationId: string };
+
+/** Conversation access read once per Conversation within one publish. */
+export type ConversationAccessCache = Map<string, ReadonlySet<string>>;
+
+/**
+ * The Users whose sockets a publish authorizes, or null for every socket. A
+ * Conversation audience also records that Conversation's access in `access`,
+ * from the same read.
+ */
+export function audienceUserIds(
+  sql: DomainSqlStorage,
+  audience: Audience,
+  access: ConversationAccessCache,
+): ReadonlySet<string> | null {
+  switch (audience.kind) {
+    case "workspace":
+      return null;
+    case "users":
+      return new Set(audience.userIds);
+    case "conversation": {
+      const members = readConversationMembers(sql, audience.conversationId);
+      access.set(audience.conversationId, members.withAccess);
+      return new Set(members.all);
+    }
+    default: {
+      const _exhaustive: never = audience;
+      return _exhaustive;
+    }
+  }
+}
+
+/** A plan plus the Users who lost a socket to revocation during it. */
+export interface PublishPlan<TSocket> extends DeliveryPlan<TSocket> {
+  /**
+   * Users with a revoked socket. The hub tells the whole Workspace that any of
+   * them with no socket left went offline, because Presence is Workspace-wide
+   * while the plan covered only its audience.
+   */
+  revokedUserIds: ReadonlySet<string>;
+}
+
 export interface DeliveryContext<TSql extends DomainSqlStorage = DomainSqlStorage> {
   readonly sql: TSql;
   /** Conversation access for this pass, read once per Conversation. */
@@ -176,34 +234,29 @@ export function memoizeJson<T extends object>(buildEvent: (value: T) => unknown)
 
 /**
  * Single-pass delivery planner shared by every Realtime Hub publisher; the hub
- * runs it inside one SQLite `transactionSync`. Scans the sockets once, reads
- * session/Membership revocation and Conversation access for every connected
- * User in batches, then calls `prepare` once with every authorized User so the
- * publisher can read shared state in batched queries before building each
- * User's frames. Frames are memoized per `userId` so multiple tabs of the same
- * User share one frame set. Passively revoked sockets whose User has no
- * remaining active socket also emit `presence.updated` (`"offline"`).
+ * runs it inside one SQLite `transactionSync` over the sockets of the
+ * publish's audience. Reads session/Membership revocation for those sockets
+ * and Conversation access in batches, then calls `prepare` once with every
+ * authorized User so the publisher can read shared state in batched queries
+ * before building each User's frames. Frames are memoized per `userId` so
+ * multiple tabs of the same User share one frame set.
  */
 export function planDeliveries<TSocket, TSql extends DomainSqlStorage>(
   sql: TSql,
   sockets: readonly SocketCandidate<TSocket>[],
   prepare: (ctx: DeliveryContext<TSql>) => PayloadBuilder,
   nowMs: number,
-): DeliveryPlan<TSocket> {
-  const { authorized, revocations, onlineUserIds, revokedUserIds } = partitionAuthorizedSockets(
-    sql,
-    sockets,
-    nowMs,
-  );
+  accessByConversation: ConversationAccessCache = new Map(),
+): PublishPlan<TSocket> {
+  const { authorized, revocations, revokedUserIds } = partitionAuthorizedSockets(sql, sockets, nowMs);
   const deliveries: SocketDelivery<TSocket>[] = [];
-  const accessByConversation = new Map<string, ReadonlySet<string>>();
   const payloadsByUser = new Map<string, readonly string[]>();
   const userIds = [...new Set(authorized.map((entry) => entry.identity.userId))];
 
   const accessFor = (conversationId: string): ReadonlySet<string> => {
     let access = accessByConversation.get(conversationId);
     if (access === undefined) {
-      access = listConversationAccessUserIds(sql, conversationId);
+      access = readConversationMembers(sql, conversationId).withAccess;
       accessByConversation.set(conversationId, access);
     }
     return access;
@@ -228,14 +281,5 @@ export function planDeliveries<TSocket, TSql extends DomainSqlStorage>(
     }
   }
 
-  if (revokedUserIds.size > 0) {
-    appendOfflinePresenceDeliveries(
-      deliveries,
-      authorized.map((entry) => entry.webSocket),
-      revokedUserIds,
-      onlineUserIds,
-    );
-  }
-
-  return { deliveries, revocations };
+  return { deliveries, revocations, revokedUserIds };
 }
