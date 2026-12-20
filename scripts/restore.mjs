@@ -602,7 +602,25 @@ async function restoreSnapshot({ config, info }) {
         `CRITICAL: could not roll back /data: ${ops.formatError(error)}. The previous data may still be in ${RESTORE_SAFETY_DIR_NAME} inside the data volume.`,
       );
     }
-    // 3. Restore previous configuration files.
+    // 3. With no previous stack, remove the restored containers now: Compose
+    // needs the restored env file, which step 4 deletes on a new host.
+    let restoredRemoved = false;
+    if (priorWorkerd === null) {
+      try {
+        const down = ops.runCompose(config, projectName, ["down", "--remove-orphans"], {
+          allowFailure: true,
+          timeoutMs: 120_000,
+          skipEnvFileCheck: true,
+        });
+        if (down.status !== 0) {
+          throw new Error(down.stderr.trim() || `docker compose down exited ${String(down.status)}`);
+        }
+        restoredRemoved = true;
+      } catch (error) {
+        logger.error(`Could not remove the restored containers during rollback: ${ops.formatError(error)}`);
+      }
+    }
+    // 4. Restore previous configuration files.
     let configRestored = false;
     try {
       restorePreviousConfig();
@@ -610,7 +628,7 @@ async function restoreSnapshot({ config, info }) {
     } catch (error) {
       logger.error(`Could not restore previous configuration files: ${ops.formatError(error)}`);
     }
-    // 4. Bring the previous stack back when one existed.
+    // 5. Bring the previous stack back when one existed.
     if (priorWorkerd !== null) {
       try {
         const up = ops.runCompose(config, projectName, ["up", "-d", "--force-recreate", "--remove-orphans"], {
@@ -635,17 +653,9 @@ async function restoreSnapshot({ config, info }) {
         );
       }
     } else {
-      try {
-        ops.runCompose(config, projectName, ["down", "--remove-orphans"], {
-          allowFailure: true,
-          timeoutMs: 120_000,
-          skipEnvFileCheck: true,
-        });
-      } catch (error) {
-        logger.warn(`Could not remove restored containers during rollback: ${ops.formatError(error)}`);
-      }
       logger.warn(
-        `No previous workerd container existed; rolled back /data contents${configRestored ? " and configuration" : ""} and stopped the restored containers. The snapshot ${info.id} is intact for another attempt.`,
+        `No previous workerd container existed; rolled back /data contents${configRestored ? " and configuration" : ""}` +
+          `${restoredRemoved ? " and removed the restored containers" : ""}. The snapshot ${info.id} is intact for another attempt.`,
       );
     }
   };
