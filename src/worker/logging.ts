@@ -12,6 +12,7 @@
  */
 
 import { applyBaselineSecurityHeaders } from "./http-security";
+import { describeMailConfigProblem, type MailConfigProblem } from "./mail/config";
 
 export type LogLevel = "info" | "warn" | "error";
 
@@ -79,7 +80,24 @@ export interface ConfigWarningLogEvent {
   msg: typeof SHARED_CLIENT_IP_KEY_WARNING;
 }
 
-export type AppLogEvent = RequestLogEvent | ErrorLogEvent | SetupLogEvent | ConfigWarningLogEvent;
+/**
+ * An invalid email configuration. `problems` holds fixed sentences built from
+ * setting names only, never from setting values.
+ */
+export interface MailConfigInvalidLogEvent {
+  ts: string;
+  level: "error";
+  event: "config";
+  msg: "mail configuration invalid";
+  problems: string[];
+}
+
+export type AppLogEvent =
+  | RequestLogEvent
+  | ErrorLogEvent
+  | SetupLogEvent
+  | ConfigWarningLogEvent
+  | MailConfigInvalidLogEvent;
 
 export type LogWriter = (event: AppLogEvent) => void;
 
@@ -361,6 +379,23 @@ export function logSharedClientIpKeyWarning(write: LogWriter = defaultLogWriter)
       level: "warn",
       event: "config",
       msg: SHARED_CLIENT_IP_KEY_WARNING,
+    },
+    write,
+  );
+}
+
+/** Logs an invalid email configuration once per process. Names settings, never values. */
+export function logMailConfigInvalid(
+  problems: readonly MailConfigProblem[],
+  write: LogWriter = defaultLogWriter,
+): void {
+  writeSafely(
+    {
+      ts: new Date().toISOString(),
+      level: "error",
+      event: "config",
+      msg: "mail configuration invalid",
+      problems: problems.map(describeMailConfigProblem),
     },
     write,
   );

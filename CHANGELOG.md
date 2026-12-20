@@ -11,6 +11,14 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Added
 
+- Optional outbound email settings: `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY` (`starttls` or
+  `tls`), `SMTP_USERNAME`, `SMTP_PASSWORD`, and `MAIL_FROM`. Email is on only when `SMTP_HOST` and
+  `MAIL_FROM` are both set. A partial or invalid combination makes every request, the health check
+  included, answer `503` with code `configuration_error`; the logs name the setting once and never
+  repeat a value. The mail host must be a public DNS name with a
+  publicly trusted certificate, and there is no plaintext mode. This release adds the mail module
+  only: nothing sends email yet, and a deployment without these settings behaves as before. See
+  ADR 0008.
 - Right-click context menus, also opened with the ContextMenu key, Shift+F10, or a long press on
   touch screens. They cover Messages (in the timeline, Thread panel, Pins, Search, and Mentions),
   links, Attachments, sidebar Channel and DM rows, and Members, including the Admin member actions

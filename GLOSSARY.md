@@ -46,6 +46,14 @@ _Avoid_: Status, availability, activity state
 A single-use, expiring link bound to an email that lets the invitee create a User and active Membership.
 _Avoid_: Invitation, signup link
 
+**Outbound email**:
+An optional capability, on only when a mail host and a sender address are both configured, that lets the Workspace send email to people who are not signed in. It is off by default, and Admins deliver links by hand when it is off.
+_Avoid_: Notifications, mailing
+
+**Mail host**:
+The one public SMTP submission server, named by a DNS name with a publicly trusted certificate, through which Outbound email is sent.
+_Avoid_: Relay, mail server
+
 **Deactivation**:
 The act of disabling a Membership without deleting its User or Messages.
 _Avoid_: Ban, removal

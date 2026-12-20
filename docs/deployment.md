@@ -124,6 +124,11 @@ automatically.
 | `ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional Admin Workspace rename throttling window length in seconds (positive integer). |
 | `ATTACHMENT_PENDING_TTL_SECONDS` | no | `86400` | Optional pending Attachment lifetime in seconds. Unclaimed uploads expire after this period (24 hours by default); expired uploads are rejected on claim/download and removed with their local R2 objects by the Workspace DO maintenance alarm. Keep the default in production. |
 | `ATTACHMENT_CLEANUP_SWEEP_SECONDS` | no | `60` | Optional Attachment maintenance sweep cadence in seconds. The DO alarm sweeps expired pending uploads and retries failed R2 object deletions on this cadence (so cleanup retries happen within a minute, not after the pending TTL). Keep the default in production. |
+| `SMTP_HOST` | no | workerd app | Optional outbound email: DNS name of a public SMTP submission server with a publicly trusted certificate. Email is on only when `SMTP_HOST` and `MAIL_FROM` are both set; one without the other, or any other `SMTP_*` value without both, makes every request, the health check included, answer `503` with code `configuration_error` and no details. The logs name the setting once. This version only adds the settings and the mail module: nothing sends email yet. |
+| `SMTP_PORT` | no | workerd app | Submission port. Defaults to `587` for `starttls` and `465` for `tls`. Port `465` with `starttls`, or `587` with `tls`, is a startup error. |
+| `SMTP_SECURITY` | no | workerd app | `starttls` (default) or `tls` (implicit TLS). There is no plaintext mode. |
+| `SMTP_USERNAME`, `SMTP_PASSWORD` | no | workerd app | SMTP credentials. Set both or neither. They never appear in logs or API responses. Double-quote `SMTP_PASSWORD` in the env file (`SMTP_PASSWORD="p#ss word"`): workerd cuts an unquoted value at `#` and trims surrounding spaces, so the server would reject the shortened password with a 535. |
+| `MAIL_FROM` | no | workerd app | Sender, as `ops@example.com` or `Confab <ops@example.com>`. Double-quote it when it has a display name (`MAIL_FROM="Confab <ops@example.com>"`). |
 
 Compose-level variables (set in the shell or `.env`, not inside `env/production.env`):
 

@@ -2,6 +2,7 @@
  * Deployment configuration defaults. These are ordinary deployment settings
  * read from the workerd env file, not test-only switches.
  */
+import type { MailEnv } from "./mail/config";
 import {
   buildOneTimeTokenLink,
   INVITE_PATH,
@@ -79,7 +80,7 @@ export interface RateLimitConfig {
  * pure config helpers do not depend on Workers runtime globals. Worker `Env`
  * extends this interface directly so bindings stay defined in one place.
  */
-export interface ConfigEnv {
+export interface ConfigEnv extends MailEnv {
   /** Public application URL; sole source of absolute links and the allowed Origin. */
   APP_URL?: string;
   /** Deployment environment name; "production" enables Secure session cookies. */

@@ -36,8 +36,11 @@ export const CLIENT_MESSAGE_ID_MAX_LENGTH = 128;
 /** Client-generated idempotency keys are opaque, URL-safe, and bounded. */
 export const CLIENT_MESSAGE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 
-const EMAIL_LOCAL_PATTERN = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/;
-const EMAIL_DOMAIN_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const EMAIL_LOCAL_PATTERN = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$/;
+const EMAIL_DOMAIN_LABEL_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+const EMAIL_NUMERIC_LABEL_PATTERN = /^[0-9]+$/;
+const EMAIL_LOCAL_MAX_LENGTH = 64;
+const DNS_NAME_MAX_LENGTH = 253;
 const CONTROL_CHARACTER_PATTERN = /[\u0000-\u001f\u007f]/;
 
 export type ValidationResult<T> = { ok: true; value: T } | { ok: false; message: string };
@@ -90,7 +93,51 @@ export function normalizeEmail(raw: string): string {
   return raw.trim().toLowerCase();
 }
 
-/** Email: a basic single-address shape, normalized lowercase, at most 254 characters. */
+/**
+ * A DNS host name: dot-separated letters-digits-hyphen labels whose last label
+ * is not all digits, which also rules out IPv4 literals. The one definition
+ * shared by account emails and the mail module's `SMTP_HOST`.
+ */
+export function isDnsName(value: string): boolean {
+  if (value.length === 0 || value.length > DNS_NAME_MAX_LENGTH) {
+    return false;
+  }
+  const labels = value.split(".");
+  if (!labels.every((label) => EMAIL_DOMAIN_LABEL_PATTERN.test(label))) {
+    return false;
+  }
+  return !EMAIL_NUMERIC_LABEL_PATTERN.test(labels[labels.length - 1] ?? "");
+}
+
+/**
+ * Whether `value`, exactly as given, is one ASCII addr-spec with a dotted DNS
+ * domain: dot-atom local part of at most 64 characters, no quoted forms, no
+ * comments, no IP literals, no all-numeric top-level label. The account and
+ * invite check and the mail module both use it, so every address the app
+ * accepts is one the mail module can send to.
+ */
+export function isAddrSpec(value: string): boolean {
+  if (value.length === 0 || value.length > EMAIL_MAX_LENGTH) {
+    return false;
+  }
+  const atIndex = value.indexOf("@");
+  if (atIndex <= 0 || atIndex !== value.lastIndexOf("@")) {
+    return false;
+  }
+  const local = value.slice(0, atIndex);
+  const domain = value.slice(atIndex + 1);
+  return (
+    local.length <= EMAIL_LOCAL_MAX_LENGTH &&
+    EMAIL_LOCAL_PATTERN.test(local) &&
+    !local.startsWith(".") &&
+    !local.endsWith(".") &&
+    !local.includes("..") &&
+    domain.includes(".") &&
+    isDnsName(domain)
+  );
+}
+
+/** Email: one mailable address, normalized lowercase, at most 254 characters. */
 export function validateEmail(raw: string): ValidationResult<string> {
   const value = normalizeEmail(raw);
   if (value.length === 0) {
@@ -99,27 +146,7 @@ export function validateEmail(raw: string): ValidationResult<string> {
   if (value.length > EMAIL_MAX_LENGTH) {
     return invalid(`Email must be ${EMAIL_MAX_LENGTH} characters or fewer.`);
   }
-  const atIndex = value.indexOf("@");
-  if (atIndex <= 0 || atIndex !== value.lastIndexOf("@")) {
-    return invalid("Enter a valid email address.");
-  }
-  const local = value.slice(0, atIndex);
-  const domain = value.slice(atIndex + 1);
-  if (
-    local.length > 64 ||
-    !EMAIL_LOCAL_PATTERN.test(local) ||
-    local.startsWith(".") ||
-    local.endsWith(".") ||
-    local.includes("..")
-  ) {
-    return invalid("Enter a valid email address.");
-  }
-  const labels = domain.split(".");
-  if (
-    domain.length > 253 ||
-    labels.length < 2 ||
-    !labels.every((label) => EMAIL_DOMAIN_LABEL_PATTERN.test(label))
-  ) {
+  if (!isAddrSpec(value)) {
     return invalid("Enter a valid email address.");
   }
   return { ok: true, value };
