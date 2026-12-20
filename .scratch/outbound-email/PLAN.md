@@ -440,7 +440,7 @@ tries anyone gets. Loopback only: a real network adds far more noise than the si
 
 ## Phase 4: deployment, docs, and review
 
-Status: built, except the independent security review, which has not run.
+Status: built. Three independent security reviews ran; their fixes are in the review sections below.
 
 - Compose override for egress, env example, `docs/deployment.md`, feature reference, README,
   CHANGELOG, SECURITY.md, and ADR 0008.
@@ -567,6 +567,50 @@ setting exported in another shell later is not checked. Real delivery to a real 
 firewall rules on a live host, container behaviour (the Docker daemon was not reachable here, so
 nothing was started), and the daemon-backed `pnpm test:backup-restore` and `pnpm smoke:production`
 were not run.
+
+### Third review fixes (same branch)
+
+A third independent review tried over 20 bypasses of the restore validation and none got through,
+so the design above stands. It found two Medium and four Low problems this branch introduced, and
+gaps already on main. Fixed:
+
+- **Harnesses (M1).** `pnpm smoke:production` and `pnpm test:backup-restore` failed on any checkout
+  with the documented `.env` link, and read a developer's `compose.override.yaml` and exported
+  `COMPOSE_FILE`. Both now run in a temporary project directory (`scripts/lib/harness-project.mjs`):
+  copies of the files they need, `name:` set to the harness's project, a `.env` link to their own
+  env file, and every `COMPOSE_*` variable dropped. The backup-restore test points
+  `CONFAB_REPO_ROOT` at the copies. The guard gives a relinking command only for an env file inside
+  the project directory.
+- **Unrestorable snapshots (M2).** An old-shape `compose.yaml` (Caddy with `env_file`) plus the
+  documented `COMPOSE_FILE` line failed the rendered Caddy key list. `COMPOSE_FILE` is on the list,
+  and a test fails when `env/production.env.example` documents a key the list rejects. The backup
+  runs the restore's three in-memory checks (`validateSnapshotForRestore`) and warns when a restore
+  would refuse the snapshot; it still takes it, because the data is worth keeping.
+- **Project name (L3).** The validator requires `name:` and, given `expectedProjectName`, that it
+  matches. `renderCompose` renders without `-p` and throws when the caller's project differs. The
+  restore takes the project from `CONFAB_PROJECT`, else the `compose.yaml` in place, else the
+  snapshot.
+- **Compose warnings on success (L4).** A success whose stderr holds `level=warning` lines is logged
+  with the count and a command. Progress lines do not count.
+- **Hand-run command (L5).** Always `docker compose config -q`, with the caller's
+  `CONFAB_ENV_FILE` and bind settings, never the command that failed.
+- **Rollback (L6).** The pre-flight checks the env file in place before anything stops; the
+  rollback's `up`/`down` skip the text check; `startWorkerdContainer` falls back to `docker start`
+  when a check refuses to run Compose.
+- **Volumes (P1, on main).** Caddy may mount only `caddy-data` at `/data` and `caddy-config` at
+  `/config`, workerd only `data` at `/data`, and a volume `name:` must be `<project>_<key>`.
+- **Networks (P4).** A network `name:` must be `<project>_<key>`. Whether Docker would have attached
+  workerd to another project's network was not observed (no daemon); the pin does not depend on it.
+
+Filed: `.scratch/security-hardening/issues/23-restored-build-inputs-are-not-vetted.md` (P2) and
+`24-remove-orphans-under-a-snapshot-chosen-project-name.md` (P3, closed by L3 except when no
+readable `compose.yaml` is in place).
+
+Not verified here (no Docker daemon): the two harnesses end to end, the restore and backup against
+a live stack, the backup and restore rollback paths against real containers, whether `up` prints
+warnings in the same `level=warning` form as `config`, and the P4 attachment behaviour. What was
+run: unit tests with fake Docker binaries for each path, and `docker compose config` for the shipped
+stack, the email override, and both harnesses' project directories (rendered, then validated).
 
 ## Requirements carried into later phases (from the Phase 1 security review)
 

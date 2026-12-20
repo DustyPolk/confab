@@ -136,10 +136,13 @@ and both expand `$` in a value. Measured with Compose 5.8.1 and the pinned worke
 - `SMTP_PASSWORD="ab\$cdef"` reaches workerd as `ab$cdef`, and Compose prints nothing.
 
 Compose can quote env file text in other messages too, for example an unterminated quote or a
-`${name:?message}` in a value. So the backup and restore scripts never show Compose's own output:
-when a Compose command fails or warns, they say how many lines they held back and print the exact
-command to run by hand to see them. Your own `docker compose` commands print the text to the
-terminal, so fix the value rather than ignore the warning.
+`${name:?message}` in a value. So the backup and restore scripts never show Compose's own output.
+When a Compose command fails, or succeeds but prints warnings, they say how many lines they held
+back and print a read-only command to run by hand, `docker compose config -q` with the same env
+file and bind settings. It changes nothing and prints the same configuration messages. A failure
+that comes from Docker rather than the configuration, such as a port already in use, does not show
+there; `docker compose ps -a` and `docker compose logs` show it. Your own `docker compose` commands
+print the text to the terminal, so fix the value rather than ignore the warning.
 
 | Variable | Required | Consumed by | Meaning |
 | --- | --- | --- | --- |
@@ -1717,7 +1720,10 @@ Host prerequisites for `scripts/backup.mjs` and `scripts/restore.mjs`:
 1. **Preflight** (no service disruption): verifies the Compose/env/wrangler configuration, renders
    Compose, resolves the Compose project and `workerd` container, inspects the live `/data` mount,
    refuses a backup destination inside or containing the live data volume, captures image metadata
-   and deployment configuration, and validates the Worker state layout.
+   and deployment configuration, and validates the Worker state layout. `CONFAB_PROJECT`, when set,
+   must equal the project a plain `docker compose` uses. It also runs the restore's checks of
+   `compose.yaml`, the env file, and the rendered configuration, and warns, naming each problem,
+   when a restore would refuse this snapshot. The snapshot is still taken.
 2. **Graceful stop:** `docker compose stop workerd` (SIGTERM, using the Compose
    `stop_grace_period` of 30s) stops the service and the script verifies the container exited with
    code `0`. A non-zero exit (for example `137`
@@ -2028,7 +2034,11 @@ available.
 2. **Configuration restore:** validates allowlisted configuration names, non-special bounded file
    modes (`0640` max for `env`, `0644` max for config files, `0755` max for `buildScript`),
    strict repository containment (no symlink escape), and the full two-service `compose.yaml`
-   structure in memory before writing any file. Saves current configuration files in memory, then
+   structure in memory before writing any file. That structure pins each named volume to its own
+   service (Caddy mounts only `caddy-data` and `caddy-config`, workerd only `data`), leaves volume
+   and network names to Compose, and requires `name:` to be the Compose project the restore acts on.
+   It also checks the env file in place now and stops when the scripts would refuse it, because a
+   rollback restarts the stack with that file. Saves current configuration files in memory, then
    restores the snapshot's env file and Compose file to operator-supplied `CONFAB_ENV_FILE` /
    `CONFAB_COMPOSE_FILE` targets and the remaining allowlisted configuration files to their
    contained repository paths. Restored Compose is rendered and validated (`workerd`/Caddy image
@@ -2346,6 +2356,11 @@ pnpm test:backup-restore     # real backup/restore/retention/failure drill (free
   stack on loopback 80/443, including retention pruning, rollback, corrupt/pinned-image preflight
   rejection, and restoration of Messages, Thread Reply, Attachment, read state, Reactions,
   Mentions, and mention-based Thread participation (migrations 9–12 data).
+- Both run Compose in a temporary project directory of their own, which holds copies of the files
+  they need, a `compose.yaml` whose `name:` is the test's project, and a `.env` link to the test's
+  env file. They drop every `COMPOSE_*` variable from their environment first. Your checkout's
+  `.env`, `compose.override.yaml`, and exported `COMPOSE_FILE` therefore never change what they
+  start, and a restore in the drill writes only into those copies.
 - Run the two Docker suites **sequentially** with free loopback 80/443; both build/tag
   `confab:production` and create uniquely named Compose projects. Do not run them concurrently
   with another worktree's smoke or backup/restore run. Confirm no `confab-smoke-*` or

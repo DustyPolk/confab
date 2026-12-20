@@ -100,8 +100,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   `"ab$cd"` reached workerd as `ab`, and Compose printed part of it in a warning. The docs now say
   to write each `$` as `\$` inside double quotes, with the other measured quoting rules in
   `env/production.env.example`. The backup and restore scripts no longer show Compose's own
-  output, which can quote env file text in several kinds of message. When a Compose command fails
-  or warns they say how many lines they held back and print the command to run by hand.
+  output, which can quote env file text in several kinds of message. When a Compose command fails,
+  or succeeds but prints warnings, they say how many lines they held back and print a read-only
+  `docker compose config -q` command, with the same env file and bind settings, that shows them.
 - A restore no longer trusts the scripts' own reading of the env file to decide what Compose runs.
   A snapshot env file that is also valid Compose YAML and set `COMPOSE_FILE: ...` in the colon form
   Compose accepts could make a later plain `docker compose up -d` load the env file as a Compose
@@ -114,7 +115,28 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   `compose.email.yaml`.
 - A snapshot taken with any `SMTP_*` or `MAIL_FROM` setting while Caddy still loaded the whole env
   file can be restored again; the restore check no longer rejects those names in Caddy's rendered
-  environment.
+  environment. The same holds for `COMPOSE_FILE=compose.yaml:compose.email.yaml`, and a test now
+  fails when `env/production.env.example` documents a setting that check would reject.
+- The backup warns when the restore would refuse the snapshot it is taking, and names each
+  problem. Before, such a snapshot was found unrestorable only at restore time.
+- Security: the restore validator let Caddy mount any named volume at `/data` or `/config`,
+  workerd's `data` volume included, and a snapshot also restores `docker/Caddyfile`, so a hostile
+  snapshot could give Caddy the database and the attachment store. Caddy may now mount only
+  `caddy-data` and `caddy-config`, workerd only `data`, and a volume or network `name:` must be
+  the one Compose gives it (`<project>_<key>`), so neither can point at another project's
+  volume or network.
+- The restore could act on a different Compose project than the operator's own commands. It
+  took the project name from the snapshot while a plain `docker compose` uses the `name:` in
+  `compose.yaml`, so a snapshot whose `compose.yaml` named another project made the next
+  `docker compose up -d` start a second stack with an empty data volume. The restore now takes the
+  project from `CONFAB_PROJECT` or from the `compose.yaml` in place, and the snapshot's
+  `compose.yaml` must name the same project.
+- A failed restore could leave production down: the rollback's restart ran the env-file check,
+  which could refuse the previous env file. The restore now checks the env file in place before it
+  stops anything, and the rollback restart no longer runs that check.
+- `pnpm smoke:production` and `pnpm test:backup-restore` failed on any checkout with the `.env`
+  link these docs ask for, and read a developer's `compose.override.yaml` and exported
+  `COMPOSE_FILE`. They now run in a temporary project directory of their own.
 
 ### Upgrade notes
 
@@ -134,6 +156,10 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   "Configuration" in `docs/deployment.md`.
 - The scripts now require the Compose file to be named `compose.yaml`, and with email on,
   `compose.email.yaml` must sit next to it.
+- `CONFAB_PROJECT`, when set, must now equal the `name:` in `compose.yaml` (the project a plain
+  `docker compose` uses); the backup and restore stop otherwise. A restore without it uses the
+  `name:` of the `compose.yaml` in place, not the snapshot's recorded name. To restore a snapshot
+  whose `compose.yaml` names another project, set `CONFAB_PROJECT` to that name.
 
 ## [0.2.0-beta.1] - 2026-12-19
 

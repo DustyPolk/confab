@@ -79,7 +79,10 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
 - **Production container:** the Compose stack runs workerd as a non-root user with a read-only root
   filesystem and all Linux capabilities dropped. Caddy terminates TLS.
 - **Backups:** restores verify checksums, allowlisted file names, and a strict Compose structure
-  before writing to disk.
+  before writing to disk. Each named volume stays with its own service, so Caddy cannot mount
+  workerd's data volume, and volume and network names are left to Compose. The restore acts on the
+  Compose project named by `CONFAB_PROJECT` or by the `compose.yaml` already in place, and the
+  snapshot's `compose.yaml` must name the same one.
 
 ### Known limits and operator responsibilities
 
@@ -93,6 +96,11 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   tracking (link rewriting) turned off so invite and reset tokens in URL fragments are not dropped
   or sent to the provider, and the security of Members' mailboxes. Open tracking tells the provider
   when a Member read a message. A reset email requested just before workerd stops can be lost.
+- A restore brings back `docker/production.Dockerfile`, `package.json`, `pnpm-lock.yaml`, and
+  `scripts/build.mjs`, and `docker compose up -d --build` builds the image from them. The restore
+  pins the image name and starts only an image with the snapshot's recorded ID (unless
+  `CONFAB_ALLOW_IMAGE_MISMATCH` is set), but it does not vet those build inputs, so rebuild only
+  from snapshots you trust.
 - The operator is responsible for host security, TLS and DNS, keeping `env/production.env` private,
   protecting the first-run setup token until setup is complete, and keeping Docker and the pinned
   images up to date.
