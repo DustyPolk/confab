@@ -589,9 +589,8 @@ describe("application migrations", () => {
       };
     }
 
-    it("is named and is the latest migration", () => {
+    it("is named", () => {
       expect(migration18.name).toBe("search_index_order_keys");
-      expect(LATEST_SCHEMA_VERSION).toBe(18);
     });
 
     it("rebuilds the index from live Messages with newest-first keys, Conversation tokens, and Attachment filenames", () => {
@@ -696,7 +695,7 @@ describe("application migrations", () => {
       migrate(db);
       db.exec("COMMIT");
       expect(indexState(db)).toEqual(expected);
-      expect(planMigrations(18)).toEqual([]);
+      expect(planMigrations(LATEST_SCHEMA_VERSION)).toEqual([]);
       db.close();
     });
 

@@ -313,16 +313,22 @@ function hasAuthoredMessageInThread(
   rootMessageId: string,
   userId: string,
 ): boolean {
+  // One arm per index (see `readThreadLatestSequence`): the root by primary
+  // key, the author's Replies by the author timeline index.
   const row = sql
     .exec<{ present: number }>(
       `SELECT 1 AS present
          FROM messages
-        WHERE conversation_id = ?
-          AND (id = ? OR root_message_id = ?)
-          AND author_id = ?
-        LIMIT 1`,
-      conversationId,
+        WHERE id = ? AND conversation_id = ? AND author_id = ?
+       UNION ALL
+       SELECT 1
+         FROM messages
+        WHERE conversation_id = ? AND root_message_id = ? AND author_id = ?
+       LIMIT 1`,
       rootMessageId,
+      conversationId,
+      userId,
+      conversationId,
       rootMessageId,
       userId,
     )
@@ -336,20 +342,28 @@ function hasAnotherMentionInThread(
   rootMessageId: string,
   userId: string,
 ): boolean {
+  // One arm per index: the root by primary key, then each Reply in the Thread
+  // by the timeline index, each checked against the Mention primary key.
   const row = sql
     .exec<{ present: number }>(
       `SELECT 1 AS present
-         FROM message_mentions mm
-         JOIN messages m ON m.id = mm.message_id
-        WHERE mm.mentioned_user_id = ?
-          AND m.conversation_id = ?
-          AND (m.id = ? OR m.root_message_id = ?)
-          AND m.deleted_at IS NULL
-        LIMIT 1`,
+         FROM messages m
+         JOIN message_mentions mm ON mm.message_id = m.id
+        WHERE m.id = ? AND m.conversation_id = ? AND m.deleted_at IS NULL
+          AND mm.mentioned_user_id = ?
+       UNION ALL
+       SELECT 1
+         FROM messages m
+         JOIN message_mentions mm ON mm.message_id = m.id
+        WHERE m.conversation_id = ? AND m.root_message_id = ? AND m.deleted_at IS NULL
+          AND mm.mentioned_user_id = ?
+       LIMIT 1`,
+      rootMessageId,
+      conversationId,
       userId,
       conversationId,
       rootMessageId,
-      rootMessageId,
+      userId,
     )
     .toArray()[0];
   return row !== undefined;
