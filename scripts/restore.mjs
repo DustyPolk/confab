@@ -342,6 +342,9 @@ async function restoreSnapshot({ config, info }) {
   }
   const emailOverride = envFileCheck.emailOverride;
   ops.assertComposeProjectLayout(config);
+  // A rollback restarts the stack with the env file in place now. Refuse it
+  // here, while nothing is stopped, rather than leave production down later.
+  ops.assertEnvFileAcceptable(config, ", so a rollback could not restart the stack in place. Fix it first; no live state was changed");
 
   let snapshotRendered;
   try {
@@ -584,6 +587,7 @@ async function restoreSnapshot({ config, info }) {
         const up = ops.runCompose(config, projectName, ["up", "-d", "--force-recreate", "--remove-orphans"], {
           allowFailure: true,
           timeoutMs: 180_000,
+          skipEnvFileCheck: true,
         });
         if (up.status !== 0) {
           throw new Error(up.stderr.trim() || `docker compose up exited ${String(up.status)}`);
@@ -606,6 +610,7 @@ async function restoreSnapshot({ config, info }) {
         ops.runCompose(config, projectName, ["down", "--remove-orphans"], {
           allowFailure: true,
           timeoutMs: 120_000,
+          skipEnvFileCheck: true,
         });
       } catch (error) {
         logger.warn(`Could not remove restored containers during rollback: ${ops.formatError(error)}`);

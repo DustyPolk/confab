@@ -1259,6 +1259,114 @@ describe("Compose output that can quote the env file", () => {
   });
 });
 
+describe("a restore over a running stack whose env file the scripts refuse", () => {
+  const REFUSED_LINE = "COMPOSE_PROFILES=debug\n";
+  const LIVE_ENV = "APP_URL=https://chat.example.test\nCONFAB_DOMAIN=chat.example.test\nCONFAB_ACME_EMAIL=ops@example.test\n";
+
+  /**
+   * A docker that runs a stack: one workerd container, running until
+   * `compose stop`. `editEnvOnInspect` appends a refused line to the live env
+   * file on the first inspect, after the pre-flight read it, the way a
+   * concurrent edit would. `failUp` fails the first `compose up`.
+   */
+  function installStackDocker(
+    fixture: ReturnType<typeof buildSnapshotFixture>,
+    { helperFails, editEnvOnInspect }: { helperFails: boolean; editEnvOnInspect: boolean },
+  ) {
+    const binDir = path.join(fixture.root, "stack-bin");
+    fs.mkdirSync(binDir, { recursive: true });
+    const state = path.join(fixture.root, "stack-state.json");
+    const calls = path.join(fixture.root, "stack-calls.jsonl");
+    const renderedPath = path.join(fixture.root, "stack-rendered.json");
+    fs.writeFileSync(renderedPath, JSON.stringify(fixture.renderedCompose));
+    fs.writeFileSync(state, JSON.stringify({ running: true, inspected: false, ups: 0 }));
+    const script = `#!/usr/bin/env node
+import fs from "node:fs";
+const args = process.argv.slice(2);
+const st = JSON.parse(fs.readFileSync(${JSON.stringify(state)}, "utf8"));
+const save = () => fs.writeFileSync(${JSON.stringify(state)}, JSON.stringify(st));
+fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + "\\n");
+const out = (text, code = 0) => { process.stdout.write(text); process.exit(code); };
+if (args[0] === "version") out("28.0.0\\n");
+if (args[0] === "compose" && args[1] === "version") out("Docker Compose version v2.32.0\\n");
+if (args[0] === "image" && args[1] === "inspect") {
+  const ids = { ${JSON.stringify(PINNED_IMAGES.app)}: ${JSON.stringify(fixture.appImageId)}, ${JSON.stringify(PINNED_IMAGES.caddy)}: ${JSON.stringify(fixture.caddyImageId)} };
+  if (!(args[2] in ids)) process.exit(1);
+  out(JSON.stringify([{ Id: ids[args[2]], Created: "2026-12-13T07:00:00.000Z",
+    Config: { Labels: { ${JSON.stringify(WORKERD_VERSION_LABEL)}: ${JSON.stringify(PINNED_IMAGES.workerdVersion)} } }, RepoDigests: [] }]));
+}
+if (args[0] === "ps") out("wkr1\\n");
+if (args[0] === "inspect") {
+  if (${JSON.stringify(editEnvOnInspect)} && !st.inspected) {
+    fs.appendFileSync(${JSON.stringify(fixture.envTarget)}, ${JSON.stringify(REFUSED_LINE)});
+  }
+  st.inspected = true; save();
+  out(JSON.stringify([{ Id: "wkr1", Image: ${JSON.stringify(fixture.appImageId)},
+    State: st.running ? { Status: "running", Running: true, ExitCode: 0 } : { Status: "exited", Running: false, ExitCode: 0 },
+    Mounts: [{ Type: "volume", Name: "confab_data", Source: "/var/lib/docker/volumes/confab_data/_data", Destination: "/data" }] }]));
+}
+if (args[0] === "compose" && args.includes("config")) out(fs.readFileSync(${JSON.stringify(renderedPath)}, "utf8"));
+if (args[0] === "compose" && args.includes("stop")) { st.running = false; save(); out(""); }
+if ((args[0] === "compose" && args.includes("start")) || args[0] === "start") { st.running = true; save(); out(""); }
+if (args[0] === "compose" && args.includes("up")) {
+  st.ups += 1; save();
+  if (st.ups === 1) { process.stderr.write("injected up failure\\n"); process.exit(1); }
+  st.running = true; save(); out("");
+}
+if (args[0] === "run") {
+  const script = args[args.length - 1];
+  if (script.includes("restore-data-ok")) out(${JSON.stringify(helperFails)} ? "" : "restore-data-ok\\n", ${JSON.stringify(helperFails)} ? 1 : 0);
+  if (script.includes("rollback-data-ok")) out("rollback-data-ok\\n");
+  out("");
+}
+process.stderr.write("unexpected: " + JSON.stringify(args) + "\\n");
+process.exit(1);
+`;
+    fs.writeFileSync(path.join(binDir, "docker"), script, { mode: 0o755 });
+    const read = () => fs.readFileSync(calls, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
+    return { PATH: `${binDir}:${process.env.PATH ?? ""}`, calls: () => (fs.existsSync(calls) ? read() : []) };
+  }
+
+  function stackFixture() {
+    const fixture = buildSnapshotFixture();
+    fs.writeFileSync(fixture.composeTarget, REAL_COMPOSE_YAML);
+    fs.writeFileSync(fixture.envTarget, LIVE_ENV, { mode: 0o640 });
+    return fixture;
+  }
+
+  it("is refused before the restore stops or writes anything", () => {
+    const fixture = stackFixture();
+    fs.appendFileSync(fixture.envTarget, REFUSED_LINE);
+    const docker = installStackDocker(fixture, { helperFails: true, editEnvOnInspect: false });
+    const res = runRestore(fixture, { PATH: docker.PATH });
+    expect(res.status).not.toBe(0);
+    expect(res.output).toMatch(/env file .*refuse, so a rollback could not restart the stack in place.*no live state was changed/s);
+    expect(res.output).toMatch(/line 4/);
+    expect(docker.calls().filter((args) => args[0] === "compose" && args[1] !== "version")).toEqual([]);
+    expect(fs.readFileSync(fixture.envTarget, "utf8")).toBe(`${LIVE_ENV}${REFUSED_LINE}`);
+  });
+
+  it("cannot keep the previous stack down when the data swap fails", () => {
+    const fixture = stackFixture();
+    const docker = installStackDocker(fixture, { helperFails: true, editEnvOnInspect: true });
+    const res = runRestore(fixture, { PATH: docker.PATH });
+    expect(res.status).not.toBe(0);
+    expect(res.output).toMatch(/Previous workerd container is running again/);
+    expect(res.output).not.toMatch(/Could not restart the previous workerd container/);
+  });
+
+  it("cannot keep the previous stack down when the restored stack fails to start", () => {
+    const fixture = stackFixture();
+    const docker = installStackDocker(fixture, { helperFails: false, editEnvOnInspect: true });
+    const res = runRestore(fixture, { PATH: docker.PATH });
+    expect(res.status).not.toBe(0);
+    expect(res.output).toMatch(/docker compose up failed after restoring data/);
+    expect(docker.calls().filter((args) => args[0] === "compose" && args.includes("up"))).toHaveLength(2);
+    expect(res.output).toMatch(/the previous stack is running again/);
+    expect(fs.readFileSync(fixture.envTarget, "utf8")).toBe(`${LIVE_ENV}${REFUSED_LINE}`);
+  });
+});
+
 describe("a backup of a deployment the restore would refuse", () => {
   it("warns when the snapshot is taken, naming what the restore would refuse", () => {
     const fixture = buildSnapshotFixture({

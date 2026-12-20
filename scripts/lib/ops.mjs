@@ -502,17 +502,24 @@ export function dotEnvMissing(config) {
   return !fs.existsSync(path.join(composeProjectDir(config), ".env"));
 }
 
-function assertComposeProjectReady(config) {
+function assertComposeProjectReady(config, { skipEnvFileCheck = false } = {}) {
   assertComposeProjectLayout(config);
   if (!fs.existsSync(config.composeFile)) {
     // Without it Compose would search the parent directories for another one.
     throw new Error(`The Compose file ${config.composeFile} does not exist.`);
   }
+  if (!skipEnvFileCheck) {
+    assertEnvFileAcceptable(config, "");
+  }
+}
+
+/** Throws when the env file in place has Compose settings the scripts refuse. */
+export function assertEnvFileAcceptable(config, suffix) {
   const envText = readEnvTextIfPresent(config.envFile);
   if (envText !== null) {
-    const check = validateEnvFileForCompose(envText, { envFile: config.envFile });
+    const check = validateEnvFileForCompose(envText, { envFile: path.resolve(config.envFile) });
     if (!check.ok) {
-      throw new Error(`The env file ${config.envFile} has Compose settings the scripts refuse:\n- ${check.problems.join("\n- ")}`);
+      throw new Error(`The env file ${config.envFile} has Compose settings the scripts refuse${suffix}:\n- ${check.problems.join("\n- ")}`);
     }
   }
 }
@@ -653,7 +660,9 @@ const composeLogger = createLogger("compose");
  * for `config` output.
  */
 export function runCompose(config, projectName, args, options = {}) {
-  assertComposeProjectReady(config);
+  // skipEnvFileCheck is for a restore's rollback only: it restarts the stack
+  // with the env file the restore's pre-flight already checked.
+  assertComposeProjectReady(config, { skipEnvFileCheck: options.skipEnvFileCheck === true });
   const fullArgs = composeArgs(config, projectName, args);
   const result = docker(fullArgs, {
     input: options.input,
@@ -1008,7 +1017,13 @@ export function startWorkerdContainer({ projectName, containerId, config, logger
   let result;
   if (config !== undefined && projectName !== undefined) {
     via = "docker compose start workerd";
-    result = runCompose(config, projectName, ["start", "workerd"], { allowFailure: true });
+    try {
+      result = runCompose(config, projectName, ["start", "workerd"], { allowFailure: true });
+    } catch {
+      // A check that refuses to run Compose must not keep the existing
+      // container stopped; `docker start` below restarts it as it was.
+      result = { status: 1, stderr: "" };
+    }
     if (result.status !== 0) {
       via = "docker start";
       result = docker(["start", containerId], { allowFailure: true });
