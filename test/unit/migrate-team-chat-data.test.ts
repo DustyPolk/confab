@@ -46,9 +46,22 @@ function fixture() {
   return { from, to, oldKey };
 }
 
-function migrate(from: string, to: string) {
-  const result = spawnSync("sh", [SCRIPT, from, to], { encoding: "utf8" });
+function migrate(from: string, to: string, env: NodeJS.ProcessEnv = process.env) {
+  const result = spawnSync("sh", [SCRIPT, from, to], { encoding: "utf8", env });
   return { status: result.status, output: `${result.stdout}${result.stderr}` };
+}
+
+/** A PATH whose mv fails for a source named `name` and runs the real mv otherwise. */
+function pathWithFailingMv(name: string): NodeJS.ProcessEnv {
+  const bin = fs.mkdtempSync(path.join(tmpdir(), "confab-migrate-bin-"));
+  tempDirs.push(bin);
+  const realMv = spawnSync("sh", ["-c", "command -v mv"], { encoding: "utf8" }).stdout.trim();
+  fs.writeFileSync(
+    path.join(bin, "mv"),
+    `#!/bin/sh\ncase "$1" in */${name}) echo "mv: injected failure" >&2; exit 1;; esac\nexec ${realMv} "$@"\n`,
+    { mode: 0o755 },
+  );
+  return { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` };
 }
 
 describe("moving 0.2.0-beta.1 data into a Confab data volume", () => {
@@ -109,6 +122,23 @@ describe("moving 0.2.0-beta.1 data into a Confab data volume", () => {
     const again = migrate(from, to);
     expect(again.status).not.toBe(0);
     expect(again.output).toMatch(/is not empty; nothing was copied/);
+  });
+
+  it("leaves no Workspace for workerd to start on when the R2 directory cannot be moved into place", () => {
+    const { from, to } = fixture();
+
+    const result = migrate(from, to, pathWithFailingMv("r2"));
+
+    expect(result.status).not.toBe(0);
+    expect(result.output).toMatch(/no Workspace/);
+    expect(fs.existsSync(path.join(to, "confab-Workspace"))).toBe(false);
+  });
+
+  it("tells the operator to take the stack down before removing the new volume", () => {
+    const { from, to } = fixture();
+    fs.writeFileSync(path.join(to, "leftover"), "");
+    // docker volume rm refuses a volume that a container, even a stopped one, still uses.
+    expect(migrate(from, to).output).toMatch(/docker compose down, docker volume rm confab_data, then docker compose create/);
   });
 
   it("copies nothing from a directory without a Team Chat Workspace", () => {
