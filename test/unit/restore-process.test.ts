@@ -12,7 +12,13 @@ import {
   SNAPSHOT_SCHEMA_VERSION,
   WORKERD_VERSION_LABEL,
 } from "../../scripts/lib/backup.mjs";
-import { composeArgs, composeFilesFor, resolveConfigRestoreTarget } from "../../scripts/lib/ops.mjs";
+import {
+  composeArgs,
+  composeFilesFor,
+  renderCompose,
+  resolveConfigRestoreTarget,
+  runCompose,
+} from "../../scripts/lib/ops.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const RESTORE_SCRIPT = path.join(REPO_ROOT, "scripts", "restore.mjs");
@@ -940,5 +946,53 @@ describe("composeFilesFor", () => {
       const config = configWithEnv(`COMPOSE_FILE=${value}\n`);
       expect(() => composeFilesFor(config), value).toThrow(/COMPOSE_FILE/);
     }
+  });
+});
+
+describe("Compose output that quotes the env file", () => {
+  // What Compose 5.8.1 printed, measured, for SMTP_PASSWORD="ab$cdef" and for SMTP_PASSWORD="x${y".
+  const UNSET_WARNING =
+    'time="2026-12-20T09:38:38-05:00" level=warning msg="The \\"cdef\\" variable is not set. Defaulting to a blank string."';
+
+  function fakeComposeEmitting(stderr: string, status: number) {
+    const dir = mkTempDir("confab-compose-stderr-");
+    const binDir = path.join(dir, "bin");
+    fs.mkdirSync(binDir);
+    fs.writeFileSync(
+      path.join(binDir, "docker"),
+      `#!/usr/bin/env node\nprocess.stderr.write(${JSON.stringify(stderr)});\nprocess.stdout.write(${JSON.stringify(status === 0 ? "{}" : "")});\nprocess.exit(${status});\n`,
+      { mode: 0o755 },
+    );
+    const config = { composeFile: path.join(dir, "compose.yaml"), envFile: path.join(dir, "production.env") };
+    fs.writeFileSync(config.envFile, "APP_URL=https://chat.example.com\n");
+    return { config, env: { PATH: `${binDir}:${process.env.PATH ?? ""}` } };
+  }
+
+  it("keeps an env value out of the error when Compose cannot parse it", () => {
+    const { config, env } = fakeComposeEmitting(
+      `failed to read ${"/srv/confab/env/production.env"}: Invalid template: "x\${y"\n`,
+      1,
+    );
+    let message = "";
+    try {
+      renderCompose(config as any, { projectName: "confab", env });
+    } catch (error) {
+      message = String(error);
+    }
+    expect(message).toMatch(/Could not render the Compose configuration/);
+    expect(message).toMatch(/Invalid template/);
+    expect(message).not.toContain("x${y");
+  });
+
+  it("keeps the fragment after a $ out of warnings, on success and on failure", () => {
+    for (const status of [0, 1]) {
+      const { config, env } = fakeComposeEmitting(`${UNSET_WARNING}\nservice "workerd" failed\n`, status);
+      const result = runCompose(config as any, "confab", ["up", "-d"], { allowFailure: true, env });
+      expect(result.stderr, String(status)).not.toContain("cdef");
+      expect(result.stderr, String(status)).toMatch(/variable is not set/);
+      expect(result.stderr, String(status)).toContain('service "workerd" failed');
+    }
+    const { config, env } = fakeComposeEmitting(`${UNSET_WARNING}\n`, 1);
+    expect(() => runCompose(config as any, "confab", ["up", "-d"], { env })).toThrow(/^(?![\s\S]*cdef)[\s\S]*variable is not set/);
   });
 });

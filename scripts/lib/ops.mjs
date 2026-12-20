@@ -529,11 +529,30 @@ export function composeArgs(config, projectName, args) {
   return full;
 }
 
+/**
+ * Compose parses the env file and expands each `$` in it, and its messages
+ * quote what it read: an unterminated `${` fails with the whole value, and
+ * `$name` warns with the text after the `$`. Both can be part of a secret, so
+ * neither may reach a thrown error or a log.
+ */
+export function redactComposeOutput(text) {
+  return text
+    .replace(/(Invalid template: )"(?:[^"\\]|\\.)*"/g, '$1"(value hidden)"')
+    .replace(/(The \\?")[^"\\]*(\\?" variable is not set)/g, "$1(name hidden)$2");
+}
+
 export function runCompose(config, projectName, args, options = {}) {
-  return docker(composeArgs(config, projectName, args), {
+  const fullArgs = composeArgs(config, projectName, args);
+  const result = docker(fullArgs, {
     ...options,
+    allowFailure: true,
     env: composeEnvFor(config, options.env),
   });
+  const safe = { ...result, stderr: redactComposeOutput(result.stderr) };
+  if (options.allowFailure !== true && (result.error || result.status !== 0)) {
+    throw commandFailure("docker", fullArgs, safe);
+  }
+  return safe;
 }
 
 /**
