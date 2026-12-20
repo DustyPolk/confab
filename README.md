@@ -14,7 +14,7 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
 
 - **Workspace and accounts:** one Workspace per deployment, token-gated first-run setup,
   invite-only sign-up with single-use 7-day Invite links, Admin and Member roles, password-reset
-  links, profile editing, and uploaded Avatars. With optional outbound email configured, invites
+  links (also requested by a Member from the sign-in page when email is on), profile editing, and uploaded Avatars. With optional outbound email configured, invites
   are emailed to the invitee, an Admin can resend one, and a "Send test email" button checks the
   settings; without it Admins copy the link and share it themselves.
 - **Channels and DMs:** public and private Channels (`#general` by default), editable Channel

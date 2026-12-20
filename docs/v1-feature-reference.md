@@ -78,7 +78,7 @@ are ever sent.
 
 | Method and path | Access | Behavior |
 | --- | --- | --- |
-| `GET /api/setup` | Public | Reports `{ "setupRequired": boolean }`; reveals no token or Workspace/user data. |
+| `GET /api/setup` | Public | Reports `{ "setupRequired": boolean, "emailEnabled": boolean }`; `emailEnabled` is the one fact the sign-in page needs to offer "Forgot password?". Reveals no token, mail setting, or Workspace/user data. |
 | `POST /api/setup` | Public while unconfigured | Requires a same-origin `Origin`; is throttled; accepts `setupToken`, `workspaceName`, `email`, `handle`, `displayName`, `password`; creates the Workspace, Admin, session, and `#general` atomically; returns `201` with the session state and `Set-Cookie`. |
 | `POST /api/auth/login` | Public | Requires a same-origin `Origin`; is throttled; accepts `email` and `password`; verifies the password for an active Membership and starts a fresh session; returns the session state with `Set-Cookie`. Wrong password, unknown email, and deactivated Membership all return the same generic `401 invalid_credentials` with no cookie. |
 | `POST /api/auth/logout` | Active session | Requires a same-origin `Origin`; revokes the current session, clears the session cookie (`Max-Age=0`, keeping `HttpOnly`, `SameSite=Lax`, and `Secure` where applicable), and returns `{ "loggedOut": true }`. Other sessions for the same User stay valid. |
@@ -122,6 +122,7 @@ non-participants, with both fields always `false`/`0` on Replies). Tombstoned ro
 | `DELETE /api/messages/:messageId` | Message author with current Conversation access, or Admin for a public-Channel Message | Requires a same-origin `Origin`; creates a content-free Tombstone in place (`body: ""`, `attachments: []`, `deletedAt` set; id, sequence, author, Conversation, Thread relation, `createdAt`, Thread position, and existing Replies preserved). In the same transaction it removes the Message's Attachment metadata and queues the R2 object keys for deletion; the DO attempts the object deletes immediately and retries failures through its maintenance alarm, so deleted Attachments can no longer be downloaded. Authors may delete their own Messages where they still have Conversation access. An active Admin may delete any Message in a public Channel, whether or not they joined it; private Channels and DMs are author-only even for Admin members/participants, and non-member Admins get `404 channel_not_found` with no override. Deleting a Tombstone is rejected with `409 message_deleted` and changes nothing (no second event). Returns `200 { "message": Tombstone, "rootThread": ThreadSummary | null }`; deleting a Reply advances `rootThread` (reply count and last-reply metadata can decrease; `version` increases), while deleting a root keeps its Thread and carries the current summary on `message.thread`. Message bodies are never logged or echoed. |
 | `POST /api/dm/:recipientUserId/messages` | Active session | Requires a same-origin `Origin`; sends to the 1:1 DM with an active recipient using the same `{ "body", "clientMessageId", "attachmentIds" }` body, Attachment-claim, limits, and idempotency rules as a root Message send, including Attachment-only first Messages (`rootMessageId` and group-DM fields are rejected with `422`; Replies use the Conversation Thread route). Attachment ownership/state/expiry are validated before the DM Conversation is created, so a rejected claim never leaves an empty DM; claim failures return the same `422 validation_failed` `fields.attachmentIds` errors. If no DM exists for the pair, atomically creates the fixed two-participant DM Conversation and its sequence-1 first Message; otherwise sends through the same Conversation rules. Returns `201 { "conversation", "message" }` for a new Message or a first Message that creates the DM and `200` for a matching idempotent retry; reusing a key for a different target/content/ordered Attachment list returns `409 client_message_id_conflict`. Self-DMs are `422 validation_failed` (`fields.recipientUserId`); unknown recipients are `404 member_not_found`; deactivated recipients are `409 member_not_active`. |
 | `GET /api/conversations` | Active session | Returns sidebar summaries for joined Channels (including `#general` and joined private Channels) followed by existing DMs newest-activity-first: `{ "conversations": [{ "id", "kind", "channel", "dm", "lastActivityAt", "unreadCount", "unreadMentionCount" }] }`. Channel entries keep `#general` first then slugs A–Z and carry `dm: null`; DM entries carry `channel: null` and `dm: { "counterpart": { "id", "handle", "displayName", "avatar" } }` (email-free, from the acting Member's perspective). DMs appear only after their first Message. `lastActivityAt` is the newest root Message row's timestamp (or `null`); Replies do not change it, and edits or deletions neither change it nor reorder DMs (a root Tombstone stays in place). `unreadCount` is derived from the acting Member's Conversation read position, Message authorship, and Tombstone state: root Messages after the position that the Member did not author and that are not Tombstones (Replies never contribute); joining or being added to a Channel, Channel creation auto-join, `#general` auto-join/invite acceptance, and a newly created DM's creator initialize the position at the newest sequence (a newly created DM leaves the recipient unread). `unreadMentionCount` is the acting Member's derived unread direct-Mention count for that Conversation: root Mentions after the Conversation read position plus Reply Mentions after their Thread participant read position, excluding Tombstones (mentions never inflate `unreadCount`). Both counts are recomputed on every read; inaccessible Conversations never appear and no Member's counts leak to another. |
+| `POST /api/password-resets/request` | Public | Requires a same-origin `Origin`; accepts `{ "email" }`. Every request that is well formed and under its caller's own IP limit gets the same `202 { "accepted": true }`, whether the address is unknown, a known active Member, deactivated, or malformed, whether email is on or off, whether the mail was sent or failed, and whether the per-address or Workspace limit is spent. The only other answers are `429 rate_limited` with `Retry-After` for the caller's own IP limit (keyed on the caller only, so it says nothing about any account), `422` for a body with no text `email`, and `400` for a body that is not JSON. Nothing that depends on the address runs before the answer: the lookup, the limits, the link, and the send run after it (`ctx.waitUntil`). A known active Member gets a one-hour, single-use link by email; no other address gets anything. |
 | `POST /api/password-resets/inspect` | Public | Requires a same-origin `Origin` and is throttled per deployment; accepts `token` only in the JSON body and returns `{ "valid": true, "email", "workspaceName", "expiresAt" }` for a valid pending link, or the generic `404 password_reset_unavailable` for every other state. |
 | `POST /api/password-resets/accept` | Public | Requires a same-origin `Origin` and is throttled per deployment; accepts `token` and `password` in the body (rejecting `email`, `handle`, or `displayName`), validates the password policy, installs a new salted hash, consumes the link, revokes every session for the User, and returns `{ "passwordReset": true }`. Starts no session; a stale cookie belonging to the reset User is cleared. |
 | `POST /api/attachments` | Active session | Requires a same-origin `Origin`. Accepts one raw file stream as the request body with a required `Content-Length` (bounded at 25 MB before reading and counted while streamed to local R2 through a known-length stream, never buffered whole), a required UTF-8 percent-encoded `X-Confab-Filename` header, and a `Content-Type` (any valid media type; missing/blank defaults to `application/octet-stream`). Rejects unauthenticated (`401`), cross-origin (`403`), missing/invalid length (`400 invalid_upload`), empty (`400 empty_attachment`), over 25 MB (`413 attachment_too_large`), missing/malformed/path-like filename (`400 invalid_filename`), malformed Content-Type (`400 invalid_content_type`), incomplete/malformed streams (`400 invalid_upload`), and non-POST methods (`405`). Stores uploader-owned pending Attachment metadata with the configured pending expiry (default 24 hours) and an opaque random R2 object key (never the filename) and returns `201 { "attachment": { "id", "filename", "contentType", "byteSize" }, "expiresAt" }`. Pending Attachments are invisible to other Members and not downloadable; failed uploads are discarded and queued for R2 cleanup. Filenames, bodies, and file bytes are never logged. |
@@ -1921,8 +1922,9 @@ replay log and mutations remain HTTP-only.
 
 ## Password-reset links and flow
 
-Admins generate password-reset links for active Members and deliver them out of band; there is no
-email, SMTP, or self-service signup.
+Admins generate password-reset links for active Members and deliver them out of band. With
+outbound email on, a Member can also request a link for themself from the sign-in page (see
+"Self-service reset by email" below). There is no self-service signup.
 
 - **Creating a reset link:** `POST /api/admin/members/:userId/password-resets` (Admin plus
   same-origin `Origin`, sharing the per-Admin member-mutation throttle) creates a single-use link
@@ -1967,6 +1969,43 @@ email, SMTP, or self-service signup.
   sign-in and for an already-signed-in visitor (all of that User's sessions are revoked). The Members
   screen generates and copies one-time reset links through the MemberPicker and displays each
   Member's latest link status (Pending/Used/Revoked/Expired with its timing).
+
+### Self-service reset by email
+
+Only when email is on (`SMTP_HOST` and `MAIL_FROM` set); `GET /api/setup` reports it as
+`emailEnabled`, and the sign-in page then shows "Forgot password?" and a `/forgot-password` page.
+Without email the sign-in page shows "Forgot your password? Ask an Admin for a reset link." and
+`/forgot-password` redirects to sign-in.
+
+- **Request:** `POST /api/password-resets/request`, answered as described in the route table: one
+  generic `202` for every outcome, with all account-dependent work done after the response. The
+  page shows one neutral confirmation ("If that address belongs to a Member of this Workspace, we
+  have sent a link…") for every `202`.
+- **Limits:** per client IP (`PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_*`, `10 / 900s`, the only one
+  the caller can see), per target address (`PASSWORD_RESET_REQUEST_EMAIL_RATE_LIMIT_*`,
+  `3 / 3600s`, keyed by the SHA-256 of the address), and for the Workspace
+  (`PASSWORD_RESET_REQUEST_GLOBAL_RATE_LIMIT_*`, `30 / 3600s`). The address and Workspace limits
+  count only requests that name an active Member, so probing unknown addresses writes nothing and
+  cannot spend them. Eight SMTP conversations at most run at once, shared with the Admin sends; a
+  reset request that finds every slot taken is dropped before it writes anything, and an Admin
+  send reports the failure reason `busy`.
+- **The link:** `APP_URL/reset#rst_<token>`, single use, valid one hour, recorded with the Member as
+  its own creator (`created_by`). A self-service request never revokes an earlier link, so a
+  stranger who keeps requesting cannot invalidate a link the Member already has; the per-address
+  limit bounds how many are live. Completing any reset revokes every other pending link for the
+  Member and every session, as before. An Admin-issued link (7 days) is unaffected by self-service
+  requests; an Admin issuing a new link still revokes older ones.
+- **The mail:** subject `Reset your password in <Workspace name> on Confab`; the body greets the
+  Member by display name, says someone asked and that Confab does not know who, carries the one
+  link, and says ignoring it is safe. Names are cleaned, escaped, and defanged like the invite
+  mail.
+- **Admin view:** the Members screen shows "requested by the Member" instead of "issued by …" when
+  the link's creator is the Member.
+- **Logs:** one line per request with an outcome category (`link_created`, `no_active_member`,
+  `rate_limited`, `no_send_capacity`, `invalid_address`, `email_off`, `internal_error`), and the
+  mail module's usual `purpose: "password_reset"` result line. Never an address, token, or link.
+- **Lost mail:** the send runs in `ctx.waitUntil`, which workerd drops when it stops, so a request
+  made just before a restart or deploy can be lost. The Member requests again.
 
 ## Security hardening (v0.1.0-beta.2, Migration 15)
 

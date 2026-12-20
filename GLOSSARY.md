@@ -50,6 +50,14 @@ _Avoid_: Invitation, signup link
 Replacing a pending Invite with a fresh one for the same email: the old link is revoked and a new link is created and, when outbound email is on, emailed.
 _Avoid_: Reissue, refresh
 
+**Password reset link**:
+A single-use link, bound to one Member, that lets them choose a new password. An Admin can issue one (valid 7 days), or, when Outbound email is on, the Member can request one for themself from the sign-in page (a **Self-service reset**, emailed and valid 1 hour). A Self-service reset link records the Member as its own creator and revokes no earlier link. Completing any reset revokes every other pending link and every session of that Member.
+_Avoid_: Reset token, recovery link
+
+**Self-service reset**:
+A Member's own request, from the sign-in page and with nobody signed in, for a Password reset link by email. Confab answers every such request the same way, whether or not the address belongs to a Member.
+_Avoid_: Forgot-password flow, account recovery
+
 **Outbound email**:
 An optional capability, on only when a mail host and a sender address are both configured, that lets the Workspace send email to people who are not signed in. It is off by default, and Admins deliver links by hand when it is off.
 _Avoid_: Notifications, mailing

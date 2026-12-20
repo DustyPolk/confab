@@ -1185,6 +1185,36 @@ status (`Pending`, `Used`, `Revoked`, `Expired`) and never raw tokens, hashes, o
   payloads consume no attempts, and rate-limited attempts never invalidate the link. Successful
   inspection and acceptance clear the relevant window.
 
+### Self-service password reset by email
+
+With `SMTP_HOST` and `MAIL_FROM` set, the sign-in page shows "Forgot password?" and a Member can
+ask for a reset link by email without an Admin. Without them nothing changes: Admins still deliver
+reset links by hand, and the sign-in page says so.
+
+- **Answers reveal nothing.** `POST /api/password-resets/request` answers every request with the
+  same `202` and body, whether or not the address belongs to a Member, whether or not the mail was
+  sent, and when the per-address or Workspace limit is spent. The only visible limit is the
+  caller's own IP (`429`). The lookup, the limits, and the send run after the response, so
+  response time does not depend on the address or on the mail server.
+- **Limits** (settings in the table above): `PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_*` per client IP
+  (set `TRUST_PROXY_CLIENT_IP=true` behind Caddy, otherwise every visitor shares one IP bucket),
+  `PASSWORD_RESET_REQUEST_EMAIL_RATE_LIMIT_*` per address, and
+  `PASSWORD_RESET_REQUEST_GLOBAL_RATE_LIMIT_*` for the Workspace. A caller who knows a real
+  address can spend that address's cap (default 3 mails an hour), and one who knows many can spend
+  the Workspace cap (default 30 an hour); the Member is not locked out, because every link already
+  mailed stays valid for its hour. Raise the Workspace cap for a large Workspace.
+- **Concurrent sends.** At most eight SMTP conversations run at once in the Worker, shared by Admin
+  sends and reset requests. A connection that never completes keeps its socket for about 130
+  seconds, so a send that gave up while connecting keeps its slot that long. A reset request that
+  finds every slot taken is dropped and logged as `no_send_capacity`; an Admin send reports `busy`.
+- **Lifetime and use.** The emailed link works once and expires after one hour. It is recorded with
+  the Member as its creator and the Admin Members screen shows "requested by the Member". Completing
+  a reset revokes every other pending link and every session of that Member.
+- **Lost requests.** The send runs after the response and is dropped if workerd stops first. A
+  Member who got nothing requests again.
+- **Click tracking.** Turn off click tracking (link rewriting) at the mail provider. It can drop the
+  `#` fragment that carries the token, or send the token to the provider's tracking host.
+
 ## TLS requirements
 
 - **Automatic HTTPS for a public domain.** Set `CONFAB_DOMAIN=chat.example.com` and
@@ -2307,7 +2337,8 @@ a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/hea
 | An Admin invite link is not shown after reload | The raw token and one-time link are returned only by the creation response and are never stored or listed again; create a new invite if the link was lost. |
 | “At least one active Admin must remain in the Workspace” | The last active Admin cannot be demoted or deactivated. Promote another Member to Admin from `/admin/members` first; deactivated Admins do not count as active. |
 | A Member cannot sign in | Check `/admin/members`: a Deactivated Membership is blocked with the generic credential error. Reactivate the Member; their next sign-in starts a fresh session. |
-| A reset link shows “Reset link unavailable” | The link is malformed, was already used, was superseded by a newer link for that Member, was revoked by deactivation, or is older than 7 days. Generate a new link from `/admin/members` and deliver it out of band. |
+| A reset link shows “Reset link unavailable” | The link is malformed, was already used, was superseded by a newer Admin-issued link for that Member, was revoked by deactivation or by the Member completing another reset, or is too old (1 hour for a link the Member requested by email, 7 days for an Admin-issued one). Generate a new link from `/admin/members` and deliver it out of band, or, with email on, the Member can request one from the sign-in page. |
+| A Member says the reset email did not arrive | Check the logs for `password_reset_request` lines: `link_created` followed by a `mail` line with a failure `result` points at the mail settings (use "Send test email"); `rate_limited` means that address already had its mails for the hour (the earlier ones still work); `no_active_member` means the address is not an active Member's (the page never says so); `no_send_capacity` means a burst filled the send slots. A request made just before a restart can be lost. |
 | A password-reset link is not shown after reload | The raw token and one-time link are returned only by the creation response and are never stored or listed again; generate a new link (which revokes the previous pending one) if the link was lost. |
 | A private Channel is missing from a Member's sidebar or `/channels` | Private Channels are hidden from the public directory and from non-members. A Channel member must add the Member from the Channel's Members section; the added Member sees it in their sidebar on their next load. |
 | “You cannot open this Channel” on `/channels/:slug` | The Channel does not exist, or it is a private Channel the signed-in Member does not belong to (including Admins). Browse public Channels at `/channels`, or ask a Channel member to add them. |
