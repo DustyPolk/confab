@@ -70,6 +70,19 @@
   font-size: var(--text-sm);
 }
 
+.auth-link {
+  display: inline-block;
+  padding: 6px 0;
+  color: var(--accent);
+  font-weight: var(--weight-medium, 500);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.auth-link:hover {
+  color: var(--accent-hover);
+}
+
 .auth-footer {
   color: var(--text-subtle);
   font-size: var(--text-sm);

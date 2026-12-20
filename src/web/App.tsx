@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { fetchSession, fetchSetupStatus } from "./api";
 import { AppShell } from "./AppShell";
 import { ContextMenuProvider } from "./context-menu/ContextMenuProvider";
+import { ForgotPasswordPage } from "./ForgotPasswordPage";
 import { InvitePage } from "./InvitePage";
 import { ResetPage } from "./ResetPage";
 import {
@@ -55,6 +56,7 @@ function canVisitAuthenticatedRoute(
     case "setup":
     case "sign_in":
     case "invite":
+    case "forgot_password":
     case "unknown":
       return false;
     default: {
@@ -111,6 +113,8 @@ export function App(): React.JSX.Element {
   const [state, setState] = useState<AppState>({ phase: "loading" });
   const [bootAttempt, setBootAttempt] = useState(0);
   const [signInNotice, setSignInNotice] = useState<string | null>(null);
+  // Whether "Forgot password?" is offered. Read from the public setup status at boot.
+  const [emailEnabled, setEmailEnabled] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -122,6 +126,7 @@ export function App(): React.JSX.Element {
         if (controller.signal.aborted) {
           return;
         }
+        setEmailEnabled(status.emailEnabled);
         if (status.setupRequired) {
           setState({ phase: "setup" });
           return;
@@ -235,7 +240,8 @@ export function App(): React.JSX.Element {
       if (
         currentRoute.kind !== "sign_in" &&
         currentRoute.kind !== "invite" &&
-        currentRoute.kind !== "reset"
+        currentRoute.kind !== "reset" &&
+        !(currentRoute.kind === "forgot_password" && emailEnabled)
       ) {
         navigate(SIGN_IN_PATH, { replace: true });
       }
@@ -251,6 +257,7 @@ export function App(): React.JSX.Element {
     }
   }, [
     state.phase,
+    emailEnabled,
     canManageInvites,
     canManageMembers,
     canManageWorkspace,
@@ -275,7 +282,17 @@ export function App(): React.JSX.Element {
     if (route.kind === "reset") {
       return <ResetPage signedIn={false} onResetComplete={handleResetComplete} />;
     }
-    return <SignInPage onAuthenticated={handleAuthenticated} notice={signInNotice} />;
+    if (route.kind === "forgot_password" && emailEnabled) {
+      return <ForgotPasswordPage onNavigate={navigate} />;
+    }
+    return (
+      <SignInPage
+        onAuthenticated={handleAuthenticated}
+        emailEnabled={emailEnabled}
+        onNavigate={navigate}
+        notice={signInNotice}
+      />
+    );
   }
 
   // Signed-in visitors can open and complete a reset link.

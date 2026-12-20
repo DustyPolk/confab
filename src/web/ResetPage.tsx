@@ -126,8 +126,9 @@ export function ResetPage({ signedIn, onResetComplete }: ResetPageProps): React.
                 expired. Ask an Admin for a new reset link.
               </p>
               <p className="auth-note">
-                Reset links are single-use and expire after 7 days. Resetting a password also signs
-                out all of your sessions.
+                A reset link works once. One that was emailed to you expires after 1 hour, and one
+                from an Admin after 7 days. Resetting a password also signs out all of your
+                sessions.
               </p>
             </header>
             <div className="form-actions">

@@ -11,6 +11,7 @@ import {
   MENTIONS_PATH,
   MESSAGE_QUERY_PARAM,
   REPLY_QUERY_PARAM,
+  FORGOT_PASSWORD_PATH,
   RESET_PATH,
   SEARCH_PATH,
   SEARCH_QUERY_PARAM,
@@ -37,6 +38,7 @@ describe("SPA route registry", () => {
     expect(SIGN_IN_PATH).toBe("/signin");
     expect(INVITE_PATH).toBe("/invite");
     expect(RESET_PATH).toBe("/reset");
+    expect(FORGOT_PASSWORD_PATH).toBe("/forgot-password");
     expect(MENTIONS_PATH).toBe("/mentions");
     expect(CHANNEL_DIRECTORY_PATH).toBe("/channels");
     expect(DIRECT_MESSAGE_NEW_PATH).toBe("/dm/new");
@@ -54,6 +56,7 @@ describe("SPA route registry", () => {
     expect(parseAppRoute("/signin")).toEqual({ kind: "sign_in" });
     expect(parseAppRoute("/invite")).toEqual({ kind: "invite" });
     expect(parseAppRoute("/reset")).toEqual({ kind: "reset" });
+    expect(parseAppRoute("/forgot-password")).toEqual({ kind: "forgot_password" });
     expect(parseAppRoute("/mentions")).toEqual({ kind: "mentions" });
     expect(parseAppRoute("/channels")).toEqual({ kind: "channel_directory" });
     expect(parseAppRoute("/dm/new")).toEqual({ kind: "dm_new" });

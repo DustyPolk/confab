@@ -7,9 +7,13 @@ import {
   type SignInFormValues,
 } from "../shared/validation";
 import { ApiRequestError, signIn } from "./api";
+import { FORGOT_PASSWORD_PATH, handleSpaLinkClick } from "./router";
 
 interface SignInPageProps {
   onAuthenticated: (session: AuthSessionResponse) => void;
+  /** Whether this deployment can email a reset link. Decides which password help the page shows. */
+  emailEnabled: boolean;
+  onNavigate: (path: string) => void;
   /** Optional one-time status message, such as after completing a password reset. */
   notice?: string | null;
 }
@@ -32,7 +36,12 @@ function fieldErrorId(name: FieldName): string {
  * on success. Unconfigured deployments are routed to setup by the App boot
  * flow, and already-authenticated visitors are routed to the shell.
  */
-export function SignInPage({ onAuthenticated, notice = null }: SignInPageProps): React.JSX.Element {
+export function SignInPage({
+  onAuthenticated,
+  emailEnabled,
+  onNavigate,
+  notice = null,
+}: SignInPageProps): React.JSX.Element {
   const [values, setValues] = useState<SignInFormValues>(EMPTY_VALUES);
   const [fieldErrors, setFieldErrors] = useState<SignInFieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -202,6 +211,22 @@ export function SignInPage({ onAuthenticated, notice = null }: SignInPageProps):
             {submitting ? "Signing in…" : "Sign in"}
           </button>
         </form>
+
+        <p className="auth-note" data-testid="password-help">
+          {emailEnabled ? (
+            <a
+              className="auth-link"
+              href={FORGOT_PASSWORD_PATH}
+              onClick={(event) => {
+                handleSpaLinkClick(event, FORGOT_PASSWORD_PATH, onNavigate);
+              }}
+            >
+              Forgot password?
+            </a>
+          ) : (
+            "Forgot your password? Ask an Admin for a reset link."
+          )}
+        </p>
       </main>
 
       <p className="auth-footer">Confab</p>

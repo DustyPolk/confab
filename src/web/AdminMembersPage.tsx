@@ -93,8 +93,10 @@ function ResetStatus({
         {RESET_STATUS_LABELS[reset.status]}
       </span>
       <span>
-        issued by {resolveDisplayName(reset.createdBy)} (@{reset.createdBy.handle}) ·{" "}
-        {describeResetTiming(reset)}
+        {reset.createdBy.id === reset.userId
+          ? "requested by the Member"
+          : `issued by ${resolveDisplayName(reset.createdBy)} (@${reset.createdBy.handle})`}{" "}
+        · {describeResetTiming(reset)}
       </span>
     </>
   );
