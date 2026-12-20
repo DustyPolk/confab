@@ -487,8 +487,8 @@ Added in Phase 4:
 An independent review of the above found gaps an operator would hit. Fixed:
 
 - The override is now durable. `COMPOSE_FILE=compose.yaml:compose.email.yaml` in the env file is
-  read by Compose through `.env` and by the scripts (`composeFilesFor` in `scripts/lib/ops.mjs`),
-  which pass the same `-f` list to every Compose call. A restore brings it back from the
+  read by Compose through `.env`. (The scripts' own parser and `-f` list described here were
+  replaced in the second review round below.) A restore brings it back from the
   snapshot's env file, and warns with the fix when `SMTP_HOST` is set but the override is not. The
   restore validator accepts the `egress` network in a rendered configuration only in the exact
   shape the override declares. The upgrade and rollback runbooks need no extra flags.
@@ -502,9 +502,71 @@ An independent review of the above found gaps an operator would hit. Fixed:
 - The validator refuses `__proto__`, `constructor`, and other prototype-named keys instead of
   crashing or dropping them.
 
-Known limits: Compose can quote env values in messages other than the two that are hidden (for
-example a `${name:?message}` inside a value). Real delivery to a real mailbox, the firewall rules on
-a live host, and an independent security review were not done here.
+Known limits at that point (fixed below): Compose can quote env values in messages other than the
+two that were hidden.
+
+### Second review fixes (same branch)
+
+A second independent review found that the scripts still validated one thing while Compose ran
+another. Fixed at the root:
+
+- **One way to choose the file set (H1).** The scripts no longer parse `COMPOSE_FILE` or pass
+  `-f`. Every Compose command runs from the directory that holds `compose.yaml`, with
+  `--env-file`, so Compose resolves the files itself. The restore validates what Compose renders,
+  which also covers a `compose.override.yaml`. Before it writes anything,
+  `validateEnvFileForCompose` (`scripts/lib/compose.mjs`) refuses any snapshot env file line that
+  mentions `COMPOSE_` or `CONFAB_ENV_FILE`, except a plain `COMPOSE_FILE=` naming one of the two
+  lists (optionally `export`ed or quoted), its commented-out form, and `CONFAB_ENV_FILE` naming the
+  env file itself. It matches text, not Compose's grammar, so it fails closed. Rejected: widening
+  the scripts' parser (the same differential, one syntax later), and parsing with
+  `docker compose config --environment` (it loads COMPOSE_FILE first, so it reads the hostile
+  files it is meant to vet).
+- **`CONFAB_ENV_FILE` (found in this round).** `compose.yaml` mounts `${CONFAB_ENV_FILE}` into
+  workerd, and the scripts injected it into every Compose call, so a `CONFAB_ENV_FILE=/etc/shadow`
+  line in a restored env file was hidden from the restore's render but used by a later plain
+  `docker compose` (measured). The scripts now only make an operator-set value absolute, and the
+  env-file check refuses the line.
+- **The egress network is tied to the env file (L1).** `validateComposeConfig` takes
+  `emailOverride`; in rendered mode `egress` must be present exactly when the env file names
+  `compose.email.yaml`.
+- **An existing `.env` (M1).** The scripts stop when the project directory has a `.env` that is
+  not a link to the env file, with merge steps. The bind settings now belong in the env file. The
+  restore warns at the end when there is no `.env` at all.
+- **Compose output is withheld (M2).** `runCompose` never returns, throws, or logs Compose's stderr;
+  it says how many lines it held back and prints the command to run by hand. Pattern redaction is
+  gone.
+- **Smaller fixes.** The scripts require the Compose file to be named `compose.yaml` and to exist,
+  and `compose.email.yaml` comes from the same directory (L3). The docs say to run Compose from the
+  repository directory, because from a subdirectory Compose drops `COMPOSE_FILE` (L2; no cheap
+  guard exists, since Compose interpolation cannot see which files were loaded). The env example
+  states workerd's measured quoting rules (L4). The DNS note no longer claims Engine 28 needs no
+  rule when `dns` is set in `daemon.json` or with `--dns` (L5). A bad `COMPOSE_FILE` is caught
+  before any file is written (L6). A snapshot taken on main with `SMTP_*` set, whose Caddy loaded
+  the env file, restores again (`SMTP_*` and `MAIL_FROM` added to the rendered Caddy key list).
+
+Measured grammars (Compose 5.8.1, the pinned workerd 1.20261214.1):
+
+- Compose's env-file parser accepts `K: v`, `K:v`, `K : v`, leading spaces, tabs, `\v`, `\f`, a
+  no-break space, a BOM, `export K: v`, lowercase, dotted, hyphenated and digit-first keys, and a
+  second assignment after a closing quote (`A="x" B=y`). Double-quoted values run across lines,
+  so `A="x` followed by `#" COMPOSE_FILE=evil` sets `COMPOSE_FILE`. The last assignment wins
+  across forms. It does not take `DOCKER_HOST` or `DOCKER_CONTEXT` from the env file. A lone CR,
+  U+2028, and U+0085 do not end a line.
+- From a subdirectory Compose finds `compose.yaml` in a parent and reads `.env` there, but ignores
+  `COMPOSE_FILE`. `--env-file X` with no `-f` makes Compose read `COMPOSE_FILE` from X, relative to
+  the working directory.
+- workerd's parser also accepts `K: value`, leading whitespace and `export`, but differs from
+  Compose: `A="x" B=y` is one value, an unquoted `#` ends a value even without a space before it,
+  and `x-confab:` followed by an indented line is one value. No workerd setting affects which
+  containers run, so this differential matters only for the email warning: the scripts now treat
+  `SMTP_HOST` as set when any line sets it with `=` or `:`, which can over-warn and never misses a
+  form workerd reads.
+
+Known limits: the restore validates the render in the shell it runs in; a `COMPOSE_FILE` or bind
+setting exported in another shell later is not checked. Real delivery to a real mailbox, the
+firewall rules on a live host, container behaviour (the Docker daemon was not reachable here, so
+nothing was started), and the daemon-backed `pnpm test:backup-restore` and `pnpm smoke:production`
+were not run.
 
 ## Requirements carried into later phases (from the Phase 1 security review)
 

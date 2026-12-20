@@ -44,8 +44,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - `compose.email.yaml`, an opt-in Compose override that attaches workerd to a second, non-internal
   `egress` network so it can reach the operator's SMTP server. The default stack is unchanged:
   workerd still has no route out. Turn it on with `COMPOSE_FILE=compose.yaml:compose.email.yaml`
-  in `env/production.env`: Compose reads it through `.env`, and the backup and restore scripts read
-  it too, so upgrades, rollbacks, and restores keep email on. A restore whose env file sets
+  in `env/production.env`: Compose reads it through `.env`, and the backup and restore scripts run
+  Compose from the repository directory without `-f`, so Compose applies the same line for them
+  and upgrades, rollbacks, and restores keep email on. A restore whose env file sets
   `SMTP_HOST` without the override warns and prints the fix. The override lets the workerd
   container open outbound connections to any address and port the host can reach. Its bridge
   interface is named `confab-egress`, and "Outbound email" in `docs/deployment.md` shows a host
@@ -72,7 +73,7 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   from the project's `.env`, so an existing install needs one step after upgrading: run
   `ln -s env/production.env .env` (or pass `--env-file env/production.env`). Without it every
   `docker compose` command stops with "CONFAB_DOMAIN is not set". The backup, restore, smoke, and
-  test scripts do this themselves, and a restore accepts a `compose.yaml` that sets only those two
+  test scripts pass `--env-file` themselves, and a restore accepts a `compose.yaml` that sets only those two
   variables for Caddy. Restoring a snapshot from before this change brings the old `compose.yaml`
   back, and the restore warns that Caddy then loads the whole env file.
 - The hover action bar and the new menus share one permission function for react, reply, pin,
@@ -97,8 +98,23 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 - A `$` in an env file value is expanded by both Compose and workerd, so a password such as
   `"ab$cd"` reached workerd as `ab`, and Compose printed part of it in a warning. The docs now say
-  to write each `$` as `\$` inside double quotes, and the backup and restore scripts hide env file
-  values that Compose quotes in its errors and warnings.
+  to write each `$` as `\$` inside double quotes, with the other measured quoting rules in
+  `env/production.env.example`. The backup and restore scripts no longer show Compose's own
+  output, which can quote env file text in several kinds of message. When a Compose command fails
+  or warns they say how many lines they held back and print the command to run by hand.
+- A restore no longer trusts the scripts' own reading of the env file to decide what Compose runs.
+  A snapshot env file that is also valid Compose YAML and set `COMPOSE_FILE: ...` in the colon form
+  Compose accepts could make a later plain `docker compose up -d` load the env file as a Compose
+  file and start any container, while the restore validated `compose.yaml` alone and reported
+  success. Now every script runs Compose the way an operator does (from the repository directory,
+  without `-f`) and the restore validates what Compose itself renders, `compose.override.yaml`
+  included. Before writing anything it also refuses a snapshot env file with any `COMPOSE_` setting
+  other than the two `COMPOSE_FILE` lines, or with a `CONFAB_ENV_FILE` that would mount a different
+  file into workerd. The `egress` network is accepted only when the env file names
+  `compose.email.yaml`.
+- A snapshot taken with any `SMTP_*` or `MAIL_FROM` setting while Caddy still loaded the whole env
+  file can be restored again; the restore check no longer rejects those names in Caddy's rendered
+  environment.
 
 ### Upgrade notes
 
@@ -112,6 +128,12 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   `docs/deployment.md` for the log lines to expect if something goes wrong.
 - Take a backup before upgrading: rolling back to an earlier version needs a restore of that
   backup, because earlier versions refuse a database that has Migration 18.
+- If the repository has its own `.env` file (earlier docs suggested one for `CONFAB_HTTP_BIND` and
+  `CONFAB_HTTPS_BIND`), the backup and restore scripts now stop until you merge it: move its
+  settings into `env/production.env`, then `rm .env && ln -s env/production.env .env`. See
+  "Configuration" in `docs/deployment.md`.
+- The scripts now require the Compose file to be named `compose.yaml`, and with email on,
+  `compose.email.yaml` must sit next to it.
 
 ## [0.2.0-beta.1] - 2026-12-19
 

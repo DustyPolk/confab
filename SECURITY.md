@@ -67,6 +67,15 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   shipped `compose.yaml` gives Caddy only `CONFAB_DOMAIN` and `CONFAB_ACME_EMAIL`, not the env file
   or `SMTP_PASSWORD`. Restoring a snapshot taken before that change brings back the older
   `compose.yaml`, whose Caddy loads the whole env file; the restore warns when it does.
+- **Restores and the Compose file set:** the scripts run Compose from the repository directory
+  without `-f`, so Compose itself chooses the files, as for an operator's own commands. A restore
+  validates the configuration Compose renders from the restored files, and before it writes
+  anything it refuses a snapshot env file with any `COMPOSE_` setting other than the two
+  `COMPOSE_FILE` lines, or a `CONFAB_ENV_FILE` other than the env file itself. The scripts stop
+  when the repository has a `.env` that is not a link to the env file. The restore validates the
+  render in the shell it runs in: a `COMPOSE_FILE` or bind setting exported in a different shell
+  later is the operator's own choice and is not checked. The scripts never show Compose's own
+  output, which can quote env file text.
 - **Production container:** the Compose stack runs workerd as a non-root user with a read-only root
   filesystem and all Linux capabilities dropped. Caddy terminates TLS.
 - **Backups:** restores verify checksums, allowlisted file names, and a strict Compose structure
