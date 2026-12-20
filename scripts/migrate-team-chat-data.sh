@@ -19,7 +19,9 @@ old_id=731e744d110c31f9ee8b1c826a98dc7a8979288de6249bae6810315df8701816
 new_id=94feddb11cdf167596511ea21b525ab259babe3669a0c3f9f2161627d68c6171
 old_bucket=team-chat-attachments
 new_bucket=confab-attachments
-partial="$to holds a partial copy in $stage and no Workspace. Remove the new data volume and create it again (docker volume rm confab_data, then docker compose create)."
+# docker volume rm refuses a volume that a container, even a stopped one, uses.
+recreate="Remove the new data volume and create it again (docker compose down, docker volume rm confab_data, then docker compose create)."
+partial="$to holds a partial copy and no Workspace. $recreate"
 
 if [ ! -f "$from/team-chat-Workspace/$old_id.sqlite" ]; then
   echo "$from has no Team Chat Workspace ($from/team-chat-Workspace/$old_id.sqlite); nothing was copied." >&2
@@ -30,7 +32,7 @@ if [ -e "$from/confab-Workspace" ]; then
   exit 1
 fi
 if [ ! -d "$to" ] || [ -n "$(ls -A "$to")" ]; then
-  echo "$to is not empty; nothing was copied. Remove the new data volume and create it again (docker volume rm confab_data, then docker compose create)." >&2
+  echo "$to is not empty; nothing was copied. $recreate" >&2
   exit 1
 fi
 
@@ -68,7 +70,13 @@ for file in "$stage"/r2/objects/*; do
   moved=$((moved + 1))
 done
 
+# find exits 0 when an mv it runs fails, so check what is left before the
+# Workspace moves.
 find "$stage" -mindepth 1 -maxdepth 1 ! -name confab-Workspace -exec mv {} "$to/" \;
+if [ "$(ls -A "$stage")" != confab-Workspace ]; then
+  echo "Not everything moved out of $stage. $partial" >&2
+  exit 1
+fi
 mv "$stage/confab-Workspace" "$to/confab-Workspace"
 rmdir "$stage"
 
