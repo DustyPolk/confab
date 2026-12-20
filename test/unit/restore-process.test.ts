@@ -1081,6 +1081,22 @@ describe.skipIf(!COMPOSE_AVAILABLE)("the restore validates what Compose itself l
     }
   });
 
+  it("accepts an install directory the operator reached through a symbolic link", () => {
+    const fixture = buildSnapshotFixture();
+    fs.writeFileSync(path.join(fixture.fakeRepoRoot, "compose.email.yaml"), REAL_EMAIL_OVERRIDE);
+    fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
+    // A shell that did `cd` through the link exports it as PWD, and Compose
+    // resolves ./docker/Caddyfile against PWD when it names the same directory.
+    const link = path.join(fixture.root, "install-link");
+    fs.symlinkSync(fixture.fakeRepoRoot, link);
+    const res = runRestore(fixture, {
+      PATH: installFakeDocker(fixture, { failOnComposeCreate: true, realComposeConfig: true }),
+      PWD: link,
+    });
+    expect(res.output).toMatch(/Restored deployment configuration validated/);
+    expect(res.output).toMatch(CREATE_REACHED);
+  });
+
   it("refuses a service that only Compose's own file selection adds (compose.override.yaml)", () => {
     expectRefusedAndRolledBack(
       restoreWithRealCompose({}, (fixture) =>

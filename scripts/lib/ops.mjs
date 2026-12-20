@@ -679,7 +679,10 @@ export function composeArgs(config, projectName, args) {
  * the scripts' render exactly as it reaches a plain `docker compose`.
  */
 function composeEnv(config, extra = {}) {
-  const env = { ...extra };
+  // Compose resolves relative paths against PWD when PWD names the directory
+  // it runs in, so a caller's PWD through a symlink would render paths the
+  // scripts, which use real paths, do not expect.
+  const env = { ...extra, PWD: composeProjectDir(config) };
   if (env.CONFAB_ENV_FILE === undefined && typeof process.env.CONFAB_ENV_FILE === "string" && process.env.CONFAB_ENV_FILE !== "") {
     env.CONFAB_ENV_FILE = config.envFile;
   }
