@@ -345,8 +345,9 @@ function legacySearchPage(db: DatabaseSync, actingUserId: string, q: string, bef
  * names these few Conversations), always or never naming them, and naming
  * them only after an unnamed probe of one match per Conversation, which rarely
  * fills a page here. No text: filters read through their own index, the
- * index walk alone, and a one-entry walk that falls back to the Messages
- * query.
+ * index walk alone, a one-entry walk that falls back to the Messages query,
+ * and walks of 2, 4, 8, 16, and 2 entries, which often fill the page in a
+ * later step.
  */
 const ROUTINGS: ReadonlyArray<readonly [string, SearchRouting]> = [
   ["production", SEARCH_ROUTING],
@@ -356,6 +357,7 @@ const ROUTINGS: ReadonlyArray<readonly [string, SearchRouting]> = [
   ["filters by their index", { ...SEARCH_ROUTING, sparseFilterBelow: 1_000_000 }],
   ["filters by index walk", { ...SEARCH_ROUTING, sparseFilterBelow: 0, filterProbeEntries: 1_000_000 }],
   ["filter walk, then Messages", { ...SEARCH_ROUTING, sparseFilterBelow: 0, filterProbeEntries: 1 }],
+  ["filter walk in two steps", { ...SEARCH_ROUTING, sparseFilterBelow: 0, filterProbeEntries: 32 }],
 ];
 
 function currentSearchPage(

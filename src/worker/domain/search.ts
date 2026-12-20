@@ -154,9 +154,10 @@ export interface SearchRouting {
   readonly sparseFilterBelow: number;
   /**
    * Otherwise it walks the readable index entries newest first, which fills a
-   * page at once when the filters are dense, but reads at most this many
-   * before falling back to the Messages query, so a dense filter whose
-   * readable Messages are all old costs at most this much more than before.
+   * page at once when the filters are dense, in steps that start at a
+   * sixteenth of this many and double. After this many entries it falls back
+   * to the Messages query, so a dense filter whose readable Messages are all
+   * old costs at most this much more than before.
    */
   readonly filterProbeEntries: number;
 }
@@ -553,9 +554,19 @@ function readSearchPage(
       // Every readable index entry passes, so the walk stops at the page.
       return inCreatedOrder(sql, readInKeyOrder(sql, match, scope, scope.fromKey, limit), limit, match, scope);
     }
-    const probe = probeInKeyOrder(sql, match, scope, routing.filterProbeEntries, limit);
-    if (probe.rows.length === limit || probe.lastKey === null) {
-      return inCreatedOrder(sql, probe.rows, limit, match, scope);
+    // Walks of doubling length, so a dense filter reads at most about twice
+    // the entries its page needs.
+    const rows: SearchPageRow[] = [];
+    let fromKey = scope.fromKey;
+    const total = routing.filterProbeEntries;
+    for (let read = 0, step = Math.ceil(total / 16); read < total; read += step, step *= 2) {
+      const entries = Math.min(step, total - read);
+      const probe = probeInKeyOrder(sql, match, { ...scope, fromKey }, entries, limit - rows.length);
+      rows.push(...probe.rows);
+      if (rows.length === limit || probe.lastKey === null) {
+        return inCreatedOrder(sql, rows, limit, match, scope);
+      }
+      fromKey = probe.lastKey + 1;
     }
     return readFromMessages(sql, input, scope, limit, null);
   }
