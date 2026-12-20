@@ -30,6 +30,7 @@ export interface RequestLogEvent {
 
 export type WorkspaceErrorMessage =
   | "workspace startup failed"
+  | "workspace startup failed: database written by an unreleased Migration 18; reset the development database"
   | "attachment cleanup retry scheduled"
   | "avatar cleanup retry scheduled"
   | "attachment maintenance failed"
@@ -82,6 +83,44 @@ export interface ConfigWarningLogEvent {
 }
 
 /**
+ * Live Messages Search cannot find: their created_at is unreadable, or 1,024
+ * Messages already share their search key block (see Migration 18).
+ */
+export interface UnsearchableMessagesLogEvent {
+  ts: string;
+  level: "warn";
+  event: "search";
+  msg: "messages not searchable";
+  count: number;
+}
+
+/**
+ * Migration 18's search index rebuild: progress at most every few seconds
+ * and when it finishes (`done` of `total` Messages walked), and each failed
+ * unit with the Message it stopped after and the one it was trying next.
+ */
+export type SearchIndexRebuildLogEvent =
+  | {
+      ts: string;
+      level: "info";
+      event: "search";
+      msg: "search index rebuild progress" | "search index rebuild finished";
+      done: number;
+      total: number;
+    }
+  | {
+      ts: string;
+      level: "error";
+      event: "search";
+      msg: "search index rebuild failed";
+      errorName: string;
+      attempt: number;
+      retryInMs: number;
+      afterMessageId: string | null;
+      nextMessageId: string | null;
+    };
+
+/**
  * An invalid email configuration. `problems` holds fixed sentences built from
  * setting names only, never from setting values.
  */
@@ -112,6 +151,8 @@ export type AppLogEvent =
   | ErrorLogEvent
   | SetupLogEvent
   | ConfigWarningLogEvent
+  | UnsearchableMessagesLogEvent
+  | SearchIndexRebuildLogEvent
   | MailConfigInvalidLogEvent
   | MailSendLogEvent;
 
@@ -395,6 +436,65 @@ export function logSharedClientIpKeyWarning(write: LogWriter = defaultLogWriter)
       level: "warn",
       event: "config",
       msg: SHARED_CLIENT_IP_KEY_WARNING,
+    },
+    write,
+  );
+}
+
+/** Logs search index rebuild progress, or that it finished. */
+export function logSearchIndexRebuildProgress(
+  progress: { readonly finished: boolean; readonly done: number; readonly total: number },
+  write: LogWriter = defaultLogWriter,
+): void {
+  writeSafely(
+    {
+      ts: new Date().toISOString(),
+      level: "info",
+      event: "search",
+      msg: progress.finished ? "search index rebuild finished" : "search index rebuild progress",
+      done: progress.done,
+      total: progress.total,
+    },
+    write,
+  );
+}
+
+/** Logs a failed search index rebuild unit and when it is retried. */
+export function logSearchIndexRebuildFailed(
+  input: {
+    readonly error: unknown;
+    readonly attempt: number;
+    readonly retryInMs: number;
+    readonly afterMessageId?: string | null;
+    readonly nextMessageId?: string | null;
+  },
+  write: LogWriter = defaultLogWriter,
+): void {
+  writeSafely(
+    {
+      ts: new Date().toISOString(),
+      level: "error",
+      event: "search",
+      msg: "search index rebuild failed",
+      errorName: safeErrorName(input.error),
+      attempt: input.attempt,
+      retryInMs: input.retryInMs,
+      afterMessageId: input.afterMessageId ?? null,
+      nextMessageId: input.nextMessageId ?? null,
+    },
+    write,
+  );
+}
+
+/** Warns that `count` live Messages have no search index entry. */
+export function logUnsearchableMessages(count: number, write: LogWriter = defaultLogWriter): void {
+  writeSafely(
+    {
+      ts: new Date().toISOString(),
+      level: "warn",
+      event: "search",
+      msg: "messages not searchable",
+      count,
     },
     write,
   );

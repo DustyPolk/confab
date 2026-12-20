@@ -15,7 +15,7 @@ import {
 } from "../../src/shared/messages";
 import { validateClientMessageId } from "../../src/shared/validation";
 import { sendDirectMessage } from "../../src/worker/domain/dms";
-import { editMessage, listMessages, sendMessage } from "../../src/worker/domain/messages";
+import { editMessage, listMessages, readThreadSummaries, sendMessage } from "../../src/worker/domain/messages";
 import { sendReply } from "../../src/worker/domain/threads";
 import type { DomainSqlStorage, DomainSqlValue } from "../../src/worker/domain/sql-storage";
 import { MIGRATIONS } from "../../src/worker/migrations";
@@ -866,5 +866,28 @@ describe("Conversation listMessages bidirectional windowing (SQLite)", () => {
         latestSequence: 0,
       });
     }
+  });
+});
+
+describe("Thread summaries for a page of roots", () => {
+  it("look up each root's Thread version by primary key, not by walking the Conversation", () => {
+    const db = new DatabaseSync(":memory:");
+    for (const migration of MIGRATIONS) for (const statement of migration.statements) db.exec(statement);
+    const plans: string[][] = [];
+    const sql: DomainSqlStorage = {
+      exec<T extends Record<string, DomainSqlValue>>(query: string, ...bindings: unknown[]) {
+        const params = bindings as SQLInputValue[];
+        if (query.includes("thread_version")) {
+          plans.push((db.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...params) as { detail: string }[]).map((row) => row.detail));
+        }
+        const rows = db.prepare(query).all(...params) as T[];
+        return { toArray: () => rows, one: () => rows[0]! };
+      },
+    };
+    const rootIds = Array.from({ length: 50 }, (_, index) => `msg_${index}`);
+    readThreadSummaries(sql, "cnv_general", rootIds);
+    expect(plans).toHaveLength(1);
+    expect(plans[0], plans[0]!.join("\n")).toEqual([expect.stringMatching(/^SEARCH messages USING INDEX sqlite_autoindex_messages_1 \(id=\?\)/)]);
+    db.close();
   });
 });

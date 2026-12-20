@@ -2046,8 +2046,10 @@ edit, and Tombstone transactions.
 - **Response (`SearchResponse`):** `{ query, results: SearchResultItem[], nextCursor }` where each
   item carries `messageId`, `conversation` (`MentionConversationContext`), `thread`
   (`SearchThreadContext | null` including `rootSequence` for Replies), canonical viewer-specific
-  `message`, and plain-text `highlights` (`bodyExcerpt`, UTF-16 `bodyRanges`, and matched
-  `attachments` filename highlight ranges — never raw HTML).
+  `message`, and plain-text `highlights` (matched `attachments` filename highlight ranges — never
+  raw HTML). The server sends no body excerpt: the web client builds a one-line, 240-character
+  excerpt from the parsed Markdown of `message.body`, centred on the first match, cut on the AST
+  so bold, italic, strike, and links stay balanced, and marks matches as React text.
 - **Anchored Message windowing (`GET /api/conversations/:conversationId/messages`):**
   - Accepts optional mutually exclusive cursor parameters: `before=<seq>` (older page),
     `after=<seq>` (newer page), or `around=<seq>` (balanced window centered on `<seq>`). Passing
@@ -2399,6 +2401,29 @@ Channel page), and Remove from Channel on member rows.
   - `conversation_notification_preferences` — `(user_id, conversation_id)` primary key,
     `level TEXT NOT NULL CHECK (level IN ('all', 'mentions', 'muted'))`, and `updated_at` (no
     backfill rows needed; missing rows resolve to `'all'` for DMs and `'mentions'` for Channels).
+
+  Migration 18 (`search_index_order_keys`) replaces the Search index so that a Search reads only
+  readable matches, one page at a time. The migration changes only the schema; maintenance
+  alarms then index existing Messages, newest first, one committed unit per alarm (about 25 ms of
+  work, 1 MiB of text, or 10,000 Messages), while `search_index_rebuild` holds a row, and Search
+  answers `503 search_rebuilding` until it is empty:
+  - `messages.search_key` — immutable, unique, and assigned when a Message is first indexed. It is
+    `(8796093022207 − ms) × 1024 + n`, where `ms` is `created_at` in Unix milliseconds clamped to
+    0 through 8796093022207 (1970-01-01T00:00:00.000Z through 2248-09-26T15:10:22.207Z) and `n`
+    counts earlier-indexed Messages in the same block, so ascending key order is newest first and
+    every key is at most 2^53 − 1. Messages outside that range share the block of the nearest
+    end; Search sorts a block exactly when a page ends inside it. A Message whose block already
+    holds 1,024 keys, or whose `created_at` SQLite cannot read, is stored and delivered but has no
+    key and no index entry. It is listed in `search_unindexed_messages` until its Tombstone, so
+    Search with only filters still returns it, and the Workspace logs a `messages not searchable`
+    warning with their count at startup.
+  - `message_search_index` — FTS5 table (`unicode61`) keyed by `search_key`, with columns
+    `conversation` (`'c' || hex(conversation_id)`), `body`, and `attachment_names`. Search matches
+    the caller's readable Conversations in the `conversation` column, so FTS5 skips everything
+    else, and the user's terms only in `body` and `attachment_names`.
+  - `message_search_fts` — now a view over the index with `INSTEAD OF` insert and delete triggers,
+    so the writers in `src/worker/domain/search-index.ts` are unchanged and an edit or Tombstone
+    deletes one index row by key.
 
   **Operational tooling & `v0.2` configuration:**
   - All Abuse-Control rate limits (`SIGN_IN_EMAIL_GLOBAL_*`, `AVATAR_*`, `MESSAGE_SEND_*`,

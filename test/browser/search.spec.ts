@@ -176,3 +176,66 @@ test("supports /search via top bar, Cmd/Ctrl+Shift+F, and Quick Switcher with fi
     expect(monitor.consoleErrors).toEqual([]);
   });
 });
+
+test("renders result snippets with the timeline's Markdown subset, keeps match highlights, and keeps hostile matches inert", async ({
+  page,
+}) => {
+  await withApp(async (app) => {
+    const adminEmail = "search-markdown-admin@example.test";
+    const adminPassword = uniquePassword("search-markdown-admin");
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "Search Markdown Workspace",
+      email: adminEmail,
+      handle: "ada-markdown",
+      displayName: "Ada Markdown",
+      password: adminPassword,
+    });
+    expect(setup.response.status).toBe(201);
+    const general = setup.response.json<AuthSessionResponse>().generalChannel.id;
+
+    await sendMessage(setup.client, general, { body: "**bold** needle with `inline code` and _soft_ words" });
+    for (const body of [
+      `needle <img src=x onerror="window.__xss='img'">`,
+      `needle <script>window.__xss='script'</script>`,
+      `needle [js](javascript:window.__xss='md')`,
+      `needle <svg onload="window.__xss='svg'"></svg>`,
+    ]) {
+      await sendMessage(setup.client, general, { body });
+      await sleep(5);
+    }
+
+    await page.addInitScript(() => {
+      (window as unknown as { __xss?: unknown }).__xss = undefined;
+    });
+    const monitor = monitorPage(page, app, [401]);
+    await signInThroughUi(page, app, adminEmail, adminPassword);
+    await waitForRealtimeConnected(page);
+    await page.goto(`${app.baseUrl}/search?q=${encodeURIComponent("needle bold")}`);
+
+    const items = page.getByTestId("search-result-item");
+    await expect(items).toHaveCount(1);
+    const body = items.first().getByTestId("search-result-body");
+    // Bold renders as <strong>, not as literal asterisks, and the match inside
+    // it is still highlighted.
+    await expect(body.locator("strong")).toHaveText("bold");
+    await expect(body.locator("strong mark.search-highlight")).toHaveText("bold");
+    await expect(body.locator("mark.search-highlight")).toHaveText(["bold", "needle"]);
+    await expect(body.locator("code")).toHaveText("inline code");
+    await expect(body.locator("em")).toHaveText("soft");
+    await expect(body).not.toContainText("**");
+
+    await page.goto(`${app.baseUrl}/search?q=needle`);
+    await expect(items).toHaveCount(5);
+    const results = page.getByRole("list", { name: "Search results" });
+    await expect(results.locator("img, script, svg, iframe")).toHaveCount(0);
+    await expect(results.locator('a[href^="javascript:" i]')).toHaveCount(0);
+    await expect(results).toContainText(`<img src=x onerror="window.__xss='img'">`);
+    await expect(results).toContainText(`<script>window.__xss='script'</script>`);
+    await expect(results.locator("mark.search-highlight")).toHaveCount(5);
+    expect(await page.evaluate(() => (window as unknown as { __xss?: unknown }).__xss)).toBeUndefined();
+
+    expect(monitor.externalRequests).toEqual([]);
+    expect(monitor.failedRequests).toEqual([]);
+    expect(monitor.consoleErrors).toEqual([]);
+  });
+});
