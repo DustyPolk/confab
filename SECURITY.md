@@ -86,11 +86,45 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   that Compose did not create from this checkout's directory. It cannot check a project with no
   containers, because Compose does not record a directory on a volume.
 
+### Backup destinations
+
+With `CONFAB_DESTINATIONS` set, the host's backup script uploads each snapshot, encrypted by restic,
+to a bucket or path the operator names. The chat server is not involved: `workerd` keeps no route out
+and never holds a bucket key or the repository password. restic runs in a pinned container on
+Docker's default bridge (a local path: no network), never on a Compose network, as the account that
+runs the backup, with a read-only filesystem, all capabilities dropped, and `no-new-privileges`, and
+it mounts only the snapshot (read-only), its cache, the password file (read-only), and a local
+repository. Output from restic and from a remote repository is untrusted: it is parsed into a closed
+result, mapped to one of a fixed set of failure codes, and never printed, logged, or written to
+`status.json`. The password and bucket keys are never in an argument, a log line, an error message, or
+`status.json`. The password file and the credentials file must be regular files (no symlink), mode
+`0600` or `0400`, owned by the account that runs the backup. The credentials file accepts only 14
+named keys and stops the run on any other line, naming the key only. Repository strings and option
+values are checked before they reach a command line (no keys or query strings in a repository, no
+`sftp:` or `rclone:`, a local path never inside the live data volume, the checkout, or the backup
+directory).
+
+| An attacker with... | Can | Cannot |
+| --- | --- | --- |
+| A stolen bucket key, no password | See sizes, counts, and timing; delete or overwrite every object, destroying the backups; upload junk and raise the bill | Read any content, or plant a snapshot restic accepts (restic authenticates every file with password-derived keys) |
+| A hostile bucket or provider | The above, plus serve an older but genuine state (hiding recent snapshots) and send malformed responses to restic | Forge or alter content without the password. restic's container is non-root, read-only, and has no capabilities |
+| The repository password and write access to the bucket | Build a snapshot restic accepts with any database contents (their own Admin account, changed passwords) | Make the restore write outside `data/` and the allowlisted configuration, since a snapshot restored from a destination goes through the same checks as a local one (restoring from a destination is by hand today) |
+| The host (root or the Docker group) | Read the live data, the password files, and every snapshot | Anything beyond what that access gives today |
+
+A snapshot in a destination contains `env/production.env` (session secrets and any `SMTP_PASSWORD`),
+so the repository password is as sensitive as that file. Losing the password makes the destination
+unreadable for good; keep an offline copy. Deleted Attachment bytes stay in a destination until
+retention removes the snapshots that hold them. Bucket versioning or object lock as protection
+against deletion has not been tested with restic's lock files and is a recommendation, not a
+verified control. Backups to AWS S3, Backblaze B2, Cloudflare R2, Wasabi, Azure, and Google Cloud
+Storage are documented by restic but were not run against those providers in this repository's tests.
+
 ### Known limits and operator responsibilities
 
 - This is beta software and has not had an independent security audit.
-- It is designed for a single host. There is no clustering, SSO, verification of email addresses, or built-in
-  offsite backup.
+- It is designed for a single host. There is no clustering, SSO, or verification of email
+  addresses. Offsite backup is optional (see Backup destinations below); restoring straight from a
+  destination is not automated yet.
 - Known, accepted limitation: Channel slugs are unique across public and private Channels, so a
   Member who tries to create a Channel with a guessed slug learns whether a private Channel with
   that slug exists.

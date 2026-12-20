@@ -11,6 +11,21 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Added
 
+- Backup destinations. List destinations in `env/backup.env` (`CONFAB_DESTINATIONS` and
+  `CONFAB_DEST_<ID>_*`) and the nightly backup uploads each committed snapshot, encrypted by
+  restic, to an S3-compatible bucket, Backblaze B2, Azure, Google Cloud Storage, a restic REST
+  server, or a local path. The upload is checked (the listing against the manifest, then a share
+  of the data read back), and each destination has its own retention. restic runs in a pinned
+  container (restic 0.20.0, by digest) on Docker's default bridge, never a Compose network, and
+  the chat server gets no route out and no bucket key. Create a repository with
+  `pnpm backup:init-destination <ID>`. A destination that fails never stops the others and never
+  touches the local snapshot; the run exits non-zero with a failure code. The password and keys
+  are never in a log, an argument, or `status.json`. The backup also writes
+  `<CONFAB_BACKUP_DIR>/status.json` and can ping `CONFAB_BACKUP_PING_URL`. A deployment with no
+  destinations behaves as before. Restoring from a destination is not automated yet. See ADR 0009
+  and `docs/deployment.md`, "Backup destinations".
+- `pnpm test:backup-remote`, a Docker-backed test of the destinations against a pinned S3 test
+  server and a local path, with a CI job.
 - Optional outbound email settings: `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY` (`starttls` or
   `tls`), `SMTP_USERNAME`, `SMTP_PASSWORD`, and `MAIL_FROM`. Email is on only when `SMTP_HOST` and
   `MAIL_FROM` are both set. A partial or invalid combination makes every request, the health check

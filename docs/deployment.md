@@ -1691,10 +1691,12 @@ you need to distinguish container stdout from stderr.
 ## Backups
 
 Confab backups are a host-side, **quiesced** copy of the entire state directory plus deployment
-configuration and pinned image metadata. There is no hot copy, database hot backup, filesystem
-snapshot, or built-in remote backup service in v1: `scripts/backup.mjs` briefly stops `workerd`,
-copies the whole `/data` directory (Workspace SQLite and local R2 Attachment bytes together), and
-restarts `workerd` before returning.
+configuration and pinned image metadata. There is no hot copy, database hot backup, or filesystem
+snapshot in v1: `scripts/backup.mjs` briefly stops `workerd`, copies the whole `/data` directory
+(Workspace SQLite and local R2 Attachment bytes together), and restarts `workerd` before returning.
+Local snapshots stay plain files in `CONFAB_BACKUP_DIR`. To also keep an encrypted copy off this
+host, list [backup destinations](#backup-destinations); the chat server itself never gets a route
+out or a bucket key.
 
 The host-side operations scripts are plain Node.js ESM files that use only Node built-ins plus the
 host's `docker` and `docker compose` CLIs:
@@ -1897,6 +1899,10 @@ sudo systemctl start confab-backup.service    # run once now to verify
 journalctl -u confab-backup.service -n 100
 ```
 
+With [backup destinations](#backup-destinations) the same run also uploads and verifies each
+snapshot after `workerd` is back up, so it takes longer: raise `TimeoutStartSec` in the service (and
+`CONFAB_DESTINATION_TIMEOUT_SECONDS`) for a first upload of a large Workspace or a slow link.
+
 Edit the unit paths (`/opt/confab`, `/usr/bin/node`) if the checkout or Node 26 binary live
 elsewhere. `OnCalendar=*-*-* 03:00:00` with `Persistent=true` runs a missed backup after host
 downtime. Backups still run when Docker is up; if `docker` is unavailable the service fails
@@ -1951,22 +1957,194 @@ stopped, the script cannot run its cleanup/restart path: `workerd` may remain st
 confirm `/api/health`, remove the stale lock once you have confirmed no backup is running, and
 rerun; stale staging is cleaned automatically. Prior snapshots are still intact.
 
-### Offsite copies (optional)
+### Backup destinations
 
-V1 has no built-in remote backup service, credentials, or network dependency. To protect against
-host or disk loss, copy snapshots offsite with your own tooling after a successful backup, for
-example:
+A backup destination is a second place for each snapshot: an S3-compatible bucket (AWS S3,
+Backblaze B2 through its S3 API, Wasabi, Cloudflare R2, MinIO), Backblaze B2 natively, Azure Blob
+Storage, Google Cloud Storage, a [restic REST server](https://github.com/restic/rest-server), or a
+local path such as a mounted NAS. After the local nightly commits, the backup script uploads it to
+every destination you list, encrypted, checks the upload, and applies that destination's retention.
+With no destination set (the default), nothing changes: backups stay local and plain.
+
+The chat server is not involved. `workerd` keeps no route to the internet and never sees a bucket
+key or the repository password. The host script runs [restic](https://restic.net) in a short-lived
+container (the image is pinned by digest in `PINNED_IMAGES.restic`, restic 0.20.0). The container
+runs as the account that runs the backup, with a read-only filesystem, no Linux capabilities, and
+`no-new-privileges`. It mounts only the committed snapshot (read-only), its cache, the password file
+(read-only), and, for a local destination, the repository path. A remote destination uses Docker's
+default bridge, so its traffic leaves through the host's NAT like any container's; a local path runs
+with no network. It never joins the Compose network. See
+[ADR 0009](adr/0009-restic-backup-destinations.md).
+
+This version uploads and verifies. Restoring from a destination is not automated yet; see
+[Restoring from a destination by hand](#restoring-from-a-destination-by-hand).
+
+#### Set up a destination
+
+1. **Create the bucket** at your provider, empty and private. Create a key limited to that bucket
+   that can list, read, write, and delete in it. restic deletes its own lock files and, during
+   pruning, old data, so a key without delete permission fails. Turn on the provider's
+   versioning or object lock with a lifecycle rule if you want a deleted backup to stay
+   recoverable for a few days; this is recommended and has **not** been tested with restic's lock
+   files (a key that cannot delete may break uploads). For a local path, mount the NAS and create the
+   directory; it must be writable by the account that runs the backup and must not be inside the
+   live data volume, the repository checkout, or `CONFAB_BACKUP_DIR`.
+2. **Write the credentials file** (not needed for a local path): plain `KEY=value` lines, no
+   quotes, mode `0600`, owned by the account that runs the backup, not a symlink. For S3:
+
+   ```sh
+   sudo install -d -m 0700 /etc/confab
+   sudo install -m 0600 /dev/null /etc/confab/dest-offsite.credentials
+   sudo editor /etc/confab/dest-offsite.credentials
+   # AWS_ACCESS_KEY_ID=...
+   # AWS_SECRET_ACCESS_KEY=...
+   ```
+
+   Only these keys are accepted: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`,
+   `AWS_DEFAULT_REGION`, `B2_ACCOUNT_ID`, `B2_ACCOUNT_KEY`, `AZURE_ACCOUNT_NAME`,
+   `AZURE_ACCOUNT_KEY`, `AZURE_ACCOUNT_SAS`, `AZURE_ENDPOINT_SUFFIX`, `GOOGLE_PROJECT_ID`,
+   `GOOGLE_ACCESS_TOKEN`, `RESTIC_REST_USERNAME`, `RESTIC_REST_PASSWORD`. Any other key, or any
+   line that is not `KEY=value`, stops the run and names the key (never the value). That keeps this
+   file from setting restic's own options.
+3. **Add the destination** to `/etc/confab/backup.env` (every setting is in
+   `env/backup.env.example`):
+
+   ```sh
+   CONFAB_DESTINATIONS=OFFSITE
+   CONFAB_DEST_OFFSITE_REPOSITORY=s3:https://s3.eu-central-003.backblazeb2.com/confab-backups/prod
+   CONFAB_DEST_OFFSITE_PASSWORD_FILE=/etc/confab/dest-offsite.password
+   CONFAB_DEST_OFFSITE_CREDENTIALS_FILE=/etc/confab/dest-offsite.credentials
+   ```
+
+   The repository value takes `s3:`, `b2:`, `azure:`, `gs:`, `rest:`, or an absolute path, with no
+   keys in it. `sftp:` and `rclone:` are not supported. Use `https://` endpoints: the content is
+   encrypted either way, but TLS hides the sizes and timing from the network.
+4. **Create the repository, once**:
+
+   ```sh
+   sudo sh -c '. /etc/confab/backup.env; exec node scripts/backup-init-destination.mjs OFFSITE'
+   # or: pnpm backup:init-destination OFFSITE
+   ```
+
+   If the password file does not exist, this creates it with a random 256-bit password (mode
+   `0600`) and prints where it is, never the password. It does nothing to a repository that already
+   opens, and it refuses a location that holds snapshots that are not Confab's.
+5. **Keep an offline copy of the password file** before the next backup. See below.
+6. **Run a backup** (`sudo systemctl start confab-backup.service`) and read the journal: each
+   destination reports `uploaded and verified`, or a failure code.
+
+#### The password file, and what losing it means
+
+Every file in the repository is encrypted and authenticated with keys derived from the password
+(restic: AES-256 and Poly1305-AES, the keys wrapped with scrypt). **If you lose the password file,
+every snapshot in that destination is unreadable, by you, by restic, and by anyone else. There is no
+recovery.** Losing this host and the password together is the case a destination exists for, so a copy
+kept only on the host is not a copy. Store one in a password manager or a printed copy in a safe,
+and check that you can read it.
+
+The password is as sensitive as `env/production.env`. A snapshot holds the env file (session
+secrets, and `SMTP_PASSWORD` if set), and whoever has the password and the bucket can read every
+Message, including private Channels and direct messages, and can plant a snapshot with any
+database contents. Do not email it or keep it next to the bucket key.
+
+Whoever holds only a bucket key, without the password, cannot read any content and cannot plant a
+snapshot restic accepts. They can see how much data there is and when it changes, delete or overwrite
+every object (destroying the backups), or upload junk and raise your bill.
+
+#### What each run does
+
+For each destination, in the order listed, after the local snapshot has committed and before local
+pruning:
+
+1. **Probe** the repository with a cheap read. This proves the network path, the keys, and the
+   password. restic retries an unreachable host, a refused key, or a missing bucket for 15 minutes,
+   so this first probe is cut off after 45 seconds and the failure is classified from restic's retry
+   messages.
+2. **Back up** the snapshot directory as one restic snapshot with a fixed host (`confab-<project>`)
+   and path (`/snapshot`), the time of the local snapshot, and the tags `confab`,
+   `confab-id:<nightly id>`, `confab-schema:<n>`, and `confab-mode:quiesced`. restic deduplicates, so
+   after the first upload a night adds only changed blocks. Weekly snapshots are not uploaded
+   separately; they are the same content as that night's nightly.
+3. **Verify**: list the uploaded snapshot and compare it with the manifest by path and size, then
+   read back `CONFAB_DEST_<ID>_VERIFY_PERCENT` percent of the repository's data
+   (`restic check --read-data-subset`, default 5, 0 turns the read-back off). A plain
+   `restic check` misses a corrupt pack; the read-back finds it. Each run downloads about that share
+   of the repository, which an egress-priced provider bills (at 5% of a 100 GB repository, about 5
+   GB a night).
+4. **Retention**: `restic forget` with the destination's `KEEP_DAILY`, `KEEP_WEEKLY`, and
+   `KEEP_MONTHLY` counts (default 7, 4, and 6) over the `confab` snapshots of this host, and, on the
+   `PRUNE_WEEKDAY` (default Sunday), `--prune` to delete unreferenced data. Each night is one restic
+   snapshot, so keep-daily 7 keeps the last seven nights. A destination's retention is independent
+   of the local retention and of the other destinations.
+
+A failure at any step is recorded for that destination, the others still run, the local snapshot
+stays committed, and the run exits non-zero. The next run retries (restic skips what it already
+stored). restic's own output is never shown, because a remote repository controls it; the log has a
+failure code and a fixed hint.
+
+#### Failure codes
+
+| Code | Meaning and fix |
+| --- | --- |
+| `config_invalid` | A destination setting or a secret file is wrong. The message names the setting and the file's role, never a value. Nothing was stopped or copied. |
+| `repository_unreachable` | The repository could not be reached or opened: wrong endpoint or bucket name, no route, DNS failure, a refused connection, a local directory that is missing, or a location that is not initialised (run `pnpm backup:init-destination <ID>`). Check from the host with `docker run --rm restic/restic ...`, or `curl` the endpoint. |
+| `auth_failed` | The provider refused the keys: wrong or expired key, or a key without access to that bucket. Fix the credentials file. |
+| `wrong_password` | The password file does not open this repository (restic exit 12). Restore the right file; do not run init again. |
+| `repository_locked` | Another restic run holds the repository's lock (exit 11), for example a run still going or one that was killed. A lock from a killed run expires on its own after about 30 minutes. A restic container left running (`docker ps`) is not Confab's to stop; a stale lock can be removed with `restic unlock` from your own restic. |
+| `upload_failed` | restic did not finish the upload (a network drop, a full bucket, a quota, or a partial read of the snapshot). The next run retries. |
+| `verify_failed` | The upload does not match the manifest, or the read-back found a damaged pack. The data in that destination is suspect. Run `restic check --read-data` with your own restic and password; `restic repair packs` is the documented repair. The local snapshot is unaffected. |
+| `retention_failed` | The snapshot uploaded and verified, but `forget` or `prune` failed. Old snapshots stay until a later run succeeds. |
+| `unknown` | Anything else; see the journal. |
+
+`<CONFAB_BACKUP_DIR>/status.json` (mode `0600`) records, for the local snapshot and each
+destination, the last attempt, its outcome, the failure code, the last success, the snapshot id, the
+size added, and the duration. It never holds restic's messages or a path. A failure keeps the last
+success's time, so a destination that has stopped working is visible as a growing gap.
+
+#### Notice a backup that did not run
+
+Set `CONFAB_BACKUP_PING_URL` to a dead-man's-switch URL (for example from healthchecks.io). The run
+sends a `GET` to it when the local backup and every destination succeeded, and to `<URL>/fail` after
+any other run. If no run happens at all, the service that holds the URL notices the silence. The URL
+is never logged.
+
+#### Restoring from a destination by hand
+
+Automated listing and restore from a destination come in a later release. Until then, with the
+repository location, a read-capable key, the password file, and a checkout at the recorded commit,
+restore a snapshot into a directory, then let the normal restore validate it:
 
 ```sh
-# Example only; choose your own tool, schedule, retention, and encryption.
-rsync -aH --delete /var/backups/confab/ backup-host:/srv/backups/confab/
+# 1. Download one snapshot (exit status 0 is required: on any error restic can leave damaged
+#    files behind, so discard the directory and do not use it).
+mkdir -p /var/backups/confab/nightly /var/backups/confab/.fetch
+docker run --rm --user "$(id -u):$(id -g)" --read-only --cap-drop ALL \
+  --tmpfs /tmp --entrypoint /usr/bin/restic \
+  --env-file /etc/confab/dest-offsite.credentials \
+  -v /etc/confab/dest-offsite.password:/pw:ro \
+  -v /var/backups/confab/.fetch:/out \
+  restic/restic:0.20.0 --repo s3:https://... --password-file /pw --cache-dir /tmp/c \
+  restore latest --tag confab-id:nightly-2026-12-13 --target /out
+# 2. Move it into place; the layout is exactly manifest.json, data/, config/.
+mv /var/backups/confab/.fetch/snapshot /var/backups/confab/nightly/nightly-2026-12-13
+# 3. Restore it as any local snapshot: checksums, file set, and Compose checks all apply.
+sudo node scripts/restore.mjs --snapshot nightly-2026-12-13
 ```
 
-Copy `manifest.json`, `data/`, and `config/` together so the snapshot remains verifiable and
-restorable. Preserve hard links (`rsync -H`) to keep weekly snapshots small, or accept duplicate
-bytes. Set an independent offsite retention (for example keep the 4 weekly snapshots) and practice
-restoring from the offsite copy. See [Restore on a new host](#restore-on-a-new-host) for recovery
-steps; the same restore script consumes a copied snapshot directory.
+Treat a downloaded snapshot as untrusted until `restore.mjs` has verified it. That is the point of
+that script's checks: whoever holds the repository password can make a snapshot with any contents.
+
+#### What the CI test proves, and what it does not
+
+`pnpm test:backup-remote` runs real restic in the pinned container against a pinned S3-compatible
+test server (versitygw) and a local path. It proves initialisation, upload, the listing check,
+deduplication, retention, detection of a corrupted pack, the failure codes above, and that no
+secret reaches a log, `status.json`, or a container's arguments. It does **not** prove that AWS S3,
+Backblaze B2, Cloudflare R2, Wasabi, Azure, or Google Cloud Storage accept restic with these
+settings (restic documents each; none was run here), that bucket versioning or object lock works
+with restic, how the container's egress behaves under your host firewall, or how long a large
+Workspace takes over your link. Try a destination with a throwaway bucket and the first backup
+before relying on it.
 
 ## Restore
 
@@ -2621,6 +2799,26 @@ the run takes roughly 30-50 seconds; the first production image build adds build
 test exercises no direct SQLite, R2, or schema inspection: migrations 9–12 data is verified only
 through the public API and Caddy after restore and rollback.
 
+### Backup destination test
+
+```sh
+pnpm test:backup-remote
+```
+
+`scripts/test-backup-remote.mjs` needs only a Docker daemon (no Compose stack, no free ports, no
+cloud account). It starts a pinned S3-compatible test server (versitygw, by digest) on Docker's
+default bridge and runs the real restic container through `scripts/backup-init-destination.mjs` and
+the upload code against it and against a local path. It checks that init creates the repository and
+a `0600` password file without printing it, is idempotent, and refuses a repository with foreign
+snapshots; that a fixture snapshot uploads, lists, and verifies, that a second upload adds far less
+(deduplication), and that retention keeps two restic snapshots under the defaults and one under
+keep-daily 1; that a corrupted pack on either destination is `verify_failed`; that a wrong
+password, refused keys, a refused connection, a stopped server, a missing local directory, and a
+held lock give `wrong_password`, `auth_failed`, `repository_unreachable`, and `repository_locked`;
+that a failed destination leaves the local snapshot unchanged; and that no secret appears in a log
+line or `status.json`. It takes about three minutes, removes its containers, and removes images it
+pulled. `pnpm test:backup-restore` also runs a real backup with a local-path destination.
+
 ### Local HTTPS verification by hand
 
 ```sh
@@ -2753,6 +2951,8 @@ a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/hea
 | Backup fails with “Backup destination … is inside the live data volume” | `CONFAB_BACKUP_DIR` is inside (or contains) the `/data` volume mount. Point it at a separate host path such as `/var/backups/confab`; the backup refuses before stopping workerd. |
 | Backup fails with “workerd did not stop gracefully” or SQLite WAL/SHM remaining | The container exited non-zero or did not checkpoint cleanly (for example a SIGKILL after the 30s grace period). The backup stops before committing; prior snapshots are untouched and workerd was restarted. Check `docker compose logs workerd`, then rerun. |
 | Backup fails with “Failed to copy /data” | `docker cp` failed (for example destination disk full or permission error). Workerd was restarted and prior snapshots were not pruned; free space/fix permissions and rerun. Stale staging is cleaned on the next run. |
+| A backup exits non-zero after "committed, but N of M destination(s) failed" | The local snapshot is complete. The failure code per destination is in the log and in `status.json`; see [Failure codes](#failure-codes). The next run retries. |
+| A backup stops with "Backup destination settings are invalid" | A `CONFAB_DESTINATIONS` or `CONFAB_DEST_<ID>_*` setting, a password file, or a credentials file is wrong. The message names the setting or the file's role (for example "the credentials file: key X is not allowed"), never a value. Nothing was stopped or copied. Fix it and rerun. |
 | Weekly snapshot missing for a week | The nightly for the promotion weekday did not run successfully, or weekly promotion failed (reported non-zero after committing that night's nightly). Prior weeklies remain; check the backup log and run a manual backup. Choose a promotion weekday your schedule reliably hits (`CONFAB_WEEKLY_PROMOTION_WEEKDAY`). |
 | Backup directory contains unrecognized/invalid snapshot directories | They are warned about, excluded from retention counts, and never deleted automatically. Inspect the manifest/paths (for example a partial manual copy) before removing them; valid snapshots are unaffected. |
 | Restore fails with “Snapshot … failed integrity verification” | The snapshot is corrupt or partial (missing/extra file, size or SHA-256 mismatch, or manifest inconsistency). Nothing live was changed. Pick another nightly/weekly snapshot; do not edit snapshots to bypass checksums. |
