@@ -8,10 +8,10 @@ import { formatSearchCursor, parseSearchCursor, parseSearchQuery } from "../../s
 import { searchMessages } from "../../src/worker/domain/search";
 import {
   indexMessageForSearch,
-  rebuildSearchIndexChunk,
   removeMessageFromSearchIndex,
   updateMessageSearchIndex,
 } from "../../src/worker/domain/search-index";
+import { rebuildMessages } from "./search-rebuild-unit";
 import type { DomainSqlStorage, DomainSqlValue } from "../../src/worker/domain/sql-storage";
 import { MIGRATIONS } from "../../src/worker/migrations";
 
@@ -331,7 +331,7 @@ function timeRebuild(messages: number): void {
       for (let finished = false; !finished; ) {
         started = performance.now();
         f.db.exec("BEGIN");
-        finished = rebuildSearchIndexChunk(f.sql, 10_000);
+        finished = rebuildMessages(f.sql, 10_000);
         f.db.exec("COMMIT");
         longest = Math.max(longest, performance.now() - started);
       }

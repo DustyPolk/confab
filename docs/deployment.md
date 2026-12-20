@@ -1945,31 +1945,45 @@ Do not upgrade without a recent verified backup and a preserved previous image.
 - Migration 18 (`search_index_order_keys`) replaces the Search index, so that a Search reads
   only Messages the caller can see and stops after one page. It adds `messages.search_key`,
   replaces the `message_search_fts` table with the `message_search_index` FTS5 table, and keeps
-  `message_search_fts` as a view over it. The migration itself changes only the schema and takes
-  well under a second at any size. The index is then rebuilt from the `messages` table, newest
-  Messages first, in transactions of 10,000 Messages: 100,000 Messages before the Workspace
-  serves its first request, then 50,000 per maintenance alarm, which runs again at once until the
-  rebuild finishes. Everything except Search works during the rebuild, and requests wait at most
-  for one alarm (about 0.3 seconds). Until the rebuild finishes, `GET /api/search` answers
-  `503` with code `search_rebuilding` and `Retry-After: 60`, and the Search page shows "Search is
-  unavailable while its index is rebuilt after an upgrade. Try again in a few minutes." In local
-  measurements in workerd, the first request was answered about 1.1 seconds after start, and
-  Search answered 4.0 seconds after start with 600,000 Messages and 6.4 seconds with 1,000,000.
-  There is no size limit: a larger Workspace takes longer to become searchable, not to start. A
-  crash or restart during the rebuild keeps every finished transaction and continues where it
-  stopped, so no preflight check is needed.
+  `message_search_fts` as a view over it. The migration itself changes only the schema. In local
+  measurements in workerd, a Workspace upgraded through Migration 18 answered its first request
+  0.25 seconds after start with 60,000 Messages of 10,000 characters, and 0.29 seconds with
+  1,000,000 short Messages.
+- The index is then rebuilt from the `messages` table, newest Messages first, by the maintenance
+  alarm, never during startup. Each alarm runs one unit and commits it when the alarm ends: the
+  unit stops after about 25 ms of work, 1 MiB of Message text, or 10,000 Messages, whichever
+  comes first, and always indexes at least one Message. The next alarm starts at once. Everything
+  except Search works during the rebuild. A request waits at most for the unit that is running:
+  in local measurements, requests during a rebuild took 28 to 35 ms at the median and at most
+  63 ms. Search was back 9 seconds after start with 1,000,000 short Messages, 17 seconds with
+  200,000 Messages of 1,000 characters, and 49 seconds with 60,000 Messages of 10,000
+  characters. Until the rebuild finishes, `GET /api/search` answers `503` with code
+  `search_rebuilding` and `Retry-After: 60`, and the Search page shows "Search is unavailable
+  while its index is rebuilt after an upgrade. Try again in a few minutes." The Workspace logs
+  progress every 10 seconds and when the rebuild ends, for example
+  `{"level":"info","event":"search","msg":"search index rebuild progress","done":27068,"total":60000}`
+  and `{"level":"info","event":"search","msg":"search index rebuild finished",...}`. `done` counts
+  the Messages walked so far; Messages sent during the rebuild can take it past `total`.
+- A crash or restart during the rebuild keeps every committed unit and continues after the last
+  one. Only the unit that was running is lost. In a local test, killing workerd with `SIGKILL`
+  10 seconds into the rebuild of 60,000 Messages of 10,000 characters kept 13,914 indexed
+  Messages, and the restart continued from there. There is no size limit and no preflight check:
+  a larger Workspace takes longer to become searchable, not to start.
 - What the operator sees if Migration 18 goes wrong:
   - **A migration statement fails** (for example, the disk is full): the migration rolls back and
     the data stays at Migration 17. The Workspace logs
     `{"level":"error","event":"error","msg":"workspace startup failed",...}` on every start, health
     checks answer `503`, and requests fail. Fix the cause and restart, or roll back (below).
-  - **A rebuild transaction fails:** the Workspace logs
-    `{"level":"error","event":"error","msg":"search index rebuild failed",...}` and retries at the
-    maintenance sweep cadence (`ATTACHMENT_CLEANUP_SWEEP_SECONDS`, default 60 seconds). Search keeps
-    answering `503 search_rebuilding`; everything else keeps working.
+  - **A rebuild unit fails:** the unit rolls back and the Workspace logs
+    `{"level":"error","event":"search","msg":"search index rebuild failed","errorName":"Error","attempt":1,"retryInMs":1000,"afterMessageId":"msg_...","nextMessageId":"msg_..."}`.
+    `afterMessageId` is the last Message the rebuild indexed and `nextMessageId` the first one of
+    the failed unit. The unit is retried after 1 second, then 2, 4, and so on up to 5 minutes, and
+    a restart retries it at once. Search keeps answering `503 search_rebuilding`; everything else
+    keeps working.
   - **Some Messages cannot be indexed:** a Message whose `created_at` SQLite cannot read, or the
-    1,025th Message in one millisecond, is stored and delivered but not searchable. Once the
-    rebuild finishes, and at every later start, the Workspace logs
+    1,025th Message in one millisecond, is stored and delivered but text Search cannot find it.
+    Search with only filters (`in:`, `from:`, `has:attachment`) still returns it. Once the rebuild
+    finishes, and at every later start, the Workspace logs
     `{"level":"warn","event":"search","msg":"messages not searchable","count":N}`. Messages dated
     before 1970 or after 2248-09-26 are searchable and sort correctly.
 - Back up before upgrading: an upgrade runs migrations in place and there are no down migrations.

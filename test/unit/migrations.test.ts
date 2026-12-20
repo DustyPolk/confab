@@ -8,17 +8,20 @@ import {
   indexMessageForSearch,
   countUnsearchableMessages,
   isSearchIndexRebuilding,
-  rebuildSearchIndexChunk,
+  rebuildSearchIndexUnit,
   removeMessageFromSearchIndex,
   updateMessageSearchIndex,
 } from "../../src/worker/domain/search-index";
+import { rebuildMessages } from "./search-rebuild-unit";
 import type { DomainSqlStorage, DomainSqlValue } from "../../src/worker/domain/sql-storage";
 
 import {
+  assertMigration18Schema,
   LATEST_SCHEMA_VERSION,
   MIGRATIONS,
   MigrationPlanError,
   planMigrations,
+  SchemaMismatchError,
   type Migration,
 } from "../../src/worker/migrations";
 
@@ -549,7 +552,7 @@ describe("application migrations", () => {
     /** Runs Migration 18, then its index rebuild to the end in chunks of `chunkSize`. */
     function migrate(db: DatabaseSync, chunkSize = 2): void {
       for (const statement of migration18.statements) db.exec(statement);
-      while (!rebuildSearchIndexChunk(wrap(db), chunkSize)) {
+      while (!rebuildMessages(wrap(db), chunkSize)) {
         // Each chunk is its own transaction in the Workspace.
       }
     }
@@ -712,9 +715,9 @@ describe("application migrations", () => {
         ).status;
       expect(rebuilding()).toBe("rebuilding");
       // Six live Messages in chunks of four: the first chunk leaves it unfinished.
-      expect(rebuildSearchIndexChunk(sql, 4)).toBe(false);
+      expect(rebuildMessages(sql, 4)).toBe(false);
       expect(rebuilding()).toBe("rebuilding");
-      expect(rebuildSearchIndexChunk(sql, 4)).toBe(true);
+      expect(rebuildMessages(sql, 4)).toBe(true);
       expect(isSearchIndexRebuilding(sql)).toBe(false);
       expect(search(db, "usr_a", "rollout")).toEqual(["msg_dm", "msg_tie_z", "msg_tie_a", "msg_edited", "msg_reply"]);
       // A Workspace created at schema 18 has nothing to rebuild.
@@ -744,9 +747,9 @@ describe("application migrations", () => {
       const sql = wrap(db);
       for (let chunks = 0; chunks < 20; chunks += 1) {
         db.exec("BEGIN");
-        rebuildSearchIndexChunk(sql, 2);
+        rebuildMessages(sql, 2);
         db.exec("ROLLBACK");
-        if (rebuildSearchIndexChunk(sql, 2)) break;
+        if (rebuildMessages(sql, 2)) break;
       }
       expect(isSearchIndexRebuilding(sql)).toBe(false);
       expect(indexState(db)).toEqual(expected);
@@ -758,7 +761,7 @@ describe("application migrations", () => {
       for (const statement of migration18.statements) db.exec(statement);
       const sql = wrap(db);
       // The first chunk indexes msg_dm and msg_tie_z only.
-      expect(rebuildSearchIndexChunk(sql, 2)).toBe(false);
+      expect(rebuildMessages(sql, 2)).toBe(false);
       db.exec(`INSERT INTO messages (id, conversation_id, author_id, sequence, body, client_message_id, created_at)
                VALUES ('msg_during', 'cnv_General', 'usr_a', 7, 'rollout during rebuild', 'cid_during', '2026-12-17T12:30:00.000Z')`);
       indexMessageForSearch(sql, { messageId: "msg_during", conversationId: "cnv_General", body: "rollout during rebuild", hasAttachments: false });
@@ -770,7 +773,7 @@ describe("application migrations", () => {
       // Tombstone one the rebuild has not reached.
       db.prepare("UPDATE messages SET body = '', deleted_at = ? WHERE id = 'msg_edited'").run(nowIso);
       removeMessageFromSearchIndex(sql, "msg_edited");
-      while (!rebuildSearchIndexChunk(sql, 2)) {
+      while (!rebuildMessages(sql, 2)) {
         // Finish the rebuild.
       }
       expect(search(db, "usr_a", "rollout")).toEqual(["msg_during", "msg_dm", "msg_tie_a"]);
@@ -869,14 +872,65 @@ describe("application migrations", () => {
         expect(() => indexMessageForSearch(sql, { messageId: id, conversationId: "cnv_General", body: "burst rollout", hasAttachments: false })).not.toThrow();
       }
       expect(countUnsearchableMessages(sql)).toBe(3);
-      // Edits and Tombstones of an unindexed Message touch no index entry.
+      // Edits and Tombstones of an unindexed Message touch no index entry;
+      // a Tombstone takes it off the list of unindexed Messages.
+      expect(
+        db.prepare("SELECT message_id FROM search_unindexed_messages ORDER BY message_id").all().map((row) => row.message_id),
+      ).toEqual(["msg_burst_0000", "msg_burst_late", "msg_garbled"]);
       updateMessageSearchIndex(sql, { messageId: "msg_garbled", conversationId: "cnv_General", body: "still garbled" });
+      expect(countUnsearchableMessages(sql)).toBe(3);
+      db.prepare("UPDATE messages SET body = '', deleted_at = ? WHERE id = 'msg_burst_late'").run(nowIso);
       removeMessageFromSearchIndex(sql, "msg_burst_late");
+      expect(countUnsearchableMessages(sql)).toBe(2);
       expect(db.prepare("SELECT count(*) AS n FROM message_search_index").get()).toEqual({ n: 6 + 1024 });
 
       const indexed = search(db, "usr_a", "burst");
       expect(indexed).toHaveLength(50);
       expect(indexed[0]).toBe("msg_burst_1024");
+      db.close();
+    });
+
+    it("stops a rebuild unit at its Message, byte, or time budget, never before one Message", () => {
+      const run = (budget: Partial<Parameters<typeof rebuildSearchIndexUnit>[1]>) => {
+        const db = v17();
+        for (const statement of migration18.statements) db.exec(statement);
+        const sql = wrap(db);
+        const first = rebuildSearchIndexUnit(sql, {
+          maxMessages: Number.POSITIVE_INFINITY,
+          maxBytes: Number.POSITIVE_INFINITY,
+          maxMs: Number.POSITIVE_INFINITY,
+          now: () => 0,
+          ...budget,
+        });
+        const state = db.prepare("SELECT message_id, done, total FROM search_index_rebuild").get();
+        db.close();
+        return { first, state };
+      };
+      // Seven Messages, one a Tombstone, newest first: msg_dm, msg_tie_z,
+      // msg_tie_a, msg_edited, msg_reply, msg_tomb, msg_live.
+      expect(run({})).toEqual({
+        first: { finished: true, done: 7, total: 7, walked: 7, bytes: expect.any(Number) },
+        state: undefined,
+      });
+      expect(run({ maxMessages: 3 })).toMatchObject({
+        first: { finished: false, done: 3, total: 7, walked: 3 },
+        state: { message_id: "msg_tie_a", done: 3, total: 7 },
+      });
+      // A byte budget smaller than any body still indexes one Message.
+      expect(run({ maxBytes: 1 })).toMatchObject({ first: { finished: false, walked: 1 }, state: { message_id: "msg_dm" } });
+      // Each statement reads one step; the clock is checked between steps.
+      let clock = 0;
+      expect(run({ maxMs: 10, now: () => (clock += 20) })).toMatchObject({ first: { finished: true, walked: 7 } });
+    });
+
+    it("names a schema 18 database written by an unreleased form of Migration 18", () => {
+      const db = new DatabaseSync(":memory:");
+      for (const migration of MIGRATIONS) for (const statement of migration.statements) db.exec(statement);
+      const sql = wrap(db);
+      expect(() => assertMigration18Schema(sql)).not.toThrow();
+      db.exec("DROP TABLE search_unindexed_messages");
+      expect(() => assertMigration18Schema(sql)).toThrow(SchemaMismatchError);
+      expect(() => assertMigration18Schema(sql)).toThrow(/unreleased form of Migration 18.*reset the development database/);
       db.close();
     });
   });

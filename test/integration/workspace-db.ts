@@ -79,7 +79,7 @@ export function seedUnindexedMessages(
       general,
     );
     db.prepare(
-      "INSERT INTO search_index_rebuild (singleton) SELECT 1",
+      "INSERT INTO search_index_rebuild (singleton, total) SELECT 1, count(*) FROM messages",
     ).run();
     db.exec("COMMIT");
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
@@ -104,7 +104,7 @@ export function readRebuildState(file: string): RebuildState {
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     const row = db
-      .prepare("SELECT message_id, NULL AS done FROM search_index_rebuild")
+      .prepare("SELECT message_id, done FROM search_index_rebuild")
       .get() as { message_id: string | null; done: number } | undefined;
     const { n } = db
       .prepare(

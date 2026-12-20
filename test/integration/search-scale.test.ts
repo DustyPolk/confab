@@ -1,5 +1,5 @@
 import { appendFileSync } from "node:fs";
-import { cp, mkdtemp, readdir, rm } from "node:fs/promises";
+import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -10,6 +10,7 @@ import type { SearchResponse } from "../../src/shared/api";
 import { MIGRATIONS } from "../../src/worker/migrations";
 import { addReaction, editMessage, deleteMessage, startApp, type HttpClient, type RunningApp } from "../harness";
 import { setupMentionAdmin } from "./mention-fixtures";
+import { readRebuildState, seedUnindexedMessages, workspaceSqlitePath } from "./workspace-db";
 
 /**
  * End-to-end Search cost inside workerd, with workerd's own SQLite.
@@ -64,21 +65,6 @@ function stats(samples: number[]) {
   return { runs: sorted.length, median: sorted[Math.floor(sorted.length / 2)]!, min: sorted[0]!, max: sorted[sorted.length - 1]! };
 }
 
-async function workspaceSqlitePath(dataDir: string): Promise<string> {
-  const doDir = path.join(dataDir, "confab-Workspace");
-  for (const entry of await readdir(doDir)) {
-    if (!entry.endsWith(".sqlite")) continue;
-    const candidate = path.join(doDir, entry);
-    const db = new DatabaseSync(candidate, { readOnly: true });
-    try {
-      if (db.prepare("SELECT name FROM sqlite_master WHERE name = 'messages'").get() !== undefined) return candidate;
-    } finally {
-      db.close();
-    }
-  }
-  throw new Error(`No Workspace database under ${doDir}`);
-}
-
 function messageId(kind: "g" | "h", index: number): string {
   return `msg_${kind}${String(index).padStart(8, "0")}`;
 }
@@ -125,6 +111,8 @@ function downgradeToSchema17(file: string): void {
     db.exec("BEGIN");
     for (const statement of [
       "DROP TABLE search_index_rebuild",
+      "DROP TRIGGER messages_tombstone_unindexed",
+      "DROP TABLE search_unindexed_messages",
       "DROP TRIGGER message_search_fts_insert",
       "DROP TRIGGER message_search_fts_delete",
       "DROP VIEW message_search_fts",
@@ -256,6 +244,87 @@ describe.skipIf(process.env.CONFAB_SEARCH_SCALE !== "1")("Search cost inside wor
         } finally {
           await rm(migrated, { recursive: true, force: true });
         }
+      }
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  }, 3_600_000);
+});
+
+/**
+ * The second review's reproduction of a rebuild that could never commit:
+ * REBUILD_MESSAGES Messages of REBUILD_LENGTH characters, unindexed, as
+ * Migration 18 leaves them. Before each rebuild unit committed on its own,
+ * the whole startup batch ran as one commit past workerd's storage timeout,
+ * so the object was reset, nothing was kept, and startup retried forever.
+ * Checks that startup does not wait for the rebuild, that SIGKILL keeps the
+ * committed units, and how long requests wait while the rebuild runs.
+ *   CONFAB_SEARCH_SCALE=1 CONFAB_SKIP_BUILD=1 npx vitest run test/integration/search-scale.test.ts -t rebuild
+ * CONFAB_SEARCH_REBUILD_MESSAGES  Messages (default 60000)
+ * CONFAB_SEARCH_REBUILD_LENGTH    characters per Message (default 10000)
+ */
+const REBUILD_MESSAGES = Number(process.env.CONFAB_SEARCH_REBUILD_MESSAGES ?? 60_000);
+const REBUILD_LENGTH = Number(process.env.CONFAB_SEARCH_REBUILD_LENGTH ?? 10_000);
+
+function longBody(index: number): string {
+  let state = index;
+  let body = `status ${index} `;
+  while (body.length < REBUILD_LENGTH) {
+    state = (state * 1_664_525 + 1_013_904_223) >>> 0;
+    body += `${(state % 50_000).toString(36)} `;
+  }
+  return body.slice(0, REBUILD_LENGTH);
+}
+
+describe.skipIf(process.env.CONFAB_SEARCH_SCALE !== "1")("Search index rebuild of long Messages inside workerd", () => {
+  it(`rebuilds ${REBUILD_MESSAGES} Messages of ${REBUILD_LENGTH} characters without blocking startup or requests`, async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-search-rebuild-scale-"));
+    try {
+      let app: RunningApp = await startApp({ dataDir, env: ENV });
+      const admin = await setupMentionAdmin(app, "Rebuild Scale", "rebuild-scale");
+      const port = app.port;
+      await app.stop();
+      const file = await workspaceSqlitePath(dataDir);
+      seedUnindexedMessages(file, admin.user.id, REBUILD_MESSAGES, longBody);
+
+      let started = performance.now();
+      app = await startApp({ dataDir, env: ENV, port });
+      const readyMs = performance.now() - started;
+      // Let the rebuild commit a few seconds of units, then kill workerd.
+      await new Promise((resolve) => setTimeout(resolve, 5_000));
+      const beforeKill = readRebuildState(file);
+      app.process.kill("SIGKILL");
+      await app.exited;
+      const killed = readRebuildState(file);
+      report({ kind: "workerd", op: "rebuild SIGKILL", messages: REBUILD_MESSAGES, length: REBUILD_LENGTH, readyMs: Math.round(readyMs), beforeKill, killed });
+      expect(killed.rebuilding).toBe(true);
+      expect(killed.indexed).toBeGreaterThanOrEqual(beforeKill.indexed);
+      expect(killed.indexed).toBeGreaterThan(0);
+
+      started = performance.now();
+      app = await startApp({ dataDir, env: ENV, port });
+      try {
+        const client = app.client({ jar: admin.client.jar });
+        const firstRequestMs = performance.now() - started;
+        const waits: number[] = [];
+        for (let request = 1; ; request += 1) {
+          const requestStarted = performance.now();
+          expect((await client.get("/api/auth/me")).status).toBe(200);
+          waits.push(performance.now() - requestStarted);
+          if (request % 10 === 0) {
+            const searched = await client.get("/api/search?q=status&limit=50");
+            if (searched.status === 200) break;
+            expect(searched.status, searched.bodyText).toBe(503);
+          }
+        }
+        const searchableMs = performance.now() - started;
+        const requests = stats(waits);
+        report({ kind: "workerd", op: "rebuild requests", messages: REBUILD_MESSAGES, length: REBUILD_LENGTH, firstRequestMs: Math.round(firstRequestMs), searchableMs: Math.round(searchableMs), requests });
+        expect(readyMs).toBeLessThan(5_000);
+        expect(requests.max).toBeLessThan(1_000);
+        expect(readRebuildState(file)).toMatchObject({ rebuilding: false, indexed: REBUILD_MESSAGES });
+      } finally {
+        await app.stop();
       }
     } finally {
       await rm(dataDir, { recursive: true, force: true });

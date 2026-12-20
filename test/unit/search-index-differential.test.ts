@@ -6,10 +6,10 @@ import { formatSearchCursor, parseSearchCursor, parseSearchQuery, type SearchCur
 import { SEARCH_ROUTING, searchMessages, type SearchRouting } from "../../src/worker/domain/search";
 import {
   indexMessageForSearch,
-  rebuildSearchIndexChunk,
   removeMessageFromSearchIndex,
   updateMessageSearchIndex,
 } from "../../src/worker/domain/search-index";
+import { rebuildMessages } from "./search-rebuild-unit";
 import type { DomainSqlStorage, DomainSqlValue } from "../../src/worker/domain/sql-storage";
 import { MIGRATIONS } from "../../src/worker/migrations";
 
@@ -220,7 +220,7 @@ function migrate(db: DatabaseSync): DatabaseSync {
     for (const statement of migration.statements) db.exec(statement);
   }
   const sql = wrap(db);
-  while (!rebuildSearchIndexChunk(sql, 37)) {
+  while (!rebuildMessages(sql, 37)) {
     // Each chunk is its own transaction in the Workspace.
   }
   return db;
@@ -553,8 +553,9 @@ describe("Messages with no search key", () => {
     const written = buildWritten(seed, 1);
     try {
       for (const db of [migrated, written]) {
-        const keyless = db.prepare("SELECT count(*) AS n FROM messages WHERE search_key IS NULL AND deleted_at IS NULL").get() as { n: number };
-        expect(keyless.n).toBeGreaterThan(200);
+        const listed = db.prepare("SELECT count(*) AS n FROM search_unindexed_messages").get() as { n: number };
+        expect(listed.n).toBeGreaterThan(200);
+        expect(db.prepare("SELECT count(*) AS n FROM messages WHERE search_key IS NULL AND deleted_at IS NULL").get()).toEqual(listed);
       }
       const filters = ["in:#general", "from:@usr1", "in:#ops from:@usr0", "has:attachment", "in:#general has:attachment"];
       for (const [label, db] of [["migrated", migrated], ["written", written]] as const) {

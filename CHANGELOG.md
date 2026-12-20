@@ -48,9 +48,10 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - Migration 18 changes the Search index. The migration itself is quick; the server then rebuilds
   the index from your Messages in the background, starting with the newest. Until the rebuild
   finishes, Search shows "Search is unavailable while its index is rebuilt after an upgrade" and
-  the API answers `503`; everything else works. In local tests the server answered its first
-  request about 1 second after starting and Search was back after about 4 seconds with 600,000
-  Messages and about 6.4 seconds with 1,000,000. See "Upgrade procedure" in
+  the API answers `503`; everything else works, with requests delayed by at most about 60 ms.
+  In local tests the server answered its first request within 0.3 seconds of starting at every
+  size, and Search was back after about 9 seconds with 1,000,000 short Messages and about 49
+  seconds with 60,000 Messages of 10,000 characters. See "Upgrade procedure" in
   `docs/deployment.md` for the log lines to expect if something goes wrong.
 - Take a backup before upgrading: rolling back to an earlier version needs a restore of that
   backup, because earlier versions refuse a database that has Migration 18.

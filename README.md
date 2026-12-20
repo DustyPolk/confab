@@ -327,6 +327,7 @@ defaults.
 | `PIN_TOGGLE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Conversation Pin add/remove attempts per Member (hard 25-Pin cap per Conversation). |
 | `ATTACHMENT_PENDING_TTL_SECONDS` | No | `86400` | Unclaimed pending Attachment lifetime before alarm expiry. |
 | `ATTACHMENT_CLEANUP_SWEEP_SECONDS` | No | `60` | Workspace DO maintenance alarm cadence (Attachments, Avatars, sessions, rate limits). |
+| `SEARCH_INDEX_REBUILD_UNIT_MESSAGES` | No | `10000` | Most Messages one maintenance alarm indexes while Migration 18 rebuilds the Search index. Tests lower it; keep the default in production. |
 | `ATTACHMENT_PENDING_MAX_COUNT` | No | `20` | Per-Member cap on unclaimed pending Attachment count. |
 | `ATTACHMENT_PENDING_MAX_BYTES` | No | `262144000` | Per-Member cap on unclaimed pending Attachment bytes (250 MB). |
 | `ATTACHMENT_WORKSPACE_MAX_BYTES` | No | `5368709120` | Unified Workspace-wide local-R2 byte quota across Attachments and Avatars (5 GB). |

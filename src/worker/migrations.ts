@@ -1238,13 +1238,16 @@ export const MIGRATIONS: readonly Migration[] = [
       // the nearest end, still newer or older than every Message inside it;
       // Search sorts a block exactly when a page ends inside it. A Message
       // whose created_at SQLite cannot read, or whose block already holds
-      // 1,024 keys, keeps a NULL key and is not searchable.
+      // 1,024 keys, keeps a NULL key and is listed in
+      // search_unindexed_messages instead: text Search cannot find it, and
+      // Search with only filters reads it from that table.
       //
       // The migration only changes the schema. Existing Messages are indexed
-      // afterwards in short transactions (rebuildSearchIndex), newest first,
-      // while search_index_rebuild holds a row; until then Search answers
-      // that it is unavailable. A large Workspace therefore starts at once,
-      // and a crash keeps every finished chunk.
+      // afterwards by maintenance alarms, newest first, one committed unit at
+      // a time (rebuildSearchIndexUnit), while search_index_rebuild holds a
+      // row; until then Search answers that it is unavailable. A large
+      // Workspace therefore starts at once, and a crash keeps every committed
+      // unit.
       `ALTER TABLE messages ADD COLUMN search_key INTEGER`,
       `CREATE UNIQUE INDEX messages_search_key_idx ON messages(search_key)`,
       `CREATE TRIGGER messages_search_key_immutable
@@ -1274,8 +1277,8 @@ export const MIGRATIONS: readonly Migration[] = [
       SELECT m.id, m.conversation_id, f.body, f.attachment_names
         FROM message_search_index f
         JOIN messages m ON m.search_key = f.rowid`,
-      // A Message that cannot get a key (see above) is left out of the
-      // index rather than failing the send; indexMessageForSearch logs it.
+      // A Message that cannot get a key (see above) is left out of the index
+      // and listed in search_unindexed_messages rather than failing the send.
       `CREATE TRIGGER message_search_fts_insert
       INSTEAD OF INSERT ON message_search_fts
       BEGIN
@@ -1302,6 +1305,8 @@ export const MIGRATIONS: readonly Migration[] = [
         SELECT search_key, 'c' || hex(conversation_id), NEW.body, NEW.attachment_names
           FROM messages
          WHERE id = NEW.message_id AND search_key IS NOT NULL;
+        INSERT OR IGNORE INTO search_unindexed_messages (message_id)
+        SELECT id FROM messages WHERE id = NEW.message_id AND search_key IS NULL;
       END`,
       `CREATE TRIGGER message_search_fts_delete
       INSTEAD OF DELETE ON message_search_fts
@@ -1309,21 +1314,68 @@ export const MIGRATIONS: readonly Migration[] = [
         DELETE FROM message_search_index
          WHERE rowid = (SELECT search_key FROM messages WHERE id = OLD.message_id);
       END`,
+      // Live Messages with no search key. Only a failed key assignment adds
+      // one, and its Tombstone removes it, so the table is empty unless
+      // something went wrong and Search reads it without scanning Messages.
+      `CREATE TABLE search_unindexed_messages (
+        message_id TEXT PRIMARY KEY REFERENCES messages(id)
+      ) WITHOUT ROWID`,
+      `CREATE TRIGGER messages_tombstone_unindexed
+      AFTER UPDATE OF deleted_at ON messages
+      WHEN NEW.deleted_at IS NOT NULL
+      BEGIN
+        DELETE FROM search_unindexed_messages WHERE message_id = NEW.id;
+      END`,
       // The rebuild has indexed every Message newer than (created_at,
-      // message_id), or none yet while both are NULL. The row exists only
-      // while a rebuild is unfinished, so a new Workspace has none.
+      // message_id), or none yet while both are NULL, and has walked `done`
+      // of the `total` Messages there were at the migration. The row exists
+      // only while a rebuild is unfinished, so a new Workspace has none.
       `CREATE TABLE search_index_rebuild (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
         created_at TEXT,
         message_id TEXT,
+        done INTEGER NOT NULL DEFAULT 0,
+        total INTEGER NOT NULL,
         CHECK ((created_at IS NULL) = (message_id IS NULL))
       )`,
-      `INSERT INTO search_index_rebuild (singleton) SELECT 1 WHERE EXISTS (SELECT 1 FROM messages)`,
+      `INSERT INTO search_index_rebuild (singleton, total)
+      SELECT 1, count(*) FROM messages HAVING count(*) > 0`,
     ],
   },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
+
+export class SchemaMismatchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SchemaMismatchError";
+  }
+}
+
+/**
+ * Throws if a database recorded at schema 18 lacks what the released
+ * Migration 18 creates. Development databases that ran an unreleased form of
+ * Migration 18 are at schema 18 without it, and would otherwise fail later
+ * with a bare "no such table" or "no such column".
+ */
+export function assertMigration18Schema(
+  sql: { exec(query: string): { toArray(): Array<Record<string, unknown>> } },
+): void {
+  const tables = new Map(
+    sql
+      .exec(
+        "SELECT name, sql FROM sqlite_master WHERE name IN ('search_index_rebuild', 'search_unindexed_messages')",
+      )
+      .toArray()
+      .map((row) => [String(row.name), String(row.sql)]),
+  );
+  if (!tables.has("search_unindexed_messages") || !/\btotal\b/.test(tables.get("search_index_rebuild") ?? "")) {
+    throw new SchemaMismatchError(
+      "The database is at schema 18 but lacks tables the released Migration 18 creates, so an unreleased form of Migration 18 wrote it. No release ships that form; reset the development database.",
+    );
+  }
+}
 
 function validateMigrations(migrations: readonly Migration[]): void {
   for (let index = 0; index < migrations.length; index += 1) {

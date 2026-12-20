@@ -11,8 +11,11 @@
  * - Conversation access filtering strictly inside SQL *before* cursor
  *   pagination: only joined Channels (via `channel_members`) and participating
  *   DMs (via `dm_conversations`) are visible, with zero Admin override. The
- *   FTS5 query names only those Conversations (Migration 18), so a page never
- *   visits a match the caller cannot read;
+ *   SQL access check filters every row, whatever route reached it, before it
+ *   can count toward a page or its cursor. Routes that do not name the
+ *   caller's Conversations in the FTS5 query (see `SearchRouting`) do visit
+ *   matches the caller cannot read, so their cost, never their results, grows
+ *   with hidden matches, as every Search did before Migration 18;
  * - zero existence leakage: unknown or unjoined `in:#slug`, unknown
  *   `from:@handle`, and conflicting filters return `200` with `results: []`
  *   and `nextCursor: null`;
@@ -66,7 +69,8 @@ export type SearchMessagesResult =
   | { readonly status: "rate_limited"; readonly retryAfterSeconds: number };
 
 type SearchPageRow = {
-  search_key: number;
+  /** NULL only for a Message in `search_unindexed_messages`. */
+  search_key: number | null;
   message_id: string;
   created_at: string;
   conversation_id: string;
@@ -162,6 +166,28 @@ export interface SearchRouting {
   readonly filterProbeEntries: number;
 }
 
+/**
+ * Measured with `searchMessages` end to end in node:sqlite, a 50-result page
+ * of "status", N readable Conversations, and one unjoined Channel whose
+ * matches are all newer than the readable ones (December 2026):
+ *
+ *   hidden matches   N=256    N=257   N=512   N=1024  N=2048
+ *   300,000          23 ms    76 ms   78 ms   79 ms   80 ms
+ *    49,200          12 ms    14 ms   14 ms   14 ms
+ *         0           1 ms     1 ms    1 ms    1 ms
+ *
+ * Naming up to 1,024 removes the step at 257 for 300,000 hidden matches
+ * (23, 33, and 51 ms at 257, 512, and 1,024) but costs 2.7 times more when
+ * the hidden matches just outrun the probe (18 against 7 ms at 512 with
+ * 24,600, 37 against 14 ms at 1,024 with 49,200), and leaves the same step at
+ * 1,025. Naming 2,048 already costs more than walking 300,000 matches (83
+ * against 80 ms). So the step stays at 256, where the walk costs at most what
+ * the query cost before Migration 18 (107 ms at 300,000).
+ *
+ * How long an unnamed walk takes depends on how many matches the caller
+ * cannot read, so timing can hint at hidden matches; every Search before
+ * Migration 18 behaved the same way, and results never do.
+ */
 export const SEARCH_ROUTING: SearchRouting = {
   alwaysNameUpTo: 4,
   neverNameAbove: 256,
@@ -423,14 +449,15 @@ function inCreatedOrder(
  * Reads a page from Messages without the search index. With no `driver` it is
  * the page query before Migration 18, planned by SQLite. With one, CROSS JOIN
  * makes SQLite start from that filter's own rows: the author's Messages in
- * each readable Conversation, or the attached files, then sort them.
+ * each readable Conversation, the attached files, or the Messages that have
+ * no search key, then sort them.
  */
 function readFromMessages(
   sql: DomainSqlStorage,
   input: SearchPageInput,
   scope: PageScope,
   limit: number,
-  driver: "author" | "attachment" | null,
+  driver: "author" | "attachment" | "unindexed" | null,
 ): SearchPageRow[] {
   let from = "messages m";
   const params: DomainSqlValue[] = [];
@@ -441,6 +468,9 @@ function readFromMessages(
   } else if (driver === "attachment") {
     from = `(SELECT DISTINCT message_id FROM attachments WHERE status = 'attached') a
        CROSS JOIN messages m ON m.id = a.message_id`;
+  } else if (driver === "unindexed") {
+    from = `search_unindexed_messages u
+       CROSS JOIN messages m ON m.id = u.message_id AND m.search_key IS NULL`;
   }
   return sql
     .exec<SearchPageRow>(
@@ -509,6 +539,27 @@ function sparseFilter(
   return null;
 }
 
+/**
+ * Adds to a page read from the search index the Messages that have no search
+ * key, which no index walk reaches, so a Search with only filters returns
+ * them on every route. `rows` must already be the page's first rows in
+ * `(created_at DESC, id DESC)` order.
+ */
+function withUnindexed(
+  sql: DomainSqlStorage,
+  input: SearchPageInput,
+  scope: PageScope,
+  limit: number,
+  rows: SearchPageRow[],
+): SearchPageRow[] {
+  // The table is empty unless a key assignment failed, so check before paging.
+  if (sql.exec("SELECT 1 AS found FROM search_unindexed_messages LIMIT 1").toArray().length === 0) {
+    return rows;
+  }
+  const unindexed = readFromMessages(sql, input, scope, limit, "unindexed");
+  return [...rows, ...unindexed].sort(newestFirst).slice(0, limit);
+}
+
 interface SearchPageInput {
   readonly actingUserId: string;
   readonly ftsQuery: string | null;
@@ -552,7 +603,8 @@ function readSearchPage(
     const match = named();
     if (input.authorId === null && !input.hasAttachment) {
       // Every readable index entry passes, so the walk stops at the page.
-      return inCreatedOrder(sql, readInKeyOrder(sql, match, scope, scope.fromKey, limit), limit, match, scope);
+      const rows = readInKeyOrder(sql, match, scope, scope.fromKey, limit);
+      return withUnindexed(sql, input, scope, limit, inCreatedOrder(sql, rows, limit, match, scope));
     }
     // Walks of doubling length, so a dense filter reads at most about twice
     // the entries its page needs.
@@ -564,7 +616,7 @@ function readSearchPage(
       const probe = probeInKeyOrder(sql, match, { ...scope, fromKey }, entries, limit - rows.length);
       rows.push(...probe.rows);
       if (rows.length === limit || probe.lastKey === null) {
-        return inCreatedOrder(sql, rows, limit, match, scope);
+        return withUnindexed(sql, input, scope, limit, inCreatedOrder(sql, rows, limit, match, scope));
       }
       fromKey = probe.lastKey + 1;
     }
