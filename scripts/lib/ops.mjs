@@ -481,9 +481,12 @@ const COMPOSE_ENV_KEYS = ["CONFAB_ENV_FILE", "CONFAB_HTTP_BIND", "CONFAB_HTTPS_B
 export const EMAIL_OVERRIDE_FILE_NAME = "compose.email.yaml";
 const COMPOSE_FILE_NAME = "compose.yaml";
 
-/** The directory every Compose command runs from: the one that holds compose.yaml. */
+/**
+ * The directory every Compose command runs from: the real path of the one that
+ * holds compose.yaml, so Compose renders the real paths the scripts check.
+ */
 export function composeProjectDir(config) {
-  return path.dirname(config.composeFile);
+  return realOrResolved(path.dirname(config.composeFile));
 }
 
 /**

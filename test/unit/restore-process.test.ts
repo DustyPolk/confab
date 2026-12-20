@@ -1097,6 +1097,21 @@ describe.skipIf(!COMPOSE_AVAILABLE)("the restore validates what Compose itself l
     expect(res.output).toMatch(CREATE_REACHED);
   });
 
+  it("accepts CONFAB_COMPOSE_FILE given through a symbolic link while the scripts run from the real directory", () => {
+    const fixture = buildSnapshotFixture();
+    fs.writeFileSync(path.join(fixture.fakeRepoRoot, "compose.email.yaml"), REAL_EMAIL_OVERRIDE);
+    fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
+    const link = path.join(fixture.root, "install-link");
+    fs.symlinkSync(fixture.fakeRepoRoot, link);
+    const res = runRestore(fixture, {
+      PATH: installFakeDocker(fixture, { failOnComposeCreate: true, realComposeConfig: true }),
+      CONFAB_COMPOSE_FILE: path.join(link, "compose.yaml"),
+      PWD: fixture.fakeRepoRoot,
+    });
+    expect(res.output).toMatch(/Restored deployment configuration validated/);
+    expect(res.output).toMatch(CREATE_REACHED);
+  });
+
   it("after a failed restore, points the read-only command at the snapshot's copies, not the files the rollback put back", () => {
     const fixture = buildSnapshotFixture();
     fs.writeFileSync(path.join(fixture.fakeRepoRoot, "compose.email.yaml"), REAL_EMAIL_OVERRIDE);
