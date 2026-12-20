@@ -295,10 +295,10 @@ function backupRootEntries() {
 
 function assertCleanBackupRoot(label) {
   const entries = backupRootEntries();
-  const allowed = new Set(["nightly", "weekly"]);
+  const allowed = new Set(["nightly", "weekly", "status.json", ".restic-cache"]);
   assert(
     entries.every((entry) => allowed.has(entry)),
-    `${label}: expected only nightly/ and weekly/ in ${backupDir}, found ${JSON.stringify(entries)}`,
+    `${label}: expected only nightly/, weekly/, status.json, and .restic-cache/ in ${backupDir}, found ${JSON.stringify(entries)}`,
   );
 }
 
@@ -979,6 +979,65 @@ async function assertWorkerdHealthyAfterBackup(label) {
   const container = workerdContainer();
   assert(container !== null && container.state.running, `${label}: workerd is not running after backup`);
   return container;
+}
+
+// With a local-path destination configured, a real backup run uploads the
+// committed snapshot, writes status.json, and a failing destination makes the
+// run exit non-zero while the local snapshot stays committed. Runs on an
+// existing date, so the retention result above is unchanged.
+async function runDestinationPhase() {
+  const nasDir = path.join(tmpDir, "nas-repo");
+  fs.mkdirSync(nasDir, { mode: 0o700 });
+  const passwordFile = path.join(tmpDir, "nas.password");
+  const destinationEnv = {
+    CONFAB_DESTINATIONS: "NAS",
+    CONFAB_DEST_NAS_REPOSITORY: nasDir,
+    CONFAB_DEST_NAS_PASSWORD_FILE: passwordFile,
+    CONFAB_DEST_NAS_VERIFY_PERCENT: "100",
+  };
+  const date = BACKUP_DATES[BACKUP_DATES.length - 1];
+  const nightlyId = `nightly-${date}`;
+
+  const init = runNodeScript("backup-init-destination.mjs", ["NAS"], destinationEnv);
+  assert(init.status === 0, `backup:init-destination failed:\n${truncate(`${init.stdout}\n${init.stderr}`)}`);
+  const password = fs.readFileSync(passwordFile, "utf8").trim();
+  assert(!`${init.stdout}${init.stderr}`.includes(password), "init printed the repository password");
+
+  const good = runBackupForDate(date, destinationEnv);
+  assert(good.status === 0, `backup with a destination failed:\n${truncate(`${good.stdout}\n${good.stderr}`)}`);
+  const statusPath = path.join(backupDir, "status.json");
+  const status = JSON.parse(fs.readFileSync(statusPath, "utf8"));
+  assert((fs.statSync(statusPath).mode & 0o777) === 0o600, "status.json is not mode 0600");
+  assert(status.local.lastOutcome === "ok" && status.local.snapshotId === nightlyId, "status.json does not record the local snapshot");
+  assert(status.local.mode === "quiesced" && status.local.outageMs >= 0, "status.json does not record the outage");
+  const nas = status.destinations.NAS;
+  assert(nas?.lastOutcome === "ok" && nas.snapshotId === nightlyId && /^[0-9a-f]{8,64}$/.test(nas.resticSnapshot) && nas.lastVerifiedAt !== null, `status.json destination entry: ${JSON.stringify(nas)}`);
+  assert(!fs.readFileSync(statusPath, "utf8").includes(password), "status.json holds the password");
+  assert(!`${good.stdout}${good.stderr}`.includes(password), "the backup printed the repository password");
+  const discovery = verifyAllSnapshots("after the destination upload");
+  assert(discovery.snapshots.some((snapshot) => snapshot.id === nightlyId), "the local snapshot is missing after the upload");
+  assert(fs.existsSync(path.join(nasDir, "config")) && fs.existsSync(path.join(nasDir, "snapshots")), "the destination repository was not written");
+
+  // The destination becomes unusable: the run fails, the local snapshot stays committed, the status says why.
+  fs.chmodSync(passwordFile, 0o640);
+  const bad = runBackupForDate(date, destinationEnv);
+  assert(bad.status !== 0, "a backup with an unusable password file exited 0");
+  assert(/must be 0600 or 0400/.test(bad.stderr), `unexpected failure text:\n${truncate(bad.stderr)}`);
+  assert(!bad.stderr.includes(password), "the failure printed the repository password");
+  const keptStatus = JSON.parse(fs.readFileSync(statusPath, "utf8"));
+  assert(keptStatus.destinations.NAS?.lastSuccessAt === nas.lastSuccessAt, "a settings error erased the destination's last success");
+  assert(keptStatus.local.lastOutcome === "failed" && keptStatus.local.failureCode === "config_invalid", "status.json does not record config_invalid");
+  fs.chmodSync(passwordFile, 0o600);
+  const broken = path.join(tmpDir, "nas-gone");
+  const failing = runBackupForDate(date, { ...destinationEnv, CONFAB_DEST_NAS_REPOSITORY: broken });
+  assert(failing.status !== 0, "a backup to a missing local repository exited 0");
+  const failedStatus = JSON.parse(fs.readFileSync(statusPath, "utf8"));
+  assert(failedStatus.destinations.NAS.lastOutcome === "failed", "status.json does not record the failed destination");
+  assert(failedStatus.destinations.NAS.lastSuccessAt === nas.lastSuccessAt, "status.json lost the last success");
+  verifyAllSnapshots("after a failed destination");
+  checkSummaries.push(
+    "local-path destination: init, upload, listing and read-back verification, status.json (0600, no secret), and a failing destination exits non-zero with the local snapshot committed",
+  );
 }
 
 async function runRetentionPhase() {
@@ -1748,6 +1807,9 @@ async function run() {
 
   step("Running injected-date backups: 7 nightly / 4 weekly retention + copy-failure injection");
   const retention = await runRetentionPhase();
+
+  step("Uploading a backup to a local-path destination and recording status.json");
+  await runDestinationPhase();
 
   step("Wiping live data and restoring from the latest nightly snapshot");
   const restored = await runRestoreSuccessPhase();
