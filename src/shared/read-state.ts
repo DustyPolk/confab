@@ -141,10 +141,20 @@ export function formatUnreadReplyCount(count: number): string {
   return value === 1 ? "1 unread reply" : `${value} unread replies`;
 }
 
-/** "0 unread messages", "1 unread message", "2 unread messages" — sidebar accessibility labels. */
+/**
+ * Conversation unread counts (`unreadCount`) stop at this value. A count below
+ * it is exact; a count equal to it means "this many or more", so the Worker
+ * never walks a far-behind Member's whole backlog to recount it.
+ */
+export const UNREAD_COUNT_CAP = 100;
+
+/** "0 unread messages", "1 unread message", "2 unread messages", "99+ unread messages" — sidebar accessibility labels. */
 export function formatUnreadMessageCount(count: number): string {
   const value = normalizeUnreadCount(count);
-  return value === 1 ? "1 unread message" : `${value} unread messages`;
+  if (value === 1) {
+    return "1 unread message";
+  }
+  return `${formatUnreadBadgeCount(value)} unread messages`;
 }
 
 /** "0 unread mentions", "1 unread mention", "2 unread mentions" — mention-badge labels. */
@@ -153,8 +163,12 @@ export function formatUnreadMentionCount(count: number): string {
   return value === 1 ? "1 unread mention" : `${value} unread mentions`;
 }
 
-/** Compact sidebar badge text: "1".."99", or "99+" above 99. */
+/**
+ * Compact badge text: "1".."99", or "99+" at `UNREAD_COUNT_CAP` and above. A
+ * capped Conversation count, and any sum that includes one, is at least the
+ * cap, so it always renders "99+".
+ */
 export function formatUnreadBadgeCount(count: number): string {
   const value = normalizeUnreadCount(count);
-  return value > 99 ? "99+" : String(value);
+  return value >= UNREAD_COUNT_CAP ? `${UNREAD_COUNT_CAP - 1}+` : String(value);
 }

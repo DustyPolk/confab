@@ -14,6 +14,8 @@
  *   which includes Replies). An older or equal submission is a safe no-op.
  * - Conversation unread counts root Messages after the read position that the
  *   Member did not author and that are not Tombstones; Replies never count.
+ *   The count stops at `UNREAD_COUNT_CAP` (exact below it, "the cap or more"
+ *   at it), so recounting a far-behind Member reads a bounded number of rows.
  * - Unread Mention counts are derived from the same read positions: a root
  *   Mention counts while its Message is after the Conversation read position,
  *   and a Reply Mention counts while its Message is after the participant's
@@ -39,7 +41,7 @@
  *   count, and marking their Thread read is a no-op.
  */
 import type { ConversationReadState, ThreadReadState } from "../../shared/api";
-import { resolveReadAdvance } from "../../shared/read-state";
+import { resolveReadAdvance, UNREAD_COUNT_CAP } from "../../shared/read-state";
 import { checkConversationAccess } from "./conversation-access";
 import { queryInBatches } from "./sql-batch";
 import type { DomainSqlStorage } from "./sql-storage";
@@ -92,74 +94,27 @@ function viewerRows(batch: readonly string[]): string {
 type ConversationReadStateRow = {
   user_id: string;
   read_sequence: number;
-  own_root_count: number;
+  unread_count: number;
   unread_mention_count: number;
 };
 
-type LiveRootRangeRow = { lower_sequence: number; live_root_count: number };
-
-/**
- * Counts live (non-Tombstone) root Messages after each of `readSequences`, by
- * any author. Sorting the distinct positions splits the Conversation into
- * adjacent sequence ranges that are counted once each, so the index walk
- * covers the largest backlog once instead of once per Member.
- */
-function countLiveRootsAfter(
-  sql: DomainSqlStorage,
-  conversationId: string,
-  readSequences: Iterable<number>,
-): Map<number, number> {
-  const lowerBounds = [...new Set(readSequences)].sort((left, right) => left - right);
-  const ranges = lowerBounds.map((lower, index) => ({
-    lower,
-    upper: lowerBounds[index + 1] ?? Number.MAX_SAFE_INTEGER,
-  }));
-  const countByLower = new Map<number, number>();
-  for (const row of queryInBatches<LiveRootRangeRow, { lower: number; upper: number }>(
-    sql,
-    ranges,
-    (_placeholders, batch) => ({
-      query: `SELECT
-                r.column1 AS lower_sequence,
-                (SELECT COUNT(*)
-                   FROM messages m
-                  WHERE m.conversation_id = t.conversation_id
-                    AND m.root_message_id IS NULL
-                    AND m.deleted_at IS NULL
-                    AND m.sequence > r.column1
-                    AND m.sequence <= r.column2) AS live_root_count
-                FROM (VALUES ${batch.map(() => "(?, ?)").join(", ")}) r
-                CROSS JOIN (SELECT ? AS conversation_id) t`,
-      params: [...batch.flatMap((range) => [range.lower, range.upper]), conversationId],
-    }),
-    // Two parameters per range plus the Conversation stay under the 100-parameter cap.
-    49,
-  )) {
-    countByLower.set(Number(row.lower_sequence), Number(row.live_root_count));
-  }
-  const after = new Map<number, number>();
-  let suffix = 0;
-  for (let index = lowerBounds.length - 1; index >= 0; index -= 1) {
-    const lower = lowerBounds[index]!;
-    suffix += countByLower.get(lower) ?? 0;
-    after.set(lower, suffix);
-  }
-  return after;
-}
-
 /**
  * Reads derived Conversation read state for several Members in one snapshot,
- * in a constant number of statements per batch of Members. Returns one entry
- * per distinct input User.
+ * in one statement per batch of Members. Returns one entry per distinct input
+ * User.
  *
  * `latestSequence` is the Conversation's sequence counter (including Replies);
  * `readSequence` is the stored position, or 0 when none exists; `unreadCount`
  * counts root Messages after `readSequence` excluding the Member's own Messages
- * and Tombstones (all live roots after the position, minus the Member's own);
- * `unreadMentionCount` counts root Mentions after `readSequence` plus Reply
- * Mentions after their Thread's participant read position. Tombstoned Messages
- * never count, and a Reply Mention whose participant row is missing counts as
- * unread (position 0) rather than silently disappearing.
+ * and Tombstones, and stops at `UNREAD_COUNT_CAP`: a value below the cap is
+ * exact, the cap itself means "the cap or more". Each Member's count walks
+ * `messages_live_root_idx`, which holds live roots only, and stops at the cap,
+ * so it reads at most the cap plus the Member's own live roots in the walked
+ * range, however far behind the Member is. `unreadMentionCount` counts root
+ * Mentions after `readSequence` plus Reply Mentions after their Thread's
+ * participant read position. Tombstoned Messages never count, and a Reply
+ * Mention whose participant row is missing counts as unread (position 0)
+ * rather than silently disappearing.
  */
 export function readConversationReadStates(
   sql: DomainSqlStorage,
@@ -171,7 +126,7 @@ export function readConversationReadStates(
     return states;
   }
   const latestSequence = readConversationLatestSequence(sql, conversationId) ?? 0;
-  const rows = queryInBatches<ConversationReadStateRow, string>(
+  for (const row of queryInBatches<ConversationReadStateRow, string>(
     sql,
     viewerUserIds,
     (_placeholders, batch) => ({
@@ -179,12 +134,16 @@ export function readConversationReadStates(
                 p.user_id,
                 p.read_sequence,
                 (SELECT COUNT(*)
-                   FROM messages m
-                  WHERE m.conversation_id = p.conversation_id
-                    AND m.author_id = p.user_id
-                    AND m.root_message_id IS NULL
-                    AND m.deleted_at IS NULL
-                    AND m.sequence > p.read_sequence) AS own_root_count,
+                   FROM (
+                     SELECT 1
+                       FROM messages m
+                      WHERE m.conversation_id = p.conversation_id
+                        AND m.root_message_id IS NULL
+                        AND m.deleted_at IS NULL
+                        AND m.sequence > p.read_sequence
+                        AND m.author_id != p.user_id
+                      LIMIT ${UNREAD_COUNT_CAP}
+                   )) AS unread_count,
                 (SELECT COUNT(*)
                    FROM message_mentions mm
                    JOIN messages m ON m.id = mm.message_id
@@ -216,19 +175,12 @@ export function readConversationReadStates(
                 ) p`,
       params: [...batch, conversationId],
     }),
-  );
-  const liveRootsAfter = countLiveRootsAfter(
-    sql,
-    conversationId,
-    rows.map((row) => Number(row.read_sequence)),
-  );
-  for (const row of rows) {
-    const readSequence = Number(row.read_sequence);
+  )) {
     states.set(row.user_id, {
       conversationId,
-      readSequence,
+      readSequence: Number(row.read_sequence),
       latestSequence,
-      unreadCount: (liveRootsAfter.get(readSequence) ?? 0) - Number(row.own_root_count),
+      unreadCount: Number(row.unread_count),
       unreadMentionCount: Number(row.unread_mention_count),
     });
   }

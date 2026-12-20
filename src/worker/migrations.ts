@@ -1389,6 +1389,22 @@ export const MIGRATIONS: readonly Migration[] = [
       END`,
     ],
   },
+  {
+    version: 20,
+    name: "live_root_index",
+    statements: [
+      // Conversation unread counts stop at a cap, so each walks the live roots
+      // after a read position until it finds the cap's worth by others. On the
+      // timeline index that walk also passes every root Tombstone in the
+      // range. This index holds live roots only. `root_message_id` and
+      // `deleted_at` lead the key although every entry has them NULL: the
+      // planner then matches them as equalities and prefers this index over
+      // the timeline index for live-root range scans.
+      `CREATE INDEX messages_live_root_idx
+        ON messages(conversation_id, root_message_id, deleted_at, sequence, author_id)
+        WHERE root_message_id IS NULL AND deleted_at IS NULL`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

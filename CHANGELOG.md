@@ -87,6 +87,14 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   31 ms instead of 84 ms. Searches that were already fast stay about as fast: a rare word, or a
   `from:` author or `has:attachment` with few matches, takes well under a millisecond to a few
   milliseconds either way.
+- A Conversation's unread count now stops at 100. Counts below 100 are exact as before. At 100
+  the API and `read-state.updated` carry `unreadCount: 100`, which means "100 or more", and every
+  badge and label shows `99+`. Sending or deleting a root Message no longer reads the whole unread
+  backlog of every Member who is far behind. Migration 20 adds `messages_live_root_idx`, an index
+  of live root Messages, so a recount also skips root Tombstones. In local tests in workerd, a root
+  send in a 600,000-Message Channel with three Members who never opened it reads 27,145 rows
+  instead of 521,673 and takes about 27 ms instead of about 44 ms. Most of the rows that remain
+  are the unread Mention count, which still reads every Mention of each Member in the Conversation.
 - Messages dated before 1970 or after 2248, and bursts of more than 1,024 Messages in one
   millisecond, no longer fail to send. A Message that cannot be indexed is still sent and
   delivered, and the server logs a `messages not searchable` warning with the count.

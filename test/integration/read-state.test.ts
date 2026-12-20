@@ -24,6 +24,7 @@ import type {
   ConversationSummary,
   Message,
 } from "../../src/shared/api";
+import { UNREAD_COUNT_CAP } from "../../src/shared/read-state";
 
 const ADMIN_INPUT = {
   workspaceName: "Read State Workspace",
@@ -155,6 +156,58 @@ describe("Conversation read state and unread counts", () => {
       // Another Member's read position never changes the viewer's unread count.
       expect((await readConversationEntry(admin.client, room.channel.id)).unreadCount).toBe(1);
     });
+  });
+
+  it("counts unread exactly below the cap and stops at the cap, still excluding own roots and Tombstones", async () => {
+    const app = await startApp({ env: { MESSAGE_SEND_RATE_LIMIT_MAX: "500" } });
+    try {
+      const admin = await setupAdmin(app);
+      const bob = await joinMember(app, admin.client, "bob-cap", "Bob Cap");
+      const room = await createChannel(admin.client, { slug: "cap-room", visibility: "public" });
+      expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+      const bobUnread = async () => (await readConversationEntry(bob.client, room.channel.id)).unreadCount;
+
+      // Inside Bob's unread range: his own roots and two root Tombstones, which never count.
+      const doomed = [
+        await sendMessage(admin.client, room.channel.id, { body: "Doomed one" }),
+        await sendMessage(admin.client, room.channel.id, { body: "Doomed two" }),
+      ];
+      for (let index = 0; index < 3; index += 1) {
+        await sendMessage(bob.client, room.channel.id, { body: `Bob own root ${index}` });
+      }
+      for (const sent of doomed) {
+        await deleteMessage(admin.client, sent.message.id);
+      }
+      const adminRoots: Message[] = [];
+      for (let index = 1; index <= UNREAD_COUNT_CAP - 1; index += 1) {
+        adminRoots.push((await sendMessage(admin.client, room.channel.id, { body: `Admin root ${index}` })).message);
+      }
+      expect(await bobUnread()).toBe(UNREAD_COUNT_CAP - 1);
+
+      adminRoots.push((await sendMessage(admin.client, room.channel.id, { body: "Admin root at the cap" })).message);
+      expect(await bobUnread()).toBe(UNREAD_COUNT_CAP);
+      adminRoots.push((await sendMessage(admin.client, room.channel.id, { body: "Admin root past the cap" })).message);
+      expect(await bobUnread()).toBe(UNREAD_COUNT_CAP);
+      // Bob's own roots after the cap leave it at the cap.
+      await sendMessage(bob.client, room.channel.id, { body: "Bob root past the cap" });
+      expect(await bobUnread()).toBe(UNREAD_COUNT_CAP);
+      // Admin's count is the four roots Bob wrote, exact.
+      expect((await readConversationEntry(admin.client, room.channel.id)).unreadCount).toBe(4);
+
+      // Deleting two of the 101 live roots by others brings back the exact count.
+      await deleteMessage(admin.client, adminRoots[0]!.id);
+      expect(await bobUnread()).toBe(UNREAD_COUNT_CAP);
+      await deleteMessage(admin.client, adminRoots[1]!.id);
+      expect(await bobUnread()).toBe(UNREAD_COUNT_CAP - 1);
+
+      // A partial read leaves an exact count, and the read response carries it.
+      const bobRead = await markConversationRead(bob.client, room.channel.id, {
+        sequence: adminRoots[2]!.sequence,
+      });
+      expect(bobRead.readState.unreadCount).toBe(UNREAD_COUNT_CAP - 2);
+    } finally {
+      await app.stop();
+    }
   });
 
   it("advances monotonically, caps at the newest Message, and treats older submissions as safe no-ops", async () => {

@@ -14,6 +14,7 @@ import {
 } from "../../src/worker/domain/read-state";
 import type { DomainSqlStorage, DomainSqlValue } from "../../src/worker/domain/sql-storage";
 import { MIGRATIONS } from "../../src/worker/migrations";
+import { UNREAD_COUNT_CAP } from "../../src/shared/read-state";
 
 /**
  * The batched reads realtime fanout uses must return, for every User, exactly
@@ -219,7 +220,7 @@ function referenceConversationReadState(db: DatabaseSync, conversationId: string
     conversationId,
     readSequence,
     latestSequence,
-    unreadCount: Number(unread.count),
+    unreadCount: Math.min(Number(unread.count), UNREAD_COUNT_CAP),
     unreadMentionCount: Number(mentions.count),
   };
 }
