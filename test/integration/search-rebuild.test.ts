@@ -64,6 +64,31 @@ async function searchAll(client: HttpClient, q: string): Promise<string[]> {
   throw new Error("too many pages");
 }
 
+/**
+ * Polls the rebuild's committed `done` on one read-only connection, without
+ * yielding, until it has changed `count` times, and returns each change. A
+ * unit takes milliseconds, so the poll sees every commit.
+ */
+function watchCommittedUnits(file: string, count: number): number[] {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const read = db.prepare("SELECT done FROM search_index_rebuild");
+    const steps: number[] = [];
+    let last: number | null = null;
+    const deadline = performance.now() + 30_000;
+    while (performance.now() < deadline) {
+      const row = read.get() as { done: number } | undefined;
+      if (row === undefined) throw new Error("the rebuild finished while watched");
+      if (last !== null && row.done !== last) steps.push(row.done - last);
+      last = row.done;
+      if (steps.length === count) return steps;
+    }
+    throw new Error(`the rebuild stalled at ${last}`);
+  } finally {
+    db.close();
+  }
+}
+
 async function withDataDir(
   run: (dataDir: string) => Promise<void>,
 ): Promise<void> {
@@ -99,16 +124,11 @@ describe("Search index rebuild in workerd", () => {
         expect((await client.get("/api/auth/me")).status).toBe(200);
         expect(await searchStatus(client, "rebuilt")).toBe(503);
 
-        // Kill workerd once a few units have committed.
-        let observed = readRebuildState(file);
-        for (
-          let attempt = 0;
-          attempt < 1_000 && observed.indexed < 5 * UNIT_MESSAGES;
-          attempt += 1
-        ) {
-          await sleep(10);
-          observed = readRebuildState(file);
-        }
+        // Watch the committed progress from a separate connection: each change
+        // is exactly one unit, so no two units commit together. Then kill
+        // workerd mid-rebuild.
+        expect(watchCommittedUnits(file, 20)).toEqual(Array(20).fill(UNIT_MESSAGES));
+        const observed = readRebuildState(file);
         app.process.kill("SIGKILL");
         await app.exited;
         const killed = readRebuildState(file);
@@ -218,6 +238,71 @@ describe("Search index rebuild in workerd", () => {
             rebuilding: false,
             indexed: 200,
           });
+        } finally {
+          await app.stop();
+        }
+      }),
+    120_000,
+  );
+
+  it(
+    "keeps rebuilding at unit cadence while every maintenance sweep fails, and still backs off a failed unit",
+    () =>
+      withDataDir(async (dataDir) => {
+        let app = await startApp({ dataDir, env: ENV });
+        const admin = await setupMentionAdmin(app, "Sweep Failure", "sweep-failure");
+        const port = app.port;
+        await app.stop();
+        const file = await workspaceSqlitePath(dataDir);
+        const seeded = seedUnindexedMessages(
+          file,
+          admin.user.id,
+          2_000,
+          (i) => `rebuilt message ${i}`,
+        );
+        // Every sweep fails pruning an expired session; indexing the 1,000th
+        // Message fails too, after 100 units.
+        const poisoned = seeded.ids[999]!;
+        const db = new DatabaseSync(file);
+        db.exec(`INSERT INTO sessions (id, user_id, token_hash, created_at, last_used_at, expires_at)
+             VALUES ('ses_expired', '${admin.user.id}', 'expired-hash', '2000-01-01T00:00:00.000Z',
+                     '2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z')`);
+        db.exec(`CREATE TRIGGER test_sweep_poison BEFORE DELETE ON sessions
+             BEGIN SELECT RAISE(ABORT, 'poisoned sweep'); END`);
+        db.exec(`CREATE TRIGGER test_rebuild_poison BEFORE UPDATE OF search_key ON messages
+             WHEN NEW.id = '${poisoned}' BEGIN SELECT RAISE(ABORT, 'poisoned'); END`);
+        db.close();
+        const sweepFailures = (text: string) =>
+          text.split('"msg":"attachment maintenance failed"').length - 1;
+        const failure = (attempt: number) =>
+          `"msg":"search index rebuild failed","errorName":"Error","attempt":${attempt}`;
+
+        // No requests from here on: only alarms move the rebuild. A sweep
+        // interval is 60 s, so 100 units at one per sweep would take 100 minutes.
+        app = await startApp({ dataDir, env: ENV, port });
+        try {
+          await app.waitForLog(failure(1), { timeoutMs: 20_000 });
+          await app.waitForLog(failure(2), { timeoutMs: 10_000 });
+          // The failed unit's one-second backoff still spaces the alarms: one
+          // failed sweep between the attempts, not one per millisecond.
+          const text = app.logs.stdout.text;
+          const between = text.slice(text.indexOf(failure(1)), text.indexOf(failure(2)));
+          expect(sweepFailures(between)).toBeLessThanOrEqual(2);
+          expect(readRebuildState(file)).toMatchObject({ rebuilding: true, indexed: 1_000 });
+        } finally {
+          await app.stop();
+        }
+
+        const repair = new DatabaseSync(file);
+        repair.exec("DROP TRIGGER test_rebuild_poison");
+        repair.close();
+        app = await startApp({ dataDir, env: ENV, port });
+        try {
+          await app.waitForLog('"msg":"search index rebuild finished","done":2000', {
+            timeoutMs: 20_000,
+          });
+          expect(sweepFailures(app.logs.stdout.text)).toBeGreaterThan(50);
+          expect(readRebuildState(file)).toMatchObject({ rebuilding: false, indexed: 2_000 });
         } finally {
           await app.stop();
         }

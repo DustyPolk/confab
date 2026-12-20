@@ -923,6 +923,36 @@ describe("application migrations", () => {
       expect(run({ maxMs: 10, now: () => (clock += 20) })).toMatchObject({ first: { finished: true, walked: 7 } });
     });
 
+    it("counts attached file names, which are indexed too, toward a rebuild unit's byte budget", () => {
+      const db = v17();
+      // Twenty Messages newer than the rest, each with a 4-byte body and ten
+      // attached files named with 255 characters: 2,554 indexed bytes each.
+      const insertMessage = db.prepare(`INSERT INTO messages (id, conversation_id, author_id, sequence, body, client_message_id, created_at)
+                                        VALUES (?, 'cnv_General', 'usr_a', ?, 'file', ?, ?)`);
+      const insertAttachment = db.prepare(`INSERT INTO attachments (
+          id, uploader_id, object_key, filename, content_type, byte_size, status,
+          conversation_id, message_id, position, created_at, expires_at, attached_at
+        ) VALUES (?, 'usr_a', ?, ?, 'text/plain', 1, 'attached', 'cnv_General', ?, ?, '${nowIso}', '${nowIso}', '${nowIso}')`);
+      for (let i = 0; i < 20; i += 1) {
+        const id = `msg_files_${String(i).padStart(2, "0")}`;
+        insertMessage.run(id, 100 + i, `cid_${id}`, `2027-01-01T00:00:${String(i).padStart(2, "0")}.000Z`);
+        for (let position = 0; position < 10; position += 1) {
+          const name = `${position}`.padEnd(255, "n");
+          insertAttachment.run(`att_${id}_${position}`, `attachments/${id}/${position}`, name, id, position);
+        }
+      }
+      for (const statement of migration18.statements) db.exec(statement);
+      const perMessage = 4 + 10 * 255;
+      const unit = rebuildSearchIndexUnit(wrap(db), {
+        maxMessages: Number.POSITIVE_INFINITY,
+        maxBytes: 5 * perMessage,
+        maxMs: Number.POSITIVE_INFINITY,
+        now: () => 0,
+      });
+      expect(unit).toEqual({ finished: false, done: 5, total: 27, walked: 5, bytes: 5 * perMessage });
+      db.close();
+    });
+
     it("names a schema 18 database written by an unreleased form of Migration 18", () => {
       const db = new DatabaseSync(":memory:");
       for (const migration of MIGRATIONS) for (const statement of migration.statements) db.exec(statement);
