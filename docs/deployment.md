@@ -1951,13 +1951,14 @@ Do not upgrade without a recent verified backup and a preserved previous image.
   1,000,000 short Messages.
 - The index is then rebuilt from the `messages` table, newest Messages first, by the maintenance
   alarm, never during startup. Each alarm runs one unit and commits it when the alarm ends: the
-  unit stops after about 25 ms of work, 1 MiB of Message text, or 10,000 Messages, whichever
-  comes first, and always indexes at least one Message. The next alarm starts at once. Everything
-  except Search works during the rebuild. A request waits at most for the unit that is running:
-  in local measurements, requests during a rebuild took 28 to 35 ms at the median and at most
-  63 ms. Search was back 9 seconds after start with 1,000,000 short Messages, 17 seconds with
-  200,000 Messages of 1,000 characters, and 49 seconds with 60,000 Messages of 10,000
-  characters. Until the rebuild finishes, `GET /api/search` answers `503` with code
+  unit stops after about 25 ms of work, 1 MiB of Message text and file names, or 10,000 Messages,
+  whichever comes first, and always indexes at least one Message. The next alarm starts at once.
+  Everything except Search works during the rebuild. A request waits for about one unit: in local
+  measurements, requests during a rebuild took 28 to 35 ms at the median, and the slowest request
+  of a run took 53 to 67 ms, 67 ms with the machine at a load average of 4.4. These are typical
+  figures, not a bound. Search was back 9 seconds after start with 1,000,000 short Messages, 17
+  seconds with 200,000 Messages of 1,000 characters, and 49 seconds with 60,000 Messages of
+  10,000 characters. Until the rebuild finishes, `GET /api/search` answers `503` with code
   `search_rebuilding` and `Retry-After: 60`, and the Search page shows "Search is unavailable
   while its index is rebuilt after an upgrade. Try again in a few minutes." The Workspace logs
   progress every 10 seconds and when the rebuild ends, for example

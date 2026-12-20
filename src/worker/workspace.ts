@@ -327,9 +327,9 @@ let warnedSharedClientIpKey = false;
  * together (automatic write coalescing), so a `transactionSync` call is a
  * savepoint, not a commit: a unit commits when the alarm handler first awaits
  * or returns, and several units run in one synchronous stretch would commit,
- * or be lost, together. Each unit stops after the step that
- * passes `unitMs` of work, `unitBytes` of Message bodies, or `unitMessages`
- * Messages (`SEARCH_INDEX_REBUILD_UNIT_MESSAGES` lowers it in tests), so
+ * or be lost, together. Each unit stops after the step that passes `unitMs`
+ * of work, `unitBytes` of Message bodies and attached file names, or
+ * `unitMessages` Messages (`SEARCH_INDEX_REBUILD_UNIT_MESSAGES` lowers it in tests), so
  * requests wait at most about one unit while the alarm rescheduled at once
  * runs the next. A failed unit is retried after `retryMs`, doubling up to
  * `maxRetryMs`. Progress is logged at most every `progressLogMs`.
@@ -590,11 +590,7 @@ export class Workspace extends DurableObject<Env> {
     return computeNextMaintenanceAlarmAt({
       nowMs,
       sweepSeconds: resolveAttachmentCleanupSweepSeconds(this.env),
-      // One millisecond on: workerd drops an alarm set, from its own handler,
-      // for the time of the alarm that is running.
-      dueWorkAt: isSearchIndexRebuilding(sql)
-        ? Math.max(nowMs + 1, this.searchIndexRebuildRetryAt)
-        : null,
+      dueWorkAt: this.searchIndexRebuildDueAt(sql, nowMs),
       hasCadenceWork:
         options.forceCadenceWork === true ||
         hasAttachmentMaintenanceWorkInTransaction(sql) ||
@@ -603,6 +599,18 @@ export class Workspace extends DurableObject<Env> {
         hasRateLimitBucketsInTransaction(sql),
       nextSessionExpiryMs: nextActiveSessionExpiryMsInTransaction(sql),
     });
+  }
+
+  /**
+   * When the next search index rebuild unit is due, or null when no rebuild
+   * is unfinished: at once, or after a failed unit's retry delay. One
+   * millisecond on, because workerd drops an alarm set, from its own handler,
+   * for the time of the alarm that is running.
+   */
+  private searchIndexRebuildDueAt(sql: SqlStorage, nowMs: number): number | null {
+    return isSearchIndexRebuilding(sql)
+      ? Math.max(nowMs + 1, this.searchIndexRebuildRetryAt)
+      : null;
   }
 
   /**
@@ -684,12 +692,12 @@ export class Workspace extends DurableObject<Env> {
     } catch (error) {
       logWorkspaceError({ msg: "attachment maintenance failed", error });
       try {
-        await this.ctx.storage.setAlarm(
-          attachmentMaintenanceAt(
-            Date.now(),
-            resolveAttachmentCleanupSweepSeconds(this.env),
-          ),
-        );
+        // Retry the sweep at its interval, but keep an unfinished rebuild
+        // moving at its own pace.
+        const nowMs = Date.now();
+        const sweepAt = attachmentMaintenanceAt(nowMs, resolveAttachmentCleanupSweepSeconds(this.env));
+        const rebuildAt = this.searchIndexRebuildDueAt(this.ctx.storage.sql, nowMs);
+        await this.ctx.storage.setAlarm(rebuildAt === null ? sweepAt : Math.min(sweepAt, rebuildAt));
       } catch {
         // The next mutation or DO restart schedules maintenance again.
       }

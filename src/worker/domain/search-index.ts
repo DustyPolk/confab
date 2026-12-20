@@ -122,14 +122,15 @@ export interface SearchIndexRebuildProgress {
   readonly total: number;
   /** Messages this unit walked. */
   readonly walked: number;
-  /** Body bytes of the Messages this unit walked. */
+  /** Body and attached file name bytes of the Messages this unit walked. */
   readonly bytes: number;
 }
 
 /**
  * One step reads at most this many Messages, and stops adding Messages once
- * it holds this many body bytes, so a unit checks its budget at least every
- * 64 KiB of text. A step always takes its first Message.
+ * it holds this many bytes of bodies and attached file names, so a unit checks
+ * its budget at least every 64 KiB of text. A step always takes its first
+ * Message.
  */
 const REBUILD_STEP = { messages: 256, bytes: 64 * 1024 } as const;
 
@@ -157,8 +158,9 @@ function olderThan(cursor: RebuildCursor | null): { clause: string; params: stri
  * `budget`, in the caller's transaction, and records how far it got. Messages
  * already indexed (sent or edited since the migration) and Tombstones are
  * skipped, so a unit rolled back by a crash is simply redone. Each step reads
- * its Messages' body sizes (`octet_length` reads no text) and then indexes
- * them with one statement; `+m.search_key` keeps SQLite walking
+ * the sizes of its Messages' bodies and attached file names (`octet_length`
+ * reads no text, and an attachments index on message_id finds the files),
+ * then indexes them with one statement; `+m.search_key` keeps SQLite walking
  * `messages_created_id_idx`.
  */
 export function rebuildSearchIndexUnit(
@@ -186,7 +188,13 @@ export function rebuildSearchIndexUnit(
     const wanted = Math.max(1, Math.min(REBUILD_STEP.messages, budget.maxMessages - walked));
     const next = sql
       .exec<{ created_at: string; id: string; bytes: number }>(
-        `SELECT m.created_at, m.id, octet_length(m.body) AS bytes FROM messages m
+        `SELECT m.created_at, m.id,
+                octet_length(m.body) + COALESCE((
+                  SELECT sum(octet_length(a.filename))
+                    FROM attachments a
+                   WHERE a.message_id = m.id AND a.status = 'attached'
+                ), 0) AS bytes
+           FROM messages m
           WHERE ${upper.clause}
           ORDER BY m.created_at DESC, m.id DESC
           LIMIT ?`,
