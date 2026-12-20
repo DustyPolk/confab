@@ -34,6 +34,13 @@ export function ForgotPasswordPage({ onNavigate }: ForgotPasswordPageProps): Rea
     }
   }, [sent]);
 
+  // A failed request leaves the visitor where they typed, with the error read out.
+  useEffect(() => {
+    if (formError !== null) {
+      inputRef.current?.focus();
+    }
+  }, [formError]);
+
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     if (submitting) {
@@ -141,11 +148,14 @@ export function ForgotPasswordPage({ onNavigate }: ForgotPasswordPageProps): Rea
                 void handleSubmit(event);
               }}
             >
-              {formError !== null ? (
-                <div className="alert alert--error" role="alert">
-                  {formError}
-                </div>
-              ) : null}
+              {/* The live region stays in the page so screen readers announce each new error. */}
+              <div role="alert">
+                {formError !== null ? (
+                  <div className="alert alert--error" id="forgot-form-error">
+                    {formError}
+                  </div>
+                ) : null}
+              </div>
 
               <div className="field">
                 <label htmlFor="forgot-email">Email</label>
@@ -163,9 +173,15 @@ export function ForgotPasswordPage({ onNavigate }: ForgotPasswordPageProps): Rea
                   autoComplete="email"
                   autoCapitalize="none"
                   spellCheck={false}
-                  disabled={submitting}
+                  readOnly={submitting}
                   aria-invalid={emailError !== null ? true : undefined}
-                  aria-describedby={emailError !== null ? "forgot-email-error" : undefined}
+                  aria-describedby={
+                    emailError !== null
+                      ? "forgot-email-error"
+                      : formError !== null
+                        ? "forgot-form-error"
+                        : undefined
+                  }
                   autoFocus
                 />
                 {emailError !== null ? (

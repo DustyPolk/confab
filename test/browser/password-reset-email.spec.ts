@@ -217,7 +217,19 @@ test("a connection over the request limit is told so, in words about itself and 
       const alert = page.getByRole("alert");
       await expect(alert).toHaveText("Too many password reset requests. Try again later.");
       await expect(page.getByRole("heading", { name: "Forgot your password?" })).toBeVisible();
+      // Focus comes back to the field, which now points at the error, so a keyboard or screen reader user is not left on the page body.
+      const field = page.getByLabel("Email");
+      await expect(field).toBeFocused();
+      await expect(field).toHaveAccessibleDescription("Too many password reset requests. Try again later.");
       await shot(page, "07-forgot-password-too-many-requests");
+
+      // The same for a request that never reaches the server, sent from the keyboard.
+      await page.route("**/api/password-resets/request", (route) => route.abort("internetdisconnected"));
+      await page.keyboard.press("Enter");
+      await expect(alert).toHaveText("Could not reach the server. Check your connection and try again.");
+      await expect(field).toHaveAccessibleDescription("Could not reach the server. Check your connection and try again.");
+      await expect(field).toBeFocused();
+      await expect(field).toHaveValue("someone-else@example.test");
     },
     { PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_MAX: "1" },
   );
