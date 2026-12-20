@@ -16,7 +16,7 @@ afterEach(() => {
   }
 });
 
-function envFile(content: string): string {
+function envFile(content: string | Buffer): string {
   const dir = fs.mkdtempSync(path.join(tmpdir(), "confab-migrate-env-"));
   tempDirs.push(dir);
   const file = path.join(dir, "production.env");
@@ -83,6 +83,28 @@ describe("removing the Team Chat settings", () => {
     const file = envFile("APP_URL=https://chat.example.com\nTEAM_CHAT_DOMAIN=chat.example.com\nCONFAB_DOMAIN=chat.example.com\n");
     expect(run("remove", file).status).toBe(0);
     expect(read(file)).toBe("APP_URL=https://chat.example.com\nCONFAB_DOMAIN=chat.example.com\n");
+  });
+
+  it("keeps a line with a byte that is not UTF-8, under a UTF-8 locale", () => {
+    const kept = Buffer.concat([Buffer.from("SMTP_PASSWORD=p"), Buffer.from([0xe4]), Buffer.from("ss\nAPP_URL=https://chat.example.com\n")]);
+    const file = envFile(Buffer.concat([Buffer.from("TEAM_CHAT_DOMAIN=chat.example.com\n"), kept]));
+    const result = spawnSync("sh", [SCRIPT, "remove", file], {
+      encoding: "utf8",
+      env: { ...process.env, LC_ALL: "C.UTF-8", LANG: "C.UTF-8" },
+    });
+    expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
+    expect(fs.readFileSync(file).equals(kept)).toBe(true);
+  });
+
+  it("refuses a file that holds a NUL byte and changes nothing", () => {
+    const content = Buffer.from("TEAM_CHAT_DOMAIN=chat.example.com\nSMTP_PASSWORD=a\0b\n");
+    for (const action of ["copy", "remove"]) {
+      const file = envFile(content);
+      const result = run(action, file);
+      expect(result.status, result.output).toBe(1);
+      expect(result.output).toMatch(/NUL byte/);
+      expect(fs.readFileSync(file).equals(content)).toBe(true);
+    }
   });
 
   it("empties a file that holds only TEAM_CHAT_ lines", () => {

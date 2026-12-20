@@ -25,13 +25,22 @@ if [ ! -w "$file" ]; then
   exit 1
 fi
 
+# Bytes, not characters: under a UTF-8 locale GNU grep treats a line with a
+# byte that is not UTF-8 as binary and prints nothing for it.
+LC_ALL=C
+export LC_ALL
+# The shell cannot hold a NUL byte, so a rewrite would drop it.
+if [ "$(tr -d '\000' < "$file" | wc -c)" -ne "$(wc -c < "$file")" ]; then
+  echo "$file holds a NUL byte, which an env file never needs; remove it first. Nothing was changed." >&2
+  exit 1
+fi
+
 if [ "$action" = remove ]; then
-  if ! grep -q '^TEAM_CHAT_' "$file"; then
+  if ! sed -n '/^TEAM_CHAT_/p' "$file" | grep -q .; then
     echo "$file has no TEAM_CHAT_ lines; nothing was changed."
     exit 0
   fi
-  # grep exits 1 when every line is a TEAM_CHAT_ line.
-  rest=$(grep -v '^TEAM_CHAT_' "$file") || [ $? -eq 1 ]
+  rest=$(sed '/^TEAM_CHAT_/d' "$file")
   if [ -n "$rest" ]; then
     printf '%s\n' "$rest" > "$file"
   else

@@ -926,9 +926,9 @@ export function assertProjectIsThisInstall(config, projectName, suffix) {
     }
     const [name, workingDir = ""] = line.split("\t");
     if (workingDir === "") {
-      others.push(`${name} (no working directory label)`);
+      others.push(`${JSON.stringify(name)} (no working directory label)`);
     } else if (realOrResolved(workingDir) !== projectDir) {
-      others.push(`${name} (from ${workingDir})`);
+      others.push(`${JSON.stringify(name)} (from ${JSON.stringify(workingDir)})`);
     }
   }
   if (others.length > 0) {

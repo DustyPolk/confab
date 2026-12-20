@@ -1744,7 +1744,7 @@ describe("a Compose project that another stack on this host uses", () => {
       CONFAB_PROJECT: "nextcloud",
     });
     expect(res.status).not.toBe(0);
-    expect(res.output).toMatch(/nextcloud-app-1 \(from \/srv\/nextcloud\)/);
+    expect(res.output).toMatch(/"nextcloud-app-1" \(from "\/srv\/nextcloud"\)/);
     expect(res.output).toMatch(/no live state was changed/i);
     expect(res.output).toMatch(/CONFIG FILES/);
     expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe(REAL_COMPOSE_YAML);
@@ -1759,7 +1759,7 @@ describe("a Compose project that another stack on this host uses", () => {
       CONFAB_PROJECT: "nextcloud",
     });
     expect(res.status).not.toBe(0);
-    expect(res.output).toMatch(/nextcloud-app-1 \(no working directory label\)/);
+    expect(res.output).toMatch(/"nextcloud-app-1" \(no working directory label\)/);
     expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe(REAL_COMPOSE_YAML);
   });
 
