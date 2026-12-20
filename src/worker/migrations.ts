@@ -1207,6 +1207,53 @@ export const MIGRATIONS: readonly Migration[] = [
         ON message_mentions(conversation_id, mentioned_user_id, message_id)`,
     ],
   },
+  {
+    version: 18,
+    name: "thread_read_cap_indexed",
+    statements: [
+      // The Thread read-position caps read the Thread's newest sequence with
+      // `id = root OR root_message_id = root`, which matches no index, so every
+      // capped write walked the Conversation back from its newest Message. The
+      // same cap, one arm per index: the root by primary key, the Replies by
+      // the timeline index. NULL when the root is absent, as before.
+      `DROP TRIGGER thread_participants_read_capped_insert`,
+      `DROP TRIGGER thread_participants_read_capped_update`,
+      `CREATE TRIGGER thread_participants_read_capped_insert
+      BEFORE INSERT ON thread_participants
+      WHEN NEW.read_sequence > (
+        SELECT MAX(sequence)
+          FROM (
+            SELECT m.sequence
+              FROM messages m
+             WHERE m.id = NEW.root_message_id AND m.conversation_id = NEW.conversation_id
+            UNION ALL
+            SELECT MAX(m.sequence)
+              FROM messages m
+             WHERE m.conversation_id = NEW.conversation_id AND m.root_message_id = NEW.root_message_id
+          )
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'thread read position cannot exceed the newest Message in the Thread');
+      END`,
+      `CREATE TRIGGER thread_participants_read_capped_update
+      BEFORE UPDATE OF read_sequence ON thread_participants
+      WHEN NEW.read_sequence > (
+        SELECT MAX(sequence)
+          FROM (
+            SELECT m.sequence
+              FROM messages m
+             WHERE m.id = NEW.root_message_id AND m.conversation_id = NEW.conversation_id
+            UNION ALL
+            SELECT MAX(m.sequence)
+              FROM messages m
+             WHERE m.conversation_id = NEW.conversation_id AND m.root_message_id = NEW.root_message_id
+          )
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'thread read position cannot exceed the newest Message in the Thread');
+      END`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

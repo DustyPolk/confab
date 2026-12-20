@@ -297,14 +297,24 @@ function readThreadLatestSequence(
   conversationId: string,
   rootMessageId: string,
 ): number {
+  // One arm per index: the root by primary key, the Replies by the timeline
+  // index. `id = ? OR root_message_id = ?` matches neither index, so SQLite
+  // walks the Conversation back from its newest Message instead.
   const row = sql
     .exec<ThreadLatestRow>(
-      `SELECT MAX(m.sequence) AS latest_sequence
-         FROM messages m
-        WHERE m.conversation_id = ?
-          AND (m.id = ? OR m.root_message_id = ?)`,
-      conversationId,
+      `SELECT MAX(sequence) AS latest_sequence
+         FROM (
+           SELECT sequence
+             FROM messages
+            WHERE id = ? AND conversation_id = ?
+           UNION ALL
+           SELECT MAX(sequence)
+             FROM messages
+            WHERE conversation_id = ? AND root_message_id = ?
+         )`,
       rootMessageId,
+      conversationId,
+      conversationId,
       rootMessageId,
     )
     .toArray()[0];
