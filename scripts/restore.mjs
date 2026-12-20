@@ -168,7 +168,7 @@ function snapshotComposeProjectName(composeText) {
 // data volume. Name both projects; an unreadable name is left to the full
 // validation that follows. The snapshot's name is attacker-controlled and may
 // be another stack on this host, so no ready-made command acts on it.
-function assertSnapshotProjectMatches({ snapshotProject, projectName, source }) {
+function assertSnapshotProjectMatches({ snapshotProject, projectName, source, composeFile }) {
   if (snapshotProject === null || snapshotProject === projectName) {
     return;
   }
@@ -182,7 +182,7 @@ function assertSnapshotProjectMatches({ snapshotProject, projectName, source }) 
     );
   } else {
     lines.push(
-      `The name ${JSON.stringify(snapshotProject)} comes from the snapshot, not from this host. Restore into it only if docker compose ls and docker volume ls show it is a project this install ran before; ` +
+      `The name ${JSON.stringify(snapshotProject)} comes from the snapshot, not from this host, and may be another stack here. Restore into it only if docker compose ls -a lists it with CONFIG FILES ${composeFile}, this checkout's compose.yaml; ` +
         `"Prerequisites" under "Restore" in docs/deployment.md has the steps. Otherwise use a snapshot whose compose.yaml names ${JSON.stringify(projectName)}.`,
     );
   }
@@ -393,6 +393,7 @@ async function restoreSnapshot({ config, info }) {
     snapshotProject: snapshotComposeProjectName(snapshotComposeText),
     projectName,
     source: config.projectOverride !== null ? "from CONFAB_PROJECT" : `from the name: in ${config.composeFile}`,
+    composeFile: path.join(ops.composeProjectDir(config), "compose.yaml"),
   });
   const composeYamlValidation = validateComposeYaml(snapshotComposeText, {
     expectedWorkerdImage: manifest.image.app.ref,
@@ -477,6 +478,7 @@ async function restoreSnapshot({ config, info }) {
 
   // ---- Preflight: local Docker, pinned images, helper image -----------------
   ops.assertDockerAvailable();
+  ops.assertProjectIsThisInstall(config, projectName, "; no live state was changed");
   let imageCheck = ops.checkImageCompatibility({
     manifest,
     imageRef: manifest.image.app.ref,

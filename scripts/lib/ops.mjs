@@ -901,6 +901,45 @@ export function listComposeContainers(projectName, service) {
     .filter((line) => line.length > 0);
 }
 
+/**
+ * Throws when the Compose project has containers that Compose created from a
+ * directory other than this install's project directory. They belong to
+ * another stack, which the restore would fill with this data and whose
+ * containers `up --remove-orphans` would remove. A container without the
+ * label cannot be shown to be this install's, so it counts as another's.
+ */
+export function assertProjectIsThisInstall(config, projectName, suffix) {
+  assertValidComposeProjectName(projectName);
+  const projectDir = composeProjectDir(config);
+  const result = docker([
+    "ps",
+    "-a",
+    "--filter",
+    `label=com.docker.compose.project=${projectName}`,
+    "--format",
+    '{{.Names}}\t{{.Label "com.docker.compose.project.working_dir"}}',
+  ]);
+  const others = [];
+  for (const line of result.stdout.split(/\r?\n/)) {
+    if (line.trim() === "") {
+      continue;
+    }
+    const [name, workingDir = ""] = line.split("\t");
+    if (workingDir === "") {
+      others.push(`${name} (no working directory label)`);
+    } else if (realOrResolved(workingDir) !== projectDir) {
+      others.push(`${name} (from ${workingDir})`);
+    }
+  }
+  if (others.length > 0) {
+    throw new Error(
+      `Compose project ${JSON.stringify(projectName)} has containers that were not created from ${projectDir}: ${others.join(", ")}. ` +
+        `It is another stack on this host, or an install in another directory, and restoring into it would replace its data and remove its containers${suffix}. ` +
+        `docker compose ls -a lists each project with its CONFIG FILES; restore only into a project whose CONFIG FILES is ${path.join(projectDir, COMPOSE_FILE_NAME)}.`,
+    );
+  }
+}
+
 export function inspectContainer(containerId) {
   const result = docker(["inspect", containerId], { allowFailure: true });
   if (result.status !== 0) {

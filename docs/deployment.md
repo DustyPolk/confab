@@ -2005,8 +2005,12 @@ list snapshots and rolls back on failure. It is exercised end-to-end by
   empty data volume. The refusal names both projects. The snapshot's name comes from the
   snapshot, which anyone who can write to the backup directory can edit, so it may name another
   stack on this host, and the restore offers no command that acts on it. Restore into it only
-  when `docker compose ls` and `docker volume ls` show it is a project this install ran before
-  (an install started with `-p <name>`, for example). Then stop the current project with
+  when `docker compose ls -a` lists it with this checkout's `compose.yaml` in the CONFIG FILES
+  column (an install started with `-p <name>`, for example). Another app's stack passes a check
+  of the name alone. Before it changes anything, the restore also stops when the project has a
+  container that Compose did not create from this checkout's directory (the container's
+  `com.docker.compose.project.working_dir` label), or a container without that label. Then
+  stop the current project with
   `docker compose -p <current> down` (without `-v`), since both would publish the same ports,
   and rerun the restore with `CONFAB_PROJECT=<that name>`. The current project's data volume is
   left behind. Compose-level binds
