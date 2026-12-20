@@ -2373,8 +2373,11 @@ Channel page), and Remove from Channel on member rows.
     `level TEXT NOT NULL CHECK (level IN ('all', 'mentions', 'muted'))`, and `updated_at` (no
     backfill rows needed; missing rows resolve to `'all'` for DMs and `'mentions'` for Channels).
 
-  Migration 18 (`search_index_order_keys`) rebuilds the Search index so that a Search reads only
-  readable matches, one page at a time:
+  Migration 18 (`search_index_order_keys`) replaces the Search index so that a Search reads only
+  readable matches, one page at a time. The migration changes only the schema; the Workspace
+  then indexes existing Messages, newest first, in transactions of 10,000 while
+  `search_index_rebuild` holds a row, and Search answers `503 search_rebuilding` until it is
+  empty:
   - `messages.search_key` — immutable, unique, and assigned when a Message is first indexed. It is
     `(8796093022207 − ms) × 1024 + n`, where `ms` is `created_at` in Unix milliseconds clamped to
     0 through 8796093022207 (1970-01-01T00:00:00.000Z through 2248-09-26T15:10:22.207Z) and `n`
