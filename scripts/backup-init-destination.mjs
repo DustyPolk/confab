@@ -14,9 +14,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { FAILURE_HINTS, failureCodeForRestic, parseDestinations, resticCommands } from "./lib/destinations.mjs";
+import { FAILURE_HINTS } from "./lib/backup-status.mjs";
+import { parseDestinations } from "./lib/destination-config.mjs";
 import * as ops from "./lib/ops.mjs";
-import { PROBE_TIMEOUT_MS, ensureCacheDir, loadSecrets, runRestic } from "./lib/restic.mjs";
+import { RESTIC_EXIT, resticCommands } from "./lib/restic-commands.mjs";
+import { PROBE_TIMEOUT_MS, loadSecrets, openResticSession, runStep } from "./lib/restic.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const logger = ops.createLogger("init-destination");
@@ -26,7 +28,7 @@ function fail(message) {
   throw new Error(message);
 }
 
-function main() {
+async function main() {
   const [id, ...extra] = process.argv.slice(2);
   if (id === undefined || id === "--help" || id === "-h" || extra.length > 0) {
     process.stdout.write("Usage: node scripts/backup-init-destination.mjs <ID>\n\nCreates the restic repository for one destination listed in CONFAB_DESTINATIONS.\n");
@@ -38,10 +40,10 @@ function main() {
     forbiddenRoots: [config.backupDir, config.repoRoot],
     defaultResticImage: ops.PINNED_IMAGES.restic,
   });
-  if (parsed.problems.length > 0) {
+  if (!parsed.ok) {
     fail(`Backup destination settings are invalid:\n- ${parsed.problems.join("\n- ")}`);
   }
-  const destination = parsed.destinations.find((entry) => entry.id === id);
+  const destination = parsed.settings.destinations.find((entry) => entry.id === id);
   if (destination === undefined) {
     fail(`${JSON.stringify(id)} is not in CONFAB_DESTINATIONS.`);
   }
@@ -68,30 +70,31 @@ function main() {
       fail(`Secret files are not usable:\n- ${secrets.problems.join("\n- ")}`);
     }
     ops.ensureDirectory(config.backupDir, 0o700);
-    const cacheDir = ensureCacheDir(config.backupDir, destination);
-    const run = (resticArgs, timeoutMs) =>
-      runRestic({ destination, resticArgs, image: parsed.resticImage, cacheDir, credentials: secrets.credentials, timeoutMs });
+    const session = openResticSession({
+      destination,
+      image: parsed.settings.resticImage,
+      backupDir: config.backupDir,
+      credentials: secrets.credentials,
+    });
 
-    const probe = run(resticCommands.probe(destination), PROBE_TIMEOUT_MS);
-    if (probe.exitCode === 0) {
-      const listing = run(resticCommands.snapshots(destination), INIT_TIMEOUT_MS);
-      if (listing.exitCode !== 0 || listing.snapshotTags === null) {
+    const probe = await runStep(session, resticCommands.probe(destination), { timeoutMs: PROBE_TIMEOUT_MS });
+    if (probe.ok) {
+      const listing = await runStep(session, resticCommands.snapshots(destination), { timeoutMs: INIT_TIMEOUT_MS });
+      if (!listing.ok) {
         fail("The repository exists but its snapshots could not be listed.");
       }
-      if (listing.snapshotTags.some((tags) => !tags.includes("confab"))) {
+      if (listing.value.some((snapshot) => !snapshot.tags.includes("confab"))) {
         fail("The repository already holds snapshots that are not Confab's. Use an empty location.");
       }
       logger.info(`Destination ${id}: the repository already exists and opens with its password file. Nothing to do.`);
       return;
     }
-    if (probe.exitCode !== 10) {
-      const code = failureCodeForRestic(probe, "probe");
-      fail(`Destination ${id}: cannot reach or open the location (${code}): ${FAILURE_HINTS[code]}.`);
+    if (probe.exitCode !== RESTIC_EXIT.repositoryMissing) {
+      fail(`Destination ${id}: cannot reach or open the location (${probe.failureCode}): ${FAILURE_HINTS[probe.failureCode]}.`);
     }
-    const init = run(resticCommands.init(destination), INIT_TIMEOUT_MS);
-    if (init.exitCode !== 0) {
-      const code = failureCodeForRestic(init, "init");
-      fail(`Destination ${id}: restic init failed (${code}): ${FAILURE_HINTS[code]}.`);
+    const init = await runStep(session, resticCommands.init(destination), { timeoutMs: INIT_TIMEOUT_MS });
+    if (!init.ok) {
+      fail(`Destination ${id}: restic init failed (${init.failureCode}): ${FAILURE_HINTS[init.failureCode]}.`);
     }
   } catch (error) {
     removeNewPasswordFile();
@@ -106,7 +109,7 @@ function main() {
 }
 
 try {
-  main();
+  await main();
 } catch (error) {
   logger.error(ops.formatError(error));
   process.exitCode = 1;

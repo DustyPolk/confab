@@ -26,15 +26,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import {
-  STATUS_FILE_NAME,
-  buildDockerRunArgs,
-  buildStatus,
-  parseDestinations,
-  resticCommands,
-} from "./lib/destinations.mjs";
+import { STATUS_FILE_NAME, buildStatus } from "./lib/backup-status.mjs";
+import { parseDestinations } from "./lib/destination-config.mjs";
 import * as ops from "./lib/ops.mjs";
-import { ensureCacheDir, loadSecrets, runRestic, uploadToDestination } from "./lib/restic.mjs";
+import { buildDockerRunArgs, resticCommands, resticGlobalArgs } from "./lib/restic-commands.mjs";
+import { ensureCacheDir, loadSecrets, openResticSession, runStep, uploadToDestination } from "./lib/restic.mjs";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const RESTIC_IMAGE = ops.PINNED_IMAGES.restic;
@@ -155,24 +151,29 @@ function destinationEnv(overrides) {
   };
 }
 
+function parsedDestinations(env) {
+  const parsed = parseDestinations(env, { defaultResticImage: RESTIC_IMAGE, forbiddenRoots: [backupDir, PROJECT_ROOT] });
+  assert(parsed.ok, `test destinations are invalid: ${parsed.ok ? "" : parsed.problems.join("; ")}`);
+  return new Map(parsed.settings.destinations.map((destination) => [destination.id, destination]));
+}
+
 function destinations(overrides = {}) {
-  const parsed = parseDestinations(destinationEnv(overrides), { defaultResticImage: RESTIC_IMAGE, forbiddenRoots: [backupDir, PROJECT_ROOT] });
-  assert(parsed.problems.length === 0, `test destinations are invalid: ${parsed.problems.join("; ")}`);
-  return new Map(parsed.destinations.map((destination) => [destination.id, destination]));
+  return parsedDestinations(destinationEnv(overrides));
+}
+
+function session(destination, snapshotDir = null) {
+  const loaded = loadSecrets(destination);
+  assert(loaded.problems.length === 0, `secrets for ${destination.id}: ${loaded.problems.join("; ")}`);
+  return openResticSession({ destination, image: RESTIC_IMAGE, backupDir, credentials: loaded.credentials, snapshotDir });
 }
 
 function upload(destination, snapshot, { weekday = 1, probeTimeoutMs = 25_000 } = {}) {
-  const loaded = loadSecrets(destination);
-  assert(loaded.problems.length === 0, `secrets for ${destination.id}: ${loaded.problems.join("; ")}`);
   return uploadToDestination({
-    destination,
-    credentials: loaded.credentials,
-    image: RESTIC_IMAGE,
-    backupDir,
-    snapshotDir: snapshot.dir,
+    session: session(destination, snapshot.dir),
     manifest: snapshot.manifest,
     manifestSize: snapshot.manifestSize,
     projectName: PROJECT,
+    mode: "quiesced",
     weekday,
     timeoutMs: 300_000,
     probeTimeoutMs,
@@ -180,18 +181,10 @@ function upload(destination, snapshot, { weekday = 1, probeTimeoutMs = 25_000 } 
   });
 }
 
-function resticSnapshotCount(destination) {
-  const loaded = loadSecrets(destination);
-  const result = runRestic({
-    destination,
-    resticArgs: resticCommands.snapshots(destination),
-    image: RESTIC_IMAGE,
-    cacheDir: ensureCacheDir(backupDir, destination),
-    credentials: loaded.credentials,
-    timeoutMs: 120_000,
-  });
-  assert(result.exitCode === 0 && result.snapshotTags !== null, "could not list the repository's snapshots");
-  return result.snapshotTags.length;
+async function resticSnapshotCount(destination) {
+  const listed = await runStep(session(destination), resticCommands.snapshots(destination), { timeoutMs: 120_000 });
+  assert(listed.ok, "could not list the repository's snapshots");
+  return listed.value.length;
 }
 
 function runInit(id, overrides = {}) {
@@ -286,26 +279,21 @@ async function main() {
     assert(output.includes(files.localPassword) && /not this host/.test(output), "init did not say where the password is and to copy it off the host");
   });
 
-  await step("init is idempotent and refuses a repository that holds foreign snapshots", () => {
+  await step("init is idempotent and refuses a repository that holds foreign snapshots", async () => {
     const again = runInit("S3");
     assert(again.status === 0 && /Nothing to do/.test(again.stdout), `second init: ${again.stdout}${again.stderr}`);
     const foreignRepo = path.join(tmpDir, "repo-foreign");
     fs.mkdirSync(foreignRepo, { mode: 0o700 });
-    const foreign = parseDestinations({
+    const foreign = parsedDestinations({
       CONFAB_DESTINATIONS: "FOREIGN",
       CONFAB_DEST_FOREIGN_REPOSITORY: foreignRepo,
       CONFAB_DEST_FOREIGN_PASSWORD_FILE: files.password,
-    }).destinations[0];
-    const cacheDir = ensureCacheDir(backupDir, foreign);
-    const common = { destination: foreign, image: RESTIC_IMAGE, cacheDir, credentials: null, timeoutMs: 120_000 };
-    assert(runRestic({ ...common, resticArgs: resticCommands.init(foreign) }).exitCode === 0, "could not create the foreign repository");
+    }).get("FOREIGN");
     const sample = fixture(9);
-    const backup = runRestic({
-      ...common,
-      resticArgs: [...resticCommands.probe(foreign).slice(0, -2), "backup", "--tag", "someone-else", "/snapshot"],
-      snapshotDir: sample.dir,
-    });
-    assert(backup.exitCode === 0, "could not add a foreign snapshot");
+    const foreignSession = session(foreign, sample.dir);
+    assert((await runStep(foreignSession, resticCommands.init(foreign), { timeoutMs: 120_000 })).ok, "could not create the foreign repository");
+    const foreignBackup = { stage: "backup", args: [...resticGlobalArgs(foreign), "backup", "--tag", "someone-else", "/snapshot"], reader: resticCommands.probe(foreign).reader };
+    assert((await runStep(foreignSession, foreignBackup, { mount: true, timeoutMs: 120_000 })).ok, "could not add a foreign snapshot");
     const refused = spawnSync(process.execPath, [path.join(PROJECT_ROOT, "scripts", "backup-init-destination.mjs"), "FOREIGN"], {
       encoding: "utf8",
       env: {
@@ -322,63 +310,63 @@ async function main() {
   const snapshots = [fixture(0), fixture(1, { "r2/blobs/two": crypto.randomBytes(1024) }), fixture(2, { "r2/blobs/three": crypto.randomBytes(1024) })];
   const first = {};
 
-  await step("upload to the S3 and local destinations: ok, listed, verified", () => {
+  await step("upload to the S3 and local destinations: ok, listed, verified", async () => {
     const dests = destinations();
     for (const id of ["S3", "LOCAL"]) {
-      const attempt = upload(dests.get(id), snapshots[0]);
+      const attempt = await upload(dests.get(id), snapshots[0]);
       assert(attempt.outcome === "ok", `${id}: ${attempt.failureCode}`);
       assert(attempt.resticSnapshot !== null && attempt.verifiedAt !== null && typeof attempt.bytes === "number", `${id}: attempt is incomplete`);
       first[id] = attempt;
     }
   });
 
-  await step("a second upload deduplicates and the default retention keeps both", () => {
+  await step("a second upload deduplicates and the default retention keeps both", async () => {
     const dests = destinations();
     for (const id of ["S3", "LOCAL"]) {
-      const attempt = upload(dests.get(id), snapshots[1]);
+      const attempt = await upload(dests.get(id), snapshots[1]);
       assert(attempt.outcome === "ok", `${id}: ${attempt.failureCode}`);
       assert(attempt.bytes < first[id].bytes / 5, `${id}: the second upload added ${attempt.bytes} bytes after ${first[id].bytes}`);
-      assert(resticSnapshotCount(dests.get(id)) === 2, `${id}: expected 2 restic snapshots`);
+      assert((await resticSnapshotCount(dests.get(id))) === 2, `${id}: expected 2 restic snapshots`);
     }
   });
 
-  await step("keep-daily 1 leaves one restic snapshot, pruned on its weekday", () => {
+  await step("keep-daily 1 leaves one restic snapshot, pruned on its weekday", async () => {
     const dests = destinations({
       CONFAB_DEST_S3_KEEP_DAILY: "1", CONFAB_DEST_S3_KEEP_WEEKLY: "0", CONFAB_DEST_S3_KEEP_MONTHLY: "0",
       CONFAB_DEST_LOCAL_KEEP_DAILY: "1", CONFAB_DEST_LOCAL_KEEP_WEEKLY: "0", CONFAB_DEST_LOCAL_KEEP_MONTHLY: "0",
     });
     for (const id of ["S3", "LOCAL"]) {
-      const attempt = upload(dests.get(id), snapshots[2], { weekday: 7 });
+      const attempt = await upload(dests.get(id), snapshots[2], { weekday: 7 });
       assert(attempt.outcome === "ok", `${id}: ${attempt.failureCode}`);
-      assert(resticSnapshotCount(dests.get(id)) === 1, `${id}: expected 1 restic snapshot`);
+      assert((await resticSnapshotCount(dests.get(id))) === 1, `${id}: expected 1 restic snapshot`);
     }
   });
 
-  await step("a wrong password is wrong_password", () => {
+  await step("a wrong password is wrong_password", async () => {
     const dest = destinations({ CONFAB_DEST_S3_PASSWORD_FILE: files.wrongPassword }).get("S3");
-    const attempt = upload(dest, snapshots[2]);
+    const attempt = await upload(dest, snapshots[2]);
     assert(attempt.outcome === "failed" && attempt.failureCode === "wrong_password", `got ${attempt.failureCode}`);
   });
 
-  await step("refused bucket keys are auth_failed", () => {
+  await step("refused bucket keys are auth_failed", async () => {
     const dest = destinations({ CONFAB_DEST_S3_CREDENTIALS_FILE: files.badCredentials }).get("S3");
-    const attempt = upload(dest, snapshots[2], { probeTimeoutMs: 20_000 });
+    const attempt = await upload(dest, snapshots[2], { probeTimeoutMs: 20_000 });
     assert(attempt.outcome === "failed" && attempt.failureCode === "auth_failed", `got ${attempt.failureCode}`);
   });
 
-  await step("a refused connection is repository_unreachable", () => {
+  await step("a refused connection is repository_unreachable", async () => {
     const dest = destinations({ CONFAB_DEST_S3_REPOSITORY: `s3:http://${gatewayIp}:9/confab-test/repo` }).get("S3");
-    const attempt = upload(dest, snapshots[2], { probeTimeoutMs: 20_000 });
+    const attempt = await upload(dest, snapshots[2], { probeTimeoutMs: 20_000 });
     assert(attempt.outcome === "failed" && attempt.failureCode === "repository_unreachable", `got ${attempt.failureCode}`);
   });
 
-  await step("a missing local directory and an uninitialised location are repository_unreachable", () => {
+  await step("a missing local directory and an uninitialised location are repository_unreachable", async () => {
     const missing = destinations({ CONFAB_DEST_LOCAL_REPOSITORY: path.join(tmpDir, "no-such-dir") }).get("LOCAL");
-    const gone = upload(missing, snapshots[2]);
+    const gone = await upload(missing, snapshots[2]);
     assert(gone.outcome === "failed" && gone.failureCode === "repository_unreachable", `missing dir: ${gone.failureCode}`);
     const empty = path.join(tmpDir, "repo-empty");
     fs.mkdirSync(empty, { mode: 0o700 });
-    const uninitialised = upload(destinations({ CONFAB_DEST_LOCAL_REPOSITORY: empty }).get("LOCAL"), snapshots[2]);
+    const uninitialised = await upload(destinations({ CONFAB_DEST_LOCAL_REPOSITORY: empty }).get("LOCAL"), snapshots[2]);
     assert(uninitialised.failureCode === "repository_unreachable", `empty dir: ${uninitialised.failureCode}`);
   });
 
@@ -387,14 +375,14 @@ async function main() {
     const name = `confab-remote-test-holder-${suffix}`;
     const args = buildDockerRunArgs(dest, {
       image: RESTIC_IMAGE, name, uid: process.getuid(), gid: process.getgid(), cacheDir: ensureCacheDir(backupDir, dest),
-      resticArgs: [...resticCommands.probe(dest).slice(0, -2), "backup", "--stdin-from-command", "--stdin-filename", "hold", "--", "sleep", "90"],
+      resticArgs: [...resticGlobalArgs(dest), "backup", "--stdin-from-command", "--stdin-filename", "hold", "--", "sleep", "90"],
     });
     startedContainers.push(name);
     const holder = spawn("docker", args, { stdio: "ignore" });
     try {
       await ops.poll(() => (dockerQuiet(["ps", "-q", "--filter", `name=${name}`]).stdout.trim() !== "" ? true : undefined), "the lock holder to start", 30_000, 500);
       await ops.sleep(4000);
-      const attempt = upload(dest, snapshots[2]);
+      const attempt = await upload(dest, snapshots[2]);
       assert(attempt.outcome === "failed" && attempt.failureCode === "repository_locked", `got ${attempt.failureCode}`);
     } finally {
       dockerQuiet(["rm", "-f", name]);
@@ -405,7 +393,7 @@ async function main() {
     }
   });
 
-  await step("a corrupted pack is found by the verify step on both destinations", () => {
+  await step("a corrupted pack is found by the verify step on both destinations", async () => {
     const dests = destinations();
     const followUp = fixture(3, { "r2/blobs/four": crypto.randomBytes(4096) });
     const flip = (file) => {
@@ -415,7 +403,7 @@ async function main() {
       fs.closeSync(handle);
     };
     corruptLargestPack(() => listLocalPacks(localRepo), flip);
-    const local = upload(dests.get("LOCAL"), followUp);
+    const local = await upload(dests.get("LOCAL"), followUp);
     assert(local.outcome === "failed" && local.failureCode === "verify_failed", `local: ${local.failureCode}`);
     corruptLargestPack(
       () => {
@@ -427,14 +415,14 @@ async function main() {
         assert(patched.status === 0, "could not corrupt a pack on the S3 server");
       },
     );
-    const remote = upload(dests.get("S3"), followUp);
+    const remote = await upload(dests.get("S3"), followUp);
     assert(remote.outcome === "failed" && remote.failureCode === "verify_failed", `s3: ${remote.failureCode}`);
   });
 
-  await step("a destination failure leaves the local snapshot intact and the next destination running", () => {
+  await step("a destination failure leaves the local snapshot intact and the next destination running", async () => {
     const before = snapshots.map((snapshot) => ops.sha256File(path.join(snapshot.dir, "manifest.json")));
     const dests = destinations({ CONFAB_DEST_S3_REPOSITORY: `s3:http://${gatewayIp}:9/confab-test/repo` });
-    const attempts = [upload(dests.get("S3"), snapshots[2], { probeTimeoutMs: 20_000 }), upload(destinations().get("LOCAL"), fixture(4))];
+    const attempts = [await upload(dests.get("S3"), snapshots[2], { probeTimeoutMs: 20_000 }), await upload(destinations().get("LOCAL"), fixture(4))];
     assert(attempts[0].outcome === "failed" && attempts[0].failureCode === "repository_unreachable", `first: ${attempts[0].failureCode}`);
     assert(attempts[1].failureCode === "verify_failed", `second still ran and failed on the corrupt pack: ${attempts[1].failureCode}`);
     const after = snapshots.map((snapshot) => ops.sha256File(path.join(snapshot.dir, "manifest.json")));
@@ -444,9 +432,9 @@ async function main() {
     }
   });
 
-  await step("a stopped S3 server is repository_unreachable", () => {
+  await step("a stopped S3 server is repository_unreachable", async () => {
     assert(dockerQuiet(["stop", "-t", "2", GATEWAY]).status === 0, "could not stop the S3 test server");
-    const attempt = upload(destinations().get("S3"), snapshots[2], { probeTimeoutMs: 20_000 });
+    const attempt = await upload(destinations().get("S3"), snapshots[2], { probeTimeoutMs: 20_000 });
     assert(attempt.outcome === "failed" && attempt.failureCode === "repository_unreachable", `got ${attempt.failureCode}`);
   });
 
@@ -454,8 +442,8 @@ async function main() {
     const status = buildStatus({
       previous: null,
       now: new Date().toISOString(),
-      local: { outcome: "ok" },
-      attempts: [{ id: "S3", outcome: "failed", failureCode: "repository_unreachable" }],
+      local: { outcome: "ok", snapshotId: snapshots[2].manifest.id, bytes: 1, durationMs: 1, mode: "quiesced", outageMs: 1 },
+      attempts: [{ id: "S3", outcome: "failed", failureCode: "repository_unreachable", snapshotId: snapshots[2].manifest.id, durationMs: 1, verifiedAt: null }],
       configuredIds: ["S3"],
     });
     fs.writeFileSync(path.join(backupDir, STATUS_FILE_NAME), JSON.stringify(status));

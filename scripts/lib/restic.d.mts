@@ -1,13 +1,19 @@
 // Type declarations for scripts/lib/restic.mjs (the shell around restic).
-import type { Destination, FailureCode, ResticResult } from "./destinations.mjs";
+import type { spawn } from "node:child_process";
+
+import type { DestinationAttempt, FailureCode } from "./backup-status.mjs";
+import type { Destination } from "./destination-config.mjs";
+import type { ResticCommand, ResticRunResult } from "./restic-commands.mjs";
 
 export const PROBE_TIMEOUT_MS: number;
+
 export function loadSecrets(
   destination: Destination,
   options?: { uid?: number },
 ): { credentials: Record<string, string> | null; problems: string[] };
 export function ensureCacheDir(backupDir: string, destination: Destination): string;
-export function runRestic(options: {
+
+export interface ResticRunOptions {
   destination: Destination;
   resticArgs: readonly string[];
   image: string;
@@ -15,35 +21,46 @@ export function runRestic(options: {
   snapshotDir?: string | null;
   credentials: Record<string, string> | null;
   timeoutMs: number;
-}): ResticResult;
-
-export interface DestinationAttempt {
-  id: string;
-  outcome: "ok" | "failed";
-  failureCode: FailureCode | null;
-  snapshotId: string;
-  bytes: number | null;
-  durationMs: number;
-  resticSnapshot: string | null;
-  verifiedAt: string | null;
+  onLine: (line: string) => void;
 }
-export function uploadToDestination(options: {
+export type ResticRunner = (options: ResticRunOptions) => Promise<ResticRunResult>;
+export function runRestic(options: ResticRunOptions & { spawnProcess?: typeof spawn }): Promise<ResticRunResult>;
+
+export interface ResticSession {
   destination: Destination;
-  credentials: Record<string, string> | null;
+  run<T>(command: ResticCommand<T>, options: { mount?: boolean; timeoutMs: number }): Promise<{ result: ResticRunResult; value: T | null }>;
+}
+export function openResticSession(options: {
+  destination: Destination;
   image: string;
   backupDir: string;
-  snapshotDir: string;
-  manifest: {
-    id: string;
-    schemaVersion: number;
-    createdAt: string;
-    data: { files: { path: string; size: number }[] };
-    config: { files: { storage: string; size: number }[]; renderedCompose: { storage: string; size: number } };
-  };
+  credentials: Record<string, string> | null;
+  snapshotDir?: string | null;
+  run?: ResticRunner;
+}): ResticSession;
+
+export type StepResult<T> = { ok: true; value: T } | { ok: false; failureCode: FailureCode; exitCode: number | null };
+export function runStep<T>(
+  session: ResticSession,
+  command: ResticCommand<T>,
+  options: { mount?: boolean; timeoutMs: number },
+): Promise<StepResult<T>>;
+
+export interface UploadManifest {
+  id: string;
+  schemaVersion: number;
+  createdAt: string;
+  data: { files: { path: string; size: number }[] };
+  config: { files: { storage: string; size: number }[]; renderedCompose: { storage: string; size: number } };
+}
+export function uploadToDestination(options: {
+  session: ResticSession;
+  manifest: UploadManifest;
   manifestSize: number;
   projectName: string;
+  mode: "quiesced" | "online";
   weekday: number;
   timeoutMs: number;
   probeTimeoutMs?: number;
   logger: { info(message: string): void; warn(message: string): void; error(message: string): void };
-}): DestinationAttempt;
+}): Promise<DestinationAttempt>;

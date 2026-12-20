@@ -1,36 +1,39 @@
 // Runs restic for one backup destination in a short-lived, locked-down
 // container. The argument lists, the docker run line, and the mapping from a
-// result to a failure code are pure and live in destinations.mjs; this file is
-// the shell: it reads the secret files, starts the container, and returns a
-// closed ResticResult.
+// failed run to a failure code are pure and live in restic-commands.mjs; this
+// file is the shell: it reads the secret files, starts the container, and
+// returns closed results.
 //
 // restic's stdout and stderr, and anything a remote repository sends, are
-// untrusted. They are parsed into the fields of ResticResult and are never
-// printed, logged, or put in an error. This file never calls ops.run or
-// ops.docker, whose failure messages quote a command's output.
-import { spawnSync } from "node:child_process";
+// untrusted. They go through the command's reader and the failure-text
+// classifier and are never printed, logged, or put in an error. The only
+// ops.docker calls here pass allowFailure, so no failure message can quote a
+// command's output.
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
+import { FAILURE_HINTS } from "./backup-status.mjs";
+import { checkSecretFileStats, parseCredentials } from "./destination-config.mjs";
 import {
-  FAILURE_HINTS,
-  RESTIC_CACHE_DIR_NAME,
+  RESTIC_EXIT,
   buildDockerRunArgs,
-  checkSecretFileStats,
   classifyFailureText,
   compareSnapshotListing,
   expectedSnapshotFiles,
   failureCodeForRestic,
-  parseCredentials,
-  parseResticStdout,
   resticCommands,
-  shouldPrune,
-} from "./destinations.mjs";
+} from "./restic-commands.mjs";
+import * as ops from "./ops.mjs";
 
 /** restic retries an unreachable repository or refused keys for 15 minutes; the first probe is cut off sooner. */
 export const PROBE_TIMEOUT_MS = 45_000;
-const MAX_OUTPUT_BYTES = 128 * 1024 * 1024;
+const RESTIC_CACHE_DIR_NAME = ".restic-cache";
+/** Only this much of stdout is read for failure text; restic writes its errors to stderr. */
+const STDOUT_CLASSIFY_BYTES = 4096;
+/** A partial line longer than this is classified and dropped, so a run's output never piles up in memory. */
+const MAX_LINE_BYTES = 1024 * 1024;
 
 function secretFileProblem(file, uid) {
   let stats;
@@ -87,12 +90,54 @@ export function ensureCacheDir(backupDir, destination) {
   return dir;
 }
 
+/** Calls `onLine` for each complete line of a stream; a line over MAX_LINE_BYTES is passed on cut short. */
+function eachLine(stream, onLine) {
+  let pending = "";
+  stream.setEncoding("utf8");
+  stream.on("data", (chunk) => {
+    pending += chunk;
+    let newline = pending.indexOf("\n");
+    while (newline !== -1) {
+      onLine(pending.slice(0, newline));
+      pending = pending.slice(newline + 1);
+      newline = pending.indexOf("\n");
+    }
+    if (pending.length > MAX_LINE_BYTES) {
+      onLine(pending);
+      pending = "";
+    }
+  });
+  stream.on("end", () => {
+    if (pending !== "") {
+      onLine(pending);
+    }
+  });
+}
+
+function removeContainer(name) {
+  ops.docker(["rm", "-f", name], { allowFailure: true, timeoutMs: 60_000 });
+}
+
 /**
- * Runs one restic command and returns a ResticResult. `credentials` is what
- * loadSecrets returned: its values go to the docker client's environment, and
- * the container receives them by name (`-e KEY`), so none is in an argument.
+ * Runs one restic command in its container. stdout goes to `onLine` a line at
+ * a time; stderr and the head of stdout are read only for a failure hint.
+ * `credentials` is what loadSecrets returned: its values go to the docker
+ * client's environment, and the container receives them by name (`-e KEY`), so
+ * none is in an argument.
+ *
+ * @returns {Promise<{ exitCode: number | null, timedOut: boolean, failureHint: "auth" | "network" | null }>}
  */
-export function runRestic({ destination, resticArgs, image, cacheDir, snapshotDir = null, credentials, timeoutMs }) {
+export function runRestic({
+  destination,
+  resticArgs,
+  image,
+  cacheDir,
+  snapshotDir = null,
+  credentials,
+  timeoutMs,
+  onLine,
+  spawnProcess = spawn,
+}) {
   const name = `confab-restic-${crypto.randomBytes(6).toString("hex")}`;
   const args = buildDockerRunArgs(destination, {
     image,
@@ -104,26 +149,84 @@ export function runRestic({ destination, resticArgs, image, cacheDir, snapshotDi
     snapshotDir,
     credentialKeys: credentials === null ? [] : Object.keys(credentials),
   });
-  const run = spawnSync("docker", args, {
-    encoding: "utf8",
-    env: { ...process.env, ...(credentials ?? {}) },
-    maxBuffer: MAX_OUTPUT_BYTES,
-    timeout: timeoutMs,
-    stdio: ["ignore", "pipe", "pipe"],
+  return new Promise((resolve) => {
+    let hint = null;
+    const classify = (text) => {
+      if (hint !== "auth") {
+        hint = classifyFailureText(text) ?? hint;
+      }
+    };
+    let timedOut = false;
+    const child = spawnProcess("docker", args, {
+      env: { ...process.env, ...(credentials ?? {}) },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdoutRead = 0;
+    eachLine(child.stdout, (line) => {
+      if (stdoutRead < STDOUT_CLASSIFY_BYTES) {
+        classify(line.slice(0, STDOUT_CLASSIFY_BYTES - stdoutRead));
+        stdoutRead += line.length + 1;
+      }
+      onLine(line);
+    });
+    eachLine(child.stderr, classify);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGTERM");
+    }, timeoutMs);
+    let settled = false;
+    const finish = (exitCode) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      // A timeout stops the docker client; make sure the container is gone too.
+      removeContainer(name);
+      const failed = timedOut || exitCode !== RESTIC_EXIT.ok;
+      resolve({ exitCode, timedOut, failureHint: failed ? hint : null });
+    };
+    child.on("error", () => finish(null));
+    child.on("close", (code) => finish(typeof code === "number" ? code : null));
   });
-  // A timeout stops the docker client; make sure the container is gone too.
-  spawnSync("docker", ["rm", "-f", name], { stdio: "ignore", timeout: 60_000 });
-  const timedOut = run.error?.code === "ETIMEDOUT";
-  const exitCode = typeof run.status === "number" ? run.status : null;
-  const stdout = typeof run.stdout === "string" ? run.stdout : "";
-  const stderr = typeof run.stderr === "string" ? run.stderr : "";
-  const failed = timedOut || exitCode !== 0;
+}
+
+/**
+ * Binds the things every restic run for one destination shares. `run` is
+ * runRestic unless a test passes its own with the same contract.
+ */
+export function openResticSession({ destination, image, backupDir, credentials, snapshotDir = null, run = runRestic }) {
+  const cacheDir = ensureCacheDir(backupDir, destination);
   return {
-    exitCode,
-    timedOut,
-    failureHint: failed ? classifyFailureText(`${stderr}\n${stdout.slice(0, 4096)}`) : null,
-    ...parseResticStdout(stdout),
+    destination,
+    run: (command, { mount = false, timeoutMs }) => {
+      const reader = command.reader();
+      return run({
+        destination,
+        resticArgs: command.args,
+        image,
+        cacheDir,
+        snapshotDir: mount ? snapshotDir : null,
+        credentials,
+        timeoutMs,
+        onLine: reader.line,
+      }).then((result) => ({ result, value: reader.value() }));
+    },
   };
+}
+
+/**
+ * Runs one command and says whether it worked: exit 0, not cut off, and output
+ * that holds what the command must report.
+ *
+ * @returns {Promise<{ ok: true, value: unknown } | { ok: false, failureCode: string, exitCode: number | null }>}
+ */
+export async function runStep(session, command, options) {
+  const { result, value } = await session.run(command, options);
+  if (result.exitCode === RESTIC_EXIT.ok && !result.timedOut && value !== null) {
+    return { ok: true, value };
+  }
+  return { ok: false, failureCode: failureCodeForRestic(result, command.stage), exitCode: result.exitCode };
 }
 
 /**
@@ -132,109 +235,74 @@ export function runRestic({ destination, resticArgs, image, cacheDir, snapshotDi
  * subset of the data back, then apply retention. Never throws for a restic or
  * repository failure; returns the attempt for status.json. Log lines hold
  * fixed text, the destination ID, and validated numbers only.
- *
- * @returns {{ id: string, outcome: "ok" | "failed", failureCode: string | null, snapshotId: string,
- *   bytes: number | null, durationMs: number, resticSnapshot: string | null, verifiedAt: string | null }}
  */
-export function uploadToDestination({
-  destination,
-  credentials,
-  image,
-  backupDir,
-  snapshotDir,
+export async function uploadToDestination({
+  session,
   manifest,
   manifestSize,
   projectName,
+  mode,
   weekday,
   timeoutMs,
   probeTimeoutMs = PROBE_TIMEOUT_MS,
   logger,
 }) {
+  const { destination } = session;
   const started = Date.now();
-  const attempt = {
-    id: destination.id,
-    outcome: "failed",
-    failureCode: null,
-    snapshotId: manifest.id,
-    bytes: null,
-    durationMs: 0,
-    resticSnapshot: null,
-    verifiedAt: null,
-  };
-  const finish = (failureCode) => {
-    attempt.durationMs = Date.now() - started;
+  let verifiedAt = null;
+  const finish = (failureCode, uploaded = null) => {
+    const durationMs = Date.now() - started;
     if (failureCode === null) {
-      attempt.outcome = "ok";
-      logger.info(`Destination ${destination.id}: ${manifest.id} uploaded and verified in ${attempt.durationMs}ms.`);
-    } else {
-      attempt.failureCode = failureCode;
-      logger.error(
-        `Destination ${destination.id}: failed with ${failureCode}: ${FAILURE_HINTS[failureCode]}. ` +
-          "The local snapshot is committed and the other destinations still run.",
-      );
+      logger.info(`Destination ${destination.id}: ${manifest.id} uploaded and verified in ${durationMs}ms.`);
+      return { id: destination.id, outcome: "ok", snapshotId: manifest.id, durationMs, ...uploaded, verifiedAt };
     }
-    return attempt;
+    logger.error(
+      `Destination ${destination.id}: failed with ${failureCode}: ${FAILURE_HINTS[failureCode]}. ` +
+        "The local snapshot is committed and the other destinations still run.",
+    );
+    return { id: destination.id, outcome: "failed", failureCode, snapshotId: manifest.id, durationMs, verifiedAt };
   };
 
-  let cacheDir;
-  try {
-    cacheDir = ensureCacheDir(backupDir, destination);
-  } catch {
-    return finish("unknown");
-  }
-  const step = (resticArgs, { mount = false, timeout = timeoutMs } = {}) => {
-    const result = runRestic({
-      destination,
-      resticArgs,
-      image,
-      cacheDir,
-      snapshotDir: mount ? snapshotDir : null,
-      credentials,
-      timeoutMs: timeout,
-    });
-    return { result, ok: result.exitCode === 0 && !result.timedOut };
-  };
-
-  const probe = step(resticCommands.probe(destination), { timeout: probeTimeoutMs });
+  const probe = await runStep(session, resticCommands.probe(destination), { timeoutMs: probeTimeoutMs });
   if (!probe.ok) {
-    return finish(failureCodeForRestic(probe.result, "probe"));
+    return finish(probe.failureCode);
   }
-  const backup = step(
+  const backup = await runStep(
+    session,
     resticCommands.backup(destination, {
       projectName,
       snapshotId: manifest.id,
       schemaVersion: manifest.schemaVersion,
-      mode: "quiesced",
+      mode,
       createdAt: manifest.createdAt,
     }),
-    { mount: true },
+    { mount: true, timeoutMs },
   );
-  if (!backup.ok || backup.result.snapshotId === null) {
-    return finish(failureCodeForRestic(backup.result, "backup"));
+  if (!backup.ok) {
+    return finish(backup.failureCode);
   }
-  attempt.resticSnapshot = backup.result.snapshotId;
-  attempt.bytes = backup.result.dataAdded;
+  const uploaded = backup.value;
 
-  const listing = step(resticCommands.list(destination, { resticSnapshot: backup.result.snapshotId }));
-  if (!listing.ok || listing.result.files === null) {
-    return finish(failureCodeForRestic(listing.result, "verify"));
+  const listing = await runStep(session, resticCommands.list(destination, { resticSnapshot: uploaded.resticSnapshot }), { timeoutMs });
+  if (!listing.ok) {
+    return finish(listing.failureCode);
   }
-  const compared = compareSnapshotListing(expectedSnapshotFiles(manifest, manifestSize), listing.result.files);
+  const compared = compareSnapshotListing(expectedSnapshotFiles(manifest, manifestSize), listing.value);
   if (!compared.ok) {
     logger.error(`Destination ${destination.id}: the uploaded snapshot differs from the local one (${compared.problems.join(", ")}).`);
     return finish("verify_failed");
   }
   if (destination.verifyPercent > 0) {
-    const check = step(resticCommands.check(destination));
+    const check = await runStep(session, resticCommands.check(destination), { timeoutMs });
     if (!check.ok) {
-      return finish(failureCodeForRestic(check.result, "verify"));
+      return finish(check.failureCode);
     }
   }
-  attempt.verifiedAt = new Date().toISOString();
+  verifiedAt = new Date().toISOString();
 
-  const forget = step(resticCommands.forget(destination, { projectName, prune: shouldPrune(destination, weekday) }));
+  const forget = await runStep(session, resticCommands.forget(destination, { projectName, weekday }), { timeoutMs });
   if (!forget.ok) {
-    return finish(failureCodeForRestic(forget.result, "retention"));
+    return finish(forget.failureCode);
   }
-  return finish(null);
+  return finish(null, uploaded);
 }
