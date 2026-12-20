@@ -128,6 +128,8 @@ describe.skipIf(!composeAvailable)("the refused cases against Compose's own env-
 
   // `config --environment` prints the variables Compose read, after it has
   // chosen the files, so a COMPOSE_FILE naming a missing file fails instead.
+  // compose.yaml exists, so any missing-file failure means Compose went looking
+  // for a file the env file named. Its wording differs between Compose builds.
   function composeView(text: string): string {
     const envFile = path.join(dir, "case.env");
     fs.writeFileSync(envFile, text);
@@ -141,7 +143,7 @@ describe.skipIf(!composeAvailable)("the refused cases against Compose's own env-
 
   it("shows that Compose acts on each one", () => {
     for (const [label, text] of REFUSED) {
-      expect(composeView(text), label).toMatch(/^(?:COMPOSE_(?!PROJECT_NAME=confab-env-grammar)[A-Z_]+|CONFAB_ENV_FILE)=|COMPOSE_FILE environment variable/m);
+      expect(composeView(text), label).toMatch(/^(?:COMPOSE_(?!PROJECT_NAME=confab-env-grammar)[A-Z_]+|CONFAB_ENV_FILE)=|COMPOSE_FILE environment variable|^(?:stat|open) .*: no such file or directory/m);
     }
   });
 });
