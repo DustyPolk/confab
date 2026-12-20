@@ -29,17 +29,31 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   edit, and delete. The Notification preference options and the last-Admin rule are also shared.
 - A new direct message opened with `?to=` no longer replaces a recipient you picked first, and
   shows a notice when that Member is not active.
-- Search reads only Messages in the caller's own Channels and DMs and stops after one page. In
-  local tests, a common-word search over 600,000 Messages takes about 37 ms instead of about
-  415 ms, and editing or deleting a Message no longer scans the Search index.
+- Search reads only Messages in the caller's own Channels and DMs and stops after one page, and
+  editing or deleting a Message no longer scans the Search index. In local tests in workerd with
+  300,000 Messages the caller can read and 300,000 they cannot, a common-word search takes about
+  37 ms instead of about 414 ms, `in:#general` about 12 ms instead of 223 ms, and an edit about
+  31 ms instead of 84 ms. Searches that were already fast stay about as fast: a rare word, or a
+  `from:` author or `has:attachment` with few matches, takes well under a millisecond to a few
+  milliseconds either way.
+- Messages dated before 1970 or after 2248, and bursts of more than 1,024 Messages in one
+  millisecond, no longer fail to send. A Message that cannot be indexed is still sent and
+  delivered, and the server logs a `messages not searchable` warning with the count.
 - Search results render Message formatting (bold, italics, code, links) the way the timeline
-  does, instead of showing the raw Markdown. Matched words are still highlighted.
+  does, instead of showing the raw Markdown. Block formatting such as code blocks, quotes, and
+  lists is shown as plain text on one line. Matched words are still highlighted.
 
 ### Upgrade notes
 
-- Migration 18 rebuilds the Search index when the server starts. The first request waits for the
-  rebuild, which took about 1.2 seconds per 300,000 Messages in local tests. Take a backup before
-  upgrading: rolling back to an earlier version needs a restore of that backup.
+- Migration 18 changes the Search index. The migration itself is quick; the server then rebuilds
+  the index from your Messages in the background, starting with the newest. Until the rebuild
+  finishes, Search shows "Search is unavailable while its index is rebuilt after an upgrade" and
+  the API answers `503`; everything else works. In local tests the server answered its first
+  request about 1 second after starting and Search was back after about 4 seconds with 600,000
+  Messages and about 6.4 seconds with 1,000,000. See "Upgrade procedure" in
+  `docs/deployment.md` for the log lines to expect if something goes wrong.
+- Take a backup before upgrading: rolling back to an earlier version needs a restore of that
+  backup, because earlier versions refuse a database that has Migration 18.
 
 ## [0.2.0-beta.1] - 2026-12-19
 

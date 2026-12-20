@@ -1952,10 +1952,12 @@ Do not upgrade without a recent verified backup and a preserved previous image.
   rebuild finishes. Everything except Search works during the rebuild, and requests wait at most
   for one alarm (about 0.3 seconds). Until the rebuild finishes, `GET /api/search` answers
   `503` with code `search_rebuilding` and `Retry-After: 60`, and the Search page shows "Search is
-  unavailable while its index is rebuilt after an upgrade. Try again in a few minutes." In a
-  local measurement with 1,000,000 Messages in workerd, the first request was answered 1.1
-  seconds after start and Search answered 6.4 seconds after start. A crash or restart during the
-  rebuild keeps every finished transaction and continues where it stopped.
+  unavailable while its index is rebuilt after an upgrade. Try again in a few minutes." In local
+  measurements in workerd, the first request was answered about 1.1 seconds after start, and
+  Search answered 4.0 seconds after start with 600,000 Messages and 6.4 seconds with 1,000,000.
+  There is no size limit: a larger Workspace takes longer to become searchable, not to start. A
+  crash or restart during the rebuild keeps every finished transaction and continues where it
+  stopped, so no preflight check is needed.
 - What the operator sees if Migration 18 goes wrong:
   - **A migration statement fails** (for example, the disk is full): the migration rolls back and
     the data stays at Migration 17. The Workspace logs
@@ -1972,7 +1974,9 @@ Do not upgrade without a recent verified backup and a preserved previous image.
     before 1970 or after 2248-09-26 are searchable and sort correctly.
 - Back up before upgrading: an upgrade runs migrations in place and there are no down migrations.
   Rollback therefore restores the pre-upgrade data directory and the previous pinned image, not
-  merely the old image against migrated data.
+  merely the old image against migrated data. After Migration 18 in particular, an earlier image
+  refuses the data directory (its schema version is newer than that code), so rolling back always
+  needs the pre-upgrade snapshot.
 
 ### Rollback
 
