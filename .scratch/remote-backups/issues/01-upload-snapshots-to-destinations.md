@@ -94,7 +94,7 @@ lock goes stale (restic: 30 minutes) or `restic unlock` runs. The test clears it
 
 ## Verification
 
-See the final comment below for the run results.
+See the comment below.
 
 ## Open
 
@@ -108,3 +108,15 @@ See the final comment below for the run results.
   capabilities. Running the backup as a non-root operator in the `docker` group gives a non-root restic.
 
 ## Comments
+
+### 2026-12-20, verification at the branch head
+
+- `pnpm check`: 86 files passed, 1378 tests (69 new in `test/unit/destinations.test.ts`).
+- `pnpm build`: ok.
+- `pnpm test:backup-remote`: all 16 steps passed (about 3 minutes).
+- `BACKUP_TEST_SKIP_BUILD=1 pnpm test:backup-restore`: passed in 58 s, including the new local-destination phase.
+- `pnpm smoke:production`: passed.
+- Docker before and after: no containers, volumes, or networks left. `smoke:production` rebuilds
+  `confab:production` (its image id changed, as it does on any run); the restic and versitygw images the work pulled were removed.
+- `status.json` is now written on every backup run, so the restore test's "only nightly/ and weekly/ in the
+  backup directory" check also allows `status.json` and `.restic-cache/`.
