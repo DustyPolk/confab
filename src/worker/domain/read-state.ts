@@ -22,7 +22,8 @@
  *   Thread read position. Tombstones carry no Mentions, and Mention unread
  *   derivation never excludes the acting Member's own Messages. Reading a
  *   Conversation clears only root Mentions; reading a Thread clears only Reply
- *   Mentions.
+ *   Mentions. Counting reads only Mentions after the read positions (see
+ *   `readConversationReadStates`).
  * - Joining or being added to a Channel (and Channel creation auto-join,
  *   `#general` auto-join, invite acceptance, and DM creation's creator)
  *   initializes the position at the newest sequence so prior history is
@@ -112,9 +113,14 @@ type ConversationReadStateRow = {
  * so it reads at most the cap plus the Member's own live roots in the walked
  * range, however far behind the Member is. `unreadMentionCount` counts root
  * Mentions after `readSequence` plus Reply Mentions after their Thread's
- * participant read position. Tombstoned Messages never count, and a Reply
- * Mention whose participant row is missing counts as unread (position 0)
- * rather than silently disappearing.
+ * participant read position. Tombstones carry no Mention rows, so they never
+ * count. The root Mentions are one range of `message_mentions_unread_idx`.
+ * The Reply Mentions are walked only in Threads where the participant row's
+ * `mention_sequence` (newest live Reply Mention) is after its read position,
+ * through the partial index `thread_participants_unread_mention_idx`. The rows
+ * read grow with the Member's unread Mentions, not with the Conversation's
+ * Mention history. A live Reply Mention always has a participant row
+ * (`thread_participants_keep_mentioned` refuses to delete it).
  */
 export function readConversationReadStates(
   sql: DomainSqlStorage,
@@ -146,23 +152,20 @@ export function readConversationReadStates(
                    )) AS unread_count,
                 (SELECT COUNT(*)
                    FROM message_mentions mm
-                   JOIN messages m ON m.id = mm.message_id
                   WHERE mm.conversation_id = p.conversation_id
                     AND mm.mentioned_user_id = p.user_id
-                    AND m.deleted_at IS NULL
-                    AND (
-                      (m.root_message_id IS NULL AND m.sequence > p.read_sequence)
-                      OR (
-                        m.root_message_id IS NOT NULL
-                        AND NOT EXISTS (
-                          SELECT 1
-                            FROM thread_participants tp
-                           WHERE tp.root_message_id = m.root_message_id
-                             AND tp.user_id = mm.mentioned_user_id
-                             AND m.sequence <= tp.read_sequence
-                        )
-                      )
-                    )) AS unread_mention_count
+                    AND mm.root_message_id IS NULL
+                    AND mm.sequence > p.read_sequence)
+                + (SELECT COUNT(*)
+                     FROM thread_participants tp
+                     CROSS JOIN message_mentions mm
+                       ON mm.conversation_id = tp.conversation_id
+                      AND mm.mentioned_user_id = tp.user_id
+                      AND mm.root_message_id = tp.root_message_id
+                      AND mm.sequence > tp.read_sequence
+                    WHERE tp.conversation_id = p.conversation_id
+                      AND tp.user_id = p.user_id
+                      AND tp.mention_sequence > tp.read_sequence) AS unread_mention_count
                 FROM (
                   SELECT
                     v.column1 AS user_id,
@@ -346,12 +349,10 @@ export function readThreadReadStates(
                     AND m.sequence > tp.read_sequence) AS unread_reply_count,
                 (SELECT COUNT(*)
                    FROM message_mentions mm
-                   JOIN messages m ON m.id = mm.message_id
-                  WHERE mm.mentioned_user_id = tp.user_id
-                    AND m.conversation_id = t.conversation_id
-                    AND m.root_message_id = t.root_message_id
-                    AND m.deleted_at IS NULL
-                    AND m.sequence > tp.read_sequence) AS unread_mention_count
+                  WHERE mm.conversation_id = t.conversation_id
+                    AND mm.mentioned_user_id = tp.user_id
+                    AND mm.root_message_id = t.root_message_id
+                    AND mm.sequence > tp.read_sequence) AS unread_mention_count
                 FROM (VALUES ${viewerRows(batch)}) v
                 CROSS JOIN (SELECT ? AS conversation_id, ? AS root_message_id) t
                 JOIN thread_participants tp

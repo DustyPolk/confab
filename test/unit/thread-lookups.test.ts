@@ -67,7 +67,15 @@ function sqlFor(db: DatabaseSync): DomainSqlStorage {
   };
 }
 
-type Step = { sql: string; params: SQLInputValue[] };
+/** A Mention row is written in the form the target schema takes (see `load`). */
+type Step = { sql: string; params: SQLInputValue[]; mention?: true };
+
+const MENTION_BEFORE_POSITIONS =
+  "INSERT OR IGNORE INTO message_mentions (mentioned_user_id, created_at, message_id, conversation_id) VALUES (?, ?, ?, ?)";
+const MENTION_WITH_POSITIONS = `INSERT OR IGNORE INTO message_mentions (message_id, conversation_id, mentioned_user_id, created_at, root_message_id, sequence)
+  SELECT id, conversation_id, ?, ?, root_message_id, sequence FROM messages WHERE id = ? AND conversation_id = ?`;
+/** The migration that stores each Mention's Thread root and sequence. */
+const MENTION_POSITIONS_VERSION = 21;
 
 /**
  * A random Workspace as a list of statements, so the same data can be loaded
@@ -114,7 +122,7 @@ function randomWorkspace(seed: number) {
         roots.push(id);
       }
       if (random() < 0.3) {
-        add("INSERT OR IGNORE INTO message_mentions (message_id, conversation_id, mentioned_user_id, created_at) VALUES (?, ?, ?, ?)", id, conversation, pick(users), at);
+        steps.push({ sql: MENTION_BEFORE_POSITIONS, params: [pick(users), at, id, conversation], mention: true });
       }
     }
     add("UPDATE conversations SET last_sequence = ? WHERE id = ?", count, conversation);
@@ -140,9 +148,12 @@ function randomWorkspace(seed: number) {
 }
 
 function load(db: DatabaseSync, steps: readonly Step[]): void {
+  const positions = (db.prepare("PRAGMA table_info(message_mentions)").all() as Array<{ name: string }>).some(
+    (column) => column.name === "sequence",
+  );
   db.exec("BEGIN");
   for (const step of steps) {
-    db.prepare(step.sql).run(...step.params);
+    db.prepare(step.mention && positions ? MENTION_WITH_POSITIONS : step.sql).run(...step.params);
   }
   db.exec("COMMIT");
 }
@@ -173,10 +184,16 @@ describe("indexed Thread lookups match the OR definitions", () => {
   it("keeps or releases mention-only Thread participants exactly as before", () => {
     let kept = 0;
     let released = 0;
+    let refused = 0;
     for (const seed of SEEDS) {
       const workspace = randomWorkspace(seed);
-      const db = openAt(Infinity);
+      // Mentions left on Tombstones only exist in databases written before
+      // Mention positions, so load the Workspace there and migrate it.
+      const db = openAt(MENTION_POSITIONS_VERSION - 1);
       load(db, workspace.steps);
+      for (const statement of MIGRATIONS.find((migration) => migration.version === MENTION_POSITIONS_VERSION)!.statements) {
+        db.exec(statement);
+      }
       const sql = sqlFor(db);
       const participants = db
         .prepare("SELECT root_message_id, conversation_id, user_id FROM thread_participants WHERE source = 'mention'")
@@ -191,12 +208,27 @@ describe("indexed Thread lookups match the OR definitions", () => {
             db.prepare(OLD_AUTHORED).get(conversationId, rootId, rootId, userId) !== undefined ||
             db.prepare(OLD_OTHER_MENTION).get(userId, conversationId, rootId, rootId) !== undefined;
           db.exec("SAVEPOINT probe");
-          releaseMentionThreadParticipants(sql, { rootMessageId: rootId, conversationId, userIds: [userId] });
+          let refusal: string | null = null;
+          try {
+            releaseMentionThreadParticipants(sql, { rootMessageId: rootId, conversationId, userIds: [userId] });
+          } catch (error) {
+            refusal = (error as Error).message;
+          }
           const stillThere =
             db.prepare("SELECT 1 FROM thread_participants WHERE root_message_id = ? AND user_id = ?").get(rootId, userId) !== undefined;
           db.exec("ROLLBACK TO probe");
           db.exec("RELEASE probe");
-          expect(stillThere, `${seed} ${conversationId} ${rootId} ${userId}`).toBe(expectKept);
+          const label = `${seed} ${conversationId} ${rootId} ${userId}`;
+          if (refusal !== null) {
+            // Only a release named with another Conversation, which no write
+            // path makes, reaches a participant who still has a live Reply
+            // Mention in the Thread; the schema refuses to drop that row.
+            expect(refusal, label).toMatch(/live Reply Mention/);
+            expect(conversationId, label).not.toBe(participant.conversation_id);
+            refused += 1;
+            continue;
+          }
+          expect(stillThere, label).toBe(expectKept);
           if (expectKept) {
             kept += 1;
           } else {
@@ -207,6 +239,7 @@ describe("indexed Thread lookups match the OR definitions", () => {
     }
     expect(kept).toBeGreaterThan(200);
     expect(released).toBeGreaterThan(200);
+    expect(refused).toBeGreaterThan(0);
   });
 
   it("caps Thread read positions on insert and update exactly as the OR triggers did", () => {
@@ -253,7 +286,12 @@ describe("indexed Thread lookups match the OR definitions", () => {
           rejected += 1;
         }
       }
-      const dump = (db: DatabaseSync) => db.prepare("SELECT * FROM thread_participants ORDER BY root_message_id, user_id").all();
+      const dump = (db: DatabaseSync) =>
+        db
+          .prepare(
+            "SELECT root_message_id, conversation_id, user_id, source, read_sequence, joined_at, updated_at FROM thread_participants ORDER BY root_message_id, user_id",
+          )
+          .all();
       expect(dump(after)).toEqual(dump(before));
     }
     expect(accepted).toBeGreaterThan(500);

@@ -234,7 +234,7 @@ export async function seedWorkspace({ dataDir, workDir, env, members, messages, 
   );
   const bumpThread = db.prepare("UPDATE messages SET thread_version = thread_version + 1 WHERE id = ?");
   const insertMention = db.prepare(
-    "INSERT INTO message_mentions (message_id, conversation_id, mentioned_user_id, created_at) VALUES (?, ?, ?, ?)",
+    "INSERT INTO message_mentions (message_id, conversation_id, mentioned_user_id, created_at, root_message_id, sequence) SELECT id, conversation_id, ?, ?, root_message_id, sequence FROM messages WHERE id = ? AND conversation_id = ?",
   );
   const insertReaction = db.prepare(
     "INSERT OR IGNORE INTO message_reactions (message_id, conversation_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -271,7 +271,7 @@ export async function seedWorkspace({ dataDir, workDir, env, members, messages, 
         insertParticipant.run(root.id, conversation.id, users[author].id, "reply_author", conversation.sequence, createdAt, createdAt);
       }
       if (mentioned !== null) {
-        insertMention.run(id, conversation.id, users[mentioned].id, createdAt);
+        insertMention.run(users[mentioned].id, createdAt, id, conversation.id);
         insertParticipant.run(root?.id ?? id, conversation.id, users[mentioned].id, "mention", Math.max(0, conversation.sequence - 1), createdAt, createdAt);
       }
       if (live && random() < 0.05) {
