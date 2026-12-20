@@ -31,8 +31,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   password?" and a Member asks for a link without an Admin. `POST /api/password-resets/request`
   answers one generic `202` for every address and every outcome (unknown, known, deactivated,
   malformed, email off, send failed, per-address or Workspace limit spent), and everything that
-  depends on the address runs after the response, so neither the answer nor its timing says whether
-  an account exists. Only the caller's own IP limit is visible (`429`). Limits per IP, per address
+  depends on the address runs after the response and after a random 50 to 500 ms wait, so the answer
+  never says whether an account exists and its timing does not in our measurements. A small timing
+  signal remains for a caller on the same host or LAN (see `docs/deployment.md`). Only the caller's own IP limit is visible (`429`). Limits per IP, per address
   (stored hashed), and for the Workspace (`PASSWORD_RESET_REQUEST_{IP,EMAIL,GLOBAL}_RATE_LIMIT_*`),
   plus a cap of eight concurrent SMTP conversations shared with the Admin sends (an Admin send can
   now report the failure reason `busy`). The link lives one hour, works once, and never revokes an

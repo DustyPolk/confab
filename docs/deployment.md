@@ -1202,10 +1202,14 @@ reset links by hand, and the sign-in page says so.
   (AUC 0.75 to 0.93 that a known address is slower than an unknown one, loopback, 100 samples per
   class). After the wait, the same measurement gives 0.41 to 0.59 for healthy, refusing,
   login-rejecting, and stalled mail servers and for a Member over the per-address cap, which is
-  what noise alone gives at that sample size. This is not a proof that no timing channel is left:
-  the work still runs on the same thread at some moment in that window, and a caller who measures
-  the server continuously and very precisely could in principle notice it. The limits below bound
-  how many tries anyone gets: one client IP can name at most 5 addresses an hour.
+  what noise alone gives at that sample size. A timing channel is still left: the work runs on the
+  same thread at some moment in that window. A second client that sent requests back to back for
+  700 ms after the probe, and counted the slow ones, told a known address from an unknown one with
+  AUC 0.67 (loopback, healthy mail server, 160 samples per class), which is about 58% correct from
+  one probe and 62% from three. The delay it reads is about 0.35 ms, so it needs a caller on the
+  same host or LAN. Only the first 3 probes an hour for an address do any work, and each of those
+  mails the Member a reset link. The limits below bound how many tries anyone gets: one client IP
+  can name at most 5 addresses an hour.
 - **Limits** (settings in the table above): `PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_*` per client IP
   (set `TRUST_PROXY_CLIENT_IP=true` behind Caddy, otherwise every visitor shares one IP bucket),
   `PASSWORD_RESET_REQUEST_EMAIL_RATE_LIMIT_*` per address, and
