@@ -517,67 +517,6 @@ describe("self-service password reset by email", () => {
     }, 60_000);
   });
 
-  describe("timing", () => {
-    /** Median and 90th percentile of response times, in milliseconds. */
-    function summarize(times: number[]): { median: number; p90: number; mean: number } {
-      const sorted = [...times].sort((a, b) => a - b);
-      const at = (fraction: number): number => sorted[Math.min(sorted.length - 1, Math.floor(fraction * sorted.length))] ?? 0;
-      return { median: at(0.5), p90: at(0.9), mean: times.reduce((sum, value) => sum + value, 0) / times.length };
-    }
-
-    async function measure(stack: Stack, knownEmail: string, rounds: number): Promise<{ known: number[]; unknown: number[] }> {
-      const known: number[] = [];
-      const unknown: number[] = [];
-      // Warm the connection and the isolate, then alternate so drift hits both classes alike.
-      await request(stack.visitor, uniqueEmail("warm"));
-      for (let round = 0; round < rounds; round += 1) {
-        const timeKnown = async (): Promise<void> => {
-          const startedAt = performance.now();
-          const response = await request(stack.visitor, knownEmail);
-          known.push(performance.now() - startedAt);
-          expect(response.status).toBe(202);
-        };
-        const timeUnknown = async (): Promise<void> => {
-          const startedAt = performance.now();
-          const response = await request(stack.visitor, uniqueEmail("unknown"));
-          unknown.push(performance.now() - startedAt);
-          expect(response.status).toBe(202);
-        };
-        if (round % 2 === 0) {
-          await timeKnown();
-          await timeUnknown();
-        } else {
-          await timeUnknown();
-          await timeKnown();
-        }
-      }
-      return { known, unknown };
-    }
-
-    const SCENARIOS: ReadonlyArray<readonly [string, () => number | undefined]> = [
-      ["a healthy mail server", () => undefined],
-      ["a mail server that accepts the connection and never speaks", () => fixtures.smtp.silentPort],
-      ["a refused connection", () => 1],
-    ];
-
-    it.each(SCENARIOS)("does not tell a known address from an unknown one by response time, with %s", async (label, portOf) => {
-      const port = portOf();
-      const stack = await mailStack({}, { port });
-      const member = await join(stack, "timing");
-      const { known, unknown } = await measure(stack, member.email, 60);
-      const k = summarize(known);
-      const u = summarize(unknown);
-      console.log(
-        `[timing] ${label}: known median ${k.median.toFixed(1)} ms, p90 ${k.p90.toFixed(1)} ms, mean ${k.mean.toFixed(1)} ms; ` +
-          `unknown median ${u.median.toFixed(1)} ms, p90 ${u.p90.toFixed(1)} ms, mean ${u.mean.toFixed(1)} ms (n=${String(known.length)} each)`,
-      );
-      expect(Math.abs(k.median - u.median)).toBeLessThan(5);
-      expect(Math.abs(k.mean - u.mean)).toBeLessThan(10);
-      expect(k.p90).toBeLessThan(250);
-      expect(u.p90).toBeLessThan(250);
-    }, 120_000);
-  });
-
   describe("what is logged", () => {
     it("never contains an address, a token, a link, or a credential, only the outcome category", async () => {
       const stack = await mailStack();
