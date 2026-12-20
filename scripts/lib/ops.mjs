@@ -452,16 +452,35 @@ export function assertComposeProjectLayout(config) {
   // a correct link still dangles: compare where it points, not what it opens.
   const linkTarget = stats.isSymbolicLink() ? path.resolve(path.dirname(dotEnv), fs.readlinkSync(dotEnv)) : null;
   if (linkTarget === null || realParentPath(linkTarget) !== realParentPath(config.envFile)) {
-    throw new Error(
-      [
-        `${dotEnv} exists but is not a link to the env file ${config.envFile}.`,
-        `A plain docker compose reads ${dotEnv}; these scripts read ${config.envFile}. With two files the two would run different`,
-        "settings (CONFAB_HTTP_BIND and CONFAB_HTTPS_BIND, for example), so the scripts stop here. To merge them:",
-        `  1. Copy every setting you still need from ${dotEnv} into ${config.envFile}.`,
-        `  2. Run: rm ${dotEnv} && ln -s ${path.relative(composeProjectDir(config), config.envFile) || config.envFile} ${dotEnv}`,
-      ].join("\n"),
+    throw new Error(dotEnvMismatchMessage(config, dotEnv, linkTarget));
+  }
+}
+
+// The fix depends on which file holds the install's settings, which the
+// scripts cannot know. Only an env file inside the project directory gets a
+// command that relinks .env; one elsewhere may be a temporary or test file.
+function dotEnvMismatchMessage(config, dotEnv, linkTarget) {
+  const projectDir = composeProjectDir(config);
+  const lines = [
+    `${dotEnv} exists but is not a link to the env file ${config.envFile}.`,
+    `A plain docker compose reads ${dotEnv}; these scripts read ${config.envFile}. With two files the two would run different`,
+    "settings (CONFAB_HTTP_BIND and CONFAB_HTTPS_BIND, for example), so the scripts stop here.",
+  ];
+  if (linkTarget !== null) {
+    lines.push(`${dotEnv} links to ${linkTarget}. If that is this install's env file, run the scripts with CONFAB_ENV_FILE=${linkTarget}.`);
+  } else if (pathInside(projectDir, config.envFile)) {
+    lines.push(
+      `If ${config.envFile} is this install's env file, merge the two:`,
+      `  1. Copy every setting you still need from ${dotEnv} into ${config.envFile}.`,
+      `  2. Run: rm ${dotEnv} && ln -s ${path.relative(projectDir, config.envFile)} ${dotEnv}`,
+    );
+  } else {
+    lines.push(
+      `${config.envFile} is outside ${projectDir}. If it is this install's env file, copy what you still need from ${dotEnv} into it`,
+      `and make ${dotEnv} a link to it. If it is not, leave ${dotEnv} alone and set CONFAB_ENV_FILE to the file this install uses.`,
     );
   }
+  return lines.join("\n");
 }
 
 // The real path of a file that may not exist yet: its directory resolved, its

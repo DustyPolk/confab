@@ -55,6 +55,7 @@ import {
   RESTORE_SAFETY_DIR_NAME,
   snapshotRelativePath,
 } from "./lib/backup.mjs";
+import { createHarnessProject, scrubComposeEnvironment } from "./lib/harness-project.mjs";
 import * as ops from "./lib/ops.mjs";
 import {
   StackClient,
@@ -64,7 +65,6 @@ import {
 } from "./lib/stack-client.mjs";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const COMPOSE_FILE = path.join(PROJECT_ROOT, "compose.yaml");
 const IMAGE = ops.PINNED_IMAGES.app;
 const WORKERD_IMAGE = ops.PINNED_IMAGES.workerd;
 const CADDY_IMAGE = ops.PINNED_IMAGES.caddy;
@@ -134,6 +134,19 @@ const envFile = path.join(tmpDir, "production.env");
 const backupDir = path.join(tmpDir, "backups");
 const failBinDir = path.join(tmpDir, "fail-bin");
 
+// The backup and restore run against a project directory of the test's own,
+// never the checkout: a developer's .env, compose.override.yaml, or exported
+// COMPOSE_FILE cannot change what they see, and a restore writes its
+// repository files back into these copies (scripts/lib/harness-project.mjs).
+scrubComposeEnvironment();
+const { projectDir, composeFile } = createHarnessProject({
+  sourceRoot: PROJECT_ROOT,
+  projectDir: path.join(tmpDir, "project"),
+  projectName,
+  files: REPO_CONFIG_PATHS,
+  envFile,
+});
+
 const composeEnv = {
   ...process.env,
   CONFAB_ENV_FILE: envFile,
@@ -178,14 +191,15 @@ function composeCommand(args) {
 }
 
 function compose(args, options = {}) {
-  return runDocker(composeCommand(args), { env: composeEnv, ...options });
+  return runDocker(composeCommand(args), { cwd: projectDir, env: composeEnv, ...options });
 }
 
 function scriptEnv(extra = {}) {
   return {
     ...composeEnv,
     CONFAB_PROJECT: projectName,
-    CONFAB_COMPOSE_FILE: COMPOSE_FILE,
+    CONFAB_REPO_ROOT: projectDir,
+    CONFAB_COMPOSE_FILE: composeFile,
     CONFAB_BACKUP_DIR: backupDir,
     CONFAB_HEALTH_URL: HEALTH_URL,
     CONFAB_HEALTH_TIMEOUT_SECONDS: "30",
@@ -253,7 +267,7 @@ function workerdContainer() {
 function repoConfigHashes() {
   const hashes = {};
   for (const relative of REPO_CONFIG_PATHS) {
-    hashes[relative] = ops.sha256File(path.join(PROJECT_ROOT, relative));
+    hashes[relative] = ops.sha256File(path.join(projectDir, relative));
   }
   return hashes;
 }
@@ -1615,7 +1629,7 @@ async function cleanup() {
     process.stdout.write(`  env file: ${envFile}\n`);
     process.stdout.write(`  backup dir: ${backupDir}\n`);
     process.stdout.write(
-      `  Tear down with: cd ${PROJECT_ROOT} && CONFAB_ENV_FILE=${envFile} CONFAB_HTTP_BIND=${LOCAL_HOST} CONFAB_HTTPS_BIND=${LOCAL_HOST} docker ${composeCommand(["down", "-v"]).join(" ")}\n`,
+      `  Tear down with: cd ${projectDir} && CONFAB_ENV_FILE=${envFile} CONFAB_HTTP_BIND=${LOCAL_HOST} CONFAB_HTTPS_BIND=${LOCAL_HOST} docker ${composeCommand(["down", "-v"]).join(" ")}\n`,
     );
     return;
   }

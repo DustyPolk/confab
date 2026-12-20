@@ -1105,6 +1105,34 @@ describe("Compose commands the scripts run", () => {
     expect(composeCalls(record)).toHaveLength(1);
   });
 
+  it("never tell the developer to point .env at a file outside the project directory", () => {
+    const { dir, config, env } = project();
+    fs.writeFileSync(path.join(dir, ".env"), "CONFAB_DOMAIN=chat.example.com\n");
+    const throwaway = { ...config, envFile: path.join(mkTempDir("confab-throwaway-"), "production.env") };
+    fs.writeFileSync(throwaway.envFile, "APP_URL=https://localhost\n");
+    let message = "";
+    try {
+      runCompose(throwaway, "confab", ["config"], { env });
+    } catch (error) {
+      message = String(error);
+    }
+    expect(message).toMatch(/\.env exists but is not a link/);
+    expect(message).not.toMatch(/ln -s/);
+    expect(message).toMatch(/outside/);
+
+    // .env links to the real env file: the fix is to give the scripts that file.
+    fs.rmSync(path.join(dir, ".env"));
+    fs.symlinkSync(path.join("env", "production.env"), path.join(dir, ".env"));
+    message = "";
+    try {
+      runCompose(throwaway, "confab", ["config"], { env });
+    } catch (error) {
+      message = String(error);
+    }
+    expect(message).toContain(`CONFAB_ENV_FILE=${config.envFile}`);
+    expect(message).not.toMatch(/ln -s/);
+  });
+
   it("refuse a Compose file that a plain docker compose would not find", () => {
     const { dir, config, env } = project();
     const renamed = { ...config, composeFile: path.join(dir, "production.yaml") };
@@ -1255,7 +1283,8 @@ describe("a repository .env that is not a link to the env file", () => {
     const res = runRestore(fixture, { PATH: installFakeDocker(fixture, { recordComposeArgsFile: callsFile }) });
     expect(res.status).not.toBe(0);
     expect(res.output).toMatch(/\.env exists but is not a link to the env file/);
-    expect(res.output).toMatch(/ln -s/);
+    // The fixture's env file lives outside the repository, so the fix is described, not scripted.
+    expect(res.output).toMatch(/outside[\s\S]*make [^ ]*\.env a link to it/);
     expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
     expect(fs.existsSync(fixture.envTarget)).toBe(false);
     expect(fs.existsSync(callsFile)).toBe(false);
