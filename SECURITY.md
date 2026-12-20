@@ -82,7 +82,9 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   before writing to disk. Each named volume stays with its own service, so Caddy cannot mount
   workerd's data volume, and volume and network names are left to Compose. The restore acts on the
   Compose project named by `CONFAB_PROJECT` or by the `compose.yaml` already in place, and the
-  snapshot's `compose.yaml` must name the same one.
+  snapshot's `compose.yaml` must name the same one. It stops when that project has a container
+  that Compose did not create from this checkout's directory. It cannot check a project with no
+  containers, because Compose does not record a directory on a volume.
 
 ### Known limits and operator responsibilities
 
