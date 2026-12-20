@@ -36,13 +36,13 @@ const ALLOWED_CADDY_RAW_KEYS = new Set([
   "stop_grace_period",
   "depends_on",
   "env_file",
+  "environment",
   "ports",
   "volumes",
   "networks",
 ]);
 const ALLOWED_CADDY_RENDERED_KEYS = new Set([
   ...ALLOWED_CADDY_RAW_KEYS,
-  "environment",
   "command",
   "entrypoint",
 ]);
@@ -71,6 +71,13 @@ const APPROVED_RAW_ENV_SOURCES = new Set([
   "./env/production.env",
   "env/production.env",
 ]);
+// Caddy's raw `environment` may hold only these two settings, each a Compose
+// interpolation of the same name (with an optional `:?` or `:-` suffix), so the
+// rest of the env file (SMTP_PASSWORD) never reaches the Caddy container.
+const CADDY_RAW_ENV_VALUE_PATTERNS = {
+  CONFAB_DOMAIN: /^\$\{CONFAB_DOMAIN(?::\?[^${}]*)?\}$/,
+  CONFAB_ACME_EMAIL: /^\$\{CONFAB_ACME_EMAIL(?::\?[^${}]*)?\}$/,
+};
 const APPROVED_RAW_CADDYFILE_SOURCES = new Set(["./docker/Caddyfile", "docker/Caddyfile"]);
 
 function isPlainObject(value) {
@@ -741,6 +748,28 @@ function validateRenderedCaddyEnvironment(environment, problems) {
   }
 }
 
+function validateRawCaddyEnvironment(environment, problems) {
+  if (environment === undefined) {
+    return;
+  }
+  if (!isPlainObject(environment)) {
+    problems.push("services.caddy.environment must be an object.");
+    return;
+  }
+  for (const [key, value] of Object.entries(environment)) {
+    const pattern = CADDY_RAW_ENV_VALUE_PATTERNS[key];
+    if (pattern === undefined) {
+      problems.push(
+        `services.caddy.environment may set only CONFAB_DOMAIN and CONFAB_ACME_EMAIL; found ${JSON.stringify(key)}.`,
+      );
+    } else if (typeof value !== "string" || !pattern.test(value)) {
+      problems.push(
+        `services.caddy.environment.${key} must be the Compose interpolation of ${key}; found ${JSON.stringify(value)}.`,
+      );
+    }
+  }
+}
+
 function validateCaddyDependsOn(dependsOn, problems) {
   if (dependsOn === undefined) {
     return;
@@ -1168,6 +1197,8 @@ export function validateComposeConfig(compose, options = {}) {
     validateComposeEnvFile("caddy", caddy.env_file, checkOptions, problems);
     if (mode === "rendered") {
       validateRenderedCaddyEnvironment(caddy.environment, problems);
+    } else {
+      validateRawCaddyEnvironment(caddy.environment, problems);
     }
     validateCaddyPorts(caddy.ports, mode, problems);
     const caddyNetworks = extractServiceNetworkNames(caddy.networks);

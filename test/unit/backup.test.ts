@@ -1408,12 +1408,17 @@ describe("in-memory Compose validation", () => {
     expect(workerdEnvResult.problems.join(" ")).toMatch(/services\.workerd.*environment/i);
 
     const withCaddyEnv = repoComposeYaml.replace(
-      "    env_file:\n",
-      "    environment:\n      CONFAB_DOMAIN: evil.test\n    env_file:\n",
+      "    environment:\n",
+      "    environment:\n      SMTP_PASSWORD: ${SMTP_PASSWORD}\n",
     );
     const caddyEnvResult = validateComposeYaml(withCaddyEnv);
     expect(caddyEnvResult.ok).toBe(false);
     expect(caddyEnvResult.problems.join(" ")).toMatch(/services\.caddy.*environment/i);
+
+    const withCaddyDomainOverride = repoComposeYaml.replace(/CONFAB_DOMAIN: \$\{[^\n]*\}/, "CONFAB_DOMAIN: evil.test");
+    const caddyDomainResult = validateComposeYaml(withCaddyDomainOverride);
+    expect(caddyDomainResult.ok).toBe(false);
+    expect(caddyDomainResult.problems.join(" ")).toMatch(/services\.caddy\.environment\.CONFAB_DOMAIN/i);
 
     // Raw compose.yaml must require security_opt: [no-new-privileges:true] unconditionally on both containers.
     const withoutWorkerdSecurityOpt = repoComposeYaml.replace(

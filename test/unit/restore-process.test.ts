@@ -615,13 +615,15 @@ describe("restore.mjs security & rollback process seam", () => {
     }
 
     // 3. composeArgs rejects unsafe project names directly
-    expect(() => composeArgs({ composeFile: "/tmp/compose.yaml" }, "--evil", ["up"])).toThrow(/project/i);
-    expect(composeArgs({ composeFile: "/tmp/compose.yaml" }, "confab", ["up"])).toEqual([
+    expect(() => composeArgs({ composeFile: "/tmp/compose.yaml", envFile: "/tmp/production.env" }, "--evil", ["up"])).toThrow(/project/i);
+    expect(composeArgs({ composeFile: "/tmp/compose.yaml", envFile: "/tmp/production.env" }, "confab", ["up"])).toEqual([
       "compose",
       "-p",
       "confab",
       "-f",
       "/tmp/compose.yaml",
+      "--env-file",
+      "/tmp/production.env",
       "up",
     ]);
   });
@@ -675,8 +677,8 @@ describe("restore.mjs security & rollback process seam", () => {
     // Tampered raw compose.yaml injecting inline environment overrides on caddy
     {
       const tamperedCompose = REAL_COMPOSE_YAML.replace(
-        "    env_file:\n",
-        "    environment:\n      CADDY_ADMIN: 0.0.0.0:2019\n    env_file:\n",
+        "    environment:\n",
+        "    environment:\n      CADDY_ADMIN: 0.0.0.0:2019\n",
       );
       const fixture = buildSnapshotFixture({ composeYaml: tamperedCompose });
       fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");

@@ -429,7 +429,9 @@ export function composeArgs(config, projectName, args) {
     assertValidComposeProjectName(projectName);
     full.push("-p", projectName);
   }
-  full.push("-f", config.composeFile, ...args);
+  // Caddy's CONFAB_DOMAIN and CONFAB_ACME_EMAIL are interpolated by Compose,
+  // so Compose must read the same env file workerd gets.
+  full.push("-f", config.composeFile, "--env-file", config.envFile, ...args);
   return full;
 }
 

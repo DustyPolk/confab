@@ -174,7 +174,7 @@ function runDocker(args, options = {}) {
 
 function compose(args, options = {}) {
   return runDocker(
-    ["compose", "-p", projectName, "-f", COMPOSE_FILE, ...args],
+    ["compose", "-p", projectName, "-f", COMPOSE_FILE, "--env-file", envFile, ...args],
     { env: composeEnv, ...options },
   );
 }

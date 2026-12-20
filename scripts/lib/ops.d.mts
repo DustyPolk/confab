@@ -18,7 +18,7 @@ export function resolveConfigRestoreTarget(
 ): string;
 
 export function composeArgs(
-  config: Pick<OpsTargetConfig, "composeFile">,
+  config: Pick<OpsTargetConfig, "composeFile" | "envFile">,
   projectName: string | null | undefined,
   args: string[],
 ): string[];

@@ -453,6 +453,10 @@ async function checkComposeConfiguration() {
     Array.isArray(caddy.cap_add) && caddy.cap_add.includes("NET_BIND_SERVICE"),
     `caddy cap_add was ${JSON.stringify(caddy.cap_add)}`,
   );
+  assert(
+    Object.keys(caddy.environment ?? {}).sort().join(",") === "CONFAB_ACME_EMAIL,CONFAB_DOMAIN" && !caddy.env_file,
+    `caddy must receive only CONFAB_DOMAIN and CONFAB_ACME_EMAIL; found ${JSON.stringify(Object.keys(caddy.environment ?? {}))}`,
+  );
   const caddyPorts = caddy.ports ?? [];
   for (const [target, protocol] of [
     [80, "tcp"],
