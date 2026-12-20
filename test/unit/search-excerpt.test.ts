@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseMarkdown, type InlineNode } from "../../src/shared/markdown";
+import type { InlineNode } from "../../src/shared/markdown";
 import { parseSearchQuery } from "../../src/shared/search";
 import { buildSearchExcerpt } from "../../src/shared/search-excerpt";
 
@@ -15,7 +15,7 @@ function termsOf(query: string) {
 }
 
 function excerpt(body: string, query: string, maxLength = BUDGET): InlineNode[] {
-  return buildSearchExcerpt(parseMarkdown(body), termsOf(query), maxLength);
+  return buildSearchExcerpt(body, termsOf(query), maxLength);
 }
 
 function visible(nodes: readonly InlineNode[]): string {

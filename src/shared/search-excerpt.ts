@@ -10,12 +10,15 @@
  * - a blockquote becomes its flattened content (the `>` marker is dropped);
  * - list-looking lines are plain paragraph text (the parser has no list block).
  *
+ * A body whose Markdown renders no visible text (only backticks, say, or
+ * `~~`) is shown as its source text instead, so a result is never blank.
+ *
  * Match positions are found in the visible text, so Markdown syntax never
  * shifts the window. The window holds at most `maxLength` visible UTF-16 units
  * and is marked with "…" at each cut end (the ellipses are extra).
  */
 import { computeHighlightRanges, SEARCH_BODY_EXCERPT_LENGTH, type SearchTerm } from "./search";
-import type { BlockNode, InlineNode } from "./markdown";
+import { parseMarkdown, type BlockNode, type InlineNode } from "./markdown";
 
 /** Longest run of characters the window may move to land on a word boundary. */
 const WORD_SNAP_LIMIT = 24;
@@ -145,19 +148,22 @@ function isLowSurrogate(code: number): boolean {
 }
 
 /**
- * Returns the inline nodes of a single-line excerpt of `blocks`, centred on
- * the first match of `terms` in the visible text (the start when nothing
- * matches), with at most `maxLength` visible characters plus a "…" at each
- * cut end.
+ * Returns the inline nodes of a single-line excerpt of the Markdown `body`,
+ * centred on the first match of `terms` in the visible text (the start when
+ * nothing matches), with at most `maxLength` visible characters plus a "…" at
+ * each cut end.
  */
 export function buildSearchExcerpt(
-  blocks: readonly BlockNode[],
+  body: string,
   terms: readonly SearchTerm[],
   maxLength: number = SEARCH_BODY_EXCERPT_LENGTH,
 ): InlineNode[] {
   const flat: InlineNode[] = [];
-  flattenBlocks(blocks, flat);
-  const nodes = collapseWhitespace(flat, { previousWasSpace: true });
+  flattenBlocks(parseMarkdown(body), flat);
+  let nodes = collapseWhitespace(flat, { previousWasSpace: true });
+  if (nodes.length === 0) {
+    nodes = collapseWhitespace([{ type: "text", text: body }], { previousWasSpace: true });
+  }
   const visible = visibleText(nodes);
   const length = visible.trimEnd().length;
   if (length === 0) {

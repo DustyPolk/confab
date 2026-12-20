@@ -72,7 +72,7 @@ export function MarkdownExcerpt({
   renderText = plainText,
 }: MarkdownExcerptProps): React.JSX.Element | null {
   const nodes = useMemo(
-    () => buildSearchExcerpt(parseMarkdown(body), terms, maxLength),
+    () => buildSearchExcerpt(body, terms, maxLength),
     [body, terms, maxLength],
   );
   const context = useRenderContext(mentions, currentUserId, renderText);
