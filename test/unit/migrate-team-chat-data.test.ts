@@ -84,6 +84,33 @@ describe("moving 0.2.0-beta.1 data into a Confab data volume", () => {
     expect(fs.readdirSync(to)).toEqual(["leftover"]);
   });
 
+  it("copies nothing from a directory that already holds a confab-Workspace", () => {
+    // mv would nest team-chat-Workspace inside it, and the Workspace file
+    // would never reach the name workerd looks for.
+    const { from, to } = fixture();
+    fs.mkdirSync(path.join(from, "confab-Workspace"));
+    const result = migrate(from, to);
+    expect(result.status).not.toBe(0);
+    expect(result.output).toMatch(/already has a confab-Workspace directory; nothing was copied/);
+    expect(fs.readdirSync(to)).toEqual([]);
+  });
+
+  it("leaves no Workspace for workerd to start on when it stops partway, and a second run refuses the volume", () => {
+    const { from, to } = fixture();
+    const oddKey = "team-chat-attachments/obj with space";
+    fs.writeFileSync(path.join(from, "r2", "objects", md5(oddKey)), r2Object(oddKey));
+
+    const result = migrate(from, to);
+
+    expect(result.status).not.toBe(0);
+    expect(result.output).toMatch(/has characters this script does not handle/);
+    expect(fs.existsSync(path.join(to, "confab-Workspace"))).toBe(false);
+    expect(fs.existsSync(path.join(to, "r2"))).toBe(false);
+    const again = migrate(from, to);
+    expect(again.status).not.toBe(0);
+    expect(again.output).toMatch(/is not empty; nothing was copied/);
+  });
+
   it("copies nothing from a directory without a Team Chat Workspace", () => {
     const { to } = fixture();
     const empty = fs.mkdtempSync(path.join(tmpdir(), "confab-migrate-empty-"));

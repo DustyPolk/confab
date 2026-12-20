@@ -2293,10 +2293,14 @@ Run every command from the repository directory, as root or as an operator in th
      caddy:2.11.9 sh -c 'sh /migrate.sh /from /to && chown -R 65532:65532 /to'
    ```
 
-   It stops without copying anything when `confab_data` is not empty, for example after a plain
-   upgrade has already started this release. In that case run `docker compose down`,
-   `docker volume rm confab_data`, and `docker compose create`, then run it again. That deletes only
-   the new, empty Workspace and anything created in it.
+   On success it prints where the Workspace file now is. It stops without copying anything when
+   `confab_data` is not empty, for example after a plain upgrade has already started this release,
+   and when `team-chat_data` already holds a `confab-Workspace` directory. It does its work in
+   `confab_data/.team-chat-migration` and moves the Workspace into place last, so a run that stops
+   partway leaves no Workspace for workerd to start on. After any refusal or failure on
+   `confab_data`, run `docker compose down`, `docker volume rm confab_data`, and
+   `docker compose create`, then run it again. That deletes only the new volume and anything
+   created in it.
 6. Optional: keep Caddy's certificates rather than have Caddy reissue them:
 
    ```sh
