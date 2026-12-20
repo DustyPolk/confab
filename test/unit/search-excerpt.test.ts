@@ -184,6 +184,13 @@ describe("buildSearchExcerpt", () => {
     expect(excerpt("  \n\n ", "needle")).toEqual([]);
   });
 
+  it("shows the source text of a body whose Markdown renders nothing visible", () => {
+    expect(excerpt("```", "needle")).toEqual([{ type: "text", text: "```" }]);
+    expect(excerpt("~~~~", "needle")).toEqual([{ type: "text", text: "~~~~" }]);
+    const backticks = excerpt("`".repeat(10_000), "needle");
+    expect(visible(backticks)).toBe(`${"`".repeat(BUDGET)}…`);
+  });
+
   it("keeps mentions whole and never splits an emoji", () => {
     const nodes = excerpt(`${"😀".repeat(200)} @ada ${"😀".repeat(200)}`, "ada");
     const text = visible(nodes);
