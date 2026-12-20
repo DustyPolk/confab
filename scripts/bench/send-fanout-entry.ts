@@ -13,8 +13,10 @@ import { writeFileSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
 
 import { listConversations } from "../../src/worker/domain/conversations";
+import { sendDirectMessage } from "../../src/worker/domain/dms";
 import { deleteMessage, editMessage, sendMessage } from "../../src/worker/domain/messages";
 import { addReaction } from "../../src/worker/domain/reactions";
+import { readConversationReadState } from "../../src/worker/domain/read-state";
 import { sendReply } from "../../src/worker/domain/threads";
 import { MIGRATIONS } from "../../src/worker/migrations";
 import {
@@ -22,10 +24,18 @@ import {
   publishMessageDeleted,
   publishMessageEdited,
   publishReactionUpdated,
+  publishReadStateUpdated,
   publishReplyCreated,
 } from "../../src/worker/realtime/hub";
 
-const USERS = 200;
+const args = new Map<string, string>();
+for (let index = 2; index < process.argv.length; index += 2) {
+  args.set(process.argv[index]!.replace(/^--/, ""), process.argv[index + 1] ?? "");
+}
+
+// Connected Members, all in #general. `--users` raises it to show how a
+// publish's cost grows with the number of connected sockets.
+const USERS = Number(args.get("users") ?? 200);
 const CHANNELS = 45;
 const DMS = 5;
 const MESSAGES = 50_000;
@@ -40,11 +50,6 @@ const WARMUP_SENDS = 4;
 const SIDEBAR_USERS = 40;
 const NO_LIMIT = { maxAttempts: 1_000_000, windowSeconds: 60 } as const;
 const T0 = Date.UTC(2026, 0, 1, 0, 0, 0);
-
-const args = new Map<string, string>();
-for (let index = 2; index < process.argv.length; index += 2) {
-  args.set(process.argv[index]!.replace(/^--/, ""), process.argv[index + 1] ?? "");
-}
 
 function mulberry32(seed: number): () => number {
   let state = seed >>> 0;
@@ -293,6 +298,9 @@ interface FakeSocket {
 let frames: Array<[number, string]> = [];
 const sockets: FakeSocket[] = [];
 const tagsBySocket = new Map<FakeSocket, string[]>();
+// workerd keeps a tag-to-sockets index, so `getWebSockets(tag)` costs the
+// sockets carrying that tag, not every socket.
+const socketsByTag = new Map<string, FakeSocket[]>();
 for (const [index, userId] of users.entries()) {
   const tabs = index % 10 === 0 ? 2 : 1;
   for (let tab = 0; tab < tabs; tab += 1) {
@@ -305,12 +313,16 @@ for (const [index, userId] of users.entries()) {
       close() {},
     };
     sockets.push(socket);
-    tagsBySocket.set(socket, [`user:${userId}`, `session:ses_${pad(index)}`]);
+    const tags = [`user:${userId}`, `session:ses_${pad(index)}`];
+    tagsBySocket.set(socket, tags);
+    for (const tag of tags) {
+      socketsByTag.set(tag, [...(socketsByTag.get(tag) ?? []), socket]);
+    }
   }
 }
 const state = {
   getWebSockets(tag?: string) {
-    return tag === undefined ? sockets : sockets.filter((socket) => tagsBySocket.get(socket)!.includes(tag));
+    return tag === undefined ? sockets : (socketsByTag.get(tag) ?? []);
   },
   getTags(socket: FakeSocket) {
     return tagsBySocket.get(socket)!;
@@ -366,6 +378,9 @@ function publish(label: string, work: () => void, record = true): void {
   frames = [];
   measure(label, work, record);
   transcript.push(`## ${label} (${frames.length} frames)`);
+  // Each socket's frame order is part of the contract; the order in which
+  // different sockets are written to is not. The stable sort keeps the first.
+  frames.sort((left, right) => left[0] - right[0]);
   for (const [socketIndex, payload] of frames) {
     transcript.push(`${socketIndex}\t${payload}`);
     transcriptHash.update(`${socketIndex}\t${payload}\n`);
@@ -409,6 +424,29 @@ for (let count = 0; count < TIMED_SENDS; count += 1) {
 }
 for (let count = 0; count < 8; count += 1) {
   rootSend(midChannel, midChannel.members[count % midChannel.members.length]!, `mid ${count} @${handleOf(midChannel.members[(count + 3) % midChannel.members.length]!)}`, true);
+}
+
+// Read markers: one Member marks #general read, the most frequent write in the
+// load test. The frame goes to that Member's own sockets only.
+for (let count = 0; count < 16; count += 1) {
+  const reader = users[(count * 29 + 4) % USERS]!;
+  const readState = transaction(() => readConversationReadState(sql, general.id, reader));
+  publish("read-state.fanout", () => publishReadStateUpdated(state, reader, { conversationReadState: readState, threadReadState: null }));
+}
+
+// DMs between existing participants: a two-Member audience.
+for (let count = 0; count < 8; count += 1) {
+  const dm = conversations[CHANNELS + (count % DMS)]!;
+  const [sender, recipient] = count % 2 === 0 ? dm.members : [...dm.members].reverse();
+  const id = `msg_dm_${pad(count, 4)}`;
+  const result = transaction(() =>
+    sendDirectMessage(sql, { actingUserId: sender!, recipientUserId: recipient!, conversationId: `cnv_unused_${count}`, messageId: id, body: `dm ${count}`, attachmentIds: [], clientMessageId: `cm_${id}` }, NO_LIMIT, T0 + 150_000_000 + count * 1_000),
+  );
+  if (result.status !== "created") {
+    failures += 1;
+    throw new Error(`dm failed: ${result.status}`);
+  }
+  publish("dm.fanout", () => publishMessageCreated(state, { message: result.message }));
 }
 
 // Replies, edits, deletes, and Reactions on the sent Messages.
