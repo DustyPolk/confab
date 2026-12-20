@@ -60,6 +60,8 @@ Each publish function in `src/worker/realtime/hub.ts` names its audience, and `d
 - `users`: the sockets of the named Users, found through each socket's `user:<id>` tag.
 - `conversation`: the sockets of every User in the Conversation's member rows. For a channel, that is every `channel_members` row. For a DM, it is both participants. Users whose Membership is no longer active stay in the list, so a deactivated Member's open socket is still found and closed.
 
+The hub finds the sockets of a `users` or `conversation` audience one `user:<id>` tag at a time. When the audience has more than 64 Users and more Users than a quarter of the connected sockets, it lists every socket once and keeps the audience's sockets instead, which costs less at that size. Both ways find the same sockets.
+
 Within the audience, every socket goes through the same check as before, in the same transaction as the send: the session must be unrevoked and unexpired, and the Member must be active. Each event builder then applies its own access rule, such as Conversation access for message events, exactly as it did when every socket was checked. A socket that fails the check is closed with `session.revoked`, as before, and if that was the User's last socket, every Member gets a `presence.updated` offline frame.
 
 | Publish function | Recipients before | Candidates checked before | Candidates checked after | Recipients after |

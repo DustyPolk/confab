@@ -6,8 +6,9 @@
  * Sockets are accepted with `ctx.acceptWebSocket` and tagged with their User
  * and session id, so they survive DO hibernation/eviction without an in-memory
  * registry. Every publish names its `Audience` (the Workspace, some Users, or
- * a Conversation's members) and looks up only those Users' sockets by their
- * `user:<id>` tag. Inside one post-commit SQLite transaction it reads
+ * a Conversation's members) and looks up only those Users' sockets, by their
+ * `user:<id>` tag, or by listing every socket once when the audience is a
+ * large share of them. Inside one post-commit SQLite transaction it reads
  * session/Membership state and Conversation access for those sockets in
  * batched queries, reads the published Message and the affected Users' read
  * state once per publish rather than once per User, and delivers both
@@ -195,12 +196,12 @@ function revokeSocket(webSocket: WebSocket, reason: RealtimeRevocationReason): v
   closeSocket(webSocket, closeCodeForReason(reason), reason);
 }
 
+/** The open, not yet disconnected sockets among `webSockets`, with their identity. */
 function listSockets(
   state: DurableObjectState,
-  tag?: string,
+  webSockets: readonly WebSocket[],
   excludeSockets?: ReadonlySet<WebSocket>,
 ): SocketEntry[] {
-  const webSockets = tag === undefined ? state.getWebSockets() : state.getWebSockets(tag);
   const entries: SocketEntry[] = [];
   for (const webSocket of webSockets) {
     if (
@@ -229,7 +230,7 @@ function publishPresenceOnConnect(
   acceptedSocket: WebSocket,
   userId: string,
 ): void {
-  const otherSockets = listSockets(state, undefined, new Set([acceptedSocket]));
+  const otherSockets = listSockets(state, state.getWebSockets(), new Set([acceptedSocket]));
   if (otherSockets.length === 0) {
     try {
       acceptedSocket.send(JSON.stringify(buildPresenceSnapshotEvent([userId])));
@@ -287,7 +288,7 @@ function broadcastPresenceOfflineIfLastSocket(
   excludedSockets?: ReadonlySet<WebSocket>,
 ): void {
   const candidates = new Set(candidateUserIds);
-  const remainingSockets = listSockets(state, undefined, excludedSockets);
+  const remainingSockets = listSockets(state, state.getWebSockets(), excludedSockets);
   if (remainingSockets.length === 0) {
     return;
   }
@@ -356,6 +357,23 @@ function sendDeliveries(plan: DeliveryPlan<WebSocket>): void {
   }
 }
 
+/**
+ * Audiences up to this many Users always use one `user:<id>` tag lookup per
+ * User, about 0.03 ms at this size in `pnpm bench:fanout`. Only larger ones
+ * count the connected sockets, which in workerd means listing them all, so a
+ * read marker, DM, or small Channel never pays for that count.
+ */
+export const MAX_USERS_FOR_TAG_LOOKUP_ONLY = 64;
+
+/**
+ * An audience with more Users than this share of the connected sockets is
+ * found by listing every socket once instead of one tag lookup per User. With
+ * 2,000 Users on 2,200 sockets, `pnpm bench:fanout --users 2000` measured
+ * 0.23 ms to list every socket and about 0.39 µs per User for tag lookups, a
+ * crossover near 0.27.
+ */
+export const FULL_LISTING_AUDIENCE_SHARE = 0.25;
+
 /** The open sockets of an audience's Users, or every open socket. */
 function listAudienceSockets(
   state: DurableObjectState,
@@ -364,19 +382,23 @@ function listAudienceSockets(
 ): SocketEntry[] {
   const userIds = audienceUserIds(state.storage.sql, audience, access);
   if (userIds === null) {
-    return listSockets(state);
+    return listSockets(state, state.getWebSockets());
   }
-  const entries: SocketEntry[] = [];
-  const seen = new Set<WebSocket>();
-  for (const userId of userIds) {
-    for (const entry of listSockets(state, userSocketTag(userId))) {
-      if (!seen.has(entry.webSocket)) {
-        seen.add(entry.webSocket);
-        entries.push(entry);
-      }
+  if (userIds.size > MAX_USERS_FOR_TAG_LOOKUP_ONLY) {
+    const webSockets = state.getWebSockets();
+    if (userIds.size > webSockets.length * FULL_LISTING_AUDIENCE_SHARE) {
+      return listSockets(state, webSockets).filter(
+        (entry) => entry.identity !== null && userIds.has(entry.identity.userId),
+      );
     }
   }
-  return entries;
+  const webSockets = new Set<WebSocket>();
+  for (const userId of userIds) {
+    for (const webSocket of state.getWebSockets(userSocketTag(userId))) {
+      webSockets.add(webSocket);
+    }
+  }
+  return listSockets(state, [...webSockets]);
 }
 
 /**
@@ -575,7 +597,8 @@ export function closeSocketsForSession(
 ): void {
   const affectedUserIds = new Set<string>();
   const closedSockets = new Set<WebSocket>();
-  for (const { webSocket, identity } of listSockets(state, sessionSocketTag(sessionId))) {
+  const sessionSockets = listSockets(state, state.getWebSockets(sessionSocketTag(sessionId)));
+  for (const { webSocket, identity } of sessionSockets) {
     if (identity?.sessionId === sessionId) {
       notifiedDisconnectedSockets.add(webSocket);
       closedSockets.add(webSocket);
@@ -605,7 +628,8 @@ export function closeSocketsForUser(
 ): void {
   const reason = options.reason ?? REALTIME_CLOSE_REASONS.sessionRevoked;
   const closedSockets = new Set<WebSocket>();
-  for (const { webSocket, identity } of listSockets(state, userSocketTag(userId))) {
+  const userSockets = listSockets(state, state.getWebSockets(userSocketTag(userId)));
+  for (const { webSocket, identity } of userSockets) {
     if (identity?.userId !== userId) {
       continue;
     }

@@ -25,6 +25,8 @@ import { MIGRATIONS } from "../../src/worker/migrations";
  * it. It runs fine under Vitest, so it is loaded dynamically and typed here.
  */
 export interface HubApi {
+  MAX_USERS_FOR_TAG_LOOKUP_ONLY: number;
+  FULL_LISTING_AUDIENCE_SHARE: number;
   closeSocketsForSession(state: FakeState, sessionId: string): void;
   closeUnauthorizedSockets(state: FakeState): void;
   closeSocketsForUser(state: FakeState, userId: string, options: { reason: "membership_deactivated" }): void;
