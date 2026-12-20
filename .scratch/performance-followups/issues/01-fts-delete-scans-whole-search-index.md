@@ -11,3 +11,7 @@
 - [ ] `edit.tx` and `delete.tx` in the fanout bench are within 2x of `send.tx` at 50k Messages.
 - [ ] Search results, Tombstone exclusion, and Attachment filename search are unchanged.
 - [ ] Backup/restore verification passes on a database migrated from the previous schema.
+
+## Comments
+
+**2026-12-19, write-floor bench.** `node scripts/bench/write-floor.mjs` (5 interleaved runs per side, workerd host, load 0.5 to 1.7) shows this statement reading 590,999 rows per call at 600,000 Messages and 9,870 at 10,000. Once the Thread OR lookups were made indexed, it is the main remaining cost of every edit and delete. A root edit takes 55.4 ms [55.2 to 56.1] and reads 591,501 rows; a Reply delete takes 55.1 ms and reads 591,466. The `perf/search-index` branch replaces `message_search_fts` with a view keyed by `messages.search_key`, which should close this. Rerun the bench there to confirm.
