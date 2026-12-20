@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { MemberDirectoryEntry, Message, ThreadSummary } from "../../src/shared/api";
 import { addChannelMember, createChannel } from "../../src/worker/domain/channels";
@@ -42,6 +42,21 @@ import {
  * | pat    | active Member                                 | yes      | no                | no          |
  * | dee    | Admin demoted to Member                       | yes      | no                | no          |
  */
+
+/**
+ * While `on`, every publish treats the whole Workspace as its audience, so the
+ * payload builders' own access rules are the only thing between a socket and
+ * Conversation content.
+ */
+const forceWorkspaceAudience = vi.hoisted(() => ({ on: false }));
+vi.mock("../../src/worker/realtime/delivery", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/worker/realtime/delivery")>();
+  return {
+    ...actual,
+    audienceUserIds: (...args: Parameters<typeof actual.audienceUserIds>) =>
+      forceWorkspaceAudience.on ? null : actual.audienceUserIds(...args),
+  };
+});
 
 const NAMES = ["admin", "alice", "bob", "rex", "eve", "dan", "pat", "dee"] as const;
 type Name = (typeof NAMES)[number];
@@ -211,6 +226,25 @@ const CASES: readonly AudienceCase[] = [
     staleCandidates: [],
   },
   {
+    name: "publishMessageDeleted of a Reply in a private Channel",
+    publish: ({ harness, secretRoot, id }) => {
+      const reply = tx(harness, (sql) =>
+        sendReply(sql, { actingUserId: id.bob, conversationId: SECRET, rootMessageId: secretRoot.id, messageId: "msg_reply", body: "reply", attachmentIds: [], clientMessageId: "cm_reply" }, BIG_LIMIT, Date.now()),
+      );
+      if (reply.status !== "created") throw new Error(reply.status);
+      const result = tx(harness, (sql) => deleteMessage(sql, { actingUserId: id.bob, messageId: reply.message.id }, Date.now()));
+      if (result.status !== "deleted") throw new Error(result.status);
+      hub.publishMessageDeleted(harness.state, {
+        message: result.message,
+        rootThread: result.rootThread,
+        removedMentionUserIds: result.removedMentionUserIds,
+        unpinnedPinCount: result.unpinnedPinCount,
+      });
+    },
+    audience: { "message.deleted": ["alice", "bob"], "read-state.updated": ["alice"] },
+    staleCandidates: STALE,
+  },
+  {
     name: "publishReactionUpdated in a private Channel",
     publish: ({ harness, secretRoot, id }) => {
       const result = tx(harness, (sql) => addReaction(sql, { actingUserId: id.bob, messageId: secretRoot.id, emoji: "👍" }, BIG_LIMIT, Date.now()));
@@ -341,6 +375,24 @@ describe("security audit: the audience of each realtime publish function", () =>
           expect([SECRET, population.dm], `${testCase.name}: ${name} got ${frame.type}`).not.toContain(frame.payload.conversationId);
         }
       }
+    }
+  });
+});
+
+describe("security audit: payload builders with the whole Workspace as audience", () => {
+  it("every publish still reaches exactly its audience, so each builder's access rule holds on its own", () => {
+    forceWorkspaceAudience.on = true;
+    try {
+      for (const testCase of CASES) {
+        const population = setup();
+        testCase.publish(population);
+        const delivery = collect(population);
+        for (const [type, names] of Object.entries(testCase.audience)) {
+          expect(recipientsOf(delivery, type), `${testCase.name}: ${type}`).toEqual(sorted(names!));
+        }
+      }
+    } finally {
+      forceWorkspaceAudience.on = false;
     }
   });
 });
