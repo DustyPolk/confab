@@ -8,6 +8,7 @@ import { formatSearchCursor, parseSearchCursor, parseSearchQuery } from "../../s
 import { searchMessages } from "../../src/worker/domain/search";
 import {
   indexMessageForSearch,
+  rebuildSearchIndexChunk,
   removeMessageFromSearchIndex,
   updateMessageSearchIndex,
 } from "../../src/worker/domain/search-index";
@@ -36,7 +37,8 @@ import { MIGRATIONS } from "../../src/worker/migrations";
  * statement. It also times re-indexing (edit) and removing (Tombstone) one
  * Message's search entry, each in its own transaction, on RUNS different
  * Messages, a page behind a cursor halfway back in time, and how long
- * Migration 18 takes to rebuild the index of a schema 17 database.
+ * Migration 18 and each chunk of its index rebuild take on a schema 17
+ * database.
  *
  * Opt-in because it builds large fixtures:
  *   CONFAB_SECURITY_BENCH=1 CONFAB_SKIP_BUILD=1 npx vitest run test/unit/security-search-scan-audit.test.ts --reporter=verbose
@@ -305,28 +307,48 @@ function timeIndexWrites(f: Fixture, shape: Shape, messages: number): void {
   report({ kind: "index-write", op: "delete", shape, messages, runs: remove.length, ...stats(remove) });
 }
 
+/**
+ * Times Migration 18 itself, then its index rebuild in the Workspace's
+ * chunks of 10,000 Messages, each its own transaction: the longest chunk is
+ * the longest the rebuild holds the Workspace DO at once.
+ */
 function timeRebuild(messages: number): void {
   const latest = MIGRATIONS[MIGRATIONS.length - 1]!;
   if (latest.version !== 18) return;
-  const samples: number[] = [];
+  const migration: number[] = [];
+  const longestChunk: number[] = [];
+  const total: number[] = [];
   for (let run = 0; run < Math.min(RUNS, 3); run += 1) {
     const f = fixture("small", messages, 17);
     try {
-      const started = performance.now();
+      let started = performance.now();
       f.db.exec("BEGIN");
       for (const statement of latest.statements) f.db.exec(statement);
       f.db.exec("COMMIT");
-      samples.push(performance.now() - started);
+      migration.push(performance.now() - started);
+      const rebuildStarted = performance.now();
+      let longest = 0;
+      for (let finished = false; !finished; ) {
+        started = performance.now();
+        f.db.exec("BEGIN");
+        finished = rebuildSearchIndexChunk(f.sql, 10_000);
+        f.db.exec("COMMIT");
+        longest = Math.max(longest, performance.now() - started);
+      }
+      longestChunk.push(longest);
+      total.push(performance.now() - rebuildStarted);
     } finally {
       f.db.close();
     }
   }
-  report({ kind: "migration", op: "rebuild", shape: "small", messages, runs: samples.length, ...stats(samples) });
+  report({ kind: "migration", op: "migration 18", shape: "small", messages, runs: migration.length, ...stats(migration) });
+  report({ kind: "migration", op: "rebuild, longest chunk", shape: "small", messages, runs: longestChunk.length, ...stats(longestChunk) });
+  report({ kind: "migration", op: "rebuild, total", shape: "small", messages, runs: total.length, ...stats(total) });
 }
 
 describe.skipIf(process.env.CONFAB_SECURITY_BENCH !== "1")("security audit: search scan cost", () => {
   for (const messages of SIZES) {
-    it(`measures how long Migration 18 holds the Workspace DO while it rebuilds the index (${messages} Messages)`, () => {
+    it(`measures how long Migration 18 and each chunk of its index rebuild hold the Workspace DO (${messages} Messages)`, () => {
       timeRebuild(messages);
     }, 3_600_000);
     for (const shape of ["hidden", "visible", "small", "many"] as const) {
