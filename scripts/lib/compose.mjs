@@ -80,6 +80,16 @@ const CADDY_RAW_ENV_VALUE_PATTERNS = new Map([
   ["CONFAB_ACME_EMAIL", /^\$\{CONFAB_ACME_EMAIL(?::\?[^${}]*)?\}$/],
 ]);
 const APPROVED_RAW_CADDYFILE_SOURCES = new Set(["./docker/Caddyfile", "docker/Caddyfile"]);
+// Every named volume belongs to one service at one target, so Caddy can never
+// mount workerd's database and attachment store (or workerd Caddy's state).
+const NAMED_VOLUME_MOUNTS = Object.freeze({
+  workerd: new Map([["/data", "data"]]),
+  caddy: new Map([
+    ["/data", "caddy-data"],
+    ["/config", "caddy-config"],
+  ]),
+});
+const ALLOWED_TOP_LEVEL_VOLUMES = new Set(["data", "caddy-data", "caddy-config"]);
 
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -624,6 +634,35 @@ function normalizeComposeVolumeEntry(entry, serviceName, index, problems) {
   }
   problems.push(`services.${serviceName}.volumes[${index}] must be a volume string or object.`);
   return null;
+}
+
+/** True when `vol` is the one named volume NAMED_VOLUME_MOUNTS gives this service at this target. */
+function isOwnNamedVolume(serviceName, vol, problems) {
+  const expected = NAMED_VOLUME_MOUNTS[serviceName].get(vol.target);
+  if (vol.type !== "volume" || vol.source !== expected) {
+    problems.push(
+      `services.${serviceName} ${vol.target} mount must be the named volume ${JSON.stringify(expected)}; found ${vol.type} ${JSON.stringify(vol.source)}.`,
+    );
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Compose names a project's volume or network `<project>_<key>`. Any other
+ * `name:` points the key at a different Docker object, such as another
+ * project's volume or workerd's own data volume under a Caddy key.
+ */
+function checkResourceName(kind, key, definition, projectName, problems) {
+  if (!isPlainObject(definition) || definition.name === undefined) {
+    return;
+  }
+  const expected = typeof projectName === "string" ? `${projectName}_${key}` : null;
+  if (definition.name !== expected) {
+    problems.push(
+      `${kind}.${key}.name must be left to Compose${expected === null ? "" : ` (${JSON.stringify(expected)})`}; found ${JSON.stringify(definition.name)}.`,
+    );
+  }
 }
 
 function matchesExpectedPath(source, expected) {
@@ -1196,9 +1235,7 @@ export function validateComposeConfig(compose, options = {}) {
           continue;
         }
         if (vol.target === "/data") {
-          if (vol.type !== "volume" || vol.source.includes("/") || vol.source.includes("..")) {
-            problems.push("services.workerd /data mount must be a named Docker volume, not a host bind mount.");
-          } else {
+          if (isOwnNamedVolume("workerd", vol, problems)) {
             hasDataVolume = true;
           }
         } else if (vol.target === "/etc/confab/production.env") {
@@ -1292,10 +1329,8 @@ export function validateComposeConfig(compose, options = {}) {
           } else {
             hasCaddyfile = true;
           }
-        } else if (vol.target === "/data" || vol.target === "/config") {
-          if (vol.type !== "volume" || vol.source.includes("/") || vol.source.includes("..")) {
-            problems.push(`services.caddy ${vol.target} mount must be a named Docker volume, not a host bind mount.`);
-          }
+        } else if (NAMED_VOLUME_MOUNTS.caddy.has(vol.target)) {
+          isOwnNamedVolume("caddy", vol, problems);
         } else {
           problems.push(
             `services.caddy has unapproved volume mount target ${JSON.stringify(vol.target)} (source ${JSON.stringify(vol.source)}).`,
@@ -1361,9 +1396,8 @@ export function validateComposeConfig(compose, options = {}) {
     if (!isPlainObject(compose.volumes)) {
       problems.push("Compose volumes must be an object when present.");
     } else {
-      const allowedTopVolumes = new Set(["data", "caddy-data", "caddy-config"]);
       for (const [volName, volDef] of Object.entries(compose.volumes)) {
-        if (!allowedTopVolumes.has(volName)) {
+        if (!ALLOWED_TOP_LEVEL_VOLUMES.has(volName)) {
           problems.push(`volumes.${volName} is not in the allowed Compose volumes set.`);
           continue;
         }
@@ -1379,6 +1413,7 @@ export function validateComposeConfig(compose, options = {}) {
             problems.push(`volumes.${volName}.${volKey} is not allowed (no custom volume driver or driver_opts).`);
           }
         }
+        checkResourceName("volumes", volName, volDef, compose.name, problems);
       }
     }
   }

@@ -1267,6 +1267,59 @@ describe("in-memory Compose validation", () => {
     });
   });
 
+  describe("each named volume stays with its own service", () => {
+    const renderOptions = {
+      mode: "rendered",
+      expectedWorkerdImage: PINNED_IMAGES.app,
+      expectedCaddyImage: PINNED_IMAGES.caddy,
+      expectedEnvFile: "/etc/confab/production.env",
+      expectedCaddyfile: "/opt/confab/docker/Caddyfile",
+    } as const;
+
+    it("refuses a rendered Caddy, or workerd, that mounts the other service's volume", () => {
+      const cases: Array<[string, (c: Json) => void]> = [
+        ["caddy mounts workerd's data at /data", (c) => (c.services.caddy.volumes[1].source = "data")],
+        ["caddy mounts workerd's data at /config", (c) => (c.services.caddy.volumes[2].source = "data")],
+        ["caddy swaps its own two volumes", (c) => {
+          c.services.caddy.volumes[1].source = "caddy-config";
+          c.services.caddy.volumes[2].source = "caddy-data";
+        }],
+        ["workerd mounts caddy-data at /data", (c) => (c.services.workerd.volumes[0].source = "caddy-data")],
+        ["caddy-data is another name for workerd's volume", (c) => (c.volumes["caddy-data"] = { name: "confab_data" })],
+        ["data is another project's volume", (c) => (c.volumes.data = { name: "other_data" })],
+      ];
+      for (const [label, mutate] of cases) {
+        const compose = sampleRenderedCompose();
+        mutate(compose);
+        const result = validateComposeConfig(compose, renderOptions);
+        expect(result.ok, label).toBe(false);
+      }
+    });
+
+    it("refuses the same in the raw compose.yaml a restore writes", () => {
+      const cases: Array<[string, string]> = [
+        ["caddy short syntax data:/data", repoComposeYaml.replace("      - caddy-data:/data\n", "      - data:/data\n")],
+        ["caddy short syntax data:/config", repoComposeYaml.replace("      - caddy-config:/config\n", "      - data:/config\n")],
+        ["workerd long syntax caddy-data", repoComposeYaml.replace("        source: data\n", "        source: caddy-data\n")],
+        ["caddy-data named as workerd's volume", repoComposeYaml.replace("  caddy-data:\n", "  caddy-data:\n    name: confab_data\n")],
+      ];
+      for (const [label, yaml] of cases) {
+        expect(yaml, label).not.toBe(repoComposeYaml);
+        expect(validateComposeYaml(yaml).ok, label).toBe(false);
+      }
+    });
+
+    it("accepts the names Compose itself gives the volumes", () => {
+      const compose = sampleRenderedCompose();
+      compose.volumes = {
+        data: { name: "confab_data" },
+        "caddy-data": { name: "confab_caddy-data" },
+        "caddy-config": { name: "confab_caddy-config" },
+      };
+      expect(validateComposeConfig(compose, renderOptions)).toEqual({ ok: true, problems: [] });
+    });
+  });
+
   it("rejects extra or missing services, privilege escalation, host namespaces, capabilities, mounts, and unpinned images", () => {
     const cases: Array<[string, (c: Json) => void]> = [
       [
