@@ -408,6 +408,71 @@ test("treats prior Channel history as read for a Member who joins later and mark
   });
 });
 
+test("shows 99+ in the sidebar badge, its label, and the tab title once the unread count reaches the cap", async ({
+  page,
+}) => {
+  await withApp(
+    async (app) => {
+      const setup = await completeFirstRunSetup(app, {
+        workspaceName: "Cap Read Workspace",
+        email: "cap-read-admin@example.test",
+        handle: "cap-read-admin",
+        displayName: "Cap Read Admin",
+        password: uniquePassword("cap-read-admin"),
+      });
+      expect(setup.response.status).toBe(201);
+      const bob = await joinViaInvite(app, setup.client, {
+        email: "bob-cap-read@example.test",
+        handle: "bob-cap-read",
+        displayName: "Bob Cap Read",
+        password: uniquePassword("bob-cap-read"),
+      });
+      const room = await createChannel(setup.client, { slug: "cap-read-room", visibility: "public" });
+      expect((await bob.client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+      const preferences = await bob.client.put(`/api/conversations/${room.channel.id}/notifications`, {
+        json: { level: "all" },
+      });
+      expect(preferences.status).toBe(200);
+
+      const monitor = monitorPage(page, app, [401]);
+      await signInThroughUi(page, app, bob.email, bob.password);
+      await waitForRealtimeConnected(page);
+
+      for (let index = 1; index <= 99; index += 1) {
+        await sendMessage(setup.client, room.channel.id, { body: `Cap root ${index}` });
+      }
+      const badge = unreadBadge(page, room.channel.id);
+      await expect(badge).toHaveText("99");
+      await expect(badge).toHaveAttribute("aria-label", "99 unread messages");
+
+      await sendMessage(setup.client, room.channel.id, { body: "Cap root 100" });
+      await sendMessage(setup.client, room.channel.id, { body: "Cap root 101" });
+      await expect(badge).toHaveText("99+");
+      await expect(badge).toHaveAttribute("aria-label", "99+ unread messages");
+      await expect(page).toHaveTitle(/^\(99\+\) /);
+
+      // The wider badge stays inside its sidebar row.
+      const entryBox = await sidebarEntry(page, room.channel.id).boundingBox();
+      const badgeBox = await badge.boundingBox();
+      expect(entryBox).not.toBeNull();
+      expect(badgeBox).not.toBeNull();
+      expect(badgeBox!.x + badgeBox!.width).toBeLessThanOrEqual(entryBox!.x + entryBox!.width);
+      expect(badgeBox!.y).toBeGreaterThanOrEqual(entryBox!.y);
+      expect(badgeBox!.y + badgeBox!.height).toBeLessThanOrEqual(entryBox!.y + entryBox!.height);
+      if (process.env.CONFAB_SHOT_DIR !== undefined) {
+        await page.getByRole("navigation", { name: "Channels" }).screenshot({
+          path: `${process.env.CONFAB_SHOT_DIR}/sidebar-99-plus.png`,
+        });
+      }
+
+      expect(monitor.externalRequests, "SPA must make no third-party requests").toEqual([]);
+      expect(monitor.failedRequests, "no requests should fail during the cap flow").toEqual([]);
+      expect(monitor.consoleErrors, "no unexpected console errors during the cap flow").toEqual([]);
+    },
+    { env: { MESSAGE_SEND_RATE_LIMIT_MAX: "500" } },
+  );
+});
+
 test("starts a new DM with the creator read and the recipient unread, and clears the recipient badge when the DM opens", async ({
   browser,
 }) => {

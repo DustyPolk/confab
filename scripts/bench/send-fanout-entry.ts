@@ -246,13 +246,19 @@ for (const conversation of conversations) {
   db.prepare("UPDATE conversations SET last_sequence = ? WHERE id = ?").run(conversation.sequence, conversation.id);
 }
 
+// A `--compare` checkout may predate Migration 21's Mention positions.
+const mentionPositions = (db.prepare("PRAGMA table_info(message_mentions)").all() as Array<{ name: string }>).some(
+  (column) => column.name === "sequence",
+);
 const insertMention = db.prepare(
-  "INSERT OR IGNORE INTO message_mentions (message_id, conversation_id, mentioned_user_id, created_at) VALUES (?, ?, ?, ?)",
+  mentionPositions
+    ? "INSERT OR IGNORE INTO message_mentions (message_id, conversation_id, mentioned_user_id, created_at, root_message_id, sequence) SELECT id, conversation_id, ?, ?, root_message_id, sequence FROM messages WHERE id = ? AND conversation_id = ?"
+    : "INSERT OR IGNORE INTO message_mentions (mentioned_user_id, created_at, message_id, conversation_id) VALUES (?, ?, ?, ?)",
 );
 for (let count = 0; count < MENTIONS; count += 1) {
   const message = pick(liveMessages);
   const mentioned = pick(message.conversation.members);
-  insertMention.run(message.id, message.conversation.id, mentioned, message.createdAt);
+  insertMention.run(mentioned, message.createdAt, message.id, message.conversation.id);
   insertParticipant.run(message.rootId ?? message.id, message.conversation.id, mentioned, "mention", Math.max(0, message.sequence - 1), message.createdAt, message.createdAt);
 }
 

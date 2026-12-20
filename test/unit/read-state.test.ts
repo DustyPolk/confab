@@ -7,6 +7,7 @@ import {
   isNewerReadState,
   mentionParticipantReadSequence,
   resolveReadAdvance,
+  UNREAD_COUNT_CAP,
 } from "../../src/shared/read-state";
 
 describe("resolveReadAdvance", () => {
@@ -151,10 +152,12 @@ describe("unread label formatting", () => {
     expect(formatUnreadMessageCount(1)).toBe("1 unread message");
     expect(formatUnreadMessageCount(4)).toBe("4 unread messages");
     expect(formatUnreadMessageCount(0)).toBe("0 unread messages");
+    expect(formatUnreadMessageCount(UNREAD_COUNT_CAP - 1)).toBe("99 unread messages");
+    expect(formatUnreadMessageCount(UNREAD_COUNT_CAP)).toBe("99+ unread messages");
     expect(formatUnreadBadgeCount(1)).toBe("1");
     expect(formatUnreadBadgeCount(42)).toBe("42");
     expect(formatUnreadBadgeCount(99)).toBe("99");
-    expect(formatUnreadBadgeCount(100)).toBe("99+");
+    expect(formatUnreadBadgeCount(UNREAD_COUNT_CAP)).toBe("99+");
     expect(formatUnreadBadgeCount(1500)).toBe("99+");
     expect(formatUnreadBadgeCount(-1)).toBe("0");
   });

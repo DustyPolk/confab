@@ -93,7 +93,17 @@ export function seedDatabase(db: DatabaseSync, size: number, migrations: readonl
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
   );
   const bumpThread = db.prepare("UPDATE messages SET thread_version = thread_version + 1 WHERE id = ?");
-  const insertMention = db.prepare("INSERT INTO message_mentions (message_id, conversation_id, mentioned_user_id, created_at) VALUES (?, ?, ?, ?)");
+  // Seeds are built with the baseline's schema, which may predate Migration
+  // 21's Mention positions.
+  const mentionPositions = (db.prepare("PRAGMA table_info(message_mentions)").all() as Array<{ name: string }>).some(
+    (column) => column.name === "sequence",
+  );
+  const insertMention = db.prepare(
+    mentionPositions
+      ? `INSERT INTO message_mentions (message_id, conversation_id, mentioned_user_id, created_at, root_message_id, sequence)
+         SELECT id, conversation_id, ?, ?, root_message_id, sequence FROM messages WHERE id = ? AND conversation_id = ?`
+      : "INSERT INTO message_mentions (mentioned_user_id, created_at, message_id, conversation_id) VALUES (?, ?, ?, ?)",
+  );
   const insertReaction = db.prepare(
     "INSERT OR IGNORE INTO message_reactions (message_id, conversation_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?, ?)",
   );
@@ -135,7 +145,7 @@ export function seedDatabase(db: DatabaseSync, size: number, migrations: readonl
       insertParticipant.run(root.id, GENERAL_ID, users[author]!.id, "reply_author", sequence, createdAt, createdAt);
     }
     if (mentioned !== null) {
-      insertMention.run(id, GENERAL_ID, users[mentioned]!.id, createdAt);
+      insertMention.run(users[mentioned]!.id, createdAt, id, GENERAL_ID);
       insertParticipant.run(root?.id ?? id, GENERAL_ID, users[mentioned]!.id, "mention", sequence - 1, createdAt, createdAt);
     }
     if (live && random() < REACTION_RATE) {

@@ -114,7 +114,9 @@ export interface ConversationSummary {
   /**
    * Derived unread root Message count for the acting Member: root Messages after
    * the Member's Conversation read position that the Member did not author and
-   * that are not Tombstones. Replies never contribute.
+   * that are not Tombstones. Replies never contribute. The count stops at
+   * `UNREAD_COUNT_CAP` (`src/shared/read-state.ts`): below it the value is
+   * exact, and the cap itself means "the cap or more" (shown as "99+").
    */
   unreadCount: number;
   /**
@@ -159,8 +161,9 @@ export interface ConversationListResponse {
  * position (for example a newly created DM's recipient). `latestSequence` is
  * the Conversation's sequence counter (including Replies). `unreadCount`
  * counts root Messages after `readSequence` excluding the Member's own
- * Messages and Tombstones; Replies never contribute. `unreadMentionCount` is
- * the Member's derived unread direct-Mention count: root Mentions after
+ * Messages and Tombstones; Replies never contribute. It stops at
+ * `UNREAD_COUNT_CAP`: exact below the cap, "the cap or more" at it.
+ * `unreadMentionCount` is the Member's derived unread direct-Mention count: root Mentions after
  * `readSequence` plus Reply Mentions after their Thread participant read
  * position, excluding Tombstones. Reading the Conversation clears only root
  * Mentions; reading a Thread clears only Reply Mentions.
