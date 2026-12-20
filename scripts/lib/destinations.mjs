@@ -434,6 +434,7 @@ export const resticCommands = Object.freeze({
       RESTIC_SNAPSHOT_MOUNT,
     ];
   },
+  snapshots: (destination) => [...commonArgs(destination), "snapshots"],
   list(destination, { resticSnapshot }) {
     if (!/^[0-9a-f]{8,64}$/.test(resticSnapshot)) {
       throw new Error("Invalid restic snapshot id.");
@@ -469,8 +470,9 @@ export function shouldPrune(destination, weekday) {
 
 /**
  * The full `docker run` argument list. Secrets never appear: the password is a
- * read-only file mount, and credentials arrive on stdin through `--env-file
- * /dev/stdin`. Remote repositories run on Docker's default bridge, a local
+ * read-only file mount, and each credential is passed as `-e KEY` with no
+ * value, so Docker copies it from the environment of the docker client the
+ * shell starts. Remote repositories run on Docker's default bridge, a local
  * path with no network. `name` lets the caller force-remove the container
  * after a timeout.
  */
@@ -482,7 +484,7 @@ export function buildDockerRunArgs(destination, {
   resticArgs,
   cacheDir,
   snapshotDir = null,
-  hasCredentials,
+  credentialKeys = [],
 }) {
   const mount = (source, target, readonly) => {
     if (typeof source !== "string" || !path.isAbsolute(source) || /[,"\0\n]/.test(source)) {
@@ -521,8 +523,11 @@ export function buildDockerRunArgs(destination, {
   if (snapshotDir !== null) {
     args.push(...mount(snapshotDir, RESTIC_SNAPSHOT_MOUNT, true));
   }
-  if (hasCredentials) {
-    args.push("-i", "--env-file", "/dev/stdin");
+  for (const key of credentialKeys) {
+    if (!CREDENTIAL_KEYS.includes(key)) {
+      throw new Error("A credential name is not on the allowlist.");
+    }
+    args.push("-e", key);
   }
   args.push("--entrypoint", "/usr/bin/restic", image, ...resticArgs);
   return args;
@@ -543,6 +548,7 @@ export function buildDockerRunArgs(destination, {
  *   snapshotId: string | null,
  *   dataAdded: number | null,
  *   files: { path: string, size: number }[] | null,
+ *   snapshotTags: string[][] | null,
  * }} ResticResult
  */
 
@@ -569,6 +575,7 @@ export function parseResticStdout(stdout) {
   let dataAdded = null;
   const files = [];
   let sawListing = false;
+  let snapshotTags = null;
   for (const line of stdout.split("\n")) {
     if (line.trim() === "") {
       continue;
@@ -577,6 +584,10 @@ export function parseResticStdout(stdout) {
     try {
       message = JSON.parse(line);
     } catch {
+      continue;
+    }
+    if (Array.isArray(message)) {
+      snapshotTags = message.map((entry) => (Array.isArray(entry?.tags) ? entry.tags.filter((tag) => typeof tag === "string") : []));
       continue;
     }
     if (message === null || typeof message !== "object") {
@@ -591,8 +602,27 @@ export function parseResticStdout(stdout) {
       files.push({ path: message.path, size: message.size });
     }
   }
-  return { snapshotId, dataAdded, files: sawListing ? files : null };
+  return { snapshotId, dataAdded, files: sawListing ? files : null, snapshotTags };
 }
+
+/** What the operator should do about each failure code; fixed text, never restic's. */
+export const FAILURE_HINTS = Object.freeze({
+  config_invalid: "fix the destination settings the message names, then rerun",
+  stop_failed: "workerd did not stop cleanly; check the container and rerun",
+  copy_failed: "the data copy or restart failed; check the journal",
+  online_impossible: "an online snapshot is not possible here",
+  online_budget_exceeded: "the online copy took longer than its budget",
+  reference_missing: "an object the database references is missing",
+  commit_failed: "the local snapshot could not be committed",
+  repository_unreachable: "the repository is unreachable or not initialised: check the repository setting, the network, the bucket, and run pnpm backup:init-destination <ID> once",
+  auth_failed: "the bucket credentials were refused: check the credentials file and the key's permissions",
+  wrong_password: "the password file does not open this repository: restore the right password file",
+  repository_locked: "another restic run holds the repository lock: wait, or run restic unlock if no run is active",
+  upload_failed: "the upload did not finish; the next run retries it",
+  verify_failed: "the uploaded snapshot did not verify: run restic check --read-data and see docs/deployment.md",
+  retention_failed: "the upload succeeded but old snapshots could not be pruned",
+  unknown: "see the journal",
+});
 
 /**
  * Maps one failed restic run to a FailureCode. `stage` is the step that

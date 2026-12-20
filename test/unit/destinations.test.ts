@@ -290,18 +290,18 @@ describe("docker run line", () => {
 
   it("hardens the container and keeps secrets out of argv", () => {
     const destination = only();
-    const args = buildDockerRunArgs(destination, { ...base, resticArgs: resticCommands.probe(destination), hasCredentials: true });
+    const args = buildDockerRunArgs(destination, { ...base, resticArgs: resticCommands.probe(destination), credentialKeys: ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"] });
     expect(args.join(" ")).toContain("--read-only --cap-drop ALL --security-opt no-new-privileges");
     expect(args).toContain("--tmpfs");
     expect(args.slice(args.indexOf("--user"), args.indexOf("--user") + 2)).toEqual(["--user", "1000:1000"]);
     expect(args.slice(args.indexOf("--network"), args.indexOf("--network") + 2)).toEqual(["--network", "bridge"]);
-    expect(args.slice(args.indexOf("--env-file"), args.indexOf("--env-file") + 2)).toEqual(["--env-file", "/dev/stdin"]);
-    expect(args).toContain("-i");
+    expect(args).not.toContain("--env-file");
+    expect(args.join(" ")).toContain("-e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY --entrypoint");
     expect(args).toContain("type=bind,source=/etc/confab/dest-offsite.password,target=/run/secrets/restic-password,readonly");
     expect(args).toContain("type=bind,source=/var/backups/confab/nightly/nightly-2026-12-13,target=/snapshot,readonly");
     expect(args[args.indexOf("--entrypoint") + 1]).toBe("/usr/bin/restic");
     expect(args[args.indexOf("--entrypoint") + 2]).toBe(IMAGE);
-    expect(args.join(" ")).not.toMatch(/PASSWORD=|SECRET|AWS_/);
+    expect(args.some((arg) => /^[A-Z][A-Z0-9_]*=.{6,}/.test(arg.replace(/^(TZ|HOME)=.*/, "")))).toBe(false);
   });
 
   it("runs a local repository with no network and the path mounted", () => {
@@ -310,23 +310,27 @@ describe("docker run line", () => {
       CONFAB_DEST_NAS_REPOSITORY: "/mnt/nas/r",
       CONFAB_DEST_NAS_PASSWORD_FILE: "/etc/pw",
     }).destinations[0] as Destination;
-    const args = buildDockerRunArgs(destination, { ...base, resticArgs: resticCommands.init(destination), hasCredentials: false });
+    const args = buildDockerRunArgs(destination, { ...base, resticArgs: resticCommands.init(destination) });
     expect(args.slice(args.indexOf("--network"), args.indexOf("--network") + 2)).toEqual(["--network", "none"]);
     expect(args).toContain("type=bind,source=/mnt/nas/r,target=/repo");
     expect(args).not.toContain("--env-file");
-    expect(args).not.toContain("-i");
+    expect(args).not.toContain("AWS_ACCESS_KEY_ID");
   });
 
   it("never joins a Compose network", () => {
     const destination = only();
-    const args = buildDockerRunArgs(destination, { ...base, resticArgs: [], hasCredentials: false });
+    const args = buildDockerRunArgs(destination, { ...base, resticArgs: [] });
     expect(args.join(" ")).not.toMatch(/--network (?!bridge|none)/);
+  });
+
+  it("refuses a credential name that is not on the allowlist", () => {
+    expect(() => buildDockerRunArgs(only(), { ...base, resticArgs: [], credentialKeys: ["LD_PRELOAD"] })).toThrow();
   });
 
   it("refuses a mount path that could add mount options", () => {
     const destination = only();
-    expect(() => buildDockerRunArgs(destination, { ...base, cacheDir: "/x,source=/etc", resticArgs: [], hasCredentials: false })).toThrow();
-    expect(() => buildDockerRunArgs(destination, { ...base, cacheDir: "relative", resticArgs: [], hasCredentials: false })).toThrow();
+    expect(() => buildDockerRunArgs(destination, { ...base, cacheDir: "/x,source=/etc", resticArgs: [] })).toThrow();
+    expect(() => buildDockerRunArgs(destination, { ...base, cacheDir: "relative", resticArgs: [] })).toThrow();
   });
 });
 
@@ -338,6 +342,7 @@ describe("restic results", () => {
     snapshotId: null,
     dataAdded: null,
     files: null,
+    snapshotTags: null,
     ...overrides,
   });
 
@@ -376,7 +381,7 @@ describe("restic results", () => {
       "not json",
       JSON.stringify({ message_type: "summary", snapshot_id: "../../etc", data_added_packed: "x" }),
     ].join("\n");
-    expect(parseResticStdout(stdout)).toEqual({ snapshotId: "0257e7cc07aa", dataAdded: 660, files: null });
+    expect(parseResticStdout(stdout)).toEqual({ snapshotId: "0257e7cc07aa", dataAdded: 660, files: null, snapshotTags: null });
     const listing = [
       JSON.stringify({ message_type: "snapshot", struct_type: "snapshot" }),
       JSON.stringify({ struct_type: "node", type: "dir", path: "/snapshot", size: 0 }),

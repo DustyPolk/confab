@@ -69,6 +69,7 @@ export const resticCommands: Readonly<{
   init(destination: Destination): string[];
   probe(destination: Destination): string[];
   backup(destination: Destination, identity: BackupIdentity): string[];
+  snapshots(destination: Destination): string[];
   list(destination: Destination, options: { resticSnapshot: string }): string[];
   check(destination: Destination): string[];
   forget(destination: Destination, options: { projectName: string; prune: boolean }): string[];
@@ -86,7 +87,7 @@ export function buildDockerRunArgs(
     resticArgs: readonly string[];
     cacheDir: string;
     snapshotDir?: string | null;
-    hasCredentials: boolean;
+    credentialKeys?: readonly string[];
   },
 ): string[];
 
@@ -97,9 +98,11 @@ export interface ResticResult {
   snapshotId: string | null;
   dataAdded: number | null;
   files: { path: string; size: number }[] | null;
+  snapshotTags: string[][] | null;
 }
 export type ResticStage = "probe" | "init" | "backup" | "verify" | "retention";
 
+export const FAILURE_HINTS: Readonly<Record<FailureCode, string>>;
 export function classifyFailureText(text: string): "auth" | "network" | null;
 export function parseResticStdout(stdout: string): Pick<ResticResult, "snapshotId" | "dataAdded" | "files">;
 export function failureCodeForRestic(result: ResticResult, stage: ResticStage): FailureCode;

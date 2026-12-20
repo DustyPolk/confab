@@ -33,7 +33,10 @@ EnvironmentFile=/etc/confab/backup.env
 ExecStart=/usr/bin/node /opt/confab/scripts/backup.mjs
 # The script briefly stops workerd to copy /data and restarts it in every path.
 # Allow time for large data directories; a failure exits non-zero, is recorded
-# by systemd, restarts workerd, and never prunes prior good snapshots.
+# by systemd, restarts workerd, and never prunes prior good snapshots. With
+# backup destinations (env/backup.env.example) the same run also uploads and
+# verifies each snapshot after workerd is back up; raise this for a slow link
+# and a large Workspace, together with CONFAB_DESTINATION_TIMEOUT_SECONDS.
 TimeoutStartSec=2h
 Nice=10
 # User=confab
