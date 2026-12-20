@@ -1320,6 +1320,32 @@ describe("in-memory Compose validation", () => {
     });
   });
 
+  it("pins the Compose project name a plain docker compose would use", () => {
+    const options = { expectedWorkerdImage: PINNED_IMAGES.app, expectedCaddyImage: PINNED_IMAGES.caddy };
+    expect(validateComposeYaml(repoComposeYaml, { ...options, expectedProjectName: "confab" }).ok).toBe(true);
+    const evil = validateComposeYaml(repoComposeYaml.replace("name: confab\n", "name: evil\n"), {
+      ...options,
+      expectedProjectName: "confab",
+    });
+    expect(evil.ok).toBe(false);
+    expect(evil.problems.join(" ")).toMatch(/name "evil".*"confab"/);
+    // Without name: Compose takes the directory's name, which a restore cannot know.
+    const unnamed = validateComposeYaml(repoComposeYaml.replace("name: confab\n", ""), options);
+    expect(unnamed.ok).toBe(false);
+    expect(unnamed.problems.join(" ")).toMatch(/must set name/);
+    const rendered = validateComposeConfig(
+      { ...sampleRenderedCompose(), name: "evil" },
+      {
+        mode: "rendered",
+        ...options,
+        expectedEnvFile: "/etc/confab/production.env",
+        expectedCaddyfile: "/opt/confab/docker/Caddyfile",
+        expectedProjectName: "confab",
+      },
+    );
+    expect(rendered.ok).toBe(false);
+  });
+
   it("refuses a network name that points a key at another Docker network", () => {
     const renderOptions = {
       mode: "rendered",

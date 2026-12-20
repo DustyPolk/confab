@@ -1133,9 +1133,18 @@ export function validateComposeConfig(compose, options = {}) {
       problems.push(`Compose top-level key ${JSON.stringify(key)} is not allowed.`);
     }
   }
-  if (compose.name !== undefined && !isValidComposeProjectName(compose.name)) {
+  if (compose.name === undefined) {
+    // Without it Compose names the project after the directory, so a plain
+    // `docker compose` and the scripts could act on different projects.
+    problems.push("Compose must set name: (the Compose project name).");
+  } else if (!isValidComposeProjectName(compose.name)) {
     problems.push(
       `Compose top-level name ${JSON.stringify(compose.name)} must match Docker Compose's safe project-name pattern (${COMPOSE_PROJECT_NAME_PATTERN.source}).`,
+    );
+  } else if (options.expectedProjectName !== undefined && compose.name !== options.expectedProjectName) {
+    problems.push(
+      `Compose top-level name ${JSON.stringify(compose.name)} must be the Compose project the scripts act on, ${JSON.stringify(options.expectedProjectName)}; ` +
+        "otherwise a later plain docker compose would start a second stack with an empty data volume.",
     );
   }
 

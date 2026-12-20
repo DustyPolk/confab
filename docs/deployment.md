@@ -1976,9 +1976,12 @@ list snapshots and rolls back on failure. It is exercised end-to-end by
   `docker/production.Dockerfile`, `wrangler.jsonc`, `package.json`, `pnpm-lock.yaml`,
   `scripts/build.mjs`). On a new host, run restore from a checkout at the recorded commit so the
   recorded paths exist.
-- The Compose project name. By default restore uses the project name recorded in the manifest
-  (`confab`); set `CONFAB_PROJECT=<name>` when the stack runs under another project or when
-  intentionally restoring under a new project name on a new host. Compose-level binds
+- The Compose project name. The restore uses `CONFAB_PROJECT` when set, else the `name:` in the
+  `compose.yaml` already in place (`confab`), and only when neither exists the name recorded in
+  the snapshot. The snapshot's `compose.yaml` must name the same project, or the restore stops
+  before writing anything, so a later plain `docker compose up -d` acts on the stack the restore
+  filled and not on a second one with an empty data volume. Set `CONFAB_PROJECT=<name>` only to
+  restore a snapshot whose `compose.yaml` names another project. Compose-level binds
   (`CONFAB_HTTP_BIND`, `CONFAB_HTTPS_BIND`) come from the restored env file, or from the shell
   when exported there.
 - No `.env` in the repository directory other than a link to the env file. The restore stops

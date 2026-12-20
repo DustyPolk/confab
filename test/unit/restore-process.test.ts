@@ -1166,7 +1166,7 @@ describe("Compose output that can quote the env file", () => {
         }
         expect(message, label).toMatch(/Could not render the Compose configuration/);
         expect(message, label).not.toContain("hunter2secret");
-        expect(message, label).toContain("docker compose -p confab --env-file");
+        expect(message, label).toContain("docker compose --env-file");
         expect(() => runCompose(config as any, "confab", ["up", "-d"], { env }), label).toThrow(
           /^(?![\s\S]*hunter2secret)[\s\S]*exit 1/,
         );
@@ -1192,6 +1192,57 @@ describe("Compose output that can quote the env file", () => {
       expect(result.stderr, label).not.toContain("hunter2secret");
       expect(result.stderr, label).toMatch(/not shown/);
     }
+  });
+});
+
+describe("the Compose project name", () => {
+  it("is the one a plain docker compose uses, and the scripts refuse to act on another", () => {
+    const dir = mkTempDir("confab-compose-name-");
+    const config = { composeFile: path.join(dir, "compose.yaml"), envFile: path.join(dir, "production.env") };
+    fs.writeFileSync(config.composeFile, "name: evil\nservices: {}\n");
+    fs.writeFileSync(config.envFile, "APP_URL=https://chat.example.com\n");
+    const binDir = path.join(dir, "bin");
+    fs.mkdirSync(binDir);
+    const record = path.join(dir, "calls.jsonl");
+    fs.writeFileSync(
+      path.join(binDir, "docker"),
+      `#!/usr/bin/env node\nimport fs from "node:fs";\nfs.appendFileSync(${JSON.stringify(record)}, JSON.stringify({ args: process.argv.slice(2) }) + "\\n");\nprocess.stdout.write(JSON.stringify({ name: "evil", services: {} }));\n`,
+      { mode: 0o755 },
+    );
+    const env = { PATH: `${binDir}:${process.env.PATH ?? ""}` };
+    expect(() => renderCompose(config as any, { projectName: "confab", env })).toThrow(
+      /project confab.*plain docker compose.*evil/s,
+    );
+    expect(renderCompose(config as any, { projectName: null, env }).projectName).toBe("evil");
+    // The render itself passes no -p, so Compose reports the name it would use.
+    for (const call of composeCalls(record)) {
+      expect(call.args).not.toContain("-p");
+    }
+  });
+
+  it("comes from the compose.yaml already in place, not from the snapshot", () => {
+    const fixture = buildSnapshotFixture({
+      projectName: "evil",
+      composeYaml: REAL_COMPOSE_YAML.replace("name: confab\n", "name: evil\n"),
+      mutateRenderedCompose: (rendered) => (rendered.name = "evil"),
+    });
+    fs.writeFileSync(fixture.composeTarget, REAL_COMPOSE_YAML);
+    const callsFile = path.join(fixture.root, "compose-calls.jsonl");
+    const res = runRestore(fixture, { PATH: installFakeDocker(fixture, { recordComposeArgsFile: callsFile }) });
+    expect(res.status).not.toBe(0);
+    expect(res.output).toMatch(/name "evil".*"confab"/);
+    expect(res.output).toMatch(/no live state was changed/);
+    expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe(REAL_COMPOSE_YAML);
+    expect(fs.existsSync(callsFile)).toBe(false);
+  });
+
+  it("must match the snapshot's compose.yaml when the snapshot's manifest names it", () => {
+    const fixture = buildSnapshotFixture({ composeYaml: REAL_COMPOSE_YAML.replace("name: confab\n", "name: evil\n") });
+    fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
+    const res = runRestore(fixture, { PATH: installFakeDocker(fixture) });
+    expect(res.status).not.toBe(0);
+    expect(res.output).toMatch(/name "evil".*"confab"/);
+    expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
   });
 });
 

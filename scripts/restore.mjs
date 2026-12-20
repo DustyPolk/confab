@@ -68,7 +68,7 @@ Options:
 
 Environment:
   CONFAB_BACKUP_DIR     Backup destination (default /var/backups/confab)
-  CONFAB_PROJECT        Compose project (default from the snapshot's manifest)
+  CONFAB_PROJECT        Compose project (default: name: in the compose.yaml in place, else the snapshot's)
   CONFAB_COMPOSE_FILE   Compose file target, named compose.yaml (default <repo>/compose.yaml)
   CONFAB_ENV_FILE       Env file target (default <repo>/env/production.env)
   CONFAB_HEALTH_URL     /api/health URL to poll after starting workerd
@@ -296,10 +296,25 @@ async function restoreSnapshot({ config, info }) {
       ? manifest.image.pinned.caddyImage
       : null;
 
+  // The project comes from the operator's side: CONFAB_PROJECT, else the
+  // compose.yaml in place. The snapshot's own name is used only when neither
+  // names one, and the restored compose.yaml must name the same project, so a
+  // later plain `docker compose` acts on the stack the restore filled.
+  const liveProjectName = ops.composeProjectNameInPlace(config);
+  const projectName = ops.assertValidComposeProjectName(
+    config.projectOverride ?? liveProjectName ?? manifest.deployment.projectName,
+  );
+  if (config.projectOverride === null && liveProjectName === null) {
+    logger.info(
+      `No compose.yaml at ${config.composeFile} names a Compose project; using the snapshot's ${JSON.stringify(projectName)}. Set CONFAB_PROJECT to choose another.`,
+    );
+  }
+
   const composeEntry = requireConfigEntry("compose");
   const composeYamlValidation = validateComposeYaml(readSnapshotFile(composeEntry).toString("utf8"), {
     expectedWorkerdImage: manifest.image.app.ref,
     expectedCaddyImage: recordedCaddyImage,
+    expectedProjectName: projectName,
   });
   if (!composeYamlValidation.ok) {
     throw new Error(
@@ -364,10 +379,6 @@ async function restoreSnapshot({ config, info }) {
     );
   }
 
-  const projectName = ops.assertValidComposeProjectName(
-    config.projectOverride ?? manifest.deployment.projectName,
-  );
-
   // ---- Preflight: local Docker, pinned images, helper image -----------------
   ops.assertDockerAvailable();
   let imageCheck = ops.checkImageCompatibility({
@@ -414,7 +425,7 @@ async function restoreSnapshot({ config, info }) {
     logger,
   });
 
-  if (config.projectOverride !== null && config.projectOverride !== manifest.deployment.projectName) {
+  if (projectName !== manifest.deployment.projectName) {
     logger.info(
       `Using Compose project ${JSON.stringify(projectName)} (snapshot recorded ${JSON.stringify(manifest.deployment.projectName)}).`,
     );

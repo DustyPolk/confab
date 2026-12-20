@@ -39,7 +39,7 @@ import {
   parseSnapshotId,
   validateManifest,
 } from "./backup.mjs";
-import { validateEnvFileForCompose } from "./compose.mjs";
+import { parseComposeYaml, validateEnvFileForCompose } from "./compose.mjs";
 
 export { PINNED_IMAGES, WORKERD_VERSION_LABEL };
 
@@ -509,6 +509,26 @@ function readEnvTextIfPresent(envFile) {
   }
 }
 
+/**
+ * The project name the compose.yaml in place names, before a restore replaces
+ * it, or null when there is no such file or it names none this parser reads.
+ * That file is the operator's, so it decides which project a restore acts on.
+ */
+export function composeProjectNameInPlace(config) {
+  let text;
+  try {
+    text = fs.readFileSync(config.composeFile, "utf8");
+  } catch {
+    return null;
+  }
+  try {
+    const name = parseComposeYaml(text).name;
+    return typeof name === "string" && isValidComposeProjectName(name) ? name : null;
+  } catch {
+    return null;
+  }
+}
+
 export function assertValidComposeProjectName(projectName, label = "Compose project name") {
   if (!isValidComposeProjectName(projectName)) {
     throw new Error(
@@ -623,12 +643,14 @@ export function runCompose(config, projectName, args, options = {}) {
 }
 
 /**
- * Renders the Compose configuration as JSON, as Compose resolves it from the
- * project directory. Returns the parsed config, the resolved project name, and
- * the raw JSON text.
+ * Renders the Compose configuration as JSON, as a plain `docker compose` in
+ * the project directory resolves it, project name included (no `-p`). Throws
+ * when `projectName` is given and differs, so the scripts never act on a
+ * project other than the one the operator's own commands reach. Returns the
+ * parsed config, the project name, and the raw JSON text.
  */
 export function renderCompose(config, { projectName = config.projectOverride, env } = {}) {
-  const result = runCompose(config, projectName, ["config", "--format", "json"], {
+  const result = runCompose(config, null, ["config", "--format", "json"], {
     allowFailure: true,
     env,
   });
@@ -643,12 +665,15 @@ export function renderCompose(config, { projectName = config.projectOverride, en
       `docker compose config returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  const resolvedProject =
-    typeof rendered.name === "string" && rendered.name.length > 0
-      ? rendered.name
-      : projectName;
-  assertValidComposeProjectName(resolvedProject);
-  return { rendered, projectName: resolvedProject, rawText: result.stdout };
+  const plainProject = assertValidComposeProjectName(rendered.name, "rendered Compose project name");
+  if (projectName !== undefined && projectName !== null && projectName !== plainProject) {
+    throw new Error(
+      `The scripts were asked to act on Compose project ${projectName}, but a plain docker compose in ${composeProjectDir(config)} ` +
+        `acts on ${plainProject} (the name: in ${COMPOSE_FILE_NAME}, or COMPOSE_PROJECT_NAME in this shell). ` +
+        `Make them agree: set name: ${projectName} in ${COMPOSE_FILE_NAME}, or unset CONFAB_PROJECT and COMPOSE_PROJECT_NAME.`,
+    );
+  }
+  return { rendered, projectName: plainProject, rawText: result.stdout };
 }
 
 /** Records the Compose-level environment that affects backup/restore paths. */

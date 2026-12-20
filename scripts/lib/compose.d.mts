@@ -10,6 +10,8 @@ export interface ComposeValidationOptions {
   expectedCaddyfile?: string | readonly string[];
   /** Rendered mode: the env file names compose.email.yaml, so workerd must be on the egress network. */
   emailOverride?: boolean;
+  /** The Compose project the scripts act on; the top-level `name:` must equal it. */
+  expectedProjectName?: string;
 }
 
 export interface ComposeValidationResult {
