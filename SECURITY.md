@@ -63,7 +63,10 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   request endpoint answers every address alike and is throttled per client IP, per address, and for
   the Workspace. Mail goes only over TLS (no plaintext mode) to a publicly trusted host. The
   default Compose stack gives workerd no route out; the opt-in `compose.email.yaml` adds one (any
-  address and port the host can reach), and Caddy never receives the env file or `SMTP_PASSWORD`.
+  address and port the host can reach; the docs show how to narrow it with a host firewall). The
+  shipped `compose.yaml` gives Caddy only `CONFAB_DOMAIN` and `CONFAB_ACME_EMAIL`, not the env file
+  or `SMTP_PASSWORD`. Restoring a snapshot taken before that change brings back the older
+  `compose.yaml`, whose Caddy loads the whole env file; the restore warns when it does.
 - **Production container:** the Compose stack runs workerd as a non-root user with a read-only root
   filesystem and all Linux capabilities dropped. Caddy terminates TLS.
 - **Backups:** restores verify checksums, allowlisted file names, and a strict Compose structure

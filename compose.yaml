@@ -8,7 +8,8 @@
 # endpoint, and Caddy terminates TLS on ports 80/443 and proxies to workerd over
 # a private internal network. There is no database, object store, CDN, or other
 # external service, and workerd has no route out. Outbound email is opt-in:
-# add compose.email.yaml (docs/deployment.md, "Outbound email"). workerd is
+# set COMPOSE_FILE=compose.yaml:compose.email.yaml in env/production.env
+# (docs/deployment.md, "Outbound email"). workerd is
 # never published to the host.
 #
 # Local verification without public DNS uses Caddy's internal CA for

@@ -471,20 +471,40 @@ Added in Phase 4:
 - Caddy no longer gets `env_file`. Its Caddyfile reads only `CONFAB_DOMAIN` and
   `CONFAB_ACME_EMAIL`, so `compose.yaml` passes exactly those two through `environment`, required
   with `:?`. Compose can only interpolate from `.env` or `--env-file`, so installs need
-  `ln -s env/production.env .env` once. `scripts/lib/ops.mjs` now passes `--env-file`, the Compose
-  validator in `scripts/lib/compose.mjs` accepts a Caddy `environment` of exactly those two
-  interpolations and rejects anything else, and the production smoke asserts Caddy's rendered
-  environment is those two keys.
+  `ln -s env/production.env .env` once. `scripts/lib/ops.mjs` now passes `--env-file`. The
+  Compose validator in `scripts/lib/compose.mjs` checks the raw `compose.yaml` a restore writes:
+  Caddy's `environment` may hold only those two keys, each the `${NAME}` or `${NAME:?message}`
+  interpolation of itself. The validator still accepts an older `compose.yaml` whose Caddy has
+  `env_file`, so old snapshots stay restorable, and the restore warns when it writes one back. The
+  production smoke asserts Caddy's rendered environment is those two keys.
 - Docs: a new "Outbound email in production" section in `docs/deployment.md` (mailbox protects
   each account, SPF and DKIM at the provider, click tracking off, open tracking, what the override
   opens, restores drop the override), troubleshooting rows, README, env example, feature reference,
   CHANGELOG, SECURITY.md, and ADR 0008's deployment section.
 
-Known limits: `scripts/restore.mjs` recreates workerd from `compose.yaml` alone, so a restore
-drops the override until the operator starts the stack with both files again (documented, not
-changed). A restore still accepts an old snapshot whose Caddy has `env_file`. A `$` inside a
-double-quoted env value makes Compose print a harmless unset-variable warning. Real delivery to a
-real mailbox and an independent security review were not done here.
+### Review fixes (same branch)
+
+An independent review of the above found gaps an operator would hit. Fixed:
+
+- The override is now durable. `COMPOSE_FILE=compose.yaml:compose.email.yaml` in the env file is
+  read by Compose through `.env` and by the scripts (`composeFilesFor` in `scripts/lib/ops.mjs`),
+  which pass the same `-f` list to every Compose call. A restore brings it back from the
+  snapshot's env file, and warns with the fix when `SMTP_HOST` is set but the override is not. The
+  restore validator accepts the `egress` network in a rendered configuration only in the exact
+  shape the override declares. The upgrade and rollback runbooks need no extra flags.
+- The egress bridge's interface is pinned to `confab-egress`, and the docs give a complete
+  `DOCKER-USER` rule pair, the `INPUT` rule for traffic to the host itself, and what DNS needs.
+  Those rules follow Docker's documentation and were not run against a live stack.
+- A `$` in an env value is not harmless: measured, both Compose and workerd expand it, so
+  `"ab$cd"` reaches workerd as `ab`, and Compose prints `cd` or, for `"x${y"`, the whole value.
+  The docs say to write `\$` inside double quotes. `runCompose` hides those two Compose messages
+  before stderr reaches an error or a log.
+- The validator refuses `__proto__`, `constructor`, and other prototype-named keys instead of
+  crashing or dropping them.
+
+Known limits: Compose can quote env values in messages other than the two that are hidden (for
+example a `${name:?message}` inside a value). Real delivery to a real mailbox, the firewall rules on
+a live host, and an independent security review were not done here.
 
 ## Requirements carried into later phases (from the Phase 1 security review)
 

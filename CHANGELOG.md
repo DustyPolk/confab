@@ -43,9 +43,13 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   after a later request.
 - `compose.email.yaml`, an opt-in Compose override that attaches workerd to a second, non-internal
   `egress` network so it can reach the operator's SMTP server. The default stack is unchanged:
-  workerd still has no route out. The override lets the workerd container open outbound connections
-  to any address and port the host can reach; see "Outbound email" in `docs/deployment.md` for how
-  to narrow that with a host firewall, and for what a restore does to it. The docs now say that a
+  workerd still has no route out. Turn it on with `COMPOSE_FILE=compose.yaml:compose.email.yaml`
+  in `env/production.env`: Compose reads it through `.env`, and the backup and restore scripts read
+  it too, so upgrades, rollbacks, and restores keep email on. A restore whose env file sets
+  `SMTP_HOST` without the override warns and prints the fix. The override lets the workerd
+  container open outbound connections to any address and port the host can reach. Its bridge
+  interface is named `confab-egress`, and "Outbound email" in `docs/deployment.md` shows a host
+  firewall rule pair that holds it to the mail server. The docs now say that a
   mailbox protects each account once email is on, that SPF and DKIM are set up at the mail
   provider, and that click tracking must be turned off because it can drop or leak the token in
   the link's `#` fragment.
@@ -69,7 +73,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   `ln -s env/production.env .env` (or pass `--env-file env/production.env`). Without it every
   `docker compose` command stops with "CONFAB_DOMAIN is not set". The backup, restore, smoke, and
   test scripts do this themselves, and a restore accepts a `compose.yaml` that sets only those two
-  variables for Caddy.
+  variables for Caddy. Restoring a snapshot from before this change brings the old `compose.yaml`
+  back, and the restore warns that Caddy then loads the whole env file.
 - The hover action bar and the new menus share one permission function for react, reply, pin,
   edit, and delete. The Notification preference options and the last-Admin rule are also shared.
 - A new direct message opened with `?to=` no longer replaces a recipient you picked first, and
@@ -87,6 +92,13 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - Search results render Message formatting (bold, italics, code, links) the way the timeline
   does, instead of showing the raw Markdown. Block formatting such as code blocks, quotes, and
   lists is shown as plain text on one line. Matched words are still highlighted.
+
+### Fixed
+
+- A `$` in an env file value is expanded by both Compose and workerd, so a password such as
+  `"ab$cd"` reached workerd as `ab`, and Compose printed part of it in a warning. The docs now say
+  to write each `$` as `\$` inside double quotes, and the backup and restore scripts hide env file
+  values that Compose quotes in its errors and warnings.
 
 ### Upgrade notes
 

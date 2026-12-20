@@ -57,8 +57,9 @@ prebundled Worker inside the Node 26 build stage; the runtime image contains onl
 artifacts and workerd.
 
 To send invite and password-reset email, also follow
-[Outbound email](#outbound-email-in-production): set the SMTP settings and start the stack with
-`compose.email.yaml`. Without that, workerd has no route out and email stays off.
+[Outbound email](#outbound-email-in-production): set the SMTP settings and add
+`COMPOSE_FILE=compose.yaml:compose.email.yaml` to `env/production.env`. Without that, workerd has
+no route out and email stays off.
 
 To stop without losing data, run `docker compose down`. `docker compose down -v` also deletes the
 data volume and is destructive.
@@ -109,9 +110,19 @@ Upgrading an install from before this change needs the same one-time link. The b
 smoke, and test scripts pass `--env-file` themselves. workerd does not read `.env` or `.dev.vars`
 automatically.
 
-Compose also parses the other lines of the file it reads. A `$` inside a double-quoted value, such
-as a password like `"ab$cd"`, prints a harmless `The "cd" variable is not set` warning on every
-`docker compose` command; Compose never uses that value, and workerd reads it unchanged.
+**Write each `$` in a value as `\$` inside double quotes.** Compose and workerd both read this file,
+and both expand `$` in a value. Measured with Compose 5.8.1 and the pinned workerd:
+
+- `SMTP_PASSWORD="ab$cdef"` reaches workerd as `ab`, so the SMTP login fails. Compose also prints
+  `The "cdef" variable is not set` on every command, and `cdef` is part of the password.
+- `SMTP_PASSWORD='ab$cdef'` (single quotes) stops the Compose warning, but workerd still reads `ab`.
+- `SMTP_PASSWORD="x${y"` makes every `docker compose` command fail with an error that prints the
+  whole value.
+- `SMTP_PASSWORD="ab\$cdef"` reaches workerd as `ab$cdef`, and Compose prints nothing.
+
+The backup and restore scripts hide the quoted value and the variable name in those two Compose
+messages before they log an error. Your own `docker compose` commands print them to the terminal,
+so fix the value rather than ignore the warning.
 
 | Variable | Required | Consumed by | Meaning |
 | --- | --- | --- | --- |
@@ -156,7 +167,7 @@ as a password like `"ab$cd"`, prints a harmless `The "cd" variable is not set` w
 | `SMTP_HOST` | no | workerd app | Optional outbound email: DNS name of a public SMTP submission server with a publicly trusted certificate. Email is on only when `SMTP_HOST` and `MAIL_FROM` are both set; one without the other, or any other `SMTP_*` value without both, makes every request, the health check included, answer `503` with code `configuration_error` and no details. The logs name the setting once. With email on, invites are emailed, an Admin can resend one, and the Workspace page can send a test email to the Admin's own address. |
 | `SMTP_PORT` | no | workerd app | Submission port. Defaults to `587` for `starttls` and `465` for `tls`. Port `465` with `starttls`, or `587` with `tls`, is a startup error. |
 | `SMTP_SECURITY` | no | workerd app | `starttls` (default) or `tls` (implicit TLS). There is no plaintext mode. |
-| `SMTP_USERNAME`, `SMTP_PASSWORD` | no | workerd app | SMTP credentials. Set both or neither. They never appear in logs or API responses. Double-quote `SMTP_PASSWORD` in the env file (`SMTP_PASSWORD="p#ss word"`): workerd cuts an unquoted value at `#` and trims surrounding spaces, so the server would reject the shortened password with a 535. |
+| `SMTP_USERNAME`, `SMTP_PASSWORD` | no | workerd app | SMTP credentials. Set both or neither. They never appear in logs or API responses. Double-quote `SMTP_PASSWORD` in the env file (`SMTP_PASSWORD="p#ss word"`): workerd cuts an unquoted value at `#` and trims surrounding spaces, so the server would reject the shortened password with a 535. Write each `$` as `\$` inside the quotes; see the `$` note above. |
 | `MAIL_FROM` | no | workerd app | Sender, as `ops@example.com` or `Confab <ops@example.com>`. Double-quote it when it has a display name (`MAIL_FROM="Confab <ops@example.com>"`). |
 
 Compose-level variables (set in the shell; `.env` is the linked `env/production.env`, so adding them there also hands them to workerd as unused settings):
@@ -1280,15 +1291,25 @@ To turn email on:
 2. Set `SMTP_HOST`, `MAIL_FROM`, and usually `SMTP_USERNAME` and `SMTP_PASSWORD` in
    `env/production.env` (see the table above and the comments in `env/production.env.example`).
    Double-quote the password.
-3. Start the stack with the override, every time you start or recreate it:
+3. Turn the override on for good. Add this line to `env/production.env`, which `.env` links to:
 
    ```sh
-   docker compose -f compose.yaml -f compose.email.yaml up -d --build
+   COMPOSE_FILE=compose.yaml:compose.email.yaml
    ```
 
-   To avoid repeating the flags, export `COMPOSE_FILE=compose.yaml:compose.email.yaml` in the shell
-   or the systemd unit that runs Compose. Do not put it in `env/production.env` or `.env`; that file
-   is also the env file workerd reads.
+   Then recreate the stack from the repository directory:
+
+   ```sh
+   docker compose up -d --build
+   ```
+
+   Compose reads `COMPOSE_FILE` from `.env`, so every `docker compose` command run from the
+   repository directory uses both files, the upgrade and rollback steps included. The backup and
+   restore scripts read the same line and pass both files to every Compose command. Confab itself
+   does not read the setting. The paths are relative to the directory you run Compose from, so run
+   it from the repository root. A `COMPOSE_FILE` exported in your shell takes precedence over
+   `.env`. The scripts accept only `compose.yaml` or `compose.yaml:compose.email.yaml` and stop
+   with an error for any other list, because the restore checks know only those two files.
 4. Sign in as an Admin and press "Send test email" on the Workspace page. It mails your own address
    and names the SMTP step that failed.
 
@@ -1298,16 +1319,60 @@ published and Caddy is not attached. The effect is that the workerd container ca
 TCP and UDP connections to any address the host can reach, on any port, and resolve DNS names
 through Docker's resolver. Docker cannot narrow that by port. What limits it today is the
 application (Confab only connects to `SMTP_HOST:SMTP_PORT`) and workerd's default outbound rules,
-which refuse loopback, private, and link-local addresses. Neither is a firewall: if you want the
-container held to the mail server, add a rule for the `egress` bridge (`confab_egress`) in the
-host's `DOCKER-USER` chain that allows only your provider's address and port. Without the override,
-nothing changes from the default stack.
+which refuse loopback, private, and link-local addresses. Neither is a firewall. Without the
+override, nothing changes from the default stack.
 
-**Backups and restores.** `scripts/backup.mjs` and `scripts/restore.mjs` read only `compose.yaml`.
-A restore recreates workerd from it, which puts workerd back on the internal network. After a
-restore, run the `docker compose -f compose.yaml -f compose.email.yaml up -d` command again, or
-email stops sending (the test email and the logs show why). Keep `compose.email.yaml` with your
-other deployment files.
+**Hold the container to the mail server (optional).** A host firewall matches the Linux interface,
+not the Docker network name, and Docker would name the bridge `br-<id>`, a name that changes when
+the network is recreated. `compose.email.yaml` therefore pins the interface name to
+`confab-egress` with the bridge driver option `com.docker.network.bridge.name`. A Linux interface
+name has 15 characters or fewer and must be unique on the host, so a second stack on the same host
+needs another name in its `compose.email.yaml`.
+
+Docker sends traffic that a container sends off the host through the `filter` table's `FORWARD`
+chain, which jumps to `DOCKER-USER` before Docker's own rules. With Docker's default iptables
+firewall backend, this pair lets the container reach one provider address on the submission port
+and drops everything else it sends through the host (use your provider's address and port in place
+of `203.0.113.25` and `587`):
+
+```sh
+sudo iptables -I DOCKER-USER 1 -i confab-egress -p tcp -d 203.0.113.25 --dport 587 -j ACCEPT
+sudo iptables -I DOCKER-USER 2 -i confab-egress -j DROP
+```
+
+- Replies from the provider enter on the host's external interface and leave on `confab-egress`,
+  so `-i confab-egress` does not match them and they pass.
+- iptables matches addresses, not names. Look up each address of `SMTP_HOST`
+  (`dig +short smtp.example.com`) and add an ACCEPT rule for each one above the DROP rule. Check
+  again when the provider changes its addresses.
+- `DOCKER-USER` sees only forwarded traffic. A connection from the container to an address of the
+  host itself, such as its public address or the bridge gateway, goes through `INPUT` instead. To
+  drop those too: `sudo iptables -I INPUT 1 -i confab-egress -j DROP`.
+- DNS: the container asks Docker's embedded resolver at `127.0.0.11`, inside its own network
+  namespace. From Docker Engine 28, the resolver sends the upstream query from the host's network
+  namespace, so neither rule above blocks it and nothing has to stay open for DNS. On an older
+  engine the query leaves from the container through `FORWARD`. Add ACCEPT rules for UDP and TCP
+  port 53 to the host's resolvers above the DROP rule.
+- The `egress` network has no IPv6 unless you enable it. If you do, add the same rules with
+  `ip6tables`.
+- Rules added this way are lost at reboot. Save them with your distribution's tool, for example
+  `netfilter-persistent save`.
+- Docker's nftables firewall backend (experimental since Docker 29) has no `DOCKER-USER` chain.
+  Put the rules in a table of your own with a `forward` hook, as Docker's "Docker with nftables"
+  page describes.
+
+Not verified here: these rules follow Docker's documentation (the bridge driver options, "Docker
+with iptables", "Docker with nftables", and the Engine 28 release notes) and have not been run
+against a live stack. Check them on your host. With the rules in place, "Send test email" must
+succeed, `docker run --rm --network confab_egress busybox nc -w 3 203.0.113.25 587` must connect,
+and the same command with any other address or port must fail.
+
+**Backups and restores.** The backup and restore scripts read `COMPOSE_FILE` from the env file, so a
+backup records the stack as it runs, and a restore starts it with the override again, because the
+env file is part of each snapshot. A snapshot taken before you added the line restores a stack
+without the override. When that restored env file sets `SMTP_HOST`, the restore warns, prints the
+line to add and the command to run, and repeats the warning at the end. `compose.email.yaml` itself
+is not in the snapshot; it comes from the checkout.
 
 **Set up the mail provider.** Confab cannot do these for you:
 
@@ -1937,7 +2002,8 @@ available.
    before returning non-zero. A pre-existing safety directory aborts the restore instead of being
    overwritten (see [Interrupted or partial restore](#interrupted-or-partial-restore)).
 6. **Start the same pinned version:** `docker compose up -d --force-recreate --remove-orphans`
-   recreates the stack from the restored configuration and image (Caddy certificate volumes are
+   recreates the stack from the restored configuration and image, with `compose.email.yaml` as
+   well when the restored env file names it in `COMPOSE_FILE` (Caddy certificate volumes are
    reused if present or created fresh). The running `workerd` container's image ID must equal the
    snapshot's recorded image ID.
 7. **Health verification and cleanup:** when `CONFAB_HEALTH_URL` is set, the script waits for
@@ -1975,7 +2041,9 @@ ownership, configuration, and pinned-image checks against the real stack.
 
 1. Prepare the host: Docker + Compose, Node.js 26 LTS, the repository checkout at the snapshot's
    recorded Git commit (or compatible code; see `image.git.commit` in `manifest.json`), and the
-   snapshot copy containing `manifest.json`, `data/`, and `config/` together.
+   snapshot copy containing `manifest.json`, `data/`, and `config/` together. Link `.env` to the
+   env file (`ln -s env/production.env .env`) so your own `docker compose` commands read the
+   restored settings, `COMPOSE_FILE` included.
 2. Make the pinned images available: either transfer the recorded image (`docker save` /
    `docker load`, preserving its image ID), or build the recorded commit with
    `docker compose build workerd` and compare the image's `org.confab.workerd-version` label and
@@ -2077,6 +2145,10 @@ Do not upgrade without a recent verified backup and a preserved previous image.
 
 ### Upgrade steps
 
+Run every `docker compose` command from the repository directory. With email on,
+`COMPOSE_FILE` in `env/production.env`, read through `.env`, keeps `compose.email.yaml` in these
+commands without extra flags.
+
 1. **Update the checkout** to the new commit (and update `env/production.env` for any new required
    settings; never commit it).
 2. **Rebuild the production image:** `docker compose build workerd` (or `docker compose up -d
@@ -2092,7 +2164,8 @@ Do not upgrade without a recent verified backup and a preserved previous image.
 5. **Verify the application:** sign in, confirm Workspace and Member data, Channel/DM history,
    Threads/Replies, rendered Markdown and mention chips (including autocomplete), Attachments
    (download an old one and upload a new one), realtime WebSocket updates, TLS, and JSON logs. If Caddy or workerd changed, re-check static asset caching,
-   compression, `/ws` proxying, and active health checks.
+   compression, `/ws` proxying, and active health checks. With email on, press "Send test email" on
+   the Workspace page to confirm workerd still reaches the mail server.
 6. **Take a post-upgrade backup** after verification so the new state/config/image are captured,
    and confirm the retention set includes the pre-upgrade snapshot.
 
@@ -2182,8 +2255,10 @@ image) and starts the previous version:
    Restore verifies the snapshot, restores the old configuration and whole `/data` directory with
    `65532:65532` ownership, starts the previous pinned image, and verifies health. Do not restore
    only the image or only the config: old code must run against the old schema and state directory.
-3. **Verify the rollback:** repeat health, sign-in, history, Attachment, and WebSocket checks. Take
-   a backup of the rolled-back state if desired.
+3. **Verify the rollback:** repeat health, sign-in, history, Attachment, and WebSocket checks, and
+   with email on, "Send test email". If the restore warned that workerd has no route to the mail
+   server, add the line it printed and run `docker compose up -d`. Take a backup of the
+   rolled-back state if desired.
 4. **Data written after the pre-upgrade backup is lost** when rolling back to it. If the failed
    upgrade produced important data, take a separate backup of that state first (`scripts/backup.mjs`
    captures it under its own date; or copy the failed volume) before restoring the older snapshot.
@@ -2192,7 +2267,8 @@ image) and starts the previous version:
 
 If the restore script cannot run, the manual equivalent is: stop `workerd`, copy the snapshot's
 `data/` into the `/data` volume and `chown -R 65532:65532 /data`, copy the snapshot's configuration
-files back, retag the old pinned image as `confab:production`, and `docker compose up -d` — but
+files back, retag the old pinned image as `confab:production`, and run `docker compose up -d` from
+the repository directory, where it reads `COMPOSE_FILE` from the restored env file — but
 prefer `scripts/restore.mjs`, which verifies checksums, ownership, configuration, and health and
 rolls back on failure.
 
@@ -2475,7 +2551,9 @@ a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/hea
 | `open /etc/caddy/Caddyfile: permission denied` | Host file mode is too restrictive for Caddy with all capabilities dropped. `chmod 644 docker/Caddyfile`. |
 | workerd exits immediately with an env-file error | `env/production.env` missing, unreadable by UID/GID `65532`, or `CONFAB_*` missing. Copy the template and set `chown root:65532 env/production.env && chmod 640 env/production.env`. |
 | Every `docker compose` command stops with `CONFAB_DOMAIN is not set` | Compose gives Caddy its two settings from `.env`, which does not exist. Run `ln -s env/production.env .env`, or pass `--env-file env/production.env`. |
-| "Send test email" fails with `unreachable` or `timeout`, or invites say the email failed | workerd has no route out. Start the stack with `-f compose.yaml -f compose.email.yaml` (also after a restore), check that `SMTP_HOST` is a public DNS name, and check `docker compose logs workerd`. |
+| "Send test email" fails with `unreachable` or `timeout`, or invites say the email failed | workerd has no route out. Add `COMPOSE_FILE=compose.yaml:compose.email.yaml` to `env/production.env` and run `docker compose up -d` from the repository directory. Check that `SMTP_HOST` is a public DNS name, that a host firewall rule on `confab-egress` allows its address and port, and `docker compose logs workerd`. |
+| "Send test email" fails at the login step though the password is right | A `$` in the password. workerd expands it, as Compose does. Write each `$` as `\$` inside double quotes; see [Configuration](#configuration). |
+| A backup or restore stops with `COMPOSE_FILE in ... is ...` | The scripts support only `compose.yaml` or `compose.yaml:compose.email.yaml`. Set `COMPOSE_FILE` in the env file to one of those, or remove it. |
 | Invite or reset links in received email do not open the right page | The provider rewrote the links (click tracking). Turn click tracking off at the provider. |
 | Caddy does not get a certificate | Domain does not resolve to the host, ports 80/443 are blocked, or `CONFAB_DOMAIN` does not match `APP_URL`. Check `docker compose logs caddy` and DNS. |
 | Caddy returns `503` | Its active health check against `/api/health` is failing; workerd logs show application errors. During startup or a workerd restart a brief 503 window is expected. |
