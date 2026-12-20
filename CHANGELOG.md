@@ -16,9 +16,17 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   `MAIL_FROM` are both set. A partial or invalid combination makes every request, the health check
   included, answer `503` with code `configuration_error`; the logs name the setting once and never
   repeat a value. The mail host must be a public DNS name with a
-  publicly trusted certificate, and there is no plaintext mode. This release adds the mail module
-  only: nothing sends email yet, and a deployment without these settings behaves as before. See
-  ADR 0008.
+  publicly trusted certificate, and there is no plaintext mode. A deployment without these
+  settings behaves as before. See ADR 0008.
+- Invite emails. With email on, creating an invite also emails the link (the subject names the
+  Workspace; the body also names the inviting Admin and gives the 7-day expiry; names are defanged
+  so they cannot add a link or an address); the invite and its copyable link exist either way,
+  and the response says whether the email was sent or why not. Pending invites can be resent: the
+  old link is revoked and a fresh one sent in one step. The Workspace page has a "Send test email"
+  button that mails the signed-in Admin's own address and explains authentication, TLS,
+  connection, timeout, and temporary (`4xx`) failures. An Admin's send waits at most 25 seconds. Resend and the test email have their own rate limits
+  (`ADMIN_INVITE_RESEND_RATE_LIMIT_*`, `10 / 900s`; `ADMIN_EMAIL_TEST_RATE_LIMIT_*`, `5 / 900s`).
+  The session response gains one boolean, `emailEnabled`.
 - Right-click context menus, also opened with the ContextMenu key, Shift+F10, or a long press on
   touch screens. They cover Messages (in the timeline, Thread panel, Pins, Search, and Mentions),
   links, Attachments, sidebar Channel and DM rows, and Members, including the Admin member actions

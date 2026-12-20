@@ -1,6 +1,6 @@
 # Outbound email: invite emails and self-service password reset
 
-Status: decisions 1 to 5 approved by the owner on 2026-12-19 (recommended options). Phase 0 prototype finished (see PHASE0-RESULTS.md). Phase 1 built (see its section).
+Status: decisions 1 to 5 approved by the owner on 2026-12-19 (recommended options). Phase 0 prototype finished (see PHASE0-RESULTS.md). Phase 1 built (see its section). Phase 2 built on branch `feature/invite-email`.
 
 ## Goal
 
@@ -183,6 +183,20 @@ the app answers identically with and without mail settings and that no credentia
 - "Send test email" on the Admin Workspace page, so an operator can prove the settings.
 - Links are built from `APP_URL`, never from the request's Host header.
 
+Status: built on branch `feature/invite-email` (stacked on `feature/mail-module`). No schema change.
+
+- Create returns `delivery` (`not_configured`, `sent`, or `failed` with a typed reason). The DO
+  commits first; the SMTP send runs in the Worker afterwards.
+- Resend is `POST /api/admin/invites/:inviteId/resend`, pending invites only. One DO transaction
+  revokes the old invite and creates the new one.
+- `POST /api/admin/email/test` mails the signed-in Admin's own stored address and nothing else.
+- `emailEnabled` (one boolean) is on the session response.
+- New limits: `adminInviteResend` 10 per 900 s, `adminEmailTest` 5 per 900 s, per Admin.
+- Step 0 done: `test/harness/capnp-launch.ts` and `startApp({ mail })`. The Phase 1 "not measured"
+  items are now measured: attachments, avatars, restart on one data dir, and WebSockets work under
+  it, and one test still goes through the real `--env-file` launch.
+- Screenshots: `.scratch/outbound-email/phase2-screenshots/`.
+
 ## Phase 3: self-service password reset
 
 - `POST /api/password-resets/request` takes an email. The response is always the same generic 202,
@@ -198,6 +212,26 @@ the app answers identically with and without mail settings and that no credentia
   records the Member themself as its creator. The Admin page must then show "requested by the
   Member" instead of an Admin's name.
 
+### Requirements from the Phase 2 security review
+
+The public reset endpoint must not inherit what the Admin-only Phase 2 routes can afford. No code
+for these yet.
+
+- No awaited send in the request path. Respond first, send after the response, and return an
+  identical response in every case: address known or unknown, mail configured or not, send ok or
+  failed. An Admin's invite request awaits the send and shows the result; this endpoint must not.
+- No typed delivery outcome and no distinct status for an unauthenticated caller. Nothing like the
+  Admin routes' `delivery` field, and no different status or timing for "mail failed".
+- Rate limits per client IP, per recipient address, and global, plus the concurrent-send cap above.
+  A per-client-IP limit alone does not stop a botnet from flooding one mailbox or exhausting sockets.
+- A per-email cap, so a stranger cannot keep invalidating a Member's reset link by requesting new
+  ones (each request revokes the earlier unused link). Limit how often one address can be requested
+  and, if needed, keep the earlier link valid until its own expiry.
+- The name handling from Phase 2 applies to the reset template: names collapsed to one line,
+  HTML-escaped, defanged (`://`, `www.`, `@`, dotted host-like words), and clipped by UTF-16 length
+  at a grapheme boundary in the subject. The only link in the email is the one built from
+  `APP_URL`. The reset template gets the same hostile-name and maximum-length tests.
+
 ## Phase 4: deployment, docs, and review
 
 - Compose override for egress, env example, `docs/deployment.md`, feature reference, README,
@@ -206,6 +240,10 @@ the app answers identically with and without mail settings and that no credentia
   the mail provider.
 - Independent security review of the whole change before it merges. It adds a public endpoint and
   outbound network access.
+- Warn operators that a mail provider's click tracking (link rewriting) must be turned off. It
+  rewrites the invite and reset links, which can break the fragment token (the provider's redirect
+  drops the `#...` part) or send the token to the provider's tracking host. Open tracking is
+  harmless to the link but still tells the provider when a Member read the message.
 
 ## Requirements carried into later phases (from the Phase 1 security review)
 

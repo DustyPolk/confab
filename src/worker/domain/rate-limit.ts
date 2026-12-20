@@ -102,6 +102,8 @@ const POLICY_BUCKET_PREFIX: Readonly<Record<RateLimitPolicyName, string>> = {
   inviteInspect: "invite_inspect:",
   inviteAccept: "invite_accept:",
   adminInvite: "admin_invite:",
+  adminInviteResend: "admin_invite_resend:",
+  adminEmailTest: "admin_email_test:",
   passwordResetInspect: "password_reset_inspect:",
   passwordResetAccept: "password_reset_accept:",
   adminMember: "admin_member:",
@@ -172,6 +174,14 @@ export function passwordChangeRateLimitBucket(userId: string): string {
  */
 export function adminInviteRateLimitBucket(userId: string): string {
   return `${POLICY_BUCKET_PREFIX.adminInvite}${userId}`;
+}
+
+export function adminInviteResendRateLimitBucket(userId: string): string {
+  return `${POLICY_BUCKET_PREFIX.adminInviteResend}${userId}`;
+}
+
+export function adminEmailTestRateLimitBucket(userId: string): string {
+  return `${POLICY_BUCKET_PREFIX.adminEmailTest}${userId}`;
 }
 
 /**

@@ -29,12 +29,14 @@ import type {
   PinMessageResponse,
   ReactionMutationResponse,
   RemoveChannelMemberResponse,
+  ResendInviteResponse,
   RevokeInviteResponse,
   Role,
   SearchResponse,
   SendMessageResponse,
   SendDirectMessageResponse,
   SendReplyResponse,
+  SendTestEmailResponse,
   SetupStatusResponse,
   ThreadResponse,
   ThreadReadResponse,
@@ -261,6 +263,19 @@ export function createInvite(email: CreateInviteFormValues["email"]): Promise<Cr
     method: "POST",
     body: JSON.stringify({ email }),
   });
+}
+
+/** POST /api/admin/invites/:inviteId/resend — replaces a pending invite with a fresh link and emails it. */
+export function resendInvite(inviteId: string): Promise<ResendInviteResponse> {
+  return requestJson<ResendInviteResponse>(
+    `/api/admin/invites/${encodeURIComponent(inviteId)}/resend`,
+    { method: "POST" },
+  );
+}
+
+/** POST /api/admin/email/test — sends a fixed test message to the signed-in Admin's own address. */
+export function sendTestEmail(): Promise<SendTestEmailResponse> {
+  return requestJson<SendTestEmailResponse>("/api/admin/email/test", { method: "POST" });
 }
 
 /** DELETE /api/admin/invites/:inviteId — revokes a pending invite. */

@@ -31,3 +31,13 @@ export function resolutionFor(env: ConfigEnv): MailConfigResolution {
 export function hasInvalidMailConfiguration(env: ConfigEnv): boolean {
   return !resolutionFor(env).ok;
 }
+
+/**
+ * Whether this deployment can send email. Safe on every request: the Worker
+ * entry has already answered 503 for an invalid configuration, so this only
+ * ever reads a valid resolution (it reports false for an invalid one).
+ */
+export function isEmailEnabled(env: ConfigEnv): boolean {
+  const resolution = resolutionFor(env);
+  return resolution.ok && resolution.config !== null;
+}

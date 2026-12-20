@@ -1172,6 +1172,16 @@
   color: var(--text);
 }
 
+.invite-created--failed {
+  border-color: color-mix(in srgb, var(--warning) 40%, var(--border));
+  background: var(--warning-bg);
+}
+
+.invite-created--failed h3,
+.invite-created--failed .invite-created-note {
+  color: var(--warning);
+}
+
 .invite-link-row {
   display: flex;
   flex-wrap: wrap;
