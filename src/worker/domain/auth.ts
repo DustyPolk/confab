@@ -736,12 +736,12 @@ function classifySessionUsability(
 
 /**
  * Re-checks realtime sockets' owning Users and sessions against current state,
- * returning one classification per identity in input order. Fanout
- * re-authorizes every socket with this inside the DO transaction so a socket
- * whose session was revoked or whose Membership was deactivated stops
- * receiving events even before its close frame completes. Session and
- * Membership rows are read in batches, so the cost does not grow by one query
- * per socket.
+ * returning one classification per identity in input order. Each publish
+ * re-authorizes the sockets of its audience with this inside the DO
+ * transaction, so a socket whose session was revoked or expired, or whose
+ * Membership was deactivated, receives no further event even before it is
+ * closed. Session and Membership rows are read in batches, so the cost does
+ * not grow by one query per socket.
  */
 export function checkSessionUsabilities(
   sql: DomainSqlStorage,

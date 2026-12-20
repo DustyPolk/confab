@@ -272,6 +272,7 @@ import {
   acceptRealtimeUpgrade,
   closeSocketsForSession,
   closeSocketsForUser,
+  closeUnauthorizedSockets,
   handleSocketDisconnected,
   publishConversationUpdated,
   publishMessageCreated,
@@ -480,8 +481,9 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * Durable Object maintenance alarm: sweeps expired pending Attachments,
-   * prunes expired/revoked sessions and expired rate-limit buckets, and retries
-   * queued R2 object deletions, then reschedules if work remains.
+   * prunes expired/revoked sessions and expired rate-limit buckets, closes
+   * sockets whose session is no longer usable, and retries queued R2 object
+   * deletions, then reschedules if work remains.
    */
   override async alarm(): Promise<void> {
     await this.runMaintenance();
@@ -566,6 +568,7 @@ export class Workspace extends DurableObject<Env> {
         pruneSessionsInTransaction(sql, nowMs);
         pruneExpiredRateLimitBucketsInTransaction(sql, this.env, nowMs);
       });
+      closeUnauthorizedSockets(this.ctx);
       const attachmentDrain = await this.drainCleanupQueue({
         table: "attachment_cleanup",
         retryMessage: "attachment cleanup retry scheduled",
