@@ -160,10 +160,13 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   tagged `v0.2.0-beta.1`) needs its own steps: the rename changed the Compose project, the Worker
   name, and the R2 bucket name, and workerd keeps data under all three, so the usual upgrade
   starts on an empty volume with the first-run setup page. "Upgrading from a Team Chat install" in
-  `docs/deployment.md` moves the data with the new `scripts/migrate-team-chat-data.sh`, then
-  renames the `TEAM_CHAT_*` settings and systemd units. A restore of a Team Chat snapshot now
-  stops with a pointer to those steps, and a restore whose snapshot names another project names
-  both projects and how to restore into the snapshot's.
+  `docs/deployment.md` moves the data with the new `scripts/migrate-team-chat-data.sh`, adds a
+  `CONFAB_*` copy of each `TEAM_CHAT_*` setting with the new `scripts/migrate-team-chat-env.sh`
+  (it removes the old ones once you no longer need to go back), and renames the systemd units. A
+  restore of a Team Chat snapshot now stops with a pointer to those steps. A restore whose
+  snapshot names another project names both projects and offers no command that acts on the
+  snapshot's. It also stops, before it changes anything, when the target project has a container
+  that Compose did not create from this checkout's directory.
 - Migration 18 changes the Search index. The migration itself is quick; the server then rebuilds
   the index from your Messages in the background, starting with the newest. Until the rebuild
   finishes, Search shows "Search is unavailable while its index is rebuilt after an upgrade" and
