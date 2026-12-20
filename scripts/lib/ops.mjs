@@ -439,17 +439,19 @@ export function assertComposeProjectLayout(config) {
     );
   }
   const dotEnv = path.join(composeProjectDir(config), ".env");
-  let dotEnvExists = true;
+  let stats;
   try {
-    fs.lstatSync(dotEnv);
+    stats = fs.lstatSync(dotEnv);
   } catch (error) {
     if (error && error.code === "ENOENT") {
-      dotEnvExists = false;
-    } else {
-      throw error;
+      return;
     }
+    throw error;
   }
-  if (dotEnvExists && realOrResolved(dotEnv) !== realOrResolved(config.envFile)) {
+  // On a new host the env file does not exist until the restore writes it, so
+  // a correct link still dangles: compare where it points, not what it opens.
+  const linkTarget = stats.isSymbolicLink() ? path.resolve(path.dirname(dotEnv), fs.readlinkSync(dotEnv)) : null;
+  if (linkTarget === null || realParentPath(linkTarget) !== realParentPath(config.envFile)) {
     throw new Error(
       [
         `${dotEnv} exists but is not a link to the env file ${config.envFile}.`,
@@ -459,6 +461,16 @@ export function assertComposeProjectLayout(config) {
         `  2. Run: rm ${dotEnv} && ln -s ${path.relative(composeProjectDir(config), config.envFile) || config.envFile} ${dotEnv}`,
       ].join("\n"),
     );
+  }
+}
+
+// The real path of a file that may not exist yet: its directory resolved, its
+// name kept, following the file itself when it exists.
+function realParentPath(target) {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return path.join(realOrResolved(path.dirname(target)), path.basename(target));
   }
 }
 

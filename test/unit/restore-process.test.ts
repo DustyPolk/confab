@@ -1194,3 +1194,26 @@ describe("Compose output that can quote the env file", () => {
     }
   });
 });
+
+describe("a repository .env that is not a link to the env file", () => {
+  it("stops the restore before any file is written, so binds kept there cannot be lost silently", () => {
+    const fixture = buildSnapshotFixture();
+    fs.writeFileSync(path.join(fixture.fakeRepoRoot, ".env"), "CONFAB_HTTP_BIND=127.0.0.1\nCONFAB_HTTPS_BIND=127.0.0.1\n");
+    fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
+    const callsFile = path.join(fixture.root, "compose-calls.jsonl");
+    const res = runRestore(fixture, { PATH: installFakeDocker(fixture, { recordComposeArgsFile: callsFile }) });
+    expect(res.status).not.toBe(0);
+    expect(res.output).toMatch(/\.env exists but is not a link to the env file/);
+    expect(res.output).toMatch(/ln -s/);
+    expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
+    expect(fs.existsSync(fixture.envTarget)).toBe(false);
+    expect(fs.existsSync(callsFile)).toBe(false);
+  });
+
+  it("lets the restore go on when .env links to the env file", () => {
+    const fixture = buildSnapshotFixture();
+    fs.symlinkSync(fixture.envTarget, path.join(fixture.fakeRepoRoot, ".env"));
+    const res = runRestore(fixture, { PATH: installFakeDocker(fixture, { failOnComposeCreate: true }) });
+    expect(res.output).toMatch(CREATE_REACHED);
+  });
+});
