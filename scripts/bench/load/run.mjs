@@ -9,7 +9,7 @@
 // line per step goes to the results file; summarize.mjs turns them into tables.
 //
 // Usage:
-//   pnpm bench:load [--scenario mixed|burst|idle|search|profile]
+//   pnpm bench:load [--scenario mixed|burst|idle|search|profile|profile-connect]
 //                   [--steps 100,250,500,1000,2000,5000] [--runs 1]
 //                   [--hold 60] [--warmup 15] [--messages 100000] [--seed 1]
 //                   [--rate 1] [--generators auto] [--out <file.jsonl>]
@@ -26,6 +26,8 @@
 //           Durable Object in self-hosted workerd
 //   profile one mixed step with a V8 CPU profile of the workerd isolate
 //           (not a reported number: the profiler slows the server down)
+//   profile-connect
+//           the same profile while every socket of one step connects at once
 import { fork, spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -719,16 +721,34 @@ async function runProfile() {
     await connectFleet(fleet, members);
     await fleet.all(() => ({ cmd: "run", workload }), "running");
     await sleep(Number(options.warmup) * 1000);
-    const profile = await captureCpuProfile(inspectorPort, Number(options.hold) * 1000);
+    const profiler = await startCpuProfile(inspectorPort);
+    await sleep(Number(options.hold) * 1000);
+    const profile = await profiler.stop();
     await fleet.all(() => ({ cmd: "stop" }), "stopped");
-    const file = path.join(resultsDir, `profile-${members}-${Date.now()}.cpuprofile`);
-    writeFileSync(file, JSON.stringify(profile));
-    console.error(`[profile] wrote ${file}`);
-    printTopFunctions(profile);
+    writeProfile(`profile-${members}`, profile);
   });
 }
 
-async function captureCpuProfile(port, ms) {
+/** A V8 CPU profile of the isolate while every socket connects at once. */
+async function runProfileConnect() {
+  const members = Number(options.steps.split(",")[0]);
+  await withDeployment({ members, inspector: true }, async ({ fleet, inspectorPort }) => {
+    const profiler = await startCpuProfile(inspectorPort);
+    const connect = await connectFleet(fleet, members);
+    const profile = await profiler.stop();
+    console.error(`[profile-connect] ${members} sockets connected in ${connect.ms} ms under the profiler`);
+    writeProfile(`profile-connect-${members}`, profile);
+  });
+}
+
+function writeProfile(prefix, profile) {
+  const file = path.join(resultsDir, `${prefix}-${Date.now()}.cpuprofile`);
+  writeFileSync(file, JSON.stringify(profile));
+  console.error(`[profile] wrote ${file}`);
+  printTopFunctions(profile);
+}
+
+async function startCpuProfile(port) {
   const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((response) => response.json());
   const target = targets[0];
   const socket = new WebSocket(target.webSocketDebuggerUrl);
@@ -751,10 +771,13 @@ async function captureCpuProfile(port, ms) {
   await call("Profiler.enable");
   await call("Profiler.setSamplingInterval", { interval: 200 });
   await call("Profiler.start");
-  await sleep(ms);
-  const result = await call("Profiler.stop");
-  socket.close();
-  return result.result.profile;
+  return {
+    async stop() {
+      const result = await call("Profiler.stop");
+      socket.close();
+      return result.result.profile;
+    },
+  };
 }
 
 function printTopFunctions(profile) {
@@ -802,6 +825,9 @@ try {
       break;
     case "profile":
       await runProfile();
+      break;
+    case "profile-connect":
+      await runProfileConnect();
       break;
     default:
       throw new Error(`Unknown scenario ${options.scenario}`);
