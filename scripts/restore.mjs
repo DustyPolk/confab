@@ -126,6 +126,28 @@ function parseArgs(argv) {
   return options;
 }
 
+// workerd runs as UID/GID 65532 and reads the env file through group 65532.
+// The file keeps its owner, so whoever edits it still can; a new one belongs
+// to the account running the restore.
+function restoredEnvOwner(existingUid) {
+  return { uid: existingUid ?? process.getuid(), gid: 65532 };
+}
+
+function workerdCanRead(mode, owner) {
+  return (mode & 0o040) !== 0 || (owner.uid === 65532 && (mode & 0o400) !== 0);
+}
+
+function existingFileUid(filePath) {
+  try {
+    return fs.lstatSync(filePath).uid;
+  } catch (error) {
+    if (error && error.code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
+}
+
 function formatBytes(bytes) {
   if (!Number.isFinite(bytes)) {
     return "0 B";
@@ -287,6 +309,15 @@ async function restoreSnapshot({ config, info }) {
       );
     }
     resolvedTargets.set(target, entry.name);
+  }
+  const envEntry = requireConfigEntry("env");
+  const envMode = validateConfigFileMode("env", envEntry.mode).mode;
+  const envOwner = restoredEnvOwner(existingFileUid(ops.resolveConfigRestoreTarget(envEntry, config)));
+  if (!workerdCanRead(envMode, envOwner)) {
+    throw new Error(
+      `Snapshot env file mode ${envEntry.mode} would leave the restored file (owner ${envOwner.uid}:${envOwner.gid}) unreadable to workerd (UID/GID 65532), ` +
+        `which reads it through group 65532; no live state was changed. Restore a snapshot taken with the env file at mode 0640.`,
+    );
   }
 
   // Validate both raw compose.yaml and rendered Compose metadata completely in
@@ -490,19 +521,10 @@ async function restoreSnapshot({ config, info }) {
     for (const [target, previous] of previousConfig) {
       try {
         if (previous.existed) {
-          ops.writeFileAtomic(target, previous.bytes, previous.mode);
-          if (
-            typeof process.getuid === "function" &&
-            process.getuid() === 0 &&
-            typeof previous.uid === "number" &&
-            typeof previous.gid === "number"
-          ) {
-            try {
-              fs.chownSync(target, previous.uid, previous.gid);
-            } catch {
-              // Best-effort ownership restore on rollback.
-            }
-          }
+          ops.writeFileAtomic(target, previous.bytes, previous.mode, {
+            owner: { uid: previous.uid, gid: previous.gid },
+            helperImage,
+          });
         } else if (fs.existsSync(target)) {
           fs.rmSync(target, { force: true });
           logger.info(`Removed newly created configuration file ${target} during rollback.`);
@@ -520,7 +542,6 @@ async function restoreSnapshot({ config, info }) {
     // Mark configuration as touched before the first write so any partial
     // failure restores previous files and deletes newly created files.
     configTouched = true;
-    const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
     for (const entry of manifest.config.files) {
       const target = targetFor(entry);
       const bytes = readSnapshotFile(entry);
@@ -535,15 +556,21 @@ async function restoreSnapshot({ config, info }) {
           `Configuration file ${entry.name} mode ${JSON.stringify(entry.mode)} is unsafe: ${modeCheck.problems.join(" ")}`,
         );
       }
-      ops.writeFileAtomic(target, bytes, modeCheck.mode);
-      if (entry.name === "env" && isRoot) {
-        const previous = previousConfig.get(target);
-        const ownerUid = previous?.existed && typeof previous.uid === "number" ? previous.uid : 0;
-        try {
-          fs.chownSync(target, ownerUid, 65532);
-        } catch {
-          // Best-effort group ownership; checked and warned below.
-        }
+      // A restored file keeps the owner it had, so the operator can still edit
+      // it; the env file also gets group 65532 so workerd can read it.
+      const previous = previousConfig.get(target);
+      let owner = previous.existed ? { uid: previous.uid, gid: previous.gid } : null;
+      if (entry.name === "env") {
+        owner = restoredEnvOwner(previous.existed ? previous.uid : null);
+      }
+      try {
+        ops.writeFileAtomic(target, bytes, modeCheck.mode, { owner, helperImage });
+      } catch (error) {
+        throw new Error(
+          entry.name === "env"
+            ? `Could not write the restored env file ${target} with group 65532, which workerd needs to read it: ${ops.formatError(error)}`
+            : `Could not restore ${target}: ${ops.formatError(error)}`,
+        );
       }
     }
   };
@@ -637,10 +664,14 @@ async function restoreSnapshot({ config, info }) {
     writeRestoredConfig();
     for (const entry of manifest.config.files) {
       const target = targetFor(entry);
-      const note =
-        entry.name === "env" && manifest.deployment.envFile !== entry.originalPath
-          ? ` (snapshot recorded ${manifest.deployment.envFile})`
-          : "";
+      let note = "";
+      if (entry.name === "env") {
+        const stats = fs.statSync(target);
+        note = ` (mode 0${(stats.mode & 0o777).toString(8)}, owner ${stats.uid}:${stats.gid})`;
+        if (manifest.deployment.envFile !== entry.originalPath) {
+          note += ` (snapshot recorded ${manifest.deployment.envFile})`;
+        }
+      }
       logger.info(`Restored configuration ${entry.name} -> ${target}${note}`);
     }
 
@@ -712,18 +743,6 @@ async function restoreSnapshot({ config, info }) {
     if (restoredLayoutProblems.length > 0) {
       throw new Error(
         `Restored wrangler configuration does not match the snapshot's Worker state layout:\n- ${restoredLayoutProblems.join("\n- ")}`,
-      );
-    }
-    const envTarget = targetFor(requireConfigEntry("env"));
-    const envStats = fs.statSync(envTarget);
-    const envMode = envStats.mode & 0o777;
-    if ((envMode & 0o007) !== 0) {
-      logger.warn(
-        `Restored env file ${envTarget} (mode 0${envMode.toString(8)}) is world-accessible; prefer chown root:65532 ${envTarget} && chmod 640 ${envTarget}.`,
-      );
-    } else if ((envMode & 0o040) === 0 || (envStats.uid !== 65532 && envStats.gid !== 65532)) {
-      logger.warn(
-        `Restored env file ${envTarget} (mode 0${envMode.toString(8)}, owner ${envStats.uid}:${envStats.gid}) may not be readable by workerd (UID/GID 65532); prefer chown root:65532 ${envTarget} && chmod 640 ${envTarget}.`,
       );
     }
     logger.info(

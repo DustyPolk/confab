@@ -1356,11 +1356,13 @@ describe("a restore over a running stack whose env file the scripts refuse", () 
    * A docker that runs a stack: one workerd container, running until
    * `compose stop`. `editEnvOnInspect` appends a refused line to the live env
    * file on the first inspect, after the pre-flight read it, the way a
-   * concurrent edit would. `failUp` fails the first `compose up`.
+   * concurrent edit would. The first `compose up` always fails. `fresh` starts
+   * with no container until `compose create`, as on a new host; its
+   * `compose down` fails like Compose's when the env file is gone.
    */
   function installStackDocker(
     fixture: ReturnType<typeof buildSnapshotFixture>,
-    { helperFails, editEnvOnInspect }: { helperFails: boolean; editEnvOnInspect: boolean },
+    { helperFails, editEnvOnInspect, fresh = false }: { helperFails: boolean; editEnvOnInspect: boolean; fresh?: boolean },
   ) {
     const binDir = path.join(fixture.root, "stack-bin");
     fs.mkdirSync(binDir, { recursive: true });
@@ -1368,8 +1370,10 @@ describe("a restore over a running stack whose env file the scripts refuse", () 
     const calls = path.join(fixture.root, "stack-calls.jsonl");
     const renderedPath = path.join(fixture.root, "stack-rendered.json");
     fs.writeFileSync(renderedPath, JSON.stringify(fixture.renderedCompose));
-    fs.writeFileSync(state, JSON.stringify({ running: true, inspected: false, ups: 0 }));
-    const script = `#!/usr/bin/env node
+    fs.writeFileSync(state, JSON.stringify({ running: !fresh, created: !fresh, inspected: false, ups: 0 }));
+    // "node --": this Node reads an --env-file anywhere in argv, so without it a
+    // Compose call naming a missing env file would fail in Node itself.
+    const script = `#!/usr/bin/env -S node --
 import fs from "node:fs";
 const args = process.argv.slice(2);
 const st = JSON.parse(fs.readFileSync(${JSON.stringify(state)}, "utf8"));
@@ -1384,7 +1388,12 @@ if (args[0] === "image" && args[1] === "inspect") {
   out(JSON.stringify([{ Id: ids[args[2]], Created: "2026-12-13T07:00:00.000Z",
     Config: { Labels: { ${JSON.stringify(WORKERD_VERSION_LABEL)}: ${JSON.stringify(PINNED_IMAGES.workerdVersion)} } }, RepoDigests: [] }]));
 }
-if (args[0] === "ps") out("wkr1\\n");
+if (args[0] === "ps") out(st.created ? "wkr1\\n" : "");
+if (args[0] === "compose" && args.includes("create")) { st.created = true; save(); out(""); }
+if (args[0] === "compose" && args.includes("down")) {
+  if (!fs.existsSync(${JSON.stringify(fixture.envTarget)})) { process.stderr.write("couldn't find env file\\n"); process.exit(1); }
+  st.created = false; st.running = false; save(); out("");
+}
 if (args[0] === "inspect") {
   if (${JSON.stringify(editEnvOnInspect)} && !st.inspected) {
     fs.appendFileSync(${JSON.stringify(fixture.envTarget)}, ${JSON.stringify(REFUSED_LINE)});
@@ -1403,6 +1412,8 @@ if (args[0] === "compose" && args.includes("up")) {
   st.running = true; save(); out("");
 }
 if (args[0] === "run") {
+  // The ownership helper reports the owner it set; the last argument names it.
+  if (args.includes("CHOWN")) out(args[args.length - 1] + "\\n");
   const script = args[args.length - 1];
   if (script.includes("restore-data-ok")) out(${JSON.stringify(helperFails)} ? "" : "restore-data-ok\\n", ${JSON.stringify(helperFails)} ? 1 : 0);
   if (script.includes("rollback-data-ok")) out("rollback-data-ok\\n");
@@ -1413,7 +1424,11 @@ process.exit(1);
 `;
     fs.writeFileSync(path.join(binDir, "docker"), script, { mode: 0o755 });
     const read = () => fs.readFileSync(calls, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
-    return { PATH: `${binDir}:${process.env.PATH ?? ""}`, calls: () => (fs.existsSync(calls) ? read() : []) };
+    return {
+      PATH: `${binDir}:${process.env.PATH ?? ""}`,
+      calls: () => (fs.existsSync(calls) ? read() : []),
+      containerExists: () => JSON.parse(fs.readFileSync(state, "utf8")).created as boolean,
+    };
   }
 
   function stackFixture() {

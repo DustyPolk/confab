@@ -255,8 +255,13 @@ export function writeJsonFile(filePath, value, mode = 0o600) {
   writeFileAtomic(filePath, `${JSON.stringify(value, null, 2)}\n`, mode);
 }
 
-export function writeFileAtomic(filePath, data, mode = 0o644) {
-  const dir = path.dirname(filePath);
+/**
+ * Writes through a temporary file and a rename, so readers see the old or the
+ * new file and never a partial one. With `owner`, the temporary file gets that
+ * owner before the rename (see setFileOwner), so a failure leaves the old file.
+ */
+export function writeFileAtomic(filePath, data, mode = 0o644, { owner = null, helperImage = null } = {}) {
+  const dir = path.dirname(path.resolve(filePath));
   ensureDirectory(dir);
   const tempPath = path.join(
     dir,
@@ -265,6 +270,9 @@ export function writeFileAtomic(filePath, data, mode = 0o644) {
   try {
     fs.writeFileSync(tempPath, data, { mode });
     fs.chmodSync(tempPath, mode);
+    if (owner !== null) {
+      setFileOwner(tempPath, owner, { helperImage });
+    }
     fs.renameSync(tempPath, filePath);
   } catch (error) {
     try {
@@ -273,6 +281,58 @@ export function writeFileAtomic(filePath, data, mode = 0o644) {
       // Best-effort cleanup of a failed atomic write.
     }
     throw error;
+  }
+}
+
+/**
+ * Gives a host file the owner `uid:gid`. Only root may chown to a group it is
+ * not in, and workerd reads the env file through group 65532, so an operator
+ * in the docker group who is not root needs the pinned root helper container:
+ * no network, only CAP_CHOWN, and only this one file mounted.
+ */
+export function setFileOwner(filePath, { uid, gid }, { helperImage }) {
+  const stats = fs.statSync(filePath);
+  if (stats.uid === uid && stats.gid === gid) {
+    return;
+  }
+  try {
+    fs.chownSync(filePath, uid, gid);
+    return;
+  } catch (error) {
+    if (!(error && error.code === "EPERM") || helperImage === null) {
+      throw error;
+    }
+  }
+  const owner = `${uid}:${gid}`;
+  const result = docker(
+    [
+      "run",
+      "--rm",
+      "--network",
+      "none",
+      "--user",
+      "0:0",
+      "--cap-drop",
+      "ALL",
+      "--cap-add",
+      "CHOWN",
+      "-v",
+      `${path.resolve(filePath)}:/target`,
+      "--entrypoint",
+      "/bin/sh",
+      helperImage,
+      "-c",
+      'chown "$1" /target && stat -c "%u:%g" /target',
+      "sh",
+      owner,
+    ],
+    { allowFailure: true, timeoutMs: 120_000 },
+  );
+  if (result.status !== 0 || result.stdout.trim() !== owner) {
+    throw new Error(
+      `the helper image ${helperImage} could not set owner ${owner} on ${filePath}: ` +
+        `${trimOutput(result.stderr) || trimOutput(result.stdout) || `helper exited ${String(result.status)}`}`,
+    );
   }
 }
 
