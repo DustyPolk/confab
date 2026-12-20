@@ -1666,13 +1666,18 @@ describe("the Compose project name", () => {
     expect(fs.existsSync(callsFile)).toBe(false);
   });
 
-  it("names both projects and the way forward when the snapshot's compose.yaml names another one", () => {
+  it("names both projects, and offers no command that would act on the name the snapshot chose", () => {
     const fixture = buildSnapshotFixture();
     const res = runRestore(fixture, { PATH: installFakeDocker(fixture), CONFAB_PROJECT: "chat" });
     expect(res.status).not.toBe(0);
     expect(res.output).toMatch(/compose\.yaml names Compose project "confab"[^\n]*project "chat" \(from CONFAB_PROJECT\)/);
-    expect(res.output).toMatch(/docker compose -p chat down/);
-    expect(res.output).toMatch(/CONFAB_PROJECT=confab/);
+    // The snapshot chose "confab": a ready-made command would take "chat" down
+    // and restore into whichever stack on this host the snapshot named.
+    expect(res.output).not.toMatch(/docker compose -p chat down/);
+    expect(res.output).not.toMatch(/CONFAB_PROJECT=confab/);
+    expect(res.output).toMatch(/"confab" comes from the snapshot/);
+    expect(res.output).toMatch(/docker compose ls/);
+    expect(res.output).toMatch(/docker volume ls/);
     expect(fs.existsSync(fixture.composeTarget)).toBe(false);
   });
 
@@ -1682,7 +1687,7 @@ describe("the Compose project name", () => {
     const res = runRestore(fixture, { PATH: installFakeDocker(fixture) });
     expect(res.status).not.toBe(0);
     expect(res.output).toMatch(/project "team-chat"[^\n]*project "confab" \(from the name: in /);
-    expect(res.output).toMatch(/Upgrading from 0\.2\.0-beta\.1/);
+    expect(res.output).toMatch(/"Upgrading from a Team Chat install \(0\.2\.0-beta\.1\)"/);
     expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe(REAL_COMPOSE_YAML);
   });
 

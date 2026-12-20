@@ -165,8 +165,9 @@ function snapshotComposeProjectName(composeText) {
 
 // Restoring a compose.yaml that names another project would leave a later
 // plain `docker compose` acting on that project, a second stack with an empty
-// data volume. Name both projects and the way forward; an unreadable name is
-// left to the full validation that follows.
+// data volume. Name both projects; an unreadable name is left to the full
+// validation that follows. The snapshot's name is attacker-controlled and may
+// be another stack on this host, so no ready-made command acts on it.
 function assertSnapshotProjectMatches({ snapshotProject, projectName, source }) {
   if (snapshotProject === null || snapshotProject === projectName) {
     return;
@@ -177,12 +178,12 @@ function assertSnapshotProjectMatches({ snapshotProject, projectName, source }) 
   ];
   if (snapshotProject === "team-chat") {
     lines.push(
-      'This snapshot comes from 0.2.0-beta.1 or earlier, before the project, Worker, and bucket were renamed. Restore it with that release\'s scripts, or move its data with "Upgrading from 0.2.0-beta.1" in docs/deployment.md.',
+      'This snapshot comes from 0.2.0-beta.1 or earlier, before the project, Worker, and bucket were renamed. Restore it with that release\'s scripts, or move its data with "Upgrading from a Team Chat install (0.2.0-beta.1)" in docs/deployment.md.',
     );
   } else {
     lines.push(
-      `To restore it into project ${JSON.stringify(snapshotProject)}: stop project ${JSON.stringify(projectName)} first with docker compose -p ${projectName} down (without -v, so its volumes stay), ` +
-        `then rerun the restore with CONFAB_PROJECT=${snapshotProject}. The data volume of project ${JSON.stringify(projectName)} stays behind.`,
+      `The name ${JSON.stringify(snapshotProject)} comes from the snapshot, not from this host. Restore into it only if docker compose ls and docker volume ls show it is a project this install ran before; ` +
+        `"Prerequisites" under "Restore" in docs/deployment.md has the steps. Otherwise use a snapshot whose compose.yaml names ${JSON.stringify(projectName)}.`,
     );
   }
   throw new Error(lines.join("\n"));

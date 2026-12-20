@@ -2002,9 +2002,14 @@ list snapshots and rolls back on failure. It is exercised end-to-end by
   when it can read neither, it stops and asks for `CONFAB_PROJECT`. The snapshot's `compose.yaml`
   must name the same project, or the restore stops before writing anything, so a later plain
   `docker compose up -d` acts on the stack the restore filled and not on a second one with an
-  empty data volume. A snapshot whose `compose.yaml` names another project restores only with
-  `CONFAB_PROJECT=<that name>` and with the current stack stopped first, since both would
-  publish the same ports; the current project's data volume is left behind. Compose-level binds
+  empty data volume. The refusal names both projects. The snapshot's name comes from the
+  snapshot, which anyone who can write to the backup directory can edit, so it may name another
+  stack on this host, and the restore offers no command that acts on it. Restore into it only
+  when `docker compose ls` and `docker volume ls` show it is a project this install ran before
+  (an install started with `-p <name>`, for example). Then stop the current project with
+  `docker compose -p <current> down` (without `-v`), since both would publish the same ports,
+  and rerun the restore with `CONFAB_PROJECT=<that name>`. The current project's data volume is
+  left behind. Compose-level binds
   (`CONFAB_HTTP_BIND`, `CONFAB_HTTPS_BIND`) come from the restored env file, or from the shell
   when exported there.
 - No `.env` in the repository directory other than a link to the env file. The restore stops
