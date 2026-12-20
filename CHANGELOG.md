@@ -9,6 +9,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+## [0.2.0-beta.2] - 2026-12-20
+
 ### Added
 
 - Optional outbound email settings: `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY` (`starttls` or
@@ -291,4 +293,5 @@ See the "Known limitations and interpretations" and "Approved deferred / out-of-
 sections of [docs/release-notes.md](docs/release-notes.md). Notable gaps: no email, SSO, bots,
 webhooks, mobile push, group DMs, message retention, or clustering.
 
+[0.2.0-beta.2]: docs/release-notes.md
 [0.2.0-beta.1]: docs/release-notes.md
