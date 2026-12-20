@@ -454,7 +454,8 @@ async function checkComposeConfiguration() {
     `caddy cap_add was ${JSON.stringify(caddy.cap_add)}`,
   );
   assert(
-    Object.keys(caddy.environment ?? {}).sort().join(",") === "CONFAB_ACME_EMAIL,CONFAB_DOMAIN" && !caddy.env_file,
+    // Rendered output folds any env_file into environment, so this key list is the whole check.
+    Object.keys(caddy.environment ?? {}).sort().join(",") === "CONFAB_ACME_EMAIL,CONFAB_DOMAIN",
     `caddy must receive only CONFAB_DOMAIN and CONFAB_ACME_EMAIL; found ${JSON.stringify(Object.keys(caddy.environment ?? {}))}`,
   );
   const caddyPorts = caddy.ports ?? [];
@@ -1843,7 +1844,9 @@ async function cleanup() {
     console.log(`SMOKE_KEEP=1: leaving stack project ${projectName} running.`);
     console.log(`  env file: ${localEnvFile}`);
     console.log(`  Caddy root CA: ${rootCaFile}`);
-    console.log(`  Tear down with: CONFAB_ENV_FILE=${localEnvFile} docker compose -p ${projectName} -f ${COMPOSE_FILE} down -v`);
+    console.log(
+      `  Tear down with: CONFAB_ENV_FILE=${localEnvFile} docker ${ops.composeArgs(composeConfig, projectName, ["down", "-v"]).join(" ")}`,
+    );
     return;
   }
   try {

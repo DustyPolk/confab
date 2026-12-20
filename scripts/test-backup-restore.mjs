@@ -172,11 +172,12 @@ function runDocker(args, options = {}) {
   return ops.run("docker", args, { cwd: PROJECT_ROOT, ...options });
 }
 
+function composeCommand(args) {
+  return ["compose", "-p", projectName, "-f", COMPOSE_FILE, "--env-file", envFile, ...args];
+}
+
 function compose(args, options = {}) {
-  return runDocker(
-    ["compose", "-p", projectName, "-f", COMPOSE_FILE, "--env-file", envFile, ...args],
-    { env: composeEnv, ...options },
-  );
+  return runDocker(composeCommand(args), { env: composeEnv, ...options });
 }
 
 function scriptEnv(extra = {}) {
@@ -1613,7 +1614,7 @@ async function cleanup() {
     process.stdout.write(`  env file: ${envFile}\n`);
     process.stdout.write(`  backup dir: ${backupDir}\n`);
     process.stdout.write(
-      `  Tear down with: CONFAB_ENV_FILE=${envFile} CONFAB_HTTP_BIND=${LOCAL_HOST} CONFAB_HTTPS_BIND=${LOCAL_HOST} docker compose -p ${projectName} -f ${COMPOSE_FILE} down -v\n`,
+      `  Tear down with: CONFAB_ENV_FILE=${envFile} CONFAB_HTTP_BIND=${LOCAL_HOST} CONFAB_HTTPS_BIND=${LOCAL_HOST} docker ${composeCommand(["down", "-v"]).join(" ")}\n`,
     );
     return;
   }
