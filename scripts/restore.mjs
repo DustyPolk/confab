@@ -297,18 +297,20 @@ async function restoreSnapshot({ config, info }) {
       : null;
 
   // The project comes from the operator's side: CONFAB_PROJECT, else the
-  // compose.yaml in place. The snapshot's own name is used only when neither
-  // names one, and the restored compose.yaml must name the same project, so a
-  // later plain `docker compose` acts on the stack the restore filled.
+  // compose.yaml in place. The snapshot never chooses it: a snapshot that names
+  // another project on this host would have the restore fill that project's
+  // data volume and remove its containers as orphans. The restored
+  // compose.yaml must name the same project, so a later plain `docker compose`
+  // acts on the stack the restore filled.
   const liveProjectName = ops.composeProjectNameInPlace(config);
-  const projectName = ops.assertValidComposeProjectName(
-    config.projectOverride ?? liveProjectName ?? manifest.deployment.projectName,
-  );
   if (config.projectOverride === null && liveProjectName === null) {
-    logger.info(
-      `No compose.yaml at ${config.composeFile} names a Compose project; using the snapshot's ${JSON.stringify(projectName)}. Set CONFAB_PROJECT to choose another.`,
+    throw new Error(
+      `Cannot tell which Compose project to restore into: no name: could be read from ${config.composeFile}. ` +
+        `Run the restore from a checkout that has compose.yaml, or set CONFAB_PROJECT to the project name ` +
+        `(the snapshot records ${JSON.stringify(String(manifest.deployment.projectName))}).`,
     );
   }
+  const projectName = ops.assertValidComposeProjectName(config.projectOverride ?? liveProjectName);
 
   const composeEntry = requireConfigEntry("compose");
   const composeYamlValidation = validateComposeYaml(readSnapshotFile(composeEntry).toString("utf8"), {

@@ -157,9 +157,10 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - The scripts now require the Compose file to be named `compose.yaml`, and with email on,
   `compose.email.yaml` must sit next to it.
 - `CONFAB_PROJECT`, when set, must now equal the `name:` in `compose.yaml` (the project a plain
-  `docker compose` uses); the backup and restore stop otherwise. A restore without it uses the
-  `name:` of the `compose.yaml` in place, not the snapshot's recorded name. To restore a snapshot
-  whose `compose.yaml` names another project, set `CONFAB_PROJECT` to that name.
+  `docker compose` uses); the backup stops otherwise. A restore without it uses the `name:` of the
+  `compose.yaml` in place, never the snapshot's recorded name, and stops when it can read neither.
+  The snapshot's `compose.yaml` must name that same project, or the restore stops before writing
+  anything.
 
 ## [0.2.0-beta.1] - 2026-12-19
 

@@ -331,7 +331,7 @@ function buildSnapshotFixture(options: FixtureOptions = {}) {
 
 function runRestore(
   fixture: ReturnType<typeof buildSnapshotFixture>,
-  extraEnv: Record<string, string> = {},
+  extraEnv: Record<string, string | undefined> = {},
 ) {
   const result = spawnSync(
     process.execPath,
@@ -344,6 +344,10 @@ function runRestore(
         CONFAB_BACKUP_DIR: fixture.backupDir,
         CONFAB_COMPOSE_FILE: fixture.composeTarget,
         CONFAB_ENV_FILE: fixture.envTarget,
+        // A restore with no compose.yaml in place that names a project must be told one.
+        ...(fs.existsSync(fixture.composeTarget) && /^name:\s/m.test(fs.readFileSync(fixture.composeTarget, "utf8"))
+          ? {}
+          : { CONFAB_PROJECT: "confab" }),
         ...extraEnv,
       },
       encoding: "utf8",
@@ -1420,6 +1424,24 @@ describe("the Compose project name", () => {
     for (const call of composeCalls(record)) {
       expect(call.args).not.toContain("-p");
     }
+  });
+
+  it("is never the snapshot's choice: with no compose.yaml in place and no CONFAB_PROJECT, the restore stops", () => {
+    const fixture = buildSnapshotFixture({
+      projectName: "nextcloud",
+      composeYaml: REAL_COMPOSE_YAML.replace("name: confab\n", "name: nextcloud\n"),
+      mutateRenderedCompose: (rendered) => (rendered.name = "nextcloud"),
+    });
+    const callsFile = path.join(fixture.root, "compose-calls.jsonl");
+    const res = runRestore(fixture, {
+      PATH: installFakeDocker(fixture, { recordComposeArgsFile: callsFile }),
+      CONFAB_PROJECT: undefined,
+    });
+    expect(res.status).not.toBe(0);
+    expect(res.output).toMatch(/Cannot tell which Compose project/);
+    expect(res.output).toMatch(/CONFAB_PROJECT/);
+    expect(fs.existsSync(fixture.composeTarget)).toBe(false);
+    expect(fs.existsSync(callsFile)).toBe(false);
   });
 
   it("comes from the compose.yaml already in place, not from the snapshot", () => {
