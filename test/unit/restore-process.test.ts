@@ -918,15 +918,15 @@ describe.skipIf(process.getuid?.() === 0)("an env file restored by an operator w
     const createIndex = calls.findIndex((args) => args[0] === "compose" && args.includes("create"));
     expect(helperIndex).toBeGreaterThanOrEqual(0);
     expect(helperIndex).toBeLessThan(createIndex);
-    const helper = calls[helperIndex];
+    const helper = calls[helperIndex]!;
     expect(helper.at(-1)).toBe(`${process.getuid!()}:65532`);
     expect(helper).toContain(PINNED_IMAGES.caddy);
     expect(helper.join(" ")).toContain("--network none");
     expect(helper.join(" ")).toContain("--cap-drop ALL --cap-add CHOWN");
     // Only the env file's own temporary copy is mounted, never its directory.
-    const mount = helper[helper.indexOf("-v") + 1];
-    expect(path.dirname(mount.split(":")[0])).toBe(fixture.externalDir);
-    expect(path.basename(mount.split(":")[0])).toMatch(/^\.production\.env\.tmp-/);
+    const mountSource = helper[helper.indexOf("-v") + 1]!.split(":")[0]!;
+    expect(path.dirname(mountSource)).toBe(fixture.externalDir);
+    expect(path.basename(mountSource)).toMatch(/^\.production\.env\.tmp-/);
   });
 
   it("stops before anything else is written or stopped when the helper cannot run, and keeps the env file in place", () => {
