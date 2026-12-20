@@ -129,7 +129,7 @@ root filesystem, `cap_drop: ALL`, named `/data` volume, `0640` read-only env fil
 
 ```sh
 cp env/production.env.example env/production.env   # edit APP_URL, CONFAB_DOMAIN, CONFAB_ACME_EMAIL
-chmod 0640 env/production.env
+sudo chown "$(id -un)":65532 env/production.env && chmod 640 env/production.env   # workerd reads it as group 65532
 ln -s env/production.env .env                      # Compose gives Caddy just the domain and ACME email
 docker compose up -d --build
 docker compose logs workerd | grep "first-run setup required"

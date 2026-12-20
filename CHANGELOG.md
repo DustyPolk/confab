@@ -137,6 +137,22 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - `pnpm smoke:production` and `pnpm test:backup-restore` failed on any checkout with the `.env`
   link these docs ask for, and read a developer's `compose.override.yaml` and exported
   `COMPOSE_FILE`. They now run in a temporary project directory of their own.
+- A restore run by an operator in the `docker` group who is not root left the app down. The
+  restored env file kept that operator's own group, so workerd (UID/GID `65532`) could not read it
+  and exited, and the restore rolled back after the data swap. The restore now gives the env file
+  group `65532` through the pinned root helper container (no network, only `CAP_CHOWN`, only that
+  file mounted) before moving it into place, and every restored or rolled-back file keeps the owner
+  it had. If the helper cannot run, the restore stops before stopping anything, with the previous
+  env file in place. A snapshot whose env file mode `workerd` could not read is refused before any
+  write.
+- A failed restore on a new host left the restored stack running: the rollback deleted the env file
+  it had created and then ran `docker compose down`, which Compose refuses without it. The rollback
+  now removes the restored containers first.
+- The install steps said to make `env/production.env` owned by root, which a `docker`-group
+  operator cannot read for a backup, and the README quick start set only the mode, which `workerd`
+  cannot read. Both now say `sudo chown "$(id -un)":65532 env/production.env && chmod 640
+  env/production.env`: the account that runs backup and restore owns the file and can edit it
+  without `sudo`.
 
 ### Upgrade notes
 

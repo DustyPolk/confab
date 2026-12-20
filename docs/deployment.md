@@ -41,7 +41,8 @@ Prerequisites:
 ```sh
 cp env/production.env.example env/production.env
 # Edit APP_URL, CONFAB_DOMAIN, and CONFAB_ACME_EMAIL; keep APP_URL matching CONFAB_DOMAIN.
-sudo chown root:65532 env/production.env && sudo chmod 640 env/production.env
+# You keep the file and can edit it; workerd (UID/GID 65532) reads it through group 65532.
+sudo chown "$(id -un)":65532 env/production.env && chmod 640 env/production.env
 # Compose reads CONFAB_DOMAIN and CONFAB_ACME_EMAIL for Caddy from `.env` (see Configuration).
 ln -s env/production.env .env
 
@@ -120,7 +121,7 @@ theirs would read different settings.
 
 ```sh
 cat .env                      # note every setting it holds
-sudo editor env/production.env  # add those settings here
+editor env/production.env       # add those settings here
 rm .env && ln -s env/production.env .env
 docker compose up -d
 ```
@@ -201,11 +202,13 @@ the shell takes precedence over the file, for that shell only.
 | `CONFAB_HTTP_BIND` | `0.0.0.0` | `env/production.env` | Host address for published port 80 |
 | `CONFAB_HTTPS_BIND` | `0.0.0.0` | `env/production.env` | Host address for published ports 443/tcp and 443/udp |
 
-The bind-mounted `env/production.env` and `docker/Caddyfile` must be readable by the containers:
-prefer `0640` with group `65532` (`chown root:65532 env/production.env && chmod 640 env/production.env`)
-for `env/production.env` so it is not world-readable while `workerd` (UID/GID `65532`) can read it
-(Caddy never reads the file), and `0644` for `docker/Caddyfile`. A `permission denied` startup error means the file
-mode or group ownership is too restrictive.
+The bind-mounted `env/production.env` and `docker/Caddyfile` must be readable by the containers.
+Give `env/production.env` mode `0640`, group `65532`, and as owner the account that runs the
+backup and restore scripts (`sudo chown "$(id -un)":65532 env/production.env && chmod 640
+env/production.env`). `workerd` (UID/GID `65532`) then reads it through its group, nobody else can,
+and that account can read it for a backup and edit it without `sudo`. Caddy never reads the file.
+Give `docker/Caddyfile` mode `0644`. A `permission denied` startup error means the file mode or
+group ownership is too restrictive.
 
 ### First-run setup in production
 
@@ -1703,7 +1706,11 @@ Host prerequisites for `scripts/backup.mjs` and `scripts/restore.mjs`:
 - Docker Engine with Compose, and permissions to use the Docker socket (run as root, or as an
   operator in the `docker` group). The scripts stop/start the Compose `workerd` service, copy
   `/data` with `docker cp`, and use a short-lived root helper container on the pinned Caddy image to
-  restore `/data` ownership.
+  restore `/data` ownership. An operator who is not root cannot give a file group `65532`, so the
+  restore uses the same helper (no network, only `CAP_CHOWN`, only that one file mounted) to give
+  the restored env file group `65532` and to put back each file's previous owner on a rollback.
+- The account that runs the scripts must be able to read the env file: own it as the Configuration
+  section says, or run the scripts as root.
 - Node.js 26 LTS on the host (the repository's pinned minimum). No `pnpm install` is required for
   the operations scripts because they import only `node:*` built-ins and sibling `.mjs` files;
   `pnpm backup`, `pnpm restore`, and `pnpm test:backup-restore` are convenience wrappers.
@@ -1863,8 +1870,8 @@ Retention is conservative on failure:
 - **Permissions:** snapshots contain all Workspace data (including private Channels and DMs) and
   deployment configuration. Keep `CONFAB_BACKUP_DIR` mode `0700` owned by the backup/restore
   operator (root for the systemd unit). A backup run tightens an existing backup directory to mode `0700`. `CONFAB_ENV_FILE` must remain readable by `workerd`
-  (UID/GID `65532`) without world access; `0640` with group `65532` (`chown root:65532 ... && chmod 640 ...`)
-  is the documented mode.
+  (UID/GID `65532`) without world access: mode `0640`, group `65532`, owned by the account that runs
+  the scripts (see Configuration). A restore keeps that ownership.
 - **No repository storage:** never point the backup directory at the repository checkout or Docker
   build context.
 
@@ -2044,8 +2051,12 @@ available.
    restores the snapshot's env file and Compose file to operator-supplied `CONFAB_ENV_FILE` /
    `CONFAB_COMPOSE_FILE` targets and the remaining allowlisted configuration files to their
    contained repository paths. Restored Compose is rendered and validated (`workerd`/Caddy image
-   refs match the snapshot, restored `wrangler.jsonc` layout matches). The env file is checked for
-   non-world-readable `0640` permissions with group `65532`; a warning is logged otherwise.
+   refs match the snapshot, restored `wrangler.jsonc` layout matches). Every restored file keeps the
+   owner it had. The env file gets the snapshot's mode (at most `0640`) and group `65532`, set
+   before the file is moved into place, through the root helper when the restore does not run as
+   root; if that fails, the restore stops here with the previous env file in place and nothing
+   stopped. Before writing anything, the restore refuses a snapshot whose env file mode would leave
+   the file unreadable to `workerd`.
 3. **Data mount check:** if a `workerd` container exists, the restored Compose `/data` mount must
    match it; a changed volume mapping is refused. If no container exists (for example after
    `docker compose down -v`, or on a new host), `docker compose create workerd` provisions the
@@ -2130,7 +2141,8 @@ ownership, configuration, and pinned-image checks against the real stack.
 | Start or health check fails after data replacement | Full rollback: the restored stack is stopped, the previous data is moved back from `.confab-restore-old`, previous configuration is restored, and the previous stack is started again; exit non-zero. The snapshot remains intact for another attempt. |
 | Failure on a new host with no previous container | The helper rolls `/data` back to its prior (empty) contents, newly created configuration files are deleted, the restored containers are removed, and the snapshot remains intact. Fix the cause and rerun restore. |
 | Interrupted restore (process killed, host crash) | The previous data may still be in `/data/.confab-restore-old`; configuration may be the snapshot's version. A re-run refuses while the safety directory exists. Recover manually (below) or remove the safety directory and rerun restore; the snapshot is intact. |
-| Restored env file unreadable by `workerd` | Restore warns when the env file is world-accessible or not readable by UID/GID `65532`; prefer `chown root:65532 env/production.env && chmod 640 env/production.env` and restart workerd. |
+| Restore stops with "Could not write the restored env file ... with group 65532" | The helper container could not run against the env file (for example, the Docker daemon cannot see that path). Nothing was stopped and the previous env file is in place. Run the restore as root, or fix what the helper's error names, and rerun. |
+| Restore refuses a snapshot env file mode before writing anything | The snapshot's env file mode gives group `65532` no read access, so `workerd` could not read the restored file. Restore a snapshot taken with the env file at mode `0640`. |
 | Caddy certificates missing after restore | Expected: `caddy-data`/`caddy-config` are excluded. Caddy reissues certificates; internal-CA roots change and clients must re-trust. ACME rate limits still apply. |
 | Wrong or incomplete manual data copy | Restoring only SQLite or only `r2/` loses Messages/metadata or Attachment bytes. Re-run the restore script against the full snapshot; ownership must be `65532:65532` and the Worker name/state layout must be unchanged. |
 
@@ -2612,7 +2624,7 @@ a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/hea
 | Symptom | Likely cause and fix |
 | --- | --- |
 | `open /etc/caddy/Caddyfile: permission denied` | Host file mode is too restrictive for Caddy with all capabilities dropped. `chmod 644 docker/Caddyfile`. |
-| workerd exits immediately with an env-file error | `env/production.env` missing, unreadable by UID/GID `65532`, or `CONFAB_*` missing. Copy the template and set `chown root:65532 env/production.env && chmod 640 env/production.env`. |
+| workerd exits immediately with an env-file error | `env/production.env` missing, unreadable by UID/GID `65532`, or `CONFAB_*` missing. Copy the template and set `sudo chown "$(id -un)":65532 env/production.env && chmod 640 env/production.env`. |
 | Every `docker compose` command stops with `CONFAB_DOMAIN is not set` | Compose gives Caddy its two settings from `.env`, which does not exist. Run `ln -s env/production.env .env`, or pass `--env-file env/production.env`. |
 | "Send test email" fails with `unreachable` or `timeout`, or invites say the email failed | workerd has no route out. Add `COMPOSE_FILE=compose.yaml:compose.email.yaml` to `env/production.env` and run `docker compose up -d` from the repository directory. Check that `SMTP_HOST` is a public DNS name, that a host firewall rule on `confab-egress` allows its address and port, and `docker compose logs workerd`. |
 | "Send test email" fails at the login step though the password is right | A `$` in the password. workerd expands it, as Compose does. Write each `$` as `\$` inside double quotes; see [Configuration](#configuration). |

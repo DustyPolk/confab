@@ -16,7 +16,8 @@
 #
 # The service runs as root by default because it needs the Docker socket and a
 # root-owned 0700 backup destination. To run as an operator in the docker group
-# instead, set User=/Group= and make CONFAB_BACKUP_DIR writable by that user.
+# instead, set User=/Group=, make CONFAB_BACKUP_DIR writable by that user, and
+# make that user the env file's owner (docs/deployment.md, "Configuration").
 [Unit]
 Description=Confab quiesced backup
 Documentation=file:///opt/confab/docs/deployment.md

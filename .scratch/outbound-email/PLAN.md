@@ -612,6 +612,33 @@ warnings in the same `level=warning` form as `config`, and the P4 attachment beh
 run: unit tests with fake Docker binaries for each path, and `docker compose config` for the shipped
 stack, the email override, and both harnesses' project directories (rendered, then validated).
 
+### First runs against a real Docker daemon (same branch)
+
+`pnpm test:backup-restore`, run by a non-root member of the `docker` group (how an operator runs
+backup and restore), failed the same way here and on `main`. Found and fixed:
+
+- **Restored env file unreadable by workerd.** The backup records the env file's mode capped at
+  `0640`; the restore set group `65532` only when it ran as root. As the operator, the file kept
+  the operator's primary group, workerd exited 1, and the restore rolled back after the data swap.
+  Confirmed by reading the file as `65532` in a container before and after a `chown uid:65532`
+  from the root helper. The restore now sets each restored file's owner on the temporary copy
+  before the rename: the previous owner, and group `65532` for the env file. Root uses `chown`;
+  anyone else gets the pinned Caddy image as a root helper (`--network none`, `--cap-drop ALL
+  --cap-add CHOWN`, one file mounted). A helper failure stops the restore before anything is
+  stopped, with the previous env file in place. Rollbacks restore owners the same way. Rejected:
+  requiring root (the docs already support `docker`-group operators, and that account is
+  root-equivalent through the socket anyway); a world-readable env file (it holds `SESSION_*` and
+  `SMTP_PASSWORD`); a POSIX ACL for user `65532` (needs `setfacl` and ACL support on the host, and
+  the backup records only the mode, so a restore would drop it).
+- **Docs.** Install said `chown root:65532`, which a non-root operator cannot read for a backup;
+  the README set only the mode, which workerd cannot read. Both now make the operator the owner
+  with group `65532`. The harness sets its env file up the same way and asserts the owner, group,
+  and mode after the restore and after the rollback.
+- **New-host rollback left the stack running.** Issue 25's case never reached the rollback (the
+  `.env` guard stopped it). As its own phase (stack wiped, env file deleted), it showed that the
+  rollback deleted the env file and then ran `docker compose down`, which Compose refuses without
+  it. The rollback now runs `down` first and reports a failed `down`.
+
 ## Requirements carried into later phases (from the Phase 1 security review)
 
 No code for these yet. Each is a requirement on the phase named.
