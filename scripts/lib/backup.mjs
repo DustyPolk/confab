@@ -61,8 +61,11 @@ export const PINNED_IMAGES = Object.freeze({
 /**
  * Declarative snapshot config policy table mapping each allowlisted config name
  * to its scope ("operator" for CLI/env-targeted compose/env; "repo" for
- * repository-scoped files), exact canonical repository-relative path, and
- * maximum permitted POSIX file mode (no setuid/setgid/sticky).
+ * repository-scoped files), exact canonical repository-relative path, maximum
+ * permitted POSIX file mode (no setuid/setgid/sticky), and whether it is a
+ * build input. `docker compose up -d --build` builds the app image from the
+ * build inputs, so a restore never writes them: it only compares the
+ * snapshot's copies with the checkout's.
  */
 export const CONFIG_FILE_DESCRIPTORS = Object.freeze({
   compose: Object.freeze({
@@ -70,48 +73,56 @@ export const CONFIG_FILE_DESCRIPTORS = Object.freeze({
     scope: "operator",
     canonicalPath: null,
     maxMode: 0o644,
+    buildInput: false,
   }),
   env: Object.freeze({
     name: "env",
     scope: "operator",
     canonicalPath: null,
     maxMode: 0o640,
+    buildInput: false,
   }),
   caddyfile: Object.freeze({
     name: "caddyfile",
     scope: "repo",
     canonicalPath: "docker/Caddyfile",
     maxMode: 0o644,
+    buildInput: false,
   }),
   dockerfile: Object.freeze({
     name: "dockerfile",
     scope: "repo",
     canonicalPath: "docker/production.Dockerfile",
     maxMode: 0o644,
+    buildInput: true,
   }),
   wrangler: Object.freeze({
     name: "wrangler",
     scope: "repo",
     canonicalPath: "wrangler.jsonc",
     maxMode: 0o644,
+    buildInput: true,
   }),
   package: Object.freeze({
     name: "package",
     scope: "repo",
     canonicalPath: "package.json",
     maxMode: 0o644,
+    buildInput: true,
   }),
   lockfile: Object.freeze({
     name: "lockfile",
     scope: "repo",
     canonicalPath: "pnpm-lock.yaml",
     maxMode: 0o644,
+    buildInput: true,
   }),
   buildScript: Object.freeze({
     name: "buildScript",
     scope: "repo",
     canonicalPath: "scripts/build.mjs",
     maxMode: 0o755,
+    buildInput: true,
   }),
 });
 

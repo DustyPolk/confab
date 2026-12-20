@@ -8,7 +8,8 @@
 //      and that restored Compose uses it (exact image ID by default; override
 //      with --allow-image-mismatch only for a rebuilt image with the same
 //      pinned workerd version). Also checks the pinned Caddy image.
-//   3. Restores deployment configuration files, then stops workerd gracefully,
+//   3. Restores deployment configuration files (never the build inputs, which
+//      it compares with the checkout's and reports), then stops workerd gracefully,
 //      swaps /data contents for the snapshot's data directory (staging the
 //      previous data inside the volume), sets UID/GID 65532 ownership, and
 //      starts the same pinned version with the restored Compose configuration.
@@ -38,13 +39,15 @@ import {
   PINNED_IMAGES,
   RESTORE_SAFETY_DIR_NAME,
   extractWorkerStateLayout,
+  getConfigFileDescriptor,
+  isValidComposeProjectName,
   parseJsonc,
   parseSnapshotId,
   snapshotRelativePath,
   validateConfigFileMode,
   validateManifest,
 } from "./lib/backup.mjs";
-import { validateComposeConfig, validateComposeYaml, validateEnvFileForCompose } from "./lib/compose.mjs";
+import { parseComposeYaml, validateComposeConfig, validateComposeYaml, validateEnvFileForCompose } from "./lib/compose.mjs";
 import * as ops from "./lib/ops.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -79,8 +82,11 @@ Environment:
 
 The restore requires the snapshot's recorded pinned app image (confab:production)
 and pinned Caddy image to be available locally. Configuration is restored to
-the paths selected by CONFAB_COMPOSE_FILE and CONFAB_ENV_FILE; other
-allowlisted files return to their recorded repository paths. The whole data
+the paths selected by CONFAB_COMPOSE_FILE and CONFAB_ENV_FILE, and the Caddyfile
+returns to docker/Caddyfile. The build inputs a snapshot carries (Dockerfile,
+wrangler.jsonc, package.json, pnpm-lock.yaml, scripts/build.mjs) are never
+written; the restore names those that differ from the checkout's and the
+commit to check out before rebuilding. The whole data
 directory (SQLite and local R2 together) is restored with 65532:65532 ownership.
 `;
 
@@ -146,6 +152,41 @@ function existingFileUid(filePath) {
     }
     throw error;
   }
+}
+
+function snapshotComposeProjectName(composeText) {
+  try {
+    const name = parseComposeYaml(composeText).name;
+    return typeof name === "string" && isValidComposeProjectName(name) ? name : null;
+  } catch {
+    return null;
+  }
+}
+
+// Restoring a compose.yaml that names another project would leave a later
+// plain `docker compose` acting on that project, a second stack with an empty
+// data volume. Name both projects; an unreadable name is left to the full
+// validation that follows. The snapshot's name is attacker-controlled and may
+// be another stack on this host, so no ready-made command acts on it.
+function assertSnapshotProjectMatches({ snapshotProject, projectName, source, composeFile }) {
+  if (snapshotProject === null || snapshotProject === projectName) {
+    return;
+  }
+  const lines = [
+    `The snapshot's compose.yaml names Compose project ${JSON.stringify(snapshotProject)}, but this restore acts on project ${JSON.stringify(projectName)} (${source}). No live state was changed.`,
+    `Restored as it is, the compose.yaml would make a later plain docker compose act on ${JSON.stringify(snapshotProject)}, a second stack with an empty data volume.`,
+  ];
+  if (snapshotProject === "team-chat") {
+    lines.push(
+      'This snapshot comes from 0.2.0-beta.1 or earlier, before the project, Worker, and bucket were renamed. Restore it with that release\'s scripts, or move its data with "Upgrading from a Team Chat install (0.2.0-beta.1)" in docs/deployment.md.',
+    );
+  } else {
+    lines.push(
+      `The name ${JSON.stringify(snapshotProject)} comes from the snapshot, not from this host, and may be another stack here. Restore into it only if docker compose ls -a lists it with CONFIG FILES ${composeFile}, this checkout's compose.yaml; ` +
+        `"Prerequisites" under "Restore" in docs/deployment.md has the steps. Otherwise use a snapshot whose compose.yaml names ${JSON.stringify(projectName)}.`,
+    );
+  }
+  throw new Error(lines.join("\n"));
 }
 
 function formatBytes(bytes) {
@@ -250,6 +291,9 @@ async function restoreSnapshot({ config, info }) {
     return entry;
   };
   const wranglerEntry = requireConfigEntry("wrangler");
+  // Build inputs are never written: the next `docker compose up -d --build`
+  // would build whatever they say. Only the other files are restored.
+  const restoredEntries = manifest.config.files.filter((entry) => !getConfigFileDescriptor(entry.name).buildInput);
   const readSnapshotFile = (entry) => fs.readFileSync(path.join(snapshotDir, ...entry.storage.split("/")));
 
   // Snapshot Worker layout must agree with the snapshot's wrangler config.
@@ -295,7 +339,7 @@ async function restoreSnapshot({ config, info }) {
   // Validate every config restore target (containment & no symlink escape) and
   // mode completely in memory before touching Docker or writing any host file.
   const resolvedTargets = new Map();
-  for (const entry of manifest.config.files) {
+  for (const entry of restoredEntries) {
     const modeCheck = validateConfigFileMode(entry.name, entry.mode);
     if (!modeCheck.ok) {
       throw new Error(
@@ -344,7 +388,14 @@ async function restoreSnapshot({ config, info }) {
   const projectName = ops.assertValidComposeProjectName(config.projectOverride ?? liveProjectName);
 
   const composeEntry = requireConfigEntry("compose");
-  const composeYamlValidation = validateComposeYaml(readSnapshotFile(composeEntry).toString("utf8"), {
+  const snapshotComposeText = readSnapshotFile(composeEntry).toString("utf8");
+  assertSnapshotProjectMatches({
+    snapshotProject: snapshotComposeProjectName(snapshotComposeText),
+    projectName,
+    source: config.projectOverride !== null ? "from CONFAB_PROJECT" : `from the name: in ${config.composeFile}`,
+    composeFile: path.join(ops.composeProjectDir(config), "compose.yaml"),
+  });
+  const composeYamlValidation = validateComposeYaml(snapshotComposeText, {
     expectedWorkerdImage: manifest.image.app.ref,
     expectedCaddyImage: recordedCaddyImage,
     expectedProjectName: projectName,
@@ -374,6 +425,16 @@ async function restoreSnapshot({ config, info }) {
     );
   }
   const emailOverride = envFileCheck.emailOverride;
+  // A failure while the snapshot's files are in place is followed by a
+  // rollback, so Compose's notice must render the snapshot's copies.
+  const snapshotHandRun = {
+    command: ops.snapshotComposeCommandLine(config, {
+      composeFile: path.join(snapshotDir, ...composeEntry.storage.split("/")),
+      envFile: path.join(snapshotDir, ...requireConfigEntry("env").storage.split("/")),
+      emailOverride,
+    }),
+    subject: "the snapshot's configuration (the restore puts the previous files back, so this reads the snapshot's copies)",
+  };
   ops.assertComposeProjectLayout(config);
   // A rollback restarts the stack with the env file in place now. Refuse it
   // here, while nothing is stopped, rather than leave production down later.
@@ -417,6 +478,7 @@ async function restoreSnapshot({ config, info }) {
 
   // ---- Preflight: local Docker, pinned images, helper image -----------------
   ops.assertDockerAvailable();
+  ops.assertProjectIsThisInstall(config, projectName, "; no live state was changed");
   let imageCheck = ops.checkImageCompatibility({
     manifest,
     imageRef: manifest.image.app.ref,
@@ -447,6 +509,10 @@ async function restoreSnapshot({ config, info }) {
     throw new Error(
       `Helper image ${helperImage} is not present locally; it is required to restore /data ownership. Pull it or set CONFAB_HELPER_IMAGE.`,
     );
+  }
+  const buildInputNotice = ops.buildInputNotice({ manifest, snapshotDir, repoRoot: config.repoRoot });
+  if (buildInputNotice !== null) {
+    logger.warn(buildInputNotice);
   }
   logger.info(
     `Pinned image preflight passed: ${manifest.image.app.ref} (${imageCheck.image.id}, workerd ${manifest.image.pinned.workerd}); helper image ${helperImage}`,
@@ -482,7 +548,7 @@ async function restoreSnapshot({ config, info }) {
   const targetFor = (entry) => ops.resolveConfigRestoreTarget(entry, config);
 
   const savePreviousConfig = () => {
-    for (const entry of manifest.config.files) {
+    for (const entry of restoredEntries) {
       const target = targetFor(entry);
       if (previousConfig.has(target)) {
         throw new Error(
@@ -542,7 +608,7 @@ async function restoreSnapshot({ config, info }) {
     // Mark configuration as touched before the first write so any partial
     // failure restores previous files and deletes newly created files.
     configTouched = true;
-    for (const entry of manifest.config.files) {
+    for (const entry of restoredEntries) {
       const target = targetFor(entry);
       const bytes = readSnapshotFile(entry);
       if (bytes.length !== entry.size || ops.sha256Buffer(bytes) !== entry.sha256) {
@@ -672,7 +738,7 @@ async function restoreSnapshot({ config, info }) {
     // ---- Restore configuration and validate the restored deployment ---------
     savePreviousConfig();
     writeRestoredConfig();
-    for (const entry of manifest.config.files) {
+    for (const entry of restoredEntries) {
       const target = targetFor(entry);
       let note = "";
       if (entry.name === "env") {
@@ -685,7 +751,7 @@ async function restoreSnapshot({ config, info }) {
       logger.info(`Restored configuration ${entry.name} -> ${target}${note}`);
     }
 
-    const restoredRender = ops.renderCompose(config, { projectName });
+    const restoredRender = ops.renderCompose(config, { projectName, handRun: snapshotHandRun });
     const restoredRendered = restoredRender.rendered;
     const restoredComposeValidation = validateComposeConfig(restoredRendered, {
       mode: "rendered",
@@ -725,36 +791,6 @@ async function restoreSnapshot({ config, info }) {
       logger,
     });
 
-    const wranglerTarget = targetFor(wranglerEntry);
-    let restoredWranglerLayout;
-    try {
-      restoredWranglerLayout = extractWorkerStateLayout(
-        parseJsonc(fs.readFileSync(wranglerTarget, "utf8")),
-      );
-    } catch (error) {
-      throw new Error(`Restored wrangler configuration is invalid: ${ops.formatError(error)}`);
-    }
-    const restoredLayoutProblems = [];
-    for (const field of [
-      "name",
-      "durableObjectClass",
-      "storage",
-      "sqliteDir",
-      "r2Binding",
-      "r2Bucket",
-      "r2Dir",
-    ]) {
-      if (restoredWranglerLayout[field] !== manifest.worker[field]) {
-        restoredLayoutProblems.push(
-          `${field}: restored wrangler has ${JSON.stringify(restoredWranglerLayout[field])}, snapshot expects ${JSON.stringify(manifest.worker[field])}`,
-        );
-      }
-    }
-    if (restoredLayoutProblems.length > 0) {
-      throw new Error(
-        `Restored wrangler configuration does not match the snapshot's Worker state layout:\n- ${restoredLayoutProblems.join("\n- ")}`,
-      );
-    }
     logger.info(
       `Restored deployment configuration validated: workerd image ${restoredWorkerdImage} (${imageCheck.image.id}), ` +
         `Caddy ${restoredCaddyImage ?? "none"}, Compose project ${projectName}, ` +
@@ -788,6 +824,7 @@ async function restoreSnapshot({ config, info }) {
       const create = ops.runCompose(config, projectName, ["create", "workerd"], {
         allowFailure: true,
         timeoutMs: 120_000,
+        handRun: snapshotHandRun,
       });
       if (create.status !== 0) {
         throw new Error(
@@ -842,6 +879,7 @@ async function restoreSnapshot({ config, info }) {
     const up = ops.runCompose(config, projectName, ["up", "-d", "--force-recreate", "--remove-orphans"], {
       allowFailure: true,
       timeoutMs: 180_000,
+      handRun: snapshotHandRun,
     });
     if (up.status !== 0) {
       throw new Error(
@@ -919,7 +957,7 @@ async function restoreSnapshot({ config, info }) {
       `  Data: whole ${manifest.worker.sqliteDir}/ + ${manifest.worker.r2Dir}/ data directory restored with 65532:65532 ownership; temporary pre-restore copy removed`,
     );
     logger.info(
-      `  Configuration: ${manifest.config.files.length} deployment configuration files restored; pinned image ${manifest.image.app.ref} (${manifest.image.app.id}), workerd ${manifest.image.pinned.workerd}, Caddy ${manifest.image.pinned.caddy}`,
+      `  Configuration: ${restoredEntries.length} deployment configuration files restored; pinned image ${manifest.image.app.ref} (${manifest.image.app.id}), workerd ${manifest.image.pinned.workerd}, Caddy ${manifest.image.pinned.caddy}`,
     );
     logger.info(
       config.healthUrl !== null
@@ -931,6 +969,9 @@ async function restoreSnapshot({ config, info }) {
     );
     if (emailWarning !== null) {
       logger.warn(emailWarning);
+    }
+    if (buildInputNotice !== null) {
+      logger.warn(buildInputNotice);
     }
     if (ops.dotEnvMissing(config)) {
       logger.warn(

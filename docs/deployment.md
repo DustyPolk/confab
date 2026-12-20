@@ -140,7 +140,10 @@ Compose can quote env file text in other messages too, for example an unterminat
 `${name:?message}` in a value. So the backup and restore scripts never show Compose's own output.
 When a Compose command fails, or succeeds but prints warnings, they say how many lines they held
 back and print a read-only command to run by hand, `docker compose config -q` with the same env
-file and bind settings. It changes nothing and prints the same configuration messages. A failure
+file and bind settings. It changes nothing and prints the same configuration messages. When a
+restore fails while the snapshot's files are in place, it puts the previous files back, so its
+command renders the snapshot's own copies of `compose.yaml` and the env file instead
+(`--project-directory` with `-f` and `--env-file` pointing into the snapshot). A failure
 that comes from Docker rather than the configuration, such as a port already in use, does not show
 there; `docker compose ps -a` and `docker compose logs` show it. Your own `docker compose` commands
 print the text to the terminal, so fix the value rather than ignore the warning.
@@ -1716,7 +1719,8 @@ Host prerequisites for `scripts/backup.mjs` and `scripts/restore.mjs`:
   `pnpm backup`, `pnpm restore`, and `pnpm test:backup-restore` are convenience wrappers.
 - A repository checkout containing `compose.yaml`, the env file (`CONFAB_ENV_FILE`, default
   `env/production.env`), `docker/Caddyfile`, `docker/production.Dockerfile`, `wrangler.jsonc`, and
-  `package.json`/`pnpm-lock.yaml`/`scripts/build.mjs` for rebuild reproducibility.
+  `package.json`/`pnpm-lock.yaml`/`scripts/build.mjs`. A snapshot records the build inputs and the
+  Git commit so a restore can tell you whether the checkout still matches them.
 - A backup destination path on the host (`CONFAB_BACKUP_DIR`, default `/var/backups/confab`)
   separate from the live data volume; see [Destination and permissions](#destination-and-permissions).
 
@@ -1763,10 +1767,10 @@ In addition to `/data`, the snapshot records:
 
 | Captured item | Details |
 | --- | --- |
-| Deployment configuration files | `compose.yaml`, the env file (`CONFAB_ENV_FILE`), `docker/Caddyfile`, `docker/production.Dockerfile`, `wrangler.jsonc`, `package.json`, `pnpm-lock.yaml`, and `scripts/build.mjs` (when present). Repo-relative files are stored under `config/files/<repo path>`; an env/compose file outside the repo is stored under `config/files/<name>` and its absolute path is recorded. File modes are recorded and restored. |
+| Deployment configuration files | `compose.yaml`, the env file (`CONFAB_ENV_FILE`), `docker/Caddyfile`, `docker/production.Dockerfile`, `wrangler.jsonc`, `package.json`, `pnpm-lock.yaml`, and `scripts/build.mjs` (when present). Repo-relative files are stored under `config/files/<repo path>`; an env/compose file outside the repo is stored under `config/files/<name>` and its absolute path is recorded. File modes are recorded and restored. A restore writes back only `compose.yaml`, the env file, and `docker/Caddyfile`; it compares the build inputs (the Dockerfile, `wrangler.jsonc`, `package.json`, `pnpm-lock.yaml`, `scripts/build.mjs`) with the checkout's. |
 | Rendered Compose | `config/compose.rendered.json` from `docker compose config --format json`, recording the resolved services, images, mounts, ports, project name, and excluded volumes. Metadata only; it is not restored as a source file. |
 | Pinned image metadata | The production image ref and exact image ID (`image.app`), pinned `workerd` version and base image ref/ID (`image.pinned.workerd`, `image.workerdBase`), Caddy version and image ref/ID (`image.pinned.caddy`, `image.caddy`), Node build image tag, the Git commit/branch/dirty state when available, and `package.json` version. |
-| Worker state layout | Worker name `confab`, Durable Object class `Workspace` with `sqlite` storage, SQLite directory `confab-Workspace/`, local R2 binding `FILES`, bucket `confab-attachments`, and R2 directory `r2/`. Restore verifies these against both the manifest and the restored `wrangler.jsonc`. |
+| Worker state layout | Worker name `confab`, Durable Object class `Workspace` with `sqlite` storage, SQLite directory `confab-Workspace/`, local R2 binding `FILES`, bucket `confab-attachments`, and R2 directory `r2/`. Restore checks that the snapshot's `wrangler.jsonc` records the same layout as the manifest. |
 | Quiescence and timing | Whether `workerd` was running, graceful stop exit code/duration, maintenance window duration, and WAL/SHM counts. |
 | Deployment metadata | Compose project name, original compose/env paths, services, `/data` mount type/volume or bind source, Compose-level environment variables that affect paths (`CONFAB_ENV_FILE`, `CONFAB_HTTP_BIND`, `CONFAB_HTTPS_BIND`), and the excluded Caddy volumes. |
 
@@ -1985,18 +1989,31 @@ list snapshots and rolls back on failure. It is exercised end-to-end by
   short-lived restore helper container (`CONFAB_HELPER_IMAGE` overrides the helper image for a
   custom stack).
 - Write access to the configuration targets: the env file and Compose file (`CONFAB_ENV_FILE`,
-  `CONFAB_COMPOSE_FILE`), plus the recorded repository paths (`docker/Caddyfile`,
-  `docker/production.Dockerfile`, `wrangler.jsonc`, `package.json`, `pnpm-lock.yaml`,
-  `scripts/build.mjs`). On a new host, run restore from a checkout at the recorded commit so the
-  recorded paths exist.
+  `CONFAB_COMPOSE_FILE`), plus `docker/Caddyfile`. On a new host, run restore from a checkout at
+  the recorded commit (`manifest.json` → `image.git.commit`).
+- The restore never writes the build inputs (`docker/production.Dockerfile`, `wrangler.jsonc`,
+  `package.json`, `pnpm-lock.yaml`, `scripts/build.mjs`), because `docker compose up -d --build`
+  builds the image from them. It compares the snapshot's copies with the checkout's and, when they
+  differ or the checkout is at another commit, prints the names of the differing files (never their
+  content) and the commit to check out: `git -C <repo> checkout <commit>`. The restored stack runs
+  the snapshot's image until you rebuild; review that commit before you do.
 - The Compose project name. The restore uses `CONFAB_PROJECT` when set, else the `name:` in the
   `compose.yaml` already in place (`confab`). It never takes the name recorded in the snapshot:
   when it can read neither, it stops and asks for `CONFAB_PROJECT`. The snapshot's `compose.yaml`
   must name the same project, or the restore stops before writing anything, so a later plain
   `docker compose up -d` acts on the stack the restore filled and not on a second one with an
-  empty data volume. A snapshot whose `compose.yaml` names another project restores only with
-  `CONFAB_PROJECT=<that name>` and with the current stack stopped first, since both would
-  publish the same ports; the current project's data volume is left behind. Compose-level binds
+  empty data volume. The refusal names both projects. The snapshot's name comes from the
+  snapshot, which anyone who can write to the backup directory can edit, so it may name another
+  stack on this host, and the restore offers no command that acts on it. Restore into it only
+  when `docker compose ls -a` lists it with this checkout's `compose.yaml` in the CONFIG FILES
+  column (an install started with `-p <name>`, for example). Another app's stack passes a check
+  of the name alone. Before it changes anything, the restore also stops when the project has a
+  container that Compose did not create from this checkout's directory (the container's
+  `com.docker.compose.project.working_dir` label), or a container without that label. Then
+  stop the current project with
+  `docker compose -p <current> down` (without `-v`), since both would publish the same ports,
+  and rerun the restore with `CONFAB_PROJECT=<that name>`. The current project's data volume is
+  left behind. Compose-level binds
   (`CONFAB_HTTP_BIND`, `CONFAB_HTTPS_BIND`) come from the restored env file, or from the shell
   when exported there.
 - No `.env` in the repository directory other than a link to the env file. The restore stops
@@ -2049,9 +2066,9 @@ available.
    It also checks the env file in place now and stops when the scripts would refuse it, because a
    rollback restarts the stack with that file. Saves current configuration files in memory, then
    restores the snapshot's env file and Compose file to operator-supplied `CONFAB_ENV_FILE` /
-   `CONFAB_COMPOSE_FILE` targets and the remaining allowlisted configuration files to their
-   contained repository paths. Restored Compose is rendered and validated (`workerd`/Caddy image
-   refs match the snapshot, restored `wrangler.jsonc` layout matches). Every restored file keeps the
+   `CONFAB_COMPOSE_FILE` targets and `docker/Caddyfile` to its contained repository path. The build
+   inputs are only compared with the checkout's, never written. Restored Compose is rendered and
+   validated (`workerd`/Caddy image refs match the snapshot). Every restored file keeps the
    owner it had. The env file gets the snapshot's mode (at most `0640`) and group `65532`, set
    before the file is moved into place, through the root helper when the restore does not run as
    root; if that fails, the restore stops here with the previous env file in place and nothing
@@ -2238,6 +2255,99 @@ commands without extra flags.
    the Workspace page to confirm workerd still reaches the mail server.
 6. **Take a post-upgrade backup** after verification so the new state/config/image are captured,
    and confirm the retention set includes the pre-upgrade snapshot.
+
+### Upgrading from a Team Chat install (0.2.0-beta.1)
+
+Before its rename, this project was Team Chat; the commit tagged `v0.2.0-beta.1` is one of those
+builds. An install whose `compose.yaml` says `name: team-chat` keeps its data under three names
+this release changed: the Compose project (`team-chat` to `confab`), the Worker (`team-chat` to
+`confab`, which names the Workspace's directory and its file in `/data`), and the local R2 bucket
+(`team-chat-attachments` to `confab-attachments`, which starts every Attachment and Avatar key).
+The [Upgrade steps](#upgrade-steps) above would start this release on a new, empty `confab_data`
+volume that shows the first-run setup page, and leave `team-chat_data` as it was. Moving the
+volume or editing `name:` alone is not enough: workerd would still not find the Workspace or the
+Attachments. Use these steps instead. They were tested with the `v0.2.0-beta.1` image and this
+release's image: a Message and its Attachment written before the move read back after it.
+
+Run every command from the repository directory, as root or as an operator in the `docker` group.
+
+1. With the old release still checked out and running, take a backup with that release's scripts,
+   as its docs describe, and keep its image: `docker tag team-chat:production team-chat:previous`.
+2. Stop the old stack and keep its volumes: `docker compose down` (without `-v`).
+3. Check out this release. Add a `CONFAB_*` copy of every `TEAM_CHAT_*` line in
+   `env/production.env`, and link `.env`:
+
+   ```sh
+   sh scripts/migrate-team-chat-env.sh copy env/production.env
+   ln -s env/production.env .env
+   ```
+
+   The script edits the file in place, so it keeps its owner, group, and mode. It skips a
+   `CONFAB_*` name the file already sets, so running it again changes nothing. If the file
+   belongs to root, as the 0.2.0-beta.1 install steps set it, run the script with `sudo`. If the
+   repository already has a `.env`, `ln` stops: copy the settings you still need from it into
+   `env/production.env`, then `rm .env` and run `ln` again.
+
+   Check the bind settings. 0.2.0-beta.1 read `TEAM_CHAT_HTTP_BIND` and `TEAM_CHAT_HTTPS_BIND`
+   only from the shell or `.env`, so a line in `env/production.env` did nothing. Through the
+   `.env` link, the copied `CONFAB_HTTP_BIND` and `CONFAB_HTTPS_BIND` now set the host addresses
+   for ports 80 and 443. The script says so when it copies one.
+
+   Keep the `TEAM_CHAT_*` lines until step 8: the old release's Caddyfile and `compose.yaml` read
+   `TEAM_CHAT_DOMAIN`, `TEAM_CHAT_ACME_EMAIL`, and the bind settings, so going back needs them, and
+   this release ignores them. The same rename applies to settings kept outside the env file, such
+   as `TEAM_CHAT_ENV_FILE` and the backup and restore settings (`TEAM_CHAT_BACKUP_DIR`, for
+   example): set the `CONFAB_*` name wherever you set the old one. The systemd units are now
+   `confab-backup.service` and `confab-backup.timer`: install them as [Scheduling](#scheduling)
+   shows, then `systemctl disable --now team-chat-backup.timer`.
+4. Build the image and create the new project's volumes and containers without starting them:
+   `docker compose build && docker compose create`.
+5. Copy the data into the new volume. The script only reads the old volume:
+
+   ```sh
+   docker run --rm --network none \
+     -v team-chat_data:/from:ro -v confab_data:/to \
+     -v "$PWD/scripts/migrate-team-chat-data.sh:/migrate.sh:ro" \
+     caddy:2.11.9 sh -c 'sh /migrate.sh /from /to && chown -R 65532:65532 /to'
+   ```
+
+   On success it prints where the Workspace file now is. It stops without copying anything when
+   `confab_data` is not empty, for example after a plain upgrade has already started this release,
+   and when `team-chat_data` already holds a `confab-Workspace` directory. It does its work in
+   `confab_data/.team-chat-migration` and moves the Workspace into place last, so a run that stops
+   partway leaves no Workspace for workerd to start on. After any refusal or failure on
+   `confab_data`, run `docker compose down`, `docker volume rm confab_data`, and
+   `docker compose create`, then run it again. That deletes only the new volume and anything
+   created in it.
+6. Optional: keep Caddy's certificates rather than have Caddy reissue them:
+
+   ```sh
+   docker run --rm --network none -v team-chat_caddy-data:/from:ro -v confab_caddy-data:/to caddy:2.11.9 cp -a /from/. /to/
+   ```
+
+7. Start the stack with `docker compose up -d`, then check it as steps 4 and 5 of
+   [Upgrade steps](#upgrade-steps) say: sign in, open Channel history, and download an Attachment
+   from before the upgrade. Everyone signs in again, because the session cookie was renamed.
+8. Take a backup with this release's scripts. When you no longer need to go back, remove the old
+   volumes, `docker volume rm team-chat_data team-chat_caddy-data team-chat_caddy-config`, and the
+   old settings, `sh scripts/migrate-team-chat-env.sh remove env/production.env`. Do not use
+   `sed -i` here: it writes a new file, which a non-root operator cannot give group `65532`, so
+   workerd could no longer read it after its next restart.
+
+To go back before step 8:
+
+1. Stop this release: `docker compose down` (without `-v`).
+2. Check out the old release. The env file still holds its `TEAM_CHAT_*` settings, and the `.env`
+   link can stay.
+3. Start it with `docker compose up -d`. Its volume is unchanged, and its image is still
+   `team-chat:production` (or `team-chat:previous`).
+4. If you installed the new systemd units, run `systemctl disable --now confab-backup.timer` and
+   `systemctl enable --now team-chat-backup.timer`.
+
+A Team Chat stack run under another project name (`-p` or `TEAM_CHAT_PROJECT`) keeps its data in
+`<name>_data`; `docker volume ls` lists it. Use that volume in step 5. Snapshots taken by a Team
+Chat install restore only with that release's scripts. This release's restore refuses them before
+it writes anything and points here.
 
 ### Schema migrations
 

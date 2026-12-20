@@ -887,19 +887,20 @@ describe("manifest validation", () => {
   it("pins every repo-scoped config entry to its canonical path via one declarative descriptor table", () => {
     expect(Object.keys(CONFIG_FILE_DESCRIPTORS)).toEqual([...ALLOWED_CONFIG_FILE_NAMES]);
     expect(CONFIG_FILE_DESCRIPTORS).toEqual({
-      compose: { name: "compose", scope: "operator", canonicalPath: null, maxMode: 0o644 },
-      env: { name: "env", scope: "operator", canonicalPath: null, maxMode: 0o640 },
-      caddyfile: { name: "caddyfile", scope: "repo", canonicalPath: "docker/Caddyfile", maxMode: 0o644 },
+      compose: { name: "compose", scope: "operator", canonicalPath: null, maxMode: 0o644, buildInput: false },
+      env: { name: "env", scope: "operator", canonicalPath: null, maxMode: 0o640, buildInput: false },
+      caddyfile: { name: "caddyfile", scope: "repo", canonicalPath: "docker/Caddyfile", maxMode: 0o644, buildInput: false },
       dockerfile: {
         name: "dockerfile",
         scope: "repo",
         canonicalPath: "docker/production.Dockerfile",
         maxMode: 0o644,
+        buildInput: true,
       },
-      wrangler: { name: "wrangler", scope: "repo", canonicalPath: "wrangler.jsonc", maxMode: 0o644 },
-      package: { name: "package", scope: "repo", canonicalPath: "package.json", maxMode: 0o644 },
-      lockfile: { name: "lockfile", scope: "repo", canonicalPath: "pnpm-lock.yaml", maxMode: 0o644 },
-      buildScript: { name: "buildScript", scope: "repo", canonicalPath: "scripts/build.mjs", maxMode: 0o755 },
+      wrangler: { name: "wrangler", scope: "repo", canonicalPath: "wrangler.jsonc", maxMode: 0o644, buildInput: true },
+      package: { name: "package", scope: "repo", canonicalPath: "package.json", maxMode: 0o644, buildInput: true },
+      lockfile: { name: "lockfile", scope: "repo", canonicalPath: "pnpm-lock.yaml", maxMode: 0o644, buildInput: true },
+      buildScript: { name: "buildScript", scope: "repo", canonicalPath: "scripts/build.mjs", maxMode: 0o755, buildInput: true },
     });
 
     // Reject path-swapping attacks targeting .git/hooks or arbitrary repo files under allowlisted names.
@@ -1163,6 +1164,50 @@ describe("in-memory Compose validation", () => {
         expectedCaddyfile: "/opt/confab/docker/Caddyfile",
       }),
     ).toEqual({ ok: true, problems: [] });
+  });
+
+  it("refuses volume entries with sub-options beyond the short syntax's, rendered and raw", () => {
+    const renderOptions = {
+      mode: "rendered" as const,
+      expectedWorkerdImage: PINNED_IMAGES.app,
+      expectedCaddyImage: PINNED_IMAGES.caddy,
+      expectedEnvFile: "/etc/confab/production.env",
+      expectedCaddyfile: "/opt/confab/docker/Caddyfile",
+    };
+    const cases: Array<[string, (compose: Json) => void]> = [
+      ["volume.subpath on Caddy /data", (c) => (c.services.caddy.volumes[1].volume = { subpath: "x" })],
+      [
+        "volume.subpath leaving workerd's volume",
+        (c) => (c.services.workerd.volumes[0].volume = { subpath: "../confab_caddy-data/_data" }),
+      ],
+      ["volume.nocopy", (c) => (c.services.workerd.volumes[0].volume = { nocopy: true })],
+      [
+        "bind.propagation on the Caddyfile",
+        (c) => (c.services.caddy.volumes[0].bind = { propagation: "rshared", create_host_path: true }),
+      ],
+      ["bind.selinux on the env file", (c) => (c.services.workerd.volumes[1].bind = { selinux: "Z" })],
+      ["bind options on a volume", (c) => (c.services.caddy.volumes[1].bind = {})],
+      ["consistency", (c) => (c.services.caddy.volumes[2].consistency = "cached")],
+    ];
+    for (const [label, mutate] of cases) {
+      const compose = sampleRenderedCompose();
+      mutate(compose);
+      const result = validateComposeConfig(compose, renderOptions);
+      expect(result.ok, label).toBe(false);
+      expect(result.problems.join(" "), label).toMatch(/volumes\[\d\]/);
+    }
+
+    // What Compose itself renders for the short syntax stays accepted.
+    const shortSyntax = sampleRenderedCompose();
+    shortSyntax.services.caddy.volumes[0].bind = { create_host_path: true };
+    expect(validateComposeConfig(shortSyntax, renderOptions)).toEqual({ ok: true, problems: [] });
+
+    const rawSubpath = repoComposeYaml.replace(
+      "        source: data\n        target: /data\n",
+      "        source: data\n        target: /data\n        volume:\n          subpath: ../confab_caddy-data/_data\n",
+    );
+    expect(rawSubpath).not.toBe(repoComposeYaml);
+    expect(validateComposeYaml(rawSubpath).ok).toBe(false);
   });
 
   it("accepts the email settings in Caddy's rendered environment from a snapshot whose compose.yaml gave Caddy the env file", () => {

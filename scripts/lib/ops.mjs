@@ -481,9 +481,12 @@ const COMPOSE_ENV_KEYS = ["CONFAB_ENV_FILE", "CONFAB_HTTP_BIND", "CONFAB_HTTPS_B
 export const EMAIL_OVERRIDE_FILE_NAME = "compose.email.yaml";
 const COMPOSE_FILE_NAME = "compose.yaml";
 
-/** The directory every Compose command runs from: the one that holds compose.yaml. */
+/**
+ * The directory every Compose command runs from: the real path of the one that
+ * holds compose.yaml, so Compose renders the real paths the scripts check.
+ */
 export function composeProjectDir(config) {
-  return path.dirname(config.composeFile);
+  return realOrResolved(path.dirname(config.composeFile));
 }
 
 /**
@@ -679,7 +682,10 @@ export function composeArgs(config, projectName, args) {
  * the scripts' render exactly as it reaches a plain `docker compose`.
  */
 function composeEnv(config, extra = {}) {
-  const env = { ...extra };
+  // Compose resolves relative paths against PWD when PWD names the directory
+  // it runs in, so a caller's PWD through a symlink would render paths the
+  // scripts, which use real paths, do not expect.
+  const env = { ...extra, PWD: composeProjectDir(config) };
   if (env.CONFAB_ENV_FILE === undefined && typeof process.env.CONFAB_ENV_FILE === "string" && process.env.CONFAB_ENV_FILE !== "") {
     env.CONFAB_ENV_FILE = config.envFile;
   }
@@ -703,6 +709,23 @@ export function composeCommandLine(config, projectName, args, extraEnv = {}) {
   return `cd ${shellWord(composeProjectDir(config))} && ${prefix}docker ${composeArgs(config, projectName, args).map(shellWord).join(" ")}`;
 }
 
+/**
+ * The read-only command that renders a restore's configuration from the
+ * snapshot's own copies of compose.yaml and the env file, from the project
+ * directory and with the same file set. It still works after a rollback has
+ * put the previous files back.
+ */
+export function snapshotComposeCommandLine(config, { composeFile, envFile, emailOverride }, extraEnv = {}) {
+  const env = composeEnv(config, extraEnv);
+  const prefix = COMPOSE_ENV_KEYS.filter((key) => typeof env[key] === "string" && env[key] !== "")
+    .map((key) => `${key}=${shellWord(env[key])} `)
+    .join("");
+  const projectDir = composeProjectDir(config);
+  const files = ["-f", composeFile, ...(emailOverride ? ["-f", path.join(projectDir, EMAIL_OVERRIDE_FILE_NAME)] : [])];
+  const args = ["compose", "--project-directory", projectDir, ...files, "--env-file", envFile, "config", "-q"];
+  return `cd ${shellWord(projectDir)} && ${prefix}docker ${args.map(shellWord).join(" ")}`;
+}
+
 // Compose's warnings and errors, as it prints them without a terminal
 // (`time=... level=warning msg=...`, measured with Compose 5.8.1) or with one
 // (`WARN[0000] ...`). Progress lines such as "Container x Started" are not.
@@ -717,7 +740,8 @@ const composeLogger = createLogger("compose");
  * warned, carries a notice with the line count and a read-only command
  * (`docker compose config -q`) that shows the same configuration messages;
  * a warning on success is also logged. stdout is returned on success only,
- * for `config` output.
+ * for `config` output. `options.handRun` replaces that command and names what
+ * it renders, for a configuration that may not stay in place.
  */
 export function runCompose(config, projectName, args, options = {}) {
   // skipEnvFileCheck is for a restore's rollback only: it restarts the stack
@@ -734,16 +758,19 @@ export function runCompose(config, projectName, args, options = {}) {
   const failed = result.error !== undefined || result.status !== 0;
   const lines = result.stderr.split("\n").filter((line) => line.trim() !== "");
   const warnings = lines.filter((line) => COMPOSE_WARNING_LINE.test(line)).length;
-  const handRun = composeCommandLine(config, projectName, ["config", "-q"], options.env);
+  const handRun = options.handRun ?? {
+    command: composeCommandLine(config, projectName, ["config", "-q"], options.env),
+    subject: "this configuration",
+  };
   let notice = "";
   if (failed) {
     notice =
       `Compose's output (${plural(lines.length, "line")}) is not shown, because Compose can quote text from the env file. ` +
-      `To see what Compose says about this configuration without changing anything, run: ${handRun}`;
+      `To see what Compose says about ${handRun.subject} without changing anything, run: ${handRun.command}`;
   } else if (warnings > 0) {
     notice =
       `Compose printed ${plural(warnings, "warning line")}, not shown because Compose can quote text from the env file; ` +
-      `a value cut short at a $ is the usual cause. To see them without changing anything, run: ${handRun}`;
+      `a value cut short at a $ is the usual cause. To see them without changing anything, run: ${handRun.command}`;
     composeLogger.warn(notice);
   }
   if (failed && options.allowFailure !== true) {
@@ -764,10 +791,11 @@ function plural(count, noun) {
  * project other than the one the operator's own commands reach. Returns the
  * parsed config, the project name, and the raw JSON text.
  */
-export function renderCompose(config, { projectName = config.projectOverride, env } = {}) {
+export function renderCompose(config, { projectName = config.projectOverride, env, handRun } = {}) {
   const result = runCompose(config, null, ["config", "--format", "json"], {
     allowFailure: true,
     env,
+    handRun,
   });
   if (result.status !== 0) {
     throw new Error(`Could not render the Compose configuration (${config.composeFile}). ${result.stderr}`);
@@ -871,6 +899,45 @@ export function listComposeContainers(projectName, service) {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
+}
+
+/**
+ * Throws when the Compose project has containers that Compose created from a
+ * directory other than this install's project directory. They belong to
+ * another stack, which the restore would fill with this data and whose
+ * containers `up --remove-orphans` would remove. A container without the
+ * label cannot be shown to be this install's, so it counts as another's.
+ */
+export function assertProjectIsThisInstall(config, projectName, suffix) {
+  assertValidComposeProjectName(projectName);
+  const projectDir = composeProjectDir(config);
+  const result = docker([
+    "ps",
+    "-a",
+    "--filter",
+    `label=com.docker.compose.project=${projectName}`,
+    "--format",
+    '{{.Names}}\t{{.Label "com.docker.compose.project.working_dir"}}',
+  ]);
+  const others = [];
+  for (const line of result.stdout.split(/\r?\n/)) {
+    if (line.trim() === "") {
+      continue;
+    }
+    const [name, workingDir = ""] = line.split("\t");
+    if (workingDir === "") {
+      others.push(`${JSON.stringify(name)} (no working directory label)`);
+    } else if (realOrResolved(workingDir) !== projectDir) {
+      others.push(`${JSON.stringify(name)} (from ${JSON.stringify(workingDir)})`);
+    }
+  }
+  if (others.length > 0) {
+    throw new Error(
+      `Compose project ${JSON.stringify(projectName)} has containers that were not created from ${projectDir}: ${others.join(", ")}. ` +
+        `It is another stack on this host, or an install in another directory, and restoring into it would replace its data and remove its containers${suffix}. ` +
+        `docker compose ls -a lists each project with its CONFIG FILES; restore only into a project whose CONFIG FILES is ${path.join(projectDir, COMPOSE_FILE_NAME)}.`,
+    );
+  }
 }
 
 export function inspectContainer(containerId) {
@@ -1781,6 +1848,66 @@ export function checkImageCompatibility({ manifest, imageRef, allowMismatch, log
     );
   }
   return { image: info, exact: false };
+}
+
+const GIT_COMMIT_PATTERN = /^[0-9a-f]{7,64}$/;
+
+/**
+ * What a restore tells the operator about the build inputs, which it never
+ * writes: `docker compose up -d --build` builds from the checkout. Names the
+ * files whose snapshot copy differs from the checkout's (names only, never
+ * content) and the commit the snapshot recorded. Null when the checkout
+ * already matches the snapshot.
+ */
+export function buildInputNotice({ manifest, snapshotDir, repoRoot }) {
+  const names = [];
+  const differing = [];
+  for (const entry of manifest.config.files) {
+    const descriptor = getConfigFileDescriptor(entry.name);
+    if (descriptor === null || !descriptor.buildInput) {
+      continue;
+    }
+    names.push(descriptor.canonicalPath);
+    const snapshotBytes = fs.readFileSync(path.join(snapshotDir, ...entry.storage.split("/")));
+    let checkoutBytes = null;
+    try {
+      checkoutBytes = fs.readFileSync(path.join(repoRoot, ...descriptor.canonicalPath.split("/")));
+    } catch (error) {
+      if (!error || error.code !== "ENOENT") {
+        throw error;
+      }
+    }
+    if (checkoutBytes === null || !checkoutBytes.equals(snapshotBytes)) {
+      differing.push(descriptor.canonicalPath);
+    }
+  }
+  const recorded = manifest.image?.git ?? null;
+  const recordedCommit = typeof recorded?.commit === "string" && GIT_COMMIT_PATTERN.test(recorded.commit) ? recorded.commit : null;
+  const checkoutCommit = readGitInfo(repoRoot)?.commit ?? null;
+  const sameCommit =
+    recordedCommit !== null &&
+    checkoutCommit !== null &&
+    (checkoutCommit.startsWith(recordedCommit) || recordedCommit.startsWith(checkoutCommit));
+  if (differing.length === 0 && (recordedCommit === null || sameCommit)) {
+    return null;
+  }
+  const lines = [
+    `The restore does not write build inputs${names.length > 0 ? ` (${names.join(", ")})` : ""}: docker compose up -d --build builds from this checkout, not from the snapshot.`,
+  ];
+  if (differing.length > 0) {
+    lines.push(`These build inputs in ${repoRoot} differ from the snapshot's copies: ${differing.join(", ")}.`);
+  }
+  if (recordedCommit === null) {
+    lines.push("The snapshot records no git commit, so check the differing files against the release you ran before rebuilding.");
+  } else if (!sameCommit) {
+    lines.push(
+      `The snapshot was taken at commit ${recordedCommit}${recorded.dirty === true ? " with uncommitted changes" : ""}; ` +
+        (checkoutCommit === null ? "this checkout is not a git repository." : `this checkout is at ${checkoutCommit}.`),
+      `To rebuild the image the snapshot ran, first run: git -C ${shellWord(repoRoot)} checkout ${recordedCommit}`,
+    );
+  }
+  lines.push("Until you rebuild, the restored stack runs the snapshot's image.");
+  return lines.join("\n");
 }
 
 // ---------------------------------------------------------------------------
