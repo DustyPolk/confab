@@ -10,9 +10,15 @@
  *   spent. No outcome of any kind reaches the caller.
  * - Nothing that depends on the address runs before the answer. The only work
  *   before it is reading the body and one limiter write keyed by the caller's
- *   IP, so response time cannot tell a known address from an unknown one. The
- *   lookup, the limits, the link, and the send all run after it in
+ *   IP. The lookup, the limits, the link, and the send all run after it in
  *   `ctx.waitUntil`.
+ * - That work starts only after a random wait of 50 to 500 ms. It runs on the
+ *   same workerd thread as every other request, and for a known Member it is
+ *   heavier (Durable Object writes, an SMTP conversation). Started at once it
+ *   slowed the 202 itself, the caller's next request, and a request sent at
+ *   the same moment enough to tell a known address from an unknown one (AUC
+ *   0.75 to 0.93). After the wait it lands at a moment the caller does not
+ *   know and cannot pick. See docs/deployment.md for what remains.
  * - The one answer that differs is 429 for the caller's own IP limit. It is
  *   keyed only on the caller, whatever address they sent, so it reveals nothing
  *   about any account, and a 202 there would tell a real Member behind a busy
@@ -33,6 +39,15 @@ import { logPasswordResetRequest, type PasswordResetRequestOutcome } from "../lo
 import { acquireSendSlot, buildPasswordResetEmail, deliverEmail, isEmailEnabled } from "../mail";
 import { generatePasswordResetToken, generateId, hashPasswordResetToken, sha256Hex } from "../security/tokens";
 import type { Env } from "../env";
+
+/** Bounds of the random wait before any work that depends on the address. */
+export const ACCOUNT_WORK_DELAY_MS = { min: 50, max: 500 } as const;
+
+function waitBeforeAccountWork(): Promise<void> {
+  const fraction = (crypto.getRandomValues(new Uint32Array(1))[0] ?? 0) / 2 ** 32;
+  const ms = ACCOUNT_WORK_DELAY_MS.min + fraction * (ACCOUNT_WORK_DELAY_MS.max - ACCOUNT_WORK_DELAY_MS.min);
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 /** The one response body. Built once so no path can differ from another. */
 function acceptedResponse(): Response {
@@ -91,6 +106,7 @@ async function processPasswordResetRequest(
 ): Promise<void> {
   let outcome: PasswordResetRequestOutcome;
   try {
+    await waitBeforeAccountWork();
     outcome = await createAndSendResetLink(env, ctx, submitted);
   } catch {
     outcome = "internal_error";
