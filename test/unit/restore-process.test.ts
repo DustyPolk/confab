@@ -373,6 +373,7 @@ function installFakeDocker(
     helperChown = "ok",
     realComposeConfig = false,
     copyAtComposeConfig = [],
+    projectContainers = [],
   }: {
     failOnComposeCreate?: boolean;
     recordEnvModeFile?: string;
@@ -385,6 +386,8 @@ function installFakeDocker(
     realComposeConfig?: boolean;
     /** Copies each [from, to] pair when the restore renders, to show what was on disk then. */
     copyAtComposeConfig?: Array<[string, string]>;
+    /** Containers \`docker ps --format\` lists for the project: [name, working_dir label or null]. */
+    projectContainers?: Array<[string, string | null]>;
   } = {},
 ) {
   const binDir = path.join(fixture.root, "fake-bin");
@@ -454,7 +457,9 @@ if (cmd === "image" && args[1] === "inspect") {
   process.exit(1);
 }
 if (cmd === "ps") {
-  process.stdout.write("");
+  if (args.includes("--format")) {
+    for (const [name, dir] of ${JSON.stringify(projectContainers)}) process.stdout.write(name + "\\t" + (dir ?? "") + "\\n");
+  }
   process.exit(0);
 }
 if (cmd === "compose" && args.includes("config")) {
@@ -1496,7 +1501,7 @@ if (args[0] === "image" && args[1] === "inspect") {
   out(JSON.stringify([{ Id: ids[args[2]], Created: "2026-12-13T07:00:00.000Z",
     Config: { Labels: { ${JSON.stringify(WORKERD_VERSION_LABEL)}: ${JSON.stringify(PINNED_IMAGES.workerdVersion)} } }, RepoDigests: [] }]));
 }
-if (args[0] === "ps") out(st.created ? "wkr1\\n" : "");
+if (args[0] === "ps") out(!st.created ? "" : args.includes("--format") ? ${JSON.stringify(`confab-workerd-1\t${fixture.fakeRepoRoot}\n`)} : "wkr1\\n");
 if (args[0] === "compose" && args.includes("create")) { st.created = true; save(); out(""); }
 if (args[0] === "compose" && args.includes("down")) {
   if (!fs.existsSync(${JSON.stringify(fixture.envTarget)})) { process.stderr.write("couldn't find env file\\n"); process.exit(1); }
@@ -1691,8 +1696,7 @@ describe("the Compose project name", () => {
     expect(res.output).not.toMatch(/docker compose -p chat down/);
     expect(res.output).not.toMatch(/CONFAB_PROJECT=confab/);
     expect(res.output).toMatch(/"confab" comes from the snapshot/);
-    expect(res.output).toMatch(/docker compose ls/);
-    expect(res.output).toMatch(/docker volume ls/);
+    expect(res.output).toMatch(/docker compose ls -a lists it with CONFIG FILES [^\n]*\/repo\/compose\.yaml, this checkout's/);
     expect(fs.existsSync(fixture.composeTarget)).toBe(false);
   });
 
@@ -1713,6 +1717,65 @@ describe("the Compose project name", () => {
     expect(res.status).not.toBe(0);
     expect(res.output).toMatch(/project "evil".*project "confab"/);
     expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
+  });
+});
+
+describe("a Compose project that another stack on this host uses", () => {
+  // The operator followed the refusal's advice and set CONFAB_PROJECT to the
+  // name the snapshot chose, which is another app's stack.
+  function otherStackFixture() {
+    const fixture = buildSnapshotFixture({
+      projectName: "nextcloud",
+      composeYaml: REAL_COMPOSE_YAML.replace("name: confab\n", "name: nextcloud\n"),
+      mutateRenderedCompose: (rendered) => (rendered.name = "nextcloud"),
+    });
+    fs.writeFileSync(fixture.composeTarget, REAL_COMPOSE_YAML);
+    return fixture;
+  }
+
+  it("is refused before anything is written or Compose is run, when its containers came from another directory", () => {
+    const fixture = otherStackFixture();
+    const callsFile = path.join(fixture.root, "compose-calls.jsonl");
+    const res = runRestore(fixture, {
+      PATH: installFakeDocker(fixture, {
+        recordComposeArgsFile: callsFile,
+        projectContainers: [["nextcloud-app-1", "/srv/nextcloud"]],
+      }),
+      CONFAB_PROJECT: "nextcloud",
+    });
+    expect(res.status).not.toBe(0);
+    expect(res.output).toMatch(/nextcloud-app-1 \(from \/srv\/nextcloud\)/);
+    expect(res.output).toMatch(/no live state was changed/i);
+    expect(res.output).toMatch(/CONFIG FILES/);
+    expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe(REAL_COMPOSE_YAML);
+    expect(fs.existsSync(fixture.envTarget)).toBe(false);
+    expect(composeCalls(callsFile).filter((call) => call.args[1] !== "version")).toEqual([]);
+  });
+
+  it("is refused when a container of the project does not say which directory it came from", () => {
+    const fixture = otherStackFixture();
+    const res = runRestore(fixture, {
+      PATH: installFakeDocker(fixture, { projectContainers: [["nextcloud-app-1", null]] }),
+      CONFAB_PROJECT: "nextcloud",
+    });
+    expect(res.status).not.toBe(0);
+    expect(res.output).toMatch(/nextcloud-app-1 \(no working directory label\)/);
+    expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe(REAL_COMPOSE_YAML);
+  });
+
+  it("is this install's when its containers came from this checkout, reached through any link", () => {
+    const fixture = buildSnapshotFixture();
+    const link = path.join(fixture.root, "checkout-link");
+    fs.symlinkSync(fixture.fakeRepoRoot, link);
+    const res = runRestore(fixture, {
+      PATH: installFakeDocker(fixture, {
+        projectContainers: [
+          ["confab-workerd-1", fixture.fakeRepoRoot],
+          ["confab-caddy-1", link],
+        ],
+      }),
+    });
+    expect(res.output).toMatch(CREATE_REACHED);
   });
 });
 
