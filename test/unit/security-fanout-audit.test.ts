@@ -469,7 +469,7 @@ describe("security audit: realtime fanout authorization", () => {
     const outsiderSocket = connect(harness, outsider);
     harness.enforceTransactions();
 
-    const send = (body: string) => {
+    const send = (body: string, transactions = 1) => {
       const result = tx(harness, (sql) =>
         sendMessage(sql, { actingUserId: owner, conversationId: "cnv_p", messageId: `msg_${body}`, body, attachmentIds: [], clientMessageId: `cm_${body}` }, BIG_LIMIT, Date.now()),
       );
@@ -477,10 +477,11 @@ describe("security audit: realtime fanout authorization", () => {
       // The whole plan (session, access, and read-state batches) runs in one
       // synchronous transactionSync, and the strict adapter throws on any SQL
       // outside it, so no other request can change access between batches.
+      // A revocation adds one more for the Workspace-wide offline Presence.
       const before = harness.transactions();
       const returned: unknown = publishMessageCreated(harness.state, { message: result.message });
       expect(returned).toBeUndefined();
-      expect(harness.transactions() - before).toBe(1);
+      expect(harness.transactions() - before).toBe(transactions);
     };
 
     send("one");
@@ -499,7 +500,7 @@ describe("security audit: realtime fanout authorization", () => {
     );
     // No closeSocketsForUser here: the fanout re-check alone must revoke.
     insiderSocket.frames.length = 0;
-    send("three");
+    send("three", 2);
     expect(insiderSocket.frames.some((raw) => raw.includes("msg_three"))).toBe(false);
     expect(insiderSocket.frames.map((raw) => JSON.parse(raw).type)).toEqual(["session.revoked"]);
     expect(insiderSocket.closeCode).not.toBeNull();

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { checkSessionUsabilities, checkSessionUsability } from "../../src/worker/domain/auth";
 import {
   checkConversationAccess,
-  listConversationAccessUserIds,
+  readConversationMembers,
 } from "../../src/worker/domain/conversation-access";
 import { findMessageById, readMessageViews } from "../../src/worker/domain/messages";
 import {
@@ -319,7 +319,19 @@ describe("batched realtime fanout reads", () => {
       const allowed = users.filter(
         (userId) => checkConversationAccess(sql, conversationId, userId).status === "allowed",
       );
-      expect([...listConversationAccessUserIds(sql, conversationId)].sort(), conversationId).toEqual(allowed);
+      expect([...readConversationMembers(sql, conversationId).withAccess].sort(), conversationId).toEqual(allowed);
+    }
+  });
+
+  it("lists every User with access among a Conversation's members, plus only inactive extras", () => {
+    for (const conversationId of [...conversations, "cnv_unknown"]) {
+      const { all: members, withAccess: access } = readConversationMembers(sql, conversationId);
+      for (const userId of access) {
+        expect(members, `${conversationId} ${userId}`).toContain(userId);
+      }
+      for (const userId of members.filter((member) => !access.has(member))) {
+        expect(checkConversationAccess(sql, conversationId, userId).status, `${conversationId} ${userId}`).toBe("forbidden");
+      }
     }
   });
 

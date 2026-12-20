@@ -5,13 +5,15 @@
  *
  * Sockets are accepted with `ctx.acceptWebSocket` and tagged with their User
  * and session id, so they survive DO hibernation/eviction without an in-memory
- * registry. Every publish runs inside one post-commit SQLite transaction,
- * reads session/Membership state and Conversation access for every connected
- * User in batched queries, reads the published Message and the affected
- * Users' read state once per publish rather than once per User, and delivers
- * both Conversation/Message frames and affected-User `read-state.updated`
- * frames in a single snapshot pass. Events are best-effort after commit with
- * no replay log; reconnecting clients re-fetch authoritative state over HTTP.
+ * registry. Every publish names its `Audience` (the Workspace, some Users, or
+ * a Conversation's members) and looks up only those Users' sockets by their
+ * `user:<id>` tag. Inside one post-commit SQLite transaction it reads
+ * session/Membership state and Conversation access for those sockets in
+ * batched queries, reads the published Message and the affected Users' read
+ * state once per publish rather than once per User, and delivers both
+ * Conversation/Message frames and affected-User `read-state.updated` frames
+ * in a single snapshot pass. Events are best-effort after commit with no
+ * replay log; reconnecting clients re-fetch authoritative state over HTTP.
  */
 import type {
   ConversationReadState,
@@ -58,10 +60,13 @@ import { errorResponse, rateLimitedResponse, unauthenticatedResponse } from "../
 import { hashSessionToken } from "../security/tokens";
 import {
   appendOfflinePresenceDeliveries,
+  audienceUserIds,
   memoizeJson,
   partitionAuthorizedSockets,
   planDeliveries,
   socketRevocationReason,
+  type Audience,
+  type ConversationAccessCache,
   type DeliveryContext,
   type DeliveryPlan,
   type PayloadBuilder,
@@ -343,24 +348,54 @@ function sendDeliveries(plan: DeliveryPlan<WebSocket>): void {
   }
 }
 
-/**
- * Runs one publisher's `prepare` over every accepted socket inside one SQLite
- * `transactionSync` (see `planDeliveries`), then sends the resulting frames and
- * revocation closes.
- */
-function deliverToSockets(
+/** The open sockets of an audience's Users, or every open socket. */
+function listAudienceSockets(
   state: DurableObjectState,
+  audience: Audience,
+  access: ConversationAccessCache,
+): SocketEntry[] {
+  const userIds = audienceUserIds(state.storage.sql, audience, access);
+  if (userIds === null) {
+    return listSockets(state);
+  }
+  const entries: SocketEntry[] = [];
+  const seen = new Set<WebSocket>();
+  for (const userId of userIds) {
+    for (const entry of listSockets(state, userSocketTag(userId))) {
+      if (!seen.has(entry.webSocket)) {
+        seen.add(entry.webSocket);
+        entries.push(entry);
+      }
+    }
+  }
+  return entries;
+}
+
+/**
+ * Runs one publisher's `prepare` over the sockets of its audience inside one
+ * SQLite `transactionSync` (see `planDeliveries`), then sends the resulting
+ * frames and revocation closes. A revoked socket's User who has no socket left
+ * is announced offline to the whole Workspace, as Presence is Workspace-wide.
+ */
+function deliverToAudience(
+  state: DurableObjectState,
+  audience: Audience,
   prepare: (ctx: DeliveryContext<SqlStorage>) => PayloadBuilder,
 ): void {
-  const sockets = listSockets(state);
-  if (sockets.length === 0) {
+  const plan = state.storage.transactionSync(() => {
+    const access: ConversationAccessCache = new Map();
+    const sockets = listAudienceSockets(state, audience, access);
+    return sockets.length === 0
+      ? null
+      : planDeliveries(state.storage.sql, sockets, prepare, Date.now(), access);
+  });
+  if (plan === null) {
     return;
   }
-  sendDeliveries(
-    state.storage.transactionSync(() =>
-      planDeliveries(state.storage.sql, sockets, prepare, Date.now()),
-    ),
-  );
+  sendDeliveries(plan);
+  if (plan.revokedUserIds.size > 0) {
+    broadcastPresenceOfflineIfLastSocket(state, plan.revokedUserIds);
+  }
 }
 
 function buildConversationSummaryEventJson(
@@ -604,7 +639,9 @@ export function publishMessageCreated(
       ? null
       : new Set(input.createdConversationUserIds);
 
-  deliverToSockets(state, (ctx) => {
+  // A new DM's participants are its members, so the Conversation audience
+  // already holds every `createdConversationUserIds` entry.
+  deliverToAudience(state, { kind: "conversation", conversationId }, (ctx) => {
     const recipients = ctx.usersWithAccess(conversationId);
     const views = readMessageViews(ctx.sql, message.id, recipients);
     const readStates = readConversationReadStates(
@@ -654,7 +691,7 @@ export function publishMessageEdited(
     ...mentionChanges.removedUserIds,
   ]);
 
-  deliverToSockets(state, (ctx) => {
+  deliverToAudience(state, { kind: "conversation", conversationId }, (ctx) => {
     const recipients = ctx.usersWithAccess(conversationId);
     const views = readMessageViews(ctx.sql, message.id, recipients);
     const affectedRecipients = recipients.filter((userId) => affectedUserIds.has(userId));
@@ -716,7 +753,7 @@ export function publishMessageDeleted(
         )
       : null;
 
-  deliverToSockets(state, (ctx) => {
+  deliverToAudience(state, { kind: "conversation", conversationId }, (ctx) => {
     const recipients = ctx.usersWithAccess(conversationId);
     const views = readMessageViews(ctx.sql, message.id, recipients);
     const nonAuthorRecipients = recipients.filter(
@@ -805,7 +842,7 @@ export function publishReplyCreated(
   const mentionedUserIds = new Set(message.mentions.map((mention) => mention.id));
   const authorSelfMentioned = mentionedUserIds.has(authorId);
 
-  deliverToSockets(state, (ctx) => {
+  deliverToAudience(state, { kind: "conversation", conversationId }, (ctx) => {
     const recipients = ctx.usersWithAccess(conversationId);
     const views = readMessageViews(ctx.sql, message.id, recipients);
     const nonAuthorRecipients =
@@ -855,7 +892,7 @@ export function publishReactionUpdated(
   conversationId: string,
   messageId: string,
 ): void {
-  deliverToSockets(state, (ctx) => {
+  deliverToAudience(state, { kind: "conversation", conversationId }, (ctx) => {
     const views = readMessageViews(ctx.sql, messageId, ctx.usersWithAccess(conversationId));
     const reactionJson = memoizeJson((viewerMessage: Message) =>
       buildReactionUpdatedEvent(viewerMessage),
@@ -884,7 +921,7 @@ export function publishConversationUpdated(
   affectedUserIds?: readonly string[],
 ): void {
   if (affectedUserIds === undefined) {
-    deliverToSockets(state, (ctx) => (userId) => {
+    deliverToAudience(state, { kind: "conversation", conversationId }, (ctx) => (userId) => {
       if (!ctx.hasConversationAccess(conversationId, userId)) {
         return [];
       }
@@ -896,7 +933,7 @@ export function publishConversationUpdated(
   if (affected.size === 0) {
     return;
   }
-  deliverToSockets(state, (ctx) => (userId) => {
+  deliverToAudience(state, { kind: "users", userIds: [...affected] }, (ctx) => (userId) => {
     if (!affected.has(userId)) {
       return [];
     }
@@ -921,7 +958,7 @@ export function publishReadStateUpdated(
     return;
   }
   const payload = JSON.stringify(event);
-  deliverToSockets(state, () => (candidateUserId) =>
+  deliverToAudience(state, { kind: "users", userIds: [userId] }, () => (candidateUserId) =>
     candidateUserId === userId ? [payload] : [],
   );
 }
@@ -929,7 +966,7 @@ export function publishReadStateUpdated(
 /**
  * Publishes one email-free `user.updated` event to every active Workspace
  * WebSocket connection (including all tabs of the acting User and all active
- * teammates). `deliverToSockets` re-validates each socket's active session and
+ * teammates). `deliverToAudience` re-validates each socket's active session and
  * Membership inside one snapshot transaction so deactivated Users and revoked
  * sessions never receive the event.
  */
@@ -938,7 +975,7 @@ export function publishUserUpdated(
   user: MemberDirectoryEntry,
 ): void {
   const payload = JSON.stringify(buildUserUpdatedEvent(user));
-  deliverToSockets(state, () => () => [payload]);
+  deliverToAudience(state, { kind: "workspace" }, () => () => [payload]);
 }
 
 /**
@@ -950,8 +987,11 @@ export function publishPinUpdated(
   pinPayload: PinUpdatedPayload,
 ): void {
   const payload = JSON.stringify(buildPinUpdatedEvent(pinPayload));
-  deliverToSockets(state, (ctx) => (userId) =>
-    ctx.hasConversationAccess(pinPayload.conversationId, userId) ? [payload] : [],
+  deliverToAudience(
+    state,
+    { kind: "conversation", conversationId: pinPayload.conversationId },
+    (ctx) => (userId) =>
+      ctx.hasConversationAccess(pinPayload.conversationId, userId) ? [payload] : [],
   );
 }
 
@@ -966,7 +1006,7 @@ export function publishNotificationPreferenceUpdated(
   level: NotificationPreferenceLevel,
 ): void {
   const payload = JSON.stringify(buildNotificationPreferenceUpdatedEvent(conversationId, level));
-  deliverToSockets(state, () => (candidateUserId) =>
+  deliverToAudience(state, { kind: "users", userIds: [userId] }, () => (candidateUserId) =>
     candidateUserId === userId ? [payload] : [],
   );
 }
