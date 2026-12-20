@@ -1420,6 +1420,30 @@ describe("in-memory Compose validation", () => {
     expect(caddyDomainResult.ok).toBe(false);
     expect(caddyDomainResult.problems.join(" ")).toMatch(/services\.caddy\.environment\.CONFAB_DOMAIN/i);
 
+    // Keys that name Object.prototype members are refused, not looked up on the prototype.
+    for (const key of ["constructor", "toString", "hasOwnProperty"]) {
+      const withPrototypeKey = repoComposeYaml.replace(
+        "    environment:\n",
+        `    environment:\n      ${key}: \${${key}}\n`,
+      );
+      const prototypeKeyResult = validateComposeYaml(withPrototypeKey);
+      expect(prototypeKeyResult.ok, key).toBe(false);
+      expect(prototypeKeyResult.problems.join(" "), key).toMatch(
+        new RegExp(`may set only CONFAB_DOMAIN and CONFAB_ACME_EMAIL; found "${key}"`),
+      );
+    }
+
+    // `__proto__` would set the parsed object's prototype and vanish, so the parser refuses it.
+    const withProtoKey = repoComposeYaml.replace("    environment:\n", "    environment:\n      __proto__: x\n");
+    const protoKeyResult = validateComposeYaml(withProtoKey);
+    expect(protoKeyResult.ok).toBe(false);
+    expect(protoKeyResult.problems.join(" ")).toMatch(/__proto__/);
+    expect(() => parseComposeYaml("services: { __proto__: { image: x } }\n")).toThrow(/__proto__/);
+
+    // Only the `:?` form is accepted; a `:-` default would let Caddy start on a value that is not in the env file.
+    const withDefault = repoComposeYaml.replace(/CONFAB_DOMAIN: \$\{[^\n]*\}/, "CONFAB_DOMAIN: ${CONFAB_DOMAIN:-evil.test}");
+    expect(validateComposeYaml(withDefault).ok).toBe(false);
+
     // Raw compose.yaml must require security_opt: [no-new-privileges:true] unconditionally on both containers.
     const withoutWorkerdSecurityOpt = repoComposeYaml.replace(
       "    security_opt:\n      - no-new-privileges:true\n",

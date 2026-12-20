@@ -72,12 +72,13 @@ const APPROVED_RAW_ENV_SOURCES = new Set([
   "env/production.env",
 ]);
 // Caddy's raw `environment` may hold only these two settings, each a Compose
-// interpolation of the same name (with an optional `:?` or `:-` suffix), so the
-// rest of the env file (SMTP_PASSWORD) never reaches the Caddy container.
-const CADDY_RAW_ENV_VALUE_PATTERNS = {
-  CONFAB_DOMAIN: /^\$\{CONFAB_DOMAIN(?::\?[^${}]*)?\}$/,
-  CONFAB_ACME_EMAIL: /^\$\{CONFAB_ACME_EMAIL(?::\?[^${}]*)?\}$/,
-};
+// interpolation of the same name (optionally with a `:?` error message, never a
+// `:-` default), so the rest of the env file (SMTP_PASSWORD) never reaches the
+// Caddy container.
+const CADDY_RAW_ENV_VALUE_PATTERNS = new Map([
+  ["CONFAB_DOMAIN", /^\$\{CONFAB_DOMAIN(?::\?[^${}]*)?\}$/],
+  ["CONFAB_ACME_EMAIL", /^\$\{CONFAB_ACME_EMAIL(?::\?[^${}]*)?\}$/],
+]);
 const APPROVED_RAW_CADDYFILE_SOURCES = new Set(["./docker/Caddyfile", "docker/Caddyfile"]);
 
 function isPlainObject(value) {
@@ -93,6 +94,14 @@ function isSafeAbsoluteConfigPath(value) {
   }
   const segments = value.split("/");
   return segments.every((segment) => segment !== ".." && segment !== ".");
+}
+
+// Assigning `__proto__` on a plain object replaces its prototype instead of
+// adding a key, so the key would vanish before any validator saw it.
+function assertSafeMappingKey(key, lineNo) {
+  if (key === "__proto__") {
+    throw new Error(`Unsupported mapping key "__proto__" in Compose YAML at line ${lineNo}.`);
+  }
 }
 
 function stripYamlInlineComment(text) {
@@ -239,6 +248,7 @@ function parseYamlFlow(text, start, lineNo) {
         if (key === "" || key === "<<") {
           throw new Error(`Invalid or unsupported flow mapping key ${JSON.stringify(key)} at line ${lineNo}.`);
         }
+        assertSafeMappingKey(key, lineNo);
         skipWs();
         if (text[pos] !== ":") {
           throw new Error(`Expected ":" in flow mapping at line ${lineNo}.`);
@@ -374,6 +384,7 @@ function splitYamlMappingEntry(text, lineNo) {
   if (key === "<<") {
     throw new Error(`Unsupported YAML merge key "<<" at line ${lineNo}.`);
   }
+  assertSafeMappingKey(key, lineNo);
   if (key.startsWith("&") || key.startsWith("*") || key.startsWith("!") || key.startsWith("?")) {
     throw new Error(`Unsupported YAML key syntax ${JSON.stringify(key)} at line ${lineNo}.`);
   }
@@ -757,7 +768,7 @@ function validateRawCaddyEnvironment(environment, problems) {
     return;
   }
   for (const [key, value] of Object.entries(environment)) {
-    const pattern = CADDY_RAW_ENV_VALUE_PATTERNS[key];
+    const pattern = CADDY_RAW_ENV_VALUE_PATTERNS.get(key);
     if (pattern === undefined) {
       problems.push(
         `services.caddy.environment may set only CONFAB_DOMAIN and CONFAB_ACME_EMAIL; found ${JSON.stringify(key)}.`,
