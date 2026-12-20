@@ -86,20 +86,20 @@ A stale socket now gets closed at the first of these moments: an event whose aud
 
 ### Cost per publish
 
-The `send-fanout` micro-benchmark (`pnpm bench:fanout --users 2000`) runs each publish against an in-memory SQLite with 2,000 connected Users and fake sockets. These are medians of 5 interleaved runs per build. The run-to-run spread was about 3%, and both builds produce the same frames.
+The `send-fanout` micro-benchmark (`pnpm bench:fanout --users 2000`) runs each publish against an in-memory SQLite with 2,000 connected Users on 2,200 fake sockets. Cells show the median of the per-run medians and, in parentheses, the range. The before build (`4af1cb8`) ran 5 times, and the after build ran 10 times, interleaved with it. The one-minute load average was 1.6 to 2.5 on 20 logical cores, and every run produced the same frames.
 
 | Publish | Before ms | After ms |
 | --- | --- | --- |
-| `read-state.updated` for one reader | 4.39 | 0.010 |
-| DM message | 4.48 | 0.089 |
-| Message in a 63-member channel | 4.73 | 0.47 |
-| #general message, including the read-state update | 12.03 | 12.77 |
-| #general reply | 6.70 | 7.59 |
-| #general edit | 6.49 | 7.26 |
-| #general reaction | 6.58 | 7.16 |
-| #general delete | 9.93 | 10.22 |
+| `read-state.updated` for one reader | 4.53 (4.33 to 4.63) | 0.010 (0.009 to 0.011) |
+| DM message | 4.57 (4.47 to 4.88) | 0.092 (0.087 to 0.098) |
+| Message in a 63-member channel | 4.93 (4.74 to 5.02) | 0.51 (0.49 to 0.53) |
+| #general message, including the read-state update | 12.33 (12.09 to 12.70) | 12.99 (12.71 to 14.46) |
+| #general reply | 6.92 (6.63 to 7.25) | 7.07 (6.88 to 8.33) |
+| #general edit | 6.79 (6.49 to 7.27) | 7.13 (6.89 to 7.85) |
+| #general reaction | 6.71 (6.47 to 7.25) | 7.26 (6.99 to 8.15) |
+| #general delete | 10.39 (9.88 to 11.05) | 10.47 (10.13 to 11.07) |
 
-Events for a small audience no longer cost time per connected socket. Events whose audience is every Member got 3 to 13% slower, because finding sockets one User tag at a time costs more than listing them all at once. They run the same SQL as before.
+Events for a small audience no longer cost time per connected socket. Events whose audience is every Member cost 1 to 8% more than before. They run the same number of SQL statements as before. When those sockets were found one User tag at a time, before the hub listed every socket for a large audience, the same events were 6 to 15% slower than before in this session.
 
 ## Results
 
