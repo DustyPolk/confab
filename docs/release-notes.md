@@ -40,6 +40,15 @@ WebSocket event stream, with one SQLite-backed Workspace Durable Object for all 
 workerd's local R2 binding for Attachment bytes, fronted by Caddy for TLS, compression, JSON access
 logs, and active health checks.
 
+## Upgrade notes for the next release
+
+- An install whose `compose.yaml` says `name: team-chat` (a Team Chat build, such as the commit
+  tagged `v0.2.0-beta.1`) must not upgrade with the usual steps. The rename changed the Compose
+  project, the Worker name, and the R2 bucket name, and workerd keeps data under all three, so the
+  new release starts on an empty volume with the first-run setup page. Follow
+  [Upgrading from a Team Chat install](deployment.md#upgrading-from-a-team-chat-install-020-beta1),
+  which moves the data with `scripts/migrate-team-chat-data.sh`.
+
 ## Upgrade notes for 0.2.0-beta.1
 
 - Every user signs in once after upgrading, because the session cookie was renamed to

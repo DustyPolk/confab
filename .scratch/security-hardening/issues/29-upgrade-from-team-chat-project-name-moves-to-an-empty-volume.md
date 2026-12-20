@@ -1,9 +1,19 @@
 # 29: Upgrading from 0.2.0-beta.1 changes the Compose project from `team-chat` to `confab`, which starts on an empty volume
 
-Status: needs-triage
+Status: done
 
 **Found by:** fourth independent review of `feature/email-deployment`. Already true on `main`.
 
 **What happens:** 0.2.0-beta.1's `compose.yaml` says `name: team-chat`. `main` says `name: confab`. An upgrade moves the stack to a new project with new, empty volumes, and no upgrade note covers it. The project-name pin on `feature/email-deployment` also removes the old workaround of setting `CONFAB_PROJECT=team-chat` for the scripts. Related: an install that set `CONFAB_PROJECT` to a name other than `compose.yaml`'s (as older docs suggested for stacks run with `-p`) has snapshots the restore now refuses with a message that gives no next step.
 
 **Direction:** write the upgrade note (back up, bring the old project down, restore into the new one, or keep the old name by editing `name:`), and make the refusal message name the two project names and the fix.
+
+## Comments
+
+**Fixed on `fix/restore-review-issues`** (commit "fix(upgrade): move Team Chat data into the renamed stack, and say how").
+
+- **Wider than the project name.** Running the `v0.2.0-beta.1` image on a real volume and then this branch's image showed the rename changed three storage names, not one: the Compose project (`team-chat_data` to `confab_data`), the Worker name, and the R2 bucket. workerd keeps the Workspace in `/data/<worker>-Workspace/<id>.sqlite`, where the id comes from the Worker name (`731e74...` for `team-chat`, `94fedd...` for `confab`, the same on every fresh volume), and it names each R2 object's metadata file after the MD5 of its key, which starts with the bucket name. Copying the volume and renaming the directory still gave a fresh Workspace (`setupRequired: true`); renaming the file as well found the Workspace but Attachments answered `404` until the keys were rewritten too. So "keep the old name by editing `name:`" and "restore into the new one" do not work, and docs/deployment.md already said a Worker rename invalidates data.
+- **What changed.** `scripts/migrate-team-chat-data.sh` copies the old `/data` into an empty new one and renames those three things; it only reads the old volume and refuses a non-empty target. docs/deployment.md has "Upgrading from a Team Chat install (0.2.0-beta.1)" (8 steps, how to go back, other project names); docs/release-notes.md and CHANGELOG point to it. The restore's project-name refusal now names both projects and where the restore's project came from, and says how to restore into the snapshot's project (`docker compose -p <current> down`, then `CONFAB_PROJECT=<snapshot's>`); for `team-chat` it points to the upgrade steps instead.
+- **Tested in Docker** (unique project names in place of `team-chat` and `confab`, workerd only, no host ports): seeded a Workspace, a Message, and a 4 KiB Attachment with the beta.1 image and the beta.1 stack client; ran steps 2-7 as written; this branch's image then reported `setupRequired: false`, listed the Message, and served the Attachment with a matching SHA-256. Running step 5 again refused the non-empty volume. Going back (old release `up -d` on the old volume) read the same data. Not tested: step 1 (the old release's backup), the systemd units, and starting Caddy on ports 80/443.
+- **Tests.** `test/unit/migrate-team-chat-data.test.ts` (the script on a fixture laid out as workerd wrote it; fails without the script). `test/unit/restore-process.test.ts`: "names both projects and the way forward when the snapshot's compose.yaml names another one" and "points a 0.2.0-beta.1 snapshot (project team-chat) at the upgrade steps" (both failed before the change).
+- **Left open.** The tag `v0.2.0-beta.1` points at a Team Chat commit (`fd18419`), while CHANGELOG's 0.2.0-beta.1 entry describes the renamed cookie. The note is keyed to `name: team-chat` in `compose.yaml`, so it holds either way, but which build users got is for the maintainer to settle.

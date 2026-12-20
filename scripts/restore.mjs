@@ -40,13 +40,14 @@ import {
   RESTORE_SAFETY_DIR_NAME,
   extractWorkerStateLayout,
   getConfigFileDescriptor,
+  isValidComposeProjectName,
   parseJsonc,
   parseSnapshotId,
   snapshotRelativePath,
   validateConfigFileMode,
   validateManifest,
 } from "./lib/backup.mjs";
-import { validateComposeConfig, validateComposeYaml, validateEnvFileForCompose } from "./lib/compose.mjs";
+import { parseComposeYaml, validateComposeConfig, validateComposeYaml, validateEnvFileForCompose } from "./lib/compose.mjs";
 import * as ops from "./lib/ops.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -151,6 +152,40 @@ function existingFileUid(filePath) {
     }
     throw error;
   }
+}
+
+function snapshotComposeProjectName(composeText) {
+  try {
+    const name = parseComposeYaml(composeText).name;
+    return typeof name === "string" && isValidComposeProjectName(name) ? name : null;
+  } catch {
+    return null;
+  }
+}
+
+// Restoring a compose.yaml that names another project would leave a later
+// plain `docker compose` acting on that project, a second stack with an empty
+// data volume. Name both projects and the way forward; an unreadable name is
+// left to the full validation that follows.
+function assertSnapshotProjectMatches({ snapshotProject, projectName, source }) {
+  if (snapshotProject === null || snapshotProject === projectName) {
+    return;
+  }
+  const lines = [
+    `The snapshot's compose.yaml names Compose project ${JSON.stringify(snapshotProject)}, but this restore acts on project ${JSON.stringify(projectName)} (${source}). No live state was changed.`,
+    `Restored as it is, the compose.yaml would make a later plain docker compose act on ${JSON.stringify(snapshotProject)}, a second stack with an empty data volume.`,
+  ];
+  if (snapshotProject === "team-chat") {
+    lines.push(
+      'This snapshot comes from 0.2.0-beta.1 or earlier, before the project, Worker, and bucket were renamed. Restore it with that release\'s scripts, or move its data with "Upgrading from 0.2.0-beta.1" in docs/deployment.md.',
+    );
+  } else {
+    lines.push(
+      `To restore it into project ${JSON.stringify(snapshotProject)}: stop project ${JSON.stringify(projectName)} first with docker compose -p ${projectName} down (without -v, so its volumes stay), ` +
+        `then rerun the restore with CONFAB_PROJECT=${snapshotProject}. The data volume of project ${JSON.stringify(projectName)} stays behind.`,
+    );
+  }
+  throw new Error(lines.join("\n"));
 }
 
 function formatBytes(bytes) {
@@ -352,7 +387,13 @@ async function restoreSnapshot({ config, info }) {
   const projectName = ops.assertValidComposeProjectName(config.projectOverride ?? liveProjectName);
 
   const composeEntry = requireConfigEntry("compose");
-  const composeYamlValidation = validateComposeYaml(readSnapshotFile(composeEntry).toString("utf8"), {
+  const snapshotComposeText = readSnapshotFile(composeEntry).toString("utf8");
+  assertSnapshotProjectMatches({
+    snapshotProject: snapshotComposeProjectName(snapshotComposeText),
+    projectName,
+    source: config.projectOverride !== null ? "from CONFAB_PROJECT" : `from the name: in ${config.composeFile}`,
+  });
+  const composeYamlValidation = validateComposeYaml(snapshotComposeText, {
     expectedWorkerdImage: manifest.image.app.ref,
     expectedCaddyImage: recordedCaddyImage,
     expectedProjectName: projectName,

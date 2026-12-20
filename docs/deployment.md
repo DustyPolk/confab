@@ -2244,6 +2244,72 @@ commands without extra flags.
 6. **Take a post-upgrade backup** after verification so the new state/config/image are captured,
    and confirm the retention set includes the pre-upgrade snapshot.
 
+### Upgrading from a Team Chat install (0.2.0-beta.1)
+
+Before its rename, this project was Team Chat; the commit tagged `v0.2.0-beta.1` is one of those
+builds. An install whose `compose.yaml` says `name: team-chat` keeps its data under three names
+this release changed: the Compose project (`team-chat` to `confab`), the Worker (`team-chat` to
+`confab`, which names the Workspace's directory and its file in `/data`), and the local R2 bucket
+(`team-chat-attachments` to `confab-attachments`, which starts every Attachment and Avatar key).
+The [Upgrade steps](#upgrade-steps) above would start this release on a new, empty `confab_data`
+volume that shows the first-run setup page, and leave `team-chat_data` as it was. Moving the
+volume or editing `name:` alone is not enough: workerd would still not find the Workspace or the
+Attachments. Use these steps instead. They were tested with the `v0.2.0-beta.1` image and this
+release's image: a Message and its Attachment written before the move read back after it.
+
+Run every command from the repository directory, as root or as an operator in the `docker` group.
+
+1. With the old release still checked out and running, take a backup with that release's scripts,
+   as its docs describe, and keep its image: `docker tag team-chat:production team-chat:previous`.
+2. Stop the old stack and keep its volumes: `docker compose down` (without `-v`).
+3. Check out this release. Rename the two Caddy settings in `env/production.env` and link `.env`:
+
+   ```sh
+   sed -i 's/^TEAM_CHAT_DOMAIN=/CONFAB_DOMAIN=/; s/^TEAM_CHAT_ACME_EMAIL=/CONFAB_ACME_EMAIL=/' env/production.env
+   ln -s env/production.env .env
+   ```
+
+   Every other `TEAM_CHAT_*` setting is now `CONFAB_*`: `TEAM_CHAT_ENV_FILE`, `TEAM_CHAT_HTTP_BIND`,
+   `TEAM_CHAT_HTTPS_BIND`, and the backup and restore settings such as `TEAM_CHAT_BACKUP_DIR`.
+   Rename them wherever you set them. The systemd units are now `confab-backup.service` and
+   `confab-backup.timer`: install them as [Scheduling](#scheduling) shows, then
+   `systemctl disable --now team-chat-backup.timer`.
+4. Build the image and create the new project's volumes and containers without starting them:
+   `docker compose build && docker compose create`.
+5. Copy the data into the new volume. The script only reads the old volume:
+
+   ```sh
+   docker run --rm --network none \
+     -v team-chat_data:/from:ro -v confab_data:/to \
+     -v "$PWD/scripts/migrate-team-chat-data.sh:/migrate.sh:ro" \
+     caddy:2.11.9 sh -c 'sh /migrate.sh /from /to && chown -R 65532:65532 /to'
+   ```
+
+   It stops without copying anything when `confab_data` is not empty, for example after a plain
+   upgrade has already started this release. In that case run `docker compose down`,
+   `docker volume rm confab_data`, and `docker compose create`, then run it again. That deletes only
+   the new, empty Workspace and anything created in it.
+6. Optional: keep Caddy's certificates rather than have Caddy reissue them:
+
+   ```sh
+   docker run --rm --network none -v team-chat_caddy-data:/from:ro -v confab_caddy-data:/to caddy:2.11.9 cp -a /from/. /to/
+   ```
+
+7. Start the stack with `docker compose up -d`, then check it as steps 4 and 5 of
+   [Upgrade steps](#upgrade-steps) say: sign in, open Channel history, and download an Attachment
+   from before the upgrade. Everyone signs in again, because the session cookie was renamed.
+8. Take a backup with this release's scripts. When you no longer need to go back, remove the old
+   volumes: `docker volume rm team-chat_data team-chat_caddy-data team-chat_caddy-config`.
+
+To go back before step 8, run `docker compose down`, check out the old release, and run
+`docker compose up -d`. Its volume is unchanged, and its image is still `team-chat:production`
+(or `team-chat:previous`).
+
+A Team Chat stack run under another project name (`-p` or `TEAM_CHAT_PROJECT`) keeps its data in
+`<name>_data`; `docker volume ls` lists it. Use that volume in step 5. Snapshots taken by a Team
+Chat install restore only with that release's scripts. This release's restore refuses them before
+it writes anything and points here.
+
 ### Schema migrations
 
 - Migrations are application-owned, ordered, and idempotent SQL executed in a single transaction

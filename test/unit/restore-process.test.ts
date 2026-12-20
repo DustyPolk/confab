@@ -1622,10 +1622,30 @@ describe("the Compose project name", () => {
     const callsFile = path.join(fixture.root, "compose-calls.jsonl");
     const res = runRestore(fixture, { PATH: installFakeDocker(fixture, { recordComposeArgsFile: callsFile }) });
     expect(res.status).not.toBe(0);
-    expect(res.output).toMatch(/name "evil".*"confab"/);
-    expect(res.output).toMatch(/no live state was changed/);
+    expect(res.output).toMatch(/project "evil".*project "confab"/);
+    expect(res.output).toMatch(/no live state was changed/i);
     expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe(REAL_COMPOSE_YAML);
     expect(fs.existsSync(callsFile)).toBe(false);
+  });
+
+  it("names both projects and the way forward when the snapshot's compose.yaml names another one", () => {
+    const fixture = buildSnapshotFixture();
+    const res = runRestore(fixture, { PATH: installFakeDocker(fixture), CONFAB_PROJECT: "chat" });
+    expect(res.status).not.toBe(0);
+    expect(res.output).toMatch(/compose\.yaml names Compose project "confab"[^\n]*project "chat" \(from CONFAB_PROJECT\)/);
+    expect(res.output).toMatch(/docker compose -p chat down/);
+    expect(res.output).toMatch(/CONFAB_PROJECT=confab/);
+    expect(fs.existsSync(fixture.composeTarget)).toBe(false);
+  });
+
+  it("points a 0.2.0-beta.1 snapshot (project team-chat) at the upgrade steps", () => {
+    const fixture = buildSnapshotFixture({ composeYaml: REAL_COMPOSE_YAML.replace("name: confab\n", "name: team-chat\n") });
+    fs.writeFileSync(fixture.composeTarget, REAL_COMPOSE_YAML);
+    const res = runRestore(fixture, { PATH: installFakeDocker(fixture) });
+    expect(res.status).not.toBe(0);
+    expect(res.output).toMatch(/project "team-chat"[^\n]*project "confab" \(from the name: in /);
+    expect(res.output).toMatch(/Upgrading from 0\.2\.0-beta\.1/);
+    expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe(REAL_COMPOSE_YAML);
   });
 
   it("must match the snapshot's compose.yaml when the snapshot's manifest names it", () => {
@@ -1633,7 +1653,7 @@ describe("the Compose project name", () => {
     fs.writeFileSync(fixture.composeTarget, "# sentinel compose\n");
     const res = runRestore(fixture, { PATH: installFakeDocker(fixture) });
     expect(res.status).not.toBe(0);
-    expect(res.output).toMatch(/name "evil".*"confab"/);
+    expect(res.output).toMatch(/project "evil".*project "confab"/);
     expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe("# sentinel compose\n");
   });
 });
