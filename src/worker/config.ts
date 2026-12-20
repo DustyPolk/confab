@@ -133,6 +133,18 @@ export interface ConfigEnv extends MailEnv {
   PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX?: string;
   /** Password-reset acceptance throttling: window length in seconds (positive integer). */
   PASSWORD_RESET_ACCEPT_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Self-service password-reset request throttling: maximum requests per window, per client IP (positive integer). */
+  PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_MAX?: string;
+  /** Self-service password-reset request throttling: window length in seconds (positive integer). */
+  PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Self-service password-reset mail cap: maximum mails per window, per target address (positive integer). */
+  PASSWORD_RESET_REQUEST_EMAIL_RATE_LIMIT_MAX?: string;
+  /** Self-service password-reset mail cap: window length in seconds (positive integer). */
+  PASSWORD_RESET_REQUEST_EMAIL_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Self-service password-reset mail cap: maximum mails per window across the whole Workspace (positive integer). */
+  PASSWORD_RESET_REQUEST_GLOBAL_RATE_LIMIT_MAX?: string;
+  /** Self-service password-reset mail cap: window length in seconds (positive integer). */
+  PASSWORD_RESET_REQUEST_GLOBAL_RATE_LIMIT_WINDOW_SECONDS?: string;
   /** Admin invite resend throttling (each attempt can send an email): maximum attempts per window, per Admin (positive integer). */
   ADMIN_INVITE_RESEND_RATE_LIMIT_MAX?: string;
   /** Admin invite resend throttling: window length in seconds (positive integer). */
@@ -231,7 +243,7 @@ export interface ConfigEnv extends MailEnv {
   MAX_WEBSOCKETS_PER_USER?: string;
 }
 
-export type RateLimitPartitionKind = "ip" | "ip_and_email" | "email" | "user";
+export type RateLimitPartitionKind = "ip" | "ip_and_email" | "email" | "user" | "global";
 
 export interface RateLimitPolicyDefinition {
   readonly maxEnvVar: keyof ConfigEnv;
@@ -341,6 +353,33 @@ export const RATE_LIMIT_POLICIES = {
     defaultMaxAttempts: 10,
     defaultWindowSeconds: 900,
     partition: "ip",
+    resetOnSuccess: false,
+  },
+  // Self-service reset requests are public and each one that matches an active
+  // Member can send an email, so three independent limits apply: per caller,
+  // per target address (stored hashed), and for the whole Workspace.
+  passwordResetRequestIp: {
+    maxEnvVar: "PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_MAX",
+    windowEnvVar: "PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 10,
+    defaultWindowSeconds: 900,
+    partition: "ip",
+    resetOnSuccess: false,
+  },
+  passwordResetRequestEmail: {
+    maxEnvVar: "PASSWORD_RESET_REQUEST_EMAIL_RATE_LIMIT_MAX",
+    windowEnvVar: "PASSWORD_RESET_REQUEST_EMAIL_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 3,
+    defaultWindowSeconds: 3600,
+    partition: "email",
+    resetOnSuccess: false,
+  },
+  passwordResetRequestGlobal: {
+    maxEnvVar: "PASSWORD_RESET_REQUEST_GLOBAL_RATE_LIMIT_MAX",
+    windowEnvVar: "PASSWORD_RESET_REQUEST_GLOBAL_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 30,
+    defaultWindowSeconds: 3600,
+    partition: "global",
     resetOnSuccess: false,
   },
   passwordResetAccept: {

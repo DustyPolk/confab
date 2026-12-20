@@ -6,7 +6,7 @@
  * link it; the text part never contains markup.
  * Bodies are quoted-printable, so the templates stay ASCII.
  */
-import { TOKEN_LINK_TTL_DAYS } from "../auth/one-time-token";
+import { SELF_SERVICE_RESET_TTL_MINUTES, TOKEN_LINK_TTL_DAYS } from "../auth/one-time-token";
 import { DISPLAY_NAME_MAX_LENGTH, WORKSPACE_NAME_MAX_LENGTH } from "../../shared/validation";
 import type { OutboundMessage } from "./types";
 
@@ -201,4 +201,62 @@ export function buildTestEmail(input: TestEmailInput): OutboundMessage {
   ].join("\n");
 
   return { to: input.to, subject: `${PRODUCT} test email`, text, html };
+}
+
+export interface PasswordResetEmailInput {
+  /** The address of an active Member, already validated. */
+  readonly to: string;
+  readonly workspaceName: string;
+  /** The Member's display name. */
+  readonly memberName: string;
+  /** The one-time link, built from `APP_URL`. Its token is in the fragment. */
+  readonly resetUrl: string;
+}
+
+/**
+ * The self-service reset mail. It does not say who asked: the request came
+ * from the sign-in page and nobody is signed in, so Confab does not know.
+ * Ignoring it is safe, and the only link is the one built from `APP_URL`.
+ */
+export function buildPasswordResetEmail(input: PasswordResetEmailInput): OutboundMessage {
+  const workspace = defang(cleanName(input.workspaceName, "your Workspace"));
+  const member = defang(cleanName(input.memberName, "there"));
+  const lifetime = `${String(SELF_SERVICE_RESET_TTL_MINUTES / 60)} hour`;
+
+  const text = [
+    `Hi ${member},`,
+    "",
+    `Someone asked to reset the password for your account in ${workspace} on ${PRODUCT}. We do not know who asked.`,
+    "",
+    "If it was you, choose a new password here:",
+    input.resetUrl,
+    "",
+    `This link works once and expires in ${lifetime}.`,
+    "",
+    "If it was not you, you can ignore this email. Your password has not changed, and the link does nothing unless someone opens it.",
+    "",
+  ].join("\n");
+
+  const html = [
+    "<!doctype html>",
+    '<html lang="en"><body style="margin:0;padding:24px;background:#f4f4f5;color:#18181b;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.5">',
+    '<div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #d4d4d8;border-radius:8px;padding:24px">',
+    `<p style="margin:0 0 16px">Hi <strong>${escapeHtml(member)}</strong>,</p>`,
+    `<p style="margin:0 0 16px">Someone asked to reset the password for your account in <strong>${escapeHtml(workspace)}</strong> on ${PRODUCT}. We do not know who asked.</p>`,
+    `<p style="margin:0 0 24px"><a href="${escapeHtml(input.resetUrl)}" style="display:inline-block;background:#1d4ed8;color:#ffffff;text-decoration:none;font-weight:bold;padding:10px 18px;border-radius:6px">Choose a new password</a></p>`,
+    `<p style="margin:0 0 8px;font-size:14px;color:#3f3f46">If the button does not work, copy this link into your browser:</p>`,
+    `<p style="margin:0 0 16px;font-size:14px;word-break:break-all"><a href="${escapeHtml(input.resetUrl)}" style="color:#1d4ed8">${escapeHtml(input.resetUrl)}</a></p>`,
+    `<p style="margin:0 0 8px;font-size:14px;color:#3f3f46">This link works once and expires in ${lifetime}.</p>`,
+    '<p style="margin:0;font-size:14px;color:#3f3f46">If it was not you, you can ignore this email. Your password has not changed, and the link does nothing unless someone opens it.</p>',
+    "</div>",
+    "</body></html>",
+    "",
+  ].join("\n");
+
+  return {
+    to: input.to,
+    subject: `Reset your password in ${clipToUtf16Units(workspace, SUBJECT_NAME_MAX_UNITS, "your Workspace")} on ${PRODUCT}`,
+    text,
+    html,
+  };
 }

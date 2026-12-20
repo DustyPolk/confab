@@ -54,6 +54,11 @@ export function describeEmailFailure(reason: EmailFailureReason): EmailFailureTe
         summary: "The message was refused before it was sent.",
         hint: "Check the address for unusual characters.",
       };
+    case "busy":
+      return {
+        summary: "Confab is already sending several emails.",
+        hint: "Wait a minute and send again, or copy the link and share it by hand.",
+      };
     case "internal_error":
       return {
         summary: "Something went wrong inside Confab.",

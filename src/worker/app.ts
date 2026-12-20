@@ -59,6 +59,7 @@ import {
   handleMessageReactionAdd,
   handleMessageReactionRemove,
 } from "./routes/messages";
+import { handlePasswordResetRequest } from "./routes/password-reset-request";
 import { handleHealth, handleRealtime } from "./routes/system";
 import {
   handleAdminEmailTest,
@@ -101,6 +102,7 @@ const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) => [
   // Invites & Password Resets
   r.public("POST", "/api/invites/inspect", handleInviteInspect),
   r.public("POST", "/api/invites/accept", handleInviteAccept),
+  r.public("POST", "/api/password-resets/request", handlePasswordResetRequest),
   r.public("POST", "/api/password-resets/inspect", handlePasswordResetInspect),
   r.public("POST", "/api/password-resets/accept", handlePasswordResetAccept),
   r.admin("GET", "/api/admin/invites", handleAdminInvitesList),

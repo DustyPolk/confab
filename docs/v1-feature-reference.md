@@ -226,7 +226,8 @@ on (`SMTP_HOST` and `MAIL_FROM`) the invite is also emailed, and the Admin can s
   the mail server accepted the message; `{ "status": "failed", "reason": "…" }` means the invite
   exists and its link is valid but the email was not sent. Reasons are `auth_failed`, `tls_failed`,
   `unreachable`, `timeout`, `recipient_rejected`, `server_rejected`, `temporary_failure` (a
-  temporary `4xx` refusal at any step; try again later), `protocol_error`, `invalid_message`, and
+  temporary `4xx` refusal at any step; try again later), `protocol_error`, `invalid_message`, `busy` (Confab
+  is already sending as many emails as it allows at once; nothing was sent), and
   `internal_error`; the API never returns a mail server's reply text, a
   response code, or any setting. The SMTP conversation runs in the Worker after the Workspace DO
   has committed the invite, so a failed or slow send never rolls the invite back and never holds

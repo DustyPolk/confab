@@ -118,6 +118,12 @@ automatically.
 | `ADMIN_INVITE_RESEND_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional Admin invite resend throttling window length in seconds (positive integer). |
 | `ADMIN_EMAIL_TEST_RATE_LIMIT_MAX` | no | `5` | Optional per-Admin "Send test email" throttling: attempts allowed per window (positive integer). The message goes only to the Admin's own address. Every attempt counts. |
 | `ADMIN_EMAIL_TEST_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional "Send test email" throttling window length in seconds (positive integer). |
+| `PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_MAX` | no | `10` | Optional throttling of "Forgot password?" requests per client IP: requests allowed per window (positive integer). The only limit that is visible to the caller: a request over it is answered `429`. |
+| `PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional window length in seconds for the per-IP request limit. |
+| `PASSWORD_RESET_REQUEST_EMAIL_RATE_LIMIT_MAX` | no | `3` | Optional cap on reset mails per target address: mails allowed per window (positive integer). The address is stored only as a hash, and only an address that belongs to an active Member counts. A request over it gets the same answer as any other and sends nothing. |
+| `PASSWORD_RESET_REQUEST_EMAIL_RATE_LIMIT_WINDOW_SECONDS` | no | `3600` | Optional window length in seconds for the per-address cap. |
+| `PASSWORD_RESET_REQUEST_GLOBAL_RATE_LIMIT_MAX` | no | `30` | Optional cap on reset mails for the whole Workspace: mails allowed per window (positive integer). Only requests that name an active Member count, so probing unknown addresses cannot spend it. A request over it gets the same answer as any other and sends nothing. |
+| `PASSWORD_RESET_REQUEST_GLOBAL_RATE_LIMIT_WINDOW_SECONDS` | no | `3600` | Optional window length in seconds for the Workspace-wide cap. |
 | `PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX` | no | `10` | Optional password-reset inspection throttling per deployment: attempts allowed per window (positive integer). A valid pending reset inspection clears the window. |
 | `PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional password-reset inspection throttling window length in seconds (positive integer). |
 | `PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX` | no | `10` | Optional password-reset acceptance throttling per deployment: attempts allowed per window (positive integer). A successful acceptance clears the window. |

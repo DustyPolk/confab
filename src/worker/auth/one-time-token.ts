@@ -13,6 +13,10 @@ export const TOKEN_LINK_TTL_DAYS = 7;
 export const TOKEN_LINK_TTL_SECONDS = TOKEN_LINK_TTL_DAYS * 24 * 60 * 60;
 export const TOKEN_LINK_TTL_MS = TOKEN_LINK_TTL_SECONDS * 1000;
 
+/** A self-service reset link sits in a mailbox, so it lives one hour, not seven days. */
+export const SELF_SERVICE_RESET_TTL_MINUTES = 60;
+export const SELF_SERVICE_RESET_TTL_MS = SELF_SERVICE_RESET_TTL_MINUTES * 60 * 1000;
+
 export interface OneTimeTokenTiming {
   expiresAt: string;
   usedAt: string | null;
@@ -22,6 +26,11 @@ export interface OneTimeTokenTiming {
 /** Computes the one-time token link expiry timestamp 7 days after `nowMs`. */
 export function computeOneTimeTokenExpiry(nowMs: number): string {
   return new Date(nowMs + TOKEN_LINK_TTL_MS).toISOString();
+}
+
+/** Computes the expiry of an emailed self-service reset link, one hour after `nowMs`. */
+export function computeSelfServiceResetExpiry(nowMs: number): string {
+  return new Date(nowMs + SELF_SERVICE_RESET_TTL_MS).toISOString();
 }
 
 /** A token link is expired at or after its expiry instant (invalid dates count as expired). */

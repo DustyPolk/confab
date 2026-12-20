@@ -93,7 +93,7 @@ export interface MailConfigInvalidLogEvent {
   problems: string[];
 }
 
-export type MailPurpose = "invite" | "invite_resend" | "test";
+export type MailPurpose = "invite" | "invite_resend" | "test" | "password_reset";
 
 export interface MailSendLogEvent {
   ts: string;
@@ -101,10 +101,32 @@ export interface MailSendLogEvent {
   event: "mail";
   msg: "mail sent" | "mail send failed";
   purpose: MailPurpose;
-  result: SendResult["kind"] | "internal_error";
+  result: SendResult["kind"] | "internal_error" | "busy";
   step?: SmtpStep;
   code?: number;
   reason?: string;
+}
+
+/**
+ * What became of one public reset request, as a category. It never carries an
+ * address, a token, or a link. These categories are for the operator's log
+ * only: the caller of the endpoint gets the same answer for all of them.
+ */
+export type PasswordResetRequestOutcome =
+  | "email_off"
+  | "invalid_address"
+  | "no_send_capacity"
+  | "no_active_member"
+  | "rate_limited"
+  | "link_created"
+  | "internal_error";
+
+export interface PasswordResetRequestLogEvent {
+  ts: string;
+  level: "info" | "warn";
+  event: "password_reset_request";
+  msg: "password reset request handled";
+  outcome: PasswordResetRequestOutcome;
 }
 
 export type AppLogEvent =
@@ -113,7 +135,8 @@ export type AppLogEvent =
   | SetupLogEvent
   | ConfigWarningLogEvent
   | MailConfigInvalidLogEvent
-  | MailSendLogEvent;
+  | MailSendLogEvent
+  | PasswordResetRequestLogEvent;
 
 export type LogWriter = (event: AppLogEvent) => void;
 
@@ -419,7 +442,7 @@ export function logMailConfigInvalid(
 
 export function logMailSend(
   purpose: MailPurpose,
-  result: SendResult | { readonly kind: "internal_error" },
+  result: SendResult | { readonly kind: "internal_error" | "busy" },
   write: LogWriter = defaultLogWriter,
 ): void {
   const event: MailSendLogEvent = {
@@ -444,6 +467,22 @@ export function logMailSend(
     event.reason = result.field;
   }
   writeSafely(event, write);
+}
+
+export function logPasswordResetRequest(
+  outcome: PasswordResetRequestOutcome,
+  write: LogWriter = defaultLogWriter,
+): void {
+  writeSafely(
+    {
+      ts: new Date().toISOString(),
+      level: outcome === "internal_error" ? "warn" : "info",
+      event: "password_reset_request",
+      msg: "password reset request handled",
+      outcome,
+    },
+    write,
+  );
 }
 
 /**

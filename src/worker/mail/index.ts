@@ -9,8 +9,9 @@ import { MailConfigurationError } from "./config";
 import { createMailer } from "./mailer";
 import { toEmailDelivery } from "./outcome";
 import { resolutionFor } from "./resolution";
+import { ABANDONED_CONNECT_HOLD_MS, sendGate, type SendSlot } from "./send-gate";
 import { workerdConnector } from "./transport";
-import type { Mailer, OutboundMessage, SendOptions } from "./types";
+import type { Mailer, OutboundMessage, SendOptions, SendResult } from "./types";
 
 export type { Mailer, OutboundMessage, SendOptions, SendResult } from "./types";
 
@@ -22,7 +23,29 @@ export type { Mailer, OutboundMessage, SendOptions, SendResult } from "./types";
 export const ADMIN_SEND_DEADLINE_MS = 25_000;
 export { MailConfigurationError } from "./config";
 export { hasInvalidMailConfiguration, isEmailEnabled } from "./resolution";
-export { buildInviteEmail, buildTestEmail } from "./templates";
+export { buildInviteEmail, buildPasswordResetEmail, buildTestEmail } from "./templates";
+export { MAX_CONCURRENT_SENDS } from "./send-gate";
+
+/**
+ * Whether a send could start now. The public reset-request path asks before it
+ * writes anything, so a full gate costs no reset link and no budget.
+ */
+export function hasSendCapacity(): boolean {
+  return sendGate.hasCapacity();
+}
+
+/**
+ * A send that gave up while still connecting leaves a socket behind that
+ * workerd keeps for about 130 s, so its slot is held until then. Any other
+ * outcome has closed or abandoned its socket promptly.
+ */
+function releaseSlot(slot: SendSlot, result: SendResult | null, startedAt: number): void {
+  if (result?.kind === "timeout" && result.step === "connect") {
+    slot.releaseAfter(ABANDONED_CONNECT_HOLD_MS - (Date.now() - startedAt));
+    return;
+  }
+  slot.release();
+}
 
 /**
  * Resolves the mailer from deployment configuration. Throws
@@ -46,6 +69,8 @@ export function mailerFor(env: ConfigEnv): Mailer {
  * touches the mailer, so the rules live here once:
  *
  * - Email off means nothing is built and nothing is sent (`not_configured`).
+ * - A send takes a slot from the isolate-wide gate shared with the public reset
+ *   path. With every slot taken nothing is sent and the outcome is `busy`.
  * - It never throws, whatever goes wrong while resolving the mailer or building the message.
  * - The send is awaited, so the Admin sees the real result, and it runs in the
  *   stateless Worker. Callers invoke this only after the Workspace Durable
@@ -63,12 +88,20 @@ export async function deliverEmail(
   buildMessage: () => OutboundMessage,
   options?: SendOptions,
 ): Promise<EmailDelivery> {
+  let slot: SendSlot | null = null;
+  let result: SendResult | null = null;
+  const startedAt = Date.now();
   try {
     const mailer = mailerFor(env);
     if (!mailer.enabled) {
       return { status: "not_configured" };
     }
-    const result = await mailer.send(buildMessage(), options);
+    slot = sendGate.tryAcquire();
+    if (slot === null) {
+      logMailSend(purpose, { kind: "busy" });
+      return { status: "failed", reason: "busy" };
+    }
+    result = await mailer.send(buildMessage(), options);
     logMailSend(purpose, result);
     return toEmailDelivery(result);
   } catch {
@@ -78,5 +111,9 @@ export async function deliverEmail(
     // into a 500.
     logMailSend(purpose, { kind: "internal_error" });
     return { status: "failed", reason: "internal_error" };
+  } finally {
+    if (slot !== null) {
+      releaseSlot(slot, result, startedAt);
+    }
   }
 }
