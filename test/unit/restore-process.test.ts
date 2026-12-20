@@ -1097,6 +1097,28 @@ describe.skipIf(!COMPOSE_AVAILABLE)("the restore validates what Compose itself l
     expect(res.output).toMatch(CREATE_REACHED);
   });
 
+  it("after a failed restore, points the read-only command at the snapshot's copies, not the files the rollback put back", () => {
+    const fixture = buildSnapshotFixture();
+    fs.writeFileSync(path.join(fixture.fakeRepoRoot, "compose.email.yaml"), REAL_EMAIL_OVERRIDE);
+    const previousCompose = REAL_COMPOSE_YAML.replace(`image: ${PINNED_IMAGES.caddy}`, "image: caddy:previous");
+    expect(previousCompose).not.toBe(REAL_COMPOSE_YAML);
+    fs.writeFileSync(fixture.composeTarget, previousCompose);
+    const res = runRestore(fixture, {
+      PATH: installFakeDocker(fixture, { failOnComposeCreate: true, realComposeConfig: true }),
+    });
+    expect(res.output).toMatch(CREATE_REACHED);
+    expect(fs.readFileSync(fixture.composeTarget, "utf8")).toBe(previousCompose);
+    const handRun = /run: (cd [^\n]*config -q)/.exec(res.output)?.[1];
+    expect(handRun, res.output).toBeDefined();
+    // The command renders the snapshot's compose.yaml even though the previous one is back in place.
+    const rendered = spawnSync("sh", ["-c", handRun!.replace(/config -q$/, "config --format json")], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${path.dirname(REAL_DOCKER!)}:${process.env.PATH ?? ""}` },
+    });
+    expect(rendered.status, rendered.stderr).toBe(0);
+    expect(JSON.parse(rendered.stdout).services.caddy.image).toBe(PINNED_IMAGES.caddy);
+  });
+
   it("refuses a service that only Compose's own file selection adds (compose.override.yaml)", () => {
     expectRefusedAndRolledBack(
       restoreWithRealCompose({}, (fixture) =>

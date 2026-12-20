@@ -140,7 +140,10 @@ Compose can quote env file text in other messages too, for example an unterminat
 `${name:?message}` in a value. So the backup and restore scripts never show Compose's own output.
 When a Compose command fails, or succeeds but prints warnings, they say how many lines they held
 back and print a read-only command to run by hand, `docker compose config -q` with the same env
-file and bind settings. It changes nothing and prints the same configuration messages. A failure
+file and bind settings. It changes nothing and prints the same configuration messages. When a
+restore fails while the snapshot's files are in place, it puts the previous files back, so its
+command renders the snapshot's own copies of `compose.yaml` and the env file instead
+(`--project-directory` with `-f` and `--env-file` pointing into the snapshot). A failure
 that comes from Docker rather than the configuration, such as a port already in use, does not show
 there; `docker compose ps -a` and `docker compose logs` show it. Your own `docker compose` commands
 print the text to the terminal, so fix the value rather than ignore the warning.

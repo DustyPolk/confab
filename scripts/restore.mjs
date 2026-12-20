@@ -423,6 +423,16 @@ async function restoreSnapshot({ config, info }) {
     );
   }
   const emailOverride = envFileCheck.emailOverride;
+  // A failure while the snapshot's files are in place is followed by a
+  // rollback, so Compose's notice must render the snapshot's copies.
+  const snapshotHandRun = {
+    command: ops.snapshotComposeCommandLine(config, {
+      composeFile: path.join(snapshotDir, ...composeEntry.storage.split("/")),
+      envFile: path.join(snapshotDir, ...requireConfigEntry("env").storage.split("/")),
+      emailOverride,
+    }),
+    subject: "the snapshot's configuration (the restore puts the previous files back, so this reads the snapshot's copies)",
+  };
   ops.assertComposeProjectLayout(config);
   // A rollback restarts the stack with the env file in place now. Refuse it
   // here, while nothing is stopped, rather than leave production down later.
@@ -738,7 +748,7 @@ async function restoreSnapshot({ config, info }) {
       logger.info(`Restored configuration ${entry.name} -> ${target}${note}`);
     }
 
-    const restoredRender = ops.renderCompose(config, { projectName });
+    const restoredRender = ops.renderCompose(config, { projectName, handRun: snapshotHandRun });
     const restoredRendered = restoredRender.rendered;
     const restoredComposeValidation = validateComposeConfig(restoredRendered, {
       mode: "rendered",
@@ -811,6 +821,7 @@ async function restoreSnapshot({ config, info }) {
       const create = ops.runCompose(config, projectName, ["create", "workerd"], {
         allowFailure: true,
         timeoutMs: 120_000,
+        handRun: snapshotHandRun,
       });
       if (create.status !== 0) {
         throw new Error(
@@ -865,6 +876,7 @@ async function restoreSnapshot({ config, info }) {
     const up = ops.runCompose(config, projectName, ["up", "-d", "--force-recreate", "--remove-orphans"], {
       allowFailure: true,
       timeoutMs: 180_000,
+      handRun: snapshotHandRun,
     });
     if (up.status !== 0) {
       throw new Error(

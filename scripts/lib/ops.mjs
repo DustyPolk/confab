@@ -706,6 +706,23 @@ export function composeCommandLine(config, projectName, args, extraEnv = {}) {
   return `cd ${shellWord(composeProjectDir(config))} && ${prefix}docker ${composeArgs(config, projectName, args).map(shellWord).join(" ")}`;
 }
 
+/**
+ * The read-only command that renders a restore's configuration from the
+ * snapshot's own copies of compose.yaml and the env file, from the project
+ * directory and with the same file set. It still works after a rollback has
+ * put the previous files back.
+ */
+export function snapshotComposeCommandLine(config, { composeFile, envFile, emailOverride }, extraEnv = {}) {
+  const env = composeEnv(config, extraEnv);
+  const prefix = COMPOSE_ENV_KEYS.filter((key) => typeof env[key] === "string" && env[key] !== "")
+    .map((key) => `${key}=${shellWord(env[key])} `)
+    .join("");
+  const projectDir = composeProjectDir(config);
+  const files = ["-f", composeFile, ...(emailOverride ? ["-f", path.join(projectDir, EMAIL_OVERRIDE_FILE_NAME)] : [])];
+  const args = ["compose", "--project-directory", projectDir, ...files, "--env-file", envFile, "config", "-q"];
+  return `cd ${shellWord(projectDir)} && ${prefix}docker ${args.map(shellWord).join(" ")}`;
+}
+
 // Compose's warnings and errors, as it prints them without a terminal
 // (`time=... level=warning msg=...`, measured with Compose 5.8.1) or with one
 // (`WARN[0000] ...`). Progress lines such as "Container x Started" are not.
@@ -720,7 +737,8 @@ const composeLogger = createLogger("compose");
  * warned, carries a notice with the line count and a read-only command
  * (`docker compose config -q`) that shows the same configuration messages;
  * a warning on success is also logged. stdout is returned on success only,
- * for `config` output.
+ * for `config` output. `options.handRun` replaces that command and names what
+ * it renders, for a configuration that may not stay in place.
  */
 export function runCompose(config, projectName, args, options = {}) {
   // skipEnvFileCheck is for a restore's rollback only: it restarts the stack
@@ -737,16 +755,19 @@ export function runCompose(config, projectName, args, options = {}) {
   const failed = result.error !== undefined || result.status !== 0;
   const lines = result.stderr.split("\n").filter((line) => line.trim() !== "");
   const warnings = lines.filter((line) => COMPOSE_WARNING_LINE.test(line)).length;
-  const handRun = composeCommandLine(config, projectName, ["config", "-q"], options.env);
+  const handRun = options.handRun ?? {
+    command: composeCommandLine(config, projectName, ["config", "-q"], options.env),
+    subject: "this configuration",
+  };
   let notice = "";
   if (failed) {
     notice =
       `Compose's output (${plural(lines.length, "line")}) is not shown, because Compose can quote text from the env file. ` +
-      `To see what Compose says about this configuration without changing anything, run: ${handRun}`;
+      `To see what Compose says about ${handRun.subject} without changing anything, run: ${handRun.command}`;
   } else if (warnings > 0) {
     notice =
       `Compose printed ${plural(warnings, "warning line")}, not shown because Compose can quote text from the env file; ` +
-      `a value cut short at a $ is the usual cause. To see them without changing anything, run: ${handRun}`;
+      `a value cut short at a $ is the usual cause. To see them without changing anything, run: ${handRun.command}`;
     composeLogger.warn(notice);
   }
   if (failed && options.allowFailure !== true) {
@@ -767,10 +788,11 @@ function plural(count, noun) {
  * project other than the one the operator's own commands reach. Returns the
  * parsed config, the project name, and the raw JSON text.
  */
-export function renderCompose(config, { projectName = config.projectOverride, env } = {}) {
+export function renderCompose(config, { projectName = config.projectOverride, env, handRun } = {}) {
   const result = runCompose(config, null, ["config", "--format", "json"], {
     allowFailure: true,
     env,
+    handRun,
   });
   if (result.status !== 0) {
     throw new Error(`Could not render the Compose configuration (${config.composeFile}). ${result.stderr}`);
