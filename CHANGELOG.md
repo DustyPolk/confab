@@ -76,6 +76,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   deactivated. If the deactivated Member was the last member of a private Channel, that Channel
   is left with no members, as when its last member leaves, and nobody can open it again. The
   Admin Members page says this above the member list.
+- The Members panel of a private Channel now says that any member can remove any other member,
+  including whoever created the Channel, that removals are not announced, and that a removed Member
+  comes back only if a member adds them again.
 - The Caddy container no longer receives the whole production env file. Compose now passes it only
   `CONFAB_DOMAIN` and `CONFAB_ACME_EMAIL`, so it never holds `SMTP_PASSWORD`. Compose reads those two
   from the project's `.env`, so an existing install needs one step after upgrading: run

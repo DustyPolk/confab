@@ -284,6 +284,13 @@ export function ChannelMembersPanel({
               ? `Everyone in ${session.workspace.name} belongs to #${channel.slug} automatically.`
               : `Only the active Members listed here can see #${channel.slug}.`}
           </p>
+          {channel.visibility === "private" ? (
+            <p className="channel-members-hint">
+              Any member can remove any other member, including whoever created the Channel.
+              Removals are not announced, and a removed Member cannot come back unless a member adds
+              them again.
+            </p>
+          ) : null}
 
           {removeError !== null ? (
             <div className="alert alert--error" role="alert">

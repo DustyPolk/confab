@@ -97,6 +97,10 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
 - Known, accepted limitation: Channel slugs are unique across public and private Channels, so a
   Member who tries to create a Channel with a guessed slug learns whether a private Channel with
   that slug exists.
+- Private Channels have no owner or moderator. Any member can add or remove any other member,
+  including whoever created the Channel, and removals are not announced. Because Admins cannot
+  reach private Channels, an Admin cannot undo a hostile removal; only a remaining member can add
+  the Member back.
 - A private Channel whose last member leaves, is removed, or is deactivated keeps its Messages,
   but nobody can open it again.
 - Setting up outbound email is the operator's job: SPF and DKIM at the mail provider, click
