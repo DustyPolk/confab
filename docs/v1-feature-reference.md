@@ -1981,7 +1981,7 @@ Without email the sign-in page shows "Forgot your password? Ask an Admin for a r
   generic `202` for every outcome, with all account-dependent work done after the response. The
   page shows one neutral confirmation ("If that address belongs to a Member of this Workspace, we
   have sent a link…") for every `202`.
-- **Limits:** per client IP (`PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_*`, `10 / 900s`, the only one
+- **Limits:** per client IP (`PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_*`, `5 / 3600s`, the only one
   the caller can see), per target address (`PASSWORD_RESET_REQUEST_EMAIL_RATE_LIMIT_*`,
   `3 / 3600s`, keyed by the SHA-256 of the address), and for the Workspace
   (`PASSWORD_RESET_REQUEST_GLOBAL_RATE_LIMIT_*`, `30 / 3600s`). The address and Workspace limits
@@ -1999,8 +1999,11 @@ Without email the sign-in page shows "Forgot your password? Ask an Admin for a r
   Member by display name, says someone asked and that Confab does not know who, carries the one
   link, and says ignoring it is safe. Names are cleaned, escaped, and defanged like the invite
   mail.
-- **Admin view:** the Members screen shows "requested by the Member" instead of "issued by …" when
-  the link's creator is the Member.
+- **Admin view:** the Members screen shows "requested from the sign-in page" instead of "issued by
+  …" when the link's creator is the Member (anyone who knows the address can make such a request).
+  A self-service request never revokes an Admin-issued link, so when a later request is the latest
+  link, the screen also shows a pending Admin-issued link on its own line ("Admin-issued link:"),
+  from the member list's `adminIssuedReset` field.
 - **Logs:** one line per request with an outcome category (`link_created`, `no_active_member`,
   `rate_limited`, `no_send_capacity`, `invalid_address`, `email_off`, `internal_error`), and the
   mail module's usual `purpose: "password_reset"` result line. Never an address, token, or link.

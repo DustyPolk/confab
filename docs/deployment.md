@@ -118,8 +118,8 @@ automatically.
 | `ADMIN_INVITE_RESEND_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional Admin invite resend throttling window length in seconds (positive integer). |
 | `ADMIN_EMAIL_TEST_RATE_LIMIT_MAX` | no | `5` | Optional per-Admin "Send test email" throttling: attempts allowed per window (positive integer). The message goes only to the Admin's own address. Every attempt counts. |
 | `ADMIN_EMAIL_TEST_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional "Send test email" throttling window length in seconds (positive integer). |
-| `PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_MAX` | no | `10` | Optional throttling of "Forgot password?" requests per client IP: requests allowed per window (positive integer). The only limit that is visible to the caller: a request over it is answered `429`. |
-| `PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional window length in seconds for the per-IP request limit. |
+| `PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_MAX` | no | `5` | Optional throttling of "Forgot password?" requests per client IP: requests allowed per window (positive integer). The only limit that is visible to the caller: a request over it is answered `429`. |
+| `PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_WINDOW_SECONDS` | no | `3600` | Optional window length in seconds for the per-IP request limit. |
 | `PASSWORD_RESET_REQUEST_EMAIL_RATE_LIMIT_MAX` | no | `3` | Optional cap on reset mails per target address: mails allowed per window (positive integer). The address is stored only as a hash, and only an address that belongs to an active Member counts. A request over it gets the same answer as any other and sends nothing. |
 | `PASSWORD_RESET_REQUEST_EMAIL_RATE_LIMIT_WINDOW_SECONDS` | no | `3600` | Optional window length in seconds for the per-address cap. |
 | `PASSWORD_RESET_REQUEST_GLOBAL_RATE_LIMIT_MAX` | no | `30` | Optional cap on reset mails for the whole Workspace: mails allowed per window (positive integer). Only requests that name an active Member count, so probing unknown addresses cannot spend it. A request over it gets the same answer as any other and sends nothing. |
@@ -1194,22 +1194,41 @@ reset links by hand, and the sign-in page says so.
 - **Answers reveal nothing.** `POST /api/password-resets/request` answers every request with the
   same `202` and body, whether or not the address belongs to a Member, whether or not the mail was
   sent, and when the per-address or Workspace limit is spent. The only visible limit is the
-  caller's own IP (`429`). The lookup, the limits, and the send run after the response, so
-  response time does not depend on the address or on the mail server.
+  caller's own IP (`429`).
+- **Timing.** The lookup, the limits, and the send run after the response, and only after a random
+  wait of 50 to 500 ms. That work shares one workerd thread with every other request, and for a
+  known Member it is heavier (Durable Object writes and an SMTP conversation). Started at once, it
+  measurably slowed the `202`, the caller's next request, and a request sent at the same moment
+  (AUC 0.75 to 0.93 that a known address is slower than an unknown one, loopback, 100 samples per
+  class). After the wait, the same measurement gives 0.41 to 0.59 for healthy, refusing,
+  login-rejecting, and stalled mail servers and for a Member over the per-address cap, which is
+  what noise alone gives at that sample size. This is not a proof that no timing channel is left:
+  the work still runs on the same thread at some moment in that window, and a caller who measures
+  the server continuously and very precisely could in principle notice it. The limits below bound
+  how many tries anyone gets: one client IP can name at most 5 addresses an hour.
 - **Limits** (settings in the table above): `PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_*` per client IP
   (set `TRUST_PROXY_CLIENT_IP=true` behind Caddy, otherwise every visitor shares one IP bucket),
   `PASSWORD_RESET_REQUEST_EMAIL_RATE_LIMIT_*` per address, and
-  `PASSWORD_RESET_REQUEST_GLOBAL_RATE_LIMIT_*` for the Workspace. A caller who knows a real
-  address can spend that address's cap (default 3 mails an hour), and one who knows many can spend
-  the Workspace cap (default 30 an hour); the Member is not locked out, because every link already
-  mailed stays valid for its hour. Raise the Workspace cap for a large Workspace.
+  `PASSWORD_RESET_REQUEST_GLOBAL_RATE_LIMIT_*` for the Workspace. The per-IP default (5 an hour) is
+  below the Workspace cap (30 an hour), so one IP cannot spend the Workspace's mails. A caller who
+  knows a real address can spend that address's cap (default 3 mails an hour), and callers on
+  several IPs who know many addresses can spend the Workspace cap; the Member is not locked out,
+  because every link already mailed stays valid for its hour. Raise the Workspace cap for a large
+  Workspace. Everyone behind one shared office IP shares the per-IP allowance: a sixth request in
+  the hour gets "Too many password reset requests. Try again later.", and an Admin can still issue
+  a link by hand. Raise `PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_MAX` if many Members share one IP,
+  keeping it below the Workspace cap.
 - **Concurrent sends.** At most eight SMTP conversations run at once in the Worker, shared by Admin
   sends and reset requests. A connection that never completes keeps its socket for about 130
-  seconds, so a send that gave up while connecting keeps its slot that long. A reset request that
-  finds every slot taken is dropped and logged as `no_send_capacity`; an Admin send reports `busy`.
+  seconds, so a send that gave up while connecting keeps its slot that long. A reset request takes a
+  slot only once it knows a mail will go out, so requests for unknown, deactivated, or capped
+  addresses never hold one. A request that finds every slot taken is dropped and logged as
+  `no_send_capacity`; an Admin send reports `busy`.
 - **Lifetime and use.** The emailed link works once and expires after one hour. It is recorded with
-  the Member as its creator and the Admin Members screen shows "requested by the Member". Completing
-  a reset revokes every other pending link and every session of that Member.
+  the Member as its creator and the Admin Members screen shows "requested from the sign-in page".
+  Completing a reset revokes every other pending link and every session of that Member. An Admin
+  issuing a link revokes the Member's pending self-service links; a self-service request never
+  revokes an Admin-issued link, and the Members screen keeps showing a pending one.
 - **Lost requests.** The send runs after the response and is dropped if workerd stops first. A
   Member who got nothing requests again.
 - **Click tracking.** Turn off click tracking (link rewriting) at the mail provider. It can drop the

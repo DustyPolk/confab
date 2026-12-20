@@ -242,7 +242,7 @@ Status: built, tested, committed on `feature/password-reset-email`. Not pushed.
   (`src/worker/mail/templates.ts`), the concurrent-send gate (`src/worker/mail/send-gate.ts`), six
   new `PASSWORD_RESET_REQUEST_*` settings, and `emailEnabled` on the public `GET /api/setup`.
 - SPA: `/forgot-password` page (`ForgotPasswordPage.tsx`), "Forgot password?" on the sign-in page,
-  "requested by the Member" on the Admin Members page, and an updated "link unavailable" note.
+  "requested by the Member" (now "requested from the sign-in page") on the Admin Members page, and an updated "link unavailable" note.
 - Tests: unit (`password-reset-request`, `mail-send-gate`, template cases, config, rate limit,
   routes), integration in real workerd against the fake SMTP server
   (`test/integration/password-reset-email.test.ts`, 22 tests, including a stalled server and a
@@ -274,18 +274,33 @@ Status: built, tested, committed on `feature/password-reset-email`. Not pushed.
   pending. Completing any reset now revokes every other pending link for that Member (and all their
   sessions), so leftovers do not outlive a successful reset. An Admin issuing a link still revokes
   older pending ones, as before, and a self-service request never touches an Admin-issued link.
+- **Revocation is asymmetric, on purpose.** An Admin issuing a link revokes every pending link for
+  the Member, self-service ones included: the Admin is authenticated and means to replace them. A
+  self-service request revokes nothing, Admin-issued links included: anyone who knows the address
+  can make one, and it must not cancel a link an Admin handed over. Because of this, the Admin
+  Members page shows a pending Admin-issued link beside the latest link (`adminIssuedReset` in the
+  member list), so a later request from the sign-in page cannot hide it from the Admin.
 - **Per-address key** is `sha256("password-reset-request:" + normalized email)`; no address is
   stored in the limiter table.
 - **Concurrent sends.** `MAX_CONCURRENT_SENDS = 8`, per isolate, shared by Admin sends and reset
-  sends. A reset request takes a slot before any DO write and hands it to the send; with no slot
-  the request is dropped and nothing is written (`no_send_capacity`). An Admin send with no slot
+  sends. A reset request first checks that a slot is free, then asks the Durable Object, without
+  writing, whether a mail would go out (`checkPasswordResetRequest`: active Member, both caps open).
+  Only then does it take a slot, before any write, and hand it to the send. An unknown, deactivated
+  or capped address therefore never holds a slot (the review saw a flood of unknown addresses from
+  many client IPs make an Admin send report `busy`). With no slot the request is dropped and nothing
+  is written (`no_send_capacity`). The write checks everything again, so a check that raced another
+  request only costs a released slot. An Admin send with no slot
   reports `{status: "failed", reason: "busy"}`. A send that timed out while connecting holds its
   slot for 130 s, the connect-hold figure from Phase 0 (modeled from that measurement, not
   re-measured). The gate uses timestamps, not timers, because workerd drops timers when the
   creating request ends.
 - **Public boolean.** `emailEnabled` on `GET /api/setup`. The SPA already fetches it at boot, and
   it reveals only what the "Forgot password?" link shows anyway. It exposes no mail setting.
-- **Defaults.** Per IP 10 per 900 s; per address 3 per 3600 s; Workspace 30 per 3600 s. Each is
+- **Defaults.** Per IP 5 per 3600 s (was 10 per 900 s, 40 an hour, more than the Workspace's 30,
+  so one IP that knew enough addresses could spend the whole Workspace's mails every hour); per
+  address 3 per 3600 s; Workspace 30 per 3600 s. Everyone behind one shared office IP shares the 5:
+  a sixth request in the hour gets 429 and the page says to try later; an Admin can still issue a
+  link. Behind Caddy `TRUST_PROXY_CLIENT_IP=true` is required, or every visitor shares one bucket. Each is
   overridable by `PASSWORD_RESET_REQUEST_{IP,EMAIL,GLOBAL}_RATE_LIMIT_{MAX,WINDOW_SECONDS}`.
 - **Self-service link:** `APP_URL/reset#rst_<token>`, single use, one hour, `created_by` is the
   Member, no schema change.
@@ -316,11 +331,97 @@ mean difference under 10 ms, and p90 under 250 ms, so it fails on any awaited se
 flake on noise. This is a local measurement; it does not prove the absence of a subtler remote
 timing channel.
 
+The paragraph above is wrong, and a later review measured why. The timing test reused one address,
+so the send gate filled and the known path did nothing, and a 5 ms median threshold cannot see a
+0.2 ms difference. See "Timing after the independent review" below.
+
+### Timing after the independent review (decision and measurements)
+
+**Finding.** `ctx.waitUntil(work)` starts `work` on the same workerd thread before the 202 is
+delivered. For a known Member that work is heavier (a Durable Object lookup, two limiter writes, an
+INSERT, the start of an SMTP conversation), and it delays the 202 itself, the caller's next
+request, and a request sent at the same moment.
+
+**Options considered.**
+
+- (a) A random wait before any account-dependent work. Chosen.
+- (b) Make the unknown path do work of the same shape. Equal Durable Object writes would only cover
+  the `capped` class, which already measures near 0.5 (DO-only difference, below). The big signal
+  is the SMTP conversation, and the only equal no-op for that is opening one for every unknown
+  address. That gives strangers a way to make the server connect to the mail host at will, and it
+  would hold send slots for unknown addresses, which item 2 of the review forbids. Rejected.
+- (c) Enqueue one account-independent row and process requests in batches from a Durable Object
+  alarm at a jittered time. The same work still runs on the same thread, at a moment the caller
+  does not know: the timing property is the same as (a). It adds a table, an alarm, and SMTP from
+  inside the Durable Object. Its one extra gain, surviving a workerd stop, is not a timing
+  property. Rejected for now (inferred, not built).
+
+**Decision rule written before measuring.** The fix must bring the AUC of the probe, the next
+request, and a concurrent request into [0.4, 0.6] at n = 100 for healthy, refusing, login-rejecting
+and stalled mail servers and for a capped Member. Fixed 50 ms versus random 50-500 ms is decided by
+a single well-timed observer sent 50-56 ms after the probe.
+
+**Method.** Real workerd, loopback, one app per mail server state, distinct Members so every known
+probe sends (two probes each under the default per-address cap of 3; outcome and send counts are
+checked afterwards), samples of all classes shuffled into one sequence, 30-90 ms random pauses.
+Observables: `probe`, `next` (sequential, after the probe answers), `concurrent` (started together
+with the probe), `timed` (one `GET /api/setup` 50-56 ms after the probe started), `windowSum` (mean
+latency of back-to-back `GET /api/setup` for 700 ms after the probe). The stalled server holds each
+send's slot for the 15 s greeting timeout, so it runs 24 rounds in waves of at most 8 sends. The
+script was a scratch file, `zz-measure-reset-timing.test.ts`, kept outside the repository.
+
+AUC that the class is slower than an unknown address, before → after (random 50-500 ms). 0.5 is no
+difference. `n` is per class for probe, next and concurrent; `timed` has 60 per class and
+`windowSum` 40. Under no difference the AUC's standard deviation is about 0.04 at n = 100, 0.05 at
+60, 0.065 at 40, and 0.08 at 24.
+Load average 0.1 to 0.3 for every run; 20-core machine, nothing else heavy running.
+
+| Mail server | Class | n | probe | next | concurrent | timed | windowSum |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| healthy | known | 100 | 0.90 → 0.51 | 0.75 → 0.49 | 0.86 → 0.54 | 0.38 → 0.48 | 0.51 → 0.58 |
+| healthy | capped | 100 | 0.58 → 0.53 | 0.53 → 0.53 | 0.52 → 0.51 | 0.50 → 0.54 | 0.46 → 0.52 |
+| refuses connection | known | 100 | 0.93 → 0.52 | 0.89 → 0.50 | 0.89 → 0.53 | 0.55 → 0.52 | 0.54 → 0.46 |
+| refuses connection | capped | 100 | 0.57 → 0.54 | 0.51 → 0.50 | 0.59 → 0.57 | 0.49 → 0.53 | 0.51 → 0.52 |
+| rejects login | known | 100 | 0.92 → 0.46 | 0.77 → 0.54 | 0.92 → 0.58 | 0.51 → 0.54 | 0.52 → 0.51 |
+| rejects login | capped | 100 | 0.56 → 0.41 | 0.56 → 0.55 | 0.62 → 0.53 | 0.58 → 0.56 | 0.51 → 0.52 |
+| accepts, never speaks | known | 24 | 0.80 → 0.49 | 0.70 → 0.45 | 0.83 → 0.59 | - → - | - → - |
+| accepts, never speaks | capped | 24 | 0.55 → 0.56 | 0.61 → 0.51 | 0.57 → 0.52 | - → - | - → - |
+
+Every known probe sent (counted: 303 `link_created` and 303 send results per state, all of the
+expected kind); for the stalled server 49 of the 51 planned sends started and 2 met a full gate.
+Medians before, healthy: known probe 1.07 ms vs unknown 0.83 ms. After: 0.67 vs 0.67.
+
+`windowSum` and `timed` show nothing before the fix either: with the work starting at once there
+is nothing left in the window, and a single observer request is too blunt to see 0.2 ms. They are
+kept as evidence that the delayed work does not show up as a later bump at this resolution, not as
+proof that it cannot.
+
+Fixed 50 ms (the reviewer's verified mitigation), same method:
+
+| Mail server | Class | n | probe | next | concurrent | timed (n=100) |
+| --- | --- | --- | --- | --- | --- | --- |
+| healthy | known | 100 | 0.47 | 0.50 | 0.51 | 0.56 |
+| healthy | capped | 100 | 0.48 | 0.50 | 0.56 | 0.44 |
+| refuses connection | known | 100 | 0.48 | 0.51 | 0.56 | 0.56 |
+| refuses connection | capped | 100 | 0.48 | 0.47 | 0.49 | 0.45 |
+
+Fixed and random measured the same. A first run with each round of three shuffled on its own did
+show the fixed moment: the next sample after a known one, 50 ms later, was slower, which made known
+probes look faster (AUC 0.33). That artifact is why the test now shuffles the whole sequence and
+randomizes pauses, and it is the evidence that a request aligned with a fixed delay can feel the
+work. Random costs nothing a Member notices (mail goes out at most 0.45 s later), so it stays.
+
+**Residual risk.** The account-dependent work, above all the SMTP conversation, still runs on the
+same workerd thread, only at a moment the caller does not know. A caller who measures the server
+continuously with sub-millisecond precision could in principle find it; this measurement did not.
+Per-IP (5 an hour), per-address (3 mails an hour) and Workspace (30 an hour) limits bound how many
+tries anyone gets. Loopback only: a real network adds far more noise than the signal measured here.
+
 ### Limits and how each is tested
 
 | Limit | Default | Holds | Does not change the response |
 | --- | --- | --- | --- |
-| per client IP | 10 / 900 s | request 11 is 429; another IP is unaffected; no mail over the limit | the 429 depends only on the caller's own count |
+| per client IP | 5 / 3600 s | request 6 is 429; another IP is unaffected; no mail over the limit | the 429 depends only on the caller's own count |
 | per address | 3 / 3600 s | 4th request sends no 4th mail | the 4th answer equals the first |
 | Workspace | 30 / 3600 s | requests past the cap send nothing | the answer equals an unlimited one |
 | concurrent sends | 8 | with a stalled server only 8 sends start; 6 of 14 log `no_send_capacity`; Admin send reports `busy` | all 14 answers are the same 202 |
@@ -331,7 +432,6 @@ timing channel.
   other Members' mail. Members already holding a link are not affected. Raise the cap for large
   Workspaces; documented in `docs/deployment.md`.
 - `password_resets` is append-only (no delete); growth is bounded by the Workspace cap.
-- A flood of unknown-address requests from many IPs can briefly hold send slots during the DO call.
 - Work in `ctx.waitUntil` is lost if workerd stops first; the Member requests again.
 - The 130 s connect hold is modeled from Phase 0, not re-measured. Delivery to a real mailbox and
   behavior against a genuinely blackholed host were not tested; the fake SMTP server cannot be

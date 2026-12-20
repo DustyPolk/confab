@@ -38,7 +38,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   now report the failure reason `busy`). The link lives one hour, works once, and never revokes an
   earlier link, so a stranger cannot lock a Member out; completing a reset now revokes every other
   pending link. `GET /api/setup` gains the boolean `emailEnabled`. The Members screen shows
-  "requested by the Member" for these links.
+  "requested from the sign-in page" for these links, and still shows a pending Admin-issued link
+  after a later request.
 - Right-click context menus, also opened with the ContextMenu key, Shift+F10, or a long press on
   touch screens. They cover Messages (in the timeline, Thread panel, Pins, Search, and Mentions),
   links, Attachments, sidebar Channel and DM rows, and Members, including the Admin member actions
