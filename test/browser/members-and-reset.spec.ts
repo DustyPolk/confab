@@ -240,7 +240,7 @@ test("Admin uses the MemberPicker to generate a reset link and a signed-in Membe
     await expect(page.locator("body")).not.toContainText(resetLink);
 
     await expect(page.getByRole("region", { name: "All Members" })).toContainText(
-      "Deactivating a Member signs them out and removes them from every private Channel.",
+      "Deactivating a Member removes them from every private Channel. Public Channels and DMs are kept.",
     );
 
     // Last-Admin protection returns a clear error and changes nothing.
@@ -252,6 +252,7 @@ test("Admin uses the MemberPicker to generate a reset link and a signed-in Membe
     await expect(adminRow.getByText("Admin", { exact: true })).toBeVisible();
     await expect(adminRow).toContainText("Last active Admin");
     await adminRow.getByRole("button", { name: "Deactivate Members Admin" }).click();
+    await page.getByTestId("deactivate-member-dialog").getByRole("button", { name: "Deactivate", exact: true }).click();
     await expect(page.getByTestId("member-action-error")).toContainText(
       "At least one active Admin must remain in the Workspace.",
     );
@@ -325,6 +326,21 @@ test("Admin deactivates and reactivates a Member, promotes and demotes with imme
     ).toBeVisible();
 
     await bobRow.getByRole("button", { name: "Deactivate Bob Roles Browser" }).click();
+    const deactivateDialog = page.getByRole("alertdialog", { name: "Deactivate Bob Roles Browser?" });
+    await expect(deactivateDialog).toBeVisible();
+    await expect(deactivateDialog).toContainText("removed from every private Channel");
+    await expect(deactivateDialog).toContainText("can never be opened again");
+    await expect(deactivateDialog).toContainText("Public Channels and direct message history are kept");
+    await expect(deactivateDialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(deactivateDialog).toHaveCount(0);
+    await expect(bobRow.getByText("Active", { exact: true })).toBeVisible();
+    await bobRow.getByRole("button", { name: "Deactivate Bob Roles Browser" }).click();
+    await deactivateDialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(deactivateDialog).toHaveCount(0);
+    await expect(bobRow.getByText("Active", { exact: true })).toBeVisible();
+    await bobRow.getByRole("button", { name: "Deactivate Bob Roles Browser" }).click();
+    await deactivateDialog.getByRole("button", { name: "Deactivate", exact: true }).click();
     await expect(bobRow.getByText("Deactivated", { exact: true })).toBeVisible();
     await expect(bobRow.getByText("Revoked", { exact: true })).toBeVisible();
     await expect(bobRow).toContainText("revoked");

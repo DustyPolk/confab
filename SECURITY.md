@@ -52,8 +52,9 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   Admins. Inaccessible messages return the same `404` as nonexistent ones, and search filters by
   current membership. Deactivating a Member removes them from every private Channel, and
   reactivation does not restore those seats: the Channel's members must add them again. DMs cannot
-  be left, so a reactivated Member can read their DM history again. Nothing can be posted to a DM
-  while one participant is deactivated.
+  be left, so a reactivated Member can read their DM history again. While one participant is
+  deactivated, nothing new can be posted to the DM, but the active participant can still edit their
+  own Messages and react, and the reactivated Member sees those changes.
 - **Content handling:** Markdown is a safe subset. Raw HTML and embeds are never rendered, and
   links are limited to `http:`, `https:`, and `mailto:`. Avatar uploads are validated by file
   signature, not by request headers.
@@ -102,7 +103,7 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   reach private Channels, an Admin cannot undo a hostile removal; only a remaining member can add
   the Member back.
 - A private Channel whose last member leaves, is removed, or is deactivated keeps its Messages,
-  but nobody can open it again.
+  but nobody can open it again. Its Attachments still count toward the Workspace storage quota.
 - Setting up outbound email is the operator's job: SPF and DKIM at the mail provider, click
   tracking (link rewriting) turned off so invite and reset tokens in URL fragments are not dropped
   or sent to the provider, and the security of Members' mailboxes. Open tracking tells the provider

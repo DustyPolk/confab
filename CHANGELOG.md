@@ -65,6 +65,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   closes only the submenu.
 - Leaving a private Channel, from the sidebar menu or the header Leave Channel button, asks for
   confirmation first. Public Channels still leave in one click.
+- Deactivating a Member, from the Members page or its context menu, asks for confirmation first and
+  says that the Member loses every private Channel seat and that reactivating does not restore it.
+  Reactivating stays one click.
 
 ### Changed
 
@@ -72,7 +75,7 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   Reactivating them restores `#general` only, as before: members of a private Channel must add
   them again, so a reactivated Member no longer reads private Messages posted while they were
   away. Public Channel memberships and DMs stay. DMs cannot be left, so a reactivated Member can
-  read their DM history again; nothing can be posted to a DM while one participant is
+  read their DM history again; new Messages cannot be posted to a DM while one participant is
   deactivated. If the deactivated Member was the last member of a private Channel, that Channel
   is left with no members, as when its last member leaves, and nobody can open it again. The
   Admin Members page says this above the member list.
