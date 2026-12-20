@@ -84,7 +84,15 @@ describe("email settings", () => {
       const withoutMail = await observe(off);
       const withMail = await observe(on);
 
-      expect(withMail).toEqual(withoutMail);
+      // Since Phase 3 the public setup status reports `emailEnabled`, so the sign-in page can offer
+      // "Forgot password?". That boolean is the one observable difference, and only there.
+      const setupStatus = (entries: typeof withMail): unknown =>
+        entries.find((entry) => entry.request === "GET /api/setup")?.body;
+      expect(setupStatus(withoutMail)).toEqual({ setupRequired: true, emailEnabled: false });
+      expect(setupStatus(withMail)).toEqual({ setupRequired: true, emailEnabled: true });
+      const withoutSetup = (entries: typeof withMail): typeof withMail =>
+        entries.filter((entry) => entry.request !== "GET /api/setup");
+      expect(withoutSetup(withMail)).toEqual(withoutSetup(withoutMail));
       expect(withoutMail.every((entry) => entry.status !== 500)).toBe(true);
 
       for (const app of [off, on]) {
