@@ -118,6 +118,7 @@ const CAPABILITY_KEYS = [
 ] as const;
 const AUTH_SESSION_KEYS = [
   "capabilities",
+  "emailEnabled",
   "generalChannel",
   "membership",
   "user",
@@ -672,6 +673,9 @@ export function assertAuthSessionResponse(
     fail(response, "Response is missing a valid WorkspaceSummary");
   }
   assertChannelSummary(response, record.generalChannel);
+  if (typeof record.emailEnabled !== "boolean") {
+    fail(response, "Response is missing a boolean emailEnabled");
+  }
   const capabilities = assertRecordWithExactKeys(
     response,
     record.capabilities,

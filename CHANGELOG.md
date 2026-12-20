@@ -11,6 +11,22 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Added
 
+- Optional outbound email settings: `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY` (`starttls` or
+  `tls`), `SMTP_USERNAME`, `SMTP_PASSWORD`, and `MAIL_FROM`. Email is on only when `SMTP_HOST` and
+  `MAIL_FROM` are both set. A partial or invalid combination makes every request, the health check
+  included, answer `503` with code `configuration_error`; the logs name the setting once and never
+  repeat a value. The mail host must be a public DNS name with a
+  publicly trusted certificate, and there is no plaintext mode. A deployment without these
+  settings behaves as before. See ADR 0008.
+- Invite emails. With email on, creating an invite also emails the link (the subject names the
+  Workspace; the body also names the inviting Admin and gives the 7-day expiry; names are defanged
+  so they cannot add a link or an address); the invite and its copyable link exist either way,
+  and the response says whether the email was sent or why not. Pending invites can be resent: the
+  old link is revoked and a fresh one sent in one step. The Workspace page has a "Send test email"
+  button that mails the signed-in Admin's own address and explains authentication, TLS,
+  connection, timeout, and temporary (`4xx`) failures. An Admin's send waits at most 25 seconds. Resend and the test email have their own rate limits
+  (`ADMIN_INVITE_RESEND_RATE_LIMIT_*`, `10 / 900s`; `ADMIN_EMAIL_TEST_RATE_LIMIT_*`, `5 / 900s`).
+  The session response gains one boolean, `emailEnabled`.
 - Right-click context menus, also opened with the ContextMenu key, Shift+F10, or a long press on
   touch screens. They cover Messages (in the timeline, Thread panel, Pins, Search, and Mentions),
   links, Attachments, sidebar Channel and DM rows, and Members, including the Admin member actions
@@ -29,6 +45,32 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   edit, and delete. The Notification preference options and the last-Admin rule are also shared.
 - A new direct message opened with `?to=` no longer replaces a recipient you picked first, and
   shows a notice when that Member is not active.
+- Search reads only Messages in the caller's own Channels and DMs and stops after one page, and
+  editing or deleting a Message no longer scans the Search index. In local tests in workerd with
+  300,000 Messages the caller can read and 300,000 they cannot, a common-word search takes about
+  37 ms instead of about 414 ms, `in:#general` about 12 ms instead of 223 ms, and an edit about
+  31 ms instead of 84 ms. Searches that were already fast stay about as fast: a rare word, or a
+  `from:` author or `has:attachment` with few matches, takes well under a millisecond to a few
+  milliseconds either way.
+- Messages dated before 1970 or after 2248, and bursts of more than 1,024 Messages in one
+  millisecond, no longer fail to send. A Message that cannot be indexed is still sent and
+  delivered, and the server logs a `messages not searchable` warning with the count.
+- Search results render Message formatting (bold, italics, code, links) the way the timeline
+  does, instead of showing the raw Markdown. Block formatting such as code blocks, quotes, and
+  lists is shown as plain text on one line. Matched words are still highlighted.
+
+### Upgrade notes
+
+- Migration 18 changes the Search index. The migration itself is quick; the server then rebuilds
+  the index from your Messages in the background, starting with the newest. Until the rebuild
+  finishes, Search shows "Search is unavailable while its index is rebuilt after an upgrade" and
+  the API answers `503`; everything else works, with requests delayed by at most about 60 ms.
+  In local tests the server answered its first request within 0.3 seconds of starting at every
+  size, and Search was back after about 9 seconds with 1,000,000 short Messages and about 49
+  seconds with 60,000 Messages of 10,000 characters. See "Upgrade procedure" in
+  `docs/deployment.md` for the log lines to expect if something goes wrong.
+- Take a backup before upgrading: rolling back to an earlier version needs a restore of that
+  backup, because earlier versions refuse a database that has Migration 18.
 
 ## [0.2.0-beta.1] - 2026-12-19
 

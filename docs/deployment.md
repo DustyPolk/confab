@@ -114,6 +114,10 @@ automatically.
 | `INVITE_ACCEPT_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional invite acceptance throttling window length in seconds (positive integer). |
 | `ADMIN_INVITE_RATE_LIMIT_MAX` | no | `10` | Optional per-Admin invite create/revoke throttling: attempts allowed per window (positive integer). A successful create or revoke clears that Admin's window. |
 | `ADMIN_INVITE_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional Admin invite throttling window length in seconds (positive integer). |
+| `ADMIN_INVITE_RESEND_RATE_LIMIT_MAX` | no | `10` | Optional per-Admin invite resend throttling: attempts allowed per window (positive integer). Each resend can send an email, so it has a budget apart from create/revoke. Every attempt counts. |
+| `ADMIN_INVITE_RESEND_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional Admin invite resend throttling window length in seconds (positive integer). |
+| `ADMIN_EMAIL_TEST_RATE_LIMIT_MAX` | no | `5` | Optional per-Admin "Send test email" throttling: attempts allowed per window (positive integer). The message goes only to the Admin's own address. Every attempt counts. |
+| `ADMIN_EMAIL_TEST_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional "Send test email" throttling window length in seconds (positive integer). |
 | `PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX` | no | `10` | Optional password-reset inspection throttling per deployment: attempts allowed per window (positive integer). A valid pending reset inspection clears the window. |
 | `PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional password-reset inspection throttling window length in seconds (positive integer). |
 | `PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX` | no | `10` | Optional password-reset acceptance throttling per deployment: attempts allowed per window (positive integer). A successful acceptance clears the window. |
@@ -124,6 +128,11 @@ automatically.
 | `ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional Admin Workspace rename throttling window length in seconds (positive integer). |
 | `ATTACHMENT_PENDING_TTL_SECONDS` | no | `86400` | Optional pending Attachment lifetime in seconds. Unclaimed uploads expire after this period (24 hours by default); expired uploads are rejected on claim/download and removed with their local R2 objects by the Workspace DO maintenance alarm. Keep the default in production. |
 | `ATTACHMENT_CLEANUP_SWEEP_SECONDS` | no | `60` | Optional Attachment maintenance sweep cadence in seconds. The DO alarm sweeps expired pending uploads and retries failed R2 object deletions on this cadence (so cleanup retries happen within a minute, not after the pending TTL). Keep the default in production. |
+| `SMTP_HOST` | no | workerd app | Optional outbound email: DNS name of a public SMTP submission server with a publicly trusted certificate. Email is on only when `SMTP_HOST` and `MAIL_FROM` are both set; one without the other, or any other `SMTP_*` value without both, makes every request, the health check included, answer `503` with code `configuration_error` and no details. The logs name the setting once. With email on, invites are emailed, an Admin can resend one, and the Workspace page can send a test email to the Admin's own address. |
+| `SMTP_PORT` | no | workerd app | Submission port. Defaults to `587` for `starttls` and `465` for `tls`. Port `465` with `starttls`, or `587` with `tls`, is a startup error. |
+| `SMTP_SECURITY` | no | workerd app | `starttls` (default) or `tls` (implicit TLS). There is no plaintext mode. |
+| `SMTP_USERNAME`, `SMTP_PASSWORD` | no | workerd app | SMTP credentials. Set both or neither. They never appear in logs or API responses. Double-quote `SMTP_PASSWORD` in the env file (`SMTP_PASSWORD="p#ss word"`): workerd cuts an unquoted value at `#` and trims surrounding spaces, so the server would reject the shortened password with a 535. |
+| `MAIL_FROM` | no | workerd app | Sender, as `ops@example.com` or `Confab <ops@example.com>`. Double-quote it when it has a display name (`MAIL_FROM="Confab <ops@example.com>"`). |
 
 Compose-level variables (set in the shell or `.env`, not inside `env/production.env`):
 
@@ -186,7 +195,8 @@ than sign-in and the public setup/invite/reset inspection paths require an activ
 
 ### Invitations in production
 
-V1 has no SMTP, so Admins invite people out of band. A signed-in Admin opens
+Without email settings Admins invite people out of band; with `SMTP_HOST` and `MAIL_FROM` set the
+invite is also emailed. A signed-in Admin opens
 `APP_URL/admin/invites` (the `Invites` link under Administration in the shell) and creates an invite
 for an email address. Creating an invite returns a one-time link built from `APP_URL`:
 
@@ -1271,6 +1281,13 @@ do not arrive from a trusted proxy still resolve to their own peer address.
 - Caddy actively probes `GET /api/health` every 5 seconds with a 2 second timeout and expects
   `200`. When workerd is unavailable, Caddy marks the upstream down and returns `503` (fail closed)
   until the health check recovers.
+- Caddy's `reverse_proxy` has no default upstream response timeout (`response_header_timeout` and
+  `read_timeout` are unset, `dial_timeout` is 3 s), and the Caddyfile sets none, so Caddy itself
+  does not cut a slow request short. A request that waits on the mail server is the longest the API
+  makes: an Admin's invite, resend or test email waits at most 25 seconds for the send, well under
+  Caddy's one-minute `write_idle` default and the idle limits of a CDN or load balancer in front.
+  If your own proxy cuts requests sooner than 25 seconds, the invite page says the invite may have
+  been created and asks the Admin to check the list before trying again.
 - Caddy proxies `/ws` upgrades automatically. The app rejects non-GET (`405`), non-upgrade (`426`),
   foreign-Origin (`403`), and unauthenticated (`401`) requests as structured JSON through the
   proxy; authenticated same-origin upgrades return `101` and receive `message.created` and
@@ -1942,9 +1959,56 @@ Do not upgrade without a recent verified backup and a preserved previous image.
   migration 12 (`message_mentions_user_created_idx` and the mention-created Thread-participant
   backfill). V1 ships migrations 1–12 and the next free migration number is **13**; later changes
   append migrations 13+. Confirm the new commit's migration numbers and tests before deploying.
+- Migration 18 (`search_index_order_keys`) replaces the Search index, so that a Search reads
+  only Messages the caller can see and stops after one page. It adds `messages.search_key`,
+  replaces the `message_search_fts` table with the `message_search_index` FTS5 table, and keeps
+  `message_search_fts` as a view over it. The migration itself changes only the schema. In local
+  measurements in workerd, a Workspace upgraded through Migration 18 answered its first request
+  0.25 seconds after start with 60,000 Messages of 10,000 characters, and 0.29 seconds with
+  1,000,000 short Messages.
+- The index is then rebuilt from the `messages` table, newest Messages first, by the maintenance
+  alarm, never during startup. Each alarm runs one unit and commits it when the alarm ends: the
+  unit stops after about 25 ms of work, 1 MiB of Message text and file names, or 10,000 Messages,
+  whichever comes first, and always indexes at least one Message. The next alarm starts at once.
+  Everything except Search works during the rebuild. A request waits for about one unit: in local
+  measurements, requests during a rebuild took 28 to 35 ms at the median, and the slowest request
+  of a run took 53 to 67 ms, 67 ms with the machine at a load average of 4.4. These are typical
+  figures, not a bound. Search was back 9 seconds after start with 1,000,000 short Messages, 17
+  seconds with 200,000 Messages of 1,000 characters, and 49 seconds with 60,000 Messages of
+  10,000 characters. Until the rebuild finishes, `GET /api/search` answers `503` with code
+  `search_rebuilding` and `Retry-After: 60`, and the Search page shows "Search is unavailable
+  while its index is rebuilt after an upgrade. Try again in a few minutes." The Workspace logs
+  progress every 10 seconds and when the rebuild ends, for example
+  `{"level":"info","event":"search","msg":"search index rebuild progress","done":27068,"total":60000}`
+  and `{"level":"info","event":"search","msg":"search index rebuild finished",...}`. `done` counts
+  the Messages walked so far; Messages sent during the rebuild can take it past `total`.
+- A crash or restart during the rebuild keeps every committed unit and continues after the last
+  one. Only the unit that was running is lost. In a local test, killing workerd with `SIGKILL`
+  10 seconds into the rebuild of 60,000 Messages of 10,000 characters kept 13,914 indexed
+  Messages, and the restart continued from there. There is no size limit and no preflight check:
+  a larger Workspace takes longer to become searchable, not to start.
+- What the operator sees if Migration 18 goes wrong:
+  - **A migration statement fails** (for example, the disk is full): the migration rolls back and
+    the data stays at Migration 17. The Workspace logs
+    `{"level":"error","event":"error","msg":"workspace startup failed",...}` on every start, health
+    checks answer `503`, and requests fail. Fix the cause and restart, or roll back (below).
+  - **A rebuild unit fails:** the unit rolls back and the Workspace logs
+    `{"level":"error","event":"search","msg":"search index rebuild failed","errorName":"Error","attempt":1,"retryInMs":1000,"afterMessageId":"msg_...","nextMessageId":"msg_..."}`.
+    `afterMessageId` is the last Message the rebuild indexed and `nextMessageId` the first one of
+    the failed unit. The unit is retried after 1 second, then 2, 4, and so on up to 5 minutes, and
+    a restart retries it at once. Search keeps answering `503 search_rebuilding`; everything else
+    keeps working.
+  - **Some Messages cannot be indexed:** a Message whose `created_at` SQLite cannot read, or the
+    1,025th Message in one millisecond, is stored and delivered but text Search cannot find it.
+    Search with only filters (`in:`, `from:`, `has:attachment`) still returns it. Once the rebuild
+    finishes, and at every later start, the Workspace logs
+    `{"level":"warn","event":"search","msg":"messages not searchable","count":N}`. Messages dated
+    before 1970 or after 2248-09-26 are searchable and sort correctly.
 - Back up before upgrading: an upgrade runs migrations in place and there are no down migrations.
   Rollback therefore restores the pre-upgrade data directory and the previous pinned image, not
-  merely the old image against migrated data.
+  merely the old image against migrated data. After Migration 18 in particular, an earlier image
+  refuses the data directory (its schema version is newer than that code), so rolling back always
+  needs the pre-upgrade snapshot.
 
 ### Rollback
 

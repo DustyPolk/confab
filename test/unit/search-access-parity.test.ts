@@ -16,7 +16,7 @@ function createDb(): { db: DatabaseSync; sql: DomainSqlStorage } {
     exec<T extends Record<string, DomainSqlValue>>(query: string, ...bindings: unknown[]) {
       const st = db.prepare(query);
       const params = bindings as SQLInputValue[];
-      if (/^\s*SELECT\b/i.test(query)) {
+      if (/^\s*(SELECT|WITH)\b/i.test(query)) {
         const rows = st.all(...params) as T[];
         return { toArray: () => rows, one: () => rows[0]! };
       }

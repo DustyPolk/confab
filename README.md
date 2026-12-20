@@ -14,7 +14,9 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
 
 - **Workspace and accounts:** one Workspace per deployment, token-gated first-run setup,
   invite-only sign-up with single-use 7-day Invite links, Admin and Member roles, password-reset
-  links, profile editing, and uploaded Avatars.
+  links, profile editing, and uploaded Avatars. With optional outbound email configured, invites
+  are emailed to the invitee, an Admin can resend one, and a "Send test email" button checks the
+  settings; without it Admins copy the link and share it themselves.
 - **Channels and DMs:** public and private Channels (`#general` by default), editable Channel
   topics, and 1:1 direct messages. Private Channels and DMs are invisible to non-members, Admins
   included.
@@ -291,7 +293,9 @@ docs/                      Deployment runbook, V1 feature reference, test invent
 
 `workerd` reads bindings from the `--env-file` (`env/development.env` in dev, `env/production.env`
 in production; it does not read `.env` or `.dev.vars`). Invalid numeric values fall back to
-defaults.
+defaults. The one exception is the email settings (`SMTP_*`, `MAIL_FROM`): a partial or invalid
+combination makes every request, the health check included, answer `503 configuration_error`, and
+the logs name the setting, because sending nothing silently would be worse.
 
 | Binding | Required | Default | Purpose |
 | --- | --- | --- | --- |
@@ -307,6 +311,8 @@ defaults.
 | `INVITE_INSPECT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Invite inspection attempts per client IP. |
 | `INVITE_ACCEPT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Invite acceptance attempts per client IP. |
 | `ADMIN_INVITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Invite create/revoke attempts per Admin (`resetOnSuccess: false`). |
+| `ADMIN_INVITE_RESEND_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Invite resend attempts per Admin; each can send an email, so it has its own budget (`resetOnSuccess: false`). |
+| `ADMIN_EMAIL_TEST_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `5` / `900` | Admin "Send test email" attempts per Admin (`resetOnSuccess: false`). |
 | `PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Password-reset inspection attempts per client IP. |
 | `PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Password-reset acceptance attempts per client IP. |
 | `ADMIN_MEMBER_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Member update & reset-link creation attempts per Admin (`resetOnSuccess: false`). |
@@ -327,10 +333,16 @@ defaults.
 | `PIN_TOGGLE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Conversation Pin add/remove attempts per Member (hard 25-Pin cap per Conversation). |
 | `ATTACHMENT_PENDING_TTL_SECONDS` | No | `86400` | Unclaimed pending Attachment lifetime before alarm expiry. |
 | `ATTACHMENT_CLEANUP_SWEEP_SECONDS` | No | `60` | Workspace DO maintenance alarm cadence (Attachments, Avatars, sessions, rate limits). |
+| `SEARCH_INDEX_REBUILD_UNIT_MESSAGES` | No | `10000` | Most Messages one maintenance alarm indexes while Migration 18 rebuilds the Search index. Tests lower it; keep the default in production. |
 | `ATTACHMENT_PENDING_MAX_COUNT` | No | `20` | Per-Member cap on unclaimed pending Attachment count. |
 | `ATTACHMENT_PENDING_MAX_BYTES` | No | `262144000` | Per-Member cap on unclaimed pending Attachment bytes (250 MB). |
 | `ATTACHMENT_WORKSPACE_MAX_BYTES` | No | `5368709120` | Unified Workspace-wide local-R2 byte quota across Attachments and Avatars (5 GB). |
 | `MAX_WEBSOCKETS_PER_USER` | No | `16` | Maximum concurrent `/ws` connections per User (`429 rate_limited` above cap). |
+| `SMTP_HOST` | No | none | Outbound email: public DNS name of the SMTP submission server. Email is on only when this and `MAIL_FROM` are both set; one without the other makes every request answer `503 configuration_error`. |
+| `SMTP_PORT` | No | `587` (`465` for `tls`) | Submission port. `465` with `starttls`, or `587` with `tls`, is a startup error. |
+| `SMTP_SECURITY` | No | `starttls` | `starttls` or `tls` (implicit TLS). There is no plaintext mode. |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` | No | none | SMTP credentials. Set both or neither. Never logged or returned by the API. Double-quote `SMTP_PASSWORD` in the env file (`SMTP_PASSWORD="p#ss word"`): workerd cuts an unquoted value at `#` and trims surrounding spaces. |
+| `MAIL_FROM` | No | none | Sender: `ops@example.com` or `Confab <ops@example.com>`. Double-quote it when it has a display name. |
 
 Caddy and Compose production variables (`CONFAB_DOMAIN`, `CONFAB_ACME_EMAIL`, backup paths)
 are documented in `env/production.env.example`, `env/backup.env.example`, and

@@ -14,3 +14,5 @@ Accounts use email and password plus a unique handle; there is no self-signup, e
 - Invites and password resets depend on an Admin delivering links manually.
 - No email verification means Admins vouch for invitee emails; links are single-use and expire after 7 days.
 - WebSocket upgrades authenticate with the same session cookie as HTTP requests.
+
+> Partly superseded by [ADR-0008](0008-optional-outbound-email.md): a deployment may now opt in to sending Invites and password resets by email. Without mail settings, everything above still holds.

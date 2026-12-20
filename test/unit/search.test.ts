@@ -7,6 +7,7 @@ import {
   SEARCH_PAGE_MAX_LIMIT,
   SEARCH_QUERY_MAX_LENGTH,
   buildSearchMatchHighlights,
+  computeHighlightRanges,
   formatSearchCursor,
   parseSearchCursor,
   parseSearchPageQuery,
@@ -201,13 +202,12 @@ describe("parseSearchPageQuery and Search cursors", () => {
 });
 
 describe("buildSearchMatchHighlights and splitTextWithHighlights", () => {
-  it("produces non-overlapping plain-text ranges for body terms, quoted phrases, and Attachment filenames", () => {
+  it("reports Attachment filename ranges only and splits text into highlighted segments", () => {
     const parsed = parseSearchQuery('depl "rollout plan" runbook');
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
 
     const highlights = buildSearchMatchHighlights(
-      "Check the deployment rollout plan before shipping.",
       [
         { id: "att_1", filename: "runbook-v2.pdf" },
         { id: "att_2", filename: "diagram.png" },
@@ -215,13 +215,7 @@ describe("buildSearchMatchHighlights and splitTextWithHighlights", () => {
       parsed.value.terms,
     );
 
-    expect(highlights.bodyExcerpt).toBe("Check the deployment rollout plan before shipping.");
-    const bodySegments = splitTextWithHighlights(highlights.bodyExcerpt, highlights.bodyRanges);
-    expect(bodySegments.filter((segment) => segment.highlighted).map((segment) => segment.text)).toEqual([
-      "deployment",
-      "rollout plan",
-    ]);
-
+    expect(Object.keys(highlights)).toEqual(["attachments"]);
     expect(highlights.attachments).toHaveLength(1);
     expect(highlights.attachments[0]!.attachmentId).toBe("att_1");
     const attSegments = splitTextWithHighlights(
@@ -231,20 +225,15 @@ describe("buildSearchMatchHighlights and splitTextWithHighlights", () => {
     expect(attSegments.filter((segment) => segment.highlighted).map((segment) => segment.text)).toEqual([
       "runbook",
     ]);
-  });
 
-  it("centers long body excerpts around the first match with valid in-bounds ranges", () => {
-    const parsed = parseSearchQuery("needle");
-    expect(parsed.ok).toBe(true);
-    if (!parsed.ok) return;
-
-    const longBody = `${"alpha ".repeat(80)}found the needle right here${" omega".repeat(80)}`;
-    const highlights = buildSearchMatchHighlights(longBody, [], parsed.value.terms);
-    expect(highlights.bodyExcerpt.length).toBeLessThanOrEqual(244);
-    expect(highlights.bodyExcerpt).toContain("needle");
-    expect(highlights.bodyRanges).toHaveLength(1);
-    const range = highlights.bodyRanges[0]!;
-    expect(highlights.bodyExcerpt.slice(range.start, range.end)).toBe("needle");
+    const bodySegments = splitTextWithHighlights(
+      "Check the deployment rollout plan before shipping.",
+      computeHighlightRanges("Check the deployment rollout plan before shipping.", parsed.value.terms),
+    );
+    expect(bodySegments.filter((segment) => segment.highlighted).map((segment) => segment.text)).toEqual([
+      "deployment",
+      "rollout plan",
+    ]);
   });
 
   it("updates query filter tokens cleanly for UI filter controls", () => {
@@ -274,7 +263,7 @@ function createSearchTestDb(): { db: DatabaseSync; sql: DomainSqlStorage } {
     exec<T extends Record<string, DomainSqlValue>>(query: string, ...bindings: unknown[]) {
       const statement = db.prepare(query);
       const params = bindings as SQLInputValue[];
-      if (/^\s*SELECT\b/i.test(query)) {
+      if (/^\s*(SELECT|WITH)\b/i.test(query)) {
         const rows = statement.all(...params) as T[];
         return {
           toArray: () => rows,
@@ -519,7 +508,8 @@ describe("searchMessages and atomic FTS5 index maintenance (node:sqlite)", () =>
 });
 
 describe("searchMessages work stays inside the caller's Conversations", () => {
-  const PAGE_QUERY_MARKER = "ORDER BY m.created_at DESC, m.id DESC";
+  // Page queries read index entries, or Messages directly for a sparse filter.
+  const PAGE_QUERY_MARKERS = ["FROM message_search_index f", "m.search_key AS search_key"];
   const baseMs = Date.UTC(2026, 11, 18, 9, 0, 0);
   const generousLimit = { maxAttempts: 100, windowSeconds: 60 };
 
@@ -566,13 +556,15 @@ describe("searchMessages work stays inside the caller's Conversations", () => {
     });
 
     const plans: string[][] = [];
+    const matches: string[] = [];
     const recording: DomainSqlStorage = {
       exec<T extends Record<string, DomainSqlValue>>(query: string, ...bindings: unknown[]) {
-        if (query.includes(PAGE_QUERY_MARKER)) {
+        if (PAGE_QUERY_MARKERS.some((marker) => query.includes(marker))) {
           const plan = db.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...(bindings as SQLInputValue[])) as {
             detail: string;
           }[];
           plans.push(plan.map((row) => row.detail));
+          matches.push(String(bindings[0]));
         }
         return sql.exec<T>(query, ...bindings);
       },
@@ -581,6 +573,7 @@ describe("searchMessages work stays inside the caller's Conversations", () => {
       const parsed = parseSearchQuery(q);
       if (!parsed.ok) throw new Error(parsed.message);
       plans.length = 0;
+      matches.length = 0;
       const result = searchMessages(
         recording,
         { actingUserId, parsed: parsed.value, before: null, limit: 25 },
@@ -588,47 +581,60 @@ describe("searchMessages work stays inside the caller's Conversations", () => {
         baseMs + 10_000,
       );
       if (result.status !== "ok") throw new Error(`search returned ${result.status}`);
-      expect(plans).toHaveLength(1);
-      return { ids: result.results.map((item) => item.messageId), plan: plans[0]! };
+      expect(plans.length).toBeLessThanOrEqual(1);
+      return {
+        ids: result.results.map((item) => item.messageId),
+        pageQueries: plans.length,
+        plan: plans[0] ?? [],
+        match: matches[0] ?? "",
+      };
     };
-    return { db, search };
+    const indexMatches = (match: string) =>
+      (db.prepare("SELECT count(*) AS n FROM message_search_index WHERE message_search_index MATCH ?").get(match) as { n: number }).n;
+    return { db, search, indexMatches };
   }
 
-  it("drops text matches in unreadable Conversations on the index row, before any Message lookup", () => {
-    const { db, search } = setup();
+  it("asks FTS5 only for matches in the caller's Conversations and reads one page in index order", () => {
+    const { db, search, indexMatches } = setup();
     try {
-      expect(search("usr_bob", "rollout").ids).toEqual(["msg_secret_2", "msg_general_1", "msg_secret_1"]);
+      const bob = search("usr_bob", "rollout");
+      expect(bob.ids).toEqual(["msg_secret_2", "msg_general_1", "msg_secret_1"]);
+      expect(indexMatches(bob.match)).toBe(3);
 
-      const { ids, plan } = search("usr_carol", "rollout");
-      expect(ids).toEqual(["msg_general_1"]);
-      // SQLite lists a subquery under the loop that evaluates it. The readable
-      // Conversation list must be consulted inside the FTS5 scan, ahead of the
-      // Message lookup, so an unreadable match never costs a Message read.
-      const ftsScan = plan.findIndex((detail) => detail.startsWith("SCAN message_search_fts"));
-      const messageLookup = plan.findIndex((detail) => detail.startsWith("SEARCH m "));
-      const readableList = plan.findIndex((detail) => detail.startsWith("LIST SUBQUERY"));
+      const carol = search("usr_carol", "rollout");
+      expect(carol.ids).toEqual(["msg_general_1"]);
+      // The FTS5 query itself selects only Carol's readable matches, so the
+      // two #secret matches are never visited, let alone looked up.
+      expect(indexMatches(carol.match)).toBe(1);
+      // FTS5 drives the page in search key order and each Message is found by
+      // key; SQLite sorts nothing, and only the page itself is sorted after.
+      const { plan } = carol;
+      const ftsScan = plan.findIndex((detail) => /^SCAN f VIRTUAL TABLE INDEX \d+:M/.test(detail));
+      const messageLookup = plan.findIndex((detail) => detail.startsWith("SEARCH m USING INDEX messages_search_key_idx"));
       expect(ftsScan, plan.join("\n")).toBeGreaterThanOrEqual(0);
-      expect(readableList, plan.join("\n")).toBeGreaterThan(ftsScan);
-      expect(messageLookup, plan.join("\n")).toBeGreaterThan(readableList);
+      expect(messageLookup, plan.join("\n")).toBeGreaterThan(ftsScan);
+      expect(plan, plan.join("\n")).not.toContain("USE TEMP B-TREE FOR ORDER BY");
     } finally {
       db.close();
     }
   });
 
   it("reaches Messages only through the caller's Conversations when there is no text query", () => {
-    const { db, search } = setup();
+    const { db, search, indexMatches } = setup();
     try {
-      for (const q of ["from:@bob", "has:attachment", "in:#general from:@bob"]) {
+      // Sparse filters read Messages through the author or Attachment index;
+      // neither path scans the Messages table.
+      for (const q of ["from:@bob", "has:attachment", "in:#general from:@bob", "in:#general"]) {
         const { ids, plan } = search("usr_carol", q);
         expect(ids, q).toEqual(q === "has:attachment" ? [] : ["msg_general_1"]);
-        // No walk over every Message in the Workspace: each Message read is an
-        // index search keyed by one of the caller's Conversation IDs.
+        expect(plan.some((detail) => /^SEARCH (m|f)\b/.test(detail) || /^SCAN f\b/.test(detail)), `${q}\n${plan.join("\n")}`).toBe(true);
         expect(plan.some((detail) => /^SCAN m\b/.test(detail)), `${q}\n${plan.join("\n")}`).toBe(false);
-        expect(
-          plan.some((detail) => /^SEARCH m USING .*\(conversation_id=\?/.test(detail)),
-          `${q}\n${plan.join("\n")}`,
-        ).toBe(true);
       }
+      // A Channel filter alone walks only that Channel's index entries.
+      const general = search("usr_carol", "in:#general");
+      expect(indexMatches(general.match)).toBe(1);
+      // A Channel the caller cannot read is not even queried.
+      expect(search("usr_carol", "in:#secret rollout")).toMatchObject({ ids: [], pageQueries: 0 });
     } finally {
       db.close();
     }

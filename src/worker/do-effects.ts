@@ -158,18 +158,30 @@ export interface AlarmStorage {
 export interface MaintenanceAlarmInput {
   readonly nowMs: number;
   readonly sweepSeconds: number;
+  /** When work that does not wait for the cadence, such as the next search index rebuild unit, is due. */
+  readonly dueWorkAt?: number | null;
   readonly hasCadenceWork: boolean;
   readonly nextSessionExpiryMs: number | null;
 }
 
 /**
  * Computes the next maintenance alarm timestamp in ms, or null when nothing
- * requires future cleanup. Cadence work (pending Attachments/Avatars, queued
+ * requires future cleanup. Due work runs when due, if that is sooner than
+ * anything else. Cadence work (pending Attachments/Avatars, queued
  * R2 deletes, prunable sessions, or rate-limit buckets) runs on the configured
  * sweep cadence; otherwise, active sessions schedule a wake-up at their
  * earliest expiry (never sooner than the configured sweep cadence).
  */
 export function computeNextMaintenanceAlarmAt(input: MaintenanceAlarmInput): number | null {
+  const maintenanceAt = computeNextCadenceAlarmAt(input);
+  const dueAt = input.dueWorkAt ?? null;
+  if (dueAt === null || (maintenanceAt !== null && maintenanceAt < dueAt)) {
+    return maintenanceAt;
+  }
+  return dueAt;
+}
+
+function computeNextCadenceAlarmAt(input: MaintenanceAlarmInput): number | null {
   const cadenceAt = attachmentMaintenanceAt(input.nowMs, input.sweepSeconds);
   if (input.hasCadenceWork) {
     return cadenceAt;

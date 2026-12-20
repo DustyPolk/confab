@@ -91,7 +91,7 @@ export function readConversationAudience(
  * sync for active Members). DMs require the acting Member to be one of the
  * fixed two participants stored for the DM Conversation; deactivated
  * participants lose access while the other participant keeps access.
- * `listConversationAccessUserIds` restates this rule in set-based SQL; the
+ * `readConversationMembers` restates this rule in set-based SQL; the
  * "lists exactly the Users the per-User access check allows" test in
  * test/unit/fanout-reads.test.ts keeps the two equal.
  */
@@ -166,48 +166,65 @@ export function checkConversationAccess(
   return { status: "not_found" };
 }
 
+/** A Conversation's attached Users, read in one query. */
+export interface ConversationMembers {
+  /**
+   * Every User attached to the Conversation whatever their Membership status:
+   * the Channel's membership rows, or both DM participants. Realtime fanout
+   * looks up these Users' sockets, so a deactivated member's open socket is
+   * still revoked. Never an access decision.
+   */
+  readonly all: readonly string[];
+  /** The Users for whom `checkConversationAccess` returns `allowed`. */
+  readonly withAccess: ReadonlySet<string>;
+}
+
 /**
- * Lists every User for whom `checkConversationAccess` returns `allowed`:
- * active Members with a Channel membership row, or the active participants of
- * a DM. Realtime fanout uses this to check every connected User against one
+ * Reads a Conversation's members and which of them have access: active
+ * Members with a Channel membership row, or the active participants of a DM.
+ * Realtime fanout uses this to check every connected User against one
  * snapshot in a constant number of queries. Mirrors `checkConversationAccess`
  * (deriving it from that would cost one query set per User); the parity test
  * "lists exactly the Users the per-User access check allows" guards drift.
  */
-export function listConversationAccessUserIds(
+export function readConversationMembers(
   sql: DomainSqlStorage,
   conversationId: string,
-): ReadonlySet<string> {
+): ConversationMembers {
   const audience = readConversationAudience(sql, conversationId);
   if (audience === null) {
-    return new Set();
+    return { all: [], withAccess: new Set() };
   }
-  if (audience.kind === "channel") {
-    return new Set(
-      sql
-        .exec<{ user_id: string }>(
-          `SELECT cm.user_id
-             FROM channel_members cm
-             JOIN memberships ms ON ms.user_id = cm.user_id
-            WHERE cm.conversation_id = ? AND ms.status = 'active'`,
-          conversationId,
-        )
-        .toArray()
-        .map((row) => row.user_id),
-    );
-  }
-  return new Set(
-    sql
-      .exec<{ user_id: string }>(
-        `SELECT ms.user_id
-           FROM dm_conversations dm
-           JOIN memberships ms ON ms.user_id IN (dm.user_low_id, dm.user_high_id)
-          WHERE dm.conversation_id = ? AND ms.status = 'active'`,
-        conversationId,
-      )
-      .toArray()
-      .map((row) => row.user_id),
-  );
+  const rows =
+    audience.kind === "channel"
+      ? sql
+          .exec<{ user_id: string; status: string | null }>(
+            `SELECT cm.user_id, ms.status
+               FROM channel_members cm
+               LEFT JOIN memberships ms ON ms.user_id = cm.user_id
+              WHERE cm.conversation_id = ?`,
+            conversationId,
+          )
+          .toArray()
+      : sql
+          .exec<{ user_id: string; status: string | null }>(
+            `SELECT dm.user_low_id AS user_id, ms.status
+               FROM dm_conversations dm
+               LEFT JOIN memberships ms ON ms.user_id = dm.user_low_id
+              WHERE dm.conversation_id = ?
+             UNION ALL
+             SELECT dm.user_high_id AS user_id, ms.status
+               FROM dm_conversations dm
+               LEFT JOIN memberships ms ON ms.user_id = dm.user_high_id
+              WHERE dm.conversation_id = ?`,
+            conversationId,
+            conversationId,
+          )
+          .toArray();
+  return {
+    all: rows.map((row) => row.user_id),
+    withAccess: new Set(rows.filter((row) => row.status === "active").map((row) => row.user_id)),
+  };
 }
 
 /**

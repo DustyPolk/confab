@@ -40,6 +40,7 @@ import {
 } from "./routes/conversations";
 import {
   handleAdminInviteCreate,
+  handleAdminInviteResend,
   handleAdminInviteRevoke,
   handleAdminInvitesList,
   handleInviteAccept,
@@ -60,6 +61,7 @@ import {
 } from "./routes/messages";
 import { handleHealth, handleRealtime } from "./routes/system";
 import {
+  handleAdminEmailTest,
   handleAdminMemberPasswordReset,
   handleAdminMemberUpdate,
   handleAdminMembersList,
@@ -81,6 +83,7 @@ const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) => [
   r.member("GET", "/api/workspace", handleWorkspaceGet),
   r.admin("PATCH", "/api/workspace", handleWorkspacePatch),
   r.member("GET", "/api/members", handleMembersList),
+  r.admin("POST", "/api/admin/email/test", handleAdminEmailTest),
   r.admin("GET", "/api/admin/members", handleAdminMembersList),
   r.admin("PATCH", "/api/admin/members/:userId", handleAdminMemberUpdate),
   r.admin("POST", "/api/admin/members/:userId/password-resets", handleAdminMemberPasswordReset),
@@ -102,6 +105,7 @@ const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) => [
   r.public("POST", "/api/password-resets/accept", handlePasswordResetAccept),
   r.admin("GET", "/api/admin/invites", handleAdminInvitesList),
   r.admin("POST", "/api/admin/invites", handleAdminInviteCreate),
+  r.admin("POST", "/api/admin/invites/:inviteId/resend", handleAdminInviteResend),
   r.admin("DELETE", "/api/admin/invites/:inviteId", handleAdminInviteRevoke),
 
   // Channels, Conversations, Read State & Mentions

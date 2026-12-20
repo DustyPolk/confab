@@ -2,6 +2,8 @@ import { Fragment, useMemo, type ReactNode } from "react";
 
 import type { MessageMention } from "../shared/api";
 import { parseMarkdown, type BlockNode, type InlineNode } from "../shared/markdown";
+import { buildSearchExcerpt } from "../shared/search-excerpt";
+import type { SearchTerm } from "../shared/search";
 import { useUserIdentity } from "./user-identity";
 
 export interface MarkdownBodyProps {
@@ -11,7 +13,20 @@ export interface MarkdownBodyProps {
   mentions: readonly MessageMention[];
   /** Optional acting Member's User ID to highlight self-mentions in warm Slack yellow. */
   currentUserId?: string;
+  /**
+   * Optional renderer for plain text runs, used by Search to mark matched
+   * terms. It receives source text and must return React nodes, never markup.
+   */
+  renderText?: (text: string) => ReactNode;
 }
+
+interface RenderContext {
+  readonly mentionByHandle: ReadonlyMap<string, MessageMention>;
+  readonly currentUserId: string | undefined;
+  readonly renderText: (text: string) => ReactNode;
+}
+
+const plainText = (text: string): ReactNode => text;
 
 /**
  * Safely renders the Message Markdown subset from the shared parser AST. Every
@@ -28,7 +43,50 @@ export function MarkdownBody({
   body,
   mentions,
   currentUserId,
+  renderText = plainText,
 }: MarkdownBodyProps): React.JSX.Element {
+  const blocks = useMemo(() => parseMarkdown(body), [body]);
+  const context = useRenderContext(mentions, currentUserId, renderText);
+  return <>{renderBlocks(blocks, context)}</>;
+}
+
+export interface MarkdownExcerptProps extends Omit<MarkdownBodyProps, "renderText"> {
+  /** Search terms that centre the excerpt on the first match. */
+  terms: readonly SearchTerm[];
+  /** Visible-character budget of the excerpt, ellipses excluded. */
+  maxLength?: number;
+  renderText?: (text: string) => ReactNode;
+}
+
+/**
+ * Renders a one-line excerpt of a Message body with the same inline renderer
+ * as `MarkdownBody`, so formatting, links, and mentions look as they do in the
+ * timeline while the cut stays balanced (see `buildSearchExcerpt`).
+ */
+export function MarkdownExcerpt({
+  body,
+  mentions,
+  currentUserId,
+  terms,
+  maxLength,
+  renderText = plainText,
+}: MarkdownExcerptProps): React.JSX.Element | null {
+  const nodes = useMemo(
+    () => buildSearchExcerpt(body, terms, maxLength),
+    [body, terms, maxLength],
+  );
+  const context = useRenderContext(mentions, currentUserId, renderText);
+  if (nodes.length === 0) {
+    return null;
+  }
+  return <p className="markdown-paragraph">{renderInline(nodes, context)}</p>;
+}
+
+function useRenderContext(
+  mentions: readonly MessageMention[],
+  currentUserId: string | undefined,
+  renderText: (text: string) => ReactNode,
+): RenderContext {
   const { resolveUser } = useUserIdentity();
   const mentionByHandle = useMemo(() => {
     const map = new Map<string, MessageMention>();
@@ -37,23 +95,18 @@ export function MarkdownBody({
     }
     return map;
   }, [mentions, resolveUser]);
-  const blocks = useMemo(() => parseMarkdown(body), [body]);
-
-  return <>{renderBlocks(blocks, mentionByHandle, currentUserId)}</>;
+  return { mentionByHandle, currentUserId, renderText };
 }
 
-function renderInline(
-  nodes: readonly InlineNode[],
-  mentionByHandle: ReadonlyMap<string, MessageMention>,
-  currentUserId: string | undefined,
-): ReactNode[] {
+function renderInline(nodes: readonly InlineNode[], context: RenderContext): ReactNode[] {
+  const { mentionByHandle, currentUserId, renderText } = context;
   return nodes.map((node, index) => {
     switch (node.type) {
       case "text":
-        return <Fragment key={index}>{node.text}</Fragment>;
+        return <Fragment key={index}>{renderText(node.text)}</Fragment>;
       case "html":
         // Raw HTML-looking source is inert literal text, never markup.
-        return <Fragment key={index}>{node.text}</Fragment>;
+        return <Fragment key={index}>{renderText(node.text)}</Fragment>;
       case "code":
         return (
           <code key={index} className="markdown-inline-code" data-testid="markdown-inline-code">
@@ -62,12 +115,12 @@ function renderInline(
         );
       case "strong":
         return (
-          <strong key={index}>{renderInline(node.children, mentionByHandle, currentUserId)}</strong>
+          <strong key={index}>{renderInline(node.children, context)}</strong>
         );
       case "em":
-        return <em key={index}>{renderInline(node.children, mentionByHandle, currentUserId)}</em>;
+        return <em key={index}>{renderInline(node.children, context)}</em>;
       case "strike":
-        return <del key={index}>{renderInline(node.children, mentionByHandle, currentUserId)}</del>;
+        return <del key={index}>{renderInline(node.children, context)}</del>;
       case "link":
         return (
           <a
@@ -78,7 +131,7 @@ function renderInline(
             target="_blank"
             rel="noopener noreferrer nofollow"
           >
-            {renderInline(node.children, mentionByHandle, currentUserId)}
+            {renderInline(node.children, context)}
           </a>
         );
       case "mention": {
@@ -104,17 +157,13 @@ function renderInline(
   });
 }
 
-function renderBlocks(
-  blocks: readonly BlockNode[],
-  mentionByHandle: ReadonlyMap<string, MessageMention>,
-  currentUserId: string | undefined,
-): ReactNode[] {
+function renderBlocks(blocks: readonly BlockNode[], context: RenderContext): ReactNode[] {
   return blocks.map((block, index) => {
     switch (block.type) {
       case "paragraph":
         return (
           <p key={index} className="markdown-paragraph">
-            {renderInline(block.children, mentionByHandle, currentUserId)}
+            {renderInline(block.children, context)}
           </p>
         );
       case "blockquote":
@@ -124,7 +173,7 @@ function renderBlocks(
             className="markdown-blockquote"
             data-testid="markdown-blockquote"
           >
-            {renderBlocks(block.children, mentionByHandle, currentUserId)}
+            {renderBlocks(block.children, context)}
           </blockquote>
         );
       case "code-block":

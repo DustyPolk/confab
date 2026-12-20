@@ -91,7 +91,9 @@ are ever sent.
 | `POST /api/invites/inspect` | Public | Requires a same-origin `Origin` and is throttled; accepts `token` only in the JSON body; returns `{ "valid": true, "email", "workspaceName", "expiresAt" }` for a valid pending invite, and the generic `404 invite_unavailable` for every other token. |
 | `POST /api/invites/accept` | Public | Requires a same-origin `Origin` and is throttled; accepts `token`, `handle`, `displayName`, and `password` in the body (never an email); creates the User with the invite's bound email, an active Member Membership, `#general` membership, and a fresh session (rotating out and closing the WebSockets of any session cookie presented on the request); consumes the invite; returns `201` with the session state and `Set-Cookie`. |
 | `GET /api/admin/invites` | Admin | Lists invite metadata and derived status (`pending`, `used`, `revoked`, `expired`) newest-first; never returns raw tokens, token hashes, or invite URLs. |
-| `POST /api/admin/invites` | Admin | Requires a same-origin `Origin` and is throttled per Admin; accepts `email`, rejects emails already belonging to a User (`409 email_taken`), and returns `201` with invite metadata plus the one-time `inviteUrl` whose raw token is in the URL fragment. |
+| `POST /api/admin/invites` | Admin | Requires a same-origin `Origin` and is throttled per Admin; accepts `email`, rejects emails already belonging to a User (`409 email_taken`), and returns `201` with invite metadata, the one-time `inviteUrl` whose raw token is in the URL fragment, and `delivery` (below). |
+| `POST /api/admin/invites/:inviteId/resend` | Admin | Requires a same-origin `Origin` and has its own per-Admin throttle (`adminInviteResend`, `10 / 900s`). Replaces a pending invite in one DO transaction: the old invite is revoked and a fresh invite for the same email is created (new 7-day expiry, `created_by` is the acting Admin), so two concurrent resends leave exactly one pending invite. Returns `201 { "invite", "revokedInvite", "inviteUrl", "delivery" }`. `403 forbidden` for a non-Admin, `404 invite_not_found` for unknown ids, `409 invite_not_pending` for used, revoked, or expired invites, `409 email_taken` if a User now owns the email, `429` when throttled (checked before the invite is looked up, so every attempt counts), `500 configuration_error` when `APP_URL` cannot build an invite link (nothing is changed). Works with email off (`delivery` is `not_configured`; the Admin copies the new link). |
+| `POST /api/admin/email/test` | Admin | Requires a same-origin `Origin`, has its own per-Admin throttle (`adminEmailTest`, `5 / 900s`), and accepts no input: the recipient is always the signed-in Admin's own stored email, never a request field. Returns `200 { "recipient", "delivery" }`, `403 forbidden` for a non-Admin, `409 email_not_configured` when email is off (checked first, so it does not use the throttle), or `429` when throttled. |
 | `DELETE /api/admin/invites/:inviteId` | Admin | Requires a same-origin `Origin` and is throttled per Admin; revokes a pending invite (`409 invite_not_pending` for used, revoked, or expired invites; `404 invite_not_found` for unknown ids) and returns the updated metadata. |
 | `GET /api/workspace` | Active session | Returns `{ "workspace": { "id", "name", "createdAt" } }`; unauthenticated and deactivated callers receive `401`. |
 | `PATCH /api/workspace` | Admin | Requires a same-origin `Origin` and is throttled per Admin; accepts `name` (1–80 characters, trimmed) and returns the updated Workspace summary. Persists across restart and is reflected in every later session/Workspace read. |
@@ -128,7 +130,8 @@ non-participants, with both fields always `false`/`0` on Replies). Tombstoned ro
 | `GET /ws` | Active session, allowed `Origin` | Upgrades to the server-push realtime WebSocket. Non-GET is `405 method_not_allowed`; a non-upgrade request is `426 upgrade_required`; a missing or disallowed `Origin` is `403 origin_not_allowed` (checked before authentication); missing, invalid, revoked, or deactivated sessions are `401 unauthenticated`. All rejections are structured JSON before any upgrade. See [Realtime WebSocket events and reconnect](#realtime-websocket-events-and-reconnect). |
 
 `POST /api/setup`, `POST /api/auth/login`, `GET /api/auth/me`, `PATCH /api/auth/me`, and
-`POST /api/invites/accept` share this session response shape:
+`POST /api/invites/accept` share this session response shape (`emailEnabled` is a single boolean: it
+is `true` only when `SMTP_HOST` and `MAIL_FROM` are configured, and no mail setting is ever returned):
 
 ```json
 {
@@ -149,6 +152,7 @@ non-participants, with both fields always `false`/`0` on Replies). Tombstoned ro
     "isGeneral": true,
     "joined": true
   },
+  "emailEnabled": false,
   "capabilities": {
     "manageWorkspace": true,
     "manageInvites": true,
@@ -193,7 +197,8 @@ Behavior and session-response notes:
 ## Invitation API and flow
 
 Invitations are Admin-created, email-bound, single-use links that expire after 7 days. There is no
-self-signup, email delivery, or SMTP: an Admin copies the one-time link and shares it out of band.
+self-signup. With email off an Admin copies the one-time link and shares it out of band; with email
+on (`SMTP_HOST` and `MAIL_FROM`) the invite is also emailed, and the Admin can still copy the link.
 
 - **Creating an invite:** `POST /api/admin/invites` with `{ "email": "…" }` validates and normalizes
   the email, rejects an email that already belongs to any User (active or deactivated) with
@@ -212,15 +217,35 @@ self-signup, email delivery, or SMTP: an Admin copies the one-time link and shar
       "usedBy": null,
       "revokedAt": null
     },
-    "inviteUrl": "http://localhost:5173/invite#inv_…"
+    "inviteUrl": "http://localhost:5173/invite#inv_…",
+    "delivery": { "status": "not_configured" }
   }
   ```
+
+  `delivery` is always present. `not_configured` means email is off; `{ "status": "sent" }` means
+  the mail server accepted the message; `{ "status": "failed", "reason": "…" }` means the invite
+  exists and its link is valid but the email was not sent. Reasons are `auth_failed`, `tls_failed`,
+  `unreachable`, `timeout`, `recipient_rejected`, `server_rejected`, `temporary_failure` (a
+  temporary `4xx` refusal at any step; try again later), `protocol_error`, `invalid_message`, and
+  `internal_error`; the API never returns a mail server's reply text, a
+  response code, or any setting. The SMTP conversation runs in the Worker after the Workspace DO
+  has committed the invite, so a failed or slow send never rolls the invite back and never holds
+  the DO. The send waits at most 25 seconds, so the create response never outlasts a proxy. The
+  subject is `You are invited to join <Workspace name> on Confab` and the body names the Workspace
+  and the inviting Admin and carries the link with the 7-day expiry. Names are collapsed to one
+  line, HTML-escaped, and defanged (`://`, `www.`, `@`, and dotted host-like words are written in
+  brackets, as in `evil[.]example`), so a name cannot add a link or an address; the only link is
+  the one built from `APP_URL`. A name in the subject is clipped to 100 UTF-16 units at a
+  character boundary. Every send attempt (success or failure)
+  is logged as `{ event: "mail", purpose, result }` with no address, link, or body.
 
   `inviteUrl` is built from `APP_URL` (never the request `Host`) and is the only place the raw token
   ever appears. Only the SHA-256 hash of the token is stored. `GET /api/admin/invites` lists
   metadata and derived status newest-first and never returns raw tokens, token hashes, or links.
   `DELETE /api/admin/invites/:inviteId` revokes a pending invite; used, revoked, and expired invites
   cannot be revoked (`409 invite_not_pending`).
+  `POST /api/admin/invites/:inviteId/resend` is described in the route table; the old link stops
+  working the moment the new one exists.
   Creating multiple pending invites for the same email is allowed; once one is accepted, the email
   belongs to that User and other pending invites for it fail at acceptance with `409 email_taken`
   (and can be revoked) until they expire.
@@ -258,7 +283,11 @@ self-signup, email delivery, or SMTP: an Admin copies the one-time link and shar
   all show the same “Invite unavailable” state with no bound email or Workspace. On success the new
   Member is taken to the authenticated shell. `/admin/invites` (linked from the shell's
   Administration section for Admins, hidden for Members) creates invites, shows and copies the
-  one-time link once, lists invite statuses, and revokes pending invites.
+  one-time link once, lists invite statuses, and revokes pending invites. When
+  `emailEnabled` is true the page says the invite was emailed (or that sending failed, why, and
+  to copy the link), and pending invites also offer Resend; `/admin/workspace` gains an Email
+  section with "Send test email" (to the Admin's own address, with a hint for each failure
+  reason). With email off neither page offers anything about email.
 
 ## Member administration, roles, and Workspace settings
 
@@ -1954,7 +1983,7 @@ admission, WebSocket frame discipline, and snapshot restore validation:
   legitimate IP), per-IP (`SIGN_IN_IP_RATE_LIMIT_*`, `50 / 900s`, never reset on success), and a
   high-threshold global per-email emergency circuit breaker
   (`SIGN_IN_EMAIL_GLOBAL_RATE_LIMIT_*`, `100 / 900s`, never reset on success).
-- **Admin & per-Member mutation throttles:** `adminInvite`, `adminMember`, `adminWorkspace`, and
+- **Admin & per-Member mutation throttles:** `adminInvite`, `adminInviteResend`, `adminEmailTest`, `adminMember`, `adminWorkspace`, and
   `channelCreate` enforce `resetOnSuccess: false`. Per-Member throttles guard `messageSend`
   (`120 / 60s`), `messageEdit` (`60 / 60s`), `reactionToggle` (`120 / 60s`), `profileUpdate`
   (`20 / 900s`), `realtimeUpgrade` (`60 / 60s` per User), and `realtimeUpgradeIp` (`60 / 60s` per
@@ -2017,8 +2046,10 @@ edit, and Tombstone transactions.
 - **Response (`SearchResponse`):** `{ query, results: SearchResultItem[], nextCursor }` where each
   item carries `messageId`, `conversation` (`MentionConversationContext`), `thread`
   (`SearchThreadContext | null` including `rootSequence` for Replies), canonical viewer-specific
-  `message`, and plain-text `highlights` (`bodyExcerpt`, UTF-16 `bodyRanges`, and matched
-  `attachments` filename highlight ranges — never raw HTML).
+  `message`, and plain-text `highlights` (matched `attachments` filename highlight ranges — never
+  raw HTML). The server sends no body excerpt: the web client builds a one-line, 240-character
+  excerpt from the parsed Markdown of `message.body`, centred on the first match, cut on the AST
+  so bold, italic, strike, and links stay balanced, and marks matches as React text.
 - **Anchored Message windowing (`GET /api/conversations/:conversationId/messages`):**
   - Accepts optional mutually exclusive cursor parameters: `before=<seq>` (older page),
     `after=<seq>` (newer page), or `around=<seq>` (balanced window centered on `<seq>`). Passing
@@ -2370,6 +2401,29 @@ Channel page), and Remove from Channel on member rows.
   - `conversation_notification_preferences` — `(user_id, conversation_id)` primary key,
     `level TEXT NOT NULL CHECK (level IN ('all', 'mentions', 'muted'))`, and `updated_at` (no
     backfill rows needed; missing rows resolve to `'all'` for DMs and `'mentions'` for Channels).
+
+  Migration 18 (`search_index_order_keys`) replaces the Search index so that a Search reads only
+  readable matches, one page at a time. The migration changes only the schema; maintenance
+  alarms then index existing Messages, newest first, one committed unit per alarm (about 25 ms of
+  work, 1 MiB of text, or 10,000 Messages), while `search_index_rebuild` holds a row, and Search
+  answers `503 search_rebuilding` until it is empty:
+  - `messages.search_key` — immutable, unique, and assigned when a Message is first indexed. It is
+    `(8796093022207 − ms) × 1024 + n`, where `ms` is `created_at` in Unix milliseconds clamped to
+    0 through 8796093022207 (1970-01-01T00:00:00.000Z through 2248-09-26T15:10:22.207Z) and `n`
+    counts earlier-indexed Messages in the same block, so ascending key order is newest first and
+    every key is at most 2^53 − 1. Messages outside that range share the block of the nearest
+    end; Search sorts a block exactly when a page ends inside it. A Message whose block already
+    holds 1,024 keys, or whose `created_at` SQLite cannot read, is stored and delivered but has no
+    key and no index entry. It is listed in `search_unindexed_messages` until its Tombstone, so
+    Search with only filters still returns it, and the Workspace logs a `messages not searchable`
+    warning with their count at startup.
+  - `message_search_index` — FTS5 table (`unicode61`) keyed by `search_key`, with columns
+    `conversation` (`'c' || hex(conversation_id)`), `body`, and `attachment_names`. Search matches
+    the caller's readable Conversations in the `conversation` column, so FTS5 skips everything
+    else, and the user's terms only in `body` and `attachment_names`.
+  - `message_search_fts` — now a view over the index with `INSTEAD OF` insert and delete triggers,
+    so the writers in `src/worker/domain/search-index.ts` are unchanged and an edit or Tombstone
+    deletes one index row by key.
 
   **Operational tooling & `v0.2` configuration:**
   - All Abuse-Control rate limits (`SIGN_IN_EMAIL_GLOBAL_*`, `AVATAR_*`, `MESSAGE_SEND_*`,

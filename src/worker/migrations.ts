@@ -19,6 +19,20 @@ export class MigrationPlanError extends Error {
   }
 }
 
+/**
+ * Search key layout (Migration 18): key = (SEARCH_KEY_CEILING_MS - ms) *
+ * SEARCH_KEY_SLOTS + slot, with ms clamped to 0..SEARCH_KEY_CEILING_MS. The
+ * largest key, at ms 0 and slot 1023, is exactly 2^53 - 1.
+ */
+export const SEARCH_KEY_SLOTS = 1024;
+export const SEARCH_KEY_CEILING_MS = 8_796_093_022_207;
+
+/** SQL for the first key of a created_at column's block, or NULL if SQLite cannot read it. */
+export function searchKeyBlock(createdAt: string): string {
+  const ms = `CAST(round(unixepoch(${createdAt}, 'subsec') * 1000) AS INTEGER)`;
+  return `((${SEARCH_KEY_CEILING_MS} - min(max(${ms}, 0), ${SEARCH_KEY_CEILING_MS})) * ${SEARCH_KEY_SLOTS})`;
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   {
     version: 1,
@@ -1209,6 +1223,127 @@ export const MIGRATIONS: readonly Migration[] = [
   },
   {
     version: 18,
+    name: "search_index_order_keys",
+    statements: [
+      // Each Message gets a search key, the rowid of its search index entry.
+      // Keys sort newest first: key = (8796093022207 - ms) * 1024 + slot,
+      // where ms is created_at in Unix milliseconds clamped to 0 through
+      // 8796093022207 (1970-01-01T00:00:00.000Z through
+      // 2248-09-26T15:10:22.207Z) and the slot (0-1023) tells apart Messages
+      // in the same millisecond. Keys run from 0 to 2^53 - 1, so JavaScript
+      // reads them exactly. FTS5 walks its index in ascending rowid order, so
+      // a page of Search is the first rows FTS5 returns rather than a sort of
+      // every match. A key never changes, so an edit or Tombstone finds its
+      // index entry by rowid. Messages outside the range share the block of
+      // the nearest end, still newer or older than every Message inside it;
+      // Search sorts a block exactly when a page ends inside it. A Message
+      // whose created_at SQLite cannot read, or whose block already holds
+      // 1,024 keys, keeps a NULL key and is listed in
+      // search_unindexed_messages instead: text Search cannot find it, and
+      // Search with only filters reads it from that table.
+      //
+      // The migration only changes the schema. Existing Messages are indexed
+      // afterwards by maintenance alarms, newest first, one committed unit at
+      // a time (rebuildSearchIndexUnit), while search_index_rebuild holds a
+      // row; until then Search answers that it is unavailable. A large
+      // Workspace therefore starts at once, and a crash keeps every committed
+      // unit.
+      `ALTER TABLE messages ADD COLUMN search_key INTEGER`,
+      `CREATE UNIQUE INDEX messages_search_key_idx ON messages(search_key)`,
+      `CREATE TRIGGER messages_search_key_immutable
+      BEFORE UPDATE OF search_key ON messages
+      WHEN OLD.search_key IS NOT NULL AND NEW.search_key IS NOT OLD.search_key
+      BEGIN
+        SELECT RAISE(ABORT, 'messages.search_key cannot change once assigned');
+      END`,
+      // The Migration 16 index kept the Conversation as an UNINDEXED column, so
+      // FTS5 visited every match in the Workspace, and deleted entries by an
+      // UNINDEXED Message ID, so every edit and Tombstone scanned the index.
+      // The new index stores the Conversation as one token,
+      // 'c' || hex(conversation_id), so a query names the caller's
+      // Conversations and FTS5 skips every other match.
+      `DROP TABLE message_search_fts`,
+      `CREATE VIRTUAL TABLE message_search_index USING fts5(
+        conversation,
+        body,
+        attachment_names,
+        tokenize='unicode61'
+      )`,
+      // Index writes keep the Migration 16 shape, one row per Message keyed by
+      // Message ID, through this view. Its triggers assign a Message's search
+      // key on first index and translate the Conversation to its token, so no
+      // writer can store an entry under the wrong rowid or token.
+      `CREATE VIEW message_search_fts (message_id, conversation_id, body, attachment_names) AS
+      SELECT m.id, m.conversation_id, f.body, f.attachment_names
+        FROM message_search_index f
+        JOIN messages m ON m.search_key = f.rowid`,
+      // A Message that cannot get a key (see above) is left out of the index
+      // and listed in search_unindexed_messages rather than failing the send.
+      `CREATE TRIGGER message_search_fts_insert
+      INSTEAD OF INSERT ON message_search_fts
+      BEGIN
+        SELECT RAISE(ABORT, 'message_search_fts requires an existing Message in the same Conversation')
+         WHERE NOT EXISTS (
+           SELECT 1 FROM messages WHERE id = NEW.message_id AND conversation_id = NEW.conversation_id
+         );
+        UPDATE messages
+           SET search_key = COALESCE(
+             (SELECT MAX(k.search_key) + 1
+                FROM messages k
+               WHERE k.search_key BETWEEN ${searchKeyBlock("messages.created_at")}
+                                      AND ${searchKeyBlock("messages.created_at")} + ${SEARCH_KEY_SLOTS - 1}),
+             ${searchKeyBlock("messages.created_at")}
+           )
+         WHERE id = NEW.message_id
+           AND search_key IS NULL
+           AND ${searchKeyBlock("messages.created_at")} IS NOT NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM messages k
+              WHERE k.search_key = ${searchKeyBlock("messages.created_at")} + ${SEARCH_KEY_SLOTS - 1}
+           );
+        INSERT INTO message_search_index (rowid, conversation, body, attachment_names)
+        SELECT search_key, 'c' || hex(conversation_id), NEW.body, NEW.attachment_names
+          FROM messages
+         WHERE id = NEW.message_id AND search_key IS NOT NULL;
+        INSERT OR IGNORE INTO search_unindexed_messages (message_id)
+        SELECT id FROM messages WHERE id = NEW.message_id AND search_key IS NULL;
+      END`,
+      `CREATE TRIGGER message_search_fts_delete
+      INSTEAD OF DELETE ON message_search_fts
+      BEGIN
+        DELETE FROM message_search_index
+         WHERE rowid = (SELECT search_key FROM messages WHERE id = OLD.message_id);
+      END`,
+      // Live Messages with no search key. Only a failed key assignment adds
+      // one, and its Tombstone removes it, so the table is empty unless
+      // something went wrong and Search reads it without scanning Messages.
+      `CREATE TABLE search_unindexed_messages (
+        message_id TEXT PRIMARY KEY REFERENCES messages(id)
+      ) WITHOUT ROWID`,
+      `CREATE TRIGGER messages_tombstone_unindexed
+      AFTER UPDATE OF deleted_at ON messages
+      WHEN NEW.deleted_at IS NOT NULL
+      BEGIN
+        DELETE FROM search_unindexed_messages WHERE message_id = NEW.id;
+      END`,
+      // The rebuild has indexed every Message newer than (created_at,
+      // message_id), or none yet while both are NULL, and has walked `done`
+      // of the `total` Messages there were at the migration. The row exists
+      // only while a rebuild is unfinished, so a new Workspace has none.
+      `CREATE TABLE search_index_rebuild (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        created_at TEXT,
+        message_id TEXT,
+        done INTEGER NOT NULL DEFAULT 0,
+        total INTEGER NOT NULL,
+        CHECK ((created_at IS NULL) = (message_id IS NULL))
+      )`,
+      `INSERT INTO search_index_rebuild (singleton, total)
+      SELECT 1, count(*) FROM messages HAVING count(*) > 0`,
+    ],
+  },
+  {
+    version: 19,
     name: "thread_read_cap_indexed",
     statements: [
       // The Thread read-position caps read the Thread's newest sequence with
@@ -1257,6 +1392,37 @@ export const MIGRATIONS: readonly Migration[] = [
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
+
+export class SchemaMismatchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SchemaMismatchError";
+  }
+}
+
+/**
+ * Throws if a database recorded at schema 18 lacks what the released
+ * Migration 18 creates. Development databases that ran an unreleased form of
+ * Migration 18 are at schema 18 without it, and would otherwise fail later
+ * with a bare "no such table" or "no such column".
+ */
+export function assertMigration18Schema(
+  sql: { exec(query: string): { toArray(): Array<Record<string, unknown>> } },
+): void {
+  const tables = new Map(
+    sql
+      .exec(
+        "SELECT name, sql FROM sqlite_master WHERE name IN ('search_index_rebuild', 'search_unindexed_messages')",
+      )
+      .toArray()
+      .map((row) => [String(row.name), String(row.sql)]),
+  );
+  if (!tables.has("search_unindexed_messages") || !/\btotal\b/.test(tables.get("search_index_rebuild") ?? "")) {
+    throw new SchemaMismatchError(
+      "The database is at schema 18 but lacks tables the released Migration 18 creates, so an unreleased form of Migration 18 wrote it. No release ships that form; reset the development database.",
+    );
+  }
+}
 
 function validateMigrations(migrations: readonly Migration[]): void {
   for (let index = 0; index < migrations.length; index += 1) {

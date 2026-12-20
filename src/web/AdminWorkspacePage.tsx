@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 
-import type { AuthSessionResponse } from "../shared/api";
+import type { AuthSessionResponse, SendTestEmailResponse } from "../shared/api";
 import { validateWorkspaceUpdateInput } from "../shared/validation";
-import { ApiRequestError, fetchSession, updateWorkspace } from "./api";
+import { ApiRequestError, fetchSession, sendTestEmail, updateWorkspace } from "./api";
+import { describeEmailFailure } from "./email-delivery";
 
 interface AdminWorkspacePageProps {
   session: AuthSessionResponse;
@@ -36,6 +37,10 @@ export function AdminWorkspacePage({
   const [saving, setSaving] = useState(false);
   const nameInputRef = useRef<HTMLInputElement>(null);
 
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<SendTestEmailResponse | null>(null);
+  const [testError, setTestError] = useState<string | null>(null);
+
   useEffect(() => {
     setName(session.workspace.name);
   }, [session.workspace.name]);
@@ -50,6 +55,33 @@ export function AdminWorkspacePage({
       onSessionChange(fresh);
     } catch {
       // Leave the error visible; the next request will re-check the session.
+    }
+  }
+
+  async function handleSendTest(): Promise<void> {
+    if (testing) {
+      return;
+    }
+    setTesting(true);
+    setTestResult(null);
+    setTestError(null);
+    try {
+      setTestResult(await sendTestEmail());
+    } catch (error) {
+      if (error instanceof ApiRequestError) {
+        if (error.status === 401) {
+          onSignedOut();
+          return;
+        }
+        setTestError(error.message);
+        if (error.status === 403) {
+          void refreshAfterForbidden();
+        }
+      } else {
+        setTestError("Could not send the test email. Please try again.");
+      }
+    } finally {
+      setTesting(false);
     }
   }
 
@@ -168,6 +200,48 @@ export function AdminWorkspacePage({
           </div>
         </form>
       </section>
+
+      {session.emailEnabled ? (
+        <section className="admin-section" aria-labelledby="workspace-email-heading">
+          <h3 id="workspace-email-heading">Email</h3>
+          <p className="muted">
+            Invites are emailed from this deployment. Send a test message to your own address,{" "}
+            {session.user.email}, to check the email settings.
+          </p>
+          <div className="form-actions">
+            <button
+              className="button button--primary"
+              type="button"
+              disabled={testing}
+              aria-busy={testing}
+              onClick={() => {
+                void handleSendTest();
+              }}
+            >
+              {testing ? "Sending…" : "Send test email"}
+            </button>
+          </div>
+          {testResult !== null && testResult.delivery.status === "sent" ? (
+            <p className="alert alert--success" role="status">
+              Test email sent to {testResult.recipient}. The mail server accepted it; check your
+              inbox, and your spam folder if it does not arrive.
+            </p>
+          ) : null}
+          {testResult !== null && testResult.delivery.status === "failed" ? (
+            <div className="alert alert--error" role="alert">
+              <p>
+                <strong>Test email not sent.</strong> {describeEmailFailure(testResult.delivery.reason).summary}
+              </p>
+              <p>{describeEmailFailure(testResult.delivery.reason).hint}</p>
+            </div>
+          ) : null}
+          {testError !== null ? (
+            <div className="alert alert--error" role="alert">
+              {testError}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
 
       <section className="admin-section" aria-labelledby="workspace-details-heading">
         <h3 id="workspace-details-heading">Workspace details</h3>
