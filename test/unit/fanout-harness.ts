@@ -26,6 +26,7 @@ import { MIGRATIONS } from "../../src/worker/migrations";
  */
 export interface HubApi {
   closeSocketsForSession(state: FakeState, sessionId: string): void;
+  closeUnauthorizedSockets(state: FakeState): void;
   closeSocketsForUser(state: FakeState, userId: string, options: { reason: "membership_deactivated" }): void;
   handleSocketDisconnected(state: FakeState, socket: FakeSocket): void;
   publishConversationUpdated(state: FakeState, conversationId: string, affectedUserIds?: readonly string[]): void;

@@ -305,6 +305,27 @@ describe("security audit: the audience of each realtime publish function", () =>
     });
   }
 
+  it("closes stale sockets outside every audience at the maintenance sweep and announces them offline", () => {
+    const population = setup();
+    hub.closeUnauthorizedSockets(population.harness.state);
+    const delivery = collect(population);
+    for (const stale of STALE) {
+      expect(delivery.closed.has(stale), `${stale} socket closed`).toBe(true);
+      expect(delivery.byName.get(stale)!.flat().map((frame) => frame.type)).toEqual(["session.revoked"]);
+      for (const name of USABLE) {
+        for (const socketFrames of delivery.byName.get(name)!) {
+          expect(
+            socketFrames.filter((frame) => frame.type === "presence.updated" && frame.payload.userId === population.id[stale]),
+            `${name} told ${stale} is offline`,
+          ).toEqual([{ type: "presence.updated", payload: { userId: population.id[stale], status: "offline" } }]);
+        }
+      }
+    }
+    for (const name of USABLE) {
+      expect(delivery.closed.has(name), `${name} stays open`).toBe(false);
+    }
+  });
+
   it("never sends private Channel or DM content to a non-member Admin or a demoted Admin", () => {
     for (const testCase of CASES) {
       const population = setup();

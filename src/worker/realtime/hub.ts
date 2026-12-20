@@ -276,9 +276,10 @@ function publishPresenceOnConnect(
 }
 
 /**
- * Checks remaining live authorized sockets for each candidate User and
- * synchronously broadcasts `presence.updated` (`"offline"`) to all remaining
- * authorized sockets when a Member has 0 active sockets left.
+ * Re-authorizes every remaining socket, revokes and closes the ones that fail,
+ * and synchronously broadcasts `presence.updated` (`"offline"`) to all
+ * remaining authorized sockets for each candidate or revoked User with 0
+ * active sockets left.
  */
 function broadcastPresenceOfflineIfLastSocket(
   state: DurableObjectState,
@@ -286,9 +287,6 @@ function broadcastPresenceOfflineIfLastSocket(
   excludedSockets?: ReadonlySet<WebSocket>,
 ): void {
   const candidates = new Set(candidateUserIds);
-  if (candidates.size === 0) {
-    return;
-  }
   const remainingSockets = listSockets(state, undefined, excludedSockets);
   if (remainingSockets.length === 0) {
     return;
@@ -314,6 +312,16 @@ function broadcastPresenceOfflineIfLastSocket(
   });
 
   sendDeliveries(plan);
+}
+
+/**
+ * Closes every socket whose session expired or was revoked, or whose Member
+ * was deactivated, and announces offline any Member left with no socket. The
+ * maintenance alarm runs it, so a stale socket outside every publish's
+ * audience is still closed soon after its session ends.
+ */
+export function closeUnauthorizedSockets(state: DurableObjectState): void {
+  broadcastPresenceOfflineIfLastSocket(state, []);
 }
 
 /**

@@ -3180,7 +3180,7 @@ describe("ephemeral online Presence", () => {
     });
   });
 
-  it("broadcasts presence.updated (offline) once when deliverToSockets passively revokes a User's last expired socket", async () => {
+  it("broadcasts presence.updated (offline) once when a publish passively revokes a User's last expired socket", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "confab-presence-passive-expire-"));
     const findWorkspaceSqlitePath = async (): Promise<string> => {
       const doDir = path.join(dataDir, "confab-Workspace");
@@ -3270,7 +3270,7 @@ describe("ephemeral online Presence", () => {
             description: "Bob's session to passively expire",
           });
 
-          // Trigger a normal fanout via deliverToSockets -> revokes Bob's expired socket
+          // A #general send has Bob in its audience: it revokes his expired socket
           // and broadcasts presence.updated ("offline") to Admin.
           const trigger = await sendMessage(adminClient, generalId, {
             body: "Trigger passive socket revocation",
