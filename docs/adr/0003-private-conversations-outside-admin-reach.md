@@ -12,3 +12,4 @@ Admins manage Workspace settings, invitations, Memberships, roles, and public ch
 - Admins cannot moderate content inside private channels or DMs, and there is no break-glass path in v1.
 - Admins cannot manage membership of a private channel they are not in; channel members manage it themselves.
 - Deactivating a Membership cuts off access to all conversations without deleting the User or their authored Messages.
+- Deactivating a Membership also removes the User from every private channel. Reactivation does not restore those seats, because an Admin must not decide who belongs to a private channel: its members add the User again. A private channel whose last member is deactivated is left with no members and can no longer be opened by anyone. DMs cannot be left, so a reactivated User can read their DM history again.

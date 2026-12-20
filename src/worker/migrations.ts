@@ -1529,6 +1529,20 @@ export const MIGRATIONS: readonly Migration[] = [
         WHERE mention_sequence > read_sequence`,
     ],
   },
+  {
+    version: 22,
+    name: "deactivated_members_leave_private_channels",
+    statements: [
+      // Deactivation now removes a Member from every private Channel. Members
+      // deactivated before that rule still hold those seats; this removes them
+      // the way a removal does, deleting only the membership row. Thread
+      // participant rows stay, so thread_participants_keep_mentioned never
+      // fires. A second run finds nothing to delete.
+      `DELETE FROM channel_members
+        WHERE user_id IN (SELECT user_id FROM memberships WHERE status = 'deactivated')
+          AND conversation_id IN (SELECT conversation_id FROM channels WHERE visibility = 'private')`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

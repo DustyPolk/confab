@@ -239,6 +239,10 @@ test("Admin uses the MemberPicker to generate a reset link and a signed-in Membe
     await expect(page.getByRole("textbox", { name: "Password reset link" })).toHaveCount(0);
     await expect(page.locator("body")).not.toContainText(resetLink);
 
+    await expect(page.getByRole("region", { name: "All Members" })).toContainText(
+      "Deactivating a Member signs them out and removes them from every private Channel.",
+    );
+
     // Last-Admin protection returns a clear error and changes nothing.
     const adminRow = page.getByRole("listitem").filter({ hasText: adminEmail });
     await adminRow.getByRole("button", { name: "Demote Members Admin to Member" }).click();

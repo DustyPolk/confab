@@ -1779,8 +1779,8 @@ export class Workspace extends DurableObject<Env> {
    * Atomically re-checks Admin authority and the Admin's member-mutation
    * throttle, enforces the last-active-Admin invariant, and updates a
    * Membership's role and/or status. Deactivation revokes the User's sessions
-   * and pending reset links in the same transaction; reactivation ensures
-   * `#general` membership.
+   * and pending reset links and removes them from private Channels in the
+   * same transaction; reactivation ensures `#general` membership only.
    */
   async updateMember(input: UpdateMemberInput): Promise<UpdateMemberResult> {
     return this.runner.run(

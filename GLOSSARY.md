@@ -67,7 +67,7 @@ The one public SMTP submission server, named by a DNS name with a publicly trust
 _Avoid_: Relay, mail server
 
 **Deactivation**:
-The act of disabling a Membership without deleting its User or Messages.
+The act of disabling a Membership without deleting its User or Messages. It also removes the User from every private Channel; reactivating the Membership restores `#general` but no private Channel.
 _Avoid_: Ban, removal
 
 ### Conversations and messages

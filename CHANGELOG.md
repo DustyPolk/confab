@@ -68,6 +68,14 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Changed
 
+- Deactivating a Member now also removes them from every private Channel, in the same step.
+  Reactivating them restores `#general` only, as before: members of a private Channel must add
+  them again, so a reactivated Member no longer reads private Messages posted while they were
+  away. Public Channel memberships and DMs stay. DMs cannot be left, so a reactivated Member can
+  read their DM history again; nothing can be posted to a DM while one participant is
+  deactivated. If the deactivated Member was the last member of a private Channel, that Channel
+  is left with no members, as when its last member leaves, and nobody can open it again. The
+  Admin Members page says this above the member list.
 - The Caddy container no longer receives the whole production env file. Compose now passes it only
   `CONFAB_DOMAIN` and `CONFAB_ACME_EMAIL`, so it never holds `SMTP_PASSWORD`. Compose reads those two
   from the project's `.env`, so an existing install needs one step after upgrading: run
@@ -170,6 +178,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Upgrade notes
 
+- Migration 22 removes Members who are already deactivated from their private Channels, as if they
+  had been deactivated under the new rule. It deletes only those membership rows. Members of those private Channels must add a reactivated Member again.
 - An install whose `compose.yaml` says `name: team-chat` (a Team Chat build, such as the commit
   tagged `v0.2.0-beta.1`) needs its own steps: the rename changed the Compose project, the Worker
   name, and the R2 bucket name, and workerd keeps data under all three, so the usual upgrade

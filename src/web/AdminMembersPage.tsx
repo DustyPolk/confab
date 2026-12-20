@@ -552,6 +552,11 @@ export function AdminMembersPage({
 
       <section className="admin-section" aria-labelledby="member-list-heading">
         <h3 id="member-list-heading">All Members</h3>
+        <p className="muted">
+          Deactivating a Member signs them out and removes them from every private Channel.
+          Reactivating them restores #general only: members of a private Channel must add them
+          again. DMs cannot be left, so a reactivated Member can read their DM history again.
+        </p>
         {actionError !== null ? (
           <div className="alert alert--error" role="alert" data-testid="member-action-error">
             {actionError}

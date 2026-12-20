@@ -464,14 +464,16 @@ describe("security audit: realtime fanout authorization", () => {
     tx(harness, (sql) => {
       createChannel(sql, { actingUserId: owner, channelId: "cnv_p", slug: "p", visibility: "private", ...BIG_LIMIT }, T0 + 1);
       addChannelMember(sql, { actingUserId: owner, channelId: "cnv_p", targetUserId: insider }, T0 + 2);
+      createChannel(sql, { actingUserId: owner, channelId: "cnv_o", slug: "o", visibility: "public", ...BIG_LIMIT }, T0 + 3);
+      addChannelMember(sql, { actingUserId: owner, channelId: "cnv_o", targetUserId: insider }, T0 + 4);
     });
     const insiderSocket = connect(harness, insider);
     const outsiderSocket = connect(harness, outsider);
     harness.enforceTransactions();
 
-    const send = (body: string, transactions = 1) => {
+    const send = (body: string, transactions = 1, conversationId = "cnv_p") => {
       const result = tx(harness, (sql) =>
-        sendMessage(sql, { actingUserId: owner, conversationId: "cnv_p", messageId: `msg_${body}`, body, attachmentIds: [], clientMessageId: `cm_${body}` }, BIG_LIMIT, Date.now()),
+        sendMessage(sql, { actingUserId: owner, conversationId, messageId: `msg_${body}`, body, attachmentIds: [], clientMessageId: `cm_${body}` }, BIG_LIMIT, Date.now()),
       );
       if (result.status !== "created") throw new Error(result.status);
       // The whole plan (session, access, and read-state batches) runs in one
@@ -498,10 +500,15 @@ describe("security audit: realtime fanout authorization", () => {
     tx(harness, (sql) =>
       updateMember(sql, { actingUserId: owner, targetUserId: insider, role: null, status: "deactivated", ...BIG_LIMIT }, Date.now()),
     );
-    // No closeSocketsForUser here: the fanout re-check alone must revoke.
+    // Deactivation removed the private seat, so a private send no longer
+    // reaches the insider's socket at all.
     insiderSocket.frames.length = 0;
-    send("three", 2);
-    expect(insiderSocket.frames.some((raw) => raw.includes("msg_three"))).toBe(false);
+    send("three");
+    expect(insiderSocket.frames).toEqual([]);
+    // The public seat stays. No closeSocketsForUser here: the fanout re-check
+    // alone must revoke.
+    send("four", 2, "cnv_o");
+    expect(insiderSocket.frames.some((raw) => raw.includes("msg_four"))).toBe(false);
     expect(insiderSocket.frames.map((raw) => JSON.parse(raw).type)).toEqual(["session.revoked"]);
     expect(insiderSocket.closeCode).not.toBeNull();
   });
