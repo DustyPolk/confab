@@ -1348,6 +1348,7 @@ export function validateComposeConfig(compose, options = {}) {
     problems.push("Compose networks must declare the edge and internal backend networks.");
   } else {
     for (const [networkName, networkDef] of Object.entries(compose.networks)) {
+      checkResourceName("networks", networkName, networkDef, compose.name, problems);
       if (networkName === "egress" && mode === "rendered" && emailOverride) {
         validateEgressNetwork(networkDef, problems);
         continue;

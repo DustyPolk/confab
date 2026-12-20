@@ -1320,6 +1320,39 @@ describe("in-memory Compose validation", () => {
     });
   });
 
+  it("refuses a network name that points a key at another Docker network", () => {
+    const renderOptions = {
+      mode: "rendered",
+      expectedWorkerdImage: PINNED_IMAGES.app,
+      expectedCaddyImage: PINNED_IMAGES.caddy,
+      expectedEnvFile: "/etc/confab/production.env",
+      expectedCaddyfile: "/opt/confab/docker/Caddyfile",
+    } as const;
+    for (const [label, mutate] of <Array<[string, (c: Json) => void]>>[
+      ["backend is another project's network", (c) => (c.networks.backend.name = "other_backend")],
+      ["backend is Docker's default bridge", (c) => (c.networks.backend.name = "bridge")],
+      ["edge is another project's network", (c) => (c.networks.edge.name = "other_edge")],
+    ]) {
+      const compose = sampleRenderedCompose();
+      mutate(compose);
+      expect(validateComposeConfig(compose, renderOptions).ok, label).toBe(false);
+    }
+    const egress = sampleRenderedCompose();
+    egress.services.workerd.networks = { backend: null, egress: null };
+    egress.networks.egress = {
+      name: "other_egress",
+      driver: "bridge",
+      driver_opts: { "com.docker.network.bridge.name": "confab-egress" },
+    };
+    expect(validateComposeConfig(egress, { ...renderOptions, emailOverride: true }).ok).toBe(false);
+    egress.networks.egress.name = "confab_egress";
+    expect(validateComposeConfig(egress, { ...renderOptions, emailOverride: true })).toEqual({ ok: true, problems: [] });
+
+    const raw = repoComposeYaml.replace("  backend:\n    driver: bridge\n", "  backend:\n    name: other_backend\n    driver: bridge\n");
+    expect(raw).not.toBe(repoComposeYaml);
+    expect(validateComposeYaml(raw).ok).toBe(false);
+  });
+
   it("rejects extra or missing services, privilege escalation, host namespaces, capabilities, mounts, and unpinned images", () => {
     const cases: Array<[string, (c: Json) => void]> = [
       [
