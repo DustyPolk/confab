@@ -295,9 +295,10 @@ Status: built, tested, committed on `feature/password-reset-email`. Not pushed.
 ### Enumeration-resistance evidence (Phase 3)
 
 Identical responses: the integration test sends the same request for an unknown address, a known
-Member, a deactivated Member, a malformed address, email off, a refused SMTP connection, a failing
-SMTP login, a spent per-address cap, and a spent Workspace cap, and asserts the status, body, and
-headers (minus date) are equal.
+Member, a deactivated Member, malformed and hostile strings, email off, an unreachable SMTP server,
+a spent per-address cap, and a spent Workspace cap, and asserts the status, body, headers (minus
+date and length), and cookies are equal. A failing SMTP login is covered for the Admin routes, not
+here.
 
 Timing: 60 alternating requests each, client side, real workerd, loopback (ms):
 
