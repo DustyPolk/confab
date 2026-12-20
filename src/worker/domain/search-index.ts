@@ -97,3 +97,70 @@ export function countUnsearchableMessages(sql: DomainSqlStorage): number {
     .one();
   return Number(n);
 }
+
+/** Whether Migration 18's rebuild of the search index is unfinished. */
+export function isSearchIndexRebuilding(sql: DomainSqlStorage): boolean {
+  return sql.exec("SELECT 1 AS rebuilding FROM search_index_rebuild").toArray().length > 0;
+}
+
+const REBUILD_INSERT = `INSERT INTO message_search_fts (message_id, conversation_id, body, attachment_names)
+  SELECT m.id, m.conversation_id, m.body, COALESCE((
+           SELECT GROUP_CONCAT(a.filename, ' ' ORDER BY a.position ASC)
+             FROM attachments a
+            WHERE a.message_id = m.id AND a.status = 'attached'
+         ), '')
+    FROM messages m`;
+
+/**
+ * Indexes the next `chunkSize` Messages of Migration 18's rebuild, newest
+ * first, in the caller's transaction, and returns whether the rebuild is now
+ * finished. Messages already indexed (sent or edited since the migration)
+ * and Tombstones are skipped, so a chunk rolled back by a crash is simply
+ * redone. `+m.search_key` keeps SQLite walking `messages_created_id_idx`.
+ */
+export function rebuildSearchIndexChunk(sql: DomainSqlStorage, chunkSize: number): boolean {
+  const state = sql
+    .exec<{ created_at: string | null; message_id: string | null }>(
+      "SELECT created_at, message_id FROM search_index_rebuild",
+    )
+    .toArray()[0];
+  if (state === undefined) {
+    return true;
+  }
+  const upper =
+    state.created_at === null || state.message_id === null
+      ? { clause: "1", params: [] as string[] }
+      : { clause: "(m.created_at, m.id) < (?, ?)", params: [state.created_at, state.message_id] };
+  const last = sql
+    .exec<{ created_at: string; id: string }>(
+      `SELECT m.created_at, m.id FROM messages m
+        WHERE ${upper.clause}
+        ORDER BY m.created_at DESC, m.id DESC
+        LIMIT 1 OFFSET ?`,
+      ...upper.params,
+      chunkSize - 1,
+    )
+    .toArray()[0];
+  const lower =
+    last === undefined
+      ? { clause: "1", params: [] as string[] }
+      : { clause: "(m.created_at, m.id) >= (?, ?)", params: [last.created_at, last.id] };
+  sql.exec(
+    `${REBUILD_INSERT}
+      WHERE ${upper.clause} AND ${lower.clause}
+        AND +m.search_key IS NULL AND m.deleted_at IS NULL
+      ORDER BY m.created_at DESC, m.id DESC`,
+    ...upper.params,
+    ...lower.params,
+  );
+  if (last === undefined) {
+    sql.exec("DELETE FROM search_index_rebuild");
+    return true;
+  }
+  sql.exec(
+    "UPDATE search_index_rebuild SET created_at = ?, message_id = ?",
+    last.created_at,
+    last.id,
+  );
+  return false;
+}

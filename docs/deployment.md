@@ -1942,17 +1942,34 @@ Do not upgrade without a recent verified backup and a preserved previous image.
   migration 12 (`message_mentions_user_created_idx` and the mention-created Thread-participant
   backfill). V1 ships migrations 1–12 and the next free migration number is **13**; later changes
   append migrations 13+. Confirm the new commit's migration numbers and tests before deploying.
-- Migration 18 (`search_index_order_keys`) rebuilds the Search index from the `messages` table,
-  so that a Search reads only Messages the caller can see and stops after one page. It adds
-  `messages.search_key`, replaces the `message_search_fts` table with the `message_search_index`
-  FTS5 table, and keeps `message_search_fts` as a view over it. The rebuild runs in the
-  Workspace DO before it serves any request, so the first request after the upgrade waits for
-  it. In local measurements the rebuild took about 1.2 seconds per 300,000 Messages, both in
-  workerd (2.6 seconds for 600,000) and in `node:sqlite` (4.3 seconds for 1,000,000). Health
-  checks are not answered until it finishes, so allow for it in the upgrade window. A Message
-  whose `created_at` SQLite cannot read, or the 1,025th Message in one millisecond, is left out
-  of the index rather than failing the migration; the Workspace then logs
-  `{"level":"warn","event":"search","msg":"messages not searchable","count":N}` at every start.
+- Migration 18 (`search_index_order_keys`) replaces the Search index, so that a Search reads
+  only Messages the caller can see and stops after one page. It adds `messages.search_key`,
+  replaces the `message_search_fts` table with the `message_search_index` FTS5 table, and keeps
+  `message_search_fts` as a view over it. The migration itself changes only the schema and takes
+  well under a second at any size. The index is then rebuilt from the `messages` table, newest
+  Messages first, in transactions of 10,000 Messages: 100,000 Messages before the Workspace
+  serves its first request, then 50,000 per maintenance alarm, which runs again at once until the
+  rebuild finishes. Everything except Search works during the rebuild, and requests wait at most
+  for one alarm (about 0.3 seconds). Until the rebuild finishes, `GET /api/search` answers
+  `503` with code `search_rebuilding` and `Retry-After: 60`, and the Search page shows "Search is
+  unavailable while its index is rebuilt after an upgrade. Try again in a few minutes." In a
+  local measurement with 1,000,000 Messages in workerd, the first request was answered 1.1
+  seconds after start and Search answered 6.4 seconds after start. A crash or restart during the
+  rebuild keeps every finished transaction and continues where it stopped.
+- What the operator sees if Migration 18 goes wrong:
+  - **A migration statement fails** (for example, the disk is full): the migration rolls back and
+    the data stays at Migration 17. The Workspace logs
+    `{"level":"error","event":"error","msg":"workspace startup failed",...}` on every start, health
+    checks answer `503`, and requests fail. Fix the cause and restart, or roll back (below).
+  - **A rebuild transaction fails:** the Workspace logs
+    `{"level":"error","event":"error","msg":"search index rebuild failed",...}` and retries at the
+    maintenance sweep cadence (`ATTACHMENT_CLEANUP_SWEEP_SECONDS`, default 60 seconds). Search keeps
+    answering `503 search_rebuilding`; everything else keeps working.
+  - **Some Messages cannot be indexed:** a Message whose `created_at` SQLite cannot read, or the
+    1,025th Message in one millisecond, is stored and delivered but not searchable. Once the
+    rebuild finishes, and at every later start, the Workspace logs
+    `{"level":"warn","event":"search","msg":"messages not searchable","count":N}`. Messages dated
+    before 1970 or after 2248-09-26 are searchable and sort correctly.
 - Back up before upgrading: an upgrade runs migrations in place and there are no down migrations.
   Rollback therefore restores the pre-upgrade data directory and the previous pinned image, not
   merely the old image against migrated data.

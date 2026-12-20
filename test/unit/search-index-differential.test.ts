@@ -6,6 +6,7 @@ import { formatSearchCursor, parseSearchCursor, parseSearchQuery, type SearchCur
 import { SEARCH_ROUTING, searchMessages, type SearchRouting } from "../../src/worker/domain/search";
 import {
   indexMessageForSearch,
+  rebuildSearchIndexChunk,
   removeMessageFromSearchIndex,
   updateMessageSearchIndex,
 } from "../../src/worker/domain/search-index";
@@ -213,9 +214,14 @@ function buildLegacy(seed: Seed): DatabaseSync {
   return db;
 }
 
+/** Migration 18 and its index rebuild, in chunks of 37 so most chunks end mid-Conversation. */
 function migrate(db: DatabaseSync): DatabaseSync {
   for (const migration of MIGRATIONS.filter((candidate) => candidate.version > 17)) {
     for (const statement of migration.statements) db.exec(statement);
+  }
+  const sql = wrap(db);
+  while (!rebuildSearchIndexChunk(sql, 37)) {
+    // Each chunk is its own transaction in the Workspace.
   }
   return db;
 }

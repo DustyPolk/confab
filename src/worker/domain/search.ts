@@ -5,6 +5,8 @@
  * Every query enforces:
  * - active Membership (inactive Users fail closed with `forbidden` before
  *   consuming rate-limit budget);
+ * - `rebuilding` while Migration 18's index rebuild is unfinished, before
+ *   consuming rate-limit budget, since the index is still incomplete;
  * - per-Member `search` rate limiting via the Abuse-Control module;
  * - Conversation access filtering strictly inside SQL *before* cursor
  *   pagination: only joined Channels (via `channel_members`) and participating
@@ -40,6 +42,7 @@ import type { RateLimitConfig } from "../config";
 import { isActiveMember } from "./auth";
 import { SEARCH_KEY_CEILING_MS, SEARCH_KEY_SLOTS } from "../migrations";
 import { MESSAGE_SELECT, toMessages, type MessageRow } from "./messages";
+import { isSearchIndexRebuilding } from "./search-index";
 import { consumeRateLimit, searchRateLimitBucket } from "./rate-limit";
 import { queryInBatches } from "./sql-batch";
 import type { DomainSqlStorage, DomainSqlValue } from "./sql-storage";
@@ -59,6 +62,7 @@ export type SearchMessagesResult =
       readonly nextCursor: string | null;
     }
   | { readonly status: "forbidden" }
+  | { readonly status: "rebuilding" }
   | { readonly status: "rate_limited"; readonly retryAfterSeconds: number };
 
 type SearchPageRow = {
@@ -703,6 +707,9 @@ export function searchMessages(
 ): SearchMessagesResult {
   if (!isActiveMember(sql, input.actingUserId)) {
     return { status: "forbidden" };
+  }
+  if (isSearchIndexRebuilding(sql)) {
+    return { status: "rebuilding" };
   }
 
   const rate = consumeRateLimit(

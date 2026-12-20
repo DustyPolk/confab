@@ -7,6 +7,8 @@ import { searchMessages } from "../../src/worker/domain/search";
 import {
   indexMessageForSearch,
   countUnsearchableMessages,
+  isSearchIndexRebuilding,
+  rebuildSearchIndexChunk,
   removeMessageFromSearchIndex,
   updateMessageSearchIndex,
 } from "../../src/worker/domain/search-index";
@@ -544,8 +546,12 @@ describe("application migrations", () => {
       return db;
     }
 
-    function migrate(db: DatabaseSync): void {
+    /** Runs Migration 18, then its index rebuild to the end in chunks of `chunkSize`. */
+    function migrate(db: DatabaseSync, chunkSize = 2): void {
       for (const statement of migration18.statements) db.exec(statement);
+      while (!rebuildSearchIndexChunk(wrap(db), chunkSize)) {
+        // Each chunk is its own transaction in the Workspace.
+      }
     }
 
     function wrap(db: DatabaseSync): DomainSqlStorage {
@@ -591,16 +597,17 @@ describe("application migrations", () => {
 
       const keyOf = (createdAt: string, slot: number) =>
         (8_796_093_022_207 - Date.parse(createdAt)) * 1024 + slot;
-      // Every Message, Tombstones included, has a key; keys sort newest first,
-      // and Messages sharing a millisecond take slots in ID order.
-      expect(db.prepare("SELECT id, search_key FROM messages ORDER BY search_key").all()).toEqual([
+      // Every live Message has a key and Tombstones none; keys sort newest
+      // first, and Messages sharing a millisecond take slots in the order the
+      // rebuild reaches them (ID descending), which Search re-sorts exactly.
+      expect(db.prepare("SELECT id, search_key FROM messages ORDER BY search_key NULLS LAST, id").all()).toEqual([
         { id: "msg_dm", search_key: keyOf("2026-12-17T12:00:06.000Z", 0) },
-        { id: "msg_tie_a", search_key: keyOf(sameMs, 0) },
-        { id: "msg_tie_z", search_key: keyOf(sameMs, 1) },
-        { id: "msg_tomb", search_key: keyOf("2026-12-17T12:00:04.000Z", 0) },
+        { id: "msg_tie_z", search_key: keyOf(sameMs, 0) },
+        { id: "msg_tie_a", search_key: keyOf(sameMs, 1) },
         { id: "msg_edited", search_key: keyOf("2026-12-17T12:00:03.000Z", 0) },
         { id: "msg_reply", search_key: keyOf("2026-12-17T12:00:02.000Z", 0) },
         { id: "msg_live", search_key: keyOf("2026-12-17T12:00:01.000Z", 0) },
+        { id: "msg_tomb", search_key: null },
       ]);
       // The range ends exactly at the largest exact JavaScript integer.
       expect(keyOf("1970-01-01T00:00:00.000Z", 1023)).toBe(Number.MAX_SAFE_INTEGER);
@@ -690,6 +697,90 @@ describe("application migrations", () => {
       db.close();
     });
 
+    it("changes only the schema, and Search answers that it is rebuilding until the rebuild ends", () => {
+      const db = v17();
+      for (const statement of migration18.statements) db.exec(statement);
+      const sql = wrap(db);
+      expect(isSearchIndexRebuilding(sql)).toBe(true);
+      expect(db.prepare("SELECT count(*) AS n FROM message_search_index").get()).toEqual({ n: 0 });
+      const rebuilding = () =>
+        searchMessages(
+          sql,
+          { actingUserId: "usr_a", parsed: (parseSearchQuery("rollout") as { ok: true; value: never }).value, before: null, limit: 50 },
+          { maxAttempts: 1_000, windowSeconds: 60 },
+          Date.parse(nowIso),
+        ).status;
+      expect(rebuilding()).toBe("rebuilding");
+      // Six live Messages in chunks of four: the first chunk leaves it unfinished.
+      expect(rebuildSearchIndexChunk(sql, 4)).toBe(false);
+      expect(rebuilding()).toBe("rebuilding");
+      expect(rebuildSearchIndexChunk(sql, 4)).toBe(true);
+      expect(isSearchIndexRebuilding(sql)).toBe(false);
+      expect(search(db, "usr_a", "rollout")).toEqual(["msg_dm", "msg_tie_z", "msg_tie_a", "msg_edited", "msg_reply"]);
+      // A Workspace created at schema 18 has nothing to rebuild.
+      const fresh = new DatabaseSync(":memory:");
+      for (const migration of MIGRATIONS) for (const statement of migration.statements) fresh.exec(statement);
+      expect(isSearchIndexRebuilding(wrap(fresh))).toBe(false);
+      fresh.close();
+      db.close();
+    });
+
+    it("rebuilds to the same index whatever the chunk size, and a chunk lost to a crash is redone", () => {
+      const reference = v17();
+      migrate(reference, 1_000);
+      const expected = indexState(reference);
+      reference.close();
+      for (const chunkSize of [1, 2, 3, 6, 7]) {
+        const db = v17();
+        migrate(db, chunkSize);
+        expect(indexState(db), `chunks of ${chunkSize}`).toEqual(expected);
+        db.close();
+      }
+
+      // Every chunk first runs and rolls back, as a crash before its commit
+      // would, then runs again.
+      const db = v17();
+      for (const statement of migration18.statements) db.exec(statement);
+      const sql = wrap(db);
+      for (let chunks = 0; chunks < 20; chunks += 1) {
+        db.exec("BEGIN");
+        rebuildSearchIndexChunk(sql, 2);
+        db.exec("ROLLBACK");
+        if (rebuildSearchIndexChunk(sql, 2)) break;
+      }
+      expect(isSearchIndexRebuilding(sql)).toBe(false);
+      expect(indexState(db)).toEqual(expected);
+      db.close();
+    });
+
+    it("keeps sends, edits, and Tombstones made during the rebuild", () => {
+      const db = v17();
+      for (const statement of migration18.statements) db.exec(statement);
+      const sql = wrap(db);
+      // The first chunk indexes msg_dm and msg_tie_z only.
+      expect(rebuildSearchIndexChunk(sql, 2)).toBe(false);
+      db.exec(`INSERT INTO messages (id, conversation_id, author_id, sequence, body, client_message_id, created_at)
+               VALUES ('msg_during', 'cnv_General', 'usr_a', 7, 'rollout during rebuild', 'cid_during', '2026-12-17T12:30:00.000Z')`);
+      indexMessageForSearch(sql, { messageId: "msg_during", conversationId: "cnv_General", body: "rollout during rebuild", hasAttachments: false });
+      // Edit one Message the rebuild has reached and one it has not.
+      db.prepare("UPDATE messages SET body = 'tie zulu renamed', edited_at = ? WHERE id = 'msg_tie_z'").run(nowIso);
+      updateMessageSearchIndex(sql, { messageId: "msg_tie_z", conversationId: "cnv_General", body: "tie zulu renamed" });
+      db.prepare("UPDATE messages SET body = 'reply renamed', edited_at = ? WHERE id = 'msg_reply'").run(nowIso);
+      updateMessageSearchIndex(sql, { messageId: "msg_reply", conversationId: "cnv_General", body: "reply renamed" });
+      // Tombstone one the rebuild has not reached.
+      db.prepare("UPDATE messages SET body = '', deleted_at = ? WHERE id = 'msg_edited'").run(nowIso);
+      removeMessageFromSearchIndex(sql, "msg_edited");
+      while (!rebuildSearchIndexChunk(sql, 2)) {
+        // Finish the rebuild.
+      }
+      expect(search(db, "usr_a", "rollout")).toEqual(["msg_during", "msg_dm", "msg_tie_a"]);
+      expect(search(db, "usr_a", "renamed")).toEqual(["msg_tie_z", "msg_reply"]);
+      expect(search(db, "usr_a", "runbook")).toEqual(["msg_live"]);
+      expect(db.prepare("SELECT count(*) AS n FROM message_search_index").get()).toEqual({ n: 6 });
+      expect(countUnsearchableMessages(sql)).toBe(0);
+      db.close();
+    });
+
     it("indexes Messages from before 1970 or after 2248 at the nearest end of the key range, in order", () => {
       const db = v17("1969-07-20T20:17:40.000Z");
       migrate(db);
@@ -722,7 +813,7 @@ describe("application migrations", () => {
       expect(keys.get("msg_live")).toBe(8_796_093_022_207 * 1024);
       expect(keys.get("msg_e_epoch_a")).toBe(8_796_093_022_207 * 1024 + 1);
       expect(keys.get("msg_e_before")).toBe(8_796_093_022_207 * 1024 + 3);
-      for (const key of keys.values()) expect(Number.isSafeInteger(key)).toBe(true);
+      for (const [id, key] of keys) expect(Number.isSafeInteger(key), id).toBe(id !== "msg_tomb");
 
       // Newest first by (created_at DESC, id DESC), in one page and across
       // pages that end inside a shared block.
@@ -765,15 +856,17 @@ describe("application migrations", () => {
       }
       migrate(db);
       const sql = wrap(db);
-      expect(db.prepare("SELECT search_key FROM messages WHERE id = 'msg_burst_1024'").get()).toEqual({ search_key: null });
+      // The rebuild reaches them in ID descending order, so the first by ID is left out.
+      expect(db.prepare("SELECT search_key FROM messages WHERE id = 'msg_burst_0000'").get()).toEqual({ search_key: null });
       expect(countUnsearchableMessages(sql)).toBe(1);
 
       // After the migration, the same holds for a send into the full block
       // and for a created_at SQLite cannot read: the send succeeds unindexed.
-      for (const [id, createdAt] of [["msg_burst_late", "2030-01-01T00:00:00.000Z"], ["msg_garbled", "not a time"]]) {
+      const late: Array<readonly [string, string]> = [["msg_burst_late", "2030-01-01T00:00:00.000Z"], ["msg_garbled", "not a time"]];
+      for (const [id, createdAt] of late) {
         db.exec(`INSERT INTO messages (id, conversation_id, author_id, sequence, body, client_message_id, created_at)
                  VALUES ('${id}', 'cnv_General', 'usr_b', ${id.length + 2000}, 'burst rollout', 'cid_${id}', '${createdAt}')`);
-        expect(() => indexMessageForSearch(sql, { messageId: id!, conversationId: "cnv_General", body: "burst rollout", hasAttachments: false })).not.toThrow();
+        expect(() => indexMessageForSearch(sql, { messageId: id, conversationId: "cnv_General", body: "burst rollout", hasAttachments: false })).not.toThrow();
       }
       expect(countUnsearchableMessages(sql)).toBe(3);
       // Edits and Tombstones of an unindexed Message touch no index entry.
@@ -783,8 +876,7 @@ describe("application migrations", () => {
 
       const indexed = search(db, "usr_a", "burst");
       expect(indexed).toHaveLength(50);
-      expect(indexed[0]).toBe("msg_burst_1023");
-      expect(indexed).not.toContain("msg_burst_1024");
+      expect(indexed[0]).toBe("msg_burst_1024");
       db.close();
     });
   });

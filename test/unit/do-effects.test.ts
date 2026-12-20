@@ -295,6 +295,18 @@ describe("Maintenance alarm computation and scheduling", () => {
     ).toBeNull();
   });
 
+  it("schedules now while immediate work, such as a search index rebuild, remains", () => {
+    expect(
+      computeNextMaintenanceAlarmAt({
+        nowMs: NOW,
+        sweepSeconds: SWEEP_SECONDS,
+        hasImmediateWork: true,
+        hasCadenceWork: true,
+        nextSessionExpiryMs: NOW + 10_000,
+      }),
+    ).toBe(NOW);
+  });
+
   it("schedules on the sweep cadence whenever cadence work exists, even if an active session expires later", () => {
     expect(
       computeNextMaintenanceAlarmAt({

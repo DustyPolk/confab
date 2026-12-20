@@ -1239,15 +1239,13 @@ export const MIGRATIONS: readonly Migration[] = [
       // Search sorts a block exactly when a page ends inside it. A Message
       // whose created_at SQLite cannot read, or whose block already holds
       // 1,024 keys, keeps a NULL key and is not searchable.
+      //
+      // The migration only changes the schema. Existing Messages are indexed
+      // afterwards in short transactions (rebuildSearchIndex), newest first,
+      // while search_index_rebuild holds a row; until then Search answers
+      // that it is unavailable. A large Workspace therefore starts at once,
+      // and a crash keeps every finished chunk.
       `ALTER TABLE messages ADD COLUMN search_key INTEGER`,
-      `UPDATE messages
-          SET search_key = k.block + k.slot
-         FROM (
-           SELECT id, block, ROW_NUMBER() OVER (PARTITION BY block ORDER BY id) - 1 AS slot
-             FROM (SELECT id, ${searchKeyBlock("created_at")} AS block FROM messages)
-            WHERE block IS NOT NULL
-         ) k
-        WHERE k.id = messages.id AND k.slot < ${SEARCH_KEY_SLOTS}`,
       `CREATE UNIQUE INDEX messages_search_key_idx ON messages(search_key)`,
       `CREATE TRIGGER messages_search_key_immutable
       BEFORE UPDATE OF search_key ON messages
@@ -1258,10 +1256,9 @@ export const MIGRATIONS: readonly Migration[] = [
       // The Migration 16 index kept the Conversation as an UNINDEXED column, so
       // FTS5 visited every match in the Workspace, and deleted entries by an
       // UNINDEXED Message ID, so every edit and Tombstone scanned the index.
-      // The rebuilt index stores the Conversation as one token,
+      // The new index stores the Conversation as one token,
       // 'c' || hex(conversation_id), so a query names the caller's
-      // Conversations and FTS5 skips every other match. It is rebuilt from the
-      // live Messages, newest first, which is ascending key order.
+      // Conversations and FTS5 skips every other match.
       `DROP TABLE message_search_fts`,
       `CREATE VIRTUAL TABLE message_search_index USING fts5(
         conversation,
@@ -1269,20 +1266,6 @@ export const MIGRATIONS: readonly Migration[] = [
         attachment_names,
         tokenize='unicode61'
       )`,
-      `INSERT INTO message_search_index (rowid, conversation, body, attachment_names)
-      SELECT
-        m.search_key,
-        'c' || hex(m.conversation_id),
-        m.body,
-        COALESCE((
-          SELECT GROUP_CONCAT(a.filename, ' ' ORDER BY a.position ASC)
-            FROM attachments a
-           WHERE a.message_id = m.id
-             AND a.status = 'attached'
-        ), '')
-      FROM messages m
-      WHERE m.deleted_at IS NULL AND m.search_key IS NOT NULL
-      ORDER BY m.search_key ASC`,
       // Index writes keep the Migration 16 shape, one row per Message keyed by
       // Message ID, through this view. Its triggers assign a Message's search
       // key on first index and translate the Conversation to its token, so no
@@ -1326,6 +1309,16 @@ export const MIGRATIONS: readonly Migration[] = [
         DELETE FROM message_search_index
          WHERE rowid = (SELECT search_key FROM messages WHERE id = OLD.message_id);
       END`,
+      // The rebuild has indexed every Message newer than (created_at,
+      // message_id), or none yet while both are NULL. The row exists only
+      // while a rebuild is unfinished, so a new Workspace has none.
+      `CREATE TABLE search_index_rebuild (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        created_at TEXT,
+        message_id TEXT,
+        CHECK ((created_at IS NULL) = (message_id IS NULL))
+      )`,
+      `INSERT INTO search_index_rebuild (singleton) SELECT 1 WHERE EXISTS (SELECT 1 FROM messages)`,
     ],
   },
 ];

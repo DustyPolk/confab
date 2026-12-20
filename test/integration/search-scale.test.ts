@@ -21,9 +21,9 @@ import { setupMentionAdmin } from "./mention-fixtures";
  * Tombstones, and a Reaction (a write that skips the index) over HTTP from
  * this process (median, minimum, and maximum of
  * RUNS requests after one warm-up). With schema 18 it then copies the data,
- * rewrites the copy to schema 17, and times a boot through the first
- * request, which waits for Migration 18 to rebuild the index in the Durable
- * Object constructor, against the same on the already migrated data.
+ * rewrites the copy to schema 17, and times a boot through the first request
+ * and until Search answers, which waits for Migration 18's index rebuild,
+ * against the same on the already migrated data.
  *
  * Opt-in because it seeds a large database:
  *   CONFAB_SEARCH_SCALE=1 CONFAB_SKIP_BUILD=1 npx vitest run test/integration/search-scale.test.ts
@@ -124,6 +124,7 @@ function downgradeToSchema17(file: string): void {
   try {
     db.exec("BEGIN");
     for (const statement of [
+      "DROP TABLE search_index_rebuild",
       "DROP TRIGGER message_search_fts_insert",
       "DROP TRIGGER message_search_fts_delete",
       "DROP VIEW message_search_fts",
@@ -163,17 +164,32 @@ async function search(client: HttpClient, q: string, before?: string): Promise<S
   return response.json<SearchResponse>();
 }
 
-async function firstRequestAfterBoot(dataDir: string, client: HttpClient, port: number): Promise<number> {
+/**
+ * Boots workerd on `dataDir` and times the first request, then polls Search
+ * until it answers instead of reporting that its index is rebuilding.
+ */
+async function bootAndSearch(dataDir: string, client: HttpClient, port: number) {
   // Startup readiness already reaches the Durable Object, so time from spawn.
   const started = performance.now();
   const app = await startApp({ dataDir, env: ENV, port, startupTimeoutMs: 600_000 });
   try {
     const authed = app.client({ jar: client.jar });
     const response = await authed.get("/api/auth/me");
-    const elapsed = performance.now() - started;
+    const firstRequestMs = performance.now() - started;
     expect(response.status, response.bodyText).toBe(200);
-    expect((await search(authed, "status")).results).toHaveLength(50);
-    return elapsed;
+    let rebuildingAnswers = 0;
+    for (;;) {
+      const searched = await authed.get("/api/search?q=status&limit=50");
+      if (searched.status === 200) {
+        expect(searched.json<SearchResponse>().results).toHaveLength(50);
+        break;
+      }
+      expect(searched.status, searched.bodyText).toBe(503);
+      expect(searched.bodyText).toContain("search_rebuilding");
+      rebuildingAnswers += 1;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return { firstRequestMs, searchableMs: performance.now() - started, rebuildingAnswers };
   } finally {
     await app.stop();
   }
@@ -227,10 +243,10 @@ describe.skipIf(process.env.CONFAB_SEARCH_SCALE !== "1")("Search cost inside wor
         const migrated = await mkdtemp(path.join(tmpdir(), "confab-search-scale-v17-"));
         try {
           await cp(dataDir, migrated, { recursive: true });
-          const alreadyMigrated = await firstRequestAfterBoot(dataDir, admin.client, port);
+          const alreadyMigrated = await bootAndSearch(dataDir, admin.client, port);
           downgradeToSchema17(await workspaceSqlitePath(migrated));
-          const withRebuild = await firstRequestAfterBoot(migrated, admin.client, port);
-          report({ kind: "workerd", op: "boot to first request", messagesPerChannel: MESSAGES, alreadyMigratedMs: alreadyMigrated, migration18Ms: withRebuild });
+          const withRebuild = await bootAndSearch(migrated, admin.client, port);
+          report({ kind: "workerd", op: "boot to first request", messagesPerChannel: MESSAGES, alreadyMigrated, migration18: withRebuild });
           const db = new DatabaseSync(await workspaceSqlitePath(migrated), { readOnly: true });
           try {
             expect(db.prepare("SELECT MAX(version) AS v FROM schema_migrations").get()).toEqual({ v: 18 });

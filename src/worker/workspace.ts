@@ -260,7 +260,11 @@ import {
   type WorkspaceErrorMessage,
   type WorkspaceNamedError,
 } from "./logging";
-import { countUnsearchableMessages } from "./domain/search-index";
+import {
+  countUnsearchableMessages,
+  isSearchIndexRebuilding,
+  rebuildSearchIndexChunk,
+} from "./domain/search-index";
 import { LATEST_SCHEMA_VERSION, MIGRATIONS, planMigrations } from "./migrations";
 import {
   acceptRealtimeUpgrade,
@@ -308,6 +312,15 @@ let loggedSetupTokenHash: string | null = null;
 let warnedSharedClientIpKey = false;
 
 /**
+ * Migration 18's search index rebuild runs in transactions of `chunkMessages`
+ * Messages: `startupChunks` of them before the Workspace serves its first
+ * request, so a small Workspace never sees Search unavailable, then
+ * `alarmChunks` per maintenance alarm, rescheduled at once, so requests run
+ * between alarms.
+ */
+const SEARCH_INDEX_REBUILD = { chunkMessages: 10_000, startupChunks: 10, alarmChunks: 5 };
+
+/**
  * The single Workspace Durable Object: the transaction boundary and single
  * writer for all Workspace state, including SQLite schema migrations.
  */
@@ -334,7 +347,13 @@ export class Workspace extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => {
       try {
         this.migrate();
-        this.warnAboutUnsearchableMessages();
+        try {
+          this.continueSearchIndexRebuild(SEARCH_INDEX_REBUILD.startupChunks, { atStartup: true });
+        } catch (error) {
+          // Search stays unavailable and the maintenance alarm retries; the
+          // Workspace itself must still start.
+          logWorkspaceError({ msg: "search index rebuild failed", error });
+        }
         await this.initializeSetupState();
         await this.ensureMaintenanceAlarm();
       } catch (error) {
@@ -479,7 +498,41 @@ export class Workspace extends DurableObject<Env> {
    * queued R2 object deletions, then reschedules if work remains.
    */
   override async alarm(): Promise<void> {
-    await this.runMaintenance();
+    let rebuildFailed = false;
+    try {
+      this.continueSearchIndexRebuild(SEARCH_INDEX_REBUILD.alarmChunks);
+    } catch (error) {
+      rebuildFailed = true;
+      logWorkspaceError({ msg: "search index rebuild failed", error });
+    }
+    await this.runMaintenance({ deferSearchIndexRebuild: rebuildFailed });
+  }
+
+  /**
+   * Indexes up to `chunks` chunks of an unfinished search index rebuild, each
+   * in its own transaction, and logs unsearchable Messages once the rebuild is
+   * finished (or at startup, when there is none).
+   */
+  private continueSearchIndexRebuild(
+    chunks: number,
+    options: { readonly atStartup?: boolean } = {},
+  ): void {
+    const sql = this.ctx.storage.sql;
+    if (!isSearchIndexRebuilding(sql)) {
+      if (options.atStartup === true) {
+        this.warnAboutUnsearchableMessages();
+      }
+      return;
+    }
+    for (let chunk = 0; chunk < chunks; chunk += 1) {
+      const finished = this.ctx.storage.transactionSync(() =>
+        rebuildSearchIndexChunk(sql, SEARCH_INDEX_REBUILD.chunkMessages),
+      );
+      if (finished) {
+        this.warnAboutUnsearchableMessages();
+        return;
+      }
+    }
   }
 
   /**
@@ -489,13 +542,16 @@ export class Workspace extends DurableObject<Env> {
   private computeNextMaintenanceAlarmAt(
     sql: SqlStorage,
     nowMs: number,
-    options: { readonly forceCadenceWork?: boolean } = {},
+    options: { readonly forceCadenceWork?: boolean; readonly deferSearchIndexRebuild?: boolean } = {},
   ): number | null {
+    const rebuilding = isSearchIndexRebuilding(sql);
     return computeNextMaintenanceAlarmAt({
       nowMs,
       sweepSeconds: resolveAttachmentCleanupSweepSeconds(this.env),
+      hasImmediateWork: rebuilding && options.deferSearchIndexRebuild !== true,
       hasCadenceWork:
         options.forceCadenceWork === true ||
+        rebuilding ||
         hasAttachmentMaintenanceWorkInTransaction(sql) ||
         hasAvatarMaintenanceWorkInTransaction(sql) ||
         hasPrunableSessionsInTransaction(sql, nowMs) ||
@@ -551,7 +607,9 @@ export class Workspace extends DurableObject<Env> {
    * failed keys remain queued and an alarm is scheduled for the next sweep
    * whenever work remains or either queue sweep hit the batch limit.
    */
-  private async runMaintenance(): Promise<void> {
+  private async runMaintenance(
+    options: { readonly deferSearchIndexRebuild?: boolean } = {},
+  ): Promise<void> {
     try {
       const nowMs = Date.now();
       this.ctx.storage.transactionSync(() => {
@@ -575,6 +633,7 @@ export class Workspace extends DurableObject<Env> {
       const nextAt = this.ctx.storage.transactionSync(() =>
         this.computeNextMaintenanceAlarmAt(this.ctx.storage.sql, Date.now(), {
           forceCadenceWork: hitBatchLimit,
+          deferSearchIndexRebuild: options.deferSearchIndexRebuild,
         }),
       );
       if (nextAt !== null) {
