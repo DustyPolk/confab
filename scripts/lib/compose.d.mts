@@ -41,3 +41,13 @@ export function validateEnvFileForCompose(
   envText: string,
   options: { envFile: string },
 ): EnvFileComposeValidationResult;
+
+export function validateSnapshotForRestore(options: {
+  composeYaml: string;
+  envText: string;
+  envFile: string;
+  rendered: unknown;
+  workerdImage: string;
+  caddyImage: string | null;
+  projectName: string;
+}): string[];

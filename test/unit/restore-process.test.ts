@@ -1223,6 +1223,36 @@ describe("Compose output that can quote the env file", () => {
   });
 });
 
+describe("a backup of a deployment the restore would refuse", () => {
+  it("warns when the snapshot is taken, naming what the restore would refuse", () => {
+    const fixture = buildSnapshotFixture({
+      // Caddy mounting workerd's data volume: the restore refuses this render.
+      mutateRenderedCompose: (rendered) => (rendered.services.caddy.volumes[1].source = "data"),
+    });
+    fs.writeFileSync(fixture.composeTarget, REAL_COMPOSE_YAML);
+    fs.writeFileSync(path.join(fixture.fakeRepoRoot, "wrangler.jsonc"), REAL_WRANGLER_JSONC);
+    fs.writeFileSync(fixture.envTarget, "APP_URL=https://chat.example.test\n");
+    const result = spawnSync(process.execPath, [path.join(REPO_ROOT, "scripts", "backup.mjs")], {
+      cwd: REPO_ROOT,
+      env: {
+        ...process.env,
+        PATH: installFakeDocker(fixture),
+        CONFAB_REPO_ROOT: fixture.fakeRepoRoot,
+        CONFAB_BACKUP_DIR: path.join(fixture.root, "new-backups"),
+        CONFAB_COMPOSE_FILE: fixture.composeTarget,
+        CONFAB_ENV_FILE: fixture.envTarget,
+      },
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    const output = `${result.stdout}\n${result.stderr}`;
+    // The fake docker has no containers, so the backup stops after the warning.
+    expect(output).toMatch(/No workerd container found/);
+    expect(output).toMatch(/the restore would refuse it/);
+    expect(output).toMatch(/rendered configuration: services\.caddy \/data mount must be the named volume "caddy-data"/);
+  });
+});
+
 describe("the Compose project name", () => {
   it("is the one a plain docker compose uses, and the scripts refuse to act on another", () => {
     const dir = mkTempDir("confab-compose-name-");

@@ -58,8 +58,12 @@ const ALLOWED_COMPOSE_PORT_OBJECT_KEYS = new Set([
   "app_protocol",
 ]);
 const APPROVED_CADDY_PORT_BINDINGS = new Set(["80/tcp", "443/tcp", "443/udp"]);
+// A compose.yaml from before Caddy lost `env_file` (an old snapshot brings
+// one back) folds the whole env file into Caddy's rendered environment, so
+// this must admit every setting env/production.env.example documents;
+// test/unit/backup.test.ts fails when one is added there and not here.
 const APPROVED_RENDERED_CADDY_ENV_KEY_PATTERN =
-  /^(?:APP_URL|ENVIRONMENT|TRUST_PROXY_CLIENT_IP|SESSION_COOKIE_SECURE|MAX_WEBSOCKETS_PER_USER|MAIL_FROM|SMTP_(?:HOST|PORT|SECURITY|USERNAME|PASSWORD)|CONFAB_[A-Z0-9_]+|ATTACHMENT_[A-Z0-9_]+|AVATAR_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_RATE_LIMIT_(?:MAX|WINDOW_SECONDS))$/;
+  /^(?:APP_URL|ENVIRONMENT|COMPOSE_FILE|TRUST_PROXY_CLIENT_IP|SESSION_COOKIE_SECURE|MAX_WEBSOCKETS_PER_USER|MAIL_FROM|SMTP_(?:HOST|PORT|SECURITY|USERNAME|PASSWORD)|CONFAB_[A-Z0-9_]+|ATTACHMENT_[A-Z0-9_]+|AVATAR_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_RATE_LIMIT_(?:MAX|WINDOW_SECONDS))$/;
 const ALLOWED_RESTART_POLICIES = new Set(["unless-stopped", "always", "on-failure", "no"]);
 const PINNED_CADDY_IMAGE_PATTERN =
   /^caddy:[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?(?:@sha256:[0-9a-f]{64})?$/;
@@ -1452,6 +1456,33 @@ export function validateComposeYaml(yamlText, options = {}) {
     parsed: result.ok ? parsed : null,
     problems: result.problems,
   };
+}
+
+/**
+ * The in-memory checks a restore makes of a snapshot's compose.yaml, env file
+ * and rendered configuration, as the backup can run them when it takes the
+ * snapshot. Returns the problems, each prefixed with the part it concerns;
+ * none quotes the env file.
+ */
+export function validateSnapshotForRestore({ composeYaml, envText, envFile, rendered, workerdImage, caddyImage, projectName }) {
+  const envCheck = validateEnvFileForCompose(envText, { envFile });
+  const rawCheck = validateComposeYaml(composeYaml, {
+    expectedWorkerdImage: workerdImage,
+    expectedCaddyImage: caddyImage,
+    expectedProjectName: projectName,
+  });
+  const renderedCheck = validateComposeConfig(rendered, {
+    mode: "rendered",
+    expectedWorkerdImage: workerdImage,
+    expectedCaddyImage: caddyImage,
+    expectedEnvFile: envFile,
+    emailOverride: envCheck.emailOverride,
+  });
+  return [
+    ...rawCheck.problems.map((problem) => `compose.yaml: ${problem}`),
+    ...envCheck.problems.map((problem) => `env file: ${problem}`),
+    ...renderedCheck.problems.map((problem) => `rendered configuration: ${problem}`),
+  ];
 }
 
 // ---------------------------------------------------------------------------
