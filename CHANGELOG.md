@@ -9,6 +9,31 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+### Added
+
+- Deactivating a Member, from the Members page or its context menu, asks for confirmation first and
+  says that the Member loses every private Channel seat and that reactivating does not restore it.
+  Reactivating stays one click.
+
+### Changed
+
+- Deactivating a Member now also removes them from every private Channel, in the same step.
+  Reactivating them restores `#general` only, as before: members of a private Channel must add
+  them again, so a reactivated Member no longer reads private Messages posted while they were
+  away. Public Channel memberships and DMs stay. DMs cannot be left, so a reactivated Member can
+  read their DM history again; new Messages cannot be posted to a DM while one participant is
+  deactivated. If the deactivated Member was the last member of a private Channel, that Channel
+  is left with no members, as when its last member leaves, and nobody can open it again. The
+  Admin Members page says this above the member list.
+- The Members panel of a private Channel now says that any member can remove any other member,
+  including whoever created the Channel, that removals are not announced, and that a removed Member
+  comes back only if a member adds them again.
+
+### Upgrade notes
+
+- Migration 22 removes Members who are already deactivated from their private Channels, as if they
+  had been deactivated under the new rule. It deletes only those membership rows. Members of those private Channels must add a reactivated Member again.
+
 ## [0.2.0-beta.2] - 2026-12-20
 
 ### Added
@@ -67,23 +92,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   closes only the submenu.
 - Leaving a private Channel, from the sidebar menu or the header Leave Channel button, asks for
   confirmation first. Public Channels still leave in one click.
-- Deactivating a Member, from the Members page or its context menu, asks for confirmation first and
-  says that the Member loses every private Channel seat and that reactivating does not restore it.
-  Reactivating stays one click.
 
 ### Changed
 
-- Deactivating a Member now also removes them from every private Channel, in the same step.
-  Reactivating them restores `#general` only, as before: members of a private Channel must add
-  them again, so a reactivated Member no longer reads private Messages posted while they were
-  away. Public Channel memberships and DMs stay. DMs cannot be left, so a reactivated Member can
-  read their DM history again; new Messages cannot be posted to a DM while one participant is
-  deactivated. If the deactivated Member was the last member of a private Channel, that Channel
-  is left with no members, as when its last member leaves, and nobody can open it again. The
-  Admin Members page says this above the member list.
-- The Members panel of a private Channel now says that any member can remove any other member,
-  including whoever created the Channel, that removals are not announced, and that a removed Member
-  comes back only if a member adds them again.
 - The Caddy container no longer receives the whole production env file. Compose now passes it only
   `CONFAB_DOMAIN` and `CONFAB_ACME_EMAIL`, so it never holds `SMTP_PASSWORD`. Compose reads those two
   from the project's `.env`, so an existing install needs one step after upgrading: run
@@ -186,8 +197,6 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Upgrade notes
 
-- Migration 22 removes Members who are already deactivated from their private Channels, as if they
-  had been deactivated under the new rule. It deletes only those membership rows. Members of those private Channels must add a reactivated Member again.
 - An install whose `compose.yaml` says `name: team-chat` (a Team Chat build, such as the commit
   tagged `v0.2.0-beta.1`) needs its own steps: the rename changed the Compose project, the Worker
   name, and the R2 bucket name, and workerd keeps data under all three, so the usual upgrade
