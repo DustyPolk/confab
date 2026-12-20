@@ -623,19 +623,34 @@ function shellWord(word) {
   return /^[A-Za-z0-9_./:=@%+-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
 }
 
-/** The shell command that runs this Compose command by hand, from any directory. */
+/**
+ * The shell command that runs this Compose command by hand, from any
+ * directory, with the Compose-level settings (env file path, binds) the
+ * scripts passed, so it renders what the scripts rendered.
+ */
 export function composeCommandLine(config, projectName, args, extraEnv = {}) {
   const env = composeEnv(config, extraEnv);
-  const prefix = env.CONFAB_ENV_FILE === undefined ? "" : `CONFAB_ENV_FILE=${shellWord(env.CONFAB_ENV_FILE)} `;
+  const prefix = COMPOSE_ENV_KEYS.filter((key) => typeof env[key] === "string" && env[key] !== "")
+    .map((key) => `${key}=${shellWord(env[key])} `)
+    .join("");
   return `cd ${shellWord(composeProjectDir(config))} && ${prefix}docker ${composeArgs(config, projectName, args).map(shellWord).join(" ")}`;
 }
+
+// Compose's warnings and errors, as it prints them without a terminal
+// (`time=... level=warning msg=...`, measured with Compose 5.8.1) or with one
+// (`WARN[0000] ...`). Progress lines such as "Container x Started" are not.
+const COMPOSE_WARNING_LINE = /\blevel=(?:warning|error|fatal)\b|^(?:WARN|ERRO|FATA)\[/;
+const composeLogger = createLogger("compose");
 
 /**
  * Runs one Compose command. Compose parses the whole env file and its
  * messages can quote any part of it (an unterminated quote, a `${x:?message}`,
  * a `$name` it could not expand), so its stderr never reaches a result, a
- * thrown error, or a log. The result carries a notice with the command to run
- * by hand instead. stdout is returned on success only, for `config` output.
+ * thrown error, or a log. Instead, a failure, or a success on which Compose
+ * warned, carries a notice with the line count and a read-only command
+ * (`docker compose config -q`) that shows the same configuration messages;
+ * a warning on success is also logged. stdout is returned on success only,
+ * for `config` output.
  */
 export function runCompose(config, projectName, args, options = {}) {
   assertComposeProjectReady(config);
@@ -648,17 +663,29 @@ export function runCompose(config, projectName, args, options = {}) {
     allowFailure: true,
   });
   const failed = result.error !== undefined || result.status !== 0;
-  const hidden = result.stderr.split("\n").filter((line) => line.trim() !== "").length;
-  const notice =
-    hidden === 0 && !failed
-      ? ""
-      : `Compose's output (${hidden} line${hidden === 1 ? "" : "s"}) is not shown, because Compose can quote text from the env file. ` +
-        `To see it, run: ${composeCommandLine(config, projectName, args, options.env)}`;
+  const lines = result.stderr.split("\n").filter((line) => line.trim() !== "");
+  const warnings = lines.filter((line) => COMPOSE_WARNING_LINE.test(line)).length;
+  const handRun = composeCommandLine(config, projectName, ["config", "-q"], options.env);
+  let notice = "";
+  if (failed) {
+    notice =
+      `Compose's output (${plural(lines.length, "line")}) is not shown, because Compose can quote text from the env file. ` +
+      `To see what Compose says about this configuration without changing anything, run: ${handRun}`;
+  } else if (warnings > 0) {
+    notice =
+      `Compose printed ${plural(warnings, "warning line")}, not shown because Compose can quote text from the env file; ` +
+      `a value cut short at a $ is the usual cause. To see them without changing anything, run: ${handRun}`;
+    composeLogger.warn(notice);
+  }
   if (failed && options.allowFailure !== true) {
     const spawnError = result.error instanceof Error ? ` (${result.error.message})` : "";
     throw new Error(`docker compose ${args.join(" ")} failed (exit ${String(result.status)})${spawnError}. ${notice}`);
   }
   return { status: result.status, stdout: failed ? "" : result.stdout, stderr: notice };
+}
+
+function plural(count, noun) {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
 /**
@@ -692,7 +719,7 @@ export function renderCompose(config, { projectName = config.projectOverride, en
         `Make them agree: set name: ${projectName} in ${COMPOSE_FILE_NAME}, or unset CONFAB_PROJECT and COMPOSE_PROJECT_NAME.`,
     );
   }
-  return { rendered, projectName: plainProject, rawText: result.stdout };
+  return { rendered, projectName: plainProject, rawText: result.stdout, notice: result.stderr };
 }
 
 /** Records the Compose-level environment that affects backup/restore paths. */

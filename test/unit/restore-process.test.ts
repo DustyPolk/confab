@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   PINNED_IMAGES,
@@ -1168,7 +1168,7 @@ describe("Compose output that can quote the env file", () => {
     fs.mkdirSync(binDir);
     fs.writeFileSync(
       path.join(binDir, "docker"),
-      `#!/usr/bin/env node\nprocess.stderr.write(${JSON.stringify(stderr)});\nprocess.stdout.write(${JSON.stringify(status === 0 ? "{}" : "hunter2secret")});\nprocess.exit(${status});\n`,
+      `#!/usr/bin/env node\nprocess.stderr.write(${JSON.stringify(stderr)});\nprocess.stdout.write(${JSON.stringify(status === 0 ? '{"name":"confab","services":{}}' : "hunter2secret")});\nprocess.exit(${status});\n`,
       { mode: 0o755 },
     );
     const config = { composeFile: path.join(dir, "compose.yaml"), envFile: path.join(dir, "production.env") };
@@ -1184,7 +1184,9 @@ describe("Compose output that can quote the env file", () => {
       expect(result.status, label).toBe(status);
       expect(result.stderr, label).not.toContain("hunter2secret");
       expect(result.stderr, label).toMatch(/not shown/);
-      expect(result.stderr, label).toContain(`cd ${dir} && docker compose -p confab --env-file ${config.envFile} up -d`);
+      // The hand-run command only reads the configuration; it never repeats `up -d`.
+      expect(result.stderr, label).toContain(`cd ${dir} && docker compose -p confab --env-file ${config.envFile} config -q`);
+      expect(result.stderr, label).not.toContain("up -d");
       if (status !== 0) {
         let message = "";
         try {
@@ -1200,6 +1202,40 @@ describe("Compose output that can quote the env file", () => {
         );
       }
     }
+  });
+
+  it("is reported on success when Compose warned, as a count and a read-only command, and not for progress lines", () => {
+    const writes: string[] = [];
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk: any) => {
+      writes.push(String(chunk));
+      return true;
+    });
+    try {
+      const warned = fakeComposeEmitting(MEASURED_STDERR[4]![1], 0);
+      const rendered = renderCompose(warned.config as any, { projectName: null, env: warned.env });
+      expect(rendered.notice).toMatch(/1 warning line/);
+      const progress = fakeComposeEmitting(" Container confab-workerd-1  Started\n Container confab-caddy-1  Started\n", 0);
+      const up = runCompose(progress.config as any, "confab", ["up", "-d"], { env: progress.env });
+      expect(up.stderr).toBe("");
+    } finally {
+      spy.mockRestore();
+    }
+    const logged = writes.join("");
+    expect(logged).toMatch(/warning: Compose printed 1 warning line/);
+    expect(logged).toContain("config -q");
+    expect(logged).not.toContain("hunter2secret");
+    expect(logged).not.toMatch(/Started/);
+  });
+
+  it("names the bind settings the caller passed, so the hand-run command renders the same thing", () => {
+    const { config, env } = fakeComposeEmitting("boom\n", 1);
+    const result = runCompose(config as any, "confab", ["down", "--remove-orphans"], {
+      allowFailure: true,
+      env: { ...env, CONFAB_HTTP_BIND: "127.0.0.1", CONFAB_HTTPS_BIND: "127.0.0.1" },
+    });
+    expect(result.stderr).toMatch(/CONFAB_HTTP_BIND=127\.0\.0\.1 CONFAB_HTTPS_BIND=127\.0\.0\.1 docker compose -p confab --env-file \S+ config -q/);
+    expect(result.stderr).not.toContain("--remove-orphans");
+    expect(result.stderr).not.toContain("PATH=");
   });
 
   it("is withheld from real Compose too, for each shape", { skip: !COMPOSE_AVAILABLE }, () => {

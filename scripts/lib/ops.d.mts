@@ -63,7 +63,13 @@ export function runCompose(
 export function renderCompose(
   config: ComposeTarget,
   options?: { projectName?: string | null; env?: Record<string, string> },
-): { rendered: Record<string, unknown>; projectName: string; rawText: string };
+): {
+  rendered: Record<string, unknown>;
+  projectName: string;
+  rawText: string;
+  /** Empty, or the count of Compose's warning lines and a read-only command that shows them. */
+  notice: string;
+};
 
 export function composeArgs(
   config: ComposeTarget,
