@@ -7,6 +7,7 @@ import type {
   CreatePasswordResetResponse,
   MemberDirectoryResponse,
   SendTestEmailResponse,
+  SetupStatusResponse,
   UpdateMemberResponse,
   UpdateWorkspaceResponse,
   WorkspaceResponse,
@@ -66,12 +67,14 @@ function setupAlreadyCompletedResponse(): Response {
 }
 
 /**
- * GET /api/setup — reports whether first-run setup is still required. Never
- * reveals the setup token, its hash, or any Workspace/user data.
+ * GET /api/setup — reports whether first-run setup is still required and
+ * whether email is on (so the sign-in page knows to offer "Forgot password?").
+ * Never reveals the setup token, its hash, or any Workspace/user data.
  */
-export async function handleSetupStatus({ ctx }: ApiPublicContext): Promise<Response> {
+export async function handleSetupStatus({ env, ctx }: ApiPublicContext): Promise<Response> {
   const status = await getWorkspace(ctx).getSetupStatus();
-  return jsonResponse(status);
+  const body: SetupStatusResponse = { setupRequired: status.setupRequired, emailEnabled: isEmailEnabled(env) };
+  return jsonResponse(body);
 }
 
 /**

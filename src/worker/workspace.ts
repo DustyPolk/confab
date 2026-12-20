@@ -232,17 +232,26 @@ import {
 } from "./domain/members";
 import {
   beginPasswordResetAccept as beginPasswordResetAcceptInTransaction,
+  checkPasswordResetRequest as checkPasswordResetRequestInTransaction,
   completePasswordResetAccept as completePasswordResetAcceptInTransaction,
   createPasswordReset as createPasswordResetInTransaction,
   inspectPasswordReset as inspectPasswordResetInTransaction,
+  requestPasswordReset as requestPasswordResetInTransaction,
+  throttlePasswordResetRequest as throttlePasswordResetRequestInTransaction,
   type BeginPasswordResetAcceptInput,
   type BeginPasswordResetAcceptResult,
+  type CheckPasswordResetRequestInput,
+  type CheckPasswordResetRequestResult,
   type CompletePasswordResetAcceptInput,
   type CompletePasswordResetAcceptResult,
   type CreatePasswordResetInput,
   type CreatePasswordResetResult,
   type InspectPasswordResetInput,
   type InspectPasswordResetResult,
+  type RequestPasswordResetInput,
+  type RequestPasswordResetResult,
+  type ThrottlePasswordResetRequestInput,
+  type ThrottlePasswordResetRequestResult,
 } from "./domain/password-resets";
 import {
   renameWorkspace as renameWorkspaceInTransaction,
@@ -1092,6 +1101,40 @@ export class Workspace extends DurableObject<Env> {
   async revokeInvite(input: RevokeInviteInput): Promise<RevokeInviteResult> {
     return this.runner.run(
       (sql, nowMs) => revokeInviteInTransaction(sql, input, nowMs),
+      () => ({ maintenance: "ensure_alarm" }),
+    );
+  }
+
+  /** Consumes the per-client-IP attempt that gates the public reset-request endpoint. */
+  async throttlePasswordResetRequest(
+    input: ThrottlePasswordResetRequestInput,
+  ): Promise<ThrottlePasswordResetRequestResult> {
+    return this.runner.run(
+      (sql, nowMs) => throttlePasswordResetRequestInTransaction(sql, input, nowMs),
+      () => ({ maintenance: "ensure_alarm" }),
+    );
+  }
+
+  /**
+   * Says whether a self-service reset request for this address would create a
+   * link now, without writing anything. Called after the public endpoint has
+   * answered, before the Worker takes a send slot.
+   */
+  async checkPasswordResetRequest(input: CheckPasswordResetRequestInput): Promise<CheckPasswordResetRequestResult> {
+    return this.runner.run(
+      (sql, nowMs) => checkPasswordResetRequestInTransaction(sql, input, nowMs),
+      () => ({ maintenance: "ensure_alarm" }),
+    );
+  }
+
+  /**
+   * Looks up the Member by address and, for an active Member within the
+   * address and Workspace caps, stores a one-hour self-service reset link
+   * created by the Member. Called after the public endpoint has answered.
+   */
+  async requestPasswordReset(input: RequestPasswordResetInput): Promise<RequestPasswordResetResult> {
+    return this.runner.run(
+      (sql, nowMs) => requestPasswordResetInTransaction(sql, input, nowMs),
       () => ({ maintenance: "ensure_alarm" }),
     );
   }

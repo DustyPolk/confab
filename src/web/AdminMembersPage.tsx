@@ -93,8 +93,10 @@ function ResetStatus({
         {RESET_STATUS_LABELS[reset.status]}
       </span>
       <span>
-        issued by {resolveDisplayName(reset.createdBy)} (@{reset.createdBy.handle}) ·{" "}
-        {describeResetTiming(reset)}
+        {reset.createdBy.id === reset.userId
+          ? "requested from the sign-in page"
+          : `issued by ${resolveDisplayName(reset.createdBy)} (@${reset.createdBy.handle})`}{" "}
+        · {describeResetTiming(reset)}
       </span>
     </>
   );
@@ -271,7 +273,9 @@ export function AdminMembersPage({
         current === null
           ? current
           : current.map((entry) =>
-              entry.id === member.id ? { ...entry, passwordReset: result.reset } : entry,
+              entry.id === member.id
+                ? { ...entry, passwordReset: result.reset, adminIssuedReset: result.reset }
+                : entry,
             ),
       );
     } catch (error) {
@@ -616,6 +620,13 @@ export function AdminMembersPage({
                       <p className="member-card-reset">
                         Password reset: <ResetStatus reset={member.passwordReset} />
                       </p>
+                      {member.adminIssuedReset !== null &&
+                      member.adminIssuedReset.id !== member.passwordReset?.id &&
+                      member.adminIssuedReset.status === "pending" ? (
+                        <p className="member-card-reset">
+                          Admin-issued link: <ResetStatus reset={member.adminIssuedReset} />
+                        </p>
+                      ) : null}
                       {isLastActiveAdmin(member, activeAdminCount) ? (
                         <p className="member-card-hint">
                           Last active Admin: promote another Member before demoting or deactivating.

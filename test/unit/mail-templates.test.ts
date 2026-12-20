@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { buildMessage } from "../../src/worker/mail/message";
 import {
   buildInviteEmail,
+  buildPasswordResetEmail,
   buildTestEmail,
   cleanName,
   clipToUtf16Units,
@@ -397,5 +398,130 @@ describe("a name cannot add a link or an address to an email", () => {
     const message = buildInviteEmail({ ...base, workspaceName: name, inviterName: name });
     expect(message.subject).toBe(`You are invited to join ${name} on Confab`);
     expect(message.text).toContain(`${name} invited you to join ${name} on Confab.`);
+  });
+});
+
+describe("password reset email", () => {
+  const RESET_URL = "https://chat.example.com/reset#rst_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  const base = {
+    to: "ada@example.com",
+    workspaceName: "Acme Chat",
+    memberName: "Ada Lovelace",
+    resetUrl: RESET_URL,
+  };
+  const RESET_TAGS = [
+    "!doctype", "html", "body", "div",
+    "p", "strong", "/strong", "/p",
+    "p", "strong", "/strong", "/p",
+    "p", "a", "/a", "/p",
+    "p", "/p",
+    "p", "a", "/a", "/p",
+    "p", "/p",
+    "p", "/p",
+    "/div", "/body", "/html",
+  ];
+
+  it("says nobody is known to have asked, that the link works once for an hour, and that ignoring it is safe", () => {
+    const message = buildPasswordResetEmail(base);
+    expect(message.to).toBe("ada@example.com");
+    expect(message.subject).toBe("Reset your password in Acme Chat on Confab");
+    expect(message.text).toBe(
+      [
+        "Hi Ada Lovelace,",
+        "",
+        "Someone asked to reset the password for your account in Acme Chat on Confab. We do not know who asked.",
+        "",
+        "If it was you, choose a new password here:",
+        RESET_URL,
+        "",
+        "This link works once and expires in 1 hour.",
+        "",
+        "If it was not you, you can ignore this email. Your password has not changed, and the link does nothing unless someone opens it.",
+        "",
+      ].join("\n"),
+    );
+    expect(message.html).toContain(`href="${RESET_URL}"`);
+    expect(message.html).toContain("<strong>Ada Lovelace</strong>");
+    expect(message.html).toContain("<strong>Acme Chat</strong>");
+    expect(message.html).toContain("expires in 1 hour");
+    expect(message.html).toContain("you can ignore this email");
+  });
+
+  it("carries exactly one link, the one it was given, in the text and twice in the HTML", () => {
+    const message = buildPasswordResetEmail(base);
+    expect([...message.text.matchAll(/https?:\/\/\S+/g)].map((match) => match[0])).toEqual([RESET_URL]);
+    expect([...message.html.matchAll(/href="([^"]*)"/g)].map((match) => match[1])).toEqual([RESET_URL, RESET_URL]);
+    expect(message.subject).not.toContain("rst_");
+    expect(new globalThis.URL(RESET_URL).search).toBe("");
+  });
+
+  it("adds no markup to the text part and is ASCII apart from the names", () => {
+    const message = buildPasswordResetEmail(base);
+    expect(message.text).not.toMatch(/[<>]/);
+    expect(message.subject + message.text + message.html).toMatch(/^[\x09\x0a\x20-\x7e]*$/);
+  });
+
+  it.each(HOSTILE_NAMES)("keeps %s inert as the Workspace name and the Member's name", (_label, hostile) => {
+    const message = buildPasswordResetEmail({ ...base, workspaceName: hostile, memberName: hostile });
+    expect(message.html).not.toMatch(/<script/i);
+    expect(message.html).not.toMatch(/<img/i);
+    expect(message.html.match(/<a /g)).toHaveLength(2);
+    expect(tagNames(message.html)).toEqual(RESET_TAGS);
+    expect(message.subject).not.toMatch(/[\u0000-\u001f\u007f\u2028\u2029\u202a-\u202e]/);
+    expect(message.text.split("\n")[0]).not.toMatch(/[\r\u0000-\u0008\u000b-\u001f]/);
+    const built = buildMessage({
+      from: { address: "noreply@confab.test", name: "Confab" },
+      message,
+      messageIdDomain: "chat.example.com",
+      now: new Date("2026-12-19T12:00:00Z"),
+      token: "abcdef0123456789",
+    });
+    expect(built.ok).toBe(true);
+    if (built.ok) {
+      expect(built.raw.slice(0, built.raw.indexOf("\r\n\r\n"))).not.toMatch(/^Bcc:/im);
+    }
+  });
+
+  it.each(PHISHING_NAMES)("defangs %s as either name, leaving no link or address but the one allowed", (_label, hostile) => {
+    const message = buildPasswordResetEmail({ ...base, workspaceName: hostile, memberName: hostile });
+    for (const part of [message.subject, message.text, message.html]) {
+      expect(linkableTokens(part, RESET_URL)).toEqual([]);
+    }
+    expect([...message.text.matchAll(/https?:\/\/\S+/g)].map((match) => match[0])).toEqual([RESET_URL]);
+  });
+
+  it.each(MAX_NAMES)("builds for %s as both names at the longest allowed length", (_label, name) => {
+    expect(Array.from(name).length).toBeLessThanOrEqual(80);
+    const message = buildPasswordResetEmail({ ...base, workspaceName: name, memberName: name });
+    expect(message.subject.length).toBeLessThanOrEqual(300);
+    expect(isWellFormed(message.subject)).toBe(true);
+    expect(
+      buildMessage({
+        from: { address: "noreply@confab.test", name: "Confab" },
+        message,
+        messageIdDomain: "chat.example.com",
+        now: new Date("2026-12-19T12:00:00Z"),
+        token: "abcdef0123456789",
+      }),
+    ).toMatchObject({ ok: true });
+  });
+
+  it("clips a long Workspace name in the subject at a grapheme boundary and keeps the whole name in the body", () => {
+    const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}";
+    const message = buildPasswordResetEmail({ ...base, workspaceName: family.repeat(40) });
+    expect(message.subject.endsWith(" on Confab")).toBe(true);
+    expect(isWellFormed(message.subject)).toBe(true);
+    const named = message.subject.slice("Reset your password in ".length, -" on Confab".length);
+    expect(named.endsWith("...")).toBe(true);
+    expect(named.slice(0, -3).split(family).join("")).toBe("");
+  });
+
+  it("escapes the link and falls back for names that are empty after cleaning", () => {
+    const quoted = buildPasswordResetEmail({ ...base, resetUrl: 'https://x.test/reset#a"b<c' });
+    expect(quoted.html).not.toContain('a"b<c');
+    expect(quoted.html).toContain("a&quot;b&lt;c");
+    const empty = buildPasswordResetEmail({ ...base, workspaceName: "\r\n", memberName: "\u0000" });
+    expect(empty.subject).toBe("Reset your password in your Workspace on Confab");
+    expect(empty.text.startsWith("Hi there,")).toBe(true);
   });
 });

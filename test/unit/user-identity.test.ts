@@ -33,6 +33,7 @@ const BOB_ADMIN_SUMMARY: MemberSummary = {
   joinedAt: "2026-12-16T12:00:00.000Z",
   updatedAt: "2026-12-16T12:00:00.000Z",
   passwordReset: null,
+  adminIssuedReset: null,
 };
 
 describe("createUserIdentityStore", () => {

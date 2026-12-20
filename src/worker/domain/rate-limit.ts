@@ -106,6 +106,9 @@ const POLICY_BUCKET_PREFIX: Readonly<Record<RateLimitPolicyName, string>> = {
   adminEmailTest: "admin_email_test:",
   passwordResetInspect: "password_reset_inspect:",
   passwordResetAccept: "password_reset_accept:",
+  passwordResetRequestIp: "password_reset_request_ip:",
+  passwordResetRequestEmail: "password_reset_request_email:",
+  passwordResetRequestGlobal: "password_reset_request_global:",
   adminMember: "admin_member:",
   adminWorkspace: "admin_workspace:",
   channelCreate: "channel_create:",
@@ -158,6 +161,19 @@ export function passwordResetInspectRateLimitBucket(clientIp: string): string {
 
 export function passwordResetAcceptRateLimitBucket(clientIp: string): string {
   return `${POLICY_BUCKET_PREFIX.passwordResetAccept}${clientIp}`;
+}
+
+export function passwordResetRequestIpRateLimitBucket(clientIp: string): string {
+  return `${POLICY_BUCKET_PREFIX.passwordResetRequestIp}${clientIp}`;
+}
+
+/** Keyed by the SHA-256 of the normalized address, so the table never holds an address list to probe. */
+export function passwordResetRequestEmailRateLimitBucket(emailHash: string): string {
+  return `${POLICY_BUCKET_PREFIX.passwordResetRequestEmail}${emailHash}`;
+}
+
+export function passwordResetRequestGlobalRateLimitBucket(): string {
+  return `${POLICY_BUCKET_PREFIX.passwordResetRequestGlobal}all`;
 }
 
 /**
@@ -369,6 +385,21 @@ export function consumeRateLimit(
   nowMs: number = Date.now(),
 ): RateLimitOutcome {
   return consumeRateLimits(sql, [options], nowMs);
+}
+
+/** Whether `consumeRateLimits` would allow these buckets now. Writes nothing. */
+export function wouldAllowRateLimits(
+  sql: DomainSqlStorage,
+  entries: readonly RateLimitOptions[],
+  nowMs: number = Date.now(),
+): boolean {
+  return entries.every(
+    (options) =>
+      evaluateRateLimit(readBucketWindow(sql, options.bucket), nowMs, {
+        maxAttempts: options.maxAttempts,
+        windowMs: options.windowSeconds * 1000,
+      }).allowed,
+  );
 }
 
 /**

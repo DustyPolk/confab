@@ -646,6 +646,18 @@ export interface AuthSessionResponse {
 
 export interface SetupStatusResponse {
   setupRequired: boolean;
+  /**
+   * Whether this deployment can send email. The sign-in page shows "Forgot
+   * password?" only when it can. One boolean, the same fact the page's own
+   * link would reveal; the host, username, and sender address are never part
+   * of any response.
+   */
+  emailEnabled: boolean;
+}
+
+/** Response of POST /api/password-resets/request, identical for every address and every outcome. */
+export interface PasswordResetRequestResponse {
+  accepted: true;
 }
 
 export interface LogoutResponse {
@@ -708,6 +720,8 @@ export type EmailFailureReason =
   | "protocol_error"
   /** The message was refused before any connection was made. */
   | "invalid_message"
+  /** Confab is already sending as many emails as it allows at once. Nothing was sent. */
+  | "busy"
   /** Something unexpected went wrong inside Confab. */
   | "internal_error";
 
@@ -833,6 +847,12 @@ export interface MemberSummary {
   updatedAt: string;
   /** Latest password-reset link metadata for this Member, or null. */
   passwordReset: PasswordResetSummary | null;
+  /**
+   * Latest link an Admin issued for this Member, or null. Shown beside
+   * `passwordReset` when a later self-service request, which never revokes an
+   * Admin-issued link, would otherwise hide a pending one.
+   */
+  adminIssuedReset: PasswordResetSummary | null;
 }
 
 /** Response of GET /api/admin/members. */

@@ -4,5 +4,5 @@
     "lib": ["ES2022"],
     "types": ["@cloudflare/workers-types"]
   },
-  "include": ["src/worker/**/*.ts", "src/worker/**/*.d.ts", "test/mail-worker/**/*.ts"]
+  "include": ["src/worker/**/*.ts", "src/worker/**/*.d.ts", "test/mail-worker/**/*.ts", "test/unit/worker/**/*.ts"]
 }

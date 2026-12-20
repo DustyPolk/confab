@@ -118,6 +118,12 @@ automatically.
 | `ADMIN_INVITE_RESEND_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional Admin invite resend throttling window length in seconds (positive integer). |
 | `ADMIN_EMAIL_TEST_RATE_LIMIT_MAX` | no | `5` | Optional per-Admin "Send test email" throttling: attempts allowed per window (positive integer). The message goes only to the Admin's own address. Every attempt counts. |
 | `ADMIN_EMAIL_TEST_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional "Send test email" throttling window length in seconds (positive integer). |
+| `PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_MAX` | no | `5` | Optional throttling of "Forgot password?" requests per client IP: requests allowed per window (positive integer). The only limit that is visible to the caller: a request over it is answered `429`. |
+| `PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_WINDOW_SECONDS` | no | `3600` | Optional window length in seconds for the per-IP request limit. |
+| `PASSWORD_RESET_REQUEST_EMAIL_RATE_LIMIT_MAX` | no | `3` | Optional cap on reset mails per target address: mails allowed per window (positive integer). The address is stored only as a hash, and only an address that belongs to an active Member counts. A request over it gets the same answer as any other and sends nothing. |
+| `PASSWORD_RESET_REQUEST_EMAIL_RATE_LIMIT_WINDOW_SECONDS` | no | `3600` | Optional window length in seconds for the per-address cap. |
+| `PASSWORD_RESET_REQUEST_GLOBAL_RATE_LIMIT_MAX` | no | `30` | Optional cap on reset mails for the whole Workspace: mails allowed per window (positive integer). Only requests that name an active Member count, so probing unknown addresses cannot spend it. A request over it gets the same answer as any other and sends nothing. |
+| `PASSWORD_RESET_REQUEST_GLOBAL_RATE_LIMIT_WINDOW_SECONDS` | no | `3600` | Optional window length in seconds for the Workspace-wide cap. |
 | `PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX` | no | `10` | Optional password-reset inspection throttling per deployment: attempts allowed per window (positive integer). A valid pending reset inspection clears the window. |
 | `PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional password-reset inspection throttling window length in seconds (positive integer). |
 | `PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX` | no | `10` | Optional password-reset acceptance throttling per deployment: attempts allowed per window (positive integer). A successful acceptance clears the window. |
@@ -1178,6 +1184,59 @@ status (`Pending`, `Used`, `Revoked`, `Expired`) and never raw tokens, hashes, o
   Exhausted windows return `429 rate_limited` with `Retry-After`; rejected origins and invalid
   payloads consume no attempts, and rate-limited attempts never invalidate the link. Successful
   inspection and acceptance clear the relevant window.
+
+### Self-service password reset by email
+
+With `SMTP_HOST` and `MAIL_FROM` set, the sign-in page shows "Forgot password?" and a Member can
+ask for a reset link by email without an Admin. Without them nothing changes: Admins still deliver
+reset links by hand, and the sign-in page says so.
+
+- **Answers reveal nothing.** `POST /api/password-resets/request` answers every request with the
+  same `202` and body, whether or not the address belongs to a Member, whether or not the mail was
+  sent, and when the per-address or Workspace limit is spent. The only visible limit is the
+  caller's own IP (`429`).
+- **Timing.** The lookup, the limits, and the send run after the response, and only after a random
+  wait of 50 to 500 ms. That work shares one workerd thread with every other request, and for a
+  known Member it is heavier (Durable Object writes and an SMTP conversation). Started at once, it
+  measurably slowed the `202`, the caller's next request, and a request sent at the same moment
+  (AUC 0.75 to 0.93 that a known address is slower than an unknown one, loopback, 100 samples per
+  class). After the wait, the same measurement gives 0.41 to 0.59 for healthy, refusing,
+  login-rejecting, and stalled mail servers and for a Member over the per-address cap, which is
+  what noise alone gives at that sample size. A timing channel is still left: the work runs on the
+  same thread at some moment in that window. A second client that sent requests back to back for
+  700 ms after the probe, and counted the slow ones, told a known address from an unknown one with
+  AUC 0.67 (loopback, healthy mail server, 160 samples per class), which is about 58% correct from
+  one probe and 62% from three. The delay it reads is about 0.35 ms, so it needs a caller on the
+  same host or LAN. Only the first 3 probes an hour for an address do any work, and each of those
+  mails the Member a reset link. The limits below bound how many tries anyone gets: one client IP
+  can name at most 5 addresses an hour.
+- **Limits** (settings in the table above): `PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_*` per client IP
+  (set `TRUST_PROXY_CLIENT_IP=true` behind Caddy, otherwise every visitor shares one IP bucket),
+  `PASSWORD_RESET_REQUEST_EMAIL_RATE_LIMIT_*` per address, and
+  `PASSWORD_RESET_REQUEST_GLOBAL_RATE_LIMIT_*` for the Workspace. The per-IP default (5 an hour) is
+  below the Workspace cap (30 an hour), so one IP cannot spend the Workspace's mails. A caller who
+  knows a real address can spend that address's cap (default 3 mails an hour), and callers on
+  several IPs who know many addresses can spend the Workspace cap; the Member is not locked out,
+  because every link already mailed stays valid for its hour. Raise the Workspace cap for a large
+  Workspace. Everyone behind one shared office IP shares the per-IP allowance: a sixth request in
+  the hour gets "Too many password reset requests. Try again later.", and an Admin can still issue
+  a link by hand. Raise `PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_MAX` if many Members share one IP,
+  keeping it below the Workspace cap.
+- **Concurrent sends.** At most eight SMTP conversations run at once in the Worker, shared by Admin
+  sends and reset requests. A connection that never completes keeps its socket for about 130
+  seconds, so a send that gave up while connecting keeps its slot that long. A reset request takes a
+  slot only once it knows a mail will go out, so requests for unknown, deactivated, or capped
+  addresses never hold one. A request that finds every slot taken is dropped and logged as
+  `no_send_capacity`; an Admin send reports `busy`.
+- **Lifetime and use.** The emailed link works once and expires after one hour. It is recorded with
+  the Member as its creator and the Admin Members screen shows "requested from the sign-in page".
+  Completing a reset revokes every other pending link and every session of that Member. An Admin
+  issuing a link revokes the Member's pending self-service links; a self-service request never
+  revokes an Admin-issued link, and the Members screen keeps showing a pending one.
+- **Lost requests.** The send runs after the response and is dropped if workerd stops first. A
+  Member who got nothing requests again.
+- **Click tracking.** Turn off click tracking (link rewriting) at the mail provider. It can drop the
+  `#` fragment that carries the token, or send the token to the provider's tracking host.
 
 ## TLS requirements
 
@@ -2348,7 +2407,8 @@ a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/hea
 | An Admin invite link is not shown after reload | The raw token and one-time link are returned only by the creation response and are never stored or listed again; create a new invite if the link was lost. |
 | “At least one active Admin must remain in the Workspace” | The last active Admin cannot be demoted or deactivated. Promote another Member to Admin from `/admin/members` first; deactivated Admins do not count as active. |
 | A Member cannot sign in | Check `/admin/members`: a Deactivated Membership is blocked with the generic credential error. Reactivate the Member; their next sign-in starts a fresh session. |
-| A reset link shows “Reset link unavailable” | The link is malformed, was already used, was superseded by a newer link for that Member, was revoked by deactivation, or is older than 7 days. Generate a new link from `/admin/members` and deliver it out of band. |
+| A reset link shows “Reset link unavailable” | The link is malformed, was already used, was superseded by a newer Admin-issued link for that Member, was revoked by deactivation or by the Member completing another reset, or is too old (1 hour for a link the Member requested by email, 7 days for an Admin-issued one). Generate a new link from `/admin/members` and deliver it out of band, or, with email on, the Member can request one from the sign-in page. |
+| A Member says the reset email did not arrive | Check the logs for `password_reset_request` lines: `link_created` followed by a `mail` line with a failure `result` points at the mail settings (use "Send test email"); `rate_limited` means that address already had its mails for the hour (the earlier ones still work); `no_active_member` means the address is not an active Member's (the page never says so); `no_send_capacity` means a burst filled the send slots. A request made just before a restart can be lost. |
 | A password-reset link is not shown after reload | The raw token and one-time link are returned only by the creation response and are never stored or listed again; generate a new link (which revokes the previous pending one) if the link was lost. |
 | A private Channel is missing from a Member's sidebar or `/channels` | Private Channels are hidden from the public directory and from non-members. A Channel member must add the Member from the Channel's Members section; the added Member sees it in their sidebar on their next load. |
 | “You cannot open this Channel” on `/channels/:slug` | The Channel does not exist, or it is a private Channel the signed-in Member does not belong to (including Admins). Browse public Channels at `/channels`, or ask a Channel member to add them. |

@@ -81,7 +81,7 @@ describe("first-run setup state", () => {
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toContain("application/json");
       expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(response.json<SetupStatusResponse>()).toEqual({ setupRequired: true });
+      expect(response.json<SetupStatusResponse>()).toEqual({ setupRequired: true, emailEnabled: false });
       // The status endpoint never reveals the token or its hash.
       expect(response.bodyText).not.toContain(info.setupToken);
       expect(response.bodyText).not.toContain("setupToken");
@@ -98,6 +98,7 @@ describe("first-run setup state", () => {
         firstInfo = await waitForSetupInfo(first);
         expect((await first.client().get("/api/setup")).json<SetupStatusResponse>()).toEqual({
           setupRequired: true,
+          emailEnabled: false,
         });
       } finally {
         await first.stop();
@@ -115,6 +116,7 @@ describe("first-run setup state", () => {
         expect(second.logs.stdout.text).not.toContain(firstInfo.setupToken);
         expect((await second.client().get("/api/setup")).json<SetupStatusResponse>()).toEqual({
           setupRequired: true,
+          emailEnabled: false,
         });
       } finally {
         await second.stop();
@@ -165,7 +167,7 @@ describe("setup request protection", () => {
       }
 
       expect((await client.get("/api/setup")).headers.get("access-control-allow-origin")).toBeNull();
-      expect((await client.get("/api/setup")).json<SetupStatusResponse>()).toEqual({ setupRequired: true });
+      expect((await client.get("/api/setup")).json<SetupStatusResponse>()).toEqual({ setupRequired: true, emailEnabled: false });
       expect(app.logs.stdout.text).not.toContain("evil.example");
     });
   });
@@ -226,7 +228,7 @@ describe("setup token and input validation", () => {
       expect(nonString.status).toBe(422);
       expect(nonString.json<ApiErrorBody>().error.fields?.setupToken).toMatch(/required/i);
 
-      expect((await client.get("/api/setup")).json<SetupStatusResponse>()).toEqual({ setupRequired: true });
+      expect((await client.get("/api/setup")).json<SetupStatusResponse>()).toEqual({ setupRequired: true, emailEnabled: false });
     });
   });
 
@@ -273,6 +275,7 @@ describe("setup token and input validation", () => {
 
         expect((await client.get("/api/setup")).json<SetupStatusResponse>()).toEqual({
           setupRequired: true,
+          emailEnabled: false,
         });
       } finally {
         await second.stop();
@@ -340,6 +343,7 @@ describe("setup token and input validation", () => {
         // Failed validation leaves setup open.
         expect((await client.get("/api/setup")).json<SetupStatusResponse>()).toEqual({
           setupRequired: true,
+          emailEnabled: false,
         });
       },
       { env: { SETUP_RATE_LIMIT_MAX: "100" } },
@@ -384,6 +388,7 @@ describe("setup token and input validation", () => {
 
       expect((await client.get("/api/setup")).json<SetupStatusResponse>()).toEqual({
         setupRequired: true,
+        emailEnabled: false,
       });
     });
   });
@@ -441,6 +446,7 @@ describe("setup throttling", () => {
         expect(recovered.json<ApiErrorBody>().error.code).toBe("invalid_setup_token");
         expect((await client.get("/api/setup")).json<SetupStatusResponse>()).toEqual({
           setupRequired: true,
+          emailEnabled: false,
         });
       },
       { env: { SETUP_RATE_LIMIT_MAX: "2", SETUP_RATE_LIMIT_WINDOW_SECONDS: "1" } },
@@ -466,6 +472,7 @@ describe("setup throttling", () => {
       expect(retryAfter).toBeLessThanOrEqual(900);
       expect((await client.get("/api/setup")).json<SetupStatusResponse>()).toEqual({
         setupRequired: true,
+        emailEnabled: false,
       });
     });
   });
@@ -624,6 +631,7 @@ describe("setup completion", () => {
       // Setup is closed and cannot be replayed, with the old token or any other.
       expect((await client.get("/api/setup")).json<SetupStatusResponse>()).toEqual({
         setupRequired: false,
+        emailEnabled: false,
       });
       const replay = await postSetup(
         client,
@@ -708,6 +716,7 @@ describe("setup completion", () => {
       expect(Number.isFinite(Date.parse(String(completionLog.ts)))).toBe(true);
       expect((await app.client().get("/api/setup")).json<SetupStatusResponse>()).toEqual({
         setupRequired: false,
+        emailEnabled: false,
       });
     });
   });
@@ -750,6 +759,7 @@ describe("setup completion", () => {
         const client = second.client({ jar: setup.client.jar });
         expect((await client.get("/api/setup")).json<SetupStatusResponse>()).toEqual({
           setupRequired: false,
+          emailEnabled: false,
         });
 
         const replay = await postSetup(client, setupPayload(setup.info.setupToken));

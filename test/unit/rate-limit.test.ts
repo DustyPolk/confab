@@ -186,6 +186,9 @@ describe("partitioned rate-limit bucket keys and expiry math", () => {
       SEARCH_RATE_LIMIT_WINDOW_SECONDS: "80",
       CHANNEL_TOPIC_RATE_LIMIT_WINDOW_SECONDS: "320",
       PIN_TOGGLE_RATE_LIMIT_WINDOW_SECONDS: "85",
+      PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_WINDOW_SECONDS: "95",
+      PASSWORD_RESET_REQUEST_EMAIL_RATE_LIMIT_WINDOW_SECONDS: "96",
+      PASSWORD_RESET_REQUEST_GLOBAL_RATE_LIMIT_WINDOW_SECONDS: "97",
     };
 
     expect(resolveRateLimitBucketWindowSeconds("setup:203.0.113.1", env)).toBe(120);
@@ -206,6 +209,9 @@ describe("partitioned rate-limit bucket keys and expiry math", () => {
     expect(resolveRateLimitBucketWindowSeconds("search:usr_1", env)).toBe(80);
     expect(resolveRateLimitBucketWindowSeconds("channel_topic:usr_1", env)).toBe(320);
     expect(resolveRateLimitBucketWindowSeconds("pin_toggle:usr_1", env)).toBe(85);
+    expect(resolveRateLimitBucketWindowSeconds("password_reset_request_ip:203.0.113.1", env)).toBe(95);
+    expect(resolveRateLimitBucketWindowSeconds("password_reset_request_email:0f3a", env)).toBe(96);
+    expect(resolveRateLimitBucketWindowSeconds("password_reset_request_global:all", env)).toBe(97);
     // Legacy pre-migration bucket names map to their matching policy or max window.
     expect(resolveRateLimitBucketWindowSeconds("sign_in_email:a@b.test", env)).toBe(60);
     expect(resolveRateLimitBucketWindowSeconds("setup", env)).toBe(120);

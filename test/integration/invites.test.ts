@@ -1143,6 +1143,7 @@ describe("Invite acceptance", () => {
       expect((await acceptClient.get("/api/auth/me")).status).toBe(401);
       expect((await app.client().get("/api/setup")).json<SetupStatusResponse>()).toEqual({
         setupRequired: true,
+        emailEnabled: false,
       });
     });
   });

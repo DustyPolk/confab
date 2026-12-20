@@ -11,6 +11,7 @@ export const SETUP_PATH = "/setup";
 export const SIGN_IN_PATH = "/signin";
 export const INVITE_PATH = "/invite";
 export const RESET_PATH = "/reset";
+export const FORGOT_PASSWORD_PATH = "/forgot-password";
 export const MENTIONS_PATH = "/mentions";
 export const SEARCH_PATH = "/search";
 export const CHANNEL_DIRECTORY_PATH = "/channels";
@@ -48,6 +49,7 @@ export type AppRoute =
   | { kind: "sign_in" }
   | { kind: "invite" }
   | { kind: "reset" }
+  | { kind: "forgot_password" }
   | { kind: "mentions" }
   | { kind: "search"; query: string }
   | { kind: "channel_directory" }
@@ -307,6 +309,8 @@ export function parseAppRoute(pathname: string, search = ""): AppRoute {
       return { kind: "invite" };
     case RESET_PATH:
       return { kind: "reset" };
+    case FORGOT_PASSWORD_PATH:
+      return { kind: "forgot_password" };
     case MENTIONS_PATH:
       return { kind: "mentions" };
     case SEARCH_PATH:

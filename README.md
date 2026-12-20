@@ -14,7 +14,7 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
 
 - **Workspace and accounts:** one Workspace per deployment, token-gated first-run setup,
   invite-only sign-up with single-use 7-day Invite links, Admin and Member roles, password-reset
-  links, profile editing, and uploaded Avatars. With optional outbound email configured, invites
+  links (also requested by a Member from the sign-in page when email is on), profile editing, and uploaded Avatars. With optional outbound email configured, invites
   are emailed to the invitee, an Admin can resend one, and a "Send test email" button checks the
   settings; without it Admins copy the link and share it themselves.
 - **Channels and DMs:** public and private Channels (`#general` by default), editable Channel
@@ -313,6 +313,9 @@ the logs name the setting, because sending nothing silently would be worse.
 | `ADMIN_INVITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Invite create/revoke attempts per Admin (`resetOnSuccess: false`). |
 | `ADMIN_INVITE_RESEND_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Invite resend attempts per Admin; each can send an email, so it has its own budget (`resetOnSuccess: false`). |
 | `ADMIN_EMAIL_TEST_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `5` / `900` | Admin "Send test email" attempts per Admin (`resetOnSuccess: false`). |
+| `PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `5` / `3600` | "Forgot password?" requests per client IP; the only limit the caller can see (`429`). |
+| `PASSWORD_RESET_REQUEST_EMAIL_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `3` / `3600` | Reset mails per target address (stored hashed; only active Members count). |
+| `PASSWORD_RESET_REQUEST_GLOBAL_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `30` / `3600` | Reset mails for the whole Workspace (only active Members count). |
 | `PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Password-reset inspection attempts per client IP. |
 | `PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Password-reset acceptance attempts per client IP. |
 | `ADMIN_MEMBER_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Member update & reset-link creation attempts per Admin (`resetOnSuccess: false`). |

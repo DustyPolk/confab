@@ -34,6 +34,7 @@ const ADMIN_INPUT = {
 } as const;
 
 const MEMBER_SUMMARY_KEYS = [
+  "adminIssuedReset",
   "avatar",
   "createdAt",
   "displayName",

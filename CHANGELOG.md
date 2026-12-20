@@ -27,6 +27,20 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   connection, timeout, and temporary (`4xx`) failures. An Admin's send waits at most 25 seconds. Resend and the test email have their own rate limits
   (`ADMIN_INVITE_RESEND_RATE_LIMIT_*`, `10 / 900s`; `ADMIN_EMAIL_TEST_RATE_LIMIT_*`, `5 / 900s`).
   The session response gains one boolean, `emailEnabled`.
+- Self-service password reset by email, when email is on. The sign-in page offers "Forgot
+  password?" and a Member asks for a link without an Admin. `POST /api/password-resets/request`
+  answers one generic `202` for every address and every outcome (unknown, known, deactivated,
+  malformed, email off, send failed, per-address or Workspace limit spent), and everything that
+  depends on the address runs after the response and after a random 50 to 500 ms wait, so the answer
+  never says whether an account exists and its timing does not in our measurements. A small timing
+  signal remains for a caller on the same host or LAN (see `docs/deployment.md`). Only the caller's own IP limit is visible (`429`). Limits per IP, per address
+  (stored hashed), and for the Workspace (`PASSWORD_RESET_REQUEST_{IP,EMAIL,GLOBAL}_RATE_LIMIT_*`),
+  plus a cap of eight concurrent SMTP conversations shared with the Admin sends (an Admin send can
+  now report the failure reason `busy`). The link lives one hour, works once, and never revokes an
+  earlier link, so a stranger cannot lock a Member out; completing a reset now revokes every other
+  pending link. `GET /api/setup` gains the boolean `emailEnabled`. The Members screen shows
+  "requested from the sign-in page" for these links, and still shows a pending Admin-issued link
+  after a later request.
 - Right-click context menus, also opened with the ContextMenu key, Shift+F10, or a long press on
   touch screens. They cover Messages (in the timeline, Thread panel, Pins, Search, and Mentions),
   links, Attachments, sidebar Channel and DM rows, and Members, including the Admin member actions

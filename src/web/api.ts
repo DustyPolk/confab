@@ -26,6 +26,7 @@ import type {
   PasswordChangeResponse,
   PasswordResetAcceptResponse,
   PasswordResetInspectResponse,
+  PasswordResetRequestResponse,
   PinMessageResponse,
   ReactionMutationResponse,
   RemoveChannelMemberResponse,
@@ -154,6 +155,18 @@ export function signIn(values: SignInFormValues): Promise<AuthSessionResponse> {
   return requestJson<AuthSessionResponse>("/api/auth/login", {
     method: "POST",
     body: JSON.stringify(values),
+  });
+}
+
+/**
+ * POST /api/password-resets/request — asks for a reset link by email. Every
+ * 202 means the same thing to the page: the request was received. The server
+ * says nothing about the address, so neither does this function.
+ */
+export async function requestPasswordReset(email: string): Promise<void> {
+  await requestJson<PasswordResetRequestResponse>("/api/password-resets/request", {
+    method: "POST",
+    body: JSON.stringify({ email }),
   });
 }
 

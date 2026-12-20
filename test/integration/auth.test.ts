@@ -116,7 +116,7 @@ describe("protected routes and session authentication", () => {
 
       // Setup status stays closed and reveals nothing about the Workspace/Admin.
       const setupStatus = await setup.client.get("/api/setup");
-      expect(setupStatus.json<SetupStatusResponse>()).toEqual({ setupRequired: false });
+      expect(setupStatus.json<SetupStatusResponse>()).toEqual({ setupRequired: false, emailEnabled: false });
       expect(setupStatus.bodyText).not.toContain(setupBody.workspace.name);
       expect(setupStatus.bodyText).not.toContain(setupBody.user.email);
     });
@@ -306,7 +306,7 @@ describe("sign-in", () => {
 
       // A signed-in response is impossible before setup, and setup stays open.
       expect((await fresh.get("/api/auth/me")).status).toBe(401);
-      expect((await fresh.get("/api/setup")).json<SetupStatusResponse>()).toEqual({ setupRequired: true });
+      expect((await fresh.get("/api/setup")).json<SetupStatusResponse>()).toEqual({ setupRequired: true, emailEnabled: false });
     });
   });
 
