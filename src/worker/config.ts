@@ -357,12 +357,14 @@ export const RATE_LIMIT_POLICIES = {
   },
   // Self-service reset requests are public and each one that matches an active
   // Member can send an email, so three independent limits apply: per caller,
-  // per target address (stored hashed), and for the whole Workspace.
+  // per target address (stored hashed), and for the whole Workspace. One
+  // caller's hourly allowance (5) stays below the Workspace's (30), so a single
+  // IP that knows many addresses cannot spend the whole Workspace's budget.
   passwordResetRequestIp: {
     maxEnvVar: "PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_MAX",
     windowEnvVar: "PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_WINDOW_SECONDS",
-    defaultMaxAttempts: 10,
-    defaultWindowSeconds: 900,
+    defaultMaxAttempts: 5,
+    defaultWindowSeconds: 3600,
     partition: "ip",
     resetOnSuccess: false,
   },

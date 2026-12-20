@@ -313,7 +313,7 @@ the logs name the setting, because sending nothing silently would be worse.
 | `ADMIN_INVITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Invite create/revoke attempts per Admin (`resetOnSuccess: false`). |
 | `ADMIN_INVITE_RESEND_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Invite resend attempts per Admin; each can send an email, so it has its own budget (`resetOnSuccess: false`). |
 | `ADMIN_EMAIL_TEST_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `5` / `900` | Admin "Send test email" attempts per Admin (`resetOnSuccess: false`). |
-| `PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | "Forgot password?" requests per client IP; the only limit the caller can see (`429`). |
+| `PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `5` / `3600` | "Forgot password?" requests per client IP; the only limit the caller can see (`429`). |
 | `PASSWORD_RESET_REQUEST_EMAIL_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `3` / `3600` | Reset mails per target address (stored hashed; only active Members count). |
 | `PASSWORD_RESET_REQUEST_GLOBAL_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `30` / `3600` | Reset mails for the whole Workspace (only active Members count). |
 | `PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Password-reset inspection attempts per client IP. |
