@@ -1770,7 +1770,7 @@ In addition to `/data`, the snapshot records:
 | Deployment configuration files | `compose.yaml`, the env file (`CONFAB_ENV_FILE`), `docker/Caddyfile`, `docker/production.Dockerfile`, `wrangler.jsonc`, `package.json`, `pnpm-lock.yaml`, and `scripts/build.mjs` (when present). Repo-relative files are stored under `config/files/<repo path>`; an env/compose file outside the repo is stored under `config/files/<name>` and its absolute path is recorded. File modes are recorded and restored. A restore writes back only `compose.yaml`, the env file, and `docker/Caddyfile`; it compares the build inputs (the Dockerfile, `wrangler.jsonc`, `package.json`, `pnpm-lock.yaml`, `scripts/build.mjs`) with the checkout's. |
 | Rendered Compose | `config/compose.rendered.json` from `docker compose config --format json`, recording the resolved services, images, mounts, ports, project name, and excluded volumes. Metadata only; it is not restored as a source file. |
 | Pinned image metadata | The production image ref and exact image ID (`image.app`), pinned `workerd` version and base image ref/ID (`image.pinned.workerd`, `image.workerdBase`), Caddy version and image ref/ID (`image.pinned.caddy`, `image.caddy`), Node build image tag, the Git commit/branch/dirty state when available, and `package.json` version. |
-| Worker state layout | Worker name `confab`, Durable Object class `Workspace` with `sqlite` storage, SQLite directory `confab-Workspace/`, local R2 binding `FILES`, bucket `confab-attachments`, and R2 directory `r2/`. Restore verifies these against both the manifest and the restored `wrangler.jsonc`. |
+| Worker state layout | Worker name `confab`, Durable Object class `Workspace` with `sqlite` storage, SQLite directory `confab-Workspace/`, local R2 binding `FILES`, bucket `confab-attachments`, and R2 directory `r2/`. Restore checks that the snapshot's `wrangler.jsonc` records the same layout as the manifest. |
 | Quiescence and timing | Whether `workerd` was running, graceful stop exit code/duration, maintenance window duration, and WAL/SHM counts. |
 | Deployment metadata | Compose project name, original compose/env paths, services, `/data` mount type/volume or bind source, Compose-level environment variables that affect paths (`CONFAB_ENV_FILE`, `CONFAB_HTTP_BIND`, `CONFAB_HTTPS_BIND`), and the excluded Caddy volumes. |
 
@@ -2270,18 +2270,21 @@ Run every command from the repository directory, as root or as an operator in th
 1. With the old release still checked out and running, take a backup with that release's scripts,
    as its docs describe, and keep its image: `docker tag team-chat:production team-chat:previous`.
 2. Stop the old stack and keep its volumes: `docker compose down` (without `-v`).
-3. Check out this release. Rename the two Caddy settings in `env/production.env` and link `.env`:
+3. Check out this release. Add a `CONFAB_*` copy of every `TEAM_CHAT_*` line in
+   `env/production.env`, and link `.env`:
 
    ```sh
-   sed -i 's/^TEAM_CHAT_DOMAIN=/CONFAB_DOMAIN=/; s/^TEAM_CHAT_ACME_EMAIL=/CONFAB_ACME_EMAIL=/' env/production.env
+   names=$(sed -n 's/^TEAM_CHAT_/CONFAB_/p' env/production.env) && printf '%s\n' "$names" >> env/production.env
    ln -s env/production.env .env
    ```
 
-   Every other `TEAM_CHAT_*` setting is now `CONFAB_*`: `TEAM_CHAT_ENV_FILE`, `TEAM_CHAT_HTTP_BIND`,
-   `TEAM_CHAT_HTTPS_BIND`, and the backup and restore settings such as `TEAM_CHAT_BACKUP_DIR`.
-   Rename them wherever you set them. The systemd units are now `confab-backup.service` and
-   `confab-backup.timer`: install them as [Scheduling](#scheduling) shows, then
-   `systemctl disable --now team-chat-backup.timer`.
+   Keep the `TEAM_CHAT_*` lines until step 8: the old release's Caddyfile and `compose.yaml` read
+   `TEAM_CHAT_DOMAIN`, `TEAM_CHAT_ACME_EMAIL`, and the bind settings, so going back needs them, and
+   this release ignores them. The same rename applies to settings kept outside the env file, such
+   as `TEAM_CHAT_ENV_FILE` and the backup and restore settings (`TEAM_CHAT_BACKUP_DIR`, for
+   example): set the `CONFAB_*` name wherever you set the old one. The systemd units are now
+   `confab-backup.service` and `confab-backup.timer`: install them as [Scheduling](#scheduling)
+   shows, then `systemctl disable --now team-chat-backup.timer`.
 4. Build the image and create the new project's volumes and containers without starting them:
    `docker compose build && docker compose create`.
 5. Copy the data into the new volume. The script only reads the old volume:
@@ -2311,11 +2314,18 @@ Run every command from the repository directory, as root or as an operator in th
    [Upgrade steps](#upgrade-steps) say: sign in, open Channel history, and download an Attachment
    from before the upgrade. Everyone signs in again, because the session cookie was renamed.
 8. Take a backup with this release's scripts. When you no longer need to go back, remove the old
-   volumes: `docker volume rm team-chat_data team-chat_caddy-data team-chat_caddy-config`.
+   volumes, `docker volume rm team-chat_data team-chat_caddy-data team-chat_caddy-config`, and the
+   old settings, `sed -i '/^TEAM_CHAT_/d' env/production.env`.
 
-To go back before step 8, run `docker compose down`, check out the old release, and run
-`docker compose up -d`. Its volume is unchanged, and its image is still `team-chat:production`
-(or `team-chat:previous`).
+To go back before step 8:
+
+1. Stop this release: `docker compose down` (without `-v`).
+2. Check out the old release. The env file still holds its `TEAM_CHAT_*` settings, and the `.env`
+   link can stay.
+3. Start it with `docker compose up -d`. Its volume is unchanged, and its image is still
+   `team-chat:production` (or `team-chat:previous`).
+4. If you installed the new systemd units, run `systemctl disable --now confab-backup.timer` and
+   `systemctl enable --now team-chat-backup.timer`.
 
 A Team Chat stack run under another project name (`-p` or `TEAM_CHAT_PROJECT`) keeps its data in
 `<name>_data`; `docker volume ls` lists it. Use that volume in step 5. Snapshots taken by a Team
