@@ -629,6 +629,13 @@ function normalizeComposeVolumeEntry(entry, serviceName, index, problems) {
       problems.push(`services.${serviceName}.volumes[${index}].target must be a non-empty string.`);
       return null;
     }
+    if (!longVolumeEntryHasApprovedOptions(entry)) {
+      problems.push(
+        `services.${serviceName}.volumes[${index}] may set only type, source, target, read_only, and the empty ${entry.type} options Compose renders for the short syntax ` +
+          `(bind: create_host_path only); found ${JSON.stringify(entry)}.`,
+      );
+      return null;
+    }
     return {
       type: entry.type,
       source: entry.source,
@@ -638,6 +645,32 @@ function normalizeComposeVolumeEntry(entry, serviceName, index, problems) {
   }
   problems.push(`services.${serviceName}.volumes[${index}] must be a volume string or object.`);
   return null;
+}
+
+const LONG_VOLUME_ENTRY_KEYS = new Set(["type", "source", "target", "read_only", "bind", "volume"]);
+
+// Compose renders a short-syntax entry with an empty `volume: {}` or
+// `bind: {}`, and some versions with `bind: {create_host_path: true}`. Any
+// other sub-option (subpath, nocopy, propagation, selinux, consistency, ...)
+// is outside the approved shape.
+function longVolumeEntryHasApprovedOptions(entry) {
+  if (!Object.keys(entry).every((key) => LONG_VOLUME_ENTRY_KEYS.has(key))) {
+    return false;
+  }
+  const options = entry.type === "bind" ? entry.bind : entry.volume;
+  const otherOptions = entry.type === "bind" ? entry.volume : entry.bind;
+  if (otherOptions !== undefined) {
+    return false;
+  }
+  if (options === undefined || options === null) {
+    return true;
+  }
+  if (!isPlainObject(options)) {
+    return false;
+  }
+  return Object.entries(options).every(
+    ([key, value]) => entry.type === "bind" && key === "create_host_path" && typeof value === "boolean",
+  );
 }
 
 /** True when `vol` is the one named volume NAMED_VOLUME_MOUNTS gives this service at this target. */
