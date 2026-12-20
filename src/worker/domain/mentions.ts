@@ -43,8 +43,8 @@ import { registerThreadParticipant } from "./read-state";
 import { queryInBatches } from "./sql-batch";
 import type { DomainSqlStorage } from "./sql-storage";
 
-/** Rows per multi-row Mention insert: 4 bind parameters each, 80 total. */
-const INSERT_BATCH_ROWS = 20;
+/** Mentioned Members per multi-row Mention insert: one bind parameter each, plus three shared. */
+const INSERT_BATCH_ROWS = 80;
 
 type DirectoryUserRow = {
   id: string;
@@ -120,17 +120,23 @@ function insertMentionRows(
   context: Pick<MessageMentionWriteContext, "messageId" | "conversationId" | "at">,
   mentions: readonly ResolvedMention[],
 ): void {
+  // The Thread root and sequence are read from the Message row. A missing
+  // Message reads as NULL, which the insert triggers reject.
   for (let start = 0; start < mentions.length; start += INSERT_BATCH_ROWS) {
     const batch = mentions.slice(start, start + INSERT_BATCH_ROWS);
-    const placeholders = batch.map(() => "(?, ?, ?, ?)").join(", ");
-    const parameters: string[] = [];
-    for (const mention of batch) {
-      parameters.push(context.messageId, context.conversationId, mention.userId, context.at);
-    }
     sql.exec(
-      `INSERT INTO message_mentions (message_id, conversation_id, mentioned_user_id, created_at)
-       VALUES ${placeholders}`,
-      ...parameters,
+      `INSERT INTO message_mentions (
+         message_id, conversation_id, mentioned_user_id, created_at, root_message_id, sequence
+       )
+       SELECT t.message_id, t.conversation_id, v.column1, t.created_at,
+              (SELECT root_message_id FROM messages WHERE id = t.message_id),
+              (SELECT sequence FROM messages WHERE id = t.message_id)
+         FROM (SELECT ? AS message_id, ? AS conversation_id, ? AS created_at) t
+         CROSS JOIN (VALUES ${batch.map(() => "(?)").join(", ")}) v`,
+      context.messageId,
+      context.conversationId,
+      context.at,
+      ...batch.map((mention) => mention.userId),
     );
   }
 }

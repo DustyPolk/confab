@@ -7,13 +7,16 @@ import {
   checkConversationAccess,
   readConversationMembers,
 } from "../../src/worker/domain/conversation-access";
-import { findMessageById, readMessageViews } from "../../src/worker/domain/messages";
+import { deleteMessage, editMessage, findMessageById, readMessageViews } from "../../src/worker/domain/messages";
 import {
+  markConversationRead,
+  markThreadRead,
   readConversationReadStates,
   readThreadReadStates,
 } from "../../src/worker/domain/read-state";
 import type { DomainSqlStorage, DomainSqlValue } from "../../src/worker/domain/sql-storage";
 import { MIGRATIONS } from "../../src/worker/migrations";
+import { UNREAD_COUNT_CAP } from "../../src/shared/read-state";
 
 /**
  * The batched reads realtime fanout uses must return, for every User, exactly
@@ -44,14 +47,23 @@ interface Fixture {
   messageIds: string[];
 }
 
-function createFixture(): Fixture {
+/** The migration that stores each Mention's Thread root and sequence. */
+const MENTION_POSITIONS_VERSION = 21;
+const MENTION_WITH_POSITIONS =
+  "INSERT OR IGNORE INTO message_mentions (message_id, conversation_id, mentioned_user_id, created_at, root_message_id, sequence) SELECT id, conversation_id, ?, ?, root_message_id, sequence FROM messages WHERE id = ? AND conversation_id = ?";
+const MENTION_BEFORE_POSITIONS =
+  "INSERT OR IGNORE INTO message_mentions (mentioned_user_id, created_at, message_id, conversation_id) VALUES (?, ?, ?, ?)";
+
+/** Builds the fixture at `schemaVersion` (every migration by default). */
+function createFixture(schemaVersion = Number.POSITIVE_INFINITY): Fixture {
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys = ON");
-  for (const migration of MIGRATIONS) {
+  for (const migration of MIGRATIONS.filter((candidate) => candidate.version <= schemaVersion)) {
     for (const statement of migration.statements) {
       db.exec(statement);
     }
   }
+  const insertMentionSql = schemaVersion >= MENTION_POSITIONS_VERSION ? MENTION_WITH_POSITIONS : MENTION_BEFORE_POSITIONS;
   const random = mulberry32(7);
   const pick = <T>(values: readonly T[]): T => values[Math.floor(random() * values.length)]!;
   const users = Array.from({ length: 12 }, (_, index) => `usr_${String(index).padStart(2, "0")}`);
@@ -124,9 +136,7 @@ function createFixture(): Fixture {
       }
       if (random() < 0.3) {
         const mentioned = pick(conversationMembers);
-        db.prepare(
-          "INSERT OR IGNORE INTO message_mentions (message_id, conversation_id, mentioned_user_id, created_at) VALUES (?, ?, ?, ?)",
-        ).run(id, conversationId, mentioned, createdAt);
+        db.prepare(insertMentionSql).run(mentioned, createdAt, id, conversationId);
         db.prepare(
           `INSERT OR IGNORE INTO thread_participants (root_message_id, conversation_id, user_id, source, read_sequence, joined_at, updated_at)
            VALUES (?, ?, ?, 'mention', ?, ?, ?)`,
@@ -219,7 +229,7 @@ function referenceConversationReadState(db: DatabaseSync, conversationId: string
     conversationId,
     readSequence,
     latestSequence,
-    unreadCount: Number(unread.count),
+    unreadCount: Math.min(Number(unread.count), UNREAD_COUNT_CAP),
     unreadMentionCount: Number(mentions.count),
   };
 }
@@ -370,6 +380,151 @@ describe("batched realtime fanout reads", () => {
   });
 });
 
+function expectEveryReadStateMatchesReference(fixture: Fixture, label: string): void {
+  const { db, sql, users, conversations, roots } = fixture;
+  for (const conversationId of conversations) {
+    const states = readConversationReadStates(sql, conversationId, users);
+    for (const userId of users) {
+      expect(states.get(userId), `${label} ${conversationId} ${userId}`).toEqual(
+        referenceConversationReadState(db, conversationId, userId),
+      );
+    }
+  }
+  for (const root of roots) {
+    const states = readThreadReadStates(sql, root.conversationId, root.id, users);
+    for (const userId of users) {
+      expect(states.get(userId), `${label} ${root.id} ${userId}`).toEqual(
+        referenceThreadReadState(db, root.conversationId, root.id, userId),
+      );
+    }
+  }
+}
+
+/** Unread and read Reply Mentions, by the reference definition. */
+function countReplyMentions(db: DatabaseSync): { unread: number; read: number } {
+  const row = db
+    .prepare(
+      `SELECT SUM(m.sequence > COALESCE(tp.read_sequence, 0)) AS unread, SUM(m.sequence <= tp.read_sequence) AS read
+         FROM message_mentions mm
+         JOIN messages m ON m.id = mm.message_id
+         LEFT JOIN thread_participants tp ON tp.root_message_id = m.root_message_id AND tp.user_id = mm.mentioned_user_id
+        WHERE m.root_message_id IS NOT NULL AND m.deleted_at IS NULL`,
+    )
+    .get() as { unread: number; read: number };
+  return { unread: Number(row.unread), read: Number(row.read) };
+}
+
+/**
+ * Edits that add, replace, and remove Mentions, Tombstones of mentioning
+ * Messages, and Conversation and Thread reads, through the domain functions
+ * the routes call. Returns how many Mention rows the edits added and removed.
+ */
+function churnMentions(fixture: Fixture, seed: number): { added: number; removed: number; deleted: number } {
+  const { db, sql, users, conversations, messageIds } = fixture;
+  const random = mulberry32(seed);
+  const pick = <T>(values: readonly T[]): T => values[Math.floor(random() * values.length)]!;
+  const rateLimit = { maxAttempts: 1_000_000, windowSeconds: 60 };
+  const mentionRows = () => Number((db.prepare("SELECT COUNT(*) AS n FROM message_mentions").get() as { n: number }).n);
+  let added = 0;
+  let removed = 0;
+  let deleted = 0;
+  let nowMs = T0 + 10_000_000;
+  for (let step = 0; step < 400; step += 1) {
+    nowMs += 1_000;
+    const messageId = pick(messageIds);
+    const message = db
+      .prepare("SELECT author_id, conversation_id, root_message_id, deleted_at FROM messages WHERE id = ?")
+      .get(messageId) as { author_id: string; conversation_id: string; root_message_id: string | null; deleted_at: string | null };
+    const roll = random();
+    if (roll < 0.15) {
+      const before = mentionRows();
+      const result = deleteMessage(sql, { actingUserId: message.author_id, messageId }, nowMs);
+      if (result.status === "deleted") {
+        deleted += 1;
+        removed += before - mentionRows();
+      }
+    } else if (roll < 0.8) {
+      const handles = Array.from({ length: Math.floor(random() * 3) }, () => `@h${pick(users).slice(4)}`);
+      const before = new Set(
+        (db.prepare("SELECT mentioned_user_id FROM message_mentions WHERE message_id = ?").all(messageId) as Array<{ mentioned_user_id: string }>).map(
+          (row) => row.mentioned_user_id,
+        ),
+      );
+      const result = editMessage(sql, { actingUserId: message.author_id, messageId, body: `${handles.join(" ")} edit ${step}` }, rateLimit, nowMs);
+      if (result.status === "edited") {
+        const after = new Set(
+          (db.prepare("SELECT mentioned_user_id FROM message_mentions WHERE message_id = ?").all(messageId) as Array<{ mentioned_user_id: string }>).map(
+            (row) => row.mentioned_user_id,
+          ),
+        );
+        added += [...after].filter((userId) => !before.has(userId)).length;
+        removed += [...before].filter((userId) => !after.has(userId)).length;
+      }
+    } else if (roll < 0.9) {
+      markThreadRead(sql, {
+        actingUserId: pick(users),
+        conversationId: message.conversation_id,
+        rootMessageId: message.root_message_id ?? messageId,
+        requestedSequence: random() < 0.5 ? null : Math.floor(random() * 70),
+      }, nowMs);
+    } else {
+      markConversationRead(sql, {
+        actingUserId: pick(users),
+        conversationId: pick(conversations),
+        requestedSequence: random() < 0.5 ? null : Math.floor(random() * 70),
+      }, nowMs);
+    }
+  }
+  return { added, removed, deleted };
+}
+
+describe("unread Mention counts through edits, Tombstones, reads, and the Mention-position migration", () => {
+  it("keeps every count exact while edits add and remove Mentions and mentioning Messages are deleted", () => {
+    const fixture = createFixture();
+    const churn = churnMentions(fixture, 11);
+    expect(churn.added).toBeGreaterThan(50);
+    expect(churn.removed).toBeGreaterThan(50);
+    expect(churn.deleted).toBeGreaterThan(20);
+    const replyMentions = countReplyMentions(fixture.db);
+    expect(replyMentions.unread).toBeGreaterThan(10);
+    expect(replyMentions.read).toBeGreaterThan(10);
+    expectEveryReadStateMatchesReference(fixture, "after churn");
+  });
+
+  it("keeps every count exact on a database migrated from before Mention positions, before and after churn", () => {
+    const fixture = createFixture(MENTION_POSITIONS_VERSION - 1);
+    // No write path leaves a Mention on a Tombstone, but an old database might
+    // hold one; it must stay out of every count after the migration too.
+    const leftOnTombstones = fixture.db
+      .prepare("UPDATE messages SET deleted_at = ?, body = '' WHERE id IN (SELECT message_id FROM message_mentions WHERE message_id IN (SELECT id FROM messages WHERE deleted_at IS NULL) LIMIT 5) RETURNING id")
+      .all(iso(T0));
+    expect(leftOnTombstones.length).toBe(5);
+    // The counts the old schema derives, taken before the migration runs.
+    const before = new Map(
+      fixture.conversations.flatMap((conversationId) =>
+        fixture.users.map((userId) => [`${conversationId} ${userId}`, referenceConversationReadState(fixture.db, conversationId, userId)] as const),
+      ),
+    );
+    for (const migration of MIGRATIONS.filter((candidate) => candidate.version >= MENTION_POSITIONS_VERSION)) {
+      for (const statement of migration.statements) {
+        fixture.db.exec(statement);
+      }
+    }
+    expect(Number((fixture.db.prepare("SELECT COUNT(*) AS n FROM message_mentions WHERE sequence IS NULL").get() as { n: number }).n)).toBe(
+      Number((fixture.db.prepare("SELECT COUNT(*) AS n FROM message_mentions mm JOIN messages m ON m.id = mm.message_id WHERE m.deleted_at IS NOT NULL").get() as { n: number }).n),
+    );
+    for (const conversationId of fixture.conversations) {
+      const states = readConversationReadStates(fixture.sql, conversationId, fixture.users);
+      for (const userId of fixture.users) {
+        expect(states.get(userId), `${conversationId} ${userId}`).toEqual(before.get(`${conversationId} ${userId}`));
+      }
+    }
+    expectEveryReadStateMatchesReference(fixture, "migrated");
+    churnMentions(fixture, 12);
+    expectEveryReadStateMatchesReference(fixture, "migrated after churn");
+  });
+});
+
 describe("batched realtime fanout reads across batch boundaries", () => {
   const USER_COUNT = 300;
   const POSITION_COUNT = 280;
@@ -444,9 +599,7 @@ describe("batched realtime fanout reads across batch boundaries", () => {
   db.prepare("UPDATE conversations SET last_sequence = ? WHERE id = ?").run(lastSequence, conversationId);
   for (let sequence = 7; sequence <= lastSequence; sequence += 7) {
     const id = sequence <= rootCount ? (sequence === 1 ? rootId : `msg_r${sequence}`) : `msg_p${sequence - rootCount}`;
-    db.prepare(
-      "INSERT OR IGNORE INTO message_mentions (message_id, conversation_id, mentioned_user_id, created_at) VALUES (?, ?, ?, ?)",
-    ).run(id, conversationId, users[(sequence * 13) % USER_COUNT]!, at);
+    db.prepare(MENTION_WITH_POSITIONS).run(users[(sequence * 13) % USER_COUNT]!, at, id, conversationId);
   }
   db.prepare(
     "DELETE FROM message_mentions WHERE message_id IN (SELECT id FROM messages WHERE sequence % 11 = 5)",

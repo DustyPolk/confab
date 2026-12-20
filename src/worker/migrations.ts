@@ -1389,6 +1389,146 @@ export const MIGRATIONS: readonly Migration[] = [
       END`,
     ],
   },
+  {
+    version: 20,
+    name: "live_root_index",
+    statements: [
+      // Conversation unread counts stop at a cap, so each walks the live roots
+      // after a read position until it finds the cap's worth by others. On the
+      // timeline index that walk also passes every root Tombstone in the
+      // range. This index holds live roots only. `root_message_id` and
+      // `deleted_at` lead the key although every entry has them NULL: the
+      // planner then matches them as equalities and prefers this index over
+      // the timeline index for live-root range scans.
+      `CREATE INDEX messages_live_root_idx
+        ON messages(conversation_id, root_message_id, deleted_at, sequence, author_id)
+        WHERE root_message_id IS NULL AND deleted_at IS NULL`,
+    ],
+  },
+  {
+    version: 21,
+    name: "mention_positions",
+    statements: [
+      // Unread Mention counts walked every Mention of a Member in the
+      // Conversation and read each Mention's Message for its position. A
+      // Mention row now carries its Message's Thread root and sequence, so a
+      // count walks only the Mentions after a read position. Both are copied
+      // from the Message and checked on insert; a Message's root and sequence
+      // never change. A row left on a Tombstone (no code path leaves one) keeps
+      // a NULL sequence, so it stays out of every unread count as before.
+      `DROP TRIGGER message_mentions_immutable`,
+      `DROP TRIGGER message_mentions_conversation_matches`,
+      `ALTER TABLE message_mentions ADD COLUMN root_message_id TEXT`,
+      `ALTER TABLE message_mentions ADD COLUMN sequence INTEGER`,
+      `UPDATE message_mentions
+          SET root_message_id = m.root_message_id,
+              sequence = CASE WHEN m.deleted_at IS NULL THEN m.sequence END
+         FROM messages m
+        WHERE m.id = message_mentions.message_id`,
+      `CREATE TRIGGER message_mentions_immutable
+      BEFORE UPDATE ON message_mentions
+      BEGIN
+        SELECT RAISE(ABORT, 'message_mentions rows are immutable');
+      END`,
+      `CREATE TRIGGER message_mentions_message_matches
+      BEFORE INSERT ON message_mentions
+      WHEN NOT EXISTS (
+        SELECT 1
+          FROM messages
+         WHERE id = NEW.message_id
+           AND conversation_id = NEW.conversation_id
+           AND root_message_id IS NEW.root_message_id
+           AND sequence = NEW.sequence
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'message_mentions conversation_id, root_message_id, and sequence must match the Message');
+      END`,
+      // Root Mentions after the Conversation read position, and one Thread's
+      // Reply Mentions after the Thread read position, are each one range of
+      // this index. It serves every lookup the index it replaces served.
+      `CREATE INDEX message_mentions_unread_idx
+        ON message_mentions(conversation_id, mentioned_user_id, root_message_id, sequence)`,
+      `DROP INDEX message_mentions_conversation_user_idx`,
+      // Reply Mentions are read against each Thread's own read position, so
+      // walking a Member's Reply Mentions would still pass every read one. A
+      // participant row now holds the sequence of the Member's newest live
+      // Reply Mention in that Thread (NULL when none), kept by the triggers
+      // below, and a partial index lists only the Threads where it is after
+      // the Thread read position: the Threads with an unread Reply Mention.
+      `ALTER TABLE thread_participants ADD COLUMN mention_sequence INTEGER`,
+      `UPDATE thread_participants
+          SET mention_sequence = r.mention_sequence
+         FROM (
+           SELECT root_message_id, mentioned_user_id, MAX(sequence) AS mention_sequence
+             FROM message_mentions
+            WHERE root_message_id IS NOT NULL
+            GROUP BY root_message_id, mentioned_user_id
+         ) r
+        WHERE thread_participants.root_message_id = r.root_message_id
+          AND thread_participants.user_id = r.mentioned_user_id`,
+      `CREATE TRIGGER message_mentions_reply_mention_added
+      AFTER INSERT ON message_mentions
+      WHEN NEW.root_message_id IS NOT NULL
+      BEGIN
+        UPDATE thread_participants
+           SET mention_sequence = NEW.sequence
+         WHERE root_message_id = NEW.root_message_id
+           AND user_id = NEW.mentioned_user_id
+           AND (mention_sequence IS NULL OR mention_sequence < NEW.sequence);
+      END`,
+      `CREATE TRIGGER message_mentions_reply_mention_removed
+      AFTER DELETE ON message_mentions
+      WHEN OLD.root_message_id IS NOT NULL
+      BEGIN
+        UPDATE thread_participants
+           SET mention_sequence = (
+             SELECT MAX(mm.sequence)
+               FROM message_mentions mm
+              WHERE mm.conversation_id = OLD.conversation_id
+                AND mm.mentioned_user_id = OLD.mentioned_user_id
+                AND mm.root_message_id = OLD.root_message_id
+           )
+         WHERE root_message_id = OLD.root_message_id
+           AND user_id = OLD.mentioned_user_id
+           AND mention_sequence = OLD.sequence;
+      END`,
+      // A send writes its Mention rows before it registers the mentioned
+      // Members as participants, so a new participant row picks up its Reply
+      // Mentions here.
+      `CREATE TRIGGER thread_participants_mention_sequence_initialized
+      AFTER INSERT ON thread_participants
+      WHEN EXISTS (
+        SELECT 1
+          FROM message_mentions
+         WHERE conversation_id = NEW.conversation_id
+           AND mentioned_user_id = NEW.user_id
+           AND root_message_id = NEW.root_message_id
+      )
+      BEGIN
+        UPDATE thread_participants
+           SET mention_sequence = (
+             SELECT MAX(sequence)
+               FROM message_mentions
+              WHERE conversation_id = NEW.conversation_id
+                AND mentioned_user_id = NEW.user_id
+                AND root_message_id = NEW.root_message_id
+           )
+         WHERE root_message_id = NEW.root_message_id
+           AND user_id = NEW.user_id;
+      END`,
+      // Unread Reply Mentions are counted through participant rows, so a row
+      // must outlive its Member's live Reply Mentions in the Thread.
+      `CREATE TRIGGER thread_participants_keep_mentioned
+      BEFORE DELETE ON thread_participants
+      WHEN OLD.mention_sequence IS NOT NULL
+      BEGIN
+        SELECT RAISE(ABORT, 'thread_participants rows cannot be removed while the Member has a live Reply Mention in the Thread');
+      END`,
+      `CREATE INDEX thread_participants_unread_mention_idx
+        ON thread_participants(conversation_id, user_id, root_message_id, read_sequence, mention_sequence)
+        WHERE mention_sequence > read_sequence`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

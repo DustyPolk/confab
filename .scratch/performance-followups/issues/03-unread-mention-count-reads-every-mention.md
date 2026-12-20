@@ -1,0 +1,35 @@
+# 03: Unread Mention recounts on publish read every Mention
+
+**What to build:** Bound the rows a publish reads to recount each recipient's `unreadMentionCount`. `readConversationReadStates` (`src/worker/domain/read-state.ts`) counts it by walking every `message_mentions` row of the Member in the Conversation (`message_mentions_conversation_user_idx`), reading each Mention's `messages` row, and, for a Reply Mention, its `thread_participants` row. Read and unread Mentions cost the same, so the cost grows with the Conversation's Mention history, not with what is unread.
+
+**Status:** done (on `perf/unread-recount-cap`)
+
+**Evidence:** `node scripts/bench/write-floor.mjs --sizes 10000,600000 --hosts workerd --runs 5` on `perf/unread-recount-cap` (after the unread cap of 02): a root send in the 600,000-Message #general reads 27,145 rows and takes 27.3 ms [26.8 to 28.3]. The 60 recipients hold 11,649 Mentions in #general (2,363 on Replies), which accounts for about 25,400 of those rows; the capped unread walks account for about 1,238. Root delete is the same (27,164 rows). At 10,000 Messages the send reads 2,438 rows.
+
+**Likely fix:** Not decided. Options: (a) skip the Mention recount for recipients the new or deleted root does not mention, which needs `read-state.updated` to say "unchanged" for the Mention count (a realtime contract change); (b) store the Message `sequence` on `message_mentions` with an index on `(conversation_id, mentioned_user_id, sequence)`, so root Mentions are counted only after the read position (Reply Mentions would still be walked, since each has its own Thread read position); (c) cap the Mention count as well, which still needs (b) to bound the walk.
+
+- [x] A root send in a 600,000-Message Conversation with a Member who never opened it reads fewer than 10,000 rows (02's first checkbox).
+- [x] Sidebar and realtime unread Mention counts are unchanged, or any change is agreed and specified.
+
+## Comments
+
+**2026-12-20, Mention positions.** Decision (operator's delegate): option (b), extended to Reply Mentions, with no cap. Migration 21 (`mention_positions`):
+
+- `message_mentions` gains `root_message_id` and `sequence`, copied from the Message. The insert trigger `message_mentions_message_matches` (replacing `message_mentions_conversation_matches`) rejects a row whose Conversation, root, or sequence differs from its Message's. Index `message_mentions_unread_idx (conversation_id, mentioned_user_id, root_message_id, sequence)` replaces `message_mentions_conversation_user_idx`. Root Mentions after the Conversation read position are one range of it.
+- `thread_participants` gains `mention_sequence`: the sequence of the Member's newest live Reply Mention in that Thread, or NULL. Triggers keep it: a Mention insert raises it, a Mention delete (edit or Tombstone) recomputes it when the deleted one was the newest, and a new participant row reads it from existing Mentions (a send writes Mentions before it registers participants). The partial index `thread_participants_unread_mention_idx` holds only rows with `mention_sequence > read_sequence`, which are the Threads holding an unread Reply Mention. Reply Mentions are counted only inside those Threads, after each Thread read position.
+- `thread_participants_keep_mentioned` refuses to delete a participant row while it has a live Reply Mention. The old query counted a Reply Mention with no participant row as unread. The new one finds Reply Mentions through participant rows, so the trigger keeps that case from arising. No write path deletes such a row: `releaseMentionThreadParticipants` keeps any participant with another live Mention in the Thread.
+- Root Mentions are unaffected by Thread participation. A root Mention's `root_message_id` is NULL, and `mention_sequence` only tracks Reply Mentions. `readThreadReadStates` now counts a Thread's unread Reply Mentions on the same index, without reading Messages.
+- Backfill: two `UPDATE ... FROM` statements fill the columns for existing rows inside the migration transaction. A Mention row left on a Tombstone (no write path leaves one) gets a NULL `sequence`, so it stays out of every count as before. The migration runs once, inside the migration transaction with its `schema_migrations` row, and both backfills are derived from current rows, so a crash leaves the database at schema 20 and the next start redoes it. Cost is linear in Mentions plus Thread participants (the partial index build scans every participant row). On the 600,000-Message bench seed (11,649 Mentions, 606,007 participant rows) it takes 57 ms in node:sqlite (3 runs: 57, 57, 57). Migration 20 takes 155 ms on the same file. One step is fine, with no Migration 18 style live rebuild.
+
+Write-floor bench (`node scripts/bench/write-floor.mjs --sizes 10000,600000 --hosts workerd --runs 5 --compare <0fa42e0>`), 5 interleaved runs per side, workerd, load 2.15 to 2.81 (shared machine, sides interleaved):
+
+| size | operation | rows read 0fa42e0 | rows 01c186e (cap) | rows now | ms 0fa42e0 | ms now |
+| --- | --- | --- | --- | --- | --- | --- |
+| 600,000 | send | 521,673 | 27,145 | 9,274 | 46.8 [45.6 to 47.2] | 2.49 [2.40 to 2.66] |
+| 600,000 | delete.root | 521,689 | 27,164 | 9,306 | 46.4 [44.7 to 47.0] | 2.28 [2.21 to 2.52] |
+| 600,000 | read.thread | 902 | 898 | 268 | 1.67 | 0.47 |
+| 10,000 | send | 9,321 | 2,438 | 2,167 | 2.28 | 1.86 |
+
+Where the 9,274 rows go: about 466 are the send's fixed work (session and membership lookups, the insert, the Message read-back). The read-state statement for the 60 recipients reads about 8,808. In it, the capped unread walks pass about 1,238 index entries, and the Mention counts read the rest. The seed holds 459 unread root Mentions and 2,363 unread Reply Mentions, one per Thread. All seeded Reply Mentions are unread because no seeded Member ever reads a Thread. Each costs about three rows (the participant entry, the Mention entry, and the entry that ends the range). The count is proportional to genuinely unread Mentions: per Member, about one row per unread root Mention, plus for each Thread with an unread Reply Mention its participant entry, its unread Reply Mentions, and one more. A Member with 5,000 unread Mentions costs about 5,000 to 15,000 rows on each root send and root delete, and nothing for Mentions they have read. Read Mentions no longer cost anything.
+
+Mention counts are unchanged. The same bench comparing `01c186e` with this change produces identical result and frame digests at both sizes (`--runs 1`), including every `read-state.updated` frame to all 60 recipients. `test/unit/fanout-reads.test.ts` holds the batched reads to the old per-Member SQL across random edits that add and remove Mentions, Tombstones, and Conversation and Thread reads, and on a database built at schema 20 (with Mentions left on Tombstones) then migrated. It fails if either the insert or the delete trigger stops keeping `mention_sequence`. The integration suites (`mention-participation`, `mentions-realtime`) cover root and Reply Mentions before and after each read position, edits that add and remove Mentions, and deletes through the running app.
