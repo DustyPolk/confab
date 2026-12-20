@@ -17,6 +17,10 @@ export function resolveConfigRestoreTarget(
   config: OpsTargetConfig,
 ): string;
 
+export function composeFilesFor(config: Pick<OpsTargetConfig, "composeFile" | "envFile">): string[];
+
+export function emailRouteWarning(config: Pick<OpsTargetConfig, "composeFile" | "envFile">): string | null;
+
 export function composeArgs(
   config: Pick<OpsTargetConfig, "composeFile" | "envFile">,
   projectName: string | null | undefined,

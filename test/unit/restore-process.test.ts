@@ -12,7 +12,7 @@ import {
   SNAPSHOT_SCHEMA_VERSION,
   WORKERD_VERSION_LABEL,
 } from "../../scripts/lib/backup.mjs";
-import { composeArgs, resolveConfigRestoreTarget } from "../../scripts/lib/ops.mjs";
+import { composeArgs, composeFilesFor, resolveConfigRestoreTarget } from "../../scripts/lib/ops.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const RESTORE_SCRIPT = path.join(REPO_ROOT, "scripts", "restore.mjs");
@@ -351,7 +351,8 @@ function installFakeDocker(
   {
     failOnComposeCreate = true,
     recordEnvModeFile,
-  }: { failOnComposeCreate?: boolean; recordEnvModeFile?: string } = {},
+    recordComposeArgsFile,
+  }: { failOnComposeCreate?: boolean; recordEnvModeFile?: string; recordComposeArgsFile?: string } = {},
 ) {
   const binDir = path.join(fixture.root, "fake-bin");
   fs.mkdirSync(binDir, { recursive: true });
@@ -363,6 +364,10 @@ function installFakeDocker(
 import fs from "node:fs";
 const args = process.argv.slice(2);
 const cmd = args[0];
+const composeArgsRecord = ${JSON.stringify(recordComposeArgsFile ?? null)};
+if (composeArgsRecord && cmd === "compose") {
+  fs.appendFileSync(composeArgsRecord, JSON.stringify(args) + "\\n");
+}
 if (cmd === "version") {
   process.stdout.write("28.0.0\\n");
   process.exit(0);
@@ -811,5 +816,129 @@ describe("restore.mjs security & rollback process seam", () => {
     // Untrusted originalPath locations were NEVER touched!
     expect(fs.existsSync(untrustedEnvOrig)).toBe(false);
     expect(fs.existsSync(untrustedComposeOrig)).toBe(false);
+  });
+});
+
+describe("the email override across a restore", () => {
+  const SMTP_ENV =
+    "APP_URL=https://chat.example.com\nENVIRONMENT=production\nCONFAB_DOMAIN=chat.example.com\n" +
+    "CONFAB_ACME_EMAIL=ops@example.com\nSMTP_HOST=smtp.example.com\nMAIL_FROM=ops@example.com\n";
+  const WITH_EGRESS = (rendered: Record<string, any>) => {
+    rendered.services.workerd.networks = { backend: null, egress: null };
+    rendered.networks.egress = {
+      driver: "bridge",
+      driver_opts: { "com.docker.network.bridge.name": "confab-egress" },
+    };
+  };
+
+  function composeCalls(file: string): string[][] {
+    return fs
+      .readFileSync(file, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as string[]);
+  }
+
+  function composeFilesOf(call: string[]): string[] {
+    return call.flatMap((arg, index) => (call[index - 1] === "-f" ? [arg] : []));
+  }
+
+  it("runs every Compose command with compose.email.yaml when the restored env file names it", () => {
+    const fixture = buildSnapshotFixture({
+      envContent: `${SMTP_ENV}COMPOSE_FILE=compose.yaml:compose.email.yaml\n`,
+      mutateRenderedCompose: WITH_EGRESS,
+    });
+    const callsFile = path.join(fixture.root, "compose-calls.jsonl");
+    const res = runRestore(fixture, {
+      PATH: installFakeDocker(fixture, { failOnComposeCreate: true, recordComposeArgsFile: callsFile }),
+    });
+    expect(res.output).toMatch(/injected compose create failure/i);
+
+    const restoredCalls = composeCalls(callsFile).filter((call) => call.includes("config") || call.includes("create"));
+    expect(restoredCalls.map((call) => call.find((arg) => arg === "config" || arg === "create"))).toEqual([
+      "config",
+      "create",
+    ]);
+    for (const call of restoredCalls) {
+      expect(composeFilesOf(call)).toEqual([
+        fixture.composeTarget,
+        path.join(fixture.fakeRepoRoot, "compose.email.yaml"),
+      ]);
+    }
+    expect(res.output).not.toMatch(/no route to the mail server/);
+  });
+
+  it("warns with the exact fix when email is configured but the override is not", () => {
+    const fixture = buildSnapshotFixture({ envContent: SMTP_ENV });
+    const callsFile = path.join(fixture.root, "compose-calls.jsonl");
+    const res = runRestore(fixture, {
+      PATH: installFakeDocker(fixture, { failOnComposeCreate: true, recordComposeArgsFile: callsFile }),
+    });
+    expect(res.output).toMatch(/no route to the mail server/);
+    expect(res.output).toContain(`COMPOSE_FILE=compose.yaml:compose.email.yaml`);
+    expect(res.output).toContain("docker compose up -d");
+    expect(res.output).not.toContain("smtp.example.com");
+    const projectCalls = composeCalls(callsFile).filter((call) => call.includes("--env-file"));
+    expect(projectCalls.length).toBeGreaterThan(0);
+    for (const call of projectCalls) {
+      expect(composeFilesOf(call)).toEqual([fixture.composeTarget]);
+    }
+  });
+
+  it("says nothing about email when email is off", () => {
+    const fixture = buildSnapshotFixture();
+    const res = runRestore(fixture, { PATH: installFakeDocker(fixture, { failOnComposeCreate: true }) });
+    expect(res.output).toMatch(/injected compose create failure/i);
+    expect(res.output).not.toMatch(/mail server/);
+  });
+});
+
+describe("composeFilesFor", () => {
+  function configWithEnv(envText: string | null) {
+    const dir = mkTempDir("confab-compose-files-");
+    const envFile = path.join(dir, "env", "production.env");
+    if (envText !== null) {
+      fs.mkdirSync(path.dirname(envFile), { recursive: true });
+      fs.writeFileSync(envFile, envText);
+    }
+    return { dir, composeFile: path.join(dir, "compose.yaml"), envFile };
+  }
+
+  it("uses compose.yaml alone without COMPOSE_FILE, or without an env file", () => {
+    const plain = configWithEnv("APP_URL=https://chat.example.com\n");
+    expect(composeFilesFor(plain)).toEqual([plain.composeFile]);
+    const missing = configWithEnv(null);
+    expect(composeFilesFor(missing)).toEqual([missing.composeFile]);
+  });
+
+  it("adds compose.email.yaml in each way an operator might write the line", () => {
+    for (const line of [
+      "COMPOSE_FILE=compose.yaml:compose.email.yaml",
+      'COMPOSE_FILE="compose.yaml:compose.email.yaml"',
+      "export COMPOSE_FILE='./compose.yaml:./compose.email.yaml'",
+      "COMPOSE_FILE=compose.yaml:compose.email.yaml   # email on",
+    ]) {
+      const config = configWithEnv(`APP_URL=https://chat.example.com\n${line}\n`);
+      expect(composeFilesFor(config), line).toEqual([config.composeFile, path.join(config.dir, "compose.email.yaml")]);
+      expect(composeArgs(config, "confab", ["up"]), line).toEqual([
+        "compose",
+        "-p",
+        "confab",
+        "-f",
+        config.composeFile,
+        "-f",
+        path.join(config.dir, "compose.email.yaml"),
+        "--env-file",
+        config.envFile,
+        "up",
+      ]);
+    }
+  });
+
+  it("refuses any other file list rather than run a set it cannot validate", () => {
+    for (const value of ["compose.yaml:evil.yaml", "compose.email.yaml", "compose.yaml:compose.email.yaml:extra.yaml"]) {
+      const config = configWithEnv(`COMPOSE_FILE=${value}\n`);
+      expect(() => composeFilesFor(config), value).toThrow(/COMPOSE_FILE/);
+    }
   });
 });

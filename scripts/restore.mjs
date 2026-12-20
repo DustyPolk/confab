@@ -687,8 +687,13 @@ async function restoreSnapshot({ config, info }) {
     }
     logger.info(
       `Restored deployment configuration validated: workerd image ${restoredWorkerdImage} (${imageCheck.image.id}), ` +
-        `Caddy ${restoredCaddyImage ?? "none"}, Compose project ${projectName}`,
+        `Caddy ${restoredCaddyImage ?? "none"}, Compose project ${projectName}, ` +
+        `Compose files ${ops.composeFilesFor(config).join(", ")}`,
     );
+    const emailWarning = ops.emailRouteWarning(config);
+    if (emailWarning !== null) {
+      logger.warn(emailWarning);
+    }
 
     // ---- Resolve and check the /data mount ----------------------------------
     const expectedMount = ops.expectedDataMount(restoredRendered, projectName);
@@ -854,6 +859,9 @@ async function restoreSnapshot({ config, info }) {
     logger.info(
       "Verify the restore by signing in, opening Channel history, and downloading an Attachment. If Caddy certificate volumes were lost, Caddy reissues certificates automatically.",
     );
+    if (emailWarning !== null) {
+      logger.warn(emailWarning);
+    }
     summary = {
       snapshotId: info.id,
       snapshotDir,

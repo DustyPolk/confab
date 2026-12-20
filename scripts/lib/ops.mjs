@@ -423,15 +423,109 @@ export function assertValidComposeProjectName(projectName, label = "Compose proj
   return projectName;
 }
 
+/**
+ * Reads one `KEY=value` setting the way Compose's env file parser does for
+ * the forms an operator writes: an optional `export`, single or double quotes,
+ * and a ` #` comment after an unquoted value. The last assignment wins.
+ * Returns null when the key is absent or empty.
+ */
+function readEnvSetting(envText, key) {
+  let found = null;
+  for (const line of envText.split(/\r?\n/)) {
+    const match = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+    if (match === null || match[1] !== key) {
+      continue;
+    }
+    const raw = match[2];
+    const quote = raw[0];
+    if ((quote === '"' || quote === "'") && raw.indexOf(quote, 1) > 0) {
+      found = raw.slice(1, raw.indexOf(quote, 1));
+    } else {
+      found = raw.replace(/\s+#.*$/, "").trim();
+    }
+  }
+  return found === null || found === "" ? null : found;
+}
+
+function readEnvTextIfPresent(envFile) {
+  try {
+    return fs.readFileSync(envFile, "utf8");
+  } catch (error) {
+    if (error && error.code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
+}
+
+export const EMAIL_OVERRIDE_FILE_NAME = "compose.email.yaml";
+
+/**
+ * The Compose files this deployment runs with: compose.yaml, plus
+ * compose.email.yaml when the env file sets
+ * `COMPOSE_FILE=compose.yaml:compose.email.yaml`. Compose itself reads that
+ * line from `.env` (a link to the env file), so the operator's own commands
+ * and these scripts use the same set. Any other list is refused, because the
+ * restore validator knows only these two files.
+ */
+export function composeFilesFor(config) {
+  const envText = readEnvTextIfPresent(config.envFile);
+  const listed = envText === null ? null : readEnvSetting(envText, "COMPOSE_FILE");
+  const dir = path.dirname(config.composeFile);
+  const withEmail = [config.composeFile, path.join(dir, EMAIL_OVERRIDE_FILE_NAME)];
+  if (listed === null) {
+    return [config.composeFile];
+  }
+  const files = listed.split(":").map((entry) => path.resolve(dir, entry));
+  if (files.length === 1 && files[0] === config.composeFile) {
+    return [config.composeFile];
+  }
+  if (files.length === 2 && files[0] === withEmail[0] && files[1] === withEmail[1]) {
+    return withEmail;
+  }
+  const base = path.basename(config.composeFile);
+  throw new Error(
+    `COMPOSE_FILE in ${config.envFile} is ${JSON.stringify(listed)}. The backup and restore scripts support only ` +
+      `"${base}" or "${base}:${EMAIL_OVERRIDE_FILE_NAME}", relative to ${dir}.`,
+  );
+}
+
+/**
+ * A warning for an env file that turns email on while the stack runs without
+ * compose.email.yaml, which leaves workerd with no route to the mail server.
+ * Names the settings only, never their values.
+ */
+export function emailRouteWarning(config) {
+  const envText = readEnvTextIfPresent(config.envFile);
+  if (envText === null || readEnvSetting(envText, "SMTP_HOST") === null) {
+    return null;
+  }
+  if (composeFilesFor(config).length > 1) {
+    return null;
+  }
+  const base = path.basename(config.composeFile);
+  return [
+    `Email is configured (SMTP_HOST is set in ${config.envFile}), but the stack runs without ${EMAIL_OVERRIDE_FILE_NAME},`,
+    "so workerd has no route to the mail server: invite emails fail and reset emails are never sent.",
+    `To turn the route on for good, add this line to ${config.envFile}:`,
+    `  COMPOSE_FILE=${base}:${EMAIL_OVERRIDE_FILE_NAME}`,
+    `then run this from ${path.dirname(config.composeFile)}:`,
+    "  docker compose up -d",
+  ].join("\n");
+}
+
 export function composeArgs(config, projectName, args) {
   const full = ["compose"];
   if (projectName !== undefined && projectName !== null && projectName !== "") {
     assertValidComposeProjectName(projectName);
     full.push("-p", projectName);
   }
+  for (const file of composeFilesFor(config)) {
+    full.push("-f", file);
+  }
   // Caddy's CONFAB_DOMAIN and CONFAB_ACME_EMAIL are interpolated by Compose,
   // so Compose must read the same env file workerd gets.
-  full.push("-f", config.composeFile, "--env-file", config.envFile, ...args);
+  full.push("--env-file", config.envFile, ...args);
   return full;
 }
 
