@@ -1469,6 +1469,19 @@ process.exit(1);
     expect(res.output).toMatch(/the previous stack is running again/);
     expect(fs.readFileSync(fixture.envTarget, "utf8")).toBe(`${LIVE_ENV}${REFUSED_LINE}`);
   });
+
+  it("on a new host, removes the restored containers while Compose can still read the env file it created, then deletes it", () => {
+    const fixture = buildSnapshotFixture();
+    fs.writeFileSync(fixture.composeTarget, REAL_COMPOSE_YAML);
+    const docker = installStackDocker(fixture, { helperFails: false, editEnvOnInspect: false, fresh: true });
+    const res = runRestore(fixture, { PATH: docker.PATH });
+    expect(res.status).not.toBe(0);
+    expect(res.output).toMatch(/Restore failed after replacing \/data/);
+    expect(res.output).toMatch(/No previous workerd container existed/);
+    expect(res.output).not.toMatch(/Could not remove/);
+    expect(docker.containerExists()).toBe(false);
+    expect(fs.existsSync(fixture.envTarget)).toBe(false);
+  });
 });
 
 describe("a backup of a deployment the restore would refuse", () => {
