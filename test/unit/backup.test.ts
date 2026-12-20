@@ -887,19 +887,20 @@ describe("manifest validation", () => {
   it("pins every repo-scoped config entry to its canonical path via one declarative descriptor table", () => {
     expect(Object.keys(CONFIG_FILE_DESCRIPTORS)).toEqual([...ALLOWED_CONFIG_FILE_NAMES]);
     expect(CONFIG_FILE_DESCRIPTORS).toEqual({
-      compose: { name: "compose", scope: "operator", canonicalPath: null, maxMode: 0o644 },
-      env: { name: "env", scope: "operator", canonicalPath: null, maxMode: 0o640 },
-      caddyfile: { name: "caddyfile", scope: "repo", canonicalPath: "docker/Caddyfile", maxMode: 0o644 },
+      compose: { name: "compose", scope: "operator", canonicalPath: null, maxMode: 0o644, buildInput: false },
+      env: { name: "env", scope: "operator", canonicalPath: null, maxMode: 0o640, buildInput: false },
+      caddyfile: { name: "caddyfile", scope: "repo", canonicalPath: "docker/Caddyfile", maxMode: 0o644, buildInput: false },
       dockerfile: {
         name: "dockerfile",
         scope: "repo",
         canonicalPath: "docker/production.Dockerfile",
         maxMode: 0o644,
+        buildInput: true,
       },
-      wrangler: { name: "wrangler", scope: "repo", canonicalPath: "wrangler.jsonc", maxMode: 0o644 },
-      package: { name: "package", scope: "repo", canonicalPath: "package.json", maxMode: 0o644 },
-      lockfile: { name: "lockfile", scope: "repo", canonicalPath: "pnpm-lock.yaml", maxMode: 0o644 },
-      buildScript: { name: "buildScript", scope: "repo", canonicalPath: "scripts/build.mjs", maxMode: 0o755 },
+      wrangler: { name: "wrangler", scope: "repo", canonicalPath: "wrangler.jsonc", maxMode: 0o644, buildInput: true },
+      package: { name: "package", scope: "repo", canonicalPath: "package.json", maxMode: 0o644, buildInput: true },
+      lockfile: { name: "lockfile", scope: "repo", canonicalPath: "pnpm-lock.yaml", maxMode: 0o644, buildInput: true },
+      buildScript: { name: "buildScript", scope: "repo", canonicalPath: "scripts/build.mjs", maxMode: 0o755, buildInput: true },
     });
 
     // Reject path-swapping attacks targeting .git/hooks or arbitrary repo files under allowlisted names.

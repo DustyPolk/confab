@@ -1783,6 +1783,66 @@ export function checkImageCompatibility({ manifest, imageRef, allowMismatch, log
   return { image: info, exact: false };
 }
 
+const GIT_COMMIT_PATTERN = /^[0-9a-f]{7,64}$/;
+
+/**
+ * What a restore tells the operator about the build inputs, which it never
+ * writes: `docker compose up -d --build` builds from the checkout. Names the
+ * files whose snapshot copy differs from the checkout's (names only, never
+ * content) and the commit the snapshot recorded. Null when the checkout
+ * already matches the snapshot.
+ */
+export function buildInputNotice({ manifest, snapshotDir, repoRoot }) {
+  const names = [];
+  const differing = [];
+  for (const entry of manifest.config.files) {
+    const descriptor = getConfigFileDescriptor(entry.name);
+    if (descriptor === null || !descriptor.buildInput) {
+      continue;
+    }
+    names.push(descriptor.canonicalPath);
+    const snapshotBytes = fs.readFileSync(path.join(snapshotDir, ...entry.storage.split("/")));
+    let checkoutBytes = null;
+    try {
+      checkoutBytes = fs.readFileSync(path.join(repoRoot, ...descriptor.canonicalPath.split("/")));
+    } catch (error) {
+      if (!error || error.code !== "ENOENT") {
+        throw error;
+      }
+    }
+    if (checkoutBytes === null || !checkoutBytes.equals(snapshotBytes)) {
+      differing.push(descriptor.canonicalPath);
+    }
+  }
+  const recorded = manifest.image?.git ?? null;
+  const recordedCommit = typeof recorded?.commit === "string" && GIT_COMMIT_PATTERN.test(recorded.commit) ? recorded.commit : null;
+  const checkoutCommit = readGitInfo(repoRoot)?.commit ?? null;
+  const sameCommit =
+    recordedCommit !== null &&
+    checkoutCommit !== null &&
+    (checkoutCommit.startsWith(recordedCommit) || recordedCommit.startsWith(checkoutCommit));
+  if (differing.length === 0 && (recordedCommit === null || sameCommit)) {
+    return null;
+  }
+  const lines = [
+    `The restore does not write build inputs${names.length > 0 ? ` (${names.join(", ")})` : ""}: docker compose up -d --build builds from this checkout, not from the snapshot.`,
+  ];
+  if (differing.length > 0) {
+    lines.push(`These build inputs in ${repoRoot} differ from the snapshot's copies: ${differing.join(", ")}.`);
+  }
+  if (recordedCommit === null) {
+    lines.push("The snapshot records no git commit, so check the differing files against the release you ran before rebuilding.");
+  } else if (!sameCommit) {
+    lines.push(
+      `The snapshot was taken at commit ${recordedCommit}${recorded.dirty === true ? " with uncommitted changes" : ""}; ` +
+        (checkoutCommit === null ? "this checkout is not a git repository." : `this checkout is at ${checkoutCommit}.`),
+      `To rebuild the image the snapshot ran, first run: git -C ${shellWord(repoRoot)} checkout ${recordedCommit}`,
+    );
+  }
+  lines.push("Until you rebuild, the restored stack runs the snapshot's image.");
+  return lines.join("\n");
+}
+
 // ---------------------------------------------------------------------------
 // Snapshot discovery, integrity verification, commit, and pruning
 // ---------------------------------------------------------------------------

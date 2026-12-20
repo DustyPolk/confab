@@ -1716,7 +1716,8 @@ Host prerequisites for `scripts/backup.mjs` and `scripts/restore.mjs`:
   `pnpm backup`, `pnpm restore`, and `pnpm test:backup-restore` are convenience wrappers.
 - A repository checkout containing `compose.yaml`, the env file (`CONFAB_ENV_FILE`, default
   `env/production.env`), `docker/Caddyfile`, `docker/production.Dockerfile`, `wrangler.jsonc`, and
-  `package.json`/`pnpm-lock.yaml`/`scripts/build.mjs` for rebuild reproducibility.
+  `package.json`/`pnpm-lock.yaml`/`scripts/build.mjs`. A snapshot records the build inputs and the
+  Git commit so a restore can tell you whether the checkout still matches them.
 - A backup destination path on the host (`CONFAB_BACKUP_DIR`, default `/var/backups/confab`)
   separate from the live data volume; see [Destination and permissions](#destination-and-permissions).
 
@@ -1763,7 +1764,7 @@ In addition to `/data`, the snapshot records:
 
 | Captured item | Details |
 | --- | --- |
-| Deployment configuration files | `compose.yaml`, the env file (`CONFAB_ENV_FILE`), `docker/Caddyfile`, `docker/production.Dockerfile`, `wrangler.jsonc`, `package.json`, `pnpm-lock.yaml`, and `scripts/build.mjs` (when present). Repo-relative files are stored under `config/files/<repo path>`; an env/compose file outside the repo is stored under `config/files/<name>` and its absolute path is recorded. File modes are recorded and restored. |
+| Deployment configuration files | `compose.yaml`, the env file (`CONFAB_ENV_FILE`), `docker/Caddyfile`, `docker/production.Dockerfile`, `wrangler.jsonc`, `package.json`, `pnpm-lock.yaml`, and `scripts/build.mjs` (when present). Repo-relative files are stored under `config/files/<repo path>`; an env/compose file outside the repo is stored under `config/files/<name>` and its absolute path is recorded. File modes are recorded and restored. A restore writes back only `compose.yaml`, the env file, and `docker/Caddyfile`; it compares the build inputs (the Dockerfile, `wrangler.jsonc`, `package.json`, `pnpm-lock.yaml`, `scripts/build.mjs`) with the checkout's. |
 | Rendered Compose | `config/compose.rendered.json` from `docker compose config --format json`, recording the resolved services, images, mounts, ports, project name, and excluded volumes. Metadata only; it is not restored as a source file. |
 | Pinned image metadata | The production image ref and exact image ID (`image.app`), pinned `workerd` version and base image ref/ID (`image.pinned.workerd`, `image.workerdBase`), Caddy version and image ref/ID (`image.pinned.caddy`, `image.caddy`), Node build image tag, the Git commit/branch/dirty state when available, and `package.json` version. |
 | Worker state layout | Worker name `confab`, Durable Object class `Workspace` with `sqlite` storage, SQLite directory `confab-Workspace/`, local R2 binding `FILES`, bucket `confab-attachments`, and R2 directory `r2/`. Restore verifies these against both the manifest and the restored `wrangler.jsonc`. |
@@ -1985,10 +1986,14 @@ list snapshots and rolls back on failure. It is exercised end-to-end by
   short-lived restore helper container (`CONFAB_HELPER_IMAGE` overrides the helper image for a
   custom stack).
 - Write access to the configuration targets: the env file and Compose file (`CONFAB_ENV_FILE`,
-  `CONFAB_COMPOSE_FILE`), plus the recorded repository paths (`docker/Caddyfile`,
-  `docker/production.Dockerfile`, `wrangler.jsonc`, `package.json`, `pnpm-lock.yaml`,
-  `scripts/build.mjs`). On a new host, run restore from a checkout at the recorded commit so the
-  recorded paths exist.
+  `CONFAB_COMPOSE_FILE`), plus `docker/Caddyfile`. On a new host, run restore from a checkout at
+  the recorded commit (`manifest.json` → `image.git.commit`).
+- The restore never writes the build inputs (`docker/production.Dockerfile`, `wrangler.jsonc`,
+  `package.json`, `pnpm-lock.yaml`, `scripts/build.mjs`), because `docker compose up -d --build`
+  builds the image from them. It compares the snapshot's copies with the checkout's and, when they
+  differ or the checkout is at another commit, prints the names of the differing files (never their
+  content) and the commit to check out: `git -C <repo> checkout <commit>`. The restored stack runs
+  the snapshot's image until you rebuild; review that commit before you do.
 - The Compose project name. The restore uses `CONFAB_PROJECT` when set, else the `name:` in the
   `compose.yaml` already in place (`confab`). It never takes the name recorded in the snapshot:
   when it can read neither, it stops and asks for `CONFAB_PROJECT`. The snapshot's `compose.yaml`
@@ -2049,9 +2054,9 @@ available.
    It also checks the env file in place now and stops when the scripts would refuse it, because a
    rollback restarts the stack with that file. Saves current configuration files in memory, then
    restores the snapshot's env file and Compose file to operator-supplied `CONFAB_ENV_FILE` /
-   `CONFAB_COMPOSE_FILE` targets and the remaining allowlisted configuration files to their
-   contained repository paths. Restored Compose is rendered and validated (`workerd`/Caddy image
-   refs match the snapshot, restored `wrangler.jsonc` layout matches). Every restored file keeps the
+   `CONFAB_COMPOSE_FILE` targets and `docker/Caddyfile` to its contained repository path. The build
+   inputs are only compared with the checkout's, never written. Restored Compose is rendered and
+   validated (`workerd`/Caddy image refs match the snapshot). Every restored file keeps the
    owner it had. The env file gets the snapshot's mode (at most `0640`) and group `65532`, set
    before the file is moved into place, through the root helper when the restore does not run as
    root; if that fails, the restore stops here with the previous env file in place and nothing

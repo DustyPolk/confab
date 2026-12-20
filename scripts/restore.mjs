@@ -8,7 +8,8 @@
 //      and that restored Compose uses it (exact image ID by default; override
 //      with --allow-image-mismatch only for a rebuilt image with the same
 //      pinned workerd version). Also checks the pinned Caddy image.
-//   3. Restores deployment configuration files, then stops workerd gracefully,
+//   3. Restores deployment configuration files (never the build inputs, which
+//      it compares with the checkout's and reports), then stops workerd gracefully,
 //      swaps /data contents for the snapshot's data directory (staging the
 //      previous data inside the volume), sets UID/GID 65532 ownership, and
 //      starts the same pinned version with the restored Compose configuration.
@@ -38,6 +39,7 @@ import {
   PINNED_IMAGES,
   RESTORE_SAFETY_DIR_NAME,
   extractWorkerStateLayout,
+  getConfigFileDescriptor,
   parseJsonc,
   parseSnapshotId,
   snapshotRelativePath,
@@ -79,8 +81,11 @@ Environment:
 
 The restore requires the snapshot's recorded pinned app image (confab:production)
 and pinned Caddy image to be available locally. Configuration is restored to
-the paths selected by CONFAB_COMPOSE_FILE and CONFAB_ENV_FILE; other
-allowlisted files return to their recorded repository paths. The whole data
+the paths selected by CONFAB_COMPOSE_FILE and CONFAB_ENV_FILE, and the Caddyfile
+returns to docker/Caddyfile. The build inputs a snapshot carries (Dockerfile,
+wrangler.jsonc, package.json, pnpm-lock.yaml, scripts/build.mjs) are never
+written; the restore names those that differ from the checkout's and the
+commit to check out before rebuilding. The whole data
 directory (SQLite and local R2 together) is restored with 65532:65532 ownership.
 `;
 
@@ -250,6 +255,9 @@ async function restoreSnapshot({ config, info }) {
     return entry;
   };
   const wranglerEntry = requireConfigEntry("wrangler");
+  // Build inputs are never written: the next `docker compose up -d --build`
+  // would build whatever they say. Only the other files are restored.
+  const restoredEntries = manifest.config.files.filter((entry) => !getConfigFileDescriptor(entry.name).buildInput);
   const readSnapshotFile = (entry) => fs.readFileSync(path.join(snapshotDir, ...entry.storage.split("/")));
 
   // Snapshot Worker layout must agree with the snapshot's wrangler config.
@@ -295,7 +303,7 @@ async function restoreSnapshot({ config, info }) {
   // Validate every config restore target (containment & no symlink escape) and
   // mode completely in memory before touching Docker or writing any host file.
   const resolvedTargets = new Map();
-  for (const entry of manifest.config.files) {
+  for (const entry of restoredEntries) {
     const modeCheck = validateConfigFileMode(entry.name, entry.mode);
     if (!modeCheck.ok) {
       throw new Error(
@@ -448,6 +456,10 @@ async function restoreSnapshot({ config, info }) {
       `Helper image ${helperImage} is not present locally; it is required to restore /data ownership. Pull it or set CONFAB_HELPER_IMAGE.`,
     );
   }
+  const buildInputNotice = ops.buildInputNotice({ manifest, snapshotDir, repoRoot: config.repoRoot });
+  if (buildInputNotice !== null) {
+    logger.warn(buildInputNotice);
+  }
   logger.info(
     `Pinned image preflight passed: ${manifest.image.app.ref} (${imageCheck.image.id}, workerd ${manifest.image.pinned.workerd}); helper image ${helperImage}`,
   );
@@ -482,7 +494,7 @@ async function restoreSnapshot({ config, info }) {
   const targetFor = (entry) => ops.resolveConfigRestoreTarget(entry, config);
 
   const savePreviousConfig = () => {
-    for (const entry of manifest.config.files) {
+    for (const entry of restoredEntries) {
       const target = targetFor(entry);
       if (previousConfig.has(target)) {
         throw new Error(
@@ -542,7 +554,7 @@ async function restoreSnapshot({ config, info }) {
     // Mark configuration as touched before the first write so any partial
     // failure restores previous files and deletes newly created files.
     configTouched = true;
-    for (const entry of manifest.config.files) {
+    for (const entry of restoredEntries) {
       const target = targetFor(entry);
       const bytes = readSnapshotFile(entry);
       if (bytes.length !== entry.size || ops.sha256Buffer(bytes) !== entry.sha256) {
@@ -672,7 +684,7 @@ async function restoreSnapshot({ config, info }) {
     // ---- Restore configuration and validate the restored deployment ---------
     savePreviousConfig();
     writeRestoredConfig();
-    for (const entry of manifest.config.files) {
+    for (const entry of restoredEntries) {
       const target = targetFor(entry);
       let note = "";
       if (entry.name === "env") {
@@ -725,36 +737,6 @@ async function restoreSnapshot({ config, info }) {
       logger,
     });
 
-    const wranglerTarget = targetFor(wranglerEntry);
-    let restoredWranglerLayout;
-    try {
-      restoredWranglerLayout = extractWorkerStateLayout(
-        parseJsonc(fs.readFileSync(wranglerTarget, "utf8")),
-      );
-    } catch (error) {
-      throw new Error(`Restored wrangler configuration is invalid: ${ops.formatError(error)}`);
-    }
-    const restoredLayoutProblems = [];
-    for (const field of [
-      "name",
-      "durableObjectClass",
-      "storage",
-      "sqliteDir",
-      "r2Binding",
-      "r2Bucket",
-      "r2Dir",
-    ]) {
-      if (restoredWranglerLayout[field] !== manifest.worker[field]) {
-        restoredLayoutProblems.push(
-          `${field}: restored wrangler has ${JSON.stringify(restoredWranglerLayout[field])}, snapshot expects ${JSON.stringify(manifest.worker[field])}`,
-        );
-      }
-    }
-    if (restoredLayoutProblems.length > 0) {
-      throw new Error(
-        `Restored wrangler configuration does not match the snapshot's Worker state layout:\n- ${restoredLayoutProblems.join("\n- ")}`,
-      );
-    }
     logger.info(
       `Restored deployment configuration validated: workerd image ${restoredWorkerdImage} (${imageCheck.image.id}), ` +
         `Caddy ${restoredCaddyImage ?? "none"}, Compose project ${projectName}, ` +
@@ -919,7 +901,7 @@ async function restoreSnapshot({ config, info }) {
       `  Data: whole ${manifest.worker.sqliteDir}/ + ${manifest.worker.r2Dir}/ data directory restored with 65532:65532 ownership; temporary pre-restore copy removed`,
     );
     logger.info(
-      `  Configuration: ${manifest.config.files.length} deployment configuration files restored; pinned image ${manifest.image.app.ref} (${manifest.image.app.id}), workerd ${manifest.image.pinned.workerd}, Caddy ${manifest.image.pinned.caddy}`,
+      `  Configuration: ${restoredEntries.length} deployment configuration files restored; pinned image ${manifest.image.app.ref} (${manifest.image.app.id}), workerd ${manifest.image.pinned.workerd}, Caddy ${manifest.image.pinned.caddy}`,
     );
     logger.info(
       config.healthUrl !== null
@@ -931,6 +913,9 @@ async function restoreSnapshot({ config, info }) {
     );
     if (emailWarning !== null) {
       logger.warn(emailWarning);
+    }
+    if (buildInputNotice !== null) {
+      logger.warn(buildInputNotice);
     }
     if (ops.dotEnvMissing(config)) {
       logger.warn(

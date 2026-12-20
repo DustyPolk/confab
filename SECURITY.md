@@ -96,11 +96,11 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   tracking (link rewriting) turned off so invite and reset tokens in URL fragments are not dropped
   or sent to the provider, and the security of Members' mailboxes. Open tracking tells the provider
   when a Member read a message. A reset email requested just before workerd stops can be lost.
-- A restore brings back `docker/production.Dockerfile`, `package.json`, `pnpm-lock.yaml`, and
-  `scripts/build.mjs`, and `docker compose up -d --build` builds the image from them. The restore
-  pins the image name and starts only an image with the snapshot's recorded ID (unless
-  `CONFAB_ALLOW_IMAGE_MISMATCH` is set), but it does not vet those build inputs, so rebuild only
-  from snapshots you trust.
+- A restore never writes the build inputs a snapshot carries (`docker/production.Dockerfile`,
+  `wrangler.jsonc`, `package.json`, `pnpm-lock.yaml`, `scripts/build.mjs`): `docker compose up -d
+  --build` builds from the checkout, so what the next rebuild runs is what you checked out. The
+  restore names the build inputs that differ from the checkout's (names only) and the commit the
+  snapshot recorded. Checking out that commit, and reviewing it, is the operator's job.
 - The operator is responsible for host security, TLS and DNS, keeping `env/production.env` private,
   protecting the first-run setup token until setup is complete, and keeping Docker and the pinned
   images up to date.
