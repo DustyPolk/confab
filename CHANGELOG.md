@@ -41,6 +41,14 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   pending link. `GET /api/setup` gains the boolean `emailEnabled`. The Members screen shows
   "requested from the sign-in page" for these links, and still shows a pending Admin-issued link
   after a later request.
+- `compose.email.yaml`, an opt-in Compose override that attaches workerd to a second, non-internal
+  `egress` network so it can reach the operator's SMTP server. The default stack is unchanged:
+  workerd still has no route out. The override lets the workerd container open outbound connections
+  to any address and port the host can reach; see "Outbound email" in `docs/deployment.md` for how
+  to narrow that with a host firewall, and for what a restore does to it. The docs now say that a
+  mailbox protects each account once email is on, that SPF and DKIM are set up at the mail
+  provider, and that click tracking must be turned off because it can drop or leak the token in
+  the link's `#` fragment.
 - Right-click context menus, also opened with the ContextMenu key, Shift+F10, or a long press on
   touch screens. They cover Messages (in the timeline, Thread panel, Pins, Search, and Mentions),
   links, Attachments, sidebar Channel and DM rows, and Members, including the Admin member actions
@@ -55,6 +63,13 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Changed
 
+- The Caddy container no longer receives the whole production env file. Compose now passes it only
+  `CONFAB_DOMAIN` and `CONFAB_ACME_EMAIL`, so it never holds `SMTP_PASSWORD`. Compose reads those two
+  from the project's `.env`, so an existing install needs one step after upgrading: run
+  `ln -s env/production.env .env` (or pass `--env-file env/production.env`). Without it every
+  `docker compose` command stops with "CONFAB_DOMAIN is not set". The backup, restore, smoke, and
+  test scripts do this themselves, and a restore accepts a `compose.yaml` that sets only those two
+  variables for Caddy.
 - The hover action bar and the new menus share one permission function for react, reply, pin,
   edit, and delete. The Notification preference options and the last-Admin rule are also shared.
 - A new direct message opened with `?to=` no longer replaces a recipient you picked first, and

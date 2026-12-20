@@ -440,6 +440,8 @@ tries anyone gets. Loopback only: a real network adds far more noise than the si
 
 ## Phase 4: deployment, docs, and review
 
+Status: built, except the independent security review, which has not run.
+
 - Compose override for egress, env example, `docs/deployment.md`, feature reference, README,
   CHANGELOG, SECURITY.md, and ADR 0008.
 - The docs say plainly that a mailbox now protects each account, and that SPF and DKIM are set up at
@@ -450,6 +452,39 @@ tries anyone gets. Loopback only: a real network adds far more noise than the si
   rewrites the invite and reset links, which can break the fragment token (the provider's redirect
   drops the `#...` part) or send the token to the provider's tracking host. Open tracking is
   harmless to the link but still tells the provider when a Member read the message.
+
+### What was built (branch `feature/email-deployment`)
+
+Already done in Phases 1 to 3 and only checked: the SMTP settings tables and env example comments,
+the feature and API reference for the invite and reset flows, ADR 0008 (it already existed, so it
+was extended, not renumbered), and the one-line click tracking warning in `docs/deployment.md`.
+
+Added in Phase 4:
+
+- `compose.email.yaml`, an opt-in override. It adds a non-internal `egress` bridge to workerd
+  alone. Before, workerd was only on `backend` (`internal: true`), so it had no route out. After,
+  with the override, the container can open outbound TCP and UDP to any address and port the host
+  can reach, plus DNS. Docker cannot filter by port, so the docs say the limits are the app (it
+  connects only to `SMTP_HOST:SMTP_PORT`), workerd's own refusal of non-public addresses, and an
+  optional `DOCKER-USER` rule the operator adds. Nothing is published and Caddy is not attached.
+  The default `compose.yaml` still renders workerd on `backend` only.
+- Caddy no longer gets `env_file`. Its Caddyfile reads only `CONFAB_DOMAIN` and
+  `CONFAB_ACME_EMAIL`, so `compose.yaml` passes exactly those two through `environment`, required
+  with `:?`. Compose can only interpolate from `.env` or `--env-file`, so installs need
+  `ln -s env/production.env .env` once. `scripts/lib/ops.mjs` now passes `--env-file`, the Compose
+  validator in `scripts/lib/compose.mjs` accepts a Caddy `environment` of exactly those two
+  interpolations and rejects anything else, and the production smoke asserts Caddy's rendered
+  environment is those two keys.
+- Docs: a new "Outbound email in production" section in `docs/deployment.md` (mailbox protects
+  each account, SPF and DKIM at the provider, click tracking off, open tracking, what the override
+  opens, restores drop the override), troubleshooting rows, README, env example, feature reference,
+  CHANGELOG, SECURITY.md, and ADR 0008's deployment section.
+
+Known limits: `scripts/restore.mjs` recreates workerd from `compose.yaml` alone, so a restore
+drops the override until the operator starts the stack with both files again (documented, not
+changed). A restore still accepts an old snapshot whose Caddy has `env_file`. A `$` inside a
+double-quoted env value makes Compose print a harmless unset-variable warning. Real delivery to a
+real mailbox and an independent security review were not done here.
 
 ## Requirements carried into later phases (from the Phase 1 security review)
 

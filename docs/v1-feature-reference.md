@@ -2759,7 +2759,7 @@ Deliberately not implemented in V1:
   **13**.
   DMs have no group, self, hide, leave, or close behavior; Channels have no rename, archive, delete,
   topic, description, owner, or Channel-role controls, and there is no private-Channel discovery.
-  There is no self-signup, no email delivery/SMTP, no hard User deletion, and no browsable member
+  There is no self-signup, no email delivery unless the operator configures SMTP (see [Outbound email in production](deployment.md#outbound-email-in-production)), no hard User deletion, and no browsable member
   directory or rich profiles; the Admin surfaces are Members, Invitations, and Workspace settings,
   and the profile surface covers only the signed-in User's display name and password. The
   MemberPicker is reused by Channel member adds and DM start; Mention autocomplete uses the same

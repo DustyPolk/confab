@@ -58,6 +58,12 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   host. There is no external database, object store, or telemetry. Application logs are
   allowlist-only JSON and exclude headers, cookies, tokens, passwords, and message bodies. The one
   exception is the first-run setup token, which is logged while setup is still required.
+- **Outbound email:** off unless `SMTP_HOST` and `MAIL_FROM` are both set. A mailbox then protects
+  each account, because a Member can request a one-hour, single-use reset link by email. The
+  request endpoint answers every address alike and is throttled per client IP, per address, and for
+  the Workspace. Mail goes only over TLS (no plaintext mode) to a publicly trusted host. The
+  default Compose stack gives workerd no route out; the opt-in `compose.email.yaml` adds one (any
+  address and port the host can reach), and Caddy never receives the env file or `SMTP_PASSWORD`.
 - **Production container:** the Compose stack runs workerd as a non-root user with a read-only root
   filesystem and all Linux capabilities dropped. Caddy terminates TLS.
 - **Backups:** restores verify checksums, allowlisted file names, and a strict Compose structure
@@ -66,11 +72,15 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
 ### Known limits and operator responsibilities
 
 - This is beta software and has not had an independent security audit.
-- It is designed for a single host. There is no clustering, SSO, email verification, or built-in
+- It is designed for a single host. There is no clustering, SSO, verification of email addresses, or built-in
   offsite backup.
 - Known, accepted limitation: Channel slugs are unique across public and private Channels, so a
   Member who tries to create a Channel with a guessed slug learns whether a private Channel with
   that slug exists.
+- Setting up outbound email is the operator's job: SPF and DKIM at the mail provider, click
+  tracking (link rewriting) turned off so invite and reset tokens in URL fragments are not dropped
+  or sent to the provider, and the security of Members' mailboxes. Open tracking tells the provider
+  when a Member read a message. A reset email requested just before workerd stops can be lost.
 - The operator is responsible for host security, TLS and DNS, keeping `env/production.env` private,
   protecting the first-run setup token until setup is complete, and keeping Docker and the pinned
   images up to date.

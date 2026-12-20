@@ -3,8 +3,10 @@
 Confab runs as a small self-hosted Docker Compose stack on one Linux host: pinned
 `cloudflare/workerd` serves the built React/Vite SPA, the HTTP API, and the realtime endpoint, and
 Caddy terminates TLS and proxies traffic to workerd over a private network. There is no Postgres,
-MinIO, S3, SMTP, CDN, or managed service, and workerd stores all Workspace state (SQLite plus local
-R2 Attachment bytes) under one `/data` volume.
+MinIO, S3, CDN, or managed service, and workerd stores all Workspace state (SQLite plus local
+R2 Attachment bytes) under one `/data` volume. Outbound email is optional and off by default: it
+needs your own SMTP provider and an opt-in Compose override (see
+[Outbound email](#outbound-email-in-production)).
 
 This document covers the production image, Compose stack, configuration, TLS, hardening, logging,
 health checks, and local verification, including the ticket 06 Admin Members, Workspace settings,
@@ -40,6 +42,8 @@ Prerequisites:
 cp env/production.env.example env/production.env
 # Edit APP_URL, CONFAB_DOMAIN, and CONFAB_ACME_EMAIL; keep APP_URL matching CONFAB_DOMAIN.
 sudo chown root:65532 env/production.env && sudo chmod 640 env/production.env
+# Compose reads CONFAB_DOMAIN and CONFAB_ACME_EMAIL for Caddy from `.env` (see Configuration).
+ln -s env/production.env .env
 
 docker compose up -d --build
 docker compose ps
@@ -51,6 +55,10 @@ That is the whole production stack: `docker compose up -d --build` builds the pr
 starts `workerd` and `caddy`. The first build installs locked dependencies and builds the SPA and
 prebundled Worker inside the Node 26 build stage; the runtime image contains only the built
 artifacts and workerd.
+
+To send invite and password-reset email, also follow
+[Outbound email](#outbound-email-in-production): set the SMTP settings and start the stack with
+`compose.email.yaml`. Without that, workerd has no route out and email stays off.
 
 To stop without losing data, run `docker compose down`. `docker compose down -v` also deletes the
 data volume and is destructive.
@@ -65,6 +73,7 @@ test exercise the stack and the recovery path locally.
 | --- | --- |
 | `docker/production.Dockerfile` | Multi-stage production image: Node 26.12.1 build stage + pinned workerd runtime |
 | `compose.yaml` | Production stack: hardened workerd + Caddy on private networks |
+| `compose.email.yaml` | Opt-in override that gives workerd a route to your SMTP server (see [Outbound email](#outbound-email-in-production)) |
 | `docker/Caddyfile` | TLS, HTTP/WebSocket proxy, compression, JSON access logs, active health checks |
 | `env/production.env.example` | Required configuration template (copy to gitignored `env/production.env`) |
 | `env/backup.env.example` | Host-side backup/restore settings template (copy to `/etc/confab/backup.env`) |
@@ -79,7 +88,7 @@ test exercise the stack and the recovery path locally.
 Topology:
 
 - **workerd** runs from `confab:production` on the internal `backend` network. It has no host
-  ports and no internet route. It listens on `:8787` only for Caddy and serves the SPA, `/api/*`,
+  ports and, in the default stack, no internet route (`compose.email.yaml` adds one for email). It listens on `:8787` only for Caddy and serves the SPA, `/api/*`,
   and `/ws`.
 - **Caddy** `2.11.9` joins `backend` and the public `edge` network, publishes ports 80/443, obtains
   and renews TLS certificates, and proxies every request to `workerd:8787`. Caddy does **not** serve
@@ -90,9 +99,19 @@ Topology:
 ## Configuration
 
 `env/production.env` is required. Compose mounts it read-only into workerd at
-`/etc/confab/production.env`, passes the same file to workerd with `--env-file`, and loads it
-into Caddy for the site address and ACME identity. workerd does not read `.env` or `.dev.vars`
+`/etc/confab/production.env` and passes the same file to workerd with `--env-file`. Caddy does
+**not** get the file: it receives only `CONFAB_DOMAIN` and `CONFAB_ACME_EMAIL` as container
+environment, so it never holds `SMTP_PASSWORD` or any other secret. Compose fills those two values
+in itself, from the project's `.env`, so link that file to the env file once:
+`ln -s env/production.env .env` (or pass `docker compose --env-file env/production.env ...` every
+time). If neither is done, every `docker compose` command stops with `CONFAB_DOMAIN is not set`.
+Upgrading an install from before this change needs the same one-time link. The backup, restore,
+smoke, and test scripts pass `--env-file` themselves. workerd does not read `.env` or `.dev.vars`
 automatically.
+
+Compose also parses the other lines of the file it reads. A `$` inside a double-quoted value, such
+as a password like `"ab$cd"`, prints a harmless `The "cd" variable is not set` warning on every
+`docker compose` command; Compose never uses that value, and workerd reads it unchanged.
 
 | Variable | Required | Consumed by | Meaning |
 | --- | --- | --- | --- |
@@ -140,18 +159,18 @@ automatically.
 | `SMTP_USERNAME`, `SMTP_PASSWORD` | no | workerd app | SMTP credentials. Set both or neither. They never appear in logs or API responses. Double-quote `SMTP_PASSWORD` in the env file (`SMTP_PASSWORD="p#ss word"`): workerd cuts an unquoted value at `#` and trims surrounding spaces, so the server would reject the shortened password with a 535. |
 | `MAIL_FROM` | no | workerd app | Sender, as `ops@example.com` or `Confab <ops@example.com>`. Double-quote it when it has a display name (`MAIL_FROM="Confab <ops@example.com>"`). |
 
-Compose-level variables (set in the shell or `.env`, not inside `env/production.env`):
+Compose-level variables (set in the shell; `.env` is the linked `env/production.env`, so adding them there also hands them to workerd as unused settings):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `CONFAB_ENV_FILE` | `./env/production.env` | Path to the env file mounted into workerd and loaded into Caddy |
+| `CONFAB_ENV_FILE` | `./env/production.env` | Path to the env file mounted into workerd. Point `.env` (or `--env-file`) at the same file so Caddy gets its two values |
 | `CONFAB_HTTP_BIND` | `0.0.0.0` | Host address for published port 80 |
 | `CONFAB_HTTPS_BIND` | `0.0.0.0` | Host address for published ports 443/tcp and 443/udp |
 
 The bind-mounted `env/production.env` and `docker/Caddyfile` must be readable by the containers:
 prefer `0640` with group `65532` (`chown root:65532 env/production.env && chmod 640 env/production.env`)
-for `env/production.env` so it is not world-readable while `workerd` (UID/GID `65532`) and Caddy can
-read it, and `0644` for `docker/Caddyfile`. A `permission denied` startup error means the file
+for `env/production.env` so it is not world-readable while `workerd` (UID/GID `65532`) can read it
+(Caddy never reads the file), and `0644` for `docker/Caddyfile`. A `permission denied` startup error means the file
 mode or group ownership is too restrictive.
 
 ### First-run setup in production
@@ -1141,7 +1160,9 @@ keeps no replay log. Quick reference:
 
 ### Password resets in production
 
-V1 has no SMTP, so a password reset is an Admin-generated link delivered out of band. An Admin
+With email off (the default), a password reset is an Admin-generated link delivered out of band.
+With email on, a Member can also request one themselves (see
+[Self-service password reset by email](#self-service-password-reset-by-email)). An Admin
 opens the Members screen, picks an active Member in the Member picker, and generates a link:
 
 ```text
@@ -1236,7 +1257,76 @@ reset links by hand, and the sign-in page says so.
 - **Lost requests.** The send runs after the response and is dropped if workerd stops first. A
   Member who got nothing requests again.
 - **Click tracking.** Turn off click tracking (link rewriting) at the mail provider. It can drop the
-  `#` fragment that carries the token, or send the token to the provider's tracking host.
+  `#` fragment that carries the token, or send the token to the provider's tracking host. Open
+  tracking does not break the link but tells the provider when a Member read the message. See
+  [Outbound email](#outbound-email-in-production).
+
+### Outbound email in production
+
+Email is optional. It is on only when both `SMTP_HOST` and `MAIL_FROM` are set, and the default
+stack cannot send it: workerd sits on the internal `backend` network with no route out.
+
+**A mailbox now protects each account.** With email on, anyone who can read a Member's mailbox can
+get a one-hour reset link and take the account over. The link is single use and requests are
+throttled, but nothing else stands between a mailbox and the account. Members' mail accounts need
+the same care as their Confab passwords. With email off, only an Admin can issue a reset link.
+
+To turn email on:
+
+1. Use a mail provider or server that offers SMTP submission on port 587 (STARTTLS) or 465 (TLS),
+   on a public DNS name with a certificate from a publicly trusted CA. A mail server on a private
+   network, with a private-CA or self-signed certificate, or addressed by IP is not supported, and
+   there is no plaintext mode (ADR 0008).
+2. Set `SMTP_HOST`, `MAIL_FROM`, and usually `SMTP_USERNAME` and `SMTP_PASSWORD` in
+   `env/production.env` (see the table above and the comments in `env/production.env.example`).
+   Double-quote the password.
+3. Start the stack with the override, every time you start or recreate it:
+
+   ```sh
+   docker compose -f compose.yaml -f compose.email.yaml up -d --build
+   ```
+
+   To avoid repeating the flags, export `COMPOSE_FILE=compose.yaml:compose.email.yaml` in the shell
+   or the systemd unit that runs Compose. Do not put it in `env/production.env` or `.env`; that file
+   is also the env file workerd reads.
+4. Sign in as an Admin and press "Send test email" on the Workspace page. It mails your own address
+   and names the SMTP step that failed.
+
+**What the override opens.** `compose.email.yaml` attaches workerd to a second bridge network,
+`egress`, that is not internal. workerd keeps `backend`, so Caddy still reaches it. Nothing is
+published and Caddy is not attached. The effect is that the workerd container can open outbound
+TCP and UDP connections to any address the host can reach, on any port, and resolve DNS names
+through Docker's resolver. Docker cannot narrow that by port. What limits it today is the
+application (Confab only connects to `SMTP_HOST:SMTP_PORT`) and workerd's default outbound rules,
+which refuse loopback, private, and link-local addresses. Neither is a firewall: if you want the
+container held to the mail server, add a rule for the `egress` bridge (`confab_egress`) in the
+host's `DOCKER-USER` chain that allows only your provider's address and port. Without the override,
+nothing changes from the default stack.
+
+**Backups and restores.** `scripts/backup.mjs` and `scripts/restore.mjs` read only `compose.yaml`.
+A restore recreates workerd from it, which puts workerd back on the internal network. After a
+restore, run the `docker compose -f compose.yaml -f compose.email.yaml up -d` command again, or
+email stops sending (the test email and the logs show why). Keep `compose.email.yaml` with your
+other deployment files.
+
+**Set up the mail provider.** Confab cannot do these for you:
+
+- **SPF and DKIM** are set up at the mail provider, as DNS records on the domain in `MAIL_FROM`.
+  Without them, invites and reset links land in spam or are rejected. Add a DMARC record too if the
+  provider recommends one.
+- **Turn off click tracking (link rewriting).** Providers that rewrite links send each click
+  through their own tracking host. That can drop the `#` fragment that carries the invite or reset
+  token, so the link stops working, or send the token to the provider's tracking host, where the
+  provider can read it. Turn it off for the account or the sending domain, and check the received
+  message: the link should start with `APP_URL`.
+- **Open tracking** does not break the link, but it tells the provider when a Member read the
+  message. Turn it off if that matters to you.
+
+**What fails, and what to do.** Nothing is retried or queued. An Admin sees "sent" or "failed", and
+can copy the link. A Member whose reset email never arrives requests it again. A reset email
+requested just before workerd stops or restarts can be lost. Setting only one of `SMTP_HOST` and
+`MAIL_FROM`, or an invalid `SMTP_*` value, makes every request answer `503 configuration_error`
+until fixed. See [Troubleshooting](#troubleshooting).
 
 ## TLS requirements
 
@@ -1288,10 +1378,13 @@ Production image (`docker/production.Dockerfile`):
 - `stop_grace_period: 30s` gives SIGTERM time to drain requests and close SQLite cleanly before
   SIGKILL.
 - Only the internal `backend` network is attached, so workerd has no route to the internet or other
-  services.
+  services. The one exception is the opt-in `compose.email.yaml`, which attaches a second,
+  non-internal `egress` network (see [Outbound email](#outbound-email-in-production)).
 
 Caddy:
 
+- Receives only `CONFAB_DOMAIN` and `CONFAB_ACME_EMAIL` as environment, never the env file, so a
+  compromised Caddy cannot read `SMTP_PASSWORD`.
 - Read-only root filesystem (`caddy-data` and `caddy-config` are named volumes), `cap_drop: [ALL]`
   with only `NET_BIND_SERVICE` added for binding 80/443, `no-new-privileges:true`, admin API
   disabled, and its local trust-store installation disabled.
@@ -2381,6 +2474,9 @@ a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/hea
 | --- | --- |
 | `open /etc/caddy/Caddyfile: permission denied` | Host file mode is too restrictive for Caddy with all capabilities dropped. `chmod 644 docker/Caddyfile`. |
 | workerd exits immediately with an env-file error | `env/production.env` missing, unreadable by UID/GID `65532`, or `CONFAB_*` missing. Copy the template and set `chown root:65532 env/production.env && chmod 640 env/production.env`. |
+| Every `docker compose` command stops with `CONFAB_DOMAIN is not set` | Compose gives Caddy its two settings from `.env`, which does not exist. Run `ln -s env/production.env .env`, or pass `--env-file env/production.env`. |
+| "Send test email" fails with `unreachable` or `timeout`, or invites say the email failed | workerd has no route out. Start the stack with `-f compose.yaml -f compose.email.yaml` (also after a restore), check that `SMTP_HOST` is a public DNS name, and check `docker compose logs workerd`. |
+| Invite or reset links in received email do not open the right page | The provider rewrote the links (click tracking). Turn click tracking off at the provider. |
 | Caddy does not get a certificate | Domain does not resolve to the host, ports 80/443 are blocked, or `CONFAB_DOMAIN` does not match `APP_URL`. Check `docker compose logs caddy` and DNS. |
 | Caddy returns `503` | Its active health check against `/api/health` is failing; workerd logs show application errors. During startup or a workerd restart a brief 503 window is expected. |
 | Ports 80/443 already in use | Stop the conflicting service, or use `CONFAB_HTTP_BIND`/`CONFAB_HTTPS_BIND` for a loopback/local run. `pnpm smoke:production` and `pnpm test:backup-restore` require free loopback 80/443. |
