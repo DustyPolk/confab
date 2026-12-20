@@ -160,6 +160,7 @@ function validMemberSummary(overrides: Partial<MemberSummary> = {}): MemberSumma
     joinedAt: "2026-12-17T09:00:00.000Z",
     updatedAt: "2026-12-17T09:00:00.000Z",
     passwordReset: null,
+    adminIssuedReset: null,
     ...overrides,
   };
 }

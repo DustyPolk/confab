@@ -379,6 +379,20 @@ describe("self-service password reset by email", () => {
       expect((await inspectPasswordReset(stack.visitor, extractResetToken(linkInMail(selfService ?? failMissing())))).status).toBe(404);
     });
 
+    it("keeps a pending Admin-issued link visible to the Admin after a later self-service request", async () => {
+      const stack = await mailStack();
+      const member = await join(stack, "admin.visible");
+      const userId = member.response.json<AuthSessionResponse>().user.id;
+      const issued = await createPasswordReset(stack.admin, userId);
+      expect((await request(stack.visitor, member.email)).status).toBe(202);
+      await waitForResetMails(member.email);
+
+      const listed = (await stack.admin.get("/api/admin/members")).json<AdminMemberListResponse>().members.find((entry) => entry.id === userId);
+      expect(listed?.passwordReset).toMatchObject({ status: "pending", createdBy: { id: userId } });
+      expect(listed?.adminIssuedReset).toMatchObject({ status: "pending", createdBy: { handle: ADMIN.handle } });
+      expect((await inspectPasswordReset(stack.visitor, issued.token)).status).toBe(200);
+    });
+
     it("shows the Admin that a link was requested by the Member", async () => {
       const stack = await mailStack();
       const member = await join(stack, "shows.admin");

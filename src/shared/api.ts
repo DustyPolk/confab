@@ -849,6 +849,12 @@ export interface MemberSummary {
   updatedAt: string;
   /** Latest password-reset link metadata for this Member, or null. */
   passwordReset: PasswordResetSummary | null;
+  /**
+   * Latest link an Admin issued for this Member, or null. Shown beside
+   * `passwordReset` when a later self-service request, which never revokes an
+   * Admin-issued link, would otherwise hide a pending one.
+   */
+  adminIssuedReset: PasswordResetSummary | null;
 }
 
 /** Response of GET /api/admin/members. */

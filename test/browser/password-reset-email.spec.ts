@@ -2,7 +2,7 @@ import path from "node:path";
 
 import { expect, test, type Page } from "@playwright/test";
 
-import { completeFirstRunSetup, joinViaInvite, startApp, uniquePassword, type RunningApp, type HttpClient } from "../harness";
+import { completeFirstRunSetup, createPasswordReset, joinViaInvite, startApp, uniquePassword, type RunningApp, type HttpClient } from "../harness";
 import { startMailFixtures, type MailFixtures } from "../harness/mail-fixtures";
 import { linkInMail, mailTo, type ReceivedMail } from "../harness/received-mail";
 import { horizontalOverflow, monitorPage } from "./support";
@@ -27,6 +27,8 @@ const MEMBER = {
 const NEUTRAL = /If that address belongs to a Member of this Workspace, we have sent a link to choose a new password\./;
 
 let fixtures: MailFixtures;
+/** Messages the shared fake server held when the current test's app started; earlier tests' mail is not this test's. */
+let mailBefore = 0;
 
 test.beforeAll(async () => {
   fixtures = await startMailFixtures();
@@ -37,18 +39,19 @@ test.afterAll(async () => {
 });
 
 async function withMailApp(
-  fn: (app: RunningApp, admin: HttpClient) => Promise<void>,
+  fn: (app: RunningApp, admin: HttpClient, memberId: string) => Promise<void>,
   envOverrides: Record<string, string> = {},
 ): Promise<void> {
   const app = await startApp({
     env: fixtures.env(undefined, { PASSWORD_RESET_REQUEST_IP_RATE_LIMIT_MAX: "100", ...envOverrides }),
     mail: { trustedCaPem: fixtures.pki.caPem },
   });
+  mailBefore = fixtures.smtp.messages.length;
   try {
     const setup = await completeFirstRunSetup(app, ADMIN);
     expect(setup.response.status).toBe(201);
-    await joinViaInvite(app, setup.client, MEMBER);
-    await fn(app, setup.client);
+    const member = await joinViaInvite(app, setup.client, MEMBER);
+    await fn(app, setup.client, member.response.json<{ user: { id: string } }>().user.id);
   } finally {
     await app.stop();
   }
@@ -56,9 +59,14 @@ async function withMailApp(
 
 const isReset = (mail: ReceivedMail): boolean => mail.subject.startsWith("Reset your password");
 
+/** Reset mails to `email` from the current test's app; it sends them up to half a second after answering. */
+function resetMailsSoFar(email: string): ReceivedMail[] {
+  return mailTo({ ...fixtures.smtp, messages: fixtures.smtp.messages.slice(mailBefore) }, email).filter(isReset);
+}
+
 async function resetMail(email: string, count = 1): Promise<ReceivedMail[]> {
-  await expect.poll(() => mailTo(fixtures.smtp, email).filter(isReset).length, { timeout: 10_000 }).toBeGreaterThanOrEqual(count);
-  return mailTo(fixtures.smtp, email).filter(isReset);
+  await expect.poll(() => resetMailsSoFar(email).length, { timeout: 10_000 }).toBeGreaterThanOrEqual(count);
+  return resetMailsSoFar(email);
 }
 
 async function shot(page: Page, name: string): Promise<void> {
@@ -217,6 +225,7 @@ test("a connection over the request limit is told so, in words about itself and 
 
 test("without email the sign-in page keeps the ask-an-Admin text and the forgot-password page is not reachable", async ({ page }) => {
   const app = await startApp({});
+  mailBefore = fixtures.smtp.messages.length;
   try {
     const setup = await completeFirstRunSetup(app, ADMIN);
     expect(setup.response.status).toBe(201);
@@ -233,8 +242,9 @@ test("without email the sign-in page keeps the ask-an-Admin text and the forgot-
   }
 });
 
-test("the Admin sees that the Member asked for the link themself", async ({ page }) => {
-  await withMailApp(async (app) => {
+test("the Admin sees a link requested from the sign-in page, and still sees a pending link they issued", async ({ page }) => {
+  await withMailApp(async (app, admin, memberId) => {
+    await createPasswordReset(admin, memberId);
     await openForgotPage(page, app);
     await page.getByLabel("Email").fill(MEMBER.email);
     await page.getByRole("button", { name: "Send reset link" }).click();
@@ -247,9 +257,10 @@ test("the Admin sees that the Member asked for the link themself", async ({ page
     await page.getByRole("button", { name: "Sign in" }).click();
     await page.getByRole("navigation", { name: "Administration" }).getByRole("link", { name: "Members" }).click();
     const row = page.getByRole("listitem").filter({ hasText: MEMBER.email });
-    await expect(row).toContainText("Password reset:");
-    await expect(row).toContainText("requested by the Member");
-    await expect(row).not.toContainText("issued by");
+    await expect(row.getByText("Password reset:")).toContainText("Pending");
+    await expect(row.getByText("Password reset:")).toContainText("requested from the sign-in page");
+    await expect(row.getByText("Admin-issued link:")).toContainText("Pending");
+    await expect(row.getByText("Admin-issued link:")).toContainText(`issued by ${ADMIN.displayName} (@${ADMIN.handle})`);
     await row.scrollIntoViewIfNeeded();
     await row.screenshot({ path: path.join(SHOTS, "09-admin-members-requested-by-the-member.png") });
   });

@@ -136,6 +136,7 @@ const PASSWORD_RESET_KEYS = [
   "userId",
 ] as const;
 const MEMBER_SUMMARY_KEYS = [
+  "adminIssuedReset",
   "avatar",
   "createdAt",
   "displayName",
@@ -636,6 +637,9 @@ export function assertMemberSummary(response: ContractResponse, value: unknown):
   assertAvatar(response, record.avatar);
   if (record.passwordReset !== null) {
     assertPasswordResetSummary(response, record.passwordReset);
+  }
+  if (record.adminIssuedReset !== null) {
+    assertPasswordResetSummary(response, record.adminIssuedReset);
   }
   return record as unknown as MemberSummary;
 }

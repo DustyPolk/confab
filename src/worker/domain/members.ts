@@ -21,6 +21,11 @@ import { ensureConversationReadPosition } from "./read-state";
 import { adminMemberRateLimitBucket, consumeRateLimit } from "./rate-limit";
 import type { DomainSqlStorage } from "./sql-storage";
 
+/** One reset link's columns, selected under a prefix (`reset_` or `admin_reset_`). */
+type ResetColumns<P extends string> = {
+  [K in `${P}id` | `${P}user_id` | `${P}created_by` | `${P}creator_handle` | `${P}creator_display_name` | `${P}created_at` | `${P}expires_at` | `${P}used_at` | `${P}revoked_at`]: string | null;
+};
+
 type MemberSummaryRow = {
   id: string;
   email: string;
@@ -32,20 +37,30 @@ type MemberSummaryRow = {
   status: string;
   membership_created_at: string;
   membership_updated_at: string;
-  reset_id: string | null;
-  reset_user_id: string | null;
-  reset_created_by: string | null;
-  reset_creator_handle: string | null;
-  reset_creator_display_name: string | null;
-  reset_created_at: string | null;
-  reset_expires_at: string | null;
-  reset_used_at: string | null;
-  reset_revoked_at: string | null;
-};
+} & ResetColumns<"reset_"> &
+  ResetColumns<"admin_reset_">;
+
+function resetColumns(alias: string, creatorAlias: string, prefix: string): string {
+  return [
+    `${alias}.id AS ${prefix}id`,
+    `${alias}.user_id AS ${prefix}user_id`,
+    `${alias}.created_by AS ${prefix}created_by`,
+    `${creatorAlias}.handle AS ${prefix}creator_handle`,
+    `${creatorAlias}.display_name AS ${prefix}creator_display_name`,
+    `${alias}.created_at AS ${prefix}created_at`,
+    `${alias}.expires_at AS ${prefix}expires_at`,
+    `${alias}.used_at AS ${prefix}used_at`,
+    `${alias}.revoked_at AS ${prefix}revoked_at`,
+  ].join(",\n    ");
+}
 
 /**
- * One row per User with their Membership and their latest password-reset link
- * metadata (if any). Raw reset tokens and hashes are never selected.
+ * One row per User with their Membership, their latest password-reset link,
+ * and their latest Admin-issued link (if any). The second exists because a
+ * self-service request, which anyone who knows the address can make, never
+ * revokes an Admin-issued link, so the latest link alone would hide a pending
+ * Admin-issued one from the Admin. Raw reset tokens and hashes are never
+ * selected.
  */
 const MEMBER_SUMMARY_SELECT = `SELECT
     u.id,
@@ -58,15 +73,8 @@ const MEMBER_SUMMARY_SELECT = `SELECT
     m.status,
     m.created_at AS membership_created_at,
     m.updated_at AS membership_updated_at,
-    latest.id AS reset_id,
-    latest.user_id AS reset_user_id,
-    latest.created_by AS reset_created_by,
-    reset_creator.handle AS reset_creator_handle,
-    reset_creator.display_name AS reset_creator_display_name,
-    latest.created_at AS reset_created_at,
-    latest.expires_at AS reset_expires_at,
-    latest.used_at AS reset_used_at,
-    latest.revoked_at AS reset_revoked_at
+    ${resetColumns("latest", "reset_creator", "reset_")},
+    ${resetColumns("admin_latest", "admin_reset_creator", "admin_reset_")}
   FROM users u
   JOIN memberships m ON m.user_id = u.id
   LEFT JOIN password_resets latest ON latest.id = (
@@ -76,43 +84,51 @@ const MEMBER_SUMMARY_SELECT = `SELECT
      ORDER BY pr.created_at DESC, pr.rowid DESC
      LIMIT 1
   )
-  LEFT JOIN users reset_creator ON reset_creator.id = latest.created_by`;
+  LEFT JOIN users reset_creator ON reset_creator.id = latest.created_by
+  LEFT JOIN password_resets admin_latest ON admin_latest.id = (
+    SELECT pr.id
+      FROM password_resets pr
+     WHERE pr.user_id = u.id AND pr.created_by <> pr.user_id
+     ORDER BY pr.created_at DESC, pr.rowid DESC
+     LIMIT 1
+  )
+  LEFT JOIN users admin_reset_creator ON admin_reset_creator.id = admin_latest.created_by`;
 
 function toPasswordResetSummary(
   row: MemberSummaryRow,
+  prefix: "reset_" | "admin_reset_",
   nowMs: number,
 ): PasswordResetSummary | null {
+  const column = (name: keyof ResetColumns<"">): string | null => row[`${prefix}${name}`];
+  const id = column("id");
+  const userId = column("user_id");
+  const createdBy = column("created_by");
+  const creatorHandle = column("creator_handle");
+  const creatorDisplayName = column("creator_display_name");
+  const createdAt = column("created_at");
+  const expiresAt = column("expires_at");
   if (
-    row.reset_id === null ||
-    row.reset_user_id === null ||
-    row.reset_created_by === null ||
-    row.reset_creator_handle === null ||
-    row.reset_creator_display_name === null ||
-    row.reset_created_at === null ||
-    row.reset_expires_at === null
+    id === null ||
+    userId === null ||
+    createdBy === null ||
+    creatorHandle === null ||
+    creatorDisplayName === null ||
+    createdAt === null ||
+    expiresAt === null
   ) {
     return null;
   }
+  const usedAt = column("used_at");
+  const revokedAt = column("revoked_at");
   return {
-    id: row.reset_id,
-    userId: row.reset_user_id,
-    status: deriveOneTimeTokenStatus(
-      {
-        expiresAt: row.reset_expires_at,
-        usedAt: row.reset_used_at,
-        revokedAt: row.reset_revoked_at,
-      },
-      nowMs,
-    ),
-    createdBy: {
-      id: row.reset_created_by,
-      handle: row.reset_creator_handle,
-      displayName: row.reset_creator_display_name,
-    },
-    createdAt: row.reset_created_at,
-    expiresAt: row.reset_expires_at,
-    usedAt: row.reset_used_at,
-    revokedAt: row.reset_revoked_at,
+    id,
+    userId,
+    status: deriveOneTimeTokenStatus({ expiresAt, usedAt, revokedAt }, nowMs),
+    createdBy: { id: createdBy, handle: creatorHandle, displayName: creatorDisplayName },
+    createdAt,
+    expiresAt,
+    usedAt,
+    revokedAt,
   };
 }
 
@@ -130,7 +146,8 @@ function toMemberSummary(row: MemberSummaryRow, nowMs: number): MemberSummary {
     createdAt: row.user_created_at,
     joinedAt: row.membership_created_at,
     updatedAt: row.membership_updated_at,
-    passwordReset: toPasswordResetSummary(row, nowMs),
+    passwordReset: toPasswordResetSummary(row, "reset_", nowMs),
+    adminIssuedReset: toPasswordResetSummary(row, "admin_reset_", nowMs),
   };
 }
 
