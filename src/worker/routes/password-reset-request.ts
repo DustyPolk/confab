@@ -30,7 +30,7 @@ import {
   type ApiPublicContext,
 } from "../http";
 import { logPasswordResetRequest, type PasswordResetRequestOutcome } from "../logging";
-import { buildPasswordResetEmail, deliverEmail, hasSendCapacity, isEmailEnabled } from "../mail";
+import { acquireSendSlot, buildPasswordResetEmail, deliverEmail, isEmailEnabled } from "../mail";
 import { generatePasswordResetToken, generateId, hashPasswordResetToken, sha256Hex } from "../security/tokens";
 import type { Env } from "../env";
 
@@ -107,50 +107,63 @@ async function createAndSendResetLink(
   if (!email.ok) {
     return "invalid_address";
   }
-  // Checked before anything is written, so a full gate costs the Member
-  // neither a link nor a share of the per-address budget.
-  if (!hasSendCapacity()) {
+  // The slot is taken before anything is written and held until the send ends,
+  // so a full gate costs the Member neither a link nor a share of the
+  // per-address budget, and a burst cannot start more sends than the gate allows.
+  const slot = acquireSendSlot();
+  if (slot === null) {
     return "no_send_capacity";
   }
+  let handedOver = false;
+  try {
+    const rawToken = generatePasswordResetToken();
+    const resetUrl = resolveResetUrl(env, rawToken);
+    if (resetUrl === null) {
+      return "internal_error";
+    }
+    const [tokenHash, emailHash] = await Promise.all([
+      hashPasswordResetToken(rawToken),
+      sha256Hex(`password-reset-request:${email.value}`),
+    ]);
 
-  const rawToken = generatePasswordResetToken();
-  const resetUrl = resolveResetUrl(env, rawToken);
-  if (resetUrl === null) {
-    return "internal_error";
-  }
-  const [tokenHash, emailHash] = await Promise.all([
-    hashPasswordResetToken(rawToken),
-    sha256Hex(`password-reset-request:${email.value}`),
-  ]);
+    const emailLimits = resolveRateLimit(env, "passwordResetRequestEmail");
+    const globalLimits = resolveRateLimit(env, "passwordResetRequestGlobal");
+    const result = await getWorkspace(ctx).requestPasswordReset({
+      email: email.value,
+      emailHash,
+      resetId: generateId("pwr"),
+      tokenHash,
+      emailMaxAttempts: emailLimits.maxAttempts,
+      emailWindowSeconds: emailLimits.windowSeconds,
+      globalMaxAttempts: globalLimits.maxAttempts,
+      globalWindowSeconds: globalLimits.windowSeconds,
+    });
+    if (result.status === "no_active_member") {
+      return "no_active_member";
+    }
+    if (result.status === "rate_limited") {
+      return "rate_limited";
+    }
 
-  const emailLimits = resolveRateLimit(env, "passwordResetRequestEmail");
-  const globalLimits = resolveRateLimit(env, "passwordResetRequestGlobal");
-  const result = await getWorkspace(ctx).requestPasswordReset({
-    email: email.value,
-    emailHash,
-    resetId: generateId("pwr"),
-    tokenHash,
-    emailMaxAttempts: emailLimits.maxAttempts,
-    emailWindowSeconds: emailLimits.windowSeconds,
-    globalMaxAttempts: globalLimits.maxAttempts,
-    globalWindowSeconds: globalLimits.windowSeconds,
-  });
-  if (result.status === "no_active_member") {
-    return "no_active_member";
+    // The link now exists; whether the mail reaches the Member is the mail
+    // module's outcome, logged there by category. Nothing about it is returned.
+    handedOver = true;
+    await deliverEmail(
+      env,
+      "password_reset",
+      () =>
+        buildPasswordResetEmail({
+          to: email.value,
+          workspaceName: result.workspaceName,
+          memberName: result.memberName,
+          resetUrl,
+        }),
+      { slot },
+    );
+    return "link_created";
+  } finally {
+    if (!handedOver) {
+      slot.release();
+    }
   }
-  if (result.status === "rate_limited") {
-    return "rate_limited";
-  }
-
-  // The link now exists; whether the mail reaches the Member is the mail
-  // module's outcome, logged there by category. Nothing about it is returned.
-  await deliverEmail(env, "password_reset", () =>
-    buildPasswordResetEmail({
-      to: email.value,
-      workspaceName: result.workspaceName,
-      memberName: result.memberName,
-      resetUrl,
-    }),
-  );
-  return "link_created";
 }

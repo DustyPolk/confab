@@ -26,12 +26,23 @@ export { hasInvalidMailConfiguration, isEmailEnabled } from "./resolution";
 export { buildInviteEmail, buildPasswordResetEmail, buildTestEmail } from "./templates";
 export { MAX_CONCURRENT_SENDS } from "./send-gate";
 
+export type { SendSlot } from "./send-gate";
+
 /**
- * Whether a send could start now. The public reset-request path asks before it
- * writes anything, so a full gate costs no reset link and no budget.
+ * Takes a slot from the isolate-wide gate, or returns null when every slot is
+ * taken. The public reset-request path takes one before it writes anything, so
+ * a full gate costs the Member neither a link nor a share of the per-address
+ * budget. Hand the slot to `deliverEmail`, which releases it; a caller that
+ * does not send must `release()` it itself.
  */
-export function hasSendCapacity(): boolean {
-  return sendGate.hasCapacity();
+export function acquireSendSlot(): SendSlot | null {
+  return sendGate.tryAcquire();
+}
+
+/** What `deliverEmail` accepts beyond a send's own options. */
+export interface DeliverOptions extends SendOptions {
+  /** A slot the caller already holds. `deliverEmail` releases it whatever happens. */
+  readonly slot?: SendSlot;
 }
 
 /**
@@ -69,8 +80,9 @@ export function mailerFor(env: ConfigEnv): Mailer {
  * touches the mailer, so the rules live here once:
  *
  * - Email off means nothing is built and nothing is sent (`not_configured`).
- * - A send takes a slot from the isolate-wide gate shared with the public reset
- *   path. With every slot taken nothing is sent and the outcome is `busy`.
+ * - A send holds a slot from the isolate-wide gate shared with the public reset
+ *   path, taken here or handed in by the caller. With every slot taken nothing is
+ *   sent and the outcome is `busy`.
  * - It never throws, whatever goes wrong while resolving the mailer or building the message.
  * - The send is awaited, so the Admin sees the real result, and it runs in the
  *   stateless Worker. Callers invoke this only after the Workspace Durable
@@ -86,9 +98,9 @@ export async function deliverEmail(
   env: ConfigEnv,
   purpose: MailPurpose,
   buildMessage: () => OutboundMessage,
-  options?: SendOptions,
+  options?: DeliverOptions,
 ): Promise<EmailDelivery> {
-  let slot: SendSlot | null = null;
+  let slot: SendSlot | null = options?.slot ?? null;
   let result: SendResult | null = null;
   const startedAt = Date.now();
   try {
@@ -96,12 +108,12 @@ export async function deliverEmail(
     if (!mailer.enabled) {
       return { status: "not_configured" };
     }
-    slot = sendGate.tryAcquire();
+    slot ??= sendGate.tryAcquire();
     if (slot === null) {
       logMailSend(purpose, { kind: "busy" });
       return { status: "failed", reason: "busy" };
     }
-    result = await mailer.send(buildMessage(), options);
+    result = await mailer.send(buildMessage(), options?.deadlineMs === undefined ? undefined : { deadlineMs: options.deadlineMs });
     logMailSend(purpose, result);
     return toEmailDelivery(result);
   } catch {
