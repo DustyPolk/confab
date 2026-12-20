@@ -47,7 +47,8 @@ logs, and active health checks.
   project, the Worker name, and the R2 bucket name, and workerd keeps data under all three, so the
   new release starts on an empty volume with the first-run setup page. Follow
   [Upgrading from a Team Chat install](deployment.md#upgrading-from-a-team-chat-install-020-beta1),
-  which moves the data with `scripts/migrate-team-chat-data.sh`.
+  which moves the data with `scripts/migrate-team-chat-data.sh` and copies the `TEAM_CHAT_*`
+  settings to `CONFAB_*` names with `scripts/migrate-team-chat-env.sh`.
 
 ## Upgrade notes for 0.2.0-beta.1
 

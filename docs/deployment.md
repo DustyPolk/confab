@@ -2274,9 +2274,20 @@ Run every command from the repository directory, as root or as an operator in th
    `env/production.env`, and link `.env`:
 
    ```sh
-   names=$(sed -n 's/^TEAM_CHAT_/CONFAB_/p' env/production.env) && printf '%s\n' "$names" >> env/production.env
+   sh scripts/migrate-team-chat-env.sh copy env/production.env
    ln -s env/production.env .env
    ```
+
+   The script edits the file in place, so it keeps its owner, group, and mode. It skips a
+   `CONFAB_*` name the file already sets, so running it again changes nothing. If the file
+   belongs to root, as the 0.2.0-beta.1 install steps set it, run the script with `sudo`. If the
+   repository already has a `.env`, `ln` stops: copy the settings you still need from it into
+   `env/production.env`, then `rm .env` and run `ln` again.
+
+   Check the bind settings. 0.2.0-beta.1 read `TEAM_CHAT_HTTP_BIND` and `TEAM_CHAT_HTTPS_BIND`
+   only from the shell or `.env`, so a line in `env/production.env` did nothing. Through the
+   `.env` link, the copied `CONFAB_HTTP_BIND` and `CONFAB_HTTPS_BIND` now set the host addresses
+   for ports 80 and 443. The script says so when it copies one.
 
    Keep the `TEAM_CHAT_*` lines until step 8: the old release's Caddyfile and `compose.yaml` read
    `TEAM_CHAT_DOMAIN`, `TEAM_CHAT_ACME_EMAIL`, and the bind settings, so going back needs them, and
@@ -2315,7 +2326,9 @@ Run every command from the repository directory, as root or as an operator in th
    from before the upgrade. Everyone signs in again, because the session cookie was renamed.
 8. Take a backup with this release's scripts. When you no longer need to go back, remove the old
    volumes, `docker volume rm team-chat_data team-chat_caddy-data team-chat_caddy-config`, and the
-   old settings, `sed -i '/^TEAM_CHAT_/d' env/production.env`.
+   old settings, `sh scripts/migrate-team-chat-env.sh remove env/production.env`. Do not use
+   `sed -i` here: it writes a new file, which a non-root operator cannot give group `65532`, so
+   workerd could no longer read it after its next restart.
 
 To go back before step 8:
 
