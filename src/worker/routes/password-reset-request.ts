@@ -36,7 +36,7 @@ import {
   type ApiPublicContext,
 } from "../http";
 import { logPasswordResetRequest, type PasswordResetRequestOutcome } from "../logging";
-import { acquireSendSlot, buildPasswordResetEmail, deliverEmail, isEmailEnabled } from "../mail";
+import { acquireSendSlot, buildPasswordResetEmail, deliverEmail, hasSendCapacity, isEmailEnabled } from "../mail";
 import { generatePasswordResetToken, generateId, hashPasswordResetToken, sha256Hex } from "../security/tokens";
 import type { Env } from "../env";
 
@@ -123,9 +123,28 @@ async function createAndSendResetLink(
   if (!email.ok) {
     return "invalid_address";
   }
-  // The slot is taken before anything is written and held until the send ends,
-  // so a full gate costs the Member neither a link nor a share of the
-  // per-address budget, and a burst cannot start more sends than the gate allows.
+  // A full gate means no mail could go out, so nothing is looked up or written.
+  if (!hasSendCapacity()) {
+    return "no_send_capacity";
+  }
+  const workspace = getWorkspace(ctx);
+  const emailLimits = resolveRateLimit(env, "passwordResetRequestEmail");
+  const globalLimits = resolveRateLimit(env, "passwordResetRequestGlobal");
+  const limits = {
+    email: email.value,
+    emailHash: await sha256Hex(`password-reset-request:${email.value}`),
+    emailMaxAttempts: emailLimits.maxAttempts,
+    emailWindowSeconds: emailLimits.windowSeconds,
+    globalMaxAttempts: globalLimits.maxAttempts,
+    globalWindowSeconds: globalLimits.windowSeconds,
+  };
+  const check = await workspace.checkPasswordResetRequest(limits);
+  if (check.status !== "will_send") {
+    return check.status;
+  }
+  // The slot is taken only once a mail will go out, so an address that gets
+  // none never holds one, and before anything is written, so a full gate costs
+  // the Member neither a link nor a share of the per-address budget.
   const slot = acquireSendSlot();
   if (slot === null) {
     return "no_send_capacity";
@@ -137,22 +156,10 @@ async function createAndSendResetLink(
     if (resetUrl === null) {
       return "internal_error";
     }
-    const [tokenHash, emailHash] = await Promise.all([
-      hashPasswordResetToken(rawToken),
-      sha256Hex(`password-reset-request:${email.value}`),
-    ]);
-
-    const emailLimits = resolveRateLimit(env, "passwordResetRequestEmail");
-    const globalLimits = resolveRateLimit(env, "passwordResetRequestGlobal");
-    const result = await getWorkspace(ctx).requestPasswordReset({
-      email: email.value,
-      emailHash,
+    const result = await workspace.requestPasswordReset({
+      ...limits,
       resetId: generateId("pwr"),
-      tokenHash,
-      emailMaxAttempts: emailLimits.maxAttempts,
-      emailWindowSeconds: emailLimits.windowSeconds,
-      globalMaxAttempts: globalLimits.maxAttempts,
-      globalWindowSeconds: globalLimits.windowSeconds,
+      tokenHash: await hashPasswordResetToken(rawToken),
     });
     if (result.status === "no_active_member") {
       return "no_active_member";

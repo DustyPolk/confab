@@ -492,6 +492,50 @@ describe("self-service password reset by email", () => {
       expect((await acceptPasswordReset(stack.visitor, links[0] ?? failMissing(), uniquePassword("recovered"))).status).toBe(200);
     });
 
+    it("never lets requests for unknown addresses hold a send slot: a Member still gets mail and an Admin send is not busy", async () => {
+      const stack = await mailStack();
+      const member = await join(stack, "after.unknowns");
+      // More unknown addresses than the gate has slots, so one slot kept per request would fill it.
+      const unknowns = await Promise.all(Array.from({ length: 12 }, () => request(stack.visitor, uniqueEmail("nobody"))));
+      expect(new Set(unknowns.map((response) => response.status))).toEqual(new Set([202]));
+      await waitForOutcomes(stack.app, "no_active_member", 12);
+
+      expect((await request(stack.visitor, member.email)).status).toBe(202);
+      await waitForResetMails(member.email);
+      const adminSend = await stack.admin.post("/api/admin/email/test");
+      expect(adminSend.json<SendTestEmailResponse>().delivery).toEqual({ status: "sent" });
+      expect(outcomeCount(stack.app, "no_send_capacity")).toBe(0);
+    });
+
+    it("keeps every send slot free during a flood of unknown addresses from many client IPs", async () => {
+      const stack = await mailStack({ TRUST_PROXY_CLIENT_IP: "true", ADMIN_EMAIL_TEST_RATE_LIMIT_MAX: "100" });
+      const member = await join(stack, "flood.legit");
+      let sent = 0;
+      const flooding = { on: true };
+      const workers = Array.from({ length: 48 }, async (_, worker) => {
+        while (flooding.on) {
+          sent += 1;
+          await request(stack.visitor, uniqueEmail("flood"), { "x-confab-client-ip": `2001:db8:${worker.toString(16)}:${sent.toString(16)}::1` });
+        }
+      });
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        expect((await request(stack.visitor, member.email, { "x-confab-client-ip": "198.51.100.9" })).status).toBe(202);
+        const deliveries: unknown[] = [];
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+          deliveries.push((await stack.admin.post("/api/admin/email/test")).json<SendTestEmailResponse>().delivery);
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+        expect(deliveries).toEqual(Array.from({ length: 5 }, () => ({ status: "sent" })));
+      } finally {
+        flooding.on = false;
+        await Promise.all(workers);
+      }
+      await waitForResetMails(member.email);
+      expect(sent).toBeGreaterThan(500);
+      expect(outcomeCount(stack.app, "no_send_capacity")).toBe(0);
+    }, 60_000);
+
     it("caps concurrent sends for the reset path and the Admin routes together", async () => {
       const stack = await mailStack({}, { port: fixtures.smtp.silentPort });
       const member = await join(stack, "gate");

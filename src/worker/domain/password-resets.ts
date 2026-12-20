@@ -30,6 +30,8 @@ import {
   passwordResetRequestIpRateLimitBucket,
   passwordResetAcceptRateLimitBucket,
   passwordResetInspectRateLimitBucket,
+  wouldAllowRateLimits,
+  type RateLimitOptions,
 } from "./rate-limit";
 
 type PasswordResetLookupRow = {
@@ -403,19 +405,30 @@ export function throttlePasswordResetRequest(
   return rate.allowed ? { status: "ok" } : { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
 }
 
-export interface RequestPasswordResetInput {
+export interface CheckPasswordResetRequestInput {
   /** The address as validated and normalized (trimmed, lowercase). */
   email: string;
   /** SHA-256 hex of the normalized address, used only as the per-address limiter key. */
   emailHash: string;
-  resetId: string;
-  /** SHA-256 hash of the raw reset token; the raw token never reaches storage. */
-  tokenHash: string;
   emailMaxAttempts: number;
   emailWindowSeconds: number;
   globalMaxAttempts: number;
   globalWindowSeconds: number;
 }
+
+export interface RequestPasswordResetInput extends CheckPasswordResetRequestInput {
+  resetId: string;
+  /** SHA-256 hash of the raw reset token; the raw token never reaches storage. */
+  tokenHash: string;
+}
+
+/** Whether a mail would go out. Nothing the caller of the public endpoint ever sees. */
+export type CheckPasswordResetRequestResult =
+  | { status: "will_send" }
+  /** No active Member has this address: unknown, or the Membership is deactivated. */
+  | { status: "no_active_member" }
+  /** The address cap or the Workspace-wide cap is spent. */
+  | { status: "rate_limited" };
 
 /**
  * What the Worker needs to write the mail, and nothing the caller of the
@@ -433,6 +446,64 @@ export type RequestPasswordResetResult =
   /** The address cap or the Workspace-wide cap is spent. Nothing was written and neither counter moved. */
   | { status: "rate_limited" };
 
+function readActiveMemberByEmail(
+  sql: DomainSqlStorage,
+  email: string,
+): { id: string; displayName: string; workspaceName: string } | undefined {
+  const member = sql
+    .exec<{ id: string; display_name: string; status: string }>(
+      `SELECT u.id, u.display_name, m.status
+         FROM users u
+         JOIN memberships m ON m.user_id = u.id
+        WHERE u.email = ?`,
+      email,
+    )
+    .toArray()[0];
+  if (member === undefined || member.status !== "active") {
+    return undefined;
+  }
+  const workspace = sql
+    .exec<{ name: string }>("SELECT name FROM workspace WHERE singleton = 1")
+    .toArray()[0];
+  if (workspace === undefined) {
+    return undefined;
+  }
+  return { id: member.id, displayName: member.display_name, workspaceName: workspace.name };
+}
+
+/** The address cap and the Workspace-wide cap, checked and consumed together. */
+function requestRateLimits(input: CheckPasswordResetRequestInput): RateLimitOptions[] {
+  return [
+    {
+      bucket: passwordResetRequestEmailRateLimitBucket(input.emailHash),
+      maxAttempts: input.emailMaxAttempts,
+      windowSeconds: input.emailWindowSeconds,
+    },
+    {
+      bucket: passwordResetRequestGlobalRateLimitBucket(),
+      maxAttempts: input.globalMaxAttempts,
+      windowSeconds: input.globalWindowSeconds,
+    },
+  ];
+}
+
+/**
+ * Says whether `requestPasswordReset` would create a link right now, and
+ * writes nothing. The Worker asks this before it takes a send slot, so an
+ * address that will get no mail (unknown, deactivated, or over a cap) never
+ * holds one. `requestPasswordReset` checks everything again when it writes.
+ */
+export function checkPasswordResetRequest(
+  sql: DomainSqlStorage,
+  input: CheckPasswordResetRequestInput,
+  nowMs: number = Date.now(),
+): CheckPasswordResetRequestResult {
+  if (readActiveMemberByEmail(sql, input.email) === undefined) {
+    return { status: "no_active_member" };
+  }
+  return wouldAllowRateLimits(sql, requestRateLimits(input), nowMs) ? { status: "will_send" } : { status: "rate_limited" };
+}
+
 /**
  * Creates a one-hour, single-use reset link the Member requested for
  * themself, recorded with the Member as its own creator. Runs after the
@@ -443,49 +514,18 @@ export type RequestPasswordResetResult =
  * writes nothing: it cannot grow the limiter table and cannot spend the
  * Workspace-wide budget a real Member needs. Both caps are checked together so
  * a spent address cap does not drain the Workspace budget. No existing link is
- * revoked.
+ * revoked: a self-service request never touches an Admin-issued link.
  */
 export function requestPasswordReset(
   sql: DomainSqlStorage,
   input: RequestPasswordResetInput,
   nowMs: number = Date.now(),
 ): RequestPasswordResetResult {
-  const member = sql
-    .exec<{ id: string; display_name: string; status: string }>(
-      `SELECT u.id, u.display_name, m.status
-         FROM users u
-         JOIN memberships m ON m.user_id = u.id
-        WHERE u.email = ?`,
-      input.email,
-    )
-    .toArray()[0];
-  if (member === undefined || member.status !== "active") {
+  const member = readActiveMemberByEmail(sql, input.email);
+  if (member === undefined) {
     return { status: "no_active_member" };
   }
-  const workspace = sql
-    .exec<{ name: string }>("SELECT name FROM workspace WHERE singleton = 1")
-    .toArray()[0];
-  if (workspace === undefined) {
-    return { status: "no_active_member" };
-  }
-
-  const rate = consumeRateLimits(
-    sql,
-    [
-      {
-        bucket: passwordResetRequestEmailRateLimitBucket(input.emailHash),
-        maxAttempts: input.emailMaxAttempts,
-        windowSeconds: input.emailWindowSeconds,
-      },
-      {
-        bucket: passwordResetRequestGlobalRateLimitBucket(),
-        maxAttempts: input.globalMaxAttempts,
-        windowSeconds: input.globalWindowSeconds,
-      },
-    ],
-    nowMs,
-  );
-  if (!rate.allowed) {
+  if (!consumeRateLimits(sql, requestRateLimits(input), nowMs).allowed) {
     return { status: "rate_limited" };
   }
 
@@ -503,8 +543,8 @@ export function requestPasswordReset(
   );
   return {
     status: "created",
-    workspaceName: workspace.name,
-    memberName: member.display_name,
+    workspaceName: member.workspaceName,
+    memberName: member.displayName,
     expiresAt,
   };
 }

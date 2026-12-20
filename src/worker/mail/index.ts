@@ -30,13 +30,18 @@ export type { SendSlot } from "./send-gate";
 
 /**
  * Takes a slot from the isolate-wide gate, or returns null when every slot is
- * taken. The public reset-request path takes one before it writes anything, so
- * a full gate costs the Member neither a link nor a share of the per-address
- * budget. Hand the slot to `deliverEmail`, which releases it; a caller that
- * does not send must `release()` it itself.
+ * taken. The public reset-request path takes one once it knows a mail will go
+ * out and before it writes anything, so a full gate costs the Member neither a
+ * link nor a share of the per-address budget. Hand the slot to `deliverEmail`,
+ * which releases it; a caller that does not send must `release()` it itself.
  */
 export function acquireSendSlot(): SendSlot | null {
   return sendGate.tryAcquire();
+}
+
+/** Whether a slot is free now. For skipping work that would be wasted, never for granting a slot. */
+export function hasSendCapacity(): boolean {
+  return sendGate.hasCapacity();
 }
 
 /** What `deliverEmail` accepts beyond a send's own options. */

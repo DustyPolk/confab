@@ -231,6 +231,7 @@ import {
 } from "./domain/members";
 import {
   beginPasswordResetAccept as beginPasswordResetAcceptInTransaction,
+  checkPasswordResetRequest as checkPasswordResetRequestInTransaction,
   completePasswordResetAccept as completePasswordResetAcceptInTransaction,
   createPasswordReset as createPasswordResetInTransaction,
   inspectPasswordReset as inspectPasswordResetInTransaction,
@@ -238,6 +239,8 @@ import {
   throttlePasswordResetRequest as throttlePasswordResetRequestInTransaction,
   type BeginPasswordResetAcceptInput,
   type BeginPasswordResetAcceptResult,
+  type CheckPasswordResetRequestInput,
+  type CheckPasswordResetRequestResult,
   type CompletePasswordResetAcceptInput,
   type CompletePasswordResetAcceptResult,
   type CreatePasswordResetInput,
@@ -987,6 +990,18 @@ export class Workspace extends DurableObject<Env> {
   ): Promise<ThrottlePasswordResetRequestResult> {
     return this.runner.run(
       (sql, nowMs) => throttlePasswordResetRequestInTransaction(sql, input, nowMs),
+      () => ({ maintenance: "ensure_alarm" }),
+    );
+  }
+
+  /**
+   * Says whether a self-service reset request for this address would create a
+   * link now, without writing anything. Called after the public endpoint has
+   * answered, before the Worker takes a send slot.
+   */
+  async checkPasswordResetRequest(input: CheckPasswordResetRequestInput): Promise<CheckPasswordResetRequestResult> {
+    return this.runner.run(
+      (sql, nowMs) => checkPasswordResetRequestInTransaction(sql, input, nowMs),
       () => ({ maintenance: "ensure_alarm" }),
     );
   }

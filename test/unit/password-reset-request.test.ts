@@ -3,6 +3,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 
 import {
+  checkPasswordResetRequest,
   completePasswordResetAccept,
   createPasswordReset,
   requestPasswordReset,
@@ -228,6 +229,37 @@ describe("requestPasswordReset", () => {
     const buckets = (db.prepare("SELECT bucket FROM rate_limit_buckets").all() as { bucket: string }[]).map((row) => row.bucket);
     expect(buckets.sort()).toEqual(["password_reset_request_email:9f86d081884c7d65", "password_reset_request_global:all"]);
     expect(buckets.join(" ")).not.toContain("ada");
+  });
+});
+
+describe("checkPasswordResetRequest", () => {
+  it("says will_send exactly when requestPasswordReset would create a link, and writes nothing", () => {
+    const { db, sql } = createDatabase();
+    addUser(db, "usr_ada", "ada@example.com");
+    addUser(db, "usr_gone", "gone@example.com", { status: "deactivated" });
+
+    expect(checkPasswordResetRequest(sql, input("nobody@example.com"), NOW)).toEqual({ status: "no_active_member" });
+    expect(checkPasswordResetRequest(sql, input("gone@example.com"), NOW)).toEqual({ status: "no_active_member" });
+    for (let minute = 0; minute < 5; minute += 1) {
+      const at = NOW + minute * MINUTE;
+      const check = checkPasswordResetRequest(sql, input("ada@example.com"), at).status;
+      const request = requestPasswordReset(sql, input("ada@example.com"), at).status;
+      expect([check, request]).toEqual(minute < 3 ? ["will_send", "created"] : ["rate_limited", "rate_limited"]);
+    }
+    const before = { resets: resets(db).length, buckets: db.prepare("SELECT * FROM rate_limit_buckets ORDER BY bucket").all() };
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      checkPasswordResetRequest(sql, input("ada@example.com"), NOW + 10 * MINUTE);
+      checkPasswordResetRequest(sql, input(`nobody${String(attempt)}@example.com`), NOW + 10 * MINUTE);
+    }
+    expect({ resets: resets(db).length, buckets: db.prepare("SELECT * FROM rate_limit_buckets ORDER BY bucket").all() }).toEqual(before);
+  });
+
+  it("says rate_limited once the Workspace cap is spent", () => {
+    const { db, sql } = createDatabase();
+    addUser(db, "usr_ada", "ada@example.com");
+    addUser(db, "usr_bob", "bob@example.com");
+    expect(requestPasswordReset(sql, input("ada@example.com", { globalMaxAttempts: 1 }), NOW).status).toBe("created");
+    expect(checkPasswordResetRequest(sql, input("bob@example.com", { globalMaxAttempts: 1 }), NOW)).toEqual({ status: "rate_limited" });
   });
 });
 

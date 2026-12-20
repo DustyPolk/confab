@@ -387,6 +387,21 @@ export function consumeRateLimit(
   return consumeRateLimits(sql, [options], nowMs);
 }
 
+/** Whether `consumeRateLimits` would allow these buckets now. Writes nothing. */
+export function wouldAllowRateLimits(
+  sql: DomainSqlStorage,
+  entries: readonly RateLimitOptions[],
+  nowMs: number = Date.now(),
+): boolean {
+  return entries.every(
+    (options) =>
+      evaluateRateLimit(readBucketWindow(sql, options.bucket), nowMs, {
+        maxAttempts: options.maxAttempts,
+        windowMs: options.windowSeconds * 1000,
+      }).allowed,
+  );
+}
+
 /**
  * Atomically evaluates multiple fixed-window buckets together (for example,
  * sign-in's coordinated per-IP, per-`(clientIp, email)`, and global per-email
