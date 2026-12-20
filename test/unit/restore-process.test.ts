@@ -369,11 +369,17 @@ function installFakeDocker(
     failOnComposeCreate = true,
     recordEnvModeFile,
     recordComposeArgsFile,
+    recordCallsFile,
+    helperChown = "ok",
     realComposeConfig = false,
   }: {
     failOnComposeCreate?: boolean;
     recordEnvModeFile?: string;
     recordComposeArgsFile?: string;
+    /** Appends every compose and run invocation, in order, one JSON line each. */
+    recordCallsFile?: string;
+    /** How the root helper container that sets file ownership behaves. */
+    helperChown?: "ok" | "fail";
     /** Hand `docker compose config` to the real Compose, which needs no daemon. */
     realComposeConfig?: boolean;
   } = {},
@@ -395,6 +401,19 @@ if (composeArgsRecord && cmd === "compose") {
     composeArgsRecord,
     JSON.stringify({ args, cwd: process.cwd(), confabEnvFile: process.env.CONFAB_ENV_FILE ?? null }) + "\\n",
   );
+}
+const callsRecord = ${JSON.stringify(recordCallsFile ?? null)};
+if (callsRecord && (cmd === "compose" || cmd === "run")) {
+  fs.appendFileSync(callsRecord, JSON.stringify(args) + "\\n");
+}
+if (cmd === "run") {
+  // The ownership helper: report the owner it was asked to set, as stat would.
+  if (${JSON.stringify(helperChown)} === "fail") {
+    process.stderr.write("injected helper failure\\n");
+    process.exit(125);
+  }
+  process.stdout.write(args[args.length - 1] + "\\n");
+  process.exit(0);
 }
 const realDocker = ${JSON.stringify(realComposeConfig ? REAL_DOCKER : null)};
 if (realDocker && cmd === "compose" && args.includes("config")) {
@@ -875,6 +894,72 @@ const WITH_EGRESS = (rendered: Record<string, any>) => {
     driver_opts: { "com.docker.network.bridge.name": "confab-egress" },
   };
 };
+
+// workerd runs as UID/GID 65532 and reads the env file through group 65532.
+// An operator who is not root cannot chown a file to a group they are not in,
+// so the restore asks the pinned root helper container to do it.
+describe.skipIf(process.getuid?.() === 0)("an env file restored by an operator who is not root", () => {
+  function readCalls(file: string): string[][] {
+    return fs.existsSync(file)
+      ? fs.readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[])
+      : [];
+  }
+
+  it("gets group 65532 from the root helper before Compose is asked to create anything", () => {
+    const fixture = buildSnapshotFixture();
+    const callsFile = path.join(fixture.root, "calls.jsonl");
+    const fakePath = installFakeDocker(fixture, { failOnComposeCreate: true, recordCallsFile: callsFile });
+
+    const res = runRestore(fixture, { PATH: fakePath });
+    expect(res.output).toMatch(CREATE_REACHED);
+
+    const calls = readCalls(callsFile);
+    const helperIndex = calls.findIndex((args) => args[0] === "run");
+    const createIndex = calls.findIndex((args) => args[0] === "compose" && args.includes("create"));
+    expect(helperIndex).toBeGreaterThanOrEqual(0);
+    expect(helperIndex).toBeLessThan(createIndex);
+    const helper = calls[helperIndex];
+    expect(helper.at(-1)).toBe(`${process.getuid!()}:65532`);
+    expect(helper).toContain(PINNED_IMAGES.caddy);
+    expect(helper.join(" ")).toContain("--network none");
+    expect(helper.join(" ")).toContain("--cap-drop ALL --cap-add CHOWN");
+    // Only the env file's own temporary copy is mounted, never its directory.
+    const mount = helper[helper.indexOf("-v") + 1];
+    expect(path.dirname(mount.split(":")[0])).toBe(fixture.externalDir);
+    expect(path.basename(mount.split(":")[0])).toMatch(/^\.production\.env\.tmp-/);
+  });
+
+  it("stops before anything else is written or stopped when the helper cannot run, and keeps the env file in place", () => {
+    const fixture = buildSnapshotFixture();
+    const previousEnv = "APP_URL=https://previous.example.test\n";
+    fs.writeFileSync(fixture.envTarget, previousEnv, { mode: 0o640 });
+    const callsFile = path.join(fixture.root, "calls.jsonl");
+    const fakePath = installFakeDocker(fixture, { recordCallsFile: callsFile, helperChown: "fail" });
+
+    const res = runRestore(fixture, { PATH: fakePath });
+    expect(res.status).not.toBe(0);
+    expect(res.output).toMatch(/group 65532/);
+    expect(res.output).toMatch(/injected helper failure/);
+    expect(res.output).toMatch(/before replacing \/data/);
+    expect(readCalls(callsFile).some((args) => args[0] === "compose" && args.includes("create"))).toBe(false);
+    expect(fs.readFileSync(fixture.envTarget, "utf8")).toBe(previousEnv);
+    expect(fs.readdirSync(fixture.externalDir)).toEqual(["production.env"]);
+    expect(fs.existsSync(path.join(fixture.fakeRepoRoot, "wrangler.jsonc"))).toBe(false);
+  });
+
+  it("refuses a snapshot env mode workerd could not read through its group, before writing anything", () => {
+    const fixture = buildSnapshotFixture({ envMode: "0600" });
+    const callsFile = path.join(fixture.root, "calls.jsonl");
+    const fakePath = installFakeDocker(fixture, { recordCallsFile: callsFile });
+
+    const res = runRestore(fixture, { PATH: fakePath });
+    expect(res.status).not.toBe(0);
+    expect(res.output).toMatch(/0600/);
+    expect(res.output).toMatch(/no live state was changed/);
+    expect(readCalls(callsFile)).toEqual([]);
+    expect(fs.existsSync(fixture.envTarget)).toBe(false);
+  });
+});
 
 describe("the email override across a restore", () => {
   it("runs every Compose command the way an operator does: from the project directory, with no -f", () => {
