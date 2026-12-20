@@ -36,13 +36,13 @@ const ALLOWED_CADDY_RAW_KEYS = new Set([
   "stop_grace_period",
   "depends_on",
   "env_file",
+  "environment",
   "ports",
   "volumes",
   "networks",
 ]);
 const ALLOWED_CADDY_RENDERED_KEYS = new Set([
   ...ALLOWED_CADDY_RAW_KEYS,
-  "environment",
   "command",
   "entrypoint",
 ]);
@@ -58,8 +58,12 @@ const ALLOWED_COMPOSE_PORT_OBJECT_KEYS = new Set([
   "app_protocol",
 ]);
 const APPROVED_CADDY_PORT_BINDINGS = new Set(["80/tcp", "443/tcp", "443/udp"]);
+// A compose.yaml from before Caddy lost `env_file` (an old snapshot brings
+// one back) folds the whole env file into Caddy's rendered environment, so
+// this must admit every setting env/production.env.example documents;
+// test/unit/backup.test.ts fails when one is added there and not here.
 const APPROVED_RENDERED_CADDY_ENV_KEY_PATTERN =
-  /^(?:APP_URL|ENVIRONMENT|TRUST_PROXY_CLIENT_IP|SESSION_COOKIE_SECURE|MAX_WEBSOCKETS_PER_USER|CONFAB_[A-Z0-9_]+|ATTACHMENT_[A-Z0-9_]+|AVATAR_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_RATE_LIMIT_(?:MAX|WINDOW_SECONDS))$/;
+  /^(?:APP_URL|ENVIRONMENT|COMPOSE_FILE|TRUST_PROXY_CLIENT_IP|SESSION_COOKIE_SECURE|MAX_WEBSOCKETS_PER_USER|MAIL_FROM|SMTP_(?:HOST|PORT|SECURITY|USERNAME|PASSWORD)|CONFAB_[A-Z0-9_]+|ATTACHMENT_[A-Z0-9_]+|AVATAR_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_RATE_LIMIT_(?:MAX|WINDOW_SECONDS))$/;
 const ALLOWED_RESTART_POLICIES = new Set(["unless-stopped", "always", "on-failure", "no"]);
 const PINNED_CADDY_IMAGE_PATTERN =
   /^caddy:[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?(?:@sha256:[0-9a-f]{64})?$/;
@@ -71,7 +75,25 @@ const APPROVED_RAW_ENV_SOURCES = new Set([
   "./env/production.env",
   "env/production.env",
 ]);
+// Caddy's raw `environment` may hold only these two settings, each a Compose
+// interpolation of the same name (optionally with a `:?` error message, never a
+// `:-` default), so the rest of the env file (SMTP_PASSWORD) never reaches the
+// Caddy container.
+const CADDY_RAW_ENV_VALUE_PATTERNS = new Map([
+  ["CONFAB_DOMAIN", /^\$\{CONFAB_DOMAIN(?::\?[^${}]*)?\}$/],
+  ["CONFAB_ACME_EMAIL", /^\$\{CONFAB_ACME_EMAIL(?::\?[^${}]*)?\}$/],
+]);
 const APPROVED_RAW_CADDYFILE_SOURCES = new Set(["./docker/Caddyfile", "docker/Caddyfile"]);
+// Every named volume belongs to one service at one target, so Caddy can never
+// mount workerd's database and attachment store (or workerd Caddy's state).
+const NAMED_VOLUME_MOUNTS = Object.freeze({
+  workerd: new Map([["/data", "data"]]),
+  caddy: new Map([
+    ["/data", "caddy-data"],
+    ["/config", "caddy-config"],
+  ]),
+});
+const ALLOWED_TOP_LEVEL_VOLUMES = new Set(["data", "caddy-data", "caddy-config"]);
 
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -86,6 +108,14 @@ function isSafeAbsoluteConfigPath(value) {
   }
   const segments = value.split("/");
   return segments.every((segment) => segment !== ".." && segment !== ".");
+}
+
+// Assigning `__proto__` on a plain object replaces its prototype instead of
+// adding a key, so the key would vanish before any validator saw it.
+function assertSafeMappingKey(key, lineNo) {
+  if (key === "__proto__") {
+    throw new Error(`Unsupported mapping key "__proto__" in Compose YAML at line ${lineNo}.`);
+  }
 }
 
 function stripYamlInlineComment(text) {
@@ -232,6 +262,7 @@ function parseYamlFlow(text, start, lineNo) {
         if (key === "" || key === "<<") {
           throw new Error(`Invalid or unsupported flow mapping key ${JSON.stringify(key)} at line ${lineNo}.`);
         }
+        assertSafeMappingKey(key, lineNo);
         skipWs();
         if (text[pos] !== ":") {
           throw new Error(`Expected ":" in flow mapping at line ${lineNo}.`);
@@ -367,6 +398,7 @@ function splitYamlMappingEntry(text, lineNo) {
   if (key === "<<") {
     throw new Error(`Unsupported YAML merge key "<<" at line ${lineNo}.`);
   }
+  assertSafeMappingKey(key, lineNo);
   if (key.startsWith("&") || key.startsWith("*") || key.startsWith("!") || key.startsWith("?")) {
     throw new Error(`Unsupported YAML key syntax ${JSON.stringify(key)} at line ${lineNo}.`);
   }
@@ -608,6 +640,35 @@ function normalizeComposeVolumeEntry(entry, serviceName, index, problems) {
   return null;
 }
 
+/** True when `vol` is the one named volume NAMED_VOLUME_MOUNTS gives this service at this target. */
+function isOwnNamedVolume(serviceName, vol, problems) {
+  const expected = NAMED_VOLUME_MOUNTS[serviceName].get(vol.target);
+  if (vol.type !== "volume" || vol.source !== expected) {
+    problems.push(
+      `services.${serviceName} ${vol.target} mount must be the named volume ${JSON.stringify(expected)}; found ${vol.type} ${JSON.stringify(vol.source)}.`,
+    );
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Compose names a project's volume or network `<project>_<key>`. Any other
+ * `name:` points the key at a different Docker object, such as another
+ * project's volume or workerd's own data volume under a Caddy key.
+ */
+function checkResourceName(kind, key, definition, projectName, problems) {
+  if (!isPlainObject(definition) || definition.name === undefined) {
+    return;
+  }
+  const expected = typeof projectName === "string" ? `${projectName}_${key}` : null;
+  if (definition.name !== expected) {
+    problems.push(
+      `${kind}.${key}.name must be left to Compose${expected === null ? "" : ` (${JSON.stringify(expected)})`}; found ${JSON.stringify(definition.name)}.`,
+    );
+  }
+}
+
 function matchesExpectedPath(source, expected) {
   const candidates = Array.isArray(expected) ? expected : [expected];
   for (const candidate of candidates) {
@@ -737,6 +798,28 @@ function validateRenderedCaddyEnvironment(environment, problems) {
       typeof value !== "boolean"
     ) {
       problems.push(`services.caddy.environment.${key} must be a scalar or null.`);
+    }
+  }
+}
+
+function validateRawCaddyEnvironment(environment, problems) {
+  if (environment === undefined) {
+    return;
+  }
+  if (!isPlainObject(environment)) {
+    problems.push("services.caddy.environment must be an object.");
+    return;
+  }
+  for (const [key, value] of Object.entries(environment)) {
+    const pattern = CADDY_RAW_ENV_VALUE_PATTERNS.get(key);
+    if (pattern === undefined) {
+      problems.push(
+        `services.caddy.environment may set only CONFAB_DOMAIN and CONFAB_ACME_EMAIL; found ${JSON.stringify(key)}.`,
+      );
+    } else if (typeof value !== "string" || !pattern.test(value)) {
+      problems.push(
+        `services.caddy.environment.${key} must be the Compose interpolation of ${key}; found ${JSON.stringify(value)}.`,
+      );
     }
   }
 }
@@ -966,6 +1049,44 @@ function validateCaddyPorts(ports, mode, problems) {
   }
 }
 
+// The one network compose.email.yaml adds: a plain NAT bridge with a pinned
+// Linux interface name, so a host firewall rule can match it by name. Only a
+// rendered configuration may carry it; the raw compose.yaml a restore writes
+// keeps workerd on the internal network alone.
+const EGRESS_BRIDGE_NAME_OPTION = "com.docker.network.bridge.name";
+const LINUX_INTERFACE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$/;
+const ALLOWED_EGRESS_NETWORK_KEYS = new Set(["name", "driver", "driver_opts", "ipam"]);
+
+function validateEgressNetwork(networkDef, problems) {
+  if (!isPlainObject(networkDef)) {
+    problems.push("networks.egress must be an object.");
+    return;
+  }
+  for (const netKey of Object.keys(networkDef)) {
+    if (!ALLOWED_EGRESS_NETWORK_KEYS.has(netKey)) {
+      problems.push(`networks.egress.${netKey} is not allowed.`);
+    }
+  }
+  if (networkDef.driver !== "bridge") {
+    problems.push(`networks.egress.driver must be "bridge"; found ${JSON.stringify(networkDef.driver)}.`);
+  }
+  if (networkDef.ipam !== undefined && (!isPlainObject(networkDef.ipam) || Object.keys(networkDef.ipam).length > 0)) {
+    problems.push("networks.egress.ipam must be an empty object when present.");
+  }
+  const options = networkDef.driver_opts;
+  const optionKeys = isPlainObject(options) ? Object.keys(options) : [];
+  if (
+    optionKeys.length !== 1 ||
+    optionKeys[0] !== EGRESS_BRIDGE_NAME_OPTION ||
+    typeof options[EGRESS_BRIDGE_NAME_OPTION] !== "string" ||
+    !LINUX_INTERFACE_NAME_PATTERN.test(options[EGRESS_BRIDGE_NAME_OPTION])
+  ) {
+    problems.push(
+      `networks.egress.driver_opts must set only ${EGRESS_BRIDGE_NAME_OPTION} to an interface name of 15 characters or fewer; found ${JSON.stringify(options)}.`,
+    );
+  }
+}
+
 function extractServiceNetworkNames(networks) {
   if (Array.isArray(networks)) {
     if (!networks.every((entry) => typeof entry === "string" && entry.length > 0)) {
@@ -1000,6 +1121,9 @@ export function validateComposeConfig(compose, options = {}) {
     return { ok: false, problems: ["Compose configuration must be an object."] };
   }
   const mode = options.mode === "rendered" ? "rendered" : "raw";
+  // Whether the env file names compose.email.yaml (validateEnvFileForCompose).
+  // In rendered mode the egress network must be present exactly when it does.
+  const emailOverride = options.emailOverride === true;
   const checkOptions = {
     mode,
     expectedWorkerdImage: options.expectedWorkerdImage,
@@ -1013,9 +1137,18 @@ export function validateComposeConfig(compose, options = {}) {
       problems.push(`Compose top-level key ${JSON.stringify(key)} is not allowed.`);
     }
   }
-  if (compose.name !== undefined && !isValidComposeProjectName(compose.name)) {
+  if (compose.name === undefined) {
+    // Without it Compose names the project after the directory, so a plain
+    // `docker compose` and the scripts could act on different projects.
+    problems.push("Compose must set name: (the Compose project name).");
+  } else if (!isValidComposeProjectName(compose.name)) {
     problems.push(
       `Compose top-level name ${JSON.stringify(compose.name)} must match Docker Compose's safe project-name pattern (${COMPOSE_PROJECT_NAME_PATTERN.source}).`,
+    );
+  } else if (options.expectedProjectName !== undefined && compose.name !== options.expectedProjectName) {
+    problems.push(
+      `Compose top-level name ${JSON.stringify(compose.name)} must be the Compose project the scripts act on, ${JSON.stringify(options.expectedProjectName)}; ` +
+        "otherwise a later plain docker compose would start a second stack with an empty data volume.",
     );
   }
 
@@ -1065,9 +1198,18 @@ export function validateComposeConfig(compose, options = {}) {
       }
     }
     const workerdNetworks = extractServiceNetworkNames(workerd.networks);
-    if (workerdNetworks === null || workerdNetworks.length !== 1 || workerdNetworks[0] !== "backend") {
+    const workerdNetworkSet = workerdNetworks === null ? "" : [...workerdNetworks].sort().join(",");
+    if (mode === "rendered" && emailOverride) {
+      if (workerdNetworkSet !== "backend,egress") {
+        problems.push(
+          `services.workerd.networks must be ["backend", "egress"], because the env file turns on compose.email.yaml; found ${JSON.stringify(workerd.networks)}.`,
+        );
+      }
+    } else if (workerdNetworkSet !== "backend") {
       problems.push(
-        `services.workerd.networks must explicitly restrict workerd to only ["backend"]; found ${JSON.stringify(workerd.networks)}.`,
+        mode === "rendered"
+          ? `services.workerd.networks must be ["backend"], because the env file does not turn on compose.email.yaml; found ${JSON.stringify(workerd.networks)}.`
+          : `services.workerd.networks must explicitly restrict workerd to only ["backend"]; found ${JSON.stringify(workerd.networks)}.`,
       );
     }
     if (workerd.build !== undefined) {
@@ -1106,9 +1248,7 @@ export function validateComposeConfig(compose, options = {}) {
           continue;
         }
         if (vol.target === "/data") {
-          if (vol.type !== "volume" || vol.source.includes("/") || vol.source.includes("..")) {
-            problems.push("services.workerd /data mount must be a named Docker volume, not a host bind mount.");
-          } else {
+          if (isOwnNamedVolume("workerd", vol, problems)) {
             hasDataVolume = true;
           }
         } else if (vol.target === "/etc/confab/production.env") {
@@ -1168,6 +1308,8 @@ export function validateComposeConfig(compose, options = {}) {
     validateComposeEnvFile("caddy", caddy.env_file, checkOptions, problems);
     if (mode === "rendered") {
       validateRenderedCaddyEnvironment(caddy.environment, problems);
+    } else {
+      validateRawCaddyEnvironment(caddy.environment, problems);
     }
     validateCaddyPorts(caddy.ports, mode, problems);
     const caddyNetworks = extractServiceNetworkNames(caddy.networks);
@@ -1200,10 +1342,8 @@ export function validateComposeConfig(compose, options = {}) {
           } else {
             hasCaddyfile = true;
           }
-        } else if (vol.target === "/data" || vol.target === "/config") {
-          if (vol.type !== "volume" || vol.source.includes("/") || vol.source.includes("..")) {
-            problems.push(`services.caddy ${vol.target} mount must be a named Docker volume, not a host bind mount.`);
-          }
+        } else if (NAMED_VOLUME_MOUNTS.caddy.has(vol.target)) {
+          isOwnNamedVolume("caddy", vol, problems);
         } else {
           problems.push(
             `services.caddy has unapproved volume mount target ${JSON.stringify(vol.target)} (source ${JSON.stringify(vol.source)}).`,
@@ -1221,6 +1361,11 @@ export function validateComposeConfig(compose, options = {}) {
     problems.push("Compose networks must declare the edge and internal backend networks.");
   } else {
     for (const [networkName, networkDef] of Object.entries(compose.networks)) {
+      checkResourceName("networks", networkName, networkDef, compose.name, problems);
+      if (networkName === "egress" && mode === "rendered" && emailOverride) {
+        validateEgressNetwork(networkDef, problems);
+        continue;
+      }
       if (!ALLOWED_COMPOSE_NETWORK_NAMES.has(networkName)) {
         problems.push(`networks.${networkName} is not in the allowed Compose networks set (backend, edge).`);
         continue;
@@ -1255,6 +1400,9 @@ export function validateComposeConfig(compose, options = {}) {
     if (!isPlainObject(compose.networks.backend) || compose.networks.backend.internal !== true) {
       problems.push("networks.backend must be declared with internal: true.");
     }
+    if (mode === "rendered" && emailOverride && !Object.hasOwn(compose.networks, "egress")) {
+      problems.push("networks.egress must be declared, because the env file turns on compose.email.yaml.");
+    }
   }
 
   // ---- Validate top-level volumes ----
@@ -1262,9 +1410,8 @@ export function validateComposeConfig(compose, options = {}) {
     if (!isPlainObject(compose.volumes)) {
       problems.push("Compose volumes must be an object when present.");
     } else {
-      const allowedTopVolumes = new Set(["data", "caddy-data", "caddy-config"]);
       for (const [volName, volDef] of Object.entries(compose.volumes)) {
-        if (!allowedTopVolumes.has(volName)) {
+        if (!ALLOWED_TOP_LEVEL_VOLUMES.has(volName)) {
           problems.push(`volumes.${volName} is not in the allowed Compose volumes set.`);
           continue;
         }
@@ -1280,6 +1427,7 @@ export function validateComposeConfig(compose, options = {}) {
             problems.push(`volumes.${volName}.${volKey} is not allowed (no custom volume driver or driver_opts).`);
           }
         }
+        checkResourceName("volumes", volName, volDef, compose.name, problems);
       }
     }
   }
@@ -1307,5 +1455,105 @@ export function validateComposeYaml(yamlText, options = {}) {
     ok: result.ok,
     parsed: result.ok ? parsed : null,
     problems: result.problems,
+  };
+}
+
+/**
+ * The in-memory checks a restore makes of a snapshot's compose.yaml, env file
+ * and rendered configuration, as the backup can run them when it takes the
+ * snapshot. Returns the problems, each prefixed with the part it concerns;
+ * none quotes the env file.
+ */
+export function validateSnapshotForRestore({ composeYaml, envText, envFile, rendered, workerdImage, caddyImage, projectName }) {
+  const envCheck = validateEnvFileForCompose(envText, { envFile });
+  const rawCheck = validateComposeYaml(composeYaml, {
+    expectedWorkerdImage: workerdImage,
+    expectedCaddyImage: caddyImage,
+    expectedProjectName: projectName,
+  });
+  const renderedCheck = validateComposeConfig(rendered, {
+    mode: "rendered",
+    expectedWorkerdImage: workerdImage,
+    expectedCaddyImage: caddyImage,
+    expectedEnvFile: envFile,
+    emailOverride: envCheck.emailOverride,
+  });
+  return [
+    ...rawCheck.problems.map((problem) => `compose.yaml: ${problem}`),
+    ...envCheck.problems.map((problem) => `env file: ${problem}`),
+    ...renderedCheck.problems.map((problem) => `rendered configuration: ${problem}`),
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// What an env file may tell Compose
+// ---------------------------------------------------------------------------
+
+// The two file lists the restore validator knows, and whether each turns on
+// compose.email.yaml.
+const COMPOSE_FILE_LISTS = new Map([
+  ["compose.yaml", false],
+  ["compose.yaml:compose.email.yaml", true],
+]);
+const COMPOSE_FILE_LINE = /^(?:export[ \t]+)?COMPOSE_FILE=(["']?)([A-Za-z0-9._:-]+)\1[ \t]*$/;
+const COMPOSE_FILE_COMMENT_LINE = /^[ \t]*#[ \t]*COMPOSE_FILE=compose\.yaml(?::compose\.email\.yaml)?[ \t]*$/;
+const CONFAB_ENV_FILE_LINE = /^(?:export[ \t]+)?CONFAB_ENV_FILE=(["']?)(\/[A-Za-z0-9._\/-]+)\1[ \t]*$/;
+
+/**
+ * Checks what an env file can make Compose do besides interpolate values.
+ * Compose reads COMPOSE_FILE, COMPOSE_PATH_SEPARATOR, COMPOSE_PROJECT_NAME,
+ * COMPOSE_PROFILES, COMPOSE_ENV_FILES and the like from the env file, and
+ * compose.yaml mounts ${CONFAB_ENV_FILE} into workerd, so either can change
+ * what runs.
+ *
+ * Compose's env-file grammar accepts `KEY: value`, leading whitespace,
+ * `export`, a second assignment after a closing quote, and quoted values that
+ * run across lines, so this does not parse it. It treats every line that
+ * contains `COMPOSE_` or `CONFAB_ENV_FILE` (any case) as a setting, and allows
+ * only one plain `COMPOSE_FILE=` line naming one of the two lists, its
+ * commented-out form, and `CONFAB_ENV_FILE=` naming `envFile` itself. Lines
+ * are split on LF only, so a CR or Unicode separator cannot hide a second
+ * setting from this check. The restore still renders with Compose afterwards,
+ * which is the check of what actually runs; this one fails closed earlier,
+ * before any file is written.
+ *
+ * Problems name line numbers, never line text, which may hold a secret.
+ */
+export function validateEnvFileForCompose(envText, { envFile }) {
+  const problems = [];
+  let fileList = null;
+  const fileListLines = [];
+  envText.split("\n").forEach((rawLine, index) => {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    const lineNo = index + 1;
+    if (/compose_/i.test(line)) {
+      const match = COMPOSE_FILE_LINE.exec(line);
+      if (match !== null && COMPOSE_FILE_LISTS.has(match[2])) {
+        fileList = match[2];
+        fileListLines.push(lineNo);
+      } else if (!COMPOSE_FILE_COMMENT_LINE.test(line)) {
+        problems.push(
+          `line ${lineNo} mentions COMPOSE_ in a form the scripts do not accept. The only Compose setting allowed in the env file is ` +
+            `a line of its own reading COMPOSE_FILE=compose.yaml or COMPOSE_FILE=compose.yaml:compose.email.yaml.`,
+        );
+      }
+    }
+    if (/confab_env_file/i.test(line)) {
+      const match = CONFAB_ENV_FILE_LINE.exec(line);
+      if (match === null || match[2] !== envFile) {
+        problems.push(
+          `line ${lineNo} mentions CONFAB_ENV_FILE. compose.yaml mounts that path into workerd, so the env file may set it only to its own path (${envFile}); ` +
+            `set it in the shell instead.`,
+        );
+      }
+    }
+  });
+  if (fileListLines.length > 1) {
+    problems.push(`COMPOSE_FILE is set on line ${fileListLines.join(" and line ")}; set it once.`);
+  }
+  return {
+    ok: problems.length === 0,
+    problems,
+    emailOverride: fileList !== null && COMPOSE_FILE_LISTS.get(fileList) === true,
   };
 }

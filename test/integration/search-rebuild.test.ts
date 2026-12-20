@@ -302,7 +302,11 @@ describe("Search index rebuild in workerd", () => {
             timeoutMs: 20_000,
           });
           expect(sweepFailures(app.logs.stdout.text)).toBeGreaterThan(50);
-          expect(readRebuildState(file)).toMatchObject({ rebuilding: false, indexed: 2_000 });
+          // The log line is written inside the alarm, before its writes commit,
+          // so another process may read the file a moment too early.
+          await expect
+            .poll(() => readRebuildState(file), { timeout: 10_000 })
+            .toMatchObject({ rebuilding: false, indexed: 2_000 });
         } finally {
           await app.stop();
         }

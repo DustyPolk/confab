@@ -49,6 +49,7 @@ import {
   parseComposeYaml,
   validateComposeConfig,
   validateComposeYaml,
+  validateSnapshotForRestore,
 } from "../../scripts/lib/compose.mjs";
 
 const SHA_A = "a".repeat(64);
@@ -1164,6 +1165,286 @@ describe("in-memory Compose validation", () => {
     ).toEqual({ ok: true, problems: [] });
   });
 
+  it("accepts the email settings in Caddy's rendered environment from a snapshot whose compose.yaml gave Caddy the env file", () => {
+    const compose = sampleRenderedCompose();
+    compose.services.caddy.environment = {
+      APP_URL: "https://chat.example.com",
+      CONFAB_DOMAIN: "chat.example.com",
+      CONFAB_ACME_EMAIL: "ops@example.com",
+      SMTP_HOST: "smtp.example.com",
+      SMTP_PORT: "587",
+      SMTP_SECURITY: "starttls",
+      SMTP_USERNAME: "apikey",
+      SMTP_PASSWORD: "example-password",
+      MAIL_FROM: "Confab <noreply@example.com>",
+    };
+    expect(
+      validateComposeConfig(compose, {
+        mode: "rendered",
+        expectedWorkerdImage: PINNED_IMAGES.app,
+        expectedCaddyImage: PINNED_IMAGES.caddy,
+        expectedEnvFile: "/etc/confab/production.env",
+        expectedCaddyfile: "/opt/confab/docker/Caddyfile",
+      }),
+    ).toEqual({ ok: true, problems: [] });
+  });
+
+  describe("Caddy's rendered environment from a compose.yaml that gave Caddy the env file", () => {
+    const envExample = fs.readFileSync(path.join(repoRoot, "env", "production.env.example"), "utf8");
+    // Every setting the example documents, commented out or not.
+    const exampleKeys = [...new Set([...envExample.matchAll(/^#?[ \t]*([A-Z][A-Z0-9_]*)=/gm)].map((m) => m[1]!))];
+
+    it("finds the settings in the env example", () => {
+      expect(exampleKeys).toEqual(expect.arrayContaining(["APP_URL", "COMPOSE_FILE", "SMTP_PASSWORD", "MAIL_FROM"]));
+      expect(exampleKeys.length).toBeGreaterThan(60);
+    });
+
+    it("accepts every setting the env example documents, so such a snapshot stays restorable", () => {
+      const compose = sampleRenderedCompose();
+      compose.services.caddy.environment = Object.fromEntries(exampleKeys.map((key) => [key, "x"]));
+      const result = validateComposeConfig(compose, {
+        mode: "rendered",
+        expectedWorkerdImage: PINNED_IMAGES.app,
+        expectedCaddyImage: PINNED_IMAGES.caddy,
+        expectedEnvFile: "/etc/confab/production.env",
+        expectedCaddyfile: "/opt/confab/docker/Caddyfile",
+      });
+      expect(result).toEqual({ ok: true, problems: [] });
+    });
+  });
+
+  describe("the checks a restore runs, at backup time", () => {
+    const envText = "APP_URL=https://chat.example.com\nCOMPOSE_FILE=compose.yaml:compose.email.yaml\n";
+    function withEgress(): Json {
+      const compose = sampleRenderedCompose();
+      compose.services.workerd.networks = { backend: null, egress: null };
+      compose.networks.egress = {
+        name: "confab_egress",
+        driver: "bridge",
+        driver_opts: { "com.docker.network.bridge.name": "confab-egress" },
+      };
+      return compose;
+    }
+    const base = {
+      composeYaml: repoComposeYaml,
+      envText,
+      envFile: "/etc/confab/production.env",
+      workerdImage: PINNED_IMAGES.app,
+      caddyImage: PINNED_IMAGES.caddy,
+      projectName: "confab",
+    };
+
+    it("pass for the shipped compose.yaml with the email override on", () => {
+      expect(validateSnapshotForRestore({ ...base, rendered: withEgress() })).toEqual([]);
+    });
+
+    it("name each part a restore would refuse, without quoting the env file", () => {
+      const rendered = withEgress();
+      rendered.services.caddy.volumes[1].source = "data";
+      const problems = validateSnapshotForRestore({
+        ...base,
+        composeYaml: repoComposeYaml.replace("name: confab\n", "name: evil\n"),
+        envText: `${envText}COMPOSE_PROFILES=secret-value\n`,
+        rendered,
+      });
+      expect(problems.some((p) => p.startsWith("compose.yaml: ") && p.includes("evil"))).toBe(true);
+      expect(problems.some((p) => p.startsWith("env file: ") && p.includes("line 3"))).toBe(true);
+      expect(problems.some((p) => p.startsWith("rendered configuration: ") && p.includes("caddy"))).toBe(true);
+      expect(problems.join(" ")).not.toContain("secret-value");
+    });
+  });
+
+  describe("the compose.email.yaml egress network", () => {
+    const renderOptions = {
+      mode: "rendered",
+      expectedWorkerdImage: PINNED_IMAGES.app,
+      expectedCaddyImage: PINNED_IMAGES.caddy,
+      expectedEnvFile: "/etc/confab/production.env",
+      expectedCaddyfile: "/opt/confab/docker/Caddyfile",
+    } as const;
+
+    function withEgress(): Json {
+      const compose = sampleRenderedCompose();
+      compose.services.workerd.networks = { backend: null, egress: null };
+      compose.networks.egress = {
+        name: "confab_egress",
+        driver: "bridge",
+        driver_opts: { "com.docker.network.bridge.name": "confab-egress" },
+        ipam: {},
+      };
+      return compose;
+    }
+
+    it("accepts workerd on backend and the egress bridge the override declares", () => {
+      expect(validateComposeConfig(withEgress(), { ...renderOptions, emailOverride: true })).toEqual({
+        ok: true,
+        problems: [],
+      });
+    });
+
+    it("ties the egress network to the env file's COMPOSE_FILE", () => {
+      const egressWithoutOverride = validateComposeConfig(withEgress(), { ...renderOptions, emailOverride: false });
+      expect(egressWithoutOverride.ok).toBe(false);
+      expect(egressWithoutOverride.problems.join(" ")).toMatch(/compose\.email\.yaml/);
+      const overrideWithoutEgress = validateComposeConfig(sampleRenderedCompose(), {
+        ...renderOptions,
+        emailOverride: true,
+      });
+      expect(overrideWithoutEgress.ok).toBe(false);
+      expect(overrideWithoutEgress.problems.join(" ")).toMatch(/compose\.email\.yaml/);
+      expect(validateComposeConfig(sampleRenderedCompose(), renderOptions)).toEqual({ ok: true, problems: [] });
+    });
+
+    it("matches what docker compose renders for compose.yaml plus compose.email.yaml", () => {
+      const override = parseComposeYaml(fs.readFileSync(path.join(repoRoot, "compose.email.yaml"), "utf8")) as Json;
+      expect(override.services.workerd.networks).toEqual(["egress"]);
+      expect(override.networks.egress.driver_opts).toEqual(withEgress().networks.egress.driver_opts);
+    });
+
+    it("rejects any other shape", () => {
+      const cases: Array<[string, (compose: Json) => void]> = [
+        ["egress without a pinned bridge name", (c) => delete c.networks.egress.driver_opts],
+        ["bridge name over 15 characters", (c) => (c.networks.egress.driver_opts["com.docker.network.bridge.name"] = "confab-egress-xx")],
+        ["bridge name with a slash", (c) => (c.networks.egress.driver_opts["com.docker.network.bridge.name"] = "br/0")],
+        ["extra driver option", (c) => (c.networks.egress.driver_opts["com.docker.network.bridge.gateway_mode_ipv4"] = "routed")],
+        ["non-bridge driver", (c) => (c.networks.egress.driver = "macvlan")],
+        ["external egress network", (c) => (c.networks.egress.external = true)],
+        ["caddy attached to egress", (c) => (c.services.caddy.networks = { edge: null, backend: null, egress: null })],
+        ["workerd on egress without backend", (c) => (c.services.workerd.networks = { egress: null })],
+        ["workerd on egress with no egress network declared", (c) => delete c.networks.egress],
+        ["workerd on edge as well", (c) => (c.services.workerd.networks = { backend: null, egress: null, edge: null })],
+      ];
+      for (const [label, mutate] of cases) {
+        const compose = withEgress();
+        mutate(compose);
+        const result = validateComposeConfig(compose, { ...renderOptions, emailOverride: true });
+        expect(result.ok, label).toBe(false);
+      }
+    });
+
+    it("stays out of the raw compose.yaml a restore writes", () => {
+      const withRawEgress = repoComposeYaml.replace(
+        "    networks:\n      - backend\n",
+        "    networks:\n      - backend\n      - egress\n",
+      );
+      const result = validateComposeYaml(withRawEgress);
+      expect(result.ok).toBe(false);
+      expect(result.problems.join(" ")).toMatch(/services\.workerd\.networks/);
+    });
+  });
+
+  describe("each named volume stays with its own service", () => {
+    const renderOptions = {
+      mode: "rendered",
+      expectedWorkerdImage: PINNED_IMAGES.app,
+      expectedCaddyImage: PINNED_IMAGES.caddy,
+      expectedEnvFile: "/etc/confab/production.env",
+      expectedCaddyfile: "/opt/confab/docker/Caddyfile",
+    } as const;
+
+    it("refuses a rendered Caddy, or workerd, that mounts the other service's volume", () => {
+      const cases: Array<[string, (c: Json) => void]> = [
+        ["caddy mounts workerd's data at /data", (c) => (c.services.caddy.volumes[1].source = "data")],
+        ["caddy mounts workerd's data at /config", (c) => (c.services.caddy.volumes[2].source = "data")],
+        ["caddy swaps its own two volumes", (c) => {
+          c.services.caddy.volumes[1].source = "caddy-config";
+          c.services.caddy.volumes[2].source = "caddy-data";
+        }],
+        ["workerd mounts caddy-data at /data", (c) => (c.services.workerd.volumes[0].source = "caddy-data")],
+        ["caddy-data is another name for workerd's volume", (c) => (c.volumes["caddy-data"] = { name: "confab_data" })],
+        ["data is another project's volume", (c) => (c.volumes.data = { name: "other_data" })],
+      ];
+      for (const [label, mutate] of cases) {
+        const compose = sampleRenderedCompose();
+        mutate(compose);
+        const result = validateComposeConfig(compose, renderOptions);
+        expect(result.ok, label).toBe(false);
+      }
+    });
+
+    it("refuses the same in the raw compose.yaml a restore writes", () => {
+      const cases: Array<[string, string]> = [
+        ["caddy short syntax data:/data", repoComposeYaml.replace("      - caddy-data:/data\n", "      - data:/data\n")],
+        ["caddy short syntax data:/config", repoComposeYaml.replace("      - caddy-config:/config\n", "      - data:/config\n")],
+        ["workerd long syntax caddy-data", repoComposeYaml.replace("        source: data\n", "        source: caddy-data\n")],
+        ["caddy-data named as workerd's volume", repoComposeYaml.replace("  caddy-data:\n", "  caddy-data:\n    name: confab_data\n")],
+      ];
+      for (const [label, yaml] of cases) {
+        expect(yaml, label).not.toBe(repoComposeYaml);
+        expect(validateComposeYaml(yaml).ok, label).toBe(false);
+      }
+    });
+
+    it("accepts the names Compose itself gives the volumes", () => {
+      const compose = sampleRenderedCompose();
+      compose.volumes = {
+        data: { name: "confab_data" },
+        "caddy-data": { name: "confab_caddy-data" },
+        "caddy-config": { name: "confab_caddy-config" },
+      };
+      expect(validateComposeConfig(compose, renderOptions)).toEqual({ ok: true, problems: [] });
+    });
+  });
+
+  it("pins the Compose project name a plain docker compose would use", () => {
+    const options = { expectedWorkerdImage: PINNED_IMAGES.app, expectedCaddyImage: PINNED_IMAGES.caddy };
+    expect(validateComposeYaml(repoComposeYaml, { ...options, expectedProjectName: "confab" }).ok).toBe(true);
+    const evil = validateComposeYaml(repoComposeYaml.replace("name: confab\n", "name: evil\n"), {
+      ...options,
+      expectedProjectName: "confab",
+    });
+    expect(evil.ok).toBe(false);
+    expect(evil.problems.join(" ")).toMatch(/name "evil".*"confab"/);
+    // Without name: Compose takes the directory's name, which a restore cannot know.
+    const unnamed = validateComposeYaml(repoComposeYaml.replace("name: confab\n", ""), options);
+    expect(unnamed.ok).toBe(false);
+    expect(unnamed.problems.join(" ")).toMatch(/must set name/);
+    const rendered = validateComposeConfig(
+      { ...sampleRenderedCompose(), name: "evil" },
+      {
+        mode: "rendered",
+        ...options,
+        expectedEnvFile: "/etc/confab/production.env",
+        expectedCaddyfile: "/opt/confab/docker/Caddyfile",
+        expectedProjectName: "confab",
+      },
+    );
+    expect(rendered.ok).toBe(false);
+  });
+
+  it("refuses a network name that points a key at another Docker network", () => {
+    const renderOptions = {
+      mode: "rendered",
+      expectedWorkerdImage: PINNED_IMAGES.app,
+      expectedCaddyImage: PINNED_IMAGES.caddy,
+      expectedEnvFile: "/etc/confab/production.env",
+      expectedCaddyfile: "/opt/confab/docker/Caddyfile",
+    } as const;
+    for (const [label, mutate] of <Array<[string, (c: Json) => void]>>[
+      ["backend is another project's network", (c) => (c.networks.backend.name = "other_backend")],
+      ["backend is Docker's default bridge", (c) => (c.networks.backend.name = "bridge")],
+      ["edge is another project's network", (c) => (c.networks.edge.name = "other_edge")],
+    ]) {
+      const compose = sampleRenderedCompose();
+      mutate(compose);
+      expect(validateComposeConfig(compose, renderOptions).ok, label).toBe(false);
+    }
+    const egress = sampleRenderedCompose();
+    egress.services.workerd.networks = { backend: null, egress: null };
+    egress.networks.egress = {
+      name: "other_egress",
+      driver: "bridge",
+      driver_opts: { "com.docker.network.bridge.name": "confab-egress" },
+    };
+    expect(validateComposeConfig(egress, { ...renderOptions, emailOverride: true }).ok).toBe(false);
+    egress.networks.egress.name = "confab_egress";
+    expect(validateComposeConfig(egress, { ...renderOptions, emailOverride: true })).toEqual({ ok: true, problems: [] });
+
+    const raw = repoComposeYaml.replace("  backend:\n    driver: bridge\n", "  backend:\n    name: other_backend\n    driver: bridge\n");
+    expect(raw).not.toBe(repoComposeYaml);
+    expect(validateComposeYaml(raw).ok).toBe(false);
+  });
+
   it("rejects extra or missing services, privilege escalation, host namespaces, capabilities, mounts, and unpinned images", () => {
     const cases: Array<[string, (c: Json) => void]> = [
       [
@@ -1408,12 +1689,41 @@ describe("in-memory Compose validation", () => {
     expect(workerdEnvResult.problems.join(" ")).toMatch(/services\.workerd.*environment/i);
 
     const withCaddyEnv = repoComposeYaml.replace(
-      "    env_file:\n",
-      "    environment:\n      CONFAB_DOMAIN: evil.test\n    env_file:\n",
+      "    environment:\n",
+      "    environment:\n      SMTP_PASSWORD: ${SMTP_PASSWORD}\n",
     );
     const caddyEnvResult = validateComposeYaml(withCaddyEnv);
     expect(caddyEnvResult.ok).toBe(false);
     expect(caddyEnvResult.problems.join(" ")).toMatch(/services\.caddy.*environment/i);
+
+    const withCaddyDomainOverride = repoComposeYaml.replace(/CONFAB_DOMAIN: \$\{[^\n]*\}/, "CONFAB_DOMAIN: evil.test");
+    const caddyDomainResult = validateComposeYaml(withCaddyDomainOverride);
+    expect(caddyDomainResult.ok).toBe(false);
+    expect(caddyDomainResult.problems.join(" ")).toMatch(/services\.caddy\.environment\.CONFAB_DOMAIN/i);
+
+    // Keys that name Object.prototype members are refused, not looked up on the prototype.
+    for (const key of ["constructor", "toString", "hasOwnProperty"]) {
+      const withPrototypeKey = repoComposeYaml.replace(
+        "    environment:\n",
+        `    environment:\n      ${key}: \${${key}}\n`,
+      );
+      const prototypeKeyResult = validateComposeYaml(withPrototypeKey);
+      expect(prototypeKeyResult.ok, key).toBe(false);
+      expect(prototypeKeyResult.problems.join(" "), key).toMatch(
+        new RegExp(`may set only CONFAB_DOMAIN and CONFAB_ACME_EMAIL; found "${key}"`),
+      );
+    }
+
+    // `__proto__` would set the parsed object's prototype and vanish, so the parser refuses it.
+    const withProtoKey = repoComposeYaml.replace("    environment:\n", "    environment:\n      __proto__: x\n");
+    const protoKeyResult = validateComposeYaml(withProtoKey);
+    expect(protoKeyResult.ok).toBe(false);
+    expect(protoKeyResult.problems.join(" ")).toMatch(/__proto__/);
+    expect(() => parseComposeYaml("services: { __proto__: { image: x } }\n")).toThrow(/__proto__/);
+
+    // Only the `:?` form is accepted; a `:-` default would let Caddy start on a value that is not in the env file.
+    const withDefault = repoComposeYaml.replace(/CONFAB_DOMAIN: \$\{[^\n]*\}/, "CONFAB_DOMAIN: ${CONFAB_DOMAIN:-evil.test}");
+    expect(validateComposeYaml(withDefault).ok).toBe(false);
 
     // Raw compose.yaml must require security_opt: [no-new-privileges:true] unconditionally on both containers.
     const withoutWorkerdSecurityOpt = repoComposeYaml.replace(

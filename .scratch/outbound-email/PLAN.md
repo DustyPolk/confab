@@ -440,6 +440,8 @@ tries anyone gets. Loopback only: a real network adds far more noise than the si
 
 ## Phase 4: deployment, docs, and review
 
+Status: built. Three independent security reviews ran; their fixes are in the review sections below.
+
 - Compose override for egress, env example, `docs/deployment.md`, feature reference, README,
   CHANGELOG, SECURITY.md, and ADR 0008.
 - The docs say plainly that a mailbox now protects each account, and that SPF and DKIM are set up at
@@ -450,6 +452,192 @@ tries anyone gets. Loopback only: a real network adds far more noise than the si
   rewrites the invite and reset links, which can break the fragment token (the provider's redirect
   drops the `#...` part) or send the token to the provider's tracking host. Open tracking is
   harmless to the link but still tells the provider when a Member read the message.
+
+### What was built (branch `feature/email-deployment`)
+
+Already done in Phases 1 to 3 and only checked: the SMTP settings tables and env example comments,
+the feature and API reference for the invite and reset flows, ADR 0008 (it already existed, so it
+was extended, not renumbered), and the one-line click tracking warning in `docs/deployment.md`.
+
+Added in Phase 4:
+
+- `compose.email.yaml`, an opt-in override. It adds a non-internal `egress` bridge to workerd
+  alone. Before, workerd was only on `backend` (`internal: true`), so it had no route out. After,
+  with the override, the container can open outbound TCP and UDP to any address and port the host
+  can reach, plus DNS. Docker cannot filter by port, so the docs say the limits are the app (it
+  connects only to `SMTP_HOST:SMTP_PORT`), workerd's own refusal of non-public addresses, and an
+  optional `DOCKER-USER` rule the operator adds. Nothing is published and Caddy is not attached.
+  The default `compose.yaml` still renders workerd on `backend` only.
+- Caddy no longer gets `env_file`. Its Caddyfile reads only `CONFAB_DOMAIN` and
+  `CONFAB_ACME_EMAIL`, so `compose.yaml` passes exactly those two through `environment`, required
+  with `:?`. Compose can only interpolate from `.env` or `--env-file`, so installs need
+  `ln -s env/production.env .env` once. `scripts/lib/ops.mjs` now passes `--env-file`. The
+  Compose validator in `scripts/lib/compose.mjs` checks the raw `compose.yaml` a restore writes:
+  Caddy's `environment` may hold only those two keys, each the `${NAME}` or `${NAME:?message}`
+  interpolation of itself. The validator still accepts an older `compose.yaml` whose Caddy has
+  `env_file`, so old snapshots stay restorable, and the restore warns when it writes one back. The
+  production smoke asserts Caddy's rendered environment is those two keys.
+- Docs: a new "Outbound email in production" section in `docs/deployment.md` (mailbox protects
+  each account, SPF and DKIM at the provider, click tracking off, open tracking, what the override
+  opens, restores drop the override), troubleshooting rows, README, env example, feature reference,
+  CHANGELOG, SECURITY.md, and ADR 0008's deployment section.
+
+### Review fixes (same branch)
+
+An independent review of the above found gaps an operator would hit. Fixed:
+
+- The override is now durable. `COMPOSE_FILE=compose.yaml:compose.email.yaml` in the env file is
+  read by Compose through `.env`. (The scripts' own parser and `-f` list described here were
+  replaced in the second review round below.) A restore brings it back from the
+  snapshot's env file, and warns with the fix when `SMTP_HOST` is set but the override is not. The
+  restore validator accepts the `egress` network in a rendered configuration only in the exact
+  shape the override declares. The upgrade and rollback runbooks need no extra flags.
+- The egress bridge's interface is pinned to `confab-egress`, and the docs give a complete
+  `DOCKER-USER` rule pair, the `INPUT` rule for traffic to the host itself, and what DNS needs.
+  Those rules follow Docker's documentation and were not run against a live stack.
+- A `$` in an env value is not harmless: measured, both Compose and workerd expand it, so
+  `"ab$cd"` reaches workerd as `ab`, and Compose prints `cd` or, for `"x${y"`, the whole value.
+  The docs say to write `\$` inside double quotes. `runCompose` hides those two Compose messages
+  before stderr reaches an error or a log.
+- The validator refuses `__proto__`, `constructor`, and other prototype-named keys instead of
+  crashing or dropping them.
+
+Known limits at that point (fixed below): Compose can quote env values in messages other than the
+two that were hidden.
+
+### Second review fixes (same branch)
+
+A second independent review found that the scripts still validated one thing while Compose ran
+another. Fixed at the root:
+
+- **One way to choose the file set (H1).** The scripts no longer parse `COMPOSE_FILE` or pass
+  `-f`. Every Compose command runs from the directory that holds `compose.yaml`, with
+  `--env-file`, so Compose resolves the files itself. The restore validates what Compose renders,
+  which also covers a `compose.override.yaml`. Before it writes anything,
+  `validateEnvFileForCompose` (`scripts/lib/compose.mjs`) refuses any snapshot env file line that
+  mentions `COMPOSE_` or `CONFAB_ENV_FILE`, except a plain `COMPOSE_FILE=` naming one of the two
+  lists (optionally `export`ed or quoted), its commented-out form, and `CONFAB_ENV_FILE` naming the
+  env file itself. It matches text, not Compose's grammar, so it fails closed. Rejected: widening
+  the scripts' parser (the same differential, one syntax later), and parsing with
+  `docker compose config --environment` (it loads COMPOSE_FILE first, so it reads the hostile
+  files it is meant to vet).
+- **`CONFAB_ENV_FILE` (found in this round).** `compose.yaml` mounts `${CONFAB_ENV_FILE}` into
+  workerd, and the scripts injected it into every Compose call, so a `CONFAB_ENV_FILE=/etc/shadow`
+  line in a restored env file was hidden from the restore's render but used by a later plain
+  `docker compose` (measured). The scripts now only make an operator-set value absolute, and the
+  env-file check refuses the line.
+- **The egress network is tied to the env file (L1).** `validateComposeConfig` takes
+  `emailOverride`; in rendered mode `egress` must be present exactly when the env file names
+  `compose.email.yaml`.
+- **An existing `.env` (M1).** The scripts stop when the project directory has a `.env` that is
+  not a link to the env file, with merge steps. The bind settings now belong in the env file. The
+  restore warns at the end when there is no `.env` at all.
+- **Compose output is withheld (M2).** `runCompose` never returns, throws, or logs Compose's stderr;
+  it says how many lines it held back and prints the command to run by hand. Pattern redaction is
+  gone.
+- **Smaller fixes.** The scripts require the Compose file to be named `compose.yaml` and to exist,
+  and `compose.email.yaml` comes from the same directory (L3). The docs say to run Compose from the
+  repository directory, because from a subdirectory Compose drops `COMPOSE_FILE` (L2; no cheap
+  guard exists, since Compose interpolation cannot see which files were loaded). The env example
+  states workerd's measured quoting rules (L4). The DNS note no longer claims Engine 28 needs no
+  rule when `dns` is set in `daemon.json` or with `--dns` (L5). A bad `COMPOSE_FILE` is caught
+  before any file is written (L6). A snapshot taken on main with `SMTP_*` set, whose Caddy loaded
+  the env file, restores again (`SMTP_*` and `MAIL_FROM` added to the rendered Caddy key list).
+
+Measured grammars (Compose 5.8.1, the pinned workerd 1.20261214.1):
+
+- Compose's env-file parser accepts `K: v`, `K:v`, `K : v`, leading spaces, tabs, `\v`, `\f`, a
+  no-break space, a BOM, `export K: v`, lowercase, dotted, hyphenated and digit-first keys, and a
+  second assignment after a closing quote (`A="x" B=y`). Double-quoted values run across lines,
+  so `A="x` followed by `#" COMPOSE_FILE=evil` sets `COMPOSE_FILE`. The last assignment wins
+  across forms. It does not take `DOCKER_HOST` or `DOCKER_CONTEXT` from the env file. A lone CR,
+  U+2028, and U+0085 do not end a line.
+- From a subdirectory Compose finds `compose.yaml` in a parent and reads `.env` there, but ignores
+  `COMPOSE_FILE`. `--env-file X` with no `-f` makes Compose read `COMPOSE_FILE` from X, relative to
+  the working directory.
+- workerd's parser also accepts `K: value`, leading whitespace and `export`, but differs from
+  Compose: `A="x" B=y` is one value, an unquoted `#` ends a value even without a space before it,
+  and `x-confab:` followed by an indented line is one value. No workerd setting affects which
+  containers run, so this differential matters only for the email warning: the scripts now treat
+  `SMTP_HOST` as set when any line sets it with `=` or `:`, which can over-warn and never misses a
+  form workerd reads.
+
+Known limits: the restore validates the render in the shell it runs in; a `COMPOSE_FILE` or bind
+setting exported in another shell later is not checked. Real delivery to a real mailbox, the
+firewall rules on a live host, container behaviour (the Docker daemon was not reachable here, so
+nothing was started), and the daemon-backed `pnpm test:backup-restore` and `pnpm smoke:production`
+were not run.
+
+### Third review fixes (same branch)
+
+A third independent review tried over 20 bypasses of the restore validation and none got through,
+so the design above stands. It found two Medium and four Low problems this branch introduced, and
+gaps already on main. Fixed:
+
+- **Harnesses (M1).** `pnpm smoke:production` and `pnpm test:backup-restore` failed on any checkout
+  with the documented `.env` link, and read a developer's `compose.override.yaml` and exported
+  `COMPOSE_FILE`. Both now run in a temporary project directory (`scripts/lib/harness-project.mjs`):
+  copies of the files they need, `name:` set to the harness's project, a `.env` link to their own
+  env file, and every `COMPOSE_*` variable dropped. The backup-restore test points
+  `CONFAB_REPO_ROOT` at the copies. The guard gives a relinking command only for an env file inside
+  the project directory.
+- **Unrestorable snapshots (M2).** An old-shape `compose.yaml` (Caddy with `env_file`) plus the
+  documented `COMPOSE_FILE` line failed the rendered Caddy key list. `COMPOSE_FILE` is on the list,
+  and a test fails when `env/production.env.example` documents a key the list rejects. The backup
+  runs the restore's three in-memory checks (`validateSnapshotForRestore`) and warns when a restore
+  would refuse the snapshot; it still takes it, because the data is worth keeping.
+- **Project name (L3).** The validator requires `name:` and, given `expectedProjectName`, that it
+  matches. `renderCompose` renders without `-p` and throws when the caller's project differs. The
+  restore takes the project from `CONFAB_PROJECT`, else the `compose.yaml` in place, else the
+  snapshot.
+- **Compose warnings on success (L4).** A success whose stderr holds `level=warning` lines is logged
+  with the count and a command. Progress lines do not count.
+- **Hand-run command (L5).** Always `docker compose config -q`, with the caller's
+  `CONFAB_ENV_FILE` and bind settings, never the command that failed.
+- **Rollback (L6).** The pre-flight checks the env file in place before anything stops; the
+  rollback's `up`/`down` skip the text check; `startWorkerdContainer` falls back to `docker start`
+  when a check refuses to run Compose.
+- **Volumes (P1, on main).** Caddy may mount only `caddy-data` at `/data` and `caddy-config` at
+  `/config`, workerd only `data` at `/data`, and a volume `name:` must be `<project>_<key>`.
+- **Networks (P4).** A network `name:` must be `<project>_<key>`. Whether Docker would have attached
+  workerd to another project's network was not observed (no daemon); the pin does not depend on it.
+
+Filed: `.scratch/security-hardening/issues/23-restored-build-inputs-are-not-vetted.md` (P2) and
+`24-remove-orphans-under-a-snapshot-chosen-project-name.md` (P3, closed by L3 except when no
+readable `compose.yaml` is in place).
+
+Not verified here (no Docker daemon): the two harnesses end to end, the restore and backup against
+a live stack, the backup and restore rollback paths against real containers, whether `up` prints
+warnings in the same `level=warning` form as `config`, and the P4 attachment behaviour. What was
+run: unit tests with fake Docker binaries for each path, and `docker compose config` for the shipped
+stack, the email override, and both harnesses' project directories (rendered, then validated).
+
+### First runs against a real Docker daemon (same branch)
+
+`pnpm test:backup-restore`, run by a non-root member of the `docker` group (how an operator runs
+backup and restore), failed the same way here and on `main`. Found and fixed:
+
+- **Restored env file unreadable by workerd.** The backup records the env file's mode capped at
+  `0640`; the restore set group `65532` only when it ran as root. As the operator, the file kept
+  the operator's primary group, workerd exited 1, and the restore rolled back after the data swap.
+  Confirmed by reading the file as `65532` in a container before and after a `chown uid:65532`
+  from the root helper. The restore now sets each restored file's owner on the temporary copy
+  before the rename: the previous owner, and group `65532` for the env file. Root uses `chown`;
+  anyone else gets the pinned Caddy image as a root helper (`--network none`, `--cap-drop ALL
+  --cap-add CHOWN`, one file mounted). A helper failure stops the restore before anything is
+  stopped, with the previous env file in place. Rollbacks restore owners the same way. Rejected:
+  requiring root (the docs already support `docker`-group operators, and that account is
+  root-equivalent through the socket anyway); a world-readable env file (it holds `SESSION_*` and
+  `SMTP_PASSWORD`); a POSIX ACL for user `65532` (needs `setfacl` and ACL support on the host, and
+  the backup records only the mode, so a restore would drop it).
+- **Docs.** Install said `chown root:65532`, which a non-root operator cannot read for a backup;
+  the README set only the mode, which workerd cannot read. Both now make the operator the owner
+  with group `65532`. The harness sets its env file up the same way and asserts the owner, group,
+  and mode after the restore and after the rollback.
+- **New-host rollback left the stack running.** Issue 25's case never reached the rollback (the
+  `.env` guard stopped it). As its own phase (stack wiped, env file deleted), it showed that the
+  rollback deleted the env file and then ran `docker compose down`, which Compose refuses without
+  it. The rollback now runs `down` first and reports a failed `down`.
 
 ## Requirements carried into later phases (from the Phase 1 security review)
 

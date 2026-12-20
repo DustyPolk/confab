@@ -58,19 +58,49 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   host. There is no external database, object store, or telemetry. Application logs are
   allowlist-only JSON and exclude headers, cookies, tokens, passwords, and message bodies. The one
   exception is the first-run setup token, which is logged while setup is still required.
+- **Outbound email:** off unless `SMTP_HOST` and `MAIL_FROM` are both set. A mailbox then protects
+  each account, because a Member can request a one-hour, single-use reset link by email. The
+  request endpoint answers every address alike and is throttled per client IP, per address, and for
+  the Workspace. Mail goes only over TLS (no plaintext mode) to a publicly trusted host. The
+  default Compose stack gives workerd no route out; the opt-in `compose.email.yaml` adds one (any
+  address and port the host can reach; the docs show how to narrow it with a host firewall). The
+  shipped `compose.yaml` gives Caddy only `CONFAB_DOMAIN` and `CONFAB_ACME_EMAIL`, not the env file
+  or `SMTP_PASSWORD`. Restoring a snapshot taken before that change brings back the older
+  `compose.yaml`, whose Caddy loads the whole env file; the restore warns when it does.
+- **Restores and the Compose file set:** the scripts run Compose from the repository directory
+  without `-f`, so Compose itself chooses the files, as for an operator's own commands. A restore
+  validates the configuration Compose renders from the restored files, and before it writes
+  anything it refuses a snapshot env file with any `COMPOSE_` setting other than the two
+  `COMPOSE_FILE` lines, or a `CONFAB_ENV_FILE` other than the env file itself. The scripts stop
+  when the repository has a `.env` that is not a link to the env file. The restore validates the
+  render in the shell it runs in: a `COMPOSE_FILE` or bind setting exported in a different shell
+  later is the operator's own choice and is not checked. The scripts never show Compose's own
+  output, which can quote env file text.
 - **Production container:** the Compose stack runs workerd as a non-root user with a read-only root
   filesystem and all Linux capabilities dropped. Caddy terminates TLS.
 - **Backups:** restores verify checksums, allowlisted file names, and a strict Compose structure
-  before writing to disk.
+  before writing to disk. Each named volume stays with its own service, so Caddy cannot mount
+  workerd's data volume, and volume and network names are left to Compose. The restore acts on the
+  Compose project named by `CONFAB_PROJECT` or by the `compose.yaml` already in place, and the
+  snapshot's `compose.yaml` must name the same one.
 
 ### Known limits and operator responsibilities
 
 - This is beta software and has not had an independent security audit.
-- It is designed for a single host. There is no clustering, SSO, email verification, or built-in
+- It is designed for a single host. There is no clustering, SSO, verification of email addresses, or built-in
   offsite backup.
 - Known, accepted limitation: Channel slugs are unique across public and private Channels, so a
   Member who tries to create a Channel with a guessed slug learns whether a private Channel with
   that slug exists.
+- Setting up outbound email is the operator's job: SPF and DKIM at the mail provider, click
+  tracking (link rewriting) turned off so invite and reset tokens in URL fragments are not dropped
+  or sent to the provider, and the security of Members' mailboxes. Open tracking tells the provider
+  when a Member read a message. A reset email requested just before workerd stops can be lost.
+- A restore brings back `docker/production.Dockerfile`, `package.json`, `pnpm-lock.yaml`, and
+  `scripts/build.mjs`, and `docker compose up -d --build` builds the image from them. The restore
+  pins the image name and starts only an image with the snapshot's recorded ID (unless
+  `CONFAB_ALLOW_IMAGE_MISMATCH` is set), but it does not vet those build inputs, so rebuild only
+  from snapshots you trust.
 - The operator is responsible for host security, TLS and DNS, keeping `env/production.env` private,
   protecting the first-run setup token until setup is complete, and keeping Docker and the pinned
   images up to date.

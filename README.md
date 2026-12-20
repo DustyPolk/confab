@@ -16,7 +16,8 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
   invite-only sign-up with single-use 7-day Invite links, Admin and Member roles, password-reset
   links (also requested by a Member from the sign-in page when email is on), profile editing, and uploaded Avatars. With optional outbound email configured, invites
   are emailed to the invitee, an Admin can resend one, and a "Send test email" button checks the
-  settings; without it Admins copy the link and share it themselves.
+  settings; without it Admins copy the link and share it themselves. Email is off by default and
+  needs an opt-in Compose override, because workerd has no route out otherwise.
 - **Channels and DMs:** public and private Channels (`#general` by default), editable Channel
   topics, and 1:1 direct messages. Private Channels and DMs are invisible to non-members, Admins
   included.
@@ -128,7 +129,8 @@ root filesystem, `cap_drop: ALL`, named `/data` volume, `0640` read-only env fil
 
 ```sh
 cp env/production.env.example env/production.env   # edit APP_URL, CONFAB_DOMAIN, CONFAB_ACME_EMAIL
-chmod 0640 env/production.env
+sudo chown "$(id -un)":65532 env/production.env && chmod 640 env/production.env   # workerd reads it as group 65532
+ln -s env/production.env .env                      # Compose gives Caddy just the domain and ACME email
 docker compose up -d --build
 docker compose logs workerd | grep "first-run setup required"
 pnpm smoke:production                              # optional local TLS + cross-feature smoke
@@ -344,8 +346,13 @@ the logs name the setting, because sending nothing silently would be worse.
 | `SMTP_HOST` | No | none | Outbound email: public DNS name of the SMTP submission server. Email is on only when this and `MAIL_FROM` are both set; one without the other makes every request answer `503 configuration_error`. |
 | `SMTP_PORT` | No | `587` (`465` for `tls`) | Submission port. `465` with `starttls`, or `587` with `tls`, is a startup error. |
 | `SMTP_SECURITY` | No | `starttls` | `starttls` or `tls` (implicit TLS). There is no plaintext mode. |
-| `SMTP_USERNAME` / `SMTP_PASSWORD` | No | none | SMTP credentials. Set both or neither. Never logged or returned by the API. Double-quote `SMTP_PASSWORD` in the env file (`SMTP_PASSWORD="p#ss word"`): workerd cuts an unquoted value at `#` and trims surrounding spaces. |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` | No | none | SMTP credentials. Set both or neither. Never logged or returned by the API. Double-quote `SMTP_PASSWORD` in the env file (`SMTP_PASSWORD="p#ss word"`): workerd cuts an unquoted value at `#` and trims surrounding spaces. Write each `$` as `\$` inside the quotes, because workerd and Compose both expand `$`. |
 | `MAIL_FROM` | No | none | Sender: `ops@example.com` or `Confab <ops@example.com>`. Double-quote it when it has a display name. |
+
+Email needs more than these settings: workerd has no route out in the default stack, so add
+`COMPOSE_FILE=compose.yaml:compose.email.yaml` to `env/production.env` and run
+`docker compose up -d`, and set SPF and DKIM and turn off click tracking at your mail provider. A mailbox then protects each account, because a reset
+link goes to it. See [Outbound email](docs/deployment.md#outbound-email-in-production).
 
 Caddy and Compose production variables (`CONFAB_DOMAIN`, `CONFAB_ACME_EMAIL`, backup paths)
 are documented in `env/production.env.example`, `env/backup.env.example`, and

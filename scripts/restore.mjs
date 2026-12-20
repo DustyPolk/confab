@@ -44,7 +44,7 @@ import {
   validateConfigFileMode,
   validateManifest,
 } from "./lib/backup.mjs";
-import { validateComposeConfig, validateComposeYaml } from "./lib/compose.mjs";
+import { validateComposeConfig, validateComposeYaml, validateEnvFileForCompose } from "./lib/compose.mjs";
 import * as ops from "./lib/ops.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -68,8 +68,8 @@ Options:
 
 Environment:
   CONFAB_BACKUP_DIR     Backup destination (default /var/backups/confab)
-  CONFAB_PROJECT        Compose project (default from the snapshot's manifest)
-  CONFAB_COMPOSE_FILE   Compose file target (default <repo>/compose.yaml)
+  CONFAB_PROJECT        Compose project (default: name: in the compose.yaml in place, else the snapshot's)
+  CONFAB_COMPOSE_FILE   Compose file target, named compose.yaml (default <repo>/compose.yaml)
   CONFAB_ENV_FILE       Env file target (default <repo>/env/production.env)
   CONFAB_HEALTH_URL     /api/health URL to poll after starting workerd
   CONFAB_HEALTH_CA      CA bundle for an internal-CA health URL
@@ -124,6 +124,28 @@ function parseArgs(argv) {
     }
   }
   return options;
+}
+
+// workerd runs as UID/GID 65532 and reads the env file through group 65532.
+// The file keeps its owner, so whoever edits it still can; a new one belongs
+// to the account running the restore.
+function restoredEnvOwner(existingUid) {
+  return { uid: existingUid ?? process.getuid(), gid: 65532 };
+}
+
+function workerdCanRead(mode, owner) {
+  return (mode & 0o040) !== 0 || (owner.uid === 65532 && (mode & 0o400) !== 0);
+}
+
+function existingFileUid(filePath) {
+  try {
+    return fs.lstatSync(filePath).uid;
+  } catch (error) {
+    if (error && error.code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
 }
 
 function formatBytes(bytes) {
@@ -288,6 +310,15 @@ async function restoreSnapshot({ config, info }) {
     }
     resolvedTargets.set(target, entry.name);
   }
+  const envEntry = requireConfigEntry("env");
+  const envMode = validateConfigFileMode("env", envEntry.mode).mode;
+  const envOwner = restoredEnvOwner(existingFileUid(ops.resolveConfigRestoreTarget(envEntry, config)));
+  if (!workerdCanRead(envMode, envOwner)) {
+    throw new Error(
+      `Snapshot env file mode ${envEntry.mode} would leave the restored file (owner ${envOwner.uid}:${envOwner.gid}) unreadable to workerd (UID/GID 65532), ` +
+        `which reads it through group 65532; no live state was changed. Restore a snapshot taken with the env file at mode 0640.`,
+    );
+  }
 
   // Validate both raw compose.yaml and rendered Compose metadata completely in
   // memory BEFORE writing any configuration file to disk.
@@ -296,16 +327,57 @@ async function restoreSnapshot({ config, info }) {
       ? manifest.image.pinned.caddyImage
       : null;
 
+  // The project comes from the operator's side: CONFAB_PROJECT, else the
+  // compose.yaml in place. The snapshot never chooses it: a snapshot that names
+  // another project on this host would have the restore fill that project's
+  // data volume and remove its containers as orphans. The restored
+  // compose.yaml must name the same project, so a later plain `docker compose`
+  // acts on the stack the restore filled.
+  const liveProjectName = ops.composeProjectNameInPlace(config);
+  if (config.projectOverride === null && liveProjectName === null) {
+    throw new Error(
+      `Cannot tell which Compose project to restore into: no name: could be read from ${config.composeFile}. ` +
+        `Run the restore from a checkout that has compose.yaml, or set CONFAB_PROJECT to the project name ` +
+        `(the snapshot records ${JSON.stringify(String(manifest.deployment.projectName))}).`,
+    );
+  }
+  const projectName = ops.assertValidComposeProjectName(config.projectOverride ?? liveProjectName);
+
   const composeEntry = requireConfigEntry("compose");
   const composeYamlValidation = validateComposeYaml(readSnapshotFile(composeEntry).toString("utf8"), {
     expectedWorkerdImage: manifest.image.app.ref,
     expectedCaddyImage: recordedCaddyImage,
+    expectedProjectName: projectName,
   });
   if (!composeYamlValidation.ok) {
     throw new Error(
       `Snapshot Compose configuration (${composeEntry.storage}) failed in-memory security validation; no live state was changed:\n- ${composeYamlValidation.problems.join("\n- ")}`,
     );
   }
+  if (composeYamlValidation.parsed.services.caddy.env_file !== undefined) {
+    logger.warn(
+      `The snapshot's compose.yaml predates the change that gave Caddy only CONFAB_DOMAIN and CONFAB_ACME_EMAIL: it gives Caddy the whole env file, SMTP_PASSWORD included. ` +
+        `After the restore, replace ${config.composeFile} with the current compose.yaml from the repository and run docker compose up -d.`,
+    );
+  }
+
+  // The env file can tell Compose which files to load (COMPOSE_FILE and the
+  // other COMPOSE_* settings) and which file to mount into workerd
+  // (CONFAB_ENV_FILE). Refuse anything but the two known file lists before any
+  // file is written; the render below then checks what Compose actually loads.
+  const envFileCheck = validateEnvFileForCompose(readSnapshotFile(requireConfigEntry("env")).toString("utf8"), {
+    envFile: path.resolve(config.envFile),
+  });
+  if (!envFileCheck.ok) {
+    throw new Error(
+      `Snapshot env file has Compose settings the restore refuses; no live state was changed:\n- ${envFileCheck.problems.join("\n- ")}`,
+    );
+  }
+  const emailOverride = envFileCheck.emailOverride;
+  ops.assertComposeProjectLayout(config);
+  // A rollback restarts the stack with the env file in place now. Refuse it
+  // here, while nothing is stopped, rather than leave production down later.
+  ops.assertEnvFileAcceptable(config, ", so a rollback could not restart the stack in place. Fix it first; no live state was changed");
 
   let snapshotRendered;
   try {
@@ -335,16 +407,13 @@ async function restoreSnapshot({ config, info }) {
     expectedWorkerdImage: manifest.image.app.ref,
     expectedCaddyImage: snapshotCaddyImage,
     expectedEnvFile: manifest.deployment.envFile,
+    emailOverride,
   });
   if (!snapshotRenderedValidation.ok) {
     throw new Error(
       `Snapshot rendered Compose metadata failed in-memory security validation; no live state was changed:\n- ${snapshotRenderedValidation.problems.join("\n- ")}`,
     );
   }
-
-  const projectName = ops.assertValidComposeProjectName(
-    config.projectOverride ?? manifest.deployment.projectName,
-  );
 
   // ---- Preflight: local Docker, pinned images, helper image -----------------
   ops.assertDockerAvailable();
@@ -392,7 +461,7 @@ async function restoreSnapshot({ config, info }) {
     logger,
   });
 
-  if (config.projectOverride !== null && config.projectOverride !== manifest.deployment.projectName) {
+  if (projectName !== manifest.deployment.projectName) {
     logger.info(
       `Using Compose project ${JSON.stringify(projectName)} (snapshot recorded ${JSON.stringify(manifest.deployment.projectName)}).`,
     );
@@ -452,19 +521,10 @@ async function restoreSnapshot({ config, info }) {
     for (const [target, previous] of previousConfig) {
       try {
         if (previous.existed) {
-          ops.writeFileAtomic(target, previous.bytes, previous.mode);
-          if (
-            typeof process.getuid === "function" &&
-            process.getuid() === 0 &&
-            typeof previous.uid === "number" &&
-            typeof previous.gid === "number"
-          ) {
-            try {
-              fs.chownSync(target, previous.uid, previous.gid);
-            } catch {
-              // Best-effort ownership restore on rollback.
-            }
-          }
+          ops.writeFileAtomic(target, previous.bytes, previous.mode, {
+            owner: { uid: previous.uid, gid: previous.gid },
+            helperImage,
+          });
         } else if (fs.existsSync(target)) {
           fs.rmSync(target, { force: true });
           logger.info(`Removed newly created configuration file ${target} during rollback.`);
@@ -482,7 +542,6 @@ async function restoreSnapshot({ config, info }) {
     // Mark configuration as touched before the first write so any partial
     // failure restores previous files and deletes newly created files.
     configTouched = true;
-    const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
     for (const entry of manifest.config.files) {
       const target = targetFor(entry);
       const bytes = readSnapshotFile(entry);
@@ -497,15 +556,21 @@ async function restoreSnapshot({ config, info }) {
           `Configuration file ${entry.name} mode ${JSON.stringify(entry.mode)} is unsafe: ${modeCheck.problems.join(" ")}`,
         );
       }
-      ops.writeFileAtomic(target, bytes, modeCheck.mode);
-      if (entry.name === "env" && isRoot) {
-        const previous = previousConfig.get(target);
-        const ownerUid = previous?.existed && typeof previous.uid === "number" ? previous.uid : 0;
-        try {
-          fs.chownSync(target, ownerUid, 65532);
-        } catch {
-          // Best-effort group ownership; checked and warned below.
-        }
+      // A restored file keeps the owner it had, so the operator can still edit
+      // it; the env file also gets group 65532 so workerd can read it.
+      const previous = previousConfig.get(target);
+      let owner = previous.existed ? { uid: previous.uid, gid: previous.gid } : null;
+      if (entry.name === "env") {
+        owner = restoredEnvOwner(previous.existed ? previous.uid : null);
+      }
+      try {
+        ops.writeFileAtomic(target, bytes, modeCheck.mode, { owner, helperImage });
+      } catch (error) {
+        throw new Error(
+          entry.name === "env"
+            ? `Could not write the restored env file ${target} with group 65532, which workerd needs to read it: ${ops.formatError(error)}`
+            : `Could not restore ${target}: ${ops.formatError(error)}`,
+        );
       }
     }
   };
@@ -537,7 +602,25 @@ async function restoreSnapshot({ config, info }) {
         `CRITICAL: could not roll back /data: ${ops.formatError(error)}. The previous data may still be in ${RESTORE_SAFETY_DIR_NAME} inside the data volume.`,
       );
     }
-    // 3. Restore previous configuration files.
+    // 3. With no previous stack, remove the restored containers now: Compose
+    // needs the restored env file, which step 4 deletes on a new host.
+    let restoredRemoved = false;
+    if (priorWorkerd === null) {
+      try {
+        const down = ops.runCompose(config, projectName, ["down", "--remove-orphans"], {
+          allowFailure: true,
+          timeoutMs: 120_000,
+          skipEnvFileCheck: true,
+        });
+        if (down.status !== 0) {
+          throw new Error(down.stderr.trim() || `docker compose down exited ${String(down.status)}`);
+        }
+        restoredRemoved = true;
+      } catch (error) {
+        logger.error(`Could not remove the restored containers during rollback: ${ops.formatError(error)}`);
+      }
+    }
+    // 4. Restore previous configuration files.
     let configRestored = false;
     try {
       restorePreviousConfig();
@@ -545,12 +628,13 @@ async function restoreSnapshot({ config, info }) {
     } catch (error) {
       logger.error(`Could not restore previous configuration files: ${ops.formatError(error)}`);
     }
-    // 4. Bring the previous stack back when one existed.
+    // 5. Bring the previous stack back when one existed.
     if (priorWorkerd !== null) {
       try {
         const up = ops.runCompose(config, projectName, ["up", "-d", "--force-recreate", "--remove-orphans"], {
           allowFailure: true,
           timeoutMs: 180_000,
+          skipEnvFileCheck: true,
         });
         if (up.status !== 0) {
           throw new Error(up.stderr.trim() || `docker compose up exited ${String(up.status)}`);
@@ -569,16 +653,9 @@ async function restoreSnapshot({ config, info }) {
         );
       }
     } else {
-      try {
-        ops.runCompose(config, projectName, ["down", "--remove-orphans"], {
-          allowFailure: true,
-          timeoutMs: 120_000,
-        });
-      } catch (error) {
-        logger.warn(`Could not remove restored containers during rollback: ${ops.formatError(error)}`);
-      }
       logger.warn(
-        `No previous workerd container existed; rolled back /data contents${configRestored ? " and configuration" : ""} and stopped the restored containers. The snapshot ${info.id} is intact for another attempt.`,
+        `No previous workerd container existed; rolled back /data contents${configRestored ? " and configuration" : ""}` +
+          `${restoredRemoved ? " and removed the restored containers" : ""}. The snapshot ${info.id} is intact for another attempt.`,
       );
     }
   };
@@ -597,10 +674,14 @@ async function restoreSnapshot({ config, info }) {
     writeRestoredConfig();
     for (const entry of manifest.config.files) {
       const target = targetFor(entry);
-      const note =
-        entry.name === "env" && manifest.deployment.envFile !== entry.originalPath
-          ? ` (snapshot recorded ${manifest.deployment.envFile})`
-          : "";
+      let note = "";
+      if (entry.name === "env") {
+        const stats = fs.statSync(target);
+        note = ` (mode 0${(stats.mode & 0o777).toString(8)}, owner ${stats.uid}:${stats.gid})`;
+        if (manifest.deployment.envFile !== entry.originalPath) {
+          note += ` (snapshot recorded ${manifest.deployment.envFile})`;
+        }
+      }
       logger.info(`Restored configuration ${entry.name} -> ${target}${note}`);
     }
 
@@ -615,6 +696,7 @@ async function restoreSnapshot({ config, info }) {
         path.resolve(config.repoRoot, "docker", "Caddyfile"),
         ops.realOrResolved(path.join(config.repoRoot, "docker", "Caddyfile")),
       ],
+      emailOverride,
     });
     if (!restoredComposeValidation.ok) {
       throw new Error(
@@ -673,22 +755,15 @@ async function restoreSnapshot({ config, info }) {
         `Restored wrangler configuration does not match the snapshot's Worker state layout:\n- ${restoredLayoutProblems.join("\n- ")}`,
       );
     }
-    const envTarget = targetFor(requireConfigEntry("env"));
-    const envStats = fs.statSync(envTarget);
-    const envMode = envStats.mode & 0o777;
-    if ((envMode & 0o007) !== 0) {
-      logger.warn(
-        `Restored env file ${envTarget} (mode 0${envMode.toString(8)}) is world-accessible; prefer chown root:65532 ${envTarget} && chmod 640 ${envTarget}.`,
-      );
-    } else if ((envMode & 0o040) === 0 || (envStats.uid !== 65532 && envStats.gid !== 65532)) {
-      logger.warn(
-        `Restored env file ${envTarget} (mode 0${envMode.toString(8)}, owner ${envStats.uid}:${envStats.gid}) may not be readable by workerd (UID/GID 65532); prefer chown root:65532 ${envTarget} && chmod 640 ${envTarget}.`,
-      );
-    }
     logger.info(
       `Restored deployment configuration validated: workerd image ${restoredWorkerdImage} (${imageCheck.image.id}), ` +
-        `Caddy ${restoredCaddyImage ?? "none"}, Compose project ${projectName}`,
+        `Caddy ${restoredCaddyImage ?? "none"}, Compose project ${projectName}, ` +
+        `email override: ${emailOverride ? "on" : "off"}`,
     );
+    const emailWarning = ops.emailRouteWarning(config, restoredRendered);
+    if (emailWarning !== null) {
+      logger.warn(emailWarning);
+    }
 
     // ---- Resolve and check the /data mount ----------------------------------
     const expectedMount = ops.expectedDataMount(restoredRendered, projectName);
@@ -854,6 +929,15 @@ async function restoreSnapshot({ config, info }) {
     logger.info(
       "Verify the restore by signing in, opening Channel history, and downloading an Attachment. If Caddy certificate volumes were lost, Caddy reissues certificates automatically.",
     );
+    if (emailWarning !== null) {
+      logger.warn(emailWarning);
+    }
+    if (ops.dotEnvMissing(config)) {
+      logger.warn(
+        `${ops.composeProjectDir(config)} has no .env, so a plain docker compose there cannot read the env file. ` +
+          `Before running docker compose yourself, run: ln -s ${path.relative(ops.composeProjectDir(config), config.envFile) || config.envFile} ${path.join(ops.composeProjectDir(config), ".env")}`,
+      );
+    }
     summary = {
       snapshotId: info.id,
       snapshotDir,

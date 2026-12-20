@@ -39,6 +39,7 @@ import {
   parseSnapshotId,
   validateManifest,
 } from "./backup.mjs";
+import { parseComposeYaml, validateEnvFileForCompose } from "./compose.mjs";
 
 export { PINNED_IMAGES, WORKERD_VERSION_LABEL };
 
@@ -254,8 +255,13 @@ export function writeJsonFile(filePath, value, mode = 0o600) {
   writeFileAtomic(filePath, `${JSON.stringify(value, null, 2)}\n`, mode);
 }
 
-export function writeFileAtomic(filePath, data, mode = 0o644) {
-  const dir = path.dirname(filePath);
+/**
+ * Writes through a temporary file and a rename, so readers see the old or the
+ * new file and never a partial one. With `owner`, the temporary file gets that
+ * owner before the rename (see setFileOwner), so a failure leaves the old file.
+ */
+export function writeFileAtomic(filePath, data, mode = 0o644, { owner = null, helperImage = null } = {}) {
+  const dir = path.dirname(path.resolve(filePath));
   ensureDirectory(dir);
   const tempPath = path.join(
     dir,
@@ -264,6 +270,9 @@ export function writeFileAtomic(filePath, data, mode = 0o644) {
   try {
     fs.writeFileSync(tempPath, data, { mode });
     fs.chmodSync(tempPath, mode);
+    if (owner !== null) {
+      setFileOwner(tempPath, owner, { helperImage });
+    }
     fs.renameSync(tempPath, filePath);
   } catch (error) {
     try {
@@ -272,6 +281,58 @@ export function writeFileAtomic(filePath, data, mode = 0o644) {
       // Best-effort cleanup of a failed atomic write.
     }
     throw error;
+  }
+}
+
+/**
+ * Gives a host file the owner `uid:gid`. Only root may chown to a group it is
+ * not in, and workerd reads the env file through group 65532, so an operator
+ * in the docker group who is not root needs the pinned root helper container:
+ * no network, only CAP_CHOWN, and only this one file mounted.
+ */
+export function setFileOwner(filePath, { uid, gid }, { helperImage }) {
+  const stats = fs.statSync(filePath);
+  if (stats.uid === uid && stats.gid === gid) {
+    return;
+  }
+  try {
+    fs.chownSync(filePath, uid, gid);
+    return;
+  } catch (error) {
+    if (!(error && error.code === "EPERM") || helperImage === null) {
+      throw error;
+    }
+  }
+  const owner = `${uid}:${gid}`;
+  const result = docker(
+    [
+      "run",
+      "--rm",
+      "--network",
+      "none",
+      "--user",
+      "0:0",
+      "--cap-drop",
+      "ALL",
+      "--cap-add",
+      "CHOWN",
+      "-v",
+      `${path.resolve(filePath)}:/target`,
+      "--entrypoint",
+      "/bin/sh",
+      helperImage,
+      "-c",
+      'chown "$1" /target && stat -c "%u:%g" /target',
+      "sh",
+      owner,
+    ],
+    { allowFailure: true, timeoutMs: 120_000 },
+  );
+  if (result.status !== 0 || result.stdout.trim() !== owner) {
+    throw new Error(
+      `the helper image ${helperImage} could not set owner ${owner} on ${filePath}: ` +
+        `${trimOutput(result.stderr) || trimOutput(result.stdout) || `helper exited ${String(result.status)}`}`,
+    );
   }
 }
 
@@ -406,12 +467,152 @@ export function resolveOpsConfig({ env = process.env, defaultRepoRoot } = {}) {
 
 const COMPOSE_ENV_KEYS = ["CONFAB_ENV_FILE", "CONFAB_HTTP_BIND", "CONFAB_HTTPS_BIND"];
 
-/** Environment passed to Compose so its interpolation matches resolved paths. */
-export function composeEnvFor(config, extra = {}) {
-  return {
-    ...extra,
-    CONFAB_ENV_FILE: config.envFile,
-  };
+// ---------------------------------------------------------------------------
+// Running Compose
+//
+// Every Compose command runs the way an operator's plain `docker compose`
+// does: from the directory that holds compose.yaml, with no `-f`, so Compose
+// itself chooses the files (COMPOSE_FILE from the env file, or compose.yaml
+// plus any compose.override.yaml). The scripts pass `--env-file` where the
+// operator relies on the `.env` link, and assertComposeProjectLayout keeps the two
+// the same file. There is no second way the file set is chosen.
+// ---------------------------------------------------------------------------
+
+export const EMAIL_OVERRIDE_FILE_NAME = "compose.email.yaml";
+const COMPOSE_FILE_NAME = "compose.yaml";
+
+/** The directory every Compose command runs from: the one that holds compose.yaml. */
+export function composeProjectDir(config) {
+  return path.dirname(config.composeFile);
+}
+
+/**
+ * Throws unless a plain `docker compose` run from the project directory reads
+ * the same Compose file and env file these scripts do. Checks only paths, so a
+ * restore can call it before it writes anything.
+ */
+export function assertComposeProjectLayout(config) {
+  if (path.basename(config.composeFile) !== COMPOSE_FILE_NAME) {
+    throw new Error(
+      `The Compose file must be named ${COMPOSE_FILE_NAME} (found ${config.composeFile}). The scripts run docker compose from its directory ` +
+        `without -f, the way an operator does, and Compose looks only for ${COMPOSE_FILE_NAME} there.`,
+    );
+  }
+  const dotEnv = path.join(composeProjectDir(config), ".env");
+  let stats;
+  try {
+    stats = fs.lstatSync(dotEnv);
+  } catch (error) {
+    if (error && error.code === "ENOENT") {
+      return;
+    }
+    throw error;
+  }
+  // On a new host the env file does not exist until the restore writes it, so
+  // a correct link still dangles: compare where it points, not what it opens.
+  const linkTarget = stats.isSymbolicLink() ? path.resolve(path.dirname(dotEnv), fs.readlinkSync(dotEnv)) : null;
+  if (linkTarget === null || realParentPath(linkTarget) !== realParentPath(config.envFile)) {
+    throw new Error(dotEnvMismatchMessage(config, dotEnv, linkTarget));
+  }
+}
+
+// The fix depends on which file holds the install's settings, which the
+// scripts cannot know. Only an env file inside the project directory gets a
+// command that relinks .env; one elsewhere may be a temporary or test file.
+function dotEnvMismatchMessage(config, dotEnv, linkTarget) {
+  const projectDir = composeProjectDir(config);
+  const lines = [
+    `${dotEnv} exists but is not a link to the env file ${config.envFile}.`,
+    `A plain docker compose reads ${dotEnv}; these scripts read ${config.envFile}. With two files the two would run different`,
+    "settings (CONFAB_HTTP_BIND and CONFAB_HTTPS_BIND, for example), so the scripts stop here.",
+  ];
+  if (linkTarget !== null) {
+    lines.push(`${dotEnv} links to ${linkTarget}. If that is this install's env file, run the scripts with CONFAB_ENV_FILE=${linkTarget}.`);
+  } else if (pathInside(projectDir, config.envFile)) {
+    lines.push(
+      `If ${config.envFile} is this install's env file, merge the two:`,
+      `  1. Copy every setting you still need from ${dotEnv} into ${config.envFile}.`,
+      `  2. Run: rm ${dotEnv} && ln -s ${path.relative(projectDir, config.envFile)} ${dotEnv}`,
+    );
+  } else {
+    lines.push(
+      `${config.envFile} is outside ${projectDir}. If it is this install's env file, copy what you still need from ${dotEnv} into it`,
+      `and make ${dotEnv} a link to it. If it is not, leave ${dotEnv} alone and set CONFAB_ENV_FILE to the file this install uses.`,
+    );
+  }
+  return lines.join("\n");
+}
+
+// The real path of a file that may not exist yet: its directory resolved, its
+// name kept, following the file itself when it exists.
+function realParentPath(target) {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return path.join(realOrResolved(path.dirname(target)), path.basename(target));
+  }
+}
+
+/**
+ * True when the project directory has no `.env`, so a plain `docker compose`
+ * there would stop at CONFAB_DOMAIN. The scripts still work; they pass
+ * --env-file.
+ */
+export function dotEnvMissing(config) {
+  return !fs.existsSync(path.join(composeProjectDir(config), ".env"));
+}
+
+function assertComposeProjectReady(config, { skipEnvFileCheck = false } = {}) {
+  assertComposeProjectLayout(config);
+  if (!fs.existsSync(config.composeFile)) {
+    // Without it Compose would search the parent directories for another one.
+    throw new Error(`The Compose file ${config.composeFile} does not exist.`);
+  }
+  if (!skipEnvFileCheck) {
+    assertEnvFileAcceptable(config, "");
+  }
+}
+
+/** Throws when the env file in place has Compose settings the scripts refuse. */
+export function assertEnvFileAcceptable(config, suffix) {
+  const envText = readEnvTextIfPresent(config.envFile);
+  if (envText !== null) {
+    const check = validateEnvFileForCompose(envText, { envFile: path.resolve(config.envFile) });
+    if (!check.ok) {
+      throw new Error(`The env file ${config.envFile} has Compose settings the scripts refuse${suffix}:\n- ${check.problems.join("\n- ")}`);
+    }
+  }
+}
+
+function readEnvTextIfPresent(envFile) {
+  try {
+    return fs.readFileSync(envFile, "utf8");
+  } catch (error) {
+    if (error && error.code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
+}
+
+/**
+ * The project name the compose.yaml in place names, before a restore replaces
+ * it, or null when there is no such file or it names none this parser reads.
+ * That file is the operator's, so it decides which project a restore acts on.
+ */
+export function composeProjectNameInPlace(config) {
+  let text;
+  try {
+    text = fs.readFileSync(config.composeFile, "utf8");
+  } catch {
+    return null;
+  }
+  try {
+    const name = parseComposeYaml(text).name;
+    return typeof name === "string" && isValidComposeProjectName(name) ? name : null;
+  } catch {
+    return null;
+  }
 }
 
 export function assertValidComposeProjectName(projectName, label = "Compose project name") {
@@ -423,38 +624,153 @@ export function assertValidComposeProjectName(projectName, label = "Compose proj
   return projectName;
 }
 
+/**
+ * True when some line of the env file sets SMTP_HOST to a non-empty value in
+ * any of the forms workerd reads: `=` or `:`, `export`, leading whitespace.
+ * workerd and Compose parse env files differently, so this over-matches on
+ * purpose: it only decides whether to print a warning.
+ */
+function envFileSetsSmtpHost(envText) {
+  return /^[ \t]*(?:export[ \t]+)?SMTP_HOST[ \t]*[:=][ \t]*(?!["']?[ \t]*(?:["']|#|$))\S/m.test(envText);
+}
+
+/** True when the rendered configuration attaches workerd to the egress network. */
+export function renderedHasEmailRoute(rendered) {
+  const networks = rendered?.services?.workerd?.networks;
+  return Array.isArray(networks) ? networks.includes("egress") : Object.hasOwn(networks ?? {}, "egress");
+}
+
+/**
+ * A warning for an env file that turns email on while Compose renders the
+ * stack without compose.email.yaml, which leaves workerd with no route to the
+ * mail server. Names the settings only, never their values.
+ */
+export function emailRouteWarning(config, rendered) {
+  const envText = readEnvTextIfPresent(config.envFile);
+  if (envText === null || !envFileSetsSmtpHost(envText) || renderedHasEmailRoute(rendered)) {
+    return null;
+  }
+  return [
+    `Email is configured (SMTP_HOST is set in ${config.envFile}), but the stack runs without ${EMAIL_OVERRIDE_FILE_NAME},`,
+    "so workerd has no route to the mail server: invite emails fail and reset emails are never sent.",
+    `To turn the route on for good, add this line to ${config.envFile}:`,
+    `  COMPOSE_FILE=${COMPOSE_FILE_NAME}:${EMAIL_OVERRIDE_FILE_NAME}`,
+    `then run this from ${composeProjectDir(config)}:`,
+    "  docker compose up -d",
+  ].join("\n");
+}
+
 export function composeArgs(config, projectName, args) {
   const full = ["compose"];
   if (projectName !== undefined && projectName !== null && projectName !== "") {
     assertValidComposeProjectName(projectName);
     full.push("-p", projectName);
   }
-  full.push("-f", config.composeFile, ...args);
+  // Caddy's CONFAB_DOMAIN and CONFAB_ACME_EMAIL are interpolated by Compose,
+  // so Compose must read the same env file workerd gets.
+  full.push("--env-file", config.envFile, ...args);
   return full;
 }
 
-export function runCompose(config, projectName, args, options = {}) {
-  return docker(composeArgs(config, projectName, args), {
-    ...options,
-    env: composeEnvFor(config, options.env),
-  });
+/**
+ * The environment for a Compose command. It adds nothing an operator's shell
+ * would not have: an operator-set CONFAB_ENV_FILE is only made absolute, and
+ * an unset one stays unset, so a CONFAB_ENV_FILE line in the env file reaches
+ * the scripts' render exactly as it reaches a plain `docker compose`.
+ */
+function composeEnv(config, extra = {}) {
+  const env = { ...extra };
+  if (env.CONFAB_ENV_FILE === undefined && typeof process.env.CONFAB_ENV_FILE === "string" && process.env.CONFAB_ENV_FILE !== "") {
+    env.CONFAB_ENV_FILE = config.envFile;
+  }
+  return env;
+}
+
+function shellWord(word) {
+  return /^[A-Za-z0-9_./:=@%+-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
 }
 
 /**
- * Renders the Compose configuration as JSON. Returns the parsed config, the
- * resolved project name, and the raw JSON text. Uses `CONFAB_ENV_FILE`
- * pointing at the resolved env file so binds match what backup/restore sees.
+ * The shell command that runs this Compose command by hand, from any
+ * directory, with the Compose-level settings (env file path, binds) the
+ * scripts passed, so it renders what the scripts rendered.
  */
-export function renderCompose(config, { projectName = config.projectOverride, cwd, env } = {}) {
-  const result = runCompose(config, projectName, ["config", "--format", "json"], {
+export function composeCommandLine(config, projectName, args, extraEnv = {}) {
+  const env = composeEnv(config, extraEnv);
+  const prefix = COMPOSE_ENV_KEYS.filter((key) => typeof env[key] === "string" && env[key] !== "")
+    .map((key) => `${key}=${shellWord(env[key])} `)
+    .join("");
+  return `cd ${shellWord(composeProjectDir(config))} && ${prefix}docker ${composeArgs(config, projectName, args).map(shellWord).join(" ")}`;
+}
+
+// Compose's warnings and errors, as it prints them without a terminal
+// (`time=... level=warning msg=...`, measured with Compose 5.8.1) or with one
+// (`WARN[0000] ...`). Progress lines such as "Container x Started" are not.
+const COMPOSE_WARNING_LINE = /\blevel=(?:warning|error|fatal)\b|^(?:WARN|ERRO|FATA)\[/;
+const composeLogger = createLogger("compose");
+
+/**
+ * Runs one Compose command. Compose parses the whole env file and its
+ * messages can quote any part of it (an unterminated quote, a `${x:?message}`,
+ * a `$name` it could not expand), so its stderr never reaches a result, a
+ * thrown error, or a log. Instead, a failure, or a success on which Compose
+ * warned, carries a notice with the line count and a read-only command
+ * (`docker compose config -q`) that shows the same configuration messages;
+ * a warning on success is also logged. stdout is returned on success only,
+ * for `config` output.
+ */
+export function runCompose(config, projectName, args, options = {}) {
+  // skipEnvFileCheck is for a restore's rollback only: it restarts the stack
+  // with the env file the restore's pre-flight already checked.
+  assertComposeProjectReady(config, { skipEnvFileCheck: options.skipEnvFileCheck === true });
+  const fullArgs = composeArgs(config, projectName, args);
+  const result = docker(fullArgs, {
+    input: options.input,
+    timeoutMs: options.timeoutMs,
+    cwd: composeProjectDir(config),
+    env: composeEnv(config, options.env),
     allowFailure: true,
-    cwd,
+  });
+  const failed = result.error !== undefined || result.status !== 0;
+  const lines = result.stderr.split("\n").filter((line) => line.trim() !== "");
+  const warnings = lines.filter((line) => COMPOSE_WARNING_LINE.test(line)).length;
+  const handRun = composeCommandLine(config, projectName, ["config", "-q"], options.env);
+  let notice = "";
+  if (failed) {
+    notice =
+      `Compose's output (${plural(lines.length, "line")}) is not shown, because Compose can quote text from the env file. ` +
+      `To see what Compose says about this configuration without changing anything, run: ${handRun}`;
+  } else if (warnings > 0) {
+    notice =
+      `Compose printed ${plural(warnings, "warning line")}, not shown because Compose can quote text from the env file; ` +
+      `a value cut short at a $ is the usual cause. To see them without changing anything, run: ${handRun}`;
+    composeLogger.warn(notice);
+  }
+  if (failed && options.allowFailure !== true) {
+    const spawnError = result.error instanceof Error ? ` (${result.error.message})` : "";
+    throw new Error(`docker compose ${args.join(" ")} failed (exit ${String(result.status)})${spawnError}. ${notice}`);
+  }
+  return { status: result.status, stdout: failed ? "" : result.stdout, stderr: notice };
+}
+
+function plural(count, noun) {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+/**
+ * Renders the Compose configuration as JSON, as a plain `docker compose` in
+ * the project directory resolves it, project name included (no `-p`). Throws
+ * when `projectName` is given and differs, so the scripts never act on a
+ * project other than the one the operator's own commands reach. Returns the
+ * parsed config, the project name, and the raw JSON text.
+ */
+export function renderCompose(config, { projectName = config.projectOverride, env } = {}) {
+  const result = runCompose(config, null, ["config", "--format", "json"], {
+    allowFailure: true,
     env,
   });
   if (result.status !== 0) {
-    throw new Error(
-      `Could not render the Compose configuration (${config.composeFile}): ${trimOutput(result.stderr) || "docker compose config failed"}`,
-    );
+    throw new Error(`Could not render the Compose configuration (${config.composeFile}). ${result.stderr}`);
   }
   let rendered;
   try {
@@ -464,12 +780,15 @@ export function renderCompose(config, { projectName = config.projectOverride, cw
       `docker compose config returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  const resolvedProject =
-    typeof rendered.name === "string" && rendered.name.length > 0
-      ? rendered.name
-      : projectName;
-  assertValidComposeProjectName(resolvedProject);
-  return { rendered, projectName: resolvedProject, rawText: result.stdout };
+  const plainProject = assertValidComposeProjectName(rendered.name, "rendered Compose project name");
+  if (projectName !== undefined && projectName !== null && projectName !== plainProject) {
+    throw new Error(
+      `The scripts were asked to act on Compose project ${projectName}, but a plain docker compose in ${composeProjectDir(config)} ` +
+        `acts on ${plainProject} (the name: in ${COMPOSE_FILE_NAME}, or COMPOSE_PROJECT_NAME in this shell). ` +
+        `Make them agree: set name: ${projectName} in ${COMPOSE_FILE_NAME}, or unset CONFAB_PROJECT and COMPOSE_PROJECT_NAME.`,
+    );
+  }
+  return { rendered, projectName: plainProject, rawText: result.stdout, notice: result.stderr };
 }
 
 /** Records the Compose-level environment that affects backup/restore paths. */
@@ -758,7 +1077,13 @@ export function startWorkerdContainer({ projectName, containerId, config, logger
   let result;
   if (config !== undefined && projectName !== undefined) {
     via = "docker compose start workerd";
-    result = runCompose(config, projectName, ["start", "workerd"], { allowFailure: true });
+    try {
+      result = runCompose(config, projectName, ["start", "workerd"], { allowFailure: true });
+    } catch {
+      // A check that refuses to run Compose must not keep the existing
+      // container stopped; `docker start` below restarts it as it was.
+      result = { status: 1, stderr: "" };
+    }
     if (result.status !== 0) {
       via = "docker start";
       result = docker(["start", containerId], { allowFailure: true });

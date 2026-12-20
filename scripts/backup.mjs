@@ -22,8 +22,8 @@
 //
 // Configuration (environment; also see env/backup.env.example):
 //   CONFAB_BACKUP_DIR       Backup destination (default /var/backups/confab)
-//   CONFAB_PROJECT          Compose project name (default from compose.yaml)
-//   CONFAB_COMPOSE_FILE     Compose file (default <repo>/compose.yaml)
+//   CONFAB_PROJECT          Compose project name; must equal name: in compose.yaml
+//   CONFAB_COMPOSE_FILE     Compose file, named compose.yaml (default <repo>/compose.yaml)
 //   CONFAB_ENV_FILE         Production env file (default <repo>/env/production.env)
 //   CONFAB_BACKUP_DATE      Override backup calendar date (tests/deterministic runs)
 //   CONFAB_WEEKLY_PROMOTION_WEEKDAY  ISO weekday or name (default sunday/7)
@@ -50,6 +50,7 @@ import {
   validateManifest,
   weekdayName,
 } from "./lib/backup.mjs";
+import { validateSnapshotForRestore } from "./lib/compose.mjs";
 import * as ops from "./lib/ops.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -69,8 +70,8 @@ Options:
 
 Environment:
   CONFAB_BACKUP_DIR                 Backup destination (default ${"/var/backups/confab"})
-  CONFAB_PROJECT                    Compose project name (default from compose.yaml)
-  CONFAB_COMPOSE_FILE               Compose file (default <repo>/compose.yaml)
+  CONFAB_PROJECT                    Compose project name; must equal name: in compose.yaml
+  CONFAB_COMPOSE_FILE               Compose file, named compose.yaml (default <repo>/compose.yaml)
   CONFAB_ENV_FILE                   Production env file (default <repo>/env/production.env)
   CONFAB_BACKUP_DATE                Backup calendar date override (YYYY-MM-DD)
   CONFAB_WEEKLY_PROMOTION_WEEKDAY   Weekly promotion weekday (default sunday / 7)
@@ -110,6 +111,28 @@ function parseArgs(argv) {
   return options;
 }
 
+// The restore validates a snapshot's configuration before it writes
+// anything. Run the same checks now, so a deployment whose snapshots the
+// restore would refuse is reported when the snapshot is taken. The snapshot
+// is still taken: its data is worth keeping, and the warning names the fix.
+function warnIfRestoreWouldRefuse({ config, rendered, projectName }) {
+  const problems = validateSnapshotForRestore({
+    composeYaml: fs.readFileSync(config.composeFile, "utf8"),
+    envText: fs.readFileSync(config.envFile, "utf8"),
+    envFile: path.resolve(config.envFile),
+    rendered,
+    workerdImage: rendered?.services?.workerd?.image,
+    caddyImage: typeof rendered?.services?.caddy?.image === "string" ? rendered.services.caddy.image : null,
+    projectName,
+  });
+  if (problems.length > 0) {
+    logger.warn(
+      `This snapshot will be taken, but the restore would refuse it as the deployment stands. Fix the live configuration ` +
+        `(docs/deployment.md, "Restore") so later snapshots restore:\n- ${problems.join("\n- ")}`,
+    );
+  }
+}
+
 async function runBackup({ config, plan, promotionWeekday }) {
   logger.info(
     `Starting quiesced backup ${plan.nightlyId} (backup date ${plan.date}, ${weekdayName(plan.weekday)})` +
@@ -126,6 +149,7 @@ async function runBackup({ config, plan, promotionWeekday }) {
   const renderedResult = ops.renderCompose(config);
   const { rendered, projectName } = renderedResult;
   const workerLayout = ops.readWorkerConfig(wranglerPath);
+  warnIfRestoreWouldRefuse({ config, rendered, projectName });
 
   const workerdContainer = ops.findServiceContainer(projectName, "workerd");
   if (workerdContainer === null) {

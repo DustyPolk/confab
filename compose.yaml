@@ -1,12 +1,16 @@
 # Self-hosted production stack for Confab.
 #
 #   cp env/production.env.example env/production.env   # then edit it
+#   ln -s env/production.env .env                       # Caddy reads two values
 #   docker compose up -d --build
 #
 # Only two services run: workerd serves the built SPA, HTTP API, and WebSocket
 # endpoint, and Caddy terminates TLS on ports 80/443 and proxies to workerd over
-# a private internal network. There is no database, object store, SMTP, CDN, or
-# other external service. workerd is never published to the host.
+# a private internal network. There is no database, object store, CDN, or other
+# external service, and workerd has no route out. Outbound email is opt-in:
+# set COMPOSE_FILE=compose.yaml:compose.email.yaml in env/production.env
+# (docs/deployment.md, "Outbound email"). workerd is
+# never published to the host.
 #
 # Local verification without public DNS uses Caddy's internal CA for
 # `localhost`; see docs/deployment.md or run `pnpm smoke:production`.
@@ -58,9 +62,13 @@ services:
     stop_grace_period: 10s
     depends_on:
       - workerd
-    env_file:
-      - path: ${CONFAB_ENV_FILE:-./env/production.env}
-        required: true
+    # Caddy gets only the two settings its Caddyfile reads. It must never hold
+    # the rest of the env file (SMTP_PASSWORD, for one). Compose fills these in
+    # from the project's `.env`, so `ln -s env/production.env .env` (or pass
+    # `--env-file`); see docs/deployment.md.
+    environment:
+      CONFAB_DOMAIN: ${CONFAB_DOMAIN:?CONFAB_DOMAIN is not set; run ln -s env/production.env .env}
+      CONFAB_ACME_EMAIL: ${CONFAB_ACME_EMAIL:?CONFAB_ACME_EMAIL is not set; run ln -s env/production.env .env}
     ports:
       - "${CONFAB_HTTP_BIND:-0.0.0.0}:80:80"
       - "${CONFAB_HTTPS_BIND:-0.0.0.0}:443:443"

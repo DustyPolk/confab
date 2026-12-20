@@ -1,0 +1,31 @@
+# Opt-in override: let workerd reach an outbound SMTP server.
+#
+# Turn it on for every Compose command, the backup and restore scripts
+# included, by adding this line to env/production.env (which `.env` links to):
+#
+#   COMPOSE_FILE=compose.yaml:compose.email.yaml
+#
+# The default stack (compose.yaml alone) keeps workerd on the internal
+# `backend` network, which has no route out. This file adds a second network,
+# `egress`, to workerd only. It is an ordinary bridge, so Docker NATs
+# workerd's outbound traffic to the host's network. Nothing is published, and
+# Caddy is not attached to it.
+#
+# What it opens: any TCP or UDP connection from the workerd container to any
+# address the host can reach, on any port. Docker cannot filter by port on its
+# own. Confab only connects to SMTP_HOST:SMTP_PORT, and workerd itself refuses
+# connections to loopback, private, and link-local addresses, but neither of
+# those is a firewall. The bridge's Linux interface is pinned to the name
+# `confab-egress` so a host firewall rule can match it and keeps matching
+# after the network is recreated. See docs/deployment.md, "Outbound email".
+services:
+  workerd:
+    networks:
+      - egress
+
+networks:
+  egress:
+    driver: bridge
+    driver_opts:
+      # A Linux interface name: 15 characters or fewer, unique on the host.
+      com.docker.network.bridge.name: confab-egress

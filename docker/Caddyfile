@@ -4,7 +4,9 @@
 # the private Compose network. Caddy never serves the SPA itself: workerd serves
 # the built SPA, the HTTP API, and authenticated WebSocket upgrades on /ws.
 #
-# Configuration comes from the env file loaded by Compose:
+# Configuration comes from the two variables Compose passes to this container
+# (compose.yaml `environment`, filled in from the env file). Caddy gets nothing
+# else from it, so SMTP_PASSWORD never reaches this container:
 #   CONFAB_DOMAIN      site address / public DNS name; automatic HTTPS via
 #                         ACME for public names. Use `localhost` to exercise
 #                         Caddy's internal CA locally, or `http://localhost`

@@ -41,6 +41,19 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   pending link. `GET /api/setup` gains the boolean `emailEnabled`. The Members screen shows
   "requested from the sign-in page" for these links, and still shows a pending Admin-issued link
   after a later request.
+- `compose.email.yaml`, an opt-in Compose override that attaches workerd to a second, non-internal
+  `egress` network so it can reach the operator's SMTP server. The default stack is unchanged:
+  workerd still has no route out. Turn it on with `COMPOSE_FILE=compose.yaml:compose.email.yaml`
+  in `env/production.env`: Compose reads it through `.env`, and the backup and restore scripts run
+  Compose from the repository directory without `-f`, so Compose applies the same line for them
+  and upgrades, rollbacks, and restores keep email on. A restore whose env file sets
+  `SMTP_HOST` without the override warns and prints the fix. The override lets the workerd
+  container open outbound connections to any address and port the host can reach. Its bridge
+  interface is named `confab-egress`, and "Outbound email" in `docs/deployment.md` shows a host
+  firewall rule pair that holds it to the mail server. The docs now say that a
+  mailbox protects each account once email is on, that SPF and DKIM are set up at the mail
+  provider, and that click tracking must be turned off because it can drop or leak the token in
+  the link's `#` fragment.
 - Right-click context menus, also opened with the ContextMenu key, Shift+F10, or a long press on
   touch screens. They cover Messages (in the timeline, Thread panel, Pins, Search, and Mentions),
   links, Attachments, sidebar Channel and DM rows, and Members, including the Admin member actions
@@ -55,6 +68,14 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Changed
 
+- The Caddy container no longer receives the whole production env file. Compose now passes it only
+  `CONFAB_DOMAIN` and `CONFAB_ACME_EMAIL`, so it never holds `SMTP_PASSWORD`. Compose reads those two
+  from the project's `.env`, so an existing install needs one step after upgrading: run
+  `ln -s env/production.env .env` (or pass `--env-file env/production.env`). Without it every
+  `docker compose` command stops with "CONFAB_DOMAIN is not set". The backup, restore, smoke, and
+  test scripts pass `--env-file` themselves, and a restore accepts a `compose.yaml` that sets only those two
+  variables for Caddy. Restoring a snapshot from before this change brings the old `compose.yaml`
+  back, and the restore warns that Caddy then loads the whole env file.
 - The hover action bar and the new menus share one permission function for react, reply, pin,
   edit, and delete. The Notification preference options and the last-Admin rule are also shared.
 - A new direct message opened with `?to=` no longer replaces a recipient you picked first, and
@@ -73,6 +94,66 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   does, instead of showing the raw Markdown. Block formatting such as code blocks, quotes, and
   lists is shown as plain text on one line. Matched words are still highlighted.
 
+### Fixed
+
+- A `$` in an env file value is expanded by both Compose and workerd, so a password such as
+  `"ab$cd"` reached workerd as `ab`, and Compose printed part of it in a warning. The docs now say
+  to write each `$` as `\$` inside double quotes, with the other measured quoting rules in
+  `env/production.env.example`. The backup and restore scripts no longer show Compose's own
+  output, which can quote env file text in several kinds of message. When a Compose command fails,
+  or succeeds but prints warnings, they say how many lines they held back and print a read-only
+  `docker compose config -q` command, with the same env file and bind settings, that shows them.
+- A restore no longer trusts the scripts' own reading of the env file to decide what Compose runs.
+  A snapshot env file that is also valid Compose YAML and set `COMPOSE_FILE: ...` in the colon form
+  Compose accepts could make a later plain `docker compose up -d` load the env file as a Compose
+  file and start any container, while the restore validated `compose.yaml` alone and reported
+  success. Now every script runs Compose the way an operator does (from the repository directory,
+  without `-f`) and the restore validates what Compose itself renders, `compose.override.yaml`
+  included. Before writing anything it also refuses a snapshot env file with any `COMPOSE_` setting
+  other than the two `COMPOSE_FILE` lines, or with a `CONFAB_ENV_FILE` that would mount a different
+  file into workerd. The `egress` network is accepted only when the env file names
+  `compose.email.yaml`.
+- A snapshot taken with any `SMTP_*` or `MAIL_FROM` setting while Caddy still loaded the whole env
+  file can be restored again; the restore check no longer rejects those names in Caddy's rendered
+  environment. The same holds for `COMPOSE_FILE=compose.yaml:compose.email.yaml`, and a test now
+  fails when `env/production.env.example` documents a setting that check would reject.
+- The backup warns when the restore would refuse the snapshot it is taking, and names each
+  problem. Before, such a snapshot was found unrestorable only at restore time.
+- Security: the restore validator let Caddy mount any named volume at `/data` or `/config`,
+  workerd's `data` volume included, and a snapshot also restores `docker/Caddyfile`, so a hostile
+  snapshot could give Caddy the database and the attachment store. Caddy may now mount only
+  `caddy-data` and `caddy-config`, workerd only `data`, and a volume or network `name:` must be
+  the one Compose gives it (`<project>_<key>`), so neither can point at another project's
+  volume or network.
+- The restore could act on a different Compose project than the operator's own commands. It
+  took the project name from the snapshot while a plain `docker compose` uses the `name:` in
+  `compose.yaml`, so a snapshot whose `compose.yaml` named another project made the next
+  `docker compose up -d` start a second stack with an empty data volume. The restore now takes the
+  project from `CONFAB_PROJECT` or from the `compose.yaml` in place, and the snapshot's
+  `compose.yaml` must name the same project.
+- A failed restore could leave production down: the rollback's restart ran the env-file check,
+  which could refuse the previous env file. The restore now checks the env file in place before it
+  stops anything, and the rollback restart no longer runs that check.
+- `pnpm smoke:production` and `pnpm test:backup-restore` failed on any checkout with the `.env`
+  link these docs ask for, and read a developer's `compose.override.yaml` and exported
+  `COMPOSE_FILE`. They now run in a temporary project directory of their own.
+- A restore run by an operator in the `docker` group who is not root left the app down. The
+  restored env file kept that operator's own group, so workerd (UID/GID `65532`) could not read it
+  and exited, and the restore rolled back after the data swap. The restore now gives the env file
+  group `65532` through the pinned root helper container (no network, only `CAP_CHOWN`, only that
+  file mounted) before moving it into place, and every restored or rolled-back file keeps the owner
+  it had. If the helper cannot run, the restore stops before stopping anything, with the previous
+  env file in place. A snapshot whose env file mode `workerd` could not read is refused before any
+  write.
+- A failed restore on a new host left the restored stack running: the rollback deleted the env file
+  it had created and then ran `docker compose down`, which Compose refuses without it. The rollback
+  now removes the restored containers first.
+- The install steps said to make `env/production.env` owned by root, which a `docker`-group
+  operator cannot read for a backup, and the README quick start set only the mode, which `workerd`
+  cannot read. Both now say `sudo chown "$(id -un)":65532 env/production.env && chmod 640
+  env/production.env`: the account that runs backup and restore owns the file and can edit it
+  without `sudo`.
+
 ### Upgrade notes
 
 - Migration 18 changes the Search index. The migration itself is quick; the server then rebuilds
@@ -85,6 +166,17 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   `docs/deployment.md` for the log lines to expect if something goes wrong.
 - Take a backup before upgrading: rolling back to an earlier version needs a restore of that
   backup, because earlier versions refuse a database that has Migration 18.
+- If the repository has its own `.env` file (earlier docs suggested one for `CONFAB_HTTP_BIND` and
+  `CONFAB_HTTPS_BIND`), the backup and restore scripts now stop until you merge it: move its
+  settings into `env/production.env`, then `rm .env && ln -s env/production.env .env`. See
+  "Configuration" in `docs/deployment.md`.
+- The scripts now require the Compose file to be named `compose.yaml`, and with email on,
+  `compose.email.yaml` must sit next to it.
+- `CONFAB_PROJECT`, when set, must now equal the `name:` in `compose.yaml` (the project a plain
+  `docker compose` uses); the backup stops otherwise. A restore without it uses the `name:` of the
+  `compose.yaml` in place, never the snapshot's recorded name, and stops when it can read neither.
+  The snapshot's `compose.yaml` must name that same project, or the restore stops before writing
+  anything.
 
 ## [0.2.0-beta.1] - 2026-12-19
 

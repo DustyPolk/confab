@@ -55,6 +55,7 @@ import { fileURLToPath } from "node:url";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
 import WebSocket from "ws";
 
+import { createHarnessProject, scrubComposeEnvironment } from "./lib/harness-project.mjs";
 import * as ops from "./lib/ops.mjs";
 import {
   AVATAR_CACHE_CONTROL,
@@ -66,7 +67,6 @@ import {
 } from "./lib/stack-client.mjs";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const COMPOSE_FILE = path.join(PROJECT_ROOT, "compose.yaml");
 const IMAGE = ops.PINNED_IMAGES.app;
 const WORKERD_IMAGE = ops.PINNED_IMAGES.workerd;
 const CADDY_IMAGE = ops.PINNED_IMAGES.caddy;
@@ -100,8 +100,20 @@ const tmpDir = mkdtempSync(path.join(tmpdir(), "confab-production-smoke-"));
 const localEnvFile = path.join(tmpDir, "production.env");
 const rootCaFile = path.join(tmpDir, "caddy-root-ca.crt");
 
+// Compose runs from a project directory of the smoke's own, never the
+// checkout, so a developer's .env, compose.override.yaml, or exported
+// COMPOSE_FILE cannot change what starts (scripts/lib/harness-project.mjs).
+scrubComposeEnvironment();
+const smokeProject = createHarnessProject({
+  sourceRoot: PROJECT_ROOT,
+  projectDir: path.join(tmpDir, "project"),
+  projectName,
+  files: ["compose.yaml", "docker/Caddyfile"],
+  envFile: localEnvFile,
+});
+
 const composeConfig = {
-  composeFile: COMPOSE_FILE,
+  composeFile: smokeProject.composeFile,
   envFile: localEnvFile,
 };
 
@@ -174,10 +186,7 @@ function run(command, args, options = {}) {
 }
 
 function compose(...args) {
-  return ops.runCompose(composeConfig, projectName, args, {
-    cwd: PROJECT_ROOT,
-    env: composeEnv,
-  });
+  return ops.runCompose(composeConfig, projectName, args, { env: composeEnv });
 }
 
 const poll = ops.poll;
@@ -406,7 +415,6 @@ async function checkProductionImage() {
 async function checkComposeConfiguration() {
   const { rendered: config } = ops.renderCompose(composeConfig, {
     projectName,
-    cwd: PROJECT_ROOT,
     env: composeEnv,
   });
   const services = Object.keys(config.services ?? {}).sort();
@@ -452,6 +460,11 @@ async function checkComposeConfiguration() {
   assert(
     Array.isArray(caddy.cap_add) && caddy.cap_add.includes("NET_BIND_SERVICE"),
     `caddy cap_add was ${JSON.stringify(caddy.cap_add)}`,
+  );
+  assert(
+    // Rendered output folds any env_file into environment, so this key list is the whole check.
+    Object.keys(caddy.environment ?? {}).sort().join(",") === "CONFAB_ACME_EMAIL,CONFAB_DOMAIN",
+    `caddy must receive only CONFAB_DOMAIN and CONFAB_ACME_EMAIL; found ${JSON.stringify(Object.keys(caddy.environment ?? {}))}`,
   );
   const caddyPorts = caddy.ports ?? [];
   for (const [target, protocol] of [
@@ -542,7 +555,7 @@ async function checkContainerHardening() {
   const caddyfileMount = (caddy.Mounts ?? []).find((mount) => mount.Destination === "/etc/caddy/Caddyfile");
   assert(caddyfileMount !== undefined && caddyfileMount.RW === false, "Caddyfile is not mounted read-only");
   assert(
-    path.resolve(String(caddyfileMount.Source)) === path.resolve(PROJECT_ROOT, "docker", "Caddyfile"),
+    path.resolve(String(caddyfileMount.Source)) === path.resolve(smokeProject.projectDir, "docker", "Caddyfile"),
     `Caddyfile source was ${caddyfileMount.Source}`,
   );
   assert(
@@ -1839,7 +1852,9 @@ async function cleanup() {
     console.log(`SMOKE_KEEP=1: leaving stack project ${projectName} running.`);
     console.log(`  env file: ${localEnvFile}`);
     console.log(`  Caddy root CA: ${rootCaFile}`);
-    console.log(`  Tear down with: CONFAB_ENV_FILE=${localEnvFile} docker compose -p ${projectName} -f ${COMPOSE_FILE} down -v`);
+    console.log(
+      `  Tear down with: ${ops.composeCommandLine(composeConfig, projectName, ["down", "-v"], composeEnv)}`,
+    );
     return;
   }
   try {
@@ -1887,7 +1902,8 @@ async function main() {
   const checks = [];
   try {
     console.log("Building production image...");
-    compose("build");
+    // From the checkout: the smoke's project directory holds only compose.yaml and the Caddyfile.
+    run("docker", ["build", "-f", "docker/production.Dockerfile", "-t", IMAGE, "."], { timeoutMs: 900_000 });
     console.log("Starting workerd and Caddy on loopback ports 80/443 with Caddy's internal CA...");
     compose("up", "-d", "--no-build", "--remove-orphans");
     console.log("Waiting for HTTPS health through Caddy...");

@@ -15,12 +15,26 @@ Measured against self-hosted workerd 1.20261214.1 launched the way the app launc
 
 Every SMTP step is raced against a timer and `close()` is never awaited, because closing a connect that never completes held a request open for 132 seconds. Refused connections, unknown hosts, and policy blocks are indistinguishable from the Worker, so failures are classified by the SMTP step that failed.
 
+## Deployment: opt-in egress, and no secrets in Caddy
+
+`compose.yaml` keeps workerd on an `internal: true` network. `compose.email.yaml` is an override that attaches workerd to a second, non-internal bridge network, `egress`. It opens outbound TCP and UDP from the workerd container to any address and port the host can reach, because Docker has no per-port egress filter. The application only connects to `SMTP_HOST:SMTP_PORT`, workerd refuses non-public addresses, and the operator can add a host firewall rule. The override pins the bridge's Linux interface name to `confab-egress`, because a firewall matches interfaces and Docker's default `br-<id>` name changes when the network is recreated. The default stack is unchanged.
+
+The file set is recorded once, as `COMPOSE_FILE=compose.yaml:compose.email.yaml` in the env file, and only Compose reads it. Every Compose command, the operator's and the scripts', runs from the directory that holds `compose.yaml` without `-f`; the operator's reads the env file through the `.env` link and the scripts' through `--env-file`, and the scripts stop when a `.env` exists that is not that link. The env file is in every snapshot. Passing `-f compose.email.yaml` by hand was rejected: every command that forgot it, the restore script's and the upgrade runbook's included, put workerd back on the internal network, and email stopped without a signal. Reading the file set from the running container's Compose labels was rejected too: a restore on a new host has no container to read.
+
+An earlier version of this design had the scripts parse `COMPOSE_FILE` themselves and pass `-f`. That was rejected after review: Compose's env-file grammar also accepts `KEY: value`, leading whitespace, a second assignment after a closing quote, and quoted values that run across lines, so a snapshot env file could hide a `COMPOSE_FILE` from the scripts that a later plain `docker compose` would act on, for example one that loads the env file itself as a Compose file. Two checks replace it. The restore renders with Compose's own resolution, in the directory an operator uses, and validates that result; the `egress` network must be present exactly when the env file names `compose.email.yaml`. Before writing anything, it also refuses any line of the snapshot env file that mentions `COMPOSE_` or `CONFAB_ENV_FILE` (which `compose.yaml` mounts into workerd), except a plain `COMPOSE_FILE=` line naming one of the two lists and `CONFAB_ENV_FILE` naming the env file itself. That check matches text rather than parsing, so it fails closed on any syntax it does not know.
+
+Caddy used to load the whole env file. It now receives only `CONFAB_DOMAIN` and `CONFAB_ACME_EMAIL`, the two values its Caddyfile reads, so `SMTP_PASSWORD` never reaches it. Compose interpolates them from the project's `.env`, which the operator links to the env file.
+
+A snapshot taken before the operator added the line restores without the override; when its env file sets `SMTP_HOST`, the restore warns with the line to add. The one-hour self-service reset link, single use, and the rule that email is on only when `SMTP_HOST` and `MAIL_FROM` are both set follow the plan's decisions 4 and 5.
+
+The operator sets up SPF and DKIM at the mail provider and turns click tracking off there. A provider that rewrites links can drop the `#` fragment that carries the token or send the token to its tracking host. Open tracking leaves the link intact but tells the provider when a Member read the message.
+
 ## Considered Options
 
 - **HTTP API adapters (Resend, Postmark, SES)** — public `fetch()` works under the same launch and stays the fallback, but it means one integration per vendor. SMTP works with every provider and with a self-hosted server on a public name.
 - **A relay container on the Compose network** — rejected: its address is private, so workerd would refuse it.
 - **An outbox table drained by the DO alarm, with retries** — durable across restarts, but a second delivery system to build, test, and operate. Deferred; the one-time cost of a lost reset email is a second click.
-- **Always give workerd internet egress** — rejected. Compose keeps workerd on an `internal: true` network today. Egress becomes an opt-in override file for deployments that turn email on.
+- **Always give workerd internet egress** — rejected. Compose keeps workerd on an `internal: true` network today. Egress is the opt-in `compose.email.yaml` for deployments that turn email on.
 
 ## Consequences
 

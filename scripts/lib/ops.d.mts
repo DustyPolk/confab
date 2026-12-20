@@ -17,8 +17,62 @@ export function resolveConfigRestoreTarget(
   config: OpsTargetConfig,
 ): string;
 
+export const EMAIL_OVERRIDE_FILE_NAME: "compose.email.yaml";
+
+type ComposeTarget = Pick<OpsTargetConfig, "composeFile" | "envFile">;
+
+export function composeProjectDir(config: ComposeTarget): string;
+
+export function assertComposeProjectLayout(config: ComposeTarget): void;
+
+export function dotEnvMissing(config: ComposeTarget): boolean;
+
+export function renderedHasEmailRoute(rendered: unknown): boolean;
+
+export function emailRouteWarning(config: ComposeTarget, rendered: unknown): string | null;
+
+export function composeCommandLine(
+  config: ComposeTarget,
+  projectName: string | null | undefined,
+  args: string[],
+  extraEnv?: Record<string, string>,
+): string;
+
+export interface ComposeRunOptions {
+  allowFailure?: boolean;
+  env?: Record<string, string>;
+  input?: string;
+  timeoutMs?: number;
+}
+
+export interface ComposeRunResult {
+  status: number;
+  /** Empty when the command failed. */
+  stdout: string;
+  /** Never Compose's own stderr: a notice that names the command to run by hand, or "". */
+  stderr: string;
+}
+
+export function runCompose(
+  config: ComposeTarget,
+  projectName: string | null | undefined,
+  args: string[],
+  options?: ComposeRunOptions,
+): ComposeRunResult;
+
+export function renderCompose(
+  config: ComposeTarget,
+  options?: { projectName?: string | null; env?: Record<string, string> },
+): {
+  rendered: Record<string, unknown>;
+  projectName: string;
+  rawText: string;
+  /** Empty, or the count of Compose's warning lines and a read-only command that shows them. */
+  notice: string;
+};
+
 export function composeArgs(
-  config: Pick<OpsTargetConfig, "composeFile">,
+  config: ComposeTarget,
   projectName: string | null | undefined,
   args: string[],
 ): string[];
