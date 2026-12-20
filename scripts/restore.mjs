@@ -306,6 +306,12 @@ async function restoreSnapshot({ config, info }) {
       `Snapshot Compose configuration (${composeEntry.storage}) failed in-memory security validation; no live state was changed:\n- ${composeYamlValidation.problems.join("\n- ")}`,
     );
   }
+  if (composeYamlValidation.parsed.services.caddy.env_file !== undefined) {
+    logger.warn(
+      `The snapshot's compose.yaml predates the change that gave Caddy only CONFAB_DOMAIN and CONFAB_ACME_EMAIL: it gives Caddy the whole env file, SMTP_PASSWORD included. ` +
+        `After the restore, replace ${config.composeFile} with the current compose.yaml from the repository and run docker compose up -d.`,
+    );
+  }
 
   let snapshotRendered;
   try {

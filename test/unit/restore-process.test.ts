@@ -899,6 +899,26 @@ describe("the email override across a restore", () => {
   });
 });
 
+describe("a snapshot from before Caddy lost the env file", () => {
+  it("restores it but warns that Caddy gets the whole env file again", () => {
+    const oldCompose = REAL_COMPOSE_YAML.replace(
+      /    environment:\n      CONFAB_DOMAIN: [^\n]*\n      CONFAB_ACME_EMAIL: [^\n]*\n/,
+      "    env_file:\n      - path: ${CONFAB_ENV_FILE:-./env/production.env}\n        required: true\n",
+    );
+    expect(oldCompose).not.toBe(REAL_COMPOSE_YAML);
+    const fixture = buildSnapshotFixture({ composeYaml: oldCompose });
+    const res = runRestore(fixture, { PATH: installFakeDocker(fixture, { failOnComposeCreate: true }) });
+    expect(res.output).toMatch(/injected compose create failure/i);
+    expect(res.output).toMatch(/gives Caddy the whole env file/);
+  });
+
+  it("does not warn for the current compose.yaml", () => {
+    const fixture = buildSnapshotFixture();
+    const res = runRestore(fixture, { PATH: installFakeDocker(fixture, { failOnComposeCreate: true }) });
+    expect(res.output).not.toMatch(/gives Caddy the whole env file/);
+  });
+});
+
 describe("composeFilesFor", () => {
   function configWithEnv(envText: string | null) {
     const dir = mkTempDir("confab-compose-files-");
