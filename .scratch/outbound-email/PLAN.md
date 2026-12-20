@@ -203,7 +203,7 @@ Status: built on branch `feature/invite-email` (stacked on `feature/mail-module`
   whether or not the address belongs to an active Member, and the mail is sent after the response so
   timing does not reveal it either.
 - Throttled per client IP and per target address, so the endpoint cannot be used to flood a mailbox.
-- Requesting again revokes the earlier unused self-service link. Deactivated Members get nothing.
+- Requesting again does NOT revoke the earlier link (see "Lockout choice" below; this line was changed from the first draft). Deactivated Members get nothing.
 - Completing a reset already ends the Member's other sessions and revokes pending links; a test
   pins that.
 - The sign-in page shows "Forgot password?" only when email is on. Otherwise it keeps today's "ask
@@ -231,6 +231,111 @@ for these yet.
   HTML-escaped, defanged (`://`, `www.`, `@`, dotted host-like words), and clipped by UTF-16 length
   at a grapheme boundary in the subject. The only link in the email is the one built from
   `APP_URL`. The reset template gets the same hostile-name and maximum-length tests.
+
+### What was built (Phase 3, done)
+
+Status: built, tested, committed on `feature/password-reset-email`. Not pushed.
+
+- Worker: `POST /api/password-resets/request` (`src/worker/routes/password-reset-request.ts`), DO
+  methods `throttlePasswordResetRequest` and `requestPasswordReset`
+  (`src/worker/domain/password-resets.ts`), `buildPasswordResetEmail`
+  (`src/worker/mail/templates.ts`), the concurrent-send gate (`src/worker/mail/send-gate.ts`), six
+  new `PASSWORD_RESET_REQUEST_*` settings, and `emailEnabled` on the public `GET /api/setup`.
+- SPA: `/forgot-password` page (`ForgotPasswordPage.tsx`), "Forgot password?" on the sign-in page,
+  "requested by the Member" on the Admin Members page, and an updated "link unavailable" note.
+- Tests: unit (`password-reset-request`, `mail-send-gate`, template cases, config, rate limit,
+  routes), integration in real workerd against the fake SMTP server
+  (`test/integration/password-reset-email.test.ts`, 22 tests, including a stalled server and a
+  refused connection), and browser specs (`test/browser/password-reset-email.spec.ts`).
+- Screenshots: `.scratch/outbound-email/phase3-screenshots/`.
+
+### Decisions made during the build
+
+- **Per-IP limit returns 429.** It is the one limit answered before the 202. It is keyed only on the
+  caller's own IP and counts every well-formed request, so the answer says nothing about any
+  account. Answering 202 there would tell a Member on a busy network that mail is coming when none
+  will be. The page words it as being about the caller ("Too many password reset requests. Try
+  again later.").
+- **All account-dependent work runs after the response** (`ctx.waitUntil`): the lookup, the
+  per-address and global caps, the link, and the send. The alternative, doing equivalent work on
+  the unknown path, would need two paths to cost the same forever; moving the work out makes the
+  response independent of the account by construction. Before responding the route does only:
+  Origin check, body parse and shape check, and the per-IP bucket (one DO call, same for every
+  address). A missing or non-string `email` is `422`, bad JSON is `400`, a cross-origin or missing
+  Origin is `403`; these depend on the request, not the account. Any string, including a malformed
+  address, gets the 202.
+- **Lookup first, writes only for an active Member.** The per-address and global caps are consumed
+  only after an active Member is found, atomically together (`consumeRateLimits`: if one is spent,
+  neither is incremented). Unknown and deactivated addresses write nothing, so probing cannot grow
+  the limiter table or spend the global budget.
+- **Lockout choice: earlier links live to their own expiry.** A self-service request revokes
+  nothing. Revoking would let a stranger who knows an address invalidate the link the Member just
+  received, by requesting again. The per-address cap (3 an hour) bounds how many links can be
+  pending. Completing any reset now revokes every other pending link for that Member (and all their
+  sessions), so leftovers do not outlive a successful reset. An Admin issuing a link still revokes
+  older pending ones, as before, and a self-service request never touches an Admin-issued link.
+- **Per-address key** is `sha256("password-reset-request:" + normalized email)`; no address is
+  stored in the limiter table.
+- **Concurrent sends.** `MAX_CONCURRENT_SENDS = 8`, per isolate, shared by Admin sends and reset
+  sends. A reset request takes a slot before any DO write and hands it to the send; with no slot
+  the request is dropped and nothing is written (`no_send_capacity`). An Admin send with no slot
+  reports `{status: "failed", reason: "busy"}`. A send that timed out while connecting holds its
+  slot for 130 s, the connect-hold figure from Phase 0 (modeled from that measurement, not
+  re-measured). The gate uses timestamps, not timers, because workerd drops timers when the
+  creating request ends.
+- **Public boolean.** `emailEnabled` on `GET /api/setup`. The SPA already fetches it at boot, and
+  it reveals only what the "Forgot password?" link shows anyway. It exposes no mail setting.
+- **Defaults.** Per IP 10 per 900 s; per address 3 per 3600 s; Workspace 30 per 3600 s. Each is
+  overridable by `PASSWORD_RESET_REQUEST_{IP,EMAIL,GLOBAL}_RATE_LIMIT_{MAX,WINDOW_SECONDS}`.
+- **Self-service link:** `APP_URL/reset#rst_<token>`, single use, one hour, `created_by` is the
+  Member, no schema change.
+- **Email off:** the endpoint still answers 202 and does no DO work (logged as `email_off`).
+- **Logging:** one `password_reset_request` line carrying only the outcome category.
+
+### Enumeration-resistance evidence (Phase 3)
+
+Identical responses: the integration test sends the same request for an unknown address, a known
+Member, a deactivated Member, a malformed address, email off, a refused SMTP connection, a failing
+SMTP login, a spent per-address cap, and a spent Workspace cap, and asserts the status, body, and
+headers (minus date) are equal.
+
+Timing: 60 alternating requests each, client side, real workerd, loopback (ms):
+
+| Mail server | Known median / p90 / mean | Unknown median / p90 / mean |
+| --- | --- | --- |
+| healthy | 0.6 / 1.1 / 0.7 | 0.6 / 1.1 / 0.7 |
+| accepts, never speaks | 0.5 / 1.0 / 0.6 | 0.5 / 0.7 / 0.6 |
+| connection refused | 0.8 / 1.1 / 0.9 | 0.7 / 0.9 / 0.7 |
+
+The numbers are dominated by loopback HTTP plus one DO call. The refused case shows a gap of about
+0.1 to 0.2 ms, likely the known path's work after the response delaying the next request; an
+awaited send would add whole milliseconds to the healthy case and about 15 s or more to the
+stalled case (the Admin path's measured behavior). The test asserts median difference under 5 ms,
+mean difference under 10 ms, and p90 under 250 ms, so it fails on any awaited send and does not
+flake on noise. This is a local measurement; it does not prove the absence of a subtler remote
+timing channel.
+
+### Limits and how each is tested
+
+| Limit | Default | Holds | Does not change the response |
+| --- | --- | --- | --- |
+| per client IP | 10 / 900 s | request 11 is 429; another IP is unaffected; no mail over the limit | the 429 depends only on the caller's own count |
+| per address | 3 / 3600 s | 4th request sends no 4th mail | the 4th answer equals the first |
+| Workspace | 30 / 3600 s | requests past the cap send nothing | the answer equals an unlimited one |
+| concurrent sends | 8 | with a stalled server only 8 sends start; 6 of 14 log `no_send_capacity`; Admin send reports `busy` | all 14 answers are the same 202 |
+
+### Known limitations and things not verified
+
+- An attacker who knows several real addresses can spend the Workspace cap (30 an hour) and delay
+  other Members' mail. Members already holding a link are not affected. Raise the cap for large
+  Workspaces; documented in `docs/deployment.md`.
+- `password_resets` is append-only (no delete); growth is bounded by the Workspace cap.
+- A flood of unknown-address requests from many IPs can briefly hold send slots during the DO call.
+- Work in `ctx.waitUntil` is lost if workerd stops first; the Member requests again.
+- The 130 s connect hold is modeled from Phase 0, not re-measured. Delivery to a real mailbox and
+  behavior against a genuinely blackholed host were not tested; the fake SMTP server cannot be
+  reached from the production launch path.
+- The page shows an honest error for 429 and network failure (about the caller, never the account).
 
 ## Phase 4: deployment, docs, and review
 
