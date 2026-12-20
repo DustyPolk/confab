@@ -44,7 +44,7 @@ import {
   validateConfigFileMode,
   validateManifest,
 } from "./lib/backup.mjs";
-import { validateComposeConfig, validateComposeYaml } from "./lib/compose.mjs";
+import { validateComposeConfig, validateComposeYaml, validateEnvFileForCompose } from "./lib/compose.mjs";
 import * as ops from "./lib/ops.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -69,7 +69,7 @@ Options:
 Environment:
   CONFAB_BACKUP_DIR     Backup destination (default /var/backups/confab)
   CONFAB_PROJECT        Compose project (default from the snapshot's manifest)
-  CONFAB_COMPOSE_FILE   Compose file target (default <repo>/compose.yaml)
+  CONFAB_COMPOSE_FILE   Compose file target, named compose.yaml (default <repo>/compose.yaml)
   CONFAB_ENV_FILE       Env file target (default <repo>/env/production.env)
   CONFAB_HEALTH_URL     /api/health URL to poll after starting workerd
   CONFAB_HEALTH_CA      CA bundle for an internal-CA health URL
@@ -313,6 +313,21 @@ async function restoreSnapshot({ config, info }) {
     );
   }
 
+  // The env file can tell Compose which files to load (COMPOSE_FILE and the
+  // other COMPOSE_* settings) and which file to mount into workerd
+  // (CONFAB_ENV_FILE). Refuse anything but the two known file lists before any
+  // file is written; the render below then checks what Compose actually loads.
+  const envFileCheck = validateEnvFileForCompose(readSnapshotFile(requireConfigEntry("env")).toString("utf8"), {
+    envFile: path.resolve(config.envFile),
+  });
+  if (!envFileCheck.ok) {
+    throw new Error(
+      `Snapshot env file has Compose settings the restore refuses; no live state was changed:\n- ${envFileCheck.problems.join("\n- ")}`,
+    );
+  }
+  const emailOverride = envFileCheck.emailOverride;
+  ops.assertComposeProjectLayout(config);
+
   let snapshotRendered;
   try {
     snapshotRendered = JSON.parse(readSnapshotFile(manifest.config.renderedCompose).toString("utf8"));
@@ -341,6 +356,7 @@ async function restoreSnapshot({ config, info }) {
     expectedWorkerdImage: manifest.image.app.ref,
     expectedCaddyImage: snapshotCaddyImage,
     expectedEnvFile: manifest.deployment.envFile,
+    emailOverride,
   });
   if (!snapshotRenderedValidation.ok) {
     throw new Error(
@@ -621,6 +637,7 @@ async function restoreSnapshot({ config, info }) {
         path.resolve(config.repoRoot, "docker", "Caddyfile"),
         ops.realOrResolved(path.join(config.repoRoot, "docker", "Caddyfile")),
       ],
+      emailOverride,
     });
     if (!restoredComposeValidation.ok) {
       throw new Error(
@@ -694,9 +711,9 @@ async function restoreSnapshot({ config, info }) {
     logger.info(
       `Restored deployment configuration validated: workerd image ${restoredWorkerdImage} (${imageCheck.image.id}), ` +
         `Caddy ${restoredCaddyImage ?? "none"}, Compose project ${projectName}, ` +
-        `Compose files ${ops.composeFilesFor(config).join(", ")}`,
+        `email override: ${emailOverride ? "on" : "off"}`,
     );
-    const emailWarning = ops.emailRouteWarning(config);
+    const emailWarning = ops.emailRouteWarning(config, restoredRendered);
     if (emailWarning !== null) {
       logger.warn(emailWarning);
     }
@@ -867,6 +884,12 @@ async function restoreSnapshot({ config, info }) {
     );
     if (emailWarning !== null) {
       logger.warn(emailWarning);
+    }
+    if (ops.dotEnvMissing(config)) {
+      logger.warn(
+        `${ops.composeProjectDir(config)} has no .env, so a plain docker compose there cannot read the env file. ` +
+          `Before running docker compose yourself, run: ln -s ${path.relative(ops.composeProjectDir(config), config.envFile) || config.envFile} ${path.join(ops.composeProjectDir(config), ".env")}`,
+      );
     }
     summary = {
       snapshotId: info.id,

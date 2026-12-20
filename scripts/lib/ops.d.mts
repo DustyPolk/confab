@@ -17,37 +17,56 @@ export function resolveConfigRestoreTarget(
   config: OpsTargetConfig,
 ): string;
 
-export function composeFilesFor(config: Pick<OpsTargetConfig, "composeFile" | "envFile">): string[];
+export const EMAIL_OVERRIDE_FILE_NAME: "compose.email.yaml";
 
-export function emailRouteWarning(config: Pick<OpsTargetConfig, "composeFile" | "envFile">): string | null;
+type ComposeTarget = Pick<OpsTargetConfig, "composeFile" | "envFile">;
+
+export function composeProjectDir(config: ComposeTarget): string;
+
+export function assertComposeProjectLayout(config: ComposeTarget): void;
+
+export function dotEnvMissing(config: ComposeTarget): boolean;
+
+export function renderedHasEmailRoute(rendered: unknown): boolean;
+
+export function emailRouteWarning(config: ComposeTarget, rendered: unknown): string | null;
+
+export function composeCommandLine(
+  config: ComposeTarget,
+  projectName: string | null | undefined,
+  args: string[],
+  extraEnv?: Record<string, string>,
+): string;
 
 export interface ComposeRunOptions {
   allowFailure?: boolean;
-  cwd?: string;
   env?: Record<string, string>;
+  input?: string;
   timeoutMs?: number;
 }
 
 export interface ComposeRunResult {
   status: number;
+  /** Empty when the command failed. */
   stdout: string;
+  /** Never Compose's own stderr: a notice that names the command to run by hand, or "". */
   stderr: string;
 }
 
 export function runCompose(
-  config: Pick<OpsTargetConfig, "composeFile" | "envFile">,
+  config: ComposeTarget,
   projectName: string | null | undefined,
   args: string[],
   options?: ComposeRunOptions,
 ): ComposeRunResult;
 
 export function renderCompose(
-  config: Pick<OpsTargetConfig, "composeFile" | "envFile">,
-  options?: { projectName?: string | null; cwd?: string; env?: Record<string, string> },
+  config: ComposeTarget,
+  options?: { projectName?: string | null; env?: Record<string, string> },
 ): { rendered: Record<string, unknown>; projectName: string; rawText: string };
 
 export function composeArgs(
-  config: Pick<OpsTargetConfig, "composeFile" | "envFile">,
+  config: ComposeTarget,
   projectName: string | null | undefined,
   args: string[],
 ): string[];

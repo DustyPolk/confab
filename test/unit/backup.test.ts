@@ -1164,6 +1164,30 @@ describe("in-memory Compose validation", () => {
     ).toEqual({ ok: true, problems: [] });
   });
 
+  it("accepts the email settings in Caddy's rendered environment from a snapshot whose compose.yaml gave Caddy the env file", () => {
+    const compose = sampleRenderedCompose();
+    compose.services.caddy.environment = {
+      APP_URL: "https://chat.example.com",
+      CONFAB_DOMAIN: "chat.example.com",
+      CONFAB_ACME_EMAIL: "ops@example.com",
+      SMTP_HOST: "smtp.example.com",
+      SMTP_PORT: "587",
+      SMTP_SECURITY: "starttls",
+      SMTP_USERNAME: "apikey",
+      SMTP_PASSWORD: "example-password",
+      MAIL_FROM: "Confab <noreply@example.com>",
+    };
+    expect(
+      validateComposeConfig(compose, {
+        mode: "rendered",
+        expectedWorkerdImage: PINNED_IMAGES.app,
+        expectedCaddyImage: PINNED_IMAGES.caddy,
+        expectedEnvFile: "/etc/confab/production.env",
+        expectedCaddyfile: "/opt/confab/docker/Caddyfile",
+      }),
+    ).toEqual({ ok: true, problems: [] });
+  });
+
   describe("the compose.email.yaml egress network", () => {
     const renderOptions = {
       mode: "rendered",
@@ -1186,7 +1210,23 @@ describe("in-memory Compose validation", () => {
     }
 
     it("accepts workerd on backend and the egress bridge the override declares", () => {
-      expect(validateComposeConfig(withEgress(), renderOptions)).toEqual({ ok: true, problems: [] });
+      expect(validateComposeConfig(withEgress(), { ...renderOptions, emailOverride: true })).toEqual({
+        ok: true,
+        problems: [],
+      });
+    });
+
+    it("ties the egress network to the env file's COMPOSE_FILE", () => {
+      const egressWithoutOverride = validateComposeConfig(withEgress(), { ...renderOptions, emailOverride: false });
+      expect(egressWithoutOverride.ok).toBe(false);
+      expect(egressWithoutOverride.problems.join(" ")).toMatch(/compose\.email\.yaml/);
+      const overrideWithoutEgress = validateComposeConfig(sampleRenderedCompose(), {
+        ...renderOptions,
+        emailOverride: true,
+      });
+      expect(overrideWithoutEgress.ok).toBe(false);
+      expect(overrideWithoutEgress.problems.join(" ")).toMatch(/compose\.email\.yaml/);
+      expect(validateComposeConfig(sampleRenderedCompose(), renderOptions)).toEqual({ ok: true, problems: [] });
     });
 
     it("matches what docker compose renders for compose.yaml plus compose.email.yaml", () => {
@@ -1211,7 +1251,7 @@ describe("in-memory Compose validation", () => {
       for (const [label, mutate] of cases) {
         const compose = withEgress();
         mutate(compose);
-        const result = validateComposeConfig(compose, renderOptions);
+        const result = validateComposeConfig(compose, { ...renderOptions, emailOverride: true });
         expect(result.ok, label).toBe(false);
       }
     });

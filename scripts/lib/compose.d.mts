@@ -8,6 +8,8 @@ export interface ComposeValidationOptions {
   expectedCaddyImage?: string | null;
   expectedEnvFile?: string | readonly string[];
   expectedCaddyfile?: string | readonly string[];
+  /** Rendered mode: the env file names compose.email.yaml, so workerd must be on the egress network. */
+  emailOverride?: boolean;
 }
 
 export interface ComposeValidationResult {
@@ -28,3 +30,12 @@ export function validateComposeYaml(
   yamlText: string,
   options?: ComposeValidationOptions,
 ): ComposeYamlValidationResult;
+
+export interface EnvFileComposeValidationResult extends ComposeValidationResult {
+  emailOverride: boolean;
+}
+
+export function validateEnvFileForCompose(
+  envText: string,
+  options: { envFile: string },
+): EnvFileComposeValidationResult;

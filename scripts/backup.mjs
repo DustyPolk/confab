@@ -23,7 +23,7 @@
 // Configuration (environment; also see env/backup.env.example):
 //   CONFAB_BACKUP_DIR       Backup destination (default /var/backups/confab)
 //   CONFAB_PROJECT          Compose project name (default from compose.yaml)
-//   CONFAB_COMPOSE_FILE     Compose file (default <repo>/compose.yaml)
+//   CONFAB_COMPOSE_FILE     Compose file, named compose.yaml (default <repo>/compose.yaml)
 //   CONFAB_ENV_FILE         Production env file (default <repo>/env/production.env)
 //   CONFAB_BACKUP_DATE      Override backup calendar date (tests/deterministic runs)
 //   CONFAB_WEEKLY_PROMOTION_WEEKDAY  ISO weekday or name (default sunday/7)
@@ -70,7 +70,7 @@ Options:
 Environment:
   CONFAB_BACKUP_DIR                 Backup destination (default ${"/var/backups/confab"})
   CONFAB_PROJECT                    Compose project name (default from compose.yaml)
-  CONFAB_COMPOSE_FILE               Compose file (default <repo>/compose.yaml)
+  CONFAB_COMPOSE_FILE               Compose file, named compose.yaml (default <repo>/compose.yaml)
   CONFAB_ENV_FILE                   Production env file (default <repo>/env/production.env)
   CONFAB_BACKUP_DATE                Backup calendar date override (YYYY-MM-DD)
   CONFAB_WEEKLY_PROMOTION_WEEKDAY   Weekly promotion weekday (default sunday / 7)

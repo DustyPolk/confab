@@ -172,8 +172,9 @@ function runDocker(args, options = {}) {
   return ops.run("docker", args, { cwd: PROJECT_ROOT, ...options });
 }
 
+// Like the scripts and an operator: from the directory that holds compose.yaml, no -f.
 function composeCommand(args) {
-  return ["compose", "-p", projectName, "-f", COMPOSE_FILE, "--env-file", envFile, ...args];
+  return ["compose", "-p", projectName, "--env-file", envFile, ...args];
 }
 
 function compose(args, options = {}) {
@@ -1614,7 +1615,7 @@ async function cleanup() {
     process.stdout.write(`  env file: ${envFile}\n`);
     process.stdout.write(`  backup dir: ${backupDir}\n`);
     process.stdout.write(
-      `  Tear down with: CONFAB_ENV_FILE=${envFile} CONFAB_HTTP_BIND=${LOCAL_HOST} CONFAB_HTTPS_BIND=${LOCAL_HOST} docker ${composeCommand(["down", "-v"]).join(" ")}\n`,
+      `  Tear down with: cd ${PROJECT_ROOT} && CONFAB_ENV_FILE=${envFile} CONFAB_HTTP_BIND=${LOCAL_HOST} CONFAB_HTTPS_BIND=${LOCAL_HOST} docker ${composeCommand(["down", "-v"]).join(" ")}\n`,
     );
     return;
   }

@@ -59,7 +59,7 @@ const ALLOWED_COMPOSE_PORT_OBJECT_KEYS = new Set([
 ]);
 const APPROVED_CADDY_PORT_BINDINGS = new Set(["80/tcp", "443/tcp", "443/udp"]);
 const APPROVED_RENDERED_CADDY_ENV_KEY_PATTERN =
-  /^(?:APP_URL|ENVIRONMENT|TRUST_PROXY_CLIENT_IP|SESSION_COOKIE_SECURE|MAX_WEBSOCKETS_PER_USER|CONFAB_[A-Z0-9_]+|ATTACHMENT_[A-Z0-9_]+|AVATAR_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_RATE_LIMIT_(?:MAX|WINDOW_SECONDS))$/;
+  /^(?:APP_URL|ENVIRONMENT|TRUST_PROXY_CLIENT_IP|SESSION_COOKIE_SECURE|MAX_WEBSOCKETS_PER_USER|MAIL_FROM|SMTP_(?:HOST|PORT|SECURITY|USERNAME|PASSWORD)|CONFAB_[A-Z0-9_]+|ATTACHMENT_[A-Z0-9_]+|AVATAR_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_RATE_LIMIT_(?:MAX|WINDOW_SECONDS))$/;
 const ALLOWED_RESTART_POLICIES = new Set(["unless-stopped", "always", "on-failure", "no"]);
 const PINNED_CADDY_IMAGE_PATTERN =
   /^caddy:[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?(?:@sha256:[0-9a-f]{64})?$/;
@@ -1078,6 +1078,9 @@ export function validateComposeConfig(compose, options = {}) {
     return { ok: false, problems: ["Compose configuration must be an object."] };
   }
   const mode = options.mode === "rendered" ? "rendered" : "raw";
+  // Whether the env file names compose.email.yaml (validateEnvFileForCompose).
+  // In rendered mode the egress network must be present exactly when it does.
+  const emailOverride = options.emailOverride === true;
   const checkOptions = {
     mode,
     expectedWorkerdImage: options.expectedWorkerdImage,
@@ -1144,10 +1147,16 @@ export function validateComposeConfig(compose, options = {}) {
     }
     const workerdNetworks = extractServiceNetworkNames(workerd.networks);
     const workerdNetworkSet = workerdNetworks === null ? "" : [...workerdNetworks].sort().join(",");
-    if (workerdNetworkSet !== "backend" && !(mode === "rendered" && workerdNetworkSet === "backend,egress")) {
+    if (mode === "rendered" && emailOverride) {
+      if (workerdNetworkSet !== "backend,egress") {
+        problems.push(
+          `services.workerd.networks must be ["backend", "egress"], because the env file turns on compose.email.yaml; found ${JSON.stringify(workerd.networks)}.`,
+        );
+      }
+    } else if (workerdNetworkSet !== "backend") {
       problems.push(
         mode === "rendered"
-          ? `services.workerd.networks must be ["backend"], or ["backend", "egress"] with compose.email.yaml; found ${JSON.stringify(workerd.networks)}.`
+          ? `services.workerd.networks must be ["backend"], because the env file does not turn on compose.email.yaml; found ${JSON.stringify(workerd.networks)}.`
           : `services.workerd.networks must explicitly restrict workerd to only ["backend"]; found ${JSON.stringify(workerd.networks)}.`,
       );
     }
@@ -1304,7 +1313,7 @@ export function validateComposeConfig(compose, options = {}) {
     problems.push("Compose networks must declare the edge and internal backend networks.");
   } else {
     for (const [networkName, networkDef] of Object.entries(compose.networks)) {
-      if (networkName === "egress" && mode === "rendered") {
+      if (networkName === "egress" && mode === "rendered" && emailOverride) {
         validateEgressNetwork(networkDef, problems);
         continue;
       }
@@ -1342,12 +1351,8 @@ export function validateComposeConfig(compose, options = {}) {
     if (!isPlainObject(compose.networks.backend) || compose.networks.backend.internal !== true) {
       problems.push("networks.backend must be declared with internal: true.");
     }
-    if (
-      services.workerd !== undefined &&
-      extractServiceNetworkNames(services.workerd.networks)?.includes("egress") &&
-      !Object.hasOwn(compose.networks, "egress")
-    ) {
-      problems.push("networks.egress must be declared when workerd is attached to it.");
+    if (mode === "rendered" && emailOverride && !Object.hasOwn(compose.networks, "egress")) {
+      problems.push("networks.egress must be declared, because the env file turns on compose.email.yaml.");
     }
   }
 
@@ -1401,5 +1406,78 @@ export function validateComposeYaml(yamlText, options = {}) {
     ok: result.ok,
     parsed: result.ok ? parsed : null,
     problems: result.problems,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// What an env file may tell Compose
+// ---------------------------------------------------------------------------
+
+// The two file lists the restore validator knows, and whether each turns on
+// compose.email.yaml.
+const COMPOSE_FILE_LISTS = new Map([
+  ["compose.yaml", false],
+  ["compose.yaml:compose.email.yaml", true],
+]);
+const COMPOSE_FILE_LINE = /^(?:export[ \t]+)?COMPOSE_FILE=(["']?)([A-Za-z0-9._:-]+)\1[ \t]*$/;
+const COMPOSE_FILE_COMMENT_LINE = /^[ \t]*#[ \t]*COMPOSE_FILE=compose\.yaml(?::compose\.email\.yaml)?[ \t]*$/;
+const CONFAB_ENV_FILE_LINE = /^(?:export[ \t]+)?CONFAB_ENV_FILE=(["']?)(\/[A-Za-z0-9._\/-]+)\1[ \t]*$/;
+
+/**
+ * Checks what an env file can make Compose do besides interpolate values.
+ * Compose reads COMPOSE_FILE, COMPOSE_PATH_SEPARATOR, COMPOSE_PROJECT_NAME,
+ * COMPOSE_PROFILES, COMPOSE_ENV_FILES and the like from the env file, and
+ * compose.yaml mounts ${CONFAB_ENV_FILE} into workerd, so either can change
+ * what runs.
+ *
+ * Compose's env-file grammar accepts `KEY: value`, leading whitespace,
+ * `export`, a second assignment after a closing quote, and quoted values that
+ * run across lines, so this does not parse it. It treats every line that
+ * contains `COMPOSE_` or `CONFAB_ENV_FILE` (any case) as a setting, and allows
+ * only one plain `COMPOSE_FILE=` line naming one of the two lists, its
+ * commented-out form, and `CONFAB_ENV_FILE=` naming `envFile` itself. Lines
+ * are split on LF only, so a CR or Unicode separator cannot hide a second
+ * setting from this check. The restore still renders with Compose afterwards,
+ * which is the check of what actually runs; this one fails closed earlier,
+ * before any file is written.
+ *
+ * Problems name line numbers, never line text, which may hold a secret.
+ */
+export function validateEnvFileForCompose(envText, { envFile }) {
+  const problems = [];
+  let fileList = null;
+  const fileListLines = [];
+  envText.split("\n").forEach((rawLine, index) => {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    const lineNo = index + 1;
+    if (/compose_/i.test(line)) {
+      const match = COMPOSE_FILE_LINE.exec(line);
+      if (match !== null && COMPOSE_FILE_LISTS.has(match[2])) {
+        fileList = match[2];
+        fileListLines.push(lineNo);
+      } else if (!COMPOSE_FILE_COMMENT_LINE.test(line)) {
+        problems.push(
+          `line ${lineNo} mentions COMPOSE_ in a form the scripts do not accept. The only Compose setting allowed in the env file is ` +
+            `a line of its own reading COMPOSE_FILE=compose.yaml or COMPOSE_FILE=compose.yaml:compose.email.yaml.`,
+        );
+      }
+    }
+    if (/confab_env_file/i.test(line)) {
+      const match = CONFAB_ENV_FILE_LINE.exec(line);
+      if (match === null || match[2] !== envFile) {
+        problems.push(
+          `line ${lineNo} mentions CONFAB_ENV_FILE. compose.yaml mounts that path into workerd, so the env file may set it only to its own path (${envFile}); ` +
+            `set it in the shell instead.`,
+        );
+      }
+    }
+  });
+  if (fileListLines.length > 1) {
+    problems.push(`COMPOSE_FILE is set on line ${fileListLines.join(" and line ")}; set it once.`);
+  }
+  return {
+    ok: problems.length === 0,
+    problems,
+    emailOverride: fileList !== null && COMPOSE_FILE_LISTS.get(fileList) === true,
   };
 }

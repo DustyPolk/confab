@@ -174,10 +174,7 @@ function run(command, args, options = {}) {
 }
 
 function compose(...args) {
-  return ops.runCompose(composeConfig, projectName, args, {
-    cwd: PROJECT_ROOT,
-    env: composeEnv,
-  });
+  return ops.runCompose(composeConfig, projectName, args, { env: composeEnv });
 }
 
 const poll = ops.poll;
@@ -406,7 +403,6 @@ async function checkProductionImage() {
 async function checkComposeConfiguration() {
   const { rendered: config } = ops.renderCompose(composeConfig, {
     projectName,
-    cwd: PROJECT_ROOT,
     env: composeEnv,
   });
   const services = Object.keys(config.services ?? {}).sort();
@@ -1845,7 +1841,7 @@ async function cleanup() {
     console.log(`  env file: ${localEnvFile}`);
     console.log(`  Caddy root CA: ${rootCaFile}`);
     console.log(
-      `  Tear down with: CONFAB_ENV_FILE=${localEnvFile} docker ${ops.composeArgs(composeConfig, projectName, ["down", "-v"]).join(" ")}`,
+      `  Tear down with: ${ops.composeCommandLine(composeConfig, projectName, ["down", "-v"], composeEnv)}`,
     );
     return;
   }
