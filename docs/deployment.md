@@ -2065,7 +2065,7 @@ Docker is older than 26.
 | --- | --- | --- |
 | `CONFAB_BACKUP_MODE` | `online` | `online` or `quiesced`. |
 | `CONFAB_BACKUP_ONLINE_FALLBACK` | `quiesced` | What an online run that cannot proceed does: `quiesced` takes the snapshot the old way in the same run, `fail` fails the run and touches nothing. |
-| `CONFAB_BACKUP_ONLINE_BUDGET_SECONDS` | `3600` | The most the online copy may take. The effective limit is the smaller of this and half the R2 delete grace. |
+| `CONFAB_BACKUP_ONLINE_BUDGET_SECONDS` | `3600` | The most the online copy may take. The effective limit is the smaller of this and half the R2 delete grace, in whole seconds rounded down. |
 | `CONFAB_SNAPSHOT_HELPER_IMAGE` | `node:26.12.1-trixie-slim` | The helper's image. The default is one of the pinned images; the run pulls it once if the host lacks it. |
 
 A value that is not recognised never stops the nightly run. The run says so and uses the

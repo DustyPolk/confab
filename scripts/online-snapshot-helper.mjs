@@ -503,8 +503,9 @@ export function takeOnlineSnapshot({
 /** The rest of the snapshot, once the contract is known: the files, the grace read again, the checks. */
 function finishSnapshot({ dataDir, outDir, sqliteDir, r2Dir, r2Bucket, knownContractVersions, budgetSeconds, clock, liveDirectory, outSqlite, databases, workspace, started, startedWall, runStarted }) {
   const { graceSeconds } = workspace.contract;
-  const budgetMs = Math.min(budgetSeconds * 1000, Math.floor((graceSeconds * 1000) / 2));
-  const effectiveBudgetSeconds = Math.floor(budgetMs / 1000);
+  // Whole seconds, as the manifest records the budget and checks the copy against it.
+  const effectiveBudgetSeconds = Math.min(budgetSeconds, Math.floor(graceSeconds / 2));
+  const budgetMs = effectiveBudgetSeconds * 1000;
   const checkTime = () => {
     if (clock.mono() - started > budgetMs || clock.mono() - runStarted > budgetSeconds * 1000) {
       throw new OnlineFailure("online_budget_exceeded", `The online snapshot used its budget of ${effectiveBudgetSeconds} s (at most half of the ${graceSeconds} s R2 delete grace and CONFAB_BACKUP_ONLINE_BUDGET_SECONDS) before the files were copied.`);

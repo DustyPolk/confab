@@ -361,6 +361,19 @@ describe("the grace and the budget", () => {
     expect(failure.message).toMatch(/over the budget of 3 s/);
   });
 
+  it("keeps the budget in whole seconds, so a copy that ends in the last half second of an odd grace's half is refused, as the manifest would refuse it", () => {
+    fixture.writer.exec("UPDATE r2_delete_grace SET seconds = 5");
+    const slow = steppedClock(() => slow.advance(2300));
+    const failure = failureOf(() => takeOnlineSnapshot(options({ clock: slow.clock })));
+    expect(failure.code).toBe("online_budget_exceeded");
+    expect(failure.message).toMatch(/over the budget of 2 s/);
+    fs.rmSync(fixture.out, { recursive: true });
+    fs.mkdirSync(fixture.out);
+    const onTime = steppedClock(() => onTime.advance(2000));
+    const report = takeOnlineSnapshot(options({ clock: onTime.clock }));
+    expect(report).toMatchObject({ budgetSeconds: 2, copyElapsedMs: 2000 });
+  });
+
   it("does not block the writer while it reads", () => {
     fixture.writer.exec("INSERT INTO messages VALUES ('m1', 'x')");
     const writes: string[] = [];
