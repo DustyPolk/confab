@@ -15,6 +15,8 @@ export function runForDestination<T>(
     purpose: string;
     logger: Logger;
     lock?: boolean;
+    notice?: string | (() => string);
+    settle?: (outcome: { lock: BackupLock; value: T | RemoteRefusal }) => void;
     env?: Record<string, string | undefined>;
     deps?: {
       locateRoots?: (config: never) => { dataMount: { hostPath: string } | null; extraRoots: string[] };

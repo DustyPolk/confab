@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { STATUS_FILE_NAME, buildStatus, parseStatus, pingUrlFor, recordVerification } from "./backup-status.mjs";
+import { STATUS_FILE_NAME, buildStatus, parseStatus, pingUrlFor, recordDrillRun } from "./backup-status.mjs";
 import { parseDestinations, parseSystemdTimespan } from "./destination-config.mjs";
 import * as ops from "./ops.mjs";
 import { ensureResticImage, loadSecrets, openResticSession, uploadToDestination } from "./restic.mjs";
@@ -271,18 +271,18 @@ function readStatus(backupDir) {
 }
 
 /**
- * Records that a restore drill passed for destination `id`: sets its
- * lastVerifiedAt in status.json, under the held backup lock. Returns the
- * snapshot id status.json last recorded for the destination (null if none)
- * and whether anything was written: a destination with no entry has nothing
- * to record on.
+ * Records a restore drill's outcome for destination `id` in status.json's
+ * `drills`, under the held backup lock. Returns the snapshot id status.json
+ * last recorded uploading to the destination (null if none) and whether
+ * anything was written: with no status.json (no backup has run) there is
+ * nothing to record on.
  */
-export function recordDrillPassed({ lock, backupDir, id, logger }) {
+export function recordDrill({ lock, backupDir, id, outcome, failureCode = null, snapshotId = null, logger }) {
   if (!lock.held) {
     throw new Error("Internal error: status.json is written only while the backup lock is held.");
   }
   const previous = readStatus(backupDir);
-  const next = recordVerification({ previous, now: new Date().toISOString(), id });
+  const next = recordDrillRun({ previous, now: new Date().toISOString(), id, outcome, failureCode, snapshotId });
   const lastUploaded = previous?.destinations?.[id]?.snapshotId ?? null;
   if (next === null) {
     return { recorded: false, lastUploaded };

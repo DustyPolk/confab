@@ -1910,6 +1910,7 @@ longest the run can take, which is the sum of these limits:
 
 | Part | Limit | Default |
 | --- | --- | --- |
+| Waiting for a [restore drill](#restore-drill) that holds the lock to give way | fixed | 5 min |
 | Stopping `workerd` | the Compose `stop_grace_period` plus 30 seconds | 1 min |
 | Copying `/data` | `CONFAB_COPY_TIMEOUT_SECONDS` | 60 min |
 | Restarting `workerd` | `CONFAB_HEALTH_TIMEOUT_SECONDS` (15 seconds without a health URL) | 1 min |
@@ -1917,7 +1918,7 @@ longest the run can take, which is the sum of these limits:
 | Checking and pulling the restic image (only with destinations) | 1 minute plus 10 minutes | 11 min |
 | Uploads | the sum of every destination's budget | 60 min each |
 
-With the defaults that is 83 minutes plus 60 minutes per destination: 203 minutes for two
+With the defaults that is 88 minutes plus 60 minutes per destination: 208 minutes for two
 destinations. The shipped `TimeoutStartSec=4h` (240 minutes) fits two destinations at the default
 budget and not three. Raise it when you add a destination or raise a budget, for example for the
 first upload of a large Workspace over a slow link. At the start of each run under systemd, the
@@ -2175,7 +2176,13 @@ log has a failure code and a fixed hint.
 | `upload_failed` | restic did not finish the upload (a network drop, a full bucket, a quota, or a partial read of the snapshot). The next run retries. |
 | `verify_failed` | The upload does not match the manifest, or the read-back found a damaged pack. The data in that destination is suspect. Run `restic check --read-data` with your own restic and password; `restic repair packs` is the documented repair. The local snapshot is unaffected. |
 | `retention_failed` | The snapshot uploaded and verified, but `forget` or `prune` failed. Old snapshots stay until a later run succeeds. |
-| `download_failed` | Only `restore.mjs --from` and `backup-verify.mjs` print this (it is never in `status.json`): restic could not read the snapshot back, or its manifest was over the 1 MiB limit. The repository may be damaged (run `restic check --read-data` with your own restic) or the network dropped. Nothing live was changed. |
+| `download_failed` | Only `restore.mjs --from` and `backup-verify.mjs` report this (a backup never records it; a drill records it under `drills`): restic could not read the snapshot back, or its manifest was over the 1 MiB limit. The repository may be damaged (run `restic check --read-data` with your own restic) or the network dropped. Nothing live was changed. |
+| `snapshot_not_found` | Restore and drill only: the destination holds no Confab snapshot, or not the one asked for. Check that backups upload there. |
+| `manifest_invalid` | Restore and drill only: the snapshot's manifest in the destination is not valid JSON or does not pass the checks a local manifest passes (for example a string with a control character). Nothing was downloaded. Treat the repository as tampered with until you know why. |
+| `not_enough_space` | Restore and drill only: the backup directory has less free space than the snapshot needs plus 10%. Nothing was downloaded. |
+| `listing_mismatch` | Restore and drill only: the files restic lists for the snapshot differ from its manifest. Nothing was downloaded. Treat the repository as tampered with. |
+| `staging_invalid` | Restore and drill only: the download does not have the layout restic should have written, or its manifest is not the one the listing step read. |
+| `snapshot_invalid` | Restore and drill only: the download failed a check a restore makes (a checksum, the Worker layout, the configuration, the Compose files). The journal names it. |
 | `budget_exceeded` | The destination used up its `CONFAB_DEST_<ID>_BUDGET_MINUTES` (default 60). The next run continues where restic stopped. For a first upload of a large Workspace, raise the budget and `TimeoutStartSec` together (see [Scheduling](#scheduling)). |
 | `image_unavailable` | The pinned restic image is not on the host and could not be pulled. Check the host's access to Docker Hub, or `docker pull` the image named in the journal. |
 | `interrupted` | A signal stopped the run (`systemctl stop`, the unit's start timeout, or Ctrl-C). The next run retries. |
@@ -2188,6 +2195,29 @@ size added, and the duration. It never holds restic's messages or a path. A fail
 success's time, so a destination that has stopped working is visible as a growing gap. When a local
 step after the commit fails (weekly promotion or local pruning), the local entry is `failed` but its
 snapshot id and size are this run's committed snapshot.
+
+`lastVerifiedAt` in a destination entry is the last nightly read-back that passed (see Verify
+above). The [restore drill](#restore-drill) has its own record, `drills`, keyed by destination ID,
+absent until a drill has run there:
+
+```json
+"drills": {
+  "OFFSITE": {
+    "lastRunAt": "2026-12-20T05:00:41.512Z",
+    "lastOutcome": "failed",
+    "failureCode": "download_failed",
+    "lastPassedAt": "2026-12-13T05:00:38.009Z",
+    "lastPassedSnapshotId": "nightly-2026-12-13"
+  }
+}
+```
+
+`lastOutcome` is `ok` or `failed`; `failureCode` is `null` or one of the codes above. A failure keeps
+the last pass's time and snapshot, so a monitor can alert on `lastOutcome` or on `lastPassedAt`
+growing old (a drill that keeps giving way to backups records nothing, which shows only as an old
+`lastPassedAt`). The drill writes this record under the backup lock and changes nothing else: not
+`updatedAt` (which stays the last backup's) and not `lastVerifiedAt`. A backup keeps the record of
+every destination it still lists.
 
 #### Notice a backup that did not run
 
@@ -2290,25 +2320,42 @@ A backup nobody has restored is a hope. `pnpm backup:verify -- --destination OFF
 (`node scripts/backup-verify.mjs --destination OFFSITE`) downloads the **newest** snapshot in that
 destination, runs it through everything `restore.mjs` checks before it changes anything (steps 1 to
 7 above, up to and including the integrity and configuration validation), removes it, and records
-the time as `lastVerifiedAt` in `status.json`. It stops no container, writes no configuration, and
-does not touch `/data`. If `status.json` has no entry for the destination (no backup has recorded
-one), it says so and records nothing. It holds the backup lock while it runs.
+the outcome under `drills` in `status.json` (see [Failure codes](#failure-codes)). It stops no
+container, writes no configuration, and does not touch `/data`. If there is no `status.json` yet (no
+backup has run), it says so and records nothing. It holds the backup lock while it runs.
+
+The backup always wins. A backup or restore that finds a running drill holding the lock asks it to
+give way (by touching `.drill-yield-request` in the backup directory) and waits up to 5 minutes. The
+drill checks for the request every second during the download and before each file of the checksum
+pass, so it stops within seconds, or once the file it is hashing is done (a few seconds per GB). It
+removes its staging directory, releases the lock, records nothing, says it gave way, and exits 75.
+A drill that starts while a backup or restore runs exits 75 at once. The unit has
+`SuccessExitStatus=75`, so giving way does not fail it or trigger `OnFailure=`. This design keeps
+the drill on the backup lock, rather than giving it a lock of its own, because a backup and a drill
+share the staging area (a backup's cleanup removes every `.staging-*`), the restic cache, the disk
+space the space check counts, and `status.json`. A missed drill can run next week; a missed nightly
+cannot be made up.
 
 `confab-backup-verify.timer` runs it on Sundays at 05:00 (after the 03:00 backup).
 Install the two units as the header of `deploy/systemd/confab-backup-verify.service` says and
 set `CONFAB_VERIFY_DESTINATION=OFFSITE` in `/etc/confab/backup.env`; to drill several destinations,
-copy the units under other names. If a backup is still running at 05:00, the drill stops at once
-with the lock message and the next week tries again. The drill uses the same time budget as the
+copy the units under other names. Both timers are `Persistent=`, so after downtime both fire at
+boot. The drill unit's `After=confab-backup.service` makes the backup run first. The drill uses the same time budget as the
 upload (`CONFAB_DEST_<ID>_BUDGET_MINUTES`), plus a checksum pass over the downloaded files that has
 no limit of its own.
 
 A failed drill exits non-zero, so the unit fails (`systemctl status`, `journalctl -u
-confab-backup-verify.service`, `OnFailure=`) and `status.json` is left as it was: it has no field
-for a failed drill yet, so a monitor that reads only `status.json` will see `lastVerifiedAt` age
-instead. A destination whose newest snapshot is older than the one the last backup recorded
-uploading there is reported as a possible rollback, but is not a failure. Note that the nightly
-upload's own read-back (`VERIFY_PERCENT`) also sets `lastVerifiedAt`; the drill sets it only after
-a full download and the checks above.
+confab-backup-verify.service`, `OnFailure=`), and records `lastOutcome: "failed"` with its failure
+code under `drills`. A drill stopped by a signal (`systemctl stop`, the unit's start timeout)
+records `interrupted`. A destination whose newest snapshot is older than the one the last backup
+recorded uploading there is reported as a possible rollback, but is not a failure.
+
+| Exit status | Meaning |
+| --- | --- |
+| 0 | The drill passed and was recorded. |
+| 75 | The drill gave way to a backup or restore; nothing was recorded. Not a failure. |
+| 128 + signal | A signal stopped it (130 SIGINT, 143 SIGTERM); recorded as `interrupted`. |
+| 1 | The drill failed; the failure code is in the journal and under `drills`. |
 
 What a passing drill proves: the password and credentials open the repository today, the newest
 snapshot downloads completely and exactly (every byte read, every file matching its recorded size
@@ -2993,11 +3040,14 @@ reuse an existing `confab:production`), and runs the stack with Caddy on plain H
 9. **Restore from a destination:** snapshots are built from copies of the real snapshot, each
    uploaded to its own local-path repository: a file the manifest does not list, a symlink in
    `data/`, a wrong checksum in the manifest, a `confab-id` tag naming another id than the
-   manifest, a manifest claiming more bytes than the disk has free, and a corrupted pack. Each
+   manifest, a manifest claiming more bytes than the disk has free, terminal escapes and bidi controls in
+   manifest strings, and a corrupted pack. Each
    makes `restore.mjs --from` and `backup-verify.mjs` exit non-zero before any live change, with no
    staging directory, lock, or restic container left, nothing from the repository repeated, and
-   `status.json` unchanged by the drill. The drill on the NAS destination passes, records only
-   `lastVerifiedAt`, and leaves workerd and the configuration untouched. SIGINT, SIGTERM, SIGHUP,
+   the drill's failure recorded under `drills` with its code and nothing else in `status.json`
+   changed. The drill on the NAS destination passes, records only its `drills` entry, and leaves
+   workerd and the configuration untouched. A backup started while a drill downloads waits for the
+   drill to give way and succeeds; the drill exits 75, records nothing, and leaves nothing behind. SIGINT, SIGTERM, SIGHUP,
    and SIGQUIT during a download (a shim holds the restic restore) stop a restore and a drill with
    exit 128 plus the signal and nothing left behind. Last, with the stack, local snapshots,
    `status.json`, and backup directory wiped, `restore.mjs --from NAS` lists, refuses a weekly id

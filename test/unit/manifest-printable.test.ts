@@ -36,7 +36,7 @@ function at(manifest: Json, keys: (string | number)[]): Json {
 }
 
 function setLeaf(manifest: Json, keys: (string | number)[], value: string) {
-  at(manifest, keys.slice(0, -1))[keys[keys.length - 1]] = value;
+  at(manifest, keys.slice(0, -1))[keys[keys.length - 1]!] = value;
 }
 
 const LEAVES = stringLeaves(sampleManifest());

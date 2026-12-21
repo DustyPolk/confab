@@ -97,3 +97,37 @@ export interface RunOptions {
 
 /** Runs a command synchronously; a command a signal ended fails with 128 plus the signal number. */
 export function run(command: string, args: string[], options?: RunOptions): { status: number; stdout: string; stderr: string; error?: Error };
+
+export function poll<T>(check: () => T | undefined, description: string, timeoutMs?: number, intervalMs?: number): Promise<T>;
+
+export interface OperationLock {
+  readonly path: string;
+  readonly held: boolean;
+  release(): void;
+}
+
+/** The lock holder's purpose for a restore drill starts with this. */
+export const DRILL_PURPOSE_PREFIX: string;
+export const DRILL_YIELD_FILE: string;
+export const DRILL_YIELD_WAIT_MS: number;
+
+export class LockHeldError extends Error {
+  readonly holder: { purpose: string; pid: number; startedAt?: string } | null;
+  readonly holderAlive: boolean;
+}
+
+export function drillYieldRequested(backupDir: string, now?: number): boolean;
+
+export function acquireLock(options: {
+  backupDir: string;
+  purpose: string;
+  logger?: { info(message: string): void; warn(message: string): void; error(message: string): void };
+  drillWaitMs?: number;
+}): OperationLock;
+
+export class StopRequested extends Error {}
+
+export function verifySnapshotIntegrity(options: {
+  snapshot: { kind: string; id: string; dir: string; manifest: unknown; dataDir: string; configDir: string };
+  shouldStop?: () => boolean;
+}): { ok: boolean; problems: string[] };

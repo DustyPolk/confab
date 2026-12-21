@@ -92,10 +92,13 @@ export function uploadAll(options: {
 
 export function previouslyConfiguredIds(backupDir: string): string[];
 
-export function recordDrillPassed(options: {
+export function recordDrill(options: {
   lock: BackupLock;
   backupDir: string;
   id: string;
+  outcome: "ok" | "failed";
+  failureCode?: string | null;
+  snapshotId?: string | null;
   logger: Logger;
 }): { recorded: boolean; lastUploaded: string | null };
 

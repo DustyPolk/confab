@@ -424,6 +424,13 @@ describe("TimeoutStartSec against the run's limits", () => {
     expect(warning).toContain("recorded as interrupted");
   });
 
+  it("counts the wait for a restore drill to give way the lock", () => {
+    const fiveMinutes = 5 * 60_000;
+    expect(startTimeoutWarnings({ ...defaults, lockWaitMs: fiveMinutes, unitTimeoutMs: 4 * hour, budgetsMs: [hour, hour] })).toEqual([]);
+    const [warning] = startTimeoutWarnings({ ...defaults, lockWaitMs: fiveMinutes, unitTimeoutMs: 203 * 60_000, budgetsMs: [hour, hour] });
+    expect(warning).toContain("less than the 208 min this run may need: 5 min waiting for a restore drill to give way, 72 min for the local snapshot");
+  });
+
   it("warns when one run may outlast the daily timer", () => {
     const warnings = startTimeoutWarnings({ ...defaults, unitTimeoutMs: Infinity, budgetsMs: [24 * hour] });
     expect(warnings).toHaveLength(1);

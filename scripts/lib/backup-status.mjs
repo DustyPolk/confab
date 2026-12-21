@@ -22,6 +22,12 @@ const FAILURE_CODES = Object.freeze([
   "budget_exceeded",
   "image_unavailable",
   "interrupted",
+  "snapshot_not_found",
+  "manifest_invalid",
+  "not_enough_space",
+  "listing_mismatch",
+  "staging_invalid",
+  "snapshot_invalid",
   "unknown",
 ]);
 
@@ -42,6 +48,12 @@ export const FAILURE_HINTS = Object.freeze({
   budget_exceeded: "the destination's time budget ran out: raise CONFAB_DEST_<ID>_BUDGET_MINUTES (and TimeoutStartSec) or check the link; the next run retries",
   image_unavailable: "the pinned restic image is not on this host and could not be pulled: check access to the registry, or docker pull the image named in the journal by hand",
   interrupted: "the run was stopped by a signal (systemctl stop, the unit's start timeout, or Ctrl-C); the next run retries",
+  snapshot_not_found: "the destination holds no Confab snapshot (or not the one asked for): check that backups upload to it",
+  manifest_invalid: "the snapshot's manifest in the destination is not valid: the repository may have been tampered with; see the journal",
+  not_enough_space: "the backup directory has too little free space for the snapshot: free space, then rerun",
+  listing_mismatch: "the files in the destination's snapshot do not match its manifest: the repository may have been tampered with; see the journal",
+  staging_invalid: "the downloaded snapshot does not have the layout restic should have written: see the journal",
+  snapshot_invalid: "the downloaded snapshot failed a check a restore makes (a checksum, the Worker layout, or the configuration): see the journal",
   unknown: "see the journal",
 });
 
@@ -103,7 +115,28 @@ export function parseStatus(text) {
       return null;
     }
   }
+  if (value.drills !== undefined) {
+    if (value.drills === null || typeof value.drills !== "object" || Array.isArray(value.drills)) {
+      return null;
+    }
+    for (const [id, drill] of Object.entries(value.drills)) {
+      if (!DESTINATION_ID_PATTERN.test(id) || !validDrill(drill)) {
+        return null;
+      }
+    }
+  }
   return value;
+}
+
+function validDrill(drill) {
+  return (
+    drill !== null && typeof drill === "object" &&
+    ISO_PATTERN.test(drill.lastRunAt) &&
+    ((drill.lastOutcome === "ok" && drill.failureCode === null) ||
+      (drill.lastOutcome === "failed" && FAILURE_CODES.includes(drill.failureCode))) &&
+    (drill.lastPassedAt === null || ISO_PATTERN.test(drill.lastPassedAt)) &&
+    nullableString(drill.lastPassedSnapshotId)
+  );
 }
 
 function mergeTarget(previous, attempt, now) {
@@ -156,6 +189,7 @@ export function buildStatus({ previous, now, local, attempts, configuredIds }) {
   }
   // A local step that failed after the commit leaves this run's snapshot committed: name it, not the previous one.
   const committed = local.outcome === "failed" ? local.committed ?? null : null;
+  const drills = Object.fromEntries(configuredIds.filter((id) => previous?.drills?.[id] !== undefined).map((id) => [id, previous.drills[id]]));
   return {
     schemaVersion: 1,
     updatedAt: now,
@@ -166,22 +200,34 @@ export function buildStatus({ previous, now, local, attempts, configuredIds }) {
       outageMs: local.outcome === "ok" ? local.outageMs : previous?.local?.outageMs ?? null,
     },
     destinations,
+    ...(Object.keys(drills).length === 0 ? {} : { drills }),
   };
 }
 
 /**
- * The status after a restore drill passed for destination `id`: its
- * lastVerifiedAt is `now`, and nothing else changes (updatedAt stays the last
- * backup's, so a monitor that watches it still watches the backup). Null when
- * there is no status or it has no entry for `id`: the drill has nothing to
- * record on, and says so.
+ * The status after a restore drill for destination `id` ran to an outcome:
+ * its `drills` entry records when it ran, the outcome and failure code, and
+ * when it last passed. Nothing else changes: updatedAt stays the last
+ * backup's, so a monitor that watches it still watches the backup, and
+ * lastVerifiedAt stays the nightly read-back's. Null when there is no
+ * status.json yet (no backup has run): there is nothing to record on.
  */
-export function recordVerification({ previous, now, id }) {
-  const prior = previous?.destinations?.[id];
-  if (previous === null || previous === undefined || prior === undefined) {
+export function recordDrillRun({ previous, now, id, outcome, failureCode = null, snapshotId = null }) {
+  if (previous === null || previous === undefined) {
     return null;
   }
-  return { ...previous, destinations: { ...previous.destinations, [id]: { ...prior, lastVerifiedAt: now } } };
+  const prior = previous.drills?.[id];
+  const drill =
+    outcome === "ok"
+      ? { lastRunAt: now, lastOutcome: "ok", failureCode: null, lastPassedAt: now, lastPassedSnapshotId: snapshotId }
+      : {
+          lastRunAt: now,
+          lastOutcome: "failed",
+          failureCode: FAILURE_CODES.includes(failureCode) ? failureCode : "unknown",
+          lastPassedAt: prior?.lastPassedAt ?? null,
+          lastPassedSnapshotId: prior?.lastPassedSnapshotId ?? null,
+        };
+  return { ...previous, drills: { ...previous.drills, [id]: drill } };
 }
 
 /** The URL for a dead-man's-switch ping: the base on success, `<base>/fail` on failure. */

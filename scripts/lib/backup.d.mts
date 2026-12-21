@@ -171,6 +171,11 @@ export function validateConfigFileMode(
   modeString: unknown,
 ): ConfigFileModeValidationResult;
 export function clampConfigFileMode(name: string, rawMode: number): number;
+/** Whether `text` holds a control, format, bidi or other hidden character. */
+export function hasHiddenCharacters(text: string): boolean;
+/** `text` with every hidden character replaced by "?". */
+export function printable(text: unknown): string;
+
 export function validateManifest(
   manifest: unknown,
   expected?: ManifestExpectation,

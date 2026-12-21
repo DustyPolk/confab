@@ -7,19 +7,24 @@
 // Under the backup lock, it downloads the destination's newest snapshot into a
 // staging directory and runs it through exactly the checks a restore makes
 // before it touches anything: the manifest, every file's size and SHA-256, the
-// Worker layout, the configuration targets, and the Compose files. On success it
-// removes the staging directory and records the time as lastVerifiedAt for the
-// destination in status.json. On failure it records nothing (status.json has
-// no field for a drill failure yet), prints why, and exits non-zero, so the
-// systemd unit fails and `systemctl status`, the journal, and OnFailure= show
-// it. It does not stop workerd, write configuration, read the live /data, or
-// need the app image.
+// Worker layout, the configuration targets, and the Compose files. It removes
+// the staging directory and records the outcome in status.json's `drills`
+// entry for the destination: when it ran, whether it passed, the failure code,
+// and when it last passed. A failure also exits non-zero, so the systemd unit
+// fails and `systemctl status`, the journal, and OnFailure= show it. It does not
+// stop workerd, write configuration, read the live /data, or need the app image.
+//
+// The backup always wins: a backup or restore that needs the lock asks a
+// running drill to give way, and the drill stops at its next step, removes its
+// staging directory, records nothing, and exits 75 (EX_TEMPFAIL). A drill that
+// finds the lock held by a running backup or restore exits 75 the same way.
+// The unit treats 75 as success, so giving way never pages.
 //
 // What it proves and what it does not: docs/deployment.md, "Restore drill".
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { recordDrillPassed, signalExitCode } from "./lib/backup-run.mjs";
+import { recordDrill, signalExitCode } from "./lib/backup-run.mjs";
 import * as ops from "./lib/ops.mjs";
 import { withFetchedSnapshot } from "./lib/remote-fetch.mjs";
 import { sanitizeBlock } from "./lib/remote-restore.mjs";
@@ -29,6 +34,10 @@ import { prepareSnapshotForRestore } from "./lib/restore-preflight.mjs";
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const logger = ops.createLogger("backup-verify");
 
+/** The drill gave way to a backup or restore (EX_TEMPFAIL); the unit counts it as success. */
+const GAVE_WAY_EXIT_CODE = 75;
+const YIELD_POLL_MS = 1000;
+
 const HELP = `Restore drill: prove the newest snapshot in a backup destination restores.
 
 Usage:
@@ -36,8 +45,10 @@ Usage:
 
 Downloads the newest snapshot from destination <ID> (set in CONFAB_DESTINATIONS),
 checks it exactly as a restore does before it changes anything, removes it, and
-records lastVerifiedAt in status.json. Changes no live state. Exits non-zero if
-the snapshot cannot be fetched or does not pass.
+records the outcome under "drills" in status.json. Changes no live state.
+
+Exit status: 0 passed; 75 gave way to a backup or restore that needed the lock
+(nothing recorded; run it again later); any other non-zero value failed.
 
 Environment: CONFAB_BACKUP_DIR, CONFAB_DESTINATIONS and CONFAB_DEST_<ID>_* as for the backup.
 `;
@@ -61,6 +72,67 @@ function parseArgs(argv) {
   return options;
 }
 
+const GAVE_WAY = { ok: false, code: "gave_way", message: "a backup or restore asked for the lock" };
+
+/**
+ * Fetches and checks the newest snapshot. Stops at its next step when a
+ * backup or restore asks it to give way: during the download (polled every
+ * second) and before each file the checksum pass hashes.
+ */
+async function drill({ config, destination, openSession, signal }) {
+  const yielded = new AbortController();
+  const yieldRequested = () => {
+    if (!yielded.signal.aborted && ops.drillYieldRequested(config.backupDir)) {
+      yielded.abort("yield");
+    }
+    return yielded.signal.aborted;
+  };
+  const timer = setInterval(yieldRequested, YIELD_POLL_MS);
+  try {
+    const fetched = await withFetchedSnapshot(
+      { openSession, destination, requestedId: null, backupDir: config.backupDir, signal: AbortSignal.any([signal, yielded.signal]), logger },
+      async ({ snapshotDir, info }) => {
+        prepareSnapshotForRestore({ config, info, snapshotDir, logger, shouldStop: yieldRequested });
+        return info.id;
+      },
+    );
+    return !fetched.ok && yieldRequested() ? GAVE_WAY : fetched;
+  } catch (error) {
+    if (yieldRequested()) {
+      return GAVE_WAY;
+    }
+    // The snapshot came from a repository someone else may control: nothing it says is printed raw.
+    return { ok: false, code: signal.aborted ? "interrupted" : "snapshot_invalid", message: sanitizeBlock(ops.formatError(error)) };
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+/** Records the outcome under the lock (not when the drill gave way), and says if the destination looks rolled back. */
+function settle({ lock, value, config, id }) {
+  if (value.code === "gave_way") {
+    return;
+  }
+  const { recorded, lastUploaded } = recordDrill({
+    lock,
+    backupDir: config.backupDir,
+    id,
+    outcome: value.ok ? "ok" : "failed",
+    failureCode: value.ok ? null : value.code,
+    snapshotId: value.ok ? value.value : null,
+    logger,
+  });
+  if (!recorded) {
+    logger.warn(`status.json does not exist yet (no backup has run), so this drill's outcome was not recorded there.`);
+  }
+  if (value.ok && lastUploaded !== null && value.value < lastUploaded) {
+    logger.warn(
+      `The newest snapshot in ${id} is ${value.value}, older than ${lastUploaded}, which the last backup recorded uploading there: ` +
+        "the destination may have been rolled back or its newer snapshots deleted.",
+    );
+  }
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
@@ -74,48 +146,45 @@ async function main() {
   const config = ops.resolveOpsConfig({ defaultRepoRoot: REPO_ROOT });
   ops.assertDockerAvailable();
 
-  const { value, interruptedBy } = await runForDestination(
-    { config, id, purpose: `restore drill ${id}`, logger },
-    async ({ destination, openSession, signal, lock }) => {
-      let fetched;
-      try {
-        fetched = await withFetchedSnapshot(
-          { openSession, destination, requestedId: null, backupDir: config.backupDir, signal, logger },
-          async ({ snapshotDir, info }) => {
-            prepareSnapshotForRestore({ config, info, snapshotDir, logger });
-            return info.id;
-          },
-        );
-      } catch (error) {
-        // The snapshot came from a repository someone else may control: nothing it says is printed raw.
-        return { ok: false, code: signal.aborted ? "interrupted" : "snapshot_invalid", message: sanitizeBlock(ops.formatError(error)) };
-      }
-      if (fetched.ok) {
-        recordPass({ lock, config, id, snapshotId: fetched.value });
-      }
-      return fetched;
-    },
-  );
+  let outcome;
+  try {
+    outcome = await runForDestination(
+      {
+        config,
+        id,
+        purpose: `${ops.DRILL_PURPOSE_PREFIX} ${id}`,
+        logger,
+        notice: "stopping the drill, recording it as interrupted, and releasing the lock",
+        settle: ({ lock, value }) => settle({ lock, value, config, id }),
+      },
+      ({ destination, openSession, signal }) => drill({ config, destination, openSession, signal }),
+    );
+  } catch (error) {
+    if (error instanceof ops.LockHeldError && error.holderAlive) {
+      logger.info(
+        `Restore drill for ${id} gave way: the lock is held by ${JSON.stringify(error.holder.purpose)} (pid ${error.holder.pid}). ` +
+          "Nothing was recorded; the next scheduled drill runs again.",
+      );
+      process.exitCode = GAVE_WAY_EXIT_CODE;
+      return;
+    }
+    throw error;
+  }
+  const { value, interruptedBy } = outcome;
+  if (value.code === "gave_way") {
+    logger.info(
+      `Restore drill for ${id} gave way to a backup or restore that needed the lock: it stopped, removed its staging directory, and released the lock. ` +
+        "Nothing was recorded; the next scheduled drill runs again.",
+    );
+    process.exitCode = GAVE_WAY_EXIT_CODE;
+    return;
+  }
   if (!value.ok) {
     logger.error(`Restore drill for ${id} failed (${value.code}): ${value.message}`);
     process.exitCode = interruptedBy === null ? 1 : signalExitCode(interruptedBy);
     return;
   }
   logger.info(`Restore drill passed: ${value.value} from destination ${id} downloaded and passed every check a restore makes. No live state was changed.`);
-}
-
-/** Writes lastVerifiedAt, and says if the destination looks rolled back. The staged copy is already removed. */
-function recordPass({ lock, config, id, snapshotId }) {
-  const { recorded, lastUploaded } = recordDrillPassed({ lock, backupDir: config.backupDir, id, logger });
-  if (!recorded) {
-    logger.warn(`status.json has no entry for destination ${id} (no backup has recorded one), so lastVerifiedAt was not written.`);
-  }
-  if (lastUploaded !== null && snapshotId < lastUploaded) {
-    logger.warn(
-      `The newest snapshot in ${id} is ${snapshotId}, older than ${lastUploaded}, which the last backup recorded uploading there: ` +
-        "the destination may have been rolled back or its newer snapshots deleted.",
-    );
-  }
 }
 
 main().catch((error) => {

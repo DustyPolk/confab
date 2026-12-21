@@ -2085,7 +2085,20 @@ export function discoverSnapshots({ backupDir, logger }) {
  * sets under data/ and config/, and every recorded size and SHA-256 hash.
  * Returns every problem found rather than throwing so operators see all issues.
  */
-export function verifySnapshotIntegrity({ snapshot }) {
+/** Thrown by a check that was asked to stop (`shouldStop` returned true) before it finished. */
+export class StopRequested extends Error {
+  constructor() {
+    super("Stopped before the check finished.");
+    this.name = "StopRequested";
+  }
+}
+
+/**
+ * Checks a snapshot directory against its manifest: the exact set of files,
+ * their sizes and SHA-256. `shouldStop` is asked before each file is hashed;
+ * when it says true this throws StopRequested.
+ */
+export function verifySnapshotIntegrity({ snapshot, shouldStop = () => false }) {
   const problems = [];
   const { dir, manifest } = snapshot;
   const validation = validateManifest(manifest, { kind: snapshot.kind, id: snapshot.id });
@@ -2128,6 +2141,9 @@ export function verifySnapshotIntegrity({ snapshot }) {
     if (stats.size !== file.size) {
       problems.push(`data file size mismatch: ${filePath} (recorded ${file.size}, actual ${stats.size})`);
     }
+    if (shouldStop()) {
+      throw new StopRequested();
+    }
     const digest = sha256File(absolute);
     if (digest !== file.sha256) {
       problems.push(`data file checksum mismatch: ${filePath}`);
@@ -2161,6 +2177,9 @@ export function verifySnapshotIntegrity({ snapshot }) {
     const stats = fs.statSync(absolute);
     if (stats.size !== file.size) {
       problems.push(`config file size mismatch: ${storage} (recorded ${file.size}, actual ${stats.size})`);
+    }
+    if (shouldStop()) {
+      throw new StopRequested();
     }
     const digest = sha256File(absolute);
     if (digest !== file.sha256) {
@@ -2359,29 +2378,112 @@ export function pruneSnapshots({ backupDir, plan, logger }) {
 }
 
 /** Creates the exclusive operation lock inside the backup directory. */
-export function acquireLock({ backupDir, purpose, logger }) {
+/** The lock holder's purpose for a restore drill starts with this; the drill gives way to every other holder. */
+export const DRILL_PURPOSE_PREFIX = "restore drill";
+/** A backup or restore that finds a drill holding the lock touches this file to ask it to give way. */
+export const DRILL_YIELD_FILE = ".drill-yield-request";
+/** A yield request counts while it is this fresh: the waiter touches it every poll, so one a killed waiter left goes stale. */
+const YIELD_REQUEST_FRESH_MS = 15_000;
+/** How long a backup or restore waits for a drill to give way. The drill checks every second and between files. */
+export const DRILL_YIELD_WAIT_MS = 5 * 60_000;
+const LOCK_POLL_MS = 250;
+
+/** The lock is held by someone else; `holder` is what the lock file says, null if it could not be read. */
+export class LockHeldError extends Error {
+  constructor(message, { holder, holderAlive }) {
+    super(message);
+    this.name = "LockHeldError";
+    this.holder = holder;
+    this.holderAlive = holderAlive;
+  }
+}
+
+function readLockHolder(lockPath) {
+  try {
+    const holder = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+    return holder !== null && typeof holder === "object" && typeof holder.purpose === "string" && Number.isSafeInteger(holder.pid) ? holder : null;
+  } catch {
+    return null;
+  }
+}
+
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** Whether a backup or restore is asking the drill holding the lock to give way. */
+export function drillYieldRequested(backupDir, now = Date.now()) {
+  try {
+    return now - fs.statSync(path.join(backupDir, DRILL_YIELD_FILE)).mtimeMs < YIELD_REQUEST_FRESH_MS;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Takes the backup lock, or throws LockHeldError. A backup or restore that
+ * finds a live restore drill holding it asks the drill to give way and waits
+ * up to `drillWaitMs` (the backup always wins: the weekly drill can run again,
+ * a missed nightly cannot). A drill never waits.
+ */
+export function acquireLock({ backupDir, purpose, logger, drillWaitMs = DRILL_YIELD_WAIT_MS }) {
   ensureDirectory(backupDir, 0o700);
   const lockPath = path.join(backupDir, BACKUP_LOCK_FILE);
+  const yieldPath = path.join(backupDir, DRILL_YIELD_FILE);
+  const isDrill = purpose.startsWith(DRILL_PURPOSE_PREFIX);
+  const started = Date.now();
+  const deadline = started + drillWaitMs;
+  let asked = false;
   let fd;
-  try {
-    fd = fs.openSync(lockPath, "wx", 0o600);
-  } catch (error) {
-    if (error && error.code === "EEXIST") {
-      let existing = "";
-      try {
-        existing = fs.readFileSync(lockPath, "utf8").trim();
-      } catch {
-        // Lock content is advisory.
+  for (;;) {
+    try {
+      fd = fs.openSync(lockPath, "wx", 0o600);
+      break;
+    } catch (error) {
+      if (!error || error.code !== "EEXIST") {
+        throw error;
       }
-      throw new Error(
-        `Another backup or restore operation appears to be running (lock ${lockPath}${existing ? `: ${existing}` : ""}). ` +
-          "Wait for it to finish. A run that was killed (SIGKILL, a crash, or a power loss) leaves this file behind and every later run stops here. " +
-          "Before you remove it, check that no backup or restore is running: `systemctl status confab-backup.service` is not active, " +
-          `and \`ps -o pid,lstart,args -p <pid>\` with the pid above shows no node process running scripts/backup.mjs or scripts/restore.mjs. ` +
-          `Then run \`rm ${lockPath}\`.`,
-      );
     }
-    throw error;
+    const holder = readLockHolder(lockPath);
+    if (holder === null && Date.now() - started < 1000) {
+      // The holder creates the file, then writes it: give it a moment.
+      sleepSync(LOCK_POLL_MS);
+      continue;
+    }
+    const holderAlive = holder !== null && processAlive(holder.pid);
+    const drillHolds = holderAlive && holder.purpose.startsWith(DRILL_PURPOSE_PREFIX);
+    if (!isDrill && drillHolds && Date.now() < deadline) {
+      fs.writeFileSync(yieldPath, `${JSON.stringify({ purpose, pid: process.pid })}\n`, { mode: 0o600 });
+      if (!asked && logger !== undefined) {
+        logger.info(`A restore drill (pid ${holder.pid}) holds the lock; it has been asked to give way. Waiting up to ${Math.round(drillWaitMs / 60_000)} minutes.`);
+      }
+      asked = true;
+      sleepSync(LOCK_POLL_MS);
+      continue;
+    }
+    if (asked) {
+      fs.rmSync(yieldPath, { force: true });
+    }
+    const shown = holder === null ? "" : `: ${JSON.stringify(holder)}`;
+    throw new LockHeldError(
+      (asked && drillHolds ? `The restore drill holding the lock did not give way within ${Math.round(drillWaitMs / 60_000)} minutes. ` : "") +
+        `Another backup or restore operation appears to be running (lock ${lockPath}${shown}). ` +
+        "Wait for it to finish. A run that was killed (SIGKILL, a crash, or a power loss) leaves this file behind and every later run stops here. " +
+        "Before you remove it, check that no backup or restore is running: `systemctl status confab-backup.service` is not active, " +
+        `and \`ps -o pid,lstart,args -p <pid>\` with the pid above shows no node process running scripts/backup.mjs or scripts/restore.mjs. ` +
+        `Then run \`rm ${lockPath}\`.`,
+      { holder, holderAlive },
+    );
+  }
+  if (asked) {
+    fs.rmSync(yieldPath, { force: true });
   }
   const payload = JSON.stringify({ purpose, pid: process.pid, startedAt: new Date().toISOString() });
   fs.writeFileSync(fd, `${payload}\n`);

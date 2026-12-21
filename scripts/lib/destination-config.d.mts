@@ -65,6 +65,7 @@ export function parseDestinations(
 export function parseSystemdTimespan(text: string): number | null;
 
 export function startTimeoutWarnings(input: {
+  lockWaitMs?: number;
   unitTimeoutMs: number | null;
   localMs: number;
   imageMs: number;

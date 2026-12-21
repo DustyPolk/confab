@@ -590,6 +590,7 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem }) {
       for (const warning of [
         ...startTimeoutWarnings({
           unitTimeoutMs: unitTimeouts?.startMs ?? null,
+          lockWaitMs: ops.DRILL_YIELD_WAIT_MS,
           localMs: localPhaseLimitMs(config, graceSeconds),
           imageMs: settings.destinations.length > 0 ? IMAGE_CHECK_LIMIT_MS : 0,
           budgetsMs: settings.destinations.map((destination) => destination.budgetMs),

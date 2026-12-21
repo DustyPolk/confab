@@ -12,6 +12,7 @@ import {
   SNAPSHOT_SCHEMA_VERSION,
   WORKERD_VERSION_LABEL,
 } from "../../scripts/lib/backup.mjs";
+import * as ops from "../../scripts/lib/ops.mjs";
 import {
   composeArgs,
   renderCompose,
@@ -492,6 +493,28 @@ process.exit(1);
   fs.writeFileSync(dockerPath, script, { mode: 0o755 });
   return `${binDir}:${process.env.PATH ?? ""}`;
 }
+
+describe("the checksum pass a drill can be asked to leave", () => {
+  it("hashes every file when nothing asks it to stop, and stops before the next file when asked", () => {
+    const fixture = buildSnapshotFixture();
+    const manifest = JSON.parse(fs.readFileSync(path.join(fixture.snapshotDir, "manifest.json"), "utf8"));
+    const snapshot = {
+      kind: "nightly",
+      id: fixture.snapshotId,
+      dir: fixture.snapshotDir,
+      manifest,
+      dataDir: path.join(fixture.snapshotDir, "data"),
+      configDir: path.join(fixture.snapshotDir, "config"),
+    };
+    let asked = 0;
+    expect(ops.verifySnapshotIntegrity({ snapshot, shouldStop: () => (asked += 1) < 0 })).toEqual({ ok: true, problems: [] });
+    const files = manifest.data.files.length + manifest.config.files.length + 1;
+    expect(asked).toBe(files);
+    let calls = 0;
+    expect(() => ops.verifySnapshotIntegrity({ snapshot, shouldStop: () => (calls += 1) === 2 })).toThrow(ops.StopRequested);
+    expect(calls).toBe(2);
+  });
+});
 
 describe("restore.mjs security & rollback process seam", () => {
   it("rejects tampered manifests (unknown name, external non-env/compose, setuid mode, world-readable env) before any disk write", () => {

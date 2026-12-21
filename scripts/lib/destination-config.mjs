@@ -458,15 +458,17 @@ const TIMER_INTERVAL_MS = 86_400_000;
 
 /**
  * Compares the unit's TimeoutStartSec (null when the run is not a systemd
- * service) with the longest one run may take: the local snapshot, the restic
- * image check and pull, and every destination's budget. Returns warnings that
- * name the numbers, in minutes.
+ * service) with the longest one run may take: waiting for a restore drill
+ * to give way the lock, the local snapshot, the restic image check and pull,
+ * and every destination's budget. Returns warnings that name the numbers, in
+ * minutes.
  */
-export function startTimeoutWarnings({ unitTimeoutMs, localMs, imageMs, budgetsMs }) {
+export function startTimeoutWarnings({ unitTimeoutMs, lockWaitMs = 0, localMs, imageMs, budgetsMs }) {
   const minutes = (ms) => Math.ceil(ms / 60_000);
   const budgetsTotal = budgetsMs.reduce((sum, value) => sum + value, 0);
-  const needMs = localMs + imageMs + budgetsTotal;
+  const needMs = lockWaitMs + localMs + imageMs + budgetsTotal;
   const parts =
+    (lockWaitMs > 0 ? `${minutes(lockWaitMs)} min waiting for a restore drill to give way, ` : "") +
     `${minutes(localMs)} min for the local snapshot, ${minutes(imageMs)} min to check and pull the restic image, ` +
     `and ${minutes(budgetsTotal)} min of destination budgets (${budgetsMs.length} destination(s))`;
   const warnings = [];

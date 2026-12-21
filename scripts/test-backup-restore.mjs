@@ -1882,6 +1882,7 @@ const HOSTILE_CASES = [
     describe: "a file the manifest does not list",
     mutate: ({ dir }) => fs.writeFileSync(path.join(dir, "data", "planted-by-the-bucket.bin"), "planted"),
     expected: /unexpected file/,
+    drillCode: "listing_mismatch",
     hostileText: "planted-by-the-bucket",
     downloads: false,
   },
@@ -1890,6 +1891,7 @@ const HOSTILE_CASES = [
     describe: "a symlink in data/",
     mutate: ({ dir }) => fs.symlinkSync("/etc/passwd", path.join(dir, "data", "link-to-passwd")),
     expected: /links or devices/,
+    drillCode: "listing_mismatch",
     hostileText: "link-to-passwd",
     downloads: false,
   },
@@ -1900,6 +1902,7 @@ const HOSTILE_CASES = [
       manifest.data.files[0].sha256 = "0".repeat(64);
     },
     expected: /checksum mismatch/,
+    drillCode: "snapshot_invalid",
     downloads: true,
   },
   {
@@ -1908,6 +1911,7 @@ const HOSTILE_CASES = [
     tagId: "nightly-2026-12-12",
     asks: "nightly-2026-12-12",
     expected: /not a valid nightly-2026-12-12 manifest/,
+    drillCode: "manifest_invalid",
     downloads: false,
   },
   {
@@ -1919,6 +1923,7 @@ const HOSTILE_CASES = [
       manifest.data.files[0].size = claimed;
     },
     expected: /bytes .* free/,
+    drillCode: "not_enough_space",
     downloads: false,
   },
   {
@@ -1931,6 +1936,7 @@ const HOSTILE_CASES = [
       manifest.image.git = { commit: "73b0b26\u009b31m", dirty: false, branch: null };
     },
     expected: /not a valid nightly-2026-12-13 manifest/,
+    drillCode: "manifest_invalid",
     hostileText: "owned-title",
     downloads: false,
   },
@@ -1939,6 +1945,7 @@ const HOSTILE_CASES = [
     describe: "a corrupted pack file",
     damageRepo: ({ repo }) => corruptLargestPack(repo),
     expected: /download_failed/,
+    drillCode: "download_failed",
     downloads: null,
   },
 ];
@@ -1973,15 +1980,24 @@ async function runRemoteHostilePhase() {
     assert(liveFingerprint() === before, `${hostile.describe}: live state changed`);
     await waitForPublicHealth(10_000);
 
-    // The drill refuses the same snapshot, records nothing, and changes nothing live.
+    // The drill refuses the same snapshot, records the failure under drills and nothing else, and changes nothing live.
     const statusPath = path.join(backupDir, "status.json");
-    const statusBefore = fs.readFileSync(statusPath, "utf8");
+    const statusBefore = JSON.parse(fs.readFileSync(statusPath, "utf8"));
     const listed = runNodeScript("restore.mjs", ["--from", "HOSTILE", "--list"], built.env);
     assertPrintable(combinedOutput(listed), `--list of a repository with ${hostile.describe}`);
     const drill = runNodeScript("backup-verify.mjs", ["--destination", "HOSTILE"], built.env);
     assertPrintable(combinedOutput(drill), `the drill of a repository with ${hostile.describe}`);
     assert(drill.status !== 0, `the drill passed a repository with ${hostile.describe}:\n${truncate(combinedOutput(drill))}`);
-    assert(fs.readFileSync(statusPath, "utf8") === statusBefore, `${hostile.describe}: a failed drill changed status.json`);
+    const statusAfter = JSON.parse(fs.readFileSync(statusPath, "utf8"));
+    const recorded = statusAfter.drills?.HOSTILE;
+    assert(
+      recorded?.lastOutcome === "failed" && recorded.failureCode === hostile.drillCode,
+      `${hostile.describe}: the drill recorded ${JSON.stringify(recorded)}, not a failure with ${hostile.drillCode}`,
+    );
+    assert(
+      JSON.stringify({ ...statusAfter, drills: statusBefore.drills }) === JSON.stringify(statusBefore),
+      `${hostile.describe}: a failed drill changed status.json beyond its drills entry`,
+    );
     if (hostile.hostileText !== undefined) {
       assert(!combinedOutput(drill).includes(hostile.hostileText), `${hostile.describe}: the drill repeats a name from the repository`);
     }
@@ -1996,35 +2012,41 @@ async function runRemoteHostilePhase() {
 
 async function runRestoreDrillPhase() {
   const statusPath = path.join(backupDir, "status.json");
-  // The last backup ran with no destination, so status.json has no NAS entry: the drill passes, says it
-  // has nothing to record on, and leaves the file as it was.
-  const bare = fs.readFileSync(statusPath, "utf8");
-  assert(JSON.parse(bare).destinations.NAS === undefined, "status.json still has a NAS entry; the no-entry drill case cannot run");
+  // The last backup ran with no destination, so status.json has no NAS entry. The drill still records
+  // its own outcome under drills, and changes nothing else.
+  const bare = JSON.parse(fs.readFileSync(statusPath, "utf8"));
+  assert(bare.destinations.NAS === undefined, "status.json still has a NAS entry; the no-entry drill case cannot run");
   const noEntry = runNodeScript("backup-verify.mjs", ["--destination", "NAS"], nasEnv);
   assert(noEntry.status === 0, `the drill failed with no status.json entry:\n${truncate(combinedOutput(noEntry))}`);
-  assert(/no entry for destination NAS/.test(combinedOutput(noEntry)), `the drill did not say it had no entry to record on:\n${truncate(combinedOutput(noEntry))}`);
-  assert(fs.readFileSync(statusPath, "utf8") === bare, "the drill changed status.json though it had no entry for the destination");
+  const afterNoEntry = JSON.parse(fs.readFileSync(statusPath, "utf8"));
+  assert(afterNoEntry.drills?.NAS?.lastOutcome === "ok", `the drill did not record its pass under drills: ${JSON.stringify(afterNoEntry.drills)}`);
+  assert(JSON.stringify({ ...afterNoEntry, drills: bare.drills }) === JSON.stringify(bare), "the drill changed status.json beyond its drills entry");
 
   const refreshed = runBackupForDate(BACKUP_DATES[BACKUP_DATES.length - 1], nasEnv);
   assert(refreshed.status === 0, `the backup that records the NAS entry failed:\n${truncate(combinedOutput(refreshed))}`);
   await assertWorkerdHealthyAfterBackup("before the restore drill");
   const before = JSON.parse(fs.readFileSync(statusPath, "utf8"));
+  assert(before.drills?.NAS?.lastOutcome === "ok", "the backup did not keep the NAS drill record");
   const liveBefore = liveFingerprint();
   const drill = runNodeScript("backup-verify.mjs", ["--destination", "NAS"], nasEnv);
   assert(drill.status === 0, `the restore drill failed:\n${truncate(combinedOutput(drill))}`);
   assert(/Restore drill passed: nightly-2026-12-13/.test(combinedOutput(drill)), `the drill did not say it passed:\n${truncate(combinedOutput(drill))}`);
   const after = JSON.parse(fs.readFileSync(statusPath, "utf8"));
-  assert(after.updatedAt === before.updatedAt, "the drill changed status.json's updatedAt");
-  assert(Date.parse(after.destinations.NAS.lastVerifiedAt) > Date.parse(before.destinations.NAS.lastVerifiedAt), "the drill did not record lastVerifiedAt");
+  const record = after.drills.NAS;
   assert(
-    JSON.stringify({ ...after, destinations: { ...after.destinations, NAS: { ...after.destinations.NAS, lastVerifiedAt: null } } }) ===
-      JSON.stringify({ ...before, destinations: { ...before.destinations, NAS: { ...before.destinations.NAS, lastVerifiedAt: null } } }),
-    "the drill changed more of status.json than lastVerifiedAt",
+    record.lastOutcome === "ok" && record.failureCode === null && record.lastPassedSnapshotId === "nightly-2026-12-13" && record.lastPassedAt === record.lastRunAt,
+    `the drill recorded ${JSON.stringify(record)}`,
   );
+  assert(Date.parse(record.lastRunAt) > Date.parse(before.drills.NAS.lastRunAt), "the drill did not record a new run");
+  assert(after.updatedAt === before.updatedAt, "the drill changed status.json's updatedAt");
+  assert(after.destinations.NAS.lastVerifiedAt === before.destinations.NAS.lastVerifiedAt, "the drill changed lastVerifiedAt, which is the nightly read-back's");
+  assert(JSON.stringify({ ...after, drills: before.drills }) === JSON.stringify(before), "the drill changed more of status.json than its drills entry");
   assertNothingLeftBehind("after the drill");
   assert(liveFingerprint() === liveBefore, "the drill changed live state");
   await waitForPublicHealth(10_000);
-  checkSummaries.push("restore drill: the newest snapshot in the NAS destination downloaded and passed every restore check, lastVerifiedAt recorded and nothing else in status.json, workerd untouched, no staging or lock left");
+  checkSummaries.push(
+    "restore drill: the newest snapshot in the NAS destination downloaded and passed every restore check; the drill recorded its outcome under drills and changed nothing else in status.json (not updatedAt, not lastVerifiedAt), workerd untouched, no staging or lock left",
+  );
 }
 
 /** A docker on PATH that holds `restic restore` for a while, after touching a marker, so a signal lands mid-download. */
@@ -2087,6 +2109,74 @@ async function runRemoteSignalPhase() {
   }
   await waitForPublicHealth(10_000);
   checkSummaries.push("SIGINT, SIGTERM, SIGHUP (to the process group, output closed) and SIGQUIT during a restore's download and a drill's download: exit 128 + signal, no lock, staging or restic container left, workerd and configuration untouched");
+}
+
+/**
+ * The backup always wins: a nightly that starts while a drill downloads asks the drill to give way,
+ * waits for it, and runs; the drill stops, records nothing, and exits 75. Then a drill that starts
+ * while another process holds the lock for a backup gives way at once.
+ */
+async function runDrillGivesWayPhase() {
+  const statusPath = path.join(backupDir, "status.json");
+  const drillsBefore = JSON.stringify(JSON.parse(fs.readFileSync(statusPath, "utf8")).drills);
+  const marker = path.join(tmpDir, "drill-download-started");
+  fs.rmSync(marker, { force: true });
+  const binDir = slowRestoreShim(marker);
+  const drill = spawn(process.execPath, [path.join(PROJECT_ROOT, "scripts", "backup-verify.mjs"), "--destination", "NAS"], {
+    cwd: PROJECT_ROOT,
+    env: { ...process.env, ...scriptEnv({ ...nasEnv, PATH: `${binDir}:${process.env.PATH ?? ""}` }) },
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: true,
+  });
+  let drillOutput = "";
+  drill.stdout.on("data", (chunk) => (drillOutput += chunk));
+  drill.stderr.on("data", (chunk) => (drillOutput += chunk));
+  const drillExited = new Promise((resolve) => drill.on("close", (code, signal) => resolve({ code, signal })));
+  await ops.poll(() => (fs.existsSync(marker) ? true : undefined), "the drill's download to start", 120_000, 100);
+  const holder = JSON.parse(fs.readFileSync(path.join(backupDir, ".backup.lock"), "utf8"));
+  assert(holder.purpose === "restore drill NAS", `the lock is held by ${JSON.stringify(holder)}, not the drill`);
+
+  const started = Date.now();
+  const backup = runBackupForDate(BACKUP_DATES[BACKUP_DATES.length - 1], nasEnv);
+  const backupOutput = combinedOutput(backup);
+  assert(backup.status === 0, `the backup that started during a drill failed:\n${truncate(backupOutput)}`);
+  assert(/A restore drill \(pid \d+\) holds the lock; it has been asked to give way/.test(backupOutput), `the backup did not say it asked the drill to give way:\n${truncate(backupOutput)}`);
+  const drillExit = await drillExited;
+  assert(drillExit.code === 75, `the drill exited ${drillExit.code} (signal ${drillExit.signal}), not 75:\n${truncate(drillOutput)}`);
+  assert(/gave way to a backup or restore that needed the lock/.test(drillOutput), `the drill did not say it gave way:\n${truncate(drillOutput)}`);
+  const after = JSON.parse(fs.readFileSync(statusPath, "utf8"));
+  assert(after.local.lastOutcome === "ok" && after.destinations.NAS.lastOutcome === "ok", `the backup did not record success: ${JSON.stringify(after)}`);
+  assert(JSON.stringify(after.drills) === drillsBefore, "a drill that gave way recorded something under drills");
+  assert(!fs.existsSync(path.join(backupDir, ops.DRILL_YIELD_FILE)), "the yield request was left behind");
+  assertNothingLeftBehind("after the drill gave way to a backup");
+  await assertWorkerdHealthyAfterBackup("after the drill gave way");
+  note(`backup during a drill's download: the drill gave way (exit 75) and the backup succeeded in ${Math.round((Date.now() - started) / 1000)}s`);
+
+  // A drill that starts while a backup holds the lock gives way at once, without waiting.
+  const sleeper = spawn(process.execPath, ["--input-type=module", "-e", `
+    const ops = await import(${JSON.stringify(path.join(PROJECT_ROOT, "scripts", "lib", "ops.mjs"))});
+    ops.acquireLock({ backupDir: ${JSON.stringify(backupDir)}, purpose: "backup nightly-2026-12-20" });
+    process.stdout.write("held\\n");
+    setTimeout(() => {}, 120_000);
+  `], { stdio: ["ignore", "pipe", "inherit"] });
+  let sleeperOutput = "";
+  sleeper.stdout.on("data", (chunk) => (sleeperOutput += chunk));
+  try {
+    await ops.poll(() => (sleeperOutput.includes("held") ? true : undefined), "the lock holder to start", 10_000, 50);
+    const blocked = runNodeScript("backup-verify.mjs", ["--destination", "NAS"], nasEnv);
+    assert(blocked.status === 75, `a drill started during a backup exited ${blocked.status}, not 75:\n${truncate(combinedOutput(blocked))}`);
+    assert(/gave way: the lock is held by "backup nightly-2026-12-20"/.test(combinedOutput(blocked)), `the drill did not say who holds the lock:\n${truncate(combinedOutput(blocked))}`);
+    assert(!combinedOutput(blocked).includes("Downloaded "), "the drill downloaded while a backup held the lock");
+  } finally {
+    sleeper.kill("SIGKILL");
+    await new Promise((resolve) => sleeper.on("close", resolve));
+    fs.rmSync(path.join(backupDir, ".backup.lock"), { force: true });
+  }
+  assert(JSON.stringify(JSON.parse(fs.readFileSync(statusPath, "utf8")).drills) === drillsBefore, "a drill that gave way at once recorded something");
+  assertNothingLeftBehind("after a drill gave way at once");
+  checkSummaries.push(
+    "the backup always wins: a nightly started during a drill's download asked the drill to give way and succeeded; the drill exited 75 and recorded nothing; a drill started while a backup held the lock exited 75 at once; no lock, staging, yield request or restic container left",
+  );
 }
 
 /**
@@ -2543,6 +2633,7 @@ async function run() {
   step("Running the restore drill, and stopping a restore and a drill with each signal");
   await runRestoreDrillPhase();
   await runRemoteSignalPhase();
+  await runDrillGivesWayPhase();
   await runRemotePreflightSignalPhase();
 
   step("Sending SIGINT and SIGTERM to the restore's process group inside its live transaction");
