@@ -7,7 +7,9 @@ Found while fixing review 4, finding 8, of issue 08 (`feature/backup-remote-rest
 ## What happens now
 
 `withFetchedSnapshot` measures the staging tree's disk blocks every 2 seconds while `restic restore`
-runs. Past the manifest's total plus 10%, two filesystem blocks a file, and 64 MiB, it stops the
+runs. Past the manifest's total plus 10%, plus (2 × files + 16384) allocation units (the unit is the
+larger of statfs `bsize` and the blocks a one-byte probe takes in the staging directory, so ext4
+bigalloc clusters count; review 5, item 9), it stops the
 download and refuses it (`staging_invalid`). Unit tests drive this through the fake restic session.
 No Docker test proves it against real restic, because restic's own tools cannot build a
 repository whose content blobs hold more than its trees declare. `restic backup` writes truthful
