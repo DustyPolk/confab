@@ -36,6 +36,8 @@ export const PROJECT_VIEW_QUERY_PARAM = "view";
 
 const CHANNEL_PATH_PATTERN = /^\/channels\/([^/]+)$/;
 const CHANNEL_PROJECTS_PATH_PATTERN = /^(\/channels\/[^/]+)\/projects(?:\/([A-Za-z0-9_-]+))?$/;
+const CHANNEL_WHITEBOARDS_PATH_PATTERN =
+  /^(\/channels\/[^/]+)\/whiteboards(?:\/([A-Za-z0-9_-]+))?$/;
 const DM_CONVERSATION_PATH_PATTERN = /^\/dm\/([^/]+)$/;
 
 export type DirectMessageRoute =
@@ -68,6 +70,7 @@ export type AppRoute =
       replyMessageId: string | null;
     }
   | { kind: "channel_projects"; slug: string; projectId: string | null; view: ProjectViewMode }
+  | { kind: "channel_whiteboards"; slug: string; whiteboardId: string | null }
   | { kind: "dm_new" }
   | {
       kind: "dm";
@@ -104,6 +107,12 @@ export function parseChannelPath(pathname: string): string | null {
     return null;
   }
   return CHANNEL_SLUG_PATTERN.test(decoded) ? decoded : null;
+}
+
+/** Builds the SPA path for a Channel's Whiteboards, or for one of them. */
+export function channelWhiteboardsPath(slug: string, whiteboardId?: string): string {
+  const base = `${channelPath(slug)}/whiteboards`;
+  return whiteboardId === undefined ? base : `${base}/${encodeURIComponent(whiteboardId)}`;
 }
 
 /** Builds the SPA path for a Channel's Projects, or for one of them. */
@@ -367,6 +376,15 @@ export function parseAppRoute(pathname: string, search = ""): AppRoute {
           slug: projectsSlug,
           projectId: projects?.[2] ?? null,
           view: view === "board" ? "board" : "table",
+        };
+      }
+      const whiteboards = CHANNEL_WHITEBOARDS_PATH_PATTERN.exec(pathname);
+      const whiteboardsSlug = whiteboards === null ? null : parseChannelPath(whiteboards[1]!);
+      if (whiteboardsSlug !== null) {
+        return {
+          kind: "channel_whiteboards",
+          slug: whiteboardsSlug,
+          whiteboardId: whiteboards?.[2] ?? null,
         };
       }
       const dm = parseDirectMessagePath(pathname);

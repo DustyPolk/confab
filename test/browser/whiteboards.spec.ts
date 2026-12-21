@@ -1,0 +1,128 @@
+import { expect, test, type Page } from "@playwright/test";
+
+import { completeFirstRunSetup, joinViaInvite, uniquePassword } from "../harness";
+import { monitorPage, signInThroughUi, waitForRealtimeConnected, withApp } from "./support";
+
+/** Set to a directory to keep pictures of each screen. */
+const SHOTS = process.env.CONFAB_PROJECT_SHOTS;
+async function shot(page: Page, name: string): Promise<void> {
+  if (SHOTS !== undefined) {
+    await page.screenshot({ path: `${SHOTS}/${name}.png` });
+  }
+}
+
+/** Drags on the drawing surface, in pixels from its center. */
+async function drag(page: Page, from: [number, number], to: [number, number]): Promise<void> {
+  const box = (await page.locator("canvas.interactive").boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x + from[0], y + from[1]);
+  await page.mouse.down();
+  await page.mouse.move(x + (from[0] + to[0]) / 2, y + (from[1] + to[1]) / 2, { steps: 4 });
+  await page.mouse.move(x + to[0], y + to[1], { steps: 4 });
+  await page.mouse.up();
+}
+
+test("two members draw on one whiteboard together", async ({ browser }) => {
+  await withApp(async (app) => {
+    const password = uniquePassword("whiteboards-admin");
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "Whiteboards Browser",
+      email: "whiteboards-admin@example.test",
+      handle: "dana",
+      displayName: "Dana Admin",
+      password,
+    });
+    const alice = await joinViaInvite(app, setup.client, {
+      email: "whiteboards-alice@example.test",
+      handle: "alice",
+      displayName: "Alice Member",
+    });
+
+    const adminContext = await browser.newContext({ deviceScaleFactor: 2 });
+    const aliceContext = await browser.newContext();
+    const admin = await adminContext.newPage();
+    const member = await aliceContext.newPage();
+    const adminMonitor = monitorPage(admin, app, [401]);
+    const memberMonitor = monitorPage(member, app, [401]);
+
+    /** Live elements as the server has them. */
+    let id = "";
+    const stored = async (): Promise<Array<{ type: string; text?: string }>> => {
+      const response = await setup.client.get(`/api/whiteboards/${id}`);
+      return response.json<{ elements: Array<{ type: string; text?: string }> }>().elements;
+    };
+    const types = async () => (await stored()).map((element) => element.type).sort();
+
+    try {
+      await signInThroughUi(admin, app, "whiteboards-admin@example.test", password);
+      await signInThroughUi(member, app, alice.email, alice.password);
+      await waitForRealtimeConnected(admin);
+      await waitForRealtimeConnected(member);
+
+      // Alice has the empty list open and sees the whiteboard appear.
+      await member.getByRole("link", { name: "Whiteboards", exact: true }).click();
+      await expect(member.getByText("No whiteboards in #general yet")).toBeVisible();
+      await admin.getByRole("link", { name: "Whiteboards", exact: true }).click();
+      await admin.getByRole("textbox", { name: "New whiteboard name" }).fill("Launch plan");
+      await admin.keyboard.press("Enter");
+      await expect(admin.getByRole("heading", { name: "Launch plan" })).toBeVisible();
+      id = new URL(admin.url()).pathname.split("/").at(-1)!;
+      await member.getByRole("link", { name: "Launch plan" }).click();
+      await expect(member.locator("canvas.interactive")).toBeVisible();
+      await expect(admin.locator("canvas.interactive")).toBeVisible();
+
+      // Each draws a shape, and both end up with both.
+      await admin.keyboard.press("r");
+      await drag(admin, [-250, -80], [-60, 40]);
+      await expect.poll(types).toEqual(["rectangle"]);
+      await member.keyboard.press("o");
+      await drag(member, [60, -80], [250, 40]);
+      await expect.poll(types).toEqual(["ellipse", "rectangle"]);
+      await expect(member.getByTestId("whiteboard-status")).toHaveText("Saved");
+
+      // Admin selects what Alice drew, which only works if it arrived, and labels it.
+      await admin.keyboard.press("Escape");
+      await admin.keyboard.press("v");
+      const box = (await admin.locator("canvas.interactive").boundingBox())!;
+      await admin.mouse.dblclick(box.x + box.width / 2 + 155, box.y + box.height / 2 - 20);
+      await admin.keyboard.type("Ship it");
+      await admin.keyboard.press("Escape");
+      await expect.poll(types).toEqual(["ellipse", "rectangle", "text"]);
+      expect((await stored()).find((element) => element.type === "text")?.text).toBe("Ship it");
+      await shot(admin, "whiteboard");
+      await shot(member, "whiteboard-member");
+
+      // Alice erases everything; Admin's copy follows, so nothing comes back.
+      await member.keyboard.press("Escape");
+      await member.keyboard.press("ControlOrMeta+a");
+      await member.keyboard.press("Delete");
+      await expect.poll(types).toEqual([]);
+
+      // Leaving right after a stroke still saves it, and it is there on return.
+      await admin.keyboard.press("p");
+      await drag(admin, [-100, -50], [100, 80]);
+      await admin.getByRole("link", { name: "All whiteboards" }).click();
+      await expect.poll(types).toEqual(["freedraw"]);
+      await admin.getByRole("link", { name: "Launch plan" }).click();
+      await expect(admin.locator("canvas.interactive")).toBeVisible();
+
+      // Alice deletes nothing she did not create; Admin does, and Alice is told.
+      await expect(member.getByRole("button", { name: "Delete whiteboard" })).toHaveCount(0);
+      await admin.getByRole("button", { name: "Delete whiteboard" }).click();
+      await admin.getByRole("button", { name: "Delete whiteboard" }).click();
+      await expect(admin.getByText("No whiteboards in #general yet")).toBeVisible();
+      await expect(member.getByText("This whiteboard is not available")).toBeVisible();
+    } finally {
+      await adminContext.close();
+      await aliceContext.close();
+    }
+    for (const monitor of [adminMonitor, memberMonitor]) {
+      // The editor still listens for `unload`, which Chrome is phasing out.
+      monitor.consoleErrors = monitor.consoleErrors.filter(
+        (text) => !text.includes("unload is not allowed"),
+      );
+      expect(monitor).toEqual({ externalRequests: [], failedRequests: [], consoleErrors: [] });
+    }
+  });
+});

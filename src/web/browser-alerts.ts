@@ -4,7 +4,7 @@
  * indicator behind a thin, testable adapter seam.
  *
  * Uses zero external media requests and zero inline `data:` image URLs so the
- * strict SPA Content-Security-Policy (`img-src 'self' blob:`) stays untouched.
+ * strict SPA Content-Security-Policy (`img-src 'self' blob: data:`) stays untouched.
  */
 import type { ConversationSummary, Message } from "../shared/api";
 import { formatUnreadBadgeCount } from "../shared/read-state";

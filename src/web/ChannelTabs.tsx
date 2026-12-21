@@ -1,14 +1,14 @@
-import { channelProjectsPath, handleSpaLinkClick } from "./router";
+import { channelProjectsPath, channelWhiteboardsPath, handleSpaLinkClick } from "./router";
 
 export interface ChannelTabsProps {
   slug: string;
   /** Path of the Channel's Messages (`/` for `#general`). */
   messagesPath: string;
-  active: "messages" | "projects";
+  active: "messages" | "projects" | "whiteboards";
   onNavigate: (path: string) => void;
 }
 
-/** Switches one Channel between its Messages and its Projects. */
+/** Switches one Channel between its Messages, Projects, and Whiteboards. */
 export function ChannelTabs({
   slug,
   messagesPath,
@@ -18,6 +18,7 @@ export function ChannelTabs({
   const tabs = [
     { key: "messages", label: "Messages", path: messagesPath },
     { key: "projects", label: "Projects", path: channelProjectsPath(slug) },
+    { key: "whiteboards", label: "Whiteboards", path: channelWhiteboardsPath(slug) },
   ] as const;
   return (
     <nav className="channel-tabs" aria-label={`#${slug} sections`}>

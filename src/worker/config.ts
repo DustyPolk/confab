@@ -231,6 +231,10 @@ export interface ConfigEnv extends MailEnv {
   PROJECT_WRITE_RATE_LIMIT_MAX?: string;
   /** Project and Task mutation throttling: window length in seconds (positive integer). */
   PROJECT_WRITE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Whiteboard mutation throttling: maximum attempts per window, per Member (positive integer). */
+  WHITEBOARD_WRITE_RATE_LIMIT_MAX?: string;
+  /** Whiteboard mutation throttling: window length in seconds (positive integer). */
+  WHITEBOARD_WRITE_RATE_LIMIT_WINDOW_SECONDS?: string;
   /**
    * Pending Avatar upload reservation lifetime in seconds (positive integer;
    * default 900). Interrupted uploads older than this are swept by the DO alarm.
@@ -529,6 +533,15 @@ export const RATE_LIMIT_POLICIES = {
     maxEnvVar: "PIN_TOGGLE_RATE_LIMIT_MAX",
     windowEnvVar: "PIN_TOGGLE_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 60,
+    defaultWindowSeconds: 60,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  // An open editor saves at most about twice a second while its Member draws.
+  whiteboardWrite: {
+    maxEnvVar: "WHITEBOARD_WRITE_RATE_LIMIT_MAX",
+    windowEnvVar: "WHITEBOARD_WRITE_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 300,
     defaultWindowSeconds: 60,
     partition: "user",
     resetOnSuccess: false,

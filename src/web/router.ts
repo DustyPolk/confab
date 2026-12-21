@@ -24,6 +24,7 @@ export {
   buildSearchPath,
   channelPath,
   channelProjectsPath,
+  channelWhiteboardsPath,
   dmConversationPath,
   parseAppRoute,
   parseChannelPath,

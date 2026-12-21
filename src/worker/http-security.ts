@@ -75,12 +75,13 @@ export function resolveAppWebSocketOrigin(env: ConfigEnv): string | null {
 /**
  * Builds the strict SPA Content-Security-Policy for HTML documents.
  * Derives `connect-src` WebSocket access strictly from `APP_URL` (removing
- * wildcard `ws:`/`wss:`) and restricts `img-src` to `'self' blob:`.
+ * wildcard `ws:`/`wss:`) and restricts `img-src` to `'self' blob: data:`. The whiteboard editor
+ * draws its cursors and icons from `data:` URLs.
  */
 export function buildSpaContentSecurityPolicy(env: ConfigEnv): string {
   const wsOrigin = resolveAppWebSocketOrigin(env);
   const connectSrc = wsOrigin === null ? "'self'" : `'self' ${wsOrigin}`;
-  return `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src ${connectSrc}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`;
+  return `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src ${connectSrc}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`;
 }
 
 /** Extracts the lowercase MIME essence (`type/subtype`) from a Content-Type header. */
