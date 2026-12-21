@@ -545,18 +545,11 @@ export function removeAttachmentCleanupRows(
   removeCleanupQueueRows(sql, "attachment_cleanup", objectKeys);
 }
 
-/** Whether any pending expiry or queued R2 cleanup still needs an alarm wake-up. */
-export function hasAttachmentMaintenanceWork(sql: DomainSqlStorage): boolean {
-  const pending = sql
-    .exec<{ present: number }>(
-      "SELECT 1 AS present FROM attachments WHERE status = 'pending' LIMIT 1",
-    )
-    .toArray();
-  if (pending.length > 0) {
-    return true;
-  }
-  const cleanup = sql
-    .exec<{ present: number }>("SELECT 1 AS present FROM attachment_cleanup LIMIT 1")
-    .toArray();
-  return cleanup.length > 0;
+/** Whether any pending Attachment still waits for its expiry sweep. */
+export function hasPendingAttachments(sql: DomainSqlStorage): boolean {
+  return (
+    sql
+      .exec<{ present: number }>("SELECT 1 AS present FROM attachments WHERE status = 'pending' LIMIT 1")
+      .toArray().length > 0
+  );
 }

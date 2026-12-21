@@ -419,18 +419,9 @@ export function expirePendingAvatars(sql: DomainSqlStorage, nowMs: number): numb
   return expired.length;
 }
 
-/** Whether any pending Avatar reservation or queued Avatar cleanup awaits maintenance. */
-export function hasAvatarMaintenanceWork(sql: DomainSqlStorage): boolean {
-  const pending = sql
-    .exec<{ present: number }>("SELECT 1 AS present FROM pending_avatars LIMIT 1")
-    .toArray();
-  if (pending.length > 0) {
-    return true;
-  }
-  const cleanup = sql
-    .exec<{ present: number }>("SELECT 1 AS present FROM avatar_cleanup LIMIT 1")
-    .toArray();
-  return cleanup.length > 0;
+/** Whether any pending Avatar reservation still waits for its expiry sweep. */
+export function hasPendingAvatarReservations(sql: DomainSqlStorage): boolean {
+  return sql.exec<{ present: number }>("SELECT 1 AS present FROM pending_avatars LIMIT 1").toArray().length > 0;
 }
 
 /** Lists up to `limit` queued Avatar object keys oldest-first for R2 deletion. */

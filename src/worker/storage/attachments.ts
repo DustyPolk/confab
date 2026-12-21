@@ -7,8 +7,9 @@
  * - bounded Avatar byte upload (`putAvatarBytes`),
  * - sandboxed Attachment and Avatar downloads + HTTP header translation
  *   (`getAttachmentDownload`, `getAvatarDownload`),
- * - single-object delete (`deleteAttachmentObject`) and generic deterministic
- *   queued cleanup retries (`deleteQueuedObjectKeys`), and
+ * - deletion of queued object keys (`deleteQueuedObjectKeys`), the only R2
+ *   delete in the Worker, which the Workspace Durable Object's maintenance
+ *   sweep calls once a key's delete grace has passed, and
  * - the non-mutating `_health/probe` `head` check (`probeAttachmentStorage`).
  *
  * All metadata, ownership, quotas, expiry, and cleanup-queue state remain in
@@ -256,14 +257,6 @@ export async function getAvatarDownload(
     cacheControl: "private, max-age=31536000, immutable",
   });
   return { body: object.body, headers };
-}
-
-/** Deletes a single R2 object by opaque key. */
-export async function deleteAttachmentObject(
-  bucket: Pick<AttachmentR2Bucket, "delete">,
-  objectKey: string,
-): Promise<void> {
-  await bucket.delete(objectKey);
 }
 
 export interface AttachmentCleanupAttemptResult {

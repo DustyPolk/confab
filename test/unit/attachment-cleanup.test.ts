@@ -171,6 +171,8 @@ describe("queued local-R2 object deletion", () => {
 
 describe("bounded batch cleanup-queue SQL draining", () => {
   const T0 = Date.UTC(2026, 11, 17, 12, 0, 0);
+  // Every row seeded below was queued more than the grace ago.
+  const DUE_LONG_AGO = { nowMs: T0 + 24 * 3_600_000, graceSeconds: 6 * 3_600, retryBaseMs: 60_000 };
 
   it("caps both attachment_cleanup and avatar_cleanup reads at LIMIT 100 oldest-first and deletes via batched IN (...) queries", () => {
     expect(CLEANUP_QUEUE_BATCH_LIMIT).toBe(100);
@@ -267,6 +269,7 @@ describe("bounded batch cleanup-queue SQL draining", () => {
       table: "attachment_cleanup",
       transactionSync,
       deleteObjectKeys: (keys) => deleteQueuedObjectKeys(bucket, keys),
+      ...DUE_LONG_AGO,
     });
     expect(first.listedCount).toBe(100);
     expect(first.deletedKeys).toHaveLength(100);
@@ -289,11 +292,13 @@ describe("bounded batch cleanup-queue SQL draining", () => {
       table: "attachment_cleanup",
       transactionSync,
       deleteObjectKeys: (keys) => deleteQueuedObjectKeys(bucket, keys),
+      ...DUE_LONG_AGO,
     });
     expect(second).toEqual({
       listedCount: 0,
       deletedKeys: [],
       failedKeys: [],
+      rereferencedKeys: [],
       hitBatchLimit: false,
     });
     expect(

@@ -7,7 +7,7 @@ import {
   beginAvatarUpload,
   discardPendingAvatar,
   expirePendingAvatars,
-  hasAvatarMaintenanceWork,
+  hasPendingAvatarReservations,
   listAvatarCleanupRows,
   removeAvatarCleanupRows,
   removeUserAvatar,
@@ -93,7 +93,7 @@ function createSqliteWorkspace(): { db: DatabaseSync; sql: DomainSqlStorage } {
 describe("Avatar pre-write reservation, rate limiting, and orphan-safe cleanup lifecycle", () => {
   it("reserves pending metadata before R2 write, promotes on commit, and queues replaced/removed objects", () => {
     const { sql } = createSqliteWorkspace();
-    expect(hasAvatarMaintenanceWork(sql)).toBe(false);
+    expect(hasPendingAvatarReservations(sql)).toBe(false);
 
     // 1. Reserve first Avatar before writing bytes.
     const firstBegin = beginAvatarUpload(
@@ -112,7 +112,7 @@ describe("Avatar pre-write reservation, rate limiting, and orphan-safe cleanup l
       status: "reserved",
       expiresAt: new Date(T0 + 60_000).toISOString(),
     });
-    expect(hasAvatarMaintenanceWork(sql)).toBe(true);
+    expect(hasPendingAvatarReservations(sql)).toBe(true);
 
     // Pending Avatar is not downloadable before commit.
     expect(resolveAvatarDownload(sql, { actingUserId: "usr_bob", avatarId: "avt_1" })).toEqual({
@@ -136,7 +136,7 @@ describe("Avatar pre-write reservation, rate limiting, and orphan-safe cleanup l
       expect(firstCommit.queuedCleanup).toBe(false);
       expect(firstCommit.identity.user.avatarId).toBe("avt_1");
     }
-    expect(hasAvatarMaintenanceWork(sql)).toBe(false);
+    expect(hasPendingAvatarReservations(sql)).toBe(false);
     expect(resolveAvatarDownload(sql, { actingUserId: "usr_bob", avatarId: "avt_1" })).toEqual({
       status: "ok",
       objectKey: "avtobj_1",
@@ -183,7 +183,7 @@ describe("Avatar pre-write reservation, rate limiting, and orphan-safe cleanup l
       },
     ]);
     removeAvatarCleanupRows(sql, ["avtobj_1"]);
-    expect(hasAvatarMaintenanceWork(sql)).toBe(false);
+    expect(hasPendingAvatarReservations(sql)).toBe(false);
 
     // 3. Remove Avatar: clears imageUrl and queues avtobj_2 with reason 'removed'.
     const removed = removeUserAvatar(sql, { userId: "usr_alice" }, T0 + 4_000);
@@ -271,12 +271,12 @@ describe("Avatar pre-write reservation, rate limiting, and orphan-safe cleanup l
       T0,
     );
     expect(reserved.status).toBe("reserved");
-    expect(hasAvatarMaintenanceWork(sql)).toBe(true);
+    expect(hasPendingAvatarReservations(sql)).toBe(true);
 
     // Before TTL expires, maintenance leaves the in-flight upload untouched.
     expect(expirePendingAvatars(sql, T0 + 59_999)).toBe(0);
     expect(listAvatarCleanupRows(sql)).toEqual([]);
-    expect(hasAvatarMaintenanceWork(sql)).toBe(true);
+    expect(hasPendingAvatarReservations(sql)).toBe(true);
 
     // At/after TTL expiry, maintenance moves the orphan key into avatar_cleanup ('abandoned').
     expect(expirePendingAvatars(sql, T0 + 60_000)).toBe(1);
@@ -308,7 +308,7 @@ describe("Avatar pre-write reservation, rate limiting, and orphan-safe cleanup l
 
     // Once R2 deletion removes the cleanup row, no maintenance work remains.
     removeAvatarCleanupRows(sql, ["avtobj_orphan"]);
-    expect(hasAvatarMaintenanceWork(sql)).toBe(false);
+    expect(hasPendingAvatarReservations(sql)).toBe(false);
   });
 
   it("discards a failed upload reservation into avatar_cleanup and handles mid-upload deactivation safely", () => {

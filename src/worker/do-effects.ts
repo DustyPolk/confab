@@ -160,6 +160,12 @@ export interface MaintenanceAlarmInput {
   readonly sweepSeconds: number;
   /** When work that does not wait for the cadence, such as the next search index rebuild unit, is due. */
   readonly dueWorkAt?: number | null;
+  /**
+   * When the next queued R2 delete comes due (its grace or retry delay ends),
+   * or null with none queued. It runs when due, but never sooner than the
+   * sweep cadence from now, so a backlog is worked off at the cadence.
+   */
+  readonly cleanupDueAt?: number | null;
   readonly hasCadenceWork: boolean;
   readonly nextSessionExpiryMs: number | null;
 }
@@ -167,18 +173,20 @@ export interface MaintenanceAlarmInput {
 /**
  * Computes the next maintenance alarm timestamp in ms, or null when nothing
  * requires future cleanup. Due work runs when due, if that is sooner than
- * anything else. Cadence work (pending Attachments/Avatars, queued
- * R2 deletes, prunable sessions, or rate-limit buckets) runs on the configured
+ * anything else. Queued R2 deletes run once their grace ends. Cadence work
+ * (pending Attachments/Avatars, prunable sessions, or rate-limit buckets) runs on the configured
  * sweep cadence; otherwise, active sessions schedule a wake-up at their
  * earliest expiry (never sooner than the configured sweep cadence).
  */
 export function computeNextMaintenanceAlarmAt(input: MaintenanceAlarmInput): number | null {
-  const maintenanceAt = computeNextCadenceAlarmAt(input);
-  const dueAt = input.dueWorkAt ?? null;
-  if (dueAt === null || (maintenanceAt !== null && maintenanceAt < dueAt)) {
-    return maintenanceAt;
-  }
-  return dueAt;
+  const cleanupAt =
+    input.cleanupDueAt === undefined || input.cleanupDueAt === null
+      ? null
+      : Math.max(input.cleanupDueAt, attachmentMaintenanceAt(input.nowMs, input.sweepSeconds));
+  const candidates = [computeNextCadenceAlarmAt(input), input.dueWorkAt ?? null, cleanupAt].filter(
+    (at): at is number => at !== null,
+  );
+  return candidates.length === 0 ? null : Math.min(...candidates);
 }
 
 function computeNextCadenceAlarmAt(input: MaintenanceAlarmInput): number | null {

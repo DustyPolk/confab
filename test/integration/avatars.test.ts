@@ -47,7 +47,7 @@ import {
   type SetupInput,
   type StartAppOptions,
 } from "../harness";
-import { findDataDirBytes } from "./data-dir";
+import { findDataDirBytes, SHORT_DELETE_GRACE_ENV, waitForDataDirBytesGone } from "./data-dir";
 
 async function withApp<T>(
   fn: (app: RunningApp) => Promise<T>,
@@ -601,7 +601,7 @@ describe("User Avatars API", () => {
     });
   });
 
-  it("enforces per-Member Avatar upload rate limiting (429 + Retry-After), preserves existing Avatar, and awaits superseded cleanup", async () => {
+  it("enforces per-Member Avatar upload rate limiting (429 + Retry-After), preserves existing Avatar, and deletes the superseded object once its grace passes", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "confab-avatar-rate-"));
     try {
       const replacedCanary = "AVATAR_REPLACED_CANARY_MUST_BE_SWEPT_01";
@@ -622,7 +622,7 @@ describe("User Avatars API", () => {
             password: uniquePassword("bob-rate-avatar"),
           });
 
-          // Upload #1 (will be superseded and awaited-deleted on Upload #2).
+          // Upload #1 (will be superseded on Upload #2 and deleted once its grace passes).
           await uploadAvatar(setup.client, {
             bytes: pngWithCanary(replacedCanary),
             contentType: "image/png",
@@ -656,17 +656,21 @@ describe("User Avatars API", () => {
             bytes: pngWithCanary(bobCanary),
             contentType: "image/png",
           });
+
+          // The replaced object stays on disk through the grace, then the sweep deletes it.
+          await waitForDataDirBytesGone(dataDir, [replacedCanary]);
         },
         {
           dataDir,
           env: {
+            ...SHORT_DELETE_GRACE_ENV,
             AVATAR_UPLOAD_RATE_LIMIT_MAX: "2",
             AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS: "60",
           },
         },
       );
 
-      // Replaced Avatar was awaited-deleted before PUT returned; rate-limited bytes never hit R2.
+      // Rate-limited bytes never hit R2.
       expect(findDataDirBytes(dataDir, replacedCanary)).toBe(false);
       expect(findDataDirBytes(dataDir, rejectedCanary)).toBe(false);
       expect(findDataDirBytes(dataDir, activeCanary)).toBe(true);
@@ -676,7 +680,7 @@ describe("User Avatars API", () => {
     }
   });
 
-  it("awaits R2 deletion when removing an Avatar and aborts oversized chunked or truncated uploads without leaking bytes", async () => {
+  it("deletes a removed Avatar once its grace passes and aborts oversized chunked or truncated uploads without leaking bytes", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "confab-avatar-cleanup-"));
     try {
       const removedCanary = "AVATAR_REMOVED_CANARY_MUST_BE_DELETED_01";
@@ -690,7 +694,7 @@ describe("User Avatars API", () => {
           expect(setup.response.status).toBe(201);
           const cookieHeader = setup.client.jar.headerValue()!;
 
-          // Upload an Avatar and immediately delete it: awaited maintenance must remove R2 bytes.
+          // Upload an Avatar and immediately delete it: the sweep removes its R2 bytes once the grace passes.
           await uploadAvatar(setup.client, {
             bytes: pngWithCanary(removedCanary),
             contentType: "image/png",
@@ -746,8 +750,10 @@ describe("User Avatars API", () => {
           const me = (await setup.client.get("/api/auth/me")).json<AuthSessionResponse>();
           expect(me.user.avatar.imageUrl).toBe(keptUrl);
           expect((await downloadAvatar(setup.client, keptUrl)).status).toBe(200);
+
+          await waitForDataDirBytesGone(dataDir, [removedCanary]);
         },
-        { dataDir },
+        { dataDir, env: { ...SHORT_DELETE_GRACE_ENV } },
       );
 
       expect(findDataDirBytes(dataDir, removedCanary)).toBe(false);
@@ -762,8 +768,8 @@ describe("User Avatars API", () => {
   it("tracks pending_avatars reservations, sweeps expired orphans via the workerd DO alarm, and preserves active Avatars", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "confab-avatar-pending-"));
     const env = {
+      ...SHORT_DELETE_GRACE_ENV,
       AVATAR_PENDING_TTL_SECONDS: "1",
-      ATTACHMENT_CLEANUP_SWEEP_SECONDS: "1",
       AVATAR_UPLOAD_RATE_LIMIT_MAX: "5",
       AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS: "60",
     };
@@ -863,7 +869,7 @@ describe("User Avatars API", () => {
           contentType: "image/png",
         });
 
-        await new Promise((resolve) => setTimeout(resolve, 2_500));
+        await waitForDataDirBytesGone(dataDir, [orphanCanary]);
 
         expect((await downloadAvatar(client, `/api/avatars/${orphanAvatarId}`)).status).toBe(404);
         const downloadedActive = await downloadAvatar(client, activeUpload.imageUrl);

@@ -40,7 +40,6 @@ import {
 } from "../security/password";
 import { generateId, hashSessionToken } from "../security/tokens";
 import {
-  deleteAttachmentObject,
   getAvatarDownload,
   putAvatarBytes,
 } from "../storage/attachments";
@@ -64,26 +63,22 @@ function avatarNotFoundResponse(): Response {
   return errorResponse(404, "avatar_not_found", "Avatar not found.");
 }
 
+/**
+ * Discards a failed Avatar upload's reservation, which queues its object for
+ * the grace-delayed delete when bytes may have been written. If the Workspace
+ * cannot be reached, the reservation expires on its own and queues the object
+ * then; the Worker never deletes an R2 object itself.
+ */
 async function discardFailedAvatarUpload(
   workspace: DurableObjectStub<Workspace>,
-  env: Env,
   avatarId: string,
   userId: string,
-  objectKey: string,
   objectWritten: boolean,
 ): Promise<void> {
   try {
     await workspace.discardPendingAvatar({ avatarId, userId, objectWritten });
   } catch {
-    if (!objectWritten) {
-      return;
-    }
-    try {
-      await deleteAttachmentObject(env.FILES, objectKey);
-    } catch {
-      // Cleanup stays best-effort if both the DO and R2 are unavailable; the
-      // pending_avatars row guarantees expiry cleanup through the DO alarm.
-    }
+    // The pending_avatars row expires through the maintenance sweep.
   }
 }
 
@@ -431,7 +426,7 @@ export async function handleAvatarUpload({
   try {
     const read = await readBoundedBytes(request, MAX_AVATAR_BYTES);
     if (read.status === "too_large") {
-      await discardFailedAvatarUpload(workspace, env, avatarId, userId, objectKey, false);
+      await discardFailedAvatarUpload(workspace, avatarId, userId, false);
       return errorResponse(
         413,
         "avatar_too_large",
@@ -439,17 +434,17 @@ export async function handleAvatarUpload({
       );
     }
     if (read.status === "empty") {
-      await discardFailedAvatarUpload(workspace, env, avatarId, userId, objectKey, false);
+      await discardFailedAvatarUpload(workspace, avatarId, userId, false);
       return errorResponse(400, "empty_avatar", "Avatar image is empty.");
     }
     if (read.status === "invalid") {
-      await discardFailedAvatarUpload(workspace, env, avatarId, userId, objectKey, false);
+      await discardFailedAvatarUpload(workspace, avatarId, userId, false);
       return errorResponse(400, "invalid_upload", "Avatar upload is invalid.");
     }
 
     const detectedContentType = detectAvatarImageContentType(read.bytes);
     if (detectedContentType === null) {
-      await discardFailedAvatarUpload(workspace, env, avatarId, userId, objectKey, false);
+      await discardFailedAvatarUpload(workspace, avatarId, userId, false);
       return errorResponse(
         422,
         "invalid_avatar_image",
@@ -463,7 +458,7 @@ export async function handleAvatarUpload({
       bytes: read.bytes,
     });
     if (putResult.status !== "stored") {
-      await discardFailedAvatarUpload(workspace, env, avatarId, userId, objectKey, true);
+      await discardFailedAvatarUpload(workspace, avatarId, userId, true);
       return errorResponse(
         500,
         "avatar_storage_failed",
@@ -497,7 +492,7 @@ export async function handleAvatarUpload({
       },
     });
   } catch (error) {
-    await discardFailedAvatarUpload(workspace, env, avatarId, userId, objectKey, objectWritten);
+    await discardFailedAvatarUpload(workspace, avatarId, userId, objectWritten);
     throw error;
   }
 }

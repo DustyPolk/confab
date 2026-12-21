@@ -35,7 +35,6 @@ import {
 } from "../http";
 import { generateId } from "../security/tokens";
 import {
-  deleteAttachmentObject,
   getAttachmentDownload,
   putAttachmentStream,
 } from "../storage/attachments";
@@ -69,22 +68,21 @@ function attachmentNotFoundResponse(): Response {
   return errorResponse(404, "attachment_not_found", "Attachment not found.");
 }
 
+/**
+ * Discards a failed upload's pending row, which queues its object for the
+ * grace-delayed delete. If the Workspace cannot be reached, the pending row
+ * expires on its own and queues the object then; the Worker never deletes an
+ * R2 object itself.
+ */
 async function discardFailedUpload(
   workspace: DurableObjectStub<Workspace>,
-  env: Env,
   attachmentId: string,
   actingUserId: string,
-  objectKey: string,
 ): Promise<void> {
   try {
     await workspace.discardPendingAttachment({ attachmentId, actingUserId });
   } catch {
-    try {
-      await deleteAttachmentObject(env.FILES, objectKey);
-    } catch {
-      // Cleanup stays best-effort if both the DO and R2 are unavailable; the
-      // pending row (if still present) expires through the maintenance sweep.
-    }
+    // The pending row expires through the maintenance sweep.
   }
 }
 
@@ -177,7 +175,7 @@ export async function handleAttachmentUpload({
   });
 
   if (putResult.status !== "stored") {
-    await discardFailedUpload(workspace, env, attachmentId, actingUserId, objectKey);
+    await discardFailedUpload(workspace, attachmentId, actingUserId);
     if (putResult.status === "exceeded_limit") {
       return errorResponse(413, "attachment_too_large", ATTACHMENT_SIZE_ERROR);
     }

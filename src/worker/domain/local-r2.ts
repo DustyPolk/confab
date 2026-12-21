@@ -8,6 +8,12 @@
  * together, and both cleanup queues (`attachment_cleanup`, `avatar_cleanup`)
  * drain oldest-first in bounded 100-row batches with batched `IN (...)`
  * deletion so large backlogs never stall the single Workspace Durable Object.
+ *
+ * The cleanup queues are the only way an R2 object is deleted. A queued key is
+ * deleted once it has waited the R2 delete grace (`backup_contract`), so a
+ * database snapshot never references an object deleted shortly after it.
+ * The storage quota counts referenced bytes only: bytes waiting out the grace
+ * are on disk but no longer count.
  */
 import { queryInBatches } from "./sql-batch";
 import type { DomainSqlStorage } from "./sql-storage";
@@ -64,7 +70,8 @@ export function hasWorkspaceStorageCapacity(
 /**
  * Lists up to `limit` queued local-R2 cleanup rows oldest-first
  * (`queued_at ASC, object_key ASC`) from either `attachment_cleanup` or
- * `avatar_cleanup`.
+ * `avatar_cleanup`, whether or not they are due. For inspection; the sweep
+ * reads only due rows (`drainCleanupQueueBatch`).
  */
 export function listCleanupQueueRows<TTable extends CleanupQueueTable>(
   sql: DomainSqlStorage,
@@ -134,19 +141,96 @@ export function removeCleanupQueueRows(
   }
 }
 
+/** The longest delay before a failed delete is tried again. */
+export const CLEANUP_RETRY_MAX_MS = 60 * 60 * 1000;
+
+/** The delay before the next try of a key that has now failed `failures` times (1 or more): `baseMs`, doubling, up to an hour. */
+export function cleanupRetryDelayMs(failures: number, baseMs: number): number {
+  return Math.min(baseMs * 2 ** (failures - 1), Math.max(CLEANUP_RETRY_MAX_MS, baseMs));
+}
+
+type DueCleanupRow = { object_key: string; failures: number };
+
+/**
+ * Lists up to `limit` queue rows whose grace has passed (`queued_at` at or
+ * before `cutoffIso`) and whose retry delay, if a delete failed, has passed,
+ * oldest first.
+ */
+function listDueCleanupRows(
+  sql: DomainSqlStorage,
+  table: CleanupQueueTable,
+  due: { readonly cutoffIso: string; readonly nowIso: string },
+  limit: number,
+): DueCleanupRow[] {
+  return sql
+    .exec<DueCleanupRow>(
+      `SELECT object_key, failures
+         FROM ${table}
+        WHERE queued_at <= ? AND (retry_at IS NULL OR retry_at <= ?)
+        ORDER BY queued_at ASC, object_key ASC
+        LIMIT ?`,
+      due.cutoffIso,
+      due.nowIso,
+      limit,
+    )
+    .toArray();
+}
+
+/** Which of `objectKeys` the database still references (the `r2_object_references` view). */
+function referencedObjectKeys(sql: DomainSqlStorage, objectKeys: readonly string[]): Set<string> {
+  return new Set(
+    queryInBatches<{ object_key: string }, string>(sql, objectKeys, (placeholders, batch) => ({
+      query: `SELECT object_key FROM r2_object_references WHERE object_key IN (${placeholders})`,
+      params: batch,
+    })).map((row) => row.object_key),
+  );
+}
+
+/**
+ * When the next queued delete in either queue comes due, as epoch ms, or null
+ * with both queues empty. A row that never failed is due `graceSeconds` after
+ * it was queued; one that failed is due at its retry time.
+ */
+export function nextCleanupDueAtMs(sql: DomainSqlStorage, graceSeconds: number): number | null {
+  let next: number | null = null;
+  for (const table of ["attachment_cleanup", "avatar_cleanup"] as const) {
+    const fresh = sql
+      .exec<{ at: string | null }>(`SELECT MIN(queued_at) AS at FROM ${table} WHERE retry_at IS NULL`)
+      .one().at;
+    const retry = sql
+      .exec<{ at: string | null }>(`SELECT MIN(retry_at) AS at FROM ${table} WHERE retry_at IS NOT NULL`)
+      .one().at;
+    for (const candidate of [
+      fresh === null ? null : Date.parse(fresh) + graceSeconds * 1000,
+      retry === null ? null : Date.parse(retry),
+    ]) {
+      if (candidate !== null && (next === null || candidate < next)) {
+        next = candidate;
+      }
+    }
+  }
+  return next;
+}
+
 export interface DrainCleanupQueueBatchResult {
   readonly listedCount: number;
   readonly deletedKeys: string[];
   readonly failedKeys: string[];
+  /** Keys that were due but are referenced again; their rows were dropped and the objects kept. */
+  readonly rereferencedKeys: string[];
   /** True when the SQL batch hit `limit` so the maintenance alarm must stay armed. */
   readonly hitBatchLimit: boolean;
 }
 
 /**
- * Drains up to `limit` (default 100) oldest-first rows from one local-R2
- * cleanup queue: reads keys inside a synchronous SQLite transaction, deletes
- * objects in R2 outside the transaction, removes only succeeded queue rows via
- * batched `IN (...)` queries, and reports whether the batch limit was reached.
+ * Drains up to `limit` (default 100) oldest-first due rows from one local-R2
+ * cleanup queue. A row is due once it has waited `graceSeconds` and, after a
+ * failed delete, its retry delay. Inside a synchronous SQLite transaction it
+ * reads the due keys and drops the rows of keys the database references again
+ * (their objects stay). It deletes the rest in R2 outside the transaction,
+ * removes only succeeded rows via batched `IN (...)` queries, and gives each
+ * failed row a growing delay so it cannot hold up the rows behind it. Reports
+ * whether the batch limit was reached.
  */
 export async function drainCleanupQueueBatch(input: {
   readonly table: CleanupQueueTable;
@@ -154,26 +238,57 @@ export async function drainCleanupQueueBatch(input: {
   readonly deleteObjectKeys: (
     objectKeys: readonly string[],
   ) => Promise<{ deletedKeys: string[]; failedKeys: string[] }>;
+  readonly nowMs: number;
+  readonly graceSeconds: number;
+  /** The delay before a key that failed once is tried again; it doubles with each failure. */
+  readonly retryBaseMs: number;
   readonly limit?: number;
 }): Promise<DrainCleanupQueueBatchResult> {
   const limit = input.limit ?? CLEANUP_QUEUE_BATCH_LIMIT;
-  const objectKeys = input.transactionSync((sql) =>
-    listCleanupQueueRows(sql, input.table, limit).map((row) => row.object_key),
-  );
-  if (objectKeys.length === 0) {
-    return { listedCount: 0, deletedKeys: [], failedKeys: [], hitBatchLimit: false };
+  if (!Number.isInteger(limit) || limit <= 0) {
+    throw new RangeError(`Cleanup queue batch limit must be a positive integer; received ${String(limit)}.`);
   }
-  const hitBatchLimit = objectKeys.length >= limit;
-  const outcome = await input.deleteObjectKeys(objectKeys);
-  if (outcome.deletedKeys.length > 0) {
-    input.transactionSync((sql) =>
-      removeCleanupQueueRows(sql, input.table, outcome.deletedKeys),
-    );
+  const due = {
+    cutoffIso: new Date(input.nowMs - input.graceSeconds * 1000).toISOString(),
+    nowIso: new Date(input.nowMs).toISOString(),
+  };
+  const listed = input.transactionSync((sql) => {
+    const rows = listDueCleanupRows(sql, input.table, due, limit);
+    const referenced = referencedObjectKeys(sql, rows.map((row) => row.object_key));
+    removeCleanupQueueRows(sql, input.table, [...referenced]);
+    return {
+      rows: rows.filter((row) => !referenced.has(row.object_key)),
+      rereferencedKeys: [...referenced],
+      count: rows.length,
+    };
+  });
+  if (listed.count === 0) {
+    return { listedCount: 0, deletedKeys: [], failedKeys: [], rereferencedKeys: [], hitBatchLimit: false };
+  }
+  const hitBatchLimit = listed.count >= limit;
+  const objectKeys = listed.rows.map((row) => row.object_key);
+  const outcome =
+    objectKeys.length === 0 ? { deletedKeys: [], failedKeys: [] } : await input.deleteObjectKeys(objectKeys);
+  if (outcome.deletedKeys.length > 0 || outcome.failedKeys.length > 0) {
+    const failures = new Map(listed.rows.map((row) => [row.object_key, row.failures]));
+    input.transactionSync((sql) => {
+      removeCleanupQueueRows(sql, input.table, outcome.deletedKeys);
+      for (const objectKey of outcome.failedKeys) {
+        const failed = (failures.get(objectKey) ?? 0) + 1;
+        sql.exec(
+          `UPDATE ${input.table} SET failures = ?, retry_at = ? WHERE object_key = ?`,
+          failed,
+          new Date(input.nowMs + cleanupRetryDelayMs(failed, input.retryBaseMs)).toISOString(),
+          objectKey,
+        );
+      }
+    });
   }
   return {
-    listedCount: objectKeys.length,
+    listedCount: listed.count,
     deletedKeys: outcome.deletedKeys,
     failedKeys: outcome.failedKeys,
+    rereferencedKeys: listed.rereferencedKeys,
     hitBatchLimit,
   };
 }

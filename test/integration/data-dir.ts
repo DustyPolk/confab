@@ -1,6 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
+import { pollUntil } from "../harness";
+
 /** Returns all regular file paths under a directory. */
 export function listDataDirFiles(rootDir: string): string[] {
   const files: string[] = [];
@@ -34,3 +36,27 @@ export function findDataDirBytes(dataDir: string, needle: string): boolean {
   }
   return listDataDirFiles(dataDir).some((file) => readFileSync(file).includes(target));
 }
+
+/**
+ * Waits until none of `needles` is left in a running app's data directory.
+ * Deleted objects leave the disk once their R2 delete grace has passed, so a
+ * test that expects bytes to go sets `ATTACHMENT_R2_DELETE_GRACE_SECONDS` to a few
+ * seconds and waits here instead of reading the directory at once.
+ */
+export async function waitForDataDirBytesGone(
+  dataDir: string,
+  needles: readonly string[],
+  timeoutMs = 15_000,
+): Promise<void> {
+  await pollUntil(() => needles.every((needle) => !findDataDirBytes(dataDir, needle)) || undefined, {
+    timeoutMs,
+    intervalMs: 100,
+    description: "deleted objects to leave the data directory after their grace",
+  });
+}
+
+/** Environment for a test that waits for deleted objects to leave the disk: a one-second grace and sweep. */
+export const SHORT_DELETE_GRACE_ENV = {
+  ATTACHMENT_R2_DELETE_GRACE_SECONDS: "1",
+  ATTACHMENT_CLEANUP_SWEEP_SECONDS: "1",
+} as const;
