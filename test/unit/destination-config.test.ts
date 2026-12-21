@@ -221,6 +221,20 @@ describe("parseRepository", () => {
   });
 });
 
+describe("time budget", () => {
+  it("defaults to 60 minutes and reads whole minutes from 1 to 1440", () => {
+    expect(only().budgetMs).toBe(3_600_000);
+    expect(only({ CONFAB_DEST_OFFSITE_BUDGET_MINUTES: "1" }).budgetMs).toBe(60_000);
+    expect(only({ CONFAB_DEST_OFFSITE_BUDGET_MINUTES: "1440" }).budgetMs).toBe(86_400_000);
+  });
+
+  it("refuses anything else and names the setting", () => {
+    for (const value of ["0", "1441", "abc", "1.5", "-5"]) {
+      expect(problemsOf(env({ CONFAB_DEST_OFFSITE_BUDGET_MINUTES: value })), value).toEqual(["CONFAB_DEST_OFFSITE_BUDGET_MINUTES must be a whole number from 1 to 1440"]);
+    }
+  });
+});
+
 describe("REST server credentials over plain http", () => {
   const rest = (repository: string) => problemsOf(env({ CONFAB_DEST_OFFSITE_REPOSITORY: repository })).join(" ");
 
