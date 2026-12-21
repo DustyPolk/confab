@@ -3,7 +3,8 @@ import { defineConfig, devices } from "@playwright/test";
 export default defineConfig({
   testDir: "./test/browser",
   fullyParallel: false,
-  workers: 1,
+  // Each spec file starts its own app on its own port, so files can run side by side.
+  workers: 2,
   retries: 0,
   timeout: 30_000,
   expect: { timeout: 5_000 },
