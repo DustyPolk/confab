@@ -2226,9 +2226,9 @@ export function createStagingDir(backupDir, label) {
 }
 
 /**
- * Removes stale staging/replaced directories left by an interrupted run. Only
- * called after the operation lock is held, so no other backup/restore is using
- * them.
+ * Removes stale staging/replaced directories left by an interrupted run, and
+ * names any previous-configuration directory a restore left. Only called
+ * after the operation lock is held, so no other backup/restore is using them.
  */
 export function cleanupStaleArtifacts({ backupDir, logger }) {
   // `.replaced-<kind-id>-<pid>-<suffix>` is the displaced previous snapshot
@@ -2284,6 +2284,10 @@ export function cleanupStaleArtifacts({ backupDir, logger }) {
         }
       }
     }
+  }
+  // Not removed here: only a restore that succeeded knows the configuration in place is good.
+  if (logger !== undefined) {
+    reportPreviousConfigDirs({ backupDir, logger });
   }
 }
 
@@ -2682,6 +2686,61 @@ export function acquireLock({ backupDir, purpose, logger, drillWaitMs = DRILL_YI
       }
     },
   };
+}
+
+/**
+ * A restore saves the configuration files it is about to replace in a
+ * directory of this name in the backup directory, so a roll-back that cannot
+ * put them back leaves the operator the bytes to put back. The restore
+ * removes it once the previous files are back or the restore succeeded; a
+ * crash or a failed roll-back leaves it, with old secrets in it.
+ */
+export const PREVIOUS_CONFIG_DIR_PREFIX = ".restore-previous-config-";
+
+/** How old a leftover previous-configuration directory is before a successful restore removes it. */
+export const PREVIOUS_CONFIG_DIR_STALE_MS = 24 * 60 * 60 * 1000;
+
+function listPreviousConfigDirs(backupDir) {
+  let entries;
+  try {
+    entries = fs.readdirSync(backupDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return entries
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith(PREVIOUS_CONFIG_DIR_PREFIX))
+    .map((entry) => {
+      const dir = path.join(backupDir, entry.name);
+      return { dir, mtimeMs: fs.statSync(dir).mtimeMs };
+    });
+}
+
+/** Names each previous-configuration directory an earlier restore left, one line each. */
+export function reportPreviousConfigDirs({ backupDir, logger }) {
+  for (const { dir } of listPreviousConfigDirs(backupDir)) {
+    logger.warn(
+      `${dir} was left by a restore that crashed or could not roll back: it holds the deployment configuration files from before that restore, secrets included (index.json says where each one belongs). Remove it once the configuration in place is confirmed.`,
+    );
+  }
+}
+
+/**
+ * Removes the previous-configuration directories older than `maxAgeMs`. Run
+ * after a restore succeeded, so the configuration in place is the one it
+ * restored and checked.
+ */
+export function removeStalePreviousConfigDirs({ backupDir, logger, nowMs = Date.now(), maxAgeMs = PREVIOUS_CONFIG_DIR_STALE_MS }) {
+  for (const { dir, mtimeMs } of listPreviousConfigDirs(backupDir)) {
+    if (nowMs - mtimeMs < maxAgeMs) {
+      continue;
+    }
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      logger.info(`Removed ${dir}, the configuration from before an earlier restore, now that this restore succeeded.`);
+    } catch (error) {
+      logger.warn(`Could not remove ${dir}, which holds old configuration files and secrets: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
 }
 
 export function warnIfBackupDirPermissive(backupDir, logger) {

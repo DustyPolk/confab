@@ -84,6 +84,17 @@ export interface BackupDirLogger {
 
 export function tightenBackupDirPermissions(backupDir: string, logger: BackupDirLogger): void;
 
+export function cleanupStaleArtifacts(input: { backupDir: string; logger?: BackupDirLogger }): void;
+export const PREVIOUS_CONFIG_DIR_PREFIX: ".restore-previous-config-";
+export const PREVIOUS_CONFIG_DIR_STALE_MS: number;
+export function reportPreviousConfigDirs(input: { backupDir: string; logger: BackupDirLogger }): void;
+export function removeStalePreviousConfigDirs(input: {
+  backupDir: string;
+  logger: BackupDirLogger;
+  nowMs?: number;
+  maxAgeMs?: number;
+}): void;
+
 /** The real path of `target`; for a missing path, its deepest existing ancestor resolved and the rest appended. */
 export function realOrResolved(target: string): string;
 

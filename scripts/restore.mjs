@@ -376,14 +376,7 @@ function clearChatStopped(config) {
   fs.rmSync(path.join(config.backupDir, CHAT_STOPPED_FILE), { force: true });
 }
 
-/**
- * A restore saves the configuration files it is about to replace in a
- * directory of this name in the backup directory, so a roll-back that cannot
- * put them back leaves the operator the bytes to put back. The restore
- * removes the directory once the previous files are back or the restore
- * succeeded.
- */
-const PREVIOUS_CONFIG_DIR_PREFIX = ".restore-previous-config-";
+const { PREVIOUS_CONFIG_DIR_PREFIX } = ops;
 
 /**
  * Restores one snapshot. `snapshotDir` is where it is (default: the backup
@@ -449,6 +442,7 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
   );
 
   ops.warnIfBackupDirPermissive(config.backupDir, logger);
+  ops.reportPreviousConfigDirs({ backupDir: config.backupDir, logger });
 
   if (projectName !== manifest.deployment.projectName) {
     logger.info(
@@ -1126,6 +1120,7 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
     );
 
     logger.info(`Restore complete: ${info.id} restored from ${snapshotDir}`);
+    ops.removeStalePreviousConfigDirs({ backupDir: config.backupDir, logger });
     logger.info(
       `  Data: whole ${manifest.worker.sqliteDir}/ + ${manifest.worker.r2Dir}/ data directory restored with 65532:65532 ownership; temporary pre-restore copy removed`,
     );

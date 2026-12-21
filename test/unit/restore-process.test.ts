@@ -1544,7 +1544,7 @@ describe("a restore over a running stack whose env file the scripts refuse", () 
    */
   function installStackDocker(
     fixture: ReturnType<typeof buildSnapshotFixture>,
-    { helperFails, editEnvOnInspect, fresh = false, caddyStaysDown = false, caddyBefore = false, safetyCopy = false, helperSleepMs = 0, helperStillRunning = false, swapRefuses = false, rollbackFails = false, freeBlocks = 1_000_000, restoreState, startFails = 0, phase, phaseMtime = 0, startedAt = "2026-01-01T00:00:00.000000000Z", running, lockOnSwap = null }: { helperFails: boolean; editEnvOnInspect: boolean; fresh?: boolean; caddyStaysDown?: boolean; caddyBefore?: boolean; safetyCopy?: boolean; helperSleepMs?: number; helperStillRunning?: boolean; swapRefuses?: boolean; rollbackFails?: boolean; freeBlocks?: number; restoreState?: string; startFails?: number; phase?: string; phaseMtime?: number; startedAt?: string; running?: boolean; lockOnSwap?: string | null },
+    { helperFails, editEnvOnInspect, fresh = false, caddyStaysDown = false, caddyBefore = false, safetyCopy = false, helperSleepMs = 0, helperStillRunning = false, swapRefuses = false, rollbackFails = false, freeBlocks = 1_000_000, restoreState, startFails = 0, phase, phaseMtime = 0, startedAt = "2026-01-01T00:00:00.000000000Z", running, lockOnSwap = null, upSucceeds = false }: { helperFails: boolean; editEnvOnInspect: boolean; fresh?: boolean; caddyStaysDown?: boolean; caddyBefore?: boolean; safetyCopy?: boolean; helperSleepMs?: number; helperStillRunning?: boolean; swapRefuses?: boolean; rollbackFails?: boolean; freeBlocks?: number; restoreState?: string; startFails?: number; phase?: string; phaseMtime?: number; startedAt?: string; running?: boolean; lockOnSwap?: string | null; upSucceeds?: boolean },
   ) {
     const binDir = path.join(fixture.root, "stack-bin");
     fs.mkdirSync(binDir, { recursive: true });
@@ -1610,7 +1610,7 @@ if ((args[0] === "compose" && args.includes("start")) || args[0] === "start") {
 if (args[0] === "compose" && args.includes("--no-deps") && args.includes("caddy")) { st.caddy = true; st.caddyExists = true; save(); out(""); }
 if (args[0] === "compose" && args.includes("up")) {
   st.ups += 1; save();
-  if (st.ups === 1 && !${JSON.stringify(helperFails)}) { process.stderr.write("injected up failure\\n"); process.exit(1); }
+  if (st.ups === 1 && !${JSON.stringify(helperFails)} && !${JSON.stringify(upSucceeds)}) { process.stderr.write("injected up failure\\n"); process.exit(1); }
   st.running = true; st.caddy = !${JSON.stringify(caddyStaysDown)}; save(); out("");
 }
 if (args[0] === "run") {
@@ -1627,6 +1627,9 @@ if (args[0] === "run") {
   if (script.includes("rollback-data-ok") && st.restoreState !== undefined) { st.restoreState = script.includes("clean_up && echo") ? "idle" : "leftover"; st.phase = "aside"; save(); }
   if (script.includes("rollback-data-ok")) out("rollback-data-ok\\n");
   if (script.includes("finish-data-ok") && st.restoreState !== undefined) { st.restoreState = "idle"; save(); out("finish-data-ok\\n"); }
+  // A restore that gets this far commits: the safety copy goes, and /data is the snapshot's, owned by 65532.
+  if (${JSON.stringify(upSucceeds)} && script.includes("finish-data-ok")) out("finish-data-ok\\n");
+  if (${JSON.stringify(upSucceeds)} && script.includes("printf 'ROOT %s")) out("ROOT 65532:65532\\nTOP confab-Workspace\\nTOP r2\\nOWN 65532:65532 /data/r2\\n");
   const restoreState = st.restoreState ?? (${JSON.stringify(safetyCopy)} ? "swapped" : st.swapped && ${JSON.stringify(rollbackFails)} ? "partial" : "idle");
   if (script.includes('echo "restore-state $(state)"')) out("restore-state " + restoreState + "\\ndata-space ${freeBlocks} 4096\\nrestore-phase " + (st.phase ?? "none") + " ${phaseMtime}\\n");
   out("");
@@ -1762,6 +1765,27 @@ process.exit(1);
 
   const savedConfigDirs = (fixture: { backupDir: string }) =>
     fs.readdirSync(fixture.backupDir).filter((entry) => entry.startsWith(".restore-previous-config-"));
+
+  it("names a previous configuration an earlier restore left at its start, and removes it after succeeding once it is a day old", () => {
+    const fixture = stackFixture();
+    const leftover = (name: string, ageMs: number) => {
+      const dir = path.join(fixture.backupDir, name);
+      fs.mkdirSync(dir, { mode: 0o700 });
+      const at = new Date(Date.now() - ageMs);
+      fs.utimesSync(dir, at, at);
+      return dir;
+    };
+    const old = leftover(".restore-previous-config-2026-01-01T00-00-00-000Z-1", 2 * 24 * 3_600_000);
+    const recent = leftover(".restore-previous-config-2026-01-02T00-00-00-000Z-2", 60_000);
+    const docker = installStackDocker(fixture, { helperFails: false, editEnvOnInspect: false, upSucceeds: true });
+    const res = runRestore(fixture, { PATH: docker.PATH });
+    expect(res.status, res.output).toBe(0);
+    for (const dir of [old, recent]) {
+      expect(res.output).toContain(`${dir} was left by a restore that crashed or could not roll back`);
+    }
+    expect(res.output).toContain(`Removed ${old}`);
+    expect(savedConfigDirs(fixture)).toEqual([path.basename(recent)]);
+  });
 
   it("saves the previous configuration before changing it, and removes it once the roll-back put it back", () => {
     const fixture = stackFixture();
