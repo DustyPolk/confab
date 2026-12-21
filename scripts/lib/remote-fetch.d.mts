@@ -20,3 +20,12 @@ export function withFetchedSnapshot<T>(
   },
   body: (fetched: { snapshotDir: string; info: { kind: "nightly"; id: string }; manifest: unknown; resticSnapshot: string }) => Promise<T>,
 ): Promise<FetchResult<T>>;
+
+export function listDestination(options: {
+  openSession: (restoreDir: string | null) => ResticSession;
+  destination: Destination;
+  signal?: AbortSignal | null;
+  write: (text: string) => void;
+  probeTimeoutMs?: number;
+  now?: () => number;
+}): Promise<{ ok: true } | { ok: false; code: string; message: string }>;

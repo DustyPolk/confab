@@ -44,6 +44,10 @@ import {
 } from "./lib/backup.mjs";
 import { validateComposeConfig } from "./lib/compose.mjs";
 import * as ops from "./lib/ops.mjs";
+import { signalExitCode } from "./lib/backup-run.mjs";
+import { listDestination, withFetchedSnapshot } from "./lib/remote-fetch.mjs";
+import { sanitizeBlock, sanitizeText } from "./lib/remote-restore.mjs";
+import { runForDestination } from "./lib/remote-run.mjs";
 import { prepareSnapshotForRestore, restoredEnvOwner } from "./lib/restore-preflight.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -56,10 +60,16 @@ Usage:
   node scripts/restore.mjs --list
   node scripts/restore.mjs --snapshot <nightly-YYYY-MM-DD | weekly-YYYY-Www>
   CONFAB_RESTORE_SNAPSHOT=<id> node scripts/restore.mjs
+  node scripts/restore.mjs --from <DESTINATION> --list
+  node scripts/restore.mjs --from <DESTINATION> --snapshot <nightly-YYYY-MM-DD>
 
 Options:
-  --list                  List snapshots in the backup directory
+  --list                  List snapshots in the backup directory (or, with --from, in the destination)
   --snapshot <id>         Snapshot id to restore
+  --from <ID>             Restore from backup destination <ID> (set in CONFAB_DESTINATIONS) instead of
+                          the local backup directory. The snapshot is downloaded, checked exactly as a
+                          local one is, and restored only if it passes. Only nightly ids are in a
+                          destination.
   --allow-image-mismatch  Accept a local app image whose ID differs from the
                           snapshot's recorded image if its pinned workerd
                           version matches (for rebuilt images)
@@ -91,6 +101,7 @@ function parseArgs(argv) {
     help: false,
     list: false,
     snapshot: undefined,
+    from: undefined,
     allowImageMismatch: false,
   };
   for (let index = 0; index < argv.length; index += 1) {
@@ -99,6 +110,15 @@ function parseArgs(argv) {
       options.help = true;
     } else if (arg === "--list") {
       options.list = true;
+    } else if (arg === "--from" || arg.startsWith("--from=")) {
+      const value = arg === "--from" ? argv[(index += 1)] : arg.slice("--from=".length);
+      if (value === undefined || value === "") {
+        throw new Error("--from requires a destination ID.");
+      }
+      if (options.from !== undefined) {
+        throw new Error("Pass --from only once.");
+      }
+      options.from = value;
     } else if (arg === "--allow-image-mismatch") {
       options.allowImageMismatch = true;
     } else if (arg === "--snapshot") {
@@ -760,6 +780,57 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
   return summary;
 }
 
+/**
+ * `--from <ID>`: lists a destination, or downloads one snapshot from it and
+ * restores it through restoreSnapshot, under one backup lock. The snapshot
+ * is staged, checked as a local one is, and removed afterwards; a signal at
+ * any point leaves no lock, no restic container, and no staging, and either
+ * the restore's own rollback ran or nothing live was touched.
+ */
+async function restoreFromDestination({ config, options }) {
+  const id = options.from;
+  const finish = ({ value, interruptedBy }) => {
+    if (value.ok) {
+      if (interruptedBy !== null) {
+        logger.warn(`Received ${interruptedBy} after the restore had finished; the restore is complete.`);
+      }
+      return;
+    }
+    logger.error(value.message);
+    process.exitCode = interruptedBy === null ? 1 : signalExitCode(interruptedBy);
+  };
+  if (options.list) {
+    finish(
+      await runForDestination({ config, id, purpose: `list ${id}`, logger, lock: false }, ({ destination, openSession, signal }) =>
+        listDestination({ openSession, destination, signal, write: (text) => process.stdout.write(text) }),
+      ),
+    );
+    return;
+  }
+  const selector = options.snapshot ?? config.restoreSnapshotOverride;
+  if (selector === undefined || selector === null || selector === "") {
+    throw new Error(`Choose a snapshot with --snapshot <id> (for example nightly-2026-12-13). Use --from ${id} --list to list what the destination holds.`);
+  }
+  const info = parseSnapshotId(selector);
+  if (info === null) {
+    throw new Error(`Invalid snapshot id ${JSON.stringify(sanitizeText(selector, 40))}: expected nightly-YYYY-MM-DD. Use --from ${id} --list to list what the destination holds.`);
+  }
+  finish(
+    await runForDestination({ config, id, purpose: `restore ${info.id} from ${id}`, logger }, async ({ destination, openSession, signal, lock }) => {
+      try {
+        return await withFetchedSnapshot(
+          { openSession, destination, requestedId: info.id, backupDir: config.backupDir, signal, logger },
+          ({ snapshotDir, info: fetched }) => restoreSnapshot({ config, info: fetched, snapshotDir, heldLock: lock, signal }),
+        );
+      } catch (error) {
+        // The snapshot came from a repository someone else may control: nothing it says is printed raw.
+        const message = sanitizeBlock(ops.formatError(error));
+        return { ok: false, code: signal.aborted ? "interrupted" : "restore_failed", message };
+      }
+    }),
+  );
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
@@ -769,6 +840,10 @@ async function main() {
   const config = ops.resolveOpsConfig({ defaultRepoRoot: REPO_ROOT });
   if (options.allowImageMismatch) {
     config.allowImageMismatch = true;
+  }
+  if (options.from !== undefined) {
+    await restoreFromDestination({ config, options });
+    return;
   }
   if (options.list) {
     listSnapshots(config);

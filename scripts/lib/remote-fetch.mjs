@@ -14,7 +14,16 @@ import path from "node:path";
 import { validateManifest } from "./backup.mjs";
 import { FAILURE_HINTS } from "./backup-status.mjs";
 import * as ops from "./ops.mjs";
-import { checkStagedLayout, printableProblems, requiredBytes, sanitizeText, selectSnapshot, spaceVerdict } from "./remote-restore.mjs";
+import {
+  checkStagedLayout,
+  describeCatalog,
+  formatCatalog,
+  printableProblems,
+  requiredBytes,
+  sanitizeText,
+  selectSnapshot,
+  spaceVerdict,
+} from "./remote-restore.mjs";
 import { compareSnapshotListing, expectedSnapshotFiles, resticCommands } from "./restic-commands.mjs";
 import { PROBE_TIMEOUT_MS, makeStepRunner } from "./restic.mjs";
 
@@ -176,4 +185,22 @@ export async function withFetchedSnapshot(
   } finally {
     removeTree(staging);
   }
+}
+
+/**
+ * Prints what a destination holds: probes the repository, reads its Confab
+ * snapshots, and writes them through `write`. Nothing is downloaded or
+ * written to disk.
+ *
+ * @returns {Promise<{ ok: true } | { ok: false, code: string, message: string }>}
+ */
+export async function listDestination({ openSession, destination, signal = null, write, probeTimeoutMs = PROBE_TIMEOUT_MS, now = Date.now }) {
+  const step = makeStepRunner({ session: openSession(null), signal, budgetMs: destination.budgetMs, now });
+  const failed = (result) => refuse(result.failureCode, `${FAILURE_HINTS[result.failureCode]} (${result.failureCode})`);
+  const probe = await step(resticCommands.probe(destination), { limitMs: probeTimeoutMs });
+  if (!probe.ok) return failed(probe);
+  const catalog = await step(resticCommands.catalog(destination));
+  if (!catalog.ok) return failed(catalog);
+  write(formatCatalog(destination.id, describeCatalog(catalog.value)));
+  return { ok: true };
 }

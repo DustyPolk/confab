@@ -23,6 +23,16 @@ export function sanitizeText(value, max = 120) {
   return text.length > max ? `${text.slice(0, max)}...` : text;
 }
 
+/** Several lines of text that may carry untrusted parts: each line sanitised and capped, and at most `maxLines` of them. */
+export function sanitizeBlock(text, { maxLines = 40, maxLine = 300 } = {}) {
+  const lines = String(text).split("\n");
+  const shown = lines.slice(0, maxLines).map((line) => sanitizeText(line, maxLine));
+  if (lines.length > maxLines) {
+    shown.push(`(${lines.length - maxLines} more lines not shown)`);
+  }
+  return shown.join("\n");
+}
+
 /** The first MAX_PRINTED of a list of untrusted problems, sanitised, with a count of the rest. */
 export function printableProblems(problems) {
   const shown = problems.slice(0, MAX_PRINTED).map((problem) => sanitizeText(problem, 160));
@@ -168,4 +178,29 @@ export function checkStagedLayout({ root, snapshot }) {
     exactly(snapshot, new Map([["manifest.json", "file"], ["data", "dir"], ["config", "dir"]]), "the snapshot");
   }
   return { ok: problems.length === 0, problems };
+}
+
+/** Most snapshots `--list` prints. */
+export const MAX_LISTED = 200;
+
+/**
+ * The text `--list` prints for a destination: one line per snapshot, newest
+ * first, and a note for what was left out. Built from validated fields only.
+ */
+export function formatCatalog(destinationId, { snapshots, skipped }) {
+  if (snapshots.length === 0) {
+    return `Destination ${destinationId} holds no Confab snapshots.${skipped > 0 ? ` (${skipped} entries were skipped: no usable id tag.)` : ""}\n`;
+  }
+  const lines = [`Snapshots in destination ${destinationId}, newest first:`, "  ID                      CREATED                   RESTIC    HOST"];
+  for (const row of snapshots.slice(0, MAX_LISTED)) {
+    lines.push(`  ${row.id.padEnd(22)}  ${(row.time ?? "unknown").padEnd(24)}  ${row.resticId}  ${row.host ?? "unknown"}`);
+  }
+  if (snapshots.length > MAX_LISTED) {
+    lines.push(`  and ${snapshots.length - MAX_LISTED} more not shown`);
+  }
+  if (skipped > 0) {
+    lines.push(`${skipped} entries were skipped: no usable confab-id tag.`);
+  }
+  lines.push("", `Restore with: node scripts/restore.mjs --from ${destinationId} --snapshot <ID>`);
+  return `${lines.join("\n")}\n`;
 }

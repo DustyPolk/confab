@@ -28,19 +28,18 @@ export function signalExitCode(signal) {
 }
 
 /**
- * Holds the backup lock for `body`. Each of STOP_SIGNALS aborts the signal
- * passed to `body`, which stops at its next step; the lock is released in
- * every path but SIGKILL. The handlers come off only after the release,
- * because with no handler a signal ends the process at once, lock and all.
+ * Runs `body` with each of STOP_SIGNALS aborting the signal it is given, so
+ * it stops at its next step instead of the process ending with its resources
+ * held. The handlers come off only after `body` returns, because with no
+ * handler a signal ends the process at once.
  *
  * @returns {Promise<{ value: unknown, interruptedBy: string | null }>}
  */
-export async function withBackupLock({ backupDir, purpose, logger }, body) {
-  const lock = ops.acquireLock({ backupDir, purpose, logger });
+export async function withStopSignals({ logger, notice = "stopping the run" }, body) {
   const controller = new AbortController();
   const onSignal = (signal) => {
     if (!controller.signal.aborted) {
-      logger.warn(`Received ${signal}; stopping the run, recording status.json, and releasing the lock.`);
+      logger.warn(`Received ${signal}; ${notice}.`);
       controller.abort(signal);
     }
   };
@@ -48,14 +47,32 @@ export async function withBackupLock({ backupDir, purpose, logger }, body) {
     process.on(name, onSignal);
   }
   try {
-    const value = await body({ lock, signal: controller.signal });
+    const value = await body({ signal: controller.signal });
     return { value, interruptedBy: controller.signal.aborted ? controller.signal.reason : null };
   } finally {
-    lock.release();
     for (const name of STOP_SIGNALS) {
       process.off(name, onSignal);
     }
   }
+}
+
+/**
+ * Holds the backup lock for `body`, which stops at its next step on any of
+ * STOP_SIGNALS. The lock is released in every path but SIGKILL, and before
+ * the handlers come off. A lock that cannot be taken throws before any
+ * handler is installed.
+ *
+ * @returns {Promise<{ value: unknown, interruptedBy: string | null }>}
+ */
+export async function withBackupLock({ backupDir, purpose, logger }, body) {
+  const lock = ops.acquireLock({ backupDir, purpose, logger });
+  return withStopSignals({ logger, notice: "stopping the run, recording status.json, and releasing the lock" }, async ({ signal }) => {
+    try {
+      return await body({ lock, signal });
+    } finally {
+      lock.release();
+    }
+  });
 }
 
 /**

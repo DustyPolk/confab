@@ -4,6 +4,7 @@ export const CONFAB_ID_TAG_PREFIX: "confab-id:";
 export const SPACE_MARGIN: number;
 export const MAX_PRINTED: number;
 export function sanitizeText(value: unknown, max?: number): string;
+export function sanitizeBlock(text: unknown, options?: { maxLines?: number; maxLine?: number }): string;
 export function printableProblems(problems: readonly string[]): string[];
 export function idFromTags(tags: readonly string[]): string | null;
 export interface CatalogRow {
@@ -26,3 +27,5 @@ export interface StagedEntry {
   type: "file" | "dir" | "other";
 }
 export function checkStagedLayout(options: { root: readonly StagedEntry[]; snapshot: readonly StagedEntry[] }): { ok: boolean; problems: string[] };
+export const MAX_LISTED: number;
+export function formatCatalog(destinationId: string, catalog: { snapshots: readonly CatalogRow[]; skipped: number }): string;

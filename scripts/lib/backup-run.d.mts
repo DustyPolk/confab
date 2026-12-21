@@ -25,6 +25,11 @@ export const STOP_SIGNALS: readonly ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"];
 
 export function signalExitCode(signal: string): number;
 
+export function withStopSignals<T>(
+  options: { logger: Logger; notice?: string },
+  body: (held: { signal: AbortSignal }) => Promise<T>,
+): Promise<{ value: T; interruptedBy: string | null }>;
+
 export function withBackupLock<T>(
   options: { backupDir: string; purpose: string; logger: Logger },
   body: (held: { lock: BackupLock; signal: AbortSignal }) => Promise<T>,

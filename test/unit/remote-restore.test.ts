@@ -5,7 +5,9 @@ import {
   describeCatalog,
   idFromTags,
   newestSnapshot,
+  formatCatalog,
   printableProblems,
+  sanitizeBlock,
   requiredBytes,
   sanitizeText,
   selectSnapshot,
@@ -21,6 +23,23 @@ describe("sanitizeText", () => {
     expect(sanitizeText("x".repeat(500), 10)).toBe(`${"x".repeat(10)}...`);
     expect(printableProblems(Array.from({ length: 12 }, (_, i) => `p${i}`))).toHaveLength(9);
     expect(printableProblems(Array.from({ length: 12 }, (_, i) => `p${i}`)).at(-1)).toBe("and 4 more");
+  });
+});
+
+describe("sanitizeBlock and formatCatalog", () => {
+  it("keeps line breaks, sanitises each line, and caps lines and their length", () => {
+    expect(sanitizeBlock("a \u001b[31m b\nsecond\u0007")).toBe("a ?[31m b\nsecond?");
+    expect(sanitizeBlock(Array.from({ length: 50 }, (_, i) => `l${i}`).join("\n"), { maxLines: 3 })).toBe("l0\nl1\nl2\n(47 more lines not shown)");
+    expect(sanitizeBlock("x".repeat(400), { maxLine: 5 })).toBe("xxxxx...");
+  });
+
+  it("prints one line per snapshot and says what was left out", () => {
+    const rows = Array.from({ length: 205 }, (_, i) => ({ id: `nightly-2026-12-${String(i).padStart(2, "0")}`, time: null, resticId: "aaaaaaaa", host: null, resticSnapshot: hex("a") }));
+    const text = formatCatalog("NAS", { snapshots: rows, skipped: 2 });
+    expect(text.split("\n").filter((line) => line.startsWith("  nightly-"))).toHaveLength(200);
+    expect(text).toContain("and 5 more not shown");
+    expect(text).toContain("2 entries were skipped");
+    expect(formatCatalog("NAS", { snapshots: [], skipped: 0 })).toBe("Destination NAS holds no Confab snapshots.\n");
   });
 });
 
