@@ -1,5 +1,5 @@
 // Type declarations for scripts/lib/backup-run.mjs (lock, uploads, status, ping).
-import type { DestinationAttempt, LocalAttempt } from "./backup-status.mjs";
+import type { DestinationAttempt, LocalAttempt, RunProblemCode } from "./backup-status.mjs";
 import type { DestinationSettings, RejectedDestination } from "./destination-config.mjs";
 import type { Logger, ResticRunner, UploadManifest, ensureResticImage } from "./restic.mjs";
 
@@ -72,7 +72,7 @@ export function loadDestinationSettings(options: {
 export function planDestinations(
   loaded: ReturnType<typeof loadDestinationSettings>,
   options: { snapshotId: string; previousIds: readonly string[] },
-): { settings: LoadedSettings; refused: DestinationAttempt[]; configuredIds: string[]; problems: string[] };
+): { settings: LoadedSettings; refused: DestinationAttempt[]; configuredIds: string[]; problems: string[]; unusable: boolean };
 
 export const PING_TIMEOUT_MS: number;
 
@@ -108,6 +108,7 @@ export function recordStatus(options: {
   configuredIds: readonly string[];
   local: LocalAttempt;
   attempts: readonly DestinationAttempt[];
+  problems?: readonly RunProblemCode[];
   logger: Logger;
 }): void;
 
@@ -120,6 +121,7 @@ export function uploadAndRecord(options: {
   backupDir: string;
   snapshot: CommittedSnapshot;
   local: LocalAttempt;
+  problems?: readonly RunProblemCode[];
   projectName: string;
   weekday: number;
   logger: Logger;

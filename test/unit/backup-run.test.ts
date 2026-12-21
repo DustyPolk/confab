@@ -257,7 +257,7 @@ describe("recordStatus", () => {
 });
 
 describe("recordDrill", () => {
-  const upload = (id: string) => ({ id, outcome: "ok" as const, snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, resticSnapshot: "abc", verifiedAt: null });
+  const upload = (id: string) => ({ id, outcome: "ok" as const, snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, resticSnapshot: "abc01234", verifiedAt: null });
   const local = { outcome: "ok" as const, snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, mode: "quiesced" as const, outageMs: 1 };
   const statusFile = () => path.join(tmp, "status.json");
 
@@ -543,7 +543,7 @@ describe("planDestinations", () => {
   });
 
   it("has nothing to say about settings that are fine", () => {
-    expect(planDestinations({ ok: true, settings, rejected: [], namedIds: [] }, options)).toEqual({ settings, refused: [], configuredIds: [], problems: [] });
+    expect(planDestinations({ ok: true, settings, rejected: [], namedIds: [] }, options)).toEqual({ settings, refused: [], configuredIds: [], problems: [], unusable: false });
   });
 });
 

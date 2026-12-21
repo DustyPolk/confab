@@ -79,7 +79,7 @@ describe("status.json", () => {
       previous: null,
       now: earlier,
       local: { outcome: "ok", snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, mode: "quiesced", outageMs: 1 },
-      attempts: [{ id: "A", outcome: "ok", snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 4, resticSnapshot: "abc", verifiedAt: null }],
+      attempts: [{ id: "A", outcome: "ok", snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 4, resticSnapshot: "abc01234", verifiedAt: null }],
       configuredIds: ["A", "B"],
     });
     const passed = recordDrillRun({ previous: base, now, id: "A", outcome: "ok", snapshotId: "nightly-2026-12-13" });
@@ -130,7 +130,7 @@ describe("status.json", () => {
     expect(parseStatus(JSON.stringify({ ...good, local: { ...good.local, lastOutcome: "failed" } }))).toBeNull();
     expect(parseStatus(JSON.stringify({ ...good, local: { ...good.local, lastOutcome: "failed", failureCode: "copy_failed" } }))).not.toBeNull();
     expect(parseStatus("{")).toBeNull();
-    expect(parseStatus(JSON.stringify({ ...good, schemaVersion: 2 }))).toBeNull();
+    expect(parseStatus(JSON.stringify({ ...good, schemaVersion: 3 }))).toBeNull();
     expect(parseStatus(JSON.stringify({ ...good, destinations: null }))).toBeNull();
     expect(parseStatus(JSON.stringify({ ...good, local: { ...good.local, failureCode: "free text from restic" } }))).toBeNull();
     expect(parseStatus(JSON.stringify({ ...good, destinations: { "bad id": good.local } }))).toBeNull();
@@ -145,8 +145,11 @@ describe("status.json", () => {
     expect(buildStatus({ previous: fellBack, now, local: { ...ok, mode: "online" }, attempts: [], configuredIds: [] }).local.onlineFallback).toBeNull();
     const failedOnline = buildStatus({ previous: null, now, local: { outcome: "failed", failureCode: "online_impossible", durationMs: 1, onlineFallback: "online_impossible" }, attempts: [], configuredIds: [] });
     expect(parseStatus(JSON.stringify(failedOnline))).toEqual(failedOnline);
+    // A version 1 file from before online snapshots has no such field.
     const { onlineFallback: _dropped, ...older } = fellBack.local;
-    expect(parseStatus(JSON.stringify({ ...fellBack, local: older }))).not.toBeNull();
+    const { run: _run, ...rest } = fellBack;
+    expect(parseStatus(JSON.stringify({ ...rest, schemaVersion: 1, local: older }))?.local.onlineFallback).toBeNull();
+    expect(parseStatus(JSON.stringify({ ...fellBack, local: older }))).toBeNull();
     for (const bad of ["copy_failed", "made_up", 7]) {
       expect(parseStatus(JSON.stringify({ ...fellBack, local: { ...fellBack.local, onlineFallback: bad } }))).toBeNull();
     }

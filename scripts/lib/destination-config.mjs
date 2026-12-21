@@ -8,10 +8,11 @@
 // module validates their shape and names keys or lines, never values.
 import path from "node:path";
 
+import { DESTINATION_ID_PATTERN } from "../../src/shared/backup-status.ts";
 import { parsePromotionWeekday } from "./backup.mjs";
 
 const MAX_DESTINATIONS = 8;
-export const DESTINATION_ID_PATTERN = /^[A-Z0-9]{1,16}$/;
+export { DESTINATION_ID_PATTERN };
 const DEFAULT_KEEP = Object.freeze({ daily: 7, weekly: 4, monthly: 6 });
 const DEFAULT_VERIFY_PERCENT = 5;
 const DEFAULT_BUDGET_MINUTES = 60;

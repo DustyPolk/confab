@@ -695,13 +695,18 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
     { backupDir: config.backupDir, purpose: `backup ${plan.nightlyId}`, logger },
     async ({ lock, signal }) => {
       const startedAt = Date.now();
-      const { settings, refused, configuredIds, problems: settingsProblems } = planDestinations(
+      const { settings, refused, configuredIds, problems: settingsProblems, unusable } = planDestinations(
         loadDestinationSettings({ config, dataMount: context.dataMount }),
         { snapshotId: plan.nightlyId, previousIds: previouslyConfiguredIds(config.backupDir) },
       );
       for (const problem of settingsProblems) {
         logger.error(problem);
       }
+      // What belongs to no one destination has no entry to carry it, so status.json records it for the run.
+      const runProblems = [
+        ...(pingProblem === null ? [] : ["ping_url_invalid"]),
+        ...(unusable || online.problems.length > 0 ? ["settings_invalid"] : []),
+      ];
       const graceSeconds = ops.graceSecondsFromRendered(context.rendered);
       const unitTimeouts = systemdTimeouts();
       for (const warning of [
@@ -733,6 +738,7 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
           configuredIds,
           local: { outcome: "failed", failureCode: failure.failureCode, durationMs: Date.now() - startedAt, onlineFallback: failure.onlineFallback },
           attempts: refused,
+          problems: runProblems,
           logger,
         });
         if (signal.aborted) {
@@ -755,6 +761,7 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
         backupDir: config.backupDir,
         snapshot,
         local,
+        problems: runProblems,
         projectName: context.projectName,
         weekday: plan.weekday,
         logger,

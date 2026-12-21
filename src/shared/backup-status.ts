@@ -1,0 +1,222 @@
+/**
+ * The one definition of `status.json`, the record a backup run leaves and
+ * posts to the Worker: its closed codes, its shape, and its parser. The host
+ * scripts, the Worker, and the Admin page all read it from here, so their
+ * tables cannot differ.
+ *
+ * The host scripts load this file with Node's type stripping, so it has no
+ * imports and no TypeScript syntax that needs compiling.
+ */
+
+export const FAILURE_CODES = [
+  "config_invalid",
+  "stop_failed",
+  "copy_failed",
+  "commit_failed",
+  "safety_copy_pending",
+  "repository_unreachable",
+  "auth_failed",
+  "wrong_password",
+  "repository_locked",
+  "upload_failed",
+  "verify_failed",
+  "retention_failed",
+  "download_failed",
+  "budget_exceeded",
+  "image_unavailable",
+  "interrupted",
+  "snapshot_not_found",
+  "manifest_invalid",
+  "not_enough_space",
+  "listing_mismatch",
+  "staging_invalid",
+  "snapshot_invalid",
+  "online_impossible",
+  "online_budget_exceeded",
+  "reference_missing",
+  "online_check_failed",
+  "unknown",
+] as const;
+export type FailureCode = (typeof FAILURE_CODES)[number];
+
+/** The codes that say why an online snapshot was not taken. */
+export const ONLINE_FAILURE_CODES = ["online_impossible", "online_budget_exceeded", "reference_missing", "online_check_failed"] as const satisfies readonly FailureCode[];
+export type OnlineFailureCode = (typeof ONLINE_FAILURE_CODES)[number];
+
+/** Problems that belong to a whole run, not to the snapshot or one destination. */
+export const RUN_PROBLEM_CODES = ["ping_url_invalid", "settings_invalid"] as const;
+export type RunProblemCode = (typeof RUN_PROBLEM_CODES)[number];
+
+export const STATUS_SCHEMA_VERSION = 2;
+export const DESTINATION_ID_PATTERN = /^[A-Z0-9]{1,16}$/;
+
+/**
+ * The most destinations, and the most drills, one status.json holds. A run
+ * uploads to at most 8; the room above that is for the entries a run with
+ * unusable settings keeps beside the IDs it could name.
+ */
+export const MAX_STATUS_DESTINATIONS = 16;
+
+/**
+ * The largest status.json the Worker accepts. The largest one the scripts can
+ * write (MAX_STATUS_DESTINATIONS destinations and drills, every field at its
+ * longest, indented as the file is) is about 12 KiB.
+ */
+export const STATUS_MAX_BYTES = 16 * 1024;
+
+/** A last local success older than this is stale: a daily backup has missed a night. */
+export const STALE_AFTER_MS = 36 * 60 * 60 * 1000;
+
+export type Outcome =
+  | { lastOutcome: "ok"; failureCode: null }
+  | { lastOutcome: "failed"; failureCode: FailureCode };
+
+export type TargetStatus = Outcome & {
+  lastAttemptAt: string;
+  lastSuccessAt: string | null;
+  snapshotId: string | null;
+  bytes: number | null;
+  durationMs: number | null;
+};
+
+export type LocalStatus = TargetStatus & {
+  mode: "online" | "quiesced" | null;
+  outageMs: number | null;
+  /** Why this run did not capture online, or null: it did, or online was not asked for. */
+  onlineFallback: OnlineFailureCode | null;
+};
+
+export type DestinationStatus = TargetStatus & { resticSnapshot: string | null; lastVerifiedAt: string | null };
+
+export type DrillStatus = Outcome & {
+  lastRunAt: string;
+  lastPassedAt: string | null;
+  lastPassedSnapshotId: string | null;
+};
+
+export interface BackupStatus {
+  schemaVersion: typeof STATUS_SCHEMA_VERSION;
+  /** When the last backup run wrote the file. A drill does not move it. */
+  updatedAt: string;
+  run: { problems: RunProblemCode[] };
+  local: LocalStatus;
+  destinations: Record<string, DestinationStatus>;
+  /** The last restore drill per destination; absent until a drill has run. */
+  drills?: Record<string, DrillStatus>;
+}
+
+/**
+ * Whether the latest backup run attempted this destination. Every entry a run
+ * writes carries the run's own time, so an older one was kept from an earlier
+ * run: the settings could not name the destination, or the local snapshot
+ * failed before the uploads.
+ */
+export function attemptedInLatestRun(status: Pick<BackupStatus, "updatedAt">, target: Pick<TargetStatus, "lastAttemptAt">): boolean {
+  return target.lastAttemptAt === status.updatedAt;
+}
+
+type Check = (value: unknown) => boolean;
+
+const ISO_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const SNAPSHOT_ID_PATTERN = /^(?:nightly-\d{4}-\d{2}-\d{2}|weekly-\d{4}-W\d{2})$/;
+const RESTIC_ID_PATTERN = /^[0-9a-f]{8,64}$/;
+
+const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
+const oneOf = (values: readonly unknown[]): Check => (value) => values.includes(value);
+const matches = (pattern: RegExp): Check => (value) => typeof value === "string" && pattern.test(value);
+const orNull = (check: Check): Check => (value) => value === null || check(value);
+const timestamp: Check = (value) => typeof value === "string" && ISO_PATTERN.test(value) && !Number.isNaN(Date.parse(value));
+const count: Check = (value) => Number.isSafeInteger(value) && (value as number) >= 0;
+
+/** An object with exactly the keys of `fields` (those in `optional` may be absent), each passing its check. */
+function shape(fields: Record<string, Check>, optional: readonly string[] = []): Check {
+  return (value) =>
+    isObject(value) &&
+    Object.keys(value).every((key) => Object.hasOwn(fields, key)) &&
+    Object.entries(fields).every(([key, check]) => (Object.hasOwn(value, key) ? check(value[key]) : optional.includes(key)));
+}
+
+/** At most MAX_STATUS_DESTINATIONS entries keyed by destination ID. */
+function byDestination(check: Check): Check {
+  return (value) =>
+    isObject(value) &&
+    Object.keys(value).length <= MAX_STATUS_DESTINATIONS &&
+    Object.entries(value).every(([id, entry]) => DESTINATION_ID_PATTERN.test(id) && check(entry));
+}
+
+const outcomeAgrees: Check = (value) => {
+  const entry = value as { lastOutcome: unknown; failureCode: unknown };
+  return (entry.lastOutcome === "ok") === (entry.failureCode === null);
+};
+const both = (first: Check, second: Check): Check => (value) => first(value) && second(value);
+
+const OUTCOME = { lastOutcome: oneOf(["ok", "failed"]), failureCode: oneOf([null, ...FAILURE_CODES]) };
+const TARGET = {
+  ...OUTCOME,
+  lastAttemptAt: timestamp,
+  lastSuccessAt: orNull(timestamp),
+  snapshotId: orNull(matches(SNAPSHOT_ID_PATTERN)),
+  bytes: orNull(count),
+  durationMs: orNull(count),
+};
+
+const LOCAL = both(
+  shape({ ...TARGET, mode: oneOf([null, "online", "quiesced"]), outageMs: orNull(count), onlineFallback: oneOf([null, ...ONLINE_FAILURE_CODES]) }),
+  outcomeAgrees,
+);
+const DESTINATION = both(shape({ ...TARGET, resticSnapshot: orNull(matches(RESTIC_ID_PATTERN)), lastVerifiedAt: orNull(timestamp) }), outcomeAgrees);
+const DRILL = both(
+  shape({ ...OUTCOME, lastRunAt: timestamp, lastPassedAt: orNull(timestamp), lastPassedSnapshotId: orNull(matches(SNAPSHOT_ID_PATTERN)) }),
+  outcomeAgrees,
+);
+const PROBLEMS: Check = (value) =>
+  Array.isArray(value) && new Set(value).size === value.length && value.every(oneOf(RUN_PROBLEM_CODES));
+
+const STATUS = shape(
+  {
+    schemaVersion: oneOf([STATUS_SCHEMA_VERSION]),
+    updatedAt: timestamp,
+    run: shape({ problems: PROBLEMS }),
+    local: LOCAL,
+    destinations: byDestination(DESTINATION),
+    drills: byDestination(DRILL),
+  },
+  ["drills"],
+);
+
+/** The value as a BackupStatus, or null unless it is exactly the current version's shape. */
+export function parseStatusValue(value: unknown): BackupStatus | null {
+  return STATUS(value) ? (value as BackupStatus) : null;
+}
+
+/** A version 1 file (no run problems; `local.onlineFallback` may be absent) as the current version. */
+function fromVersion1(value: unknown): unknown {
+  if (!isObject(value) || value.schemaVersion !== 1 || Object.hasOwn(value, "run") || !isObject(value.local) || !isObject(value.destinations)) {
+    return value;
+  }
+  // Version 1 had no limit. The entries with the latest successes carry the history worth keeping.
+  const lastSuccess = (entry: unknown) => (isObject(entry) && typeof entry.lastSuccessAt === "string" ? entry.lastSuccessAt : "");
+  const kept = Object.entries(value.destinations)
+    .sort(([, a], [, b]) => lastSuccess(b).localeCompare(lastSuccess(a)))
+    .slice(0, MAX_STATUS_DESTINATIONS);
+  const drills = isObject(value.drills) ? Object.fromEntries(Object.entries(value.drills).slice(0, MAX_STATUS_DESTINATIONS)) : value.drills;
+  return {
+    ...value,
+    schemaVersion: STATUS_SCHEMA_VERSION,
+    run: { problems: [] },
+    local: { onlineFallback: null, ...value.local },
+    destinations: Object.fromEntries(kept),
+    ...(drills === undefined ? {} : { drills }),
+  };
+}
+
+/** Reads a status.json text of either version; anything that is not exactly a BackupStatus yields null. */
+export function parseStatus(text: string): BackupStatus | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  return parseStatusValue(fromVersion1(value));
+}

@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { STATUS_FILE_NAME, buildStatus, parseStatus, pingUrlFor, recordDrillRun } from "./backup-status.mjs";
+import { MAX_STATUS_DESTINATIONS, STATUS_FILE_NAME, buildStatus, parseStatus, pingUrlFor, recordDrillRun } from "./backup-status.mjs";
 import { parseDestinations, parseSystemdTimespan } from "./destination-config.mjs";
 import * as ops from "./ops.mjs";
 import { ensureResticImage, loadSecrets, openResticSession, uploadToDestination } from "./restic.mjs";
@@ -185,7 +185,7 @@ export function loadDestinationSettings({ config, dataMount, extraRoots = [], en
  * snapshot is still taken. `previousIds` are the destinations the last
  * status.json lists; when the settings are unusable their entries are kept.
  *
- * @returns {{ settings: object, refused: object[], configuredIds: string[], problems: string[] }}
+ * @returns {{ settings: object, refused: object[], configuredIds: string[], problems: string[], unusable: boolean }}
  */
 export function planDestinations(loaded, { snapshotId, previousIds }) {
   const refuse = (id) => ({ id, outcome: "failed", failureCode: "config_invalid", snapshotId, durationMs: 0, verifiedAt: null });
@@ -193,7 +193,9 @@ export function planDestinations(loaded, { snapshotId, previousIds }) {
     return {
       settings: { destinations: [], resticImage: ops.PINNED_IMAGES.restic, credentials: new Map() },
       refused: loaded.namedIds.map(refuse),
-      configuredIds: [...new Set([...loaded.namedIds, ...previousIds])],
+      // status.json holds MAX_STATUS_DESTINATIONS: the named IDs with a history first, then the other named ones.
+      configuredIds: [...new Set([...loaded.namedIds.filter((id) => previousIds.includes(id)), ...loaded.namedIds, ...previousIds])].slice(0, MAX_STATUS_DESTINATIONS),
+      unusable: true,
       problems: [
         `The backup destination settings are invalid, so no destination uploads this run; the local snapshot is still taken:\n- ${loaded.problems.join("\n- ")}`,
       ],
@@ -203,6 +205,7 @@ export function planDestinations(loaded, { snapshotId, previousIds }) {
     settings: loaded.settings,
     refused: loaded.rejected.map(({ id }) => refuse(id)),
     configuredIds: loaded.namedIds,
+    unusable: false,
     problems: loaded.rejected.map(
       ({ id, problems }) => `Destination ${id} does not upload this run (config_invalid); the local snapshot and the other destinations still run:\n- ${problems.join("\n- ")}`,
     ),
@@ -306,12 +309,12 @@ export function previouslyConfiguredIds(backupDir) {
  * the holder of the backup lock may do this, so two runs never interleave the
  * read and the write. A failure to write is logged and never fails the run.
  */
-export function recordStatus({ lock, backupDir, configuredIds, local, attempts, logger }) {
+export function recordStatus({ lock, backupDir, configuredIds, local, attempts, problems, logger }) {
   if (!lock.held) {
     throw new Error("Internal error: status.json is written only while the backup lock is held.");
   }
   try {
-    const status = buildStatus({ previous: readStatus(backupDir), now: new Date().toISOString(), local, attempts, configuredIds });
+    const status = buildStatus({ previous: readStatus(backupDir), now: new Date().toISOString(), local, attempts, configuredIds, problems });
     ops.writeJsonFile(path.join(backupDir, STATUS_FILE_NAME), status, 0o600);
   } catch (error) {
     logger.warn(`Could not write ${STATUS_FILE_NAME}: ${ops.formatError(error)}`);
@@ -324,10 +327,10 @@ export function recordStatus({ lock, backupDir, configuredIds, local, attempts, 
  * that do not upload this run (config_invalid); they are recorded with the
  * rest. `configuredIds` defaults to the attempts' IDs. Returns every attempt.
  */
-export async function uploadAndRecord({ lock, signal, settings, refused = [], configuredIds, backupDir, snapshot, local, projectName, weekday, logger, run, ensureImage }) {
+export async function uploadAndRecord({ lock, signal, settings, refused = [], configuredIds, backupDir, snapshot, local, problems, projectName, weekday, logger, run, ensureImage }) {
   const uploaded = await uploadAll({ settings, backupDir, snapshot, projectName, weekday, signal, logger, run, ensureImage });
   const attempts = [...uploaded, ...refused];
-  recordStatus({ lock, backupDir, configuredIds: configuredIds ?? attempts.map((attempt) => attempt.id), local, attempts, logger });
+  recordStatus({ lock, backupDir, configuredIds: configuredIds ?? attempts.map((attempt) => attempt.id), local, attempts, problems, logger });
   return attempts;
 }
 
