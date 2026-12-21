@@ -52,10 +52,19 @@ function secretFileProblem(file, uid) {
   return stats.size === 0 ? "is empty" : null;
 }
 
+function jsonObjectProblem(file) {
+  try {
+    const value = JSON.parse(fs.readFileSync(file, "utf8"));
+    return value !== null && typeof value === "object" && !Array.isArray(value) ? null : "is not a JSON object";
+  } catch {
+    return "is not a JSON object (a service-account key file from the Google Cloud console)";
+  }
+}
+
 /**
- * Checks a destination's password file and credentials file and reads the
- * credentials. Problems name the destination and the file's role, never a path
- * or a value.
+ * Checks a destination's password file, credentials file, and Google
+ * credentials file, and reads the credentials. Problems name the destination
+ * and the file's role, never a path or a value.
  *
  * @returns {{ credentials: Record<string, string> | null, problems: string[] }}
  */
@@ -64,6 +73,12 @@ export function loadSecrets(destination, { uid = process.getuid() } = {}) {
   const passwordProblem = secretFileProblem(destination.passwordFile, uid);
   if (passwordProblem !== null) {
     problems.push(`${destination.id}: the password file ${passwordProblem}`);
+  }
+  if (destination.googleCredentialsFile !== null) {
+    const keyProblem = secretFileProblem(destination.googleCredentialsFile, uid) ?? jsonObjectProblem(destination.googleCredentialsFile);
+    if (keyProblem !== null) {
+      problems.push(`${destination.id}: the Google credentials file ${keyProblem}`);
+    }
   }
   let credentials = null;
   if (destination.credentialsFile !== null) {

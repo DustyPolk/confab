@@ -13,11 +13,13 @@ const SNAPSHOT_MOUNT = "/snapshot";
 const REPOSITORY_MOUNT = "/repo";
 const PASSWORD_MOUNT = "/run/secrets/restic-password";
 const CACHE_MOUNT = "/cache";
+const GOOGLE_CREDENTIALS_MOUNT = "/run/secrets/google-credentials.json";
 
 /** restic's documented exit codes that the code branches on (restic 0.17.1 and later). */
 export const RESTIC_EXIT = Object.freeze({ ok: 0, repositoryMissing: 10, locked: 11, wrongPassword: 12 });
 
-function resticHost(projectName) {
+/** The restic host of every snapshot one install makes: its Compose project name, not the machine's. */
+export function resticHost(projectName) {
   if (!COMPOSE_PROJECT_NAME_PATTERN.test(projectName)) {
     throw new Error("Invalid Compose project name.");
   }
@@ -99,7 +101,7 @@ function listingReader() {
   };
 }
 
-/** `snapshots --json`: each snapshot's tags. */
+/** `snapshots --json`: each snapshot's tags and host. */
 function snapshotListReader() {
   let snapshots = null;
   return {
@@ -108,6 +110,7 @@ function snapshotListReader() {
       if (Array.isArray(message)) {
         snapshots = message.map((entry) => ({
           tags: Array.isArray(entry?.tags) ? entry.tags.filter((tag) => typeof tag === "string") : [],
+          hostname: typeof entry?.hostname === "string" ? entry.hostname : null,
         }));
       }
     },
@@ -189,8 +192,9 @@ export const resticCommands = Object.freeze({
 });
 
 /**
- * The full `docker run` argument list. Secrets never appear: the password is a
- * read-only file mount, and each credential is passed as `-e KEY` with no
+ * The full `docker run` argument list. Secrets never appear: the password and
+ * a Google service-account key are read-only file mounts, and each credential
+ * from the credentials file is passed as `-e KEY` with no
  * value, so Docker copies it from the environment of the docker client the
  * shell starts. Remote repositories run on Docker's default bridge, a local
  * path with no network. `name` lets the caller force-remove the container.
@@ -241,6 +245,10 @@ export function buildDockerRunArgs(destination, {
   }
   if (snapshotDir !== null) {
     args.push(...mount(snapshotDir, SNAPSHOT_MOUNT, true));
+  }
+  if (destination.googleCredentialsFile !== null) {
+    // A path inside the container, not a secret: the key itself is the read-only mount.
+    args.push(...mount(destination.googleCredentialsFile, GOOGLE_CREDENTIALS_MOUNT, true), "-e", `GOOGLE_APPLICATION_CREDENTIALS=${GOOGLE_CREDENTIALS_MOUNT}`);
   }
   for (const key of credentialKeys) {
     if (!CREDENTIAL_KEYS.includes(key)) {

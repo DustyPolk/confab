@@ -12,6 +12,8 @@ export interface Destination {
   repository: RepositorySpec;
   passwordFile: string;
   credentialsFile: string | null;
+  /** A gs: repository's service-account key (JSON), mounted read-only for GOOGLE_APPLICATION_CREDENTIALS. */
+  googleCredentialsFile: string | null;
   options: readonly { key: string; value: string }[];
   keep: { daily: number; weekly: number; monthly: number };
   pruneWeekday: number;
@@ -29,14 +31,14 @@ export function isMountablePath(value: unknown): boolean;
 
 export function parseRepository(
   raw: unknown,
-  options?: { forbiddenRoots?: readonly string[] },
+  options?: { forbiddenRoots?: readonly string[]; realPath?: (target: string) => string },
 ): { spec: RepositorySpec; problem?: undefined } | { problem: string; spec?: undefined };
 
 export function parsePingUrl(raw: string | undefined): { ok: true; url: string | null } | { ok: false; problem: string };
 
 export function parseDestinations(
   env: Record<string, string | undefined>,
-  options: { forbiddenRoots?: readonly string[]; defaultResticImage: string },
+  options: { forbiddenRoots?: readonly string[]; realPath?: (target: string) => string; defaultResticImage: string },
 ): { ok: true; settings: DestinationSettings } | { ok: false; problems: string[] };
 
 export function checkSecretFileStats(

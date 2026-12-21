@@ -35,7 +35,7 @@ export const resticCommands: Readonly<{
   init(destination: Destination): ResticCommand<true>;
   probe(destination: Destination): ResticCommand<true>;
   backup(destination: Destination, identity: BackupIdentity): ResticCommand<UploadedSnapshot>;
-  snapshots(destination: Destination): ResticCommand<{ tags: string[] }[]>;
+  snapshots(destination: Destination): ResticCommand<{ tags: string[]; hostname: string | null }[]>;
   list(destination: Destination, options: { resticSnapshot: string }): ResticCommand<{ path: string; size: number }[]>;
   check(destination: Destination): ResticCommand<true>;
   forget(destination: Destination, options: { projectName: string; weekday: number }): ResticCommand<true>;
@@ -79,3 +79,5 @@ export function expectedSnapshotFiles(
   },
   manifestSize: number,
 ): { path: string; size: number }[];
+
+export function resticHost(projectName: string): string;

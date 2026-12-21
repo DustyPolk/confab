@@ -26,10 +26,23 @@ export function withBackupLock<T>(
   body: (held: { lock: BackupLock; signal: AbortSignal }) => Promise<T>,
 ): Promise<{ value: T; interruptedBy: string | null }>;
 
+export interface WorkerdLocation {
+  container: { id: string; info: unknown; state: { running: boolean; exitCode: number | null } };
+  dataMount: { hostPath: string };
+}
+
+export function findWorkerd(projectName: string): WorkerdLocation;
+
+export function locateWorkerd(config: { composeFile: string; envFile: string }): WorkerdLocation & {
+  rendered: Record<string, unknown>;
+  projectName: string;
+};
+
 export function loadDestinationSettings(options: {
   config: { backupDir: string; repoRoot: string };
   dataMount: { hostPath: string };
   env?: Record<string, string | undefined>;
+  withSecrets?: boolean;
 }): { ok: true; settings: LoadedSettings } | { ok: false; problems: string[] };
 
 export function uploadAll(options: {

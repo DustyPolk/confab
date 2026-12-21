@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildStatus, parseStatus, pingUrlFor } from "../../scripts/lib/backup-status.mjs";
+import { BackupFailure, buildStatus, localFailureCode, parseStatus, pingUrlFor } from "../../scripts/lib/backup-status.mjs";
 
 describe("status.json", () => {
   const now = "2026-12-13T03:00:10.000Z";
@@ -77,5 +77,17 @@ describe("status.json", () => {
   it("builds the ping URL for success and failure", () => {
     expect(pingUrlFor("https://ping.example.com/abc", "ok")).toBe("https://ping.example.com/abc");
     expect(pingUrlFor("https://ping.example.com/abc/?x=1", "failed")).toBe("https://ping.example.com/abc/fail?x=1");
+  });
+});
+
+describe("localFailureCode", () => {
+  it("keeps a tagged failure's code before and after the commit", () => {
+    expect(localFailureCode(new BackupFailure("stop_failed", "x"), { committed: false })).toBe("stop_failed");
+    expect(localFailureCode(new BackupFailure("commit_failed", "x"), { committed: true })).toBe("commit_failed");
+  });
+
+  it("maps an untagged failure to copy_failed before the commit and unknown after it", () => {
+    expect(localFailureCode(new Error("disk full"), { committed: false })).toBe("copy_failed");
+    expect(localFailureCode(new Error("weekly promotion failed"), { committed: true })).toBe("unknown");
   });
 });

@@ -13,10 +13,13 @@
 // (two snapshots under the default counts, one under keep-daily 1); a
 // corrupted pack found by the verify step; and the failure codes for a wrong
 // password, refused keys, an unreachable server, a missing local directory,
-// and a held repository lock. It also asserts that no secret reaches a log
-// line, status.json, or a container's arguments, and that a failed
-// destination leaves the local snapshot untouched and the other destination
-// still running.
+// and a held repository lock; that SIGTERM during an upload to a hung
+// destination exits promptly with 143, removes the restic container and the
+// backup lock, and records status.json. It also asserts that no secret
+// reaches a log line (its own or a child run's), the status.json those runs
+// wrote, or the docker argv of any restic run in this process, and that a
+// failed destination leaves the local snapshots untouched and the next
+// destination still running.
 //
 // Usage: pnpm test:backup-remote
 import { spawn, spawnSync } from "node:child_process";
@@ -27,11 +30,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { loadDestinationSettings, signalExitCode, uploadAndRecord, withBackupLock } from "./lib/backup-run.mjs";
-import { STATUS_FILE_NAME, buildStatus, parseStatus } from "./lib/backup-status.mjs";
+import { initDestination } from "./lib/init-destination.mjs";
+import { STATUS_FILE_NAME, parseStatus } from "./lib/backup-status.mjs";
 import { parseDestinations } from "./lib/destination-config.mjs";
 import * as ops from "./lib/ops.mjs";
 import { buildDockerRunArgs, resticCommands, resticGlobalArgs } from "./lib/restic-commands.mjs";
-import { ensureCacheDir, loadSecrets, openResticSession, runStep, uploadToDestination } from "./lib/restic.mjs";
+import { ensureCacheDir, loadSecrets, openResticSession, runRestic, runStep, uploadToDestination } from "./lib/restic.mjs";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const RESTIC_IMAGE = ops.PINNED_IMAGES.restic;
@@ -40,10 +44,23 @@ const S3_PORT = 7070;
 const PROJECT = "confab-remote-test";
 const suffix = crypto.randomBytes(4).toString("hex");
 const GATEWAY = `confab-remote-test-s3-${suffix}`;
-const DRIVER = process.argv[2] === "--upload-driver";
+const DRIVER = process.argv[2] === "--upload-driver" || process.argv[2] === "--init-driver";
 const tmpDir = DRIVER ? "" : fs.mkdtempSync(path.join(tmpdir(), "confab-backup-remote-"));
 const backupDir = path.join(tmpDir, "backups");
 const logLines = [];
+/** The docker argv of every restic run in this process, and every child run's output. */
+const dockerArgvs = [];
+const childOutput = [];
+
+function recordingRun(options) {
+  return runRestic({
+    ...options,
+    spawnProcess: (command, args, spawnOptions) => {
+      dockerArgvs.push([command, ...args].join(" "));
+      return spawn(command, args, spawnOptions);
+    },
+  });
+}
 const logger = {
   info: (message) => logLines.push(`info ${message}`),
   warn: (message) => logLines.push(`warn ${message}`),
@@ -166,7 +183,7 @@ function destinations(overrides = {}) {
 function session(destination, snapshotDir = null) {
   const loaded = loadSecrets(destination);
   assert(loaded.problems.length === 0, `secrets for ${destination.id}: ${loaded.problems.join("; ")}`);
-  return openResticSession({ destination, image: RESTIC_IMAGE, backupDir, credentials: loaded.credentials, snapshotDir });
+  return openResticSession({ destination, image: RESTIC_IMAGE, backupDir, credentials: loaded.credentials, snapshotDir, run: recordingRun });
 }
 
 function upload(destination, snapshot, { weekday = 1, probeTimeoutMs = 25_000 } = {}) {
@@ -191,12 +208,17 @@ async function resticSnapshotCount(destination) {
   return listed.value.length;
 }
 
-function runInit(id, overrides = {}) {
-  return spawnSync(process.execPath, [path.join(PROJECT_ROOT, "scripts", "backup-init-destination.mjs"), id], {
-    encoding: "utf8",
-    env: { ...process.env, CONFAB_BACKUP_DIR: backupDir, ...destinationEnv(overrides) },
-    timeout: 300_000,
-  });
+/**
+ * Runs init in a child process through the same loader and initDestination
+ * the script uses; only the lookup of the running Compose stack is replaced,
+ * by PROJECT and a data volume path of the test's own.
+ */
+function runInit(id, { env = destinationEnv(), projectName = PROJECT, allowOtherInstall = false } = {}) {
+  const job = path.join(tmpDir, `init-${crypto.randomBytes(4).toString("hex")}.json`);
+  fs.writeFileSync(job, JSON.stringify({ id, env, projectName, allowOtherInstall, backupDir, dataVolume: path.join(tmpDir, "data-volume") }), { mode: 0o600 });
+  const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--init-driver", job], { encoding: "utf8", timeout: 300_000 });
+  childOutput.push(result.stdout, result.stderr);
+  return result;
 }
 
 /** Flips one byte in the largest pack file under `<repo>/data`. */
@@ -283,7 +305,12 @@ function startUploadDriver(snapshot, env) {
   let output = "";
   child.stdout.on("data", (chunk) => (output += chunk));
   child.stderr.on("data", (chunk) => (output += chunk));
-  const exited = new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal })));
+  const exited = new Promise((resolve) =>
+    child.on("close", (code, signal) => {
+      childOutput.push(output);
+      resolve({ code, signal });
+    }),
+  );
   return { child, exited, output: () => output };
 }
 
@@ -291,6 +318,23 @@ function startUploadDriver(snapshot, env) {
  * The upload driver: the same lock, settings, uploads, and status write that
  * scripts/backup.mjs runs once its local snapshot is committed.
  */
+/** The init driver: scripts/backup-init-destination.mjs after it has found the install. */
+async function initDriver(jobFile) {
+  const job = JSON.parse(fs.readFileSync(jobFile, "utf8"));
+  const initLogger = ops.createLogger("init-destination");
+  try {
+    const loaded = loadDestinationSettings({ config: { backupDir: job.backupDir, repoRoot: PROJECT_ROOT }, dataMount: { hostPath: job.dataVolume }, env: job.env, withSecrets: false });
+    if (!loaded.ok) {
+      throw new Error(loaded.problems.join("; "));
+    }
+    const destination = loaded.settings.destinations.find((entry) => entry.id === job.id);
+    await initDestination({ destination, image: loaded.settings.resticImage, backupDir: job.backupDir, projectName: job.projectName, allowOtherInstall: job.allowOtherInstall, logger: initLogger });
+  } catch (error) {
+    initLogger.error(ops.formatError(error));
+    process.exitCode = 1;
+  }
+}
+
 async function uploadDriver(jobFile) {
   const job = JSON.parse(fs.readFileSync(jobFile, "utf8"));
   const driverLogger = ops.createLogger("upload-driver");
@@ -364,15 +408,8 @@ async function main() {
     assert((await runStep(foreignSession, resticCommands.init(foreign), { timeoutMs: 120_000 })).ok, "could not create the foreign repository");
     const foreignBackup = { stage: "backup", args: [...resticGlobalArgs(foreign), "backup", "--tag", "someone-else", "/snapshot"], reader: resticCommands.probe(foreign).reader };
     assert((await runStep(foreignSession, foreignBackup, { mount: true, timeoutMs: 120_000 })).ok, "could not add a foreign snapshot");
-    const refused = spawnSync(process.execPath, [path.join(PROJECT_ROOT, "scripts", "backup-init-destination.mjs"), "FOREIGN"], {
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        CONFAB_BACKUP_DIR: backupDir,
-        CONFAB_DESTINATIONS: "FOREIGN",
-        CONFAB_DEST_FOREIGN_REPOSITORY: foreignRepo,
-        CONFAB_DEST_FOREIGN_PASSWORD_FILE: files.password,
-      },
+    const refused = runInit("FOREIGN", {
+      env: { CONFAB_DESTINATIONS: "FOREIGN", CONFAB_DEST_FOREIGN_REPOSITORY: foreignRepo, CONFAB_DEST_FOREIGN_PASSWORD_FILE: files.password },
     });
     assert(refused.status === 1 && /not Confab's/.test(refused.stderr), `foreign init: ${refused.status} ${refused.stderr}`);
   });
@@ -388,6 +425,13 @@ async function main() {
       assert(attempt.resticSnapshot !== null && attempt.verifiedAt !== null && typeof attempt.bytes === "number", `${id}: attempt is incomplete`);
       first[id] = attempt;
     }
+  });
+
+  await step("init refuses a repository that holds another install's snapshots unless told otherwise", () => {
+    const refused = runInit("LOCAL", { projectName: "another-install" });
+    assert(refused.status === 1 && /another Confab install/.test(refused.stderr), `other-install init: ${refused.status} ${refused.stderr}`);
+    const allowed = runInit("LOCAL", { projectName: "another-install", allowOtherInstall: true });
+    assert(allowed.status === 0 && /Nothing to do/.test(allowed.stdout), `allowed init: ${allowed.status} ${allowed.stderr}`);
   });
 
   await step("a second upload deduplicates and the default retention keeps both", async () => {
@@ -552,18 +596,16 @@ async function main() {
   });
 
   await step("no secret reached a log line, a status file, or a container's arguments", () => {
-    const status = buildStatus({
-      previous: null,
-      now: new Date().toISOString(),
-      local: { outcome: "ok", snapshotId: snapshots[2].manifest.id, bytes: 1, durationMs: 1, mode: "quiesced", outageMs: 1 },
-      attempts: [{ id: "S3", outcome: "failed", failureCode: "repository_unreachable", snapshotId: snapshots[2].manifest.id, durationMs: 1, verifiedAt: null }],
-      configuredIds: ["S3"],
-    });
-    fs.writeFileSync(path.join(backupDir, STATUS_FILE_NAME), JSON.stringify(status));
-    const everything = `${logLines.join("\n")}\n${JSON.stringify(status)}`;
+    // status.json as the SIGTERM step's real runs left it.
+    const statusText = fs.readFileSync(path.join(backupDir, STATUS_FILE_NAME), "utf8");
+    assert(parseStatus(statusText) !== null, "status.json is missing or invalid");
+    assert(dockerArgvs.length >= 20 && dockerArgvs.every((argv) => argv.startsWith("docker run ")), `recorded ${dockerArgvs.length} docker runs`);
     const created = fs.readFileSync(files.localPassword, "utf8").trim();
-    for (const secret of [secrets.password, secrets.wrongPassword, secrets.secretKey, secrets.accessKey, secrets.badAccessKey, created]) {
-      assert(!everything.includes(secret), "a secret appears in a log line or status.json");
+    const places = { "a log line": logLines.join("\n"), "a child run's output": childOutput.join("\n"), "status.json": statusText, "a docker argv": dockerArgvs.join("\n") };
+    for (const [place, text] of Object.entries(places)) {
+      for (const secret of [secrets.password, secrets.wrongPassword, secrets.secretKey, secrets.accessKey, secrets.badAccessKey, created]) {
+        assert(!text.includes(secret), `a secret appears in ${place}`);
+      }
     }
     assert(logLines.some((line) => line.includes("repository_unreachable")), "no failure was logged");
     // restic's own words never reach a log: the lines are ours, built from codes and hints.
@@ -584,7 +626,9 @@ function cleanup() {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
 
-if (DRIVER) {
+if (process.argv[2] === "--init-driver") {
+  await initDriver(process.argv[3]);
+} else if (DRIVER) {
   await uploadDriver(process.argv[3]);
 } else {
   try {

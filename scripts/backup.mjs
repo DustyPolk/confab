@@ -66,8 +66,9 @@ import {
   weekdayName,
 } from "./lib/backup.mjs";
 import { validateSnapshotForRestore } from "./lib/compose.mjs";
-import { BackupFailure } from "./lib/backup-status.mjs";
+import { BackupFailure, localFailureCode } from "./lib/backup-status.mjs";
 import {
+  findWorkerd,
   loadDestinationSettings,
   previouslyConfiguredIds,
   recordStatus,
@@ -173,14 +174,7 @@ function preflight({ config }) {
   const { rendered, projectName } = ops.renderCompose(config);
   const workerLayout = ops.readWorkerConfig(wranglerPath);
   warnIfRestoreWouldRefuse({ config, rendered, projectName });
-
-  const workerdContainer = ops.findServiceContainer(projectName, "workerd");
-  if (workerdContainer === null) {
-    throw new Error(
-      `No workerd container found for Compose project ${JSON.stringify(projectName)}. Start the production stack (docker compose up -d) before running a backup.`,
-    );
-  }
-  const dataMount = ops.containerDataMount(workerdContainer.info);
+  const { container: workerdContainer, dataMount } = findWorkerd(projectName);
   ops.assertBackupDestinationSeparate({
     backupDir: config.backupDir,
     dataMount,
@@ -223,7 +217,6 @@ async function runBackup({ config, plan, promotionWeekday, context, signal, onIn
   let maintenanceWindowMs = 0;
   let stopInfo = { exitCode: 0, durationMs: 0, graceSeconds };
   let committed = null;
-  let stage = "stop";
 
   if (signal.aborted) {
     throw new BackupFailure("interrupted", `Stopped by ${signal.reason} before the backup began; nothing was stopped or copied.`);
@@ -270,17 +263,22 @@ async function runBackup({ config, plan, promotionWeekday, context, signal, onIn
     // ---- Quiesce, copy the whole data directory, and restart ---------------
     const maintenanceStartedAt = Date.now();
     if (workerdWasRunning) {
-      stopInfo = ops.stopContainerGracefully({
-        containerId: workerdContainer.id,
-        graceSeconds,
-        config,
-        projectName,
-        logger,
-      });
+      try {
+        stopInfo = ops.stopContainerGracefully({
+          containerId: workerdContainer.id,
+          graceSeconds,
+          config,
+          projectName,
+          logger,
+        });
+      } catch (error) {
+        throw new BackupFailure("stop_failed", ops.formatError(error), { cause: error });
+      }
     } else {
       const priorExitCode = workerdContainer.state.exitCode;
       if (typeof priorExitCode === "number" && priorExitCode !== 0) {
-        throw new Error(
+        throw new BackupFailure(
+          "stop_failed",
           `workerd is not running and its previous exit code was ${priorExitCode}, which suggests it did not stop gracefully. ` +
             "Start the service, confirm health, and rerun the backup so it can be stopped gracefully; no snapshot was created and prior snapshots are untouched.",
         );
@@ -291,7 +289,6 @@ async function runBackup({ config, plan, promotionWeekday, context, signal, onIn
       stopInfo = { exitCode: 0, durationMs: 0, graceSeconds };
     }
 
-    stage = "copy";
     let copyError = null;
     try {
       ops.copyDataFromContainer({
@@ -404,19 +401,22 @@ async function runBackup({ config, plan, promotionWeekday, context, signal, onIn
     ops.writeJsonFile(path.join(nightlyStaging, MANIFEST_FILE_NAME), manifest, 0o600);
 
     // ---- Commit nightly atomically -----------------------------------------
-    stage = "commit";
     const nightlyFinal = path.join(
       config.backupDir,
       snapshotRelativePath("nightly", plan.nightlyId),
     );
-    ops.commitSnapshotDirectory({
-      stagingDir: nightlyStaging,
-      finalDir: nightlyFinal,
-      backupDir: config.backupDir,
-      logger,
-    });
+    try {
+      ops.commitSnapshotDirectory({
+        stagingDir: nightlyStaging,
+        finalDir: nightlyFinal,
+        backupDir: config.backupDir,
+        logger,
+      });
+    } catch (error) {
+      throw new BackupFailure("commit_failed", ops.formatError(error), { cause: error });
+    }
     nightlyStaging = null;
-    committed = { dir: nightlyFinal, manifest, mode: "quiesced", weeklyId: null, maintenanceWindowMs };
+    committed = { dir: nightlyFinal, manifest, mode: "quiesced", weeklyId: null, maintenanceWindowMs, afterCommitFailure: null };
     logger.info(
       `Committed nightly snapshot ${plan.nightlyId} at ${nightlyFinal} ` +
         `(${manifest.data.fileCount} data files, ${manifest.data.totalBytes} bytes; ` +
@@ -424,37 +424,44 @@ async function runBackup({ config, plan, promotionWeekday, context, signal, onIn
         `image ${manifest.image.app.id})`,
     );
 
-    // ---- Weekly promotion (Sunday -> weekly-YYYY-Www) ----------------------
-    if (plan.promoted) {
-      const weeklyId = plan.weeklyId;
-      if (weeklyId === null) {
-        throw new Error(`Internal error: promotional nightly ${plan.nightlyId} has no weekly id.`);
+    // The nightly is committed: a failure from here on is recorded, but the
+    // snapshot is complete, so the uploads still run.
+    try {
+      // ---- Weekly promotion (Sunday -> weekly-YYYY-Www) ----------------------
+      if (plan.promoted) {
+        const weeklyId = plan.weeklyId;
+        if (weeklyId === null) {
+          throw new Error(`Internal error: promotional nightly ${plan.nightlyId} has no weekly id.`);
+        }
+        weeklyStaging = ops.createStagingDir(config.backupDir, weeklyId);
+        const cloneStats = ops.cloneSnapshotTree(committed.dir, weeklyStaging, {
+          skip: new Set([MANIFEST_FILE_NAME]),
+        });
+        const weeklyManifest = promoteManifestToWeekly(committed.manifest, {
+          promotedAt: new Date().toISOString(),
+        });
+        ops.writeJsonFile(path.join(weeklyStaging, MANIFEST_FILE_NAME), weeklyManifest, 0o600);
+        const weeklyFinal = path.join(config.backupDir, snapshotRelativePath("weekly", weeklyId));
+        ops.commitSnapshotDirectory({
+          stagingDir: weeklyStaging,
+          finalDir: weeklyFinal,
+          backupDir: config.backupDir,
+          logger,
+        });
+        weeklyStaging = null;
+        committed.weeklyId = weeklyId;
+        logger.info(
+          `Promoted ${weeklyId} from ${plan.nightlyId} at ${weeklyFinal} ` +
+            `(${cloneStats.linked} hard-linked, ${cloneStats.copied} copied files)`,
+        );
       }
-      weeklyStaging = ops.createStagingDir(config.backupDir, weeklyId);
-      const cloneStats = ops.cloneSnapshotTree(nightlyFinal, weeklyStaging, {
-        skip: new Set([MANIFEST_FILE_NAME]),
-      });
-      const weeklyManifest = promoteManifestToWeekly(manifest, {
-        promotedAt: new Date().toISOString(),
-      });
-      ops.writeJsonFile(path.join(weeklyStaging, MANIFEST_FILE_NAME), weeklyManifest, 0o600);
-      const weeklyFinal = path.join(config.backupDir, snapshotRelativePath("weekly", weeklyId));
-      ops.commitSnapshotDirectory({
-        stagingDir: weeklyStaging,
-        finalDir: weeklyFinal,
-        backupDir: config.backupDir,
-        logger,
-      });
-      weeklyStaging = null;
-      committed.weeklyId = weeklyId;
-      logger.info(
-        `Promoted ${weeklyId} from ${plan.nightlyId} at ${weeklyFinal} ` +
-          `(${cloneStats.linked} hard-linked, ${cloneStats.copied} copied files)`,
-      );
-    }
 
-    // ---- Local retention, before any upload: the new snapshots are protected
-    pruneLocal({ config, plan, snapshot: committed });
+      // ---- Local retention, before any upload: the new snapshots are protected
+      pruneLocal({ config, plan, snapshot: committed });
+    } catch (error) {
+      committed.afterCommitFailure = new BackupFailure(localFailureCode(error, { committed: true }), ops.formatError(error), { cause: error });
+      logger.error(`${plan.nightlyId} is committed, but a later local step failed: ${ops.formatError(error)}. Prior snapshots were not pruned.`);
+    }
   } catch (error) {
     failure = error;
   } finally {
@@ -500,7 +507,7 @@ async function runBackup({ config, plan, promotionWeekday, context, signal, onIn
     }
     throw failure instanceof BackupFailure
       ? failure
-      : new BackupFailure({ stop: "stop_failed", copy: "copy_failed", commit: "commit_failed" }[stage], ops.formatError(failure), { cause: failure });
+      : new BackupFailure(localFailureCode(failure, { committed: committed !== null }), ops.formatError(failure), { cause: failure });
   }
   return committed;
 }
@@ -546,7 +553,7 @@ async function backupRun({ config, plan, promotionWeekday, settingsProblems }) {
   ops.ensureDirectory(config.backupDir, 0o700);
   ops.tightenBackupDirPermissions(config.backupDir, logger);
 
-  const { value: attempts, interruptedBy } = await withBackupLock(
+  const { value: { attempts, afterCommitFailure }, interruptedBy } = await withBackupLock(
     { backupDir: config.backupDir, purpose: `backup ${plan.nightlyId}`, logger },
     async ({ lock, signal }) => {
       const startedAt = Date.now();
@@ -585,28 +592,32 @@ async function backupRun({ config, plan, promotionWeekday, settingsProblems }) {
           },
         });
       } catch (error) {
-        const failure = error instanceof BackupFailure ? error : new BackupFailure("commit_failed", ops.formatError(error), { cause: error });
+        const failure = error instanceof BackupFailure ? error : new BackupFailure(localFailureCode(error, { committed: false }), ops.formatError(error), { cause: error });
         recordLocalFailure(failure.failureCode);
         throw failure;
       }
-      return uploadAndRecord({
+      const local = snapshot.afterCommitFailure === null
+        ? {
+            outcome: "ok",
+            snapshotId: plan.nightlyId,
+            bytes: snapshot.manifest.data.totalBytes,
+            durationMs: Date.now() - startedAt,
+            mode: snapshot.mode,
+            outageMs: snapshot.maintenanceWindowMs,
+          }
+        : { outcome: "failed", failureCode: snapshot.afterCommitFailure.failureCode, durationMs: Date.now() - startedAt };
+      const attempts = await uploadAndRecord({
         lock,
         signal,
         settings,
         backupDir: config.backupDir,
         snapshot,
-        local: {
-          outcome: "ok",
-          snapshotId: plan.nightlyId,
-          bytes: snapshot.manifest.data.totalBytes,
-          durationMs: Date.now() - startedAt,
-          mode: snapshot.mode,
-          outageMs: snapshot.maintenanceWindowMs,
-        },
+        local,
         projectName: context.projectName,
         weekday: plan.weekday,
         logger,
       });
+      return { attempts, afterCommitFailure: snapshot.afterCommitFailure };
     },
   );
 
@@ -614,12 +625,19 @@ async function backupRun({ config, plan, promotionWeekday, settingsProblems }) {
     logger.error(`Stopped by ${interruptedBy} during the uploads; the local snapshot ${plan.nightlyId} is committed and status.json records the run. The lock is released.`);
     return interruptedBy;
   }
+  const problems = [];
+  if (afterCommitFailure !== null) {
+    problems.push(`a local step after the commit failed (${afterCommitFailure.failureCode}): ${afterCommitFailure.message}`);
+  }
   const failedDestinations = attempts.filter((attempt) => attempt.outcome === "failed");
   if (failedDestinations.length > 0) {
-    throw new Error(
-      `The local snapshot ${plan.nightlyId} is committed, but ${failedDestinations.length} of ${attempts.length} destination(s) failed: ` +
-        `${failedDestinations.map((attempt) => `${attempt.id} (${attempt.failureCode})`).join(", ")}.`,
+    problems.push(
+      `${failedDestinations.length} of ${attempts.length} destination(s) failed: ` +
+        `${failedDestinations.map((attempt) => `${attempt.id} (${attempt.failureCode})`).join(", ")}`,
     );
+  }
+  if (problems.length > 0) {
+    throw new Error(`The local snapshot ${plan.nightlyId} is committed, but ${problems.join("; and ")}.`);
   }
   return null;
 }

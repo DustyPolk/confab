@@ -56,6 +56,18 @@ export class BackupFailure extends Error {
   }
 }
 
+/**
+ * The FailureCode a local-phase error records: its own tag when it carries
+ * one; otherwise copy_failed before the nightly is committed (the copy and
+ * the manifest are the untagged steps there) and unknown after.
+ */
+export function localFailureCode(error, { committed }) {
+  if (error instanceof BackupFailure) {
+    return error.failureCode;
+  }
+  return committed ? "unknown" : "copy_failed";
+}
+
 const ISO_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const nullableString = (value) => value === null || (typeof value === "string" && value.length <= 128);
 const nullableNumber = (value) => value === null || (Number.isSafeInteger(value) && value >= 0);

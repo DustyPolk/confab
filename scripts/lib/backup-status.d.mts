@@ -61,3 +61,5 @@ export function buildStatus(input: {
   configuredIds: readonly string[];
 }): BackupStatus;
 export function pingUrlFor(base: string, outcome: "ok" | "failed"): string;
+
+export function localFailureCode(error: unknown, options: { committed: boolean }): FailureCode;

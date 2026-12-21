@@ -125,6 +125,15 @@ describe("docker run line", () => {
     expect(args.some((arg) => /^[A-Z][A-Z0-9_]*=.{6,}/.test(arg.replace(/^(TZ|HOME)=.*/, "")))).toBe(false);
   });
 
+  it("mounts a gs: repository's service-account key read-only and points restic at it", () => {
+    const destination = only({ CONFAB_DEST_OFFSITE_REPOSITORY: "gs:confab-backups:/prod", CONFAB_DEST_OFFSITE_CREDENTIALS_FILE: "", CONFAB_DEST_OFFSITE_GOOGLE_CREDENTIALS_FILE: "/etc/confab/gcs.json" });
+    const args = buildDockerRunArgs(destination, { ...base, resticArgs: resticCommands.probe(destination).args });
+    expect(args).toContain("type=bind,source=/etc/confab/gcs.json,target=/run/secrets/google-credentials.json,readonly");
+    expect(args.join(" ")).toContain("-e GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/google-credentials.json");
+    expect(args.indexOf("GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/google-credentials.json")).toBeLessThan(args.indexOf("--entrypoint"));
+    expect(buildDockerRunArgs(only(), { ...base, resticArgs: [] }).join(" ")).not.toContain("GOOGLE_APPLICATION_CREDENTIALS");
+  });
+
   it("runs a local repository with no network and the path mounted", () => {
     const destination = nas();
     const args = buildDockerRunArgs(destination, { ...base, resticArgs: resticCommands.init(destination).args });
@@ -222,7 +231,10 @@ describe("restic results", () => {
     expect(read(list, [JSON.stringify({ struct_type: "node", type: "dir", path: "/snapshot", size: 0 })])).toBeNull();
 
     const snapshots = resticCommands.snapshots(only());
-    expect(read(snapshots, [JSON.stringify([{ tags: ["confab", 7] }, { hostname: "x" }])])).toEqual([{ tags: ["confab"] }, { tags: [] }]);
+    expect(read(snapshots, [JSON.stringify([{ tags: ["confab", 7] }, { hostname: "x" }])])).toEqual([
+      { tags: ["confab"], hostname: null },
+      { tags: [], hostname: "x" },
+    ]);
     expect(read(snapshots, ["{}"])).toBeNull();
     expect(read(resticCommands.probe(only()), [])).toBe(true);
   });

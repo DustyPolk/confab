@@ -29,7 +29,6 @@ export const CREDENTIAL_KEYS = Object.freeze([
   "AZURE_ACCOUNT_SAS",
   "AZURE_ENDPOINT_SUFFIX",
   "GOOGLE_PROJECT_ID",
-  "GOOGLE_ACCESS_TOKEN",
   "RESTIC_REST_USERNAME",
   "RESTIC_REST_PASSWORD",
 ]);
@@ -66,6 +65,7 @@ const DESTINATION_SUFFIXES = Object.freeze([
   "PRUNE_WEEKDAY",
   "VERIFY_PERCENT",
   "BUDGET_MINUTES",
+  "GOOGLE_CREDENTIALS_FILE",
 ]);
 
 /**
@@ -87,15 +87,18 @@ function parseCount(raw, fallback, { min, max }) {
   return value >= min && value <= max ? value : null;
 }
 
-function overlaps(left, right) {
-  const a = path.resolve(left);
-  const b = path.resolve(right);
+function overlaps(a, b) {
   const within = (parent, child) => child === parent || child.startsWith(parent === "/" ? "/" : `${parent}/`);
   return within(a, b) || within(b, a);
 }
 
-/** Validates one repository string. Returns `{ spec }` or `{ problem }`; a problem never quotes the value. */
-export function parseRepository(raw, { forbiddenRoots = [] } = {}) {
+/**
+ * Validates one repository string. Returns `{ spec }` or `{ problem }`; a
+ * problem never quotes the value. `realPath` maps a path to where it really
+ * is (the shell passes one that follows symlinks), so a link cannot carry a
+ * local repository into a forbidden root.
+ */
+export function parseRepository(raw, { forbiddenRoots = [], realPath = path.resolve } = {}) {
   if (typeof raw !== "string" || raw.trim() === "") {
     return { problem: "is not set" };
   }
@@ -104,8 +107,9 @@ export function parseRepository(raw, { forbiddenRoots = [] } = {}) {
     if (!LOCAL_PATH_PATTERN.test(value) || value.split("/").some((part) => part === "..")) {
       return { problem: "is a local path with characters or segments that are not allowed (letters, digits, and . _ + = @ / - only; no ..)" };
     }
+    const real = realPath(value);
     for (const root of [DOCKER_ROOT, ...forbiddenRoots]) {
-      if (overlaps(value, root)) {
+      if (overlaps(real, realPath(root))) {
         return { problem: "is a local path inside or around the live data volume, the repository checkout, the backup directory, or Docker's storage" };
       }
     }
@@ -176,7 +180,7 @@ export function parsePingUrl(raw) {
  * @returns {{ ok: true, settings: { destinations: Destination[], resticImage: string } }
  *   | { ok: false, problems: string[] }}
  */
-export function parseDestinations(env, { forbiddenRoots = [], defaultResticImage }) {
+export function parseDestinations(env, { forbiddenRoots = [], realPath = path.resolve, defaultResticImage }) {
   const problems = [];
   const destinations = [];
   const listRaw = (env.CONFAB_DESTINATIONS ?? "").trim();
@@ -224,7 +228,7 @@ export function parseDestinations(env, { forbiddenRoots = [], defaultResticImage
     const name = (suffix) => `CONFAB_DEST_${id}_${suffix}`;
     const before = problems.length;
 
-    const repository = parseRepository(get("REPOSITORY"), { forbiddenRoots });
+    const repository = parseRepository(get("REPOSITORY"), { forbiddenRoots, realPath });
     if (repository.problem !== undefined) {
       problems.push(`${name("REPOSITORY")} ${repository.problem}`);
     }
@@ -240,6 +244,13 @@ export function parseDestinations(env, { forbiddenRoots = [], defaultResticImage
       problems.push(`${name("CREDENTIALS_FILE")} is set but a local repository takes no credentials`);
     }
     const scheme = repository.spec?.kind === "remote" ? repository.spec.scheme : null;
+    const googleRaw = (get("GOOGLE_CREDENTIALS_FILE") ?? "").trim();
+    if (googleRaw !== "" && !isMountablePath(googleRaw)) {
+      problems.push(`${name("GOOGLE_CREDENTIALS_FILE")} must be an absolute path (no commas, quotes, or newlines)`);
+    }
+    if (googleRaw !== "" && repository.spec !== undefined && scheme !== "gs") {
+      problems.push(`${name("GOOGLE_CREDENTIALS_FILE")} is set but applies only to gs: repositories`);
+    }
     const parsedOptions = parseOptions(get("OPTIONS"), scheme);
     for (const problem of parsedOptions.problems) {
       problems.push(`${name("OPTIONS")} ${problem}`);
@@ -278,6 +289,7 @@ export function parseDestinations(env, { forbiddenRoots = [], defaultResticImage
         repository: repository.spec,
         passwordFile,
         credentialsFile: credentialsRaw === "" ? null : credentialsRaw,
+        googleCredentialsFile: googleRaw === "" ? null : googleRaw,
         options: parsedOptions.options,
         keep,
         pruneWeekday,
@@ -331,7 +343,8 @@ export function parseCredentials(text) {
     }
     const [, key, value] = match;
     if (!CREDENTIAL_KEYS.includes(key)) {
-      problems.push(`key ${key} is not allowed`);
+      // Never echo the name: a pasted "<key id>=<secret>" line would put the key id in the journal.
+      problems.push(`line ${index + 1} names a key that is not allowed (allowed: ${CREDENTIAL_KEYS.join(", ")})`);
     } else if (seen.has(key)) {
       problems.push(`key ${key} appears twice`);
     } else if (value === "" || /[\0-\x1f\x7f]/.test(value) || /^["']/.test(value)) {

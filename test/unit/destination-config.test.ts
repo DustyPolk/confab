@@ -207,6 +207,33 @@ describe("parseRepository", () => {
     }
     expect(parseRepository("/mnt/nas/restic", { forbiddenRoots }).spec).toBeDefined();
   });
+
+  it("compares real paths, so a link cannot carry the repository into a forbidden root", () => {
+    const links: Record<string, string> = { "/mnt/nas": "/var/backups/confab/nas", "/srv/data": "/var/lib/docker/volumes/confab_data/_data" };
+    const realPath = (target: string) => {
+      const link = Object.keys(links).find((prefix) => target === prefix || target.startsWith(`${prefix}/`));
+      return link === undefined ? target : `${links[link]}${target.slice(link.length)}`;
+    };
+    expect(parseRepository("/mnt/nas/restic", { forbiddenRoots: ["/var/backups/confab"], realPath }).problem).toBeDefined();
+    expect(parseRepository("/mnt/other", { forbiddenRoots: ["/srv/data"], realPath }).spec).toBeDefined();
+    expect(parseRepository("/mnt/other", { forbiddenRoots: ["/srv/data/sub"], realPath }).spec).toBeDefined();
+    expect(parseRepository("/var/lib/docker/volumes/confab_data/_data/x", { forbiddenRoots: ["/srv/data"], realPath }).problem).toBeDefined();
+  });
+});
+
+describe("Google service-account key", () => {
+  const gs = { CONFAB_DEST_OFFSITE_REPOSITORY: "gs:confab-backups:/prod", CONFAB_DEST_OFFSITE_CREDENTIALS_FILE: "" };
+
+  it("is read for a gs: repository", () => {
+    expect(only({ ...gs, CONFAB_DEST_OFFSITE_GOOGLE_CREDENTIALS_FILE: "/etc/confab/gcs.json" }).googleCredentialsFile).toBe("/etc/confab/gcs.json");
+    expect(only(gs).googleCredentialsFile).toBeNull();
+  });
+
+  it("is refused for any other repository, and must be a mountable absolute path", () => {
+    expect(problemsOf(env({ CONFAB_DEST_OFFSITE_GOOGLE_CREDENTIALS_FILE: "/etc/confab/gcs.json" })).join(" ")).toContain("applies only to gs: repositories");
+    expect(problemsOf(env({ ...gs, CONFAB_DEST_OFFSITE_GOOGLE_CREDENTIALS_FILE: "gcs.json" })).join(" ")).toContain("must be an absolute path");
+    expect(problemsOf(env({ ...gs, CONFAB_DEST_OFFSITE_GOOGLE_CREDENTIALS_FILE: "/etc/a,b.json" })).join(" ")).toContain("must be an absolute path");
+  });
 });
 
 describe("credentials files", () => {
@@ -219,13 +246,20 @@ describe("credentials files", () => {
     ]);
   });
 
-  it("keeps the allowlist closed", () => {
-    expect(CREDENTIAL_KEYS).toHaveLength(14);
-    for (const key of ["RESTIC_PASSWORD", "RESTIC_REPOSITORY", "RESTIC_PASSWORD_COMMAND", "RESTIC_PASSWORD_FILE", "AWS_ENDPOINT", "HTTPS_PROXY", "SSL_CERT_FILE", "RCLONE_CONFIG", "GOOGLE_APPLICATION_CREDENTIALS", "LD_PRELOAD"]) {
-      const parsed = parseCredentials(`${key}=x`);
+  it("keeps the allowlist closed and never echoes a key it refuses", () => {
+    expect(CREDENTIAL_KEYS).toHaveLength(13);
+    for (const key of ["RESTIC_PASSWORD", "RESTIC_REPOSITORY", "RESTIC_PASSWORD_COMMAND", "RESTIC_PASSWORD_FILE", "AWS_ENDPOINT", "HTTPS_PROXY", "SSL_CERT_FILE", "RCLONE_CONFIG", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_ACCESS_TOKEN", "LD_PRELOAD"]) {
+      const parsed = parseCredentials(`# comment\n${key}=x`);
       expect(parsed.entries).toEqual([]);
-      expect(parsed.problems).toEqual([`key ${key} is not allowed`]);
+      expect(parsed.problems).toHaveLength(1);
+      expect(parsed.problems[0]).toMatch(/^line 2 names a key that is not allowed \(allowed: AWS_ACCESS_KEY_ID, /);
+      expect(parsed.problems[0]).not.toContain(`${key},`);
     }
+  });
+
+  it("does not print an access key id pasted as a key", () => {
+    const parsed = parseCredentials("AKIAIOSFODNN7EXAMPLE=wJalrXUtnFEMI");
+    expect(parsed.problems.join(" ")).not.toContain("AKIAIOSFODNN7EXAMPLE");
   });
 
   it("names the key or line and never the value", () => {

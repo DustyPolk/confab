@@ -48,15 +48,39 @@ export async function withBackupLock({ backupDir, purpose, logger }, body) {
 }
 
 /**
- * Parses the destination settings and checks their secret files. Problems
- * name settings and files, never values.
+ * Finds a Compose project's workerd container and its /data mount, the way
+ * every script that must keep away from the live data volume does.
+ */
+export function findWorkerd(projectName) {
+  const container = ops.findServiceContainer(projectName, "workerd");
+  if (container === null) {
+    throw new Error(
+      `No workerd container found for Compose project ${JSON.stringify(projectName)}. Start the production stack (docker compose up -d) first.`,
+    );
+  }
+  return { container, dataMount: ops.containerDataMount(container.info) };
+}
+
+/** Renders the Compose project, then finds its workerd container and /data mount. */
+export function locateWorkerd(config) {
+  const { rendered, projectName } = ops.renderCompose(config);
+  return { rendered, projectName, ...findWorkerd(projectName) };
+}
+
+/**
+ * Parses the destination settings and, with `withSecrets`, checks every
+ * destination's secret files. A local repository is compared with the live
+ * data volume, the checkout, the backup directory, and Docker's storage by
+ * real path, so a symlink cannot carry it inside one. Problems name settings
+ * and files, never values.
  *
  * @returns {{ ok: true, settings: { destinations: object[], resticImage: string, credentials: Map<string, Record<string, string> | null> } }
  *   | { ok: false, problems: string[] }}
  */
-export function loadDestinationSettings({ config, dataMount, env = process.env }) {
+export function loadDestinationSettings({ config, dataMount, env = process.env, withSecrets = true }) {
   const parsed = parseDestinations(env, {
     forbiddenRoots: [config.backupDir, config.repoRoot, dataMount.hostPath],
+    realPath: ops.realOrResolved,
     defaultResticImage: ops.PINNED_IMAGES.restic,
   });
   if (!parsed.ok) {
@@ -64,7 +88,7 @@ export function loadDestinationSettings({ config, dataMount, env = process.env }
   }
   const problems = [];
   const credentials = new Map();
-  for (const destination of parsed.settings.destinations) {
+  for (const destination of withSecrets ? parsed.settings.destinations : []) {
     const loaded = loadSecrets(destination);
     problems.push(...loaded.problems);
     credentials.set(destination.id, loaded.credentials);
