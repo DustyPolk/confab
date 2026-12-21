@@ -71,3 +71,5 @@ export function captureOnline(input: {
   inspect?: (id: string) => unknown;
   now?: () => number;
 }): Promise<{ report: any; capture: any }>;
+
+export function onlinePhaseLimitMs(settings: OnlineSettings): number;

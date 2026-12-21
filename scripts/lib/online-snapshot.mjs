@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { BackupFailure, ONLINE_FAILURE_CODES } from "./backup-status.mjs";
 import { KNOWN_CONTRACT_VERSIONS, PINNED_IMAGES, RESTORE_RESERVED_NAMES, printable } from "./backup.mjs";
 import * as ops from "./ops.mjs";
+import { IMAGE_CHECK_LIMIT_MS, ensureResticImage } from "./restic.mjs";
 
 export const HELPER_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "online-snapshot-helper.mjs");
 
@@ -22,6 +23,11 @@ export const DEFAULT_ONLINE_BUDGET_SECONDS = 3600;
 const MAX_ONLINE_BUDGET_SECONDS = 86_400;
 /** How long past its budget the helper container may run before it is removed: the checks on the snapshot, and Docker's own time. */
 const HELPER_MARGIN_MS = 120_000;
+/** The longest the online attempt can take before the run falls back: the image check and pull, the helper's budget, and its margin. */
+export function onlinePhaseLimitMs(settings) {
+  return settings.mode === "online" ? IMAGE_CHECK_LIMIT_MS + settings.budgetSeconds * 1000 + HELPER_MARGIN_MS : 0;
+}
+
 const MAX_HELPER_OUTPUT_BYTES = 1024 * 1024;
 const IMAGE_REFERENCE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.\/:@+-]{0,511}$/;
 
@@ -362,8 +368,9 @@ export function stagingProblems({ report, dataManifest, workerLayout }) {
 export async function captureOnline({ chownImage, settings, workerLayout, workerdContainerId, dataMount, dataDir, signal, logger, spawnProcess = spawn, inspect = ops.inspectContainer, now = Date.now }) {
   const failure = (code, message) => new BackupFailure(code, message);
   const image = settings.helperImage;
-  if (ops.imageInfo(image) === null) {
-    throw failure("online_impossible", `The snapshot helper image ${image} is not present locally. Pull it (docker pull ${image}) or set CONFAB_SNAPSHOT_HELPER_IMAGE.`);
+  // A clean host may hold the pinned image only as a build stage that BuildKit did not keep, so it is pulled once, here, before the budget starts.
+  if (!(await ensureResticImage({ image, signal, logger, spawnProcess }))) {
+    throw failure("online_impossible", signal?.aborted ? "Stopped by a signal before the helper image was checked." : `The snapshot helper image ${image} is not on this host and could not be pulled. Pull it (docker pull ${image}) or set CONFAB_SNAPSHOT_HELPER_IMAGE.`);
   }
   try {
     ops.clearLeftoverDataHelpers(dataMount);

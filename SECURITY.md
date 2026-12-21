@@ -90,6 +90,27 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   that Compose did not create from this checkout's directory. It cannot check a project with no
   containers, because Compose does not record a directory on a volume.
 
+### Online backups
+
+By default `scripts/backup.mjs` reads the live Workspace databases from outside `workerd` while chat
+runs (docs/deployment.md, "Online backups"). The reader is a short-lived helper container on a pinned
+image (`node:26.12.1-trixie-slim`, or `CONFAB_SNAPSHOT_HELPER_IMAGE`) with no network, all capabilities
+dropped, `no-new-privileges`, a read-only root filesystem, a limit of 64 processes, a name and a label
+the script can find it by, and the account `workerd` runs as. It mounts `/data` read-only and only the
+Worker's SQLite directory writable, because a WAL reader must update the wal-index (`-shm`); its
+database connections are read-only. It writes its snapshot to a staging directory the script owns,
+which is owned by the helper's account for the run and handed back afterwards by walking the tree
+without following links. Its report is untrusted data: it is parsed into a closed shape, a code that
+is not in the table becomes `online_impossible`, its text is stripped of control characters, and the
+host compares the staging tree with the report and hashes every file before it commits. The helper
+holds no secret, and no secret is in its arguments (its settings are file names and numbers).
+
+| An attacker with... | Can | Cannot |
+| --- | --- | --- |
+| A compromised Worker (code running in `workerd`) | Write database rows and R2 objects, which a snapshot then holds as it would hold them in a stop-and-copy backup; plant an `-shm` or an `-wal` file the helper reads; make an object's metadata point at a blob name | Make the helper read outside `r2/blobs/` (a blob id must match `^[A-Za-z0-9_-]{1,128}$`), make it copy a file the database does not reference, or make a snapshot pass that the checks refuse: every blob's size is compared with the metadata, the key inside the metadata with the name it was found under, and the copy's `integrity_check` and `foreign_key_check` must pass |
+| A hostile helper image (a wrong `CONFAB_SNAPSHOT_HELPER_IMAGE`) | Return any report, and write anything into the staging directory | Reach the network, the Docker socket, or any file but the data volume (read-only except the SQLite directory) and the staging directory. A report that does not match the staging tree, or whose files are not regular files, is refused. Treat the setting as you would the restic image: a pinned name or a digest |
+| Control of the backup host account (root or the Docker group) | Everything it can do today | Anything more: the online path adds no listener and no key |
+
 ### Backup destinations
 
 With `CONFAB_DESTINATIONS` set, the host's backup script uploads each snapshot, encrypted by restic,

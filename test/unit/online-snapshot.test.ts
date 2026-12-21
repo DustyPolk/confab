@@ -9,6 +9,7 @@ import {
   fallbackDecision,
   helperDockerArgs,
   interpretHelperResult,
+  onlinePhaseLimitMs,
   parseOnlineSettings,
   planCapture,
   runHelperContainer,
@@ -269,5 +270,14 @@ describe("the manifest capture", () => {
     expect(stagingProblems({ report: REPORT, dataManifest: { ...dataManifest, fileCount: 5 }, workerLayout: layout })).toHaveLength(1);
     expect(stagingProblems({ report: REPORT, dataManifest: { ...dataManifest, topLevel: ["r2", "surprise"] }, workerLayout: layout })).toHaveLength(1);
     expect(stagingProblems({ report: REPORT, dataManifest: { ...dataManifest, files: [{ path: "confab-Workspace/b.sqlite", size: 1, sha256: "" }] }, workerLayout: layout })).toHaveLength(1);
+  });
+});
+
+describe("the time the online attempt adds to the unit's limits", () => {
+  it("counts the image check, the budget and a margin, and nothing when the mode is quiesced", () => {
+    const online = parseOnlineSettings({}).settings;
+    expect(onlinePhaseLimitMs(online)).toBe(11 * 60_000 + 3600 * 1000 + 2 * 60_000);
+    expect(onlinePhaseLimitMs({ ...online, mode: "quiesced" })).toBe(0);
+    expect(onlinePhaseLimitMs({ ...online, budgetSeconds: 60 })).toBe(11 * 60_000 + 60_000 + 2 * 60_000);
   });
 });

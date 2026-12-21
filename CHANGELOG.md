@@ -11,6 +11,22 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Added
 
+- Online backups. `scripts/backup.mjs` now takes the nightly snapshot while chat keeps running: a
+  short-lived helper container with no network and no capabilities copies each Workspace database
+  with `VACUUM INTO` and then the files the copy's `r2_object_references` lists, checks
+  `integrity_check` and `foreign_key_check`, and refuses the snapshot if a required file is missing,
+  if the copy outlasted the R2 delete grace or its budget, or if `workerd` restarted meanwhile. The
+  snapshot restores with the unchanged restore. When an online snapshot cannot be proven safe the same
+  run falls back to the stop-and-copy method and records why in `status.json`
+  (`local.onlineFallback`, with the new codes `online_impossible`, `online_budget_exceeded`,
+  `reference_missing`, and `online_check_failed`). Settings: `CONFAB_BACKUP_MODE` (`online`, the
+  default, or `quiesced`), `CONFAB_BACKUP_ONLINE_FALLBACK` (`quiesced`, the default, or `fail`),
+  `CONFAB_BACKUP_ONLINE_BUDGET_SECONDS` (3600), `CONFAB_SNAPSHOT_HELPER_IMAGE`, and
+  `node scripts/backup.mjs --mode quiesced`. Snapshot manifests are now version 2, with a `capture`
+  record in place of `quiescence`; version 1 manifests still read and restore. `pnpm test:backup-online`
+  (a CI job) takes snapshots under a continuous writer and restores each. See ADR 0009 and
+  `docs/deployment.md`, "Online backups".
+
 - The database now offers two views for the online backup that comes next: `backup_contract` (the
   contract version and the R2 delete grace in seconds) and `r2_object_references` (every R2 object
   that an Attachment, a User Avatar, or a pending Avatar upload refers to, and whether a snapshot
@@ -187,6 +203,20 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   rollback restores the pre-upgrade snapshot.
 - Migration 22 removes Members who are already deactivated from their private Channels, as if they
   had been deactivated under the new rule. It deletes only those membership rows. Members of those private Channels must add a reactivated Member again.
+- The nightly backup now takes an online snapshot by default. Nothing changes for the data, the
+  snapshot layout, or the restore, but a host that read `quiesced` backups in a monitor will see
+  `local.mode` `online` and `outageMs` `0` in `status.json`. To keep the stop-and-copy method, set
+  `CONFAB_BACKUP_MODE=quiesced` in `/etc/confab/backup.env`. The online snapshot needs Docker Engine
+  26 or newer (on an older Docker each run falls back and says so), a local file system for `/data`
+  (`ext4`, `xfs`, `btrfs`, `tmpfs`, `zfs`, `f2fs`, or `overlay`; an NFS, CIFS, FUSE, or 9p mount falls
+  back), and the image `node:26.12.1-trixie-slim`, which the run pulls once if the host lacks it. The
+  helper writes only the SQLite wal-index (`-shm`) in the Worker's SQLite directory. Snapshots made
+  by earlier versions (manifest version 1) still restore, list, verify, and upload; the new manifest
+  is version 2, so an older checkout cannot restore a snapshot made by this one: upgrade the
+  checkout before you restore on another host.
+- The shipped `confab-backup.service` now has `TimeoutStartSec=6h` (it was 4h), because the run may
+  try the online snapshot and then the stop-and-copy method. Install the new unit file as the next
+  note says; a run under the old unit warns, naming the numbers, when the limits do not fit.
 - An installed `confab-backup.service` keeps its old timeouts until you install the new unit file
   again (`sudo install -m 0644 deploy/systemd/confab-backup.service /etc/systemd/system/`, then
   `sudo systemctl daemon-reload`). Do this before you add backup destinations.

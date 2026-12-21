@@ -85,7 +85,7 @@ import {
   uploadAndRecord,
   withBackupLock,
 } from "./lib/backup-run.mjs";
-import { captureOnline, fallbackDecision, parseOnlineSettings, planCapture, stagingProblems } from "./lib/online-snapshot.mjs";
+import { captureOnline, fallbackDecision, onlinePhaseLimitMs, parseOnlineSettings, planCapture, stagingProblems } from "./lib/online-snapshot.mjs";
 import { parsePingUrl, startTimeoutWarnings, stopTimeoutWarnings } from "./lib/destination-config.mjs";
 import * as ops from "./lib/ops.mjs";
 import { IMAGE_CHECK_LIMIT_MS } from "./lib/restic.mjs";
@@ -657,10 +657,14 @@ function restartWaitMs(config) {
   return config.healthUrl !== null ? config.healthTimeoutMs : RUNNING_WAIT_MS;
 }
 
-/** The longest the local phase may take: the stop, the copy, the restart and its health wait, and a margin. */
-function localPhaseLimitMs(config, graceSeconds) {
+/**
+ * The longest the local phase may take: the online attempt (when it is asked
+ * for, and it fails only at its limit), then the stop, the copy, the restart
+ * and its health wait, and a margin.
+ */
+function localPhaseLimitMs(config, graceSeconds, online) {
   const stopMs = (graceSeconds + 30) * 1000;
-  return stopMs + config.copyTimeoutMs + restartWaitMs(config) + LOCAL_MARGIN_MS;
+  return onlinePhaseLimitMs(online.settings) + stopMs + config.copyTimeoutMs + restartWaitMs(config) + LOCAL_MARGIN_MS;
 }
 
 /**
@@ -695,7 +699,7 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
         ...startTimeoutWarnings({
           unitTimeoutMs: unitTimeouts?.startMs ?? null,
           lockWaitMs: ops.DRILL_YIELD_WAIT_MS,
-          localMs: localPhaseLimitMs(config, graceSeconds),
+          localMs: localPhaseLimitMs(config, graceSeconds, online),
           imageMs: settings.destinations.length > 0 ? IMAGE_CHECK_LIMIT_MS : 0,
           budgetsMs: settings.destinations.map((destination) => destination.budgetMs),
         }),
