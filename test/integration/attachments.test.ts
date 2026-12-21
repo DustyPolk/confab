@@ -842,7 +842,7 @@ describe("Attachment upload throttling, per-Member pending caps, and Workspace b
     }
   });
 
-  it("enforces the Workspace total Attachment byte quota across pending + claimed files and recovers quota on delete and expiry", async () => {
+  it("enforces the Workspace total Attachment byte quota across pending, claimed and queued files and recovers quota once deleted files are removed", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "confab-att-quota-"));
     try {
       const recoveredCanary = "RECOVERED_AFTER_EXPIRY_CANARY";
@@ -883,22 +883,36 @@ describe("Attachment upload throttling, per-Member pending caps, and Workspace b
           });
           expectError(overQuota, 507, "attachment_quota_exceeded");
 
-          // Deleting Alice's Message immediately frees its 100 attached bytes (total = 80 / 200).
+          // Deleting Alice's Message queues its 100 bytes for deletion; they still count until the
+          // delete grace ends and the object is removed, so a 110-byte upload is still refused.
           const deleted = await alice.client.delete(`/api/messages/${sent.message.id}`);
           expect(deleted.status).toBe(200);
-
-          const afterDelete = await uploadPendingAttachment(bob.client, {
-            filename: "fits-after-delete.bin",
+          const stillFull = await uploadAttachment(bob.client, {
+            filename: "refused-during-grace.bin",
             contentType: "application/octet-stream",
             bytes: testBytes(110, 3),
           });
-          expect(afterDelete.attachment.byteSize).toBe(110);
+          expectError(stillFull, 507, "attachment_quota_exceeded");
 
-          // Total is now 80 + 110 = 190 pending bytes -> a 20-byte upload fails with 507.
+          // Once the grace has passed and the sweep deleted the queued objects, the 110 bytes fit.
+          const afterDelete = await pollUntil(
+            async () => {
+              const response = await uploadAttachment(bob.client, {
+                filename: "fits-after-delete.bin",
+                contentType: "application/octet-stream",
+                bytes: testBytes(110, 3),
+              });
+              return response.status === 201 ? response : undefined;
+            },
+            { timeoutMs: 12_000, intervalMs: 250, description: "the deleted Attachment's bytes to leave the quota after the grace" },
+          );
+          expect(afterDelete.status).toBe(201);
+
+          // Those 110 bytes count while pending and, after expiry, while they wait out the grace -> 100 more fail with 507.
           const fullAgain = await uploadAttachment(alice.client, {
             filename: "full-again.bin",
             contentType: "application/octet-stream",
-            bytes: testBytes(20, 4),
+            bytes: testBytes(100, 4),
           });
           expectError(fullAgain, 507, "attachment_quota_exceeded");
 
@@ -925,7 +939,8 @@ describe("Attachment upload throttling, per-Member pending caps, and Workspace b
           env: {
             ATTACHMENT_WORKSPACE_MAX_BYTES: "200",
             ATTACHMENT_PENDING_TTL_SECONDS: "1",
-            ATTACHMENT_CLEANUP_SWEEP_SECONDS: "2",
+            ATTACHMENT_CLEANUP_SWEEP_SECONDS: "1",
+            ATTACHMENT_R2_DELETE_GRACE_SECONDS: "3",
           },
         },
       );
@@ -934,6 +949,6 @@ describe("Attachment upload throttling, per-Member pending caps, and Workspace b
     } finally {
       await rm(dataDir, { recursive: true, force: true });
     }
-  }, 25_000);
+  }, 45_000);
 });
 

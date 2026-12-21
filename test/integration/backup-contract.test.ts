@@ -122,8 +122,9 @@ describe("the backup contract against the bucket", () => {
             );
 
             expect(state.contract).toEqual({ version: 1, r2_delete_grace_seconds: R2_DELETE_GRACE_SECONDS });
+            // A pending Attachment whose upload answered 201 is stored, so its object is required too.
             expect(state.references.map(({ kind, required }) => `${kind}:${required}`).sort()).toEqual([
-              "attachment:0",
+              "attachment:1",
               "attachment:1",
               "avatar:1",
               "pending_avatar:0",

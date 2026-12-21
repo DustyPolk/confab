@@ -19,6 +19,7 @@ import { MAX_AVATAR_BYTES } from "../../src/shared/avatar";
 import {
   HttpClient,
   addReaction,
+  assertAuthSessionResponse,
   assertConversationSummary,
   assertMemberDirectoryEntry,
   assertMemberSummary,
@@ -1098,17 +1099,26 @@ describe("User Avatars API", () => {
           "attachment_quota_exceeded",
         );
 
-        // Removing Alice's Avatar frees its bytes so Bob's Avatar upload succeeds.
+        // Removing Alice's Avatar queues its bytes; they count until the delete grace ends, so
+        // Bob's Avatar is refused at first and succeeds once the sweep removed the old object.
         await removeAvatar(setup.client);
-        const bobUploaded = await uploadAvatar(bob.client, {
-          bytes: png,
-          contentType: "image/png",
-        });
-        expect(bobUploaded.imageUrl).toMatch(/^\/api\/avatars\/avt_/);
+        const duringGrace = await putAvatar(bob.client, { bytes: png, contentType: "image/png" });
+        expect(duringGrace.status).toBe(507);
+        expect(duringGrace.json<ApiErrorBody>().error.code).toBe("workspace_storage_quota_exceeded");
+        const bobUploaded = await pollUntil(
+          async () => {
+            const response = await putAvatar(bob.client, { bytes: png, contentType: "image/png" });
+            return response.status === 200 ? response : undefined;
+          },
+          { timeoutMs: 12_000, intervalMs: 250, description: "the removed Avatar's bytes to leave the quota after the grace" },
+        );
+        expect(assertAuthSessionResponse(bobUploaded, bobUploaded.json()).user.avatar.imageUrl).toMatch(/^\/api\/avatars\/avt_/);
       },
       {
         env: {
           ATTACHMENT_WORKSPACE_MAX_BYTES: String(quotaBytes),
+          ATTACHMENT_R2_DELETE_GRACE_SECONDS: "3",
+          ATTACHMENT_CLEANUP_SWEEP_SECONDS: "1",
         },
       },
     );
