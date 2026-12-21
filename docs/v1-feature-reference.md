@@ -2050,7 +2050,7 @@ admission, WebSocket frame discipline, and snapshot restore validation:
   headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
   `Referrer-Policy: no-referrer`, `Permissions-Policy`) across all Worker responses matching
   `docker/Caddyfile`, narrows SPA HTML `Content-Security-Policy` to
-  `connect-src 'self' <ws(s)://APP_URL>` and `img-src 'self' blob:`, applies
+  `connect-src 'self' <ws(s)://APP_URL>` and `img-src 'self' blob: data:`, applies
   `Content-Security-Policy: default-src 'none'; sandbox` to static SVGs as well as Attachment and
   Avatar downloads, and emits `Cache-Control: public, max-age=31536000, immutable` only on HTTP
   `200` `/assets/*` responses.
@@ -2231,6 +2231,38 @@ caller cannot see both answer the same `404`, with no Admin override. DMs have n
   `?view=board` for the board. A Task opens as a page beside its Project and saves as it is edited.
   Dragging needs a mouse; on touch and keyboard, change the status in the table or on the Task page
   instead.
+
+## Channel Whiteboards
+
+A Whiteboard is a named drawing in one Channel, edited in the Excalidraw editor. Access works as for
+Projects: Channel membership only, the same `404` for an unknown Whiteboard and a hidden one, no
+Admin override, and none in DMs.
+
+| Method and path | Behavior |
+| --- | --- |
+| `GET /api/channels/:channelId/whiteboards` | Returns `{ whiteboards }`, oldest first, without Elements. |
+| `POST /api/channels/:channelId/whiteboards` | Body `{ name }` (1 to 100 characters). Returns `201 { whiteboard }`. At most 50 Whiteboards per Channel (`422 whiteboard_limit_reached`). |
+| `GET /api/whiteboards/:whiteboardId` | Returns `{ whiteboard, elements }`. With `?since=<version>`, only the Elements that changed after that version, deleted ones included. |
+| `PATCH /api/whiteboards/:whiteboardId` | Renames the Whiteboard. |
+| `DELETE /api/whiteboards/:whiteboardId` | Deletes it with everything on it. Allowed for the same Members as deleting a Project (`403 whiteboard_delete_forbidden` otherwise). |
+| `POST /api/whiteboards/:whiteboardId/elements` | Body `{ elements }`, up to 500 Elements and 1 MiB. Returns `{ whiteboard, newer }`, where `newer` holds the stored copy of each Element that lost to an edit already saved. |
+
+- Elements are stored one per row as Excalidraw JSON. The server checks the ID, type, version, size,
+  and link (`http`, `https`, or `mailto`) and leaves the rest to the editor. Allowed types are
+  `rectangle`, `diamond`, `ellipse`, `arrow`, `line`, `freedraw`, `text`, and `frame`.
+- Two edits of one Element settle by Excalidraw's rule: the higher `version` wins, then the lower
+  `versionNonce`. If two Members change the same shape at the same moment, one edit is lost.
+- A deleted Element is kept as a marker for a day so that open editors learn about it. After a lost
+  connection the editor reloads the whole Whiteboard instead.
+- Limits: 5,000 Elements and 8 MiB per Whiteboard (`422 whiteboard_full`), 256 KiB per Element. A
+  full Whiteboard still accepts changes that make it smaller.
+- Changes are throttled per Member by `WHITEBOARD_WRITE_RATE_LIMIT_*` (default `300 / 60s`).
+- Realtime: `whiteboard.updated` goes to the Channel's members with the name and new version only.
+  Whoever has the Whiteboard open then fetches the changed Elements.
+- Web: `/channels/:slug/whiteboards` and `/channels/:slug/whiteboards/:whiteboardId`. The editor is
+  downloaded only when a Whiteboard is opened, and its fonts are served by Confab, not by a CDN.
+- Not supported: images, embedded web pages, other Members' cursors, and the public shape library.
+  The canvas background and the shape library stay on one device.
 
 ## Composer media QoL and image Lightbox (v0.2)
 

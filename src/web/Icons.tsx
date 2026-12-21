@@ -467,6 +467,16 @@ export function ProjectIcon({ size = 16, ...props }: IconProps): React.JSX.Eleme
   );
 }
 
+export function WhiteboardIcon({ size = 16, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M10 3l3.2 5.4H6.8z" />
+      <rect x="3" y="11.2" width="5.6" height="5.6" rx="1" />
+      <circle cx="14.2" cy="14" r="2.9" />
+    </svg>
+  );
+}
+
 export function SidePeekIcon({ size = 16, ...props }: IconProps): React.JSX.Element {
   return (
     <svg {...iconAttrs(size, props)}>

@@ -150,6 +150,16 @@ _Avoid_: State, stage
 The one Channel member responsible for a Task.
 _Avoid_: Owner
 
+### Whiteboards
+
+**Whiteboard**:
+A named drawing that belongs to one Channel and that exactly that Channel's members can see and draw on.
+_Avoid_: Canvas, board, drawing, scene
+
+**Element**:
+One shape, line, or text on a Whiteboard. Two Members can change different Elements at the same time.
+_Avoid_: Object, item
+
 ### Reading
 
 **Read position**:

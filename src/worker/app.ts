@@ -76,6 +76,14 @@ import {
   handlePushSubscriptionPut,
   handlePushTest,
 } from "./routes/push";
+import {
+  handleWhiteboardCreate,
+  handleWhiteboardDelete,
+  handleWhiteboardGet,
+  handleWhiteboardRename,
+  handleWhiteboardSave,
+  handleWhiteboardsList,
+} from "./routes/whiteboards";
 import { handleHealth, handleRealtime } from "./routes/system";
 import {
   handleAdminEmailTest,
@@ -191,6 +199,14 @@ const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) => [
   r.member("PUT", "/api/push/subscription", handlePushSubscriptionPut),
   r.member("DELETE", "/api/push/subscription", handlePushSubscriptionDelete),
   r.member("POST", "/api/push/test", handlePushTest),
+
+  // Channel Whiteboards
+  r.member("GET", "/api/channels/:channelId/whiteboards", handleWhiteboardsList),
+  r.member("POST", "/api/channels/:channelId/whiteboards", handleWhiteboardCreate),
+  r.member("GET", "/api/whiteboards/:whiteboardId", handleWhiteboardGet),
+  r.member("PATCH", "/api/whiteboards/:whiteboardId", handleWhiteboardRename),
+  r.member("DELETE", "/api/whiteboards/:whiteboardId", handleWhiteboardDelete),
+  r.member("POST", "/api/whiteboards/:whiteboardId/elements", handleWhiteboardSave),
 
   // Attachments
   r.member("POST", "/api/attachments", handleAttachmentUpload),

@@ -252,6 +252,26 @@ import {
   type SavePushSubscriptionInput,
 } from "./domain/push";
 import {
+  createWhiteboard as createWhiteboardInTransaction,
+  deleteWhiteboard as deleteWhiteboardInTransaction,
+  getWhiteboard as getWhiteboardInTransaction,
+  listWhiteboards as listWhiteboardsInTransaction,
+  renameWhiteboard as renameWhiteboardInTransaction,
+  saveElements as saveElementsInTransaction,
+  type CreateWhiteboardInput,
+  type CreateWhiteboardResult,
+  type DeleteWhiteboardResult,
+  type GetWhiteboardInput,
+  type GetWhiteboardResult,
+  type ListWhiteboardsInput,
+  type ListWhiteboardsResult,
+  type RenameWhiteboardInput,
+  type RenameWhiteboardResult,
+  type SaveElementsInput,
+  type SaveElementsResult,
+  type WhiteboardRefInput,
+} from "./domain/whiteboards";
+import {
   sendDirectMessage as sendDirectMessageInTransaction,
   type SendDirectMessageInput,
   type SendDirectMessageResult,
@@ -353,7 +373,7 @@ import {
   publishMessageEdited,
   publishNotificationPreferenceUpdated,
   publishPinUpdated,
-  publishProjectEvent,
+  publishChannelContentEvent,
   publishReactionUpdated,
   publishReadStateUpdated,
   publishReplyCreated,
@@ -436,6 +456,28 @@ function projectSavedEffects(
             },
           ]
         : undefined,
+    maintenance: "ensure_alarm",
+  };
+}
+
+/** Post-commit effects of a created, renamed, or drawn on Whiteboard. */
+function whiteboardSavedEffects(
+  result: CreateWhiteboardResult | RenameWhiteboardResult | SaveElementsResult,
+): WorkspacePostCommitEffects {
+  const unchanged = result.status !== "ok" || ("changed" in result && !result.changed);
+  return {
+    publishRealtime: unchanged
+      ? undefined
+      : [
+          {
+            kind: "whiteboard.updated",
+            payload: {
+              conversationId: result.whiteboard.conversationId,
+              whiteboardId: result.whiteboard.id,
+              whiteboard: result.whiteboard,
+            },
+          },
+        ],
     maintenance: "ensure_alarm",
   };
 }
@@ -561,10 +603,16 @@ export class Workspace extends DurableObject<Env> {
         publishPinUpdated(this.ctx, effect.payload);
         return;
       case "project.updated":
-        publishProjectEvent(this.ctx, { type: "project.updated", payload: effect.payload });
+        publishChannelContentEvent(this.ctx, { type: "project.updated", payload: effect.payload });
         return;
       case "task.updated":
-        publishProjectEvent(this.ctx, { type: "task.updated", payload: effect.payload });
+        publishChannelContentEvent(this.ctx, { type: "task.updated", payload: effect.payload });
+        return;
+      case "whiteboard.updated":
+        publishChannelContentEvent(this.ctx, {
+          type: "whiteboard.updated",
+          payload: effect.payload,
+        });
         return;
       case "notification-preference.updated":
         publishNotificationPreferenceUpdated(
@@ -1664,6 +1712,67 @@ export class Workspace extends DurableObject<Env> {
 
   private projectWriteLimit(): RateLimitConfig {
     return resolveRateLimit(this.env, "projectWrite");
+  }
+
+  /** Lists a Channel's Whiteboards, oldest first. */
+  async listWhiteboards(input: ListWhiteboardsInput): Promise<ListWhiteboardsResult> {
+    return this.runner.run((sql) => listWhiteboardsInTransaction(sql, input));
+  }
+
+  /** Reads a Whiteboard's elements, or only those that changed since a version. */
+  async getWhiteboard(input: GetWhiteboardInput): Promise<GetWhiteboardResult> {
+    return this.runner.run((sql) => getWhiteboardInTransaction(sql, input));
+  }
+
+  async createWhiteboard(input: CreateWhiteboardInput): Promise<CreateWhiteboardResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        createWhiteboardInTransaction(sql, input, this.whiteboardWriteLimit(), nowMs),
+      whiteboardSavedEffects,
+    );
+  }
+
+  async renameWhiteboard(input: RenameWhiteboardInput): Promise<RenameWhiteboardResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        renameWhiteboardInTransaction(sql, input, this.whiteboardWriteLimit(), nowMs),
+      whiteboardSavedEffects,
+    );
+  }
+
+  /** Stores the elements a Member drew or changed. */
+  async saveWhiteboardElements(input: SaveElementsInput): Promise<SaveElementsResult> {
+    return this.runner.run(
+      (sql, nowMs) => saveElementsInTransaction(sql, input, this.whiteboardWriteLimit(), nowMs),
+      whiteboardSavedEffects,
+    );
+  }
+
+  async deleteWhiteboard(input: WhiteboardRefInput): Promise<DeleteWhiteboardResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        deleteWhiteboardInTransaction(sql, input, this.whiteboardWriteLimit(), nowMs),
+      (result) => ({
+        publishRealtime:
+          result.status === "ok"
+            ? [
+                {
+                  kind: "whiteboard.updated",
+                  payload: {
+                    conversationId: result.conversationId,
+                    whiteboardId: result.whiteboardId,
+                    whiteboard: null,
+                  },
+                },
+              ]
+            : undefined,
+        maintenance: "ensure_alarm",
+      }),
+    );
+  }
+
+  private whiteboardWriteLimit(): RateLimitConfig {
+    return resolveRateLimit(this.env, "whiteboardWrite");
   }
 
   /** Lists main-timeline root Messages newest-first for a Conversation member. */

@@ -201,11 +201,15 @@ export function AppShell({
   const channelSlug =
     route.kind === "home"
       ? generalChannel.slug
-      : route.kind === "channel" || route.kind === "channel_projects"
+      : route.kind === "channel" ||
+          route.kind === "channel_projects" ||
+          route.kind === "channel_whiteboards"
         ? route.slug
         : null;
-  const isProjectsRoute = route.kind === "channel_projects";
-  const isNamedChannelRoute = route.kind === "channel" || isProjectsRoute;
+  // The Channel's Projects or Whiteboards, open in place of its Messages.
+  const channelContentRoute =
+    route.kind === "channel_projects" || route.kind === "channel_whiteboards" ? route : null;
+  const isNamedChannelRoute = route.kind === "channel" || channelContentRoute !== null;
   const activeChannelSlug = channelSlug;
 
   const initialThreadRootId =
@@ -473,8 +477,8 @@ export function AppShell({
     sidebarStore.clearLiveThreadReplies(activeConversationId);
   }, [sidebarStore, activeConversationId, initialThreadRootId]);
 
-  // A Channel's Projects hide its Messages, so new ones there must still alert.
-  const visibleConversationId = isProjectsRoute ? null : activeConversationId;
+  // Projects and Whiteboards hide the Messages, so new ones there must still alert.
+  const visibleConversationId = channelContentRoute !== null ? null : activeConversationId;
   const alertRefs = useRef({
     currentUserId: session.user.id,
     activeConversationId: visibleConversationId,
@@ -1315,7 +1319,7 @@ export function AppShell({
               key={channelSlug ?? generalChannel.slug}
               session={session}
               slug={channelSlug ?? generalChannel.slug}
-              projectsRoute={route.kind === "channel_projects" ? route : null}
+              contentRoute={channelContentRoute}
               conversations={conversations}
               conversationsError={conversationsError}
               onRefreshConversations={refreshConversations}

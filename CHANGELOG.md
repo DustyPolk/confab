@@ -16,7 +16,7 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   Notifications. The rules are those of the existing alerts: the Conversation's notification
   preference decides, and a Message already read elsewhere sends nothing. Off by default: set
   `PUSH_NOTIFICATIONS=true` and turn on the `compose.email.yaml` override, which gives workerd a
-  route out. `PUSH_EXTRA_HOSTS` accepts a self-hosted push service. Migration 25 adds the
+  route out. `PUSH_EXTRA_HOSTS` accepts a self-hosted push service. Migration 26 adds the
   `push_server_key` and `push_subscriptions` tables. See ADR 0011.
 
 - Projects in Channels. Every Channel has a Projects tab where its members create Projects made of
@@ -25,6 +25,16 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   follows the Channel, so Projects in a private Channel are invisible to everyone outside it, Admins
   included. DMs have no Projects. Migration 24 adds the `projects` and `tasks` tables. New settings:
   `PROJECT_WRITE_RATE_LIMIT_MAX` (120) and `PROJECT_WRITE_RATE_LIMIT_WINDOW_SECONDS` (60).
+
+- Whiteboards in Channels. Every Channel has a Whiteboards tab where its members draw together in the
+  Excalidraw editor: shapes, arrows, freehand, text, frames, and Mermaid diagrams, with PNG, SVG, and
+  `.excalidraw` export. Changes appear live and per shape, and a drawing made during a lost
+  connection is saved when it returns. Access follows the Channel, as for Projects. Images, embedded
+  web pages, and other Members' cursors are not supported. Migration 25 adds the `whiteboards` and
+  `whiteboard_elements` tables. New settings: `WHITEBOARD_WRITE_RATE_LIMIT_MAX` (300) and
+  `WHITEBOARD_WRITE_RATE_LIMIT_WINDOW_SECONDS` (60). The Content-Security-Policy now allows `data:`
+  images, which the editor uses for its cursors and icons. If you run your own copy of
+  `docker/Caddyfile`, update its policy to match.
 
 - Online backups. `scripts/backup.mjs` now takes the nightly snapshot while chat keeps running: a
   short-lived helper container with no network and no capabilities copies each Workspace database

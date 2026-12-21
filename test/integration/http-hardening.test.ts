@@ -427,7 +427,7 @@ describe("HTTP request hardening", () => {
       "camera=(), geolocation=(), microphone=(), payment=(), usb=()";
 
     function expectedSpaCspFor(wsOrigin: string): string {
-      return `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self' ${wsOrigin}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`;
+      return `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' ${wsOrigin}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`;
     }
 
     function expectBaselineHeaders(headers: Headers, label: string): void {
