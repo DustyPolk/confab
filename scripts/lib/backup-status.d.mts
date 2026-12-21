@@ -16,6 +16,8 @@ export const FAILURE_HINTS: Readonly<Record<FailureCode, string>>;
 export class BackupFailure extends Error {
   constructor(failureCode: FailureCode, message: string, options?: { cause?: unknown });
   readonly failureCode: FailureCode;
+  /** The online failure status.json records as local.onlineFallback. */
+  onlineFallback: OnlineFailureCode | null;
 }
 
 interface TargetStatusBase {

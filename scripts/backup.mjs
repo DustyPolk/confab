@@ -332,7 +332,8 @@ async function runBackup({ config, plan, promotionWeekday, context, signal, onli
       if (attempt.captured !== undefined) {
         onlineCapture = attempt.captured;
       } else {
-        onlineFallback = attempt.code;
+        // A signal that stopped the attempt is the interruption, not an online failure to record.
+        onlineFallback = signal.aborted ? null : attempt.code;
         if (attempt.code !== null) {
           // A staging tree the helper may have left files in is removed whole, so the old method starts from an empty directory.
           fs.rmSync(dataDir, { recursive: true, force: true });
@@ -610,12 +611,15 @@ async function runBackup({ config, plan, promotionWeekday, context, signal, onli
     // unit; a dropped SSH session signals the whole process group) shows up
     // here as that call's failure. Let the handler run, then name the cause.
     await yieldToSignals();
-    if (signal.aborted && committed === null && !(failure instanceof BackupFailure && failure.failureCode === "interrupted")) {
-      throw new BackupFailure("interrupted", `Stopped by ${signal.reason}: ${ops.formatError(failure)}`, { cause: failure });
-    }
-    throw failure instanceof BackupFailure
-      ? failure
-      : new BackupFailure(localFailureCode(failure, { committed: committed !== null }), ops.formatError(failure), { cause: failure });
+    const thrown =
+      signal.aborted && committed === null && !(failure instanceof BackupFailure && failure.failureCode === "interrupted")
+        ? new BackupFailure("interrupted", `Stopped by ${signal.reason}: ${ops.formatError(failure)}`, { cause: failure })
+        : failure instanceof BackupFailure
+          ? failure
+          : new BackupFailure(localFailureCode(failure, { committed: committed !== null }), ops.formatError(failure), { cause: failure });
+    // A stop-and-copy that failed after a failed online attempt: status.json still names the online failure.
+    thrown.onlineFallback = onlineFallback ?? thrown.onlineFallback;
+    throw thrown;
   }
   return committed;
 }
@@ -717,7 +721,7 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
           lock,
           backupDir: config.backupDir,
           configuredIds,
-          local: { outcome: "failed", failureCode: failure.failureCode, durationMs: Date.now() - startedAt, onlineFallback: ONLINE_FAILURE_CODES.includes(failure.failureCode) ? failure.failureCode : null },
+          local: { outcome: "failed", failureCode: failure.failureCode, durationMs: Date.now() - startedAt, onlineFallback: failure.onlineFallback },
           attempts: refused,
           logger,
         });

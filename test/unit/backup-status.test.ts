@@ -177,3 +177,10 @@ describe("localFailureCode", () => {
     expect(localFailureCode(new Error("weekly promotion failed"), { committed: true })).toBe("unknown");
   });
 });
+
+describe("the online code a failed run records", () => {
+  it("is the failure's own code when that is an online code, and none for any other code until the run sets it", () => {
+    expect(new BackupFailure("reference_missing", "x").onlineFallback).toBe("reference_missing");
+    expect(new BackupFailure("copy_failed", "x").onlineFallback).toBeNull();
+  });
+});

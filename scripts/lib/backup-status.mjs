@@ -70,12 +70,18 @@ export const FAILURE_HINTS = Object.freeze({
   unknown: "see the journal",
 });
 
-/** An error that carries the FailureCode status.json records for it. */
+/**
+ * An error that carries the FailureCode status.json records for it, and the
+ * online failure status.json records as `local.onlineFallback`: its own code
+ * when that is an online code, unless the run sets the code of the online
+ * attempt that came before a stop-and-copy that failed too.
+ */
 export class BackupFailure extends Error {
   constructor(failureCode, message, options) {
     super(message, options);
     this.name = "BackupFailure";
     this.failureCode = failureCode;
+    this.onlineFallback = ONLINE_FAILURE_CODES.includes(failureCode) ? failureCode : null;
   }
 }
 
