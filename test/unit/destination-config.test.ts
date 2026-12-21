@@ -118,6 +118,9 @@ describe("parseDestinations", () => {
     ["a duplicate ID", { CONFAB_DESTINATIONS: "OFFSITE,OFFSITE" }, "twice", ["OFFSITE"]],
     ["a typo in a setting", { CONFAB_DEST_OFFSITE_KEEP_DAILEY: "3" }, "CONFAB_DEST_OFFSITE_KEEP_DAILEY", ["OFFSITE"]],
     ["a setting for an unlisted ID", { CONFAB_DEST_OTHER_REPOSITORY: "/x" }, "OTHER is not in CONFAB_DESTINATIONS", ["OFFSITE"]],
+    ["a lowercase ID in a setting name", { CONFAB_DEST_offsite_KEEP_DAILY: "3" }, "CONFAB_DEST_offsite_KEEP_DAILY is not a destination setting", ["OFFSITE"]],
+    ["a digit at the end of a setting name", { CONFAB_DEST_OFFSITE_KEEP_DAILY2: "3" }, "CONFAB_DEST_OFFSITE_KEEP_DAILY2 is not a destination setting", ["OFFSITE"]],
+    ["a setting name with no ID", { CONFAB_DEST_REPOSITORY: "/x" }, "CONFAB_DEST_REPOSITORY is not a destination setting", ["OFFSITE"]],
     ["a bad restic image", { CONFAB_RESTIC_IMAGE: "restic/restic:latest" }, "CONFAB_RESTIC_IMAGE", ["OFFSITE"]],
   ])("makes the whole set unusable for %s, and names the IDs it can", (_label, extra, needle, namedIds) => {
     const parsed = parse(env(extra));

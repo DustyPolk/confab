@@ -54,6 +54,7 @@ const OPTION_VALIDATORS = Object.freeze({
   "s3.storage-class": (value) => /^[A-Z_]{1,32}$/.test(value),
   "s3.connections": (value) => /^(?:[1-9]|[12][0-9]|3[0-2])$/.test(value),
 });
+const DESTINATION_KEY_PATTERN = /^CONFAB_DEST_([A-Z0-9]+)_([A-Z_]+)$/;
 const DESTINATION_SUFFIXES = Object.freeze([
   "REPOSITORY",
   "PASSWORD_FILE",
@@ -232,8 +233,15 @@ export function parseDestinations(env, { forbiddenRoots = [], realPath = path.re
     }
   }
   for (const key of Object.keys(env)) {
-    const match = /^CONFAB_DEST_([A-Z0-9]+)_([A-Z_]+)$/.exec(key);
+    if (!key.startsWith("CONFAB_DEST_")) {
+      continue;
+    }
+    const match = DESTINATION_KEY_PATTERN.exec(key);
     if (match === null) {
+      // A lowercase ID or a digit in the setting name is a typo, and a typo must not turn a setting off silently.
+      globalProblems.push(
+        `${key} is not a destination setting: the form is CONFAB_DEST_<ID>_<SETTING>, an ID of 1 to 16 characters of A-Z and 0-9, and a setting of capital letters and underscores`,
+      );
       continue;
     }
     if (!namedIds.includes(match[1])) {
