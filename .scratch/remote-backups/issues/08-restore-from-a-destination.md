@@ -26,7 +26,7 @@ untrusted and passes exactly the same validation as a local one before anything 
 | `scripts/lib/remote-fetch.mjs` | `withFetchedSnapshot` (probe, catalog, manifest dump and validation, space, listing, download, layout check, hand-over, removal), `listDestination`. Takes the restic session as an argument, so tests use a fake runner. |
 | `scripts/lib/remote-run.mjs` | One destination's settings (`only`), the data volume with or without a stack, the image, the lock, the signals. Shared by both commands. |
 | `scripts/lib/restore-preflight.mjs` | The restore's checks before anything live changes, moved out of `restore.mjs` and used by both the restore and the drill. |
-| `scripts/lib/backup-status.mjs`, `backup-run.mjs` | `recordVerification`, `recordDrillPassed`; `withStopSignals` under `withBackupLock`. |
+| `scripts/lib/backup-status.mjs`, `backup-run.mjs` | `recordDrillRun`, `recordDrill` (the `drills` record); `withStopSignals` under `withBackupLock`. |
 
 ## Decisions that differ from, or add to, the plan
 
@@ -45,20 +45,19 @@ untrusted and passes exactly the same validation as a local one before anything 
   Docker case, fixed in its own commit.)
 - **Weekly ids** are refused with the nightly route: weekly snapshots are never uploaded.
 - **Listing takes no lock** and writes only restic's cache. Restore and the drill take the backup lock.
-- **No ping and no failure record for the drill.** `status.json` has no field for a drill failure
-  (its schema is Phase 5), so a failed drill exits non-zero and the systemd unit fails. A passing
-  drill sets only the destination's `lastVerifiedAt` and leaves `updatedAt` alone.
-- **`restoreSnapshot`** takes `snapshotDir`, `heldLock`, and `signal`. A signal that arrives before
-  the restore's first live change stops it; after that the existing rollback logic runs to its end.
+  Every restic read passes `--no-lock` (review 4, finding 6).
+- **The drill has its own record** in `status.json`, `drills` (review 4, finding 4). It no longer
+  touches `lastVerifiedAt`, which stays the nightly read-back's, nor `updatedAt`. There is still no
+  ping for the drill.
+- **`restoreSnapshot`** takes `snapshotDir`, `signal`, and a transaction (`before`/`live`/`done`).
+  A signal before the first live change stops it. After that the restore runs to its end or its
+  rollback, then exits 128 plus the signal (review 4, finding 1).
 - **SIGKILL** during the integrity pass (synchronous hashing) can leave the lock and a staging
   directory. The next restore or drill removes `.staging-remote-*` under the lock; the stale lock is
   issue 02.
 
 ## Not done
 
-- `lastVerifiedAt` is shared between the nightly read-back and the drill; Phase 5 may want two fields.
-- The restore's live transaction on a signal is not tested at a chosen moment; the unit tests cover
-  the pre-write abort, and the Docker test stops it during the download.
 - The listing of a very large repository reads the whole snapshot list (capped at 16 MiB).
 - Item 3 and 5 of issue 07.
 
@@ -69,3 +68,62 @@ Unit: `remote-restore.test.ts`, `remote-fetch.test.ts` (fake restic runner), `re
 `backup-verify-units.test.ts`. Docker: `pnpm test:backup-restore` (hostile snapshots, drill, signals,
 restore on a host with no stack) and `pnpm test:backup-remote`. See the commit messages for the
 mutation checks.
+
+## Review 4 (at `d0e2509`, "fix first"): findings and what was done
+
+Head after the fixes: see the branch. Each fix is its own commit; the commit messages carry the
+mutation checks.
+
+1. **Ctrl-C during a live restore could leave chat down.** Reproduced with the reviewer's harness
+   before the fix. A SIGINT to the process group 700 ms into the data swap left workerd Created.
+   At 1200 ms Caddy was Created while the rollback said "previous stack is running again". At
+   2000 ms a safety directory was left, and every later restore refused. During `compose up` there
+   was a false success line. On a fresh host a SIGINT during `compose create` left a Created
+   container and a volume. Root cause: spawnSync ran docker in node's process group, so the terminal
+   signal killed the docker client mid-step. Fix (`1f49903`):
+   - every docker call of a restore runs in its own session (`ops.runChildrenInOwnSession`), local
+     and `--from`;
+   - the local restore takes the lock through `withBackupLock`, with the same signal handling as
+     `--from`;
+   - rollbacks report success only after every service that ran before runs and health passes;
+   - the swap commits by renaming `.confab-restore-old` to `.confab-restore-done`; a leftover
+     `-old` is rolled back by the next restore; finalize is idempotent;
+   - labelled data helpers that a killed client left are removed;
+   - a fresh-host restore that fails before the swap removes what its `compose create` made.
+   Docker cases (`e2a98e6`, red there, green after): SIGINT and SIGTERM to the group during stop,
+   swap, up, health, and finalize, for `--from` and local. Each ends with exit 130/143, chat
+   healthy, `/data` wholly the snapshot's, and nothing left. Also: a fresh host whose swap fails,
+   and a fresh host with SIGINT during create.
+2. **Repository text reached the terminal raw.** `validateManifest` now refuses any key or string
+   holding a C0/C1 control, DEL, a format or bidi control, a separator, a BOM, or a lone surrogate.
+   Printed identifiers must match the backup's own forms. The logger and `--list` make every line
+   printable (`64d11fc`). There is a unit test per string field and key, and a Docker
+   hostile-manifest case asserting no control byte in restore, `--list`, or drill output.
+3. **The drill could stop the nightly backup.** The backup always wins: a backup or restore asks a
+   live drill to give way (`.drill-yield-request`) and waits up to 5 min. The drill stops within a
+   second or after the file it is hashing, records nothing, and exits 75. A drill that finds the
+   lock held exits 75 at once. The unit gets `SuccessExitStatus=75` and `After=confab-backup.service`
+   (`4a4a1c7`). Real-process unit tests, plus a Docker case: a backup during a drill's download
+   succeeds and the drill exits 75.
+4. **A failing drill was invisible in `status.json`.** New `drills` record per destination,
+   written under the lock, validated by `parseStatus`, and kept by `buildStatus`. The closed code
+   table gains the fetch refusals, and a drill can record `download_failed`. The false docs
+   sentence is replaced (`4a4a1c7`). Issue 06 is not folded in: it is a run-level schema question
+   for Phase 5.
+5. **A root restore or drill failed on lchown.** restic 0.20.0 has no option to skip ownership. It
+   ignores lchown EPERM only for euid > 0. The restore step now accepts exit 1 only when every
+   error is an `lchown /restore/...: operation not permitted` and restic's count matches. Hardening
+   is unchanged (`2eeabb9`). Docker: a shim runs restic as `--user 0:0` with `--cap-drop ALL`
+   kept, adding DAC_OVERRIDE and FOWNER to stand in for root's ownership. restic exits 1 with 30
+   lchown errors; the drill passes, and fails with `download_failed` at the previous commit. The
+   staged owner does not matter (see the commit).
+6. **Read-only commands took a lock.** probe, catalog, dump, ls, and restore pass `--no-lock`
+   (`2eeabb9`). Docker: a repository with a 0555 `locks` directory lists and passes the drill.
+   Done by hand: locking `snapshots` fails on it, and `--no-lock` succeeds.
+8. **The space check trusted the repository's sizes.** The download is measured every 2 s. Past
+   the checked total plus two blocks a file and 64 MiB, it is stopped and refused
+   (`a0e12cc`). Unit-tested. A Docker repository whose content exceeds its declared sizes is not
+   buildable with restic's tools: issue 09.
+9. **CI.** A `backup-restore` job runs `scripts/test-backup-restore.mjs` with a 45-minute timeout.
+   It builds the image, and the test pulls Caddy when it is missing (`42bb262`).
+

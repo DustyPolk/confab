@@ -52,13 +52,26 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   needs only that destination's settings (another destination's typo does not stop it), and stops
   cleanly on SIGINT, SIGTERM, SIGHUP, and SIGQUIT. Weekly ids are never in a destination, and say
   so. See `docs/deployment.md`, "Restore from a destination".
+  - A manifest string holding a control, bidi, or other hidden character is refused, and the
+    identifiers a restore prints or passes to Docker must have the form the backup writes. Every
+    line the restore, the drill, and `--list` print is made printable.
+  - Under sudo, restic cannot give restored files their recorded owner and reports each one. A
+    download whose only errors are those is accepted, so a root restore or drill no longer fails with
+    `download_failed`. Listing and downloading take no repository lock.
+  - A download that writes more than the manifest declares (plus two filesystem blocks a file and
+    64 MiB) is stopped and refused.
 - `pnpm backup:verify -- --destination <ID>`, the restore drill: downloads the newest snapshot in a
   destination, runs it through the restore's checks without changing anything live, and records
-  `lastVerifiedAt` in `status.json`. `confab-backup-verify.timer` runs it weekly on Sundays at
-  05:00. See `docs/deployment.md`, "Restore drill", for what it does and does not prove.
+  its outcome under `drills` in `status.json`: when it ran, whether it passed, the failure code,
+  and when it last passed. `lastVerifiedAt` stays the nightly read-back's. `confab-backup-verify.timer`
+  runs it weekly on Sundays at 05:00. The backup always wins: a backup or restore that needs the lock
+  asks a running drill to give way and waits up to 5 minutes; the drill stops, records nothing, and
+  exits 75, which the unit does not count as a failure. See `docs/deployment.md`, "Restore drill",
+  for what it does and does not prove.
 - `pnpm test:backup-remote`, a Docker-backed test of the destinations against a pinned S3 test
   server and a local path, with a CI job. `pnpm test:backup-restore` also restores from a
-  destination on a host with no stack, and refuses hostile and damaged snapshots.
+  destination on a host with no stack, and refuses hostile and damaged snapshots. It now runs in CI
+  too.
 
 ### Changed
 
@@ -96,6 +109,17 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - An installed `confab-backup.service` keeps its old timeouts until you install the new unit file
   again (`sudo install -m 0644 deploy/systemd/confab-backup.service /etc/systemd/system/`, then
   `sudo systemctl daemon-reload`). Do this before you add backup destinations.
+
+### Fixed
+
+- Ctrl-C during a restore could leave chat down. The terminal's signal reached the Docker commands
+  the restore runs, killing `docker compose up` or the data swap halfway, and a rollback could say
+  the previous stack was back while a container sat in Created. Docker commands now run in a
+  session of their own. A signal while the restore changes live state lets it finish (or roll
+  back), then it exits 128 plus the signal number and says which happened. A rollback says the
+  stack is back only once every service that ran before is running and the health check passes.
+  A restore interrupted by SIGKILL is rolled back first by the next restore instead of blocking it.
+  A failed restore on a new host removes the containers, network, and volumes it created.
 
 ## [0.2.0-beta.2] - 2026-12-20
 
