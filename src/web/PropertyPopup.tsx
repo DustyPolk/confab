@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 
+import { isTouchPrimary } from "./touch";
+
 const EDGE_GAP = 8;
 
 export interface PropertyPopupProps {
@@ -37,7 +39,9 @@ export function PropertyPopup({
     const top = below ? box.bottom : box.top - height;
     popup.style.left = `${Math.max(EDGE_GAP, left)}px`;
     popup.style.top = `${Math.max(EDGE_GAP, Math.min(top, window.innerHeight - height - EDGE_GAP))}px`;
-    popup.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+    const first = popup.querySelector<HTMLElement>("[data-autofocus]");
+    // Focusing a field on a phone opens its keyboard or date wheel over the choices below it.
+    (first instanceof HTMLInputElement && isTouchPrimary() ? popup : first)?.focus();
   }, [anchor]);
 
   // The panel does not follow its anchor, so it closes when the page moves.
@@ -66,6 +70,7 @@ export function PropertyPopup({
     <div
       ref={ref}
       popover="auto"
+      tabIndex={-1}
       className={className === undefined ? "property-popup" : `property-popup ${className}`}
       onToggle={(event) => {
         if (event.newState === "closed") {

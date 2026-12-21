@@ -8,6 +8,7 @@ import { ApiRequestError } from "./api";
 import { onMessageCommand, type MessageCommand } from "./context-menu/message-commands";
 import { resolveMessageCapabilities } from "./message-capabilities";
 import {
+  MoreIcon,
   PencilIcon,
   PinIcon,
   ReplyThreadIcon,
@@ -408,6 +409,19 @@ export const MessageItem = memo(function MessageItem({
     }
   }
 
+  /** On touch screens a button stands in for the hover bar; it opens the row's long-press menu. */
+  function openMenu(event: React.MouseEvent<HTMLButtonElement>): void {
+    const box = event.currentTarget.getBoundingClientRect();
+    event.currentTarget.dispatchEvent(
+      new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: box.right,
+        clientY: box.bottom,
+      }),
+    );
+  }
+
   const isCompactRow = compact && !isTombstone;
 
   return (
@@ -529,6 +543,18 @@ export const MessageItem = memo(function MessageItem({
             </button>
           ) : null}
         </div>
+      ) : null}
+      {showHoverBar ? (
+        <button
+          type="button"
+          className="message-more-btn"
+          data-testid="message-more-button"
+          aria-label="Message actions"
+          aria-haspopup="menu"
+          onClick={openMenu}
+        >
+          <MoreIcon size={18} />
+        </button>
       ) : null}
 
       <div

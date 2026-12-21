@@ -28,6 +28,7 @@ import { PushNotificationSetting } from "./PushNotificationSetting";
 import type { PushStore } from "./push-store";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
+import { isTouchPrimary } from "./touch";
 
 type ProfileTab = "profile" | "password" | "notifications";
 
@@ -119,7 +120,8 @@ export function ProfileDialog({
   }, [user.displayName]);
 
   useEffect(() => {
-    nameInputRef.current?.focus();
+    // On a phone, focusing the name would open the keyboard over the dialog.
+    (isTouchPrimary() ? profileTabRef : nameInputRef).current?.focus();
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape") {
         event.preventDefault();
