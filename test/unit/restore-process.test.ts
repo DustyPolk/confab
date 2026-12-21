@@ -1544,7 +1544,7 @@ describe("a restore over a running stack whose env file the scripts refuse", () 
    */
   function installStackDocker(
     fixture: ReturnType<typeof buildSnapshotFixture>,
-    { helperFails, editEnvOnInspect, fresh = false, caddyStaysDown = false, caddyBefore = false, safetyCopy = false, helperSleepMs = 0, helperStillRunning = false, swapRefuses = false, rollbackFails = false, freeBlocks = 1_000_000, restoreState, startFails = 0, phase, phaseMtime = 0, startedAt = "2026-01-01T00:00:00.000000000Z", running }: { helperFails: boolean; editEnvOnInspect: boolean; fresh?: boolean; caddyStaysDown?: boolean; caddyBefore?: boolean; safetyCopy?: boolean; helperSleepMs?: number; helperStillRunning?: boolean; swapRefuses?: boolean; rollbackFails?: boolean; freeBlocks?: number; restoreState?: string; startFails?: number; phase?: string; phaseMtime?: number; startedAt?: string; running?: boolean },
+    { helperFails, editEnvOnInspect, fresh = false, caddyStaysDown = false, caddyBefore = false, safetyCopy = false, helperSleepMs = 0, helperStillRunning = false, swapRefuses = false, rollbackFails = false, freeBlocks = 1_000_000, restoreState, startFails = 0, phase, phaseMtime = 0, startedAt = "2026-01-01T00:00:00.000000000Z", running, lockOnSwap = null }: { helperFails: boolean; editEnvOnInspect: boolean; fresh?: boolean; caddyStaysDown?: boolean; caddyBefore?: boolean; safetyCopy?: boolean; helperSleepMs?: number; helperStillRunning?: boolean; swapRefuses?: boolean; rollbackFails?: boolean; freeBlocks?: number; restoreState?: string; startFails?: number; phase?: string; phaseMtime?: number; startedAt?: string; running?: boolean; lockOnSwap?: string | null },
   ) {
     const binDir = path.join(fixture.root, "stack-bin");
     fs.mkdirSync(binDir, { recursive: true });
@@ -1618,6 +1618,7 @@ if (args[0] === "run") {
   if (args.includes("CHOWN")) out(args[args.length - 1] + "\\n");
   const script = args[args.length - 1];
   if (script.includes("restore-data-ok")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${JSON.stringify(helperSleepMs)});
+  if (script.includes("restore-data-ok") && ${JSON.stringify(lockOnSwap)} !== null) fs.chmodSync(${JSON.stringify(lockOnSwap)}, 0o555);
   if (script.includes("restore-data-ok") && ${JSON.stringify(swapRefuses)}) out("restore-data-refused-safety-copy swapped\\n", 3);
   if (script.includes("restore-data-ok")) { st.swapped = true; if (st.restoreState !== undefined && !${JSON.stringify(helperFails)}) st.restoreState = "swapped"; save(); }
   if (script.includes("restore-data-ok")) out(${JSON.stringify(helperFails)} ? "" : "restore-data-ok\\n", ${JSON.stringify(helperFails)} ? 1 : 0);
@@ -1757,6 +1758,58 @@ process.exit(1);
     expect(res.output).not.toMatch(/running again/);
     expect(docker.calls().filter((args) => args[0] === "compose" && (args.includes("up") || args.includes("start")))).toEqual([]);
     expect(docker.containerRunning()).toBe(false);
+  });
+
+  const savedConfigDirs = (fixture: { backupDir: string }) =>
+    fs.readdirSync(fixture.backupDir).filter((entry) => entry.startsWith(".restore-previous-config-"));
+
+  it("saves the previous configuration before changing it, and removes it once the roll-back put it back", () => {
+    const fixture = stackFixture();
+    const docker = installStackDocker(fixture, { helperFails: true, editEnvOnInspect: false });
+    const res = runRestore(fixture, { PATH: docker.PATH });
+    expect(res.status).not.toBe(0);
+    expect(res.output).toMatch(/the previous stack is running again/);
+    expect(fs.readFileSync(fixture.envTarget, "utf8")).toBe(LIVE_ENV);
+    expect(savedConfigDirs(fixture)).toEqual([]);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("names the directory that holds the previous configuration when it could not be put back", () => {
+    const fixture = stackFixture();
+    const configDir = path.dirname(fixture.envTarget);
+    const docker = installStackDocker(fixture, { helperFails: true, editEnvOnInspect: false, lockOnSwap: configDir });
+    try {
+      const res = runRestore(fixture, { PATH: docker.PATH });
+      expect(res.status).not.toBe(0);
+      const [saved] = savedConfigDirs(fixture);
+      expect(saved).toBeDefined();
+      const dir = path.join(fixture.backupDir, saved!);
+      expect(res.output).toMatch(/Failed to roll back configuration files:[^\n]*The previous files are saved in /);
+      expect(res.output).toContain(dir);
+      const index = JSON.parse(fs.readFileSync(path.join(dir, "index.json"), "utf8")) as { files: Array<{ target: string; existed: boolean; savedAs: string | null }> };
+      const env = index.files.find((file) => file.target === fixture.envTarget);
+      expect(env?.existed).toBe(true);
+      expect(fs.readFileSync(path.join(dir, env!.savedAs!), "utf8")).toBe(LIVE_ENV);
+      expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(path.join(dir, env!.savedAs!)).mode & 0o777).toBe(0o600);
+      expect(fs.readFileSync(fixture.envTarget, "utf8")).not.toBe(LIVE_ENV);
+    } finally {
+      fs.chmodSync(configDir, 0o755);
+    }
+  });
+
+  it.skipIf(process.getuid?.() === 0)("names that directory in the message that tells the operator to put the configuration back", () => {
+    const fixture = stackFixture();
+    const configDir = path.dirname(fixture.envTarget);
+    const docker = installStackDocker(fixture, { helperFails: true, editEnvOnInspect: false, rollbackFails: true, lockOnSwap: configDir });
+    try {
+      const res = runRestore(fixture, { PATH: docker.PATH });
+      expect(res.status).toBe(1);
+      const [saved] = savedConfigDirs(fixture);
+      expect(saved).toBeDefined();
+      expect(res.output).toContain(`The previous configuration could not be put back (see above): put it back from ${path.join(fixture.backupDir, saved!)} before you run that command.`);
+    } finally {
+      fs.chmodSync(configDir, 0o755);
+    }
   });
 
   it("--roll-back-to-safety-copy says the data is back when only the start fails, and a second run starts workerd", () => {

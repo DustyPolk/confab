@@ -339,23 +339,27 @@ async function attempt(run, sanitize = (text) => text) {
  */
 const CHAT_STOPPED_FILE = ".restore-left-chat-stopped";
 
-/** Writes the record whole and durably: a new file, synced, renamed into place, and the directory synced. */
-function recordChatStopped(config, services) {
-  const file = path.join(config.backupDir, CHAT_STOPPED_FILE);
-  const fd = fs.openSync(`${file}.new`, "w", 0o600);
+/** Writes a file whole and durably: a new file, synced, renamed into place, and its directory synced. */
+function writeDurably(file, data, mode) {
+  const fd = fs.openSync(`${file}.new`, "w", mode);
   try {
-    fs.writeSync(fd, `${JSON.stringify({ services })}\n`);
+    fs.writeSync(fd, data);
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
   }
   fs.renameSync(`${file}.new`, file);
-  const dir = fs.openSync(config.backupDir, "r");
+  const dir = fs.openSync(path.dirname(file), "r");
   try {
     fs.fsyncSync(dir);
   } finally {
     fs.closeSync(dir);
   }
+}
+
+/** Writes the record whole and durably. */
+function recordChatStopped(config, services) {
+  writeDurably(path.join(config.backupDir, CHAT_STOPPED_FILE), `${JSON.stringify({ services })}\n`, 0o600);
 }
 
 /** The services the record lists, or null with no record. */
@@ -371,6 +375,15 @@ function readChatStopped(config) {
 function clearChatStopped(config) {
   fs.rmSync(path.join(config.backupDir, CHAT_STOPPED_FILE), { force: true });
 }
+
+/**
+ * A restore saves the configuration files it is about to replace in a
+ * directory of this name in the backup directory, so a roll-back that cannot
+ * put them back leaves the operator the bytes to put back. The restore
+ * removes the directory once the previous files are back or the restore
+ * succeeded.
+ */
+const PREVIOUS_CONFIG_DIR_PREFIX = ".restore-previous-config-";
 
 /**
  * Restores one snapshot. `snapshotDir` is where it is (default: the backup
@@ -445,6 +458,7 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
 
   // Transaction state
   const previousConfig = new Map();
+  let previousConfigDir = null;
   let configTouched = false;
   let swapStarted = false;
   let stoppedByScript = false;
@@ -485,6 +499,7 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
           throw new Error(`Restore target ${target} exists but is not a regular file.`);
         }
         previousConfig.set(target, {
+          name: entry.name,
           existed: true,
           bytes: fs.readFileSync(target),
           mode: stats.mode & 0o7777,
@@ -492,8 +507,45 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
           gid: stats.gid,
         });
       } else {
-        previousConfig.set(target, { existed: false, bytes: null, mode: null, uid: null, gid: null });
+        previousConfig.set(target, { name: entry.name, existed: false, bytes: null, mode: null, uid: null, gid: null });
       }
+    }
+  };
+
+  /** Saves the previous configuration files, durably, before the restore changes any of them. */
+  const keepPreviousConfig = () => {
+    const dir = path.join(config.backupDir, `${PREVIOUS_CONFIG_DIR_PREFIX}${new Date().toISOString().replace(/[:.]/g, "-")}-${process.pid}`);
+    try {
+      fs.mkdirSync(dir, { mode: 0o700 });
+      const files = [];
+      let count = 0;
+      for (const [target, previous] of previousConfig) {
+        count += 1;
+        const savedAs = previous.existed ? `${String(count).padStart(2, "0")}-${previous.name.replace(/[^A-Za-z0-9._-]/g, "_")}` : null;
+        if (savedAs !== null) {
+          writeDurably(path.join(dir, savedAs), previous.bytes, 0o600);
+        }
+        files.push({ target, existed: previous.existed, savedAs, mode: previous.mode, uid: previous.uid, gid: previous.gid });
+      }
+      writeDurably(path.join(dir, "index.json"), `${JSON.stringify({ files }, null, 2)}\n`, 0o600);
+    } catch (error) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      throw new Error(
+        `Could not save the previous configuration files in ${config.backupDir} before the restore changes them: ${ops.formatError(error)} No live state was changed.`,
+      );
+    }
+    previousConfigDir = dir;
+  };
+
+  const dropPreviousConfig = () => {
+    if (previousConfigDir === null) {
+      return;
+    }
+    try {
+      fs.rmSync(previousConfigDir, { recursive: true, force: true });
+      previousConfigDir = null;
+    } catch (error) {
+      logger.warn(`Could not remove ${previousConfigDir}, which holds the previous configuration files: ${ops.formatError(error)}`);
     }
   };
 
@@ -515,8 +567,12 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
       }
     }
     if (errors.length > 0) {
-      throw new Error(`Failed to roll back configuration files: ${errors.join("; ")}`);
+      throw new Error(
+        `Failed to roll back configuration files: ${errors.join("; ")}` +
+          (previousConfigDir === null ? "" : `. The previous files are saved in ${previousConfigDir}; index.json there says where each one belongs.`),
+      );
     }
+    dropPreviousConfig();
   };
 
   const writeRestoredConfig = () => {
@@ -612,7 +668,7 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
           (recorded === null
             ? `(it continues where this roll-back stopped, then brings the stack up again with the configuration in place, as docker compose up -d --force-recreate does, and waits for health). `
             : `(it continues where this roll-back stopped; it could not be told that this restore stopped chat (${recorded}), so it leaves workerd stopped: then run docker compose up -d --force-recreate). `) +
-          `${configRestored ? "The previous configuration is back. " : "The previous configuration could not be put back (see above): put it back before you run that command. "}The snapshot ${info.id} is intact.`,
+          `${configRestored ? "The previous configuration is back. " : `The previous configuration could not be put back (see above): put it back${previousConfigDir === null ? "" : ` from ${previousConfigDir}`} before you run that command. `}The snapshot ${info.id} is intact.`,
       );
     } else if (priorWorkerd !== null) {
       let problems;
@@ -831,6 +887,7 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
 
     // ---- Restore configuration and validate the restored deployment ---------
     savePreviousConfig();
+    keepPreviousConfig();
     // From here until the rollback or the cleanup finishes, a signal is noted
     // and the restore runs to its end (createTransaction).
     // This restore manages the stack now: what an earlier one recorded no longer applies.
@@ -1095,6 +1152,7 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
           `Before running docker compose yourself, run: ln -s ${path.relative(ops.composeProjectDir(config), config.envFile) || config.envFile} ${path.join(ops.composeProjectDir(config), ".env")}`,
       );
     }
+    dropPreviousConfig();
     summary = {
       snapshotId: info.id,
       snapshotDir,
@@ -1107,10 +1165,12 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
   } catch (error) {
     failure = error;
     if (healthVerified) {
+      dropPreviousConfig();
       logger.error(
         "Restore started the service and verified it healthy, but a post-start verification or cleanup step failed; no rollback was attempted so the healthy restored data stays in place.",
       );
     } else if (transaction.stage !== "live") {
+      dropPreviousConfig();
       logger.error("Restore failed during preflight; no live state was changed.");
     } else if (!swapStarted) {
       logger.warn("Restore failed before replacing /data; restoring previous configuration and service state.");
