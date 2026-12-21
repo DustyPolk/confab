@@ -1996,12 +1996,12 @@ longest the run can take, which is the sum of these limits:
 | Copying `/data`, in the same cases | `CONFAB_COPY_TIMEOUT_SECONDS` | 60 min |
 | Restarting `workerd` | `CONFAB_HEALTH_TIMEOUT_SECONDS` (15 seconds without a health URL) | 1 min |
 | Preflight, hashing the copy, commit, pruning, ping | no limit of their own; allow a margin | 10 min |
-| Posting the [status to the Workspace](#backup-status-for-admins) (only with a token) | 20 s, plus 11 minutes to check and pull the helper image in `quiesced` mode | 20 s |
+| Posting the [status to the Workspace](#backup-status-for-admins) (only with a token): checking and pulling the helper image, which an online attempt that fell back or was skipped can leave to it, then the post | 11 minutes, 20 seconds | 12 min |
 | Checking and pulling the restic image (only with destinations) | 1 minute plus 10 minutes | 11 min |
 | Uploads | the sum of every destination's budget | 60 min each |
 
-With the defaults that is 161 minutes plus 60 minutes per destination: 281 minutes for two
-destinations. The two methods are counted together because an online run that fails at its limit
+With the defaults that is 161 minutes (173 with a status token) plus 60 minutes per destination: 281
+minutes (293) for two destinations. The two methods are counted together because an online run that fails at its limit
 falls back to the other in the same run; a night that needs the fallback after a full online budget
 is rare, but the unit must survive it. The shipped `TimeoutStartSec=6h` (360 minutes) fits three
 destinations at the default budget and not four. Raise it when you add a destination or raise a budget, for example for the

@@ -48,7 +48,8 @@ ExecStart=/usr/bin/node /opt/confab/scripts/backup.mjs
 # 1h) of a fallback, the restart and health wait (default 1min), a 10min margin,
 # the restic image check and pull (11min, with destinations), and the sum of
 # the destination budgets. At the defaults that is 161min + 60min per
-# destination, so 6h fits three destinations and not four
+# destination, and 12min more with CONFAB_BACKUP_STATUS_TOKEN_FILE (its image
+# check and pull, and the post), so 6h fits three destinations and not four
 # (docs/deployment.md, "Scheduling"). Each run reads this value and warns,
 # naming the numbers, when it is too short. When it runs out, systemd sends
 # SIGTERM: the script stops the running upload or helper container, records it
@@ -58,7 +59,8 @@ ExecStart=/usr/bin/node /opt/confab/scripts/backup.mjs
 # (5s), waits for it to answer (CONFAB_HEALTH_TIMEOUT_SECONDS, default 60s),
 # posts the status to the Workspace (20s, only with
 # CONFAB_BACKUP_STATUS_TOKEN_FILE), and sends the ping (10s): 135s at the
-# defaults with a token, 115s without. TimeoutStopSec must cover that, or systemd's SIGKILL can leave workerd stopped and the lock behind;
+# defaults with a token, 115s without. TimeoutStopSec must cover that, or
+# systemd's SIGKILL can leave workerd stopped and the lock behind;
 # each run reads this value and warns when it is too short. A SIGKILL during
 # an online snapshot leaves workerd running, but a helper container and the
 # lock can stay behind: the next run removes the container and tells you about

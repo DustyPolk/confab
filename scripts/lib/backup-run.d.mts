@@ -1,6 +1,7 @@
 // Type declarations for scripts/lib/backup-run.mjs (lock, uploads, status, ping).
 import type { BackupStatus, DestinationAttempt, LocalAttempt, RunProblemCode } from "./backup-status.mjs";
 import type { DestinationSettings, RejectedDestination } from "./destination-config.mjs";
+import type { OnlineSettings } from "./online-snapshot.mjs";
 import type { Logger, ResticRunner, UploadManifest, ensureResticImage } from "./restic.mjs";
 
 type EnsureImage = typeof ensureResticImage;
@@ -75,6 +76,16 @@ export function planDestinations(
 ): { settings: LoadedSettings; refused: DestinationAttempt[]; configuredIds: string[]; problems: string[]; unusable: boolean };
 
 export const PING_TIMEOUT_MS: number;
+export const RUNNING_WAIT_MS: number;
+
+export function restartWaitMs(config: { healthUrl: string | null; healthTimeoutMs: number }): number;
+
+export function localPhaseLimitMs(options: {
+  config: { healthUrl: string | null; healthTimeoutMs: number; copyTimeoutMs: number };
+  graceSeconds: number;
+  settings: OnlineSettings;
+  env: Record<string, string | undefined>;
+}): number;
 
 export function systemdTimeouts(options?: { env?: Record<string, string | undefined> }): { startMs: number | null; stopMs: number | null } | null;
 

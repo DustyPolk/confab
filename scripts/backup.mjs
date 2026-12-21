@@ -77,11 +77,14 @@ import {
 import { validateSnapshotForRestore } from "./lib/compose.mjs";
 import { BackupFailure, ONLINE_FAILURE_CODES, localFailureCode } from "./lib/backup-status.mjs";
 import {
+  RUNNING_WAIT_MS,
   findWorkerd,
   loadDestinationSettings,
+  localPhaseLimitMs,
   planDestinations,
   previouslyConfiguredIds,
   reportRun,
+  restartWaitMs,
   sendPing,
   signalExitCode,
   PING_TIMEOUT_MS,
@@ -90,7 +93,7 @@ import {
   withBackupLock,
 } from "./lib/backup-run.mjs";
 import { STATUS_POST_LIMIT_MS, postBackupStatus, statusPostTokenFile } from "./lib/status-post.mjs";
-import { captureOnline, fallbackDecision, onlinePhaseLimitMs, parseOnlineSettings, planCapture } from "./lib/online-snapshot.mjs";
+import { captureOnline, fallbackDecision, parseOnlineSettings, planCapture } from "./lib/online-snapshot.mjs";
 import { parsePingUrl, startTimeoutWarnings, stopTimeoutWarnings } from "./lib/destination-config.mjs";
 import * as ops from "./lib/ops.mjs";
 import { IMAGE_CHECK_LIMIT_MS } from "./lib/restic.mjs";
@@ -100,10 +103,6 @@ const REPO_ROOT = path.resolve(SCRIPT_DIR, "..");
 const logger = ops.createLogger("backup");
 const TOOL_NAME = "confab-backup";
 const TOOL_VERSION = "1";
-/** Preflight, hashing the copy, the commit, pruning, and the ping: no timeout of their own, so a margin. */
-const LOCAL_MARGIN_MS = 10 * 60_000;
-/** How long the restart may take to report a running container when no health URL is set. */
-const RUNNING_WAIT_MS = 15_000;
 
 const HELP = `Host-side backup for Confab: an online snapshot while workerd serves, or stop-and-copy.
 
@@ -664,21 +663,6 @@ function pruneLocal({ config, plan, snapshot }) {
   );
 }
 
-/** How long a restarted workerd gets to report healthy, or running when there is no health URL. */
-function restartWaitMs(config) {
-  return config.healthUrl !== null ? config.healthTimeoutMs : RUNNING_WAIT_MS;
-}
-
-/**
- * The longest the local phase may take: the online attempt (when it is asked
- * for, and it fails only at its limit), then the stop, the copy, the restart
- * and its health wait, and a margin.
- */
-function localPhaseLimitMs(config, graceSeconds, online) {
-  const stopMs = (graceSeconds + 30) * 1000;
-  return onlinePhaseLimitMs(online.settings) + stopMs + config.copyTimeoutMs + restartWaitMs(config) + LOCAL_MARGIN_MS;
-}
-
 /**
  * One backup run: preflight, then under the lock the destination settings,
  * the local snapshot, the uploads, and status.json. A wrong destination
@@ -695,8 +679,6 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
   ops.tightenBackupDirPermissions(config.backupDir, logger);
 
   const postMs = statusPostTokenFile(process.env) === null ? 0 : STATUS_POST_LIMIT_MS;
-  // The post uses the snapshot helper image. An online run has checked and pulled it within its own limit; a quiesced one has not.
-  const postImageMs = postMs > 0 && online.settings.mode !== "online" ? IMAGE_CHECK_LIMIT_MS : 0;
   const { value: outcome, interruptedBy } = await withBackupLock({ backupDir: config.backupDir, purpose: `backup ${plan.nightlyId}`, logger }, ({ lock, signal }) => {
     const startedAt = performance.now();
     const elapsedMs = () => Math.round(performance.now() - startedAt);
@@ -728,7 +710,7 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
         ...startTimeoutWarnings({
           unitTimeoutMs: unitTimeouts?.startMs ?? null,
           lockWaitMs: ops.DRILL_YIELD_WAIT_MS,
-          localMs: localPhaseLimitMs(config, graceSeconds, online) + postImageMs + postMs,
+          localMs: localPhaseLimitMs({ config, graceSeconds, settings: online.settings, env: process.env }),
           imageMs: settings.destinations.length > 0 ? IMAGE_CHECK_LIMIT_MS : 0,
           budgetsMs: settings.destinations.map((destination) => destination.budgetMs),
         }),

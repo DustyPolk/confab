@@ -8,11 +8,33 @@ import path from "node:path";
 
 import { MAX_STATUS_DESTINATIONS, STATUS_FILE_NAME, buildStatus, parseStatus, pingUrlFor, recordDrillRun } from "./backup-status.mjs";
 import { parseDestinations, parseSystemdTimespan } from "./destination-config.mjs";
+import { onlinePhaseLimitMs } from "./online-snapshot.mjs";
 import * as ops from "./ops.mjs";
 import { ensureResticImage, loadSecrets, openResticSession, uploadToDestination } from "./restic.mjs";
+import { statusPostRunLimitMs } from "./status-post.mjs";
 
 /** The longest the dead-man's-switch ping may take. */
 export const PING_TIMEOUT_MS = 10_000;
+
+/** How long a restart may take to report a running container when no health URL is set. */
+export const RUNNING_WAIT_MS = 15_000;
+/** Preflight, hashing the copy, the commit, pruning, and the ping: no timeout of their own, so a margin. */
+const LOCAL_MARGIN_MS = 10 * 60_000;
+
+/** How long a restarted workerd gets to report healthy, or running when there is no health URL. */
+export function restartWaitMs(config) {
+  return config.healthUrl !== null ? config.healthTimeoutMs : RUNNING_WAIT_MS;
+}
+
+/**
+ * The longest the run may take apart from its destinations: the online attempt
+ * (when it is asked for, and it fails only at its limit), then the stop, the
+ * copy, the restart and its health wait, a margin, and the status post.
+ */
+export function localPhaseLimitMs({ config, graceSeconds, settings, env }) {
+  const stopMs = (graceSeconds + 30) * 1000;
+  return onlinePhaseLimitMs(settings) + stopMs + config.copyTimeoutMs + restartWaitMs(config) + LOCAL_MARGIN_MS + statusPostRunLimitMs(env);
+}
 
 /**
  * The signals that stop a run cleanly. SIGHUP is a dropped SSH session or a

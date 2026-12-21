@@ -15,7 +15,7 @@ import { printable } from "./backup.mjs";
 import { isMountablePath } from "./destination-config.mjs";
 import { runHelperContainer } from "./online-snapshot.mjs";
 import * as ops from "./ops.mjs";
-import { ensureResticImage, secretFileProblem } from "./restic.mjs";
+import { IMAGE_CHECK_LIMIT_MS, ensureResticImage, secretFileProblem } from "./restic.mjs";
 
 export const STATUS_POST_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "status-post-helper.mjs");
 
@@ -24,6 +24,16 @@ export const STATUS_POST_RUN_TIMEOUT_MS = 10_000;
 const REMOVE_TIMEOUT_MS = 5_000;
 /** The longest a post adds to a run: the container, then a removal when it is stopped and again when its client ends. */
 export const STATUS_POST_LIMIT_MS = STATUS_POST_RUN_TIMEOUT_MS + 2 * REMOVE_TIMEOUT_MS;
+
+/**
+ * What the post can add to a run that no signal has stopped: the check and pull
+ * of the snapshot helper image, then the post. Counted for either capture
+ * method: an online attempt that could not pull the image spends the same time
+ * on it first, and one that was skipped never looked.
+ */
+export function statusPostRunLimitMs(env) {
+  return statusPostTokenFile(env) === null ? 0 : IMAGE_CHECK_LIMIT_MS + STATUS_POST_LIMIT_MS;
+}
 
 const HELPER_ERRORS = Object.freeze({
   token_unreadable: "the container could not read the token file",

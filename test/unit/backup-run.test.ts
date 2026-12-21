@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   STOP_SIGNALS,
   loadDestinationSettings,
+  localPhaseLimitMs,
   locateDataRoots,
   planDestinations,
   recordDrill,
@@ -20,8 +21,9 @@ import {
 } from "../../scripts/lib/backup-run.mjs";
 import { parseStatus, type BackupStatus } from "../../scripts/lib/backup-status.mjs";
 import { parseDestinations, type Destination } from "../../scripts/lib/destination-config.mjs";
-import { realOrResolved, run as runCommand } from "../../scripts/lib/ops.mjs";
-import { ensureResticImage, loadSecrets, runRestic, type ResticRunOptions } from "../../scripts/lib/restic.mjs";
+import { parseOnlineSettings } from "../../scripts/lib/online-snapshot.mjs";
+import { DRILL_YIELD_WAIT_MS, realOrResolved, run as runCommand } from "../../scripts/lib/ops.mjs";
+import { IMAGE_CHECK_LIMIT_MS, ensureResticImage, loadSecrets, runRestic, type ResticRunOptions } from "../../scripts/lib/restic.mjs";
 import type { ResticRunResult } from "../../scripts/lib/restic-commands.mjs";
 
 const IMAGE = `restic/restic:0.20.0@sha256:${"a".repeat(64)}`;
@@ -336,6 +338,22 @@ describe("reportRun", () => {
     await run(async ({ record }) => record(facts(ok)));
     const bad = { ...ok, snapshotId: "not a snapshot id" };
     expect((await run(async ({ record }) => record(facts(bad)))).posted).toEqual([]);
+  });
+});
+
+describe("localPhaseLimitMs", () => {
+  it("counts the helper image pull before the status post for either capture method, as the documented totals do", () => {
+    const config = { healthUrl: "http://localhost/api/health", healthTimeoutMs: 60_000, copyTimeoutMs: 60 * 60_000 };
+    const withToken = { CONFAB_BACKUP_STATUS_TOKEN_FILE: "/etc/confab/backup-status.token" };
+    const limit = (mode: string, env: Record<string, string>) =>
+      localPhaseLimitMs({ config, graceSeconds: 30, settings: parseOnlineSettings({ CONFAB_BACKUP_MODE: mode }).settings, env });
+    // An online attempt that falls back because the image could not be pulled leaves a second pull to the post.
+    for (const mode of ["online", "quiesced"]) {
+      expect(limit(mode, withToken) - limit(mode, {}), mode).toBe(11 * 60_000 + 20_000);
+    }
+    const totalMinutes = (env: Record<string, string>) => Math.ceil((DRILL_YIELD_WAIT_MS + limit("online", env) + IMAGE_CHECK_LIMIT_MS) / 60_000);
+    const guide = fs.readFileSync(path.join(import.meta.dirname, "../../docs/deployment.md"), "utf8");
+    expect(guide).toContain(`With the defaults that is ${totalMinutes({})} minutes (${totalMinutes(withToken)} with a status token)`);
   });
 });
 

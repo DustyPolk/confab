@@ -5,6 +5,7 @@ import type { ensureResticImage, Logger } from "./restic.mjs";
 export const STATUS_POST_SCRIPT: string;
 export const STATUS_POST_RUN_TIMEOUT_MS: number;
 export const STATUS_POST_LIMIT_MS: number;
+export function statusPostRunLimitMs(env: Record<string, string | undefined>): number;
 export function statusPostTokenFile(env: Record<string, string | undefined>): string | null;
 export function statusPostDockerArgs(options: {
   name: string;
