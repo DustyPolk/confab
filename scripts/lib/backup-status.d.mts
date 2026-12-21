@@ -1,7 +1,7 @@
 // Type declarations for scripts/lib/backup-status.mjs (pure status.json logic).
 
 export type FailureCode =
-  | "config_invalid" | "stop_failed" | "copy_failed" | "commit_failed" | "repository_unreachable"
+  | "config_invalid" | "stop_failed" | "copy_failed" | "commit_failed" | "safety_copy_pending" | "repository_unreachable"
   | "auth_failed" | "wrong_password" | "repository_locked" | "upload_failed" | "verify_failed"
   | "retention_failed" | "download_failed" | "budget_exceeded" | "image_unavailable" | "interrupted"
   | "snapshot_not_found" | "manifest_invalid" | "not_enough_space" | "listing_mismatch" | "staging_invalid" | "snapshot_invalid"

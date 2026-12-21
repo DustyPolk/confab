@@ -414,8 +414,8 @@ if (callsRecord && (cmd === "compose" || cmd === "run")) {
   fs.appendFileSync(callsRecord, JSON.stringify(args) + "\\n");
 }
 if (cmd === "run") {
-  if (args[args.length - 1].includes("safety-copy-absent")) {
-    process.stdout.write("safety-copy-absent\\n");
+  if (args[args.length - 1].includes('echo "restore-state $(state)"')) {
+    process.stdout.write("restore-state idle\\n");
     process.exit(0);
   }
   // The ownership helper: report the owner it was asked to set, as stat would.
@@ -1614,10 +1614,10 @@ if (args[0] === "run") {
   if (args.includes("CHOWN")) out(args[args.length - 1] + "\\n");
   const script = args[args.length - 1];
   if (script.includes("restore-data-ok")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${JSON.stringify(helperSleepMs)});
-  if (script.includes("restore-data-ok") && ${JSON.stringify(swapRefuses)}) out("restore-data-refused-safety-copy\\n", 3);
+  if (script.includes("restore-data-ok") && ${JSON.stringify(swapRefuses)}) out("restore-data-refused-safety-copy swapped\\n", 3);
   if (script.includes("restore-data-ok")) out(${JSON.stringify(helperFails)} ? "" : "restore-data-ok\\n", ${JSON.stringify(helperFails)} ? 1 : 0);
   if (script.includes("rollback-data-ok")) out("rollback-data-ok\\n");
-  if (script.includes("safety-copy-absent")) out(${JSON.stringify(safetyCopy)} ? "safety-copy-present\\n" : "safety-copy-absent\\n");
+  if (script.includes('echo "restore-state $(state)"')) out(${JSON.stringify(safetyCopy)} ? "restore-state swapped\\n" : "restore-state idle\\n");
   out("");
 }
 process.stderr.write("unexpected: " + JSON.stringify(args) + "\\n");
@@ -1662,7 +1662,7 @@ process.exit(1);
     const res = runRestore(fixture, { PATH: docker.PATH });
     expect(res.status).toBe(1);
     expect(res.output).toMatch(/A data helper container \(hlp1\) from an earlier restore is still running against \/data/);
-    expect(docker.calls().some((args) => args.includes("stop") || args.includes("up") || (args[0] === "run" && args[args.length - 1]!.includes("safety-copy-absent")))).toBe(false);
+    expect(docker.calls().some((args) => args.includes("stop") || args.includes("up") || (args[0] === "run" && args[args.length - 1]!.includes('echo "restore-state $(state)"')))).toBe(false);
     expect(fs.readFileSync(fixture.envTarget, "utf8")).toBe(before);
   });
 

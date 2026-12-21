@@ -38,6 +38,7 @@ import { fileURLToPath } from "node:url";
 import {
   PINNED_IMAGES,
   RESTORE_DONE_DIR_NAME,
+  RESTORE_RESERVED_NAMES,
   RESTORE_SAFETY_DIR_NAME,
   getConfigFileDescriptor,
   parseSnapshotId,
@@ -78,12 +79,13 @@ Options:
   --allow-image-mismatch  Accept a local app image whose ID differs from the
                           snapshot's recorded image if its pinned workerd
                           version matches (for rebuilt images)
-  --discard-safety-copy   After an interrupted restore: keep the current /data and
-                          delete the safety copy (.confab-restore-old) it left
+  --discard-safety-copy   After an interrupted restore that copied the snapshot in:
+                          keep the current /data and delete the safety copy
+                          (.confab-restore-old). workerd is not touched.
   --roll-back-to-safety-copy
-                          After an interrupted restore: put the safety copy back,
-                          replacing the current /data (workerd is stopped and
-                          started again)
+                          After an interrupted restore, wherever it stopped: put
+                          the data from before it back. workerd is stopped if it
+                          runs and started again afterwards.
   -h, --help              Show this help
 
 Environment:
@@ -719,8 +721,9 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
     if (priorWorkerd !== null) {
       const priorMount = ops.containerDataMount(priorWorkerd.info);
       ops.clearLeftoverDataHelpers(priorMount);
-      if (ops.safetyCopyPresent({ dataMount: priorMount, helperImage })) {
-        throw new ops.SafetyCopyPresentError(priorMount);
+      const state = ops.readRestoreState({ dataMount: priorMount, helperImage });
+      if (ops.RESTORE_STATES[state].pending) {
+        throw new ops.SafetyCopyPresentError(priorMount, state);
       }
     }
 
@@ -868,7 +871,7 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
     }
 
     // ---- Replace /data with the snapshot data (65532:65532 ownership) -------
-    const leftoverFiles = manifest.data.files.filter((file) => [RESTORE_SAFETY_DIR_NAME, RESTORE_DONE_DIR_NAME].includes(file.path.split("/")[0])).length;
+    const leftoverFiles = manifest.data.files.filter((file) => RESTORE_RESERVED_NAMES.includes(file.path.split("/")[0])).length;
     if (leftoverFiles > 0) {
       logger.warn(
         `The snapshot holds ${leftoverFiles} file(s) under ${RESTORE_SAFETY_DIR_NAME} or ${RESTORE_DONE_DIR_NAME}, which an interrupted restore had left in /data when it was taken. They are not restored.`,
@@ -945,7 +948,7 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
       );
     }
     if (ownership.safetyDirPresent) {
-      ownershipProblems.push(`temporary ${RESTORE_SAFETY_DIR_NAME} directory is still present`);
+      ownershipProblems.push(`the temporary ${RESTORE_SAFETY_DIR_NAME} directory, ${RESTORE_DONE_DIR_NAME} or the restore's phase marker is still present`);
     }
     for (const required of [manifest.worker.sqliteDir, manifest.worker.r2Dir]) {
       if (!ownership.topLevel.includes(required)) {
@@ -1024,45 +1027,89 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
   return summary;
 }
 
+/** What --roll-back-to-safety-copy did, by the state it started from (ops.RESTORE_STATES). */
+const ROLLED_BACK = {
+  split: `Moved the rest of the data from before the interrupted restore back from ${RESTORE_SAFETY_DIR_NAME}: /data holds that data, complete. Nothing was deleted.`,
+  partial: `Put the data from before the interrupted restore back from ${RESTORE_SAFETY_DIR_NAME} and deleted the incomplete copy of the snapshot (the snapshot itself is untouched).`,
+  swapped: `Put the data from before the interrupted restore back from ${RESTORE_SAFETY_DIR_NAME}, replacing the restore's data and anything written since.`,
+};
+
+/**
+ * Stops workerd for --roll-back-to-safety-copy. The data it ran on is being
+ * replaced, so how it exits does not matter, only that it no longer runs;
+ * if it still runs, this throws and nothing was changed.
+ */
+function stopWorkerdForRollBack({ container, rendered, config, projectName }) {
+  try {
+    ops.stopContainerGracefully({ containerId: container.id, graceSeconds: ops.graceSecondsFromRendered(rendered), config, projectName, logger });
+  } catch (error) {
+    if (ops.inspectContainer(container.id)?.State?.Running !== false) {
+      throw new Error(`Could not stop workerd for the roll-back: ${ops.formatError(error)}. Nothing was changed.`);
+    }
+    logger.warn(`workerd did not stop cleanly (${ops.formatError(error)}); the data it ran on is being replaced, so the roll-back goes on.`);
+  }
+}
+
 /**
  * `--discard-safety-copy` and `--roll-back-to-safety-copy`: the operator's
- * two ways forward from an interrupted restore's safety copy, under the
- * backup lock. Discarding keeps /data as it is. Rolling back stops workerd if
- * it runs, puts the safety copy back in place of /data, and starts workerd
- * again (and waits for health with CONFAB_HEALTH_URL).
+ * ways forward from an interrupted restore, under the backup lock. Each reads
+ * the restore's state first and acts on it as ops.RESTORE_STATES says, or
+ * refuses having changed nothing. Discarding never touches workerd. Rolling
+ * back stops workerd if it runs and starts it again afterwards (waiting for
+ * health with CONFAB_HEALTH_URL); one that was stopped stays stopped. If
+ * the roll-back fails after workerd was stopped, workerd stays stopped:
+ * /data may be partly moved, and running the command again continues it.
+ * Neither can stop halfway: a signal is noted, and the exit status is 128
+ * plus the signal number once it has run to its end.
  */
 async function resolveSafetyCopy({ config, action }) {
+  const flag = action === "discard" ? "--discard-safety-copy" : "--roll-back-to-safety-copy";
   const { projectName, rendered, container, dataMount } = locateWorkerd(config);
   const helperImage = config.helperImageOverride ?? PINNED_IMAGES.caddy;
   if (ops.imageInfo(helperImage) === null) {
     throw new Error(`Helper image ${helperImage} is not present locally. Pull it or set CONFAB_HELPER_IMAGE.`);
   }
-  const outcome = await withBackupLock(
+  const { value, interruptedBy } = await withBackupLock(
     {
       backupDir: config.backupDir,
       purpose: `restore: ${action} the safety copy`,
       logger,
-      notice: "stop requested; finishing the current step first, then exiting",
+      notice: `${flag} cannot stop halfway: it runs to its end, then exits`,
     },
     () =>
       attempt(async () => {
         ops.clearLeftoverDataHelpers(dataMount);
-        if (!ops.safetyCopyPresent({ dataMount, helperImage })) {
+        const state = ops.readRestoreState({ dataMount, helperImage });
+        if (!ops.RESTORE_STATES[state].pending) {
+          ops.finishDataRestore({ dataMount, helperImage });
           logger.info(`There is no ${RESTORE_SAFETY_DIR_NAME} in /data; nothing to do.`);
           return;
         }
         if (action === "discard") {
-          ops.discardSafetyCopy({ dataMount, helperImage });
-          logger.info(`Deleted ${RESTORE_SAFETY_DIR_NAME}; /data is unchanged. You can back up and restore again.`);
+          if (state !== "swapped") {
+            throw new Error(ops.restoreStateMessage(state, dataMount));
+          }
+          ops.finishDataRestore({ dataMount, helperImage });
+          logger.info(`Deleted ${RESTORE_SAFETY_DIR_NAME}, which held the data from before the interrupted restore. /data, the restore's data and anything written since, is unchanged; workerd was not touched.`);
           return;
+        }
+        if (!Object.hasOwn(ROLLED_BACK, state)) {
+          throw new Error(ops.restoreStateMessage(state, dataMount));
         }
         const wasRunning = container.state.running;
         if (wasRunning) {
-          ops.stopContainerGracefully({ containerId: container.id, graceSeconds: ops.graceSecondsFromRendered(rendered), config, projectName, logger });
+          stopWorkerdForRollBack({ container, rendered, config, projectName });
         }
-        ops.rollbackDataRestore({ dataMount, helperImage, logger });
+        try {
+          ops.rollbackDataRestore({ dataMount, helperImage });
+        } catch (error) {
+          throw new Error(
+            `${ops.formatError(error)}\n${wasRunning ? "workerd was stopped for the roll-back and is left stopped, because /data may be partly moved. " : ""}` +
+              `Fix what the message names, then run ${flag} again: it continues where it stopped.`,
+          );
+        }
         if (!wasRunning) {
-          logger.info(`Put ${RESTORE_SAFETY_DIR_NAME} back in place of /data. workerd was not running and was left stopped.`);
+          logger.info(`${ROLLED_BACK[state]} workerd was not running and was left stopped.`);
           return;
         }
         ops.startWorkerdContainer({ projectName, containerId: container.id, config, logger });
@@ -1070,10 +1117,18 @@ async function resolveSafetyCopy({ config, action }) {
         if (config.healthUrl !== null) {
           await ops.waitForHealth({ url: config.healthUrl, caPath: config.healthCaPath, timeoutMs: config.healthTimeoutMs, logger });
         }
-        logger.info(`Put ${RESTORE_SAFETY_DIR_NAME} back in place of /data and started workerd again${config.healthUrl !== null ? `; ${config.healthUrl} returned HTTP 200` : ""}.`);
+        logger.info(`${ROLLED_BACK[state]} workerd is running again${config.healthUrl !== null ? `; ${config.healthUrl} returned HTTP 200` : ""}.`);
       }),
   );
-  reportRestore({ ...outcome, transaction: createTransaction() });
+  if (!value.ok) {
+    logger.error(value.message);
+  }
+  if (interruptedBy !== null) {
+    logger.warn(`Received ${interruptedBy} during ${flag}. It cannot stop halfway, so it ran to its end: ${value.ok ? "it succeeded" : "it failed"} (see above).`);
+    process.exitCode = signalExitCode(interruptedBy);
+  } else if (!value.ok) {
+    process.exitCode = 1;
+  }
 }
 
 /**

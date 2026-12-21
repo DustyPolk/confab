@@ -25,6 +25,9 @@ export const RENDERED_COMPOSE_STORAGE: string;
 export const BACKUP_LOCK_FILE: string;
 export const STAGING_PREFIX: string;
 export const RESTORE_SAFETY_DIR_NAME: string;
+export const RESTORE_DONE_DIR_NAME: string;
+export const RESTORE_PHASE_FILE_NAME: string;
+export const RESTORE_RESERVED_NAMES: readonly string[];
 export const WORKERD_VERSION_LABEL: string;
 export const PINNED_IMAGES: Readonly<{
   app: string;

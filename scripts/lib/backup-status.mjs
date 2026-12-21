@@ -11,6 +11,7 @@ const FAILURE_CODES = Object.freeze([
   "stop_failed",
   "copy_failed",
   "commit_failed",
+  "safety_copy_pending",
   "repository_unreachable",
   "auth_failed",
   "wrong_password",
@@ -35,7 +36,8 @@ const FAILURE_CODES = Object.freeze([
 export const FAILURE_HINTS = Object.freeze({
   config_invalid: "fix the destination settings the message names, then rerun",
   stop_failed: "workerd did not stop cleanly; check the container and rerun",
-  copy_failed: "the data copy or restart failed; check the journal",
+  copy_failed: "the data copy, its checks, or the restart failed; check the journal",
+  safety_copy_pending: "an interrupted restore left a safety copy that waits for your decision: run node scripts/restore.mjs --discard-safety-copy or --roll-back-to-safety-copy (docs/deployment.md, \"Interrupted or partial restore\"); the journal says whether tonight's snapshot was committed",
   commit_failed: "the local snapshot could not be committed",
   repository_unreachable: "the repository is unreachable or not initialised: check the repository setting, the network, the bucket, and run pnpm backup:init-destination <ID> once",
   auth_failed: "the bucket credentials were refused: check the credentials file and the key's permissions",

@@ -51,6 +51,17 @@ export const RESTORE_SAFETY_DIR_NAME = ".confab-restore-old";
  */
 export const RESTORE_DONE_DIR_NAME = ".confab-restore-done";
 
+/** The restore's phase marker in the live data volume (ops.mjs, RESTORE_STATES). */
+export const RESTORE_PHASE_FILE_NAME = ".confab-restore-phase";
+
+/** Names in /data that belong to a restore, never to the data: a backup never keeps them, a restore never copies them. */
+export const RESTORE_RESERVED_NAMES = Object.freeze([
+  RESTORE_SAFETY_DIR_NAME,
+  RESTORE_DONE_DIR_NAME,
+  RESTORE_PHASE_FILE_NAME,
+  `${RESTORE_PHASE_FILE_NAME}.new`,
+]);
+
 /** Label on every short-lived data helper container, so one left by a killed docker client can be found. */
 export const DATA_HELPER_LABEL = "org.confab.data-helper";
 

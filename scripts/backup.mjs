@@ -343,9 +343,10 @@ async function runBackup({ config, plan, promotionWeekday, context, signal }) {
     await checkpoint("after the copy; workerd is running again and nothing was committed");
 
     // ---- Validate the copied data and build the manifest --------------------
+    // The copy loses the restore's own names first, so the manifest describes exactly what the snapshot holds.
     const ready = ops.readyCopiedDataForSnapshot(dataDir, context.dataMount);
-    if (!ready.ok) {
-      throw new BackupFailure("copy_failed", ready.message);
+    if (!ready.commit) {
+      throw new BackupFailure("safety_copy_pending", `${ready.pending} No snapshot was created: /data is not complete.`);
     }
     const dataManifest = ops.collectDataManifest(dataDir);
     const dataStats = ops.assertDataSnapshotValid({ dataManifest, workerLayout });
@@ -465,6 +466,11 @@ async function runBackup({ config, plan, promotionWeekday, context, signal }) {
     } catch (error) {
       committed.afterCommitFailure = new BackupFailure(localFailureCode(error, { committed: true }), ops.formatError(error), { cause: error });
       logger.error(`${plan.nightlyId} is committed, but a later local step failed: ${ops.formatError(error)}. Prior snapshots were not pruned.`);
+    }
+    // The snapshot is good, and the uploads still run, but the run fails so the unit and the /fail ping show the decision waiting.
+    if (ready.pending !== null) {
+      logger.warn(`${plan.nightlyId} is committed and holds /data as it is, without the interrupted restore's safety copy; the run will fail (safety_copy_pending).`);
+      committed.afterCommitFailure ??= new BackupFailure("safety_copy_pending", ready.pending);
     }
   } catch (error) {
     failure = error;
@@ -661,7 +667,9 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem }) {
   }
   const { attempts, afterCommitFailure } = outcome;
   const problems = [];
-  if (afterCommitFailure !== null) {
+  if (afterCommitFailure?.failureCode === "safety_copy_pending") {
+    problems.push(`an interrupted restore's safety copy waits for your decision (safety_copy_pending): ${afterCommitFailure.message}`);
+  } else if (afterCommitFailure !== null) {
     problems.push(`a local step after the commit failed (${afterCommitFailure.failureCode}): ${afterCommitFailure.message}`);
   }
   const failedDestinations = attempts.filter((attempt) => attempt.outcome === "failed");

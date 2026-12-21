@@ -29,6 +29,8 @@ import {
   RENDERED_COMPOSE_STORAGE,
   DATA_HELPER_LABEL,
   RESTORE_DONE_DIR_NAME,
+  RESTORE_PHASE_FILE_NAME,
+  RESTORE_RESERVED_NAMES,
   RESTORE_SAFETY_DIR_NAME,
   SNAPSHOT_KINDS,
   STAGING_PREFIX,
@@ -2758,16 +2760,19 @@ export function copyDataFromContainer({ containerId, destination, timeoutMs }) {
 }
 
 /**
- * Readies a copy of /data for a snapshot: refuses one that holds an
- * interrupted restore's safety copy (that /data was never verified), and
- * removes a committed restore's leftover, which never goes in a snapshot.
+ * Readies a copy of /data for a snapshot: removes every name that belongs to
+ * a restore (RESTORE_RESERVED_NAMES), so the manifest, made afterwards,
+ * describes exactly the data. Returns the restore state the copy showed,
+ * whether a snapshot of it may be committed (RESTORE_STATES[state].backup),
+ * and, when an interrupted restore waits for the operator, what to say.
  */
 export function readyCopiedDataForSnapshot(dataDir, dataMount) {
-  if (fs.existsSync(path.join(dataDir, RESTORE_SAFETY_DIR_NAME))) {
-    return { ok: false, message: `${safetyCopyMessage(dataMount)} No snapshot was created.` };
+  const state = restoreStateOfCopy(dataDir);
+  for (const name of RESTORE_RESERVED_NAMES) {
+    fs.rmSync(path.join(dataDir, name), { recursive: true, force: true });
   }
-  fs.rmSync(path.join(dataDir, RESTORE_DONE_DIR_NAME), { recursive: true, force: true });
-  return { ok: true };
+  const { pending, backup } = RESTORE_STATES[state];
+  return { state, commit: backup === "commit", pending: pending ? restoreStateMessage(state, dataMount) : null };
 }
 
 /** Hashes and records every file in a copied data directory. */
@@ -2843,118 +2848,263 @@ export function assertDataSnapshotValid({ dataManifest, workerLayout }) {
 // Restore data helper (short-lived root container on the pinned Caddy image)
 // ---------------------------------------------------------------------------
 
-// The swap's states, inside the data volume: no $SAFETY (nothing in flight);
-// $SAFETY holding the previous data (a restore in flight, not yet verified);
-// $DONE (verified, the previous data is garbage). A restore killed in flight
-// (SIGKILL, a crash, a power loss) leaves $SAFETY. Nothing decides on its own
-// what happens to it: chat may have run on the unverified data since, and
-// putting the previous data back would discard what was written there. A
-// restore refuses (exit 3) until the operator chooses (safetyCopyMessage).
-// Entries of these names inside a snapshot (an older backup copied them) are
-// never restored.
-const RESTORE_DATA_SCRIPT = `
+// ---- The restore's states in the data volume ------------------------------
+//
+// One table for the swap, its rollback, the finish, both operator commands
+// (--discard-safety-copy, --roll-back-to-safety-copy) and the nightly backup.
+// The state follows from the phase marker /data/.confab-restore-phase and
+// from whether the safety copy /data/.confab-restore-old exists:
+//
+// | state    | marker  | copy    | /data holds                         | the copy holds          | roll back             | discard   | backup         |
+// | idle     | none    | absent  | the live data                       | -                       | nothing               | nothing   | commits        |
+// | leftover | aside,  | absent  | complete data: from before the      | -                       | clean up              | clean up  | commits        |
+// |          | swapped |         | restore (aside), or the restore's,  |                         |                       |           |                |
+// |          |         |         | verified (swapped)                  |                         |                       |           |                |
+// | split    | aside   | present | part of the data from before        | the rest of it          | move the copy back    | refuses   | refuses        |
+// | partial  | partial | present | an incomplete copy of the snapshot  | all of the data from    | move /data aside,     | refuses   | refuses        |
+// |          |         |         |                                     | before the restore      | then the copy back    |           |                |
+// | swapped  | swapped | present | the snapshot, never verified, and   | all of the data from    | as for partial        | finishes  | commits, fails |
+// |          |         |         | whatever chat wrote since           | before the restore      |                       |           |                |
+// | legacy   | none    | present | unknown: an older version recorded no phase, so the copy may   | refuses               | refuses   | commits, fails |
+// |          |         |         | hold all of the previous data, part of it, or part deleted     |                       |           |                |
+// | unknown  | anything else                                                                    | refuses               | refuses   | refuses        |
+//
+// "Refuses" changes nothing and says what each side holds. A restore starts
+// only from idle or leftover. "Commits, fails": the nightly snapshot holds
+// /data without the restore's names and the run exits non-zero
+// (safety_copy_pending); in split, partial and unknown /data is incomplete,
+// so no snapshot is committed.
+//
+// The swap: idle -> marker aside -> each entry of /data renamed into the copy
+// (split) -> marker partial -> the snapshot copied in and chowned (partial)
+// -> marker swapped (swapped). Finishing, once health passed: the copy is
+// renamed to .confab-restore-done, which is the commit (leftover), then the
+// marker and that directory are removed (idle).
+// The roll-back: swapped -> marker partial -> each entry of /data renamed
+// into .confab-restore-done (partial) -> marker aside -> each entry of the
+// copy renamed back (split) -> the empty copy removed (leftover) -> the
+// marker and .confab-restore-done removed (idle).
+//
+// Why a crash anywhere is recoverable without loss: an entry moves by
+// rename(2) within one file system, so it is in exactly one place, and a move
+// never overwrites (an entry already at the target stops the move). Before a
+// marker changes, `sync -f` makes every earlier move durable, and the new
+// marker is written to a new file, synced and renamed into place, so after a
+// crash the marker never claims more than the moves made. Within a phase any
+// subset of its moves may have happened, and that phase's recovery handles
+// every subset. Nothing is deleted until what it replaces is complete: the
+// snapshot copy only after the previous data is back, the previous data only
+// by the finish's rename after health passed. Every step can run again.
+// Entries with the reserved names inside a snapshot are never restored.
+const RESTORE_STATE_PRELUDE = `
 set -eu
 SAFETY=/data/${RESTORE_SAFETY_DIR_NAME}
 DONE=/data/${RESTORE_DONE_DIR_NAME}
-if [ -e "$SAFETY" ]; then
-  echo "restore-data-refused-safety-copy"
-  exit 3
-fi
-rollback() {
-  for entry in /data/* /data/.[!.]* /data/..?*; do
-    [ -e "$entry" ] || continue
-    [ "$entry" = "$SAFETY" ] && continue
-    rm -rf "$entry"
-  done
-  for entry in "$SAFETY"/* "$SAFETY"/.[!.]* "$SAFETY"/..?*; do
-    [ -e "$entry" ] || continue
-    mv "$entry" /data/
-  done
-  rmdir "$SAFETY" 2>/dev/null || true
-}
-rm -rf "$DONE"
-mkdir -p "$SAFETY"
-move_failed=0
-for entry in /data/* /data/.[!.]* /data/..?*; do
-  [ -e "$entry" ] || continue
-  [ "$entry" = "$SAFETY" ] && continue
-  mv "$entry" "$SAFETY"/ || { move_failed=1; break; }
-done
-if [ "$move_failed" -ne 0 ]; then
-  echo "Moving the previous data directory aside failed; rolling back." >&2
-  rollback
-  exit 1
-fi
-copy_failed=0
-for entry in /restore/${DATA_DIR_NAME}/* /restore/${DATA_DIR_NAME}/.[!.]* /restore/${DATA_DIR_NAME}/..?*; do
-  [ -e "$entry" ] || continue
-  case "\${entry##*/}" in
-    ${RESTORE_SAFETY_DIR_NAME}|${RESTORE_DONE_DIR_NAME}) continue ;;
+PHASE=/data/${RESTORE_PHASE_FILE_NAME}
+reserved() {
+  case "$1" in
+    ${RESTORE_RESERVED_NAMES.join("|")}) return 0 ;;
   esac
-  cp -a "$entry" /data/ || { copy_failed=1; break; }
+  return 1
+}
+move_entries() {
+  for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    name=\${entry##*/}
+    reserved "$name" && continue
+    if [ -e "$2/$name" ] || [ -L "$2/$name" ]; then
+      echo "Both $1 and $2 hold $name; nothing was moved over it." >&2
+      return 1
+    fi
+    mv "$entry" "$2/$name" || return 1
+  done
+}
+phase() {
+  if [ -e "$PHASE" ]; then cat "$PHASE"; else echo none; fi
+}
+set_phase() {
+  printf '%s\\n' "$1" > "$PHASE.new" && sync -f /data && mv "$PHASE.new" "$PHASE" && sync -f /data
+}
+clear_phase() {
+  sync -f /data && rm -f "$PHASE" "$PHASE.new" && sync -f /data
+}
+state() {
+  current=$(phase)
+  if [ -d "$SAFETY" ] && [ ! -L "$SAFETY" ]; then
+    case "$current" in
+      none) echo legacy ;; aside) echo split ;; partial) echo partial ;; swapped) echo swapped ;; *) echo unknown ;;
+    esac
+  elif [ -e "$SAFETY" ] || [ -L "$SAFETY" ]; then
+    echo unknown
+  else
+    case "$current" in
+      none) echo idle ;; aside|swapped) echo leftover ;; *) echo unknown ;;
+    esac
+  fi
+}
+clean_up() {
+  clear_phase && rm -rf "$DONE"
+}
+roll_back() {
+  case "$(state)" in
+    idle|leftover) clean_up; return ;;
+    swapped) set_phase partial || return 1 ;;
+    split|partial) ;;
+    *) echo "restore-state-refused $(state)"; return 3 ;;
+  esac
+  if [ "$(phase)" = partial ]; then
+    mkdir -p "$DONE" && move_entries /data "$DONE" && set_phase aside || return 1
+  fi
+  move_entries "$SAFETY" /data && sync -f /data && rmdir "$SAFETY" && clean_up
+}
+finish() {
+  case "$(state)" in
+    idle|leftover) clean_up; return ;;
+    swapped) rm -rf "$DONE" && mv "$SAFETY" "$DONE" && clean_up ;;
+    *) echo "restore-state-refused $(state)"; return 3 ;;
+  esac
+}
+`;
+
+/** The data volume's restore states (see the table above): what a refusal says each side holds, and what each command does. */
+export const RESTORE_STATES = Object.freeze({
+  idle: { pending: false, backup: "commit", data: "the live data", copy: null },
+  leftover: { pending: false, backup: "commit", data: "complete data", copy: null },
+  split: {
+    pending: true,
+    backup: "refuse",
+    stopped: "while moving the data from before it aside",
+    data: "part of the data from before that restore",
+    copy: "the rest of it; no snapshot data had been copied yet",
+  },
+  partial: {
+    pending: true,
+    backup: "refuse",
+    stopped: "while copying the snapshot in (or a roll-back stopped while moving it out)",
+    data: "an incomplete copy of the snapshot",
+    copy: "all of the data from before that restore",
+  },
+  swapped: {
+    pending: true,
+    backup: "commit",
+    stopped: "after the snapshot was copied in, before it was verified",
+    data: "the snapshot's data, which that restore never verified, and anything chat wrote after it came back",
+    copy: "all of the data from before that restore",
+  },
+  legacy: {
+    pending: true,
+    backup: "commit",
+    stopped: "under an older version, which recorded no phase",
+    data: "what that restore left: this version cannot tell whether that is complete",
+    copy: "all of the data from before that restore, or part of it (the rest still in /data), or what an interrupted clean-up had not yet deleted",
+  },
+  unknown: {
+    pending: true,
+    backup: "refuse",
+    stopped: "and left a phase marker this version does not recognise with it",
+    data: "data in a state this version cannot tell",
+    copy: "an unknown part of the data",
+  },
+});
+
+/** The restore state a copy of /data shows (the same rule as the helper's state()), read from the copy itself. */
+export function restoreStateOfCopy(dataDir) {
+  let marker = "none";
+  try {
+    marker = fs.readFileSync(path.join(dataDir, RESTORE_PHASE_FILE_NAME), "utf8").trim();
+  } catch (error) {
+    if (error?.code !== "ENOENT") {
+      marker = "unreadable";
+    }
+  }
+  let copy = "absent";
+  try {
+    copy = fs.lstatSync(path.join(dataDir, RESTORE_SAFETY_DIR_NAME)).isDirectory() ? "dir" : "other";
+  } catch {
+    // absent
+  }
+  if (copy === "dir") {
+    return { none: "legacy", aside: "split", partial: "partial", swapped: "swapped" }[marker] ?? "unknown";
+  }
+  if (copy === "other") {
+    return "unknown";
+  }
+  return { none: "idle", aside: "leftover", swapped: "leftover" }[marker] ?? "unknown";
+}
+
+/** What an interrupted restore left, what each side holds, and the way forward, for a state whose `pending` is true. */
+export function restoreStateMessage(state, dataMount) {
+  const where = dataMount.type === "volume" ? `the data volume ${dataMount.name}` : `the data directory ${dataMount.hostPath}`;
+  const info = RESTORE_STATES[state];
+  const facts =
+    `An interrupted restore left ${RESTORE_SAFETY_DIR_NAME} in ${where}. It stopped ${info.stopped}: ` +
+    `/data holds ${info.data}, and ${RESTORE_SAFETY_DIR_NAME} holds ${info.copy}. Nothing was changed. `;
+  if (state === "swapped") {
+    return (
+      `${facts}Decide which data to keep, then run one of:\n` +
+      "  node scripts/restore.mjs --discard-safety-copy       keep the current data and delete the safety copy\n" +
+      "  node scripts/restore.mjs --roll-back-to-safety-copy  put the safety copy back, replacing the current data\n" +
+      'See "Interrupted or partial restore" in docs/deployment.md.'
+    );
+  }
+  if (state === "split" || state === "partial") {
+    return (
+      `${facts}/data is not complete, so it cannot be kept. Run:\n` +
+      `  node scripts/restore.mjs --roll-back-to-safety-copy  ${state === "split" ? "move the rest of the data back; nothing is deleted" : "put the data from before that restore back, then delete the incomplete copy"}\n` +
+      'See "Interrupted or partial restore" in docs/deployment.md.'
+    );
+  }
+  return (
+    `${facts}Neither --discard-safety-copy nor --roll-back-to-safety-copy acts on it, because either could lose data. ` +
+    'Follow "A safety copy this version cannot read" in docs/deployment.md.'
+  );
+}
+
+const RESTORE_DATA_SCRIPT = `${RESTORE_STATE_PRELUDE}
+case "$(state)" in
+  idle|leftover) clean_up ;;
+  *) echo "restore-data-refused-safety-copy $(state)"; exit 3 ;;
+esac
+fail() {
+  echo "$1; rolling back the previous data directory." >&2
+  roll_back || echo "The rollback did not finish." >&2
+  exit 1
+}
+set_phase aside
+mkdir "$SAFETY"
+move_entries /data "$SAFETY" || fail "Moving the previous data directory aside failed"
+set_phase partial || fail "Recording the restore's phase failed"
+for entry in /restore/${DATA_DIR_NAME}/* /restore/${DATA_DIR_NAME}/.[!.]* /restore/${DATA_DIR_NAME}/..?*; do
+  [ -e "$entry" ] || [ -L "$entry" ] || continue
+  reserved "\${entry##*/}" && continue
+  cp -a "$entry" /data/ || fail "Copying snapshot data failed"
 done
-if [ "$copy_failed" -ne 0 ]; then
-  echo "Copying snapshot data failed; rolling back the previous data directory." >&2
-  rollback
-  exit 1
-fi
-if ! chown -R 65532:65532 /data || ! chmod -R u+rwX /data; then
-  echo "Setting restored ownership (65532:65532) failed; rolling back the previous data directory." >&2
-  rollback
-  exit 1
-fi
+{ chown -R 65532:65532 /data && chmod -R u+rwX /data; } || fail "Setting restored ownership (65532:65532) failed"
+set_phase swapped || fail "Recording the restore's phase failed"
 echo "restore-data-ok"
 `;
 
-const ROLLBACK_DATA_SCRIPT = `
-set -eu
-SAFETY=/data/${RESTORE_SAFETY_DIR_NAME}
-if [ ! -d "$SAFETY" ]; then
-  echo "rollback-data-ok"
-  exit 0
-fi
-for entry in /data/* /data/.[!.]* /data/..?*; do
-  [ -e "$entry" ] || continue
-  [ "$entry" = "$SAFETY" ] && continue
-  rm -rf "$entry"
-done
-for entry in "$SAFETY"/* "$SAFETY"/.[!.]* "$SAFETY"/..?*; do
-  [ -e "$entry" ] || continue
-  mv "$entry" /data/
-done
-rmdir "$SAFETY"
-chown -R 65532:65532 /data
-chmod -R u+rwX /data
-echo "rollback-data-ok"
+const ROLLBACK_DATA_SCRIPT = `${RESTORE_STATE_PRELUDE}
+roll_back && echo "rollback-data-ok"
 `;
 
-// The rename is the commit and is atomic; removing $DONE afterwards is
-// cleanup that any later restore repeats, so running this twice is harmless.
-const FINALIZE_DATA_SCRIPT = `
-set -eu
-SAFETY=/data/${RESTORE_SAFETY_DIR_NAME}
-DONE=/data/${RESTORE_DONE_DIR_NAME}
-if [ -e "$SAFETY" ]; then
-  rm -rf "$DONE"
-  mv "$SAFETY" "$DONE"
-fi
-rm -rf "$DONE"
-if [ -e "$SAFETY" ] || [ -e "$DONE" ]; then
-  echo "Could not remove $DONE." >&2
-  exit 1
-fi
-echo "finalize-data-ok"
+// Commits a verified restore, or --discard-safety-copy: the rename is the commit.
+const FINISH_DATA_SCRIPT = `${RESTORE_STATE_PRELUDE}
+finish && echo "finish-data-ok"
 `;
 
-const DISCARD_SAFETY_COPY_SCRIPT = `
-set -eu
-rm -rf /data/${RESTORE_SAFETY_DIR_NAME} /data/${RESTORE_DONE_DIR_NAME}
-echo "discard-safety-copy-ok"
+const RESTORE_STATE_SCRIPT = `${RESTORE_STATE_PRELUDE}
+echo "restore-state $(state)"
 `;
 
-const SAFETY_COPY_PRESENT_SCRIPT = `
-if [ -e /data/${RESTORE_SAFETY_DIR_NAME} ]; then echo "safety-copy-present"; else echo "safety-copy-absent"; fi
-`;
+/** The helper scripts, for the Docker test that stops each at every step: each starts with `prelude`. */
+export const RESTORE_DATA_SCRIPTS = Object.freeze({
+  prelude: RESTORE_STATE_PRELUDE,
+  swap: RESTORE_DATA_SCRIPT,
+  rollBack: ROLLBACK_DATA_SCRIPT,
+  finish: FINISH_DATA_SCRIPT,
+  state: RESTORE_STATE_SCRIPT,
+});
 
 const INSPECT_DATA_SCRIPT = `
 set -eu
@@ -3027,42 +3177,37 @@ export function runDataHelper({ dataMount, helperImage, extraMounts = [], script
 
 /** A restore refused to start: an interrupted restore left its safety copy. Nothing was changed. */
 export class SafetyCopyPresentError extends Error {
-  constructor(dataMount) {
-    super(safetyCopyMessage(dataMount));
+  constructor(dataMount, state) {
+    super(restoreStateMessage(state, dataMount));
     this.name = "SafetyCopyPresentError";
+    this.state = state;
   }
 }
 
-/** What a leftover safety copy is and the operator's two ways forward. */
-export function safetyCopyMessage(dataMount) {
-  const where = dataMount.type === "volume" ? `the data volume ${dataMount.name}` : `the data directory ${dataMount.hostPath}`;
-  return (
-    `An interrupted restore left ${RESTORE_SAFETY_DIR_NAME} in ${where}. It holds the data from before that restore; ` +
-    "/data itself holds data that restore never verified, and anything chat wrote after it came back. Nothing was changed. " +
-    "Decide which data to keep, then run one of:\n" +
-    "  node scripts/restore.mjs --discard-safety-copy       keep the current data and delete the safety copy\n" +
-    "  node scripts/restore.mjs --roll-back-to-safety-copy  put the safety copy back, replacing the current data\n" +
-    'See "An interrupted restore" in docs/deployment.md.'
-  );
+/** The restore state of /data (RESTORE_STATES). */
+export function readRestoreState({ dataMount, helperImage }) {
+  const result = runDataHelper({ dataMount, helperImage, script: RESTORE_STATE_SCRIPT, timeoutMs: 120_000 });
+  const state = /^restore-state (\w+)$/m.exec(result.stdout)?.[1];
+  if (result.status === 0 && state !== undefined && Object.hasOwn(RESTORE_STATES, state)) {
+    return state;
+  }
+  throw new Error(`Could not read the restore state of /data: ${trimOutput(result.stderr) || `helper exited ${String(result.status)}`}`);
 }
 
-/** Whether /data holds a restore safety copy. */
-export function safetyCopyPresent({ dataMount, helperImage }) {
-  const result = runDataHelper({ dataMount, helperImage, script: SAFETY_COPY_PRESENT_SCRIPT, timeoutMs: 120_000 });
-  if (result.stdout.includes("safety-copy-present")) {
-    return true;
-  }
-  if (result.stdout.includes("safety-copy-absent")) {
-    return false;
-  }
-  throw new Error(`Could not look for ${RESTORE_SAFETY_DIR_NAME} in /data: ${trimOutput(result.stderr) || `helper exited ${String(result.status)}`}`);
-}
-
-/** Deletes the safety copy (and a committed restore's leftover), keeping /data as it is. */
-export function discardSafetyCopy({ dataMount, helperImage }) {
-  const result = runDataHelper({ dataMount, helperImage, script: DISCARD_SAFETY_COPY_SCRIPT });
-  if (result.status !== 0 || !result.stdout.includes("discard-safety-copy-ok")) {
-    throw new Error(`Could not delete ${RESTORE_SAFETY_DIR_NAME}: ${trimOutput(result.stderr) || `helper exited ${String(result.status)}`}`);
+/**
+ * Finishes a swapped restore: renames the safety copy to .confab-restore-done
+ * (the commit) and deletes it; in idle or leftover only removes leftovers.
+ * Refuses every other state, having changed nothing. /data is never touched.
+ */
+export function finishDataRestore({ dataMount, helperImage }) {
+  const result = runDataHelper({ dataMount, helperImage, script: FINISH_DATA_SCRIPT, timeoutMs: 3_600_000 });
+  if (result.status !== 0 || !result.stdout.includes("finish-data-ok")) {
+    const refused = /^restore-state-refused (\w+)$/m.exec(result.stdout)?.[1];
+    throw new Error(
+      refused !== undefined && Object.hasOwn(RESTORE_STATES, refused)
+        ? restoreStateMessage(refused, dataMount)
+        : `Could not remove the safety copy.\n${trimOutput(result.stderr) || trimOutput(result.stdout) || `helper exited ${String(result.status)}`}`,
+    );
   }
 }
 
@@ -3072,8 +3217,8 @@ export function discardSafetyCopy({ dataMount, helperImage }) {
  * copied in, and ownership becomes 65532:65532. A failure inside the helper
  * rolls back before it exits; any failure here (a timeout included) may leave
  * the swap half done, so the caller rolls back with rollbackDataRestore.
- * Throws SafetyCopyPresentError, having changed nothing, when an interrupted
- * restore left its safety copy.
+ * Throws SafetyCopyPresentError, having changed nothing, unless /data is idle
+ * or holds only a finished restore's leftovers (RESTORE_STATES).
  */
 export function restoreDataTransaction({ dataMount, helperImage, snapshotDir, logger, timeoutMs = 3_600_000 }) {
   requireDirectory(snapshotDir, "Snapshot directory");
@@ -3084,8 +3229,9 @@ export function restoreDataTransaction({ dataMount, helperImage, snapshotDir, lo
     script: RESTORE_DATA_SCRIPT,
     timeoutMs,
   });
-  if (result.status === 3 && result.stdout.includes("restore-data-refused-safety-copy")) {
-    throw new SafetyCopyPresentError(dataMount);
+  const refused = /^restore-data-refused-safety-copy (\w+)$/m.exec(result.stdout)?.[1];
+  if (result.status === 3 && refused !== undefined && Object.hasOwn(RESTORE_STATES, refused)) {
+    throw new SafetyCopyPresentError(dataMount, refused);
   }
   if (result.timedOut) {
     throw new Error(`Restoring data into /data did not finish within ${Math.round(timeoutMs / 1000)}s; the helper was stopped.`);
@@ -3159,13 +3305,20 @@ export function runningServices(projectName) {
   return [...new Set(result.stdout.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0))].sort();
 }
 
-/** Rolls /data back to the content preserved in the restore safety directory. */
+/**
+ * Rolls /data back to the data from before the restore, from any state a
+ * restore can be in (RESTORE_STATES); repeatable. Refuses legacy and unknown,
+ * having changed nothing.
+ */
 export function rollbackDataRestore({ dataMount, helperImage, logger }) {
   clearLeftoverDataHelpers(dataMount);
   const result = runDataHelper({ dataMount, helperImage, script: ROLLBACK_DATA_SCRIPT, timeoutMs: 3_600_000 });
   if (result.status !== 0 || !result.stdout.includes("rollback-data-ok")) {
+    const refused = /^restore-state-refused (\w+)$/m.exec(result.stdout)?.[1];
     throw new Error(
-      `Could not roll back /data from the restore safety directory.\n${trimOutput(result.stderr) || trimOutput(result.stdout)}`,
+      refused !== undefined && Object.hasOwn(RESTORE_STATES, refused)
+        ? restoreStateMessage(refused, dataMount)
+        : `Could not roll back /data from the restore safety directory.\n${trimOutput(result.stderr) || trimOutput(result.stdout)}`,
     );
   }
   if (logger !== undefined) {
@@ -3173,13 +3326,12 @@ export function rollbackDataRestore({ dataMount, helperImage, logger }) {
   }
 }
 
-/** Removes the restore safety directory after a healthy restore. */
+/** Commits a restore verified healthy: removes the safety copy and the phase marker. */
 export function finalizeDataRestore({ dataMount, helperImage, logger }) {
-  const result = runDataHelper({ dataMount, helperImage, script: FINALIZE_DATA_SCRIPT, timeoutMs: 3_600_000 });
-  if (result.status !== 0 || !result.stdout.includes("finalize-data-ok")) {
-    throw new Error(
-      `Restored data is healthy, but the temporary pre-restore data directory could not be removed.\n${trimOutput(result.stderr) || trimOutput(result.stdout)}`,
-    );
+  try {
+    finishDataRestore({ dataMount, helperImage });
+  } catch (error) {
+    throw new Error(`Restored data is healthy, but the temporary pre-restore data directory could not be removed.\n${formatError(error)}`);
   }
   if (logger !== undefined) {
     logger.info("Removed the temporary pre-restore data safety directory");
@@ -3230,8 +3382,8 @@ export function inspectDataOwnership({ dataMount, helperImage }) {
     checked,
     offenders,
     rootOwner,
-    safetyDirPresent: topLevel.includes(RESTORE_SAFETY_DIR_NAME) || topLevel.includes(RESTORE_DONE_DIR_NAME),
-    ok: offenders.length === 0 && !topLevel.includes(RESTORE_SAFETY_DIR_NAME) && !topLevel.includes(RESTORE_DONE_DIR_NAME),
+    safetyDirPresent: topLevel.some((entry) => RESTORE_RESERVED_NAMES.includes(entry)),
+    ok: offenders.length === 0 && !topLevel.some((entry) => RESTORE_RESERVED_NAMES.includes(entry)),
   };
 }
 

@@ -60,6 +60,8 @@ import {
   DEFAULT_RETENTION,
   MANIFEST_FILE_NAME,
   RESTORE_DONE_DIR_NAME,
+  RESTORE_PHASE_FILE_NAME,
+  RESTORE_RESERVED_NAMES,
   RESTORE_SAFETY_DIR_NAME,
   snapshotRelativePath,
 } from "./lib/backup.mjs";
@@ -2345,7 +2347,7 @@ const LIVE_POINTS = {
   helper: { match: "*restore-data-ok*" },
   up: { match: `*" up -d --force-recreate "*` },
   health: { match: `*" up -d --force-recreate "*`, after: true },
-  finalize: { match: "*finalize-data-ok*" },
+  finalize: { match: "*finish-data-ok*" },
 };
 
 /** A docker on PATH that, on the first call matching `point`, touches `marker` and holds that call for a second. */
@@ -2417,7 +2419,7 @@ async function assertRestoredAndClean(label) {
   assert(JSON.stringify(containers) === JSON.stringify(["caddy=running", "workerd=running"]), `${label}: the project's containers are ${JSON.stringify(containers)}`);
   const entries = dataHelper("ls -A /data").trim().split(/\s+/);
   assert(!entries.includes(PRE_RESTORE_MARKER), `${label}: /data still holds the pre-restore data (${entries.join(" ")})`);
-  assert(!entries.includes(RESTORE_SAFETY_DIR_NAME) && !entries.includes(RESTORE_DONE_DIR_NAME), `${label}: a restore safety directory is left in /data (${entries.join(" ")})`);
+  assert(!entries.some((name) => RESTORE_RESERVED_NAMES.includes(name)), `${label}: a restore safety directory or phase marker is left in /data (${entries.join(" ")})`);
   assert(dataHelperContainers() === "", `${label}: a data helper container is left: ${dataHelperContainers()}`);
   assertNothingLeftBehind(label);
 }
@@ -2480,13 +2482,171 @@ async function waitForRestoreChildren(label) {
 
 const LIVE_WRITE_MARKER = "zz-written-after-recovery";
 
+/** The parts of a helper script after the shared prelude, with every mv, cp, rm, rmdir, mkdir and chown counted: at CRASH_AT the script exits 99, as a kill there would leave it. */
+function crashableScript(script) {
+  const { prelude } = ops.RESTORE_DATA_SCRIPTS;
+  assert(script.startsWith(prelude), "a helper script does not start with the prelude");
+  const hook = [
+    'CRASH_AT=${CRASH_AT:--1}',
+    "calls=0",
+    'tick() { if [ "$calls" -eq "$CRASH_AT" ]; then exit 99; fi; calls=$((calls + 1)); }',
+    ...["mv", "cp", "rm", "rmdir", "mkdir", "chown"].map((command) => `${command}() { tick; command ${command} "$@"; }`),
+  ].join("\n");
+  return `${prelude}\n${hook}\n${script.slice(prelude.length)}`;
+}
+
 /**
- * Review 5, M1: a restore killed with SIGKILL during compose up leaves its safety copy. The lock it left
- * names the units and scripts; once it is removed by hand, a backup refuses and commits nothing. The
- * operator brings chat back and users write. A later restore that would fail for another reason refuses
- * before anything live changes, and what was written is still there (the previous round rolled back to
- * the data from before the first restore and lost it). Then each explicit way forward does what it says:
- * --discard-safety-copy keeps /data, --roll-back-to-safety-copy puts the safety copy back.
+ * Review 6, F1: every crash point of the swap, of the roll-back (from every crash point of the swap), and of
+ * the finish, run against the real helper scripts in the pinned helper image. At each point: what the
+ * automatic roll-back and --roll-back-to-safety-copy run (roll_back) ends with the data from before, complete;
+ * what --discard-safety-copy and a finished restore run (finish) either keep the snapshot's complete data or
+ * refuse having changed nothing; a new restore refuses having changed nothing unless /data is complete. Then an
+ * older version's safety copy, and a name in both /data and the copy.
+ */
+async function runRestoreCrashMatrixPhase() {
+  const snapshot = path.join(tmpDir, "crash-matrix-snapshot");
+  for (const [relative, content] of [
+    ["data/do-sqlite/db.sqlite", "new-db"],
+    ["data/r2/blobs/a", "new-blob"],
+    ["data/new-only", "new"],
+    ["data/.confab-restore-old/stale", "a safety copy an older backup kept"],
+  ]) {
+    fs.mkdirSync(path.join(snapshot, path.dirname(relative)), { recursive: true });
+    fs.writeFileSync(path.join(snapshot, relative), content);
+  }
+  fs.chmodSync(snapshot, 0o755);
+  const volume = `${projectName}_crash-matrix`;
+  const scripts = { swap: crashableScript(ops.RESTORE_DATA_SCRIPTS.swap), rollback: crashableScript(ops.RESTORE_DATA_SCRIPTS.rollBack), finish: crashableScript(ops.RESTORE_DATA_SCRIPTS.finish), state: ops.RESTORE_DATA_SCRIPTS.state };
+  const files = Object.entries(scripts).map(([name, text]) => `cat > /tmp/${name}.sh <<'END_OF_${name.toUpperCase()}'\n${text}\nEND_OF_${name.toUpperCase()}`).join("\n");
+  const runner = `
+${files}
+set -u
+fails=0
+fail() { echo "FAIL $*"; fails=$((fails + 1)); }
+reset() {
+  rm -rf /data/* /data/.[!.]* /data/..?*
+  mkdir -p /data/do-sqlite /data/r2/blobs /data/.confab-restore-done/stale
+  echo old-db > /data/do-sqlite/db.sqlite; echo old-blob > /data/r2/blobs/a; echo old > /data/old-only; echo hidden > /data/.hidden-old
+  echo garbage > /data/.confab-restore-done/stale/x
+  chown -R 65532:65532 /data
+}
+data() { (cd /data && find . -path './.confab-restore-*' -prune -o -print | sort | while read -r f; do if [ -f "$f" ]; then echo "$f $(sha256sum < "$f" | cut -c1-16)"; else echo "$f"; fi; done) }
+whole() { (cd /data && find . | sort | while read -r f; do if [ -f "$f" ]; then echo "$f $(sha256sum < "$f" | cut -c1-16)"; else echo "$f"; fi; done) }
+traces() { ls -A /data | grep -c '^\\.confab-restore' || true; }
+state() { sh /tmp/state.sh | sed 's/^restore-state //'; }
+facts() { echo "$(cat /data/.confab-restore-phase 2>/dev/null || echo none) $(if [ -d /data/.confab-restore-old ]; then echo dir; else echo absent; fi)"; }
+swap_to() { reset; CRASH_AT=$1 sh /tmp/swap.sh > /dev/null 2>&1; }
+reset; OLD=$(data)
+reset; sh /tmp/swap.sh > /dev/null 2>&1 || fail "the full swap"; NEW=$(data)
+[ "$(state)" = swapped ] || fail "the full swap ends $(state)"
+case "$NEW" in *new-only*) ;; *) fail "the full swap did not copy the snapshot";; esac
+case "$NEW" in *old-only*|*stale*) fail "the full swap kept old data or the snapshot's safety copy";; esac
+swaps=0; rollbacks=0; finishes=0
+n=0
+while :; do
+  # Each crash point, then (final) the swap run to its end.
+  swap_to $n; rc=$?
+  case $rc in 99) final=0; swaps=$((swaps + 1)) ;; 0) final=1 ;; *) fail "swap $n exited $rc"; break ;; esac
+  st=$(state); echo "STATE swap.$n $st $(facts)"; at=$(whole)
+  [ $final -eq 0 ] || [ "$st" = swapped ] || fail "the full swap ends $st"
+  # A new restore: refuses, changing nothing, unless /data is complete.
+  sh /tmp/swap.sh > /dev/null 2>&1; r=$?
+  case $st in
+    idle|leftover) [ $r -eq 0 ] && [ "$(data)" = "$NEW" ] || fail "swap.$n ($st): a new restore exited $r" ;;
+    *) [ $r -eq 3 ] && [ "$(whole)" = "$at" ] || fail "swap.$n ($st): a new restore exited $r or changed the volume" ;;
+  esac
+  # --discard-safety-copy (finish): keeps a complete /data, or refuses having changed nothing.
+  swap_to $n; sh /tmp/finish.sh > /dev/null 2>&1; r=$?
+  case $st in
+    idle|leftover) [ $r -eq 0 ] && [ "$(data)" = "$OLD" ] && [ "$(traces)" -eq 0 ] || fail "swap.$n ($st): discard exited $r or lost data" ;;
+    swapped) [ $r -eq 0 ] && [ "$(data)" = "$NEW" ] && [ "$(traces)" -eq 0 ] || fail "swap.$n: discard exited $r or did not keep the snapshot" ;;
+    *) [ $r -eq 3 ] && [ "$(whole)" = "$at" ] || fail "swap.$n ($st): discard exited $r or changed the volume" ;;
+  esac
+  # The roll-back, killed at each of its own steps, then run again.
+  m=0
+  while :; do
+    swap_to $n; CRASH_AT=$m sh /tmp/rollback.sh > /dev/null 2>&1; r=$?
+    if [ $r -ne 99 ]; then [ $r -eq 0 ] && [ "$(data)" = "$OLD" ] && [ "$(traces)" -eq 0 ] || fail "swap.$n: the roll-back exited $r or did not restore the old data"; break; fi
+    rollbacks=$((rollbacks + 1))
+    st2=$(state); echo "STATE swap.$n.rollback.$m $st2 $(facts)"; at2=$(whole)
+    case $st2 in
+      split|partial) sh /tmp/finish.sh > /dev/null 2>&1; r=$?; [ $r -eq 3 ] && [ "$(whole)" = "$at2" ] || fail "swap.$n.rollback.$m ($st2): discard exited $r or changed the volume" ;;
+      idle|leftover) [ "$(data)" = "$OLD" ] || fail "swap.$n.rollback.$m ($st2): /data is not the old data" ;;
+      swapped) [ "$(data)" = "$NEW" ] || fail "swap.$n.rollback.$m: the marker says swapped, but /data is not the snapshot's complete data" ;;
+      *) fail "swap.$n.rollback.$m: state $st2" ;;
+    esac
+    sh /tmp/rollback.sh > /dev/null 2>&1; r=$?
+    [ $r -eq 0 ] && [ "$(data)" = "$OLD" ] && [ "$(traces)" -eq 0 ] || fail "swap.$n.rollback.$m ($st2): the roll-back run again exited $r or did not restore the old data"
+    m=$((m + 1))
+  done
+  [ $final -eq 0 ] || break
+  n=$((n + 1))
+done
+k=0
+while :; do
+  reset; sh /tmp/swap.sh > /dev/null 2>&1; CRASH_AT=$k sh /tmp/finish.sh > /dev/null 2>&1; r=$?
+  if [ $r -ne 99 ]; then [ $r -eq 0 ] && [ "$(data)" = "$NEW" ] && [ "$(traces)" -eq 0 ] || fail "the finish exited $r"; break; fi
+  finishes=$((finishes + 1))
+  st=$(state); echo "STATE finish.$k $st $(facts)"
+  case $st in
+    swapped) sh /tmp/rollback.sh > /dev/null 2>&1 && [ "$(data)" = "$OLD" ] && [ "$(traces)" -eq 0 ] || fail "finish.$k: the roll-back did not restore the old data" ;;
+    leftover|idle) [ "$(data)" = "$NEW" ] && sh /tmp/rollback.sh > /dev/null 2>&1 && [ "$(data)" = "$NEW" ] && [ "$(traces)" -eq 0 ] || fail "finish.$k: a committed restore's data was not kept" ;;
+    *) fail "finish.$k: state $st" ;;
+  esac
+  k=$((k + 1))
+done
+# An older version's safety copy (no marker): every command refuses and changes nothing.
+reset; mkdir /data/.confab-restore-old; mv /data/r2 /data/.confab-restore-old/; at=$(whole)
+[ "$(state)" = legacy ] || fail "an older version's copy is $(state)"
+for s in swap rollback finish; do sh /tmp/$s.sh > /dev/null 2>&1; r=$?; [ $r -eq 3 ] && [ "$(whole)" = "$at" ] || fail "legacy: $s exited $r or changed the volume"; done
+# A name in both /data and the copy (chat recreated it after a crash mid-move): the roll-back stops, nothing is lost.
+swap_to 5; [ "$(state)" = split ] && [ -d /data/.confab-restore-old/do-sqlite ] || fail "swap.5 is $(state) without do-sqlite moved"
+mkdir /data/do-sqlite; echo recreated > /data/do-sqlite/db.sqlite; at=$(whole)
+sh /tmp/rollback.sh > /dev/null 2> /tmp/conflict; r=$?
+[ $r -ne 0 ] && [ "$(whole)" = "$at" ] && grep -q 'nothing was moved over it' /tmp/conflict || fail "conflict: the roll-back exited $r or changed the volume"
+echo "SUMMARY swaps=$swaps rollbacks=$rollbacks finishes=$finishes fails=$fails"
+`;
+  runDocker(["volume", "create", volume]);
+  try {
+    const result = ops.runDataHelper({ dataMount: { type: "volume", name: volume }, helperImage: CADDY_IMAGE, extraMounts: ["-v", `${snapshot}:/restore:ro`], script: runner, timeoutMs: 600_000 });
+    const output = `${result.stdout}\n${result.stderr}`;
+    const summary = /SUMMARY swaps=(\d+) rollbacks=(\d+) finishes=(\d+) fails=(\d+)/.exec(result.stdout);
+    assert(result.status === 0 && summary !== null, `the crash matrix did not finish (exit ${result.status}):\n${output.slice(-4000)}`);
+    const failures = result.stdout.split("\n").filter((line) => line.startsWith("FAIL "));
+    assert(failures.length === 0 && summary[4] === "0", `the crash matrix found ${failures.length} failure(s):\n${failures.slice(0, 30).join("\n")}`);
+    // The backup reads the state from its copy of /data (restoreStateOfCopy): it must agree with the helper at every point.
+    const seen = new Map();
+    for (const line of result.stdout.split("\n").filter((entry) => entry.startsWith("STATE "))) {
+      const [, point, state, marker, copy] = line.split(" ");
+      const dir = fs.mkdtempSync(path.join(tmpDir, "state-"));
+      if (marker !== "none") fs.writeFileSync(path.join(dir, ".confab-restore-phase"), `${marker}\n`);
+      if (copy === "dir") fs.mkdirSync(path.join(dir, ".confab-restore-old"));
+      const fromCopy = ops.restoreStateOfCopy(dir);
+      fs.rmSync(dir, { recursive: true, force: true });
+      assert(fromCopy === state, `${point}: the helper says ${state}, a copy of /data says ${fromCopy}`);
+      seen.set(state, (seen.get(state) ?? 0) + 1);
+    }
+    const [swaps, rollbacks, finishes] = summary.slice(1, 4).map(Number);
+    assert(swaps >= 12 && rollbacks >= 60 && finishes >= 3, `the crash matrix visited too few points: ${summary[0]}`);
+    for (const state of ["idle", "leftover", "split", "partial", "swapped"]) {
+      assert(seen.has(state), `no crash point left /data ${state}`);
+    }
+    const counts = [...seen].map(([state, count]) => `${state} ${count}`).join(", ");
+    checkSummaries.push(
+      `the data swap killed at each of its ${swaps} steps, the roll-back killed at each of its steps from every one of them (${rollbacks} points), and the finish at each of its ${finishes} steps (states seen: ${counts}): the roll-back always ended with the data from before, complete; discard kept the snapshot's complete data or refused without a change; a new restore refused without a change; an older version's safety copy and a name in both places were refused without a change`,
+    );
+    note(`crash matrix: ${summary[0]}; states ${counts}`);
+  } finally {
+    runDocker(["volume", "rm", "-f", volume], { allowFailure: true });
+  }
+}
+/**
+ * Review 5, M1, and review 6, M1: a restore killed with SIGKILL during compose up leaves its safety copy
+ * (state swapped). The lock it left names the units and scripts; once it is removed by hand, the operator
+ * brings chat back and users write. The nightly backup then commits a snapshot of /data as it is, without
+ * the safety copy, uploads it, and still exits non-zero with safety_copy_pending. A later restore that would
+ * fail for another reason refuses before anything live changes, and what was written is still there.
+ * --discard-safety-copy keeps /data, and the snapshot the backup committed restores.
  */
 async function runInterruptedRestorePhase() {
   const label = "restore killed during compose up";
@@ -2508,7 +2668,9 @@ async function runInterruptedRestorePhase() {
   const exit = await exited;
   assert(exit.signal === "SIGKILL", `${label}: the restore was not killed (${JSON.stringify(exit)}):\n${truncate(output)}`);
   await waitForRestoreChildren(label);
-  assert(dataHelper("ls -A /data").split(/\s+/).includes(RESTORE_SAFETY_DIR_NAME), `${label}: no safety copy was left`);
+  const dataMount = ops.containerDataMount(workerdContainer().info);
+  const state = ops.readRestoreState({ dataMount, helperImage: CADDY_IMAGE });
+  assert(state === "swapped", `${label}: the killed restore left /data ${state}, not swapped`);
 
   // The killed restore's lock: refused, with both units and all three scripts named.
   const locked = runBackupForDate("2026-12-21");
@@ -2519,19 +2681,41 @@ async function runInterruptedRestorePhase() {
   }
   fs.rmSync(path.join(backupDir, ".backup.lock"));
 
-  // Review 5, follow-up 3: a backup refuses while the safety copy exists and commits nothing.
-  const refusedBackup = runBackupForDate("2026-12-21");
-  const refusedOutput = combinedOutput(refusedBackup);
-  assert(refusedBackup.status !== 0, `${label}: a backup succeeded with the safety copy in /data:\n${truncate(refusedOutput)}`);
-  assert(refusedOutput.includes(`An interrupted restore left ${RESTORE_SAFETY_DIR_NAME}`) && refusedOutput.includes("--discard-safety-copy"), `${label}: the backup did not say why:\n${truncate(refusedOutput)}`);
-  assert(!fs.existsSync(snapshotDir("nightly", "nightly-2026-12-21")), `${label}: the refused backup committed a snapshot`);
-  assertNothingLeftBehind(`${label}: the refused backup`);
-
   // The operator brings chat back; users write.
   const up = compose(["up", "-d"], { allowFailure: true });
   assert(up.status === 0, `${label}: docker compose up -d failed: ${up.stderr}`);
   await waitForPublicHealth(60_000);
   dataHelper(`set -eu; echo live > /data/${LIVE_WRITE_MARKER}; chown 65532:65532 /data/${LIVE_WRITE_MARKER}`);
+
+  // Review 6, M1: the nightly commits /data as it is, without the safety copy, uploads it, and fails.
+  // A destination of its own: restic keeps one snapshot a day, so an upload to NAS would drop the one later phases restore.
+  const pendEnv = { CONFAB_DESTINATIONS: "PEND", CONFAB_DEST_PEND_REPOSITORY: path.join(tmpDir, "pend-repo"), CONFAB_DEST_PEND_PASSWORD_FILE: path.join(tmpDir, "pend.password") };
+  fs.mkdirSync(pendEnv.CONFAB_DEST_PEND_REPOSITORY, { mode: 0o700 });
+  const pendInit = runNodeScript("backup-init-destination.mjs", ["PEND"], pendEnv);
+  assert(pendInit.status === 0, `${label}: init of the PEND destination failed:\n${truncate(combinedOutput(pendInit))}`);
+  const backupId = "nightly-2026-12-21";
+  const pending = runBackupForDate("2026-12-21", pendEnv);
+  const pendingOutput = combinedOutput(pending);
+  assert(pending.status !== 0, `${label}: the backup exited 0 with a safety copy waiting:\n${truncate(pendingOutput)}`);
+  assert(
+    pendingOutput.includes("safety_copy_pending") && pendingOutput.includes(`An interrupted restore left ${RESTORE_SAFETY_DIR_NAME}`) &&
+      pendingOutput.includes("--discard-safety-copy") && pendingOutput.includes("--roll-back-to-safety-copy"),
+    `${label}: the backup did not say what waits:\n${truncate(pendingOutput)}`,
+  );
+  const status = JSON.parse(fs.readFileSync(path.join(backupDir, "status.json"), "utf8"));
+  assert(status.local.lastOutcome === "failed" && status.local.failureCode === "safety_copy_pending" && status.local.snapshotId === backupId, `${label}: status.json local: ${JSON.stringify(status.local)}`);
+  assert(status.destinations.PEND?.lastOutcome === "ok" && status.destinations.PEND.snapshotId === backupId, `${label}: the committed snapshot was not uploaded: ${JSON.stringify(status.destinations.PEND)}`);
+  const committed = readSnapshotManifest("nightly", backupId);
+  const paths = committed.data.files.map((file) => file.path);
+  const onDisk = fs.readdirSync(path.join(snapshotDir("nightly", backupId), "data"));
+  assert(paths.includes(LIVE_WRITE_MARKER) && onDisk.includes(LIVE_WRITE_MARKER), `${label}: the snapshot does not hold what chat wrote`);
+  assert(
+    !paths.some((file) => RESTORE_RESERVED_NAMES.includes(file.split("/")[0])) && !onDisk.some((name) => RESTORE_RESERVED_NAMES.includes(name)) &&
+      !committed.data.topLevel.some((name) => RESTORE_RESERVED_NAMES.includes(name)),
+    `${label}: the snapshot holds a restore's directory: ${onDisk.join(" ")}`,
+  );
+  await assertWorkerdHealthyAfterBackup(label);
+  assertNothingLeftBehind(`${label}: the backup`);
 
   // A restore that would fail later (health never passes) refuses first, and changes nothing.
   const refused = runNodeScript("restore.mjs", ["--snapshot", RESTORE_SNAPSHOT_ID], {
@@ -2550,28 +2734,124 @@ async function runInterruptedRestorePhase() {
   const discarded = runNodeScript("restore.mjs", ["--discard-safety-copy"]);
   assert(discarded.status === 0, `--discard-safety-copy exited ${discarded.status}:\n${truncate(combinedOutput(discarded))}`);
   entries = dataHelper("ls -A /data").split(/\s+/);
-  assert(entries.includes(LIVE_WRITE_MARKER) && !entries.includes(RESTORE_SAFETY_DIR_NAME) && !entries.includes(PRE_RESTORE_MARKER), `--discard-safety-copy: /data is ${entries.join(" ")}`);
+  assert(entries.includes(LIVE_WRITE_MARKER) && !entries.some((name) => RESTORE_RESERVED_NAMES.includes(name)) && !entries.includes(PRE_RESTORE_MARKER), `--discard-safety-copy: /data is ${entries.join(" ")}`);
   await waitForPublicHealth(10_000);
   assertNothingLeftBehind("--discard-safety-copy");
 
-  // Go back to the safety copy: a copy of /data with the pre-restore marker stands in for one.
-  dataHelper(
-    `set -eu; mkdir /data/.s; for e in /data/*; do cp -a "$e" /data/.s/; done; echo old > /data/.s/${PRE_RESTORE_MARKER}; ` +
-      `mv /data/.s /data/${RESTORE_SAFETY_DIR_NAME}; echo new > /data/zz-only-in-current; chown -R 65532:65532 /data`,
-  );
-  const rolledBack = runNodeScript("restore.mjs", ["--roll-back-to-safety-copy"]);
-  const rolledBackOutput = combinedOutput(rolledBack);
-  assert(rolledBack.status === 0, `--roll-back-to-safety-copy exited ${rolledBack.status}:\n${truncate(rolledBackOutput)}`);
-  assert(rolledBackOutput.includes("returned HTTP 200"), `--roll-back-to-safety-copy did not wait for health:\n${truncate(rolledBackOutput)}`);
+  // The snapshot the backup committed while the safety copy waited restores, with what chat wrote.
+  dataHelper(`rm -f /data/${LIVE_WRITE_MARKER}`);
+  const restored = runNodeScript("restore.mjs", ["--snapshot", backupId]);
+  assert(restored.status === 0, `restoring ${backupId} failed:\n${truncate(combinedOutput(restored))}`);
   entries = dataHelper("ls -A /data").split(/\s+/);
-  assert(entries.includes(PRE_RESTORE_MARKER) && !entries.includes("zz-only-in-current") && !entries.includes(RESTORE_SAFETY_DIR_NAME), `--roll-back-to-safety-copy: /data is ${entries.join(" ")}`);
+  assert(entries.includes(LIVE_WRITE_MARKER) && !entries.some((name) => RESTORE_RESERVED_NAMES.includes(name)), `${backupId} restored as ${entries.join(" ")}`);
   await waitForPublicHealth(10_000);
-  assertNothingLeftBehind("--roll-back-to-safety-copy");
-  dataHelper(`rm -f /data/${PRE_RESTORE_MARKER} /data/${LIVE_WRITE_MARKER}`);
+  assertNothingLeftBehind(`restoring ${backupId}`);
+  dataHelper(`rm -f /data/${LIVE_WRITE_MARKER}`);
   checkSummaries.push(
-    "a restore killed with SIGKILL during compose up: its lock is refused naming both units and all three scripts; a backup refuses while its safety copy exists and commits nothing; after chat came back and data was written, a failing restore refused before any live change and the write survived; --discard-safety-copy kept /data, --roll-back-to-safety-copy put the safety copy back and waited for health",
+    "a restore killed with SIGKILL during compose up: its lock is refused naming both units and all three scripts; with chat back up and data written, the nightly committed /data without the safety copy, uploaded it, recorded safety_copy_pending and exited non-zero; a failing restore refused before any live change and the write survived; --discard-safety-copy kept /data; the snapshot committed while the copy waited restored with the write",
   );
-  note(`${label}: lock refused, backup refused, second restore refused with the live write intact, both ways forward did what they say`);
+  note(`${label}: lock refused, backup committed ${backupId} and failed with safety_copy_pending, second restore refused, discard kept /data, ${backupId} restored`);
+}
+
+/** Puts /data in a restore state by hand: the same layout the helper leaves (the crash matrix shows it does). */
+function leaveRestoreState(script) {
+  dataHelper(`set -eu; ${script}; chown -R 65532:65532 /data`);
+}
+
+/** A docker on PATH whose `compose stop` kills workerd instead, so it exits 137: a workerd that does not stop cleanly. */
+function uncleanStopShim() {
+  const binDir = path.join(tmpDir, "unclean-stop-bin");
+  fs.mkdirSync(binDir, { recursive: true });
+  const which = spawnSync("which", ["docker"], { encoding: "utf8" });
+  const realDocker = which.status === 0 ? which.stdout.trim() : "/usr/bin/docker";
+  fs.writeFileSync(
+    path.join(binDir, "docker"),
+    `#!/bin/sh\ncase " $* " in *" compose "*" stop -t "*) id=$('${realDocker}' ps -q --filter label=com.docker.compose.project=${projectName} --filter label=com.docker.compose.service=workerd); '${realDocker}' kill "$id" > /dev/null; exit 0;; esac\nexec '${realDocker}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  return binDir;
+}
+
+/**
+ * Review 6, F1, F3, F4: the two commands from each state an interrupted restore can leave, through the CLI.
+ * An older version's safety copy: both refuse, nothing changes. Split (stopped while moving the data
+ * aside): discard refuses; the roll-back moves the rest back, even though workerd does not stop cleanly
+ * (exit 137), and starts it again. Partial (stopped while copying the snapshot in): discard refuses; the
+ * roll-back puts the old data back and leaves a stopped workerd stopped. Swapped, with SIGTERM to the group
+ * while the roll-back stops workerd: it runs to its end, says so, and exits 143.
+ */
+async function runSafetyCopyCommandsPhase() {
+  await waitForPublicHealth(30_000);
+  const { r2Dir } = readSnapshotManifest("nightly", RESTORE_SNAPSHOT_ID).worker;
+  // Every name in /data but SQLite's WAL and SHM, which a running workerd may add or remove at any moment.
+  const listing = () => dataHelper("cd /data && find . ! -name '*.sqlite-wal' ! -name '*.sqlite-shm' | sort");
+  const old = listing();
+  const refusals = (label, flags) => {
+    const before = listing();
+    for (const flag of flags) {
+      const result = runNodeScript("restore.mjs", [flag]);
+      const text = combinedOutput(result);
+      assert(result.status === 1 && /Nothing was changed/.test(text), `${label}: ${flag} exited ${result.status}:\n${truncate(text)}`);
+      assert(listing() === before, `${label}: ${flag} changed /data`);
+      assertNothingLeftBehind(`${label}: ${flag}`);
+    }
+  };
+
+  // An older version's safety copy, holding part of the data: no command guesses.
+  leaveRestoreState(`mkdir /data/${RESTORE_SAFETY_DIR_NAME}; cp -a /data/${r2Dir} /data/${RESTORE_SAFETY_DIR_NAME}/`);
+  refusals("an older version's safety copy", ["--discard-safety-copy", "--roll-back-to-safety-copy"]);
+  dataHelper(`rm -rf /data/${RESTORE_SAFETY_DIR_NAME}`);
+
+  // Split, with chat running on half the data; workerd then does not stop cleanly.
+  leaveRestoreState(`echo aside > /data/${RESTORE_PHASE_FILE_NAME}; mkdir /data/${RESTORE_SAFETY_DIR_NAME}; mv /data/${r2Dir} /data/${RESTORE_SAFETY_DIR_NAME}/`);
+  refusals("split", ["--discard-safety-copy"]);
+  const rolledSplit = runNodeScript("restore.mjs", ["--roll-back-to-safety-copy"], { PATH: `${uncleanStopShim()}:${process.env.PATH ?? ""}` });
+  const splitOutput = combinedOutput(rolledSplit);
+  assert(rolledSplit.status === 0, `split: --roll-back-to-safety-copy exited ${rolledSplit.status}:\n${truncate(splitOutput)}`);
+  assert(/did not stop cleanly/.test(splitOutput) && /Moved the rest of the data from before the interrupted restore back/.test(splitOutput) && splitOutput.includes("returned HTTP 200"), `split: the roll-back did not say what it did:\n${truncate(splitOutput)}`);
+  assert(listing() === old, "split: /data is not the data from before, complete");
+  assert(workerdContainer().state.running, "split: workerd is not running after the roll-back");
+  await waitForPublicHealth(10_000);
+  assertNothingLeftBehind("split: --roll-back-to-safety-copy");
+
+  // Partial, with workerd stopped: it stays stopped.
+  compose(["stop", "workerd"]);
+  leaveRestoreState(`echo partial > /data/${RESTORE_PHASE_FILE_NAME}; mkdir /data/${RESTORE_SAFETY_DIR_NAME}; for e in /data/*; do mv "$e" /data/${RESTORE_SAFETY_DIR_NAME}/; done; echo half > /data/half-copied`);
+  refusals("partial", ["--discard-safety-copy"]);
+  const rolledPartial = runNodeScript("restore.mjs", ["--roll-back-to-safety-copy"]);
+  const partialOutput = combinedOutput(rolledPartial);
+  assert(rolledPartial.status === 0 && /deleted the incomplete copy of the snapshot/.test(partialOutput) && /was left stopped/.test(partialOutput), `partial: --roll-back-to-safety-copy exited ${rolledPartial.status}:\n${truncate(partialOutput)}`);
+  assert(listing() === old, "partial: /data is not the data from before, complete");
+  assert(!workerdContainer().state.running, "partial: a stopped workerd was started");
+  compose(["start", "workerd"]);
+  await waitForPublicHealth(30_000);
+
+  // Swapped, and SIGTERM to the group while the roll-back stops workerd.
+  leaveRestoreState(
+    `mkdir /data/.s; for e in /data/*; do cp -a "$e" /data/.s/; done; echo old > /data/.s/${PRE_RESTORE_MARKER}; ` +
+      `mv /data/.s /data/${RESTORE_SAFETY_DIR_NAME}; echo swapped > /data/${RESTORE_PHASE_FILE_NAME}; echo new > /data/zz-only-in-current`,
+  );
+  const marker = path.join(tmpDir, "roll-back-stop");
+  const { exit, output } = await runAndSignalGroup({
+    script: "restore.mjs",
+    args: ["--roll-back-to-safety-copy"],
+    env: { PATH: `${liveStepShim("stop", marker)}:${process.env.PATH ?? ""}` },
+    marker,
+    signal: "SIGTERM",
+    label: "swapped: --roll-back-to-safety-copy",
+  });
+  assert(exit.code === 143, `swapped: --roll-back-to-safety-copy exited ${exit.code} (signal ${exit.signal}):\n${truncate(output)}`);
+  assert(/Received SIGTERM; --roll-back-to-safety-copy cannot stop halfway: it runs to its end, then exits/.test(output), `swapped: the signal notice is wrong:\n${truncate(output)}`);
+  assert(/Received SIGTERM during --roll-back-to-safety-copy\. It cannot stop halfway, so it ran to its end: it succeeded/.test(output), `swapped: no line says the roll-back finished:\n${truncate(output)}`);
+  const entries = dataHelper("ls -A /data").split(/\s+/);
+  assert(entries.includes(PRE_RESTORE_MARKER) && !entries.includes("zz-only-in-current") && !entries.some((name) => RESTORE_RESERVED_NAMES.includes(name)), `swapped: /data is ${entries.join(" ")}`);
+  await waitForPublicHealth(30_000);
+  assertNothingLeftBehind("swapped: --roll-back-to-safety-copy");
+  dataHelper(`rm -f /data/${PRE_RESTORE_MARKER}`);
+  checkSummaries.push(
+    "the safety-copy commands from each state: an older version's copy refused by both without a change; split refused by discard, rolled back with workerd killed instead of stopped (exit 137) and started again; partial refused by discard, rolled back with a stopped workerd left stopped; swapped rolled back through a SIGTERM to the group, exit 143 with a line saying it ran to its end",
+  );
+  note("safety-copy commands: legacy refused, split and partial rolled back, swapped rolled back through SIGTERM");
 }
 
 /**
@@ -2942,8 +3222,10 @@ async function run() {
   step("Sending SIGINT and SIGTERM to the restore's process group inside its live transaction");
   await runLiveSignalPhase();
 
-  step("A restore killed with SIGKILL, its safety copy, and the data helper's limits");
+  step("A restore killed with SIGKILL, its safety copy, every crash point of the data helpers, and their limits");
+  await runRestoreCrashMatrixPhase();
   await runInterruptedRestorePhase();
+  await runSafetyCopyCommandsPhase();
   await runSnapshotWithSafetyCopyPhase();
   await runDataHelperBoundsPhase();
 

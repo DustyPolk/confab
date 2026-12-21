@@ -156,4 +156,16 @@ export function verifySnapshotIntegrity(options: {
 
 export type DataMount = { type: "volume"; name: string } | { type: "bind"; hostPath: string };
 
-export function readyCopiedDataForSnapshot(dataDir: string, dataMount: DataMount): { ok: true } | { ok: false; message: string };
+export type RestoreState = "idle" | "leftover" | "split" | "partial" | "swapped" | "legacy" | "unknown";
+
+/** The data volume's restore states: whether one waits for the operator, whether a backup commits, what each side holds. */
+export const RESTORE_STATES: Readonly<Record<RestoreState, { pending: boolean; backup: "commit" | "refuse"; data: string; copy: string | null; stopped?: string }>>;
+
+/** The restore state a copy of /data shows, read from the copy. */
+export function restoreStateOfCopy(dataDir: string): RestoreState;
+
+/** What an interrupted restore left, what each side holds, and the way forward. */
+export function restoreStateMessage(state: RestoreState, dataMount: DataMount): string;
+
+/** Removes the restore's names from a copy of /data; says whether a snapshot of it may be committed and what waits for the operator. */
+export function readyCopiedDataForSnapshot(dataDir: string, dataMount: DataMount): { state: RestoreState; commit: boolean; pending: string | null };
