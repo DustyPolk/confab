@@ -572,6 +572,12 @@ code {
   color: var(--error);
 }
 
+.alert--warning {
+  border-color: color-mix(in srgb, var(--warning) 35%, transparent);
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+
 .alert--success {
   border-color: color-mix(in srgb, var(--ok) 35%, transparent);
   background: var(--ok-bg);
@@ -608,6 +614,11 @@ code {
 .status-badge--active {
   background: var(--ok-bg);
   color: var(--ok);
+}
+
+.status-badge--failed {
+  background: var(--error-bg);
+  color: var(--error);
 }
 
 .status-badge--pending {

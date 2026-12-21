@@ -1,0 +1,206 @@
+import { useCallback, useEffect, useState } from "react";
+
+import type { BackupStatusResponse } from "../shared/api";
+import { attemptedInLatestRun, type BackupStatus, type TargetStatus } from "../shared/backup-status";
+import { ApiRequestError, fetchBackupStatus } from "./api";
+import { FAILURE_WORDS, backupNotices, destinationIds, formatAge, formatBackupSize } from "./backup-status-view";
+
+interface BackupStatusSectionProps {
+  onSignedOut: () => void;
+  onForbidden: () => void;
+}
+
+type Load = { phase: "loading" } | { phase: "failed"; message: string } | { phase: "loaded"; data: BackupStatusResponse };
+
+function When({ iso, now }: { iso: string; now: string }): React.JSX.Element {
+  return (
+    <time dateTime={iso} title={new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}>
+      {formatAge(iso, now)}
+    </time>
+  );
+}
+
+function Fact({ term, children }: { term: string; children: React.ReactNode }): React.JSX.Element {
+  return (
+    <div>
+      <dt>{term}</dt>
+      <dd>{children}</dd>
+    </div>
+  );
+}
+
+function OutcomeBadge({ status, target }: { status: BackupStatus; target: TargetStatus }): React.JSX.Element {
+  if (!attemptedInLatestRun(status, target)) {
+    return <span className="status-badge status-badge--pending">Not attempted in latest run</span>;
+  }
+  return target.lastOutcome === "ok" ? (
+    <span className="status-badge status-badge--active">Succeeded</span>
+  ) : (
+    <span className="status-badge status-badge--failed">Failed</span>
+  );
+}
+
+function TargetCard({
+  name,
+  status,
+  target,
+  now,
+  sizeTerm,
+  drillId,
+}: {
+  name: string;
+  status: BackupStatus;
+  target: TargetStatus | undefined;
+  now: string;
+  sizeTerm: string;
+  /** The destination's ID; null for the local snapshot, which has no drill and no verification. */
+  drillId: string | null;
+}): React.JSX.Element {
+  const headingId = drillId === null ? "backup-local-heading" : `backup-destination-${drillId}-heading`;
+  const destination = drillId === null ? undefined : status.destinations[drillId];
+  const drill = drillId === null ? undefined : status.drills?.[drillId];
+  return (
+    <section className="backup-target" aria-labelledby={headingId}>
+      <div className="backup-target-head">
+        <h4 id={headingId}>{name}</h4>
+        {target === undefined ? null : <OutcomeBadge status={status} target={target} />}
+      </div>
+      {target?.lastOutcome === "failed" ? <p className="backup-problem">{FAILURE_WORDS[target.failureCode]}</p> : null}
+      {drill?.lastOutcome === "failed" ? <p className="backup-problem">Restore test: {FAILURE_WORDS[drill.failureCode]}</p> : null}
+      <dl className="invite-facts">
+        {target === undefined ? (
+          <Fact term="Last success">No upload recorded</Fact>
+        ) : (
+          <>
+            <Fact term="Last success">
+              {target.lastSuccessAt === null ? (
+                "Never"
+              ) : (
+                <>
+                  <When iso={target.lastSuccessAt} now={now} />
+                  {target.snapshotId === null ? null : <span className="backup-snapshot">{target.snapshotId}</span>}
+                </>
+              )}
+            </Fact>
+            <Fact term={sizeTerm}>{target.bytes === null ? "Unknown" : formatBackupSize(target.bytes)}</Fact>
+            <Fact term="Last attempt">
+              <When iso={target.lastAttemptAt} now={now} />, {target.lastOutcome === "ok" ? "succeeded" : "failed"}
+            </Fact>
+          </>
+        )}
+        {destination === undefined ? null : (
+          <Fact term="Last verified">{destination.lastVerifiedAt === null ? "Never" : <When iso={destination.lastVerifiedAt} now={now} />}</Fact>
+        )}
+        {drill === undefined ? null : (
+          <Fact term="Restore test">
+            {drill.lastOutcome === "ok" ? "Passed " : "Failed "}
+            <When iso={drill.lastRunAt} now={now} />
+          </Fact>
+        )}
+      </dl>
+    </section>
+  );
+}
+
+/** The Admin Workspace page's "Backups" section: what the host's backup script last reported. */
+export function BackupStatusSection({ onSignedOut, onForbidden }: BackupStatusSectionProps): React.JSX.Element {
+  const [load, setLoad] = useState<Load>({ phase: "loading" });
+  const [attempt, setAttempt] = useState(0);
+
+  const fail = useCallback(
+    (error: unknown) => {
+      if (error instanceof ApiRequestError && error.status === 401) {
+        onSignedOut();
+        return;
+      }
+      if (error instanceof ApiRequestError && error.status === 403) {
+        onForbidden();
+      }
+      setLoad({ phase: "failed", message: error instanceof ApiRequestError ? error.message : "Could not load the backup status." });
+    },
+    [onSignedOut, onForbidden],
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoad({ phase: "loading" });
+    fetchBackupStatus(controller.signal).then(
+      (data) => setLoad({ phase: "loaded", data }),
+      (error: unknown) => {
+        if (!controller.signal.aborted) {
+          fail(error);
+        }
+      },
+    );
+    return () => controller.abort();
+    // Loaded once per visit and on Retry; a parent's new callbacks must not load it again.
+  }, [attempt]);
+
+  return (
+    <section className="admin-section" aria-labelledby="backups-heading">
+      <h3 id="backups-heading">Backups</h3>
+      {load.phase === "loading" ? (
+        <p className="muted" role="status">
+          Loading backup status…
+        </p>
+      ) : null}
+      {load.phase === "failed" ? (
+        <>
+          <div className="alert alert--error" role="alert">
+            {load.message}
+          </div>
+          <div className="form-actions">
+            <button className="button" type="button" onClick={() => setAttempt((value) => value + 1)}>
+              Retry
+            </button>
+          </div>
+        </>
+      ) : null}
+      {load.phase === "loaded" ? <Report data={load.data} /> : null}
+    </section>
+  );
+}
+
+function Report({ data }: { data: BackupStatusResponse }): React.JSX.Element {
+  const { report, now } = data;
+  if (report === null) {
+    return (
+      <>
+        <p>
+          <strong>No backup has reported yet.</strong>
+        </p>
+        <p className="muted">
+          Whoever runs the server sets this up: the backup script needs a status token. The deployment guide describes it under
+          “Backup status for Admins”.
+        </p>
+      </>
+    );
+  }
+  const { status } = report;
+  return (
+    <>
+      <ul className="backup-notices">
+        {backupNotices(status, now).map((notice) => (
+          <li key={`${notice.title} ${notice.detail}`} className={`alert alert--${notice.tone}`}>
+            <strong>{notice.title}</strong> {notice.detail}
+          </li>
+        ))}
+      </ul>
+      <p className="muted">
+        Reported by the server <When iso={report.receivedAt} now={now} />.
+      </p>
+      <TargetCard name="On this server" status={status} target={status.local} now={now} sizeTerm="Size" drillId={null} />
+      {destinationIds(status).map((id) => (
+        <TargetCard
+          key={id}
+          name={`Destination ${id}`}
+          status={status}
+          target={status.destinations[id]}
+          now={now}
+          sizeTerm="Added by last upload"
+          drillId={id}
+        />
+      ))}
+    </>
+  );
+}

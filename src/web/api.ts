@@ -3,6 +3,7 @@ import type {
   AdminMemberListResponse,
   ApiErrorBody,
   AuthSessionResponse,
+  BackupStatusResponse,
   ChannelDirectoryResponse,
   ChannelMemberListResponse,
   ConversationListResponse,
@@ -717,6 +718,11 @@ export function removeReaction(
 /** GET /api/admin/members — Admin member list with emails, roles, status, and reset metadata. */
 export function fetchAdminMembers(signal?: AbortSignal): Promise<AdminMemberListResponse> {
   return requestJson<AdminMemberListResponse>("/api/admin/members", { method: "GET", signal });
+}
+
+/** GET /api/admin/backup-status — what the host's backup script last reported, for Admins. */
+export function fetchBackupStatus(signal?: AbortSignal): Promise<BackupStatusResponse> {
+  return requestJson<BackupStatusResponse>("/api/admin/backup-status", { method: "GET", signal });
 }
 
 /** PATCH /api/admin/members/:userId — Admin role and/or status update. */
