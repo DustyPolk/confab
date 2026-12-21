@@ -11,6 +11,13 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Added
 
+- The database now offers two views for the online backup that comes next: `backup_contract` (the
+  contract version and the R2 delete grace in seconds) and `r2_object_references` (every R2 object
+  that an Attachment, a User Avatar, or a pending Avatar upload refers to, and whether a snapshot
+  must hold it). A test uploads every kind of object and compares the view with a listing of the
+  bucket, and another fails if a new table or column names an R2 object without the view.
+  `ATTACHMENT_R2_DELETE_GRACE_SECONDS` (default 21600) sets the delete grace. See ADR 0005 and
+  `docs/deployment.md`, "Deleted files stay on disk for 6 hours".
 - Deactivating a Member, from the Members page or its context menu, asks for confirmation first and
   says that the Member loses every private Channel seat and that reactivating does not restore it.
   Reactivating stays one click.
@@ -119,6 +126,14 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Changed
 
+- A file's bytes now leave `r2/` 6 hours after the last reference to them is removed (a deleted
+  Message, an expired or abandoned upload, a replaced or removed Avatar), not at once. Downloads
+  stop at once. Every deletion goes through one queue in the database: a file that is referenced
+  again during the wait is kept, an alarm deletes at most 100 files, and a file that fails to delete
+  is retried after a growing delay (up to an hour) without holding up the others. The Workspace
+  storage quota counts referenced files only, so disk use can exceed it by up to 6 hours of
+  deletions. The Worker no longer deletes an object itself when it cannot reach the Workspace after
+  a failed upload; the pending upload expires and is queued then.
 - Deactivating a Member now also removes them from every private Channel, in the same step.
   Reactivating them restores `#general` only, as before: members of a private Channel must add
   them again, so a reactivated Member no longer reads private Messages posted while they were
@@ -148,6 +163,12 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Upgrade notes
 
+- Migration 23 adds two views, one small table, and two columns and an index on the queues of
+  files waiting to be deleted. It rewrites no large table: it took 16 ms on a 750 MB database with
+  1,000,000 Messages and 100,000 queued deletions. Files that were already queued are deleted 6
+  hours after they were queued, not 6 hours after the upgrade. After the upgrade, files you delete
+  stay on disk for up to 6 hours. An earlier image refuses the migrated data directory, so a
+  rollback restores the pre-upgrade snapshot.
 - Migration 22 removes Members who are already deactivated from their private Channels, as if they
   had been deactivated under the new rule. It deletes only those membership rows. Members of those private Channels must add a reactivated Member again.
 - An installed `confab-backup.service` keeps its old timeouts until you install the new unit file

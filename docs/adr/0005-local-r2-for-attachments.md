@@ -37,9 +37,9 @@ V1 originally reached the `FILES` R2 binding from two separate transport seams (
     `FILES.get` plus sandboxed HTTP download header translation (`nosniff`, `default-src 'none';
     sandbox`, `private, no-store` for Attachments and `private, max-age=31536000, immutable` for
     Avatars).
-  - `deleteAttachmentObject` and `deleteQueuedObjectKeys` — single-object fallback delete
-    and generic deterministic queued-cleanup retry loop (from `src/worker/workspace.ts`
-    maintenance sweeps across Attachments and Avatars).
+  - `deleteQueuedObjectKeys` — the generic deterministic queued-cleanup delete loop (from
+    `src/worker/workspace.ts` maintenance sweeps across Attachments and Avatars). It is the only
+    place that deletes from the bucket; see the 2026-12-21 addendum below.
   - `probeAttachmentStorage` — non-mutating `FILES.head` of the never-created `_health/probe`
     sentinel key for the `/api/health` `files` check (from `src/worker/workspace.ts`).
 - **Containment boundary for a future store swap:** replacing local R2 means reimplementing
@@ -51,3 +51,12 @@ V1 originally reached the `FILES` R2 binding from two separate transport seams (
   binding name and backup/restore assumptions remain operational contracts (README/deployment)
   independent of the concrete storage service.
 - **User Avatars:** uploaded static raster User Avatar images (`PUT /api/auth/me/avatar`, `DELETE /api/auth/me/avatar`, `GET /api/avatars/:avatarId`) reuse the same `FILES` R2 binding, `src/worker/storage/attachments.ts` containment module, authenticated-only Worker delivery, and async `avatar_cleanup` maintenance queue (migrations 13–14, including `pending_avatars` pre-write tracking).
+
+## Addendum (2026-12-21): delete grace and the views as the operations contract
+
+An online backup copies the database at one moment and the files at a slightly later one, so a file that the copied database refers to can be deleted between the two. Two changes make the pair consistent without stopping chat (`.scratch/remote-backups/PLAN.md`, Phase 3).
+
+- **Delete grace.** Nothing deletes a bucket object at once any more. Every path that removes the last reference (Message deletion, pending expiry, upload abort, Avatar replace, remove, abandon) inserts the key into `attachment_cleanup` or `avatar_cleanup` in the same transaction, as before. The maintenance alarm deletes a queued key only when its `queued_at` is at least `ATTACHMENT_R2_DELETE_GRACE_SECONDS` old (default 21600, 6 hours). Before it deletes, it drops the queue row of any key that `r2_object_references` lists again. A drain handles at most 100 rows; a failed delete adds to `failures` and sets `retry_at` (the sweep interval, doubling, at most an hour), so a failing row neither blocks nor starves the rest. The alarm is scheduled for the earliest due row, and the queue survives restarts because it is in SQLite. Downloads and the storage quota do not change: they read SQLite rows, so quota counts referenced bytes only, and disk can hold up to 6 hours of deleted bytes beyond it.
+- **One delete path.** `deleteQueuedObjectKeys` in `src/worker/storage/attachments.ts` is the only call to `FILES.delete`. The two Worker-side fallbacks that deleted an object directly after a failed upload were removed: if the Durable Object cannot be reached, the pending row expires (24 hours for an Attachment, 15 minutes for an Avatar) and queues the object then. `test/unit/r2-delete-paths.test.ts` fails if any other `.delete(` on the bucket, or any other use of the delete helper, appears in `src/worker`.
+- **The views.** Migration 23 creates `backup_contract` (`version`, `r2_delete_grace_seconds`) and `r2_object_references` (`object_key`, `kind` as `attachment`, `avatar` or `pending_avatar`, `required`). The grace is stored in a one-row table that the Workspace rewrites from its configuration at every start, so the view states the value in force. `required` is 1 for attached Attachments and Avatars, whose bytes a Snapshot must hold, and 0 for pending uploads, which may have no bytes yet. A backup reads both views from a `VACUUM INTO` copy, so it needs no running app and no knowledge of table layout. `test/unit/backup-contract-views.test.ts` fails if any column named `*object_key` is added to the schema without being part of the view, and `test/integration/backup-contract.test.ts` uploads every kind of object in workerd and compares the view with the bucket listing on disk.
+- **Guarantee for a backup.** If the database copy is taken at time T and the files are copied before T plus the grace, every key with `required = 1` in the copy is still on disk, because a key leaves the view only by entering a queue that waits the grace first, and a key that is referenced again is never deleted.

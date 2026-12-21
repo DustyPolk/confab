@@ -152,6 +152,14 @@ _Avoid_: Alert level, mute state, subscription mode
 A complete, checksummed copy of the Workspace's data and the deployment's configuration, taken by the host's backup script and restorable as a whole.
 _Avoid_: Backup file, dump
 
+**R2 delete grace**:
+The time (6 hours by default) that a file's bytes stay on disk after the last thing that referenced them is removed. Downloads stop at once; only the deletion waits, so a backup that is still copying files finds every file its database copy refers to.
+_Avoid_: Trash, soft delete, retention
+
+**Backup contract**:
+What the app promises a backup that reads a copy of its database: the `backup_contract` view (version and R2 delete grace) and the `r2_object_references` view (every file the Snapshot must hold).
+_Avoid_: Backup schema, export format
+
 **Backup destination**:
 A place outside the host's backup directory where each new Snapshot is also stored, encrypted: an S3-compatible bucket, Backblaze B2, Azure, Google Cloud Storage, a restic REST server, or a local path.
 _Avoid_: Remote, offsite target, mirror
