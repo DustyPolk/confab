@@ -1750,8 +1750,12 @@ Host prerequisites for `scripts/backup.mjs` and `scripts/restore.mjs`:
 4. **Immediate restart in every path:** `workerd` is started again immediately after the copy
    attempt, whether the copy succeeded or failed, before the snapshot is validated or committed.
    When `CONFAB_HEALTH_URL` is set, the script waits for `/api/health` to return `200`; otherwise
-   it verifies the container is running. A stop/copy/validation/commit failure, or an interrupt
-   (`SIGINT`/`SIGTERM`), restarts `workerd`, removes partial staging, and exits non-zero. The
+   it verifies the container is running. A stop/copy/validation/commit failure, or a signal
+   (`SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`), restarts `workerd`, removes partial staging, and
+   exits non-zero. A stop that was cut short (for example by `systemctl stop`, whose SIGTERM also
+   reaches the `docker compose stop` client) can leave `workerd` still shutting down; the script
+   then waits up to the grace period plus 10 seconds for it to exit before it starts it, and checks
+   health afterwards. The
    maintenance window is therefore the stop + copy + restart time; see
    [Maintenance window](#maintenance-window-and-failure-behavior).
 5. **Quiescence checks:** the copied data must contain no `*.sqlite-wal` or `*.sqlite-shm` files,
@@ -1901,12 +1905,31 @@ journalctl -u confab-backup.service -n 100
 
 With [backup destinations](#backup-destinations) the same run also uploads and verifies each
 snapshot after `workerd` is back up, one destination at a time, each within its
-`CONFAB_DEST_<ID>_BUDGET_MINUTES` (default 60). `TimeoutStartSec` in the service must cover the local
-snapshot (allow an hour), plus the sum of the destination budgets, plus 10 minutes. The shipped 4 hours
-fits two destinations at the default budget. Raise it when you add a destination or raise a budget, for
-example for the first upload of a large Workspace over a slow link. When `TimeoutStartSec` runs out,
-systemd sends SIGTERM. The run then stops the running upload, records `status.json`, releases its
-lock, and exits within seconds, well inside the unit's `TimeoutStopSec=2min`.
+`CONFAB_DEST_<ID>_BUDGET_MINUTES` (default 60). `TimeoutStartSec` in the service must cover the
+longest the run can take, which is the sum of these limits:
+
+| Part | Limit | Default |
+| --- | --- | --- |
+| Stopping `workerd` | the Compose `stop_grace_period` plus 30 seconds | 1 min |
+| Copying `/data` | `CONFAB_COPY_TIMEOUT_SECONDS` | 60 min |
+| Restarting `workerd` | `CONFAB_HEALTH_TIMEOUT_SECONDS` (15 seconds without a health URL) | 1 min |
+| Preflight, hashing the copy, commit, pruning, ping | no limit of their own; allow a margin | 10 min |
+| Checking and pulling the restic image (only with destinations) | 1 minute plus 10 minutes | 11 min |
+| Uploads | the sum of every destination's budget | 60 min each |
+
+With the defaults that is 83 minutes plus 60 minutes per destination: 203 minutes for two
+destinations. The shipped `TimeoutStartSec=4h` (240 minutes) fits two destinations at the default
+budget and not three. Raise it when you add a destination or raise a budget, for example for the
+first upload of a large Workspace over a slow link. At the start of each run under systemd, the
+script reads the unit's `TimeoutStartSec` and logs a warning that names these numbers when it is too
+short. When `TimeoutStartSec` runs out, systemd sends SIGTERM: the run stops the running upload,
+records that destination and every later one as `interrupted` in `status.json`, releases its lock,
+and exits within seconds, well inside the unit's `TimeoutStopSec=2min`. A destination that never gets
+its turn therefore shows `interrupted`, not its last success.
+
+The timer starts one run a day. If a run is still going when the timer fires again (possible only
+when `TimeoutStartSec` and the budgets add up to more than a day), systemd does not start another
+run, so that day has no new snapshot. The script warns when its limits add up to more than a day.
 
 Edit the unit paths (`/opt/confab`, `/usr/bin/node`) if the checkout or Node 26 binary live
 elsewhere. `OnCalendar=*-*-* 03:00:00` with `Persistent=true` runs a missed backup after host
@@ -2010,7 +2033,7 @@ This version uploads and verifies. Restoring from a destination is not automated
    `AWS_DEFAULT_REGION`, `B2_ACCOUNT_ID`, `B2_ACCOUNT_KEY`, `AZURE_ACCOUNT_NAME`,
    `AZURE_ACCOUNT_KEY`, `AZURE_ACCOUNT_SAS`, `AZURE_ENDPOINT_SUFFIX`, `GOOGLE_PROJECT_ID`,
    `RESTIC_REST_USERNAME`, `RESTIC_REST_PASSWORD`. Any other key, or any line that is not
-   `KEY=value`, stops the run and names the line number (never the key or the value, so a pasted
+   `KEY=value`, keeps that destination from uploading (`config_invalid`) and names the line number (never the key or the value, so a pasted
    `<key id>=<secret>` line does not put the key id in the journal). That keeps this file from setting
    restic's own options.
 
@@ -2115,21 +2138,27 @@ A failure at any step is recorded for that destination, the others still run, th
 stays committed, and the run exits non-zero. A step that would run past the budget is stopped, and
 that destination fails with `budget_exceeded`.
 
-SIGINT or SIGTERM (Ctrl-C, `systemctl stop`, or the unit's start timeout) stops the run at once. The
-running restic container is removed, the destination being uploaded is recorded as `interrupted`
-(later ones keep their last status), the backup lock is released, and the exit status is 128 plus
-the signal number (143 for SIGTERM). A signal while `workerd` is stopped restarts it, removes the
-partial staging directory, records the local snapshot as `interrupted`, and exits the same way; no
-ping is sent in that case. Only SIGKILL (for example after `TimeoutStopSec`) can leave the lock
-behind; see the troubleshooting row for the lock. The next run retries (restic skips what it already
-stored). restic's own output is never shown, because a remote repository controls it; the log has a
-failure code and a fixed hint.
+SIGINT, SIGTERM, SIGHUP, or SIGQUIT (Ctrl-C, `systemctl stop`, the unit's start timeout, a dropped
+SSH session, or a closed terminal) stops the run. During the uploads it stops at once: the running
+restic container gets SIGTERM, and is removed by name if it is still there 10 seconds later; that
+destination and every later one are recorded as `interrupted`. During the local snapshot the stop,
+the copy, and the restart are blocking `docker` calls, so the run stops when the current call
+returns: at once when the same signal also ended that call (systemd signals every process of the
+unit, and a hangup signals the whole process group), otherwise when it finishes (the copy can take
+up to `CONFAB_COPY_TIMEOUT_SECONDS`). It then restarts `workerd` if this run stopped it, removes the
+partial staging directory, and records the local snapshot as `interrupted`. Either way the backup
+lock is released, the `/fail` ping is sent, and the exit status is 128 plus the signal number (129
+SIGHUP, 130 SIGINT, 131 SIGQUIT, 143 SIGTERM). A closed terminal or pipe does not stop the run: log
+lines that cannot be written are dropped. Only SIGKILL (for example after `TimeoutStopSec`) can leave
+the lock behind; see the troubleshooting row for the lock. The next run retries (restic skips what it
+already stored). restic's own output is never shown, because a remote repository controls it; the
+log has a failure code and a fixed hint.
 
 #### Failure codes
 
 | Code | Meaning and fix |
 | --- | --- |
-| `config_invalid` | A destination setting or a secret file is wrong. The message names the setting and the file's role, never a value. Nothing was stopped or copied. |
+| `config_invalid` | A destination setting or a secret file is wrong. The message names the setting and the file's role, never a value. The local snapshot is still taken. A problem in one destination's own settings or files (a password file at mode `0644`, a changed owner, a Google key file that is not JSON) skips only that destination; the others upload. A problem that belongs to no one destination (an unknown `CONFAB_DEST_` variable, a bad `CONFAB_DESTINATIONS` list, a bad `CONFAB_RESTIC_IMAGE`) skips every destination, and each one it can name is recorded as `config_invalid`. |
 | `repository_unreachable` | The repository could not be reached or opened: wrong endpoint or bucket name, no route, DNS failure, a refused connection, a local directory that is missing, or a location that is not initialised (run `pnpm backup:init-destination <ID>`). Check from the host with `docker run --rm restic/restic ...`, or `curl` the endpoint. |
 | `auth_failed` | The provider refused the keys: wrong or expired key, or a key without access to that bucket. Fix the credentials file. |
 | `wrong_password` | The password file does not open this repository (restic exit 12). Restore the right file; do not run init again. |
@@ -2146,18 +2175,21 @@ failure code and a fixed hint.
 `<CONFAB_BACKUP_DIR>/status.json` (mode `0600`) records, for the local snapshot and each
 destination, the last attempt, its outcome, the failure code, the last success, the snapshot id, the
 size added, and the duration. It never holds restic's messages or a path. A failure keeps the last
-success's time, so a destination that has stopped working is visible as a growing gap.
+success's time, so a destination that has stopped working is visible as a growing gap. When a local
+step after the commit fails (weekly promotion or local pruning), the local entry is `failed` but its
+snapshot id and size are this run's committed snapshot.
 
 #### Notice a backup that did not run
 
 Set `CONFAB_BACKUP_PING_URL` to a dead-man's-switch URL (for example from healthchecks.io). The run
 sends a `GET` to it when the local backup and every destination succeeded, and to `<URL>/fail` after
 any other run that got as far as reading its settings: a preflight failure, invalid destination
-settings, a local or destination failure, or a signal during the uploads. Two cases send nothing: a
-run that fails before it can read `CONFAB_BACKUP_PING_URL`, and a signal while `workerd` is stopped
-(that path restarts `workerd` and exits at once). In both cases the service that holds the URL
-notices the silence, as it does when no run happens at all. A ping that gets a non-2xx answer (for
-example a mistyped URL) is logged as a warning. The URL is never logged.
+settings, a local or destination failure, or a signal. A run that fails before it can read
+`CONFAB_BACKUP_PING_URL` sends nothing; the service that holds the URL notices the silence, as it
+does when no run happens at all. A URL that is not an `http` or `https` URL (for example one typed
+without `https://`) cannot be pinged: the run logs a warning, still takes the snapshot and uploads,
+and exits non-zero. A ping that gets a non-2xx answer is logged as a warning. The URL is never
+logged.
 
 #### Restoring from a destination by hand
 
@@ -2192,9 +2224,13 @@ that script's checks: whoever holds the repository password can make a snapshot 
 test server (versitygw) and a local path. It proves initialisation (including the refusal of
 another install's repository), upload, the listing check, deduplication, retention, detection of a
 corrupted pack, and the failure codes above. It sends SIGTERM to a run that is uploading to a hung
-destination (a paused server that accepts connections and never answers), then checks the
-exit status 143, that no restic container is left, that the lock is gone, the `interrupted` record,
-an intact local snapshot, and that the next run succeeds. It also checks that no secret appears in
+destination (a paused server that accepts connections and never answers) after stopping the restic
+process too (SIGSTOP), so only the run's own removal by name can clear its container, then checks the exit status 143,
+that the container is gone, that the lock is gone, the `interrupted` record, an intact local
+snapshot, and that the next run succeeds. It sends SIGHUP to a run's whole process group with its
+stdout and stderr closed, as a dropped SSH session does, and checks the same with exit status 129. It
+cuts a `docker stop` short while a container takes 3 seconds to stop and checks that the restart
+waits for it and leaves it running. It also checks that no secret appears in
 the test's log lines, the output of its child runs, the `status.json` those runs wrote, or the
 `docker run` argv of any restic run it started. Init and the upload are driven through the same
 loader and functions the scripts use; only the lookup of a running Compose stack is replaced. It does
@@ -3004,14 +3040,14 @@ a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/hea
 | Ports 80/443 already in use | Stop the conflicting service, or use `CONFAB_HTTP_BIND`/`CONFAB_HTTPS_BIND` for a loopback/local run. `pnpm smoke:production` and `pnpm test:backup-restore` require free loopback 80/443. |
 | Caddy/browser warns about the certificate locally | Caddy's internal CA root is not trusted on the client. Extract `root.crt` from `caddy-data` or use the `--cacert`/`SSL_CERT_FILE` mechanism. |
 | State looks reset | Ensure the `data` volume is still mounted at `/data` and the Worker name/config is unchanged; `docker compose down -v` deletes the volume. |
-| Backup exits with “Another backup or restore operation appears to be running” | The exclusive `.backup.lock` in `CONFAB_BACKUP_DIR` is held by a running backup/restore or was left by a crash or a SIGKILL (SIGINT and SIGTERM release it). The message names the lock's process id. Check `systemctl status confab-backup.service` and `ps -o pid,lstart,args -p <pid>`. If neither shows a backup or restore running, remove the lock file and rerun. The lock is never removed automatically: a process id can be reused, and a wrong guess would let two runs write the same snapshots. |
+| Backup exits with “Another backup or restore operation appears to be running” | The exclusive `.backup.lock` in `CONFAB_BACKUP_DIR` is held by a running backup/restore or was left by a crash or a SIGKILL (SIGINT, SIGTERM, SIGHUP, and SIGQUIT release it). The message names the lock's process id. Check `systemctl status confab-backup.service` and `ps -o pid,lstart,args -p <pid>`. If neither shows a backup or restore running, remove the lock file and rerun. The lock is never removed automatically: a process id can be reused, and a wrong guess would let two runs write the same snapshots. |
 | Backup host crashed or was killed while `workerd` was stopped | Start the stack (`docker compose up -d`), confirm `/api/health`, remove the stale `.backup.lock` after confirming no backup is running, and rerun. Stale `.staging-*` artifacts are cleaned on the next run; prior snapshots remain intact. |
 | Backup says workerd is not running and its previous exit code was non-zero | The service is already stopped from an unclean shutdown (for example SIGKILL), so the data directory cannot be assumed quiescent. Start the stack, confirm health, and rerun the backup so it can stop workerd gracefully; prior snapshots are untouched. |
 | Backup fails with “Backup destination … is inside the live data volume” | `CONFAB_BACKUP_DIR` is inside (or contains) the `/data` volume mount. Point it at a separate host path such as `/var/backups/confab`; the backup refuses before stopping workerd. |
 | Backup fails with “workerd did not stop gracefully” or SQLite WAL/SHM remaining | The container exited non-zero or did not checkpoint cleanly (for example a SIGKILL after the 30s grace period). The backup stops before committing; prior snapshots are untouched and workerd was restarted. Check `docker compose logs workerd`, then rerun. |
 | Backup fails with “Failed to copy /data” | `docker cp` failed (for example destination disk full or permission error). Workerd was restarted and prior snapshots were not pruned; free space/fix permissions and rerun. Stale staging is cleaned on the next run. |
 | A backup exits non-zero after "committed, but N of M destination(s) failed" | The local snapshot is complete. The failure code per destination is in the log and in `status.json`; see [Failure codes](#failure-codes). The next run retries. |
-| A backup stops with "Backup destination settings are invalid" | A `CONFAB_DESTINATIONS` or `CONFAB_DEST_<ID>_*` setting, a password file, or a credentials file is wrong. The message names the setting or the file's role (for example "the credentials file: key X is not allowed"), never a value. Nothing was stopped or copied. Fix it and rerun. |
+| A backup exits non-zero after "Destination X does not upload this run" or "The backup destination settings are invalid" | A `CONFAB_DESTINATIONS` or `CONFAB_DEST_<ID>_*` setting, a password file, or a credentials file is wrong. The message names the setting or the file's role, and for a credentials file the line number (for example "the credentials file: line 3 names a key that is not allowed"), never a value. The local snapshot was still taken. The first message skips only that destination; the second, for a problem that belongs to no one destination, skips them all. Fix it; the next run uploads again. |
 | Weekly snapshot missing for a week | The nightly for the promotion weekday did not run successfully, or weekly promotion failed (reported non-zero after committing that night's nightly). Prior weeklies remain; check the backup log and run a manual backup. Choose a promotion weekday your schedule reliably hits (`CONFAB_WEEKLY_PROMOTION_WEEKDAY`). |
 | Backup directory contains unrecognized/invalid snapshot directories | They are warned about, excluded from retention counts, and never deleted automatically. Inspect the manifest/paths (for example a partial manual copy) before removing them; valid snapshots are unaffected. |
 | Restore fails with “Snapshot … failed integrity verification” | The snapshot is corrupt or partial (missing/extra file, size or SHA-256 mismatch, or manifest inconsistency). Nothing live was changed. Pick another nightly/weekly snapshot; do not edit snapshots to bypass checksums. |

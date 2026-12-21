@@ -36,13 +36,17 @@ ExecStart=/usr/bin/node /opt/confab/scripts/backup.mjs
 # prunes prior good snapshots. With backup destinations (env/backup.env.example)
 # the same run then uploads and verifies the snapshot, one destination at a
 # time, each within its CONFAB_DEST_<ID>_BUDGET_MINUTES (default 60).
-# TimeoutStartSec must cover the local snapshot (allow 1h) plus the sum of the
-# destination budgets plus 10 minutes: 4h fits two destinations at the default
-# budget. Raise it when you add destinations or raise a budget. When it runs
-# out, systemd sends SIGTERM: the script stops the running upload, records
-# status.json, releases its lock, and exits within about 30 seconds, well
-# inside TimeoutStopSec, after which systemd would SIGKILL it and leave the
-# lock behind.
+# TimeoutStartSec must cover the longest run: the workerd stop (grace + 30s),
+# the copy (CONFAB_COPY_TIMEOUT_SECONDS, default 1h), the restart and health
+# wait (default 1min), a 10min margin, the restic image check and pull
+# (11min, with destinations), and the sum of the destination budgets. At the
+# defaults that is 83min + 60min per destination, so 4h fits two destinations
+# and not three (docs/deployment.md, "Scheduling"). Each run reads this value
+# and warns, naming the numbers, when it is too short. When it runs out,
+# systemd sends SIGTERM: the script stops the running upload, records it and
+# every later destination as interrupted in status.json, releases its lock,
+# and exits within about 30 seconds, well inside TimeoutStopSec, after which
+# systemd would SIGKILL it and leave the lock behind.
 TimeoutStartSec=4h
 TimeoutStopSec=2min
 Nice=10

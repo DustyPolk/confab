@@ -22,17 +22,23 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   container (restic 0.20.0, by digest) on Docker's default bridge, never a Compose network, and
   the chat server gets no route out and no bucket key. Create a repository with
   `pnpm backup:init-destination <ID>`. A destination that fails never stops the others and never
-  touches the local snapshot; the run exits non-zero with a failure code. The password and keys
+  touches the local snapshot; the run exits non-zero with a failure code. A wrong destination
+  setting or secret file, or a malformed `CONFAB_BACKUP_PING_URL`, never stops the local snapshot
+  either: one destination's own problem skips only that destination (`config_invalid`), a problem
+  that belongs to no one destination skips them all, and the run exits non-zero after the
+  snapshot. The password and keys
   are never in a log, an argument, or `status.json`. The backup also writes
   `<CONFAB_BACKUP_DIR>/status.json` and can ping `CONFAB_BACKUP_PING_URL`. A deployment with no
   destinations behaves as before. Restoring from a destination is not automated yet. See ADR 0009
   and `docs/deployment.md`, "Backup destinations".
   - Each destination has one time budget for all its steps, `CONFAB_DEST_<ID>_BUDGET_MINUTES`
     (default 60). A destination that runs out fails with `budget_exceeded`.
-  - SIGINT or SIGTERM (`systemctl stop`, or the unit's start timeout) stops the run cleanly. The
-    restic container is removed, `status.json` records `interrupted`, the backup lock is released,
-    and the exit status is 128 plus the signal number. The lock-held message says what to check
-    before removing a lock that a SIGKILL left behind.
+  - SIGINT, SIGTERM, SIGHUP, or SIGQUIT (`systemctl stop`, the unit's start timeout, Ctrl-C, or a
+    dropped SSH session) stops the run cleanly, also while `workerd` is stopped for the copy.
+    `workerd` is restarted, the restic container is removed, `status.json` records `interrupted`,
+    the backup lock is released, the `/fail` ping is sent, and the exit status is 128 plus the
+    signal number. A closed terminal or pipe no longer ends a run. The lock-held message says what
+    to check before removing a lock that a SIGKILL left behind.
   - The local snapshots are pruned before the uploads start.
   - Google Cloud Storage takes a service-account key in
     `CONFAB_DEST_<ID>_GOOGLE_CREDENTIALS_FILE`.
@@ -56,8 +62,15 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   including whoever created the Channel, that removals are not announced, and that a removed Member
   comes back only if a member adds them again.
 - `confab-backup.service` now allows 4 hours (`TimeoutStartSec=4h`, was 2h) and sets
-  `TimeoutStopSec=2min`. Raise `TimeoutStartSec` to cover the local hour, plus every
-  destination's budget, plus 10 minutes.
+  `TimeoutStopSec=2min`. `TimeoutStartSec` must cover 83 minutes (at the default copy timeout,
+  grace period, and health wait) plus every destination's budget; `docs/deployment.md`,
+  "Scheduling", has the formula. A run under systemd warns, naming the numbers, when it does not.
+- A backup whose `workerd` stop is cut short (for example by `systemctl stop`) now waits for
+  `workerd` to finish stopping before it starts it again, and checks health afterwards. Before,
+  `workerd` could be left stopped.
+- A backup or restore command that a signal ends (for example a `docker cp` killed with the
+  backup's process group) now counts as failed. Before, it counted as successful, so a partial copy
+  could pass as complete.
 
 ### Upgrade notes
 

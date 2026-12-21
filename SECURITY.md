@@ -97,14 +97,15 @@ to a bucket or path the operator names. The chat server is not involved: `worker
 and never holds a bucket key or the repository password. restic runs in a pinned container on
 Docker's default bridge (a local path: no network), never on a Compose network, as the account that
 runs the backup, with a read-only filesystem, all capabilities dropped, and `no-new-privileges`, and
-it mounts only the snapshot (read-only), its cache, the password file (read-only), and a local
-repository. Output from restic and from a remote repository is untrusted: it is parsed into a closed
+it mounts only the snapshot (read-only), its cache, the password file (read-only), a `gs:`
+destination's service-account key file (read-only), and a local repository. Output from restic and from a remote repository is untrusted: it is parsed into a closed
 result, mapped to one of a fixed set of failure codes, and never printed, logged, or written to
 `status.json`. The password and bucket keys are never in an argument, a log line, an error message, or
 `status.json`. The password file and the credentials file must be regular files (no symlink), mode
 `0600` or `0400`, owned by the account that runs the backup; so must a `gs:` destination's
 service-account key file, which must also be a JSON object and is mounted read-only. The credentials
-file accepts only 13 named keys and stops the run on any other line, naming its line number only
+file accepts only 13 named keys, and any other line keeps that destination from uploading
+(`config_invalid`; the local snapshot and the other destinations still run), naming its line number only
 (never the key, which could be a pasted access key id, and never the value). Repository strings and
 option values are checked before they reach a command line: no keys or query strings in a
 repository, no `sftp:` or `rclone:`, no `rest:http://` with credentials to a public host, and a local
