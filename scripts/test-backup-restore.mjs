@@ -2983,9 +2983,11 @@ async function runSafetyCopyCommandsPhase() {
   const nightly = runBackupForDate("2026-12-23");
   const nightlyOutput = combinedOutput(nightly);
   assert(
-    nightly.status !== 0 && nightlyOutput.includes("safety_copy_pending") && /\/data is not complete\. Do not start workerd before you resolve it/.test(nightlyOutput) && !/Start the service/.test(nightlyOutput),
+    nightly.status !== 0 && /\/data is not complete\. Do not start workerd before you resolve it/.test(nightlyOutput) && !/Start the service/.test(nightlyOutput),
     `partial: the nightly with workerd killed did not say to resolve the safety copy first:\n${truncate(nightlyOutput)}`,
   );
+  const nightlyStatus = JSON.parse(fs.readFileSync(path.join(backupDir, "status.json"), "utf8")).local;
+  assert(nightlyStatus.failureCode === "safety_copy_pending", `partial: the nightly with workerd killed recorded ${JSON.stringify(nightlyStatus)}`);
   assert(!workerdContainer().state.running, "partial: the nightly started workerd on incomplete data");
   refusals("partial", ["--discard-safety-copy"]);
   const rolledPartial = runNodeScript("restore.mjs", ["--roll-back-to-safety-copy"]);
