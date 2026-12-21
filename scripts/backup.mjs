@@ -427,7 +427,7 @@ async function runBackup({ config, plan, promotionWeekday, context, signal, onli
       }
       const dropped = ops.dropEmptyWalFiles(dataDir, workerLayout.sqliteDir);
       if (dropped.length > 0) {
-        logger.info(`Left out ${dropped.join(", ")}: an empty write-ahead log and its index, which the online snapshot helper leaves beside a database workerd had closed. They hold no data.`);
+        logger.info(`Left out ${dropped.join(", ")}: an empty write-ahead log and its index, which a read-only reader such as the online snapshot helper leaves beside a database workerd had closed. They hold no data.`);
       }
       if (workerdWasRunning) {
         logger.info(`workerd maintenance window: ${maintenanceWindowMs}ms (stop, data copy, restart)`);

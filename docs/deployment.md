@@ -2163,7 +2163,12 @@ These are the documented facts the design rests on, and what was measured here.
   databases it has open. They stay until `workerd` next opens and closes that database, they hold
   no data, and the stop-and-copy method leaves an empty `-wal` and its `-shm` out of its copy (see
   [What a backup captures](#what-a-backup-captures)). Caddy's health probe reaches the Durable
-  Object every 5 seconds, so on the shipped stack this happens only while Caddy is down. A write to
+  Object every 5 seconds, so on the shipped stack this happens only while Caddy is down. One rarer
+  case leaves a `-wal` that is not empty: if `workerd` writes to a database and then closes it while
+  the helper is still reading it, `workerd` cannot checkpoint on that close and the `-wal` keeps its
+  committed frames. The live data is intact and `workerd` folds the log in when it next opens that
+  database, but until then the stop-and-copy method refuses the copy (`copy_failed`), because a
+  non-empty `-wal` is never left out. A write to
   anything under `r2/` or to a top-level name fails with a read-only file system error.
 - **Rollback-journal databases.** A reader of a database that is not in WAL mode takes locks that
   block the writer, so the helper checks `PRAGMA journal_mode` on every database first and refuses
