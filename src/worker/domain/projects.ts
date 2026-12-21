@@ -19,6 +19,7 @@ import type { MessageAuthor } from "../../shared/api";
 import {
   MAX_PROJECTS_PER_CHANNEL,
   MAX_TASKS_PER_PROJECT,
+  compareTasks,
   type CreateTaskInput,
   type Project,
   type Task,
@@ -345,11 +346,11 @@ export function getProject(sql: DomainSqlStorage, input: ProjectRefInput): GetPr
   }
   const rows = sql
     .exec<TaskRow>(
-      `${TASK_SELECT} WHERE t.project_id = ? ORDER BY t.status, t.position, t.id`,
+      `${TASK_SELECT} WHERE t.project_id = ?`,
       input.projectId,
     )
     .toArray();
-  return { status: "ok", project, tasks: rows.map(toTask) };
+  return { status: "ok", project, tasks: rows.map(toTask).sort(compareTasks) };
 }
 
 export interface RenameProjectInput extends ProjectRefInput {

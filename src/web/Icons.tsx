@@ -403,3 +403,75 @@ export function ExternalLinkIcon({ size = 15, ...props }: IconProps): React.JSX.
     </svg>
   );
 }
+
+export function TableIcon({ size = 16, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <rect x="3" y="4" width="14" height="12" rx="1.8" />
+      <path d="M3 8h14M3 12h14M8.5 8v8" />
+    </svg>
+  );
+}
+
+export function BoardIcon({ size = 16, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <rect x="3" y="4" width="14" height="12" rx="1.8" />
+      <path d="M7.7 4v12M12.3 4v12" />
+    </svg>
+  );
+}
+
+export function TitleIcon({ size = 16, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M2.5 15L6.3 5l3.8 10M3.8 11.7h5" />
+      <circle cx="14.3" cy="12.4" r="2.6" />
+      <path d="M16.9 9.8V15" />
+    </svg>
+  );
+}
+
+export function StatusIcon({ size = 16, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M10 3v3M10 14v3M3 10h3M14 10h3M5 5l2.1 2.1M12.9 12.9L15 15M15 5l-2.1 2.1M7.1 12.9L5 15" />
+    </svg>
+  );
+}
+
+export function CalendarIcon({ size = 16, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <rect x="3.5" y="4.5" width="13" height="12" rx="1.8" />
+      <path d="M3.5 8.5h13M7 3v3M13 3v3" />
+    </svg>
+  );
+}
+
+export function PriorityIcon({ size = 16, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M5 10l5-5 5 5M5 15l5-5 5 5" />
+    </svg>
+  );
+}
+
+export function ProjectIcon({ size = 16, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <circle cx="10" cy="10" r="7" />
+      <circle cx="10" cy="10" r="3.6" />
+      <circle cx="10" cy="10" r="0.6" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function SidePeekIcon({ size = 16, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <rect x="3" y="4" width="14" height="12" rx="1.8" />
+      <path d="M11 4v12" />
+    </svg>
+  );
+}

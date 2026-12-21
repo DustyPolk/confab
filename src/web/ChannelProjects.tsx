@@ -1,12 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { AuthSessionResponse, ChannelSummary, MemberDirectoryEntry } from "../shared/api";
 import { PROJECT_NAME_MAX_LENGTH, type Project } from "../shared/projects";
 import type { ProjectViewMode } from "../shared/routes";
 import { ApiRequestError, fetchChannelMembers } from "./api";
+import { PlusIcon, ProjectIcon, StatusIcon, TableIcon, TitleIcon, UsersIcon } from "./Icons";
 import { ProjectView } from "./ProjectView";
 import { useRealtime } from "./realtime";
 import { channelProjectsPath, handleSpaLinkClick } from "./router";
+import { PersonLabel } from "./TaskFieldControls";
 import { useProjectList, type ProjectScreenHandlers } from "./use-projects";
 
 export interface ProjectsRoute {
@@ -65,11 +67,12 @@ export function ChannelProjects(props: ChannelProjectsProps): React.JSX.Element 
   );
 }
 
-function progressLabel(project: Project): string {
-  return project.taskCount === 0
-    ? "No tasks yet"
-    : `${project.doneTaskCount} of ${project.taskCount} done`;
-}
+const LIST_COLUMNS: ReadonlyArray<{ name: string; icon: ReactNode }> = [
+  { name: "Project name", icon: <TitleIcon size={16} /> },
+  { name: "Completion", icon: <StatusIcon size={16} /> },
+  { name: "Tasks", icon: <TableIcon size={16} /> },
+  { name: "Created by", icon: <UsersIcon size={16} /> },
+];
 
 function ProjectList({
   channel,
@@ -78,6 +81,7 @@ function ProjectList({
   onAccessLost,
 }: ChannelProjectsProps): React.JSX.Element {
   const list = useProjectList(channel.id, { onSignedOut, onAccessLost });
+  const nameField = useRef<HTMLInputElement>(null);
   const [name, setName] = useState("");
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -109,93 +113,156 @@ function ProjectList({
     }
   }
 
+  const { projects } = list;
   return (
-    <section className="projects" aria-labelledby="projects-heading" data-testid="project-list">
-      <div className="projects-inner">
-        <h3 id="projects-heading" className="projects-title">
-          Projects
-        </h3>
-        <form
-          className="project-create"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void handleCreate();
-          }}
+    <section
+      className="projects projects--open"
+      aria-labelledby="projects-heading"
+      data-testid="project-list"
+    >
+      <div className="project-head">
+        <div className="project-heading">
+          <ProjectIcon size={30} className="project-icon" />
+          <h3 id="projects-heading" className="projects-title">
+            Projects
+          </h3>
+        </div>
+        <button
+          type="button"
+          className="button button--primary project-new"
+          onClick={() => nameField.current?.focus()}
         >
-          <div className="field">
-            <label className="sr-only" htmlFor="new-project-name">
-              New project name
-            </label>
-            <input
-              id="new-project-name"
-              value={name}
-              maxLength={PROJECT_NAME_MAX_LENGTH}
-              placeholder="New project name"
-              autoComplete="off"
-              aria-invalid={createError !== null ? true : undefined}
-              aria-describedby={createError !== null ? "new-project-error" : undefined}
-              onChange={(event) => {
-                setName(event.target.value);
-                setCreateError(null);
-              }}
-            />
-          </div>
-          <button type="submit" className="button button--primary" disabled={creating}>
-            {creating ? "Creating…" : "Create project"}
-          </button>
-        </form>
-        {createError !== null ? (
-          <p id="new-project-error" className="field-error" role="alert">
-            {createError}
-          </p>
-        ) : null}
-
-        {list.error !== null ? (
-          <div className="projects-state">
-            <div className="alert alert--error" role="alert">
-              {list.error}
-            </div>
-            <button type="button" className="button button--ghost" onClick={list.retry}>
-              Try again
-            </button>
-          </div>
-        ) : list.projects === null ? (
-          <p className="muted" role="status">
-            Loading projects…
-          </p>
-        ) : list.projects.length === 0 ? (
-          <div className="projects-state">
-            <p className="empty-title">No projects in #{channel.slug} yet</p>
-            <p className="muted">
-              Create one to track tasks here. Everyone in this channel can see and edit it.
-            </p>
-          </div>
-        ) : (
-          <ul className="project-rows">
-            {list.projects.map((project) => {
-              const href = channelProjectsPath(channel.slug, project.id);
-              return (
-                <li key={project.id}>
-                  <a
-                    className="project-row"
-                    href={href}
-                    onClick={(event) => handleSpaLinkClick(event, href, onNavigate)}
-                  >
-                    <span className="project-row-name">{project.name}</span>
-                    <progress
-                      className="project-progress"
-                      aria-hidden="true"
-                      value={project.doneTaskCount}
-                      max={Math.max(project.taskCount, 1)}
-                    />
-                    <span className="project-row-count">{progressLabel(project)}</span>
-                  </a>
-                </li>
-              );
-            })}
-          </ul>
-        )}
+          New
+        </button>
       </div>
+      {list.error !== null ? (
+        <div className="projects-state">
+          <div className="alert alert--error" role="alert">
+            {list.error}
+          </div>
+          <button type="button" className="button button--ghost" onClick={list.retry}>
+            Try again
+          </button>
+        </div>
+      ) : projects === null ? (
+        <p className="muted" role="status">
+          Loading projects…
+        </p>
+      ) : (
+        <div className="task-table-scroll">
+          <table className="task-table project-table">
+            <thead>
+              <tr>
+                {LIST_COLUMNS.map(({ name: column, icon }) => (
+                  <th key={column} scope="col">
+                    <span className="column-name">
+                      {icon}
+                      {column}
+                    </span>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {projects.map((project) => (
+                <ProjectRow
+                  key={project.id}
+                  project={project}
+                  href={channelProjectsPath(channel.slug, project.id)}
+                  onNavigate={onNavigate}
+                />
+              ))}
+            </tbody>
+            <tfoot>
+              <tr>
+                <td colSpan={LIST_COLUMNS.length}>
+                  <form
+                    className="task-add"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void handleCreate();
+                    }}
+                  >
+                    <PlusIcon size={16} />
+                    <input
+                      ref={nameField}
+                      aria-label="New project name"
+                      value={name}
+                      maxLength={PROJECT_NAME_MAX_LENGTH}
+                      placeholder="New project"
+                      autoComplete="off"
+                      enterKeyHint="done"
+                      readOnly={creating}
+                      aria-invalid={createError !== null ? true : undefined}
+                      aria-describedby={createError !== null ? "new-project-error" : undefined}
+                      onChange={(event) => {
+                        setName(event.target.value);
+                        setCreateError(null);
+                      }}
+                    />
+                  </form>
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+          {createError !== null ? (
+            <p id="new-project-error" className="field-error" role="alert">
+              {createError}
+            </p>
+          ) : null}
+          {projects.length === 0 ? (
+            <div className="projects-state">
+              <p className="empty-title">No projects in #{channel.slug} yet</p>
+              <p className="muted">
+                Name one above and press Enter. Everyone in this channel can see and edit it.
+              </p>
+            </div>
+          ) : null}
+        </div>
+      )}
     </section>
+  );
+}
+
+function ProjectRow({
+  project,
+  href,
+  onNavigate,
+}: {
+  project: Project;
+  href: string;
+  onNavigate: ChannelProjectsProps["onNavigate"];
+}): React.JSX.Element {
+  const { taskCount, doneTaskCount } = project;
+  const percent = taskCount === 0 ? 0 : Math.floor((doneTaskCount / taskCount) * 100);
+  return (
+    <tr>
+      <th scope="row">
+        <a
+          className="task-name"
+          href={href}
+          onClick={(event) => handleSpaLinkClick(event, href, onNavigate)}
+        >
+          <ProjectIcon size={16} className="project-row-icon" />
+          <span className="task-name-text">{project.name}</span>
+        </a>
+      </th>
+      <td>
+        <span className="property project-completion">
+          {percent}%
+          <progress aria-hidden="true" value={doneTaskCount} max={Math.max(taskCount, 1)} />
+        </span>
+      </td>
+      <td>
+        <span className="property">
+          {taskCount === 0 ? "No tasks yet" : `${doneTaskCount} of ${taskCount} done`}
+        </span>
+      </td>
+      <td>
+        <span className="property">
+          <PersonLabel person={project.createdBy} />
+        </span>
+      </td>
+    </tr>
   );
 }

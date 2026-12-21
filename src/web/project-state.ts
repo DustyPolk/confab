@@ -144,12 +144,31 @@ export function isOverdue(task: Pick<Task, "dueDate" | "status">, today = todayD
   return task.dueDate !== null && task.status !== "done" && task.dueDate < today;
 }
 
+const DAYS_PER_CALENDAR = 42;
+
+/** The six weeks a calendar shows for `month` (`YYYY-MM`), as dates, starting on a Sunday. */
+export function calendarDays(month: string): string[] {
+  const first = new Date(`${month}-01T00:00:00.000Z`);
+  return Array.from({ length: DAYS_PER_CALENDAR }, (_, index) => {
+    const day = new Date(first);
+    day.setUTCDate(1 - first.getUTCDay() + index);
+    return day.toISOString().slice(0, 10);
+  });
+}
+
+/** The month `offset` months after `month`, both as `YYYY-MM`. */
+export function shiftMonth(month: string, offset: number): string {
+  const first = new Date(`${month}-01T00:00:00.000Z`);
+  first.setUTCMonth(first.getUTCMonth() + offset);
+  return first.toISOString().slice(0, 7);
+}
+
 /** Formats a calendar date without shifting it across time zones. */
-export function formatDueDate(dueDate: string, today = todayDate()): string {
+export function formatDueDate(dueDate: string): string {
   return new Date(`${dueDate}T00:00:00.000Z`).toLocaleDateString(undefined, {
     timeZone: "UTC",
     day: "numeric",
-    month: "short",
-    year: dueDate.slice(0, 4) === today.slice(0, 4) ? undefined : "numeric",
+    month: "long",
+    year: "numeric",
   });
 }

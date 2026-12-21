@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { completeFirstRunSetup, joinViaInvite, uniquePassword } from "../harness";
 import {
@@ -15,6 +15,13 @@ async function shot(page: Page, name: string): Promise<void> {
   if (SHOTS !== undefined) {
     await page.screenshot({ path: `${SHOTS}/${name}.png` });
   }
+}
+
+/** Opens a property's popup and picks one of its options. */
+async function pick(scope: Page | Locator, page: Page, field: string, option: string): Promise<void> {
+  await scope.getByRole("button", { name: field }).click();
+  await page.getByRole("option", { name: option, exact: true }).click();
+  await expect(page.getByRole("listbox")).toHaveCount(0);
 }
 
 function column(page: Page, name: string) {
@@ -54,7 +61,7 @@ test("two members run a project together in the table and on the board", async (
       await expect(member.getByText("No projects in #general yet")).toBeVisible();
       await admin.getByRole("link", { name: "Projects", exact: true }).click();
       await admin.getByLabel("New project name").fill("Website relaunch");
-      await admin.getByRole("button", { name: "Create project" }).click();
+      await admin.keyboard.press("Enter");
       await expect(admin.getByRole("heading", { name: "Website relaunch" })).toBeVisible();
       await member.getByRole("link", { name: /Website relaunch/ }).click();
 
@@ -63,27 +70,58 @@ test("two members run a project together in the table and on the board", async (
       for (const title of ["Write copy", "Design homepage", "Set up analytics"]) {
         await add.fill(title);
         await add.press("Enter");
-        await expect(admin.getByRole("button", { name: title })).toBeVisible();
+        await expect(admin.getByRole("button", { name: title, exact: true })).toBeVisible();
         await expect(add).toHaveValue("");
       }
       await expect(member.getByTestId("task-row")).toHaveCount(3);
 
       // Inline edits by one Member show up for the other.
-      await member.getByLabel("Assignee of Write copy").selectOption({ label: "Alice Member" });
-      await expect(admin.getByLabel("Assignee of Write copy")).toHaveValue(/usr_/);
-      await member.getByLabel("Status of Write copy").selectOption("in_progress");
-      await expect(admin.getByLabel("Status of Write copy")).toHaveValue("in_progress");
+      await pick(member, member, "Assignee of Write copy", "Alice Member");
+      await expect(
+        admin.getByRole("button", { name: "Assignee of Write copy: Alice Member" }),
+      ).toBeVisible();
+      await pick(member, member, "Status of Write copy", "In progress");
+      await expect(
+        admin.getByRole("button", { name: "Status of Write copy: In progress" }),
+      ).toBeVisible();
 
-      // The dialog edits the rest.
-      await admin.getByRole("button", { name: "Design homepage" }).click();
-      const dialog = admin.getByTestId("task-dialog");
-      await dialog.getByLabel("Description").fill("Hero, pricing and footer.");
-      await dialog.getByLabel("Due date").fill("2020-01-02");
-      await dialog.getByLabel("Priority").selectOption("high");
-      await shot(admin, "dialog");
-      await dialog.getByRole("button", { name: "Save" }).click();
-      await expect(dialog).toHaveCount(0);
-      await expect(member.getByText(/Overdue/)).toBeVisible();
+      // A popup works by keyboard, and Escape leaves the value alone.
+      const priority = admin.getByRole("button", { name: "Priority of Write copy" });
+      await priority.focus();
+      await admin.keyboard.press("Enter");
+      await admin.keyboard.press("ArrowDown");
+      await admin.keyboard.press("Enter");
+      await expect(priority).toHaveAccessibleName("Priority of Write copy: Low");
+      await expect(priority).toBeFocused();
+      await admin.keyboard.press("Enter");
+      await admin.keyboard.press("ArrowDown");
+      await admin.keyboard.press("Escape");
+      await expect(admin.getByRole("listbox")).toHaveCount(0);
+      await expect(priority).toHaveAccessibleName("Priority of Write copy: Low");
+
+      // The Task page saves everything as it changes.
+      await admin.getByRole("button", { name: "Design homepage", exact: true }).click();
+      const taskPage = admin.getByTestId("task-page");
+      await taskPage.getByLabel("Description").fill("Hero, pricing and footer.");
+      await pick(taskPage, admin, "Priority", "High");
+      await taskPage.getByRole("button", { name: "Due" }).click();
+      await admin.getByLabel("Date", { exact: true }).fill("2020-01-02");
+      await shot(admin, "calendar");
+      await admin.getByRole("button", { name: "January 3, 2020" }).click();
+      await expect(taskPage.getByRole("button", { name: "Due: Overdue, January 3, 2020" })).toBeVisible();
+      await shot(admin, "task-page");
+      await expect(
+        member.getByRole("button", { name: "Due date of Design homepage: Overdue" }),
+      ).toBeVisible();
+      // Closing right after typing still saves the text.
+      await taskPage.getByLabel("Title").fill("Design the homepage");
+      await admin.keyboard.press("Escape");
+      await expect(taskPage).toHaveCount(0);
+      await member.getByRole("button", { name: "Design the homepage", exact: true }).click();
+      await expect(member.getByTestId("task-page").getByLabel("Description")).toHaveValue(
+        "Hero, pricing and footer.",
+      );
+      await member.getByTestId("task-page").getByRole("button", { name: "Close" }).click();
       await shot(admin, "table");
 
       // Drag within a column and across columns; the other Member follows live.
@@ -92,13 +130,13 @@ test("two members run a project together in the table and on the board", async (
       await member.getByRole("button", { name: "Board" }).click();
       const card = (page: Page, title: string) =>
         page.getByTestId("task-card").filter({ hasText: title });
-      await card(admin, "Set up analytics").dragTo(card(admin, "Design homepage"), {
+      await card(admin, "Set up analytics").dragTo(card(admin, "Design the homepage"), {
         targetPosition: { x: 20, y: 4 },
       });
       for (const page of [admin, member]) {
         await expect(column(page, "To do").getByTestId("task-card")).toHaveText([
           /Set up analytics/,
-          /Design homepage/,
+          /Design the homepage/,
         ]);
       }
       await card(admin, "Set up analytics").dragTo(column(admin, "Done"));

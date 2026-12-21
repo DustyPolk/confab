@@ -1,28 +1,47 @@
-import { useState, type DragEvent } from "react";
+import { useRef, useState, type DragEvent, type ReactNode, type RefObject } from "react";
 
 import type { AuthSessionResponse, ChannelSummary, MemberDirectoryEntry } from "../shared/api";
 import {
   PROJECT_NAME_MAX_LENGTH,
-  TASK_PRIORITY_LABELS,
   TASK_STATUSES,
   TASK_STATUS_LABELS,
   TASK_TITLE_MAX_LENGTH,
   type Project,
-  type Task,
   type TaskStatus,
   type UpdateTaskInput,
 } from "../shared/projects";
 import type { ProjectViewMode } from "../shared/routes";
 import { ApiRequestError } from "./api";
-import { ChevronLeftIcon, PencilIcon, TrashIcon } from "./Icons";
-import { formatDueDate, isOverdue, isSamePlace, type ProjectState } from "./project-state";
+import {
+  BoardIcon,
+  CalendarIcon,
+  ChevronLeftIcon,
+  PencilIcon,
+  PlusIcon,
+  PriorityIcon,
+  ProjectIcon,
+  SidePeekIcon,
+  StatusIcon,
+  TableIcon,
+  TitleIcon,
+  TrashIcon,
+  UsersIcon,
+} from "./Icons";
+import { isSamePlace, type ProjectState } from "./project-state";
 import { deleteProject } from "./projects-api";
 import { channelProjectsPath, handleSpaLinkClick } from "./router";
-import { TaskDialog } from "./TaskDialog";
-import { AssigneeSelect, PrioritySelect, StatusSelect } from "./TaskFieldControls";
+import {
+  AssigneeField,
+  DueDateField,
+  DueDateLabel,
+  PersonLabel,
+  PriorityField,
+  PriorityTag,
+  StatusField,
+  StatusTag,
+} from "./TaskFieldControls";
+import { TaskPage } from "./TaskPage";
 import { useOpenProject, type ProjectScreenHandlers } from "./use-projects";
-import { useUserIdentity } from "./user-identity";
-import { UserAvatar } from "./UserAvatar";
 
 export interface ProjectViewProps extends ProjectScreenHandlers {
   channel: ChannelSummary;
@@ -33,9 +52,9 @@ export interface ProjectViewProps extends ProjectScreenHandlers {
   onNavigate: (path: string, options?: { replace?: boolean }) => void;
 }
 
-const VIEWS: ReadonlyArray<{ mode: ProjectViewMode; label: string }> = [
-  { mode: "table", label: "Table" },
-  { mode: "board", label: "Board" },
+const VIEWS: ReadonlyArray<{ mode: ProjectViewMode; label: string; icon: ReactNode }> = [
+  { mode: "table", label: "Table", icon: <TableIcon size={16} /> },
+  { mode: "board", label: "Board", icon: <BoardIcon size={16} /> },
 ];
 
 /** One open Project as a table or a board, with inline Task creation. */
@@ -52,6 +71,7 @@ export function ProjectView({
   const open = useOpenProject(projectId, members, { onSignedOut, onAccessLost });
   const [actionError, setActionError] = useState<string | null>(null);
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
+  const newTask = useRef<HTMLInputElement>(null);
   const listPath = channelProjectsPath(channel.slug);
 
   /** Runs a change outside a dialog. Resolves false, with the reason shown, when it fails. */
@@ -124,6 +144,8 @@ export function ProjectView({
   const viewProps: TaskViewProps = {
     state,
     members,
+    openTaskId,
+    newTask,
     onEdit: (taskId, input) => {
       void attempt(() => open.editTask(taskId, input));
     },
@@ -151,7 +173,7 @@ export function ProjectView({
           }
         />
         <div className="project-views" role="group" aria-label="View">
-          {VIEWS.map(({ mode, label }) => (
+          {VIEWS.map(({ mode, label, icon }) => (
             <button
               key={mode}
               type="button"
@@ -161,9 +183,17 @@ export function ProjectView({
                 onNavigate(channelProjectsPath(channel.slug, project.id, mode), { replace: true })
               }
             >
+              {icon}
               {label}
             </button>
           ))}
+          <button
+            type="button"
+            className="button button--primary project-new"
+            onClick={() => newTask.current?.focus()}
+          >
+            New
+          </button>
         </div>
       </div>
       {open.error !== null || actionError !== null ? (
@@ -175,12 +205,12 @@ export function ProjectView({
       {view === "board" ? <TaskBoard {...viewProps} /> : <TaskTable {...viewProps} />}
 
       {openTask !== null ? (
-        <TaskDialog
+        <TaskPage
           key={openTask.id}
           task={openTask}
           members={members}
-          onSave={(input) => open.editTask(openTask.id, input)}
-          onDelete={() => open.removeTask(openTask.id)}
+          onEdit={(input) => attempt(() => open.editTask(openTask.id, input))}
+          onDelete={() => attempt(() => open.removeTask(openTask.id))}
           onClose={() => setOpenTaskId(null)}
         />
       ) : null}
@@ -217,36 +247,32 @@ function ProjectHeading({
         className="project-heading"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!busy && draft.trim().length > 0) {
-            void run(() => onRename(draft), () => setDraft(null));
-          }
+          event.currentTarget.querySelector("input")?.blur();
         }}
       >
-        <div className="field project-rename">
-          <input
-            aria-label="Project name"
-            autoFocus
-            value={draft}
-            maxLength={PROJECT_NAME_MAX_LENGTH}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                setDraft(null);
-              }
-            }}
-          />
-        </div>
-        <button type="submit" className="button button--primary" disabled={busy}>
-          Rename
-        </button>
-        <button
-          type="button"
-          className="button button--ghost"
+        <ProjectIcon size={30} className="project-icon" />
+        <input
+          className="projects-title project-title-input"
+          aria-label="Project name"
+          autoFocus
           disabled={busy}
-          onClick={() => setDraft(null)}
-        >
-          Cancel
-        </button>
+          value={draft}
+          maxLength={PROJECT_NAME_MAX_LENGTH}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={() => {
+            const name = draft.trim();
+            if (name === "" || name === project.name) {
+              setDraft(null);
+            } else if (!busy) {
+              void run(() => onRename(name), () => setDraft(null));
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              setDraft(null);
+            }
+          }}
+        />
       </form>
     );
   }
@@ -283,7 +309,12 @@ function ProjectHeading({
   }
   return (
     <div className="project-heading">
-      <h3 id="project-heading" className="projects-title">
+      <ProjectIcon size={30} className="project-icon" />
+      <h3
+        id="project-heading"
+        className="projects-title"
+        onClick={() => setDraft(project.name)}
+      >
         {project.name}
       </h3>
       <button
@@ -313,6 +344,9 @@ function ProjectHeading({
 interface TaskViewProps {
   state: ProjectState;
   members: readonly MemberDirectoryEntry[];
+  openTaskId: string | null;
+  /** The field that the Project's "New" button puts the cursor in. */
+  newTask: RefObject<HTMLInputElement | null>;
   onEdit: (taskId: string, input: UpdateTaskInput) => void;
   onAdd: (title: string, status: TaskStatus) => Promise<boolean>;
   onOpenTask: (taskId: string) => void;
@@ -321,9 +355,11 @@ interface TaskViewProps {
 /** A one-line form that keeps focus, so several Tasks can be typed in a row. */
 function AddTask({
   status,
+  inputRef,
   onAdd,
 }: {
   status: TaskStatus;
+  inputRef?: RefObject<HTMLInputElement | null>;
   onAdd: TaskViewProps["onAdd"];
 }): React.JSX.Element {
   const [title, setTitle] = useState("");
@@ -346,71 +382,94 @@ function AddTask({
         });
       }}
     >
+      <PlusIcon size={16} />
       <input
+        ref={inputRef}
         aria-label={`Add a task to ${TASK_STATUS_LABELS[status]}`}
-        placeholder="Add a task"
+        placeholder="New task"
         value={title}
         maxLength={TASK_TITLE_MAX_LENGTH}
         autoComplete="off"
+        enterKeyHint="done"
         onChange={(event) => setTitle(event.target.value)}
       />
-      {title.trim().length > 0 ? (
-        <button type="submit" className="button button--ghost" disabled={busy}>
-          Add
-        </button>
-      ) : null}
     </form>
   );
 }
 
+const TABLE_COLUMNS: ReadonlyArray<{ name: string; icon: ReactNode }> = [
+  { name: "Task name", icon: <TitleIcon size={16} /> },
+  { name: "Status", icon: <StatusIcon size={16} /> },
+  { name: "Assignee", icon: <UsersIcon size={16} /> },
+  { name: "Due", icon: <CalendarIcon size={16} /> },
+  { name: "Priority", icon: <PriorityIcon size={16} /> },
+];
+
 function TaskTable({
   state,
   members,
+  openTaskId,
+  newTask,
   onEdit,
   onAdd,
   onOpenTask,
 }: TaskViewProps): React.JSX.Element {
+  const { taskCount, doneTaskCount } = state.project;
   return (
     <div className="task-table-scroll">
       <table className="task-table">
         <thead>
           <tr>
-            <th scope="col">Task</th>
-            <th scope="col">Status</th>
-            <th scope="col">Assignee</th>
-            <th scope="col">Due</th>
-            <th scope="col">Priority</th>
+            {TABLE_COLUMNS.map(({ name, icon }) => (
+              <th key={name} scope="col">
+                <span className="column-name">
+                  {icon}
+                  {name}
+                </span>
+              </th>
+            ))}
           </tr>
         </thead>
         <tbody>
           {state.tasks.map((task) => (
-            <tr key={task.id} data-testid="task-row" data-status={task.status}>
+            <tr
+              key={task.id}
+              data-testid="task-row"
+              data-open={task.id === openTaskId ? "" : undefined}
+            >
               <th scope="row">
-                <button type="button" className="task-open" onClick={() => onOpenTask(task.id)}>
-                  {task.title}
+                <button type="button" className="task-name" onClick={() => onOpenTask(task.id)}>
+                  <span className="task-name-text">{task.title}</span>
+                  <span className="task-name-open" aria-hidden="true">
+                    <SidePeekIcon size={13} />
+                    Open
+                  </span>
                 </button>
               </th>
               <td>
-                <StatusSelect
+                <StatusField
                   label={`Status of ${task.title}`}
                   value={task.status}
                   onChange={(status) => onEdit(task.id, { status })}
                 />
               </td>
               <td>
-                <AssigneeSelect
+                <AssigneeField
                   label={`Assignee of ${task.title}`}
-                  value={task.assignee?.id ?? null}
                   current={task.assignee}
                   members={members}
                   onChange={(assigneeId) => onEdit(task.id, { assigneeId })}
                 />
               </td>
               <td>
-                <DueDate task={task} empty="No date" />
+                <DueDateField
+                  label={`Due date of ${task.title}`}
+                  task={task}
+                  onChange={(dueDate) => onEdit(task.id, { dueDate })}
+                />
               </td>
               <td>
-                <PrioritySelect
+                <PriorityField
                   label={`Priority of ${task.title}`}
                   value={task.priority}
                   onChange={(priority) => onEdit(task.id, { priority })}
@@ -419,25 +478,28 @@ function TaskTable({
             </tr>
           ))}
         </tbody>
+        <tfoot>
+          <tr>
+            <td colSpan={TABLE_COLUMNS.length}>
+              <AddTask status="todo" inputRef={newTask} onAdd={onAdd} />
+            </td>
+          </tr>
+          {taskCount > 0 ? (
+            <tr className="task-table-totals">
+              <td>
+                Count <b>{taskCount}</b>
+              </td>
+              <td colSpan={TABLE_COLUMNS.length - 1}>
+                Complete{" "}
+                <b>
+                  {doneTaskCount}/{taskCount}
+                </b>
+              </td>
+            </tr>
+          ) : null}
+        </tfoot>
       </table>
-      <AddTask status="todo" onAdd={onAdd} />
     </div>
-  );
-}
-
-function DueDate({ task, empty }: { task: Task; empty?: string }): React.JSX.Element | null {
-  if (task.dueDate === null) {
-    return empty === undefined ? null : <span className="task-due task-due--none">{empty}</span>;
-  }
-  const overdue = isOverdue(task);
-  return (
-    <time
-      className={overdue ? "task-due task-due--overdue" : "task-due"}
-      dateTime={task.dueDate}
-    >
-      {overdue ? "Overdue " : ""}
-      {formatDueDate(task.dueDate)}
-    </time>
   );
 }
 
@@ -447,11 +509,17 @@ interface DropPlace {
 }
 
 /**
- * The board. Cards move by drag and drop; the status field in the Task dialog
- * is the way to move one by keyboard or touch.
+ * The board. Cards move by drag and drop; the status of an open Task is the
+ * way to move one by keyboard or touch.
  */
-function TaskBoard({ state, onEdit, onAdd, onOpenTask }: TaskViewProps): React.JSX.Element {
-  const { resolveUser } = useUserIdentity();
+function TaskBoard({
+  state,
+  openTaskId,
+  newTask,
+  onEdit,
+  onAdd,
+  onOpenTask,
+}: TaskViewProps): React.JSX.Element {
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [place, setPlace] = useState<DropPlace | null>(null);
 
@@ -511,54 +579,56 @@ function TaskBoard({ state, onEdit, onAdd, onOpenTask }: TaskViewProps): React.J
               endDrag();
             }}
           >
-            <h4 className="task-column-head">
-              {TASK_STATUS_LABELS[status]} <span className="task-column-count">{tasks.length}</span>
-            </h4>
-            <ul className="task-cards">
-              {tasks.map((task) => (
-                <li
-                  key={task.id}
-                  className="task-card"
-                  data-testid="task-card"
-                  data-task-id={task.id}
-                  data-dragging={draggedId === task.id ? "" : undefined}
-                  data-drop-before={target?.beforeTaskId === task.id ? "" : undefined}
-                  draggable
-                  onDragStart={(event) => {
-                    event.dataTransfer.effectAllowed = "move";
-                    event.dataTransfer.setData("text/plain", task.title);
-                    setDraggedId(task.id);
-                  }}
-                  onDragEnd={endDrag}
-                >
-                  <button type="button" className="task-open" onClick={() => onOpenTask(task.id)}>
-                    {task.title}
-                  </button>
-                  {task.priority !== "none" || task.dueDate !== null || task.assignee !== null ? (
-                    <div className="task-card-meta">
-                      {task.priority !== "none" ? (
-                        <span data-priority={task.priority}>
-                          {TASK_PRIORITY_LABELS[task.priority]}
-                        </span>
-                      ) : null}
-                      <DueDate task={task} />
-                      {task.assignee !== null ? (
-                        <span
-                          className="task-card-assignee"
-                          title={resolveUser(task.assignee).displayName}
-                        >
-                          <UserAvatar avatar={resolveUser(task.assignee).avatar} size="xs" />
-                          <span className="sr-only">
-                            Assigned to {resolveUser(task.assignee).displayName}
-                          </span>
-                        </span>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-            <AddTask status={status} onAdd={onAdd} />
+            <div className="task-lane">
+              <h4 className="task-column-head">
+                <StatusTag status={status} />
+                <span className="task-column-count">{tasks.length}</span>
+              </h4>
+              <ul className="task-cards">
+                {tasks.map((task) => (
+                  <li
+                    key={task.id}
+                    className="task-card"
+                    data-testid="task-card"
+                    data-task-id={task.id}
+                    data-open={task.id === openTaskId ? "" : undefined}
+                    data-dragging={draggedId === task.id ? "" : undefined}
+                    data-drop-before={target?.beforeTaskId === task.id ? "" : undefined}
+                    draggable
+                    onClick={() => onOpenTask(task.id)}
+                    onDragStart={(event) => {
+                      event.dataTransfer.effectAllowed = "move";
+                      event.dataTransfer.setData("text/plain", task.title);
+                      setDraggedId(task.id);
+                    }}
+                    onDragEnd={endDrag}
+                  >
+                    {/* Not a <button>: Firefox will not start a drag from inside one. */}
+                    <span
+                      className="task-card-title"
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          onOpenTask(task.id);
+                        }
+                      }}
+                    >
+                      {task.title}
+                    </span>
+                    {task.assignee !== null ? <PersonLabel person={task.assignee} /> : null}
+                    <PriorityTag priority={task.priority} />
+                    <DueDateLabel task={task} />
+                  </li>
+                ))}
+              </ul>
+              <AddTask
+                status={status}
+                inputRef={status === "todo" ? newTask : undefined}
+                onAdd={onAdd}
+              />
+            </div>
           </section>
         );
       })}

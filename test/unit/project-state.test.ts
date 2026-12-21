@@ -9,9 +9,11 @@ import {
   applyProjectEvent,
   applyProjectListEvent,
   applyTaskChange,
+  calendarDays,
   formatDueDate,
   isOverdue,
   isSamePlace,
+  shiftMonth,
 } from "../../src/web/project-state";
 
 const person = {
@@ -107,7 +109,17 @@ describe("project state", () => {
     expect(isOverdue(task("a", 1, { dueDate: "2026-12-20", status: "done" }), "2026-12-21")).toBe(
       false,
     );
-    expect(formatDueDate("2027-03-01", "2026-12-21")).toMatch(/1/);
+    expect(formatDueDate("2027-03-01")).toMatch(/2027/);
+  });
+
+  it("lays out calendar months", () => {
+    const days = calendarDays("2026-12");
+    expect(days).toHaveLength(42);
+    expect(days[0]).toBe("2026-11-29");
+    expect(days[2]).toBe("2026-12-01");
+    expect(days.at(-1)).toBe("2027-01-09");
+    expect(shiftMonth("2026-12", 1)).toBe("2027-01");
+    expect(shiftMonth("2026-01", -1)).toBe("2025-12");
   });
 
   it("parses realtime frames strictly", () => {

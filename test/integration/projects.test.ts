@@ -153,6 +153,12 @@ describe("Channel Projects and Tasks", () => {
         });
         expect(reopened.assignee?.id).toBe(bob.id);
 
+        // Tasks come in board order: to do, in progress, blocked, done.
+        const ordered = (await bob.client.get(`/api/projects/${project.id}`))
+          .json<ProjectDetailResponse>()
+          .tasks.map((task) => task.status);
+        expect(ordered).toEqual(["todo", "blocked", "done"]);
+
         // A place in another column no longer holds that Task.
         const stale = await alice.client.patch(`/api/tasks/${c.id}`, {
           json: { beforeTaskId: b.id },

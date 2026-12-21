@@ -2210,8 +2210,9 @@ caller cannot see both answer the same `404`, with no Admin override. DMs have n
 - Changes are throttled per Member by `PROJECT_WRITE_RATE_LIMIT_*` (default `120 / 60s`).
 - Realtime: `project.updated` and `task.updated` go to the Channel's members only.
 - Web: `/channels/:slug/projects` and `/channels/:slug/projects/:projectId`, with
-  `?view=board` for the board. Dragging needs a mouse; on touch and keyboard, change the status in
-  the table or the Task dialog instead.
+  `?view=board` for the board. A Task opens as a page beside its Project and saves as it is edited.
+  Dragging needs a mouse; on touch and keyboard, change the status in the table or on the Task page
+  instead.
 
 ## Composer media QoL and image Lightbox (v0.2)
 
