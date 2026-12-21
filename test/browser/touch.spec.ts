@@ -166,6 +166,23 @@ test("chats and runs a board by touch on phones, a foldable, and a tablet", asyn
       // A tap still opens the card, over the whole screen.
       await inProgress.getByTestId("task-card").tap();
       await expect(page.getByTestId("task-page")).toBeVisible();
+
+      // On a phone's side the open whiteboard has no tab row, and its back arrow leads out.
+      await page.setViewportSize({ width: 594, height: 368 });
+      await page.goto(`${app.baseUrl}/channels/${channel.slug}/whiteboards`);
+      await page.getByRole("textbox", { name: "New whiteboard name" }).fill("Sketch");
+      await page.keyboard.press("Enter");
+      const canvas = page.locator("canvas.interactive");
+      await expect(canvas).toBeVisible();
+      await expect(page.locator(".channel-tabs")).toBeHidden();
+      expect((await canvas.boundingBox())!.height).toBeGreaterThan(260);
+      expect(await horizontalOverflow(page)).toBe(0);
+      await page.getByRole("link", { name: "All whiteboards" }).tap();
+      await expect(page.locator(".channel-tabs")).toBeVisible();
+      // The editor still listens for `unload`, which Chrome is phasing out.
+      monitor.consoleErrors = monitor.consoleErrors.filter(
+        (text) => !text.includes("unload is not allowed"),
+      );
       expect(monitor).toEqual({ externalRequests: [], failedRequests: [], consoleErrors: [] });
     } finally {
       await context.close();

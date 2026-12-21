@@ -1,0 +1,100 @@
+/* One open Whiteboard. The list shares the Project list's table. */
+
+.whiteboard {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.whiteboard-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 48px;
+  padding: var(--space-1) 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.whiteboard-head .project-back {
+  align-self: center;
+}
+
+.whiteboard-head .project-heading {
+  flex: 1 1 0;
+}
+
+.whiteboard-head .projects-title {
+  overflow: hidden;
+  font-size: var(--text-base);
+  letter-spacing: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.whiteboard-status {
+  flex: 0 1 auto;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.whiteboard-status--retrying,
+.whiteboard-status--refused {
+  color: var(--error);
+}
+
+.whiteboard-alert {
+  margin: var(--space-2) 20px;
+}
+
+.whiteboard-message {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-6) 20px;
+}
+
+/* Its own stacking context keeps the editor's layers under the app's menus. */
+.whiteboard-canvas {
+  position: relative;
+  z-index: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* Embedded web pages are not supported, and the public shape library needs
+   another site that the Content-Security-Policy does not allow. The editor gives
+   its Mermaid item the same test ID, so this picks the first of the two. */
+.whiteboard-canvas .library-menu-browse-button,
+.whiteboard-canvas .dropdown-menu [data-testid="toolbar-embeddable"]:not([data-testid="toolbar-embeddable"] ~ *) {
+  display: none !important;
+}
+
+@media (max-width: 720px) {
+  .whiteboard-head {
+    gap: var(--space-2);
+    padding: var(--space-1) 12px;
+  }
+
+  /* Hidden from view only: it is the name of the link for screen readers. */
+  .whiteboard-head .project-back span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+/* Touch screens have no precise pointer, so these controls get a finger-sized area. */
+@media (hover: none) {
+  .whiteboard-head .project-back,
+  .whiteboard-head .button--icon {
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

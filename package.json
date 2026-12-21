@@ -39,6 +39,7 @@
     "test:backup-remote": "node scripts/test-backup-remote.mjs"
   },
   "dependencies": {
+    "@excalidraw/excalidraw": "0.18.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

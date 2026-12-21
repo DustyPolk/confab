@@ -641,22 +641,22 @@ describe("HTTP security policy — CSP and static assets", () => {
 
   it("derives SPA connect-src strictly from APP_URL and restricts img-src to 'self' blob:", () => {
     expect(buildSpaContentSecurityPolicy({ APP_URL: "https://chat.example.test" })).toBe(
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self' wss://chat.example.test; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' wss://chat.example.test; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
     );
 
     expect(buildSpaContentSecurityPolicy({ APP_URL: "https://chat.example.test:8443/app" })).toBe(
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self' wss://chat.example.test:8443; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' wss://chat.example.test:8443; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
     );
 
     expect(buildSpaContentSecurityPolicy({ APP_URL: "http://127.0.0.1:8787" })).toBe(
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self' ws://127.0.0.1:8787; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' ws://127.0.0.1:8787; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
     );
 
     // Missing or invalid APP_URL fails closed to 'self' without wildcard ws:/wss:.
     for (const badEnv of [{}, { APP_URL: "" }, { APP_URL: "javascript:alert(1)" }]) {
       const csp = buildSpaContentSecurityPolicy(badEnv);
-      expect(csp).toContain("img-src 'self' blob:;");
-      expect(csp).not.toContain("data:");
+      expect(csp).toContain("img-src 'self' blob: data:;");
+      expect(csp.match(/data:/g)).toHaveLength(1);
       expect(csp).toContain("connect-src 'self';");
       expect(csp).not.toMatch(/\bws:\b/);
       expect(csp).not.toMatch(/\bwss:\b/);
@@ -747,7 +747,7 @@ describe("HTTP security policy — CSP and static assets", () => {
     expectSecurityBaseline(spaHtml);
     expect(spaHtml.headers.get("cache-control")).toBe("public, max-age=0, must-revalidate");
     expect(spaHtml.headers.get("content-security-policy")).toBe(
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self' wss://chat.example.test; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' wss://chat.example.test; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
     );
   });
 
@@ -779,8 +779,9 @@ describe("HTTP security policy — CSP and static assets", () => {
     expect(cspMatch, "deferred ?Content-Security-Policy in docker/Caddyfile").not.toBeNull();
     const caddyCsp = cspMatch![1]!;
 
-    expect(caddyCsp).toContain("img-src 'self' blob:;");
-    expect(caddyCsp).not.toContain("data:");
+    expect(caddyCsp).toContain("img-src 'self' blob: data:;");
+    // `data:` is for the whiteboard editor's images and for nothing else.
+    expect(caddyCsp.match(/data:/g)).toHaveLength(1);
     expect(caddyCsp).toContain("connect-src 'self' wss://{$CONFAB_DOMAIN};");
     expect(caddyCsp).not.toMatch(/\bws:\b/);
     expect(caddyCsp).not.toMatch(/\bwss:\s/);

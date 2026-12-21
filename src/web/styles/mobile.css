@@ -275,6 +275,11 @@
     max-height: calc(100dvh - 96px);
   }
 
+  /* An open whiteboard needs the height, and its back arrow leads to the same place */
+  .channel-tabs:has(~ .whiteboard) {
+    display: none;
+  }
+
   .projects--open {
     overflow-y: auto;
   }
@@ -301,10 +306,19 @@
     overflow-y: auto;
   }
 
-  /* iOS Safari zooms the page into a field with text under 16px */
-  input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], .projects-title),
+  /* iOS Safari zooms the page into a field with text under 16px. Large titles keep their size,
+     and so does text on a whiteboard, which is edited at the size it is drawn. */
+  input:not(
+      [type="checkbox"],
+      [type="radio"],
+      [type="range"],
+      [type="file"],
+      .projects-title,
+      .excalidraw *
+    ),
   select,
-  textarea:not(.task-page-title) {
+  textarea:not(.task-page-title, .excalidraw *),
+  .whiteboard-head .projects-title {
     font-size: var(--text-lead) !important;
   }
 }

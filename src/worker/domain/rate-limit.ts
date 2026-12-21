@@ -124,6 +124,7 @@ const POLICY_BUCKET_PREFIX: Readonly<Record<RateLimitPolicyName, string>> = {
   channelTopic: "channel_topic:",
   pinToggle: "pin_toggle:",
   projectWrite: "project_write:",
+  whiteboardWrite: "whiteboard_write:",
 };
 
 /** Fixed-window bucket key builders partitioned by IP, (IP, email), email, or User ID. */
@@ -277,6 +278,11 @@ export function pinToggleRateLimitBucket(userId: string): string {
 /** Project and Task mutations are throttled per Member. */
 export function projectWriteRateLimitBucket(userId: string): string {
   return `${POLICY_BUCKET_PREFIX.projectWrite}${userId}`;
+}
+
+/** Whiteboard mutations, saves of a drawing included, are throttled per Member. */
+export function whiteboardWriteRateLimitBucket(userId: string): string {
+  return `${POLICY_BUCKET_PREFIX.whiteboardWrite}${userId}`;
 }
 
 const BUCKET_PREFIX_POLICY: ReadonlyArray<readonly [string, RateLimitPolicyName]> = [

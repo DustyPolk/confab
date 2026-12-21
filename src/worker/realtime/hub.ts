@@ -45,6 +45,7 @@ import {
   type PinUpdatedPayload,
   type ProjectUpdatedEvent,
   type TaskUpdatedEvent,
+  type WhiteboardUpdatedEvent,
   type RealtimeRevocationReason,
 } from "../../shared/realtime";
 import { buildSessionCookie, readSessionToken } from "../auth/session";
@@ -1030,12 +1031,12 @@ export function publishPinUpdated(
 }
 
 /**
- * Publishes a Project or Task change to every authorized active socket of the
- * Project's Channel (strictly enforcing ADR-0003).
+ * Publishes a Project, Task, or Whiteboard change to every authorized active
+ * socket of its Channel (strictly enforcing ADR-0003).
  */
-export function publishProjectEvent(
+export function publishChannelContentEvent(
   state: DurableObjectState,
-  event: ProjectUpdatedEvent | TaskUpdatedEvent,
+  event: ProjectUpdatedEvent | TaskUpdatedEvent | WhiteboardUpdatedEvent,
 ): void {
   const { conversationId } = event.payload;
   const payload = JSON.stringify(event);

@@ -1681,6 +1681,45 @@ export const MIGRATIONS: readonly Migration[] = [
       `CREATE INDEX tasks_project_status_position_idx ON tasks(project_id, status, position, id)`,
     ],
   },
+  {
+    version: 25,
+    name: "whiteboards",
+    statements: [
+      // Whiteboards belong to a Channel; a DM has none. `version` grows with
+      // every change. element_count (deleted ones excluded) and size are
+      // running totals, so a save never has to add up the whole drawing.
+      `CREATE TABLE whiteboards (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES channels(conversation_id),
+        name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 100),
+        created_by TEXT NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        version INTEGER NOT NULL CHECK (version >= 1),
+        element_count INTEGER NOT NULL CHECK (element_count >= 0),
+        size INTEGER NOT NULL CHECK (size >= 0)
+      )`,
+      `CREATE INDEX whiteboards_conversation_idx
+        ON whiteboards(conversation_id, created_at, id)`,
+      // One Excalidraw element per row. version and version_nonce are the
+      // element's own; revision is the Whiteboard version that stored it.
+      `CREATE TABLE whiteboard_elements (
+        whiteboard_id TEXT NOT NULL REFERENCES whiteboards(id),
+        element_id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        version_nonce INTEGER NOT NULL,
+        deleted_at TEXT,
+        revision INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        json TEXT NOT NULL,
+        PRIMARY KEY (whiteboard_id, element_id)
+      )`,
+      `CREATE INDEX whiteboard_elements_revision_idx
+        ON whiteboard_elements(whiteboard_id, revision)`,
+      `CREATE INDEX whiteboard_elements_deleted_idx
+        ON whiteboard_elements(whiteboard_id, deleted_at) WHERE deleted_at IS NOT NULL`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

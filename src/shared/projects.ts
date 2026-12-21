@@ -330,19 +330,19 @@ const TASK_KEYS = [
   "version",
 ] as const;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isText(value: unknown): value is string {
+export function isText(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
 }
 
-function isCount(value: unknown): value is number {
+export function isCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function isAuthor(value: unknown): value is MessageAuthor {
+export function isAuthor(value: unknown): value is MessageAuthor {
   return (
     isRecord(value) &&
     hasExactKeys(value, AUTHOR_KEYS) &&

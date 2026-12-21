@@ -16,9 +16,10 @@ import {
   leaveChannel,
 } from "./api";
 import { ChannelMembersPanel } from "./ChannelMembersPanel";
-import { ChannelProjects, type ProjectsRoute } from "./ChannelProjects";
+import { ChannelProjects } from "./ChannelProjects";
 import { ChannelTabs } from "./ChannelTabs";
 import { ChannelTopicDialog } from "./ChannelTopicDialog";
+import { ChannelWhiteboards } from "./ChannelWhiteboards";
 import { ConversationPinsPanel } from "./ConversationPinsPanel";
 import { ConversationTimeline } from "./ConversationTimeline";
 import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
@@ -33,13 +34,17 @@ import {
   HOME_PATH,
   channelPath,
   handleSpaLinkClick,
+  type AppRoute,
 } from "./router";
 
 interface ChannelPageProps {
   session: AuthSessionResponse;
   slug: string;
-  /** Set when the Channel's Projects are open in place of its Messages. */
-  projectsRoute?: ProjectsRoute | null;
+  /** Set when the Channel's Projects or Whiteboards are open in place of its Messages. */
+  contentRoute?: Extract<
+    AppRoute,
+    { kind: "channel_projects" | "channel_whiteboards" }
+  > | null;
   conversations: ConversationSummary[] | null;
   conversationsError: string | null;
   onRefreshConversations: () => Promise<ConversationSummary[] | null>;
@@ -76,7 +81,7 @@ function channelSubtitle(channel: ChannelSummary, workspaceName: string): string
 export function ChannelPage({
   session,
   slug,
-  projectsRoute = null,
+  contentRoute = null,
   conversations,
   conversationsError,
   onRefreshConversations,
@@ -400,7 +405,7 @@ export function ChannelPage({
               onSignedOut={onSignedOut}
             />
 
-            {projectsRoute === null ? (
+            {contentRoute === null ? (
               <>
                 <button
                   type="button"
@@ -472,15 +477,30 @@ export function ChannelPage({
         <ChannelTabs
           slug={joinedChannel.slug}
           messagesPath={baseChannelPath}
-          active={projectsRoute === null ? "messages" : "projects"}
+          active={
+            contentRoute === null
+              ? "messages"
+              : contentRoute.kind === "channel_projects"
+                ? "projects"
+                : "whiteboards"
+          }
           onNavigate={onNavigate}
         />
 
-        {projectsRoute !== null ? (
+        {contentRoute?.kind === "channel_projects" ? (
           <ChannelProjects
             channel={joinedChannel}
             session={session}
-            route={projectsRoute}
+            route={contentRoute}
+            onNavigate={onNavigate}
+            onSignedOut={onSignedOut}
+            onAccessLost={handleAccessLost}
+          />
+        ) : contentRoute?.kind === "channel_whiteboards" ? (
+          <ChannelWhiteboards
+            channel={joinedChannel}
+            session={session}
+            whiteboardId={contentRoute.whiteboardId}
             onNavigate={onNavigate}
             onSignedOut={onSignedOut}
             onAccessLost={handleAccessLost}
