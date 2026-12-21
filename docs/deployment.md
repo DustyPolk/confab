@@ -541,7 +541,7 @@ triggers, so it adds no migration, env binding, or persistence; ticket 12 adds m
 10 (`conversation_read_positions` and `thread_participants`) for read state and Thread
 participation, ticket 16 adds migration 11 (`message_mentions`) for structured Mentions, and
 ticket 17 adds migration 12 (`message_mentions_user_created_idx` and the mention-created
-Thread-participant backfill), so the next migration number was 13 then (Migrations 13 to 23 are listed under [Schema migrations](#schema-migrations)). Replies claim 0–10 pending Attachments atomically with the Reply and
+Thread-participant backfill), so the next migration number was 13 then (Migrations 13 to 24 are listed under [Schema migrations](#schema-migrations)). Replies claim 0–10 pending Attachments atomically with the Reply and
 may be Attachment-only, with the same ownership, limit, idempotency, and Tombstone rules as root
 Messages, and each Reply resolves and carries its own structured `mentions` with the same
 active-Member/Conversation-access rules as roots (see
@@ -935,7 +935,7 @@ adds migration 8 for Attachments, ticket 14 adds migration 9 (`messages.reaction
 and `message_reactions`), ticket 15 adds migration 10 for read positions and Thread participation,
 and ticket 16 adds migration 11 (`message_mentions`), and ticket 17 adds migration 12
 (`message_mentions_user_created_idx` and mention-participant backfill); the next migration
-number was 13 then (see [Schema migrations](#schema-migrations) for 13 to 23).
+number was 13 then (see [Schema migrations](#schema-migrations) for 13 to 24).
 
 - **Creation and sending:** `POST /api/dm/:recipientUserId/messages` requires an active session, a
   same-origin `Origin`, and an active recipient. The body is `{ "body", "clientMessageId",
@@ -1719,7 +1719,7 @@ you need to distinguish container stdout from stderr.
   memberships, DM participants, and Thread authors) and migration 11 (`message_mentions`) run
   automatically on upgrade of an existing data directory and are idempotent, as does migration 12
   (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations
-  13 to 23 are listed under [Schema migrations](#schema-migrations).
+  13 to 24 are listed under [Schema migrations](#schema-migrations).
   Ticket 10's realtime sockets use
   the hibernatable WebSocket API owned by the existing Workspace DO and add no persistence,
   migration, or env binding. Ticket 11's Threads and Replies reuse migration 5's
@@ -3075,7 +3075,7 @@ returns `503` and WebSockets reconnect), and the application owns all schema mig
 | Build stage Node | `node:26.12.1-trixie-slim` | `docker/production.Dockerfile`, snapshot `image.pinned.nodeBuildImage` |
 | Application image | `confab:production` with an exact image ID per build | snapshot `image.app.id` and `image.app.ref` |
 | Worker name / state layout | Worker `confab`; Durable Object `Workspace` (`storage: sqlite`) in `confab-Workspace/`; local R2 binding `FILES` in `r2/` | `wrangler.jsonc`, snapshot `worker` |
-| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. V1 ships migrations 1–12: tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 15 adds migration 10 (`conversation_read_positions`/`thread_participants`, with backfill); ticket 16 adds migration 11 (`message_mentions`); ticket 17 adds migration 12 (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations 13 to 23 followed and are listed under [Schema migrations](#schema-migrations). The next free migration number is **24**; later changes append migrations 24+, listed in `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, this document |
+| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. V1 ships migrations 1–12: tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 15 adds migration 10 (`conversation_read_positions`/`thread_participants`, with backfill); ticket 16 adds migration 11 (`message_mentions`); ticket 17 adds migration 12 (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations 13 to 24 followed and are listed under [Schema migrations](#schema-migrations). The next free migration number is **25**; later changes append migrations 25+, listed in `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, this document |
 
 Keep the Worker name, `Workspace` Durable Object class, SQLite storage layout, local R2 binding
 (`FILES`), and `/data` path stable across upgrades and restores. workerd does not migrate stored
@@ -3235,7 +3235,7 @@ it writes anything and points here.
   backfill for existing Channel memberships, DM participants, and Thread authors, and ticket 16
   adds migration 11 (`message_mentions`) for structured Message Mentions, and ticket 17 adds
   migration 12 (`message_mentions_user_created_idx` and the mention-created Thread-participant
-  backfill). V1 shipped migrations 1–12. Migrations 13 to 23 are in the table below, and the next
+  backfill). V1 shipped migrations 1–12. Migrations 13 to 24 are in the table below, and the next
   free migration number is **24**; later changes append migrations 24+. Confirm the new commit's
   migration numbers and tests before deploying.
 
@@ -3252,6 +3252,7 @@ it writes anything and points here.
   | 21 | `mention_positions` | Stores each Mention's Thread root and sequence, so unread Mention counts walk only new Mentions. |
   | 22 | `deactivated_members_leave_private_channels` | Removes already-deactivated Members from private Channels. |
   | 23 | `backup_contract_and_r2_delete_grace` | Adds the `backup_contract` and `r2_object_references` views and the R2 delete grace (below). |
+  | 24 | `projects_and_tasks` | Adds the empty `projects` and `tasks` tables for Channel Projects. |
 
 - Migration 23 (`backup_contract_and_r2_delete_grace`) prepares online backups. It adds two views
   that a backup reads from a copy of the database, `backup_contract` (the contract version, `1`,

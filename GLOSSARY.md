@@ -132,6 +132,24 @@ _Avoid_: Bookmark, starred message
 The placeholder left in a Conversation when a Message is deleted, preserving ordering and any Thread.
 _Avoid_: Deleted message
 
+### Projects
+
+**Project**:
+A named list of Tasks that belongs to one Channel and is open to exactly that Channel's members.
+_Avoid_: Board, list, tracker
+
+**Task**:
+One piece of work in a Project, with a Task status and optionally an Assignee, a priority, and a due date.
+_Avoid_: Card, ticket, issue, to-do
+
+**Task status**:
+How far along a Task is: to do, in progress, blocked, or done. Each status is one column of the board.
+_Avoid_: State, stage
+
+**Assignee**:
+The one Channel member responsible for a Task.
+_Avoid_: Owner
+
 ### Reading
 
 **Read position**:

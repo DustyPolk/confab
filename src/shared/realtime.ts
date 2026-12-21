@@ -20,6 +20,12 @@ import {
 } from "./api";
 import { hasExactKeys, isAvatar } from "./avatar";
 import { isReservedMentionHandle } from "./mentions";
+import {
+  isProjectUpdatedPayload,
+  isTaskUpdatedPayload,
+  type ProjectUpdatedPayload,
+  type TaskUpdatedPayload,
+} from "./projects";
 import { isReactionSummaryList } from "./reactions";
 import { isThreadSummary } from "./threads";
 
@@ -258,6 +264,8 @@ export type PresenceUpdatedEvent = RealtimeEventEnvelope<
   PresenceUpdatedPayload
 >;
 export type PinUpdatedEvent = RealtimeEventEnvelope<"pin.updated", PinUpdatedPayload>;
+export type ProjectUpdatedEvent = RealtimeEventEnvelope<"project.updated", ProjectUpdatedPayload>;
+export type TaskUpdatedEvent = RealtimeEventEnvelope<"task.updated", TaskUpdatedPayload>;
 export type NotificationPreferenceUpdatedEvent = RealtimeEventEnvelope<
   "notification-preference.updated",
   NotificationPreferenceUpdatedPayload
@@ -276,6 +284,8 @@ export type RealtimeEvent =
   | PresenceSnapshotEvent
   | PresenceUpdatedEvent
   | PinUpdatedEvent
+  | ProjectUpdatedEvent
+  | TaskUpdatedEvent
   | NotificationPreferenceUpdatedEvent
   | SessionRevokedEvent;
 export type RealtimeEventType = RealtimeEvent["type"];
@@ -1016,6 +1026,14 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
         pinCount: payload.pinCount,
       },
     };
+  }
+
+  if (raw.type === "project.updated") {
+    return isProjectUpdatedPayload(payload) ? { type: "project.updated", payload } : null;
+  }
+
+  if (raw.type === "task.updated") {
+    return isTaskUpdatedPayload(payload) ? { type: "task.updated", payload } : null;
   }
 
   if (raw.type === "notification-preference.updated") {

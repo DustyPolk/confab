@@ -233,7 +233,10 @@ test("renders the safe Markdown subset and never injects raw HTML, embeds, image
           injectedElements: document.querySelectorAll(
             "main script, main img, main iframe, main embed, main object",
           ).length,
-          dangerousLinks: Array.from(document.querySelectorAll("main a")).filter((anchor) => {
+          // The Channel's own Messages and Projects tabs are the only in-app links here.
+          dangerousLinks: Array.from(
+            document.querySelectorAll("main a:not(nav.channel-tabs > a.channel-tab)"),
+          ).filter((anchor) => {
             const href = anchor.getAttribute("href") ?? "";
             return !/^(https?:|mailto:)/i.test(href);
           }).length,
