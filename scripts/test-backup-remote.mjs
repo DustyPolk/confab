@@ -649,16 +649,19 @@ async function main() {
 
   await step("a workerd stop cut short while the container is still shutting down: the container is running again afterwards", async () => {
     const name = `confab-remote-test-slow-${suffix}`;
-    // Exits 0 three seconds after SIGTERM, as a workerd that is still draining would.
-    const started = dockerQuiet(["run", "-d", "--name", name, "--pull", "never", "--entrypoint", "/bin/sh", RESTIC_IMAGE, "-c", "trap 'sleep 3; exit 0' TERM; while true; do sleep 0.2; done"]);
+    // Exits 0 three seconds after SIGTERM, as a workerd that is still draining would, and touches a marker
+    // the moment the signal arrives, so the test waits for that instead of a guess at how long docker takes.
+    const started = dockerQuiet(["run", "-d", "--name", name, "--pull", "never", "--entrypoint", "/bin/sh", RESTIC_IMAGE, "-c", "trap 'touch /tmp/term-received; sleep 3; exit 0' TERM; while true; do sleep 0.2; done"]);
     assert(started.status === 0, `could not start the slow-stopping container: ${started.stderr.trim().split("\n").pop()}`);
     startedContainers.push(name);
     const containerId = started.stdout.trim();
     const running = () => ops.inspectContainer(containerId)?.State?.Running === true;
-    /** Starts `docker stop`, then kills the client half a second in, as systemd's SIGTERM to the unit's cgroup does. */
+    const termReceived = () => dockerQuiet(["exec", containerId, "test", "-f", "/tmp/term-received"]).status === 0;
+    /** Starts `docker stop`, then kills the client once the container has the signal, as systemd's SIGTERM to the unit's cgroup does. */
     const cutShortStop = async () => {
+      assert(dockerQuiet(["exec", containerId, "rm", "-f", "/tmp/term-received"]).status === 0, "could not clear the marker");
       const client = spawn("docker", ["stop", "-t", "15", containerId], { stdio: "ignore" });
-      await ops.sleep(500);
+      await ops.poll(() => (termReceived() ? true : undefined), "the container to receive SIGTERM", 30_000, 50);
       client.kill("SIGTERM");
       await new Promise((resolve) => client.on("close", resolve));
     };
@@ -667,7 +670,7 @@ async function main() {
     await cutShortStop();
     assert(running(), "the container had already exited when the stop client died; the race this step needs did not happen");
     ops.startWorkerdContainer({ containerId, logger });
-    await ops.sleep(5000);
+    await ops.poll(() => (running() ? undefined : true), "the container to finish stopping", 30_000, 100);
     assert(!running(), "the container kept running after the cut-short stop; the step cannot show the race");
     process.stdout.write("     an immediate restart left the container exited (the old behaviour)\n");
 
