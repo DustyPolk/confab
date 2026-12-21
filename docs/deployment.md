@@ -2186,7 +2186,8 @@ log has a failure code and a fixed hint.
 | `budget_exceeded` | The destination used up its `CONFAB_DEST_<ID>_BUDGET_MINUTES` (default 60). The next run continues where restic stopped. For a first upload of a large Workspace, raise the budget and `TimeoutStartSec` together (see [Scheduling](#scheduling)). |
 | `image_unavailable` | The pinned restic image is not on the host and could not be pulled. Check the host's access to Docker Hub, or `docker pull` the image named in the journal. |
 | `interrupted` | A signal stopped the run (`systemctl stop`, the unit's start timeout, or Ctrl-C). The next run retries. |
-| `stop_failed`, `copy_failed`, `commit_failed` | The local snapshot failed at that step (local only); see the journal. |
+| `stop_failed`, `copy_failed`, `commit_failed` | The local snapshot failed at that step (local only): the stop, the copy or its checks, or the commit; see the journal. |
+| `safety_copy_pending` | Local only. An interrupted restore left a safety copy that waits for your decision ([Interrupted or partial restore](#interrupted-or-partial-restore)). When `/data` is complete (phase `swapped`, or a copy an older version left), the nightly snapshot holds `/data` without the restore's directories, is committed and uploaded, and the local entry carries its id; the run still exits non-zero every night until you run `--discard-safety-copy` or `--roll-back-to-safety-copy`. In phase `aside` or `partial` `/data` is incomplete and nothing is committed. |
 | `unknown` | Anything else, including a local step after the commit (weekly promotion or local pruning); see the journal. A local failure after the commit still lets the uploads run, because the nightly is complete. |
 
 `<CONFAB_BACKUP_DIR>/status.json` (mode `0600`) records, for the local snapshot and each
@@ -2518,8 +2519,9 @@ available.
    (`--network none`, mounting the data volume and the snapshot read-only) moves the current
    `/data` entries to the hidden `.confab-restore-old` safety directory inside the volume, copies
    the entire snapshot `data/` directory in, and runs `chown -R 65532:65532 /data` plus
-   `chmod -R u+rwX /data`. A `.confab-restore-old` or `.confab-restore-done` directory inside the
-   snapshot (an older backup copied one) is not restored. If the copy or chown fails, the helper
+   `chmod -R u+rwX /data`, recording each phase in `/data/.confab-restore-phase` first. A
+   `.confab-restore-old` or `.confab-restore-done` directory inside the snapshot (an older backup
+   copied one) is not restored. If the copy or chown fails, the helper
    rolls the previous data back before returning non-zero, and the script runs the rollback again
    in case the helper was stopped halfway (each helper has a real timeout: 1 hour for the swap).
    A pre-existing safety directory stops the restore before anything live changes; with an
@@ -2595,7 +2597,7 @@ ownership, configuration, and pinned-image checks against the real stack.
 | Copy or `chown` failure inside the restore helper, or the helper timing out | Helper rolls the previous data back from `.confab-restore-old`; the script runs the data rollback again (a stopped helper may have left the swap half done), restores previous configuration and the previous stack; exits non-zero. Check disk space and volume permissions. |
 | Start or health check fails after data replacement | Full rollback: the restored stack is stopped, the previous data is moved back from `.confab-restore-old`, previous configuration is restored, and the previous stack is started again; exit non-zero. The snapshot remains intact for another attempt. |
 | Failure on a new host with no previous container | The helper rolls `/data` back to its prior (empty) contents, newly created configuration files are deleted, the containers, networks and volumes the restore created are removed (nothing that existed before, such as a Caddy running on its own, which is started again), and the snapshot remains intact. Fix the cause and rerun restore. |
-| Interrupted restore (process killed, host crash) | `/data/.confab-restore-old` holds the data from before that restore, `/data` holds data that was never verified, and configuration may be the snapshot's version. Restores and backups refuse while the safety directory exists. Choose `--discard-safety-copy` or `--roll-back-to-safety-copy` ([below](#interrupted-or-partial-restore)); the snapshot is intact. |
+| Interrupted restore (process killed, host crash) | `/data/.confab-restore-old` holds all or part of the data from before that restore, `/data/.confab-restore-phase` says which, and configuration may be the snapshot's version. Restores refuse while the safety copy exists; the nightly backup commits `/data` without it (unless `/data` is incomplete) and exits non-zero with `safety_copy_pending`. Run `--roll-back-to-safety-copy`, or `--discard-safety-copy` when the phase is `swapped` ([below](#interrupted-or-partial-restore)); the snapshot is intact. |
 | Restore stops with "Could not write the restored env file ... with group 65532" | The helper container could not run against the env file (for example, the Docker daemon cannot see that path). Nothing was stopped and the previous env file is in place. Run the restore as root, or fix what the helper's error names, and rerun. |
 | Restore refuses a snapshot env file mode before writing anything | The snapshot's env file mode gives group `65532` no read access, so `workerd` could not read the restored file. Restore a snapshot taken with the env file at mode `0640`. |
 | Caddy certificates missing after restore | Expected: `caddy-data`/`caddy-config` are excluded. Caddy reissues certificates; internal-CA roots change and clients must re-trust. ACME rate limits still apply. |
@@ -2603,36 +2605,57 @@ ownership, configuration, and pinned-image checks against the real stack.
 
 #### Interrupted or partial restore
 
-The restore helper moves the previous `/data` contents into `/data/.confab-restore-old` before
-copying, and renames it to `.confab-restore-done` and removes it only after health verification
-succeeds. A restore killed in between (SIGKILL, the OOM killer, a power loss) leaves the safety
-directory, and usually `.backup.lock` too (see the lock row in
-[Troubleshooting](#troubleshooting)). Nothing decides automatically what happens next: chat may
-have run on the unverified data since, for example after someone ran `docker compose up -d`, and
-putting the previous data back would discard what was written there. So, while the safety
-directory exists:
+The restore helper moves the previous `/data` contents, one entry at a time, into
+`/data/.confab-restore-old`, copies the snapshot in, and records each phase in
+`/data/.confab-restore-phase` before it starts it. After health verification it renames the safety
+copy to `.confab-restore-done` (that rename commits the restore) and removes both. A restore killed
+in between (SIGKILL, the OOM killer, a host crash) leaves the safety copy, and usually
+`.backup.lock` too (see the lock row in [Troubleshooting](#troubleshooting)). The phase says what
+each side holds:
+
+| Phase in `.confab-restore-phase` | `/data` holds | `.confab-restore-old` holds | `--roll-back-to-safety-copy` | `--discard-safety-copy` |
+| --- | --- | --- | --- | --- |
+| `aside` | part of the data from before the restore | the rest of it | moves the rest back; deletes nothing | refuses |
+| `partial` | an incomplete copy of the snapshot | all of the data from before the restore | puts that data back, then deletes the incomplete copy | refuses |
+| `swapped` | the snapshot's data, never verified, and anything chat wrote since | all of the data from before the restore | puts that data back, replacing the current data | deletes the safety copy |
+| none (an older version left the copy) | unknown | all or part of the previous data | refuses | refuses |
+
+Nothing decides automatically what happens next: chat may have run on the unverified data since,
+for example after someone ran `docker compose up -d`, and putting the previous data back would
+discard what was written there. So, while the safety copy exists:
 
 - `scripts/restore.mjs --snapshot <id>` and `--from` refuse before changing anything;
-- `scripts/backup.mjs` copies `/data`, refuses to commit a snapshot of it, and fails, so the
-  nightly unit's failure shows the state; a backup never includes `.confab-restore-old` or
-  `.confab-restore-done`.
+- `scripts/backup.mjs` commits a snapshot of `/data` as it is, without `.confab-restore-old`,
+  `.confab-restore-done` or the phase marker, and uploads it, then exits non-zero with
+  `safety_copy_pending`, so the nightly unit's failure and the `/fail` ping show the decision is
+  waiting. In phase `aside` or `partial`, `/data` is incomplete, so it commits nothing.
 
-The refusal names the data volume and the two ways forward. Decide which data to keep (sign in and
-look at recent Messages if chat ran), then run one of these from the checkout, with the same
-environment as a restore (`/etc/confab/backup.env`):
+The refusal names the data volume, says what each side holds, and names the command or commands
+that apply. In phase `swapped`, decide which data to keep (sign in and look at recent Messages if
+chat ran). Then run the command from the checkout, with the same environment as a restore
+(`/etc/confab/backup.env`):
 
 ```sh
-# Keep the current /data and delete the safety copy.
+# Phase swapped only: keep the current /data and delete the safety copy.
+# workerd is not touched.
 node scripts/restore.mjs --discard-safety-copy
 
-# Put the safety copy back, replacing the current /data. workerd is stopped
-# (if it runs), the data is swapped and owned by 65532:65532, and workerd is
-# started again; with CONFAB_HEALTH_URL set, the command waits for health.
+# Any phase: put the data from before the restore back. If workerd runs, it is
+# stopped (an unclean exit is accepted: its data is being replaced), the data is
+# moved back, and workerd is started again; with CONFAB_HEALTH_URL set, the
+# command waits for health. A stopped workerd stays stopped.
 node scripts/restore.mjs --roll-back-to-safety-copy
 ```
 
 Both take the backup lock and need the `workerd` container to exist (`docker compose create
-workerd` on a host where it does not). Neither touches configuration: after
+workerd` on a host where it does not). Neither can stop halfway: a signal is noted, the command
+runs to its end, and it exits with 128 plus the signal number. Each command checks the phase first
+and refuses, changing nothing, when it would lose data. Every step can run again: if a roll-back
+fails or is killed, run it again and it continues where it stopped. If it fails after it stopped
+`workerd`, `workerd` stays stopped until the roll-back succeeds, because `/data` may be partly
+moved. A move never overwrites: if `/data` and the safety copy both hold an entry of the same name
+(for example because chat ran on part of the data), the roll-back stops and names the entry, so you
+can decide which to keep. Neither command touches configuration: after
 `--roll-back-to-safety-copy`, configuration may still be the snapshot's; restore your previous
 files if they differ. Then run the restore again if you still want it. To look at the volume
 without changing it:
@@ -2641,8 +2664,24 @@ without changing it:
 PROJECT=confab
 docker run --rm --user 0:0 --network none \
   --mount "type=volume,source=${PROJECT}_data,target=/data,volume-nocopy" \
-  --entrypoint /bin/sh caddy:2.11.9 -c 'ls -la /data; ls -la /data/.confab-restore-old 2>/dev/null || true'
+  --entrypoint /bin/sh caddy:2.11.9 -c 'cat /data/.confab-restore-phase; ls -la /data /data/.confab-restore-old'
 ```
+
+##### A safety copy this version cannot read
+
+A restore by an older version left `.confab-restore-old` without a phase marker. That version moved
+entries one at a time and deleted the copy without a rename, so the copy may hold all of the
+previous data, part of it (the rest still in `/data`), or what an interrupted clean-up had not yet
+deleted. Neither command acts on it. Look at the volume with the command above:
+
+- If `/data` holds the snapshot's whole data directory and chat works on it, the copy is the
+  previous data or a partly deleted copy of it. To keep `/data`, delete the copy by hand: add
+  `rm -rf /data/.confab-restore-old` to the command above.
+- If `/data` lacks entries that the copy holds, and no entry is in both, the restore stopped while
+  moving data aside. Stop `workerd` (`docker compose stop workerd`), move the copy's entries back
+  with `mv /data/.confab-restore-old/* /data/.confab-restore-old/.[!.]* /data/` (the second
+  pattern can match nothing; that is fine), remove the empty directory, and start `workerd`.
+- In any other case, keep both: copy the volume aside before you change anything.
 
 ## Upgrade procedure
 
@@ -3241,7 +3280,7 @@ a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/hea
 | Ports 80/443 already in use | Stop the conflicting service, or use `CONFAB_HTTP_BIND`/`CONFAB_HTTPS_BIND` for a loopback/local run. `pnpm smoke:production` and `pnpm test:backup-restore` require free loopback 80/443. |
 | Caddy/browser warns about the certificate locally | Caddy's internal CA root is not trusted on the client. Extract `root.crt` from `caddy-data` or use the `--cacert`/`SSL_CERT_FILE` mechanism. |
 | State looks reset | Ensure the `data` volume is still mounted at `/data` and the Worker name/config is unchanged; `docker compose down -v` deletes the volume. |
-| Backup exits with “Another backup, restore, or restore drill appears to be running” | The exclusive `.backup.lock` in `CONFAB_BACKUP_DIR` is held by a running backup, restore or drill, or was left by a crash or a SIGKILL (SIGINT, SIGTERM, SIGHUP, and SIGQUIT release it). The message names the lock's process id. Check `systemctl status confab-backup.service confab-backup-verify.service` and `ps -o pid,lstart,args -p <pid>`. If neither shows `scripts/backup.mjs`, `scripts/restore.mjs` or `scripts/backup-verify.mjs` running, remove the lock file and rerun; if it was a restore, read [Interrupted or partial restore](#interrupted-or-partial-restore) first. A killed backup's or restore's lock is never removed automatically: live state may be mid-change. A killed drill's lock is taken over by the next backup, restore or drill: the lock records the holder's boot id and process start time, so a reused process id or a reboot is recognised, and a drill changes no live state. |
+| Backup exits with “Another backup, restore, or restore drill appears to be running” | The exclusive `.backup.lock` in `CONFAB_BACKUP_DIR` is held by a running backup, restore or drill, or was left by a crash or a SIGKILL (SIGINT, SIGTERM, SIGHUP, and SIGQUIT release it). The message names the lock's process id. Check `systemctl status confab-backup.service confab-backup-verify.service` and `ps -o pid,lstart,args -p <pid>`. If neither shows `scripts/backup.mjs`, `scripts/restore.mjs` or `scripts/backup-verify.mjs` running, remove the lock file and rerun; if it was a restore, read [Interrupted or partial restore](#interrupted-or-partial-restore) first. A killed backup's or restore's lock is never removed automatically: live state may be mid-change. A killed drill's lock is taken over by the next backup, restore or drill: the lock records the holder's boot id and process start time, so a reused process id or a reboot is recognised, and a drill changes no live state. Runs taking it over at once go one at a time (through `.backup.lock.takeover-*`, removed afterwards), and a lock that a live run holds is never moved or removed. |
 | Backup host crashed or was killed while `workerd` was stopped | Start the stack (`docker compose up -d`), confirm `/api/health`, remove the stale `.backup.lock` after confirming no backup is running, and rerun. Stale `.staging-*` artifacts are cleaned on the next run; prior snapshots remain intact. |
 | Backup says workerd is not running and its previous exit code was non-zero | The service is already stopped from an unclean shutdown (for example SIGKILL), so the data directory cannot be assumed quiescent. Start the stack, confirm health, and rerun the backup so it can stop workerd gracefully; prior snapshots are untouched. |
 | Backup fails with “Backup destination … is inside the live data volume” | `CONFAB_BACKUP_DIR` is inside (or contains) the `/data` volume mount. Point it at a separate host path such as `/var/backups/confab`; the backup refuses before stopping workerd. |
@@ -3254,7 +3293,7 @@ a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/hea
 | Restore fails with “Snapshot … failed integrity verification” | The snapshot is corrupt or partial (missing/extra file, size or SHA-256 mismatch, or manifest inconsistency). Nothing live was changed. Pick another nightly/weekly snapshot; do not edit snapshots to bypass checksums. |
 | Restore fails with “does not match the snapshot's recorded pinned image” | `confab:production` no longer points at the image ID recorded in the snapshot (for example an upgrade rebuilt it). Retag the recorded image (`docker tag <recorded-id> confab:production`) or load the saved image; rebuild from the recorded commit and use `--allow-image-mismatch` only when the pinned `workerd` version label matches. |
 | Restore fails with “Could not render the Compose configuration” or a mount mismatch | The restored Compose/env files are inconsistent with the existing stack, or `CONFAB_ENV_FILE`/`CONFAB_COMPOSE_FILE` point at the wrong place. Restore previous configuration was attempted; check those paths and the Compose project name (`CONFAB_PROJECT`), then retry. |
-| Restore or backup fails with “An interrupted restore left .confab-restore-old in the data volume …” | A previous restore was interrupted; `/data/.confab-restore-old` contains the data from before it. Follow [Interrupted or partial restore](#interrupted-or-partial-restore): run `--discard-safety-copy` or `--roll-back-to-safety-copy`, then rerun what failed. |
+| Restore or backup fails with “An interrupted restore left .confab-restore-old in the data volume …” (backup: `safety_copy_pending`) | A previous restore was interrupted; the message says what `/data` and `/data/.confab-restore-old` each hold and which command applies. Follow [Interrupted or partial restore](#interrupted-or-partial-restore), then rerun what failed. A backup that reports this still committed tonight's snapshot unless the message says `/data` is not complete. |
 | Restore health check times out and rolls back | The restored service did not become healthy in `CONFAB_HEALTH_TIMEOUT_SECONDS` (for example APP_URL/Origin misconfiguration, migration error, or unreadable env file). The script restores the previous data/config/stack when there was one. Check `docker compose logs workerd` and the restore output, fix the cause, and retry; the snapshot is intact. |
 | Restore reports `/data` entries not owned by `65532:65532` | A manual copy or helper image problem left wrong ownership; workerd can fail to read/write state. Rerun restore (it chowns recursively) or run the same helper `chown -R 65532:65532 /data` against the volume. |
 | Caddy issues new certificates or serves an untrusted certificate after restore | Expected: `caddy-data`/`caddy-config` are excluded from backups and reissuable. Public ACME certificates are reissued (mind ACME rate limits); local internal-CA roots change, so re-extract/trust `caddy-data`'s `root.crt`. |

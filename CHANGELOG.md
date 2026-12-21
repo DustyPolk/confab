@@ -80,13 +80,22 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   too, and a stop signal ends its checksum pass after the current file. A drill killed with
   SIGKILL (or a power loss) no longer stops the nightly: the lock records the holder's boot id and
   process start time, and the next backup, restore or drill takes over a drill's lock once the
-  drill is proven gone. See `docs/deployment.md`, "Restore drill", for what it does and does not
+  drill is proven gone. Runs that take it over at the same moment go one at a time, and a lock a
+  live run holds is never moved or removed. See `docs/deployment.md`, "Restore drill", for what it does and does not
   prove.
-- After an interrupted restore, `node scripts/restore.mjs --discard-safety-copy` keeps the current
-  `/data` and deletes the safety copy it left, and `--roll-back-to-safety-copy` puts the safety copy
-  back. Until the operator chooses, a restore refuses before changing anything and a backup refuses
-  to commit; nothing chooses automatically. A backup never includes `.confab-restore-old` or
-  `.confab-restore-done`, and a restore skips them in an older snapshot.
+- After an interrupted restore, `node scripts/restore.mjs --roll-back-to-safety-copy` puts the data
+  from before it back, wherever the restore stopped, and `--discard-safety-copy` keeps the restore's
+  data once it had been copied in completely. The restore records each phase in
+  `/data/.confab-restore-phase` before it starts it, so both commands know whether `/data` and the
+  safety copy each hold all or part of the data. A crash at any step of the restore, the roll-back or
+  the clean-up can be recovered without losing data, and every step can run again. A command that
+  could lose data refuses and changes nothing; both refuse a safety copy left by an older version,
+  which recorded no phase (`docs/deployment.md` says what to do by hand). A roll-back goes on when
+  `workerd` does not stop cleanly, and starts it again if it was running. Neither command stops
+  halfway on a signal. Until the operator chooses, a restore refuses before changing anything, and
+  the nightly backup still commits and uploads a snapshot of `/data` without the restore's
+  directories but exits non-zero with the new failure code `safety_copy_pending`; when `/data` is
+  incomplete, it commits nothing. A restore skips those directories in an older snapshot.
 - `pnpm test:backup-remote`, a Docker-backed test of the destinations against a pinned S3 test
   server and a local path, with a CI job. `pnpm test:backup-restore` also restores from a
   destination on a host with no stack, and refuses hostile and damaged snapshots. It now runs in CI

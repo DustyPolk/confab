@@ -209,3 +209,81 @@ Each fix has a test that fails without it; the commit messages list the mutation
   path, another verb, non-JSON or JSON-string stderr). The pattern requires `lchown /restore/...:
   operation not permitted` with no refused character in the path.
 - **11. `CONFAB_DEBUG=1` wrote the raw stack.** It goes through `printable`, in restore and backup.
+
+## Review 6 (at `4797a7c`, "fix first"): findings and what was done
+
+Each guard has a test that fails without it; the commit messages list the mutation checks.
+
+- **M1. One interrupted restore made every nightly stop chat, copy `/data`, and fail.** The backup
+  refused a copy that held `.confab-restore-old`, so nothing users wrote after the restore was in
+  any snapshot. Now the backup removes every name that belongs to a restore
+  (`.confab-restore-old`, `.confab-restore-done`, `.confab-restore-phase` and its temporary) from
+  its copy before it hashes it, so the manifest's file list and checksums describe exactly what the
+  snapshot holds. It commits the snapshot, prunes, uploads, and then exits non-zero with the new
+  failure code `safety_copy_pending`, whose message says what each side holds and names the command
+  or commands; the status hint and the docs' status table say so (`copy_failed`'s hint no longer
+  carries this case). Exception, decided here: when the phase marker says `/data` is incomplete
+  (`aside` or `partial`), a snapshot of it would be a damaged nightly that a later drill would pass,
+  so nothing is committed and the run fails with the same code. A copy an older version left (no
+  marker) is committed: chat may be running on that data, and it is what main backed up.
+  Docker (`runInterruptedRestorePhase`): a restore killed during compose up, chat brought back, a
+  write; the nightly commits it without the safety copy, uploads it to a destination of its own,
+  records `safety_copy_pending` with the snapshot id and exits non-zero; after
+  `--discard-safety-copy` that snapshot restores with the write.
+- **F1. A partial safety copy looked like a complete one.** The swap's moves are one rename per
+  entry, so a crash between them split the old data between `/data` and the copy, and the
+  roll-back deleted `/data` before moving the copy back. Now the swap records its phase in
+  `/data/.confab-restore-phase` (written to a new file, `sync -f`, renamed, `sync -f`, after
+  syncing every earlier move) before each phase starts, and every command derives the state from
+  that marker and the copy. The state table is in `scripts/lib/ops.mjs` above
+  `RESTORE_STATE_PRELUDE`:
+
+  | State | Marker | Copy | `/data` holds | Copy holds | Roll back | Discard | Backup |
+  | --- | --- | --- | --- | --- | --- | --- | --- |
+  | idle | none | absent | the live data | - | nothing | nothing | commits |
+  | leftover | aside or swapped | absent | complete data | - | cleans up | cleans up | commits |
+  | split | aside | present | part of the old data | the rest | moves the copy back | refuses | refuses |
+  | partial | partial | present | an incomplete snapshot copy | all of the old data | moves `/data` into `.confab-restore-done`, then the copy back, then deletes it | refuses | refuses |
+  | swapped | swapped | present | the snapshot, unverified, plus chat's writes | all of the old data | as partial | finishes (renames the copy, then deletes it) | commits, fails |
+  | legacy | none | present | unknown | all or part of the old data, or part deleted | refuses | refuses | commits, fails |
+  | unknown | anything else | | | | refuses | refuses | refuses |
+
+  The swap goes idle, aside (split), partial, swapped; the finish renames the copy (the commit,
+  leftover) and cleans up (idle). The roll-back goes swapped, partial (moving `/data` aside), aside
+  (moving the copy back), leftover, idle. A move is a rename and never overwrites, so an entry is in
+  one place, and a name in both stops the roll-back with the name. Nothing is deleted until what
+  replaces it is complete. `--discard-safety-copy` acts only in swapped; in split and partial it
+  refuses and names the roll-back, which moves the copied entries back. Both refuse legacy volumes
+  (docs: "A safety copy this version cannot read" gives the manual steps). A restore skips every
+  reserved name inside an older snapshot, as before.
+  Docker: `runRestoreCrashMatrixPhase` runs the real helper scripts in the pinned helper image with
+  every `mv`, `cp`, `rm`, `rmdir`, `mkdir` and `chown` counted, and exits the script at each count
+  (what a kill there leaves). It visits every crash point of the swap, of the roll-back from every
+  one of those points, and of the finish; checks the roll-back always ends with the old data
+  complete, discard keeps the snapshot's complete data or refuses with the volume unchanged, a new
+  restore refuses unchanged, a state that says swapped always holds the complete snapshot, the
+  backup's reading of a copy agrees with the helper's at every point, and legacy and conflict cases
+  are refused unchanged. `runSafetyCopyCommandsPhase` drives both commands through the CLI from
+  legacy, split, partial and swapped.
+- **F2. The lock takeover let two or three runs hold the lock.** Replaced: takers of a dead
+  drill's lock are serialised by a sentinel named for its inode, created whole with link(2); only
+  its maker re-reads the lock and unlinks it, and only if it is the same inode with the same text.
+  A sentinel whose maker is proven gone is passed over for the next generation. The path is never
+  empty while a live run holds the lock. Race harness: 2, 4, 12 and 24 takers, 25 rounds each, never
+  two holders; at the parent 7 of 8 rounds at 12 takers overlapped; with the re-check removed 10 of
+  10.
+- **F3. The roll-back failed when workerd did not stop cleanly.** A non-zero exit is accepted once
+  the container no longer runs (its data is being replaced); a workerd that still runs makes it
+  fail before anything changes, with chat still up. After `--discard-safety-copy` workerd is as it
+  was. After `--roll-back-to-safety-copy` a workerd that ran runs again (health waited for), a
+  stopped one stays stopped; if the data roll-back fails after the stop, workerd stays stopped and
+  the message says to run the command again. Docker: the split roll-back runs with `compose stop`
+  replaced by `docker kill` (exit 137).
+- **F4. The commands' signal lines were false.** The notice now says the command cannot stop
+  halfway and runs to its end; after it, a line says it ran to its end and whether it succeeded,
+  and the exit is 128 plus the signal. Docker: SIGTERM to the group during the swapped roll-back's
+  stop, exit 143, both lines.
+- **F6. Mutation survivors.** `holderStatus`'s rule is the pure `judgeHolder`, with unit tests for
+  the zombie and dead states, the pid namespace check and its null half; `takeOverDeadDrillLock`
+  has unit tests for the re-check (another file, a reused inode, the same text in another file), a
+  live sentinel and a dead one.
