@@ -218,6 +218,8 @@ export function buildDockerRunArgs(destination, {
   const args = [
     "run",
     "--rm",
+    "--pull",
+    "never",
     "--name",
     name,
     "--user",

@@ -221,6 +221,24 @@ describe("parseRepository", () => {
   });
 });
 
+describe("REST server credentials over plain http", () => {
+  const rest = (repository: string) => problemsOf(env({ CONFAB_DEST_OFFSITE_REPOSITORY: repository })).join(" ");
+
+  it("is refused for a public host", () => {
+    for (const host of ["backup.example.com", "8.8.8.8", "172.32.0.1", "192.169.1.1", "11.0.0.1"]) {
+      expect(rest(`rest:http://${host}:8000/confab`), host).toContain("clear text");
+    }
+  });
+
+  it("is allowed over https, without credentials, and to loopback or a private address", () => {
+    for (const host of ["localhost", "127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.20"]) {
+      expect(rest(`rest:http://${host}:8000/confab`), host).toBe("");
+    }
+    expect(rest("rest:https://backup.example.com:8000/confab")).toBe("");
+    expect(problemsOf(env({ CONFAB_DEST_OFFSITE_REPOSITORY: "rest:http://backup.example.com:8000/confab", CONFAB_DEST_OFFSITE_CREDENTIALS_FILE: "" }))).toEqual([]);
+  });
+});
+
 describe("Google service-account key", () => {
   const gs = { CONFAB_DEST_OFFSITE_REPOSITORY: "gs:confab-backups:/prod", CONFAB_DEST_OFFSITE_CREDENTIALS_FILE: "" };
 

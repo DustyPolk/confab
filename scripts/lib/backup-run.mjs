@@ -9,7 +9,7 @@ import path from "node:path";
 import { STATUS_FILE_NAME, buildStatus, parseStatus, pingUrlFor } from "./backup-status.mjs";
 import { parseDestinations } from "./destination-config.mjs";
 import * as ops from "./ops.mjs";
-import { loadSecrets, openResticSession, uploadToDestination } from "./restic.mjs";
+import { ensureResticImage, loadSecrets, openResticSession, uploadToDestination } from "./restic.mjs";
 
 const PING_TIMEOUT_MS = 10_000;
 
@@ -101,8 +101,17 @@ export function loadDestinationSettings({ config, dataMount, env = process.env, 
  * failure never stops the next; an aborted `signal` stops the running
  * destination (recorded as interrupted) and starts no other.
  */
-export async function uploadAll({ settings, backupDir, snapshot, projectName, weekday, signal, logger, run }) {
+export async function uploadAll({ settings, backupDir, snapshot, projectName, weekday, signal, logger, run, ensureImage = ensureResticImage }) {
   const manifestSize = fs.statSync(path.join(snapshot.dir, "manifest.json")).size;
+  const failAll = (failureCode) =>
+    settings.destinations.map((destination) => ({ id: destination.id, outcome: "failed", failureCode, snapshotId: snapshot.manifest.id, durationMs: 0, verifiedAt: null }));
+  if (settings.destinations.length > 0 && !(await ensureImage({ image: settings.resticImage, signal, logger }))) {
+    if (signal.aborted) {
+      return [];
+    }
+    logger.error(`The restic image ${settings.resticImage} is not on this host and could not be pulled; every destination failed with image_unavailable.`);
+    return failAll("image_unavailable");
+  }
   const attempts = [];
   for (const destination of settings.destinations) {
     if (signal.aborted) {
@@ -173,8 +182,8 @@ export function recordStatus({ lock, backupDir, configuredIds, local, attempts, 
  * Uploads the committed snapshot and records the run in status.json, all
  * under the lock. Returns the attempts.
  */
-export async function uploadAndRecord({ lock, signal, settings, backupDir, snapshot, local, projectName, weekday, logger, run }) {
-  const attempts = await uploadAll({ settings, backupDir, snapshot, projectName, weekday, signal, logger, run });
+export async function uploadAndRecord({ lock, signal, settings, backupDir, snapshot, local, projectName, weekday, logger, run, ensureImage }) {
+  const attempts = await uploadAll({ settings, backupDir, snapshot, projectName, weekday, signal, logger, run, ensureImage });
   recordStatus({ lock, backupDir, configuredIds: settings.destinations.map((destination) => destination.id), local, attempts, logger });
   return attempts;
 }

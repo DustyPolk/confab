@@ -51,7 +51,7 @@ function fakeRestic(replies: Partial<Record<"cat" | "snapshots" | "init", Partia
 }
 
 function init(run: ReturnType<typeof fakeRestic>["run"], { projectName = "confab", allowOtherInstall = false } = {}) {
-  return initDestination({ destination: destination(), image: IMAGE, backupDir: path.join(tmp, "backups"), projectName, allowOtherInstall, logger, run });
+  return initDestination({ destination: destination(), image: IMAGE, backupDir: path.join(tmp, "backups"), projectName, allowOtherInstall, logger, run, ensureImage: async () => true });
 }
 
 describe("initDestination", () => {
@@ -89,6 +89,15 @@ describe("initDestination", () => {
     const allowed = fakeRestic({ snapshots: listing });
     await init(allowed.run, { allowOtherInstall: true });
     expect(allowed.asked).toEqual(["cat", "snapshots"]);
+  });
+
+  it("stops before any restic run when the image cannot be had, and removes the new password file", async () => {
+    const fake = fakeRestic({});
+    await expect(
+      initDestination({ destination: destination(), image: IMAGE, backupDir: path.join(tmp, "backups"), projectName: "confab", allowOtherInstall: false, logger, run: fake.run, ensureImage: async () => false }),
+    ).rejects.toThrow(/could not be pulled/);
+    expect(fake.asked).toEqual([]);
+    expect(fs.existsSync(destination().passwordFile)).toBe(false);
   });
 
   it("adopts its own repository and refuses one with snapshots that are not Confab's", async () => {

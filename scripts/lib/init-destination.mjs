@@ -9,7 +9,7 @@ import path from "node:path";
 import { FAILURE_HINTS } from "./backup-status.mjs";
 import * as ops from "./ops.mjs";
 import { RESTIC_EXIT, resticCommands, resticHost } from "./restic-commands.mjs";
-import { PROBE_TIMEOUT_MS, loadSecrets, openResticSession, runRestic, runStep } from "./restic.mjs";
+import { PROBE_TIMEOUT_MS, ensureResticImage, loadSecrets, openResticSession, runRestic, runStep } from "./restic.mjs";
 
 const INIT_TIMEOUT_MS = 300_000;
 
@@ -23,7 +23,7 @@ function fail(message) {
  * random) and removes it again only when no repository can have been made
  * with it. Throws an Error that names what to fix.
  */
-export async function initDestination({ destination, image, backupDir, projectName, allowOtherInstall, logger, run = runRestic }) {
+export async function initDestination({ destination, image, backupDir, projectName, allowOtherInstall, logger, run = runRestic, ensureImage = ensureResticImage }) {
   const id = destination.id;
   if (destination.repository.kind === "local") {
     ops.requireDirectory(destination.repository.path, "The local repository directory (create it, and mount any NAS, first)");
@@ -58,6 +58,9 @@ export async function initDestination({ destination, image, backupDir, projectNa
       fail(`Secret files are not usable:\n- ${secrets.problems.join("\n- ")}`);
     }
     ops.ensureDirectory(backupDir, 0o700);
+    if (!(await ensureImage({ image, logger }))) {
+      fail(`The restic image ${image} is not on this host and could not be pulled: ${FAILURE_HINTS.image_unavailable}.`);
+    }
     const session = openResticSession({ destination, image, backupDir, credentials: secrets.credentials, run });
 
     const probe = await runStep(session, resticCommands.probe(destination), { timeoutMs: PROBE_TIMEOUT_MS });

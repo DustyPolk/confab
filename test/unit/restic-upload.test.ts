@@ -126,10 +126,10 @@ describe("uploadToDestination", () => {
     expect(calls[1]?.args).toContain("confab-mode:quiesced");
   });
 
-  it("skips the read-back at 0 percent", async () => {
+  it("skips the read-back at 0 percent and does not call the snapshot verified", async () => {
     const { attempt, calls } = await upload(destination({ CONFAB_DEST_OFFSITE_VERIFY_PERCENT: "0" }));
     expect(calls.map((call) => call.command)).toEqual(["cat", "backup", "ls", "forget"]);
-    expect(attempt.outcome).toBe("ok");
+    expect(attempt).toMatchObject({ outcome: "ok", verifiedAt: null });
   });
 
   it("prunes only on the prune weekday", async () => {

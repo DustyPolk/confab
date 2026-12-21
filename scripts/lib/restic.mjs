@@ -238,6 +238,41 @@ export function runRestic({
   });
 }
 
+const IMAGE_PULL_TIMEOUT_MS = 600_000;
+
+/** Runs one docker command with no output kept; resolves its exit code, or null if it was stopped. */
+function dockerExitCode(args, { timeoutMs, signal, spawnProcess }) {
+  return new Promise((resolve) => {
+    const child = spawnProcess("docker", args, { stdio: "ignore" });
+    const stop = () => child.kill("SIGTERM");
+    const timer = setTimeout(stop, timeoutMs);
+    signal?.addEventListener("abort", stop, { once: true });
+    const finish = (code) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+      resolve(code);
+    };
+    child.on("error", () => finish(null));
+    child.on("close", (code) => finish(typeof code === "number" ? code : null));
+  });
+}
+
+/**
+ * Makes sure the pinned restic image is on this host, pulling it if not,
+ * before any destination's probe starts: a first pull must not count against
+ * the probe's limit. Every restic run then uses `--pull never`.
+ */
+export async function ensureResticImage({ image, signal = null, logger, timeoutMs = IMAGE_PULL_TIMEOUT_MS, spawnProcess = spawn }) {
+  if ((await dockerExitCode(["image", "inspect", "--format", "{{.Id}}", image], { timeoutMs: 60_000, signal, spawnProcess })) === 0) {
+    return true;
+  }
+  if (signal?.aborted) {
+    return false;
+  }
+  logger.info(`Pulling the pinned restic image ${image}.`);
+  return (await dockerExitCode(["pull", image], { timeoutMs, signal, spawnProcess })) === 0;
+}
+
 /**
  * Binds the things every restic run for one destination shares. `run` is
  * runRestic unless a test passes its own with the same contract.
@@ -355,13 +390,14 @@ export async function uploadToDestination({
     logger.error(`Destination ${destination.id}: the uploaded snapshot differs from the local one (${compared.problems.join(", ")}).`);
     return finish("verify_failed");
   }
+  // Only a data read-back counts as verified; at 0 percent lastVerifiedAt keeps its last value.
   if (destination.verifyPercent > 0) {
     const check = await step(resticCommands.check(destination));
     if (!check.ok) {
       return finish(check.failureCode);
     }
+    verifiedAt = new Date(now()).toISOString();
   }
-  verifiedAt = new Date(now()).toISOString();
 
   const forget = await step(resticCommands.forget(destination, { projectName, weekday }));
   if (!forget.ok) {

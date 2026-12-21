@@ -2123,7 +2123,8 @@ docker run --rm --user "$(id -u):$(id -g)" --read-only --cap-drop ALL \
   --env-file /etc/confab/dest-offsite.credentials \
   -v /etc/confab/dest-offsite.password:/pw:ro \
   -v /var/backups/confab/.fetch:/out \
-  restic/restic:0.20.0 --repo s3:https://... --password-file /pw --cache-dir /tmp/c \
+  restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a \
+  --repo s3:https://... --password-file /pw --cache-dir /tmp/c \
   restore latest --tag confab-id:nightly-2026-12-13 --target /out
 # 2. Move it into place; the layout is exactly manifest.json, data/, config/.
 mv /var/backups/confab/.fetch/snapshot /var/backups/confab/nightly/nightly-2026-12-13

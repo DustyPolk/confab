@@ -1,10 +1,9 @@
 // Type declarations for scripts/lib/backup-status.mjs (pure status.json logic).
 
 export type FailureCode =
-  | "config_invalid" | "stop_failed" | "copy_failed" | "online_impossible" | "online_budget_exceeded"
-  | "reference_missing" | "commit_failed" | "repository_unreachable" | "auth_failed"
-  | "wrong_password" | "repository_locked" | "upload_failed" | "verify_failed" | "retention_failed"
-  | "budget_exceeded" | "interrupted" | "unknown";
+  | "config_invalid" | "stop_failed" | "copy_failed" | "commit_failed" | "repository_unreachable"
+  | "auth_failed" | "wrong_password" | "repository_locked" | "upload_failed" | "verify_failed"
+  | "retention_failed" | "budget_exceeded" | "image_unavailable" | "interrupted" | "unknown";
 
 export const STATUS_FILE_NAME: string;
 export const FAILURE_HINTS: Readonly<Record<FailureCode, string>>;
@@ -37,8 +36,9 @@ export type LocalAttempt =
   | { outcome: "failed"; failureCode: FailureCode; durationMs: number | null };
 
 /**
- * One destination's attempt this run. `verifiedAt` is when the read-back
- * passed; a later retention failure keeps it.
+ * One destination's attempt this run. `verifiedAt` is when the data
+ * read-back (restic check) passed: null when it did not run (VERIFY_PERCENT
+ * 0) or did not pass; a later retention failure keeps it.
  */
 export type DestinationAttempt =
   | {

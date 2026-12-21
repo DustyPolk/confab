@@ -1,7 +1,9 @@
 // Type declarations for scripts/lib/backup-run.mjs (lock, uploads, status, ping).
 import type { DestinationAttempt, LocalAttempt } from "./backup-status.mjs";
 import type { DestinationSettings } from "./destination-config.mjs";
-import type { Logger, ResticRunner, UploadManifest } from "./restic.mjs";
+import type { Logger, ResticRunner, UploadManifest, ensureResticImage } from "./restic.mjs";
+
+type EnsureImage = typeof ensureResticImage;
 
 export interface BackupLock {
   path: string;
@@ -54,6 +56,7 @@ export function uploadAll(options: {
   signal: AbortSignal;
   logger: Logger;
   run?: ResticRunner;
+  ensureImage?: EnsureImage;
 }): Promise<DestinationAttempt[]>;
 
 export function previouslyConfiguredIds(backupDir: string): string[];
@@ -78,6 +81,7 @@ export function uploadAndRecord(options: {
   weekday: number;
   logger: Logger;
   run?: ResticRunner;
+  ensureImage?: EnsureImage;
 }): Promise<DestinationAttempt[]>;
 
 export function sendPing(url: string, outcome: "ok" | "failed", logger: Logger): Promise<void>;

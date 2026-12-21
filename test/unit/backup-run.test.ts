@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { recordStatus, uploadAll, withBackupLock, type LoadedSettings } from "../../scripts/lib/backup-run.mjs";
 import { parseDestinations, type Destination } from "../../scripts/lib/destination-config.mjs";
-import { runRestic, type ResticRunOptions } from "../../scripts/lib/restic.mjs";
+import { ensureResticImage, runRestic, type ResticRunOptions } from "../../scripts/lib/restic.mjs";
 import type { ResticRunResult } from "../../scripts/lib/restic-commands.mjs";
 
 const IMAGE = `restic/restic:0.20.0@sha256:${"a".repeat(64)}`;
@@ -99,6 +99,31 @@ describe("runRestic process handling", () => {
   });
 });
 
+describe("ensureResticImage", () => {
+  /** A docker client that answers `image inspect` with `inspectExit` and `pull` with `pullExit`, and records each call. */
+  function docker(inspectExit: number, pullExit: number) {
+    const calls: string[] = [];
+    const spawnProcess = ((_command: string, args: readonly string[], options: object) => {
+      calls.push(args[0]!);
+      return spawn(process.execPath, ["-e", `process.exit(${args[0] === "pull" ? pullExit : inspectExit})`], options);
+    }) as unknown as typeof spawn;
+    return { calls, spawnProcess };
+  }
+
+  it("does not pull an image that is already there", async () => {
+    const fake = docker(0, 1);
+    expect(await ensureResticImage({ image: IMAGE, logger, spawnProcess: fake.spawnProcess })).toBe(true);
+    expect(fake.calls).toEqual(["image"]);
+  });
+
+  it("pulls a missing image and reports whether the pull worked", async () => {
+    const pulled = docker(1, 0);
+    expect(await ensureResticImage({ image: IMAGE, logger, spawnProcess: pulled.spawnProcess })).toBe(true);
+    expect(pulled.calls).toEqual(["image", "pull"]);
+    expect(await ensureResticImage({ image: IMAGE, logger, spawnProcess: docker(1, 1).spawnProcess })).toBe(false);
+  });
+});
+
 describe("withBackupLock", () => {
   it("holds the lock for the body, turns SIGTERM into an abort, and releases the lock before it lets go of the signal", async () => {
     const before = { int: process.listenerCount("SIGINT"), term: process.listenerCount("SIGTERM") };
@@ -176,8 +201,33 @@ describe("uploadAll", () => {
       signal: controller.signal,
       logger,
       run: fake,
+      ensureImage: async () => true,
     });
     expect(asked).toEqual(["ONE"]);
     expect(attempts).toMatchObject([{ id: "ONE", outcome: "failed", failureCode: "interrupted" }]);
+  });
+
+  it("fails every destination with image_unavailable, before any probe, when the image cannot be had", async () => {
+    const asked: string[] = [];
+    const fake = async (options: ResticRunOptions): Promise<ResticRunResult> => {
+      asked.push(options.destination.id);
+      return { exitCode: 0, stoppedBy: null, failureHint: null };
+    };
+    const attempts = await uploadAll({
+      settings: { destinations: destinations(["ONE", "TWO"]), resticImage: IMAGE, credentials: new Map() },
+      backupDir: tmp,
+      snapshot: { dir: snapshotDir(), manifest, mode: "quiesced" },
+      projectName: "confab",
+      weekday: 1,
+      signal: new AbortController().signal,
+      logger,
+      run: fake,
+      ensureImage: async () => false,
+    });
+    expect(asked).toEqual([]);
+    expect(attempts.map((attempt) => [attempt.id, attempt.outcome === "failed" ? attempt.failureCode : null])).toEqual([
+      ["ONE", "image_unavailable"],
+      ["TWO", "image_unavailable"],
+    ]);
   });
 });

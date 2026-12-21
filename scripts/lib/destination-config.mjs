@@ -76,6 +76,23 @@ export function isMountablePath(value) {
   return typeof value === "string" && path.isAbsolute(value) && !/[\0\n,"]/.test(value);
 }
 
+/**
+ * True for a host that plain HTTP may reach with credentials: loopback, or an
+ * IPv4 literal in a private range (RFC 1918), such as a NAS or a test server
+ * on Docker's bridge.
+ */
+function isLoopbackOrPrivateHost(host) {
+  if (host === "localhost") {
+    return true;
+  }
+  const octets = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)?.slice(1).map(Number);
+  if (octets === undefined || octets.some((octet) => octet > 255)) {
+    return false;
+  }
+  const [a, b] = octets;
+  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
 function parseCount(raw, fallback, { min, max }) {
   if (raw === undefined || raw.trim() === "") {
     return fallback;
@@ -245,6 +262,14 @@ export function parseDestinations(env, { forbiddenRoots = [], realPath = path.re
     }
     const scheme = repository.spec?.kind === "remote" ? repository.spec.scheme : null;
     const googleRaw = (get("GOOGLE_CREDENTIALS_FILE") ?? "").trim();
+    if (scheme === "rest" && credentialsRaw !== "") {
+      const plainHost = /^rest:http:\/\/([^/:]+)/.exec(repository.spec.value)?.[1];
+      if (plainHost !== undefined && !isLoopbackOrPrivateHost(plainHost)) {
+        problems.push(
+          `${name("REPOSITORY")} is plain http to a public host, and the REST server credentials would cross the network in clear text: use rest:https://, or a loopback or private (10/8, 172.16/12, 192.168/16) address`,
+        );
+      }
+    }
     if (googleRaw !== "" && !isMountablePath(googleRaw)) {
       problems.push(`${name("GOOGLE_CREDENTIALS_FILE")} must be an absolute path (no commas, quotes, or newlines)`);
     }

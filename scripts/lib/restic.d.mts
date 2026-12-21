@@ -81,3 +81,11 @@ export interface Logger {
   warn(message: string): void;
   error(message: string): void;
 }
+
+export function ensureResticImage(options: {
+  image: string;
+  signal?: AbortSignal | null;
+  logger: Logger;
+  timeoutMs?: number;
+  spawnProcess?: typeof spawn;
+}): Promise<boolean>;
