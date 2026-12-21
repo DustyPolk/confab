@@ -77,6 +77,13 @@
 		?Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self' wss://{$CONFAB_DOMAIN}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
 	}
 
+	# The Worker's internal routes (the host's backup status post) are for the
+	# private network only. Answer here, before the proxy. The path matcher
+	# compares the path after decoding, joining slashes, resolving dot segments,
+	# and ignoring case, so other spellings of the path are answered too.
+	@internal path /api/internal /api/internal/*
+	respond @internal 404
+
 	reverse_proxy workerd:8787 {
 		# Overwrite any client-supplied forwarded-IP header with Caddy's verified
 		# client address so clients cannot spoof per-IP rate-limit buckets.

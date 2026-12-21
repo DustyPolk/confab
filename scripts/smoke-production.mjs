@@ -79,6 +79,9 @@ const CANARIES = {
   attachmentFilename: "SMOKE_ATTACHMENT_FILENAME_CANARY_5a7d",
   attachmentBody: "SMOKE_ATTACHMENT_BODY_CANARY_2f9c",
 };
+/** The token the smoke's production.env holds the hash of. */
+const BACKUP_STATUS_TOKEN = crypto.randomBytes(32).toString("hex");
+const BACKUP_STATUS_PATH = "/api/internal/backup-status";
 const EXPECTED_HSTS = "max-age=31536000; includeSubDomains";
 const EXPECTED_PERMISSIONS_POLICY =
   "camera=(), geolocation=(), microphone=(), payment=(), usb=()";
@@ -857,6 +860,78 @@ async function checkRealtimeThroughCaddy(ca) {
   assert(ws101.request?.headers === undefined, "Caddy access log leaked request headers on /ws 101");
 
   return `setup + authenticated WebSocket through Caddy (101, session cookie, Origin), live message.created event received; /ws 101 recorded in Caddy access logs`;
+}
+
+/**
+ * The internal status route is reachable from the private network and from
+ * nowhere else: through Caddy, a post with the right token and a valid body
+ * gets Caddy's own empty 404, however the path is spelled.
+ */
+async function checkInternalRouteThroughCaddy(ca) {
+  const at = new Date().toISOString();
+  const status = JSON.stringify({
+    schemaVersion: 2,
+    updatedAt: at,
+    run: { problems: [] },
+    local: { lastAttemptAt: at, lastOutcome: "ok", failureCode: null, lastSuccessAt: at, snapshotId: "nightly-2026-01-01", bytes: 1, durationMs: 1, mode: "online", outageMs: 0, onlineFallback: null },
+    destinations: {},
+  });
+  const send = (requestPath, method = "POST") =>
+    ops.requestHttp({
+      scheme: "https",
+      host: "127.0.0.1",
+      port: 443,
+      servername: LOCAL_HOST,
+      ca,
+      path: requestPath,
+      method,
+      headers: { Host: LOCAL_HOST, Authorization: `Bearer ${BACKUP_STATUS_TOKEN}`, "Content-Type": "application/json" },
+      body: method === "POST" ? status : undefined,
+    });
+  // Every spelling that a server might resolve to the route.
+  const resolving = [
+    BACKUP_STATUS_PATH,
+    `${BACKUP_STATUS_PATH}/`,
+    `${BACKUP_STATUS_PATH}?x=1`,
+    "//api/internal/backup-status",
+    "/api//internal/backup-status",
+    "/api/internal//backup-status",
+    "/API/Internal/Backup-Status",
+    "/api/%69nternal/backup-status",
+    "/%61pi/internal/backup-status",
+    "/api%2finternal%2fbackup-status",
+    "/api/internal%2Fbackup-status",
+    "/api/./internal/backup-status",
+    "/api/x/../internal/backup-status",
+    "/api/x/%2e%2e/internal/backup-status",
+    "/api/x/.%2E/internal/backup-status",
+    "/.//api/internal/backup-status",
+    "//x/../api/internal/backup-status",
+  ];
+  for (const requestPath of resolving) {
+    const response = await send(requestPath);
+    assert(response.status === 404 && response.text === "", `POST ${requestPath} through Caddy was not Caddy's own 404: ${response.status} ${response.text}`);
+  }
+  assert((await send(BACKUP_STATUS_PATH, "GET")).text === "", "GET on the internal route through Caddy reached the Worker");
+  // A backslash is a separator to a browser's URL parser but not to Caddy, which forwards it as %5C:
+  // the Worker must not read that as the route either (it serves such a path as a page or an unknown route).
+  for (const requestPath of ["/api\\internal\\backup-status", "/api/internal\\backup-status", "/api%5Cinternal%5Cbackup-status"]) {
+    const response = await send(requestPath);
+    assert(response.status === 404 || response.status === 405, `POST ${requestPath} through Caddy returned ${response.status}: ${response.text}`);
+  }
+  const report = await smokeAdminClient.get("/api/admin/backup-status");
+  assert(report.status === 200 && report.json().report === null, `a status was stored through Caddy: ${report.text}`);
+
+  // The same token and body from the private network are accepted, so Caddy is what refused them.
+  const posted = run("docker", [
+    "run", "--rm", "--network", `${projectName}_backend`, "-e", "STATUS_BODY", "-e", "STATUS_TOKEN", NODE_IMAGE,
+    "node", "-e",
+    `fetch("http://workerd:8787${BACKUP_STATUS_PATH}",{method:"POST",headers:{authorization:"Bearer "+process.env.STATUS_TOKEN},body:process.env.STATUS_BODY}).then(r=>console.log(r.status))`,
+  ], { env: { STATUS_BODY: status, STATUS_TOKEN: BACKUP_STATUS_TOKEN } });
+  assert(posted.stdout.trim() === "204", `a post from the private network returned ${posted.stdout.trim()}`);
+  const stored = await smokeAdminClient.get("/api/admin/backup-status");
+  assert(stored.json().report?.status.local.snapshotId === "nightly-2026-01-01", `the private-network post was not stored: ${stored.text}`);
+  return `${resolving.length} spellings of ${BACKUP_STATUS_PATH} got Caddy's 404 with a valid token; the same post from the private network was stored`;
 }
 
 async function checkAttachmentsThroughCaddy() {
@@ -1891,6 +1966,7 @@ async function main() {
       "TRUST_PROXY_CLIENT_IP=true",
       "CONFAB_DOMAIN=localhost",
       "CONFAB_ACME_EMAIL=ops@localhost.test",
+      `BACKUP_STATUS_TOKEN_SHA256=${crypto.createHash("sha256").update(BACKUP_STATUS_TOKEN).digest("hex")}`,
       "",
     ].join("\n"),
     "utf8",
@@ -1914,6 +1990,7 @@ async function main() {
     checks.push(["container hardening", () => checkContainerHardening()]);
     checks.push(["TLS and ingress", () => checkTlsAndIngress(ca)]);
     checks.push(["authenticated realtime through Caddy", () => checkRealtimeThroughCaddy(ca)]);
+    checks.push(["internal backup status route is not reachable through Caddy", () => checkInternalRouteThroughCaddy(ca)]);
     checks.push(["Attachment upload/download through Caddy", () => checkAttachmentsThroughCaddy()]);
     checks.push(["cross-feature chat through Caddy", () => checkCrossFeatureChatThroughCaddy(ca)]);
     checks.push(["User Avatar upload/download through Caddy", () => checkAvatarsThroughCaddy()]);
