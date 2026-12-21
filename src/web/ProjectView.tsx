@@ -6,17 +6,16 @@ import {
   TASK_STATUSES,
   TASK_STATUS_LABELS,
   TASK_TITLE_MAX_LENGTH,
-  type Project,
   type TaskStatus,
   type UpdateTaskInput,
 } from "../shared/projects";
 import type { ProjectViewMode } from "../shared/routes";
 import { ApiRequestError } from "./api";
+import { ContentHeading } from "./ContentHeading";
 import {
   BoardIcon,
   CalendarIcon,
   ChevronLeftIcon,
-  PencilIcon,
   PlusIcon,
   PriorityIcon,
   ProjectIcon,
@@ -24,7 +23,6 @@ import {
   StatusIcon,
   TableIcon,
   TitleIcon,
-  TrashIcon,
   UsersIcon,
 } from "./Icons";
 import { isSamePlace, type ProjectState } from "./project-state";
@@ -41,9 +39,10 @@ import {
   StatusTag,
 } from "./TaskFieldControls";
 import { TaskPage } from "./TaskPage";
-import { useOpenProject, type ProjectScreenHandlers } from "./use-projects";
+import type { ChannelContentHandlers } from "./use-live-resource";
+import { useOpenProject } from "./use-projects";
 
-export interface ProjectViewProps extends ProjectScreenHandlers {
+export interface ProjectViewProps extends ChannelContentHandlers {
   channel: ChannelSummary;
   session: AuthSessionResponse;
   projectId: string;
@@ -156,13 +155,21 @@ export function ProjectView({
   return (
     <section
       className="projects projects--open"
-      aria-labelledby="project-heading"
+      aria-labelledby="content-heading"
       data-testid="project-view"
     >
       <div className="project-head">
         {backLink}
-        <ProjectHeading
-          project={project}
+        <ContentHeading
+          noun="project"
+          icon={<ProjectIcon size={30} className="project-icon" />}
+          name={project.name}
+          maxLength={PROJECT_NAME_MAX_LENGTH}
+          loses={
+            project.taskCount > 0
+              ? `its ${project.taskCount} ${project.taskCount === 1 ? "task" : "tasks"}`
+              : null
+          }
           canDelete={canDelete}
           onRename={(name) => attempt(() => open.rename(name))}
           onDelete={() =>
@@ -215,129 +222,6 @@ export function ProjectView({
         />
       ) : null}
     </section>
-  );
-}
-
-function ProjectHeading({
-  project,
-  canDelete,
-  onRename,
-  onDelete,
-}: {
-  project: Project;
-  canDelete: boolean;
-  onRename: (name: string) => Promise<boolean>;
-  onDelete: () => Promise<boolean>;
-}): React.JSX.Element {
-  const [draft, setDraft] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
-
-  async function run(work: () => Promise<boolean>, done: () => void): Promise<void> {
-    setBusy(true);
-    if (await work()) {
-      done();
-    }
-    setBusy(false);
-  }
-
-  if (draft !== null) {
-    return (
-      <form
-        className="project-heading"
-        onSubmit={(event) => {
-          event.preventDefault();
-          event.currentTarget.querySelector("input")?.blur();
-        }}
-      >
-        <ProjectIcon size={30} className="project-icon" />
-        <input
-          className="projects-title project-title-input"
-          aria-label="Project name"
-          autoFocus
-          disabled={busy}
-          value={draft}
-          maxLength={PROJECT_NAME_MAX_LENGTH}
-          onChange={(event) => setDraft(event.target.value)}
-          onBlur={() => {
-            const name = draft.trim();
-            if (name === "" || name === project.name) {
-              setDraft(null);
-            } else if (!busy) {
-              void run(() => onRename(name), () => setDraft(null));
-            }
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              setDraft(null);
-            }
-          }}
-        />
-      </form>
-    );
-  }
-  if (confirming) {
-    return (
-      <div className="project-heading" role="group" aria-label="Confirm project deletion">
-        <p className="project-confirm">
-          Delete “{project.name}”
-          {project.taskCount > 0
-            ? ` and its ${project.taskCount} ${project.taskCount === 1 ? "task" : "tasks"}`
-            : ""}
-          ? This cannot be undone.
-        </p>
-        <button
-          type="button"
-          className="button button--danger"
-          disabled={busy}
-          onClick={() => {
-            void run(onDelete, () => undefined);
-          }}
-        >
-          Delete project
-        </button>
-        <button
-          type="button"
-          className="button button--ghost"
-          disabled={busy}
-          onClick={() => setConfirming(false)}
-        >
-          Cancel
-        </button>
-      </div>
-    );
-  }
-  return (
-    <div className="project-heading">
-      <ProjectIcon size={30} className="project-icon" />
-      <h3
-        id="project-heading"
-        className="projects-title"
-        onClick={() => setDraft(project.name)}
-      >
-        {project.name}
-      </h3>
-      <button
-        type="button"
-        className="button--icon"
-        aria-label="Rename project"
-        title="Rename project"
-        onClick={() => setDraft(project.name)}
-      >
-        <PencilIcon size={15} />
-      </button>
-      {canDelete ? (
-        <button
-          type="button"
-          className="button--icon"
-          aria-label="Delete project"
-          title="Delete project"
-          onClick={() => setConfirming(true)}
-        >
-          <TrashIcon size={15} />
-        </button>
-      ) : null}
-    </div>
   );
 }
 

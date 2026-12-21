@@ -37,7 +37,7 @@
 // Usage: pnpm test:backup-online
 //        ONLINE_TEST_ROUNDS=3 pnpm test:backup-online
 //        ONLINE_TEST_ONLY=guards pnpm test:backup-online   # skip the load and restore phases
-//        BACKUP_TEST_SKIP_BUILD=1 pnpm test:backup-online  # reuse confab:production
+//        BACKUP_TEST_SKIP_BUILD=1 pnpm test:backup-online  # reuse the image already built
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";

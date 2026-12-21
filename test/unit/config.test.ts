@@ -601,6 +601,15 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       partition: "user",
       resetOnSuccess: false,
     },
+    {
+      policy: "whiteboardWrite",
+      maxEnvVar: "WHITEBOARD_WRITE_RATE_LIMIT_MAX",
+      windowEnvVar: "WHITEBOARD_WRITE_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 300,
+      defaultWindowSeconds: 60,
+      partition: "user",
+      resetOnSuccess: false,
+    },
   ];
 
   it("preserves every documented environment variable name, partition, resetOnSuccess flag, and deployment default", () => {

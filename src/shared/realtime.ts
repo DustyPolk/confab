@@ -26,6 +26,7 @@ import {
   type ProjectUpdatedPayload,
   type TaskUpdatedPayload,
 } from "./projects";
+import { isWhiteboardUpdatedPayload, type WhiteboardUpdatedPayload } from "./whiteboards";
 import { isReactionSummaryList } from "./reactions";
 import { isThreadSummary } from "./threads";
 
@@ -266,6 +267,10 @@ export type PresenceUpdatedEvent = RealtimeEventEnvelope<
 export type PinUpdatedEvent = RealtimeEventEnvelope<"pin.updated", PinUpdatedPayload>;
 export type ProjectUpdatedEvent = RealtimeEventEnvelope<"project.updated", ProjectUpdatedPayload>;
 export type TaskUpdatedEvent = RealtimeEventEnvelope<"task.updated", TaskUpdatedPayload>;
+export type WhiteboardUpdatedEvent = RealtimeEventEnvelope<
+  "whiteboard.updated",
+  WhiteboardUpdatedPayload
+>;
 export type NotificationPreferenceUpdatedEvent = RealtimeEventEnvelope<
   "notification-preference.updated",
   NotificationPreferenceUpdatedPayload
@@ -286,6 +291,7 @@ export type RealtimeEvent =
   | PinUpdatedEvent
   | ProjectUpdatedEvent
   | TaskUpdatedEvent
+  | WhiteboardUpdatedEvent
   | NotificationPreferenceUpdatedEvent
   | SessionRevokedEvent;
 export type RealtimeEventType = RealtimeEvent["type"];
@@ -1034,6 +1040,10 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
 
   if (raw.type === "task.updated") {
     return isTaskUpdatedPayload(payload) ? { type: "task.updated", payload } : null;
+  }
+
+  if (raw.type === "whiteboard.updated") {
+    return isWhiteboardUpdatedPayload(payload) ? { type: "whiteboard.updated", payload } : null;
   }
 
   if (raw.type === "notification-preference.updated") {

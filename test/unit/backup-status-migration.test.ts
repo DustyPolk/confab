@@ -6,12 +6,12 @@ import { MIGRATIONS, planMigrations } from "../../src/worker/migrations";
 
 const NOW = "2026-12-20T12:00:00.000Z";
 
-describe("Migration 25: backup status", () => {
-  it("upgrades a schema 24 database, with its Projects and Tasks as they were", () => {
+describe("Migration 26: backup status", () => {
+  it("upgrades a schema 25 database, with its Projects, Tasks, and Whiteboards as they were", () => {
     const db = new DatabaseSync(":memory:");
     db.exec("PRAGMA foreign_keys = ON");
     for (const { version, statements } of MIGRATIONS) {
-      if (version <= 24) {
+      if (version <= 25) {
         statements.forEach((statement) => db.exec(statement));
       }
     }
@@ -24,18 +24,23 @@ describe("Migration 25: backup status", () => {
       INSERT INTO tasks (id, project_id, title, description, status, priority, assignee_id, due_date, position, created_by, created_at, updated_at, completed_at, version) VALUES
         ('tsk_1', 'prj_1', 'Write the notes', 'All of them', 'todo', 'high', 'usr_ada', '2026-12-31', 1024, 'usr_ada', '${NOW}', '${NOW}', NULL, 1),
         ('tsk_2', 'prj_1', 'Ship', '', 'done', 'none', NULL, NULL, 1536.5, 'usr_ada', '${NOW}', '${NOW}', '${NOW}', 2);
+      INSERT INTO whiteboards (id, conversation_id, name, created_by, created_at, updated_at, version, element_count, size) VALUES ('wbd_1', 'cnv_general', 'Plan', 'usr_ada', '${NOW}', '${NOW}', 2, 1, 12);
+      INSERT INTO whiteboard_elements (whiteboard_id, element_id, version, version_nonce, deleted_at, revision, size, json) VALUES ('wbd_1', 'el_1', 1, 7, NULL, 2, 12, '{"id":"el_1"}');
     `);
     const read = () => ({
       schema: db.prepare("SELECT type, name, sql FROM sqlite_master WHERE tbl_name <> 'backup_status' ORDER BY name").all(),
       projects: db.prepare("SELECT * FROM projects").all(),
       tasks: db.prepare("SELECT * FROM tasks ORDER BY id").all(),
+      whiteboards: db.prepare("SELECT * FROM whiteboards").all(),
+      elements: db.prepare("SELECT * FROM whiteboard_elements").all(),
     });
     const before = read();
     expect(before.projects).toHaveLength(1);
     expect(before.tasks).toHaveLength(2);
+    expect(before.elements).toHaveLength(1);
 
-    const pending = planMigrations(24);
-    expect(pending[0]).toMatchObject({ version: 25, name: "backup_status" });
+    const pending = planMigrations(25);
+    expect(pending[0]).toMatchObject({ version: 26, name: "backup_status" });
     pending[0]!.statements.forEach((statement) => db.exec(statement));
 
     expect(read()).toEqual(before);

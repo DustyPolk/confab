@@ -3,7 +3,7 @@
 A self-hosted Slack-style chat for a small team, running as one workerd Worker, one SQLite
 Durable Object, and a React app, with no external database or services.
 
-**Status:** beta, `0.2.0-beta.2`. Expect rough edges and read [SECURITY.md](SECURITY.md) before
+**Status:** beta, `0.3.0-beta.1`. Expect rough edges and read [SECURITY.md](SECURITY.md) before
 you expose an instance to the internet.
 
 [![Confab demo: sending messages, threads, reactions, search, and dark theme](docs/media/demo.gif)](docs/media/demo.mp4)
@@ -35,6 +35,8 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
 - **Projects:** each Channel has a Projects tab with Projects made of Tasks, shown as a table or a
   drag-and-drop board. Tasks have a status, priority, assignee, due date, and description, and
   changes appear live for everyone in the Channel.
+- **Whiteboards:** each Channel has a Whiteboards tab with shared drawings in the
+  [Excalidraw](https://github.com/excalidraw/excalidraw) editor. Members draw on one at the same time.
 - **Context menus:** right-click, ContextMenu key, Shift+F10, or long-press menus on Messages,
   links, Attachments, sidebar Channels and DMs, and Members, with the browser menu kept in the
   composer, over selected text, and with Shift held.
@@ -46,7 +48,30 @@ See [docs/v1-feature-reference.md](docs/v1-feature-reference.md) for the full AP
 reference, and the out-of-scope list in [docs/release-notes.md](docs/release-notes.md) for what is
 not planned.
 
-## Quick start
+## Install
+
+You need Docker with Compose. Nothing else has to be on the machine, and nothing is built there: the
+image is downloaded ready to run, for x86-64 and arm64.
+
+```sh
+git clone --branch v0.3.0-beta.1 https://github.com/DustyPolk/confab.git
+cd confab
+scripts/setup.sh chat.example.com you@example.com   # your domain, and an email for the TLS certificate
+docker compose up -d
+docker compose logs workerd | grep setupToken       # the one-time token for the first Admin
+```
+
+Then open `https://chat.example.com/setup` and paste the token. The domain must already point at the
+server, with ports 80 and 443 reachable, so that Caddy can get a certificate.
+
+To try Confab on your own computer first, run `scripts/setup.sh localhost` instead and open
+<http://localhost/setup>.
+
+**Next:** set up [backups](docs/deployment.md#backups) before people rely on it. To move to a newer
+release, follow [Upgrade procedure](docs/deployment.md#upgrade-procedure); each release in the
+[CHANGELOG](CHANGELOG.md) has upgrade notes.
+
+## Development quick start
 
 You need Docker with Compose and a few minutes. Open the project folder, then:
 
@@ -131,10 +156,8 @@ WebSockets to a hardened `cloudflare/workerd:1.20261214.1` container (UID/GID `6
 root filesystem, `cap_drop: ALL`, named `/data` volume, `0640` read-only env file).
 
 ```sh
-cp env/production.env.example env/production.env   # edit APP_URL, CONFAB_DOMAIN, CONFAB_ACME_EMAIL
-sudo chown "$(id -un)":65532 env/production.env && chmod 640 env/production.env   # workerd reads it as group 65532
-ln -s env/production.env .env                      # Compose gives Caddy just the domain and ACME email
-docker compose up -d --build
+scripts/setup.sh chat.example.com you@example.com   # writes env/production.env and links .env to it
+docker compose up -d                              # pulls the release's image; add --build to run your own changes
 docker compose logs workerd | grep "first-run setup required"
 pnpm smoke:production                              # optional local TLS + cross-feature smoke
 ```
@@ -184,10 +207,10 @@ scheduling, restore, and upgrade runbooks.
   one `transactionSync` at Workspace DO startup. Workspace SQLite (`<data-dir>/confab-Workspace/`)
   and local R2 bytes (`<data-dir>/r2/`) form one indivisible backup unit.
 - **ADRs and terminology:** See [GLOSSARY.md](GLOSSARY.md) for canonical domain terms and
-  [docs/adr/](docs/adr/) for architectural decisions (`0001`–`0009`: workerd runtime,
+  [docs/adr/](docs/adr/) for architectural decisions (`0001`–`0010`: workerd runtime,
   single-Workspace DO, private Conversation isolation, invite-only local auth, local R2 Attachment
-  storage, in-DO FTS5 Message search, ephemeral WebSocket Presence, optional outbound email, and
-  restic backup destinations).
+  storage, in-DO FTS5 Message search, ephemeral WebSocket Presence, optional outbound email,
+  restic backup destinations, and published release images).
 
 ### Project layout
 
@@ -269,7 +292,7 @@ docs/                      Deployment runbook, V1 feature reference, test invent
   on HTTPS, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
   `Referrer-Policy: no-referrer`, `Permissions-Policy`, strict SPA `Content-Security-Policy` with
   `connect-src` narrowed to `'self'` plus the exact `APP_URL`-derived `ws:`/`wss:` origin and
-  `img-src 'self' blob:`, `Content-Security-Policy: default-src 'none'; sandbox` on static SVGs,
+  `img-src 'self' blob: data:`, `Content-Security-Policy: default-src 'none'; sandbox` on static SVGs,
   `/api/attachments/*`, and `/api/avatars/*` downloads, and 200-only immutable caching on
   `/assets/*`).
 - **Uniform DO access, ADR-0003 opacity & WebSocket discipline:** Private Channels and DMs are
@@ -350,6 +373,7 @@ the logs name the setting, because sending nothing silently would be worse.
 | `CHANNEL_TOPIC_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `20` / `900` | Channel topic update attempts per Member (`PATCH /api/channels/:id/topic`). |
 | `PIN_TOGGLE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Conversation Pin add/remove attempts per Member (hard 25-Pin cap per Conversation). |
 | `PROJECT_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Project and Task create, change, and delete attempts per Member. |
+| `WHITEBOARD_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `300` / `60` | Whiteboard changes per Member. An open Whiteboard saves about twice a second while someone draws. |
 | `ATTACHMENT_PENDING_TTL_SECONDS` | No | `86400` | Unclaimed pending Attachment lifetime before alarm expiry. |
 | `ATTACHMENT_CLEANUP_SWEEP_SECONDS` | No | `60` | Workspace DO maintenance alarm cadence (Attachments, Avatars, sessions, rate limits). |
 | `ATTACHMENT_R2_DELETE_GRACE_SECONDS` | No | `21600` | Time a deleted file's bytes stay in `r2/` after its last reference is removed (6 hours; at most 604800, 7 days). Those bytes count toward the storage quota until deleted. Keep the default. |
@@ -397,7 +421,7 @@ Set `CONFAB_SKIP_BUILD=1` to reuse an existing `dist/` build when iterating on t
 ## Documentation
 
 - [GLOSSARY.md](GLOSSARY.md): canonical domain vocabulary
-- [docs/adr/](docs/adr/): Architecture Decision Records (`0001`–`0009`)
+- [docs/adr/](docs/adr/): Architecture Decision Records (`0001`–`0010`)
 - [docs/deployment.md](docs/deployment.md): production deployment, TLS, hardening, logging, backups, restore, and upgrade runbooks
 - [docs/v1-feature-reference.md](docs/v1-feature-reference.md): detailed HTTP API contracts, realtime events, feature specifications, and schema migrations (`1`–`16`) through `v0.2`
 - [docs/test-inventory.md](docs/test-inventory.md): black-box harness design and historical test-suite inventory

@@ -1826,7 +1826,7 @@ function readDockerfileInfo(repoRoot) {
   }
   const text = fs.readFileSync(file, "utf8");
   const workerdMatch = /^\s*FROM\s+(cloudflare\/workerd:[^\s]+)/im.exec(text);
-  const nodeMatch = /^\s*FROM\s+(node:[^\s]+)/im.exec(text);
+  const nodeMatch = /^\s*FROM\s+(?:--platform=\S+\s+)?(node:[^\s]+)/im.exec(text);
   return {
     workerdImage: workerdMatch?.[1] ?? null,
     nodeBuildImage: nodeMatch?.[1] ?? null,
@@ -1866,7 +1866,7 @@ export function collectImageMetadata({ config, rendered, logger }) {
   const appInfo = imageInfo(appRef);
   if (appInfo === null || appInfo.id === null) {
     throw new Error(
-      `Production image ${JSON.stringify(appRef)} was not found locally. Build it first (docker compose build workerd) and start the stack before running a backup.`,
+      `Production image ${JSON.stringify(appRef)} was not found locally. Pull or build it first (docker compose pull workerd, or docker compose build workerd) and start the stack before running a backup.`,
     );
   }
   const labels = appInfo.labels ?? {};

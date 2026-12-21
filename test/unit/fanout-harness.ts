@@ -3,7 +3,12 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { expect } from "vitest";
 
 import type { MemberDirectoryEntry, Message, NotificationPreferenceLevel, ThreadSummary } from "../../src/shared/api";
-import type { PinUpdatedPayload, ProjectUpdatedEvent, TaskUpdatedEvent } from "../../src/shared/realtime";
+import type {
+  PinUpdatedPayload,
+  ProjectUpdatedEvent,
+  TaskUpdatedEvent,
+  WhiteboardUpdatedEvent,
+} from "../../src/shared/realtime";
 import { checkSessionUsability } from "../../src/worker/domain/auth";
 import { checkConversationAccess } from "../../src/worker/domain/conversation-access";
 import { findMessageById } from "../../src/worker/domain/messages";
@@ -43,7 +48,7 @@ export interface HubApi {
   ): void;
   publishNotificationPreferenceUpdated(state: FakeState, userId: string, conversationId: string, level: NotificationPreferenceLevel): void;
   publishPinUpdated(state: FakeState, payload: PinUpdatedPayload): void;
-  publishProjectEvent(state: FakeState, event: ProjectUpdatedEvent | TaskUpdatedEvent): void;
+  publishChannelContentEvent(state: FakeState, event: ProjectUpdatedEvent | TaskUpdatedEvent | WhiteboardUpdatedEvent): void;
   publishReactionUpdated(state: FakeState, conversationId: string, messageId: string): void;
   publishReadStateUpdated(
     state: FakeState,

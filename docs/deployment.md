@@ -34,28 +34,42 @@ Prerequisites:
 - Linux host with Docker Engine and Compose (`docker compose`).
 - A public DNS name for the deployment (for automatic HTTPS), with ports **80/tcp** and
   **443/tcp** reachable from the internet. **443/udp** is published for HTTP/3 and is optional.
-- The host must be able to pull `node:26.12.1-trixie-slim` for the build stage (and the build stage
-  needs npm registry access for `pnpm install`). The runtime images are pinned:
-  `cloudflare/workerd:1.20261214.1` and `caddy:2.11.9`.
+- The host must be able to pull `ghcr.io/dustypolk/confab` (GitHub's container registry) and
+  `caddy:2.11.9` (Docker Hub). Images are published for `linux/amd64` and `linux/arm64`.
 
 ```sh
-cp env/production.env.example env/production.env
-# Edit APP_URL, CONFAB_DOMAIN, and CONFAB_ACME_EMAIL; keep APP_URL matching CONFAB_DOMAIN.
-# You keep the file and can edit it; workerd (UID/GID 65532) reads it through group 65532.
-sudo chown "$(id -un)":65532 env/production.env && chmod 640 env/production.env
-# Compose reads CONFAB_DOMAIN and CONFAB_ACME_EMAIL for Caddy from `.env` (see Configuration).
-ln -s env/production.env .env
-
-docker compose up -d --build
+git clone --branch v0.3.0-beta.1 https://github.com/DustyPolk/confab.git
+cd confab
+scripts/setup.sh chat.example.com you@example.com
+docker compose up -d
 docker compose ps
 docker compose logs -f workerd caddy
 curl -fsS https://chat.example.com/api/health
 ```
 
-That is the whole production stack: `docker compose up -d --build` builds the production image and
-starts `workerd` and `caddy`. The first build installs locked dependencies and builds the SPA and
-prebundled Worker inside the Node 26 build stage; the runtime image contains only the built
-artifacts and workerd.
+That is the whole production stack: `docker compose up -d` pulls the image that `compose.yaml` names,
+which is the one of the release you checked out, and starts `workerd` and `caddy`.
+
+`scripts/setup.sh` writes `env/production.env` from the template with your domain and email, gives it
+owner you, group `65532` (workerd reads it through that group), and mode `0640`, and links `.env` to
+it. It refuses to touch an existing file. To do it by hand:
+
+```sh
+cp env/production.env.example env/production.env
+# Edit APP_URL, CONFAB_DOMAIN, and CONFAB_ACME_EMAIL; keep APP_URL matching CONFAB_DOMAIN.
+sudo chown "$(id -un)":65532 env/production.env && chmod 640 env/production.env
+# Compose reads CONFAB_DOMAIN and CONFAB_ACME_EMAIL for Caddy from `.env` (see Configuration).
+ln -s env/production.env .env
+```
+
+`scripts/setup.sh localhost` sets up a trial on your own computer instead: plain HTTP at
+<http://localhost>, not reachable from other machines.
+
+**Building it yourself.** `docker compose up -d --build` builds the image from the checkout and gives
+it the same name, so use it to run your own changes. Compose also builds when the image cannot be
+pulled. The build needs `node:26.12.1-trixie-slim`, `cloudflare/workerd:1.20261214.1`, and the npm
+registry. To go back to the published image, run `docker compose pull workerd` and
+`docker compose up -d`.
 
 To send invite and password-reset email, also follow
 [Outbound email](#outbound-email-in-production): set the SMTP settings and add
@@ -73,6 +87,7 @@ test exercise the stack and the recovery path locally.
 
 | File | Purpose |
 | --- | --- |
+| `scripts/setup.sh` | Writes `env/production.env` and the `.env` link for a new install |
 | `docker/production.Dockerfile` | Multi-stage production image: Node 26.12.1 build stage + pinned workerd runtime |
 | `compose.yaml` | Production stack: hardened workerd + Caddy on private networks |
 | `compose.email.yaml` | Opt-in override that gives workerd a route to your SMTP server (see [Outbound email](#outbound-email-in-production)) |
@@ -89,7 +104,7 @@ test exercise the stack and the recovery path locally.
 
 Topology:
 
-- **workerd** runs from `confab:production` on the internal `backend` network. It has no host
+- **workerd** runs from `ghcr.io/dustypolk/confab:<version>` on the internal `backend` network. It has no host
   ports and, in the default stack, no internet route (`compose.email.yaml` adds one for email). It listens on `:8787` only for Caddy and serves the SPA, `/api/*`,
   and `/ws`.
 - **Caddy** `2.11.9` joins `backend` and the public `edge` network, publishes ports 80/443, obtains
@@ -541,7 +556,7 @@ triggers, so it adds no migration, env binding, or persistence; ticket 12 adds m
 10 (`conversation_read_positions` and `thread_participants`) for read state and Thread
 participation, ticket 16 adds migration 11 (`message_mentions`) for structured Mentions, and
 ticket 17 adds migration 12 (`message_mentions_user_created_idx` and the mention-created
-Thread-participant backfill), so the next migration number was 13 then (Migrations 13 to 25 are listed under [Schema migrations](#schema-migrations)). Replies claim 0–10 pending Attachments atomically with the Reply and
+Thread-participant backfill), so the next migration number was 13 then (Migrations 13 to 26 are listed under [Schema migrations](#schema-migrations)). Replies claim 0–10 pending Attachments atomically with the Reply and
 may be Attachment-only, with the same ownership, limit, idempotency, and Tombstone rules as root
 Messages, and each Reply resolves and carries its own structured `mentions` with the same
 active-Member/Conversation-access rules as roots (see
@@ -935,7 +950,7 @@ adds migration 8 for Attachments, ticket 14 adds migration 9 (`messages.reaction
 and `message_reactions`), ticket 15 adds migration 10 for read positions and Thread participation,
 and ticket 16 adds migration 11 (`message_mentions`), and ticket 17 adds migration 12
 (`message_mentions_user_created_idx` and mention-participant backfill); the next migration
-number was 13 then (see [Schema migrations](#schema-migrations) for 13 to 25).
+number was 13 then (see [Schema migrations](#schema-migrations) for 13 to 26).
 
 - **Creation and sending:** `POST /api/dm/:recipientUserId/messages` requires an active session, a
   same-origin `Origin`, and an active recipient. The body is `{ "body", "clientMessageId",
@@ -1719,7 +1734,7 @@ you need to distinguish container stdout from stderr.
   memberships, DM participants, and Thread authors) and migration 11 (`message_mentions`) run
   automatically on upgrade of an existing data directory and are idempotent, as does migration 12
   (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations
-  13 to 25 are listed under [Schema migrations](#schema-migrations).
+  13 to 26 are listed under [Schema migrations](#schema-migrations).
   Ticket 10's realtime sockets use
   the hibernatable WebSocket API owned by the existing Workspace DO and add no persistence,
   migration, or env binding. Ticket 11's Threads and Replies reuse migration 5's
@@ -2791,9 +2806,10 @@ It is exercised end-to-end by `pnpm test:backup-restore`.
 - Docker + Compose access and Node.js 26 LTS on the host (same as backups). The scripts need no
   `pnpm install`.
 - The snapshot's recorded **pinned app image** available locally under the image ref in the
-  snapshot (normally `confab:production`), matching the recorded image ID (`manifest.json` →
-  `image.app.id`). If an upgrade overwrote the tag, retag the recorded image
-  (`docker tag <recorded-image-id> confab:production`) or load a saved image; the manifest also
+  snapshot (`ghcr.io/dustypolk/confab:<version>`; `confab:production` for 0.2.0-beta.2 and earlier), matching the recorded image ID (`manifest.json` →
+  `image.app.id`). A published image that is no longer on the host can be pulled again
+  (`docker pull <image.app.ref>`). If a local build overwrote the name, retag the recorded image
+  (`docker tag <recorded-image-id> <image.app.ref>`) or load a saved image; the manifest also
   records the Git commit and pinned `workerd` version for rebuilding.
 - The pinned Caddy image (`caddy:2.11.9` by default) present locally. It is also used as the
   short-lived restore helper container (`CONFAB_HELPER_IMAGE` overrides the helper image for a
@@ -2951,8 +2967,8 @@ ownership, configuration, and pinned-image checks against the real stack.
    snapshot copy containing `manifest.json`, `data/`, and `config/` together. Link `.env` to the
    env file (`ln -s env/production.env .env`) so your own `docker compose` commands read the
    restored settings, `COMPOSE_FILE` included.
-2. Make the pinned images available: either transfer the recorded image (`docker save` /
-   `docker load`, preserving its image ID), or build the recorded commit with
+2. Make the pinned images available: pull the recorded release (`docker pull <image.app.ref>`),
+   transfer the recorded image (`docker save` / `docker load`), or build the recorded commit with
    `docker compose build workerd` and compare the image's `org.confab.workerd-version` label and
    commit; pull the pinned Caddy image (`docker pull caddy:2.11.9`).
 3. Place the snapshot under the new host's `CONFAB_BACKUP_DIR` (`nightly/nightly-YYYY-MM-DD/`
@@ -2971,7 +2987,7 @@ ownership, configuration, and pinned-image checks against the real stack.
 | Case | Behavior and recovery |
 | --- | --- |
 | Snapshot missing, corrupted, partial, or manifest inconsistent | Rejected during preflight checksum/layout verification before any live change; exit non-zero. Choose another nightly/weekly snapshot; never hand-edit a snapshot to "fix" a checksum. |
-| Recorded pinned image absent or ID mismatch | Rejected before any live change. Retag the recorded image (`docker tag <recorded-id> confab:production`), load the saved image, or rebuild the recorded commit and use `--allow-image-mismatch` only when the `workerd` version label matches. |
+| Recorded pinned image absent or ID mismatch | Rejected before any live change. Pull the recorded version, retag the recorded image (`docker tag <recorded-id> <image.app.ref>`), load the saved image, or rebuild the recorded commit and use `--allow-image-mismatch` only when the `workerd` version label matches. |
 | Pinned Caddy image or helper image absent | Rejected before any live change; pull the pinned image (`docker pull caddy:2.11.9`) or set `CONFAB_HELPER_IMAGE`. |
 | Restored Compose mounts a different `/data` volume than the existing container | Rejected before stopping `workerd`; previous config is restored. Use the original Compose project/volume mapping or remove the old container. |
 | Not enough free space for the snapshot beside the current data | Rejected before configuration is written or `workerd` is stopped; the message gives the free and needed bytes. Free space on the file system that holds `/data` and rerun. The figure counts every file of the snapshot and a margin, so it can refuse a restore that would fit. If you are sure it fits, for example in a disaster recovery, rerun with `--skip-free-space-check`: a copy that runs out of space is rolled back like any failed copy (the next row). |
@@ -3195,9 +3211,9 @@ returns `503` and WebSockets reconnect), and the application owns all schema mig
 | workerd runtime | `cloudflare/workerd:1.20261214.1` (image label `org.confab.workerd-version=1.20261214.1`) | `docker/production.Dockerfile`, `wrangler.jsonc`/`package.json`, image label, snapshot `image.pinned.workerd` |
 | Caddy ingress | `caddy:2.11.9` | `compose.yaml`, snapshot `image.pinned.caddy` |
 | Build stage Node | `node:26.12.1-trixie-slim` | `docker/production.Dockerfile`, snapshot `image.pinned.nodeBuildImage` |
-| Application image | `confab:production` with an exact image ID per build | snapshot `image.app.id` and `image.app.ref` |
+| Application image | `ghcr.io/dustypolk/confab:<version>`; a published version is never replaced | snapshot `image.app.id` and `image.app.ref` |
 | Worker name / state layout | Worker `confab`; Durable Object `Workspace` (`storage: sqlite`) in `confab-Workspace/`; local R2 binding `FILES` in `r2/` | `wrangler.jsonc`, snapshot `worker` |
-| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. V1 ships migrations 1–12: tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 15 adds migration 10 (`conversation_read_positions`/`thread_participants`, with backfill); ticket 16 adds migration 11 (`message_mentions`); ticket 17 adds migration 12 (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations 13 to 25 followed and are listed under [Schema migrations](#schema-migrations). The next free migration number is **26**; later changes append migrations 26+, listed in `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, this document |
+| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. V1 ships migrations 1–12: tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 15 adds migration 10 (`conversation_read_positions`/`thread_participants`, with backfill); ticket 16 adds migration 11 (`message_mentions`); ticket 17 adds migration 12 (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations 13 to 26 followed and are listed under [Schema migrations](#schema-migrations). The next free migration number is **27**; later changes append migrations 27+, listed in `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, this document |
 
 Keep the Worker name, `Workspace` Durable Object class, SQLite storage layout, local R2 binding
 (`FILES`), and `/data` path stable across upgrades and restores. workerd does not migrate stored
@@ -3207,18 +3223,17 @@ version; re-test both when considering a workerd upgrade.
 
 ### Before upgrading
 
-1. **Record the current version and image:** note the current Git commit
-   (`git rev-parse HEAD`), pinned `workerd`/Caddy versions, and the exact production image ID
-   (`docker image inspect confab:production --format '{{.Id}}'`). **Preserve the old image**
-   before rebuilding: tag it (`docker tag confab:production confab:previous`) and/or save it
-   (`docker save confab:production | gzip > confab-previous.tar.gz`). Rebuilding overwrites
-   `confab:production`; the snapshot records the old image ID for rollback, but the old image
-   bytes must still exist locally (or be rebuilt/loaded) to roll back.
+1. **Record the current version:** `git describe --tags`. Each release's image has its own name, so
+   the old image stays on the host beside the new one; do not run `docker image prune -a` until you
+   are sure you will not roll back. **If you build the image yourself,** or run 0.2.0-beta.2 or
+   earlier (image `confab:production`), save the old image first, because a rebuild takes over its
+   name: `docker save <image> | gzip > confab-previous.tar.gz`.
 2. **Take a quiesced pre-upgrade backup and verify it:** run `scripts/backup.mjs` (or start the
    `confab-backup.service`), confirm exit `0`, health `200`, and a complete `nightly` snapshot
    with a valid manifest for today. Copy it offsite if you have an offsite process. Record the
    snapshot id (for example `nightly-2026-12-13`) as the rollback target.
-3. **Review the new release:** inspect the diff of `docker/production.Dockerfile`,
+3. **Read the upgrade notes** of the new release, and of every release you skip, in
+   [CHANGELOG.md](../CHANGELOG.md). For more detail, inspect the diff of `docker/production.Dockerfile`,
    `docker/Caddyfile`, `compose.yaml`, `env/production.env.example`, and `src/worker/migrations.ts`
    for new environment variables, pinned image changes, and schema migrations. Schedule a short
    off-hours maintenance window and tell Members.
@@ -3231,12 +3246,12 @@ Run every `docker compose` command from the repository directory. With email on,
 `COMPOSE_FILE` in `env/production.env`, read through `.env`, keeps `compose.email.yaml` in these
 commands without extra flags.
 
-1. **Update the checkout** to the new commit (and update `env/production.env` for any new required
-   settings; never commit it).
-2. **Rebuild the production image:** `docker compose build workerd` (or `docker compose up -d
-   --build`). The build stage installs the locked dependencies and prebundles the Worker/SPA; the
-   runtime image remains pinned workerd.
-3. **Deploy and run migrations:** `docker compose up -d --build` recreates `workerd` with the new
+1. **Check out the new release:** `git fetch --tags && git checkout v<new version>`, and add any
+   setting the upgrade notes require to `env/production.env`. Git keeps that file, and stops if you
+   edited `compose.yaml` or `docker/Caddyfile`, so your changes are never lost silently.
+2. **Download the new image** while chat still runs: `docker compose pull workerd caddy`. If you
+   build it yourself, run `docker compose build workerd` instead.
+3. **Deploy and run migrations:** `docker compose up -d` recreates `workerd` with the new
    image and configuration. On Workspace DO startup, the application's versioned SQLite migrations
    run automatically inside the DO transaction; there is no separate migration command, and no
    automatic workerd state migration. Migrations are idempotent and refuse to run against a schema
@@ -3357,8 +3372,8 @@ it writes anything and points here.
   backfill for existing Channel memberships, DM participants, and Thread authors, and ticket 16
   adds migration 11 (`message_mentions`) for structured Message Mentions, and ticket 17 adds
   migration 12 (`message_mentions_user_created_idx` and the mention-created Thread-participant
-  backfill). V1 shipped migrations 1–12. Migrations 13 to 25 are in the table below, and the next
-  free migration number is **26**; later changes append migrations 26+. Confirm the new commit's
+  backfill). V1 shipped migrations 1–12. Migrations 13 to 26 are in the table below, and the next
+  free migration number is **27**; later changes append migrations 27+. Confirm the new commit's
   migration numbers and tests before deploying.
 
   | Migration | Name | What it does |
@@ -3375,7 +3390,8 @@ it writes anything and points here.
   | 22 | `deactivated_members_leave_private_channels` | Removes already-deactivated Members from private Channels. |
   | 23 | `backup_contract_and_r2_delete_grace` | Adds the `backup_contract` and `r2_object_references` views and the R2 delete grace (below). |
   | 24 | `projects_and_tasks` | Adds the empty `projects` and `tasks` tables for Channel Projects. |
-  | 25 | `backup_status` | Adds the empty `backup_status` table, which keeps the last [backup status](#backup-status-for-admins) the host posted. |
+  | 25 | `whiteboards` | Adds the empty `whiteboards` and `whiteboard_elements` tables for Channel Whiteboards. |
+  | 26 | `backup_status` | Adds the empty `backup_status` table, which keeps the last [backup status](#backup-status-for-admins) the host posted. |
 
 - Migration 23 (`backup_contract_and_r2_delete_grace`) prepares online backups. It adds two views
   that a backup reads from a copy of the database, `backup_contract` (the contract version, `1`,
@@ -3452,8 +3468,9 @@ it writes anything and points here.
 Rollback restores the pre-upgrade snapshot (data directory, deployment configuration, and pinned
 image) and starts the previous version:
 
-1. **Ensure the previous image is available:** if `confab:production` now points at the new
-   image, retag the recorded old image ID (`docker tag <recorded-old-image-id> confab:production`)
+1. **Ensure the previous image is available:** `docker image ls` should still list the old version;
+   if not, pull it again. If you build the image yourself and its name now points at the new build,
+   retag the recorded old image ID (`docker tag <recorded-old-image-id> <image.app.ref>`)
    or load the saved image (`docker load < confab-previous.tar.gz`). Restore refuses to start
    when the image ID does not match the snapshot.
 2. **Restore the pre-upgrade snapshot:**
@@ -3479,7 +3496,7 @@ image) and starts the previous version:
 
 If the restore script cannot run, the manual equivalent is: stop `workerd`, copy the snapshot's
 `data/` into the `/data` volume and `chown -R 65532:65532 /data`, copy the snapshot's configuration
-files back, retag the old pinned image as `confab:production`, and run `docker compose up -d` from
+files back, make sure the old image is present under the name that `compose.yaml` uses, and run `docker compose up -d` from
 the repository directory, where it reads `COMPOSE_FILE` from the restored env file — but
 prefer `scripts/restore.mjs`, which verifies checksums, ownership, configuration, and health and
 rolls back on failure.
@@ -3518,7 +3535,7 @@ pnpm test:backup-restore     # real backup/restore/retention/failure drill (free
   `.env`, `compose.override.yaml`, and exported `COMPOSE_FILE` therefore never change what they
   start, and a restore in the drill writes only into those copies.
 - Run the two Docker suites **sequentially** with free loopback 80/443; both build/tag
-  `confab:production` and create uniquely named Compose projects. Do not run them concurrently
+  the app image under the name in `compose.yaml` and create uniquely named Compose projects. Do not run them concurrently
   with another worktree's smoke or backup/restore run. Confirm no `confab-smoke-*` or
   `confab-backup-test-*` containers, volumes, or networks remain afterwards.
 
@@ -3605,7 +3622,7 @@ The operational test (`scripts/test-backup-restore.mjs`) drives the real `script
 `scripts/restore.mjs` against a real production-like stack. Like the production smoke it requires
 Docker + Compose and free loopback ports 80/443, uses a unique Compose project
 `confab-backup-test-*`, builds the pinned production image (set `BACKUP_TEST_SKIP_BUILD=1` to
-reuse an existing `confab:production`), and runs the stack with Caddy on plain HTTP at
+reuse an image already built), and runs the stack with Caddy on plain HTTP at
 `http://127.0.0.1` (no public DNS or TLS needed). It verifies:
 
 1. **Seeded state through the public boundary:** first-run setup; an Admin invite accepted by a
@@ -3832,7 +3849,7 @@ a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/hea
 | Weekly snapshot missing for a week | The nightly for the promotion weekday did not run successfully, or weekly promotion failed (reported non-zero after committing that night's nightly). Prior weeklies remain; check the backup log and run a manual backup. Choose a promotion weekday your schedule reliably hits (`CONFAB_WEEKLY_PROMOTION_WEEKDAY`). |
 | Backup directory contains unrecognized/invalid snapshot directories | They are warned about, excluded from retention counts, and never deleted automatically. Inspect the manifest/paths (for example a partial manual copy) before removing them; valid snapshots are unaffected. |
 | Restore fails with “Snapshot … failed integrity verification” | The snapshot is corrupt or partial (missing/extra file, size or SHA-256 mismatch, or manifest inconsistency). Nothing live was changed. Pick another nightly/weekly snapshot; do not edit snapshots to bypass checksums. |
-| Restore fails with “does not match the snapshot's recorded pinned image” | `confab:production` no longer points at the image ID recorded in the snapshot (for example an upgrade rebuilt it). Retag the recorded image (`docker tag <recorded-id> confab:production`) or load the saved image; rebuild from the recorded commit and use `--allow-image-mismatch` only when the pinned `workerd` version label matches. |
+| Restore fails with “does not match the snapshot's recorded pinned image” | The image name in the snapshot is missing on this host or points at another image ID (for example a local build took over the name). Pull the recorded version, retag the recorded image (`docker tag <recorded-id> <image.app.ref>`) or load the saved image; rebuild from the recorded commit and use `--allow-image-mismatch` only when the pinned `workerd` version label matches. |
 | Restore fails with “Could not render the Compose configuration” or a mount mismatch | The restored Compose/env files are inconsistent with the existing stack, or `CONFAB_ENV_FILE`/`CONFAB_COMPOSE_FILE` point at the wrong place. Restore previous configuration was attempted; check those paths and the Compose project name (`CONFAB_PROJECT`), then retry. |
 | Restore or backup fails with “An interrupted restore left .confab-restore-old in the data volume …” (backup: `safety_copy_pending`) | A previous restore was interrupted; the message says what `/data` and `/data/.confab-restore-old` each hold and which command applies. Follow [Interrupted or partial restore](#interrupted-or-partial-restore), then rerun what failed. A backup that reports this still committed tonight's snapshot unless the message says `/data` is not complete. |
 | Restore health check times out and rolls back | The restored service did not become healthy in `CONFAB_HEALTH_TIMEOUT_SECONDS` (for example APP_URL/Origin misconfiguration, migration error, or unreadable env file). The script restores the previous data/config/stack when there was one. Check `docker compose logs workerd` and the restore output, fix the cause, and retry; the snapshot is intact. |

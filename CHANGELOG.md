@@ -11,7 +11,7 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Upgrade notes
 
-- **Recreate Caddy** after you update the checkout: `docker compose up -d --build --force-recreate`.
+- **Recreate Caddy** after you update the checkout: `docker compose up -d --force-recreate`.
   `docker/Caddyfile` now answers 404 for `/api/internal/*` and for any request target that is
   not a well-formed path (an empty, `.` or `..` segment, a segment that starts with `..`, an encoded
   dot, slash or backslash, or an opaque target such as `x:http://localhost/...`); no path of the app
@@ -24,7 +24,7 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - `status.json` is now version 2. The scripts read a version 1 file and keep its history. A release
   before this one cannot read version 2 and starts a new history.
 - Backup status for Admins is off until you set it up (`docs/deployment.md`, "Backup status for
-  Admins"). The database migrates to schema 25 (Migration 25 adds the `backup_status` table).
+  Admins"). The database migrates to schema 26 (Migration 26 adds the `backup_status` table).
 
 ### Added
 
@@ -47,12 +47,34 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   its own time. `local.snapshotId` and `local.bytes` now always belong to `local.lastSuccessAt`;
   version 1 could put tonight's id beside an earlier night's time. **A monitor that reads
   `local.snapshotId` after a failed run must read `savedSnapshot`.**
+
+## [0.3.0-beta.1] - 2026-12-21
+
+### Added
+
+- Published images and a shorter install. `compose.yaml` now names a ready-made image for each
+  release, `ghcr.io/dustypolk/confab:<version>` for amd64 and arm64, so a server no longer builds
+  Confab, and `scripts/setup.sh <domain> <email>` writes the configuration. The install is a clone,
+  that script, and `docker compose up -d`; `scripts/setup.sh localhost` sets up a trial on one
+  computer. Pushing a version tag builds and publishes the image and the GitHub release
+  (`.github/workflows/release.yml`), after `scripts/release.mjs` has checked that every stated
+  version matches and that the release has upgrade notes. See ADR 0010.
 - Projects in Channels. Every Channel has a Projects tab where its members create Projects made of
   Tasks, shown as a table or as a board with one column per status. A Task has a title, description,
   status, priority, assignee, and due date. Changes appear live for the other members. Access
   follows the Channel, so Projects in a private Channel are invisible to everyone outside it, Admins
   included. DMs have no Projects. Migration 24 adds the `projects` and `tasks` tables. New settings:
   `PROJECT_WRITE_RATE_LIMIT_MAX` (120) and `PROJECT_WRITE_RATE_LIMIT_WINDOW_SECONDS` (60).
+
+- Whiteboards in Channels. Every Channel has a Whiteboards tab where its members draw together in the
+  Excalidraw editor: shapes, arrows, freehand, text, frames, and Mermaid diagrams, with PNG, SVG, and
+  `.excalidraw` export. Changes appear live and per shape, and a drawing made during a lost
+  connection is saved when it returns. Access follows the Channel, as for Projects. Images, embedded
+  web pages, and other Members' cursors are not supported. Migration 25 adds the `whiteboards` and
+  `whiteboard_elements` tables. New settings: `WHITEBOARD_WRITE_RATE_LIMIT_MAX` (300) and
+  `WHITEBOARD_WRITE_RATE_LIMIT_WINDOW_SECONDS` (60). The Content-Security-Policy now allows `data:`
+  images, which the editor uses for its cursors and icons. If you run your own copy of
+  `docker/Caddyfile`, update its policy to match.
 
 - Online backups. `scripts/backup.mjs` now takes the nightly snapshot while chat keeps running: a
   short-lived helper container with no network and no capabilities copies each Workspace database
@@ -242,6 +264,11 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Upgrade notes
 
+- The app image is now called `ghcr.io/dustypolk/confab:<version>` instead of `confab:production`, and
+  `docker compose up -d` downloads it instead of building it. Your data, volumes, and
+  `env/production.env` stay as they are. Keep the old `confab:production` image until you are sure you
+  will not roll back: a snapshot taken before the upgrade restores with that image. If you run your
+  own changes, keep using `docker compose up -d --build`.
 - Migration 23 adds two views, two small tables, columns, an index and triggers on the queues of
   files waiting to be deleted, and a `stored` column on Attachments. It rewrites no large table: it
   took 16 ms on a 750 MB database with 1,000,000 Messages and 100,000 queued deletions (measured
@@ -289,6 +316,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Fixed
 
+- The server starts on a host whose kernel has IPv6 turned off. The image listened on `*`, which needs
+  IPv6, so `workerd` restarted in a loop and every page answered `503`. It now listens on `0.0.0.0`.
 - Ctrl-C during a restore could leave chat down. The terminal's signal reached the Docker commands
   the restore runs, killing `docker compose up` or the data swap halfway, and a rollback could say
   the previous stack was back while a container sat in Created. Docker commands now run in a
