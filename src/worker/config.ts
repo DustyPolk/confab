@@ -37,6 +37,15 @@ export const DEFAULT_AVATAR_PENDING_MAX_COUNT = 2;
  */
 export const DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS = 60;
 
+/**
+ * How long an R2 object stays on disk after its last reference was removed
+ * (6 hours). A database snapshot taken at time T therefore never references
+ * an object that is deleted shortly after T, which lets a backup copy the
+ * database and the objects it references at slightly different moments
+ * (ADR 0005). The `backup_contract` view reports the value in force.
+ */
+export const R2_DELETE_GRACE_SECONDS = 6 * 60 * 60;
+
 /** Default per-Member cap on unclaimed pending Attachments (20 files). */
 export const DEFAULT_ATTACHMENT_PENDING_MAX_COUNT = 20;
 
@@ -226,6 +235,12 @@ export interface ConfigEnv extends MailEnv {
    * Unclaimed uploads are rejected after this and swept by the DO alarm.
    */
   ATTACHMENT_PENDING_TTL_SECONDS?: string;
+  /**
+   * Seconds an R2 object stays on disk after its last reference was removed
+   * (positive integer; default 21600, six hours). Backups taken while chat runs
+   * depend on it: keep the default. Integration tests set it to a few seconds.
+   */
+  ATTACHMENT_R2_DELETE_GRACE_SECONDS?: string;
   /**
    * Maintenance sweep cadence in seconds (positive integer; default 60).
    * Bounds how quickly expired uploads, failed R2 cleanup retries, and pruned
@@ -870,6 +885,11 @@ export function resolveAttachmentCleanupSweepSeconds(env: ConfigEnv): number {
     env.ATTACHMENT_CLEANUP_SWEEP_SECONDS,
     DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS,
   );
+}
+
+/** Reads the R2 delete grace in seconds from deployment configuration (default 6 hours). */
+export function resolveR2DeleteGraceSeconds(env: ConfigEnv): number {
+  return positiveInteger(env.ATTACHMENT_R2_DELETE_GRACE_SECONDS, R2_DELETE_GRACE_SECONDS);
 }
 
 /**

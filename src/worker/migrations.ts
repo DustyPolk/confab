@@ -1543,6 +1543,53 @@ export const MIGRATIONS: readonly Migration[] = [
           AND conversation_id IN (SELECT conversation_id FROM channels WHERE visibility = 'private')`,
     ],
   },
+  {
+    version: 23,
+    name: "backup_contract_and_r2_delete_grace",
+    statements: [
+      // The two views are the whole interface between this schema and the
+      // backup scripts, which read a snapshot of this database from outside
+      // the Worker. `backup_contract.version` changes only when the shape of a
+      // view does. `r2_object_references` lists every R2 object key the
+      // database references; `required` is 1 for an object that must exist in
+      // any snapshot (the upload answered 201, or the Avatar was set) and 0
+      // for one that may not be written yet (a pending upload). A schema
+      // change that adds or moves an object key must change this view.
+      // Nothing here rewrites a table: a view and a one-row table are
+      // metadata, and the two columns below are added with constant defaults.
+      `CREATE TABLE r2_delete_grace (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        seconds INTEGER NOT NULL CHECK (seconds > 0)
+      )`,
+      // The Worker rewrites the value from its configuration at every start,
+      // so the view reports the grace in force.
+      `INSERT INTO r2_delete_grace (singleton, seconds) VALUES (1, 21600)`,
+      `CREATE VIEW backup_contract AS
+        SELECT 1 AS version, seconds AS r2_delete_grace_seconds
+          FROM r2_delete_grace`,
+      `CREATE VIEW r2_object_references AS
+        SELECT object_key, 'attachment' AS kind,
+               CASE status WHEN 'attached' THEN 1 ELSE 0 END AS required
+          FROM attachments
+        UNION ALL
+        SELECT avatar_object_key, 'avatar', 1
+          FROM users
+         WHERE avatar_object_key IS NOT NULL
+        UNION ALL
+        SELECT object_key, 'pending_avatar', 0
+          FROM pending_avatars`,
+      // An R2 object is deleted only once its queue row is older than the
+      // grace (see backup_contract). A delete that fails is retried with a
+      // growing delay, so a key that keeps failing cannot hold the oldest
+      // place in the queue and starve the rest.
+      `ALTER TABLE attachment_cleanup ADD COLUMN failures INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE attachment_cleanup ADD COLUMN retry_at TEXT`,
+      `CREATE INDEX attachment_cleanup_retry_idx ON attachment_cleanup(retry_at) WHERE retry_at IS NOT NULL`,
+      `ALTER TABLE avatar_cleanup ADD COLUMN failures INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE avatar_cleanup ADD COLUMN retry_at TEXT`,
+      `CREATE INDEX avatar_cleanup_retry_idx ON avatar_cleanup(retry_at) WHERE retry_at IS NOT NULL`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
