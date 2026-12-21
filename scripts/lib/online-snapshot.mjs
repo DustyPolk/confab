@@ -192,14 +192,20 @@ export function helperDockerArgs({ name, dataMount, sqliteDir, outDir, helperIma
 /**
  * Runs the helper container to the end, or removes it at `timeoutMs` or when
  * `signal` aborts (docker rm -f: the helper is PID 1 and ignores SIGTERM, and
- * killing a read-only SQLite reader needs no shutdown). Resolves with what it
- * printed and why it was stopped, if it was.
+ * killing a read-only SQLite reader needs no shutdown). `input`, if any, is
+ * its standard input (`args` must then say --interactive). Resolves with what
+ * it printed and why it was stopped, if it was.
  *
  * @returns {Promise<{ exitCode: number | null, stdout: string, stderr: string, stoppedBy: "timeout" | "signal" | "output_limit" | null }>}
  */
-export function runHelperContainer({ args, name, timeoutMs, signal = null, spawnProcess = spawn, removeContainerNamed = (target) => ops.docker(["rm", "-f", target], { allowFailure: true, timeoutMs: 60_000 }) }) {
+export function runHelperContainer({ args, name, timeoutMs, signal = null, input = null, spawnProcess = spawn, removeContainerNamed = (target) => ops.docker(["rm", "-f", target], { allowFailure: true, timeoutMs: 60_000 }) }) {
   return new Promise((resolve) => {
-    const child = spawnProcess("docker", args, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawnProcess("docker", args, { stdio: [input === null ? "ignore" : "pipe", "pipe", "pipe"] });
+    if (input !== null) {
+      // A client that ends before it has read everything says why by its exit; the broken pipe adds nothing.
+      child.stdin.on("error", () => {});
+      child.stdin.end(input);
+    }
     let stdout = "";
     let stderr = "";
     let stoppedBy = null;

@@ -267,20 +267,22 @@ export async function uploadAll({ settings, backupDir, snapshot, projectName, we
 
 /**
  * The one writer of status.json. A status its own parser refuses is not
- * written: the next run could not read it and would drop all history. Returns
- * whether it was written; a failure is logged and never fails the run.
+ * written: the next run could not read it and would drop all history. A
+ * failure is logged and never fails the run.
+ *
+ * @returns {{ written: boolean, status: object | null }} `status` is this run's own even when the file could not be written; null when the parser refuses it
  */
 function writeStatus({ backupDir, status, logger }) {
   if (parseStatus(JSON.stringify(status)) === null) {
     logger.error(`This run's status is not one that ${STATUS_FILE_NAME} can hold, so the file keeps the last run's. This is a bug in the backup scripts.`);
-    return false;
+    return { written: false, status: null };
   }
   try {
     ops.writeJsonFile(path.join(backupDir, STATUS_FILE_NAME), status, 0o600);
-    return true;
+    return { written: true, status };
   } catch (error) {
-    logger.warn(`Could not write ${STATUS_FILE_NAME}: ${ops.formatError(error)}`);
-    return false;
+    logger.warn(`Could not write ${STATUS_FILE_NAME}, so it still holds an earlier run's status: ${ops.formatError(error)}`);
+    return { written: false, status };
   }
 }
 
@@ -295,9 +297,10 @@ function readStatus(backupDir) {
 /**
  * Records a restore drill's outcome for destination `id` in status.json's
  * `drills`, under the held backup lock. Returns the snapshot id status.json
- * last recorded uploading to the destination (null if none) and whether
- * anything was written: with no status.json (no backup has run) there is
- * nothing to record on.
+ * last recorded uploading to the destination (null if none), whether the file
+ * was written, and the status with this drill in it, written or not. With no
+ * readable status.json (no backup has run) there is nothing to record on, and
+ * `status` is null.
  */
 export function recordDrill({ lock, backupDir, id, outcome, failureCode = null, snapshotId = null, logger }) {
   if (!lock.held) {
@@ -306,7 +309,8 @@ export function recordDrill({ lock, backupDir, id, outcome, failureCode = null, 
   const previous = readStatus(backupDir);
   const next = recordDrillRun({ previous, now: new Date().toISOString(), id, outcome, failureCode, snapshotId });
   const lastUploaded = previous?.destinations?.[id]?.snapshotId ?? null;
-  return { recorded: next !== null && writeStatus({ backupDir, status: next, logger }), lastUploaded };
+  const { written, status } = next === null ? { written: false, status: null } : writeStatus({ backupDir, status: next, logger });
+  return { recorded: written, lastUploaded, status };
 }
 
 /** The destination IDs the last status.json lists, for a run whose settings are unusable. */
@@ -318,25 +322,58 @@ export function previouslyConfiguredIds(backupDir) {
  * Reads status.json, folds this run in, and writes it back atomically. Only
  * the holder of the backup lock may do this, so two runs never interleave the
  * read and the write. A failure to write is logged and never fails the run.
+ * Returns this run's status, written or not (see writeStatus).
  */
 export function recordStatus({ lock, backupDir, configuredIds, local, attempts, problems, logger }) {
   if (!lock.held) {
     throw new Error("Internal error: status.json is written only while the backup lock is held.");
   }
   const status = buildStatus({ previous: readStatus(backupDir), now: new Date().toISOString(), local, attempts, configuredIds, problems });
-  writeStatus({ backupDir, status, logger });
+  return writeStatus({ backupDir, status, logger }).status;
+}
+
+/**
+ * Runs `body` under the held lock and then hands `post` the status this run
+ * produced, in every path. `body` gets `record`, recordStatus for this run,
+ * which it calls once; when it throws before that, `unrecorded(error)` says
+ * what to record. What is posted is never read back from status.json, which
+ * holds an earlier run's status when this run could not write it.
+ */
+export async function reportRun({ lock, backupDir, logger, unrecorded, post }, body) {
+  let recorded = false;
+  let status = null;
+  const record = (facts) => {
+    recorded = true;
+    status = recordStatus({ lock, backupDir, logger, ...facts });
+  };
+  try {
+    return await body({ record });
+  } catch (error) {
+    if (!recorded) {
+      record(unrecorded(error));
+    }
+    throw error;
+  } finally {
+    if (status !== null) {
+      await post(status);
+    }
+  }
 }
 
 /**
  * Uploads the committed snapshot and records the run in status.json, all
  * under the lock. `refused` are attempts already decided for destinations
  * that do not upload this run (config_invalid); they are recorded with the
- * rest. `configuredIds` defaults to the attempts' IDs. Returns every attempt.
+ * rest. `configuredIds` defaults to the attempts' IDs, and `record` to
+ * recordStatus. Returns every attempt.
  */
-export async function uploadAndRecord({ lock, signal, settings, refused = [], configuredIds, backupDir, snapshot, local, problems, projectName, weekday, logger, run, ensureImage }) {
+export async function uploadAndRecord({
+  lock, signal, settings, refused = [], configuredIds, backupDir, snapshot, local, problems, projectName, weekday, logger, run, ensureImage,
+  record = (facts) => recordStatus({ lock, backupDir, logger, ...facts }),
+}) {
   const uploaded = await uploadAll({ settings, backupDir, snapshot, projectName, weekday, signal, logger, run, ensureImage });
   const attempts = [...uploaded, ...refused];
-  recordStatus({ lock, backupDir, configuredIds: configuredIds ?? attempts.map((attempt) => attempt.id), local, attempts, problems, logger });
+  record({ configuredIds: configuredIds ?? attempts.map((attempt) => attempt.id), local, attempts, problems });
   return attempts;
 }
 

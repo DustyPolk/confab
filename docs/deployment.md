@@ -2213,7 +2213,7 @@ the workers uploaded. It then restores each snapshot into a fresh stack with the
 `restore.mjs` and reads it through the public API: sign-in, the Messages, every stored Attachment's
 bytes, the Avatar's bytes. Before the load it checks the [status post](#backup-status-for-admins): a
 backup with a token shows its snapshot id on the Admin route, a wrong token leaves the run
-successful, and SIGTERM while the post waits on a paused `workerd` leaves no container. It also runs the guards against the real stack: no helper image (a
+successful, a failed run that cannot write `status.json` shows as failed, and SIGTERM while the post waits on a paused `workerd` leaves no container. It also runs the guards against the real stack: no helper image (a
 fallback, and a failure with `fail`), `workerd` restarted during the copy, SIGTERM and SIGINT while
 the helper runs, a helper report that does not match the staging tree (a fallback, and a failure
 with `fail`), a stop-and-copy fallback that fails too on a non-empty `-wal` (`status.json` keeps the
@@ -2257,9 +2257,12 @@ was last verified, the last restore drill, failures and run problems in words, a
 last local success is more than 36 hours old, and a note when a run had to stop chat to take its
 snapshot. Members do not see it.
 
-`workerd` cannot read host files, so the host pushes: after `status.json` is written by a backup run
-or a restore drill, the script posts the file to `workerd` over the private `backend` network. To set
-it up:
+`workerd` cannot read host files, so the host pushes: a backup run or a restore drill posts the
+status it records in `status.json` to `workerd` over the private `backend` network. It posts what
+this run recorded, not the file, so when `status.json` cannot be written (a full disk, for example)
+Admins still see this run's outcome and never an earlier one as if it were new. A run that fails
+before it takes the backup lock (no Docker, no `workerd` container, another run holding the lock)
+records and posts nothing, and the page shows the last report growing old. To set it up:
 
 1. Make a token on the host, readable only by the account that runs the backup:
 
@@ -2290,9 +2293,9 @@ it up:
 The token file must be a regular file (not a symbolic link), mode `0600` or `0400`, owned by the
 account that runs the backup, and hold 32 to 512 characters with no spaces. The post runs in a
 throwaway container of the snapshot helper image (`CONFAB_SNAPSHOT_HELPER_IMAGE`), on the
-project's `backend` network only, with a read-only root filesystem, no capabilities, and three
-read-only mounts: `status.json`, the token file, and the script that posts. It does not mount
-`/data`. The script on the host never reads the token, so it is not in an argument, an environment
+project's `backend` network only, with a read-only root filesystem, no capabilities, and two
+read-only mounts: the token file and the script that posts. The status goes in on its standard input.
+It does not mount `/data`. The script on the host never reads the token, so it is not in an argument, an environment
 variable, or a log. The container is removed after 10 seconds if it has not finished, and a signal
 to the run does not leave it behind. **A post that fails is logged and changes neither the run's
 exit status nor its snapshot.** The next run posts again.

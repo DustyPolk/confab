@@ -49,6 +49,7 @@ export function runHelperContainer(input: {
   name: string;
   timeoutMs: number;
   signal?: AbortSignal | null;
+  input?: string | null;
   spawnProcess?: (command: string, args: string[], options: unknown) => any;
   removeContainerNamed?: (name: string) => void;
 }): Promise<{ exitCode: number | null; stdout: string; stderr: string; stoppedBy: "timeout" | "signal" | "output_limit" | null }>;

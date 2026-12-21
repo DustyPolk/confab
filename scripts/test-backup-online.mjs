@@ -27,7 +27,8 @@
 //      staging, no lock.
 //   6. Before the load: a backup with a status token posts status.json, and the
 //      Admin route shows its snapshot id; a wrong token leaves the run
-//      successful; and a signal while the posting container waits on a paused
+//      successful; a failed run that cannot write status.json shows the Admin
+//      its failure; and a signal while the posting container waits on a paused
 //      workerd leaves no container behind.
 //   7. Prints the latency numbers and removes everything it created.
 //
@@ -402,8 +403,20 @@ async function runStatusPhase(client) {
   assert(postContainers().length === 0, "a posting container is left after a refused post");
   note("a wrong token: exit 0, snapshot committed, warning logged, nothing stored");
 
-  // workerd is paused once the snapshot is committed, so the post waits, and the run is signalled while it does.
+  // A failed run that cannot write status.json (a directory is in its place) posts its own failure, not the earlier success.
   fs.writeFileSync(statusTokenFile, `${STATUS_TOKEN}\n`);
+  const statusPath = path.join(backupDir, "status.json");
+  fs.renameSync(statusPath, `${statusPath}.kept`);
+  fs.mkdirSync(statusPath);
+  run = await runScript("backup.mjs", [], { ...withToken("2026-11-05"), PATH: `${writeLyingReportShim()}:${process.env.PATH ?? ""}`, CONFAB_BACKUP_ONLINE_FALLBACK: "fail" });
+  fs.rmdirSync(statusPath);
+  fs.renameSync(`${statusPath}.kept`, statusPath);
+  assert(run.code !== 0 && run.output.includes("Could not write status.json"), `the run did not fail with an unwritable status.json (exit ${run.code}):\n${truncate(run.output)}`);
+  const failure = (await adminReport(client)).status.local;
+  assert(failure.lastOutcome === "failed" && failure.failureCode === "online_check_failed", `the Admin route does not show the failure: ${JSON.stringify(failure)}\n${truncate(run.output)}`);
+  note("a failed run that could not write status.json: the Admin route shows its failure");
+
+  // workerd is paused once the snapshot is committed, so the post waits, and the run is signalled while it does.
   const workerdId = workerdContainer().id;
   const started = startScript("backup.mjs", [], withToken("2026-11-04"), { detached: true });
   let paused = false;
@@ -952,7 +965,7 @@ async function run() {
   const { client, clients, conversationIds } = await setupWorkspace();
   step("Backup status: a run posts it, a refused post fails nothing, and a signal leaves no container");
   await runStatusPhase(client);
-  summaries.push("status: a run with a token posted and the Admin route showed its snapshot id; a wrong token left the run successful; SIGTERM during a post left no container");
+  summaries.push("status: a run with a token posted and the Admin route showed its snapshot id; a wrong token left the run successful; a failed run that could not write status.json showed as failed; SIGTERM during a post left no container");
   const writer = new Writer({ clients, conversationIds });
   let usedDates = 0;
   if (!ONLY_GUARDS) {

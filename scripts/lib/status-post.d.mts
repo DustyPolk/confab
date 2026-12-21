@@ -1,4 +1,5 @@
 // Type declarations for scripts/lib/status-post.mjs (the backup status post).
+import type { BackupStatus } from "./backup-status.mjs";
 import type { ensureResticImage, Logger } from "./restic.mjs";
 
 export const STATUS_POST_SCRIPT: string;
@@ -9,14 +10,13 @@ export function statusPostDockerArgs(options: {
   name: string;
   network: string;
   image: string;
-  statusFile: string;
   tokenFile: string;
   user: string;
   script?: string;
 }): string[];
 export function postBackupStatus(options: {
   env: Record<string, string | undefined>;
-  backupDir: string;
+  status: BackupStatus;
   project: () => { rendered: unknown; projectName: string };
   image: string;
   signal: AbortSignal | null;

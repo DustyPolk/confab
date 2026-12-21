@@ -83,7 +83,7 @@ async function settle({ lock, value, signal, config, id }) {
   if (value.code === "gave_way") {
     return;
   }
-  const { recorded, lastUploaded } = recordDrill({
+  const { recorded, lastUploaded, status } = recordDrill({
     lock,
     backupDir: config.backupDir,
     id,
@@ -93,11 +93,12 @@ async function settle({ lock, value, signal, config, id }) {
     logger,
   });
   if (!recorded) {
-    logger.warn(`status.json does not exist yet (no backup has run), so this drill's outcome was not recorded there.`);
-  } else {
+    logger.warn("This drill's outcome was not recorded in status.json: there is no readable one yet (no backup has run), or it could not be written (see above).");
+  }
+  if (status !== null) {
     await postBackupStatus({
       env: process.env,
-      backupDir: config.backupDir,
+      status,
       project: () => ops.renderCompose(config),
       image: parseOnlineSettings(process.env).settings.helperImage,
       signal,

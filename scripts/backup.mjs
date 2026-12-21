@@ -81,7 +81,7 @@ import {
   loadDestinationSettings,
   planDestinations,
   previouslyConfiguredIds,
-  recordStatus,
+  reportRun,
   sendPing,
   signalExitCode,
   PING_TIMEOUT_MS,
@@ -697,19 +697,19 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
   const postMs = statusPostTokenFile(process.env) === null ? 0 : STATUS_POST_LIMIT_MS;
   // The post uses the snapshot helper image. An online run has checked and pulled it within its own limit; a quiesced one has not.
   const postImageMs = postMs > 0 && online.settings.mode !== "online" ? IMAGE_CHECK_LIMIT_MS : 0;
-  // Posted under the lock, after every path that writes status.json, a failed or interrupted run included.
-  const thenPostStatus = (body) => async (held) => {
-    try {
-      return await body(held);
-    } finally {
-      await postBackupStatus({ env: process.env, backupDir: config.backupDir, project: () => context, image: online.settings.helperImage, signal: held.signal, logger });
-    }
-  };
-
-  const { value: outcome, interruptedBy } = await withBackupLock(
-    { backupDir: config.backupDir, purpose: `backup ${plan.nightlyId}`, logger },
-    thenPostStatus(async ({ lock, signal }) => {
-      const startedAt = performance.now();
+  const { value: outcome, interruptedBy } = await withBackupLock({ backupDir: config.backupDir, purpose: `backup ${plan.nightlyId}`, logger }, ({ lock, signal }) => {
+    const startedAt = performance.now();
+    const elapsedMs = () => Math.round(performance.now() - startedAt);
+    // What an error nobody expected records: a failure, with the snapshot if it was committed by then.
+    let committed;
+    const unrecorded = (error) => ({
+      configuredIds: previouslyConfiguredIds(config.backupDir),
+      local: { outcome: "failed", failureCode: error instanceof BackupFailure ? error.failureCode : "unknown", durationMs: elapsedMs(), committed },
+      attempts: [],
+    });
+    // Posted under the lock, in every path, a failed or interrupted run included.
+    const post = (status) => postBackupStatus({ env: process.env, status, project: () => context, image: online.settings.helperImage, signal, logger });
+    return reportRun({ lock, backupDir: config.backupDir, logger, unrecorded, post }, async ({ record }) => {
       const { settings, refused, configuredIds, problems: settingsProblems, unusable } = planDestinations(
         loadDestinationSettings({ config, dataMount: context.dataMount }),
         { snapshotId: plan.nightlyId, previousIds: previouslyConfiguredIds(config.backupDir) },
@@ -748,14 +748,11 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
         snapshot = await runBackup({ config, plan, promotionWeekday, context, signal, online });
       } catch (error) {
         const failure = error instanceof BackupFailure ? error : new BackupFailure(localFailureCode(error, { committed: false }), ops.formatError(error), { cause: error });
-        recordStatus({
-          lock,
-          backupDir: config.backupDir,
+        record({
           configuredIds,
-          local: { outcome: "failed", failureCode: failure.failureCode, durationMs: Math.round(performance.now() - startedAt), onlineFallback: failure.onlineFallback },
+          local: { outcome: "failed", failureCode: failure.failureCode, durationMs: elapsedMs(), onlineFallback: failure.onlineFallback },
           attempts: refused,
           problems: runProblems,
-          logger,
         });
         if (signal.aborted) {
           logger.error(`${ops.formatError(failure)} No snapshot was committed by this run.`);
@@ -763,11 +760,12 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
         }
         throw failure;
       }
-      const durationMs = Math.round(performance.now() - startedAt);
+      const durationMs = elapsedMs();
       const bytes = snapshot.manifest.data.totalBytes;
+      committed = { snapshotId: plan.nightlyId, bytes };
       const local = snapshot.afterCommitFailure === null
         ? { outcome: "ok", snapshotId: plan.nightlyId, bytes, durationMs, mode: snapshot.mode, outageMs: snapshot.maintenanceWindowMs, onlineFallback: snapshot.onlineFallback }
-        : { outcome: "failed", failureCode: snapshot.afterCommitFailure.failureCode, durationMs, committed: { snapshotId: plan.nightlyId, bytes }, onlineFallback: snapshot.onlineFallback };
+        : { outcome: "failed", failureCode: snapshot.afterCommitFailure.failureCode, durationMs, committed, onlineFallback: snapshot.onlineFallback };
       const attempts = await uploadAndRecord({
         lock,
         signal,
@@ -781,10 +779,11 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
         projectName: context.projectName,
         weekday: plan.weekday,
         logger,
+        record,
       });
       return { committed: true, attempts, afterCommitFailure: snapshot.afterCommitFailure, settingsInvalid: settingsProblems.length > 0 };
-    }),
-  );
+    });
+  });
 
   if (interruptedBy !== null) {
     logger.error(

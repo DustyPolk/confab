@@ -9,11 +9,20 @@ import { promisify } from "node:util";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { buildStatus } from "../../scripts/lib/backup-status.mjs";
 import { stopBoundMs, stopTimeoutWarnings } from "../../scripts/lib/destination-config.mjs";
 import { STATUS_POST_LIMIT_MS, STATUS_POST_RUN_TIMEOUT_MS, STATUS_POST_SCRIPT, postBackupStatus } from "../../scripts/lib/status-post.mjs";
 
 const TOKEN = "status-post-secret-token-0123456789abcdef";
 const IMAGE = "node:test";
+const AT = "2026-12-20T03:00:10.000Z";
+const STATUS = buildStatus({
+  previous: null,
+  now: AT,
+  local: { outcome: "failed", failureCode: "copy_failed", durationMs: 1 },
+  attempts: [],
+  configuredIds: [],
+});
 
 let tmp = "";
 let tokenFile = "";
@@ -24,7 +33,6 @@ beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), "confab-status-post-"));
   tokenFile = path.join(tmp, "status.token");
   fs.writeFileSync(tokenFile, `${TOKEN}\n`, { mode: 0o600 });
-  fs.writeFileSync(path.join(tmp, "status.json"), "{}", { mode: 0o600 });
   logs = [];
 });
 afterEach(() => {
@@ -40,12 +48,14 @@ interface FakeRun {
 }
 
 function fakeDocker(run: FakeRun = {}) {
-  const calls: { command: string; args: string[] }[] = [];
+  const calls: { command: string; args: string[]; input: string }[] = [];
   const removed: string[] = [];
-  let child: (EventEmitter & { stdout: PassThrough; stderr: PassThrough }) | null = null;
+  let child: (EventEmitter & { stdin: PassThrough; stdout: PassThrough; stderr: PassThrough }) | null = null;
   const spawnProcess = (command: string, args: string[]) => {
-    calls.push({ command, args });
-    child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+    const call = { command, args, input: "" };
+    calls.push(call);
+    child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+    child.stdin.on("data", (chunk) => (call.input += chunk));
     const current = child;
     if (run.hang !== true) {
       setImmediate(() => {
@@ -67,7 +77,7 @@ type Overrides = Partial<Parameters<typeof postBackupStatus>[0]>;
 const post = (docker: ReturnType<typeof fakeDocker>, overrides: Overrides = {}) =>
   postBackupStatus({
     env: { CONFAB_BACKUP_STATUS_TOKEN_FILE: tokenFile },
-    backupDir: tmp,
+    status: STATUS,
     project: () => ({ rendered: { networks: { backend: { name: "confab_backend" } } }, projectName: "confab" }),
     image: IMAGE,
     signal: null,
@@ -86,19 +96,19 @@ describe("postBackupStatus", () => {
     expect(logs).toEqual([]);
   });
 
-  it("runs a locked-down container on the backend network with only the three files, read-only, and never the token", async () => {
+  it("runs a locked-down container on the backend network with only the token file and the script, read-only, and never the token", async () => {
     const docker = fakeDocker();
     expect(await post(docker)).toBe("posted");
     const { args } = docker.calls[0]!;
     const value = (flag: string) => args.flatMap((arg, index) => (arg === flag ? [args[index + 1]!] : []));
-    expect(args.slice(0, 4)).toEqual(["run", "--rm", "--pull", "never"]);
+    expect(args.slice(0, 5)).toEqual(["run", "--rm", "--interactive", "--pull", "never"]);
+    expect(args).not.toContain("--tty");
     expect(args).toContain("--read-only");
     expect(value("--cap-drop")).toEqual(["ALL"]);
     expect(value("--security-opt")).toEqual(["no-new-privileges"]);
     expect(value("--network")).toEqual(["confab_backend"]);
     expect(value("--user")).toEqual([`${process.getuid!()}:${process.getgid!()}`]);
     expect(value("--mount")).toEqual([
-      `type=bind,source=${path.join(tmp, "status.json")},target=/in/status.json,readonly`,
       `type=bind,source=${tokenFile},target=/in/token,readonly`,
       `type=bind,source=${STATUS_POST_SCRIPT},target=/post/status-post-helper.mjs,readonly`,
     ]);
@@ -107,7 +117,7 @@ describe("postBackupStatus", () => {
     }
     expect(args.join("\n")).not.toContain(TOKEN);
     expect(logs.join("\n")).not.toContain(TOKEN);
-    expect(fs.readFileSync(path.join(tmp, "status.json"), "utf8")).not.toContain(TOKEN);
+    expect(JSON.parse(docker.calls[0]!.input)).toEqual(STATUS);
     expect(docker.removed).toEqual([]);
   });
 
@@ -173,6 +183,7 @@ describe("postBackupStatus", () => {
     const killed: string[] = [];
     const spawnProcess = () => {
       const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(),
         stdout: new PassThrough(),
         stderr: new PassThrough(),
         kill: (signal: string) => {
@@ -233,13 +244,16 @@ describe("postBackupStatus", () => {
 });
 
 describe("status-post-helper.mjs", () => {
-  async function helper(url: string, token = tokenFile, status = path.join(tmp, "status.json")) {
-    const { stdout, stderr } = await promisify(execFile)(process.execPath, ["--no-warnings", STATUS_POST_SCRIPT, url, token, status]);
+  async function helper(url: string, token = tokenFile, status = JSON.stringify(STATUS)) {
+    const running = promisify(execFile)(process.execPath, ["--no-warnings", STATUS_POST_SCRIPT, url, token]);
+    running.child.stdin!.on("error", () => {});
+    running.child.stdin!.end(status);
+    const { stdout, stderr } = await running;
     expect(stdout + stderr).not.toContain(TOKEN);
     return JSON.parse(stdout) as unknown;
   }
 
-  it("posts the status file with the token as a Bearer header and reports the answer", async () => {
+  it("posts its standard input with the token as a Bearer header and reports the answer", async () => {
     const seen: { authorization?: string; body: string }[] = [];
     const server = http.createServer((request, response) => {
       let body = "";
@@ -253,7 +267,7 @@ describe("status-post-helper.mjs", () => {
     const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/internal/backup-status`;
     try {
       expect(await helper(url)).toEqual({ status: 204 });
-      expect(seen).toEqual([{ authorization: `Bearer ${TOKEN}`, body: "{}" }]);
+      expect(seen).toEqual([{ authorization: `Bearer ${TOKEN}`, body: JSON.stringify(STATUS) }]);
     } finally {
       server.close();
     }
@@ -267,6 +281,6 @@ describe("status-post-helper.mjs", () => {
     expect(await helper("http://127.0.0.1:1/")).toEqual({ error: "token_invalid" });
     expect(await helper("http://127.0.0.1:1/", path.join(tmp, "none"))).toEqual({ error: "token_unreadable" });
     fs.writeFileSync(tokenFile, TOKEN);
-    expect(await helper("http://127.0.0.1:1/", tokenFile, path.join(tmp, "none"))).toEqual({ error: "status_unreadable" });
+    expect(await helper("http://127.0.0.1:1/", tokenFile, "")).toEqual({ error: "status_missing" });
   });
 });

@@ -52,7 +52,7 @@ export const RUN_PROBLEM_WORDS: Readonly<Record<RunProblemCode, string>> = {
 
 /** What failed in a run that had already saved its snapshot. Only a pending safety copy has a code of its own. */
 export function savedThenFailedWords(code: FailureCode): string {
-  return code === "unknown" ? `Making the weekly copy or removing old snapshots did not finish. ${ASK_LOG}` : FAILURE_WORDS[code];
+  return code === "unknown" ? `Something after it, such as removing old snapshots, did not finish. ${ASK_LOG}` : FAILURE_WORDS[code];
 }
 
 /** The card for a failed target or restore test says why; the notice only sends the reader there. */

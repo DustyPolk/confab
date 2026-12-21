@@ -1,17 +1,17 @@
-// Posts status.json to the Worker after it is written, when
+// Posts the status a run or drill produced to the Worker, when
 // CONFAB_BACKUP_STATUS_TOKEN_FILE is set: a throwaway container on the
-// project's backend network reads the status file and the token file, both
-// read-only, and runs scripts/status-post-helper.mjs. This process never reads
-// the token. A failed post is logged and never fails the run. Shape and
+// project's backend network runs scripts/status-post-helper.mjs, which reads
+// the token from its file, mounted read-only, and the status from standard
+// input. The status is not read from status.json, which holds an earlier run's
+// when this run could not write it. This process never reads the token. A
+// failed post is logged and never fails the run. Shape and
 // reasons: docs/deployment.md, "Backup status for Admins".
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { printable } from "./backup.mjs";
-import { STATUS_FILE_NAME } from "./backup-status.mjs";
 import { isMountablePath } from "./destination-config.mjs";
 import { runHelperContainer } from "./online-snapshot.mjs";
 import * as ops from "./ops.mjs";
@@ -28,7 +28,7 @@ export const STATUS_POST_LIMIT_MS = STATUS_POST_RUN_TIMEOUT_MS + 2 * REMOVE_TIME
 const HELPER_ERRORS = Object.freeze({
   token_unreadable: "the container could not read the token file",
   token_invalid: "the token file must hold 32 to 512 printable characters with no spaces (openssl rand -hex 32 makes one)",
-  status_unreadable: "the container could not read status.json",
+  status_missing: "the container did not get the status on its standard input",
   unreachable: "workerd did not answer on the backend network",
 });
 
@@ -38,14 +38,13 @@ export function statusPostTokenFile(env) {
   return value === "" ? null : value;
 }
 
-export function statusPostDockerArgs({ name, network, image, statusFile, tokenFile, user, script = STATUS_POST_SCRIPT }) {
+export function statusPostDockerArgs({ name, network, image, tokenFile, user, script = STATUS_POST_SCRIPT }) {
   const readOnly = (source, target) => ["--mount", `type=bind,source=${source},target=${target},readonly`];
   return [
-    "run", "--rm", "--pull", "never", "--name", name,
+    "run", "--rm", "--interactive", "--pull", "never", "--name", name,
     "--network", network,
     "--user", user,
     "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "32",
-    ...readOnly(statusFile, "/in/status.json"),
     ...readOnly(tokenFile, "/in/token"),
     ...readOnly(script, "/post/status-post-helper.mjs"),
     "--entrypoint", "node",
@@ -81,7 +80,7 @@ function postProblem({ exitCode, stdout, stderr, stoppedBy }) {
 }
 
 /**
- * Posts <backupDir>/status.json. `project()` returns the rendered Compose
+ * Posts `status`, the BackupStatus this run produced. `project()` returns the rendered Compose
  * project (`{ rendered, projectName }`). Once `signal` has aborted, a missing
  * image is not pulled, so a stopped run adds at most STATUS_POST_LIMIT_MS; the
  * post is still made, so the Workspace learns of the interruption. Never
@@ -89,7 +88,7 @@ function postProblem({ exitCode, stdout, stderr, stoppedBy }) {
  *
  * @returns {Promise<"off" | "posted" | "failed">}
  */
-export async function postBackupStatus({ env, backupDir, project, image, signal, logger, spawnProcess = spawn, ensureImage = ensureResticImage, removeContainerNamed }) {
+export async function postBackupStatus({ env, status, project, image, signal, logger, spawnProcess = spawn, ensureImage = ensureResticImage, removeContainerNamed }) {
   const tokenFile = statusPostTokenFile(env);
   if (tokenFile === null) {
     return "off";
@@ -107,10 +106,6 @@ export async function postBackupStatus({ env, backupDir, project, image, signal,
     if (problem !== null) {
       return failed(`the status token file ${problem}`);
     }
-    const statusFile = path.resolve(backupDir, STATUS_FILE_NAME);
-    if (!isMountablePath(statusFile) || !fs.existsSync(statusFile)) {
-      return failed(`there is no ${STATUS_FILE_NAME} this run can mount`);
-    }
     const { rendered, projectName } = project();
     const network = rendered?.networks?.backend?.name ?? `${projectName}_backend`;
     // A signal that lands during the check ends it without an answer: `--pull never` then decides.
@@ -118,9 +113,9 @@ export async function postBackupStatus({ env, backupDir, project, image, signal,
       return failed(`the image ${image} is not on this host and could not be pulled`);
     }
     const name = `confab-status-post-${crypto.randomBytes(6).toString("hex")}`;
-    const args = statusPostDockerArgs({ name, network, image, statusFile, tokenFile, user: `${process.getuid()}:${process.getgid()}` });
+    const args = statusPostDockerArgs({ name, network, image, tokenFile, user: `${process.getuid()}:${process.getgid()}` });
     // Not aborted by the run's signal: the post has its own short limit, and an interrupted run is worth reporting.
-    const result = await runHelperContainer({ args, name, timeoutMs: STATUS_POST_RUN_TIMEOUT_MS, spawnProcess, removeContainerNamed: remove });
+    const result = await runHelperContainer({ args, name, timeoutMs: STATUS_POST_RUN_TIMEOUT_MS, input: JSON.stringify(status), spawnProcess, removeContainerNamed: remove });
     // A docker run that failed can leave the container behind; one that was stopped is removed already.
     if (result.exitCode !== 0 && result.exitCode !== null && result.stoppedBy === null) {
       remove(name);
