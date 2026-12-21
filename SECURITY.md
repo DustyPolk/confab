@@ -98,16 +98,21 @@ repository. Output from restic and from a remote repository is untrusted: it is 
 result, mapped to one of a fixed set of failure codes, and never printed, logged, or written to
 `status.json`. The password and bucket keys are never in an argument, a log line, an error message, or
 `status.json`. The password file and the credentials file must be regular files (no symlink), mode
-`0600` or `0400`, owned by the account that runs the backup. The credentials file accepts only 14
-named keys and stops the run on any other line, naming the key only. Repository strings and option
-values are checked before they reach a command line (no keys or query strings in a repository, no
-`sftp:` or `rclone:`, a local path never inside the live data volume, the checkout, or the backup
-directory).
+`0600` or `0400`, owned by the account that runs the backup; so must a `gs:` destination's
+service-account key file, which must also be a JSON object and is mounted read-only. The credentials
+file accepts only 13 named keys and stops the run on any other line, naming its line number only
+(never the key, which could be a pasted access key id, and never the value). Repository strings and
+option values are checked before they reach a command line: no keys or query strings in a
+repository, no `sftp:` or `rclone:`, no `rest:http://` with credentials to a public host, and a local
+path never inside the live data volume, the checkout, Docker's storage, or the backup directory,
+compared by real path. The restic container runs with the uid and gid of the account that runs the
+backup. Under the shipped systemd unit that is root (uid 0), with every capability dropped,
+`no-new-privileges`, a read-only root filesystem, and only its own mounts.
 
 | An attacker with... | Can | Cannot |
 | --- | --- | --- |
 | A stolen bucket key, no password | See sizes, counts, and timing; delete or overwrite every object, destroying the backups; upload junk and raise the bill | Read any content, or plant a snapshot restic accepts (restic authenticates every file with password-derived keys) |
-| A hostile bucket or provider | The above, plus serve an older but genuine state (hiding recent snapshots) and send malformed responses to restic | Forge or alter content without the password. restic's container is non-root, read-only, and has no capabilities |
+| A hostile bucket or provider | The above, plus serve an older but genuine state (hiding recent snapshots) and send malformed responses to restic | Forge or alter content without the password. restic's container has no capabilities, a read-only root filesystem, and only its own mounts (under the shipped root unit it runs as uid 0, so a restic exploit would act as root on those mounts) |
 | The repository password and write access to the bucket | Build a snapshot restic accepts with any database contents (their own Admin account, changed passwords) | Make the restore write outside `data/` and the allowlisted configuration, since a snapshot restored from a destination goes through the same checks as a local one (restoring from a destination is by hand today) |
 | The host (root or the Docker group) | Read the live data, the password files, and every snapshot | Anything beyond what that access gives today |
 

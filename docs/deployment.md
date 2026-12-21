@@ -1900,8 +1900,13 @@ journalctl -u confab-backup.service -n 100
 ```
 
 With [backup destinations](#backup-destinations) the same run also uploads and verifies each
-snapshot after `workerd` is back up, so it takes longer: raise `TimeoutStartSec` in the service (and
-`CONFAB_DESTINATION_TIMEOUT_SECONDS`) for a first upload of a large Workspace or a slow link.
+snapshot after `workerd` is back up, one destination at a time, each within its
+`CONFAB_DEST_<ID>_BUDGET_MINUTES` (default 60). `TimeoutStartSec` in the service must cover the local
+snapshot (allow an hour), plus the sum of the destination budgets, plus 10 minutes. The shipped 4 hours
+fits two destinations at the default budget. Raise it when you add a destination or raise a budget, for
+example for the first upload of a large Workspace over a slow link. When `TimeoutStartSec` runs out,
+systemd sends SIGTERM. The run then stops the running upload, records `status.json`, releases its
+lock, and exits within seconds, well inside the unit's `TimeoutStopSec=2min`.
 
 Edit the unit paths (`/opt/confab`, `/usr/bin/node`) if the checkout or Node 26 binary live
 elsewhere. `OnCalendar=*-*-* 03:00:00` with `Persistent=true` runs a missed backup after host
@@ -1949,7 +1954,8 @@ failure. On any failure:
 - Partial staging directories are removed and the operation lock is released.
 - Prior snapshots are never pruned or deleted.
 - If the nightly committed and a later weekly promotion or prune failed, the new nightly remains
-  complete and the error is reported; the next successful run retries promotion/pruning.
+  complete, the uploads to any destinations still run, and the error is reported (`unknown` in
+  `status.json`); the next successful run retries promotion/pruning.
 
 If the backup process or host is killed abruptly (`SIGKILL`, power loss) while `workerd` is
 stopped, the script cannot run its cleanup/restart path: `workerd` may remain stopped, and a stale
@@ -2003,9 +2009,18 @@ This version uploads and verifies. Restoring from a destination is not automated
    Only these keys are accepted: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`,
    `AWS_DEFAULT_REGION`, `B2_ACCOUNT_ID`, `B2_ACCOUNT_KEY`, `AZURE_ACCOUNT_NAME`,
    `AZURE_ACCOUNT_KEY`, `AZURE_ACCOUNT_SAS`, `AZURE_ENDPOINT_SUFFIX`, `GOOGLE_PROJECT_ID`,
-   `GOOGLE_ACCESS_TOKEN`, `RESTIC_REST_USERNAME`, `RESTIC_REST_PASSWORD`. Any other key, or any
-   line that is not `KEY=value`, stops the run and names the key (never the value). That keeps this
-   file from setting restic's own options.
+   `RESTIC_REST_USERNAME`, `RESTIC_REST_PASSWORD`. Any other key, or any line that is not
+   `KEY=value`, stops the run and names the line number (never the key or the value, so a pasted
+   `<key id>=<secret>` line does not put the key id in the journal). That keeps this file from setting
+   restic's own options.
+
+   For Google Cloud Storage (`gs:`), put `GOOGLE_PROJECT_ID=<project>` in the credentials file and
+   name a service-account key (the JSON file from the Google Cloud console) in
+   `CONFAB_DEST_<ID>_GOOGLE_CREDENTIALS_FILE`. That file gets the same checks as the others (mode
+   `0600` or `0400`, owned by the runner, not a symlink, and it must be a JSON object). It is mounted
+   read-only into the restic container, and `GOOGLE_APPLICATION_CREDENTIALS` points at it. Short-lived
+   access tokens (`GOOGLE_ACCESS_TOKEN`, about an hour) are not accepted, because a nightly run cannot
+   renew them.
 3. **Add the destination** to `/etc/confab/backup.env` (every setting is in
    `env/backup.env.example`):
 
@@ -2018,7 +2033,14 @@ This version uploads and verifies. Restoring from a destination is not automated
 
    The repository value takes `s3:`, `b2:`, `azure:`, `gs:`, `rest:`, or an absolute path, with no
    keys in it. `sftp:` and `rclone:` are not supported. Use `https://` endpoints: the content is
-   encrypted either way, but TLS hides the sizes and timing from the network.
+   encrypted either way, but TLS hides the sizes and timing from the network. A `rest:http://`
+   repository with a credentials file is refused unless its host is `localhost`, a loopback address,
+   or a private IPv4 address (10/8, 172.16/12, 192.168/16), because the REST server's basic auth would
+   cross the network in clear text.
+
+   **One repository per install.** Every snapshot an install uploads carries the restic host
+   `confab-<Compose project>`, and retention works per host. Two installs with the same project name
+   (the default is `confab`) that share a repository would prune each other's snapshots.
 4. **Create the repository, once**:
 
    ```sh
@@ -2026,9 +2048,15 @@ This version uploads and verifies. Restoring from a destination is not automated
    # or: pnpm backup:init-destination OFFSITE
    ```
 
-   If the password file does not exist, this creates it with a random 256-bit password (mode
-   `0600`) and prints where it is, never the password. It does nothing to a repository that already
-   opens, and it refuses a location that holds snapshots that are not Confab's.
+   Init needs the production stack running, as the backup does: it finds the live data volume
+   through the `workerd` container and refuses a local repository inside it, by real path (a symlink
+   does not get around this). If the password file does not exist, this creates it with a random
+   256-bit password (mode `0600`) and prints where it is, never the password. If init fails after
+   `restic init` started, the new password file is kept, because the repository may already exist with
+   it; rerun init and it reuses the file. Init does nothing to a repository that already opens. It
+   refuses a location that holds snapshots that are not Confab's, and one that holds another
+   install's snapshots (another restic host) unless you add `--allow-other-install`. Use that flag
+   only when it is the same install under a new Compose project name.
 5. **Keep an offline copy of the password file** before the next backup. See below.
 6. **Run a backup** (`sudo systemctl start confab-backup.service`) and read the journal: each
    destination reports `uploaded and verified`, or a failure code.
@@ -2053,8 +2081,11 @@ every object (destroying the backups), or upload junk and raise your bill.
 
 #### What each run does
 
-For each destination, in the order listed, after the local snapshot has committed and before local
-pruning:
+The local snapshot commits, local retention prunes the older local snapshots (the new nightly and
+weekly are protected), and then the uploads begin. If the pinned restic image is not on the host, the
+run pulls it first, so a first pull never counts against a probe. If the image cannot be pulled,
+every destination fails with `image_unavailable`. Then, for each destination in the order listed,
+within its time budget (`CONFAB_DEST_<ID>_BUDGET_MINUTES`, default 60, for all its steps together):
 
 1. **Probe** the repository with a cheap read. This proves the network path, the keys, and the
    password. restic retries an unreachable host, a refused key, or a missing bucket for 15 minutes,
@@ -2068,9 +2099,12 @@ pruning:
 3. **Verify**: list the uploaded snapshot and compare it with the manifest by path and size, then
    read back `CONFAB_DEST_<ID>_VERIFY_PERCENT` percent of the repository's data
    (`restic check --read-data-subset`, default 5, 0 turns the read-back off). A plain
-   `restic check` misses a corrupt pack; the read-back finds it. Each run downloads about that share
-   of the repository, which an egress-priced provider bills (at 5% of a 100 GB repository, about 5
-   GB a night).
+   `restic check` misses a corrupt pack. The read-back finds one only if that night's random sample
+   includes it: at 5%, any given pack is read on about one night in twenty, so damage is found over
+   weeks, not on the night it happens. Use 100 for certainty on a small repository. Each run
+   downloads about that share of the repository, which an egress-priced provider bills (at 5% of a
+   100 GB repository, about 5 GB a night). `lastVerifiedAt` in `status.json` is set only when the
+   read-back ran and passed, so at 0 it never advances.
 4. **Retention**: `restic forget` with the destination's `KEEP_DAILY`, `KEEP_WEEKLY`, and
    `KEEP_MONTHLY` counts (default 7, 4, and 6) over the `confab` snapshots of this host, and, on the
    `PRUNE_WEEKDAY` (default Sunday), `--prune` to delete unreferenced data. Each night is one restic
@@ -2078,7 +2112,16 @@ pruning:
    of the local retention and of the other destinations.
 
 A failure at any step is recorded for that destination, the others still run, the local snapshot
-stays committed, and the run exits non-zero. The next run retries (restic skips what it already
+stays committed, and the run exits non-zero. A step that would run past the budget is stopped, and
+that destination fails with `budget_exceeded`.
+
+SIGINT or SIGTERM (Ctrl-C, `systemctl stop`, or the unit's start timeout) stops the run at once. The
+running restic container is removed, the destination being uploaded is recorded as `interrupted`
+(later ones keep their last status), the backup lock is released, and the exit status is 128 plus
+the signal number (143 for SIGTERM). A signal while `workerd` is stopped restarts it, removes the
+partial staging directory, records the local snapshot as `interrupted`, and exits the same way; no
+ping is sent in that case. Only SIGKILL (for example after `TimeoutStopSec`) can leave the lock
+behind; see the troubleshooting row for the lock. The next run retries (restic skips what it already
 stored). restic's own output is never shown, because a remote repository controls it; the log has a
 failure code and a fixed hint.
 
@@ -2094,7 +2137,11 @@ failure code and a fixed hint.
 | `upload_failed` | restic did not finish the upload (a network drop, a full bucket, a quota, or a partial read of the snapshot). The next run retries. |
 | `verify_failed` | The upload does not match the manifest, or the read-back found a damaged pack. The data in that destination is suspect. Run `restic check --read-data` with your own restic and password; `restic repair packs` is the documented repair. The local snapshot is unaffected. |
 | `retention_failed` | The snapshot uploaded and verified, but `forget` or `prune` failed. Old snapshots stay until a later run succeeds. |
-| `unknown` | Anything else; see the journal. |
+| `budget_exceeded` | The destination used up its `CONFAB_DEST_<ID>_BUDGET_MINUTES` (default 60). The next run continues where restic stopped. For a first upload of a large Workspace, raise the budget and `TimeoutStartSec` together (see [Scheduling](#scheduling)). |
+| `image_unavailable` | The pinned restic image is not on the host and could not be pulled. Check the host's access to Docker Hub, or `docker pull` the image named in the journal. |
+| `interrupted` | A signal stopped the run (`systemctl stop`, the unit's start timeout, or Ctrl-C). The next run retries. |
+| `stop_failed`, `copy_failed`, `commit_failed` | The local snapshot failed at that step (local only); see the journal. |
+| `unknown` | Anything else, including a local step after the commit (weekly promotion or local pruning); see the journal. A local failure after the commit still lets the uploads run, because the nightly is complete. |
 
 `<CONFAB_BACKUP_DIR>/status.json` (mode `0600`) records, for the local snapshot and each
 destination, the last attempt, its outcome, the failure code, the last success, the snapshot id, the
@@ -2105,8 +2152,12 @@ success's time, so a destination that has stopped working is visible as a growin
 
 Set `CONFAB_BACKUP_PING_URL` to a dead-man's-switch URL (for example from healthchecks.io). The run
 sends a `GET` to it when the local backup and every destination succeeded, and to `<URL>/fail` after
-any other run. If no run happens at all, the service that holds the URL notices the silence. The URL
-is never logged.
+any other run that got as far as reading its settings: a preflight failure, invalid destination
+settings, a local or destination failure, or a signal during the uploads. Two cases send nothing: a
+run that fails before it can read `CONFAB_BACKUP_PING_URL`, and a signal while `workerd` is stopped
+(that path restarts `workerd` and exits at once). In both cases the service that holds the URL
+notices the silence, as it does when no run happens at all. A ping that gets a non-2xx answer (for
+example a mistyped URL) is logged as a warning. The URL is never logged.
 
 #### Restoring from a destination by hand
 
@@ -2138,9 +2189,16 @@ that script's checks: whoever holds the repository password can make a snapshot 
 #### What the CI test proves, and what it does not
 
 `pnpm test:backup-remote` runs real restic in the pinned container against a pinned S3-compatible
-test server (versitygw) and a local path. It proves initialisation, upload, the listing check,
-deduplication, retention, detection of a corrupted pack, the failure codes above, and that no
-secret reaches a log, `status.json`, or a container's arguments. It does **not** prove that AWS S3,
+test server (versitygw) and a local path. It proves initialisation (including the refusal of
+another install's repository), upload, the listing check, deduplication, retention, detection of a
+corrupted pack, and the failure codes above. It sends SIGTERM to a run that is uploading to a hung
+destination (a paused server that accepts connections and never answers), then checks the
+exit status 143, that no restic container is left, that the lock is gone, the `interrupted` record,
+an intact local snapshot, and that the next run succeeds. It also checks that no secret appears in
+the test's log lines, the output of its child runs, the `status.json` those runs wrote, or the
+`docker run` argv of any restic run it started. Init and the upload are driven through the same
+loader and functions the scripts use; only the lookup of a running Compose stack is replaced. It does
+**not** prove that AWS S3,
 Backblaze B2, Cloudflare R2, Wasabi, Azure, or Google Cloud Storage accept restic with these
 settings (restic documents each; none was run here), that bucket versioning or object lock works
 with restic, how the container's egress behaves under your host firewall, or how long a large
@@ -2946,7 +3004,7 @@ a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/hea
 | Ports 80/443 already in use | Stop the conflicting service, or use `CONFAB_HTTP_BIND`/`CONFAB_HTTPS_BIND` for a loopback/local run. `pnpm smoke:production` and `pnpm test:backup-restore` require free loopback 80/443. |
 | Caddy/browser warns about the certificate locally | Caddy's internal CA root is not trusted on the client. Extract `root.crt` from `caddy-data` or use the `--cacert`/`SSL_CERT_FILE` mechanism. |
 | State looks reset | Ensure the `data` volume is still mounted at `/data` and the Worker name/config is unchanged; `docker compose down -v` deletes the volume. |
-| Backup exits with “Another backup or restore operation appears to be running” | The exclusive `.backup.lock` in `CONFAB_BACKUP_DIR` is held by a running backup/restore or was left by a crash. Wait for the running operation; if you have confirmed no operation is active, remove the stale lock file and rerun. |
+| Backup exits with “Another backup or restore operation appears to be running” | The exclusive `.backup.lock` in `CONFAB_BACKUP_DIR` is held by a running backup/restore or was left by a crash or a SIGKILL (SIGINT and SIGTERM release it). The message names the lock's process id. Check `systemctl status confab-backup.service` and `ps -o pid,lstart,args -p <pid>`. If neither shows a backup or restore running, remove the lock file and rerun. The lock is never removed automatically: a process id can be reused, and a wrong guess would let two runs write the same snapshots. |
 | Backup host crashed or was killed while `workerd` was stopped | Start the stack (`docker compose up -d`), confirm `/api/health`, remove the stale `.backup.lock` after confirming no backup is running, and rerun. Stale `.staging-*` artifacts are cleaned on the next run; prior snapshots remain intact. |
 | Backup says workerd is not running and its previous exit code was non-zero | The service is already stopped from an unclean shutdown (for example SIGKILL), so the data directory cannot be assumed quiescent. Start the stack, confirm health, and rerun the backup so it can stop workerd gracefully; prior snapshots are untouched. |
 | Backup fails with “Backup destination … is inside the live data volume” | `CONFAB_BACKUP_DIR` is inside (or contains) the `/data` volume mount. Point it at a separate host path such as `/var/backups/confab`; the backup refuses before stopping workerd. |

@@ -24,6 +24,21 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   `<CONFAB_BACKUP_DIR>/status.json` and can ping `CONFAB_BACKUP_PING_URL`. A deployment with no
   destinations behaves as before. Restoring from a destination is not automated yet. See ADR 0009
   and `docs/deployment.md`, "Backup destinations".
+  - Each destination has one time budget for all its steps, `CONFAB_DEST_<ID>_BUDGET_MINUTES`
+    (default 60). A destination that runs out fails with `budget_exceeded`.
+  - SIGINT or SIGTERM (`systemctl stop`, or the unit's start timeout) stops the run cleanly. The
+    restic container is removed, `status.json` records `interrupted`, the backup lock is released,
+    and the exit status is 128 plus the signal number. The lock-held message says what to check
+    before removing a lock that a SIGKILL left behind.
+  - The local snapshots are pruned before the uploads start.
+  - `confab-backup.service` now allows 4 hours (`TimeoutStartSec=4h`, was 2h) and sets
+    `TimeoutStopSec=2min`. Raise `TimeoutStartSec` to cover the local hour, plus every
+    destination's budget, plus 10 minutes.
+  - Google Cloud Storage takes a service-account key in
+    `CONFAB_DEST_<ID>_GOOGLE_CREDENTIALS_FILE`.
+  - A `rest:http://` repository with credentials must be on a loopback or private address.
+  - Init refuses a repository that holds another install's snapshots unless given
+    `--allow-other-install`. It keeps a new password file once `restic init` has started.
 - `pnpm test:backup-remote`, a Docker-backed test of the destinations against a pinned S3 test
   server and a local path, with a CI job.
 - Optional outbound email settings: `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY` (`starttls` or

@@ -314,7 +314,9 @@ Rules, enforced before anything runs:
 - Credentials file keys, the whole allowlist: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
   `AWS_SESSION_TOKEN`, `AWS_DEFAULT_REGION`, `B2_ACCOUNT_ID`, `B2_ACCOUNT_KEY`, `AZURE_ACCOUNT_NAME`,
   `AZURE_ACCOUNT_KEY`, `AZURE_ACCOUNT_SAS`, `AZURE_ENDPOINT_SUFFIX`, `GOOGLE_PROJECT_ID`,
-  `GOOGLE_ACCESS_TOKEN`, `RESTIC_REST_USERNAME`, `RESTIC_REST_PASSWORD`. Any other key, and any line that
+  `RESTIC_REST_USERNAME`, `RESTIC_REST_PASSWORD` (`GOOGLE_ACCESS_TOKEN` removed after review finding
+  S2: it lasts about an hour; `gs:` takes a service-account key file in
+  `CONFAB_DEST_<ID>_GOOGLE_CREDENTIALS_FILE`, mounted read-only for `GOOGLE_APPLICATION_CREDENTIALS`). Any other key, and any line that
   is not a plain `KEY=value`, stops the run with the key name only. No value ever reaches a log.
 
 ### `status.json`
@@ -325,10 +327,12 @@ end of every backup run and every verify drill:
 ```ts
 type Outcome = "ok" | "failed";
 type FailureCode =
-  | "config_invalid" | "stop_failed" | "copy_failed" | "online_impossible" | "online_budget_exceeded"
-  | "reference_missing" | "commit_failed" | "repository_unreachable" | "auth_failed"
+  // Phase 1 ships only the codes it can produce (review finding Q-F8); Phase 4 adds
+  // "online_impossible" | "online_budget_exceeded" | "reference_missing" with its code. Phase 1 also
+  // added "budget_exceeded" | "image_unavailable" | "interrupted" (findings S1, S12).
+  | "config_invalid" | "stop_failed" | "copy_failed" | "commit_failed" | "repository_unreachable" | "auth_failed"
   | "wrong_password" | "repository_locked" | "upload_failed" | "verify_failed" | "retention_failed"
-  | "unknown";
+  | "budget_exceeded" | "image_unavailable" | "interrupted" | "unknown";
 
 interface TargetStatus {
   lastAttemptAt: string;
@@ -371,12 +375,19 @@ Ops only, no app change. Depends on issue 23 being merged.
 - `scripts/backup-init-destination.mjs` (`pnpm backup:init-destination <ID>`): `restic init`, refusing
   an existing repository that is not a Confab one; prints where the password file is and that a copy
   must be kept offline, never the password.
-- `scripts/backup.mjs`: after the local nightly commits and before local pruning, for each destination
-  in order: `backup` (tags, host, path, `--time`), list the new snapshot and compare paths and sizes
-  with the manifest, `check --read-data-subset=<n>%`, `forget` with the keep counts (`--prune` on the
-  prune weekday). A destination's failure is recorded and the next destination still runs. The run
-  exits non-zero when any destination failed; the local snapshot stays committed either way.
-- Write `status.json`. Send the ping when configured.
+- `scripts/backup.mjs`: after the local nightly commits and local pruning has run (changed from
+  "before local pruning" after review finding S1: a long upload must not delay local retention, and
+  the new snapshots are protected from it), all under the one backup lock, for each destination in
+  order and within that destination's one wall-clock budget (`CONFAB_DEST_<ID>_BUDGET_MINUTES`,
+  default 60, replacing the per-step `CONFAB_DESTINATION_TIMEOUT_SECONDS`): `backup` (tags, host,
+  path, `--time`), list the new snapshot and compare paths and sizes with the manifest,
+  `check --read-data-subset=<n>%`, `forget` with the keep counts (`--prune` on the prune weekday). A
+  destination's failure is recorded and the next destination still runs. The run exits non-zero
+  when any destination failed; the local snapshot stays committed either way. restic runs as an
+  async child: SIGINT/SIGTERM removes the running container, records `interrupted`, releases the
+  lock, and exits 128 plus the signal number.
+- Write `status.json` while the lock is held. Send the ping when configured, from the top level so a
+  preflight or settings failure still pings `/fail`.
 - `PINNED_IMAGES.restic` with a digest.
 
 Acceptance:
