@@ -2768,11 +2768,13 @@ export function copyDataFromContainer({ containerId, destination, timeoutMs }) {
  */
 export function readyCopiedDataForSnapshot(dataDir, dataMount) {
   const state = restoreStateOfCopy(dataDir);
+  // Stopped before its first move: the copy is empty and /data holds all of the data.
+  const emptyCopy = state === "split" && fs.readdirSync(path.join(dataDir, RESTORE_SAFETY_DIR_NAME)).length === 0;
   for (const name of RESTORE_RESERVED_NAMES) {
     fs.rmSync(path.join(dataDir, name), { recursive: true, force: true });
   }
   const { pending, backup } = RESTORE_STATES[state];
-  return { state, commit: backup === "commit", pending: pending ? restoreStateMessage(state, dataMount) : null };
+  return { state, commit: backup === "commit" || emptyCopy, pending: pending ? restoreStateMessage(state, dataMount, { emptyCopy }) : null };
 }
 
 /** Hashes and records every file in a copied data directory. */
@@ -2860,11 +2862,14 @@ export function assertDataSnapshotValid({ dataManifest, workerLayout }) {
 // | leftover | aside,  | absent  | complete data: from before the      | -                       | clean up              | clean up  | commits        |
 // |          | swapped |         | restore (aside), or the restore's,  |                         |                       |           |                |
 // |          |         |         | verified (swapped)                  |                         |                       |           |                |
-// | split    | aside   | present | part of the data from before        | the rest of it          | move the copy back    | refuses   | refuses        |
-// | partial  | partial | present | an incomplete copy of the snapshot  | all of the data from    | move /data aside,     | refuses   | refuses        |
-// |          |         |         |                                     | before the restore      | then the copy back    |           |                |
-// | swapped  | swapped | present | the snapshot, never verified, and   | all of the data from    | as for partial        | finishes  | commits, fails |
-// |          |         |         | whatever chat wrote since           | before the restore      |                       |           |                |
+// | split    | aside   | present | part of the data from before        | the rest of it          | move the copy back    | refuses   | refuses (*)    |
+// | partial  | partial | present | an incomplete copy of the snapshot  | all of the data from    | delete /data, then    | refuses   | refuses        |
+// |          |         |         |                                     | before the restore      | as for split          |           |                |
+// | swapped  | swapped | present | the snapshot, never verified, and   | all of the data from    | marker undoing, then  | finishes  | commits, fails |
+// |          |         |         | whatever chat wrote since           | before the restore      | as for undoing        |           |                |
+// | undoing  | undoing | present | the restored data, or part of it    | all of the data from    | move /data into       | refuses   | refuses        |
+// |          |         |         | (the rest is in .confab-restore-    | before the restore      | .confab-restore-done, |           |                |
+// |          |         |         | done)                               |                         | then as for split     |           |                |
 // | legacy   | none    | present | unknown: an older version recorded no phase, so the copy may   | refuses               | refuses   | commits, fails |
 // |          |         |         | hold all of the previous data, part of it, or part deleted     |                       |           |                |
 // | unknown  | anything else                                                                    | refuses               | refuses   | refuses        |
@@ -2872,29 +2877,47 @@ export function assertDataSnapshotValid({ dataManifest, workerLayout }) {
 // "Refuses" changes nothing and says what each side holds. A restore starts
 // only from idle or leftover. "Commits, fails": the nightly snapshot holds
 // /data without the restore's names and the run exits non-zero
-// (safety_copy_pending); in split, partial and unknown /data is incomplete,
-// so no snapshot is committed.
+// (safety_copy_pending); in split, partial, undoing and unknown /data is
+// incomplete, so no snapshot is committed. (*) A split whose copy is still
+// empty (stopped before the first move) has all of the data in /data: commits,
+// fails.
 //
 // The swap: idle -> marker aside -> each entry of /data renamed into the copy
 // (split) -> marker partial -> the snapshot copied in and chowned (partial)
 // -> marker swapped (swapped). Finishing, once health passed: the copy is
 // renamed to .confab-restore-done, which is the commit (leftover), then the
 // marker and that directory are removed (idle).
-// The roll-back: swapped -> marker partial -> each entry of /data renamed
-// into .confab-restore-done (partial) -> marker aside -> each entry of the
-// copy renamed back (split) -> the empty copy removed (leftover) -> the
-// marker and .confab-restore-done removed (idle).
+// The roll-back from swapped: marker undoing, .confab-restore-done made and
+// the next marker (aside) written to its temporary file, all before the first
+// move (undoing) -> each entry of /data renamed into .confab-restore-done ->
+// that marker renamed into place (split). From partial: each entry of /data,
+// an incomplete copy of a snapshot that is still whole, deleted -> marker
+// aside (split). From split: each entry of the copy renamed back -> the empty
+// copy removed (leftover) -> the marker and .confab-restore-done removed
+// (idle).
 //
 // Why a crash anywhere is recoverable without loss: an entry moves by
 // rename(2) within one file system, so it is in exactly one place, and a move
 // never overwrites (an entry already at the target stops the move). Before a
-// marker changes, `sync -f` makes every earlier move durable, and the new
-// marker is written to a new file, synced and renamed into place, so after a
-// crash the marker never claims more than the moves made. Within a phase any
-// subset of its moves may have happened, and that phase's recovery handles
-// every subset. Nothing is deleted until what it replaces is complete: the
-// snapshot copy only after the previous data is back, the previous data only
-// by the finish's rename after health passed. Every step can run again.
+// marker changes, `sync -f` makes every earlier move or deletion durable, and
+// the new marker is written to a new file, synced and renamed into place, so
+// after a crash the marker never claims more than the moves made. Within a
+// phase any subset of its moves may have happened, and that phase's recovery
+// handles every subset: in partial, a crash after some or all of the
+// incomplete copy was deleted reads as partial again, and deleting the rest
+// and writing the marker can run again. Only the incomplete copy is deleted
+// before what replaces it is complete: the restored data only after the
+// previous data is back, the previous data only by the finish's rename after
+// health passed. Every step can run again.
+//
+// A full disk: moves, deletions and renames need no free space. The roll-back
+// from partial deletes the incomplete copy before it writes anything, so its
+// only write (the marker) comes after space was freed. The roll-back from
+// swapped writes its marker, its directory and its next marker before anything
+// moves: if there is no room even for those, it stops with /data unchanged
+// (the restored data, complete) and the restore leaves chat stopped and says
+// so; the restored data is never deleted to make room. The restore's
+// free-space check keeps a margin for these.
 // Entries with the reserved names inside a snapshot are never restored.
 const RESTORE_STATE_PRELUDE = `
 set -eu
@@ -2919,11 +2942,21 @@ move_entries() {
     mv "$entry" "$2/$name" || return 1
   done
 }
+remove_entries() {
+  for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    reserved "\${entry##*/}" && continue
+    rm -rf "$entry" || return 1
+  done
+}
 phase() {
   if [ -e "$PHASE" ]; then cat "$PHASE"; else echo none; fi
 }
+commit_phase() {
+  sync -f /data && mv "$PHASE.new" "$PHASE" && sync -f /data
+}
 set_phase() {
-  printf '%s\\n' "$1" > "$PHASE.new" && sync -f /data && mv "$PHASE.new" "$PHASE" && sync -f /data
+  printf '%s\\n' "$1" > "$PHASE.new" && commit_phase
 }
 clear_phase() {
   sync -f /data && rm -f "$PHASE" "$PHASE.new" && sync -f /data
@@ -2932,7 +2965,7 @@ state() {
   current=$(phase)
   if [ -d "$SAFETY" ] && [ ! -L "$SAFETY" ]; then
     case "$current" in
-      none) echo legacy ;; aside) echo split ;; partial) echo partial ;; swapped) echo swapped ;; *) echo unknown ;;
+      none) echo legacy ;; aside) echo split ;; partial) echo partial ;; swapped) echo swapped ;; undoing) echo undoing ;; *) echo unknown ;;
     esac
   elif [ -e "$SAFETY" ] || [ -L "$SAFETY" ]; then
     echo unknown
@@ -2947,15 +2980,16 @@ clean_up() {
 }
 roll_back() {
   case "$(state)" in
-    idle|leftover) clean_up; return ;;
-    swapped) set_phase partial || return 1 ;;
-    split|partial) ;;
+    idle|leftover) return ;;
+    swapped) set_phase undoing || return 1 ;;
+    undoing|split|partial) ;;
     *) echo "restore-state-refused $(state)"; return 3 ;;
   esac
-  if [ "$(phase)" = partial ]; then
-    mkdir -p "$DONE" && move_entries /data "$DONE" && set_phase aside || return 1
-  fi
-  move_entries "$SAFETY" /data && sync -f /data && rmdir "$SAFETY" && clean_up
+  case "$(phase)" in
+    undoing) mkdir -p "$DONE" && printf 'aside\\n' > "$PHASE.new" && move_entries /data "$DONE" && commit_phase || return 1 ;;
+    partial) remove_entries /data && set_phase aside || return 1 ;;
+  esac
+  move_entries "$SAFETY" /data && sync -f /data && rmdir "$SAFETY"
 }
 finish() {
   case "$(state)" in
@@ -2991,6 +3025,13 @@ export const RESTORE_STATES = Object.freeze({
     data: "the snapshot's data, which that restore never verified, and anything chat wrote after it came back",
     copy: "all of the data from before that restore",
   },
+  undoing: {
+    pending: true,
+    backup: "refuse",
+    stopped: "while its roll-back was moving the restored data aside",
+    data: `the restored data or part of it (the rest is in ${RESTORE_DONE_DIR_NAME})`,
+    copy: "all of the data from before that restore",
+  },
   legacy: {
     pending: true,
     backup: "commit",
@@ -3011,7 +3052,8 @@ export const RESTORE_STATES = Object.freeze({
 export function restoreStateOfCopy(dataDir) {
   let marker = "none";
   try {
-    marker = fs.readFileSync(path.join(dataDir, RESTORE_PHASE_FILE_NAME), "utf8").trim();
+    // $(cat) drops trailing newlines and nothing else.
+    marker = fs.readFileSync(path.join(dataDir, RESTORE_PHASE_FILE_NAME), "utf8").replace(/\n+$/, "");
   } catch (error) {
     if (error?.code !== "ENOENT") {
       marker = "unreadable";
@@ -3023,18 +3065,25 @@ export function restoreStateOfCopy(dataDir) {
   } catch {
     // absent
   }
-  if (copy === "dir") {
-    return { none: "legacy", aside: "split", partial: "partial", swapped: "swapped" }[marker] ?? "unknown";
-  }
-  if (copy === "other") {
-    return "unknown";
-  }
-  return { none: "idle", aside: "leftover", swapped: "leftover" }[marker] ?? "unknown";
+  const byMarker =
+    copy === "dir"
+      ? { none: "legacy", aside: "split", partial: "partial", swapped: "swapped", undoing: "undoing" }
+      : copy === "absent"
+        ? { none: "idle", aside: "leftover", swapped: "leftover" }
+        : {};
+  return Object.hasOwn(byMarker, marker) ? byMarker[marker] : "unknown";
 }
 
 /** What an interrupted restore left, what each side holds, and the way forward, for a state whose `pending` is true. */
-export function restoreStateMessage(state, dataMount) {
+export function restoreStateMessage(state, dataMount, { emptyCopy = false } = {}) {
   const where = dataMount.type === "volume" ? `the data volume ${dataMount.name}` : `the data directory ${dataMount.hostPath}`;
+  if (emptyCopy) {
+    return (
+      `An interrupted restore left an empty ${RESTORE_SAFETY_DIR_NAME} in ${where}. It stopped before it moved anything: /data holds all of the data. Nothing was changed. Run:\n` +
+      "  node scripts/restore.mjs --roll-back-to-safety-copy  remove the empty safety copy; nothing is moved or deleted\n" +
+      'See "Interrupted or partial restore" in docs/deployment.md.'
+    );
+  }
   const info = RESTORE_STATES[state];
   const facts =
     `An interrupted restore left ${RESTORE_SAFETY_DIR_NAME} in ${where}. It stopped ${info.stopped}: ` +
@@ -3047,10 +3096,15 @@ export function restoreStateMessage(state, dataMount) {
       'See "Interrupted or partial restore" in docs/deployment.md.'
     );
   }
-  if (state === "split" || state === "partial") {
+  if (state === "split" || state === "partial" || state === "undoing") {
+    const rollBack = {
+      split: "move the rest of the data back; nothing is deleted",
+      partial: "delete the incomplete copy, then put the data from before that restore back",
+      undoing: "finish moving the restored data aside, put the data from before that restore back, then delete the restored data",
+    }[state];
     return (
       `${facts}/data is not complete, so it cannot be kept. Run:\n` +
-      `  node scripts/restore.mjs --roll-back-to-safety-copy  ${state === "split" ? "move the rest of the data back; nothing is deleted" : "put the data from before that restore back, then delete the incomplete copy"}\n` +
+      `  node scripts/restore.mjs --roll-back-to-safety-copy  ${rollBack}\n` +
       'See "Interrupted or partial restore" in docs/deployment.md.'
     );
   }
@@ -3067,7 +3121,7 @@ case "$(state)" in
 esac
 fail() {
   echo "$1; rolling back the previous data directory." >&2
-  roll_back || echo "The rollback did not finish." >&2
+  { roll_back && clean_up; } || echo "The rollback did not finish." >&2
   exit 1
 }
 set_phase aside
@@ -3085,6 +3139,11 @@ echo "restore-data-ok"
 `;
 
 const ROLLBACK_DATA_SCRIPT = `${RESTORE_STATE_PRELUDE}
+roll_back && clean_up && echo "rollback-data-ok"
+`;
+
+// The roll-back without the clean-up: /data is left leftover (complete, no safety copy).
+const ROLLBACK_KEEP_MARKER_SCRIPT = `${RESTORE_STATE_PRELUDE}
 roll_back && echo "rollback-data-ok"
 `;
 
@@ -3095,6 +3154,7 @@ finish && echo "finish-data-ok"
 
 const RESTORE_STATE_SCRIPT = `${RESTORE_STATE_PRELUDE}
 echo "restore-state $(state)"
+echo "data-space $(stat -f -c '%a %S' /data)"
 `;
 
 /** The helper scripts, for the Docker test that stops each at every step: each starts with `prelude`. */
@@ -3186,12 +3246,31 @@ export class SafetyCopyPresentError extends Error {
 
 /** The restore state of /data (RESTORE_STATES). */
 export function readRestoreState({ dataMount, helperImage }) {
+  return inspectRestoreState({ dataMount, helperImage }).state;
+}
+
+/** The restore state of /data, and the free bytes and block size of the file system that holds it. */
+export function inspectRestoreState({ dataMount, helperImage }) {
   const result = runDataHelper({ dataMount, helperImage, script: RESTORE_STATE_SCRIPT, timeoutMs: 120_000 });
   const state = /^restore-state (\w+)$/m.exec(result.stdout)?.[1];
-  if (result.status === 0 && state !== undefined && Object.hasOwn(RESTORE_STATES, state)) {
-    return state;
+  const space = /^data-space (\d+) (\d+)$/m.exec(result.stdout);
+  if (result.status === 0 && state !== undefined && Object.hasOwn(RESTORE_STATES, state) && space !== null) {
+    const unit = Number(space[2]);
+    return { state, free: Number(space[1]) * unit, unit };
   }
   throw new Error(`Could not read the restore state of /data: ${trimOutput(result.stderr) || `helper exited ${String(result.status)}`}`);
+}
+
+/** Units of margin a restore keeps free beyond the snapshot: directories, the restore's markers, and what chat writes meanwhile. */
+export const RESTORE_SPACE_MARGIN_UNITS = 16384;
+
+/**
+ * The room a snapshot's data needs in the file system that holds /data, beside
+ * the current data, which stays until the restore is verified: its bytes, two
+ * allocation units a file (a part-used last block, a directory), and the margin.
+ */
+export function restoreSpaceNeeded({ totalBytes, fileCount, unit }) {
+  return totalBytes + (2 * fileCount + RESTORE_SPACE_MARGIN_UNITS) * unit;
 }
 
 /**
@@ -3308,11 +3387,13 @@ export function runningServices(projectName) {
 /**
  * Rolls /data back to the data from before the restore, from any state a
  * restore can be in (RESTORE_STATES); repeatable. Refuses legacy and unknown,
- * having changed nothing.
+ * having changed nothing. With `keepLeftover`, /data is left leftover (the
+ * data complete, the marker and .confab-restore-done still there) for
+ * finishDataRestore to clean up.
  */
-export function rollbackDataRestore({ dataMount, helperImage, logger }) {
+export function rollbackDataRestore({ dataMount, helperImage, logger, keepLeftover = false }) {
   clearLeftoverDataHelpers(dataMount);
-  const result = runDataHelper({ dataMount, helperImage, script: ROLLBACK_DATA_SCRIPT, timeoutMs: 3_600_000 });
+  const result = runDataHelper({ dataMount, helperImage, script: keepLeftover ? ROLLBACK_KEEP_MARKER_SCRIPT : ROLLBACK_DATA_SCRIPT, timeoutMs: 3_600_000 });
   if (result.status !== 0 || !result.stdout.includes("rollback-data-ok")) {
     const refused = /^restore-state-refused (\w+)$/m.exec(result.stdout)?.[1];
     throw new Error(

@@ -37,7 +37,7 @@ export const FAILURE_HINTS = Object.freeze({
   config_invalid: "fix the destination settings the message names, then rerun",
   stop_failed: "workerd did not stop cleanly; check the container and rerun",
   copy_failed: "the data copy, its checks, or the restart failed; check the journal",
-  safety_copy_pending: "an interrupted restore left a safety copy that waits for your decision: run node scripts/restore.mjs --discard-safety-copy or --roll-back-to-safety-copy (docs/deployment.md, \"Interrupted or partial restore\"); the journal says whether tonight's snapshot was committed",
+  safety_copy_pending: "an interrupted restore left a safety copy that waits for your decision; the journal says what each side holds, whether tonight's snapshot was committed, and what to run: node scripts/restore.mjs --roll-back-to-safety-copy or --discard-safety-copy, or, for a copy an older version left (no phase marker), the steps by hand (docs/deployment.md, \"Interrupted or partial restore\")",
   commit_failed: "the local snapshot could not be committed",
   repository_unreachable: "the repository is unreachable or not initialised: check the repository setting, the network, the bucket, and run pnpm backup:init-destination <ID> once",
   auth_failed: "the bucket credentials were refused: check the credentials file and the key's permissions",

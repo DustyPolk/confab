@@ -39,10 +39,37 @@ describe("the restore state a copy of /data shows", () => {
     [{ marker: "swapped", copy: "dir" }, "swapped"],
     [{ copy: "dir" }, "legacy"],
     [{ marker: "something", copy: "dir" }, "unknown"],
+    [{ marker: "undoing", copy: "dir" }, "undoing"],
+    [{ marker: "undoing" }, "unknown"],
     [{ copy: "file" }, "unknown"],
   ] as const)("%o is %s", (traces, state) => {
     leave(traces);
     expect(restoreStateOfCopy(dataDir)).toBe(state);
+  });
+
+  // The helper reads the marker with $(cat), which drops trailing newlines and nothing else, and looks it up in a case statement.
+  it.each([
+    ["swapped\n\n", "swapped"],
+    ["swapped", "swapped"],
+    [" swapped\n", "unknown"],
+    ["swapped\r\n", "unknown"],
+    ["swapped\r", "unknown"],
+    ["\nswapped\n", "unknown"],
+    ["constructor\n", "unknown"],
+    ["toString\n", "unknown"],
+    ["__proto__\n", "unknown"],
+    ["hasOwnProperty\n", "unknown"],
+    ["", "unknown"],
+  ])("reads the marker %j with a safety copy exactly as the helper does: %s", (marker, state) => {
+    fs.mkdirSync(path.join(dataDir, ".confab-restore-old"));
+    fs.writeFileSync(path.join(dataDir, ".confab-restore-phase"), marker);
+    expect(restoreStateOfCopy(dataDir)).toBe(state);
+    expect(readyCopiedDataForSnapshot(dataDir, volume).state).toBe(state);
+  });
+
+  it.each(["constructor\n", "__proto__\n", " swapped\n"])("reads the marker %j without a safety copy as unknown", (marker) => {
+    fs.writeFileSync(path.join(dataDir, ".confab-restore-phase"), marker);
+    expect(restoreStateOfCopy(dataDir)).toBe("unknown");
   });
 });
 
@@ -79,6 +106,24 @@ describe("a copy of /data made for a snapshot", () => {
     expect(ready.pending).toMatch(/in the data directory \/srv\/confab\/data/);
     expect(ready.pending).toMatch(/--roll-back-to-safety-copy/);
     expect(ready.pending).not.toMatch(/--discard-safety-copy/);
+  });
+
+  it.each(["undoing"])("is not committed while a roll-back is moving the restored data aside (%s)", (marker) => {
+    leave({ marker, copy: "dir" });
+    const ready = readyCopiedDataForSnapshot(dataDir, volume);
+    expect(ready.commit).toBe(false);
+    expect(ready.pending).toMatch(/--roll-back-to-safety-copy/);
+    expect(ready.pending).not.toMatch(/--discard-safety-copy/);
+  });
+
+  it("is committed when a restore stopped before its first move: the safety copy is empty and /data holds all of the data", () => {
+    fs.writeFileSync(path.join(dataDir, ".confab-restore-phase"), "aside\n");
+    fs.mkdirSync(path.join(dataDir, ".confab-restore-old"));
+    const ready = readyCopiedDataForSnapshot(dataDir, volume);
+    expect(ready).toMatchObject({ state: "split", commit: true });
+    expect(ready.pending).toMatch(/left an empty \.confab-restore-old .* \/data holds all of the data/);
+    expect(ready.pending).toMatch(/--roll-back-to-safety-copy/);
+    expect(fs.readdirSync(dataDir)).toEqual(["db.sqlite"]);
   });
 
   it("is committed with nothing waiting when only a finished restore's leftovers are there", () => {

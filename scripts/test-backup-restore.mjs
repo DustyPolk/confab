@@ -2401,8 +2401,13 @@ function dataHelper(script) {
   return result.stdout;
 }
 
-function dataHelperContainers() {
-  return runDocker(["ps", "-a", "-q", "--filter", `label=${DATA_HELPER_LABEL}`]).stdout.trim();
+/** This install's data helpers (`all`: running or not): their label names one of this test's volumes. */
+function dataHelperContainers({ all = true } = {}) {
+  return runDocker(["ps", ...(all ? ["-a"] : []), "--filter", `label=${DATA_HELPER_LABEL}`, "--format", `{{.ID}} {{.Label "${DATA_HELPER_LABEL}"}}`])
+    .stdout.split("\n")
+    .filter((line) => line.split(" ")[1]?.startsWith(`volume:${projectName}_`))
+    .map((line) => line.split(" ")[0])
+    .join(" ");
 }
 
 /**
@@ -2475,14 +2480,19 @@ async function runLiveSignalPhase() {
 async function waitForRestoreChildren(label) {
   await ops.poll(() => {
     const compose = spawnSync("pgrep", ["-f", `compose.*${projectName}`], { encoding: "utf8" }).stdout.trim();
-    const helpers = runDocker(["ps", "-q", "--filter", `label=${DATA_HELPER_LABEL}`]).stdout.trim();
-    return compose === "" && helpers === "" ? true : undefined;
+    return compose === "" && dataHelperContainers({ all: false }) === "" ? true : undefined;
   }, `${label}: the killed restore's docker calls to finish`, 120_000, 250);
 }
 
 const LIVE_WRITE_MARKER = "zz-written-after-recovery";
 
-/** The parts of a helper script after the shared prelude, with every mv, cp, rm, rmdir, mkdir and chown counted: at CRASH_AT the script exits 99, as a kill there would leave it. */
+/**
+ * The parts of a helper script after the shared prelude, with every mv, cp, rm, rmdir, mkdir and chown counted: at
+ * CRASH_AT the script exits 99, as a kill there would leave it. Every write that needs free space (mkdir, cp, and the
+ * printf that writes a marker) is counted too: from ENOSPC_AT on each one fails, as on a full disk, until the script
+ * deletes something (a cp that fails has written what it copied, as one stopped part way does, so there is something
+ * to delete).
+ */
 function crashableScript(script) {
   const { prelude } = ops.RESTORE_DATA_SCRIPTS;
   assert(script.startsWith(prelude), "a helper script does not start with the prelude");
@@ -2490,10 +2500,22 @@ function crashableScript(script) {
     'CRASH_AT=${CRASH_AT:--1}',
     "calls=0",
     'tick() { if [ "$calls" -eq "$CRASH_AT" ]; then exit 99; fi; calls=$((calls + 1)); }',
-    ...["mv", "cp", "rm", "rmdir", "mkdir", "chown"].map((command) => `${command}() { tick; command ${command} "$@"; }`),
+    'ENOSPC_AT=${ENOSPC_AT:--1}',
+    "writes=0; filled=0; freed=0",
+    'full() { if [ "$ENOSPC_AT" -ge 0 ] && [ "$writes" -ge "$ENOSPC_AT" ] && [ "$freed" -eq 0 ]; then filled=1; echo "No space left on device" >&2; return 0; fi; writes=$((writes + 1)); return 1; }',
+    ...["mv", "rmdir", "chown"].map((command) => `${command}() { tick; command ${command} "$@"; }`),
+    'rm() { tick; command rm "$@"; status=$?; if [ "$filled" -eq 1 ]; then freed=1; fi; return $status; }',
+    'mkdir() { tick; if full; then return 1; fi; command mkdir "$@"; }',
+    'cp() { tick; if full; then command cp "$@" 2> /dev/null; return 1; fi; command cp "$@"; }',
+    'printf() { if full; then return 1; fi; command printf "$@"; }',
   ].join("\n");
   return `${prelude}\n${hook}\n${script.slice(prelude.length)}`;
 }
+
+/** Marker contents that only an exact reader tells apart (review 7, follow-up 6): the helper and a copy of /data must agree on each. */
+const ODD_MARKERS = ["swapped\n", " swapped\n", "swapped\r\n", "swapped\r", "\nswapped\n", "swapped\n\n", "swapped", "undoing\n", "none\n", "", "constructor\n", "toString\n", "__proto__\n", "hasOwnProperty\n"];
+/** A shell printf format that writes exactly `text`. */
+const octal = (text) => [...Buffer.from(text)].map((byte) => `\\${byte.toString(8).padStart(3, "0")}`).join("");
 
 /**
  * Review 6, F1: every crash point of the swap, of the roll-back (from every crash point of the swap), and of
@@ -2532,8 +2554,12 @@ reset() {
 }
 data() { (cd /data && find . -path './.confab-restore-*' -prune -o -print | sort | while read -r f; do if [ -f "$f" ]; then echo "$f $(sha256sum < "$f" | cut -c1-16)"; else echo "$f"; fi; done) }
 whole() { (cd /data && find . | sort | while read -r f; do if [ -f "$f" ]; then echo "$f $(sha256sum < "$f" | cut -c1-16)"; else echo "$f"; fi; done) }
+done_data() { [ -d /data/.confab-restore-done ] && (cd /data/.confab-restore-done && find . | sort | while read -r f; do if [ -f "$f" ]; then echo "$f $(sha256sum < "$f" | cut -c1-16)"; else echo "$f"; fi; done) }
+# What a roll-back from swapped has set aside so far and what is still in /data: together, the snapshot's complete data.
+restored() { { data; done_data; } | sort -u; }
 traces() { ls -A /data | grep -c '^\\.confab-restore' || true; }
-state() { sh /tmp/state.sh | sed 's/^restore-state //'; }
+copied() { ls -A /data | grep -v '^\\.confab-restore' || true; }
+state() { sh /tmp/state.sh | sed -n 's/^restore-state //p'; }
 facts() { echo "$(cat /data/.confab-restore-phase 2>/dev/null || echo none) $(if [ -d /data/.confab-restore-old ]; then echo dir; else echo absent; fi)"; }
 swap_to() { reset; CRASH_AT=$1 sh /tmp/swap.sh > /dev/null 2>&1; }
 reset; OLD=$(data)
@@ -2541,7 +2567,7 @@ reset; sh /tmp/swap.sh > /dev/null 2>&1 || fail "the full swap"; NEW=$(data)
 [ "$(state)" = swapped ] || fail "the full swap ends $(state)"
 case "$NEW" in *new-only*) ;; *) fail "the full swap did not copy the snapshot";; esac
 case "$NEW" in *old-only*|*stale*) fail "the full swap kept old data or the snapshot's safety copy";; esac
-swaps=0; rollbacks=0; finishes=0
+swaps=0; rollbacks=0; finishes=0; nospace=0
 n=0
 while :; do
   # Each crash point, then (final) the swap run to its end.
@@ -2570,14 +2596,39 @@ while :; do
     rollbacks=$((rollbacks + 1))
     st2=$(state); echo "STATE swap.$n.rollback.$m $st2 $(facts)"; at2=$(whole)
     case $st2 in
-      split|partial) sh /tmp/finish.sh > /dev/null 2>&1; r=$?; [ $r -eq 3 ] && [ "$(whole)" = "$at2" ] || fail "swap.$n.rollback.$m ($st2): discard exited $r or changed the volume" ;;
+      split|partial|undoing) sh /tmp/finish.sh > /dev/null 2>&1; r=$?; [ $r -eq 3 ] && [ "$(whole)" = "$at2" ] || fail "swap.$n.rollback.$m ($st2): discard exited $r or changed the volume" ;;
       idle|leftover) [ "$(data)" = "$OLD" ] || fail "swap.$n.rollback.$m ($st2): /data is not the old data" ;;
       swapped) [ "$(data)" = "$NEW" ] || fail "swap.$n.rollback.$m: the marker says swapped, but /data is not the snapshot's complete data" ;;
+      undoing) ;;
       *) fail "swap.$n.rollback.$m: state $st2" ;;
     esac
+    # From swapped, the restored data is set aside, never deleted, until the data from before is back.
+    if [ "$st" = swapped ]; then
+      case $st2 in
+        undoing) [ "$(restored)" = "$NEW" ] || fail "swap.$n.rollback.$m (undoing): /data and .confab-restore-done together are not the snapshot's complete data" ;;
+        split) [ "$(done_data)" = "$NEW" ] || fail "swap.$n.rollback.$m (split): .confab-restore-done is not the snapshot's complete data" ;;
+        partial) fail "swap.$n.rollback.$m: a roll-back from swapped reached partial, whose roll-back deletes /data" ;;
+      esac
+    fi
     sh /tmp/rollback.sh > /dev/null 2>&1; r=$?
     [ $r -eq 0 ] && [ "$(data)" = "$OLD" ] && [ "$(traces)" -eq 0 ] || fail "swap.$n.rollback.$m ($st2): the roll-back run again exited $r or did not restore the old data"
     m=$((m + 1))
+  done
+  # The roll-back on a full disk, from its k-th write on. From partial it deletes the incomplete copy first, so it runs
+  # to its end; from swapped it moves nothing until it has written all it needs, so /data keeps the snapshot's complete
+  # data. Nothing is lost, and once space is free it runs to its end.
+  k=0
+  while :; do
+    swap_to $n; ENOSPC_AT=$k sh /tmp/rollback.sh > /dev/null 2>&1; r=$?
+    [ $st != partial ] || [ $r -eq 0 ] || [ -z "$(copied)" ] || fail "swap.$n (partial): the roll-back on a full disk from its write $k exited $r, though it could free space first"
+    [ $r -ne 0 ] || break
+    nospace=$((nospace + 1))
+    [ $k -lt 20 ] || { fail "swap.$n: the roll-back on a full disk never ran to its end"; break; }
+    st2=$(state); echo "STATE swap.$n.rollback-full.$k $st2 $(facts)"
+    case $st2 in swapped|undoing) [ "$(data)" = "$NEW" ] || fail "swap.$n.rollback-full.$k ($st2): /data no longer holds the snapshot's complete data, though the roll-back could not go on" ;; esac
+    sh /tmp/rollback.sh > /dev/null 2>&1; r=$?
+    [ $r -eq 0 ] && [ "$(data)" = "$OLD" ] && [ "$(traces)" -eq 0 ] || fail "swap.$n.rollback-full.$k ($st2): once space was free the roll-back exited $r or did not restore the old data"
+    k=$((k + 1))
   done
   [ $final -eq 0 ] || break
   n=$((n + 1))
@@ -2595,25 +2646,47 @@ while :; do
   esac
   k=$((k + 1))
 done
+# The swap on a full disk, from its k-th write on: its own roll-back runs on that disk. Nothing is lost: once space is
+# free the roll-back ends with the data from before, and a new restore then runs to its end.
+k=0
+while :; do
+  reset; ENOSPC_AT=$k sh /tmp/swap.sh > /dev/null 2>&1; r=$?
+  [ $r -ne 0 ] || break
+  nospace=$((nospace + 1))
+  [ $k -lt 20 ] || { fail "the swap on a full disk never ran to its end"; break; }
+  st=$(state); echo "STATE swap-full.$k $st $(facts)"
+  [ $r -eq 1 ] || fail "swap-full.$k exited $r"
+  # Its own roll-back ran to its end on that disk: the data from before is back.
+  case $st in idle|leftover) [ "$(data)" = "$OLD" ] || fail "swap-full.$k ($st): /data is not the data from before" ;; *) fail "swap-full.$k: its roll-back did not run to its end on the full disk ($st)" ;; esac
+  ENOSPC_AT=0 sh /tmp/rollback.sh > /dev/null 2>&1
+  st2=$(state); echo "STATE swap-full.$k.rollback-full $st2 $(facts)"
+  sh /tmp/rollback.sh > /dev/null 2>&1; r=$?
+  [ $r -eq 0 ] && [ "$(data)" = "$OLD" ] && [ "$(traces)" -eq 0 ] || fail "swap-full.$k ($st, then $st2): once space was free the roll-back exited $r or did not restore the old data"
+  sh /tmp/swap.sh > /dev/null 2>&1; r=$?
+  [ $r -eq 0 ] && [ "$(data)" = "$NEW" ] || fail "swap-full.$k: a new restore once space was free exited $r"
+  k=$((k + 1))
+done
 # An older version's safety copy (no marker): every command refuses and changes nothing.
 reset; mkdir /data/.confab-restore-old; mv /data/r2 /data/.confab-restore-old/; at=$(whole)
 [ "$(state)" = legacy ] || fail "an older version's copy is $(state)"
 for s in swap rollback finish; do sh /tmp/$s.sh > /dev/null 2>&1; r=$?; [ $r -eq 3 ] && [ "$(whole)" = "$at" ] || fail "legacy: $s exited $r or changed the volume"; done
+# Odd marker contents, with and without a safety copy: the state the helper reads (the copy of /data must read the same).
+${ODD_MARKERS.map((marker, index) => `for copy in absent dir; do rm -rf /data/.confab-restore-old /data/.confab-restore-phase; printf '${octal(marker)}' > /data/.confab-restore-phase; [ $copy = absent ] || mkdir /data/.confab-restore-old; echo "ODD ${index} $copy $(state)"; done`).join("\n")}
 # A name in both /data and the copy (chat recreated it after a crash mid-move): the roll-back stops, nothing is lost.
 swap_to 5; [ "$(state)" = split ] && [ -d /data/.confab-restore-old/do-sqlite ] || fail "swap.5 is $(state) without do-sqlite moved"
 mkdir /data/do-sqlite; echo recreated > /data/do-sqlite/db.sqlite; at=$(whole)
 sh /tmp/rollback.sh > /dev/null 2> /tmp/conflict; r=$?
 [ $r -ne 0 ] && [ "$(whole)" = "$at" ] && grep -q 'nothing was moved over it' /tmp/conflict || fail "conflict: the roll-back exited $r or changed the volume"
-echo "SUMMARY swaps=$swaps rollbacks=$rollbacks finishes=$finishes fails=$fails"
+echo "SUMMARY swaps=$swaps rollbacks=$rollbacks finishes=$finishes nospace=$nospace fails=$fails"
 `;
   runDocker(["volume", "create", volume]);
   try {
     const result = ops.runDataHelper({ dataMount: { type: "volume", name: volume }, helperImage: CADDY_IMAGE, extraMounts: ["-v", `${snapshot}:/restore:ro`], script: runner, timeoutMs: 600_000 });
     const output = `${result.stdout}\n${result.stderr}`;
-    const summary = /SUMMARY swaps=(\d+) rollbacks=(\d+) finishes=(\d+) fails=(\d+)/.exec(result.stdout);
+    const summary = /SUMMARY swaps=(\d+) rollbacks=(\d+) finishes=(\d+) nospace=(\d+) fails=(\d+)/.exec(result.stdout);
     assert(result.status === 0 && summary !== null, `the crash matrix did not finish (exit ${result.status}):\n${output.slice(-4000)}`);
     const failures = result.stdout.split("\n").filter((line) => line.startsWith("FAIL "));
-    assert(failures.length === 0 && summary[4] === "0", `the crash matrix found ${failures.length} failure(s):\n${failures.slice(0, 30).join("\n")}`);
+    assert(failures.length === 0 && summary[5] === "0", `the crash matrix found ${failures.length} failure(s):\n${failures.slice(0, 30).join("\n")}`);
     // The backup reads the state from its copy of /data (restoreStateOfCopy): it must agree with the helper at every point.
     const seen = new Map();
     for (const line of result.stdout.split("\n").filter((entry) => entry.startsWith("STATE "))) {
@@ -2626,20 +2699,91 @@ echo "SUMMARY swaps=$swaps rollbacks=$rollbacks finishes=$finishes fails=$fails"
       assert(fromCopy === state, `${point}: the helper says ${state}, a copy of /data says ${fromCopy}`);
       seen.set(state, (seen.get(state) ?? 0) + 1);
     }
-    const [swaps, rollbacks, finishes] = summary.slice(1, 4).map(Number);
-    assert(swaps >= 12 && rollbacks >= 60 && finishes >= 3, `the crash matrix visited too few points: ${summary[0]}`);
-    for (const state of ["idle", "leftover", "split", "partial", "swapped"]) {
+    let odd = 0;
+    for (const line of result.stdout.split("\n").filter((entry) => entry.startsWith("ODD "))) {
+      const [, index, copy, state] = line.split(" ");
+      const dir = fs.mkdtempSync(path.join(tmpDir, "odd-"));
+      fs.writeFileSync(path.join(dir, ".confab-restore-phase"), ODD_MARKERS[Number(index)]);
+      if (copy === "dir") fs.mkdirSync(path.join(dir, ".confab-restore-old"));
+      let fromCopy;
+      try {
+        fromCopy = ops.restoreStateOfCopy(dir);
+        ops.readyCopiedDataForSnapshot(dir, { type: "volume", name: volume });
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+      assert(fromCopy === state, `marker ${JSON.stringify(ODD_MARKERS[Number(index)])} with the copy ${copy}: the helper says ${state}, a copy of /data says ${String(fromCopy)}`);
+      odd += 1;
+    }
+    assert(odd === ODD_MARKERS.length * 2, `the helper read ${odd} odd markers, not ${ODD_MARKERS.length * 2}`);
+    const [swaps, rollbacks, finishes, nospace] = summary.slice(1, 5).map(Number);
+    assert(swaps >= 12 && rollbacks >= 60 && finishes >= 3 && nospace >= 12, `the crash matrix visited too few points: ${summary[0]}`);
+    for (const state of ["idle", "leftover", "split", "partial", "swapped", "undoing"]) {
       assert(seen.has(state), `no crash point left /data ${state}`);
     }
     const counts = [...seen].map(([state, count]) => `${state} ${count}`).join(", ");
     checkSummaries.push(
-      `the data swap killed at each of its ${swaps} steps, the roll-back killed at each of its steps from every one of them (${rollbacks} points), and the finish at each of its ${finishes} steps (states seen: ${counts}): the roll-back always ended with the data from before, complete; discard kept the snapshot's complete data or refused without a change; a new restore refused without a change; an older version's safety copy and a name in both places were refused without a change`,
+      `the data swap killed at each of its ${swaps} steps, the roll-back killed at each of its steps from every one of them (${rollbacks} points), and the finish at each of its ${finishes} steps, and the swap and the roll-back with the disk full from each of their writes (${nospace} points) (states seen: ${counts}): the roll-back always ended with the data from before, complete, at once or once space was free; discard kept the snapshot's complete data or refused without a change; a new restore refused without a change; an older version's safety copy and a name in both places were refused without a change`,
     );
     note(`crash matrix: ${summary[0]}; states ${counts}`);
   } finally {
     runDocker(["volume", "rm", "-f", volume], { allowFailure: true });
   }
+  runRestoreOnFullDisk();
 }
+
+/**
+ * Review 7, M1: the swap and the roll-back on a real full disk, a 4 MB tmpfs. The snapshot (1.5 MB) does not fit beside
+ * 3 MB of data: the copy runs out of space, and the swap's own roll-back deletes the incomplete copy first, so it can
+ * write its marker, and puts the data back byte for byte. Beside 1 MB it fits; then a write fills the disk, and the
+ * roll-back from swapped, which cannot write its marker, changes nothing; once space is free it runs to its end.
+ */
+function runRestoreOnFullDisk() {
+  const snapshot = path.join(tmpDir, "full-disk-snapshot");
+  fs.mkdirSync(path.join(snapshot, "data", "do-sqlite"), { recursive: true });
+  fs.mkdirSync(path.join(snapshot, "data", "r2"), { recursive: true });
+  fs.writeFileSync(path.join(snapshot, "data", "do-sqlite", "db.sqlite"), crypto.randomBytes(1_500_000));
+  fs.writeFileSync(path.join(snapshot, "data", "r2", "blob"), "new");
+  fs.chmodSync(snapshot, 0o755);
+  const { swap, rollBack, state } = ops.RESTORE_DATA_SCRIPTS;
+  const files = Object.entries({ swap, rollback: rollBack, state }).map(([name, text]) => `cat > /tmp/${name}.sh <<'END_OF_${name.toUpperCase()}'\n${text}\nEND_OF_${name.toUpperCase()}`).join("\n");
+  const runner = `
+${files}
+set -u
+fails=0
+fail() { echo "FAIL $*"; fails=$((fails + 1)); }
+sums() { (cd /data && find . -path './.confab-restore-*' -prune -o -type f -print | sort | xargs sha256sum); }
+# Every name and file but the marker's temporary file, which a marker write that found no space leaves empty.
+whole() { (cd /data && find . ! -name .confab-restore-phase.new | sort; find . -type f ! -name .confab-restore-phase.new | sort | xargs sha256sum); }
+traces() { ls -A /data | grep -c '^\\.confab-restore' || true; }
+state() { sh /tmp/state.sh | sed -n 's/^restore-state //p'; }
+old() { rm -rf /data/* /data/.[!.]*; mkdir -p /data/do-sqlite /data/r2; head -c "$1" /dev/urandom > /data/do-sqlite/db.sqlite; echo old > /data/r2/blob; }
+old 3000000; OLD=$(sums)
+sh /tmp/swap.sh > /tmp/out 2>&1; r=$?
+grep -q 'No space left on device' /tmp/out || fail "the copy did not run out of space: $(cat /tmp/out)"
+[ $r -eq 1 ] && [ "$(state)" = idle ] && [ "$(sums)" = "$OLD" ] && [ "$(traces)" -eq 0 ] || fail "the swap on a full disk exited $r, left $(state), or did not put the data back: $(cat /tmp/out)"
+old 1000000; OLD=$(sums)
+sh /tmp/swap.sh > /tmp/out 2>&1 && [ "$(state)" = swapped ] || fail "the swap beside 1 MB: $(cat /tmp/out)"
+head -c 8000000 /dev/zero > /data/zz-written-since 2> /dev/null; at=$(whole)
+sh /tmp/rollback.sh > /tmp/out 2>&1; r=$?
+[ $r -ne 0 ] && [ "$(state)" = swapped ] && [ "$(whole)" = "$at" ] || fail "the roll-back from swapped on a full disk exited $r, left $(state), or changed /data: $(cat /tmp/out)"
+rm /data/zz-written-since
+sh /tmp/rollback.sh > /tmp/out 2>&1; r=$?
+[ $r -eq 0 ] && [ "$(sums)" = "$OLD" ] && [ "$(traces)" -eq 0 ] || fail "the roll-back once space was free exited $r or did not put the data back: $(cat /tmp/out)"
+echo "FULL-DISK fails=$fails"
+`;
+  const result = runDocker(
+    ["run", "--rm", "--network", "none", "--user", "0:0", "--tmpfs", "/data:size=4m", "-v", `${snapshot}:/restore:ro`, "--entrypoint", "/bin/sh", CADDY_IMAGE, "-c", runner],
+    { allowFailure: true, timeoutMs: 120_000 },
+  );
+  const failures = result.stdout.split("\n").filter((line) => line.startsWith("FAIL "));
+  assert(result.status === 0 && /FULL-DISK fails=0/.test(result.stdout), `on a full disk (exit ${result.status}):\n${failures.join("\n") || `${result.stdout}\n${result.stderr}`.slice(-3000)}`);
+  checkSummaries.push(
+    "on a 4 MB tmpfs: a snapshot that does not fit beside the data ran out of space in the copy, and the swap's roll-back put the data back byte for byte; the roll-back from swapped on a full disk changed nothing and, once space was free, put the data back",
+  );
+  note("full disk (4 MB tmpfs): the copy's ENOSPC rolled back byte for byte; the roll-back from swapped waited for space without a change");
+}
+
 /**
  * Review 5, M1, and review 6, M1: a restore killed with SIGKILL during compose up leaves its safety copy
  * (state swapped). The lock it left names the units and scripts; once it is removed by hand, the operator
@@ -2758,15 +2902,19 @@ function leaveRestoreState(script) {
   dataHelper(`set -eu; ${script}; chown -R 65532:65532 /data`);
 }
 
-/** A docker on PATH whose `compose stop` kills workerd instead, so it exits 137: a workerd that does not stop cleanly. */
-function uncleanStopShim() {
-  const binDir = path.join(tmpDir, "unclean-stop-bin");
+/**
+ * A docker on PATH whose `compose stop` kills workerd instead, so it exits 137: a workerd that does not stop cleanly.
+ * With `failStart`, starting workerd (`compose start`, `docker start`) fails too.
+ */
+function uncleanStopShim({ failStart = false } = {}) {
+  const binDir = path.join(tmpDir, `unclean-stop${failStart ? "-no-start" : ""}-bin`);
   fs.mkdirSync(binDir, { recursive: true });
   const which = spawnSync("which", ["docker"], { encoding: "utf8" });
   const realDocker = which.status === 0 ? which.stdout.trim() : "/usr/bin/docker";
+  const start = failStart ? `*" start "*) echo "injected start failure" >&2; exit 1;; ` : "";
   fs.writeFileSync(
     path.join(binDir, "docker"),
-    `#!/bin/sh\ncase " $* " in *" compose "*" stop -t "*) id=$('${realDocker}' ps -q --filter label=com.docker.compose.project=${projectName} --filter label=com.docker.compose.service=workerd); '${realDocker}' kill "$id" > /dev/null; exit 0;; esac\nexec '${realDocker}' "$@"\n`,
+    `#!/bin/sh\ncase " $* " in *" compose "*" stop -t "*) id=$('${realDocker}' ps -q --filter label=com.docker.compose.project=${projectName} --filter label=com.docker.compose.service=workerd); '${realDocker}' kill "$id" > /dev/null; exit 0;; ${start}esac\nexec '${realDocker}' "$@"\n`,
     { mode: 0o755 },
   );
   return binDir;
@@ -2802,21 +2950,43 @@ async function runSafetyCopyCommandsPhase() {
   refusals("an older version's safety copy", ["--discard-safety-copy", "--roll-back-to-safety-copy"]);
   dataHelper(`rm -rf /data/${RESTORE_SAFETY_DIR_NAME}`);
 
-  // Split, with chat running on half the data; workerd then does not stop cleanly.
+  // Split, with chat running on half the data; workerd then does not stop cleanly, and does not start again (review
+  // 7, follow-up 5): the error says the data is back and only the start failed, and running the command again starts it.
   leaveRestoreState(`echo aside > /data/${RESTORE_PHASE_FILE_NAME}; mkdir /data/${RESTORE_SAFETY_DIR_NAME}; mv /data/${r2Dir} /data/${RESTORE_SAFETY_DIR_NAME}/`);
   refusals("split", ["--discard-safety-copy"]);
-  const rolledSplit = runNodeScript("restore.mjs", ["--roll-back-to-safety-copy"], { PATH: `${uncleanStopShim()}:${process.env.PATH ?? ""}` });
+  const rolledSplit = runNodeScript("restore.mjs", ["--roll-back-to-safety-copy"], { PATH: `${uncleanStopShim({ failStart: true })}:${process.env.PATH ?? ""}` });
   const splitOutput = combinedOutput(rolledSplit);
-  assert(rolledSplit.status === 0, `split: --roll-back-to-safety-copy exited ${rolledSplit.status}:\n${truncate(splitOutput)}`);
-  assert(/did not stop cleanly/.test(splitOutput) && /Moved the rest of the data from before the interrupted restore back/.test(splitOutput) && splitOutput.includes("returned HTTP 200"), `split: the roll-back did not say what it did:\n${truncate(splitOutput)}`);
-  assert(listing() === old, "split: /data is not the data from before, complete");
+  assert(rolledSplit.status === 1, `split: --roll-back-to-safety-copy with no start exited ${rolledSplit.status}:\n${truncate(splitOutput)}`);
+  assert(
+    /did not stop cleanly/.test(splitOutput) && /Moved the rest of the data from before the interrupted restore back[^\n]* Only starting workerd again failed: /.test(splitOutput) &&
+      /\/data holds the data from before the interrupted restore, complete\. Fix what the message names, then run --roll-back-to-safety-copy again: it starts workerd\./.test(splitOutput),
+    `split: the roll-back did not say that only the start failed:\n${truncate(splitOutput)}`,
+  );
+  const dataOnly = (text) => text.split("\n").filter((line) => !line.startsWith("./.confab-restore")).join("\n");
+  assert(dataOnly(listing()) === old, "split: /data is not the data from before, complete");
+  assert(!workerdContainer().state.running, "split: workerd runs though its start failed");
+  const restarted = runNodeScript("restore.mjs", ["--roll-back-to-safety-copy"]);
+  const restartedOutput = combinedOutput(restarted);
+  assert(
+    restarted.status === 0 && /already holds the data from before the interrupted restore, complete; started workerd/.test(restartedOutput) && restartedOutput.includes("returned HTTP 200") && !/nothing to do/.test(restartedOutput),
+    `split: running --roll-back-to-safety-copy again did not start workerd (exit ${restarted.status}):\n${truncate(restartedOutput)}`,
+  );
+  assert(listing() === old, "split: once workerd ran, /data is not the data from before, or the restore's names are still there");
   assert(workerdContainer().state.running, "split: workerd is not running after the roll-back");
   await waitForPublicHealth(10_000);
   assertNothingLeftBehind("split: --roll-back-to-safety-copy");
 
-  // Partial, with workerd stopped: it stays stopped.
-  compose(["stop", "workerd"]);
+  // Partial, with workerd stopped: it stays stopped. It was killed (exit 137), so the nightly cannot copy it, and on
+  // incomplete data it must not advise starting it (review 7, follow-up 5).
+  runDocker(["kill", workerdContainer().id]);
   leaveRestoreState(`echo partial > /data/${RESTORE_PHASE_FILE_NAME}; mkdir /data/${RESTORE_SAFETY_DIR_NAME}; for e in /data/*; do mv "$e" /data/${RESTORE_SAFETY_DIR_NAME}/; done; echo half > /data/half-copied`);
+  const nightly = runBackupForDate("2026-12-23");
+  const nightlyOutput = combinedOutput(nightly);
+  assert(
+    nightly.status !== 0 && nightlyOutput.includes("safety_copy_pending") && /\/data is not complete\. Do not start workerd before you resolve it/.test(nightlyOutput) && !/Start the service/.test(nightlyOutput),
+    `partial: the nightly with workerd killed did not say to resolve the safety copy first:\n${truncate(nightlyOutput)}`,
+  );
+  assert(!workerdContainer().state.running, "partial: the nightly started workerd on incomplete data");
   refusals("partial", ["--discard-safety-copy"]);
   const rolledPartial = runNodeScript("restore.mjs", ["--roll-back-to-safety-copy"]);
   const partialOutput = combinedOutput(rolledPartial);
@@ -2849,7 +3019,7 @@ async function runSafetyCopyCommandsPhase() {
   assertNothingLeftBehind("swapped: --roll-back-to-safety-copy");
   dataHelper(`rm -f /data/${PRE_RESTORE_MARKER}`);
   checkSummaries.push(
-    "the safety-copy commands from each state: an older version's copy refused by both without a change; split refused by discard, rolled back with workerd killed instead of stopped (exit 137) and started again; partial refused by discard, rolled back with a stopped workerd left stopped; swapped rolled back through a SIGTERM to the group, exit 143 with a line saying it ran to its end",
+    "the safety-copy commands from each state: an older version's copy refused by both without a change; split refused by discard, rolled back with workerd killed instead of stopped (exit 137) and a start that failed (the error said the data was back; running it again started workerd); partial with workerd killed: the nightly said to resolve the safety copy, never to start workerd; refused by discard, rolled back with the stopped workerd left stopped; swapped rolled back through a SIGTERM to the group, exit 143 with a line saying it ran to its end",
   );
   note("safety-copy commands: legacy refused, split and partial rolled back, swapped rolled back through SIGTERM");
 }
@@ -2965,6 +3135,8 @@ async function runFreshHostSwapFailsPhase() {
   assertNothingLeftBehind("a fresh-host restore whose data swap failed");
   note("fresh host, data swap fails: no container, network, volume, env file or helper left");
 
+  // The next restore makes the data volume; here it is a size-limited one (a tmpfs) that the next phase fills.
+  createSmallDataVolume();
   const marker = path.join(tmpDir, "live-create-SIGINT-fresh");
   const { exit, output: signalled } = await runAndSignalGroup({
     script: "restore.mjs",
@@ -2986,6 +3158,104 @@ async function runFreshHostSwapFailsPhase() {
   checkSummaries.push(
     "fresh host: a restore whose data swap fails removes the container, network, volume and env file it created; a SIGINT to the group during compose create does not stop it halfway (completed, exit 130)",
   );
+}
+
+const SMALL_VOLUME_HOLDER = `${projectName}-small-data-holder`;
+
+/**
+ * Makes the project's data volume a tmpfs (Compose takes it as its own: it carries the project's labels) with room for
+ * the snapshot twice and the restore's margin, plus 24 MiB, and keeps it mounted with a holder container: a tmpfs volume
+ * is emptied whenever no container holds it, as between the restore's data helpers.
+ */
+function createSmallDataVolume() {
+  const { totalBytes, fileCount } = readSnapshotManifest("nightly", RESTORE_SNAPSHOT_ID).data;
+  const bytes = totalBytes + ops.restoreSpaceNeeded({ totalBytes, fileCount, unit: 4096 }) + 24 * 1024 * 1024;
+  const volume = `${projectName}_data`;
+  runDocker([
+    "volume", "create", "--driver", "local", "--opt", "type=tmpfs", "--opt", "device=tmpfs", "--opt", `o=size=${Math.ceil(bytes / (1024 * 1024))}m`,
+    "--label", `com.docker.compose.project=${projectName}`, "--label", "com.docker.compose.volume=data", volume,
+  ]);
+  runDocker(["run", "-d", "--rm", "--name", SMALL_VOLUME_HOLDER, "--network", "none", "--mount", `type=volume,source=${volume},target=/hold,volume-nocopy`, "--entrypoint", "sleep", CADDY_IMAGE, "3600"]);
+}
+
+/**
+ * Review 7, M1 and its follow-up c, on a size-limited /data (the tmpfs volume the previous phase's restore filled). A
+ * restore whose snapshot and margin do not fit beside the data is refused before anything live changes, with the
+ * figures. A restore whose copy runs out of space (something else filled the disk after that check) is rolled back
+ * by itself: /data is byte for byte what it was, chat runs on it, and the nightly then succeeds.
+ */
+async function runSmallDataVolumePhase() {
+  await waitForPublicHealth(30_000);
+  const volume = `${projectName}_data`;
+  const { totalBytes } = readSnapshotManifest("nightly", RESTORE_SNAPSHOT_ID).data;
+  const [blocks, unit] = dataHelper("stat -f -c '%a %S' /data").trim().split(" ").map(Number);
+  const needed = ops.restoreSpaceNeeded({ ...readSnapshotManifest("nightly", RESTORE_SNAPSHOT_ID).data, unit });
+  assert(blocks * unit > needed, `the small data volume has ${blocks * unit} bytes free, less than the ${needed} the restore needs`);
+  const running = workerdContainer().id;
+
+  // Refused: a file leaves less room than the snapshot and its margin need.
+  dataHelper(`head -c ${blocks * unit - needed + 1024 * 1024} /dev/zero > /data/zz-filler && chown 65532:65532 /data/zz-filler`);
+  const listing = () => dataHelper("cd /data && find . ! -name '*.sqlite-wal' ! -name '*.sqlite-shm' | sort");
+  const before = listing();
+  const refused = runNodeScript("restore.mjs", ["--snapshot", RESTORE_SNAPSHOT_ID]);
+  const refusedOutput = combinedOutput(refused);
+  assert(
+    refused.status === 1 && /Not enough free space for the restore: the file system that holds \/data has .+ free, and the snapshot needs .+ beside the current data[\s\S]*no live state was changed/.test(refusedOutput),
+    `a restore that does not fit was not refused:\n${truncate(refusedOutput)}`,
+  );
+  assert(workerdContainer().id === running && workerdContainer().state.running && listing() === before, "the refused restore changed the stack or /data");
+  await waitForPublicHealth(10_000);
+  assertNothingLeftBehind("the restore refused for space");
+  dataHelper("rm /data/zz-filler");
+
+  // Out of space in the copy: once the restore has stopped workerd, /data is hashed and filled to leave half the
+  // snapshot's size; when the rollback starts the stack again, /data is hashed once more.
+  const evidence = path.join(tmpDir, "small-volume");
+  fs.mkdirSync(evidence, { recursive: true });
+  const binDir = path.join(tmpDir, "small-volume-bin");
+  fs.mkdirSync(binDir, { recursive: true });
+  const which = spawnSync("which", ["docker"], { encoding: "utf8" });
+  const real = which.status === 0 ? which.stdout.trim() : "/usr/bin/docker";
+  const helper = `'${real}' run --rm --network none --user 0:0 --mount type=volume,source=${volume},target=/data,volume-nocopy -v '${evidence}':/out --entrypoint /bin/sh ${CADDY_IMAGE} -c`;
+  const hash = (file) => `cd /data && find . -path "./.confab-restore-*" -prune -o -type f ! -name zz-filler -print | sort | xargs sha256sum > /out/${file}`;
+  fs.writeFileSync(
+    path.join(binDir, "docker"),
+    `#!/bin/sh
+if [ ! -e '${evidence}/before' ]; then case " $* " in *" stop -t "*)
+  '${real}' "$@"; status=$?
+  ${helper} '${hash("before")}; set -- $(stat -f -c "%a %S" /data); head -c $(( $1 * $2 - ${Math.floor(totalBytes / 2)} )) /dev/zero > /data/zz-filler; chown 65532:65532 /data/zz-filler'
+  exit $status;; esac; fi
+if [ -e '${evidence}/before' ] && [ ! -e '${evidence}/after' ]; then case " $* " in *" up -d --force-recreate "*)
+  ${helper} '${hash("after")}';; esac; fi
+exec '${real}' "$@"
+`,
+    { mode: 0o755 },
+  );
+  const failed = runNodeScript("restore.mjs", ["--snapshot", RESTORE_SNAPSHOT_ID], { PATH: `${binDir}:${process.env.PATH ?? ""}` });
+  const output = combinedOutput(failed);
+  assert(failed.status === 1 && output.includes("No space left on device"), `the restore did not run out of space in the copy (exit ${failed.status}):\n${truncate(output)}`);
+  assert(
+    output.includes("Rolled the data directory back to its pre-restore contents") && /the previous stack is running again/.test(output) && !/CRITICAL/.test(output),
+    `the restore that ran out of space was not rolled back:\n${truncate(output)}`,
+  );
+  const hashed = (file) => fs.readFileSync(path.join(evidence, file), "utf8");
+  assert(hashed("before").split("\n").length > 3 && hashed("after") === hashed("before"), `/data is not byte for byte what it was:\n${hashed("before")}\n---\n${hashed("after")}`);
+  const entries = dataHelper("ls -A /data").split(/\s+/);
+  assert(entries.includes("zz-filler") && !entries.some((name) => RESTORE_RESERVED_NAMES.includes(name)), `after the rollback /data holds ${entries.join(" ")}`);
+  assert(workerdContainer().state.running, "workerd is not running after the rollback");
+  await waitForPublicHealth(30_000);
+  assertNothingLeftBehind("the restore that ran out of space");
+
+  // Space freed: the nightly backs up the data that was put back.
+  dataHelper("rm /data/zz-filler");
+  const nightly = runBackupForDate("2026-12-22");
+  assert(nightly.status === 0, `the nightly after the rollback failed:\n${truncate(combinedOutput(nightly))}`);
+  await assertWorkerdHealthyAfterBackup("the nightly after the rollback on a full disk");
+  runDocker(["rm", "-f", SMALL_VOLUME_HOLDER], { allowFailure: true });
+  checkSummaries.push(
+    "on a size-limited /data (tmpfs): a restore that does not fit beside the data was refused before any live change, with the figures; a restore whose copy ran out of space rolled back by itself, /data byte for byte as before, chat running on it, and the nightly then succeeded",
+  );
+  note("size-limited /data: refused for space before any change; ENOSPC in the copy rolled back byte for byte; nightly OK");
 }
 
 async function runRemoteRestorePhase() {
@@ -3085,7 +3355,7 @@ function forceRemoveProjectResources() {
 
 async function cleanup() {
   if (KEEP) {
-    process.stdout.write(`\nBACKUP_TEST_KEEP=1: leaving project ${projectName} running.\n`);
+    process.stdout.write(`\nBACKUP_TEST_KEEP=1: leaving project ${projectName} running (and ${SMALL_VOLUME_HOLDER}, if it runs).\n`);
     process.stdout.write(`  env file: ${envFile}\n`);
     process.stdout.write(`  backup dir: ${backupDir}\n`);
     process.stdout.write(
@@ -3093,6 +3363,7 @@ async function cleanup() {
     );
     return;
   }
+  runDocker(["rm", "-f", SMALL_VOLUME_HOLDER], { allowFailure: true });
   try {
     compose(["down", "-v", "--remove-orphans", "--timeout", "30"], { allowFailure: true, timeoutMs: 120_000 });
   } catch (error) {
@@ -3232,6 +3503,9 @@ async function run() {
   step("Verifying a failed restore on a fresh host deletes the env file it created");
   await runFreshHostRollbackPhase();
   await runFreshHostSwapFailsPhase();
+
+  step("Restoring onto a size-limited /data: refused for space, and rolled back when the copy runs out of it");
+  await runSmallDataVolumePhase();
 
   step("Restoring from a local-path destination on a host with no stack and no local snapshots");
   await runRemoteRestorePhase();

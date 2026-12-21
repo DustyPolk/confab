@@ -333,10 +333,11 @@ function buildSnapshotFixture(options: FixtureOptions = {}) {
 function runRestore(
   fixture: ReturnType<typeof buildSnapshotFixture>,
   extraEnv: Record<string, string | undefined> = {},
+  args: string[] = ["--snapshot", fixture.snapshotId],
 ) {
   const result = spawnSync(
     process.execPath,
-    [RESTORE_SCRIPT, "--snapshot", fixture.snapshotId],
+    [RESTORE_SCRIPT, ...args],
     {
       cwd: REPO_ROOT,
       env: {
@@ -415,7 +416,7 @@ if (callsRecord && (cmd === "compose" || cmd === "run")) {
 }
 if (cmd === "run") {
   if (args[args.length - 1].includes('echo "restore-state $(state)"')) {
-    process.stdout.write("restore-state idle\\n");
+    process.stdout.write("restore-state idle\\ndata-space 1000000 4096\\n");
     process.exit(0);
   }
   // The ownership helper: report the owner it was asked to set, as stat would.
@@ -1543,7 +1544,7 @@ describe("a restore over a running stack whose env file the scripts refuse", () 
    */
   function installStackDocker(
     fixture: ReturnType<typeof buildSnapshotFixture>,
-    { helperFails, editEnvOnInspect, fresh = false, caddyStaysDown = false, caddyBefore = false, safetyCopy = false, helperSleepMs = 0, helperStillRunning = false, swapRefuses = false }: { helperFails: boolean; editEnvOnInspect: boolean; fresh?: boolean; caddyStaysDown?: boolean; caddyBefore?: boolean; safetyCopy?: boolean; helperSleepMs?: number; helperStillRunning?: boolean; swapRefuses?: boolean },
+    { helperFails, editEnvOnInspect, fresh = false, caddyStaysDown = false, caddyBefore = false, safetyCopy = false, helperSleepMs = 0, helperStillRunning = false, swapRefuses = false, rollbackFails = false, freeBlocks = 1_000_000, restoreState, startFails = 0 }: { helperFails: boolean; editEnvOnInspect: boolean; fresh?: boolean; caddyStaysDown?: boolean; caddyBefore?: boolean; safetyCopy?: boolean; helperSleepMs?: number; helperStillRunning?: boolean; swapRefuses?: boolean; rollbackFails?: boolean; freeBlocks?: number; restoreState?: string; startFails?: number },
   ) {
     const binDir = path.join(fixture.root, "stack-bin");
     fs.mkdirSync(binDir, { recursive: true });
@@ -1551,7 +1552,7 @@ describe("a restore over a running stack whose env file the scripts refuse", () 
     const calls = path.join(fixture.root, "stack-calls.jsonl");
     const renderedPath = path.join(fixture.root, "stack-rendered.json");
     fs.writeFileSync(renderedPath, JSON.stringify(fixture.renderedCompose));
-    fs.writeFileSync(state, JSON.stringify({ running: !fresh, caddy: !fresh || caddyBefore, caddyExists: !fresh || caddyBefore, caddyRemoved: false, created: !fresh, inspected: false, ups: 0 }));
+    fs.writeFileSync(state, JSON.stringify({ running: !fresh, caddy: !fresh || caddyBefore, caddyExists: !fresh || caddyBefore, caddyRemoved: false, created: !fresh, inspected: false, ups: 0, restoreState, startFails }));
     // "node --": this Node reads an --env-file anywhere in argv, so without it a
     // Compose call naming a missing env file would fail in Node itself.
     const script = `#!/usr/bin/env -S node --
@@ -1602,7 +1603,10 @@ if (args[0] === "inspect") {
 }
 if (args[0] === "compose" && args.includes("config")) out(fs.readFileSync(${JSON.stringify(renderedPath)}, "utf8"));
 if (args[0] === "compose" && args.includes("stop")) { st.running = false; save(); out(""); }
-if ((args[0] === "compose" && args.includes("start")) || args[0] === "start") { st.running = true; save(); out(""); }
+if ((args[0] === "compose" && args.includes("start")) || args[0] === "start") {
+  if (st.startFails > 0) { st.startFails -= 1; save(); process.stderr.write("injected start failure\\n"); process.exit(1); }
+  st.running = true; save(); out("");
+}
 if (args[0] === "compose" && args.includes("--no-deps") && args.includes("caddy")) { st.caddy = true; st.caddyExists = true; save(); out(""); }
 if (args[0] === "compose" && args.includes("up")) {
   st.ups += 1; save();
@@ -1615,9 +1619,15 @@ if (args[0] === "run") {
   const script = args[args.length - 1];
   if (script.includes("restore-data-ok")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${JSON.stringify(helperSleepMs)});
   if (script.includes("restore-data-ok") && ${JSON.stringify(swapRefuses)}) out("restore-data-refused-safety-copy swapped\\n", 3);
+  if (script.includes("restore-data-ok")) { st.swapped = true; save(); }
   if (script.includes("restore-data-ok")) out(${JSON.stringify(helperFails)} ? "" : "restore-data-ok\\n", ${JSON.stringify(helperFails)} ? 1 : 0);
+  if (script.includes("rollback-data-ok") && ${JSON.stringify(rollbackFails)}) { process.stderr.write("No space left on device\\n"); process.exit(1); }
+  // \`restoreState\` follows the helpers: the roll-back that keeps its marker leaves leftover, a clean-up idle.
+  if (script.includes("rollback-data-ok") && st.restoreState !== undefined) { st.restoreState = script.includes("clean_up && echo") ? "idle" : "leftover"; save(); }
   if (script.includes("rollback-data-ok")) out("rollback-data-ok\\n");
-  if (script.includes('echo "restore-state $(state)"')) out(${JSON.stringify(safetyCopy)} ? "restore-state swapped\\n" : "restore-state idle\\n");
+  if (script.includes("finish-data-ok") && st.restoreState !== undefined) { st.restoreState = "idle"; save(); out("finish-data-ok\\n"); }
+  const restoreState = st.restoreState ?? (${JSON.stringify(safetyCopy)} ? "swapped" : st.swapped && ${JSON.stringify(rollbackFails)} ? "partial" : "idle");
+  if (script.includes('echo "restore-state $(state)"')) out("restore-state " + restoreState + "\\ndata-space ${freeBlocks} 4096\\n");
   out("");
 }
 process.stderr.write("unexpected: " + JSON.stringify(args) + "\\n");
@@ -1629,6 +1639,7 @@ process.exit(1);
       PATH: `${binDir}:${process.env.PATH ?? ""}`,
       calls: () => (fs.existsSync(calls) ? read() : []),
       containerExists: () => JSON.parse(fs.readFileSync(state, "utf8")).created as boolean,
+      containerRunning: () => JSON.parse(fs.readFileSync(state, "utf8")).running as boolean,
       caddy: () => JSON.parse(fs.readFileSync(state, "utf8")) as { caddy: boolean; caddyRemoved: boolean },
     };
   }
@@ -1733,6 +1744,46 @@ process.exit(1);
     expect(docker.calls().filter((args) => args[0] === "compose" && args.includes("up"))).toHaveLength(2);
     expect(res.output).toMatch(/the previous stack is running again/);
     expect(fs.readFileSync(fixture.envTarget, "utf8")).toBe(`${LIVE_ENV}${REFUSED_LINE}`);
+  });
+
+  it("leaves chat stopped, and says why and what to run, when the data roll-back does not finish", () => {
+    const fixture = stackFixture();
+    const docker = installStackDocker(fixture, { helperFails: true, editEnvOnInspect: true, rollbackFails: true });
+    const res = runRestore(fixture, { PATH: docker.PATH });
+    expect(res.status).toBe(1);
+    expect(res.output).toMatch(/CRITICAL: could not roll back \/data: [\s\S]*No space left on device/);
+    expect(res.output).toMatch(/\/data is not complete: it holds an incomplete copy of the snapshot, and \.confab-restore-old holds all of the data from before that restore\. Chat was left stopped on purpose\./);
+    expect(res.output).toMatch(/then run: node scripts\/restore\.mjs --roll-back-to-safety-copy/);
+    expect(res.output).not.toMatch(/running again/);
+    expect(docker.calls().filter((args) => args[0] === "compose" && (args.includes("up") || args.includes("start")))).toEqual([]);
+    expect(docker.containerRunning()).toBe(false);
+  });
+
+  it("--roll-back-to-safety-copy says the data is back when only the start fails, and a second run starts workerd", () => {
+    const fixture = stackFixture();
+    const docker = installStackDocker(fixture, { helperFails: false, editEnvOnInspect: false, restoreState: "split", startFails: 2 });
+    const first = runRestore(fixture, { PATH: docker.PATH }, ["--roll-back-to-safety-copy"]);
+    expect(first.status).toBe(1);
+    expect(first.output).toMatch(/Moved the rest of the data from before the interrupted restore back[^\n]* Only starting workerd again failed: [\s\S]*injected start failure/);
+    expect(first.output).toMatch(/\/data holds the data from before the interrupted restore, complete\. Fix what the message names, then run --roll-back-to-safety-copy again: it starts workerd\./);
+    expect(docker.containerRunning()).toBe(false);
+    expect(docker.calls().some((args) => args[0] === "run" && args[args.length - 1]!.includes("finish-data-ok"))).toBe(false);
+    const second = runRestore(fixture, { PATH: docker.PATH }, ["--roll-back-to-safety-copy"]);
+    expect(second.status).toBe(0);
+    expect(second.output).toMatch(/already holds the data from before the interrupted restore, complete; started workerd/);
+    expect(second.output).not.toMatch(/nothing to do/);
+    expect(docker.containerRunning()).toBe(true);
+    expect(docker.calls().some((args) => args[0] === "run" && args[args.length - 1]!.includes("finish-data-ok"))).toBe(true);
+  });
+
+  it("is refused before anything is stopped or written when the snapshot does not fit beside the data", () => {
+    const fixture = stackFixture();
+    const docker = installStackDocker(fixture, { helperFails: false, editEnvOnInspect: false, freeBlocks: 16_000 });
+    const res = runRestore(fixture, { PATH: docker.PATH });
+    expect(res.status).toBe(1);
+    expect(res.output).toMatch(/Not enough free space for the restore: the file system that holds \/data has 62\.5 MiB \(65536000 bytes\) free, and the snapshot needs 64\.\d MiB \(\d+ bytes: its \d+ bytes in \d+ files, two 4096-byte blocks a file, and 64\.0 MiB to spare\)[\s\S]*no live state was changed/);
+    expect(docker.calls().some((args) => args.includes("stop") || args.includes("up") || (args[0] === "run" && args[args.length - 1]!.includes("restore-data-ok")))).toBe(false);
+    expect(docker.containerRunning()).toBe(true);
   });
 
   it("says the previous stack is back only when every service that ran before runs again", () => {

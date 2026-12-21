@@ -156,16 +156,24 @@ export function verifySnapshotIntegrity(options: {
 
 export type DataMount = { type: "volume"; name: string } | { type: "bind"; hostPath: string };
 
-export type RestoreState = "idle" | "leftover" | "split" | "partial" | "swapped" | "legacy" | "unknown";
+export type RestoreState = "idle" | "leftover" | "split" | "partial" | "swapped" | "undoing" | "legacy" | "unknown";
 
 /** The data volume's restore states: whether one waits for the operator, whether a backup commits, what each side holds. */
 export const RESTORE_STATES: Readonly<Record<RestoreState, { pending: boolean; backup: "commit" | "refuse"; data: string; copy: string | null; stopped?: string }>>;
+
+/** The restore state of /data, and the free bytes and block size of the file system that holds it. */
+export function inspectRestoreState(options: { dataMount: DataMount; helperImage: string }): { state: RestoreState; free: number; unit: number };
+
+/** The room a snapshot's data needs beside the current data in the file system that holds /data. */
+export function restoreSpaceNeeded(options: { totalBytes: number; fileCount: number; unit: number }): number;
+
+export const RESTORE_SPACE_MARGIN_UNITS: number;
 
 /** The restore state a copy of /data shows, read from the copy. */
 export function restoreStateOfCopy(dataDir: string): RestoreState;
 
 /** What an interrupted restore left, what each side holds, and the way forward. */
-export function restoreStateMessage(state: RestoreState, dataMount: DataMount): string;
+export function restoreStateMessage(state: RestoreState, dataMount: DataMount, options?: { emptyCopy?: boolean }): string;
 
 /** Removes the restore's names from a copy of /data; says whether a snapshot of it may be committed and what waits for the operator. */
 export function readyCopiedDataForSnapshot(dataDir: string, dataMount: DataMount): { state: RestoreState; commit: boolean; pending: string | null };
