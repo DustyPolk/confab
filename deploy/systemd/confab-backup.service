@@ -45,8 +45,12 @@ ExecStart=/usr/bin/node /opt/confab/scripts/backup.mjs
 # and warns, naming the numbers, when it is too short. When it runs out,
 # systemd sends SIGTERM: the script stops the running upload, records it and
 # every later destination as interrupted in status.json, releases its lock,
-# and exits within about 30 seconds, well inside TimeoutStopSec, after which
-# systemd would SIGKILL it and leave the lock behind.
+# and exits in seconds. A stop that lands while workerd is stopping takes
+# longer: the run waits for the stop to finish (grace + 10s), starts workerd
+# (5s), waits for it to answer (CONFAB_HEALTH_TIMEOUT_SECONDS, default 60s),
+# and sends the ping (10s): 115s at the defaults. TimeoutStopSec must cover
+# that, or systemd's SIGKILL can leave workerd stopped and the lock behind;
+# each run reads this value and warns when it is too short.
 TimeoutStartSec=4h
 TimeoutStopSec=2min
 Nice=10

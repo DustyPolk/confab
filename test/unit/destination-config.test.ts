@@ -9,6 +9,8 @@ import {
   parseRepository,
   parseSystemdTimespan,
   startTimeoutWarnings,
+  stopBoundMs,
+  stopTimeoutWarnings,
   type Destination,
 } from "../../scripts/lib/destination-config.mjs";
 
@@ -383,5 +385,29 @@ describe("TimeoutStartSec against the run's limits", () => {
     expect(warnings[0]).toContain("more than a day");
     // A unit timeout under a day ends the run first, so only the timeout warning applies.
     expect(startTimeoutWarnings({ ...defaults, unitTimeoutMs: 4 * hour, budgetsMs: [24 * hour] }).map((text) => text.slice(0, 16))).toEqual(["TimeoutStartSec "]);
+  });
+});
+
+describe("TimeoutStopSec against the exit path", () => {
+  const defaults = { graceSeconds: 30, healthWaitMs: 60_000, pingMs: 10_000 };
+
+  it("adds the settle wait, the restart, the health wait, and the ping", () => {
+    // 30 s grace + 10 s settle + 5 s restart + 60 s health wait + 10 s ping.
+    expect(stopBoundMs(defaults)).toBe(115_000);
+  });
+
+  it("is quiet when the unit's timeout covers the bound, or is not a systemd unit", () => {
+    expect(stopTimeoutWarnings({ ...defaults, unitTimeoutMs: 120_000 })).toEqual([]);
+    expect(stopTimeoutWarnings({ ...defaults, unitTimeoutMs: 115_000 })).toEqual([]);
+    expect(stopTimeoutWarnings({ ...defaults, unitTimeoutMs: Infinity })).toEqual([]);
+    expect(stopTimeoutWarnings({ ...defaults, unitTimeoutMs: null })).toEqual([]);
+  });
+
+  it("names the numbers when a longer health wait or grace period no longer fits", () => {
+    const [longHealth] = stopTimeoutWarnings({ ...defaults, healthWaitMs: 70_000, unitTimeoutMs: 120_000 });
+    expect(longHealth).toContain("TimeoutStopSec is 120 s, less than the 125 s");
+    expect(longHealth).toContain("40 s for the stop to finish, 5 s to start workerd, 70 s for it to answer, and 10 s for the ping");
+    const [longGrace] = stopTimeoutWarnings({ ...defaults, graceSeconds: 100, unitTimeoutMs: 120_000 });
+    expect(longGrace).toContain("less than the 185 s");
   });
 });

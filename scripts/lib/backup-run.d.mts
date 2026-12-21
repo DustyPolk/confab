@@ -56,7 +56,9 @@ export function planDestinations(
   options: { snapshotId: string; previousIds: readonly string[] },
 ): { settings: LoadedSettings; refused: DestinationAttempt[]; configuredIds: string[]; problems: string[] };
 
-export function systemdStartTimeoutMs(options?: { env?: Record<string, string | undefined> }): number | null;
+export const PING_TIMEOUT_MS: number;
+
+export function systemdTimeouts(options?: { env?: Record<string, string | undefined> }): { startMs: number | null; stopMs: number | null } | null;
 
 export function uploadAll(options: {
   settings: LoadedSettings;

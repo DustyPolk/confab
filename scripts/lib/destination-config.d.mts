@@ -65,6 +65,15 @@ export function startTimeoutWarnings(input: {
   budgetsMs: readonly number[];
 }): string[];
 
+export function stopBoundMs(input: { graceSeconds: number; healthWaitMs: number; pingMs: number }): number;
+
+export function stopTimeoutWarnings(input: {
+  unitTimeoutMs: number | null;
+  graceSeconds: number;
+  healthWaitMs: number;
+  pingMs: number;
+}): string[];
+
 export function checkSecretFileStats(
   stats: { isFile: boolean; isSymbolicLink: boolean; mode: number; uid: number },
   options: { uid: number },

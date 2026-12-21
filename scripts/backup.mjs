@@ -79,11 +79,12 @@ import {
   recordStatus,
   sendPing,
   signalExitCode,
-  systemdStartTimeoutMs,
+  PING_TIMEOUT_MS,
+  systemdTimeouts,
   uploadAndRecord,
   withBackupLock,
 } from "./lib/backup-run.mjs";
-import { parsePingUrl, startTimeoutWarnings } from "./lib/destination-config.mjs";
+import { parsePingUrl, startTimeoutWarnings, stopTimeoutWarnings } from "./lib/destination-config.mjs";
 import * as ops from "./lib/ops.mjs";
 import { IMAGE_CHECK_LIMIT_MS } from "./lib/restic.mjs";
 
@@ -547,11 +548,15 @@ function pruneLocal({ config, plan, snapshot }) {
   );
 }
 
+/** How long a restarted workerd gets to report healthy, or running when there is no health URL. */
+function restartWaitMs(config) {
+  return config.healthUrl !== null ? config.healthTimeoutMs : RUNNING_WAIT_MS;
+}
+
 /** The longest the local phase may take: the stop, the copy, the restart and its health wait, and a margin. */
 function localPhaseLimitMs(config, graceSeconds) {
   const stopMs = (graceSeconds + 30) * 1000;
-  const restartMs = config.healthUrl !== null ? config.healthTimeoutMs : RUNNING_WAIT_MS;
-  return stopMs + config.copyTimeoutMs + restartMs + LOCAL_MARGIN_MS;
+  return stopMs + config.copyTimeoutMs + restartWaitMs(config) + LOCAL_MARGIN_MS;
 }
 
 /**
@@ -580,12 +585,22 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem }) {
       for (const problem of settingsProblems) {
         logger.error(problem);
       }
-      for (const warning of startTimeoutWarnings({
-        unitTimeoutMs: systemdStartTimeoutMs(),
-        localMs: localPhaseLimitMs(config, ops.graceSecondsFromRendered(context.rendered)),
-        imageMs: settings.destinations.length > 0 ? IMAGE_CHECK_LIMIT_MS : 0,
-        budgetsMs: settings.destinations.map((destination) => destination.budgetMs),
-      })) {
+      const graceSeconds = ops.graceSecondsFromRendered(context.rendered);
+      const unitTimeouts = systemdTimeouts();
+      for (const warning of [
+        ...startTimeoutWarnings({
+          unitTimeoutMs: unitTimeouts?.startMs ?? null,
+          localMs: localPhaseLimitMs(config, graceSeconds),
+          imageMs: settings.destinations.length > 0 ? IMAGE_CHECK_LIMIT_MS : 0,
+          budgetsMs: settings.destinations.map((destination) => destination.budgetMs),
+        }),
+        ...stopTimeoutWarnings({
+          unitTimeoutMs: unitTimeouts?.stopMs ?? null,
+          graceSeconds,
+          healthWaitMs: restartWaitMs(config),
+          pingMs: PING_TIMEOUT_MS,
+        }),
+      ]) {
         logger.warn(warning);
       }
 

@@ -475,3 +475,36 @@ export function startTimeoutWarnings({ unitTimeoutMs, localMs, imageMs, budgetsM
   }
   return warnings;
 }
+
+/** ops.settleAndStartWorkerd waits this long past the grace period for a cut-short stop to finish. */
+const STOP_SETTLE_MARGIN_MS = 10_000;
+/** The restart call itself, once the container has stopped. */
+const RESTART_CALL_MS = 5_000;
+
+/**
+ * The longest a run needs to exit when a signal lands during the workerd stop:
+ * wait for the stop to finish (the grace period and 10 s), start workerd,
+ * wait for it to answer, then send the /fail ping.
+ */
+export function stopBoundMs({ graceSeconds, healthWaitMs, pingMs }) {
+  return graceSeconds * 1000 + STOP_SETTLE_MARGIN_MS + RESTART_CALL_MS + healthWaitMs + pingMs;
+}
+
+/**
+ * Compares the unit's TimeoutStopSec (null when the run is not a systemd
+ * service) with stopBoundMs. When systemd's SIGKILL comes first, the lock stays
+ * behind, and workerd stays stopped if the kill lands before the restart.
+ */
+export function stopTimeoutWarnings({ unitTimeoutMs, graceSeconds, healthWaitMs, pingMs }) {
+  const boundMs = stopBoundMs({ graceSeconds, healthWaitMs, pingMs });
+  if (unitTimeoutMs === null || unitTimeoutMs >= boundMs) {
+    return [];
+  }
+  const seconds = (ms) => Math.ceil(ms / 1000);
+  return [
+    `TimeoutStopSec is ${seconds(unitTimeoutMs)} s, less than the ${seconds(boundMs)} s a run needs to exit when a stop lands while workerd is stopping: ` +
+      `${graceSeconds + seconds(STOP_SETTLE_MARGIN_MS)} s for the stop to finish, ${seconds(RESTART_CALL_MS)} s to start workerd, ${seconds(healthWaitMs)} s for it to answer, and ${seconds(pingMs)} s for the ping. ` +
+      "If systemd's SIGKILL comes first, workerd can stay stopped and the lock stays behind. " +
+      "Raise TimeoutStopSec in confab-backup.service, or lower CONFAB_HEALTH_TIMEOUT_SECONDS or workerd's stop_grace_period.",
+  ];
+}

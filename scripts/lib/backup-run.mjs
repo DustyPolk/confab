@@ -11,7 +11,8 @@ import { parseDestinations, parseSystemdTimespan } from "./destination-config.mj
 import * as ops from "./ops.mjs";
 import { ensureResticImage, loadSecrets, openResticSession, uploadToDestination } from "./restic.mjs";
 
-const PING_TIMEOUT_MS = 10_000;
+/** The longest the dead-man's-switch ping may take. */
+export const PING_TIMEOUT_MS = 10_000;
 
 /**
  * The signals that stop a run cleanly. SIGHUP is a dropped SSH session or a
@@ -245,13 +246,15 @@ export async function uploadAndRecord({ lock, signal, settings, refused = [], co
 }
 
 /**
- * The unit's TimeoutStartSec in milliseconds when this process is a systemd
- * system service's main invocation, or null (a manual run, or anything that
- * cannot be read). The unit comes from /proc/self/cgroup, and its
- * InvocationID must match ours, so a terminal that inherited INVOCATION_ID
- * from a user service is not mistaken for the backup unit.
+ * The unit's TimeoutStartSec and TimeoutStopSec in milliseconds when this
+ * process is a systemd system service's main invocation, or null (a manual
+ * run, or anything that cannot be read). The unit comes from /proc/self/cgroup,
+ * and its InvocationID must match ours, so a terminal that inherited
+ * INVOCATION_ID from a user service is not mistaken for the backup unit.
+ *
+ * @returns {{ startMs: number | null, stopMs: number | null } | null}
  */
-export function systemdStartTimeoutMs({ env = process.env } = {}) {
+export function systemdTimeouts({ env = process.env } = {}) {
   if (env.INVOCATION_ID === undefined) {
     return null;
   }
@@ -264,12 +267,12 @@ export function systemdStartTimeoutMs({ env = process.env } = {}) {
   if (unit === undefined) {
     return null;
   }
-  const shown = ops.run("systemctl", ["show", "-p", "InvocationID", "-p", "TimeoutStartUSec", "--", unit], { allowFailure: true, timeoutMs: 10_000 });
+  const shown = ops.run("systemctl", ["show", "-p", "InvocationID", "-p", "TimeoutStartUSec", "-p", "TimeoutStopUSec", "--", unit], { allowFailure: true, timeoutMs: 10_000 });
   const values = Object.fromEntries(shown.stdout.split("\n").map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
   if (shown.status !== 0 || values.InvocationID !== env.INVOCATION_ID) {
     return null;
   }
-  return parseSystemdTimespan(values.TimeoutStartUSec ?? "");
+  return { startMs: parseSystemdTimespan(values.TimeoutStartUSec ?? ""), stopMs: parseSystemdTimespan(values.TimeoutStopUSec ?? "") };
 }
 
 /**

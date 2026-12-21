@@ -1924,8 +1924,16 @@ first upload of a large Workspace over a slow link. At the start of each run und
 script reads the unit's `TimeoutStartSec` and logs a warning that names these numbers when it is too
 short. When `TimeoutStartSec` runs out, systemd sends SIGTERM: the run stops the running upload,
 records that destination and every later one as `interrupted` in `status.json`, releases its lock,
-and exits within seconds, well inside the unit's `TimeoutStopSec=2min`. A destination that never gets
-its turn therefore shows `interrupted`, not its last success.
+and exits. During the uploads that takes seconds. If the signal lands while `workerd` is being
+stopped, the run first waits for that stop to finish, then restarts `workerd` and waits for it to
+answer, and only then ends. The bound is the Compose `stop_grace_period` plus 10 seconds, 5 seconds
+to start `workerd`, `CONFAB_HEALTH_TIMEOUT_SECONDS` (15 seconds without a health URL), and 10
+seconds for the ping: 115 seconds with the defaults, inside the unit's `TimeoutStopSec=2min`. A
+longer grace period or health timeout can push it past `TimeoutStopSec`, and then systemd's SIGKILL
+can leave `workerd` stopped and the lock behind. The script reads the unit's `TimeoutStopSec` at the
+start of each run under systemd and logs a warning that names these numbers when it is too short;
+raise `TimeoutStopSec` or lower the grace period or the health timeout. A destination that never
+gets its turn therefore shows `interrupted`, not its last success.
 
 The timer starts one run a day. If a run is still going when the timer fires again (possible only
 when `TimeoutStartSec` and the budgets add up to more than a day), systemd does not start another
@@ -2184,9 +2192,11 @@ snapshot id and size are this run's committed snapshot.
 Set `CONFAB_BACKUP_PING_URL` to a dead-man's-switch URL (for example from healthchecks.io). The run
 sends a `GET` to it when the local backup and every destination succeeded, and to `<URL>/fail` after
 any other run that got as far as reading its settings: a preflight failure, invalid destination
-settings, a local or destination failure, or a signal. A run that fails before it can read
-`CONFAB_BACKUP_PING_URL` sends nothing; the service that holds the URL notices the silence, as it
-does when no run happens at all. A URL that is not an `http` or `https` URL (for example one typed
+settings, a local or destination failure, or a signal that arrives once the run holds its lock. A
+signal during the preflight, before the lock and the signal handlers exist, ends the run with no
+ping and no `status.json` (nothing was stopped or held). A run that fails before it can read
+`CONFAB_BACKUP_PING_URL` sends nothing too; the service that holds the URL notices the silence, as
+it does when no run happens at all. A URL that is not an `http` or `https` URL (for example one typed
 without `https://`) cannot be pinged: the run logs a warning, still takes the snapshot and uploads,
 and exits non-zero. A ping that gets a non-2xx answer is logged as a warning. The URL is never
 logged.
