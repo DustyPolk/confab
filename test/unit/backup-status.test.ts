@@ -50,6 +50,19 @@ describe("status.json", () => {
     expect(failed.local).toMatchObject({ lastOutcome: "failed", failureCode: "copy_failed", lastSuccessAt: earlier, snapshotId: "nightly-2026-12-12", bytes: 5, outageMs: 7 });
   });
 
+  it("names this run's committed snapshot when a local step after the commit failed", () => {
+    const first = buildStatus({ previous: null, now: earlier, local: { outcome: "ok", snapshotId: "nightly-2026-12-12", bytes: 5, durationMs: 1, mode: "quiesced", outageMs: 7 }, attempts: [], configuredIds: [] });
+    const pruneFailed = buildStatus({
+      previous: first,
+      now,
+      local: { outcome: "failed", failureCode: "unknown", durationMs: 3, committed: { snapshotId: "nightly-2026-12-13", bytes: 9 } },
+      attempts: [],
+      configuredIds: [],
+    });
+    expect(pruneFailed.local).toMatchObject({ lastOutcome: "failed", failureCode: "unknown", lastSuccessAt: earlier, snapshotId: "nightly-2026-12-13", bytes: 9 });
+    expect(parseStatus(JSON.stringify(pruneFailed))).toEqual(pruneFailed);
+  });
+
   it("keeps the read-back time of an attempt that verified and then failed retention", () => {
     const status = buildStatus({
       previous: null,

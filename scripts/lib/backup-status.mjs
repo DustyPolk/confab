@@ -152,11 +152,14 @@ export function buildStatus({ previous, now, local, attempts, configuredIds }) {
       lastVerifiedAt: attempt.verifiedAt ?? prior?.lastVerifiedAt ?? null,
     };
   }
+  // A local step that failed after the commit leaves this run's snapshot committed: name it, not the previous one.
+  const committed = local.outcome === "failed" ? local.committed ?? null : null;
   return {
     schemaVersion: 1,
     updatedAt: now,
     local: {
       ...mergeTarget(previous?.local, local, now),
+      ...(committed === null ? {} : { snapshotId: committed.snapshotId, bytes: committed.bytes }),
       mode: local.outcome === "ok" ? local.mode : previous?.local?.mode ?? null,
       outageMs: local.outcome === "ok" ? local.outageMs : previous?.local?.outageMs ?? null,
     },

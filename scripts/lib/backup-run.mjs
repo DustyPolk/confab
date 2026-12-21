@@ -7,22 +7,30 @@ import os from "node:os";
 import path from "node:path";
 
 import { STATUS_FILE_NAME, buildStatus, parseStatus, pingUrlFor } from "./backup-status.mjs";
-import { parseDestinations } from "./destination-config.mjs";
+import { parseDestinations, parseSystemdTimespan } from "./destination-config.mjs";
 import * as ops from "./ops.mjs";
 import { ensureResticImage, loadSecrets, openResticSession, uploadToDestination } from "./restic.mjs";
 
 const PING_TIMEOUT_MS = 10_000;
 
-/** The exit status for a run a signal stopped: 128 plus the signal number (130 for SIGINT, 143 for SIGTERM). */
+/**
+ * The signals that stop a run cleanly. SIGHUP is a dropped SSH session or a
+ * closed terminal; SIGQUIT is Ctrl-\\. SIGPIPE is not here: Node ignores it,
+ * and a write to a closed pipe fails with EPIPE instead, which the logger
+ * swallows (ops.createLogger).
+ */
+export const STOP_SIGNALS = Object.freeze(["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"]);
+
+/** The exit status for a run a signal stopped: 128 plus the signal number (129 SIGHUP, 130 SIGINT, 131 SIGQUIT, 143 SIGTERM). */
 export function signalExitCode(signal) {
   return 128 + (os.constants.signals[signal] ?? 0);
 }
 
 /**
- * Holds the backup lock for `body`. SIGINT and SIGTERM abort the signal passed
- * to `body`, which stops at its next step; the lock is released in every path
- * but SIGKILL. The handlers come off only after the release, because with no
- * handler a signal ends the process at once, lock and all.
+ * Holds the backup lock for `body`. Each of STOP_SIGNALS aborts the signal
+ * passed to `body`, which stops at its next step; the lock is released in
+ * every path but SIGKILL. The handlers come off only after the release,
+ * because with no handler a signal ends the process at once, lock and all.
  *
  * @returns {Promise<{ value: unknown, interruptedBy: string | null }>}
  */
@@ -35,15 +43,17 @@ export async function withBackupLock({ backupDir, purpose, logger }, body) {
       controller.abort(signal);
     }
   };
-  process.on("SIGINT", onSignal);
-  process.on("SIGTERM", onSignal);
+  for (const name of STOP_SIGNALS) {
+    process.on(name, onSignal);
+  }
   try {
     const value = await body({ lock, signal: controller.signal });
     return { value, interruptedBy: controller.signal.aborted ? controller.signal.reason : null };
   } finally {
     lock.release();
-    process.off("SIGINT", onSignal);
-    process.off("SIGTERM", onSignal);
+    for (const name of STOP_SIGNALS) {
+      process.off(name, onSignal);
+    }
   }
 }
 
@@ -72,10 +82,12 @@ export function locateWorkerd(config) {
  * destination's secret files. A local repository is compared with the live
  * data volume, the checkout, the backup directory, and Docker's storage by
  * real path, so a symlink cannot carry it inside one. Problems name settings
- * and files, never values.
+ * and files, never values. A destination whose own settings or secret files
+ * are wrong is rejected alone (parseDestinations says which problems are
+ * whose).
  *
- * @returns {{ ok: true, settings: { destinations: object[], resticImage: string, credentials: Map<string, Record<string, string> | null> } }
- *   | { ok: false, problems: string[] }}
+ * @returns {{ ok: true, settings: { destinations: object[], resticImage: string, credentials: Map<string, Record<string, string> | null> }, rejected: { id: string, problems: string[] }[], namedIds: string[] }
+ *   | { ok: false, problems: string[], namedIds: string[] }}
  */
 export function loadDestinationSettings({ config, dataMount, env = process.env, withSecrets = true }) {
   const parsed = parseDestinations(env, {
@@ -86,36 +98,77 @@ export function loadDestinationSettings({ config, dataMount, env = process.env, 
   if (!parsed.ok) {
     return parsed;
   }
-  const problems = [];
+  const destinations = [];
+  const rejected = [...parsed.rejected];
   const credentials = new Map();
-  for (const destination of withSecrets ? parsed.settings.destinations : []) {
-    const loaded = loadSecrets(destination);
-    problems.push(...loaded.problems);
-    credentials.set(destination.id, loaded.credentials);
+  for (const destination of parsed.settings.destinations) {
+    const loaded = withSecrets ? loadSecrets(destination) : { credentials: null, problems: [] };
+    if (loaded.problems.length > 0) {
+      rejected.push({ id: destination.id, problems: loaded.problems });
+    } else {
+      destinations.push(destination);
+      credentials.set(destination.id, loaded.credentials);
+    }
   }
-  return problems.length > 0 ? { ok: false, problems } : { ok: true, settings: { ...parsed.settings, credentials } };
+  const order = (id) => parsed.namedIds.indexOf(id);
+  rejected.sort((a, b) => order(a.id) - order(b.id));
+  return { ok: true, settings: { ...parsed.settings, destinations, credentials }, rejected, namedIds: parsed.namedIds };
+}
+
+/**
+ * Decides what the run does with each listed destination, given what
+ * loadDestinationSettings returned. A destination whose own settings are
+ * wrong gets a config_invalid attempt and the others still upload; a problem
+ * that belongs to no one destination gives every destination that can be
+ * named a config_invalid attempt, and none uploads. Either way the local
+ * snapshot is still taken. `previousIds` are the destinations the last
+ * status.json lists; when the settings are unusable their entries are kept.
+ *
+ * @returns {{ settings: object, refused: object[], configuredIds: string[], problems: string[] }}
+ */
+export function planDestinations(loaded, { snapshotId, previousIds }) {
+  const refuse = (id) => ({ id, outcome: "failed", failureCode: "config_invalid", snapshotId, durationMs: 0, verifiedAt: null });
+  if (!loaded.ok) {
+    return {
+      settings: { destinations: [], resticImage: ops.PINNED_IMAGES.restic, credentials: new Map() },
+      refused: loaded.namedIds.map(refuse),
+      configuredIds: [...new Set([...loaded.namedIds, ...previousIds])],
+      problems: [
+        `The backup destination settings are invalid, so no destination uploads this run; the local snapshot is still taken:\n- ${loaded.problems.join("\n- ")}`,
+      ],
+    };
+  }
+  return {
+    settings: loaded.settings,
+    refused: loaded.rejected.map(({ id }) => refuse(id)),
+    configuredIds: loaded.namedIds,
+    problems: loaded.rejected.map(
+      ({ id, problems }) => `Destination ${id} does not upload this run (config_invalid); the local snapshot and the other destinations still run:\n- ${problems.join("\n- ")}`,
+    ),
+  };
 }
 
 /**
  * Uploads a committed snapshot to each destination in order. A destination's
- * failure never stops the next; an aborted `signal` stops the running
- * destination (recorded as interrupted) and starts no other.
+ * failure never stops the next. An aborted `signal` stops the running
+ * destination and starts no other: that one and every destination not yet
+ * attempted are recorded as interrupted. Returns one attempt per destination.
  */
 export async function uploadAll({ settings, backupDir, snapshot, projectName, weekday, signal, logger, run, ensureImage = ensureResticImage }) {
   const manifestSize = fs.statSync(path.join(snapshot.dir, "manifest.json")).size;
-  const failAll = (failureCode) =>
-    settings.destinations.map((destination) => ({ id: destination.id, outcome: "failed", failureCode, snapshotId: snapshot.manifest.id, durationMs: 0, verifiedAt: null }));
+  const failed = (destination, failureCode) => ({ id: destination.id, outcome: "failed", failureCode, snapshotId: snapshot.manifest.id, durationMs: 0, verifiedAt: null });
   if (settings.destinations.length > 0 && !(await ensureImage({ image: settings.resticImage, signal, logger }))) {
     if (signal.aborted) {
-      return [];
+      return settings.destinations.map((destination) => failed(destination, "interrupted"));
     }
     logger.error(`The restic image ${settings.resticImage} is not on this host and could not be pulled; every destination failed with image_unavailable.`);
-    return failAll("image_unavailable");
+    return settings.destinations.map((destination) => failed(destination, "image_unavailable"));
   }
   const attempts = [];
   for (const destination of settings.destinations) {
     if (signal.aborted) {
-      break;
+      attempts.push(failed(destination, "interrupted"));
+      continue;
     }
     let session;
     try {
@@ -129,7 +182,7 @@ export async function uploadAll({ settings, backupDir, snapshot, projectName, we
       });
     } catch {
       logger.error(`Destination ${destination.id}: its restic cache directory could not be prepared; failed with unknown.`);
-      attempts.push({ id: destination.id, outcome: "failed", failureCode: "unknown", snapshotId: snapshot.manifest.id, durationMs: 0, verifiedAt: null });
+      attempts.push(failed(destination, "unknown"));
       continue;
     }
     attempts.push(
@@ -180,12 +233,43 @@ export function recordStatus({ lock, backupDir, configuredIds, local, attempts, 
 
 /**
  * Uploads the committed snapshot and records the run in status.json, all
- * under the lock. Returns the attempts.
+ * under the lock. `refused` are attempts already decided for destinations
+ * that do not upload this run (config_invalid); they are recorded with the
+ * rest. `configuredIds` defaults to the attempts' IDs. Returns every attempt.
  */
-export async function uploadAndRecord({ lock, signal, settings, backupDir, snapshot, local, projectName, weekday, logger, run, ensureImage }) {
-  const attempts = await uploadAll({ settings, backupDir, snapshot, projectName, weekday, signal, logger, run, ensureImage });
-  recordStatus({ lock, backupDir, configuredIds: settings.destinations.map((destination) => destination.id), local, attempts, logger });
+export async function uploadAndRecord({ lock, signal, settings, refused = [], configuredIds, backupDir, snapshot, local, projectName, weekday, logger, run, ensureImage }) {
+  const uploaded = await uploadAll({ settings, backupDir, snapshot, projectName, weekday, signal, logger, run, ensureImage });
+  const attempts = [...uploaded, ...refused];
+  recordStatus({ lock, backupDir, configuredIds: configuredIds ?? attempts.map((attempt) => attempt.id), local, attempts, logger });
   return attempts;
+}
+
+/**
+ * The unit's TimeoutStartSec in milliseconds when this process is a systemd
+ * system service's main invocation, or null (a manual run, or anything that
+ * cannot be read). The unit comes from /proc/self/cgroup, and its
+ * InvocationID must match ours, so a terminal that inherited INVOCATION_ID
+ * from a user service is not mistaken for the backup unit.
+ */
+export function systemdStartTimeoutMs({ env = process.env } = {}) {
+  if (env.INVOCATION_ID === undefined) {
+    return null;
+  }
+  let unit;
+  try {
+    unit = /\/([A-Za-z0-9:_.@-]+\.service)\s*$/m.exec(fs.readFileSync("/proc/self/cgroup", "utf8"))?.[1];
+  } catch {
+    return null;
+  }
+  if (unit === undefined) {
+    return null;
+  }
+  const shown = ops.run("systemctl", ["show", "-p", "InvocationID", "-p", "TimeoutStartUSec", "--", unit], { allowFailure: true, timeoutMs: 10_000 });
+  const values = Object.fromEntries(shown.stdout.split("\n").map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
+  if (shown.status !== 0 || values.InvocationID !== env.INVOCATION_ID) {
+    return null;
+  }
+  return parseSystemdTimespan(values.TimeoutStartUSec ?? "");
 }
 
 /**

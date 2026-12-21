@@ -120,6 +120,7 @@ describe("docker run line", () => {
     expect(args.join(" ")).toContain("-e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY --entrypoint");
     expect(args).toContain("type=bind,source=/etc/confab/dest-offsite.password,target=/run/secrets/restic-password,readonly");
     expect(args).toContain("type=bind,source=/var/backups/confab/nightly/nightly-2026-12-13,target=/snapshot,readonly");
+    expect(args.slice(args.indexOf("--pull"), args.indexOf("--pull") + 2)).toEqual(["--pull", "never"]);
     expect(args[args.indexOf("--entrypoint") + 1]).toBe("/usr/bin/restic");
     expect(args[args.indexOf("--entrypoint") + 2]).toBe(IMAGE);
     expect(args.some((arg) => /^[A-Z][A-Z0-9_]*=.{6,}/.test(arg.replace(/^(TZ|HOME)=.*/, "")))).toBe(false);

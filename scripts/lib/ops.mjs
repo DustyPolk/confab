@@ -12,6 +12,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
+import os from "node:os";
 import path from "node:path";
 import { checkServerIdentity } from "node:tls";
 
@@ -53,11 +54,34 @@ const FALSE_VALUES = new Set(["0", "false", "no", "off", ""]);
 // Logging and errors
 // ---------------------------------------------------------------------------
 
-/** Creates a prefixed line logger; warnings and errors go to stderr. */
+let outputGuarded = false;
+
+/**
+ * Keeps a closed terminal or pipe from ending the process. A write to a
+ * closed pipe or a hung-up terminal fails with EPIPE or EIO as an 'error'
+ * event, and an unhandled one would end a backup with its lock held and
+ * workerd perhaps stopped. Lines that cannot be written are dropped.
+ */
+function guardOutputStreams() {
+  if (outputGuarded) {
+    return;
+  }
+  outputGuarded = true;
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.on("error", () => {});
+  }
+}
+
+/** Creates a prefixed line logger; warnings and errors go to stderr. A failed write never throws. */
 export function createLogger(scope) {
+  guardOutputStreams();
   const prefix = `[${scope}]`;
   const write = (stream, text) => {
-    stream.write(`${prefix} ${text}\n`);
+    try {
+      stream.write(`${prefix} ${text}\n`);
+    } catch {
+      // The terminal or pipe is gone; see guardOutputStreams.
+    }
   };
   return {
     info(message) {
@@ -106,7 +130,11 @@ function commandFailure(command, args, result) {
 // Process helpers
 // ---------------------------------------------------------------------------
 
-/** Runs a command synchronously, throwing on failure unless allowFailure is set. */
+/**
+ * Runs a command synchronously, throwing on failure unless allowFailure is set.
+ * A command ended by a signal fails with 128 plus the signal number: it did
+ * not finish, so a copy it was making may be partial.
+ */
 export function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
     cwd: options.cwd,
@@ -123,7 +151,7 @@ export function run(command, args, options = {}) {
     throw commandFailure(command, args, result);
   }
   return {
-    status: result.status ?? (result.error ? 1 : 0),
+    status: result.status ?? (result.signal !== null ? 128 + (os.constants.signals[result.signal] ?? 0) : 1),
     stdout: result.stdout ?? "",
     stderr: result.stderr ?? "",
     error: result.error,
@@ -379,13 +407,26 @@ export function listTopLevelEntries(rootDir) {
     .sort();
 }
 
-/** Resolves a path to its real location when it exists, else its absolute form. */
+/**
+ * Resolves a path to its real location. For a path that does not exist yet,
+ * the deepest ancestor that exists is resolved and the rest appended, so a
+ * symlink above the missing part is still followed.
+ */
 export function realOrResolved(target) {
   const absolute = path.resolve(target);
-  try {
-    return fs.realpathSync(absolute);
-  } catch {
-    return absolute;
+  const missing = [];
+  let current = absolute;
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(current), ...missing);
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return absolute;
+      }
+      missing.unshift(path.basename(current));
+      current = parent;
+    }
   }
 }
 
@@ -514,7 +555,7 @@ export function assertComposeProjectLayout(config) {
   // On a new host the env file does not exist until the restore writes it, so
   // a correct link still dangles: compare where it points, not what it opens.
   const linkTarget = stats.isSymbolicLink() ? path.resolve(path.dirname(dotEnv), fs.readlinkSync(dotEnv)) : null;
-  if (linkTarget === null || realParentPath(linkTarget) !== realParentPath(config.envFile)) {
+  if (linkTarget === null || realOrResolved(linkTarget) !== realOrResolved(config.envFile)) {
     throw new Error(dotEnvMismatchMessage(config, dotEnv, linkTarget));
   }
 }
@@ -544,16 +585,6 @@ function dotEnvMismatchMessage(config, dotEnv, linkTarget) {
     );
   }
   return lines.join("\n");
-}
-
-// The real path of a file that may not exist yet: its directory resolved, its
-// name kept, following the file itself when it exists.
-function realParentPath(target) {
-  try {
-    return fs.realpathSync(target);
-  } catch {
-    return path.join(realOrResolved(path.dirname(target)), path.basename(target));
-  }
 }
 
 /**
@@ -1167,6 +1198,22 @@ export function startWorkerdContainer({ projectName, containerId, config, logger
   if (logger !== undefined) {
     logger.info(`workerd restarted via ${via}`);
   }
+}
+
+/**
+ * Starts workerd after a stop that failed or was cut short. A stop client
+ * killed mid-stop (systemd's SIGTERM reaches every process in the unit's
+ * cgroup) can leave the container still shutting down, reporting Running;
+ * starting it then is a no-op, and it exits a moment later. So this first
+ * waits up to the grace period plus 10 seconds for the container to exit,
+ * then starts it if it is not running. The caller checks health afterwards.
+ */
+export async function settleAndStartWorkerd({ projectName, containerId, config, graceSeconds, logger, pollMs = 250 }) {
+  const deadline = Date.now() + (graceSeconds + 10) * 1000;
+  while (inspectContainer(containerId)?.State?.Running === true && Date.now() < deadline) {
+    await sleep(pollMs);
+  }
+  startWorkerdContainer({ projectName, containerId, config, logger });
 }
 
 // ---------------------------------------------------------------------------

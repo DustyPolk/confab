@@ -7,6 +7,8 @@ import {
   parseDestinations,
   parsePingUrl,
   parseRepository,
+  parseSystemdTimespan,
+  startTimeoutWarnings,
   type Destination,
 } from "../../scripts/lib/destination-config.mjs";
 
@@ -26,22 +28,23 @@ function parse(settings: Record<string, string>) {
   return parseDestinations(settings, { defaultResticImage: IMAGE });
 }
 
+/** Every problem, global or one destination's. */
 function problemsOf(settings: Record<string, string>): string[] {
   const parsed = parse(settings);
-  return parsed.ok ? [] : parsed.problems;
+  return parsed.ok ? parsed.rejected.flatMap((entry) => entry.problems) : parsed.problems;
 }
 
 function only(extra: Record<string, string> = {}): Destination {
   const parsed = parse(env(extra));
-  if (!parsed.ok) {
-    throw new Error(parsed.problems.join("; "));
+  if (!parsed.ok || parsed.rejected.length > 0) {
+    throw new Error(problemsOf(env(extra)).join("; "));
   }
   return parsed.settings.destinations[0] as Destination;
 }
 
 describe("parseDestinations", () => {
   it("returns nothing for a deployment with no destinations", () => {
-    expect(parse({})).toEqual({ ok: true, settings: { destinations: [], resticImage: IMAGE } });
+    expect(parse({})).toEqual({ ok: true, settings: { destinations: [], resticImage: IMAGE }, rejected: [], namedIds: [] });
   });
 
   it("applies the documented defaults", () => {
@@ -83,29 +86,46 @@ describe("parseDestinations", () => {
     ["a missing repository", { CONFAB_DEST_OFFSITE_REPOSITORY: "" }, "CONFAB_DEST_OFFSITE_REPOSITORY is not set"],
     ["a missing password file", { CONFAB_DEST_OFFSITE_PASSWORD_FILE: "" }, "CONFAB_DEST_OFFSITE_PASSWORD_FILE"],
     ["a relative password file", { CONFAB_DEST_OFFSITE_PASSWORD_FILE: "pw" }, "CONFAB_DEST_OFFSITE_PASSWORD_FILE"],
-    ["a bad ID", { CONFAB_DESTINATIONS: "off-site" }, "CONFAB_DESTINATIONS has an ID that is not"],
-    ["a lowercase ID", { CONFAB_DESTINATIONS: "offsite" }, "CONFAB_DESTINATIONS has an ID that is not"],
-    ["an ID longer than 16 characters", { CONFAB_DESTINATIONS: "OFFSITE,ABCDEFGHIJKLMNOPQ" }, "CONFAB_DESTINATIONS has an ID that is not"],
     ["a relative credentials file", { CONFAB_DEST_OFFSITE_CREDENTIALS_FILE: "creds" }, "CONFAB_DEST_OFFSITE_CREDENTIALS_FILE must be an absolute path"],
     ["a password file with a comma", { CONFAB_DEST_OFFSITE_PASSWORD_FILE: "/etc/a,b" }, "CONFAB_DEST_OFFSITE_PASSWORD_FILE must be an absolute path"],
     ["a credentials file for a local path", { CONFAB_DEST_OFFSITE_REPOSITORY: "/mnt/nas/r" }, "a local repository takes no credentials"],
     ["a keep count in exponent form", { CONFAB_DEST_OFFSITE_KEEP_DAILY: "1e1" }, "KEEP_DAILY"],
     ["an s3 option on a b2 repository", { CONFAB_DEST_OFFSITE_REPOSITORY: "b2:my-bucket:confab", CONFAB_DEST_OFFSITE_OPTIONS: "s3.region=x" }, "applies only to s3:"],
     ["an option set twice", { CONFAB_DEST_OFFSITE_OPTIONS: "s3.region=a s3.region=b" }, "sets s3.region twice"],
-    ["a duplicate ID", { CONFAB_DESTINATIONS: "OFFSITE,OFFSITE" }, "twice"],
-    ["a typo in a setting", { CONFAB_DEST_OFFSITE_KEEP_DAILEY: "3" }, "CONFAB_DEST_OFFSITE_KEEP_DAILEY"],
-    ["a setting for an unlisted ID", { CONFAB_DEST_OTHER_REPOSITORY: "/x" }, "OTHER is not in CONFAB_DESTINATIONS"],
     ["a keep count that is not a number", { CONFAB_DEST_OFFSITE_KEEP_DAILY: "many" }, "KEEP_DAILY"],
     ["keeping nothing", { CONFAB_DEST_OFFSITE_KEEP_DAILY: "0", CONFAB_DEST_OFFSITE_KEEP_WEEKLY: "0", CONFAB_DEST_OFFSITE_KEEP_MONTHLY: "0" }, "keep nothing"],
     ["a verify percent over 100", { CONFAB_DEST_OFFSITE_VERIFY_PERCENT: "101" }, "VERIFY_PERCENT"],
     ["a bad weekday", { CONFAB_DEST_OFFSITE_PRUNE_WEEKDAY: "someday" }, "PRUNE_WEEKDAY"],
     ["an option that is not allowed", { CONFAB_DEST_OFFSITE_OPTIONS: "s3.endpoint=evil" }, "not allowed"],
     ["an invalid option value", { CONFAB_DEST_OFFSITE_OPTIONS: "s3.connections=99" }, "s3.connections"],
-    ["a bad restic image", { CONFAB_RESTIC_IMAGE: "restic/restic:latest" }, "CONFAB_RESTIC_IMAGE"],
-  ])("refuses %s", (_label, extra, needle) => {
+  ])("rejects that destination alone for %s, and a second destination stays usable", (_label, extra, needle) => {
+    const parsed = parse(
+      env({ CONFAB_DESTINATIONS: "OFFSITE,NAS", CONFAB_DEST_NAS_REPOSITORY: "/mnt/nas/r", CONFAB_DEST_NAS_PASSWORD_FILE: "/etc/confab/nas.password", ...extra }),
+    );
+    if (!parsed.ok) {
+      throw new Error(`a problem of one destination's own settings became global: ${parsed.problems.join("; ")}`);
+    }
+    expect(parsed.settings.destinations.map((entry) => entry.id)).toEqual(["NAS"]);
+    expect(parsed.rejected.map((entry) => entry.id)).toEqual(["OFFSITE"]);
+    expect(parsed.rejected[0]?.problems.join("\n")).toContain(needle);
+    expect(parsed.namedIds).toEqual(["OFFSITE", "NAS"]);
+  });
+
+  it.each([
+    ["a bad ID", { CONFAB_DESTINATIONS: "off-site" }, "CONFAB_DESTINATIONS has an ID that is not", []],
+    ["a lowercase ID", { CONFAB_DESTINATIONS: "offsite" }, "CONFAB_DESTINATIONS has an ID that is not", []],
+    ["an ID longer than 16 characters", { CONFAB_DESTINATIONS: "OFFSITE,ABCDEFGHIJKLMNOPQ" }, "CONFAB_DESTINATIONS has an ID that is not", ["OFFSITE"]],
+    ["a duplicate ID", { CONFAB_DESTINATIONS: "OFFSITE,OFFSITE" }, "twice", ["OFFSITE"]],
+    ["a typo in a setting", { CONFAB_DEST_OFFSITE_KEEP_DAILEY: "3" }, "CONFAB_DEST_OFFSITE_KEEP_DAILEY", ["OFFSITE"]],
+    ["a setting for an unlisted ID", { CONFAB_DEST_OTHER_REPOSITORY: "/x" }, "OTHER is not in CONFAB_DESTINATIONS", ["OFFSITE"]],
+    ["a bad restic image", { CONFAB_RESTIC_IMAGE: "restic/restic:latest" }, "CONFAB_RESTIC_IMAGE", ["OFFSITE"]],
+  ])("makes the whole set unusable for %s, and names the IDs it can", (_label, extra, needle, namedIds) => {
     const parsed = parse(env(extra));
-    expect(parsed.ok).toBe(false);
-    expect(problemsOf(env(extra)).join("\n")).toContain(needle);
+    if (parsed.ok) {
+      throw new Error("a problem that belongs to no one destination left the set usable");
+    }
+    expect(parsed.problems.join("\n")).toContain(needle);
+    expect(parsed.namedIds).toEqual(namedIds);
   });
 
   it("uses a digest-pinned CONFAB_RESTIC_IMAGE in place of the default", () => {
@@ -319,5 +339,46 @@ describe("credentials files", () => {
       expect(checkSecretFileStats({ ...good, mode }, { uid: 1000 }), mode.toString(8)).toMatch(/must be 0600 or 0400/);
     }
     expect(checkSecretFileStats(good, { uid: 0 })).toMatch(/not owned/);
+  });
+});
+
+describe("TimeoutStartSec against the run's limits", () => {
+  it("reads time spans as systemctl show prints them", () => {
+    expect(parseSystemdTimespan("4h")).toBe(14_400_000);
+    expect(parseSystemdTimespan("1h 30min")).toBe(5_400_000);
+    expect(parseSystemdTimespan("2min 30s")).toBe(150_000);
+    expect(parseSystemdTimespan("1d 2h")).toBe(93_600_000);
+    expect(parseSystemdTimespan("500ms")).toBe(500);
+    expect(parseSystemdTimespan("90")).toBe(90_000);
+    expect(parseSystemdTimespan("infinity")).toBe(Infinity);
+    expect(parseSystemdTimespan("")).toBeNull();
+    expect(parseSystemdTimespan("soon")).toBeNull();
+    expect(parseSystemdTimespan("4 parsecs")).toBeNull();
+  });
+
+  const hour = 3_600_000;
+  // The defaults: 72 min local (1 h copy, 30 s grace + 30 s, 60 s health wait, 10 min margin) and 11 min for the image.
+  const defaults = { localMs: 72 * 60_000, imageMs: 11 * 60_000 };
+
+  it("is quiet when the unit's timeout covers the local snapshot, the image, and every budget", () => {
+    expect(startTimeoutWarnings({ ...defaults, unitTimeoutMs: 4 * hour, budgetsMs: [hour, hour] })).toEqual([]);
+    expect(startTimeoutWarnings({ ...defaults, unitTimeoutMs: Infinity, budgetsMs: [hour, hour, hour] })).toEqual([]);
+    expect(startTimeoutWarnings({ ...defaults, unitTimeoutMs: null, budgetsMs: [hour, hour, hour] })).toEqual([]);
+  });
+
+  it("names the numbers when the unit's timeout is too short for the budgets", () => {
+    const [warning, ...rest] = startTimeoutWarnings({ ...defaults, unitTimeoutMs: 4 * hour, budgetsMs: [hour, hour, hour] });
+    expect(rest).toEqual([]);
+    expect(warning).toContain("TimeoutStartSec is 240 min, less than the 263 min this run may need");
+    expect(warning).toContain("72 min for the local snapshot, 11 min to check and pull the restic image, and 180 min of destination budgets (3 destination(s))");
+    expect(warning).toContain("recorded as interrupted");
+  });
+
+  it("warns when one run may outlast the daily timer", () => {
+    const warnings = startTimeoutWarnings({ ...defaults, unitTimeoutMs: Infinity, budgetsMs: [24 * hour] });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("more than a day");
+    // A unit timeout under a day ends the run first, so only the timeout warning applies.
+    expect(startTimeoutWarnings({ ...defaults, unitTimeoutMs: 4 * hour, budgetsMs: [24 * hour] }).map((text) => text.slice(0, 16))).toEqual(["TimeoutStartSec "]);
   });
 });

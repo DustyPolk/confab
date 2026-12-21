@@ -82,6 +82,9 @@ export interface Logger {
   error(message: string): void;
 }
 
+/** The longest ensureResticImage may take: the inspect, then a pull. */
+export const IMAGE_CHECK_LIMIT_MS: number;
+
 export function ensureResticImage(options: {
   image: string;
   signal?: AbortSignal | null;

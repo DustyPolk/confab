@@ -52,6 +52,10 @@ async function main() {
   if (!loaded.ok) {
     fail(`Backup destination settings are invalid:\n- ${loaded.problems.join("\n- ")}`);
   }
+  const rejected = loaded.rejected.find((entry) => entry.id === id);
+  if (rejected !== undefined) {
+    fail(`The settings for destination ${id} are invalid:\n- ${rejected.problems.join("\n- ")}`);
+  }
   const destination = loaded.settings.destinations.find((entry) => entry.id === id);
   if (destination === undefined) {
     fail(`${JSON.stringify(id)} is not in CONFAB_DESTINATIONS.`);

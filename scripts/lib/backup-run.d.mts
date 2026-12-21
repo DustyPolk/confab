@@ -1,6 +1,6 @@
 // Type declarations for scripts/lib/backup-run.mjs (lock, uploads, status, ping).
 import type { DestinationAttempt, LocalAttempt } from "./backup-status.mjs";
-import type { DestinationSettings } from "./destination-config.mjs";
+import type { DestinationSettings, RejectedDestination } from "./destination-config.mjs";
 import type { Logger, ResticRunner, UploadManifest, ensureResticImage } from "./restic.mjs";
 
 type EnsureImage = typeof ensureResticImage;
@@ -20,6 +20,8 @@ export interface CommittedSnapshot {
   manifest: UploadManifest;
   mode: "quiesced" | "online";
 }
+
+export const STOP_SIGNALS: readonly ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"];
 
 export function signalExitCode(signal: string): number;
 
@@ -45,7 +47,16 @@ export function loadDestinationSettings(options: {
   dataMount: { hostPath: string };
   env?: Record<string, string | undefined>;
   withSecrets?: boolean;
-}): { ok: true; settings: LoadedSettings } | { ok: false; problems: string[] };
+}):
+  | { ok: true; settings: LoadedSettings; rejected: RejectedDestination[]; namedIds: string[] }
+  | { ok: false; problems: string[]; namedIds: string[] };
+
+export function planDestinations(
+  loaded: ReturnType<typeof loadDestinationSettings>,
+  options: { snapshotId: string; previousIds: readonly string[] },
+): { settings: LoadedSettings; refused: DestinationAttempt[]; configuredIds: string[]; problems: string[] };
+
+export function systemdStartTimeoutMs(options?: { env?: Record<string, string | undefined> }): number | null;
 
 export function uploadAll(options: {
   settings: LoadedSettings;
@@ -74,6 +85,8 @@ export function uploadAndRecord(options: {
   lock: BackupLock;
   signal: AbortSignal;
   settings: LoadedSettings;
+  refused?: readonly DestinationAttempt[];
+  configuredIds?: readonly string[];
   backupDir: string;
   snapshot: CommittedSnapshot;
   local: LocalAttempt;

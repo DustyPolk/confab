@@ -36,10 +36,34 @@ export function parseRepository(
 
 export function parsePingUrl(raw: string | undefined): { ok: true; url: string | null } | { ok: false; problem: string };
 
+/** A listed destination whose own settings are wrong: it alone does not upload. */
+export interface RejectedDestination {
+  id: string;
+  problems: string[];
+}
+
+/**
+ * `ok: true`: the usable destinations, and each rejected one with its own
+ * problems. `ok: false`: problems that belong to no one destination, so none
+ * uploads. `namedIds` are the listed IDs that can be named, in list order.
+ */
+export type ParsedDestinations =
+  | { ok: true; settings: DestinationSettings; rejected: RejectedDestination[]; namedIds: string[] }
+  | { ok: false; problems: string[]; namedIds: string[] };
+
 export function parseDestinations(
   env: Record<string, string | undefined>,
   options: { forbiddenRoots?: readonly string[]; realPath?: (target: string) => string; defaultResticImage: string },
-): { ok: true; settings: DestinationSettings } | { ok: false; problems: string[] };
+): ParsedDestinations;
+
+export function parseSystemdTimespan(text: string): number | null;
+
+export function startTimeoutWarnings(input: {
+  unitTimeoutMs: number | null;
+  localMs: number;
+  imageMs: number;
+  budgetsMs: readonly number[];
+}): string[];
 
 export function checkSecretFileStats(
   stats: { isFile: boolean; isSymbolicLink: boolean; mode: number; uid: number },

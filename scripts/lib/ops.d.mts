@@ -83,3 +83,17 @@ export interface BackupDirLogger {
 }
 
 export function tightenBackupDirPermissions(backupDir: string, logger: BackupDirLogger): void;
+
+/** The real path of `target`; for a missing path, its deepest existing ancestor resolved and the rest appended. */
+export function realOrResolved(target: string): string;
+
+export interface RunOptions {
+  cwd?: string;
+  env?: Record<string, string>;
+  input?: string;
+  timeoutMs?: number;
+  allowFailure?: boolean;
+}
+
+/** Runs a command synchronously; a command a signal ended fails with 128 plus the signal number. */
+export function run(command: string, args: string[], options?: RunOptions): { status: number; stdout: string; stderr: string; error?: Error };

@@ -238,7 +238,10 @@ export function runRestic({
   });
 }
 
+const IMAGE_INSPECT_TIMEOUT_MS = 60_000;
 const IMAGE_PULL_TIMEOUT_MS = 600_000;
+/** The longest ensureResticImage may take: the inspect, then a pull. */
+export const IMAGE_CHECK_LIMIT_MS = IMAGE_INSPECT_TIMEOUT_MS + IMAGE_PULL_TIMEOUT_MS;
 
 /** Runs one docker command with no output kept; resolves its exit code, or null if it was stopped. */
 function dockerExitCode(args, { timeoutMs, signal, spawnProcess }) {
@@ -263,7 +266,7 @@ function dockerExitCode(args, { timeoutMs, signal, spawnProcess }) {
  * the probe's limit. Every restic run then uses `--pull never`.
  */
 export async function ensureResticImage({ image, signal = null, logger, timeoutMs = IMAGE_PULL_TIMEOUT_MS, spawnProcess = spawn }) {
-  if ((await dockerExitCode(["image", "inspect", "--format", "{{.Id}}", image], { timeoutMs: 60_000, signal, spawnProcess })) === 0) {
+  if ((await dockerExitCode(["image", "inspect", "--format", "{{.Id}}", image], { timeoutMs: IMAGE_INSPECT_TIMEOUT_MS, signal, spawnProcess })) === 0) {
     return true;
   }
   if (signal?.aborted) {

@@ -30,10 +30,14 @@ export interface BackupStatus {
   destinations: Record<string, TargetStatus & { resticSnapshot: string | null; lastVerifiedAt: string | null }>;
 }
 
-/** This run's local snapshot. */
+/**
+ * This run's local snapshot. A failed attempt carries `committed` when the
+ * nightly was committed before a later local step (promotion, pruning)
+ * failed; status.json then names that snapshot.
+ */
 export type LocalAttempt =
   | { outcome: "ok"; snapshotId: string; bytes: number; durationMs: number; mode: "online" | "quiesced"; outageMs: number }
-  | { outcome: "failed"; failureCode: FailureCode; durationMs: number | null };
+  | { outcome: "failed"; failureCode: FailureCode; durationMs: number | null; committed?: { snapshotId: string; bytes: number } };
 
 /**
  * One destination's attempt this run. `verifiedAt` is when the data
