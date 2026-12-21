@@ -16,8 +16,18 @@
 // that date's ISO week. Retention keeps the newest 7 nightly snapshots and the
 // newest 4 weekly snapshots.
 
-/** Version of the snapshot manifest schema written by scripts/backup.mjs. */
-export const SNAPSHOT_SCHEMA_VERSION = 1;
+/**
+ * Version of the snapshot manifest schema written by scripts/backup.mjs. Version 2
+ * replaced `quiescence` with the `capture` union (quiesced or online); version 1
+ * manifests, which every release before the online snapshot wrote, are still read.
+ */
+export const SNAPSHOT_SCHEMA_VERSION = 2;
+
+/** Every manifest schema version the restore and the retention accept. */
+export const SUPPORTED_SCHEMA_VERSIONS = Object.freeze([1, 2]);
+
+/** The backup contract versions (`backup_contract.version`) an online snapshot may record. */
+export const KNOWN_CONTRACT_VERSIONS = Object.freeze([1]);
 
 /** Default retention: 7 nightly and 4 weekly snapshots. */
 export const DEFAULT_RETENTION = Object.freeze({ nightly: 7, weekly: 4 });
@@ -818,6 +828,137 @@ function collectObjectProblems(value, path, problems) {
   return value;
 }
 
+/** The version 1 `quiescence` record, and the quiesced capture's shared fields. */
+function validateQuiescence(value, at, problems) {
+  const quiescence = collectObjectProblems(value, at, problems);
+  if (quiescence === null) {
+    return;
+  }
+  if (quiescence.workerdStopped !== true) {
+    problems.push(`${at}.workerdStopped must be true.`);
+  }
+  if (typeof quiescence.workerdWasRunning !== "boolean") {
+    problems.push(`${at}.workerdWasRunning must be a boolean.`);
+  }
+  if (quiescence.stopExitCode !== 0) {
+    problems.push(`${at}.stopExitCode must be 0 (graceful SIGTERM stop).`);
+  }
+  if (!Number.isFinite(quiescence.stopDurationMs) || quiescence.stopDurationMs < 0) {
+    problems.push(`${at}.stopDurationMs must be a non-negative number.`);
+  }
+  if (quiescence.sqliteWalFiles !== 0 || quiescence.sqliteShmFiles !== 0) {
+    problems.push(`${at} must report zero remaining SQLite WAL and SHM files.`);
+  }
+}
+
+const QUIESCED_CAPTURE_KEYS = Object.freeze([
+  "mode", "workerdWasRunning", "workerdStopped", "stopExitCode", "stopDurationMs", "maintenanceWindowMs", "sqliteWalFiles", "sqliteShmFiles",
+]);
+const ONLINE_CAPTURE_KEYS = Object.freeze([
+  "mode", "contractVersion", "r2DeleteGraceSeconds", "liveGraceSecondsAfterCopy", "sqliteSnapshotStartedAt", "r2CopyFinishedAt",
+  "copyElapsedMs", "budgetSeconds", "sqliteFiles", "objects", "sqliteWalFiles", "sqliteShmFiles",
+]);
+const ONLINE_OBJECT_KEYS = Object.freeze(["required", "requiredMissingLegacy", "optionalCopied", "optionalMissing"]);
+
+function exactKeyProblems(value, allowed, at, problems) {
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) {
+      problems.push(`${at} has the field ${JSON.stringify(key)}, which this capture mode does not record.`);
+    }
+  }
+  for (const key of allowed) {
+    if (!Object.hasOwn(value, key)) {
+      problems.push(`${at} is missing ${JSON.stringify(key)}.`);
+    }
+  }
+}
+
+const isNonNegativeInteger = (value) => Number.isSafeInteger(value) && value >= 0;
+const isPositiveInteger = (value) => Number.isSafeInteger(value) && value > 0;
+
+/**
+ * The version 2 `capture` union. A quiesced capture records a stop; an online
+ * capture records the contract it read, the grace in force, and the time the
+ * file copy took, and must keep that time under the budget and under every
+ * grace reading, so a manifest that claims an online snapshot the copy could
+ * not have protected is refused. Each form has exactly its own fields, which
+ * makes an online snapshot that claims a stop, or the reverse, impossible to write.
+ */
+function validateCapture(value, problems) {
+  const capture = collectObjectProblems(value, "capture", problems);
+  if (capture === null) {
+    return;
+  }
+  if (capture.mode === "quiesced") {
+    exactKeyProblems(capture, QUIESCED_CAPTURE_KEYS, "capture", problems);
+    validateQuiescence(capture, "capture", problems);
+    if (!isNonNegativeInteger(capture.maintenanceWindowMs)) {
+      problems.push("capture.maintenanceWindowMs must be a non-negative integer.");
+    }
+    return;
+  }
+  if (capture.mode !== "online") {
+    problems.push('capture.mode must be "quiesced" or "online".');
+    return;
+  }
+  exactKeyProblems(capture, ONLINE_CAPTURE_KEYS, "capture", problems);
+  if (!KNOWN_CONTRACT_VERSIONS.includes(capture.contractVersion)) {
+    problems.push(`capture.contractVersion must be one of ${KNOWN_CONTRACT_VERSIONS.join(", ")}.`);
+  }
+  for (const field of ["r2DeleteGraceSeconds", "liveGraceSecondsAfterCopy", "budgetSeconds"]) {
+    if (!isPositiveInteger(capture[field])) {
+      problems.push(`capture.${field} must be a positive integer.`);
+    }
+  }
+  for (const field of ["sqliteSnapshotStartedAt", "r2CopyFinishedAt"]) {
+    if (!isIsoUtcTimestamp(capture[field])) {
+      problems.push(`capture.${field} must be an ISO-8601 UTC timestamp.`);
+    }
+  }
+  if (!isNonNegativeInteger(capture.copyElapsedMs)) {
+    problems.push("capture.copyElapsedMs must be a non-negative integer.");
+  } else {
+    const limits = [capture.budgetSeconds, capture.r2DeleteGraceSeconds, capture.liveGraceSecondsAfterCopy];
+    if (limits.every(isPositiveInteger)) {
+      if (capture.copyElapsedMs > capture.budgetSeconds * 1000) {
+        problems.push("capture.copyElapsedMs is longer than capture.budgetSeconds: the copy outlasted its budget.");
+      }
+      if (capture.copyElapsedMs >= Math.min(capture.r2DeleteGraceSeconds, capture.liveGraceSecondsAfterCopy) * 1000) {
+        problems.push("capture.copyElapsedMs is not shorter than the R2 delete grace: a stored file may have been deleted during the copy.");
+      }
+    }
+  }
+  if (Array.isArray(capture.sqliteFiles) && capture.sqliteFiles.length > 0) {
+    for (const [index, file] of capture.sqliteFiles.entries()) {
+      if (!isPlainObject(file) || typeof file.path !== "string" || file.integrityCheck !== "ok" || Object.keys(file).length !== 2) {
+        problems.push(`capture.sqliteFiles[${index}] must be {path, integrityCheck: "ok"}.`);
+      }
+    }
+  } else {
+    problems.push("capture.sqliteFiles must list every SQLite database in the snapshot.");
+  }
+  if (isPlainObject(capture.objects)) {
+    exactKeyProblems(capture.objects, ONLINE_OBJECT_KEYS, "capture.objects", problems);
+    for (const key of ONLINE_OBJECT_KEYS) {
+      if (!isNonNegativeInteger(capture.objects[key])) {
+        problems.push(`capture.objects.${key} must be a non-negative integer.`);
+      }
+    }
+  } else {
+    problems.push("capture.objects must be an object.");
+  }
+  if (capture.sqliteWalFiles !== 0 || capture.sqliteShmFiles !== 0) {
+    problems.push("capture must report zero SQLite WAL and SHM files.");
+  }
+}
+
+/** What validateManifest would refuse in a version 2 `capture`, so an online capture is judged before its manifest is written. */
+export function captureProblems(capture) {
+  const problems = [];
+  validateCapture(capture, problems);
+  return problems;
+}
+
 function validateDataSection(data, worker, problems) {
   const section = collectObjectProblems(data, "data", problems);
   if (section === null) {
@@ -895,6 +1036,32 @@ function validateDataSection(data, worker, problems) {
     }
     if (r2Files === 0) {
       problems.push(`data.files must include local R2 files under ${worker.r2Dir}/.`);
+    }
+  }
+}
+
+/**
+ * An online snapshot lists the databases it checked. Every SQLite database in
+ * its data must be one of them, and every one it lists must be in the data, so
+ * a database that was copied without a check, or checked and left out, is refused.
+ */
+function validateOnlineCaptureCoversData(m, problems) {
+  if (m.schemaVersion !== 2 || !isPlainObject(m.capture) || m.capture.mode !== "online") {
+    return;
+  }
+  if (!isPlainObject(m.data) || !Array.isArray(m.data.files) || !Array.isArray(m.capture.sqliteFiles)) {
+    return;
+  }
+  const inData = new Set(m.data.files.filter((file) => isPlainObject(file) && /\.sqlite$/.test(String(file.path))).map((file) => file.path));
+  const checked = new Set(m.capture.sqliteFiles.filter(isPlainObject).map((file) => file.path));
+  for (const file of inData) {
+    if (!checked.has(file)) {
+      problems.push(`data.files holds the database ${JSON.stringify(file)}, which capture.sqliteFiles does not list as checked.`);
+    }
+  }
+  for (const file of checked) {
+    if (!inData.has(file)) {
+      problems.push(`capture.sqliteFiles lists ${JSON.stringify(file)}, which data.files does not hold.`);
     }
   }
 }
@@ -1249,9 +1416,9 @@ export function validateManifest(manifest, expected = {}) {
     return { ok: false, problems: refused.map(printable) };
   }
   problems.push(...manifestShapeProblems(m));
-  if (m.schemaVersion !== SNAPSHOT_SCHEMA_VERSION) {
+  if (!SUPPORTED_SCHEMA_VERSIONS.includes(m.schemaVersion)) {
     problems.push(
-      `manifest.schemaVersion must be ${SNAPSHOT_SCHEMA_VERSION}; found ${JSON.stringify(m.schemaVersion)}.`,
+      `manifest.schemaVersion must be ${SUPPORTED_SCHEMA_VERSIONS.join(" or ")}; found ${JSON.stringify(m.schemaVersion)}.`,
     );
   }
   if (m.complete !== true) {
@@ -1405,26 +1572,21 @@ export function validateManifest(manifest, expected = {}) {
     }
   }
 
-  const quiescence = collectObjectProblems(m.quiescence, "quiescence", problems);
-  if (quiescence !== null) {
-    if (quiescence.workerdStopped !== true) {
-      problems.push("quiescence.workerdStopped must be true.");
+  // Version 1 records `quiescence`; version 2 records `capture`. Neither carries the other.
+  if (m.schemaVersion === 1) {
+    if (m.capture !== undefined) {
+      problems.push("a version 1 manifest must not have capture.");
     }
-    if (typeof quiescence.workerdWasRunning !== "boolean") {
-      problems.push("quiescence.workerdWasRunning must be a boolean.");
+    validateQuiescence(m.quiescence, "quiescence", problems);
+  } else if (m.schemaVersion === 2) {
+    if (m.quiescence !== undefined) {
+      problems.push("a version 2 manifest must not have quiescence; it records capture.");
     }
-    if (quiescence.stopExitCode !== 0) {
-      problems.push("quiescence.stopExitCode must be 0 (graceful SIGTERM stop).");
-    }
-    if (!Number.isFinite(quiescence.stopDurationMs) || quiescence.stopDurationMs < 0) {
-      problems.push("quiescence.stopDurationMs must be a non-negative number.");
-    }
-    if (quiescence.sqliteWalFiles !== 0 || quiescence.sqliteShmFiles !== 0) {
-      problems.push("quiescence must report zero remaining SQLite WAL and SHM files.");
-    }
+    validateCapture(m.capture, problems);
   }
 
   validateDataSection(m.data, worker, problems);
+  validateOnlineCaptureCoversData(m, problems);
   validateConfigSection(m.config, problems);
 
   // ---- Validate retention ----

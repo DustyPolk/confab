@@ -1,4 +1,4 @@
-# systemd service for the Confab quiesced nightly backup.
+# systemd service for the Confab nightly backup.
 #
 # Install (edit paths below and in confab-backup.timer to match your host):
 #   sudo useradd --system --home /opt/confab --shell /usr/sbin/nologin confab
@@ -19,7 +19,7 @@
 # instead, set User=/Group=, make CONFAB_BACKUP_DIR writable by that user, and
 # make that user the env file's owner (docs/deployment.md, "Configuration").
 [Unit]
-Description=Confab quiesced backup
+Description=Confab backup
 Documentation=file:///opt/confab/docs/deployment.md
 After=docker.service
 Wants=docker.service
@@ -31,28 +31,38 @@ EnvironmentFile=/etc/confab/backup.env
 # Edit /usr/bin/node and the checkout path if Node.js 26 LTS or the repository
 # live elsewhere. The script uses only Node built-ins, Docker, and Docker Compose.
 ExecStart=/usr/bin/node /opt/confab/scripts/backup.mjs
-# The script briefly stops workerd to copy /data and restarts it in every path;
-# a failure exits non-zero, is recorded by systemd, restarts workerd, and never
-# prunes prior good snapshots. With backup destinations (env/backup.env.example)
-# the same run then uploads and verifies the snapshot, one destination at a
-# time, each within its CONFAB_DEST_<ID>_BUDGET_MINUTES (default 60).
+# By default the script takes an online snapshot: a short-lived helper container
+# reads the live databases and copies the files they list while workerd keeps
+# serving (CONFAB_BACKUP_MODE, docs/deployment.md, "Online backups"). When that
+# cannot be proven safe it falls back, in the same run, to the older method:
+# stop workerd, copy /data, restart it. In every path workerd is left running,
+# a failure exits non-zero, is recorded by systemd, and never prunes prior good
+# snapshots. With backup destinations (env/backup.env.example) the same run then
+# uploads and verifies the snapshot, one destination at a time, each within its
+# CONFAB_DEST_<ID>_BUDGET_MINUTES (default 60).
 # TimeoutStartSec must cover the longest run: up to 5min waiting for a restore
-# drill that holds the lock to give way, the workerd stop (grace + 30s),
-# the copy (CONFAB_COPY_TIMEOUT_SECONDS, default 1h), the restart and health
-# wait (default 1min), a 10min margin, the restic image check and pull
-# (11min, with destinations), and the sum of the destination budgets. At the
-# defaults that is 88min + 60min per destination, so 4h fits two destinations
-# and not three (docs/deployment.md, "Scheduling"). Each run reads this value
-# and warns, naming the numbers, when it is too short. When it runs out,
-# systemd sends SIGTERM: the script stops the running upload, records it and
-# every later destination as interrupted in status.json, releases its lock,
+# drill that holds the lock to give way, the online attempt
+# (its image check and pull, 11min; CONFAB_BACKUP_ONLINE_BUDGET_SECONDS,
+# default 1h; a 2min margin), the
+# workerd stop (grace + 30s) and the copy (CONFAB_COPY_TIMEOUT_SECONDS, default
+# 1h) of a fallback, the restart and health wait (default 1min), a 10min margin,
+# the restic image check and pull (11min, with destinations), and the sum of
+# the destination budgets. At the defaults that is 161min + 60min per
+# destination, so 6h fits three destinations and not four
+# (docs/deployment.md, "Scheduling"). Each run reads this value and warns,
+# naming the numbers, when it is too short. When it runs out, systemd sends
+# SIGTERM: the script stops the running upload or helper container, records it
+# and every later destination as interrupted in status.json, releases its lock,
 # and exits in seconds. A stop that lands while workerd is stopping takes
 # longer: the run waits for the stop to finish (grace + 10s), starts workerd
 # (5s), waits for it to answer (CONFAB_HEALTH_TIMEOUT_SECONDS, default 60s),
 # and sends the ping (10s): 115s at the defaults. TimeoutStopSec must cover
 # that, or systemd's SIGKILL can leave workerd stopped and the lock behind;
-# each run reads this value and warns when it is too short.
-TimeoutStartSec=4h
+# each run reads this value and warns when it is too short. A SIGKILL during
+# an online snapshot leaves workerd running, but a helper container and the
+# lock can stay behind: the next run removes the container and tells you about
+# the lock.
+TimeoutStartSec=6h
 TimeoutStopSec=2min
 Nice=10
 # User=confab

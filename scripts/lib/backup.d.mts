@@ -13,7 +13,9 @@ export type AllowedConfigFileName =
   | "lockfile"
   | "buildScript";
 
-export const SNAPSHOT_SCHEMA_VERSION: 1;
+export const SNAPSHOT_SCHEMA_VERSION: 2;
+export const SUPPORTED_SCHEMA_VERSIONS: readonly number[];
+export const KNOWN_CONTRACT_VERSIONS: readonly number[];
 export const DEFAULT_RETENTION: Readonly<{ nightly: number; weekly: number }>;
 export const DEFAULT_WEEKLY_PROMOTION_WEEKDAY: number;
 export const DEFAULT_BACKUP_DIR: string;
@@ -178,6 +180,9 @@ export function clampConfigFileMode(name: string, rawMode: number): number;
 export function escapeCharacter(character: string): string;
 /** `text` with every control, format, bidi or other hidden character written as its escape. */
 export function printable(text: unknown): string;
+
+/** What validateManifest would refuse in a version 2 `capture`. */
+export function captureProblems(capture: unknown): string[];
 
 export function validateManifest(
   manifest: unknown,

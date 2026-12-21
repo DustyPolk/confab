@@ -79,7 +79,7 @@ test exercise the stack and the recovery path locally.
 | `docker/Caddyfile` | TLS, HTTP/WebSocket proxy, compression, JSON access logs, active health checks |
 | `env/production.env.example` | Required configuration template (copy to gitignored `env/production.env`) |
 | `env/backup.env.example` | Host-side backup/restore settings template (copy to `/etc/confab/backup.env`) |
-| `scripts/backup.mjs` | Host-side quiesced backup: stop workerd, copy `/data` + config + image metadata, restart, commit, promote weekly, prune 7 nightly + 4 weekly |
+| `scripts/backup.mjs` | Host-side backup: an online snapshot read by a helper container while chat runs, or a stop-and-copy of `/data`; with config + image metadata, commit, promote weekly, prune 7 nightly + 4 weekly |
 | `scripts/restore.mjs` | Host-side restore: verify snapshot, restore config + `/data` with UID/GID 65532, start pinned image, verify health, roll back on failure |
 | `scripts/test-backup-restore.mjs` | Operational backup/restore test against the real production stack (retention with injected dates, failure/rollback paths) |
 | `scripts/lib/backup.mjs` | Pure backup naming, promotion, retention, manifest, JSONC, and Worker state-layout helpers |
@@ -1757,13 +1757,17 @@ you need to distinguish container stdout from stderr.
 
 ## Backups
 
-Confab backups are a host-side, **quiesced** copy of the entire state directory plus deployment
-configuration and pinned image metadata. There is no hot copy, database hot backup, or filesystem
-snapshot in v1: `scripts/backup.mjs` briefly stops `workerd`, copies the whole `/data` directory
-(Workspace SQLite and local R2 Attachment bytes together), and restarts `workerd` before returning.
-Local snapshots stay plain files in `CONFAB_BACKUP_DIR`. To also keep an encrypted copy off this
-host, list [backup destinations](#backup-destinations); the chat server itself never gets a route
-out or a bucket key.
+Confab backups are a host-side copy of the entire state directory plus deployment configuration and
+pinned image metadata. `scripts/backup.mjs` takes it one of two ways. By default it takes an
+[online snapshot](#online-backups): a short-lived helper container reads the live Workspace
+databases and copies the stored files they list while chat keeps running. When the online snapshot
+cannot be proven safe, or when you choose `CONFAB_BACKUP_MODE=quiesced`, it briefly stops `workerd`,
+copies the whole `/data` directory (Workspace SQLite and local R2 Attachment bytes together), and
+restarts `workerd` before returning. Either way the snapshot is the same kind of directory, passes
+the same checks, and restores with the same `restore.mjs`. Local snapshots stay plain files in
+`CONFAB_BACKUP_DIR`. To also keep an encrypted copy off this host, list
+[backup destinations](#backup-destinations); the chat server itself never gets a route out or a
+bucket key.
 
 The host-side operations scripts are plain Node.js ESM files that use only Node built-ins plus the
 host's `docker` and `docker compose` CLIs:
@@ -1783,6 +1787,9 @@ Host prerequisites for `scripts/backup.mjs` and `scripts/restore.mjs`:
   the restored env file group `65532` and to put back each file's previous owner on a rollback.
 - The account that runs the scripts must be able to read the env file: own it as the Configuration
   section says, or run the scripts as root.
+- For the online snapshot, Docker Engine 26 or newer (the helper mounts only the SQLite directory of
+  the data volume writable, with `volume-subpath`). An older Docker makes each run fall back to
+  stop-and-copy and say so; set `CONFAB_BACKUP_MODE=quiesced` to stop trying.
 - Node.js 26 LTS on the host (the repository's pinned minimum). No `pnpm install` is required for
   the operations scripts because they import only `node:*` built-ins and sibling `.mjs` files;
   `pnpm backup`, `pnpm restore`, and `pnpm test:backup-restore` are convenience wrappers.
@@ -1795,7 +1802,8 @@ Host prerequisites for `scripts/backup.mjs` and `scripts/restore.mjs`:
 
 ### What a backup captures
 
-`scripts/backup.mjs` runs these steps:
+`scripts/backup.mjs` runs these steps. Steps 2 to 4 are the stop-and-copy method; an online run
+replaces them with the [helper's snapshot](#online-backups) and never stops `workerd`:
 
 1. **Preflight** (no service disruption): verifies the Compose/env/wrangler configuration, renders
    Compose, resolves the Compose project and `workerd` container, inspects the live `/data` mount,
@@ -1827,7 +1835,11 @@ Host prerequisites for `scripts/backup.mjs` and `scripts/restore.mjs`:
    [Maintenance window](#maintenance-window-and-failure-behavior).
 5. **Quiescence checks:** the copied data must contain no `*.sqlite-wal` or `*.sqlite-shm` files,
    must contain at least one SQLite database under `confab-Workspace/`, and must contain local R2
-   files under `r2/`. The manifest records SQLite/R2 counts and the graceful stop exit code.
+   files under `r2/`. One pair is left out of the copy first, and the journal names it: an empty
+   `<db>.sqlite-wal` beside its database in `confab-Workspace/`, with that database's `-shm`. The
+   [online helper](#why-this-is-safe-to-run-beside-workerd) leaves that pair beside a database
+   `workerd` had closed, and an empty log holds no data. A `-wal` that holds anything still fails
+   the backup. The manifest records SQLite/R2 counts and the graceful stop exit code.
 6. **Manifest and atomic commit:** every data and configuration file is hashed (SHA-256) into
    `manifest.json`. The snapshot is built in a hidden `.staging-*` directory and renamed into place
    atomically; replacing an existing same-date snapshot only happens after the new snapshot is
@@ -1844,7 +1856,7 @@ In addition to `/data`, the snapshot records:
 | Rendered Compose | `config/compose.rendered.json` from `docker compose config --format json`, recording the resolved services, images, mounts, ports, project name, and excluded volumes. Metadata only; it is not restored as a source file. |
 | Pinned image metadata | The production image ref and exact image ID (`image.app`), pinned `workerd` version and base image ref/ID (`image.pinned.workerd`, `image.workerdBase`), Caddy version and image ref/ID (`image.pinned.caddy`, `image.caddy`), Node build image tag, the Git commit/branch/dirty state when available, and `package.json` version. |
 | Worker state layout | Worker name `confab`, Durable Object class `Workspace` with `sqlite` storage, SQLite directory `confab-Workspace/`, local R2 binding `FILES`, bucket `confab-attachments`, and R2 directory `r2/`. Restore checks that the snapshot's `wrangler.jsonc` records the same layout as the manifest. |
-| Quiescence and timing | Whether `workerd` was running, graceful stop exit code/duration, maintenance window duration, and WAL/SHM counts. |
+| Capture | How the snapshot was taken (`capture.mode`). For `quiesced`: whether `workerd` was running, graceful stop exit code/duration, maintenance window duration, and WAL/SHM counts. For `online`: the contract version, the R2 delete grace in the snapshot and read again after the copy, when the copy started and ended and how long it took, the budget, the databases that passed `integrity_check`, and the object counts. A version 1 manifest, written by an earlier release, has `quiescence` instead and is still read. |
 | Deployment metadata | Compose project name, original compose/env paths, services, `/data` mount type/volume or bind source, Compose-level environment variables that affect paths (`CONFAB_ENV_FILE`, `CONFAB_HTTP_BIND`, `CONFAB_HTTPS_BIND`), and the excluded Caddy volumes. |
 
 **Explicitly excluded and reissuable:** the Caddy certificate/ACME/autosave volumes (`caddy-data`,
@@ -1882,13 +1894,14 @@ existing destination is accessible to group or other users.
   a deterministic date for tests or manual runs. Dates are validated as real calendar dates.
 - **Weekly id:** `weekly-YYYY-Www`, where `YYYY-Www` is the ISO-8601 week of the promoted nightly's
   backup date. The weekly directory sits under `weekly/`.
-- **Manifest:** `manifest.json` has `schemaVersion: 1`, `complete: true`, `kind`, `id`, `backupDate`,
+- **Manifest:** `manifest.json` has `schemaVersion: 2`, `complete: true`, `kind`, `id`, `backupDate`,
   `weekday` (ISO Monday=1..Sunday=7), `week`, `createdAt`, `promotedFrom`/`promotedAt`, `tool`,
-  `deployment`, `worker`, `image`, `quiescence`, `data` (top-level entries, file count/total bytes,
+  `deployment`, `worker`, `image`, `capture`, `data` (top-level entries, file count/total bytes,
   per-file `path`/`size`/`sha256`), `config` (per-file `name`/`originalPath`/`scope`/`storage`/
   `size`/`sha256`/`mode`, rendered Compose, excluded volumes), and `retention`. Invalid or
   unrecognized directories under `nightly/` or `weekly/` are never counted for retention and are
-  never pruned automatically; the script logs a warning so an operator can inspect them.
+  never pruned automatically; the script logs a warning so an operator can inspect them. A
+  version 1 manifest, written by an earlier release, is still read.
 
 ### Weekly promotion rules
 
@@ -1978,16 +1991,19 @@ longest the run can take, which is the sum of these limits:
 | Part | Limit | Default |
 | --- | --- | --- |
 | Waiting for a [restore drill](#restore-drill) that holds the lock to give way | fixed | 5 min |
-| Stopping `workerd` | the Compose `stop_grace_period` plus 30 seconds | 1 min |
-| Copying `/data` | `CONFAB_COPY_TIMEOUT_SECONDS` | 60 min |
+| The online attempt (`CONFAB_BACKUP_MODE=online`): checking and pulling the helper image, then the helper's budget and a 2 minute margin | 11 minutes, `CONFAB_BACKUP_ONLINE_BUDGET_SECONDS`, 2 minutes | 73 min |
+| Stopping `workerd`, when the run falls back or `CONFAB_BACKUP_MODE=quiesced` | the Compose `stop_grace_period` plus 30 seconds | 1 min |
+| Copying `/data`, in the same cases | `CONFAB_COPY_TIMEOUT_SECONDS` | 60 min |
 | Restarting `workerd` | `CONFAB_HEALTH_TIMEOUT_SECONDS` (15 seconds without a health URL) | 1 min |
 | Preflight, hashing the copy, commit, pruning, ping | no limit of their own; allow a margin | 10 min |
 | Checking and pulling the restic image (only with destinations) | 1 minute plus 10 minutes | 11 min |
 | Uploads | the sum of every destination's budget | 60 min each |
 
-With the defaults that is 88 minutes plus 60 minutes per destination: 208 minutes for two
-destinations. The shipped `TimeoutStartSec=4h` (240 minutes) fits two destinations at the default
-budget and not three. Raise it when you add a destination or raise a budget, for example for the
+With the defaults that is 161 minutes plus 60 minutes per destination: 281 minutes for two
+destinations. The two methods are counted together because an online run that fails at its limit
+falls back to the other in the same run; a night that needs the fallback after a full online budget
+is rare, but the unit must survive it. The shipped `TimeoutStartSec=6h` (360 minutes) fits three
+destinations at the default budget and not four. Raise it when you add a destination or raise a budget, for example for the
 first upload of a large Workspace over a slow link. At the start of each run under systemd, the
 script reads the unit's `TimeoutStartSec` and logs a warning that names these numbers when it is too
 short. When `TimeoutStartSec` runs out, systemd sends SIGTERM: the run stops the running upload,
@@ -2037,10 +2053,176 @@ sudo CONFAB_BACKUP_DIR=/var/backups/confab \
 the app came back after the restart. For local Caddy internal-CA deployments, also set
 `CONFAB_HEALTH_CA` to Caddy's root certificate.
 
+### Online backups
+
+`CONFAB_BACKUP_MODE` chooses the method. `online` is the default and `quiesced` is the stop-and-copy
+method that every earlier release used. `node scripts/backup.mjs --mode quiesced` overrides the
+setting for one run. Online is the default because the nightly run then needs no outage, and
+because every doubt falls back to the old method in the same run: an operator who changes nothing
+gets a snapshot at least as good as before. Choose `quiesced` when you want the stop, or when your
+Docker is older than 26.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `CONFAB_BACKUP_MODE` | `online` | `online` or `quiesced`. |
+| `CONFAB_BACKUP_ONLINE_FALLBACK` | `quiesced` | What an online run that cannot proceed does: `quiesced` takes the snapshot the old way in the same run, `fail` fails the run and touches nothing. |
+| `CONFAB_BACKUP_ONLINE_BUDGET_SECONDS` | `3600` | The most the online copy may take. The effective limit is the smaller of this and half the R2 delete grace, in whole seconds rounded down. |
+| `CONFAB_SNAPSHOT_HELPER_IMAGE` | `node:26.12.1-trixie-slim` | The helper's image. The default is one of the pinned images; the run pulls it once if the host lacks it. |
+
+A value that is not recognised never stops the nightly run. The run says so and uses the
+stop-and-copy method.
+
+#### What an online run does
+
+1. Under the backup lock, it reads the restore state of `/data`. Only `idle` and `leftover` (a
+   finished restore's leftovers, which a snapshot does not copy) take the online path. Any other
+   state (`split`, `partial`, `swapped`, `legacy`, `undoing`, `unknown`) or a stopped `workerd` uses
+   the stop-and-copy path, whose rules for an interrupted restore
+   ([Interrupted or partial restore](#interrupted-or-partial-restore)) are unchanged. The journal
+   names the reason. A restore never runs at the same time: it takes the same lock.
+2. It records the `workerd` container's id, start time, and restart count, and starts the helper:
+   a container named `confab-online-snapshot-<random>` and labelled like every data helper
+   (`org.confab.data-helper`), with no network, no capabilities, `no-new-privileges`, a read-only
+   root file system, a limit of 64 processes, and the account `workerd` runs as (`65532:65532`).
+   It mounts `/data` read-only, the Worker's SQLite directory (`confab-Workspace/`) writable, and
+   the staging directory. Nothing else is writable, so it cannot change an R2 file, and it is
+   removed with `docker rm -f` on a timeout or a signal.
+3. In the helper, every database in `confab-Workspace/` must be in WAL mode and the data directory
+   must hold only what the helper knows (see [What makes it fall back](#what-makes-it-fall-back)).
+   It then runs `VACUUM INTO` on each database from a read-only connection. Each is one read
+   transaction, so each output is one transaction-consistent state.
+4. From the copy of the Workspace database (never from the live one) it reads `backup_contract`
+   and `r2_object_references`, and refuses a contract version it does not know. It copies exactly
+   the objects that view lists: the metadata file named by the md5 of `confab-attachments/<key>` and
+   every blob that file names, checking the key inside the file and each blob's size. A missing
+   `required = 1` object fails the snapshot (`reference_missing`, naming the Attachment). A missing
+   `required = 0` object, a pending Avatar or an upload still streaming, is counted and left out. An
+   Attachment attached before the contract Migration that has no file is a warning, as in a
+   stop-and-copy backup.
+5. It takes the time again, reads the grace from the live database, and requires the time from the
+   first `VACUUM INTO` to the end of the file copy to be under the smaller of the grace in the
+   snapshot and the grace now, and under the budget (at most half the grace). Then it runs
+   `PRAGMA integrity_check` and `PRAGMA foreign_key_check` on every copy.
+6. The host checks that `workerd` is the same container run it saw before (same id, start time,
+   and restart count, still running). If it restarted, the snapshot is refused: a restart can
+   change the grace, and the Worker rewrites it at every start. Then the host hashes every file in
+   the staging tree and checks it as part of the online attempt: the tree must pass the
+   stop-and-copy checks (no `-wal` or `-shm`, a database, R2 files), match the file count, bytes,
+   and databases the helper reported, and give a `capture` that `validateManifest` accepts (a copy
+   no longer than its budget and shorter than its grace). A failure is `online_check_failed` and
+   falls back like any online failure. Then it writes the manifest and commits as for any
+   snapshot. The manifest's `capture` records `mode: "online"`, the contract version, both graces,
+   the times the copy started and ended, the budget, the databases checked, and the object counts.
+
+Files in `r2/` that no row of the snapshot references (an upload that finished after the databases
+were read, or a deleted file waiting out its [grace](#deleted-files-stay-on-disk-for-6-hours)) are
+not copied. A restore of the snapshot has no row for them, so nothing is lost. The helper counts
+them in the journal. `metadata.sqlite`, workerd's own alarm table, is copied a moment after the
+Workspace database; it holds only the schedule of the Workspace's maintenance alarm, which the
+Worker sets again at every start, so the skew is harmless.
+
+#### Why this is safe to run beside workerd
+
+These are the documented facts the design rests on, and what was measured here.
+
+- **WAL readers do not block writers.** The SQLite documentation on write-ahead logging
+  (<https://sqlite.org/wal.html>) says readers do not block writers and a writer does not block
+  readers, and that all processes using a WAL database must be on the same host. `workerd` stores
+  each Durable Object's data as `<id>.sqlite`, with `-wal` and `-shm` files while it runs, in the
+  directory named by its `localDisk` storage setting
+  (<https://github.com/cloudflare/workerd/blob/main/src/workerd/server/workerd.capnp>, marked
+  experimental). The 4 KB main file is not a database copy: the data sits in the log, so a file copy
+  of a running `/data` is wrong, and the helper never makes one.
+- **`VACUUM INTO` is a consistent snapshot.** <https://sqlite.org/lang_vacuum.html> describes it as
+  transactional, a consistent snapshot of the original database, written to a new file and synced
+  when `synchronous` is `NORMAL` or `FULL`.
+- **The reader holds back checkpoints, not writes.** A long read transaction stops a checkpoint
+  from finishing and the log from being reset, so the log grows while the copy runs. It does not
+  block `workerd`'s writes. The copy of a Workspace database takes seconds, not hours: the test
+  below measured 79 to 109 ms for the whole copy of about 20 MB of data and files.
+- **Locks.** SQLite on Unix uses POSIX advisory locks, and the WAL index is shared memory in the
+  `-shm` file, locked with the same kind of lock. Both work between containers that share a local
+  file system: the helper and `workerd` use the same files through the same kernel. They fail on
+  network file systems and some FUSE mounts, so the helper reads `/proc/self/mountinfo` and accepts
+  only `ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `tmpfs`, `zfs`, `f2fs`, and `overlay`. Anything else
+  is `online_impossible`.
+- **The reader must write the `-shm` file.** A read-only mount of the volume does not work: SQLite
+  must update the wal-index while it reads. Measured here (SQLite 3.54, Node 26.12.1): a database
+  opened read-only on a read-only mount fails with `unable to open database file` while
+  `workerd`'s log is non-empty, and `readonly_shm=1` did not help. Since 3.22.0 SQLite can open a
+  read-only WAL database only if the `-shm` and `-wal` files exist or can be created, or the database
+  is `immutable`, and `immutable=1` would ignore the log and read the 4 KB main file only. So the
+  helper mounts `/data` read-only and only the SQLite directory writable (a second mount with
+  `volume-subpath`, Docker 26 or newer). What it writes there is SQLite's own side files and
+  nothing else: its connections are read-only, so it cannot change a table, and it never runs a
+  checkpoint. While `workerd` has a database open, that is the `-shm` file's contents, the
+  wal-index that every WAL reader updates. When `workerd` has closed a database (it evicts a
+  Durable Object that nothing has reached for about 10 seconds, and SQLite then deletes the `-wal`
+  and `-shm`), the read-only connection creates an empty `-wal` and a `-shm` and cannot delete them
+  when it closes. `workerd`'s stop does not remove them either: it removes only the files of
+  databases it has open. They stay until `workerd` next opens and closes that database, they hold
+  no data, and the stop-and-copy method leaves an empty `-wal` and its `-shm` out of its copy (see
+  [What a backup captures](#what-a-backup-captures)). Caddy's health probe reaches the Durable
+  Object every 5 seconds, so on the shipped stack this happens only while Caddy is down. One rarer
+  case leaves a `-wal` that is not empty: if `workerd` writes to a database and then closes it while
+  the helper is still reading it, `workerd` cannot checkpoint on that close and the `-wal` keeps its
+  committed frames. The live data is intact and `workerd` folds the log in when it next opens that
+  database, but until then the stop-and-copy method refuses the copy (`copy_failed`), because a
+  non-empty `-wal` is never left out. A write to
+  anything under `r2/` or to a top-level name fails with a read-only file system error.
+- **Rollback-journal databases.** A reader of a database that is not in WAL mode takes locks that
+  block the writer, so the helper checks `PRAGMA journal_mode` on every database first and refuses
+  any that is not `wal`.
+
+#### What makes it fall back
+
+Each of these is recorded in `status.json` as `local.onlineFallback` with its code (see
+[Failure codes](#failure-codes)), and with `CONFAB_BACKUP_ONLINE_FALLBACK=quiesced` the same run
+takes the stop-and-copy snapshot. With `fail` the run fails with the code, no snapshot is committed,
+and `workerd` was never touched.
+
+| Cause | Code |
+| --- | --- |
+| A restore state other than `idle` or `leftover`; Docker older than 26; the helper image missing and not pullable; a data directory the helper does not know (a top-level entry other than the two directories and an empty `cache/`, a file in the SQLite directory that is not a database or its `-wal` or `-shm`, a symlink, a `cache/` holding files); a file system that cannot share locks; a database not in WAL mode; no `backup_contract`, or a version this script does not know; object metadata that does not name the key its file name was computed from (workerd's local R2 layout changed); `workerd` restarted or replaced during the copy; a signal is not a fallback, it is `interrupted` | `online_impossible` |
+| The copy took longer than the budget, than half the grace, or than either grace reading | `online_budget_exceeded` |
+| A required object missing or of the wrong size | `reference_missing` |
+| `integrity_check` or `foreign_key_check` failed on a copy; the staging tree fails the snapshot checks or differs from the helper's report; the capture is one `validateManifest` would refuse | `online_check_failed` |
+
+A fallback that follows a failed online attempt removes the partial staging tree first. Nothing
+online leaves `workerd` stopped (the online path never stops it), a helper container, a staging
+directory, or the lock: the run removes the helper by name on a timeout, a signal, or an exit it
+did not expect, the next run removes any helper a killed run left behind, and stale staging is
+cleaned as for any run. A SIGKILL to the backup process can leave the helper container running for
+the rest of its budget; it exits on its own, and a run that finds it still running records
+`online_impossible` and falls back, since two helpers must not read at once. The ownership of the staging tree is given to the helper's account for the run and
+given back afterwards, with a root helper holding only `CAP_CHOWN` if the account that runs the
+backup is not root.
+
+#### What the test proves
+
+`pnpm test:backup-online` (a CI job beside `backup-restore`) starts the production stack with a
+30 second delete grace, so deleted Attachments really leave the disk during the test. Four signed-in
+workers send Messages in two Channels, upload and attach Attachments, delete Messages that carry
+them, and change the Avatar, continuously. It takes online snapshots under that load and checks each:
+no failed request, `integrity_check` and `foreign_key_check`, gapless Message sequences, each
+worker's Messages a prefix of what it sent, and every required object byte for byte against what
+the workers uploaded. It then restores each snapshot into a fresh stack with the unchanged
+`restore.mjs` and reads it through the public API: sign-in, the Messages, every stored Attachment's
+bytes, the Avatar's bytes. It also runs the guards against the real stack: no helper image (a
+fallback, and a failure with `fail`), `workerd` restarted during the copy, SIGTERM and SIGINT while
+the helper runs, a helper report that does not match the staging tree (a fallback, and a failure
+with `fail`), a stop-and-copy fallback that fails too on a non-empty `-wal` (`status.json` keeps the
+online code), a required file missing from the volume, and, with Caddy stopped so that `workerd`
+evicts the idle Durable Object, a helper read of the closed database followed by a stop-and-copy
+fallback that leaves the helper's empty `-wal` and `-shm` out and commits. After each, `workerd` is running, no
+helper container exists, and no staging directory or lock is left. What it does not prove: a file
+system other than the host's, a Docker older than 26, and a copy that outlasts the grace (the helper's
+unit tests drive that with a clock).
+
 ### Maintenance window and failure behavior
 
-The backup is quiesced by design, not hot: `workerd` is stopped for the duration of the stop, copy,
-and restart. The outage is typically well under a few seconds for a small deployment, and grows
+The stop-and-copy method (`CONFAB_BACKUP_MODE=quiesced`, or the fallback of an online run) stops
+`workerd` for the duration of the stop, copy, and restart. An online snapshot has no outage at all. The outage is typically well under a few seconds for a small deployment, and grows
 with `/data` size and disk speed (Attachments dominate). During that window Caddy's active health
 check marks the upstream down and returns `503`; WebSocket clients reconnect after recovery.
 Schedule backups off-hours and expect this brief maintenance window. The copy is a plain filesystem
@@ -2193,7 +2375,7 @@ within its time budget (`CONFAB_DEST_<ID>_BUDGET_MINUTES`, default 60, for all i
    messages.
 2. **Back up** the snapshot directory as one restic snapshot with a fixed host (`confab-<project>`)
    and path (`/snapshot`), the time of the local snapshot, and the tags `confab`,
-   `confab-id:<nightly id>`, `confab-schema:<n>`, and `confab-mode:quiesced`. restic deduplicates, so
+   `confab-id:<nightly id>`, `confab-schema:<n>`, and `confab-mode:quiesced` or `confab-mode:online`. restic deduplicates, so
    after the first upload a night adds only changed blocks. Weekly snapshots are not uploaded
    separately; they are the same content as that night's nightly.
 3. **Verify**: list the uploaded snapshot and compare it with the manifest by path and size, then
@@ -2253,6 +2435,10 @@ log has a failure code and a fixed hint.
 | `budget_exceeded` | The destination used up its `CONFAB_DEST_<ID>_BUDGET_MINUTES` (default 60). The next run continues where restic stopped. For a first upload of a large Workspace, raise the budget and `TimeoutStartSec` together (see [Scheduling](#scheduling)). |
 | `image_unavailable` | The pinned restic image is not on the host and could not be pulled. Check the host's access to Docker Hub, or `docker pull` the image named in the journal. |
 | `interrupted` | A signal stopped the run (`systemctl stop`, the unit's start timeout, or Ctrl-C). The next run retries. |
+| `online_impossible` | Local only. The online snapshot cannot be taken safely here, or cannot be proven safe, and the message says which (see [What makes it fall back](#what-makes-it-fall-back)). With `CONFAB_BACKUP_ONLINE_FALLBACK=quiesced` the same run takes the stop-and-copy snapshot and the entry stays `ok` with `onlineFallback` set; with `fail` the run fails. |
+| `online_budget_exceeded` | Local only. The online copy took longer than `CONFAB_BACKUP_ONLINE_BUDGET_SECONDS`, half the R2 delete grace, or the grace. Raise the budget and the grace together, or use `CONFAB_BACKUP_MODE=quiesced`. |
+| `reference_missing` | Local only. A file the database says exists is not on disk. The message names the Attachment. This is damage to live data (restore the file, or find out why it went), not something a different snapshot method repairs. |
+| `online_check_failed` | Local only. `integrity_check` or `foreign_key_check` failed on the copy of a database, or the staging directory failed the snapshot checks or did not match the helper's report. Take a stop-and-copy snapshot and look at the live database. |
 | `stop_failed`, `copy_failed`, `commit_failed` | The local snapshot failed at that step (local only): the stop, the copy or its checks, or the commit; see the journal. |
 | `safety_copy_pending` | Local only. An interrupted restore left a safety copy that waits for your decision ([Interrupted or partial restore](#interrupted-or-partial-restore)). When `/data` is complete (phase `swapped`, an empty safety copy, or a copy an older version left), the nightly snapshot holds `/data` without the restore's directories, is committed and uploaded, and the local entry carries its id; the run still exits non-zero every night until you resolve it: `--discard-safety-copy` or `--roll-back-to-safety-copy`, or, for a copy an older version left, the steps in [A safety copy this version cannot read](#a-safety-copy-this-version-cannot-read). In phase `aside`, `partial` or `undoing` `/data` is incomplete and nothing is committed. |
 | `unknown` | Anything else, including a local step after the commit (weekly promotion or local pruning); see the journal. A local failure after the commit still lets the uploads run, because the nightly is complete. |
@@ -2260,7 +2446,7 @@ log has a failure code and a fixed hint.
 `<CONFAB_BACKUP_DIR>/status.json` (mode `0600`) records, for the local snapshot and each
 destination, the last attempt, its outcome, the failure code, the last success, the snapshot id, the
 size added, and the duration. It never holds restic's messages or a path. A failure keeps the last
-success's time, so a destination that has stopped working is visible as a growing gap. When a local
+success's time, so a destination that has stopped working is visible as a growing gap. The local entry also has `onlineFallback`: `null` when the run needed no fallback, and otherwise the code of the online failure that made it fall back to stop-and-copy, or that failed it. When the stop-and-copy that followed fails too, `failureCode` names that failure and `onlineFallback` still names the online one. A monitor can alert on it to notice a host that has quietly stopped taking online snapshots. When a local
 step after the commit fails (weekly promotion or local pruning), the local entry is `failed` but its
 snapshot id and size are this run's committed snapshot.
 

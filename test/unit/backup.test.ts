@@ -523,7 +523,7 @@ describe("manifest validation", () => {
 
   it("reports identity, quiescence, and schema problems", () => {
     const cases: Array<[string, (m: Json) => void]> = [
-      ["schemaVersion", (m) => (m.schemaVersion = 2)],
+      ["schemaVersion", (m) => (m.schemaVersion = 3)],
       ["complete", (m) => (m.complete = false)],
       ["kind", (m) => (m.kind = "monthly")],
       ["id", (m) => (m.id = "nightly-2026-02-30")],
@@ -533,9 +533,9 @@ describe("manifest validation", () => {
       ["week", (m) => (m.week = "2026-W51")],
       ["createdAt", (m) => (m.createdAt = "yesterday")],
       ["tool", (m) => delete m.tool],
-      ["workerdStopped", (m) => (m.quiescence.workerdStopped = false)],
-      ["stopExitCode", (m) => (m.quiescence.stopExitCode = 137)],
-      ["wal", (m) => (m.quiescence.sqliteWalFiles = 1)],
+      ["workerdStopped", (m) => (m.capture.workerdStopped = false)],
+      ["stopExitCode", (m) => (m.capture.stopExitCode = 137)],
+      ["wal", (m) => (m.capture.sqliteWalFiles = 1)],
     ];
     for (const [label, mutate] of cases) {
       const manifest = sampleManifest();

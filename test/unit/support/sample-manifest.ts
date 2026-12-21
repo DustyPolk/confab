@@ -66,11 +66,13 @@ export function sampleManifest(): Json {
       git: { commit: "73b0b26", dirty: false, branch: "main" },
       packageVersion: "0.1.0",
     },
-    quiescence: {
+    capture: {
+      mode: "quiesced",
       workerdWasRunning: true,
       workerdStopped: true,
       stopExitCode: 0,
       stopDurationMs: 412,
+      maintenanceWindowMs: 3100,
       sqliteWalFiles: 0,
       sqliteShmFiles: 0,
     },
@@ -129,4 +131,43 @@ export function sampleManifest(): Json {
       weeklyPromotionWeekday: DEFAULT_WEEKLY_PROMOTION_WEEKDAY,
     },
   };
+}
+
+/** The same manifest as a released (version 1) backup wrote it: `quiescence`, no `capture`. */
+export function sampleManifestV1(): Json {
+  const manifest = sampleManifest();
+  manifest.schemaVersion = 1;
+  manifest.quiescence = {
+    workerdWasRunning: true,
+    workerdStopped: true,
+    stopExitCode: 0,
+    stopDurationMs: 412,
+    sqliteWalFiles: 0,
+    sqliteShmFiles: 0,
+  };
+  delete manifest.capture;
+  return manifest;
+}
+
+/** The sample manifest taken online: the two SQLite files are the databases it checked. */
+export function sampleOnlineManifest(): Json {
+  const manifest = sampleManifest();
+  manifest.capture = {
+    mode: "online",
+    contractVersion: 1,
+    r2DeleteGraceSeconds: 21600,
+    liveGraceSecondsAfterCopy: 21600,
+    sqliteSnapshotStartedAt: "2026-12-13T08:00:01.000Z",
+    r2CopyFinishedAt: "2026-12-13T08:00:04.500Z",
+    copyElapsedMs: 3500,
+    budgetSeconds: 3600,
+    sqliteFiles: [
+      { path: "confab-Workspace/metadata.sqlite", integrityCheck: "ok" },
+      { path: "confab-Workspace/workspace.sqlite", integrityCheck: "ok" },
+    ],
+    objects: { required: 1, requiredMissingLegacy: 0, optionalCopied: 0, optionalMissing: 0 },
+    sqliteWalFiles: 0,
+    sqliteShmFiles: 0,
+  };
+  return manifest;
 }

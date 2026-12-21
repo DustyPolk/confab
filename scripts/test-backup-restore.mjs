@@ -228,6 +228,8 @@ function scriptEnv(extra = {}) {
     CONFAB_BACKUP_DIR: backupDir,
     CONFAB_HEALTH_URL: HEALTH_URL,
     CONFAB_HEALTH_TIMEOUT_SECONDS: "30",
+    // This suite is about the stop-and-copy snapshot; the online one has its own (scripts/test-backup-online.mjs).
+    CONFAB_BACKUP_MODE: "quiesced",
     ...extra,
   };
 }
@@ -1239,7 +1241,7 @@ async function runRetentionPhase() {
   );
   const stoppedManifest = readSnapshotManifest("nightly", "nightly-2026-11-14");
   assert(
-    stoppedManifest.quiescence.workerdWasRunning === false,
+    stoppedManifest.capture.mode === "quiesced" && stoppedManifest.capture.workerdWasRunning === false,
     "already-stopped backup manifest should record workerdWasRunning=false",
   );
   assertCleanBackupRoot("after already-stopped backup");
@@ -1322,7 +1324,7 @@ async function runRetentionPhase() {
       );
     }
     note(
-      `backup ${date}: nightly-${date}${weekly === null ? "" : ` + ${weekly}`} committed, workerd healthy (outage ${manifest.quiescence.maintenanceWindowMs}ms)`,
+      `backup ${date}: nightly-${date}${weekly === null ? "" : ` + ${weekly}`} committed, workerd healthy (outage ${manifest.capture.maintenanceWindowMs}ms)`,
     );
   }
 

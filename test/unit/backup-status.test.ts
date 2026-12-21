@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { BackupFailure, buildStatus, localFailureCode, parseStatus, pingUrlFor, recordDrillRun } from "../../scripts/lib/backup-status.mjs";
+import { BackupFailure, FAILURE_HINTS, ONLINE_FAILURE_CODES, buildStatus, localFailureCode, parseStatus, pingUrlFor, recordDrillRun } from "../../scripts/lib/backup-status.mjs";
 
 describe("status.json", () => {
   const now = "2026-12-13T03:00:10.000Z";
@@ -136,6 +136,30 @@ describe("status.json", () => {
     expect(parseStatus(JSON.stringify({ ...good, destinations: { "bad id": good.local } }))).toBeNull();
   });
 
+  it("records why a run was not captured online, and reads a file that has no such field", () => {
+    const ok = { outcome: "ok" as const, snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, mode: "quiesced" as const, outageMs: 1 };
+    const fellBack = buildStatus({ previous: null, now, local: { ...ok, onlineFallback: "reference_missing" }, attempts: [], configuredIds: [] });
+    expect(fellBack.local).toMatchObject({ lastOutcome: "ok", mode: "quiesced", onlineFallback: "reference_missing" });
+    expect(parseStatus(JSON.stringify(fellBack))).toEqual(fellBack);
+    // The next run that is not a fallback clears it: the field says what this run did, not history.
+    expect(buildStatus({ previous: fellBack, now, local: { ...ok, mode: "online" }, attempts: [], configuredIds: [] }).local.onlineFallback).toBeNull();
+    const failedOnline = buildStatus({ previous: null, now, local: { outcome: "failed", failureCode: "online_impossible", durationMs: 1, onlineFallback: "online_impossible" }, attempts: [], configuredIds: [] });
+    expect(parseStatus(JSON.stringify(failedOnline))).toEqual(failedOnline);
+    const { onlineFallback: _dropped, ...older } = fellBack.local;
+    expect(parseStatus(JSON.stringify({ ...fellBack, local: older }))).not.toBeNull();
+    for (const bad of ["copy_failed", "made_up", 7]) {
+      expect(parseStatus(JSON.stringify({ ...fellBack, local: { ...fellBack.local, onlineFallback: bad } }))).toBeNull();
+    }
+  });
+
+  it("gives every failure code a hint, and the online codes name the setting that changes them", () => {
+    for (const code of ONLINE_FAILURE_CODES) {
+      expect(FAILURE_HINTS[code].length, code).toBeGreaterThan(20);
+    }
+    expect(FAILURE_HINTS.online_budget_exceeded).toMatch(/CONFAB_BACKUP_ONLINE_BUDGET_SECONDS/);
+    expect(FAILURE_HINTS.online_impossible).toMatch(/CONFAB_BACKUP_ONLINE_FALLBACK/);
+  });
+
   it("builds the ping URL for success and failure", () => {
     expect(pingUrlFor("https://ping.example.com/abc", "ok")).toBe("https://ping.example.com/abc");
     expect(pingUrlFor("https://ping.example.com/abc/?x=1", "failed")).toBe("https://ping.example.com/abc/fail?x=1");
@@ -151,5 +175,12 @@ describe("localFailureCode", () => {
   it("maps an untagged failure to copy_failed before the commit and unknown after it", () => {
     expect(localFailureCode(new Error("disk full"), { committed: false })).toBe("copy_failed");
     expect(localFailureCode(new Error("weekly promotion failed"), { committed: true })).toBe("unknown");
+  });
+});
+
+describe("the online code a failed run records", () => {
+  it("is the failure's own code when that is an online code, and none for any other code until the run sets it", () => {
+    expect(new BackupFailure("reference_missing", "x").onlineFallback).toBe("reference_missing");
+    expect(new BackupFailure("copy_failed", "x").onlineFallback).toBeNull();
   });
 });

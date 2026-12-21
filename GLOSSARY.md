@@ -160,6 +160,10 @@ _Avoid_: Trash, soft delete, retention
 What the app promises a backup that reads a copy of its database: the `backup_contract` view (version and R2 delete grace) and the `r2_object_references` view (every file it refers to, with `required` set for each file that exists and that the Snapshot must hold).
 _Avoid_: Backup schema, export format
 
+**Online snapshot**:
+A Snapshot taken while chat keeps running: a short-lived helper container copies each Workspace database with `VACUUM INTO` and then the files the copy's Backup contract lists. The older method, which stops chat for the copy, is the stop-and-copy snapshot, and an online snapshot that cannot be proven safe falls back to it.
+_Avoid_: Hot backup, live copy
+
 **Backup destination**:
 A place outside the host's backup directory where each new Snapshot is also stored, encrypted: an S3-compatible bucket, Backblaze B2, Azure, Google Cloud Storage, a restic REST server, or a local path.
 _Avoid_: Remote, offsite target, mirror

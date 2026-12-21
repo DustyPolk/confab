@@ -29,8 +29,15 @@ const FAILURE_CODES = Object.freeze([
   "listing_mismatch",
   "staging_invalid",
   "snapshot_invalid",
+  "online_impossible",
+  "online_budget_exceeded",
+  "reference_missing",
+  "online_check_failed",
   "unknown",
 ]);
+
+/** The codes that say why an online snapshot was not taken (and, with a fallback, the stop-and-copy method was used instead). */
+export const ONLINE_FAILURE_CODES = Object.freeze(["online_impossible", "online_budget_exceeded", "reference_missing", "online_check_failed"]);
 
 /** What the operator should do about each failure code; fixed text, never restic's. */
 export const FAILURE_HINTS = Object.freeze({
@@ -56,15 +63,25 @@ export const FAILURE_HINTS = Object.freeze({
   listing_mismatch: "the files in the destination's snapshot do not match its manifest: the repository may have been tampered with; see the journal",
   staging_invalid: "the downloaded snapshot does not have the layout restic should have written: see the journal",
   snapshot_invalid: "the downloaded snapshot failed a check a restore makes (a checksum, the Worker layout, or the configuration): see the journal",
+  online_impossible: "the online snapshot could not be proven safe (an app without the backup contract, a file system or data layout it does not know, a restart of workerd during the copy, or a helper that could not run): the journal names which; CONFAB_BACKUP_ONLINE_FALLBACK decides whether the stop-and-copy method ran instead",
+  online_budget_exceeded: "the online copy took longer than its budget or than the R2 delete grace: raise CONFAB_BACKUP_ONLINE_BUDGET_SECONDS (and ATTACHMENT_R2_DELETE_GRACE_SECONDS) or use CONFAB_BACKUP_MODE=quiesced",
+  reference_missing: "a file the database says exists is not on disk, so the online snapshot was refused: the journal names the Attachment or Avatar; see docs/deployment.md, \"Online backups\"",
+  online_check_failed: "the database copy failed PRAGMA integrity_check or foreign_key_check (the live database may be damaged), or the staging tree did not match the helper's report: the journal says which; see docs/deployment.md, \"Online backups\"",
   unknown: "see the journal",
 });
 
-/** An error that carries the FailureCode status.json records for it. */
+/**
+ * An error that carries the FailureCode status.json records for it, and the
+ * online failure status.json records as `local.onlineFallback`: its own code
+ * when that is an online code, unless the run sets the code of the online
+ * attempt that came before a stop-and-copy that failed too.
+ */
 export class BackupFailure extends Error {
   constructor(failureCode, message, options) {
     super(message, options);
     this.name = "BackupFailure";
     this.failureCode = failureCode;
+    this.onlineFallback = ONLINE_FAILURE_CODES.includes(failureCode) ? failureCode : null;
   }
 }
 
@@ -107,6 +124,10 @@ export function parseStatus(text) {
     return null;
   }
   if (!validTarget(value.local) || !(value.local.mode === null || value.local.mode === "online" || value.local.mode === "quiesced") || !nullableNumber(value.local.outageMs)) {
+    return null;
+  }
+  // Absent in a file an older version wrote.
+  if (value.local.onlineFallback !== undefined && value.local.onlineFallback !== null && !ONLINE_FAILURE_CODES.includes(value.local.onlineFallback)) {
     return null;
   }
   if (value.destinations === null || typeof value.destinations !== "object") {
@@ -200,6 +221,8 @@ export function buildStatus({ previous, now, local, attempts, configuredIds }) {
       ...(committed === null ? {} : { snapshotId: committed.snapshotId, bytes: committed.bytes }),
       mode: local.outcome === "ok" ? local.mode : previous?.local?.mode ?? null,
       outageMs: local.outcome === "ok" ? local.outageMs : previous?.local?.outageMs ?? null,
+      // Why this run did not take its snapshot online, or null: it did, or online was not asked for.
+      onlineFallback: local.onlineFallback ?? null,
     },
     destinations,
     ...(Object.keys(drills).length === 0 ? {} : { drills }),

@@ -285,7 +285,7 @@ export async function ensureResticImage({ image, signal = null, logger, timeoutM
   if (signal?.aborted) {
     return false;
   }
-  logger.info(`Pulling the pinned restic image ${image}.`);
+  logger.info(`Pulling the pinned image ${image}.`);
   return (await dockerExitCode(["pull", image], { timeoutMs, signal, spawnProcess })) === 0;
 }
 
