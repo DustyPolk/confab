@@ -2719,7 +2719,7 @@ function listPreviousConfigDirs(backupDir) {
 export function reportPreviousConfigDirs({ backupDir, logger }) {
   for (const { dir } of listPreviousConfigDirs(backupDir)) {
     logger.warn(
-      `${dir} was left by a restore that crashed or could not roll back: it holds the deployment configuration files from before that restore, secrets included (index.json says where each one belongs). Remove it once the configuration in place is confirmed.`,
+      `${dir} was left by a restore that crashed or could not roll back: it holds the deployment configuration files from before that restore, secrets included (index.json says where each one belongs). Remove it once the configuration in place is confirmed. A restore that succeeds removes it when it is more than a day old, so copy what you still need from it first.`,
     );
   }
 }

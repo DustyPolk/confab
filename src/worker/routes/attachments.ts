@@ -63,7 +63,7 @@ export function attachmentClaimErrorResponse(reason: AttachmentClaimError): Resp
       });
     case "not_stored":
       return validationErrorResponse({
-        attachmentIds: "One or more Attachments have not finished uploading. Wait for the upload to finish, then send again.",
+        attachmentIds: "One or more Attachments have not finished uploading. Remove them, upload them again, then send.",
       });
   }
 }

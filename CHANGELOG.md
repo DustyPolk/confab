@@ -183,8 +183,7 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   bytes toward the quota. After the upgrade, files you delete stay on disk for up to 6 hours and
   count toward the storage quota until then, so a Workspace near its quota can have uploads refused
   for up to 6 hours after deletions. Uploads still pending at the upgrade (sent to the server but
-  not yet attached to a Message) cannot be attached: upload them again. A
-  `ATTACHMENT_R2_DELETE_GRACE_SECONDS` above 604800 is no longer used; the default applies. An earlier image refuses the migrated data directory, so a
+  not yet attached to a Message) cannot be attached: upload them again. An earlier image refuses the migrated data directory, so a
   rollback restores the pre-upgrade snapshot.
 - Migration 22 removes Members who are already deactivated from their private Channels, as if they
   had been deactivated under the new rule. It deletes only those membership rows. Members of those private Channels must add a reactivated Member again.
