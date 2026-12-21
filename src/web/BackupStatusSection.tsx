@@ -153,8 +153,7 @@ export function BackupStatusSection({ onSignedOut, onForbidden }: BackupStatusSe
 
   useEffect(() => {
     const controller = new AbortController();
-    // A refetch leaves the report on the page until the next one is here.
-    setLoad((current) => (current.phase === "loaded" ? current : { phase: "loading" }));
+    // A refetch leaves what is on the page, the failure and its Retry button included, until it has an answer.
     fetchBackupStatus(controller.signal).then(
       (data) => setLoad({ phase: "loaded", data, loadedAt: performance.now(), refreshFailure: null }),
       (error: unknown) => {
@@ -166,6 +165,11 @@ export function BackupStatusSection({ onSignedOut, onForbidden }: BackupStatusSe
     return () => controller.abort();
     // Loaded per visit, on Retry, on the interval, and on a return to the page; a parent's new callbacks must not load it again.
   }, [attempt, activityTick]);
+
+  const retry = () => {
+    setLoad({ phase: "loading" });
+    setAttempt((value) => value + 1);
+  };
 
   useEffect(() => {
     if (!visible) {
@@ -189,7 +193,7 @@ export function BackupStatusSection({ onSignedOut, onForbidden }: BackupStatusSe
             {load.message}
           </div>
           <div className="form-actions">
-            <button className="button" type="button" onClick={() => setAttempt((value) => value + 1)}>
+            <button className="button" type="button" onClick={retry}>
               Retry
             </button>
           </div>
@@ -213,6 +217,12 @@ function useServerNow(serverTime: string, loadedAt: number): string {
 function Report({ data, loadedAt, refreshFailure }: { data: BackupStatusResponse; loadedAt: number; refreshFailure: string | null }): React.JSX.Element {
   const { report } = data;
   const now = useServerNow(data.now, loadedAt);
+  const refreshNote =
+    refreshFailure === null ? null : (
+      <p className="muted" role="status">
+        {report === null ? "This could not be checked again, so a report may have arrived since." : "This report could not be refreshed, so a newer one may exist."} {refreshFailure}
+      </p>
+    );
   if (report === null) {
     return (
       <>
@@ -223,6 +233,7 @@ function Report({ data, loadedAt, refreshFailure }: { data: BackupStatusResponse
           Whoever runs the server sets this up: the backup script needs a status token. The deployment guide describes it under
           “Backup status for Admins”.
         </p>
+        {refreshNote}
       </>
     );
   }
@@ -239,11 +250,7 @@ function Report({ data, loadedAt, refreshFailure }: { data: BackupStatusResponse
       <p className="muted">
         Reported by the server <When iso={report.receivedAt} now={now} />.
       </p>
-      {refreshFailure === null ? null : (
-        <p className="muted" role="status">
-          This report could not be refreshed, so a newer one may exist. {refreshFailure}
-        </p>
-      )}
+      {refreshNote}
       <TargetCard name="On this server" status={status} target={status.local} now={now} sizeTerm="Size" drillId={null} />
       {destinationIds(status).map((id) => (
         <TargetCard

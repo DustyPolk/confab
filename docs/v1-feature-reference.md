@@ -368,7 +368,7 @@ destination with its last success and snapshot id, size, last attempt, last veri
 restore drill. Failure codes are shown in plain words. A snapshot saved by a run that then failed is
 shown apart from the last success. An open page loads the report again every 5 minutes while it is
 visible and when the tab is shown or focused again, and measures ages on the server's time; when it
-cannot, it says so and keeps the last report.
+cannot, it says so and keeps what it showed.
 
 ## Channels and Channel membership
 

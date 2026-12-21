@@ -247,6 +247,61 @@ test("an open page picks up a new report, and a report it cannot refresh keeps g
   });
 });
 
+test("an open page with no report says when it cannot check again", async ({ page }) => {
+  await withApp(async (app) => {
+    expect((await completeFirstRunSetup(app, ADMIN)).response.status).toBe(201);
+    await page.clock.install();
+    await signInThroughUi(page, app, ADMIN.email, ADMIN.password);
+    await page.goto(`${app.baseUrl}/admin/workspace`);
+    await expect(section(page).getByText("No backup has reported yet.")).toBeVisible();
+    await page.route("**/api/admin/backup-status", (route) => route.abort());
+    await page.clock.fastForward("05:01");
+    await expect(section(page).getByRole("status")).toHaveText(/^This could not be checked again, so a report may have arrived since\./);
+    await expect(section(page).getByText("No backup has reported yet.")).toBeVisible();
+    await page.unroute("**/api/admin/backup-status");
+    await page.clock.fastForward("05:01");
+    await expect(section(page).getByRole("status")).toHaveCount(0);
+  });
+});
+
+test("a failed first load stays as it is while the page tries again by itself", async ({ page }) => {
+  await withApp(async (app) => {
+    expect((await completeFirstRunSetup(app, ADMIN)).response.status).toBe(201);
+    await page.clock.install();
+    await signInThroughUi(page, app, ADMIN.email, ADMIN.password);
+    let requests = 0;
+    let offline = true;
+    await page.route("**/api/admin/backup-status", (route) => {
+      requests += 1;
+      return offline ? route.abort() : route.continue();
+    });
+    await page.goto(`${app.baseUrl}/admin/workspace`);
+    const alert = section(page).getByRole("alert");
+    const retry = section(page).getByRole("button", { name: "Retry" });
+    await expect(alert).toBeVisible();
+    await retry.focus();
+    // A new alert element, or a changed one, is what a screen reader announces.
+    await section(page).evaluate((element) => {
+      const changes: string[] = [];
+      Object.assign(window, { backupSectionChanges: changes });
+      new MutationObserver((records) => changes.push(...records.map((record) => record.type))).observe(element, { childList: true, subtree: true, characterData: true });
+    });
+    for (let round = 0; round < 3; round += 1) {
+      const before = requests;
+      const failed = page.waitForEvent("requestfailed");
+      await page.clock.fastForward("05:01");
+      await failed;
+      expect(requests).toBeGreaterThan(before);
+    }
+    await expect(retry).toBeFocused();
+    expect(await page.evaluate(() => (window as unknown as { backupSectionChanges: string[] }).backupSectionChanges)).toEqual([]);
+
+    offline = false;
+    await page.clock.fastForward("05:01");
+    await expect(section(page).getByText("No backup has reported yet.")).toBeVisible();
+  });
+});
+
 test("a Member cannot read the backup status, and a failed load offers a retry", async ({ page }) => {
   await withApp(async (app) => {
     const setup = await completeFirstRunSetup(app, ADMIN);
