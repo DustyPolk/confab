@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import {
   cleanupStaleArtifacts,
@@ -19,9 +19,17 @@ import {
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const created: string[] = [];
+
+afterEach(() => {
+  for (const dir of created.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 function backupDirWith(ages: Record<string, number>, nowMs: number): string {
   const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), "confab-prev-config-"));
+  created.push(backupDir);
   for (const [name, ageMs] of Object.entries(ages)) {
     const dir = path.join(backupDir, name);
     fs.mkdirSync(dir, { mode: 0o700 });
