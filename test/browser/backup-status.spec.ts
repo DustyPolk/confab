@@ -122,6 +122,7 @@ async function shoot(page: Page, state: string): Promise<void> {
     await expect(section(page).getByRole("heading", { level: 3, name: "Backups" })).toBeVisible();
     expect(await horizontalOverflow(page), `${state} ${theme} ${width}`).toBeLessThanOrEqual(0);
     await section(page).screenshot({ path: path.join(SHOTS, `${state}-${theme}-${width}.png`) });
+    await page.screenshot({ path: path.join(SHOTS, `page-${state}-${theme}-${width}.png`) });
   }
 }
 
