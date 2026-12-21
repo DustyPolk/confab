@@ -60,6 +60,7 @@ import {
   handleMessageReactionRemove,
 } from "./routes/messages";
 import { handlePasswordResetRequest } from "./routes/password-reset-request";
+import { BACKUP_STATUS_POST_PATH, handleAdminBackupStatus, handleBackupStatusPost } from "./routes/backup-status";
 import { handleHealth, handleRealtime } from "./routes/system";
 import {
   handleAdminEmailTest,
@@ -85,6 +86,7 @@ const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) => [
   r.admin("PATCH", "/api/workspace", handleWorkspacePatch),
   r.member("GET", "/api/members", handleMembersList),
   r.admin("POST", "/api/admin/email/test", handleAdminEmailTest),
+  r.admin("GET", "/api/admin/backup-status", handleAdminBackupStatus),
   r.admin("GET", "/api/admin/members", handleAdminMembersList),
   r.admin("PATCH", "/api/admin/members/:userId", handleAdminMemberUpdate),
   r.admin("POST", "/api/admin/members/:userId/password-resets", handleAdminMemberPasswordReset),
@@ -190,6 +192,11 @@ export async function handleRequest(
   ctx: ExecutionContext,
 ): Promise<Response> {
   const { pathname } = new URL(request.url);
+
+  // Ahead of the router, which would answer a wrong method or Origin in a way an unknown route does not.
+  if (pathname === BACKUP_STATUS_POST_PATH) {
+    return handleBackupStatusPost(request, env, ctx);
+  }
 
   if (pathname === "/api" || pathname.startsWith("/api/")) {
     return apiRouter.handle(request, env, ctx);

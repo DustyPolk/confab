@@ -146,6 +146,14 @@ export interface R2DeleteGraceInvalidLogEvent {
   graceSeconds: number;
 }
 
+/** `BACKUP_STATUS_TOKEN_SHA256` is set to something that is not a SHA-256, so the status route is off. */
+export interface BackupStatusTokenInvalidLogEvent {
+  ts: string;
+  level: "warn";
+  event: "config";
+  msg: "BACKUP_STATUS_TOKEN_SHA256 is not 64 hexadecimal characters; backup status posts are refused";
+}
+
 /**
  * An invalid email configuration. `problems` holds fixed sentences built from
  * setting names only, never from setting values.
@@ -205,7 +213,8 @@ export type AppLogEvent =
   | MailSendLogEvent
   | PasswordResetRequestLogEvent
   | StorageQuotaReachedLogEvent
-  | R2DeleteGraceInvalidLogEvent;
+  | R2DeleteGraceInvalidLogEvent
+  | BackupStatusTokenInvalidLogEvent;
 
 export type LogWriter = (event: AppLogEvent) => void;
 
@@ -581,6 +590,19 @@ export function logR2DeleteGraceInvalid(graceSeconds: number, write: LogWriter =
       event: "config",
       msg: "ATTACHMENT_R2_DELETE_GRACE_SECONDS is not a whole number of seconds from 1 to 604800 (7 days); using the default",
       graceSeconds,
+    },
+    write,
+  );
+}
+
+/** Warns that the status token setting is invalid (never the raw value). */
+export function logBackupStatusTokenInvalid(write: LogWriter = defaultLogWriter): void {
+  writeSafely(
+    {
+      ts: new Date().toISOString(),
+      level: "warn",
+      event: "config",
+      msg: "BACKUP_STATUS_TOKEN_SHA256 is not 64 hexadecimal characters; backup status posts are refused",
     },
     write,
   );

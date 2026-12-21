@@ -1645,6 +1645,18 @@ export const MIGRATIONS: readonly Migration[] = [
       END`,
     ],
   },
+  {
+    version: 24,
+    name: "backup_status",
+    statements: [
+      // The last status the host's backup script posted: one row, replaced by each post.
+      `CREATE TABLE backup_status (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        received_at TEXT NOT NULL,
+        record TEXT NOT NULL
+      )`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

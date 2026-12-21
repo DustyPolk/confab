@@ -3,6 +3,7 @@
  * Worker and the web client. Keep these aligned with the HTTP contracts.
  */
 import type { Avatar } from "./avatar";
+import type { BackupStatus } from "./backup-status";
 
 export type { Avatar };
 
@@ -919,4 +920,16 @@ export function deriveCapabilities(role: Role): Capabilities {
     startDirectMessages: true,
     manageOwnProfile: true,
   };
+}
+
+/** The last status the host's backup script posted, and when the Worker got it. */
+export interface BackupReport {
+  receivedAt: string;
+  status: BackupStatus;
+}
+
+/** Response of GET /api/admin/backup-status. `now` is the server's time, to measure ages from. */
+export interface BackupStatusResponse {
+  report: BackupReport | null;
+  now: string;
 }

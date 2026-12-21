@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 
 import {
   productionSharesOneClientIpKey,
+  isBackupStatusTokenHashInvalid,
   readR2DeleteGraceSetting,
   resolveAttachmentCleanupSweepSeconds,
   resolveR2DeleteGraceSeconds,
@@ -238,6 +239,14 @@ import {
   type UpdateMemberResult,
 } from "./domain/members";
 import {
+  getBackupReport as getBackupReportInTransaction,
+  storeBackupStatus as storeBackupStatusInTransaction,
+  throttleBackupStatusPost as throttleBackupStatusPostInTransaction,
+  type GetBackupReportResult,
+  type ThrottleBackupStatusInput,
+} from "./domain/backup-status";
+import type { BackupStatus } from "../shared/backup-status";
+import {
   beginPasswordResetAccept as beginPasswordResetAcceptInTransaction,
   checkPasswordResetRequest as checkPasswordResetRequestInTransaction,
   completePasswordResetAccept as completePasswordResetAcceptInTransaction,
@@ -281,6 +290,7 @@ import {
   logSearchIndexRebuildProgress,
   logSetupCompleted,
   logSetupRequired,
+  logBackupStatusTokenInvalid,
   logR2DeleteGraceInvalid,
   logSharedClientIpKeyWarning,
   logStorageQuotaReached,
@@ -780,6 +790,9 @@ export class Workspace extends DurableObject<Env> {
     if (invalid) {
       logR2DeleteGraceInvalid(seconds);
     }
+    if (isBackupStatusTokenHashInvalid(this.env)) {
+      logBackupStatusTokenInvalid();
+    }
     this.ctx.storage.sql.exec("UPDATE r2_delete_grace SET seconds = ? WHERE seconds != ?", seconds, seconds);
   }
 
@@ -1245,6 +1258,24 @@ export class Workspace extends DurableObject<Env> {
   /** Lists every Member with email, role, status, timestamps, Avatar, and reset metadata for an active Admin. */
   async listAdminMembers(input: ListAdminMembersInput): Promise<ListAdminMembersResult> {
     return this.runner.run((sql, nowMs) => listAdminMembersInTransaction(sql, input, nowMs));
+  }
+
+  /** Counts one backup status post that carried the token; false when the window is used up. */
+  async throttleBackupStatusPost(input: ThrottleBackupStatusInput): Promise<boolean> {
+    return this.runner.run(
+      (sql, nowMs) => throttleBackupStatusPostInTransaction(sql, input, nowMs),
+      () => ({ maintenance: "ensure_alarm" }),
+    );
+  }
+
+  /** Replaces the host's last backup status. */
+  async storeBackupStatus(status: BackupStatus): Promise<void> {
+    this.runner.run((sql, nowMs) => storeBackupStatusInTransaction(sql, status, nowMs));
+  }
+
+  /** The last backup status, for an active Admin. */
+  async getBackupReport(input: { actingUserId: string }): Promise<GetBackupReportResult> {
+    return this.runner.run((sql) => getBackupReportInTransaction(sql, input));
   }
 
   /** Lists active Members for pickers: ID, Handle, display name, and derived Avatar only. */
