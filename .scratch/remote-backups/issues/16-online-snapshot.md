@@ -33,3 +33,5 @@ the host lacks it.
 - A copy that outlasts the grace is tested with a clock in unit tests, not in Docker.
 - A Docker older than 26 falls back (no `volume-subpath`).
 - Real cloud destinations remain unverified (issue 01).
+- The review of this branch left two items open: the helper image pinned by digest, and a hostile
+  helper's `0700` directory in the staging tree (issue 17).
