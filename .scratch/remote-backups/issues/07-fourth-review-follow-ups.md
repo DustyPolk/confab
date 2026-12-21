@@ -1,0 +1,13 @@
+# 07: Follow-ups from the fourth review of backup destinations
+
+Status: needs-triage
+
+**Found by:** fourth independent review of `feature/backup-destinations` at `2076bb6`. Its verdict was merge. None of these breaks an invariant.
+
+1. **The stop-time claim is wrong for the local phase.** `deploy/systemd/confab-backup.service` (comment near line 48) says a stopped run exits within about 30 seconds, and `docs/deployment.md` says "within seconds". If `systemctl stop` lands during the workerd stop, the exit path is settle (grace + 10 s) + start + health wait (`CONFAB_HEALTH_TIMEOUT_SECONDS`, 60 s) + ping (10 s), about 112 s against `TimeoutStopSec=2min`. An operator who raises the health timeout to about 70 s gets a SIGKILL during the health wait, which leaves the lock (issue 02). With a `stop_grace_period` of about 100 s the SIGKILL lands during the settle wait and workerd stays stopped. Document the bound (grace + 10 s + health timeout + 10 s ≤ `TimeoutStopSec`), or derive `TimeoutStopSec` from it and warn at run time, as the run already does for `TimeoutStartSec`.
+2. **Two kinds of typo are ignored silently.** The key pattern in `scripts/lib/destination-config.mjs` (`/^CONFAB_DEST_([A-Z0-9]+)_([A-Z_]+)$/`) does not match a key with a lowercase ID (`CONFAB_DEST_loc_REPOSITORY`) or a trailing digit (`CONFAB_DEST_LOC_KEEP_DAILY2=1`). The run exits 0 and the setting is ignored. Defaults apply, so nothing goes elsewhere, but `env/backup.env.example` says a setting is "never silently skipped". Flag every `CONFAB_DEST_*` key the pattern does not parse.
+3. **`status.json` keeps a stale entry when no destination can be named** (for example `CONFAB_DESTINATIONS=loc`). The run exits 1 with a correct log message, and `status.json` still shows the previous `LOC: ok`. Same root as issue 06. Settle it before Phase 5 reads the file.
+4. **One exit guard has no test.** The `else if (outcome.settingsInvalid)` branch in `scripts/backup.mjs` is the only thing that makes the run in item 3 exit non-zero. Add a case with a run-wide problem and no nameable ID.
+5. **`systemdStartTimeoutMs` (`scripts/lib/backup-run.mjs`) has no test and misses user units.** It never fails a run. A hung `systemctl` adds 10 s inside the lock before workerd stops. Removing its InvocationID check survives every unit test.
+6. **`pnpm test:backup-remote` can fail falsely on a slow runner.** The cut-short-stop step kills `docker stop` 500 ms in and sleeps a fixed 5 s. Wait for a marker the container's trap touches.
+7. **"A signal still pings /fail" is too broad.** A signal during preflight, before the lock and its handlers exist, ends the run with no ping and no `status.json`. Nothing is stopped or held. Correct `docs/deployment.md` and ADR 0009.
