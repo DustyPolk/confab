@@ -14,6 +14,39 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - Deactivating a Member, from the Members page or its context menu, asks for confirmation first and
   says that the Member loses every private Channel seat and that reactivating does not restore it.
   Reactivating stays one click.
+- Backup destinations. List destinations in `env/backup.env` (`CONFAB_DESTINATIONS` and
+  `CONFAB_DEST_<ID>_*`) and the nightly backup uploads each committed snapshot, encrypted by
+  restic, to an S3-compatible bucket, Backblaze B2, Azure, Google Cloud Storage, a restic REST
+  server, or a local path. The upload is checked (the listing against the manifest, then a share
+  of the data read back), and each destination has its own retention. restic runs in a pinned
+  container (restic 0.20.0, by digest) on Docker's default bridge, never a Compose network, and
+  the chat server gets no route out and no bucket key. Create a repository with
+  `pnpm backup:init-destination <ID>`. A destination that fails never stops the others and never
+  touches the local snapshot; the run exits non-zero with a failure code. A wrong destination
+  setting or secret file, or a malformed `CONFAB_BACKUP_PING_URL`, never stops the local snapshot
+  either: one destination's own problem skips only that destination (`config_invalid`), a problem
+  that belongs to no one destination skips them all, and the run exits non-zero after the
+  snapshot. The password and keys
+  are never in a log, an argument, or `status.json`. The backup also writes
+  `<CONFAB_BACKUP_DIR>/status.json` and can ping `CONFAB_BACKUP_PING_URL`. A deployment with no
+  destinations behaves as before. Restoring from a destination is not automated yet. See ADR 0009
+  and `docs/deployment.md`, "Backup destinations".
+  - Each destination has one time budget for all its steps, `CONFAB_DEST_<ID>_BUDGET_MINUTES`
+    (default 60). A destination that runs out fails with `budget_exceeded`.
+  - SIGINT, SIGTERM, SIGHUP, or SIGQUIT (`systemctl stop`, the unit's start timeout, Ctrl-C, or a
+    dropped SSH session) stops the run cleanly, also while `workerd` is stopped for the copy.
+    `workerd` is restarted, the restic container is removed, `status.json` records `interrupted`,
+    the backup lock is released, the `/fail` ping is sent, and the exit status is 128 plus the
+    signal number. A closed terminal or pipe no longer ends a run. The lock-held message says what
+    to check before removing a lock that a SIGKILL left behind.
+  - The local snapshots are pruned before the uploads start.
+  - Google Cloud Storage takes a service-account key in
+    `CONFAB_DEST_<ID>_GOOGLE_CREDENTIALS_FILE`.
+  - A `rest:http://` repository with credentials must be on a loopback or private address.
+  - Init refuses a repository that holds another install's snapshots unless given
+    `--allow-other-install`. It keeps a new password file once `restic init` has started.
+- `pnpm test:backup-remote`, a Docker-backed test of the destinations against a pinned S3 test
+  server and a local path, with a CI job.
 
 ### Changed
 
@@ -28,11 +61,24 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - The Members panel of a private Channel now says that any member can remove any other member,
   including whoever created the Channel, that removals are not announced, and that a removed Member
   comes back only if a member adds them again.
+- `confab-backup.service` now allows 4 hours (`TimeoutStartSec=4h`, was 2h) and sets
+  `TimeoutStopSec=2min`. `TimeoutStartSec` must cover 83 minutes (at the default copy timeout,
+  grace period, and health wait) plus every destination's budget; `docs/deployment.md`,
+  "Scheduling", has the formula. A run under systemd warns, naming the numbers, when it does not.
+- A backup whose `workerd` stop is cut short (for example by `systemctl stop`) now waits for
+  `workerd` to finish stopping before it starts it again, and checks health afterwards. Before,
+  `workerd` could be left stopped.
+- A backup or restore command that a signal ends (for example a `docker cp` killed with the
+  backup's process group) now counts as failed. Before, it counted as successful, so a partial copy
+  could pass as complete.
 
 ### Upgrade notes
 
 - Migration 22 removes Members who are already deactivated from their private Channels, as if they
   had been deactivated under the new rule. It deletes only those membership rows. Members of those private Channels must add a reactivated Member again.
+- An installed `confab-backup.service` keeps its old timeouts until you install the new unit file
+  again (`sudo install -m 0644 deploy/systemd/confab-backup.service /etc/systemd/system/`, then
+  `sudo systemctl daemon-reload`). Do this before you add backup destinations.
 
 ## [0.2.0-beta.2] - 2026-12-20
 

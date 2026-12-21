@@ -145,3 +145,13 @@ _Avoid_: New message
 **Notification preference**:
 A Member's per-Conversation setting controlling whether new Messages trigger alerts (`all`, `mentions`, or `muted`).
 _Avoid_: Alert level, mute state, subscription mode
+
+### Backups
+
+**Snapshot**:
+A complete, checksummed copy of the Workspace's data and the deployment's configuration, taken by the host's backup script and restorable as a whole.
+_Avoid_: Backup file, dump
+
+**Backup destination**:
+A place outside the host's backup directory where each new Snapshot is also stored, encrypted: an S3-compatible bucket, Backblaze B2, Azure, Google Cloud Storage, a restic REST server, or a local path.
+_Avoid_: Remote, offsite target, mirror

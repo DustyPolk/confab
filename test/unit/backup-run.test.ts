@@ -1,0 +1,466 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import {
+  STOP_SIGNALS,
+  loadDestinationSettings,
+  planDestinations,
+  recordStatus,
+  signalExitCode,
+  uploadAll,
+  withBackupLock,
+  type LoadedSettings,
+} from "../../scripts/lib/backup-run.mjs";
+import { parseDestinations, type Destination } from "../../scripts/lib/destination-config.mjs";
+import { realOrResolved, run as runCommand } from "../../scripts/lib/ops.mjs";
+import { ensureResticImage, loadSecrets, runRestic, type ResticRunOptions } from "../../scripts/lib/restic.mjs";
+import type { ResticRunResult } from "../../scripts/lib/restic-commands.mjs";
+
+const IMAGE = `restic/restic:0.20.0@sha256:${"a".repeat(64)}`;
+const logger = { info: () => {}, warn: () => {}, error: () => {} };
+
+let tmp = "";
+beforeEach(() => {
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "confab-backup-run-"));
+});
+afterEach(() => {
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+function destinations(ids: string[]): Destination[] {
+  const env: Record<string, string> = { CONFAB_DESTINATIONS: ids.join(",") };
+  for (const id of ids) {
+    env[`CONFAB_DEST_${id}_REPOSITORY`] = `/mnt/${id.toLowerCase()}`;
+    env[`CONFAB_DEST_${id}_PASSWORD_FILE`] = "/etc/confab/pw";
+  }
+  const parsed = parseDestinations(env, { defaultResticImage: IMAGE });
+  if (!parsed.ok || parsed.rejected.length > 0) {
+    throw new Error("test destinations are invalid");
+  }
+  return parsed.settings.destinations;
+}
+
+function parseDestinationsOk(env: Record<string, string>): Destination[] {
+  const parsed = parseDestinations(env, { defaultResticImage: IMAGE });
+  if (!parsed.ok || parsed.rejected.length > 0) {
+    throw new Error("test destinations are invalid");
+  }
+  return parsed.settings.destinations;
+}
+
+/** Starts `node -e script` in place of the docker client, so the real process handling runs without Docker. */
+function fakeDocker(script: string) {
+  return ((_command: string, _args: readonly string[], options: object) => spawn(process.execPath, ["-e", script], options)) as unknown as typeof spawn;
+}
+
+function run(script: string, extra: Partial<Parameters<typeof runRestic>[0]> = {}) {
+  const removed: string[] = [];
+  const lines: string[] = [];
+  const [destination] = destinations(["NAS"]);
+  const started = Date.now();
+  const result = runRestic({
+    destination: destination!,
+    resticArgs: ["--json", "cat", "config"],
+    image: IMAGE,
+    cacheDir: "/var/backups/confab/.restic-cache/NAS",
+    credentials: null,
+    timeoutMs: 30_000,
+    onLine: (line) => lines.push(line),
+    spawnProcess: fakeDocker(script),
+    removeContainerNamed: (name) => removed.push(name),
+    stopGraceMs: 300,
+    ...extra,
+  });
+  return result.then((value) => ({ result: value, removed, lines, elapsedMs: Date.now() - started }));
+}
+
+describe("runRestic process handling", () => {
+  it("passes stdout to the reader a line at a time and leaves a finished container to --rm", async () => {
+    const { result, removed, lines } = await run(`process.stdout.write('{"a":1}\\n{"b"'); setTimeout(() => process.stdout.write(':2}\\n'), 20);`);
+    expect(result).toEqual({ exitCode: 0, stoppedBy: null, failureHint: null });
+    expect(lines).toEqual(['{"a":1}', '{"b":2}']);
+    expect(removed).toEqual([]);
+  });
+
+  it("reads a failure hint from stderr only when the run failed", async () => {
+    const failed = await run(`process.stderr.write("dial tcp 10.0.0.1:443: connect: connection refused\\n"); process.exit(1);`);
+    expect(failed.result).toEqual({ exitCode: 1, stoppedBy: null, failureHint: "network" });
+    const ok = await run(`process.stderr.write("dial tcp 10.0.0.1:443: connect: connection refused\\n");`);
+    expect(ok.result.failureHint).toBeNull();
+  });
+
+  it("stops a run at its timeout with SIGTERM and removes its container by name", async () => {
+    const { result, removed, elapsedMs } = await run(`process.on("SIGTERM", () => process.exit(130)); setInterval(() => {}, 1000);`, { timeoutMs: 200 });
+    expect(result).toMatchObject({ exitCode: 130, stoppedBy: "timeout" });
+    expect(removed).toHaveLength(1);
+    expect(removed[0]).toMatch(/^confab-restic-[0-9a-f]{12}$/);
+    expect(elapsedMs).toBeLessThan(5_000);
+  });
+
+  it("stops a run when its signal aborts", async () => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort("SIGTERM"), 100);
+    const { result, removed } = await run(`process.on("SIGTERM", () => process.exit(130)); setInterval(() => {}, 1000);`, { signal: controller.signal });
+    expect(result).toMatchObject({ exitCode: 130, stoppedBy: "signal" });
+    expect(removed).toHaveLength(1);
+  });
+
+  it("removes the container and kills the client when SIGTERM is not enough", async () => {
+    const { result, removed, elapsedMs } = await run(`process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`, { timeoutMs: 100 });
+    expect(result).toMatchObject({ exitCode: null, stoppedBy: "timeout" });
+    expect(removed.length).toBeGreaterThanOrEqual(1);
+    expect(elapsedMs).toBeLessThan(5_000);
+  });
+});
+
+describe("ensureResticImage", () => {
+  /** A docker client that answers `image inspect` with `inspectExit` and `pull` with `pullExit`, and records each call. */
+  function docker(inspectExit: number, pullExit: number) {
+    const calls: string[] = [];
+    const spawnProcess = ((_command: string, args: readonly string[], options: object) => {
+      calls.push(args[0]!);
+      return spawn(process.execPath, ["-e", `process.exit(${args[0] === "pull" ? pullExit : inspectExit})`], options);
+    }) as unknown as typeof spawn;
+    return { calls, spawnProcess };
+  }
+
+  it("does not pull an image that is already there", async () => {
+    const fake = docker(0, 1);
+    expect(await ensureResticImage({ image: IMAGE, logger, spawnProcess: fake.spawnProcess })).toBe(true);
+    expect(fake.calls).toEqual(["image"]);
+  });
+
+  it("pulls a missing image and reports whether the pull worked", async () => {
+    const pulled = docker(1, 0);
+    expect(await ensureResticImage({ image: IMAGE, logger, spawnProcess: pulled.spawnProcess })).toBe(true);
+    expect(pulled.calls).toEqual(["image", "pull"]);
+    expect(await ensureResticImage({ image: IMAGE, logger, spawnProcess: docker(1, 1).spawnProcess })).toBe(false);
+  });
+});
+
+describe("withBackupLock", () => {
+  it("handles SIGINT, SIGTERM, SIGHUP, and SIGQUIT, and maps each to 128 plus its number", () => {
+    expect([...STOP_SIGNALS]).toEqual(["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"]);
+    expect(STOP_SIGNALS.map((name) => signalExitCode(name))).toEqual([130, 143, 129, 131]);
+  });
+
+  it.each(["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] as const)("turns %s into an abort and releases the lock", async (name) => {
+    const before = process.listenerCount(name);
+    const outcome = await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ signal }) => {
+      expect(process.listenerCount(name)).toBe(before + 1);
+      process.emit(name, name);
+      expect(signal.aborted).toBe(true);
+      expect(signal.reason).toBe(name);
+      return "done";
+    });
+    expect(outcome).toEqual({ value: "done", interruptedBy: name });
+    expect(fs.existsSync(path.join(tmp, ".backup.lock"))).toBe(false);
+    expect(process.listenerCount(name)).toBe(before);
+  });
+
+  it("removes the lock file before it takes any signal handler off", async () => {
+    const lockFile = path.join(tmp, ".backup.lock");
+    const lockPresentAtOff: [string, boolean][] = [];
+    const off = process.off.bind(process);
+    process.off = ((event: string, listener: (...args: unknown[]) => void) => {
+      if ((STOP_SIGNALS as readonly string[]).includes(event)) {
+        lockPresentAtOff.push([event, fs.existsSync(lockFile)]);
+      }
+      return off(event, listener);
+    }) as typeof process.off;
+    try {
+      await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async () => "done");
+    } finally {
+      process.off = off;
+    }
+    expect(lockPresentAtOff).toEqual(STOP_SIGNALS.map((name) => [name, false]));
+  });
+
+  it("holds the lock for the body, turns SIGTERM into an abort, and lets go of every handler afterwards", async () => {
+    const before = { int: process.listenerCount("SIGINT"), term: process.listenerCount("SIGTERM") };
+    const lockFile = path.join(tmp, ".backup.lock");
+    const outcome = await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock, signal }) => {
+      expect(fs.existsSync(lockFile)).toBe(true);
+      expect(lock.held).toBe(true);
+      process.emit("SIGTERM", "SIGTERM");
+      expect(signal.aborted).toBe(true);
+      return "done";
+    });
+    expect(outcome).toEqual({ value: "done", interruptedBy: "SIGTERM" });
+    expect(fs.existsSync(lockFile)).toBe(false);
+    expect({ int: process.listenerCount("SIGINT"), term: process.listenerCount("SIGTERM") }).toEqual(before);
+  });
+
+  it("releases the lock when the body throws", async () => {
+    await expect(withBackupLock({ backupDir: tmp, purpose: "test", logger }, async () => {
+      throw new Error("local failure");
+    })).rejects.toThrow("local failure");
+    expect(fs.existsSync(path.join(tmp, ".backup.lock"))).toBe(false);
+  });
+
+  it("refuses a second holder and says what to check before removing the lock", async () => {
+    await withBackupLock({ backupDir: tmp, purpose: "first", logger }, async () => {
+      await expect(withBackupLock({ backupDir: tmp, purpose: "second", logger }, async () => "never")).rejects.toThrow(/systemctl status confab-backup.service.*rm /s);
+    });
+  });
+});
+
+describe("recordStatus", () => {
+  it("writes status.json only while the lock is held", async () => {
+    const local = { outcome: "failed" as const, failureCode: "config_invalid" as const, durationMs: null };
+    let released: Parameters<typeof recordStatus>[0]["lock"] | null = null;
+    await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock }) => {
+      recordStatus({ lock, backupDir: tmp, configuredIds: [], local, attempts: [], logger });
+      released = lock;
+    });
+    expect(JSON.parse(fs.readFileSync(path.join(tmp, "status.json"), "utf8")).local.failureCode).toBe("config_invalid");
+    expect(() => recordStatus({ lock: released!, backupDir: tmp, configuredIds: [], local, attempts: [], logger })).toThrow(/only while the backup lock is held/);
+  });
+});
+
+describe("uploadAll", () => {
+  function snapshotDir() {
+    const dir = path.join(tmp, "nightly-2026-12-13");
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, "manifest.json"), "{}\n");
+    return dir;
+  }
+  const manifest = {
+    id: "nightly-2026-12-13",
+    schemaVersion: 1,
+    createdAt: "2026-12-13T03:00:07.123Z",
+    data: { files: [] },
+    config: { files: [], renderedCompose: { storage: "config/compose.rendered.json", size: 5 } },
+  };
+
+  it("stops the running destination on abort, starts no other, and records both as interrupted", async () => {
+    const controller = new AbortController();
+    const asked: string[] = [];
+    const fake = async (options: ResticRunOptions): Promise<ResticRunResult> => {
+      asked.push(options.destination.id);
+      setTimeout(() => controller.abort("SIGTERM"), 5);
+      await new Promise((resolve) => options.signal?.addEventListener("abort", resolve, { once: true }));
+      return { exitCode: 130, stoppedBy: "signal", failureHint: null };
+    };
+    const settings: LoadedSettings = { destinations: destinations(["ONE", "TWO"]), resticImage: IMAGE, credentials: new Map() };
+    const attempts = await uploadAll({
+      settings,
+      backupDir: tmp,
+      snapshot: { dir: snapshotDir(), manifest, mode: "quiesced" },
+      projectName: "confab",
+      weekday: 1,
+      signal: controller.signal,
+      logger,
+      run: fake,
+      ensureImage: async () => true,
+    });
+    expect(asked).toEqual(["ONE"]);
+    expect(attempts).toMatchObject([
+      { id: "ONE", outcome: "failed", failureCode: "interrupted" },
+      { id: "TWO", outcome: "failed", failureCode: "interrupted" },
+    ]);
+  });
+
+  it("records every destination as interrupted when the signal comes during the image check", async () => {
+    const controller = new AbortController();
+    const asked: string[] = [];
+    const attempts = await uploadAll({
+      settings: { destinations: destinations(["ONE", "TWO"]), resticImage: IMAGE, credentials: new Map() },
+      backupDir: tmp,
+      snapshot: { dir: snapshotDir(), manifest, mode: "quiesced" },
+      projectName: "confab",
+      weekday: 1,
+      signal: controller.signal,
+      logger,
+      run: async (options) => {
+        asked.push(options.destination.id);
+        return { exitCode: 0, stoppedBy: null, failureHint: null };
+      },
+      ensureImage: async () => {
+        controller.abort("SIGHUP");
+        return false;
+      },
+    });
+    expect(asked).toEqual([]);
+    expect(attempts.map((attempt) => [attempt.id, attempt.outcome === "failed" ? attempt.failureCode : null])).toEqual([
+      ["ONE", "interrupted"],
+      ["TWO", "interrupted"],
+    ]);
+  });
+
+  it("fails every destination with image_unavailable, before any probe, when the image cannot be had", async () => {
+    const asked: string[] = [];
+    const fake = async (options: ResticRunOptions): Promise<ResticRunResult> => {
+      asked.push(options.destination.id);
+      return { exitCode: 0, stoppedBy: null, failureHint: null };
+    };
+    const attempts = await uploadAll({
+      settings: { destinations: destinations(["ONE", "TWO"]), resticImage: IMAGE, credentials: new Map() },
+      backupDir: tmp,
+      snapshot: { dir: snapshotDir(), manifest, mode: "quiesced" },
+      projectName: "confab",
+      weekday: 1,
+      signal: new AbortController().signal,
+      logger,
+      run: fake,
+      ensureImage: async () => false,
+    });
+    expect(asked).toEqual([]);
+    expect(attempts.map((attempt) => [attempt.id, attempt.outcome === "failed" ? attempt.failureCode : null])).toEqual([
+      ["ONE", "image_unavailable"],
+      ["TWO", "image_unavailable"],
+    ]);
+  });
+});
+
+describe("loadDestinationSettings", () => {
+  /** A layout of real directories: the backup directory, a checkout, a data volume, and a NAS mount outside them all. */
+  function layout() {
+    const dirs = { backupDir: path.join(tmp, "backups"), repoRoot: path.join(tmp, "checkout"), volume: path.join(tmp, "volume"), nas: path.join(tmp, "nas") };
+    for (const dir of Object.values(dirs)) {
+      fs.mkdirSync(dir);
+    }
+    const secret = (name: string, content: string, mode = 0o600) => {
+      const file = path.join(tmp, name);
+      fs.writeFileSync(file, content, { mode });
+      fs.chmodSync(file, mode);
+      return file;
+    };
+    return { ...dirs, password: secret("pw", "secret\n"), secret };
+  }
+  function load(dirs: ReturnType<typeof layout>, env: Record<string, string>) {
+    return loadDestinationSettings({ config: { backupDir: dirs.backupDir, repoRoot: dirs.repoRoot }, dataMount: { hostPath: dirs.volume }, env });
+  }
+  function rejectedIds(loaded: ReturnType<typeof load>) {
+    if (!loaded.ok) {
+      throw new Error(`unexpected global problems: ${loaded.problems.join("; ")}`);
+    }
+    return { usable: loaded.settings.destinations.map((entry) => entry.id), rejected: loaded.rejected.map((entry) => entry.id), problems: loaded.rejected.flatMap((entry) => entry.problems) };
+  }
+
+  it("refuses a local repository inside the live data volume, directly or through a link, including a path not created yet", () => {
+    const dirs = layout();
+    fs.symlinkSync(dirs.volume, path.join(dirs.nas, "link-to-volume"));
+    fs.symlinkSync(dirs.backupDir, path.join(dirs.nas, "link-to-backups"));
+    for (const repository of [
+      path.join(dirs.volume, "repo"),
+      path.join(dirs.nas, "link-to-volume"),
+      path.join(dirs.nas, "link-to-volume", "repo"),
+      path.join(dirs.nas, "link-to-backups", "sub-not-yet"),
+      path.join(dirs.nas, "link-to-backups", "a", "b-not-yet"),
+    ]) {
+      const result = rejectedIds(load(dirs, { CONFAB_DESTINATIONS: "NAS", CONFAB_DEST_NAS_REPOSITORY: repository, CONFAB_DEST_NAS_PASSWORD_FILE: dirs.password }));
+      expect(result.rejected, repository).toEqual(["NAS"]);
+      expect(result.problems.join(" "), repository).toContain("inside or around the live data volume");
+    }
+    const fine = rejectedIds(load(dirs, { CONFAB_DESTINATIONS: "NAS", CONFAB_DEST_NAS_REPOSITORY: path.join(dirs.nas, "restic-not-yet"), CONFAB_DEST_NAS_PASSWORD_FILE: dirs.password }));
+    expect(fine).toEqual({ usable: ["NAS"], rejected: [], problems: [] });
+  });
+
+  it("resolves the deepest existing ancestor of a path that does not exist yet", () => {
+    const dirs = layout();
+    fs.symlinkSync(dirs.backupDir, path.join(dirs.nas, "link"));
+    expect(realOrResolved(path.join(dirs.nas, "link", "x", "y"))).toBe(path.join(fs.realpathSync(dirs.backupDir), "x", "y"));
+    expect(realOrResolved(path.join(dirs.nas, "missing"))).toBe(path.join(fs.realpathSync(dirs.nas), "missing"));
+  });
+
+  it("rejects only the destination whose secret file is wrong; the others stay usable", () => {
+    const dirs = layout();
+    const loose = dirs.secret("loose", "secret\n", 0o644);
+    const env = {
+      CONFAB_DESTINATIONS: "ONE,TWO",
+      CONFAB_DEST_ONE_REPOSITORY: path.join(dirs.nas, "one"),
+      CONFAB_DEST_ONE_PASSWORD_FILE: loose,
+      CONFAB_DEST_TWO_REPOSITORY: path.join(dirs.nas, "two"),
+      CONFAB_DEST_TWO_PASSWORD_FILE: dirs.password,
+    };
+    const result = rejectedIds(load(dirs, env));
+    expect(result).toEqual({ usable: ["TWO"], rejected: ["ONE"], problems: ["ONE: the password file has mode 0644; it must be 0600 or 0400"] });
+  });
+
+  it("names a secret file whose owner changed, so only that destination is skipped", () => {
+    const dirs = layout();
+    const [destination] = parseDestinationsOk({ CONFAB_DESTINATIONS: "ONE", CONFAB_DEST_ONE_REPOSITORY: path.join(dirs.nas, "one"), CONFAB_DEST_ONE_PASSWORD_FILE: dirs.password });
+    expect(loadSecrets(destination!, { uid: process.getuid!() + 1 }).problems).toEqual(["ONE: the password file is not owned by the account that runs the backup"]);
+    expect(loadSecrets(destination!).problems).toEqual([]);
+  });
+
+  it("refuses a Google credentials file that is not a JSON object, and accepts one that is", () => {
+    const dirs = layout();
+    const gs = (file: string) => ({
+      CONFAB_DESTINATIONS: "GCS",
+      CONFAB_DEST_GCS_REPOSITORY: "gs:confab-backups:/prod",
+      CONFAB_DEST_GCS_PASSWORD_FILE: dirs.password,
+      CONFAB_DEST_GCS_GOOGLE_CREDENTIALS_FILE: file,
+    });
+    for (const [name, content] of [["text", "not json"], ["array", "[1]"], ["null", "null"], ["string", '"x"']] as const) {
+      const result = rejectedIds(load(dirs, gs(dirs.secret(`gcs-${name}`, content))));
+      expect(result.problems, name).toEqual([expect.stringMatching(/^GCS: the Google credentials file is not a JSON object/)]);
+    }
+    expect(rejectedIds(load(dirs, gs(dirs.secret("gcs-ok", '{"type":"service_account"}')))).usable).toEqual(["GCS"]);
+  });
+});
+
+describe("planDestinations", () => {
+  const options = { snapshotId: "nightly-2026-12-20", previousIds: ["OLD"] };
+  const settings = { destinations: [] as Destination[], resticImage: IMAGE, credentials: new Map() };
+
+  it("refuses one destination with config_invalid and lets the others upload", () => {
+    const [two] = destinations(["TWO"]);
+    const planned = planDestinations(
+      { ok: true, settings: { ...settings, destinations: [two!] }, rejected: [{ id: "ONE", problems: ["ONE: the password file is empty"] }], namedIds: ["ONE", "TWO"] },
+      options,
+    );
+    expect(planned.settings.destinations.map((entry) => entry.id)).toEqual(["TWO"]);
+    expect(planned.refused).toEqual([{ id: "ONE", outcome: "failed", failureCode: "config_invalid", snapshotId: "nightly-2026-12-20", durationMs: 0, verifiedAt: null }]);
+    expect(planned.configuredIds).toEqual(["ONE", "TWO"]);
+    expect(planned.problems).toHaveLength(1);
+    expect(planned.problems[0]).toContain("Destination ONE does not upload this run");
+    expect(planned.problems[0]).toContain("ONE: the password file is empty");
+  });
+
+  it("uploads nothing on a global problem, refuses every destination it can name, and keeps the last status's others", () => {
+    const planned = planDestinations({ ok: false, problems: ["CONFAB_DEST_ONE_KEEP_DAYLY is not a known destination setting"], namedIds: ["ONE", "TWO"] }, options);
+    expect(planned.settings.destinations).toEqual([]);
+    expect(planned.refused.map((attempt) => [attempt.id, attempt.outcome === "failed" ? attempt.failureCode : null])).toEqual([
+      ["ONE", "config_invalid"],
+      ["TWO", "config_invalid"],
+    ]);
+    expect(planned.configuredIds).toEqual(["ONE", "TWO", "OLD"]);
+    expect(planned.problems[0]).toContain("no destination uploads this run; the local snapshot is still taken");
+  });
+
+  it("has nothing to say about settings that are fine", () => {
+    expect(planDestinations({ ok: true, settings, rejected: [], namedIds: [] }, options)).toEqual({ settings, refused: [], configuredIds: [], problems: [] });
+  });
+});
+
+describe("ops.run", () => {
+  it("fails a command that a signal ended, so a copy it was making is never taken as complete", () => {
+    expect(runCommand("sh", ["-c", "kill -HUP $$"], { allowFailure: true }).status).toBe(129);
+    expect(() => runCommand("sh", ["-c", "kill -TERM $$"])).toThrow();
+    expect(runCommand("sh", ["-c", "exit 0"]).status).toBe(0);
+  });
+});
+
+describe("the logger on a closed terminal or pipe", () => {
+  it("drops lines it cannot write instead of ending the process", async () => {
+    const opsUrl = new URL("../../scripts/lib/ops.mjs", import.meta.url).href;
+    const script = `
+      const ops = await import(${JSON.stringify(opsUrl)});
+      const logger = ops.createLogger("t");
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      for (let i = 0; i < 50; i += 1) { logger.info("line " + i); logger.error("line " + i); }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      process.exitCode = 7;`;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "pipe"] });
+    child.stdout.destroy();
+    child.stderr.destroy();
+    const code = await new Promise((resolve) => child.on("close", (exitCode) => resolve(exitCode)));
+    expect(code).toBe(7);
+  });
+});

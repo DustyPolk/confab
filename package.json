@@ -32,7 +32,9 @@
     "smoke:production": "node scripts/smoke-production.mjs",
     "backup": "node scripts/backup.mjs",
     "restore": "node scripts/restore.mjs",
-    "test:backup-restore": "node scripts/test-backup-restore.mjs"
+    "backup:init-destination": "node scripts/backup-init-destination.mjs",
+    "test:backup-restore": "node scripts/test-backup-restore.mjs",
+    "test:backup-remote": "node scripts/test-backup-remote.mjs"
   },
   "dependencies": {
     "react": "19.3.1",

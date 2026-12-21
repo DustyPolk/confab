@@ -1,0 +1,288 @@
+// The shell around one backup run's destinations: the backup lock and what a
+// signal does while it is held, the destination settings, the uploads,
+// status.json, and the ping. scripts/backup.mjs takes the local snapshot in
+// between; scripts/test-backup-remote.mjs drives the same functions.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { STATUS_FILE_NAME, buildStatus, parseStatus, pingUrlFor } from "./backup-status.mjs";
+import { parseDestinations, parseSystemdTimespan } from "./destination-config.mjs";
+import * as ops from "./ops.mjs";
+import { ensureResticImage, loadSecrets, openResticSession, uploadToDestination } from "./restic.mjs";
+
+const PING_TIMEOUT_MS = 10_000;
+
+/**
+ * The signals that stop a run cleanly. SIGHUP is a dropped SSH session or a
+ * closed terminal; SIGQUIT is Ctrl-\\. SIGPIPE is not here: Node ignores it,
+ * and a write to a closed pipe fails with EPIPE instead, which the logger
+ * swallows (ops.createLogger).
+ */
+export const STOP_SIGNALS = Object.freeze(["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"]);
+
+/** The exit status for a run a signal stopped: 128 plus the signal number (129 SIGHUP, 130 SIGINT, 131 SIGQUIT, 143 SIGTERM). */
+export function signalExitCode(signal) {
+  return 128 + (os.constants.signals[signal] ?? 0);
+}
+
+/**
+ * Holds the backup lock for `body`. Each of STOP_SIGNALS aborts the signal
+ * passed to `body`, which stops at its next step; the lock is released in
+ * every path but SIGKILL. The handlers come off only after the release,
+ * because with no handler a signal ends the process at once, lock and all.
+ *
+ * @returns {Promise<{ value: unknown, interruptedBy: string | null }>}
+ */
+export async function withBackupLock({ backupDir, purpose, logger }, body) {
+  const lock = ops.acquireLock({ backupDir, purpose, logger });
+  const controller = new AbortController();
+  const onSignal = (signal) => {
+    if (!controller.signal.aborted) {
+      logger.warn(`Received ${signal}; stopping the run, recording status.json, and releasing the lock.`);
+      controller.abort(signal);
+    }
+  };
+  for (const name of STOP_SIGNALS) {
+    process.on(name, onSignal);
+  }
+  try {
+    const value = await body({ lock, signal: controller.signal });
+    return { value, interruptedBy: controller.signal.aborted ? controller.signal.reason : null };
+  } finally {
+    lock.release();
+    for (const name of STOP_SIGNALS) {
+      process.off(name, onSignal);
+    }
+  }
+}
+
+/**
+ * Finds a Compose project's workerd container and its /data mount, the way
+ * every script that must keep away from the live data volume does.
+ */
+export function findWorkerd(projectName) {
+  const container = ops.findServiceContainer(projectName, "workerd");
+  if (container === null) {
+    throw new Error(
+      `No workerd container found for Compose project ${JSON.stringify(projectName)}. Start the production stack (docker compose up -d) first.`,
+    );
+  }
+  return { container, dataMount: ops.containerDataMount(container.info) };
+}
+
+/** Renders the Compose project, then finds its workerd container and /data mount. */
+export function locateWorkerd(config) {
+  const { rendered, projectName } = ops.renderCompose(config);
+  return { rendered, projectName, ...findWorkerd(projectName) };
+}
+
+/**
+ * Parses the destination settings and, with `withSecrets`, checks every
+ * destination's secret files. A local repository is compared with the live
+ * data volume, the checkout, the backup directory, and Docker's storage by
+ * real path, so a symlink cannot carry it inside one. Problems name settings
+ * and files, never values. A destination whose own settings or secret files
+ * are wrong is rejected alone (parseDestinations says which problems are
+ * whose).
+ *
+ * @returns {{ ok: true, settings: { destinations: object[], resticImage: string, credentials: Map<string, Record<string, string> | null> }, rejected: { id: string, problems: string[] }[], namedIds: string[] }
+ *   | { ok: false, problems: string[], namedIds: string[] }}
+ */
+export function loadDestinationSettings({ config, dataMount, env = process.env, withSecrets = true }) {
+  const parsed = parseDestinations(env, {
+    forbiddenRoots: [config.backupDir, config.repoRoot, dataMount.hostPath],
+    realPath: ops.realOrResolved,
+    defaultResticImage: ops.PINNED_IMAGES.restic,
+  });
+  if (!parsed.ok) {
+    return parsed;
+  }
+  const destinations = [];
+  const rejected = [...parsed.rejected];
+  const credentials = new Map();
+  for (const destination of parsed.settings.destinations) {
+    const loaded = withSecrets ? loadSecrets(destination) : { credentials: null, problems: [] };
+    if (loaded.problems.length > 0) {
+      rejected.push({ id: destination.id, problems: loaded.problems });
+    } else {
+      destinations.push(destination);
+      credentials.set(destination.id, loaded.credentials);
+    }
+  }
+  const order = (id) => parsed.namedIds.indexOf(id);
+  rejected.sort((a, b) => order(a.id) - order(b.id));
+  return { ok: true, settings: { ...parsed.settings, destinations, credentials }, rejected, namedIds: parsed.namedIds };
+}
+
+/**
+ * Decides what the run does with each listed destination, given what
+ * loadDestinationSettings returned. A destination whose own settings are
+ * wrong gets a config_invalid attempt and the others still upload; a problem
+ * that belongs to no one destination gives every destination that can be
+ * named a config_invalid attempt, and none uploads. Either way the local
+ * snapshot is still taken. `previousIds` are the destinations the last
+ * status.json lists; when the settings are unusable their entries are kept.
+ *
+ * @returns {{ settings: object, refused: object[], configuredIds: string[], problems: string[] }}
+ */
+export function planDestinations(loaded, { snapshotId, previousIds }) {
+  const refuse = (id) => ({ id, outcome: "failed", failureCode: "config_invalid", snapshotId, durationMs: 0, verifiedAt: null });
+  if (!loaded.ok) {
+    return {
+      settings: { destinations: [], resticImage: ops.PINNED_IMAGES.restic, credentials: new Map() },
+      refused: loaded.namedIds.map(refuse),
+      configuredIds: [...new Set([...loaded.namedIds, ...previousIds])],
+      problems: [
+        `The backup destination settings are invalid, so no destination uploads this run; the local snapshot is still taken:\n- ${loaded.problems.join("\n- ")}`,
+      ],
+    };
+  }
+  return {
+    settings: loaded.settings,
+    refused: loaded.rejected.map(({ id }) => refuse(id)),
+    configuredIds: loaded.namedIds,
+    problems: loaded.rejected.map(
+      ({ id, problems }) => `Destination ${id} does not upload this run (config_invalid); the local snapshot and the other destinations still run:\n- ${problems.join("\n- ")}`,
+    ),
+  };
+}
+
+/**
+ * Uploads a committed snapshot to each destination in order. A destination's
+ * failure never stops the next. An aborted `signal` stops the running
+ * destination and starts no other: that one and every destination not yet
+ * attempted are recorded as interrupted. Returns one attempt per destination.
+ */
+export async function uploadAll({ settings, backupDir, snapshot, projectName, weekday, signal, logger, run, ensureImage = ensureResticImage }) {
+  const manifestSize = fs.statSync(path.join(snapshot.dir, "manifest.json")).size;
+  const failed = (destination, failureCode) => ({ id: destination.id, outcome: "failed", failureCode, snapshotId: snapshot.manifest.id, durationMs: 0, verifiedAt: null });
+  if (settings.destinations.length > 0 && !(await ensureImage({ image: settings.resticImage, signal, logger }))) {
+    if (signal.aborted) {
+      return settings.destinations.map((destination) => failed(destination, "interrupted"));
+    }
+    logger.error(`The restic image ${settings.resticImage} is not on this host and could not be pulled; every destination failed with image_unavailable.`);
+    return settings.destinations.map((destination) => failed(destination, "image_unavailable"));
+  }
+  const attempts = [];
+  for (const destination of settings.destinations) {
+    if (signal.aborted) {
+      attempts.push(failed(destination, "interrupted"));
+      continue;
+    }
+    let session;
+    try {
+      session = openResticSession({
+        destination,
+        image: settings.resticImage,
+        backupDir,
+        credentials: settings.credentials.get(destination.id) ?? null,
+        snapshotDir: snapshot.dir,
+        run,
+      });
+    } catch {
+      logger.error(`Destination ${destination.id}: its restic cache directory could not be prepared; failed with unknown.`);
+      attempts.push(failed(destination, "unknown"));
+      continue;
+    }
+    attempts.push(
+      await uploadToDestination({
+        session,
+        manifest: snapshot.manifest,
+        manifestSize,
+        projectName,
+        mode: snapshot.mode,
+        weekday,
+        signal,
+        logger,
+      }),
+    );
+  }
+  return attempts;
+}
+
+function readStatus(backupDir) {
+  try {
+    return parseStatus(fs.readFileSync(path.join(backupDir, STATUS_FILE_NAME), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/** The destination IDs the last status.json lists, for a run whose settings are unusable. */
+export function previouslyConfiguredIds(backupDir) {
+  return Object.keys(readStatus(backupDir)?.destinations ?? {});
+}
+
+/**
+ * Reads status.json, folds this run in, and writes it back atomically. Only
+ * the holder of the backup lock may do this, so two runs never interleave the
+ * read and the write. A failure to write is logged and never fails the run.
+ */
+export function recordStatus({ lock, backupDir, configuredIds, local, attempts, logger }) {
+  if (!lock.held) {
+    throw new Error("Internal error: status.json is written only while the backup lock is held.");
+  }
+  try {
+    const status = buildStatus({ previous: readStatus(backupDir), now: new Date().toISOString(), local, attempts, configuredIds });
+    ops.writeJsonFile(path.join(backupDir, STATUS_FILE_NAME), status, 0o600);
+  } catch (error) {
+    logger.warn(`Could not write ${STATUS_FILE_NAME}: ${ops.formatError(error)}`);
+  }
+}
+
+/**
+ * Uploads the committed snapshot and records the run in status.json, all
+ * under the lock. `refused` are attempts already decided for destinations
+ * that do not upload this run (config_invalid); they are recorded with the
+ * rest. `configuredIds` defaults to the attempts' IDs. Returns every attempt.
+ */
+export async function uploadAndRecord({ lock, signal, settings, refused = [], configuredIds, backupDir, snapshot, local, projectName, weekday, logger, run, ensureImage }) {
+  const uploaded = await uploadAll({ settings, backupDir, snapshot, projectName, weekday, signal, logger, run, ensureImage });
+  const attempts = [...uploaded, ...refused];
+  recordStatus({ lock, backupDir, configuredIds: configuredIds ?? attempts.map((attempt) => attempt.id), local, attempts, logger });
+  return attempts;
+}
+
+/**
+ * The unit's TimeoutStartSec in milliseconds when this process is a systemd
+ * system service's main invocation, or null (a manual run, or anything that
+ * cannot be read). The unit comes from /proc/self/cgroup, and its
+ * InvocationID must match ours, so a terminal that inherited INVOCATION_ID
+ * from a user service is not mistaken for the backup unit.
+ */
+export function systemdStartTimeoutMs({ env = process.env } = {}) {
+  if (env.INVOCATION_ID === undefined) {
+    return null;
+  }
+  let unit;
+  try {
+    unit = /\/([A-Za-z0-9:_.@-]+\.service)\s*$/m.exec(fs.readFileSync("/proc/self/cgroup", "utf8"))?.[1];
+  } catch {
+    return null;
+  }
+  if (unit === undefined) {
+    return null;
+  }
+  const shown = ops.run("systemctl", ["show", "-p", "InvocationID", "-p", "TimeoutStartUSec", "--", unit], { allowFailure: true, timeoutMs: 10_000 });
+  const values = Object.fromEntries(shown.stdout.split("\n").map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
+  if (shown.status !== 0 || values.InvocationID !== env.INVOCATION_ID) {
+    return null;
+  }
+  return parseSystemdTimespan(values.TimeoutStartUSec ?? "");
+}
+
+/**
+ * Sends the dead-man's-switch ping: the URL on success, `<URL>/fail`
+ * otherwise. Never fails the run. The URL is a secret and is never logged.
+ */
+export async function sendPing(url, outcome, logger) {
+  try {
+    const response = await ops.fetchUrl(pingUrlFor(url, outcome), { timeoutMs: PING_TIMEOUT_MS });
+    if (response.status < 200 || response.status > 299) {
+      logger.warn(`The ping URL answered HTTP ${response.status}; check CONFAB_BACKUP_PING_URL. The URL is a secret and is not shown.`);
+    }
+  } catch {
+    logger.warn("The ping URL could not be reached; the URL is a secret and is not shown.");
+  }
+}

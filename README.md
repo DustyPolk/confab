@@ -159,6 +159,12 @@ strict in-memory two-container Compose allowlist before touching disk, restores 
 created files on failure. Systemd templates live in `deploy/systemd/` and
 `env/backup.env.example`.
 
+To keep an encrypted copy off the host, list backup destinations (an S3-compatible bucket, Backblaze
+B2, Azure, Google Cloud Storage, a restic REST server, or a local path) in `env/backup.env`. The
+backup then uploads each snapshot with restic, verifies it, and applies per-destination retention,
+without giving the chat server any network route or bucket key. See
+[Backup destinations](docs/deployment.md#backup-destinations).
+
 See [docs/deployment.md](docs/deployment.md) for the complete deployment, TLS, hardening,
 scheduling, restore, and upgrade runbooks.
 
@@ -172,9 +178,10 @@ scheduling, restore, and upgrade runbooks.
   one `transactionSync` at Workspace DO startup. Workspace SQLite (`<data-dir>/confab-Workspace/`)
   and local R2 bytes (`<data-dir>/r2/`) form one indivisible backup unit.
 - **ADRs and terminology:** See [GLOSSARY.md](GLOSSARY.md) for canonical domain terms and
-  [docs/adr/](docs/adr/) for architectural decisions (`0001`–`0007`: workerd runtime,
+  [docs/adr/](docs/adr/) for architectural decisions (`0001`–`0009`: workerd runtime,
   single-Workspace DO, private Conversation isolation, invite-only local auth, local R2 Attachment
-  storage, in-DO FTS5 Message search, and ephemeral WebSocket Presence).
+  storage, in-DO FTS5 Message search, ephemeral WebSocket Presence, optional outbound email, and
+  restic backup destinations).
 
 ### Project layout
 
@@ -382,7 +389,7 @@ Set `CONFAB_SKIP_BUILD=1` to reuse an existing `dist/` build when iterating on t
 ## Documentation
 
 - [GLOSSARY.md](GLOSSARY.md): canonical domain vocabulary
-- [docs/adr/](docs/adr/): Architecture Decision Records (`0001`–`0007`)
+- [docs/adr/](docs/adr/): Architecture Decision Records (`0001`–`0009`)
 - [docs/deployment.md](docs/deployment.md): production deployment, TLS, hardening, logging, backups, restore, and upgrade runbooks
 - [docs/v1-feature-reference.md](docs/v1-feature-reference.md): detailed HTTP API contracts, realtime events, feature specifications, and schema migrations (`1`–`16`) through `v0.2`
 - [docs/test-inventory.md](docs/test-inventory.md): black-box harness design and historical test-suite inventory

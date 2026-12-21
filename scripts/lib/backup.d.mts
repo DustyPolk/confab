@@ -33,6 +33,8 @@ export const PINNED_IMAGES: Readonly<{
   caddyVersion: string;
   caddy: string;
   nodeBuild: string;
+  resticVersion: string;
+  restic: string;
 }>;
 export interface ConfigFileDescriptor {
   readonly name: AllowedConfigFileName;

@@ -59,3 +59,18 @@ jobs:
             playwright-report/
           if-no-files-found: ignore
           retention-days: 7
+
+  # Real restic and a pinned S3 test server in Docker. The script uses only Node
+  # built-ins and the Docker CLI, so it needs no dependency install.
+  backup-remote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.12.1
+
+      - name: Backup destinations against a pinned S3 test server
+        run: node scripts/test-backup-remote.mjs
