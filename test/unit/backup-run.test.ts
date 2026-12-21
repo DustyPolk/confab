@@ -348,10 +348,20 @@ describe("reportRun", () => {
     expect(parseStatus(fs.readFileSync(path.join(tmp, "status.json"), "utf8"))).toEqual(posted[0]);
   });
 
-  it("posts nothing when the run has no status of its own", async () => {
+  it("fails a run whose status the parser refuses, which would otherwise end well and tell no one", async () => {
     await run(async ({ record }) => record(facts(ok)));
+    const before = fs.readFileSync(path.join(tmp, "status.json"), "utf8");
     const bad = { ...ok, snapshotId: "not a snapshot id" };
-    expect((await run(async ({ record }) => record(facts(bad)))).posted).toEqual([]);
+    const quiet = await run(async ({ record }) => record(facts(bad)));
+    expect(quiet.posted).toEqual([]);
+    expect(String(quiet.error)).toMatch(/could not be recorded or posted.*A snapshot this run committed is kept/);
+    expect(fs.readFileSync(path.join(tmp, "status.json"), "utf8")).toBe(before);
+    // A run that failed already keeps its own reason.
+    const loud = await run(async ({ record }) => {
+      record(facts(bad));
+      throw new Error("no space");
+    });
+    expect(String(loud.error)).toContain("no space");
   });
 });
 
@@ -394,7 +404,7 @@ describe("recordDrill", () => {
 
   it("records a destination the last backup has no entry for, and writes nothing without status.json", async () => {
     await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock }) => {
-      expect(recordDrill({ lock, backupDir: tmp, id: "NAS", outcome: "ok", logger })).toEqual({ recorded: false, lastUploaded: null, status: null });
+      expect(recordDrill({ lock, backupDir: tmp, id: "NAS", outcome: "ok", logger })).toEqual({ recorded: false, refused: false, lastUploaded: null, status: null });
       expect(fs.existsSync(statusFile())).toBe(false);
       recordStatus({ lock, backupDir: tmp, configuredIds: ["NAS"], local, attempts: [upload("NAS")], logger });
       expect(recordDrill({ lock, backupDir: tmp, id: "OTHER", outcome: "failed", failureCode: "config_invalid", logger })).toMatchObject({ recorded: true, lastUploaded: null });
@@ -442,6 +452,13 @@ describe("settleDrill", () => {
     expect(await settle({ ok: true, value: "nightly-2026-12-13" })).toMatchObject({ posted: [], error: null });
     await record();
     expect((await settle({ ok: false, code: "gave_way", message: "" })).posted).toEqual([]);
+  });
+
+  it("fails a drill that passed when the parser refuses its status, and lets one that failed keep its own reason", async () => {
+    await record();
+    const passed = await settle({ ok: true, value: "not a snapshot id" });
+    expect(passed.posted).toEqual([]);
+    expect(String(passed.error)).toContain("could not be recorded or posted");
   });
 });
 

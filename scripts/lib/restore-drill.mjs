@@ -51,12 +51,13 @@ export async function drill({ config, destination, openSession, signal, logger }
  * Records the outcome under the lock (not when the drill gave way), posts it
  * whether or not status.json could be written, and says if the destination
  * looks rolled back. `post` gets the status and that it is this drill's.
+ * Throws when a drill that passed has nowhere to say so.
  */
 export async function settleDrill({ lock, value, backupDir, id, logger, post }) {
   if (value.code === "gave_way") {
     return;
   }
-  const { recorded, lastUploaded, status } = recordDrill({
+  const { recorded, refused, lastUploaded, status } = recordDrill({
     lock,
     backupDir,
     id,
@@ -70,6 +71,9 @@ export async function settleDrill({ lock, value, backupDir, id, logger, post }) 
   }
   if (status !== null) {
     await post({ status, drill: id });
+  }
+  if (refused && value.ok) {
+    throw new Error("The drill passed, but its outcome could not be recorded or posted (see above).");
   }
   if (value.ok && lastUploaded !== null && value.value < lastUploaded) {
     logger.warn(

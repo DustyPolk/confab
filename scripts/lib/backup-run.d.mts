@@ -113,7 +113,7 @@ export function recordDrill(options: {
   failureCode?: string | null;
   snapshotId?: string | null;
   logger: Logger;
-}): { recorded: boolean; lastUploaded: string | null; status: BackupStatus | null };
+}): { recorded: boolean; refused: boolean; lastUploaded: string | null; status: BackupStatus | null };
 
 /** What one run records in status.json. */
 export interface RunFacts {

@@ -290,8 +290,9 @@ export async function uploadAll({ settings, backupDir, snapshot, projectName, we
 
 /**
  * The one writer of status.json. A status its own parser refuses is not
- * written: the next run could not read it and would drop all history. A
- * failure is logged and never fails the run.
+ * written: the next run could not read it and would drop all history. The run
+ * then fails (reportRun, and the drill's settle), because nothing tells anyone
+ * how it went. A file that cannot be written is logged and fails nothing.
  *
  * @returns {{ written: boolean, status: object | null }} `status` is this run's own even when the file could not be written; null when the parser refuses it
  */
@@ -327,9 +328,9 @@ function readStatus(backupDir, onDropped) {
  * Records a restore drill's outcome for destination `id` in status.json's
  * `drills`, under the held backup lock. Returns the snapshot id status.json
  * last recorded uploading to the destination (null if none), whether the file
- * was written, and the status with this drill in it, written or not. With no
- * readable status.json (no backup has run) there is nothing to record on, and
- * `status` is null.
+ * was written, and the status with this drill in it, written or not. `status`
+ * is null with no readable status.json (no backup has run), because there is
+ * nothing to record on, and when the parser refuses it, which is `refused`.
  */
 export function recordDrill({ lock, backupDir, id, outcome, failureCode = null, snapshotId = null, logger }) {
   if (!lock.held) {
@@ -340,7 +341,7 @@ export function recordDrill({ lock, backupDir, id, outcome, failureCode = null, 
   const next = recordDrillRun({ previous, now: new Date().toISOString(), id, outcome, failureCode, snapshotId, onDropped });
   const lastUploaded = previous?.destinations?.[id]?.snapshotId ?? null;
   const { written, status } = next === null ? { written: false, status: null } : writeStatus({ backupDir, status: next, logger });
-  return { recorded: written, lastUploaded, status };
+  return { recorded: written, refused: next !== null && status === null, lastUploaded, status };
 }
 
 /** The destination IDs the last status.json lists, for a run whose settings are unusable. */
@@ -352,7 +353,7 @@ export function previouslyConfiguredIds(backupDir) {
  * Reads status.json, folds this run in, and writes it back atomically. Only
  * the holder of the backup lock may do this, so two runs never interleave the
  * read and the write. A failure to write is logged and never fails the run.
- * Returns this run's status, written or not (see writeStatus).
+ * Returns this run's status, written or not, or null when the parser refuses it (see writeStatus).
  */
 export function recordStatus({ lock, backupDir, configuredIds, local, attempts, problems, logger }) {
   if (!lock.held) {
@@ -368,7 +369,8 @@ export function recordStatus({ lock, backupDir, configuredIds, local, attempts, 
  * produced, in every path. `body` gets `record`, recordStatus for this run,
  * which it calls once; when it throws before that, `unrecorded(error)` says
  * what to record. What is posted is never read back from status.json, which
- * holds an earlier run's status when this run could not write it.
+ * holds an earlier run's status when this run could not write it. A run whose
+ * status was refused, so that it is neither written nor posted, throws.
  */
 export async function reportRun({ lock, backupDir, logger, unrecorded, post }, body) {
   let recorded = false;
@@ -378,7 +380,11 @@ export async function reportRun({ lock, backupDir, logger, unrecorded, post }, b
     status = recordStatus({ lock, backupDir, logger, ...facts });
   };
   try {
-    return await body({ record });
+    const value = await body({ record });
+    if (recorded && status === null) {
+      throw new Error(`This run's status could not be recorded or posted (see above), so ${STATUS_FILE_NAME} still shows an earlier run. A snapshot this run committed is kept.`);
+    }
+    return value;
   } catch (error) {
     if (!recorded) {
       record(unrecorded(error));

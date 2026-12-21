@@ -2302,7 +2302,9 @@ read-only mounts: the token file and the script that posts. The status goes in o
 It does not mount `/data`. The script on the host never reads the token, so it is not in an argument, an environment
 variable, or a log. The container is removed after 10 seconds if it has not finished, and a signal
 to the run does not leave it behind. **A post that fails is logged and changes neither the run's
-exit status nor its snapshot.** The next run posts again.
+exit status nor its snapshot.** The next run posts again. A run whose status the scripts themselves
+refuse, which would be a bug in them, is neither recorded nor posted: it exits non-zero and sends the
+`/fail` ping, and a snapshot it committed is kept.
 
 The route the host posts to, `POST /api/internal/backup-status`, is not reachable from outside:
 
