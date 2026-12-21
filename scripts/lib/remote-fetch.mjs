@@ -1,0 +1,179 @@
+// Fetches one snapshot from a backup destination into a staging directory and
+// proves it has the shape the restore expects, before any of it is trusted.
+// The repository is hostile input: this runs, in order, the probe, the
+// snapshot lookup by `confab-id` tag, the manifest dump (1 MiB cap) and its
+// validation, the free-space check, the listing check, the download, and the
+// layout check. Each refusal happens before the next step downloads anything
+// more, the staging directory is removed on every path, and the staged tree
+// is then handed to the same validation a local snapshot gets. Pure
+// decisions live in remote-restore.mjs; restic runs through `openSession`,
+// which tests replace with a fake runner.
+import fs from "node:fs";
+import path from "node:path";
+
+import { validateManifest } from "./backup.mjs";
+import { FAILURE_HINTS } from "./backup-status.mjs";
+import * as ops from "./ops.mjs";
+import { checkStagedLayout, printableProblems, requiredBytes, sanitizeText, selectSnapshot, spaceVerdict } from "./remote-restore.mjs";
+import { compareSnapshotListing, expectedSnapshotFiles, resticCommands } from "./restic-commands.mjs";
+import { PROBE_TIMEOUT_MS, makeStepRunner } from "./restic.mjs";
+
+const STAGING_REMOTE_PREFIX = ".staging-remote-";
+/** Entries beyond the manifest's file list that the listing may hold before it counts as extra. */
+const LISTING_SLACK = 16;
+
+/** Makes every directory under `target` writable, so a snapshot's own modes cannot stop its removal. */
+function makeWritable(target) {
+  let stats;
+  try {
+    stats = fs.lstatSync(target);
+  } catch {
+    return;
+  }
+  if (!stats.isDirectory()) {
+    return;
+  }
+  fs.chmodSync(target, 0o700);
+  for (const name of fs.readdirSync(target)) {
+    makeWritable(path.join(target, name));
+  }
+}
+
+/** Removes a staging tree even when the snapshot restored directories with no write or search permission. */
+export function removeTree(target) {
+  try {
+    fs.rmSync(target, { recursive: true, force: true });
+    return;
+  } catch {
+    // restic restores directory modes; a snapshot may carry one that blocks removal
+  }
+  makeWritable(target);
+  fs.rmSync(target, { recursive: true, force: true });
+}
+
+/** Removes the downloads an earlier run left. Only called with the backup lock held. */
+export function removeStaleRemoteStaging({ backupDir, logger }) {
+  for (const entry of fs.readdirSync(backupDir, { withFileTypes: true })) {
+    if (entry.name.startsWith(STAGING_REMOTE_PREFIX)) {
+      removeTree(path.join(backupDir, entry.name));
+      logger.info("Removed a download left by an interrupted run.");
+    }
+  }
+}
+
+function kindOf(entry) {
+  return entry.isDirectory() ? "dir" : entry.isFile() ? "file" : "other";
+}
+
+function readEntries(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true }).map((entry) => ({ name: entry.name, type: kindOf(entry) }));
+}
+
+function freeBytes(statfs, dir) {
+  const stats = statfs(dir);
+  return Number(stats.bavail) * Number(stats.bsize);
+}
+
+const refuse = (code, message) => ({ ok: false, code, message });
+
+/**
+ * Fetches `requestedId` from the destination `openSession` talks to and runs
+ * `body` on the staged copy. Refusals and failures come back as
+ * `{ ok: false, code, message }`, the message fixed text; an error `body`
+ * throws propagates. Staging is gone when this returns or throws.
+ *
+ * @param openSession  `(restoreDir) => session`, a restic session whose restore mount is `restoreDir`
+ * @param body         `({ snapshotDir, info, manifest, resticSnapshot }) => Promise<unknown>`
+ * @returns {Promise<{ ok: true, value: unknown } | { ok: false, code: string, message: string }>}
+ */
+export async function withFetchedSnapshot(
+  { openSession, destination, requestedId, backupDir, signal = null, logger, statfs = fs.statfsSync, probeTimeoutMs = PROBE_TIMEOUT_MS, now = Date.now },
+  body,
+) {
+  const weekly = selectSnapshot([], requestedId);
+  if (!weekly.ok && weekly.code === "weekly_not_uploaded") {
+    return weekly;
+  }
+  const staging = ops.createStagingDir(backupDir, `remote-${requestedId}`);
+  try {
+    const step = makeStepRunner({ session: openSession(staging), signal, budgetMs: destination.budgetMs, now });
+    const failed = (result) => refuse(result.failureCode, `${FAILURE_HINTS[result.failureCode]} (${result.failureCode})`);
+
+    const probe = await step(resticCommands.probe(destination), { limitMs: probeTimeoutMs });
+    if (!probe.ok) return failed(probe);
+
+    const catalog = await step(resticCommands.catalog(destination, { snapshotId: requestedId }));
+    if (!catalog.ok) return failed(catalog);
+    const selected = selectSnapshot(catalog.value, requestedId);
+    if (!selected.ok) return selected;
+    const { resticSnapshot } = selected.chosen;
+    if (selected.others.length > 0) {
+      logger.warn(`${selected.others.length} older snapshot(s) in ${destination.id} carry the tag ${requestedId}; using the newest.`);
+    }
+
+    const dump = await step(resticCommands.dumpManifest(destination, { resticSnapshot }));
+    if (!dump.ok) return failed(dump);
+    let manifest;
+    try {
+      manifest = JSON.parse(dump.value);
+    } catch {
+      return refuse("manifest_invalid", `The manifest in ${destination.id} is not valid JSON. Nothing was downloaded.`);
+    }
+    const validation = validateManifest(manifest, { kind: "nightly", id: requestedId });
+    if (!validation.ok) {
+      return refuse(
+        "manifest_invalid",
+        `The manifest in ${destination.id} is not a valid ${requestedId} manifest; nothing was downloaded:\n- ${printableProblems(validation.problems).join("\n- ")}`,
+      );
+    }
+    const manifestBytes = Buffer.byteLength(dump.value);
+    const expected = expectedSnapshotFiles(manifest, manifestBytes);
+
+    const needed = requiredBytes(expected);
+    const space = spaceVerdict({ needed, free: freeBytes(statfs, backupDir) });
+    if (!space.ok) {
+      return refuse(
+        "not_enough_space",
+        space.needed === null
+          ? "The manifest's file sizes do not add up to a size a disk can hold; nothing was downloaded."
+          : `The snapshot needs ${space.needed} bytes (the manifest's total plus 10%) and ${backupDir} has ${space.free} free; nothing was downloaded.`,
+      );
+    }
+
+    const listing = await step(resticCommands.list(destination, { resticSnapshot, maxEntries: expected.length + LISTING_SLACK }));
+    if (!listing.ok) return failed(listing);
+    const compared = compareSnapshotListing(expected, listing.value);
+    if (!compared.ok) {
+      return refuse("listing_mismatch", `The snapshot in ${destination.id} does not match its manifest (${compared.problems.join(", ")}); nothing was downloaded.`);
+    }
+
+    const download = await step(resticCommands.restore(destination, { resticSnapshot }), { mountRestore: true });
+    if (!download.ok) return failed(download);
+
+    const snapshotDir = path.join(staging, "snapshot");
+    const layout = checkStagedLayout({
+      root: readEntries(staging),
+      snapshot: fs.existsSync(snapshotDir) && fs.lstatSync(snapshotDir).isDirectory() ? readEntries(snapshotDir) : [],
+    });
+    if (!layout.ok) {
+      return refuse("staging_invalid", `The downloaded snapshot does not have the expected layout (${layout.problems.join("; ")}).`);
+    }
+    let staged;
+    try {
+      staged = JSON.parse(fs.readFileSync(path.join(snapshotDir, "manifest.json"), "utf8"));
+    } catch {
+      staged = null;
+    }
+    if (JSON.stringify(staged) !== JSON.stringify(manifest)) {
+      return refuse("staging_invalid", "The downloaded manifest is not the one the snapshot's manifest dump returned.");
+    }
+    if (signal?.aborted) {
+      return refuse("interrupted", `Stopped by ${sanitizeText(signal.reason, 16)} before the snapshot was checked; nothing live was changed.`);
+    }
+    logger.info(`Downloaded ${requestedId} from ${destination.id}; checking it as a local snapshot is checked.`);
+    const value = await body({ snapshotDir, info: { kind: "nightly", id: requestedId }, manifest, resticSnapshot });
+    return { ok: true, value };
+  } finally {
+    removeTree(staging);
+  }
+}

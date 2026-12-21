@@ -1,0 +1,345 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { parseDestinations, type Destination } from "../../scripts/lib/destination-config.mjs";
+import { removeStaleRemoteStaging, removeTree, withFetchedSnapshot } from "../../scripts/lib/remote-fetch.mjs";
+import type { ResticCommand, ResticRunResult } from "../../scripts/lib/restic-commands.mjs";
+import { expectedSnapshotFiles } from "../../scripts/lib/restic-commands.mjs";
+import type { ResticSession } from "../../scripts/lib/restic.mjs";
+import { sampleManifest } from "./support/sample-manifest";
+
+const IMAGE = `restic/restic:0.20.0@sha256:${"a".repeat(64)}`;
+const ID = "nightly-2026-12-13";
+const RESTIC_ID = "a".repeat(64);
+const logLines: string[] = [];
+const logger = { info: (m: string) => logLines.push(m), warn: (m: string) => logLines.push(m), error: (m: string) => logLines.push(m) };
+
+const manifest = sampleManifest();
+const manifestText = JSON.stringify(manifest, null, 2);
+const manifestBytes = Buffer.byteLength(manifestText);
+
+function destination(): Destination {
+  const parsed = parseDestinations(
+    { CONFAB_DESTINATIONS: "OFFSITE", CONFAB_DEST_OFFSITE_REPOSITORY: "/mnt/nas/r", CONFAB_DEST_OFFSITE_PASSWORD_FILE: "/etc/confab/pw" },
+    { defaultResticImage: IMAGE },
+  );
+  if (!parsed.ok) throw new Error(parsed.problems.join("; "));
+  return parsed.settings.destinations[0] as Destination;
+}
+
+function subcommand(args: readonly string[]): string {
+  let index = args.indexOf("--json") + 1;
+  while (args[index] === "-o") index += 2;
+  return args[index] ?? "";
+}
+
+const goodListing = (extra: object[] = []) =>
+  [...expectedSnapshotFiles(manifest as never, manifestBytes).map((file: { path: string; size: number }) => ({ type: "file", path: `/snapshot/${file.path}`, size: file.size })), ...extra].map((node) =>
+    JSON.stringify({ struct_type: "node", ...node }),
+  );
+const goodCatalog = () => [JSON.stringify([{ id: RESTIC_ID, time: "2026-12-13T08:00:05Z", hostname: "confab", tags: ["confab", `confab-id:${ID}`] }])];
+
+type Reply = {
+  lines?: string[];
+  exitCode?: number;
+  stoppedBy?: ResticRunResult["stoppedBy"];
+  hang?: boolean;
+  takesMs?: number;
+  /** Runs when the command does, with the restore directory: how a test makes the download write files. */
+  effect?: (restoreDir: string) => void;
+};
+
+/** Stages what a faithful `restic restore` of the manifest would write. */
+function writeGoodTree(restoreDir: string, text = manifestText) {
+  const root = path.join(restoreDir, "snapshot");
+  fs.mkdirSync(path.join(root, "data"), { recursive: true });
+  fs.mkdirSync(path.join(root, "config"), { recursive: true });
+  fs.writeFileSync(path.join(root, "manifest.json"), text);
+}
+
+function harness(replies: Record<string, Reply> = {}, { free = 10 ** 12, signal = null as AbortSignal | null, clock = { now: 1_000_000 } } = {}) {
+  const calls: { verb: string; args: readonly string[]; mountRestore: boolean }[] = [];
+  let restoreDir = "";
+  const defaults: Record<string, Reply> = {
+    cat: {},
+    snapshots: { lines: goodCatalog() },
+    dump: { lines: manifestText.split("\n") },
+    ls: { lines: goodListing() },
+    restore: { effect: (dir) => writeGoodTree(dir) },
+  };
+  const openSession = (dir: string): ResticSession => {
+    restoreDir = dir;
+    return {
+      destination: destination(),
+      run: async (command: ResticCommand<unknown>, options: { mountRestore?: boolean; timeoutMs: number; signal?: AbortSignal | null }) => {
+        const verb = subcommand(command.args);
+        calls.push({ verb, args: command.args, mountRestore: options.mountRestore === true });
+        const reply = { ...defaults[verb], ...replies[verb] };
+        clock.now += reply.takesMs ?? 1000;
+        const reader = command.reader();
+        if (reply.hang === true) {
+          await new Promise((resolve) => options.signal?.addEventListener("abort", resolve, { once: true }));
+          return { result: { exitCode: 130, stoppedBy: "signal", failureHint: null }, value: reader.value() };
+        }
+        reply.effect?.(restoreDir);
+        let stoppedBy: ResticRunResult["stoppedBy"] = reply.stoppedBy ?? null;
+        for (const line of reply.lines ?? []) {
+          if (reader.line(line) === false) {
+            stoppedBy = "output_limit";
+            break;
+          }
+        }
+        const exitCode = stoppedBy === "output_limit" ? 130 : (reply.exitCode ?? 0);
+        return { result: { exitCode, stoppedBy, failureHint: null }, value: reader.value() };
+      },
+    } as unknown as ResticSession;
+  };
+  return {
+    calls,
+    options: (backupDir: string) => ({
+      openSession,
+      destination: destination(),
+      requestedId: ID,
+      backupDir,
+      signal,
+      logger,
+      statfs: () => ({ bavail: free, bsize: 1 }),
+      now: () => clock.now,
+    }),
+  };
+}
+
+let backupDir = "";
+const stagingLeft = () => fs.readdirSync(backupDir).filter((name) => name.startsWith(".staging-"));
+beforeEach(() => {
+  backupDir = fs.mkdtempSync(path.join(os.tmpdir(), "confab-remote-fetch-"));
+  logLines.length = 0;
+});
+afterEach(() => {
+  removeTree(backupDir);
+});
+
+async function fetchWith(replies: Record<string, Reply>, extra: { free?: number; signal?: AbortSignal | null } = {}, body: (fetched: { snapshotDir: string }) => Promise<unknown> = async () => "restored") {
+  const h = harness(replies, extra);
+  const result = await withFetchedSnapshot(h.options(backupDir), body);
+  return { result, calls: h.calls.map((call) => call.verb) };
+}
+
+describe("withFetchedSnapshot", () => {
+  it("probes, looks the snapshot up by both tags, dumps the manifest, lists, downloads, and hands the staged copy over", async () => {
+    let seen: { snapshotDir: string; manifestText: string; stagingExisted: boolean } | null = null;
+    const h = harness();
+    const result = await withFetchedSnapshot(h.options(backupDir), async ({ snapshotDir }) => {
+      seen = { snapshotDir, manifestText: fs.readFileSync(path.join(snapshotDir, "manifest.json"), "utf8"), stagingExisted: stagingLeft().length === 1 };
+      return "restored";
+    });
+    expect(result).toEqual({ ok: true, value: "restored" });
+    expect(h.calls.map((call) => call.verb)).toEqual(["cat", "snapshots", "dump", "ls", "restore"]);
+    expect(h.calls.find((call) => call.verb === "snapshots")!.args.slice(-2)).toEqual(["--tag", `confab,confab-id:${ID}`]);
+    expect(h.calls.map((call) => call.mountRestore)).toEqual([false, false, false, false, true]);
+    expect(seen!.manifestText).toBe(manifestText);
+    expect(seen!.stagingExisted).toBe(true);
+    expect(stagingLeft()).toEqual([]);
+  });
+
+  it("refuses a weekly id before it runs anything or makes a directory, and says weekly snapshots are not uploaded", async () => {
+    const h = harness();
+    const result = await withFetchedSnapshot({ ...h.options(backupDir), requestedId: "weekly-2026-W50" }, async () => "restored");
+    expect(result).toMatchObject({ ok: false, code: "weekly_not_uploaded" });
+    expect(!result.ok && result.message).toContain("never uploaded");
+    expect(h.calls).toEqual([]);
+    expect(stagingLeft()).toEqual([]);
+  });
+
+  it("says so when no snapshot carries the tag, and downloads nothing", async () => {
+    const { result, calls } = await fetchWith({ snapshots: { lines: ["[]"] } });
+    expect(result).toMatchObject({ ok: false, code: "snapshot_not_found" });
+    expect(calls).toEqual(["cat", "snapshots"]);
+    expect(stagingLeft()).toEqual([]);
+  });
+
+  it("ignores a catalog entry whose tag is not the one asked for, even if restic returned it", async () => {
+    const wrong = JSON.stringify([{ id: RESTIC_ID, time: "2026-12-13T08:00:05Z", tags: ["confab", "confab-id:nightly-2026-12-12"] }]);
+    const { result, calls } = await fetchWith({ snapshots: { lines: [wrong] } });
+    expect(result).toMatchObject({ ok: false, code: "snapshot_not_found" });
+    expect(calls).toEqual(["cat", "snapshots"]);
+  });
+
+  it("uses the newest of several snapshots with the tag and warns about the rest by short restic id", async () => {
+    const older = { id: "b".repeat(64), time: "2026-12-13T07:00:00Z", tags: ["confab", `confab-id:${ID}`] };
+    const newer = { id: "c".repeat(64), time: "2026-12-13T09:00:00Z", tags: ["confab", `confab-id:${ID}`] };
+    const h = harness({ snapshots: { lines: [JSON.stringify([older, newer])] } });
+    await withFetchedSnapshot(h.options(backupDir), async () => "restored");
+    expect(h.calls.find((call) => call.verb === "dump")!.args).toContain("c".repeat(64));
+    expect(logLines.join("\n")).toContain("1 older snapshot(s)");
+    expect(logLines.join("\n")).not.toContain("bbbbbbbb");
+  });
+
+  it("refuses a manifest that names a different id than the tag, before the disk check, listing, or download", async () => {
+    const other = { ...sampleManifest(), id: "nightly-2026-12-12" };
+    const { result, calls } = await fetchWith({ dump: { lines: JSON.stringify(other, null, 2).split("\n") } });
+    expect(result).toMatchObject({ ok: false, code: "manifest_invalid" });
+    expect(calls).toEqual(["cat", "snapshots", "dump"]);
+    expect(stagingLeft()).toEqual([]);
+  });
+
+  it("refuses a manifest that is not JSON, and one that is invalid, without printing what is in it", async () => {
+    const notJson = await fetchWith({ dump: { lines: ["<html>\u001b[31mnot a manifest"] } });
+    expect(notJson.result).toMatchObject({ ok: false, code: "manifest_invalid" });
+    const hostile = { ...sampleManifest(), data: { ...sampleManifest().data, files: [{ path: "../\u001b]0;pwned\u0007x", size: 1, sha256: "a".repeat(64) }] } };
+    const invalid = await fetchWith({ dump: { lines: JSON.stringify(hostile).split("\n") } });
+    expect(invalid.result).toMatchObject({ ok: false, code: "manifest_invalid" });
+    const shown = !invalid.result.ok ? invalid.result.message : "";
+    expect(shown).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f]/);
+    expect(shown).not.toContain("pwned\u0007");
+    expect(invalid.calls).toEqual(["cat", "snapshots", "dump"]);
+  });
+
+  it("stops reading a manifest past 1 MiB, and downloads nothing", async () => {
+    const huge = ["{", ...Array.from({ length: 2000 }, () => `"k": "${"x".repeat(1000)}",`), "}"];
+    const { result, calls } = await fetchWith({ dump: { lines: huge } });
+    expect(result).toMatchObject({ ok: false, code: "download_failed" });
+    expect(calls).toEqual(["cat", "snapshots", "dump"]);
+    expect(stagingLeft()).toEqual([]);
+  });
+
+  it("refuses a manifest that claims more bytes than the disk has free, before listing or downloading", async () => {
+    const total = expectedSnapshotFiles(manifest as never, manifestBytes).reduce((sum: number, file: { size: number }) => sum + file.size, 0);
+    const exactlyEnough = Math.ceil(total * 1.1);
+    const tight = await fetchWith({}, { free: exactlyEnough - 1 });
+    expect(tight.result).toMatchObject({ ok: false, code: "not_enough_space" });
+    expect(tight.calls).toEqual(["cat", "snapshots", "dump"]);
+    expect(stagingLeft()).toEqual([]);
+    const fits = await fetchWith({}, { free: exactlyEnough });
+    expect(fits.result).toMatchObject({ ok: true });
+  });
+
+  it("refuses a listing with a file the manifest does not list, a link or device, or a different size, before downloading", async () => {
+    for (const lines of [
+      goodListing([{ type: "file", path: "/snapshot/data/extra", size: 1 }]),
+      goodListing([{ type: "symlink", path: "/snapshot/data/link", size: 0 }]),
+      goodListing().map((line) => line.replace(/"size":100\b/, '"size":101')),
+      goodListing().slice(1),
+    ]) {
+      const { result, calls } = await fetchWith({ ls: { lines } });
+      expect(result, lines.join()).toMatchObject({ ok: false, code: "listing_mismatch" });
+      expect(calls).toEqual(["cat", "snapshots", "dump", "ls"]);
+      expect(stagingLeft()).toEqual([]);
+    }
+  });
+
+  it("treats a restic download that exits non-zero as a failure, though files were written, and removes them", async () => {
+    const { result } = await fetchWith({ restore: { exitCode: 1, effect: (dir) => writeGoodTree(dir) } });
+    expect(result).toMatchObject({ ok: false, code: "download_failed" });
+    expect(stagingLeft()).toEqual([]);
+  });
+
+  it("refuses a staged tree with an extra file, a link, or a missing part, and removes it", async () => {
+    const trees: Record<string, (dir: string) => void> = {
+      "extra file at the root": (dir) => (writeGoodTree(dir), fs.writeFileSync(path.join(dir, "evil"), "x")),
+      "extra file beside the manifest": (dir) => (writeGoodTree(dir), fs.writeFileSync(path.join(dir, "snapshot", "extra"), "x")),
+      "data is a link": (dir) => {
+        writeGoodTree(dir);
+        fs.rmSync(path.join(dir, "snapshot", "data"), { recursive: true });
+        fs.symlinkSync("/etc", path.join(dir, "snapshot", "data"));
+      },
+      "manifest is a link": (dir) => {
+        writeGoodTree(dir);
+        fs.rmSync(path.join(dir, "snapshot", "manifest.json"));
+        fs.symlinkSync("/etc/hostname", path.join(dir, "snapshot", "manifest.json"));
+      },
+      "no config": (dir) => (writeGoodTree(dir), fs.rmdirSync(path.join(dir, "snapshot", "config"))),
+      "nothing written": () => {},
+    };
+    for (const [name, effect] of Object.entries(trees)) {
+      const { result, calls } = await fetchWith({ restore: { effect } });
+      expect(result, name).toMatchObject({ ok: false, code: "staging_invalid" });
+      expect(calls.at(-1), name).toBe("restore");
+      expect(stagingLeft(), name).toEqual([]);
+    }
+  });
+
+  it("refuses a staged manifest that is not the one the dump returned", async () => {
+    const changed = JSON.stringify({ ...sampleManifest(), backupDate: "2026-12-12" }, null, 2);
+    const { result } = await fetchWith({ restore: { effect: (dir) => writeGoodTree(dir, changed) } });
+    expect(result).toMatchObject({ ok: false, code: "staging_invalid" });
+    expect(stagingLeft()).toEqual([]);
+  });
+
+  it("stops a step a signal interrupts, runs no later one, and removes the staging", async () => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort("SIGTERM"), 30);
+    const { result, calls } = await fetchWith({ restore: { hang: true } }, { signal: controller.signal });
+    expect(result).toMatchObject({ ok: false, code: "interrupted" });
+    expect(calls.at(-1)).toBe("restore");
+    expect(stagingLeft()).toEqual([]);
+    const before = await fetchWith({}, { signal: AbortSignal.abort("SIGINT") });
+    expect(before.result).toMatchObject({ ok: false, code: "interrupted" });
+    expect(before.calls).toEqual([]);
+  });
+
+  it("does not hand the staged copy on when a signal arrived as the download finished", async () => {
+    const controller = new AbortController();
+    let ran = false;
+    const { result } = await fetchWith(
+      { restore: { effect: (dir) => (writeGoodTree(dir), controller.abort("SIGTERM")) } },
+      { signal: controller.signal },
+      async () => {
+        ran = true;
+        return "restored";
+      },
+    );
+    expect(result).toMatchObject({ ok: false, code: "interrupted" });
+    expect(ran).toBe(false);
+    expect(stagingLeft()).toEqual([]);
+  });
+
+  it("stops when the destination's budget is used up, before the step that would run past it", async () => {
+    const { result, calls } = await fetchWith({ snapshots: { takesMs: 3_600_000 } });
+    expect(result).toMatchObject({ ok: false, code: "budget_exceeded" });
+    expect(calls).toEqual(["cat", "snapshots"]);
+    expect(stagingLeft()).toEqual([]);
+  });
+
+  it("maps a repository that cannot be opened to its own code", async () => {
+    const { result, calls } = await fetchWith({ cat: { exitCode: 12 } });
+    expect(result).toMatchObject({ ok: false, code: "wrong_password" });
+    expect(calls).toEqual(["cat"]);
+    expect(stagingLeft()).toEqual([]);
+  });
+
+  it("removes the staging when what runs on the staged copy throws", async () => {
+    await expect(fetchWith({}, {}, async () => { throw new Error("boom"); })).rejects.toThrow("boom");
+    expect(stagingLeft()).toEqual([]);
+  });
+
+  it("removes a staging tree whose directories restic restored with no permissions", async () => {
+    const locked = (dir: string) => {
+      writeGoodTree(dir);
+      fs.mkdirSync(path.join(dir, "snapshot", "data", "locked", "deeper"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "snapshot", "data", "locked", "deeper", "f"), "x");
+      fs.chmodSync(path.join(dir, "snapshot", "data", "locked", "deeper"), 0o000);
+      fs.chmodSync(path.join(dir, "snapshot", "data", "locked"), 0o000);
+    };
+    const { result } = await fetchWith({ restore: { effect: locked } }, {}, async () => "restored");
+    expect(result).toMatchObject({ ok: true });
+    expect(stagingLeft()).toEqual([]);
+  });
+});
+
+describe("removeStaleRemoteStaging", () => {
+  it("removes downloads an interrupted run left, locked ones included, and nothing else", () => {
+    const stale = path.join(backupDir, ".staging-remote-nightly-2026-12-13-1-x-y");
+    fs.mkdirSync(path.join(stale, "snapshot", "data"), { recursive: true });
+    fs.chmodSync(path.join(stale, "snapshot", "data"), 0o000);
+    const other = path.join(backupDir, ".staging-nightly-2026-12-14-1-x-y");
+    fs.mkdirSync(other);
+    const keep = path.join(backupDir, "nightly");
+    fs.mkdirSync(keep);
+    removeStaleRemoteStaging({ backupDir, logger });
+    expect(fs.readdirSync(backupDir).sort()).toEqual([".staging-nightly-2026-12-14-1-x-y", "nightly"]);
+  });
+});
