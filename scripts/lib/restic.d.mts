@@ -109,3 +109,4 @@ export function ensureResticImage(options: {
   timeoutMs?: number;
   spawnProcess?: typeof spawn;
 }): Promise<boolean>;
+export function secretFileProblem(file: string, uid: number): string | null;

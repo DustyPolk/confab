@@ -27,7 +27,8 @@
 //      local snapshot, never uncommits it, and never stops the other
 //      destinations; the run exits non-zero after the snapshot.
 //   7. Writes <CONFAB_BACKUP_DIR>/status.json under the lock and, when
-//      configured, pings CONFAB_BACKUP_PING_URL.
+//      configured, posts it to the Workspace for Admins
+//      (CONFAB_BACKUP_STATUS_TOKEN_FILE) and pings CONFAB_BACKUP_PING_URL.
 //
 // SIGINT, SIGTERM, SIGHUP, or SIGQUIT stops the run at its next step. A
 // blocking docker call (the stop, the copy) runs to its end first, unless the
@@ -52,7 +53,7 @@
 //   CONFAB_HEALTH_CA        Optional CA bundle for an internal-CA health URL
 //   CONFAB_HEALTH_TIMEOUT_SECONDS  (default 60)
 //   CONFAB_DESTINATIONS, CONFAB_DEST_<ID>_*, CONFAB_RESTIC_IMAGE,
-//   CONFAB_BACKUP_PING_URL  (env/backup.env.example)
+//   CONFAB_BACKUP_STATUS_TOKEN_FILE, CONFAB_BACKUP_PING_URL  (env/backup.env.example)
 //
 // Requirements: Node.js 26 LTS (no pnpm install needed; scripts use only Node
 // built-ins) plus host Docker and `docker compose` access.
@@ -88,6 +89,7 @@ import {
   uploadAndRecord,
   withBackupLock,
 } from "./lib/backup-run.mjs";
+import { STATUS_POST_LIMIT_MS, postBackupStatus, statusPostTokenFile } from "./lib/status-post.mjs";
 import { captureOnline, fallbackDecision, onlinePhaseLimitMs, parseOnlineSettings, planCapture } from "./lib/online-snapshot.mjs";
 import { parsePingUrl, startTimeoutWarnings, stopTimeoutWarnings } from "./lib/destination-config.mjs";
 import * as ops from "./lib/ops.mjs";
@@ -127,6 +129,7 @@ Environment:
   CONFAB_HEALTH_TIMEOUT_SECONDS     Health wait after restart (default 60)
   CONFAB_DESTINATIONS               Backup destination IDs to upload to (default none)
   CONFAB_DEST_<ID>_*                Each destination's settings (see env/backup.env.example)
+  CONFAB_BACKUP_STATUS_TOKEN_FILE   Optional token file; posts status.json to the Workspace for Admins
   CONFAB_BACKUP_PING_URL            Optional URL pinged on success, <URL>/fail on failure
 
 By default the backup reads an online snapshot of /data (SQLite and the stored
@@ -691,9 +694,19 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
   ops.ensureDirectory(config.backupDir, 0o700);
   ops.tightenBackupDirPermissions(config.backupDir, logger);
 
+  const postMs = statusPostTokenFile(process.env) === null ? 0 : STATUS_POST_LIMIT_MS;
+  // Posted under the lock, after every path that writes status.json, a failed or interrupted run included.
+  const thenPostStatus = (body) => async (held) => {
+    try {
+      return await body(held);
+    } finally {
+      await postBackupStatus({ env: process.env, backupDir: config.backupDir, project: () => context, image: online.settings.helperImage, signal: held.signal, logger });
+    }
+  };
+
   const { value: outcome, interruptedBy } = await withBackupLock(
     { backupDir: config.backupDir, purpose: `backup ${plan.nightlyId}`, logger },
-    async ({ lock, signal }) => {
+    thenPostStatus(async ({ lock, signal }) => {
       const startedAt = Date.now();
       const { settings, refused, configuredIds, problems: settingsProblems, unusable } = planDestinations(
         loadDestinationSettings({ config, dataMount: context.dataMount }),
@@ -713,7 +726,7 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
         ...startTimeoutWarnings({
           unitTimeoutMs: unitTimeouts?.startMs ?? null,
           lockWaitMs: ops.DRILL_YIELD_WAIT_MS,
-          localMs: localPhaseLimitMs(config, graceSeconds, online),
+          localMs: localPhaseLimitMs(config, graceSeconds, online) + postMs,
           imageMs: settings.destinations.length > 0 ? IMAGE_CHECK_LIMIT_MS : 0,
           budgetsMs: settings.destinations.map((destination) => destination.budgetMs),
         }),
@@ -722,6 +735,7 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
           graceSeconds,
           healthWaitMs: restartWaitMs(config),
           pingMs: PING_TIMEOUT_MS,
+          postMs,
         }),
       ]) {
         logger.warn(warning);
@@ -767,7 +781,7 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
         logger,
       });
       return { committed: true, attempts, afterCommitFailure: snapshot.afterCommitFailure, settingsInvalid: settingsProblems.length > 0 };
-    },
+    }),
   );
 
   if (interruptedBy !== null) {

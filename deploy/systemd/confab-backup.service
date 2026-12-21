@@ -56,14 +56,15 @@ ExecStart=/usr/bin/node /opt/confab/scripts/backup.mjs
 # and exits in seconds. A stop that lands while workerd is stopping takes
 # longer: the run waits for the stop to finish (grace + 10s), starts workerd
 # (5s), waits for it to answer (CONFAB_HEALTH_TIMEOUT_SECONDS, default 60s),
-# and sends the ping (10s): 115s at the defaults. TimeoutStopSec must cover
-# that, or systemd's SIGKILL can leave workerd stopped and the lock behind;
+# posts the status to the Workspace (20s, only with
+# CONFAB_BACKUP_STATUS_TOKEN_FILE), and sends the ping (10s): 135s at the
+# defaults with a token, 115s without. TimeoutStopSec must cover that, or systemd's SIGKILL can leave workerd stopped and the lock behind;
 # each run reads this value and warns when it is too short. A SIGKILL during
 # an online snapshot leaves workerd running, but a helper container and the
 # lock can stay behind: the next run removes the container and tells you about
 # the lock.
 TimeoutStartSec=6h
-TimeoutStopSec=2min
+TimeoutStopSec=150s
 Nice=10
 # User=confab
 # Group=confab

@@ -1,0 +1,238 @@
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { stopBoundMs, stopTimeoutWarnings } from "../../scripts/lib/destination-config.mjs";
+import { STATUS_POST_LIMIT_MS, STATUS_POST_RUN_TIMEOUT_MS, STATUS_POST_SCRIPT, postBackupStatus } from "../../scripts/lib/status-post.mjs";
+
+const TOKEN = "status-post-secret-token-0123456789abcdef";
+const IMAGE = "node:test";
+
+let tmp = "";
+let tokenFile = "";
+let logs: string[] = [];
+const logger = { info: (line: string) => logs.push(line), warn: (line: string) => logs.push(line), error: (line: string) => logs.push(line) };
+
+beforeEach(() => {
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "confab-status-post-"));
+  tokenFile = path.join(tmp, "status.token");
+  fs.writeFileSync(tokenFile, `${TOKEN}\n`, { mode: 0o600 });
+  fs.writeFileSync(path.join(tmp, "status.json"), "{}", { mode: 0o600 });
+  logs = [];
+});
+afterEach(() => {
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+interface FakeRun {
+  stdout?: string;
+  stderr?: string;
+  exitCode?: number | null;
+  /** The docker client never ends until the container is removed. */
+  hang?: boolean;
+}
+
+function fakeDocker(run: FakeRun = {}) {
+  const calls: { command: string; args: string[] }[] = [];
+  const removed: string[] = [];
+  let child: (EventEmitter & { stdout: PassThrough; stderr: PassThrough }) | null = null;
+  const spawnProcess = (command: string, args: string[]) => {
+    calls.push({ command, args });
+    child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+    const current = child;
+    if (run.hang !== true) {
+      setImmediate(() => {
+        current.stdout.end(run.stdout ?? '{"status":204}\n');
+        current.stderr.end(run.stderr ?? "");
+        setImmediate(() => current.emit("close", run.exitCode === undefined ? 0 : run.exitCode));
+      });
+    }
+    return current;
+  };
+  const removeContainerNamed = (name: string) => {
+    removed.push(name);
+    if (run.hang === true) setImmediate(() => child?.emit("close", null));
+  };
+  return { calls, removed, spawnProcess, removeContainerNamed };
+}
+
+type Overrides = Partial<Parameters<typeof postBackupStatus>[0]>;
+const post = (docker: ReturnType<typeof fakeDocker>, overrides: Overrides = {}) =>
+  postBackupStatus({
+    env: { CONFAB_BACKUP_STATUS_TOKEN_FILE: tokenFile },
+    backupDir: tmp,
+    project: () => ({ rendered: { networks: { backend: { name: "confab_backend" } } }, projectName: "confab" }),
+    image: IMAGE,
+    signal: null,
+    logger,
+    ensureImage: async () => true,
+    spawnProcess: docker.spawnProcess,
+    removeContainerNamed: docker.removeContainerNamed,
+    ...overrides,
+  });
+
+describe("postBackupStatus", () => {
+  it("does nothing without a token file", async () => {
+    const docker = fakeDocker();
+    expect(await post(docker, { env: {} })).toBe("off");
+    expect(docker.calls).toEqual([]);
+    expect(logs).toEqual([]);
+  });
+
+  it("runs a locked-down container on the backend network with only the three files, read-only, and never the token", async () => {
+    const docker = fakeDocker();
+    expect(await post(docker)).toBe("posted");
+    const { args } = docker.calls[0]!;
+    const value = (flag: string) => args.flatMap((arg, index) => (arg === flag ? [args[index + 1]!] : []));
+    expect(args.slice(0, 4)).toEqual(["run", "--rm", "--pull", "never"]);
+    expect(args).toContain("--read-only");
+    expect(value("--cap-drop")).toEqual(["ALL"]);
+    expect(value("--security-opt")).toEqual(["no-new-privileges"]);
+    expect(value("--network")).toEqual(["confab_backend"]);
+    expect(value("--user")).toEqual([`${process.getuid!()}:${process.getgid!()}`]);
+    expect(value("--mount")).toEqual([
+      `type=bind,source=${path.join(tmp, "status.json")},target=/in/status.json,readonly`,
+      `type=bind,source=${tokenFile},target=/in/token,readonly`,
+      `type=bind,source=${STATUS_POST_SCRIPT},target=/post/status-post-helper.mjs,readonly`,
+    ]);
+    for (const flag of ["-v", "--volume", "--volumes-from", "-e", "--env", "--env-file", "--privileged", "--cap-add"]) {
+      expect(args, flag).not.toContain(flag);
+    }
+    expect(args.join("\n")).not.toContain(TOKEN);
+    expect(logs.join("\n")).not.toContain(TOKEN);
+    expect(fs.readFileSync(path.join(tmp, "status.json"), "utf8")).not.toContain(TOKEN);
+    expect(docker.removed).toEqual([]);
+  });
+
+  it.each([
+    ["a group-readable mode", () => fs.chmodSync(tokenFile, 0o640), /has mode 0640/],
+    ["an empty file", () => fs.writeFileSync(tokenFile, ""), /is empty/],
+    ["a missing file", () => fs.rmSync(tokenFile), /does not exist/],
+    ["a symbolic link", () => {
+      fs.renameSync(tokenFile, `${tokenFile}.real`);
+      fs.symlinkSync(`${tokenFile}.real`, tokenFile);
+    }, /is a symbolic link/],
+    ["a directory", () => {
+      fs.rmSync(tokenFile);
+      fs.mkdirSync(tokenFile, 0o700);
+    }, /is not a regular file/],
+  ])("starts no container for a token file that is %s", async (_label, spoil, reason) => {
+    spoil();
+    const docker = fakeDocker();
+    expect(await post(docker)).toBe("failed");
+    expect(docker.calls).toEqual([]);
+    expect(logs.join("\n")).toMatch(reason);
+    expect(logs.join("\n")).not.toContain(TOKEN);
+  });
+
+  it("starts no container for a token file another account owns", async () => {
+    const docker = fakeDocker();
+    const real = process.getuid!;
+    process.getuid = () => real() + 1;
+    try {
+      expect(await post(docker)).toBe("failed");
+    } finally {
+      process.getuid = real;
+    }
+    expect(docker.calls).toEqual([]);
+    expect(logs.join("\n")).toMatch(/is not owned by the account/);
+  });
+
+  it.each([
+    [{ stdout: '{"status":404}\n' }, /refused it \(404\)/],
+    [{ stdout: '{"status":500}\n' }, /answered HTTP 500/],
+    [{ stdout: '{"error":"unreachable"}\n' }, /did not answer/],
+    [{ stdout: '{"error":"toString"}\n' }, /not one this script knows/],
+    [{ stdout: "", stderr: "docker: network confab_backend not found.\n", exitCode: 125 }, /exited 125: docker: network/],
+    [{ stdout: "", exitCode: null }, /exited null/],
+  ] as const)("says why a post failed and does not throw: %o", async (run, reason) => {
+    const docker = fakeDocker(run);
+    expect(await post(docker)).toBe("failed");
+    expect(logs.join("\n")).toMatch(reason);
+    // A run that did not end well leaves no container behind.
+    if ("exitCode" in run) expect(docker.removed.length).toBeGreaterThan(0);
+  });
+
+  it("removes a container that does not finish, and reports it", { timeout: STATUS_POST_RUN_TIMEOUT_MS + 10_000 }, async () => {
+    const docker = fakeDocker({ hang: true });
+    const started = Date.now();
+    expect(await post(docker)).toBe("failed");
+    expect(Date.now() - started).toBeGreaterThanOrEqual(STATUS_POST_RUN_TIMEOUT_MS - 100);
+    expect(docker.removed[0]).toMatch(/^confab-status-post-[0-9a-f]{12}$/);
+    expect(logs.join("\n")).toMatch(/did not finish in time/);
+  });
+
+  it("still posts after the run was stopped, without pulling an image", async () => {
+    const docker = fakeDocker();
+    const controller = new AbortController();
+    controller.abort("SIGTERM");
+    const ensureImage = async () => {
+      throw new Error("must not pull");
+    };
+    expect(await post(docker, { signal: controller.signal, ensureImage })).toBe("posted");
+    expect(docker.calls).toHaveLength(1);
+  });
+
+  it("does not throw when the Compose project cannot be rendered", async () => {
+    const docker = fakeDocker();
+    const project = () => {
+      throw new Error("compose failed");
+    };
+    expect(await post(docker, { project })).toBe("failed");
+  });
+
+  it("is counted in the stop-time bound", () => {
+    const defaults = { graceSeconds: 30, healthWaitMs: 60_000, pingMs: 10_000 };
+    expect(STATUS_POST_LIMIT_MS).toBe(20_000);
+    expect(stopBoundMs({ ...defaults, postMs: STATUS_POST_LIMIT_MS })).toBe(135_000);
+    expect(stopTimeoutWarnings({ ...defaults, postMs: STATUS_POST_LIMIT_MS, unitTimeoutMs: 120_000 })[0]).toContain("20 s to post the status");
+    const unit = fs.readFileSync(path.join(import.meta.dirname, "../../deploy/systemd/confab-backup.service"), "utf8");
+    expect(Number(/^TimeoutStopSec=(\d+)s$/m.exec(unit)?.[1]) * 1000).toBeGreaterThanOrEqual(135_000);
+  });
+});
+
+describe("status-post-helper.mjs", () => {
+  async function helper(url: string, token = tokenFile, status = path.join(tmp, "status.json")) {
+    const { stdout, stderr } = await promisify(execFile)(process.execPath, ["--no-warnings", STATUS_POST_SCRIPT, url, token, status]);
+    expect(stdout + stderr).not.toContain(TOKEN);
+    return JSON.parse(stdout) as unknown;
+  }
+
+  it("posts the status file with the token as a Bearer header and reports the answer", async () => {
+    const seen: { authorization?: string; body: string }[] = [];
+    const server = http.createServer((request, response) => {
+      let body = "";
+      request.on("data", (chunk) => (body += chunk));
+      request.on("end", () => {
+        seen.push({ authorization: request.headers.authorization, body });
+        response.writeHead(204).end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/internal/backup-status`;
+    try {
+      expect(await helper(url)).toEqual({ status: 204 });
+      expect(seen).toEqual([{ authorization: `Bearer ${TOKEN}`, body: "{}" }]);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("prints only fixed words when it cannot post, whatever the token file holds", async () => {
+    expect(await helper("http://127.0.0.1:1/")).toEqual({ error: "unreachable" });
+    fs.writeFileSync(tokenFile, `${TOKEN}\n${TOKEN}\n`);
+    expect(await helper("http://127.0.0.1:1/")).toEqual({ error: "token_invalid" });
+    fs.writeFileSync(tokenFile, "short");
+    expect(await helper("http://127.0.0.1:1/")).toEqual({ error: "token_invalid" });
+    expect(await helper("http://127.0.0.1:1/", path.join(tmp, "none"))).toEqual({ error: "token_unreadable" });
+    fs.writeFileSync(tokenFile, TOKEN);
+    expect(await helper("http://127.0.0.1:1/", tokenFile, path.join(tmp, "none"))).toEqual({ error: "status_unreadable" });
+  });
+});
