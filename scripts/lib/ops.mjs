@@ -388,6 +388,48 @@ export function setFileOwner(filePath, { uid, gid }, { helperImage }) {
   }
 }
 
+/**
+ * Gives every entry under `root` (and `root`) the owner `uid:gid`, never
+ * following a symbolic link. Walks in this process first, which works for root;
+ * for an account that is not root, the same pinned root helper as
+ * setFileOwner runs `chown -R -h` with CAP_CHOWN only and `root` mounted.
+ * The helper cannot read what only the previous owner could, so the entries
+ * must be readable to everyone (the online snapshot's are: files 0644, directories 0755).
+ */
+export function chownTree(root, { uid, gid }, { helperImage }) {
+  const walk = (entry) => {
+    fs.lchownSync(entry, uid, gid);
+    if (fs.lstatSync(entry).isDirectory()) {
+      for (const name of fs.readdirSync(entry)) {
+        walk(path.join(entry, name));
+      }
+    }
+  };
+  try {
+    walk(root);
+    return;
+  } catch (error) {
+    if (!(error && (error.code === "EPERM" || error.code === "EACCES")) || helperImage === null) {
+      throw error;
+    }
+  }
+  const owner = `${uid}:${gid}`;
+  const result = docker(
+    [
+      "run", "--rm", "--network", "none", "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "CHOWN",
+      "--security-opt", "no-new-privileges", "-v", `${path.resolve(root)}:/target`,
+      "--entrypoint", "/bin/sh", helperImage, "-c", 'chown -R -h "$1" /target && stat -c "%u:%g" /target', "sh", owner,
+    ],
+    { allowFailure: true, timeoutMs: 600_000 },
+  );
+  if (result.status !== 0 || result.stdout.trim() !== owner) {
+    throw new Error(
+      `the helper image ${helperImage} could not set owner ${owner} on ${root}: ` +
+        `${trimOutput(result.stderr) || trimOutput(result.stdout) || `helper exited ${String(result.status)}`}`,
+    );
+  }
+}
+
 export function sha256Buffer(buffer) {
   return crypto.createHash("sha256").update(buffer).digest("hex");
 }
@@ -3279,7 +3321,7 @@ function dataMountArgs(dataMount, extraMounts = []) {
 }
 
 /** The data helper label's value: which data volume or directory a helper works on, so one install never touches another's helpers. */
-function dataHelperLabel(dataMount) {
+export function dataHelperLabel(dataMount) {
   const target = dataMount.type === "volume" ? `volume:${dataMount.name}` : `bind:${sha256Text(path.resolve(dataMount.hostPath)).slice(0, 32)}`;
   return `${DATA_HELPER_LABEL}=${target}`;
 }

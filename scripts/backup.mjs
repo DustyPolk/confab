@@ -71,7 +71,7 @@ import {
   weekdayName,
 } from "./lib/backup.mjs";
 import { validateSnapshotForRestore } from "./lib/compose.mjs";
-import { BackupFailure, localFailureCode } from "./lib/backup-status.mjs";
+import { BackupFailure, ONLINE_FAILURE_CODES, localFailureCode } from "./lib/backup-status.mjs";
 import {
   findWorkerd,
   loadDestinationSettings,
@@ -85,6 +85,7 @@ import {
   uploadAndRecord,
   withBackupLock,
 } from "./lib/backup-run.mjs";
+import { captureOnline, fallbackDecision, parseOnlineSettings, planCapture, stagingProblems } from "./lib/online-snapshot.mjs";
 import { parsePingUrl, startTimeoutWarnings, stopTimeoutWarnings } from "./lib/destination-config.mjs";
 import * as ops from "./lib/ops.mjs";
 import { IMAGE_CHECK_LIMIT_MS } from "./lib/restic.mjs";
@@ -102,10 +103,11 @@ const RUNNING_WAIT_MS = 15_000;
 const HELP = `Quiesced host-side backup for Confab.
 
 Usage:
-  node scripts/backup.mjs [--date YYYY-MM-DD]
+  node scripts/backup.mjs [--date YYYY-MM-DD] [--mode online|quiesced]
 
 Options:
   --date YYYY-MM-DD   Override the backup calendar date (also CONFAB_BACKUP_DATE)
+  --mode online|quiesced  Capture method (also CONFAB_BACKUP_MODE; default online, which falls back to quiesced)
   -h, --help          Show this help
 
 Environment:
@@ -133,7 +135,7 @@ snapshots. Snapshots live under:
 `;
 
 function parseArgs(argv) {
-  const options = { help: false, date: undefined };
+  const options = { help: false, date: undefined, mode: null };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--help" || arg === "-h") {
@@ -147,6 +149,15 @@ function parseArgs(argv) {
       index += 1;
     } else if (arg.startsWith("--date=")) {
       options.date = arg.slice("--date=".length);
+    } else if (arg === "--mode") {
+      const value = argv[index + 1];
+      if (value === undefined) {
+        throw new Error("--mode requires online or quiesced.");
+      }
+      options.mode = value;
+      index += 1;
+    } else if (arg.startsWith("--mode=")) {
+      options.mode = arg.slice("--mode=".length);
     } else {
       throw new Error(`Unknown argument ${JSON.stringify(arg)}. Run with --help for usage.`);
     }
@@ -228,6 +239,47 @@ async function confirmWorkerdUp({ config, containerId }) {
 }
 
 /**
+ * Tries the online snapshot into `dataDir`. Returns `{ captured }` when it was
+ * taken, or `{ code, message }` when it was not: a `code` from
+ * ONLINE_FAILURE_CODES, or `code: null` when the method was simply not wanted
+ * (workerd is not running). Never throws for an online failure.
+ */
+async function tryOnline({ config, context, settings, workerLayout, workerdContainer, dataDir, signal, logger }) {
+  const chownImage = config.helperImageOverride ?? ops.PINNED_IMAGES.caddy;
+  let restoreState = "unknown";
+  if (workerdContainer.state.running) {
+    try {
+      restoreState = ops.readRestoreState({ dataMount: context.dataMount, helperImage: chownImage });
+    } catch (error) {
+      return { code: "online_impossible", message: `The restore state of /data could not be read: ${ops.formatError(error)}` };
+    }
+  }
+  const decision = planCapture({ mode: settings.mode, workerdRunning: workerdContainer.state.running, restoreState });
+  if (!decision.online) {
+    return { code: decision.code, message: decision.reason };
+  }
+  try {
+    return {
+      captured: await captureOnline({
+        chownImage,
+        settings,
+        workerLayout,
+        workerdContainerId: workerdContainer.id,
+        dataMount: context.dataMount,
+        dataDir,
+        signal,
+        logger,
+      }),
+    };
+  } catch (error) {
+    if (error instanceof BackupFailure && ONLINE_FAILURE_CODES.includes(error.failureCode)) {
+      return { code: error.failureCode, message: error.message };
+    }
+    return { code: "online_impossible", message: ops.formatError(error) };
+  }
+}
+
+/**
  * Takes the local snapshot: stop workerd, copy /data, restart, write the
  * manifest, commit the nightly, promote it to a weekly on the promotion
  * weekday, and prune local snapshots to the retention counts. The caller holds
@@ -239,7 +291,7 @@ async function confirmWorkerdUp({ config, containerId }) {
  * failure while it is aborted (a stop or copy client killed by the same
  * signal) is recorded as interrupted too.
  */
-async function runBackup({ config, plan, promotionWeekday, context, signal }) {
+async function runBackup({ config, plan, promotionWeekday, context, signal, online }) {
   const { rendered, projectName, workerLayout, workerdContainer, configEntries, imageMetadata, volumesInfo, deployment } = context;
   const workerdWasRunning = workerdContainer.state.running;
   const graceSeconds = ops.graceSecondsFromRendered(rendered);
@@ -250,6 +302,7 @@ async function runBackup({ config, plan, promotionWeekday, context, signal }) {
   let maintenanceWindowMs = 0;
   let stopInfo = { exitCode: 0, durationMs: 0, graceSeconds };
   let committed = null;
+  let onlineFallback = null;
 
   const checkpoint = async (where) => {
     await yieldToSignals();
@@ -270,85 +323,119 @@ async function runBackup({ config, plan, promotionWeekday, context, signal }) {
       rendered,
     });
 
-    // ---- Quiesce, copy the whole data directory, and restart ---------------
-    const maintenanceStartedAt = Date.now();
-    if (workerdWasRunning) {
+    // ---- Online: read the live data from a helper, workerd keeps serving ----
+    let onlineCapture = null;
+    if (online.settings.mode === "online") {
+      const attempt = await tryOnline({ config, context, settings: online.settings, workerLayout, workerdContainer, dataDir, signal, logger });
+      if (attempt.captured !== undefined) {
+        onlineCapture = attempt.captured;
+      } else {
+        onlineFallback = attempt.code;
+        if (attempt.code !== null) {
+          // A staging tree the helper may have left files in is removed whole, so the old method starts from an empty directory.
+          fs.rmSync(dataDir, { recursive: true, force: true });
+        }
+        if (attempt.code !== null && fallbackDecision({ fallback: online.settings.fallback, code: attempt.code, interrupted: signal.aborted }) !== "quiesced") {
+          throw signal.aborted
+            ? new BackupFailure("interrupted", `Stopped by ${signal.reason} during the online snapshot; nothing was stopped or committed.`)
+            : new BackupFailure(attempt.code, attempt.message);
+        }
+        if (attempt.code !== null) {
+          logger.warn(`The online snapshot was not taken (${attempt.code}): ${attempt.message} Taking the stop-and-copy snapshot instead.`);
+        } else {
+          logger.info(`Using the stop-and-copy snapshot: ${attempt.message}.`);
+        }
+      }
+    }
+
+    if (onlineCapture === null) {
+      // ---- Quiesce, copy the whole data directory, and restart ---------------
+      const maintenanceStartedAt = Date.now();
+      if (workerdWasRunning) {
+        try {
+          stopInfo = ops.stopContainerGracefully({
+            containerId: workerdContainer.id,
+            graceSeconds,
+            config,
+            projectName,
+            logger,
+          });
+        } catch (error) {
+          throw new BackupFailure("stop_failed", ops.formatError(error), { cause: error });
+        }
+        await checkpoint("after workerd was stopped, before the copy");
+      } else {
+        const priorExitCode = workerdContainer.state.exitCode;
+        if (typeof priorExitCode === "number" && priorExitCode !== 0) {
+          // A restore that stopped part way leaves workerd stopped on incomplete data: starting it is not the advice then.
+          const state = ops.readRestoreState({ dataMount: context.dataMount, helperImage: config.helperImageOverride ?? ops.PINNED_IMAGES.caddy });
+          const { code, message } = ops.stoppedWorkerdFailure(state, context.dataMount, priorExitCode);
+          throw new BackupFailure(code, message);
+        }
+        logger.info(
+          "workerd was already stopped; copying the quiescent data directory and leaving the service stopped.",
+        );
+        stopInfo = { exitCode: 0, durationMs: 0, graceSeconds };
+      }
+
+      let copyError = null;
       try {
-        stopInfo = ops.stopContainerGracefully({
+        ops.copyDataFromContainer({
           containerId: workerdContainer.id,
-          graceSeconds,
-          config,
-          projectName,
-          logger,
+          destination: dataDir,
+          timeoutMs: config.copyTimeoutMs,
         });
       } catch (error) {
-        throw new BackupFailure("stop_failed", ops.formatError(error), { cause: error });
+        copyError = error;
       }
-      await checkpoint("after workerd was stopped, before the copy");
-    } else {
-      const priorExitCode = workerdContainer.state.exitCode;
-      if (typeof priorExitCode === "number" && priorExitCode !== 0) {
-        // A restore that stopped part way leaves workerd stopped on incomplete data: starting it is not the advice then.
-        const state = ops.readRestoreState({ dataMount: context.dataMount, helperImage: config.helperImageOverride ?? ops.PINNED_IMAGES.caddy });
-        const { code, message } = ops.stoppedWorkerdFailure(state, context.dataMount, priorExitCode);
-        throw new BackupFailure(code, message);
-      }
-      logger.info(
-        "workerd was already stopped; copying the quiescent data directory and leaving the service stopped.",
-      );
-      stopInfo = { exitCode: 0, durationMs: 0, graceSeconds };
-    }
 
-    let copyError = null;
-    try {
-      ops.copyDataFromContainer({
-        containerId: workerdContainer.id,
-        destination: dataDir,
-        timeoutMs: config.copyTimeoutMs,
-      });
-    } catch (error) {
-      copyError = error;
-    }
-
-    // Restart workerd immediately after the copy attempt, in every path.
-    if (workerdWasRunning) {
-      try {
-        ops.startWorkerdContainer({
-          projectName,
-          containerId: workerdContainer.id,
-          config,
-          logger,
-        });
-        restartConfirmed = true;
-        await confirmWorkerdUp({ config, containerId: workerdContainer.id });
-      } catch (restartError) {
-        if (copyError !== null) {
+      // Restart workerd immediately after the copy attempt, in every path.
+      if (workerdWasRunning) {
+        try {
+          ops.startWorkerdContainer({
+            projectName,
+            containerId: workerdContainer.id,
+            config,
+            logger,
+          });
+          restartConfirmed = true;
+          await confirmWorkerdUp({ config, containerId: workerdContainer.id });
+        } catch (restartError) {
+          if (copyError !== null) {
+            throw new Error(
+              `${ops.formatError(copyError)}; additionally, workerd failed to restart: ${ops.formatError(restartError)}`,
+            );
+          }
           throw new Error(
-            `${ops.formatError(copyError)}; additionally, workerd failed to restart: ${ops.formatError(restartError)}`,
+            `Data was copied from stopped workerd, but workerd failed to restart: ${ops.formatError(restartError)}`,
           );
         }
-        throw new Error(
-          `Data was copied from stopped workerd, but workerd failed to restart: ${ops.formatError(restartError)}`,
-        );
+      }
+      maintenanceWindowMs = Date.now() - maintenanceStartedAt;
+      if (copyError !== null) {
+        throw copyError;
+      }
+      if (workerdWasRunning) {
+        logger.info(`workerd maintenance window: ${maintenanceWindowMs}ms (stop, data copy, restart)`);
       }
     }
-    maintenanceWindowMs = Date.now() - maintenanceStartedAt;
-    if (copyError !== null) {
-      throw copyError;
-    }
-    if (workerdWasRunning) {
-      logger.info(`workerd maintenance window: ${maintenanceWindowMs}ms (stop, data copy, restart)`);
-    }
-    await checkpoint("after the copy; workerd is running again and nothing was committed");
+    await checkpoint("after the copy; workerd is running and nothing was committed");
 
     // ---- Validate the copied data and build the manifest --------------------
     // The copy loses the restore's own names first, so the manifest describes exactly what the snapshot holds.
-    const ready = ops.readyCopiedDataForSnapshot(dataDir, context.dataMount);
+    // An online snapshot copies only the databases, the stored files, and an empty cache/, so it holds none of those names.
+    const ready = onlineCapture === null ? ops.readyCopiedDataForSnapshot(dataDir, context.dataMount) : { commit: true, pending: null };
     if (!ready.commit) {
       throw new BackupFailure("safety_copy_pending", `${ready.pending} No snapshot was created: /data is not complete.`);
     }
     const dataManifest = ops.collectDataManifest(dataDir);
     const dataStats = ops.assertDataSnapshotValid({ dataManifest, workerLayout });
+    if (onlineCapture !== null) {
+      const problems = stagingProblems({ report: onlineCapture.report, dataManifest, workerLayout });
+      if (problems.length > 0) {
+        throw new BackupFailure("online_check_failed", `The online snapshot's staging directory does not match what the helper reported: ${problems.join(" ")}`);
+      }
+    }
     logger.info(
       `Copied ${dataManifest.fileCount} data files (${dataManifest.totalBytes} bytes; ${dataStats.sqliteFiles} SQLite, ${dataStats.r2Files} local R2 files) with no SQLite WAL/SHM remaining`,
     );
@@ -369,16 +456,19 @@ async function runBackup({ config, plan, promotionWeekday, context, signal }) {
       deployment,
       worker: workerLayout,
       image: imageMetadata,
-      capture: {
-        mode: "quiesced",
-        workerdWasRunning,
-        workerdStopped: true,
-        stopExitCode: stopInfo.exitCode,
-        stopDurationMs: stopInfo.durationMs,
-        maintenanceWindowMs,
-        sqliteWalFiles: dataManifest.walFiles,
-        sqliteShmFiles: dataManifest.shmFiles,
-      },
+      capture:
+        onlineCapture !== null
+          ? onlineCapture.capture
+          : {
+              mode: "quiesced",
+              workerdWasRunning,
+              workerdStopped: true,
+              stopExitCode: stopInfo.exitCode,
+              stopDurationMs: stopInfo.durationMs,
+              maintenanceWindowMs,
+              sqliteWalFiles: dataManifest.walFiles,
+              sqliteShmFiles: dataManifest.shmFiles,
+            },
       data: {
         path: DATA_DIR_NAME,
         topLevel: dataManifest.topLevel,
@@ -421,7 +511,7 @@ async function runBackup({ config, plan, promotionWeekday, context, signal }) {
       throw new BackupFailure("commit_failed", ops.formatError(error), { cause: error });
     }
     nightlyStaging = null;
-    committed = { dir: nightlyFinal, manifest, mode: "quiesced", weeklyId: null, maintenanceWindowMs, afterCommitFailure: null };
+    committed = { dir: nightlyFinal, manifest, mode: manifest.capture.mode, weeklyId: null, maintenanceWindowMs, onlineFallback, afterCommitFailure: null };
     logger.info(
       `Committed nightly snapshot ${plan.nightlyId} at ${nightlyFinal} ` +
         `(${manifest.data.fileCount} data files, ${manifest.data.totalBytes} bytes; ` +
@@ -576,7 +666,7 @@ function localPhaseLimitMs(config, graceSeconds) {
  * setting or secret file, or `pingProblem`, never stops the local snapshot;
  * the run throws after it. Returns the signal that stopped the run, or null.
  */
-async function backupRun({ config, plan, promotionWeekday, pingProblem }) {
+async function backupRun({ config, plan, promotionWeekday, pingProblem, online }) {
   logger.info(
     `Starting quiesced backup ${plan.nightlyId} (backup date ${plan.date}, ${weekdayName(plan.weekday)})` +
       `${plan.promoted ? `; weekly promotion ${plan.weeklyId}` : ""}`,
@@ -618,14 +708,14 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem }) {
 
       let snapshot;
       try {
-        snapshot = await runBackup({ config, plan, promotionWeekday, context, signal });
+        snapshot = await runBackup({ config, plan, promotionWeekday, context, signal, online });
       } catch (error) {
         const failure = error instanceof BackupFailure ? error : new BackupFailure(localFailureCode(error, { committed: false }), ops.formatError(error), { cause: error });
         recordStatus({
           lock,
           backupDir: config.backupDir,
           configuredIds,
-          local: { outcome: "failed", failureCode: failure.failureCode, durationMs: Date.now() - startedAt },
+          local: { outcome: "failed", failureCode: failure.failureCode, durationMs: Date.now() - startedAt, onlineFallback: ONLINE_FAILURE_CODES.includes(failure.failureCode) ? failure.failureCode : null },
           attempts: refused,
           logger,
         });
@@ -638,8 +728,8 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem }) {
       const durationMs = Date.now() - startedAt;
       const bytes = snapshot.manifest.data.totalBytes;
       const local = snapshot.afterCommitFailure === null
-        ? { outcome: "ok", snapshotId: plan.nightlyId, bytes, durationMs, mode: snapshot.mode, outageMs: snapshot.maintenanceWindowMs }
-        : { outcome: "failed", failureCode: snapshot.afterCommitFailure.failureCode, durationMs, committed: { snapshotId: plan.nightlyId, bytes } };
+        ? { outcome: "ok", snapshotId: plan.nightlyId, bytes, durationMs, mode: snapshot.mode, outageMs: snapshot.maintenanceWindowMs, onlineFallback: snapshot.onlineFallback }
+        : { outcome: "failed", failureCode: snapshot.afterCommitFailure.failureCode, durationMs, committed: { snapshotId: plan.nightlyId, bytes }, onlineFallback: snapshot.onlineFallback };
       const attempts = await uploadAndRecord({
         lock,
         signal,
@@ -711,9 +801,13 @@ async function main() {
   if (!ping.ok) {
     logger.warn(`${ping.problem}. No ping is sent this run; the backup still runs.`);
   }
+  const online = parseOnlineSettings(process.env, { modeOption: options.mode });
+  for (const problem of online.problems) {
+    logger.warn(problem);
+  }
   let outcome = "failed";
   try {
-    const interruptedBy = await backupRun({ config, plan, promotionWeekday, pingProblem: ping.ok ? null : ping.problem });
+    const interruptedBy = await backupRun({ config, plan, promotionWeekday, pingProblem: ping.ok ? null : ping.problem, online });
     if (interruptedBy !== null) {
       process.exitCode = signalExitCode(interruptedBy);
     } else {
