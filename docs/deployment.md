@@ -1835,7 +1835,11 @@ replaces them with the [helper's snapshot](#online-backups) and never stops `wor
    [Maintenance window](#maintenance-window-and-failure-behavior).
 5. **Quiescence checks:** the copied data must contain no `*.sqlite-wal` or `*.sqlite-shm` files,
    must contain at least one SQLite database under `confab-Workspace/`, and must contain local R2
-   files under `r2/`. The manifest records SQLite/R2 counts and the graceful stop exit code.
+   files under `r2/`. One pair is left out of the copy first, and the journal names it: an empty
+   `<db>.sqlite-wal` beside its database in `confab-Workspace/`, with that database's `-shm`. The
+   [online helper](#why-this-is-safe-to-run-beside-workerd) leaves that pair beside a database
+   `workerd` had closed, and an empty log holds no data. A `-wal` that holds anything still fails
+   the backup. The manifest records SQLite/R2 counts and the graceful stop exit code.
 6. **Manifest and atomic commit:** every data and configuration file is hashed (SHA-256) into
    `manifest.json`. The snapshot is built in a hidden `.staging-*` directory and renamed into place
    atomically; replacing an existing same-date snapshot only happens after the new snapshot is
@@ -2148,10 +2152,18 @@ These are the documented facts the design rests on, and what was measured here.
   read-only WAL database only if the `-shm` and `-wal` files exist or can be created, or the database
   is `immutable`, and `immutable=1` would ignore the log and read the 4 KB main file only. So the
   helper mounts `/data` read-only and only the SQLite directory writable (a second mount with
-  `volume-subpath`, Docker 26 or newer). What it writes there is the `-shm` file's contents, the
-  wal-index that every WAL reader updates, and nothing else: its connections are read-only, so it
-  cannot change a table, and it never runs a checkpoint. A write to anything under `r2/` or to a
-  top-level name fails with a read-only file system error.
+  `volume-subpath`, Docker 26 or newer). What it writes there is SQLite's own side files and
+  nothing else: its connections are read-only, so it cannot change a table, and it never runs a
+  checkpoint. While `workerd` has a database open, that is the `-shm` file's contents, the
+  wal-index that every WAL reader updates. When `workerd` has closed a database (it evicts a
+  Durable Object that nothing has reached for about 10 seconds, and SQLite then deletes the `-wal`
+  and `-shm`), the read-only connection creates an empty `-wal` and a `-shm` and cannot delete them
+  when it closes. `workerd`'s stop does not remove them either: it removes only the files of
+  databases it has open. They stay until `workerd` next opens and closes that database, they hold
+  no data, and the stop-and-copy method leaves an empty `-wal` and its `-shm` out of its copy (see
+  [What a backup captures](#what-a-backup-captures)). Caddy's health probe reaches the Durable
+  Object every 5 seconds, so on the shipped stack this happens only while Caddy is down. A write to
+  anything under `r2/` or to a top-level name fails with a read-only file system error.
 - **Rollback-journal databases.** A reader of a database that is not in WAL mode takes locks that
   block the writer, so the helper checks `PRAGMA journal_mode` on every database first and refuses
   any that is not `wal`.

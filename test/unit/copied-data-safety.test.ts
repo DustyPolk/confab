@@ -4,7 +4,15 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { RESTORE_STATES, readyCopiedDataForSnapshot, restoreStateOfCopy, stoppedWorkerdFailure } from "../../scripts/lib/ops.mjs";
+import {
+  RESTORE_STATES,
+  assertDataSnapshotValid,
+  collectDataManifest,
+  dropEmptyWalFiles,
+  readyCopiedDataForSnapshot,
+  restoreStateOfCopy,
+  stoppedWorkerdFailure,
+} from "../../scripts/lib/ops.mjs";
 
 let dataDir = "";
 beforeEach(() => {
@@ -149,5 +157,60 @@ describe("a nightly that finds workerd stopped with a non-zero exit code", () =>
     const failure = stoppedWorkerdFailure(state, volume, 137);
     expect(failure.code).toBe("stop_failed");
     expect(failure.message).toMatch(/previous exit code was 137[\s\S]*Start the service, confirm health, and rerun the backup/);
+  });
+});
+
+describe("a stop-and-copy copy holding the empty -wal and -shm a read-only reader leaves", () => {
+  const layout = { name: "confab", durableObjectClass: "Workspace", sqliteDir: "confab-Workspace", r2Dir: "r2", r2Binding: "FILES" };
+  const workspace = (name: string) => path.join(dataDir, "confab-Workspace", name);
+
+  /** A copy of a stopped workerd's /data: one Workspace database, workerd's alarm table, and one stored file. */
+  function copyOfStoppedData(sides: Record<string, string>) {
+    fs.mkdirSync(path.join(dataDir, "confab-Workspace"));
+    fs.mkdirSync(path.join(dataDir, "r2"));
+    fs.writeFileSync(path.join(dataDir, "r2", "lock"), "");
+    fs.writeFileSync(workspace("abc.sqlite"), "SQLite format 3\u0000");
+    fs.writeFileSync(workspace("metadata.sqlite"), "SQLite format 3\u0000");
+    for (const [name, bytes] of Object.entries(sides)) {
+      fs.writeFileSync(workspace(name), bytes);
+    }
+  }
+  const checkCopy = () => assertDataSnapshotValid({ dataManifest: collectDataManifest(dataDir), workerLayout: layout });
+
+  it("leaves an empty -wal out with its -shm, for every database, and the copy then passes the snapshot checks", () => {
+    copyOfStoppedData({ "abc.sqlite-wal": "", "abc.sqlite-shm": "x".repeat(32768), "metadata.sqlite-wal": "", "metadata.sqlite-shm": "x".repeat(32768) });
+    expect(checkCopy).toThrow(/2 SQLite WAL and 2 SHM file\(s\) remain/);
+    expect(dropEmptyWalFiles(dataDir, "confab-Workspace")).toEqual([
+      "confab-Workspace/abc.sqlite-wal",
+      "confab-Workspace/abc.sqlite-shm",
+      "confab-Workspace/metadata.sqlite-wal",
+      "confab-Workspace/metadata.sqlite-shm",
+    ]);
+    expect(checkCopy).not.toThrow();
+    expect(fs.readdirSync(path.join(dataDir, "confab-Workspace")).sort()).toEqual(["abc.sqlite", "metadata.sqlite"]);
+  });
+
+  it("leaves an empty -wal out when there is no -shm beside it", () => {
+    copyOfStoppedData({ "abc.sqlite-wal": "" });
+    expect(dropEmptyWalFiles(dataDir, "confab-Workspace")).toEqual(["confab-Workspace/abc.sqlite-wal"]);
+    expect(checkCopy).not.toThrow();
+  });
+
+  it.each([
+    ["a -wal that holds frames", { "abc.sqlite-wal": "frames", "abc.sqlite-shm": "index" }, /1 SQLite WAL and 1 SHM/],
+    ["a -shm without a -wal", { "abc.sqlite-shm": "index" }, /0 SQLite WAL and 1 SHM/],
+    ["an empty -wal with no database beside it", { "gone.sqlite-wal": "", "gone.sqlite-shm": "index" }, /1 SQLite WAL and 1 SHM/],
+  ])("keeps %s, which the snapshot checks still refuse", (_case, sides, refusal) => {
+    copyOfStoppedData(sides);
+    expect(dropEmptyWalFiles(dataDir, "confab-Workspace")).toEqual([]);
+    expect(checkCopy).toThrow(refusal);
+  });
+
+  it("looks only in the Worker's SQLite directory", () => {
+    copyOfStoppedData({});
+    fs.writeFileSync(path.join(dataDir, "r2", "stray.sqlite"), "");
+    fs.writeFileSync(path.join(dataDir, "r2", "stray.sqlite-wal"), "");
+    expect(dropEmptyWalFiles(dataDir, "confab-Workspace")).toEqual([]);
+    expect(checkCopy).toThrow(/1 SQLite WAL and 0 SHM/);
   });
 });

@@ -202,3 +202,6 @@ export function assertDataSnapshotValid(input: { dataManifest: DataManifest; wor
 
 /** Removes the restore's names from a copy of /data; says whether a snapshot of it may be committed and what waits for the operator. */
 export function readyCopiedDataForSnapshot(dataDir: string, dataMount: DataMount): { state: RestoreState; commit: boolean; pending: string | null };
+
+/** Removes each empty -wal beside its database, and its -shm, from a stopped workerd's copied SQLite directory; returns the paths removed. */
+export function dropEmptyWalFiles(dataDir: string, sqliteDir: string): string[];

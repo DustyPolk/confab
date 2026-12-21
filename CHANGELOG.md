@@ -210,7 +210,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   26 or newer (on an older Docker each run falls back and says so), a local file system for `/data`
   (`ext4`, `xfs`, `btrfs`, `tmpfs`, `zfs`, `f2fs`, or `overlay`; an NFS, CIFS, FUSE, or 9p mount falls
   back), and the image `node:26.12.1-trixie-slim`, which the run pulls once if the host lacks it. The
-  helper writes only the SQLite wal-index (`-shm`) in the Worker's SQLite directory. Snapshots made
+  helper writes only SQLite's own side files in the Worker's SQLite directory: the wal-index (`-shm`),
+  and beside a database `workerd` had closed an empty `-wal` and a `-shm`, which hold no data and which
+  a stop-and-copy run leaves out of its copy. Snapshots made
   by earlier versions (manifest version 1) still restore, list, verify, and upload; the new manifest
   is version 2, so an older checkout cannot restore a snapshot made by this one: upgrade the
   checkout before you restore on another host.

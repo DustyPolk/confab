@@ -425,6 +425,10 @@ async function runBackup({ config, plan, promotionWeekday, context, signal, onli
     }
     await checkpoint("after the copy; workerd is running and nothing was committed");
 
+      const dropped = ops.dropEmptyWalFiles(dataDir, workerLayout.sqliteDir);
+      if (dropped.length > 0) {
+        logger.info(`Left out ${dropped.join(", ")}: an empty write-ahead log and its index, which the online snapshot helper leaves beside a database workerd had closed. They hold no data.`);
+      }
     // ---- Validate the copied data and build the manifest --------------------
     // The copy loses the restore's own names first, so the manifest describes exactly what the snapshot holds.
     // An online snapshot copies only the databases, the stored files, and an empty cache/, so it holds none of those names.

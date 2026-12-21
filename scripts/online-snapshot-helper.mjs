@@ -25,8 +25,10 @@
 //   6. Runs PRAGMA integrity_check and foreign_key_check on every snapshot.
 //   7. Prints one JSON line: {"ok":true,...} or {"ok":false,"code","message"}.
 //
-// The one thing it writes outside /out is the SQLite wal-index (`-shm`) that
-// WAL readers update; see the docs for why that cannot be avoided.
+// Outside /out it writes only SQLite's own files beside each database: the
+// wal-index (`-shm`) that WAL readers update, and, for a database workerd has
+// closed, an empty `-wal` and a `-shm` that a read-only connection creates and
+// cannot delete. See the docs for why that cannot be avoided.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";

@@ -2878,6 +2878,38 @@ export function readyCopiedDataForSnapshot(dataDir, dataMount) {
   return { state, commit: backup === "commit" || emptyCopy, pending: pending ? restoreStateMessage(state, dataMount, { emptyCopy }) : null };
 }
 
+/**
+ * Removes from a copy of a stopped workerd's /data each empty `<db>.sqlite-wal`
+ * beside its database in the Worker's SQLite directory, and that database's
+ * `-shm`. The online snapshot helper leaves that pair when it reads a database
+ * workerd had closed (an idle Durable Object): a read-only connection recreates
+ * both files and cannot delete them, and workerd's stop removes only the files
+ * of databases it has open. An empty log holds no frame, so the database file
+ * is the whole of the data. The live files are left alone: workerd removes
+ * them when it next opens and closes that database. A non-empty log, a `-shm`
+ * without an empty log, and a log without its database stay in the copy for
+ * assertDataSnapshotValid to refuse. Returns the paths removed.
+ */
+export function dropEmptyWalFiles(dataDir, sqliteDir) {
+  const directory = path.join(dataDir, sqliteDir);
+  const stats = (name) => fs.lstatSync(path.join(directory, name), { throwIfNoEntry: false });
+  const dropped = [];
+  for (const name of fs.existsSync(directory) ? fs.readdirSync(directory).sort() : []) {
+    const database = /^(.+\.sqlite)-wal$/.exec(name)?.[1];
+    const wal = stats(name);
+    if (database === undefined || !wal?.isFile() || wal.size !== 0 || !stats(database)?.isFile()) {
+      continue;
+    }
+    for (const side of [name, `${database}-shm`]) {
+      if (stats(side)?.isFile()) {
+        fs.rmSync(path.join(directory, side));
+        dropped.push(`${sqliteDir}/${side}`);
+      }
+    }
+  }
+  return dropped;
+}
+
 /** Hashes and records every file in a copied data directory. */
 export function collectDataManifest(dataDir) {
   requireDirectory(dataDir, "Copied data directory");

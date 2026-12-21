@@ -206,6 +206,21 @@ describe("a snapshot of databases a writer still holds open", () => {
   });
 });
 
+describe("what it leaves in the SQLite directory", () => {
+  it("leaves an empty -wal and a -shm beside a database workerd had closed, which its read-only connection cannot delete", () => {
+    for (const handle of openHandles.splice(0)) {
+      handle.close();
+    }
+    const live = path.join(fixture.data, SQLITE_DIR);
+    expect(fs.readdirSync(live).sort()).toEqual([WORKSPACE, "metadata.sqlite"]);
+    takeOnlineSnapshot(options());
+    const left = Object.fromEntries(fs.readdirSync(live).map((name) => [name, fs.statSync(path.join(live, name)).size]));
+    expect(left[`${WORKSPACE}-wal`]).toBe(0);
+    expect(left[`${WORKSPACE}-shm`]).toBeGreaterThan(0);
+    expect(left["metadata.sqlite-wal"]).toBe(0);
+  });
+});
+
 describe("what it refuses instead of skipping", () => {
   it("refuses an entry in /data it does not know", () => {
     fs.writeFileSync(path.join(fixture.data, "surprise.bin"), "x");
