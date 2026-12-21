@@ -2268,7 +2268,14 @@ What the script does, in order, under the backup lock (so a backup cannot start 
    symbolic link, a device, a different size, or a missing file refuses it, before anything is
    downloaded.
 6. Downloads into a staging directory under `CONFAB_BACKUP_DIR` (`.staging-remote-...`). A restic
-   exit status other than 0 is a failure even if files were written.
+   exit status other than 0 is a failure even if files were written, with one exception. As root
+   (under sudo) with every capability dropped, restic cannot give restored files their recorded
+   owner and exits 1. A run whose only errors are those is accepted; the staged copy's owner does not
+   matter, because the restore sets `/data`'s owner itself. Every read passes `--no-lock`, so a
+   listing or a download takes no repository lock. The steps above trust the manifest's sizes and
+   the repository's own listing, so the download is also measured every 2 seconds while it runs. If
+   its disk use passes the checked total plus two filesystem blocks a file and 64 MiB, it is stopped
+   and refused (`staging_invalid`).
 7. Checks the staging directory's exact layout (`snapshot/` holding `manifest.json`, `data/`, and
    `config/`, and nothing else), then runs the **same restore** as `--snapshot` on it: manifest,
    every file's size and SHA-256, the Worker layout, the configuration targets and modes, the

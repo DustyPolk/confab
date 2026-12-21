@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { parseDestinations, type Destination } from "../../scripts/lib/destination-config.mjs";
-import { removeStaleRemoteStaging, removeTree, withFetchedSnapshot } from "../../scripts/lib/remote-fetch.mjs";
+import { diskUsage, removeStaleRemoteStaging, removeTree, withFetchedSnapshot } from "../../scripts/lib/remote-fetch.mjs";
 import type { ResticCommand, ResticRunResult } from "../../scripts/lib/restic-commands.mjs";
 import { expectedSnapshotFiles } from "../../scripts/lib/restic-commands.mjs";
 import type { ResticSession } from "../../scripts/lib/restic.mjs";
@@ -87,6 +87,7 @@ function harness(replies: Record<string, Reply> = {}, { free = 10 ** 12, signal 
         clock.now += reply.takesMs ?? 1000;
         const reader = command.reader();
         if (reply.hang === true) {
+          reply.effect?.(restoreDir);
           await new Promise((resolve) => options.signal?.addEventListener("abort", resolve, { once: true }));
           return { result: { exitCode: 130, stoppedBy: "signal", failureHint: null }, value: reader.value() };
         }
@@ -376,6 +377,33 @@ describe("withFetchedSnapshot", () => {
     it("is download_failed when restic printed no summary", async () => {
       const h = harness({ restore: { ...restoreReply([ownership("/snapshot"), count(1)]), lines: [] } });
       expect(await withFetchedSnapshot(h.options(backupDir), async () => "ok")).toMatchObject({ ok: false, code: "download_failed" });
+    });
+  });
+
+  describe("a download that writes more than the manifest declares", () => {
+    it("is stopped while it runs, refused, and removed", async () => {
+      const h = harness({ restore: { hang: true, effect: (dir) => writeGoodTree(dir) } });
+      const result = await withFetchedSnapshot({ ...h.options(backupDir), measure: () => 10 ** 15, watchMs: 5 }, async () => "ok");
+      expect(result).toMatchObject({ ok: false, code: "staging_invalid" });
+      expect((result as { message: string }).message).toMatch(/grew past \d+ bytes on disk/);
+      expect(h.calls.at(-1)?.verb).toBe("restore");
+      expect(stagingLeft()).toEqual([]);
+    });
+
+    it("is refused when it finished past the limit between two measurements", async () => {
+      const h = harness();
+      let measured = 0;
+      const result = await withFetchedSnapshot({ ...h.options(backupDir), measure: () => (measured += 1) * 10 ** 15, watchMs: 60_000 }, async () => "ok");
+      expect(result).toMatchObject({ ok: false, code: "staging_invalid" });
+      expect(stagingLeft()).toEqual([]);
+    });
+
+    it("measures the disk blocks a tree uses", () => {
+      const dir = path.join(backupDir, "measured");
+      fs.mkdirSync(path.join(dir, "sub"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "sub", "f"), Buffer.alloc(1024 * 1024, 1));
+      expect(diskUsage(dir)).toBeGreaterThanOrEqual(1024 * 1024);
+      expect(diskUsage(path.join(backupDir, "missing"))).toBe(0);
     });
   });
 

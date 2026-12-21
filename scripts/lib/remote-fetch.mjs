@@ -29,6 +29,54 @@ import { compareSnapshotListing, expectedSnapshotFiles, resticCommands } from ".
 import { PROBE_TIMEOUT_MS, makeStepRunner } from "./restic.mjs";
 
 const STAGING_REMOTE_PREFIX = ".staging-remote-";
+/** How far past the checked size the download may write: directories and filesystem overhead. */
+const DOWNLOAD_MARGIN_BYTES = 64 * 1024 * 1024;
+/** How often the download's disk use is measured. */
+const DOWNLOAD_WATCH_MS = 2000;
+
+/** The disk blocks a tree uses, in bytes. Entries that vanish or cannot be read count as nothing. */
+export function diskUsage(target) {
+  let stats;
+  try {
+    stats = fs.lstatSync(target);
+  } catch {
+    return 0;
+  }
+  let total = stats.blocks * 512;
+  if (stats.isDirectory()) {
+    let names = [];
+    try {
+      names = fs.readdirSync(target);
+    } catch {
+      names = [];
+    }
+    for (const name of names) {
+      total += diskUsage(path.join(target, name));
+    }
+  }
+  return total;
+}
+
+/**
+ * Runs the download step and stops it if the staging tree grows past
+ * `limit` bytes of disk. The space check trusted the manifest's sizes and
+ * the listing check trusted the repository's own metadata, so the write is
+ * bounded here. Resolves the step's result and whether the watcher stopped it.
+ */
+async function downloadWithin({ run, staging, limit, measure = diskUsage, intervalMs = DOWNLOAD_WATCH_MS }) {
+  const watcher = new AbortController();
+  const timer = setInterval(() => {
+    if (!watcher.signal.aborted && measure(staging) > limit) {
+      watcher.abort("download_too_large");
+    }
+  }, intervalMs);
+  try {
+    const result = await run(watcher.signal);
+    return { result, tooLarge: watcher.signal.aborted || measure(staging) > limit };
+  } finally {
+    clearInterval(timer);
+  }
+}
 /** Entries beyond the manifest's file list that the listing may hold before it counts as extra. */
 const LISTING_SLACK = 16;
 
@@ -98,7 +146,19 @@ const refuse = (code, message) => ({ ok: false, code, message });
  * @returns {Promise<{ ok: true, value: unknown } | { ok: false, code: string, message: string }>}
  */
 export async function withFetchedSnapshot(
-  { openSession, destination, requestedId, backupDir, signal = null, logger, statfs = fs.statfsSync, probeTimeoutMs = PROBE_TIMEOUT_MS, now = Date.now },
+  {
+    openSession,
+    destination,
+    requestedId,
+    backupDir,
+    signal = null,
+    logger,
+    statfs = fs.statfsSync,
+    probeTimeoutMs = PROBE_TIMEOUT_MS,
+    now = Date.now,
+    measure = diskUsage,
+    watchMs = DOWNLOAD_WATCH_MS,
+  },
   body,
 ) {
   const newest = requestedId === null;
@@ -108,7 +168,10 @@ export async function withFetchedSnapshot(
   }
   const staging = ops.createStagingDir(backupDir, `remote-${newest ? "newest" : requestedId}`);
   try {
-    const step = makeStepRunner({ session: openSession(staging), signal, budgetMs: destination.budgetMs, now });
+    // The download's own stop joins the caller's: the size watcher below aborts it.
+    const downloadStop = new AbortController();
+    const stepSignal = signal === null ? downloadStop.signal : AbortSignal.any([signal, downloadStop.signal]);
+    const step = makeStepRunner({ session: openSession(staging), signal: stepSignal, budgetMs: destination.budgetMs, now });
     const failed = (result) => refuse(result.failureCode, `${FAILURE_HINTS[result.failureCode]} (${result.failureCode})`);
 
     const probe = await step(resticCommands.probe(destination), { limitMs: probeTimeoutMs });
@@ -173,7 +236,26 @@ export async function withFetchedSnapshot(
       return refuse("listing_mismatch", `The snapshot in ${destination.id} does not match its manifest (${compared.problems.join(", ")}); nothing was downloaded.`);
     }
 
-    const download = await step(resticCommands.restore(destination, { resticSnapshot }), { mountRestore: true });
+    // Every file takes whole blocks (and may need an indirect one): a Workspace of many small Attachments uses far more disk than its byte total.
+    const blockSize = Number(statfs(backupDir).bsize) || 4096;
+    const limit = needed + expected.length * 2 * blockSize + DOWNLOAD_MARGIN_BYTES;
+    const { result: download, tooLarge } = await downloadWithin({
+      run: (tooBig) => {
+        tooBig.addEventListener("abort", () => downloadStop.abort(tooBig.reason), { once: true });
+        return step(resticCommands.restore(destination, { resticSnapshot }), { mountRestore: true });
+      },
+      staging,
+      limit,
+      measure,
+      intervalMs: watchMs,
+    });
+    if (tooLarge) {
+      return refuse(
+        "staging_invalid",
+        `The download grew past ${limit} bytes on disk (the manifest's total plus 10%, two blocks a file, and 64 MiB), so it was stopped and removed; ` +
+          "the repository holds more data than the snapshot's manifest and listing declare.",
+      );
+    }
     if (!download.ok) return failed(download);
 
     const snapshotDir = path.join(staging, "snapshot");

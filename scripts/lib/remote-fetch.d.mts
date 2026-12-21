@@ -2,6 +2,8 @@ import type { Destination } from "./destination-config.mjs";
 import type { ResticSession } from "./restic.mjs";
 
 export function removeTree(target: string): void;
+/** The disk blocks a tree uses, in bytes. */
+export function diskUsage(target: string): number;
 export function removeStaleRemoteStaging(options: { backupDir: string; logger: { info(message: string): void } }): void;
 
 export type FetchResult<T> = { ok: true; value: T } | { ok: false; code: string; message: string };
@@ -18,6 +20,9 @@ export function withFetchedSnapshot<T>(
     statfs?: (dir: string) => { bavail: number | bigint; bsize: number | bigint };
     probeTimeoutMs?: number;
     now?: () => number;
+    /** How the download's disk use is measured, and how often (tests replace both). */
+    measure?: (dir: string) => number;
+    watchMs?: number;
   },
   body: (fetched: { snapshotDir: string; info: { kind: "nightly"; id: string }; manifest: unknown; resticSnapshot: string }) => Promise<T>,
 ): Promise<FetchResult<T>>;
