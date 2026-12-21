@@ -16,7 +16,6 @@ function CrashPanel(): React.JSX.Element {
     createElement(
       "main",
       { className: "auth-card auth-card--narrow" },
-      createElement("p", { className: "eyebrow" }, "Confab"),
       createElement("h1", null, "Something went wrong"),
       createElement(
         "div",

@@ -108,7 +108,6 @@ export function ResetPage({ signedIn, onResetComplete }: ResetPageProps): React.
       <main className="auth-card">
         {phase.phase === "checking" ? (
           <header className="auth-card-header">
-            <p className="eyebrow">Password reset</p>
             <h1>Checking reset link…</h1>
             <p className="auth-intro" role="status">
               Confirming your reset link and Workspace.
@@ -119,7 +118,6 @@ export function ResetPage({ signedIn, onResetComplete }: ResetPageProps): React.
         {phase.phase === "unavailable" ? (
           <>
             <header className="auth-card-header">
-              <p className="eyebrow">Password reset</p>
               <h1>Reset link unavailable</h1>
               <p className="auth-intro">
                 This password reset link is invalid, has already been used, was revoked, or has
@@ -142,7 +140,6 @@ export function ResetPage({ signedIn, onResetComplete }: ResetPageProps): React.
         {phase.phase === "error" ? (
           <>
             <header className="auth-card-header">
-              <p className="eyebrow">Password reset</p>
               <h1>Could not check reset link</h1>
               <p className="auth-intro">
                 We could not confirm this reset link right now. Check your connection and try
@@ -166,7 +163,6 @@ export function ResetPage({ signedIn, onResetComplete }: ResetPageProps): React.
         {phase.phase === "ready" ? (
           <>
             <header className="auth-card-header">
-              <p className="eyebrow">Password reset</p>
               <h1>Reset your password</h1>
               <p className="auth-intro">
                 Choose a new password for {phase.email} in {phase.workspaceName}. All of your current
@@ -245,8 +241,6 @@ export function ResetPage({ signedIn, onResetComplete }: ResetPageProps): React.
           </>
         ) : null}
       </main>
-
-      <p className="auth-footer">Confab</p>
     </div>
   );
 }

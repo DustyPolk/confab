@@ -198,7 +198,6 @@ export function InvitePage({ onAuthenticated }: InvitePageProps): React.JSX.Elem
       <main className="auth-card">
         {phase.phase === "checking" ? (
           <header className="auth-card-header">
-            <p className="eyebrow">Invitation</p>
             <h1>Checking invite…</h1>
             <p className="auth-intro" role="status">
               Confirming your invitation and Workspace.
@@ -209,7 +208,6 @@ export function InvitePage({ onAuthenticated }: InvitePageProps): React.JSX.Elem
         {phase.phase === "unavailable" ? (
           <>
             <header className="auth-card-header">
-              <p className="eyebrow">Invitation</p>
               <h1>Invite unavailable</h1>
               <p className="auth-intro">
                 This invite link is invalid, has already been used, was revoked, or has expired.
@@ -230,7 +228,6 @@ export function InvitePage({ onAuthenticated }: InvitePageProps): React.JSX.Elem
         {phase.phase === "error" ? (
           <>
             <header className="auth-card-header">
-              <p className="eyebrow">Invitation</p>
               <h1>Could not check invite</h1>
               <p className="auth-intro">
                 We could not confirm this invitation right now. Check your connection and try
@@ -254,7 +251,6 @@ export function InvitePage({ onAuthenticated }: InvitePageProps): React.JSX.Elem
         {phase.phase === "ready" ? (
           <>
             <header className="auth-card-header">
-              <p className="eyebrow">Invitation</p>
               <h1>Join {phase.workspaceName}</h1>
               <p className="auth-intro">
                 You&apos;ve been invited to join {phase.workspaceName}. Create your account with
@@ -341,8 +337,6 @@ export function InvitePage({ onAuthenticated }: InvitePageProps): React.JSX.Elem
           </>
         ) : null}
       </main>
-
-      <p className="auth-footer">Confab</p>
     </div>
   );
 }

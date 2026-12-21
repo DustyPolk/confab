@@ -342,7 +342,7 @@ export function ChannelPage({
             <div className="conversation-header-copy">
               <h2 aria-label={`#${joinedChannel.slug}`}>{joinedChannel.slug}</h2>
               {joinedChannel.isGeneral ? (
-                <span className="status-badge status-badge--active">Default Channel</span>
+                <span className="visibility-badge visibility-badge--public">Default</span>
               ) : (
                 <span className={`visibility-badge visibility-badge--${joinedChannel.visibility}`}>
                   {joinedChannel.visibility === "public" ? "Public" : "Private"}
