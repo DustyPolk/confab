@@ -12,6 +12,7 @@ import {
 import { deleteQueuedObjectKeys } from "../../src/worker/storage/attachments";
 import { domainSql } from "./support/migrated-sqlite";
 import { insertAttachment, NOW, openStorageWorkspace, queueObject } from "./support/storage-workspace";
+import { asFilesBucket } from "./support/files-bucket";
 
 const GRACE_MS = R2_DELETE_GRACE_SECONDS * 1000;
 const RETRY_BASE_MS = 60_000;
@@ -47,7 +48,7 @@ function setup() {
       result: drainCleanupQueueBatch({
         table,
         transactionSync: (work) => work(sql),
-        deleteObjectKeys: (keys) => deleteQueuedObjectKeys(fake.bucket, keys),
+        deleteObjectKeys: (keys) => deleteQueuedObjectKeys(asFilesBucket(fake.bucket), keys),
         nowMs,
         graceSeconds: R2_DELETE_GRACE_SECONDS,
         retryBaseMs: RETRY_BASE_MS,

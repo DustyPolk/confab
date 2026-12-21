@@ -9,8 +9,14 @@ import { describe, expect, it } from "vitest";
  * (`drainCleanupQueueBatch` calling `deleteQueuedObjectKeys`). A delete
  * anywhere else could remove an object that a database snapshot still
  * references, and backups taken while chat runs rely on the grace to avoid
- * that. No type or lint rule can say "this call is the only delete" in
- * TypeScript, so this test scans the Worker's source for the ways to delete.
+ * that.
+ *
+ * The type checker does most of the work: `Env.FILES` is `R2Bucket` without
+ * `delete`, so `env.FILES.delete(k)`, `env.FILES["delete"](k)`,
+ * `env.FILES.delete.call(...)` and `const { delete: d } = env.FILES` do not
+ * compile, and `deleteQueuedObjectKeys` is the one place that casts `delete`
+ * back. This scan is the second layer, for what a cast could still reach: it
+ * looks for every way to name `delete` on an object in the Worker's source.
  */
 
 const WORKER_DIR = path.resolve(__dirname, "../../src/worker");
@@ -25,7 +31,7 @@ function workerSources(dir: string): string[] {
   });
 }
 
-/** The source with comments and string literals' contents blanked, so prose and messages are not scanned. */
+/** The source with comments blanked, so prose is not scanned. String literals stay, so `["delete"]` is found. */
 function code(source: string): string {
   return source
     .replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " "))
@@ -33,7 +39,10 @@ function code(source: string): string {
 }
 
 const sources = new Map(
-  workerSources(WORKER_DIR).map((file) => [path.relative(WORKER_DIR, file), code(readFileSync(file, "utf8"))] as const),
+  workerSources(WORKER_DIR)
+    // workerd's generated runtime types, which declare R2Bucket itself.
+    .filter((file) => path.basename(file) !== "worker-configuration.d.ts")
+    .map((file) => [path.relative(WORKER_DIR, file), code(readFileSync(file, "utf8"))] as const),
 );
 
 function filesMatching(pattern: RegExp): Map<string, number> {
@@ -72,9 +81,32 @@ describe("deleting R2 objects", () => {
     });
   });
 
-  it("gives no other function a bucket it may delete from", () => {
-    expect(Object.fromEntries(filesMatching(/Pick<[^>]*["']delete["']/g)), HOW_TO_FIX).toEqual({
-      "storage/attachments.ts": 1,
+  it("types the bucket binding without delete, and names R2Bucket nowhere else", () => {
+    expect(sources.get("env.ts")).toMatch(/\bFILES:\s*Omit<R2Bucket,\s*"delete">;/);
+    expect(Object.fromEntries(filesMatching(/\bR2Bucket\b/g)), HOW_TO_FIX).toEqual({ "env.ts": 1 });
+  });
+
+  it("names delete as a string only where the bucket type hides it, the one cast restores it, and Message routes say what failed", () => {
+    // A string "delete" is how bracket access (`bucket["delete"]`) and `Pick`/`Omit` casts reach the method.
+    expect(Object.fromEntries(filesMatching(/["'`]delete["'`]/g)), HOW_TO_FIX).toEqual({
+      // The binding's type, and the type that fails to compile if delete comes back.
+      "env.ts": 2,
+      "routes/messages.ts": 5,
+      "storage/attachments.ts": 2,
     });
+    const storage = sources.get("storage/attachments.ts")!;
+    const cast = storage.search(/as unknown as Pick<AttachmentR2Bucket, "delete">/);
+    const start = storage.indexOf("export async function deleteQueuedObjectKeys");
+    expect(cast).toBeGreaterThan(start);
+    expect(storage.slice(start, cast)).not.toMatch(/\n\}/);
+    for (const [file, text] of sources) {
+      expect(text, `${file} quotes "delete" inside brackets`).not.toMatch(/\[\s*["'`]delete["'`]\s*\]/);
+    }
+  });
+
+  it("never reads delete off an object without calling it, or takes it apart into a variable", () => {
+    // `.delete.call(...)`, `.delete.apply(...)`, `const d = bucket.delete`, `const { delete: d } = bucket`.
+    expect(Object.fromEntries(filesMatching(/\.delete\b(?!\s*\()/g)), HOW_TO_FIX).toEqual({});
+    expect(Object.fromEntries(filesMatching(/\bdelete\s*:/g)), HOW_TO_FIX).toEqual({});
   });
 });

@@ -50,6 +50,15 @@ export interface AttachmentR2Bucket {
   head(key: string): Promise<AttachmentR2Object | null>;
 }
 
+/**
+ * The `FILES` binding as the rest of the Worker holds it: every R2 operation
+ * this module uses but `delete` (`Env.FILES` is `R2Bucket` without `delete`).
+ * An object may be deleted only once its key has waited out the R2 delete
+ * grace in a cleanup queue, so the type checker refuses `delete` everywhere,
+ * and `deleteQueuedObjectKeys` below is the one place that puts it back.
+ */
+export type FilesBucket = Omit<AttachmentR2Bucket, "delete">;
+
 type FixedLengthStreamConstructor = new (
   expectedLength: number,
 ) => TransformStream<Uint8Array, Uint8Array>;
@@ -273,9 +282,11 @@ export interface AttachmentCleanupAttemptResult {
  * rows and retry failures on the next alarm sweep.
  */
 export async function deleteQueuedObjectKeys(
-  bucket: Pick<AttachmentR2Bucket, "delete">,
+  files: FilesBucket,
   objectKeys: readonly string[],
 ): Promise<AttachmentCleanupAttemptResult> {
+  // The binding has `delete` at run time; only its type hides it.
+  const bucket = files as unknown as Pick<AttachmentR2Bucket, "delete">;
   const deletedKeys: string[] = [];
   const failedKeys: string[] = [];
   for (const objectKey of objectKeys) {

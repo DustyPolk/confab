@@ -21,6 +21,7 @@ import {
   deleteQueuedObjectKeys,
   type AttachmentR2Bucket,
 } from "../../src/worker/storage/attachments";
+import { asFilesBucket } from "./support/files-bucket";
 
 function createCleanupSqlite(): {
   db: DatabaseSync;
@@ -76,7 +77,7 @@ describe("queued local-R2 object deletion", () => {
       },
     };
 
-    const result = await deleteQueuedObjectKeys(bucket, ["obj_a", "avtobj_b"]);
+    const result = await deleteQueuedObjectKeys(asFilesBucket(bucket), ["obj_a", "avtobj_b"]);
 
     expect(result).toEqual({ deletedKeys: ["obj_a", "avtobj_b"], failedKeys: [] });
     expect(attempts).toEqual(["obj_a", "avtobj_b"]);
@@ -98,7 +99,7 @@ describe("queued local-R2 object deletion", () => {
 
     // First sweep: obj_b fails, but the other objects are still deleted and the
     // sweep does not throw, so the DO keeps serving requests and schedules a retry.
-    const first = await deleteQueuedObjectKeys(bucket, queue);
+    const first = await deleteQueuedObjectKeys(asFilesBucket(bucket), queue);
     expect(first).toEqual({ deletedKeys: ["obj_a", "obj_c"], failedKeys: ["obj_b"] });
 
     // The caller removes only successfully deleted rows; the failed key stays in
@@ -107,7 +108,7 @@ describe("queued local-R2 object deletion", () => {
     expect(remainingKeys).toEqual(["obj_b"]);
 
     // Next alarm sweep retries only the remaining key and clears the queue row.
-    const second = await deleteQueuedObjectKeys(bucket, remainingKeys);
+    const second = await deleteQueuedObjectKeys(asFilesBucket(bucket), remainingKeys);
     expect(second).toEqual({ deletedKeys: ["obj_b"], failedKeys: [] });
     expect(attempts).toEqual(["obj_a", "obj_b", "obj_c", "obj_b"]);
     expect(remainingKeys.filter((key) => !second.deletedKeys.includes(key))).toEqual([]);
@@ -128,7 +129,7 @@ describe("queued local-R2 object deletion", () => {
 
     let queue = ["obj_stuck"];
     for (let sweep = 0; sweep < 3; sweep += 1) {
-      const result = await deleteQueuedObjectKeys(bucket, queue);
+      const result = await deleteQueuedObjectKeys(asFilesBucket(bucket), queue);
       if (sweep < 2) {
         expect(result).toEqual({ deletedKeys: [], failedKeys: ["obj_stuck"] });
         queue = queue.filter((key) => result.failedKeys.includes(key));
@@ -150,7 +151,7 @@ describe("queued local-R2 object deletion", () => {
       },
     };
 
-    const result = await deleteQueuedObjectKeys(bucket, ["obj_bad", "obj_good"]);
+    const result = await deleteQueuedObjectKeys(asFilesBucket(bucket), ["obj_bad", "obj_good"]);
     expect(result).toEqual({ deletedKeys: ["obj_good"], failedKeys: ["obj_bad"] });
   });
 
@@ -161,7 +162,7 @@ describe("queued local-R2 object deletion", () => {
         called = true;
       },
     };
-    expect(await deleteQueuedObjectKeys(bucket, [])).toEqual({
+    expect(await deleteQueuedObjectKeys(asFilesBucket(bucket), [])).toEqual({
       deletedKeys: [],
       failedKeys: [],
     });
@@ -268,7 +269,7 @@ describe("bounded batch cleanup-queue SQL draining", () => {
     const first = await drainCleanupQueueBatch({
       table: "attachment_cleanup",
       transactionSync,
-      deleteObjectKeys: (keys) => deleteQueuedObjectKeys(bucket, keys),
+      deleteObjectKeys: (keys) => deleteQueuedObjectKeys(asFilesBucket(bucket), keys),
       ...DUE_LONG_AGO,
     });
     expect(first.listedCount).toBe(100);
@@ -291,7 +292,7 @@ describe("bounded batch cleanup-queue SQL draining", () => {
     const second = await drainCleanupQueueBatch({
       table: "attachment_cleanup",
       transactionSync,
-      deleteObjectKeys: (keys) => deleteQueuedObjectKeys(bucket, keys),
+      deleteObjectKeys: (keys) => deleteQueuedObjectKeys(asFilesBucket(bucket), keys),
       ...DUE_LONG_AGO,
     });
     expect(second).toEqual({
