@@ -412,3 +412,119 @@ against it; each failed, and passes on the real code.
 `BACKUP_TEST_SKIP_BUILD=1 pnpm test:backup-restore` took 517 s at `a52cc93` (baseline 524 s): the
 new size-limited phase and the extra cases cost less than the 570 s budget allows.
 
+
+## Review 8 (at `b22d878`, "merge"): the small items, and what was done
+
+Each guard has a test that fails without it; "Mutation checks" below says how each was confirmed.
+
+- **1. A roll-back that a full disk stopped said the follow-up "starts workerd again".** It did
+  not: the restore's roll-back had stopped `workerd`, so `--roll-back-to-safety-copy` left it
+  stopped, and the stopped container was the one `up -d --force-recreate` made from the snapshot's
+  configuration. Now, when the data roll-back does not finish, the restore writes
+  `.restore-left-chat-stopped` in the backup directory (`/data` may be full, so not there): a new
+  file, `fsync`, rename, directory `fsync`, holding the services to wait for. With it,
+  `--roll-back-to-safety-copy` treats the stack as one to start again: it keeps the marker until
+  the stack runs, then runs `docker compose up -d --force-recreate --remove-orphans` (recreating
+  from the configuration in place, which the roll-back had put back), waits for each recorded
+  service and for health, cleans up, and deletes the record; a failed start leaves `leftover` and
+  the record, and a re-run brings the stack up. A new restore deletes an old record before it goes
+  live. If the record cannot be written, the message says so and names `docker compose up -d
+  --force-recreate`. `set_phase` (and the `undoing` step's marker write) now go through
+  `write_marker`, which says "Could not write the restore's phase marker (X) ...; the file system
+  that holds /data has N blocks of B bytes free." (busybox `printf` says nothing on ENOSPC;
+  `echo` would say "write error", but the crash matrix injects ENOSPC through `printf`.) Message,
+  table row and CHANGELOG say what happens.
+- **2. A roll-back on a volume chat ran on deleted what it wrote.** In `split`, `partial` and
+  `undoing` the command now refuses, changing nothing, while `workerd` runs (always), or when its
+  `State.StartedAt` is in a later second than the phase marker's mtime (the restore-state helper
+  now also prints `restore-phase <marker> <mtime>`; the restore stops `workerd` before it writes a
+  marker, so a later start is someone else's). The refusal names "Chat was started on an
+  incomplete volume". The procedure stops `workerd` before the roll-back, and its `StartedAt` is
+  then still after the marker, so step 3 needs `--discard-writes-to-incomplete-data` (accepted only
+  with `--roll-back-to-safety-copy`; never with `workerd` running).
+- **3. The manifest check passed a cut-short SQLite file.** It now hashes and sizes each file,
+  prints `incomplete: PATH N of M bytes` for a short one, and prints the reassuring line only when
+  nothing is missing or short. The guidance accepts a `changed:` line only for a SQLite file, at
+  least the manifest's size (the check ensures it), and only if chat ran since that restore. Run
+  literally (only `PROJECT` and `SNAPSHOT` changed; a scratch volume holding a 495616-byte
+  `do-sqlite/db.sqlite` and `r2/blob`, a manifest of both, and a `.confab-restore-old`):
+
+  ```text
+  === truncated database (4096 of 495616 bytes)
+  incomplete: do-sqlite/db.sqlite 4096 of 495616 bytes
+  1 file(s) of the snapshot are missing from /data or shorter there: /data is not complete
+  === complete
+  every file of the snapshot is in /data, none of them shorter than in the snapshot
+  === complete, database grown by chat
+  changed: do-sqlite/db.sqlite
+  every file of the snapshot is in /data, none of them shorter than in the snapshot
+  ```
+- **4. A cut-short finish read as a finished roll-back.** The "starts workerd" branch now needs
+  marker `aside`. With marker `swapped` (the finish renamed the copy, so the restore had been
+  verified and committed) the command says so, and that it deleted `.confab-restore-done`, the data
+  from before that restore, which the clean-up had not yet removed; `workerd` is not touched.
+- **5. "Start the service" on a `legacy` volume.** The decision moved into
+  `ops.stoppedWorkerdFailure`: `legacy` now fails with `safety_copy_pending`, "/data may not be
+  complete. Do not start workerd before you resolve it."
+- **6. Wording.** The lock message names "Interrupted or partial restore" (a unit test now checks
+  that every `"X" in docs/deployment.md` in the backup and restore scripts is a heading there).
+  The empty-copy message says the roll-back removes the copy, the marker and a
+  `.confab-restore-done` an earlier roll-back left, and does not move or delete the data in
+  `/data`. `partial` says "a roll-back stopped while deleting that copy". The docs say a roll-back
+  from `swapped` needs about three blocks, and that with less it stops having moved nothing. "Chat
+  was started on an incomplete volume" is three blocks: step 1 in a `( set -eu ... )` subshell
+  that writes under a `KEEP` directory the operator chooses and prints its last line only on
+  success, step 2 joined with `&&`, step 3 alone with the new flag; then put the configuration back
+  and `docker compose up -d --force-recreate`. Run as this host's non-root docker-group user on a
+  scratch volume in phase `aside` (`docker compose stop workerd` replaced by an echo, as there was
+  no stack): with `KEEP=/root/confab-kept` block 1 printed `mkdir: cannot create directory
+  '/root': Permission denied` and stopped (no tar, no "step 1 done"); with a writable `KEEP` it
+  wrote the tar (all entries, the copy and marker included); block 2 moved `r2` out. Step 3 runs in
+  the Docker suite (below).
+- **7. No way past the space check.** `--skip-free-space-check` (restores only); the refusal and
+  the table row name it; with it the check logs a warning "(--skip-free-space-check: not
+  enforced)".
+
+Tests. Unit (`restore-process.test.ts`, `copied-data-safety.test.ts`,
+`docs-restore-references.test.ts`): the record and the follow-up `up -d --force-recreate`; a
+stopped `workerd` with no record stays stopped; refusals in `partial` (running), `split` and
+`undoing` (started after the marker) with nothing stopped or rolled back; the flag goes on when
+stopped and never when running; a start in the marker's own second goes on; `leftover` with
+`swapped`; the skip flag; `stoppedWorkerdFailure` for every state; the docs headings. The "only the
+start fails" test moved from `split` to `swapped`, since a running `workerd` on `split` is now
+refused. Docker suite: in `runSafetyCopyCommandsPhase`, the roll-back refuses `split` with chat
+running (then rolls back once `workerd` is stopped, since it started before the marker); the
+unclean-stop and failed-start case moved to `swapped`; on `partial` with `workerd` started by hand
+it refuses while it runs and after it was stopped, and rolls back with
+`--discard-writes-to-incomplete-data`. In `runSmallDataVolumePhase`: a restore whose health check
+fails (`CONFAB_HEALTH_URL` on port 9) while a shim fills the tmpfs volume once the roll-back has
+stopped the restored `workerd` exits 1 with `CRITICAL ... Could not write the restore's phase
+marker (undoing) ...; ... has 0 blocks of 4096 bytes free`, leaves chat stopped and writes the
+record; after the filler is removed, `--roll-back-to-safety-copy` exits 0 with "The restore had
+left the stack stopped; it is up again with the configuration in place (caddy, workerd); ...
+returned HTTP 200", `/data` hashed byte-identical with the hash taken when the restore stopped
+`workerd`, a new `workerd` container whose `com.docker.compose.config-hash` equals `docker compose
+config --hash workerd`, and the record gone. (The first version filled the disk at the restore's
+`up`; stopping `workerd` then freed the WAL's blocks and the roll-back went through. The fill now
+comes after that stop, as in the review.)
+
+### Mutation checks
+
+Each guard was reversed in place, the test named was run, and the file was checked out again.
+
+| Guard | Mutation | Failing test |
+| --- | --- | --- |
+| 1, the record | no `recordChatStopped` | "after its roll-back could not put the data back ..." |
+| 1, start again with a record | `restart = container.state.running` | same |
+| 1, recreate rather than start | `if (true)` before `startWorkerdContainer` | same |
+| 1, the marker write says why | the `echo` in `write_marker` removed | real roll-back script on a full 64 KiB tmpfs in `swapped`: stderr empty, as in the review (with it: "... has 0 blocks of 4096 bytes free.") |
+| 2, the refusal | `if (false)` | the three "refuses" cases and the flag test (4) |
+| 2, `StartedAt` after the marker | only `running` | "refuses" `split` and `undoing` (2) |
+| 2, the flag goes on | `!discardWrites` dropped | "--discard-writes-to-incomplete-data rolls back ..." |
+| 2, never with `workerd` running | `running ||` dropped | same |
+| 2, the marker's own second | `>= phaseMtimeMs` | "goes on when workerd last started before ..." |
+| 4, marker `aside` | `phase === "aside"` dropped | "never says the data from before is back ..." |
+| 5, `legacy` | `\|\| state === "legacy"` dropped | `copied-data-safety`: "never says to start it ... (legacy)" |
+| 6, the lock's heading | "An interrupted restore" again | `docs-restore-references` |
+| 7, the flag | `&& !config.skipFreeSpaceCheck` dropped | "goes past the free-space check ..." |
+| 7, the refusal names it | sentence removed | "is refused before anything is stopped or written ..." |

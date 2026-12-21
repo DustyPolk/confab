@@ -44,3 +44,25 @@ whose health check failed. That trade-off is open for review.
 `dataHelperContainers()` in `scripts/test-backup-restore.mjs` now keeps only helpers whose label
 names one of the run's volumes. No test runs a second install's helper next to the suite, so
 nothing fails if the filter is widened again.
+
+## Review 8 left these open too
+
+Found by review 8 (at `b22d878`, verdict "merge"). Not done in the round that fixed its other items.
+
+### The space check counts files the restore will not copy
+
+`restoreSpaceNeeded` takes `manifest.data.totalBytes` and `fileCount` as they are. An older
+snapshot that holds `.confab-restore-old` or `.confab-restore-done` (a backup taken while an
+interrupted restore's copy was in `/data`) counts those files, but the restore skips them. The
+check can then refuse a restore that would fit. `--skip-free-space-check` is the way past it; the
+fix is to leave the reserved names out of both figures.
+
+### A failed clean-up after a successful roll-back says only that the copy was not removed
+
+When `--roll-back-to-safety-copy` has put the data back and started `workerd`, and only the
+clean-up (`finishDataRestore`: the phase marker and `.confab-restore-done`) fails, the command
+exits 1 with "Could not remove the safety copy." and the helper's error. It does not say that
+`/data` holds the data from before the restore and chat is running, or that running the command
+again only cleans up (the state is then `leftover` with `workerd` running, which the next run
+cleans up and reports as "nothing to do"). The restore's own finish already says "Restored data is
+healthy, but ...".
