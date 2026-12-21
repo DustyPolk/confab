@@ -456,6 +456,8 @@ if (cmd === "image" && args[1] === "inspect") {
   }
   process.exit(1);
 }
+if (cmd === "volume" && args[1] === "ls") process.exit(0);
+if (cmd === "ps" && (args.includes("status=running") || args.some((arg) => arg.startsWith("label=org.confab.data-helper")))) process.exit(0);
 if (cmd === "ps") {
   if (args.includes("--format")) {
     for (const [name, dir] of ${JSON.stringify(projectContainers)}) process.stdout.write(name + "\\t" + (dir ?? "") + "\\n");
@@ -1475,7 +1477,7 @@ describe("a restore over a running stack whose env file the scripts refuse", () 
    */
   function installStackDocker(
     fixture: ReturnType<typeof buildSnapshotFixture>,
-    { helperFails, editEnvOnInspect, fresh = false }: { helperFails: boolean; editEnvOnInspect: boolean; fresh?: boolean },
+    { helperFails, editEnvOnInspect, fresh = false, caddyStaysDown = false }: { helperFails: boolean; editEnvOnInspect: boolean; fresh?: boolean; caddyStaysDown?: boolean },
   ) {
     const binDir = path.join(fixture.root, "stack-bin");
     fs.mkdirSync(binDir, { recursive: true });
@@ -1483,7 +1485,7 @@ describe("a restore over a running stack whose env file the scripts refuse", () 
     const calls = path.join(fixture.root, "stack-calls.jsonl");
     const renderedPath = path.join(fixture.root, "stack-rendered.json");
     fs.writeFileSync(renderedPath, JSON.stringify(fixture.renderedCompose));
-    fs.writeFileSync(state, JSON.stringify({ running: !fresh, created: !fresh, inspected: false, ups: 0 }));
+    fs.writeFileSync(state, JSON.stringify({ running: !fresh, caddy: !fresh, created: !fresh, inspected: false, ups: 0 }));
     // "node --": this Node reads an --env-file anywhere in argv, so without it a
     // Compose call naming a missing env file would fail in Node itself.
     const script = `#!/usr/bin/env -S node --
@@ -1501,11 +1503,18 @@ if (args[0] === "image" && args[1] === "inspect") {
   out(JSON.stringify([{ Id: ids[args[2]], Created: "2026-12-13T07:00:00.000Z",
     Config: { Labels: { ${JSON.stringify(WORKERD_VERSION_LABEL)}: ${JSON.stringify(PINNED_IMAGES.workerdVersion)} } }, RepoDigests: [] }]));
 }
+if (args[0] === "volume" && args[1] === "ls") out("");
+if (args[0] === "ps" && args.some((arg) => arg.startsWith("label=org.confab.data-helper"))) out("");
+if (args[0] === "ps" && args.includes("status=running")) out((st.caddy ? "caddy\\n" : "") + (st.running ? "workerd\\n" : ""));
+if (args[0] === "ps" && args.includes("label=com.docker.compose.service=caddy")) out(st.created ? "cdy1\\n" : "");
 if (args[0] === "ps") out(!st.created ? "" : args.includes("--format") ? ${JSON.stringify(`confab-workerd-1\t${fixture.fakeRepoRoot}\n`)} : "wkr1\\n");
 if (args[0] === "compose" && args.includes("create")) { st.created = true; save(); out(""); }
 if (args[0] === "compose" && args.includes("down")) {
   if (!fs.existsSync(${JSON.stringify(fixture.envTarget)})) { process.stderr.write("couldn't find env file\\n"); process.exit(1); }
   st.created = false; st.running = false; save(); out("");
+}
+if (args[0] === "inspect" && args[1] === "cdy1") {
+  out(JSON.stringify([{ Id: "cdy1", State: st.caddy ? { Status: "running", Running: true, ExitCode: 0 } : { Status: "exited", Running: false, ExitCode: 1 } }]));
 }
 if (args[0] === "inspect") {
   if (${JSON.stringify(editEnvOnInspect)} && !st.inspected) {
@@ -1522,7 +1531,7 @@ if ((args[0] === "compose" && args.includes("start")) || args[0] === "start") { 
 if (args[0] === "compose" && args.includes("up")) {
   st.ups += 1; save();
   if (st.ups === 1) { process.stderr.write("injected up failure\\n"); process.exit(1); }
-  st.running = true; save(); out("");
+  st.running = true; st.caddy = !${JSON.stringify(caddyStaysDown)}; save(); out("");
 }
 if (args[0] === "run") {
   // The ownership helper reports the owner it set; the last argument names it.
@@ -1568,8 +1577,8 @@ process.exit(1);
     const docker = installStackDocker(fixture, { helperFails: true, editEnvOnInspect: true });
     const res = runRestore(fixture, { PATH: docker.PATH });
     expect(res.status).not.toBe(0);
-    expect(res.output).toMatch(/Previous workerd container is running again/);
-    expect(res.output).not.toMatch(/Could not restart the previous workerd container/);
+    expect(res.output).toMatch(/The previous stack is running again with the previous configuration/);
+    expect(res.output).not.toMatch(/Could not bring the previous stack back/);
   });
 
   it("cannot keep the previous stack down when the restored stack fails to start", () => {
@@ -1581,6 +1590,15 @@ process.exit(1);
     expect(docker.calls().filter((args) => args[0] === "compose" && args.includes("up"))).toHaveLength(2);
     expect(res.output).toMatch(/the previous stack is running again/);
     expect(fs.readFileSync(fixture.envTarget, "utf8")).toBe(`${LIVE_ENV}${REFUSED_LINE}`);
+  });
+
+  it("says the previous stack is back only when every service that ran before runs again", () => {
+    const fixture = stackFixture();
+    const docker = installStackDocker(fixture, { helperFails: false, editEnvOnInspect: true, caddyStaysDown: true });
+    const res = runRestore(fixture, { PATH: docker.PATH });
+    expect(res.status).toBe(1);
+    expect(res.output).toMatch(/Rollback could not bring the previous stack back: caddy container cdy1 is not running/);
+    expect(res.output).not.toMatch(/running again/);
   });
 
   it("on a new host, removes the restored containers while Compose can still read the env file it created, then deletes it", () => {

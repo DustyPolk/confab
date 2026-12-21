@@ -28,32 +28,47 @@ export function signalExitCode(signal) {
 }
 
 /**
+ * Lets a signal that arrived while synchronous code ran (a spawnSync docker
+ * call blocks the event loop) reach its handler. Node runs signal handlers in
+ * the loop's poll phase; one setImmediate can run before that phase when this
+ * is reached from a poll-phase callback, the second cannot.
+ */
+export async function deliverPendingSignals() {
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
+/**
  * Runs `body` with each of STOP_SIGNALS aborting the signal it is given, so
  * it stops at its next step instead of the process ending with its resources
  * held. The handlers come off only after `body` returns, because with no
- * handler a signal ends the process at once.
+ * handler a signal ends the process at once. `notice` says what happens now;
+ * a function is asked at each signal, and every signal is logged, so a second
+ * Ctrl-C is answered too. `interruptedBy` is the first signal.
  *
  * @returns {Promise<{ value: unknown, interruptedBy: string | null }>}
  */
 export async function withStopSignals({ logger, notice = "stopping the run" }, body) {
   const controller = new AbortController();
   const onSignal = (signal) => {
+    logger.warn(`Received ${signal}; ${typeof notice === "function" ? notice() : notice}.`);
     if (!controller.signal.aborted) {
-      logger.warn(`Received ${signal}; ${notice}.`);
       controller.abort(signal);
     }
   };
   for (const name of STOP_SIGNALS) {
     process.on(name, onSignal);
   }
+  let value;
   try {
-    const value = await body({ signal: controller.signal });
-    return { value, interruptedBy: controller.signal.aborted ? controller.signal.reason : null };
+    value = await body({ signal: controller.signal });
   } finally {
+    await deliverPendingSignals();
     for (const name of STOP_SIGNALS) {
       process.off(name, onSignal);
     }
   }
+  return { value, interruptedBy: controller.signal.aborted ? controller.signal.reason : null };
 }
 
 /**
@@ -64,9 +79,9 @@ export async function withStopSignals({ logger, notice = "stopping the run" }, b
  *
  * @returns {Promise<{ value: unknown, interruptedBy: string | null }>}
  */
-export async function withBackupLock({ backupDir, purpose, logger }, body) {
+export async function withBackupLock({ backupDir, purpose, logger, notice = "stopping the run, recording status.json, and releasing the lock" }, body) {
   const lock = ops.acquireLock({ backupDir, purpose, logger });
-  return withStopSignals({ logger, notice: "stopping the run, recording status.json, and releasing the lock" }, async ({ signal }) => {
+  return withStopSignals({ logger, notice }, async ({ signal }) => {
     try {
       return await body({ lock, signal });
     } finally {

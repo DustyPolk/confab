@@ -27,6 +27,8 @@ import {
   MANIFEST_FILE_NAME,
   PINNED_IMAGES,
   RENDERED_COMPOSE_STORAGE,
+  DATA_HELPER_LABEL,
+  RESTORE_DONE_DIR_NAME,
   RESTORE_SAFETY_DIR_NAME,
   SNAPSHOT_KINDS,
   STAGING_PREFIX,
@@ -130,6 +132,21 @@ function commandFailure(command, args, result) {
 // Process helpers
 // ---------------------------------------------------------------------------
 
+let childrenInOwnSession = false;
+
+/**
+ * From now on, every command `run` starts gets a session of its own, so a
+ * Ctrl-C in the terminal (or any signal sent to this process group) reaches
+ * this process and not the docker client it is waiting on. A restore calls
+ * this: a docker compose up or data helper cut short leaves containers
+ * Created and the stack down, and only the restore can finish or roll back
+ * what it started. A signal still reaches the restore's handler once the
+ * command returns.
+ */
+export function runChildrenInOwnSession() {
+  childrenInOwnSession = true;
+}
+
 /**
  * Runs a command synchronously, throwing on failure unless allowFailure is set.
  * A command ended by a signal fails with 128 plus the signal number: it did
@@ -137,6 +154,7 @@ function commandFailure(command, args, result) {
  */
 export function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
+    detached: childrenInOwnSession,
     cwd: options.cwd,
     env: { ...process.env, ...(options.env ?? {}) },
     encoding: "utf8",
@@ -1389,7 +1407,7 @@ export async function waitForHealth({ url, caPath = null, timeoutMs = 60_000, lo
 }
 
 /** Waits for a container to be running and stay running briefly. */
-export async function waitForContainerRunning({ containerId, timeoutMs = 10_000, logger, settleMs = 500 }) {
+export async function waitForContainerRunning({ containerId, timeoutMs = 10_000, logger, settleMs = 500, label = "workerd" }) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const info = inspectContainer(containerId);
@@ -1402,19 +1420,19 @@ export async function waitForContainerRunning({ containerId, timeoutMs = 10_000,
           return;
         }
         throw new Error(
-          `workerd container ${containerId} exited shortly after starting (status ${String(rechecked.Status)}, exit code ${String(rechecked.ExitCode)}).`,
+          `${label} container ${containerId} exited shortly after starting (status ${String(rechecked.Status)}, exit code ${String(rechecked.ExitCode)}).`,
         );
       }
       return;
     }
     if (state.Status === "exited" || state.Status === "dead") {
       throw new Error(
-        `workerd container ${containerId} is not running (status ${String(state.Status)}, exit code ${String(state.ExitCode)}).`,
+        `${label} container ${containerId} is not running (status ${String(state.Status)}, exit code ${String(state.ExitCode)}).`,
       );
     }
     if (Date.now() >= deadline) {
       throw new Error(
-        `Timed out waiting for workerd container ${containerId} to be running (status ${String(state.Status)}).`,
+        `Timed out waiting for ${label} container ${containerId} to be running (status ${String(state.Status)}).`,
       );
     }
     await sleep(100);
@@ -2536,13 +2554,16 @@ export function assertDataSnapshotValid({ dataManifest, workerLayout }) {
 // Restore data helper (short-lived root container on the pinned Caddy image)
 // ---------------------------------------------------------------------------
 
+// The swap's states, inside the data volume: no $SAFETY (nothing in flight);
+// $SAFETY holding the previous data (a restore in flight, not yet verified);
+// $DONE (verified, the previous data is garbage). A restore killed in flight
+// (SIGKILL, a crash, a power loss) leaves $SAFETY: what is in /data was never
+// verified, so the next restore first puts the previous data back and then
+// proceeds, and its own rollback returns to that data.
 const RESTORE_DATA_SCRIPT = `
 set -eu
 SAFETY=/data/${RESTORE_SAFETY_DIR_NAME}
-if [ -e "$SAFETY" ]; then
-  echo "A previous restore safety directory exists at $SAFETY inside the data volume. Recover or remove it before restoring again." >&2
-  exit 3
-fi
+DONE=/data/${RESTORE_DONE_DIR_NAME}
 rollback() {
   for entry in /data/* /data/.[!.]* /data/..?*; do
     [ -e "$entry" ] || continue
@@ -2555,6 +2576,15 @@ rollback() {
   done
   rmdir "$SAFETY" 2>/dev/null || true
 }
+rm -rf "$DONE"
+if [ -e "$SAFETY" ]; then
+  rollback
+  if [ -e "$SAFETY" ]; then
+    echo "An interrupted restore left $SAFETY inside the data volume and it could not be put back." >&2
+    exit 3
+  fi
+  echo "restore-data-note-interrupted-rolled-back"
+fi
 mkdir -p "$SAFETY"
 move_failed=0
 for entry in /data/* /data/.[!.]* /data/..?*; do
@@ -2602,12 +2632,19 @@ chmod -R u+rwX /data
 echo "rollback-data-ok"
 `;
 
+// The rename is the commit and is atomic; removing $DONE afterwards is
+// cleanup that any later restore repeats, so running this twice is harmless.
 const FINALIZE_DATA_SCRIPT = `
 set -eu
 SAFETY=/data/${RESTORE_SAFETY_DIR_NAME}
-rm -rf "$SAFETY"
+DONE=/data/${RESTORE_DONE_DIR_NAME}
 if [ -e "$SAFETY" ]; then
-  echo "Could not remove $SAFETY." >&2
+  rm -rf "$DONE"
+  mv "$SAFETY" "$DONE"
+fi
+rm -rf "$DONE"
+if [ -e "$SAFETY" ] || [ -e "$DONE" ]; then
+  echo "Could not remove $DONE." >&2
   exit 1
 fi
 echo "finalize-data-ok"
@@ -2643,6 +2680,8 @@ export function runDataHelper({ dataMount, helperImage, extraMounts = [], script
   const args = [
     "run",
     "--rm",
+    "--label",
+    DATA_HELPER_LABEL,
     "--network",
     "none",
     "--user",
@@ -2678,8 +2717,68 @@ export function restoreDataTransaction({ dataMount, helperImage, snapshotDir, lo
     );
   }
   if (logger !== undefined) {
+    if (result.stdout.includes("restore-data-note-interrupted-rolled-back")) {
+      logger.warn(
+        `An earlier restore was interrupted before it was verified and left its pre-restore data in ${RESTORE_SAFETY_DIR_NAME}; that data was put back first, so a rollback now returns to it.`,
+      );
+    }
     logger.info("Restored snapshot data into /data with ownership 65532:65532 (previous data staged for rollback)");
   }
+}
+
+/**
+ * Removes data helper containers a killed docker client left behind (Created
+ * or Exited, holding the data volume), and throws if one is still running: an
+ * earlier restore's helper is then still changing /data. Called under the
+ * backup lock, before anything live changes.
+ */
+export function clearLeftoverDataHelpers(dataMount) {
+  const filters = ["--filter", `label=${DATA_HELPER_LABEL}`];
+  if (dataMount.type === "volume") {
+    filters.push("--filter", `volume=${dataMount.name}`);
+  }
+  const listed = docker(["ps", "-a", ...filters, "--format", "{{.ID}}\t{{.State}}"]).stdout;
+  const leftovers = [];
+  for (const line of listed.split(/\r?\n/)) {
+    const [id, state] = line.trim().split("\t");
+    if (id === undefined || id === "") {
+      continue;
+    }
+    if (state === "running" || state === "restarting") {
+      throw new Error(
+        `A data helper container (${id}) from an earlier restore is still running against /data. Wait for it to exit (docker ps --filter label=${DATA_HELPER_LABEL}); no live state was changed.`,
+      );
+    }
+    leftovers.push(id);
+  }
+  if (leftovers.length > 0) {
+    docker(["rm", "-f", ...leftovers]);
+  }
+  return leftovers.length;
+}
+
+/** The named volumes Docker holds for a Compose project. */
+export function listProjectVolumes(projectName) {
+  assertValidComposeProjectName(projectName);
+  return docker(["volume", "ls", "-q", "--filter", `label=com.docker.compose.project=${projectName}`])
+    .stdout.split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+/** The Compose services of a project whose container is running now. */
+export function runningServices(projectName) {
+  assertValidComposeProjectName(projectName);
+  const result = docker([
+    "ps",
+    "--filter",
+    `label=com.docker.compose.project=${projectName}`,
+    "--filter",
+    "status=running",
+    "--format",
+    '{{.Label "com.docker.compose.service"}}',
+  ]);
+  return [...new Set(result.stdout.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0))].sort();
 }
 
 /** Rolls /data back to the content preserved in the restore safety directory. */
@@ -2752,8 +2851,8 @@ export function inspectDataOwnership({ dataMount, helperImage }) {
     checked,
     offenders,
     rootOwner,
-    safetyDirPresent: topLevel.includes(RESTORE_SAFETY_DIR_NAME),
-    ok: offenders.length === 0 && !topLevel.includes(RESTORE_SAFETY_DIR_NAME),
+    safetyDirPresent: topLevel.includes(RESTORE_SAFETY_DIR_NAME) || topLevel.includes(RESTORE_DONE_DIR_NAME),
+    ok: offenders.length === 0 && !topLevel.includes(RESTORE_SAFETY_DIR_NAME) && !topLevel.includes(RESTORE_DONE_DIR_NAME),
   };
 }
 

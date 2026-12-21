@@ -44,7 +44,7 @@ import {
 } from "./lib/backup.mjs";
 import { validateComposeConfig } from "./lib/compose.mjs";
 import * as ops from "./lib/ops.mjs";
-import { signalExitCode } from "./lib/backup-run.mjs";
+import { deliverPendingSignals, signalExitCode, withBackupLock } from "./lib/backup-run.mjs";
 import { listDestination, withFetchedSnapshot } from "./lib/remote-fetch.mjs";
 import { sanitizeBlock, sanitizeText } from "./lib/remote-restore.mjs";
 import { runForDestination } from "./lib/remote-run.mjs";
@@ -195,13 +195,74 @@ function listSnapshots(config) {
 }
 
 /**
+ * Where a restore is, for what a signal does and what is said about it:
+ * `before` its first live change (a signal stops it), `live` from the first
+ * live change until its rollback or its verification and cleanup finish (a
+ * signal is noted and the restore runs to its end, since stopping halfway is
+ * what leaves chat down), and `done` after. `signalStage` is the stage the
+ * first signal arrived in.
+ */
+function createTransaction() {
+  const transaction = {
+    stage: "before",
+    signalStage: null,
+    watch(signal) {
+      signal.addEventListener("abort", () => {
+        transaction.signalStage = transaction.stage;
+      }, { once: true });
+    },
+    notice: () =>
+      transaction.stage === "live"
+        ? "the restore is changing live state and cannot stop halfway: it finishes (or rolls back) first, then exits"
+        : "stopping before anything live is changed, and releasing the lock",
+  };
+  return transaction;
+}
+
+/**
+ * Says how a restore ended and sets the exit status: 0, 1 for a failure, or
+ * 128 plus the signal number when a signal arrived (stopping the restore
+ * before any live change, or noted while it finished).
+ */
+function reportRestore({ value, interruptedBy, transaction }) {
+  if (!value.ok) {
+    logger.error(value.message);
+  }
+  if (interruptedBy === null) {
+    if (!value.ok) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+  if (transaction.signalStage === "live") {
+    logger.warn(
+      value.ok
+        ? `Received ${interruptedBy} while the restore was changing live state. It cannot stop halfway, so it ran to its end: the restore is complete and verified.`
+        : `Received ${interruptedBy} while the restore was changing live state; it finished its rollback first (see above).`,
+    );
+  } else if (transaction.signalStage === "done") {
+    logger.warn(`Received ${interruptedBy} after the restore had finished; the restore is complete.`);
+  }
+  process.exitCode = signalExitCode(interruptedBy);
+}
+
+/** Runs `run` and returns `{ ok: true, value }` or `{ ok: false, message }`; `sanitize` cleans the message. */
+async function attempt(run, sanitize = (text) => text) {
+  try {
+    return { ok: true, value: await run() };
+  } catch (error) {
+    return { ok: false, message: sanitize(ops.formatError(error)) };
+  }
+}
+
+/**
  * Restores one snapshot. `snapshotDir` is where it is (default: the backup
  * directory's own copy); a snapshot fetched from a destination is passed
- * here, so it goes through exactly this code. `heldLock` is a backup lock the
- * caller already holds and releases, and `signal` stops the restore before it
- * changes anything live.
+ * here, so it goes through exactly this code. The caller holds the backup
+ * lock; `signal` stops the restore before it changes anything live, and
+ * `transaction` (createTransaction) records where it is.
  */
-async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride = null, heldLock = null, signal = null }) {
+async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride = null, signal, transaction }) {
   const snapshotDir = snapshotDirOverride ?? path.join(config.backupDir, snapshotRelativePath(info.kind, info.id));
   const {
     manifest,
@@ -257,16 +318,7 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
     `Pinned image preflight passed: ${manifest.image.app.ref} (${imageCheck.image.id}, workerd ${manifest.image.pinned.workerd}); helper image ${helperImage}`,
   );
 
-  // ---- Serialize against backups/restores ----------------------------------
-  ops.ensureDirectory(config.backupDir, 0o700);
   ops.warnIfBackupDirPermissive(config.backupDir, logger);
-  const lock =
-    heldLock ??
-    ops.acquireLock({
-      backupDir: config.backupDir,
-      purpose: `restore ${info.id}`,
-      logger,
-    });
 
   if (projectName !== manifest.deployment.projectName) {
     logger.info(
@@ -281,6 +333,9 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
   let stoppedByScript = false;
   let priorWorkerd = null;
   let priorWasRunning = false;
+  let priorRunning = [];
+  let volumesBefore = [];
+  let resourcesCreated = false;
   let dataMount = null;
   let healthVerified = false;
   let failure = null;
@@ -409,23 +464,11 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
         `CRITICAL: could not roll back /data: ${ops.formatError(error)}. The previous data may still be in ${RESTORE_SAFETY_DIR_NAME} inside the data volume.`,
       );
     }
-    // 3. With no previous stack, remove the restored containers now: Compose
+    // 3. With no previous stack, remove what the restore created now: Compose
     // needs the restored env file, which step 4 deletes on a new host.
     let restoredRemoved = false;
     if (priorWorkerd === null) {
-      try {
-        const down = ops.runCompose(config, projectName, ["down", "--remove-orphans"], {
-          allowFailure: true,
-          timeoutMs: 120_000,
-          skipEnvFileCheck: true,
-        });
-        if (down.status !== 0) {
-          throw new Error(down.stderr.trim() || `docker compose down exited ${String(down.status)}`);
-        }
-        restoredRemoved = true;
-      } catch (error) {
-        logger.error(`Could not remove the restored containers during rollback: ${ops.formatError(error)}`);
-      }
+      restoredRemoved = removeCreatedResources();
     }
     // 4. Restore previous configuration files.
     let configRestored = false;
@@ -435,48 +478,147 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
     } catch (error) {
       logger.error(`Could not restore previous configuration files: ${ops.formatError(error)}`);
     }
-    // 5. Bring the previous stack back when one existed.
+    // 5. Bring the previous stack back when one existed, and say it is back
+    // only once every service that ran before runs again and health passes.
     if (priorWorkerd !== null) {
+      let problems;
       try {
         const up = ops.runCompose(config, projectName, ["up", "-d", "--force-recreate", "--remove-orphans"], {
           allowFailure: true,
           timeoutMs: 180_000,
           skipEnvFileCheck: true,
         });
-        if (up.status !== 0) {
-          throw new Error(up.stderr.trim() || `docker compose up exited ${String(up.status)}`);
-        }
-        const previous = ops.findServiceContainer(projectName, "workerd");
-        if (previous === null) {
-          throw new Error("workerd container is missing after rollback start.");
-        }
-        await ops.waitForContainerRunning({ containerId: previous.id, timeoutMs: 20_000, settleMs: 500 });
-        logger.warn(
-          `Rolled back${dataRolledBack ? " the /data directory" : " configuration"}${configRestored ? " and previous configuration" : ""}; the previous stack is running again.`,
-        );
+        problems = up.status === 0 ? [] : [up.stderr.trim() || `docker compose up exited ${String(up.status)}`];
       } catch (error) {
+        problems = [ops.formatError(error)];
+      }
+      const expected = [...new Set([...priorRunning, "workerd"])].sort();
+      if (problems.length === 0) {
+        problems = await confirmRunning(expected);
+      }
+      if (problems.length === 0) {
+        logger.warn(
+          `Rolled back${dataRolledBack ? " the /data directory" : ""}${configRestored ? `${dataRolledBack ? " and" : ""} the previous configuration` : ""}; ` +
+            `the previous stack is running again (${expected.join(", ")}${config.healthUrl !== null ? `; ${config.healthUrl} returned HTTP 200` : ""}).`,
+        );
+      } else {
         logger.error(
-          `Rollback could not restart the previous stack: ${ops.formatError(error)}. Check docker compose logs; the snapshot ${info.id} is intact for another attempt.`,
+          `Rollback could not bring the previous stack back: ${problems.map((problem) => problem.replace(/\.$/, "")).join("; ")}. ` +
+            `${dataRolledBack ? "/data holds the pre-restore data. " : ""}Check docker compose ps and docker compose logs; the snapshot ${info.id} is intact for another attempt.`,
         );
       }
     } else {
       logger.warn(
         `No previous workerd container existed; rolled back /data contents${configRestored ? " and configuration" : ""}` +
-          `${restoredRemoved ? " and removed the restored containers" : ""}. The snapshot ${info.id} is intact for another attempt.`,
+          `${restoredRemoved ? " and removed the containers, network and volumes the restore created" : ""}. The snapshot ${info.id} is intact for another attempt.`,
       );
     }
   };
 
+  /**
+   * Waits for each service's container to run and, with CONFAB_HEALTH_URL
+   * and workerd among them, for health. Returns what is wrong, or nothing.
+   */
+  const confirmRunning = async (services) => {
+    const problems = [];
+    for (const service of services) {
+      try {
+        const container = ops.findServiceContainer(projectName, service);
+        if (container === null) {
+          problems.push(`${service} has no container`);
+          continue;
+        }
+        await ops.waitForContainerRunning({ containerId: container.id, timeoutMs: 20_000, settleMs: 500, label: service });
+      } catch (error) {
+        problems.push(ops.formatError(error));
+      }
+    }
+    if (problems.length === 0 && config.healthUrl !== null && services.includes("workerd")) {
+      try {
+        await ops.waitForHealth({ url: config.healthUrl, caPath: config.healthCaPath, timeoutMs: config.healthTimeoutMs, logger });
+      } catch (error) {
+        problems.push(ops.formatError(error));
+      }
+    }
+    return problems;
+  };
+
+  /**
+   * On a host with no previous stack: removes the containers and network
+   * the restore's Compose calls created and the volumes that did not exist
+   * before it. Returns whether nothing of the project is left.
+   */
+  const removeCreatedResources = () => {
+    const problems = [];
+    try {
+      const down = ops.runCompose(config, projectName, ["down", "--remove-orphans"], {
+        allowFailure: true,
+        timeoutMs: 120_000,
+        skipEnvFileCheck: true,
+      });
+      if (down.status !== 0) {
+        problems.push(down.stderr.trim() || `docker compose down exited ${String(down.status)}`);
+      }
+      const created = ops.listProjectVolumes(projectName).filter((name) => !volumesBefore.includes(name));
+      if (created.length > 0) {
+        const removed = ops.docker(["volume", "rm", ...created], { allowFailure: true, timeoutMs: 60_000 });
+        if (removed.status !== 0) {
+          problems.push(`could not remove volume(s) ${created.join(", ")}`);
+        }
+      }
+      const left = ops.listComposeContainers(projectName);
+      if (left.length > 0) {
+        problems.push(`container(s) ${left.join(", ")} remain`);
+      }
+    } catch (error) {
+      problems.push(ops.formatError(error));
+    }
+    if (problems.length > 0) {
+      logger.error(`Could not remove what the restore created on this host: ${problems.join("; ")}`);
+    }
+    return problems.length === 0;
+  };
+
+  const rollbackBeforeDataSwap = async () => {
+    if (resourcesCreated) {
+      if (removeCreatedResources()) {
+        logger.warn("Removed the containers, network and volumes the restore created; no data was changed.");
+      }
+    }
+    try {
+      restorePreviousConfig();
+    } catch (rollbackError) {
+      logger.error(`Could not restore previous configuration: ${ops.formatError(rollbackError)}`);
+    }
+    if (priorWorkerd === null || !(priorWasRunning || stoppedByScript)) {
+      return;
+    }
+    let problems = [];
+    try {
+      ops.startWorkerdContainer({ projectName, containerId: priorWorkerd.id, config, logger });
+    } catch (restartError) {
+      problems.push(ops.formatError(restartError));
+    }
+    if (problems.length === 0) {
+      problems = await confirmRunning([...new Set([...priorRunning, "workerd"])].sort());
+    }
+    if (problems.length === 0) {
+      logger.warn(
+        `The previous stack is running again with the previous configuration${config.healthUrl !== null ? ` (${config.healthUrl} returned HTTP 200)` : ""}; no data was changed.`,
+      );
+    } else {
+      logger.error(`Could not bring the previous stack back: ${problems.map((problem) => problem.replace(/\.$/, "")).join("; ")}. No data was changed; check docker compose ps.`);
+    }
+  };
+
   try {
-    // The checks above are synchronous, so a signal that arrived during them is only delivered once the loop
-    // has run its poll phase. One setImmediate can run before that phase when this code was reached from a
-    // poll-phase callback; the second cannot.
-    await new Promise((resolve) => setImmediate(resolve));
-    await new Promise((resolve) => setImmediate(resolve));
-    if (signal?.aborted) {
+    // The checks above are synchronous: a signal that arrived during them must reach its handler first.
+    await deliverPendingSignals();
+    if (signal.aborted) {
       throw new Error(`Stopped by ${signal.reason} before anything live was changed.`);
     }
     priorWorkerd = ops.findServiceContainer(projectName, "workerd");
+    priorRunning = ops.runningServices(projectName);
     if (priorWorkerd !== null) {
       priorWasRunning = priorWorkerd.state.running;
       logger.info(
@@ -486,6 +628,9 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
 
     // ---- Restore configuration and validate the restored deployment ---------
     savePreviousConfig();
+    // From here until the rollback or the cleanup finishes, a signal is noted
+    // and the restore runs to its end (createTransaction).
+    transaction.stage = "live";
     writeRestoredConfig();
     for (const entry of restoredEntries) {
       const target = targetFor(entry);
@@ -570,6 +715,8 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
     } else {
       // Provision the Compose network, data volume, and a stopped workerd
       // container using the restored configuration so /data exists.
+      volumesBefore = ops.listProjectVolumes(projectName);
+      resourcesCreated = true;
       const create = ops.runCompose(config, projectName, ["create", "workerd"], {
         allowFailure: true,
         timeoutMs: 120_000,
@@ -596,6 +743,11 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
         );
       }
       logger.info(`Provisioned Compose project ${projectName} resources with the restored configuration`);
+    }
+
+    const removedHelpers = ops.clearLeftoverDataHelpers(dataMount);
+    if (removedHelpers > 0) {
+      logger.warn(`Removed ${removedHelpers} data helper container(s) an interrupted run left holding the data volume.`);
     }
 
     // ---- Stop workerd gracefully before touching /data ----------------------
@@ -743,40 +895,19 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
       logger.error(
         "Restore started the service and verified it healthy, but a post-start verification or cleanup step failed; no rollback was attempted so the healthy restored data stays in place.",
       );
-    } else if (!configTouched && !helperDone && !stoppedByScript) {
+    } else if (transaction.stage !== "live") {
       logger.error("Restore failed during preflight; no live state was changed.");
     } else if (!helperDone) {
       logger.warn("Restore failed before replacing /data; restoring previous configuration and service state.");
-      try {
-        restorePreviousConfig();
-      } catch (rollbackError) {
-        logger.error(`Could not restore previous configuration: ${ops.formatError(rollbackError)}`);
-      }
-      if (priorWorkerd !== null && (priorWasRunning || stoppedByScript)) {
-        try {
-          const state = ops.inspectContainer(priorWorkerd.id)?.State ?? {};
-          if (state.Running !== true) {
-            ops.startWorkerdContainer({
-              projectName,
-              containerId: priorWorkerd.id,
-              config,
-              logger,
-            });
-          }
-          await ops.waitForContainerRunning({ containerId: priorWorkerd.id, timeoutMs: 20_000, settleMs: 300 });
-          logger.warn("Previous workerd container is running again with the previous configuration; no data was changed.");
-        } catch (restartError) {
-          logger.error(`Could not restart the previous workerd container: ${ops.formatError(restartError)}`);
-        }
-      }
+      await rollbackBeforeDataSwap();
     } else {
       logger.warn("Restore failed after replacing /data; rolling back to the pre-restore data directory and configuration.");
       await rollbackRestore();
     }
   } finally {
-    if (heldLock === null) {
-      lock.release();
-    }
+    // A signal that arrived during the last synchronous step arrived during the transaction.
+    await deliverPendingSignals();
+    transaction.stage = "done";
   }
 
   if (failure !== null) {
@@ -794,22 +925,14 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
  */
 async function restoreFromDestination({ config, options }) {
   const id = options.from;
-  const finish = ({ value, interruptedBy }) => {
-    if (value.ok) {
-      if (interruptedBy !== null) {
-        logger.warn(`Received ${interruptedBy} after the restore had finished; the restore is complete.`);
-      }
-      return;
-    }
-    logger.error(value.message);
-    process.exitCode = interruptedBy === null ? 1 : signalExitCode(interruptedBy);
-  };
+  const transaction = createTransaction();
   if (options.list) {
-    finish(
-      await runForDestination({ config, id, purpose: `list ${id}`, logger, lock: false }, ({ destination, openSession, signal }) =>
+    reportRestore({
+      ...(await runForDestination({ config, id, purpose: `list ${id}`, logger, lock: false }, ({ destination, openSession, signal }) =>
         listDestination({ openSession, destination, signal, write: (text) => process.stdout.write(text) }),
-      ),
-    );
+      )),
+      transaction,
+    });
     return;
   }
   const selector = options.snapshot ?? config.restoreSnapshotOverride;
@@ -820,20 +943,23 @@ async function restoreFromDestination({ config, options }) {
   if (info === null) {
     throw new Error(`Invalid snapshot id ${JSON.stringify(sanitizeText(selector, 40))}: expected nightly-YYYY-MM-DD. Use --from ${id} --list to list what the destination holds.`);
   }
-  finish(
-    await runForDestination({ config, id, purpose: `restore ${info.id} from ${id}`, logger }, async ({ destination, openSession, signal, lock }) => {
-      try {
-        return await withFetchedSnapshot(
-          { openSession, destination, requestedId: info.id, backupDir: config.backupDir, signal, logger },
-          ({ snapshotDir, info: fetched }) => restoreSnapshot({ config, info: fetched, snapshotDir, heldLock: lock, signal }),
-        );
-      } catch (error) {
-        // The snapshot came from a repository someone else may control: nothing it says is printed raw.
-        const message = sanitizeBlock(ops.formatError(error));
-        return { ok: false, code: signal.aborted ? "interrupted" : "restore_failed", message };
-      }
-    }),
+  const outcome = await runForDestination(
+    { config, id, purpose: `restore ${info.id} from ${id}`, logger, notice: transaction.notice },
+    async ({ destination, openSession, signal }) => {
+      transaction.watch(signal);
+      // The snapshot came from a repository someone else may control: nothing it says is printed raw.
+      const fetched = await attempt(
+        () =>
+          withFetchedSnapshot(
+            { openSession, destination, requestedId: info.id, backupDir: config.backupDir, signal, logger },
+            ({ snapshotDir, info: snapshotInfo }) => restoreSnapshot({ config, info: snapshotInfo, snapshotDir, signal, transaction }),
+          ),
+        sanitizeBlock,
+      );
+      return fetched.ok ? fetched.value : fetched;
+    },
   );
+  reportRestore({ ...outcome, transaction });
 }
 
 async function main() {
@@ -846,6 +972,7 @@ async function main() {
   if (options.allowImageMismatch) {
     config.allowImageMismatch = true;
   }
+  ops.runChildrenInOwnSession();
   if (options.from !== undefined) {
     await restoreFromDestination({ config, options });
     return;
@@ -866,7 +993,15 @@ async function main() {
       `Invalid snapshot id ${JSON.stringify(selector)}: expected nightly-YYYY-MM-DD or weekly-YYYY-Www. Use --list to list available snapshots.`,
     );
   }
-  await restoreSnapshot({ config, info });
+  const transaction = createTransaction();
+  const outcome = await withBackupLock(
+    { backupDir: config.backupDir, purpose: `restore ${info.id}`, logger, notice: transaction.notice },
+    ({ signal }) => {
+      transaction.watch(signal);
+      return attempt(() => restoreSnapshot({ config, info, signal, transaction }));
+    },
+  );
+  reportRestore({ ...outcome, transaction });
 }
 
 main().then(

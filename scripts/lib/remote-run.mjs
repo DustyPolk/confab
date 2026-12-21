@@ -52,7 +52,7 @@ async function openDestination({ config, id, signal, logger, env, deps }) {
  *
  * @returns {Promise<{ value: object, interruptedBy: string | null }>} `value` is the body's result, or a refusal `{ ok: false, code, message }`
  */
-export async function runForDestination({ config, id, purpose, logger, lock = true, env = process.env, deps = {} }, body) {
+export async function runForDestination({ config, id, purpose, logger, lock = true, notice, env = process.env, deps = {} }, body) {
   if (!DESTINATION_ID_PATTERN.test(id)) {
     return { value: refuse("config_invalid", "A destination ID is 1 to 16 characters of A-Z and 0-9."), interruptedBy: null };
   }
@@ -64,6 +64,6 @@ export async function runForDestination({ config, id, purpose, logger, lock = tr
     return opened.ok ? body({ destination: opened.destination, openSession: opened.openSession, signal, lock: held }) : opened;
   };
   return lock
-    ? withBackupLock({ backupDir: config.backupDir, purpose, logger }, ({ lock: held, signal }) => withDestination({ signal, held }))
-    : withStopSignals({ logger }, ({ signal }) => withDestination({ signal }));
+    ? withBackupLock({ backupDir: config.backupDir, purpose, logger, notice }, ({ lock: held, signal }) => withDestination({ signal, held }))
+    : withStopSignals({ logger, notice }, ({ signal }) => withDestination({ signal }));
 }
