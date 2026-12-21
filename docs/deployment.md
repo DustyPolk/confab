@@ -1996,6 +1996,7 @@ longest the run can take, which is the sum of these limits:
 | Copying `/data`, in the same cases | `CONFAB_COPY_TIMEOUT_SECONDS` | 60 min |
 | Restarting `workerd` | `CONFAB_HEALTH_TIMEOUT_SECONDS` (15 seconds without a health URL) | 1 min |
 | Preflight, hashing the copy, commit, pruning, ping | no limit of their own; allow a margin | 10 min |
+| Posting the [status to the Workspace](#backup-status-for-admins) (only with a token) | fixed | 20 s |
 | Checking and pulling the restic image (only with destinations) | 1 minute plus 10 minutes | 11 min |
 | Uploads | the sum of every destination's budget | 60 min each |
 
@@ -2011,8 +2012,10 @@ records that destination and every later one as `interrupted` in `status.json`, 
 and exits. During the uploads that takes seconds. If the signal lands while `workerd` is being
 stopped, the run first waits for that stop to finish, then restarts `workerd` and waits for it to
 answer, and only then ends. The bound is the Compose `stop_grace_period` plus 10 seconds, 5 seconds
-to start `workerd`, `CONFAB_HEALTH_TIMEOUT_SECONDS` (15 seconds without a health URL), and 10
-seconds for the ping: 115 seconds with the defaults, inside the unit's `TimeoutStopSec=2min`. A
+to start `workerd`, `CONFAB_HEALTH_TIMEOUT_SECONDS` (15 seconds without a health URL), 20
+seconds to post the status when [a status token is set](#backup-status-for-admins), and 10
+seconds for the ping: 135 seconds with the defaults and a token (115 without), inside the unit's
+`TimeoutStopSec=150s`. A
 longer grace period or health timeout can push it past `TimeoutStopSec`, and then systemd's SIGKILL
 can leave `workerd` stopped and the lock behind. The script reads the unit's `TimeoutStopSec` at the
 start of each run under systemd and logs a warning that names these numbers when it is too short;
@@ -2208,7 +2211,9 @@ no failed request, `integrity_check` and `foreign_key_check`, gapless Message se
 worker's Messages a prefix of what it sent, and every required object byte for byte against what
 the workers uploaded. It then restores each snapshot into a fresh stack with the unchanged
 `restore.mjs` and reads it through the public API: sign-in, the Messages, every stored Attachment's
-bytes, the Avatar's bytes. It also runs the guards against the real stack: no helper image (a
+bytes, the Avatar's bytes. Before the load it checks the [status post](#backup-status-for-admins): a
+backup with a token shows its snapshot id on the Admin route, a wrong token leaves the run
+successful, and SIGTERM while the post waits on a paused `workerd` leaves no container. It also runs the guards against the real stack: no helper image (a
 fallback, and a failure with `fail`), `workerd` restarted during the copy, SIGTERM and SIGINT while
 the helper runs, a helper report that does not match the staging tree (a fallback, and a failure
 with `fail`), a stop-and-copy fallback that fails too on a non-empty `-wal` (`status.json` keeps the
@@ -2243,6 +2248,70 @@ stopped, the script cannot run its cleanup/restart path: `workerd` may remain st
 `.backup.lock` and `.staging-*` directory may remain. Start the stack (`docker compose up -d`),
 confirm `/api/health`, remove the stale lock once you have confirmed no backup is running, and
 rerun; stale staging is cleaned automatically. Prior snapshots are still intact.
+
+### Backup status for Admins
+
+Admins can see the last backup on the Workspace settings page, under **Backups**: the last success,
+snapshot id, size and last attempt of the local snapshot and of each destination, when a destination
+was last verified, the last restore drill, failures and run problems in words, a warning when the
+last local success is more than 36 hours old, and a note when a run had to stop chat to take its
+snapshot. Members do not see it.
+
+`workerd` cannot read host files, so the host pushes: after `status.json` is written by a backup run
+or a restore drill, the script posts the file to `workerd` over the private `backend` network. To set
+it up:
+
+1. Make a token on the host, readable only by the account that runs the backup:
+
+   ```sh
+   sudo install -d -m 0755 /etc/confab
+   sudo sh -c 'umask 077; openssl rand -hex 32 > /etc/confab/backup-status.token'
+   ```
+
+2. Put its SHA-256 in `env/production.env`. The token itself never goes in that file:
+
+   ```sh
+   sudo sh -c 'printf %s "$(cat /etc/confab/backup-status.token)" | sha256sum'
+   ```
+
+   ```sh
+   BACKUP_STATUS_TOKEN_SHA256=<the 64 hex characters>
+   ```
+
+3. Restart `workerd` so it reads the setting: `docker compose up -d --force-recreate workerd`.
+4. Tell the scripts where the token is, in `/etc/confab/backup.env`:
+
+   ```sh
+   CONFAB_BACKUP_STATUS_TOKEN_FILE=/etc/confab/backup-status.token
+   ```
+
+5. Run a backup. Its log says `The backup status was posted to the Workspace.`, or why not.
+
+The token file must be a regular file (not a symbolic link), mode `0600` or `0400`, owned by the
+account that runs the backup, and hold 32 to 512 characters with no spaces. The post runs in a
+throwaway container of the snapshot helper image (`CONFAB_SNAPSHOT_HELPER_IMAGE`), on the
+project's `backend` network only, with a read-only root filesystem, no capabilities, and three
+read-only mounts: `status.json`, the token file, and the script that posts. It does not mount
+`/data`. The script on the host never reads the token, so it is not in an argument, an environment
+variable, or a log. The container is removed after 10 seconds if it has not finished, and a signal
+to the run does not leave it behind. **A post that fails is logged and changes neither the run's
+exit status nor its snapshot.** The next run posts again.
+
+The route the host posts to, `POST /api/internal/backup-status`, is not reachable from outside:
+
+- The shipped `docker/Caddyfile` answers 404 for everything under `/api/internal/` before it
+  proxies. If you replace Caddy, or write your own Caddyfile, your proxy must do the same.
+- The Worker refuses any request with `X-Confab-Client-Ip`, which Caddy adds to all it forwards.
+- The Worker refuses any request without the token, and has no such route at all while
+  `BACKUP_STATUS_TOKEN_SHA256` is unset.
+
+Every refusal is the same 404 an unknown route gives, so a failed post says only "404". Check that
+the hash matches the token, that `workerd` was restarted after you set it, and that no more than 30
+posts with the token arrived in the last hour (`BACKUP_STATUS_RATE_LIMIT_MAX`). Requests without the
+token are not counted against that limit.
+
+A status on a page helps only someone who looks. To be told when backups stop, set
+`CONFAB_BACKUP_PING_URL` ([Notice a backup that did not run](#notice-a-backup-that-did-not-run)).
 
 ### Backup destinations
 
@@ -2443,7 +2512,24 @@ log has a failure code and a fixed hint.
 | `safety_copy_pending` | Local only. An interrupted restore left a safety copy that waits for your decision ([Interrupted or partial restore](#interrupted-or-partial-restore)). When `/data` is complete (phase `swapped`, an empty safety copy, or a copy an older version left), the nightly snapshot holds `/data` without the restore's directories, is committed and uploaded, and the local entry carries its id; the run still exits non-zero every night until you resolve it: `--discard-safety-copy` or `--roll-back-to-safety-copy`, or, for a copy an older version left, the steps in [A safety copy this version cannot read](#a-safety-copy-this-version-cannot-read). In phase `aside`, `partial` or `undoing` `/data` is incomplete and nothing is committed. |
 | `unknown` | Anything else, including a local step after the commit (weekly promotion or local pruning); see the journal. A local failure after the commit still lets the uploads run, because the nightly is complete. |
 
-`<CONFAB_BACKUP_DIR>/status.json` (mode `0600`) records, for the local snapshot and each
+`<CONFAB_BACKUP_DIR>/status.json` (mode `0600`) is what the last run left. `pnpm backup:status` (or
+`node scripts/backup-status.mjs` on a host without pnpm, as the account that runs the backup, with
+`CONFAB_BACKUP_DIR` set) prints it in words. Its `schemaVersion` is 2. Version 2 added `run`, the
+problems that belong to the whole run and to no one entry:
+
+| `run.problems` code | Meaning |
+| --- | --- |
+| `ping_url_invalid` | `CONFAB_BACKUP_PING_URL` is not a usable URL, so no ping was sent. |
+| `settings_invalid` | A backup setting is not valid: `CONFAB_BACKUP_MODE`, `_ONLINE_FALLBACK`, `_ONLINE_BUDGET_SECONDS` or `_SNAPSHOT_HELPER_IMAGE`, or a destination setting that belongs to no one destination (the list, `CONFAB_RESTIC_IMAGE`, an unknown `CONFAB_DEST_` variable), which stops every upload. The journal names it. One destination's own bad setting is its entry's `config_invalid`, not a run problem. |
+
+A run writes its own time to every entry it attempts, so **a destination entry whose
+`lastAttemptAt` is not the file's `updatedAt` was not attempted in the latest run**, whatever its
+`lastOutcome` says: the settings could not name it, or the local snapshot failed before the uploads.
+Its history is kept. The file holds at most 16 destinations and 16 drills. A version 1 file from an
+earlier release is read and its history carried forward. An earlier release cannot read a version 2
+file, and starts a new history if you go back to it.
+
+The file records, for the local snapshot and each
 destination, the last attempt, its outcome, the failure code, the last success, the snapshot id, the
 size added, and the duration. It never holds restic's messages or a path. A failure keeps the last
 success's time, so a destination that has stopped working is visible as a growing gap. The local entry also has `onlineFallback`: `null` when the run needed no fallback, and otherwise the code of the online failure that made it fall back to stop-and-copy, or that failed it. When the stop-and-copy that followed fails too, `failureCode` names that failure and `onlineFallback` still names the online one. A monitor can alert on it to notice a host that has quietly stopped taking online snapshots. When a local
@@ -3371,7 +3457,7 @@ pnpm exec playwright install chromium   # one-time per host
 pnpm typecheck
 pnpm test
 pnpm test:e2e                # all Chromium specs, including test/browser/release-smoke.spec.ts
-pnpm smoke:production        # 10-check production image + Caddy stack smoke (free loopback 80/443)
+pnpm smoke:production        # 13-check production image + Caddy stack smoke (free loopback 80/443)
 pnpm test:backup-restore     # real backup/restore/retention/failure drill (free loopback 80/443)
 ```
 
@@ -3410,7 +3496,7 @@ pnpm smoke:production
 
 The smoke (`scripts/smoke-production.mjs`) requires Docker and free loopback ports 80/443. It uses a
 unique Compose project `confab-smoke-*`, builds the real production image, runs workerd and Caddy
-with `CONFAB_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and runs twelve checks:
+with `CONFAB_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and runs thirteen checks:
 
 1. Production image: pinned workerd version, non-root user `65532:65532`, runtime command/args, and
    that `/bin/sh`, Node, and pnpm are absent from the runtime image.
@@ -3429,11 +3515,14 @@ with `CONFAB_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and run
    and `Origin`, posts a Message to `#general`, and asserts the pushed `message.created` event
    (conversation, sequence, client idempotency key, Message body/author, no email), then confirms
    Caddy's access logs record the closed `/ws` upgrade as `101`.
-5. Attachments through Caddy: uploads a PNG and an HTML file as streamed `POST /api/attachments`
+5. The internal backup status route is not reachable through Caddy: with a valid token and body,
+   every spelling of `/api/internal/backup-status` that a server might resolve to it gets Caddy's
+   empty `404` and nothing is stored, while the same post from the `backend` network is stored.
+6. Attachments through Caddy: uploads a PNG and an HTML file as streamed `POST /api/attachments`
    requests, claims both on a Message, verifies inline PNG and `attachment`-disposition HTML
    downloads with `nosniff`, exact byte round-trips through local R2, unauthenticated download
    `401`, foreign-Origin upload `403`, and no Attachment filename/body canaries in logs.
-6. Cross-feature chat through Caddy: creates an Admin invite, accepts it as a second Member
+7. Cross-feature chat through Caddy: creates an Admin invite, accepts it as a second Member
    (auto-joined to `#general`), and opens an authenticated WebSocket for that Member. An Admin root
    Message carries Markdown, raw HTML source, and a direct `@handle` Mention; the smoke verifies the
    verbatim source, structured Mention resolution, and live `message.created`. It then adds and
@@ -3442,22 +3531,22 @@ with `CONFAB_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and run
    (mention-based Thread participation, unread Reply, live Reply event), reads the Thread (combined
    Thread/Conversation read state), and verifies a private Channel created by Admin is absent from
    the second Member's directory and returns `404` for non-member Message reads.
-7. User Avatar upload/download through Caddy: an authenticated Member fetches the Avatar with
+8. User Avatar upload/download through Caddy: an authenticated Member fetches the Avatar with
    exact bytes, immutable private caching, `nosniff`, the sandbox CSP, and Caddy security headers;
    an unauthenticated fetch returns `401`.
-8. v0.2 daily-driver features through Caddy: the ephemeral online Presence snapshot on `/ws`
+9. v0.2 daily-driver features through Caddy: the ephemeral online Presence snapshot on `/ws`
    connect, a `#general` Channel topic update with a live `conversation.updated` event, full-text
    Search (Message body, Attachment filename, Tombstone exclusion, private-Channel isolation), a
    Conversation Pin with a live `pin.updated` event, and a muted Notification preference with its
    live update event.
-9. Caddy JSON access/runtime logs: JSON-only, TLS metadata, statuses/duration, no request/response
+10. Caddy JSON access/runtime logs: JSON-only, TLS metadata, statuses/duration, no request/response
    headers, and no canary cookies, `Authorization` headers, or bodies in any log, including
    Attachment upload/download entries.
-10. Application logs: JSON request events on stdout with expected levels and fields (including
+11. Application logs: JSON request events on stdout with expected levels and fields (including
    `/ws` `401`/`403`/`101` and Attachment upload/download), plain-text workerd runtime line on
    stderr, no canary secrets or Attachment filenames/bytes, and periodic Caddy active health-check
    requests observed at the configured ~5s interval with no client traffic.
-11. Failover and persistence: graceful `docker compose stop workerd` (SIGTERM, exit 0), Caddy
+12. Failover and persistence: graceful `docker compose stop workerd` (SIGTERM, exit 0), Caddy
    returning `503` after its health check fails and recording it, workerd restart with health
    recovering to `200`, Workspace SQLite files and local R2 Attachment files persisting in `/data`
    across the restart, and the seeded Attachment still streaming successfully after the restart.

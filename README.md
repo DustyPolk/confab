@@ -165,6 +165,9 @@ backup then uploads each snapshot with restic, verifies it, and applies per-dest
 without giving the chat server any network route or bucket key. See
 [Backup destinations](docs/deployment.md#backup-destinations).
 
+Admins can see on the Workspace settings page when the last backup succeeded and what failed, once
+the host is given a status token: [Backup status for Admins](docs/deployment.md#backup-status-for-admins).
+
 See [docs/deployment.md](docs/deployment.md) for the complete deployment, TLS, hardening,
 scheduling, restore, and upgrade runbooks.
 

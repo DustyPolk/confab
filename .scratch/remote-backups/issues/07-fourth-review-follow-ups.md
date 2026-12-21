@@ -1,6 +1,6 @@
 # 07: Follow-ups from the fourth review of backup destinations
 
-Status: partly done on `feature/backup-remote-restore` (Phase 2). Done: 1, 2, 4, 6, 7. Open: 3 and 5.
+Status: partly done. Done: 1, 2, 4, 6, 7 (Phase 2), 3 (Phase 5, `feature/backup-status`). Open: 5.
 
 **Done in Phase 2:**
 
@@ -10,7 +10,12 @@ Status: partly done on `feature/backup-remote-restore` (Phase 2). Done: 1, 2, 4,
 - Item 6: the cut-short-stop step in `scripts/test-backup-remote.mjs` waits for a marker the container's trap touches, and for the container to finish stopping, instead of a fixed 5 s.
 - Item 7: the ping paragraph in `docs/deployment.md`, ADR 0009, and `env/backup.env.example` now say a signal during the preflight sends no ping.
 
-**Still open:** item 3 (a stale `status.json` entry when no destination can be named; the item 4 test shows the entries are kept, not that they should be) and item 5 (`systemdStartTimeoutMs` was replaced by `systemdTimeouts`, which still has no test of its InvocationID check and still misses user units).
+**Item 3, done in Phase 5:** the entries are kept, the run records `settings_invalid`, and an entry whose
+`lastAttemptAt` is not the file's `updatedAt` reads as not attempted in the latest run, in
+`pnpm backup:status` and on the Admin page. No field was added: every entry a run writes already
+carries the run's time.
+
+**Before Phase 5:** item 3 (a stale `status.json` entry when no destination can be named; the item 4 test shows the entries are kept, not that they should be) and item 5 (`systemdStartTimeoutMs` was replaced by `systemdTimeouts`, which still has no test of its InvocationID check and still misses user units).
 
 **Found by:** fourth independent review of `feature/backup-destinations` at `2076bb6`. Its verdict was merge. None of these breaks an invariant.
 

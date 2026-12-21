@@ -111,6 +111,27 @@ holds no secret, and no secret is in its arguments (its settings are file names 
 | A hostile helper image (a wrong `CONFAB_SNAPSHOT_HELPER_IMAGE`) | Return any report, and write anything into the staging directory | Reach the network, the Docker socket, or any file but the data volume (read-only except the SQLite directory) and the staging directory. A report that does not match the staging tree, or whose files are not regular files, is refused. Treat the setting as you would the restic image: a pinned name or a digest |
 | Control of the backup host account (root or the Docker group) | Everything it can do today | Anything more: the online path adds no listener and no key |
 
+### Backup status
+
+With `BACKUP_STATUS_TOKEN_SHA256` set, the Worker has one more route,
+`POST /api/internal/backup-status`, which the host's backup script posts `status.json` to over the
+private Compose network (`docs/deployment.md`, "Backup status for Admins"). Caddy answers 404 for
+`/api/internal/*` before it proxies; the Worker refuses a request that carries
+`X-Confab-Client-Ip`, so one that came through Caddy, and one whose bearer token's SHA-256 does not
+match, compared in constant time. Every refusal is the unknown route's 404. The Worker stores only
+a record of a fixed shape: closed codes, timestamps, counts, destination IDs of 1 to 16 capital
+letters and digits, and snapshot ids of fixed forms. No path, repository URL, provider message or
+other free text can be in it, and only Admins can read it.
+
+| Attacker has | Can | Cannot |
+| --- | --- | --- |
+| The status token, and a place on the `backend` network | Post a false status ("all fine", or "failed"), at most 30 times an hour | Read anything, change anything else, or do either through Caddy |
+| The token's hash (the production env file) | Learn that status posting is set up | Post: the token cannot be derived from a hash of 256 random bits |
+| Neither | Nothing: the route looks like any unknown path, and requests without the token do not count against the throttle | |
+
+The token is only as secret as its file on the host (mode `0600`, owned by the backup account). Use a
+random one; the throttle does not slow guesses, which are not counted.
+
 ### Backup destinations
 
 With `CONFAB_DESTINATIONS` set, the host's backup script uploads each snapshot, encrypted by restic,

@@ -164,6 +164,12 @@ _Avoid_: Backup schema, export format
 A Snapshot taken while chat keeps running: a short-lived helper container copies each Workspace database with `VACUUM INTO` and then the files the copy's Backup contract lists. The older method, which stops chat for the copy, is the stop-and-copy snapshot, and an online snapshot that cannot be proven safe falls back to it.
 _Avoid_: Hot backup, live copy
 
+**Backup status**:
+The record of what the last backup run and restore drill did (for the local Snapshot and each Backup
+destination), kept on the host in `status.json` and, when a token is set, posted to the Workspace for
+Admins to read.
+_Avoid_: Backup report, health status
+
 **Backup destination**:
 A place outside the host's backup directory where each new Snapshot is also stored, encrypted: an S3-compatible bucket, Backblaze B2, Azure, Google Cloud Storage, a restic REST server, or a local path.
 _Avoid_: Remote, offsite target, mirror

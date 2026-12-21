@@ -9,7 +9,33 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Recreate Caddy** after you update the checkout: `docker compose up -d --build --force-recreate`.
+  `docker/Caddyfile` now answers 404 for `/api/internal/*`, and a running Caddy keeps the old file.
+  If you use your own proxy or Caddyfile, add the same rule.
+- **Install the updated `deploy/systemd/confab-backup.service`** (or set `TimeoutStopSec=150s`): with
+  a status token a stopped run may need 135 seconds, more than the old `2min`. A run warns when the
+  installed value is too short.
+- `status.json` is now version 2. The scripts read a version 1 file and keep its history. A release
+  before this one cannot read version 2 and starts a new history.
+- Backup status for Admins is off until you set it up (`docs/deployment.md`, "Backup status for
+  Admins"). The database migrates to schema 24.
+
 ### Added
+
+- Backup status for Admins. The Workspace settings page has a **Backups** section: the last success,
+  snapshot id, size and last attempt of the local snapshot and of each destination, the last
+  verification and restore drill, failures in plain words, a warning when the last local success is
+  older than 36 hours, and a note when a run had to stop chat. With
+  `CONFAB_BACKUP_STATUS_TOKEN_FILE` in `env/backup.env` and `BACKUP_STATUS_TOKEN_SHA256` in
+  `production.env`, each backup run and restore drill posts `status.json` to `workerd` over the
+  private network, from a throwaway container with a read-only filesystem and no capabilities. A
+  failed post never fails the run. The internal route answers every refusal with the unknown route's
+  404, and Caddy refuses its path from outside. `pnpm backup:status` prints `status.json`.
+- `status.json` records problems that belong to a whole run (`run.problems`: `ping_url_invalid`,
+  `settings_invalid`), which before were only in the journal. A destination the latest run did not
+  attempt is shown as such. The file holds at most 16 destinations.
 
 - Online backups. `scripts/backup.mjs` now takes the nightly snapshot while chat keeps running: a
   short-lived helper container with no network and no capabilities copies each Workspace database
