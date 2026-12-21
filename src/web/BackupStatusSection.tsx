@@ -21,10 +21,11 @@ type Load =
 const REFRESH_INTERVAL_MS = 5 * 60_000;
 const AGE_TICK_MS = 30_000;
 
+/** A time as its age and, for touch and for the keyboard as much as for a mouse, the exact time beside it. */
 function When({ iso, now }: { iso: string; now: string }): React.JSX.Element {
   return (
-    <time dateTime={iso} title={new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}>
-      {formatAge(iso, now)}
+    <time dateTime={iso}>
+      {formatAge(iso, now)} <span className="backup-exact">({new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })})</span>
     </time>
   );
 }
@@ -109,7 +110,8 @@ function TargetCard({
               </Fact>
             )}
             <Fact term="Last attempt">
-              <When iso={target.lastAttemptAt} now={now} />, {target.lastOutcome === "ok" ? "succeeded" : "failed"}
+              {target.lastOutcome === "ok" ? "Succeeded " : "Failed "}
+              <When iso={target.lastAttemptAt} now={now} />
             </Fact>
           </>
         )}

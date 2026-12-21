@@ -53,13 +53,13 @@ export const RUN_PROBLEM_WORDS: Readonly<Record<RunProblemCode, string>> = {
 
 /** What failed in a run that had already saved its snapshot. Only a pending safety copy has a code of its own. */
 export function savedThenFailedWords(code: FailureCode): string {
-  return code === "unknown" ? `Something after it, such as removing old snapshots, did not finish. ${ASK_LOG}` : FAILURE_WORDS[code];
+  return code === "unknown" ? `It may have been removing old snapshots or making the weekly copy. ${ASK_LOG}` : FAILURE_WORDS[code];
 }
 
 /** The card for a failed target or restore test says why; the notice only sends the reader there. */
 const SEE_BELOW = "What happened is described below.";
 
-export type Tone = "error" | "warning" | "success";
+export type Tone = "error" | "warning" | "success" | "neutral";
 
 export interface BackupNotice {
   tone: Tone;
@@ -106,7 +106,11 @@ export function destinationIds(status: BackupStatus): string[] {
   return [...new Set([...Object.keys(status.destinations), ...Object.keys(status.drills ?? {})])].sort();
 }
 
-/** The report summed up, the worst first. A report with nothing wrong gives one success notice. */
+/**
+ * The report summed up, the worst first. A report with nothing wrong gives one
+ * success notice. Having no destination is a choice, not a fault, so it is
+ * said last and changes nothing else.
+ */
 export function backupNotices(status: BackupStatus, nowIso: string): BackupNotice[] {
   const errors: BackupNotice[] = [];
   const warnings: BackupNotice[] = [];
@@ -169,5 +173,11 @@ export function backupNotices(status: BackupStatus, nowIso: string): BackupNotic
   }
 
   const notices = [...errors, ...warnings];
-  return notices.length > 0 ? notices : [{ tone: "success", title: "Backups are up to date.", detail: "The latest run succeeded." }];
+  if (notices.length === 0) {
+    notices.push({ tone: "success", title: "Backups are up to date.", detail: "The latest run succeeded." });
+  }
+  if (destinationIds(status).length === 0 && (local.lastSuccessAt !== null || saved !== null)) {
+    notices.push({ tone: "neutral", title: "Backups are kept on this server only.", detail: "If the server is lost, they are lost with it. Whoever runs the server can add a backup destination." });
+  }
+  return notices;
 }

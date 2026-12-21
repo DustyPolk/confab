@@ -578,6 +578,12 @@ code {
   color: var(--warning);
 }
 
+.alert--neutral {
+  border-color: var(--border);
+  background: var(--surface-muted);
+  color: var(--text);
+}
+
 .alert--success {
   border-color: color-mix(in srgb, var(--ok) 35%, transparent);
   background: var(--ok-bg);

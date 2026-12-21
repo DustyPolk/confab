@@ -138,12 +138,16 @@ test("Admin sees what the server's backup last reported, in every state", async 
     await expect(backups.getByText("No backup has reported yet.")).toBeVisible();
     await shoot(page, "1-empty");
 
-    await post(app, healthy());
+    const report = healthy();
+    await post(app, report);
     await shoot(page, "2-healthy");
     await expect(notices).toHaveText(["Backups are up to date. The latest run succeeded."]);
     const offsite = backups.getByRole("region", { name: "Destination OFFSITE" });
     await expect(offsite.getByText("Succeeded", { exact: true })).toBeVisible();
     await expect(offsite.getByText("Last verified")).toBeVisible();
+    // The exact time is on the page, not only in a tooltip.
+    const exact = await page.evaluate((iso) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }), report.updatedAt);
+    await expect(offsite.locator("dl > div").filter({ hasText: "Last success" })).toContainText(`2 hours ago (${exact})`);
     await expect(offsite.getByText("Restore test")).toBeVisible();
     await expect(backups.getByRole("region", { name: "On this server" }).getByText("700 MB")).toBeVisible();
 
@@ -183,6 +187,10 @@ test("Admin sees what the server's backup last reported, in every state", async 
     await expect(fact("Saved since")).toContainText(nightlyId(ago(1)));
     await expect(offsite.getByText("Failed", { exact: true })).toBeVisible();
     await expect(nas.getByText("Never").first()).toBeVisible();
+
+    await post(app, backupAt(1, null, { attempts: () => [], configuredIds: [] }));
+    await shoot(page, "8-this-server-only");
+    await expect(notices).toHaveText([/^Backups are up to date\./, /^Backups are kept on this server only\./]);
 
     expect(monitor).toEqual({ externalRequests: [], failedRequests: [], consoleErrors: [] });
   });

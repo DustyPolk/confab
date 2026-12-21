@@ -71,6 +71,15 @@ describe("backup status view", () => {
     expect(titles({ ...status, updatedAt: after(72), local: { ...status.local, lastAttemptAt: after(72), lastOutcome: "failed", failureCode: "copy_failed" } }, after(73))[0]).toBe("error: The last backup failed.");
   });
 
+  it("says without alarm that backups are on this server only when the report names no destination", () => {
+    const only: BackupStatus = { ...OK, destinations: {} };
+    expect(titles(only)).toEqual(["success: Backups are up to date.", "neutral: Backups are kept on this server only."]);
+    expect(titles(OK)).toEqual(["success: Backups are up to date."]);
+    // With no backup at all, none is kept anywhere.
+    const never: BackupStatus = { ...only, local: { ...OK.local, lastOutcome: "failed", failureCode: "copy_failed", lastSuccessAt: null, snapshotId: null, bytes: null } };
+    expect(titles(never)).toEqual(["error: The last backup failed.", "warning: No backup has succeeded yet."]);
+  });
+
   it("says chat was stopped when a run fell back and succeeded", () => {
     const status: BackupStatus = { ...OK, local: { ...OK.local, mode: "quiesced", outageMs: 4200, onlineFallback: "reference_missing" } };
     expect(titles(status)).toEqual(["warning: The backup succeeded, but chat was stopped for 4 seconds to take it."]);
