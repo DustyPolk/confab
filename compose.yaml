@@ -1,8 +1,11 @@
 # Self-hosted production stack for Confab.
 #
-#   cp env/production.env.example env/production.env   # then edit it
-#   ln -s env/production.env .env                       # Caddy reads two values
-#   docker compose up -d --build
+#   scripts/setup.sh chat.example.com you@example.com   # writes env/production.env
+#   docker compose up -d
+#
+# That pulls the published image of the release you checked out. When the image
+# cannot be pulled, Compose builds it from this checkout instead. To run your own
+# changes, build on purpose: docker compose up -d --build.
 #
 # Only two services run: workerd serves the built SPA, HTTP API, and WebSocket
 # endpoint, and Caddy terminates TLS on ports 80/443 and proxies to workerd over
@@ -21,7 +24,7 @@ services:
     build:
       context: .
       dockerfile: docker/production.Dockerfile
-    image: confab:production
+    image: ghcr.io/dustypolk/confab:0.3.0-beta.1
     restart: unless-stopped
     user: "65532:65532"
     # Read-only root filesystem; only the named /data volume is writable.

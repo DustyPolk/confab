@@ -107,10 +107,10 @@ Environment:
   CONFAB_HELPER_IMAGE   Image with /bin/sh used for /data ownership restore
   CONFAB_ALLOW_IMAGE_MISMATCH=1  Same as --allow-image-mismatch
 
-The restore requires the snapshot's recorded pinned app image (confab:production)
-and pinned Caddy image to be available locally. Configuration is restored to
-the paths selected by CONFAB_COMPOSE_FILE and CONFAB_ENV_FILE, and the Caddyfile
-returns to docker/Caddyfile. The build inputs a snapshot carries (Dockerfile,
+The restore requires the snapshot's recorded app image (the one compose.yaml
+named when the snapshot was taken) and pinned Caddy image to be available
+locally. Configuration is restored to the paths selected by
+CONFAB_COMPOSE_FILE and CONFAB_ENV_FILE, and the Caddyfile returns to docker/Caddyfile. The build inputs a snapshot carries (Dockerfile,
 wrangler.jsonc, package.json, pnpm-lock.yaml, scripts/build.mjs) are never
 written; the restore names those that differ from the checkout's and the
 commit to check out before rebuilding. The whole data
