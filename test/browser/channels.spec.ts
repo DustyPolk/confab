@@ -269,7 +269,9 @@ test("manages a private Channel with the MemberPicker, updates sidebars, and den
       await expect(bobPage.getByTestId("channel-member-picker-selected")).toHaveCount(0);
       expect(await horizontalOverflow(bobPage)).toBeLessThanOrEqual(0);
 
-      // The private Channel never appears in the public directory.
+      // The private Channel never appears in the public directory. On a phone the pane
+      // covers the navigation button, so close it first.
+      await bobPage.getByRole("button", { name: "Close members" }).click();
       await ensureMobileNavOpen(bobPage);
       await channelsNav(bobPage).getByRole("link", { name: "Browse channels" }).click();
       await expect(bobPage).toHaveURL(`${app.baseUrl}/channels`);

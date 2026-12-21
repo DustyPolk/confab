@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type {
   AuthSessionResponse,
@@ -31,6 +31,8 @@ interface ChannelMembersPanelProps {
   onClose: () => void;
   /** Optional callback to keep the Channel header's member count/avatar stack in sync. */
   onMembersChange?: (members: MemberDirectoryEntry[]) => void;
+  /** The Channel controls that a narrow header has no room for; shown only there. */
+  channelDetails: ReactNode;
 }
 
 function sortMembers(entries: readonly MemberDirectoryEntry[]): MemberDirectoryEntry[] {
@@ -55,6 +57,7 @@ export function ChannelMembersPanel({
   onAccessLost,
   onClose,
   onMembersChange,
+  channelDetails,
 }: ChannelMembersPanelProps): React.JSX.Element {
   const { reconnectCount } = useRealtime();
   const { resolveUser } = useUserIdentity();
@@ -278,6 +281,9 @@ export function ChannelMembersPanel({
       </header>
 
       <div className="right-pane-scroll">
+        <section className="channel-details" aria-label="Channel details">
+          {channelDetails}
+        </section>
         <section className="channel-members">
           <p className="channel-members-hint">
             {isGeneral

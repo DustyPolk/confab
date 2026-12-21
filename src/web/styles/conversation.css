@@ -515,7 +515,7 @@
   display: inline-grid;
   place-items: center;
   width: 36px;
-  height: var(--control-lg);
+  height: 36px;
   border-radius: var(--radius-md);
   background: var(--surface-subtle);
   color: var(--text-subtle);
@@ -683,12 +683,9 @@
   transform: translateY(0);
 }
 
-@media (hover: none) {
-  .message-hover-bar {
-    opacity: 1;
-    pointer-events: auto;
-    transform: translateY(0);
-  }
+/* Touch screens show this in place of the hover bar (see mobile.css) */
+.message-more-btn {
+  display: none;
 }
 
 .hover-action-btn {
@@ -1290,6 +1287,7 @@
   flex-direction: column;
   width: min(1040px, 100%);
   max-height: calc(100vh - 40px);
+  max-height: calc(100dvh - 40px);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--canvas-bg);
@@ -1414,6 +1412,7 @@
   display: block;
   max-width: 100%;
   max-height: calc(100vh - 156px);
+  max-height: calc(100dvh - 156px);
   object-fit: contain;
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-md);
@@ -1947,6 +1946,11 @@
 }
 
 /* Channel Members inside Right Pane */
+
+/* The header shows these itself where it has room (see mobile.css) */
+.channel-details {
+  display: none;
+}
 
 .channel-members {
   display: flex;

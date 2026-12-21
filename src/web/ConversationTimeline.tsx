@@ -314,6 +314,34 @@ export function ConversationTimeline({
     }
   }, [conversationId, lastEntryKey, targetMessageSequence, timeline.hasNewer, timeline.loading]);
 
+  // The timeline gets shorter when a phone's keyboard opens or the composer grows,
+  // and changes shape when a foldable phone opens. Stay on the newest Message then.
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (container === null) {
+      return;
+    }
+    const stayAtBottom = (): void => {
+      if (pinnedToBottomRef.current) {
+        container.scrollTop = container.scrollHeight;
+      }
+    };
+    let observed = false;
+    const observer = new ResizeObserver(() => {
+      if (observed) {
+        stayAtBottom();
+      }
+      observed = true;
+    });
+    observer.observe(container);
+    // An image that finishes loading pushes the newest Message down.
+    container.addEventListener("load", stayAtBottom, true);
+    return () => {
+      observer.disconnect();
+      container.removeEventListener("load", stayAtBottom, true);
+    };
+  }, []);
+
   const handleScroll = useCallback((): void => {
     const container = scrollRef.current;
     if (container === null) {

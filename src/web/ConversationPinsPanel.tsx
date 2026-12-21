@@ -149,7 +149,7 @@ export function ConversationPinsPanel({
               <PinIcon size={20} className="pins-empty-icon" />
               <p className="empty-title">No pinned messages yet</p>
               <p className="muted">
-                Pin important messages from the hover menu to keep them easy to find.
+                Pin important messages from their menu to keep them easy to find.
               </p>
             </div>
           ) : (

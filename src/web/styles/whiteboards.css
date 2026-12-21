@@ -78,8 +78,14 @@
     padding: var(--space-1) 12px;
   }
 
+  /* Hidden from view only: it is the name of the link for screen readers. */
   .whiteboard-head .project-back span {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 }
 

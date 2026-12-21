@@ -53,6 +53,7 @@ import {
   useAttachmentDrafts,
   type AttachmentDraftController,
 } from "./use-attachment-drafts";
+import { isTouchPrimary } from "./touch";
 
 /** Duration (ms) to highlight an anchored root Message or Thread Reply after jumping to it. */
 export const HIGHLIGHT_DURATION_MS = 2800;
@@ -341,6 +342,10 @@ export function useMessageComposer({
         }
       }
       if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) {
+        return;
+      }
+      // An on-screen keyboard has no Shift+Enter, so there Enter starts a new line and Send sends.
+      if (isTouchPrimary() && !mod) {
         return;
       }
       event.preventDefault();

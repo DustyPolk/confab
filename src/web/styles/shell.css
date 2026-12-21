@@ -5,7 +5,8 @@
   display: flex;
   flex-direction: column;
   height: 100vh;
-  height: 100dvh;
+  /* keyboard-inset.ts sets --visible-height while an on-screen keyboard is open */
+  height: var(--visible-height, 100dvh);
   overflow: hidden;
   background: var(--chrome-bg);
 }
@@ -871,11 +872,5 @@
     flex: 1 1 auto;
     width: auto;
     border-right: 0;
-  }
-}
-
-@media (hover: none) {
-  .slack-jump-kbd {
-    display: none;
   }
 }
