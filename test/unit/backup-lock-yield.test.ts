@@ -248,3 +248,96 @@ describe("acquireLock and a lock a killed run left", () => {
     expect(readLock().pid).toBe(drill.child.pid);
   });
 });
+
+describe("judgeHolder: whether a lock's process still runs", () => {
+  const here = { bootId: "boot-a", pidNamespace: "pid:[1]", processStart: "500", state: "S" };
+  const holderOf = (overrides: Record<string, unknown> = {}) => ({ bootId: "boot-a", pidNamespace: "pid:[1]", processStart: "500", ...overrides });
+  const alive = () => true;
+  const dead = () => false;
+
+  it("is running while a process with that pid and start time runs", () => {
+    expect(ops.judgeHolder(holderOf(), here, alive)).toBe("running");
+  });
+
+  it("is gone when that process is a zombie or dead, though its pid and start time still show", () => {
+    expect(ops.judgeHolder(holderOf(), { ...here, state: "Z" }, alive)).toBe("gone");
+    expect(ops.judgeHolder(holderOf(), { ...here, state: "X" }, alive)).toBe("gone");
+  });
+
+  it("is gone when the pid now belongs to a process that started at another time, or after a reboot", () => {
+    expect(ops.judgeHolder(holderOf(), { ...here, processStart: "501" }, alive)).toBe("gone");
+    expect(ops.judgeHolder(holderOf({ bootId: "boot-b" }), here, alive)).toBe("gone");
+  });
+
+  it("cannot tell for a lock written in another pid namespace, where the same pid is another process", () => {
+    expect(ops.judgeHolder(holderOf({ pidNamespace: "pid:[2]" }), { ...here, processStart: "999" }, dead)).toBe(null);
+    // Neither side could read its namespace: the pids cannot be compared either.
+    expect(ops.judgeHolder(holderOf({ pidNamespace: null }), { ...here, pidNamespace: null, processStart: "999" }, dead)).toBe(null);
+  });
+
+  it("cannot tell for a lock an older version wrote, or where /proc does not say", () => {
+    expect(ops.judgeHolder({ pidNamespace: "pid:[1]" }, here, dead)).toBe(null);
+    expect(ops.judgeHolder(holderOf(), { ...here, bootId: null }, dead)).toBe(null);
+    expect(ops.judgeHolder(holderOf(), { ...here, processStart: null }, alive)).toBe(null);
+    expect(ops.judgeHolder(holderOf(), { ...here, processStart: null }, dead)).toBe("gone");
+  });
+});
+
+describe("takeOverDeadDrillLock", () => {
+  const deadDrill = { purpose: "restore drill NAS", pid: 999_999, startedAt: "2026-12-20T05:00:00.000Z", bootId: "boot-a", pidNamespace: "pid:[1]", processStart: "1" };
+  const sentinels = () => fs.readdirSync(tmp).filter((name) => name.startsWith(".backup.lock.takeover-"));
+
+  /** Writes a dead drill's lock and returns what a taker that read it holds: its text and inode. */
+  function writeDeadLock() {
+    const text = `${JSON.stringify(deadDrill)}\n`;
+    fs.writeFileSync(lockFile(), text);
+    return { ...deadDrill, text, ino: fs.statSync(lockFile()).ino };
+  }
+
+  it("removes the dead drill's lock and leaves no sentinel", () => {
+    const judged = writeDeadLock();
+    expect(ops.takeOverDeadDrillLock(lockFile(), judged, quiet)).toBe(true);
+    expect(fs.existsSync(lockFile())).toBe(false);
+    expect(sentinels()).toEqual([]);
+  });
+
+  it("re-checks under the sentinel: a lock that replaced the judged one is kept, whatever matches", () => {
+    const judged = writeDeadLock();
+    fs.rmSync(lockFile());
+    const live = ops.acquireLock({ backupDir: tmp, purpose: "backup nightly-2026-12-21", logger: quiet });
+    const liveText = fs.readFileSync(lockFile(), "utf8");
+    const liveIno = fs.statSync(lockFile()).ino;
+    // Another file, another text; the same inode (reused) with another text; the same text in another file.
+    for (const stale of [judged, { ...judged, ino: liveIno }, { ...judged, text: liveText }]) {
+      expect(ops.takeOverDeadDrillLock(lockFile(), stale, quiet)).toBe(true);
+      expect(fs.readFileSync(lockFile(), "utf8")).toBe(liveText);
+      expect(sentinels()).toEqual([]);
+    }
+    live.release();
+  });
+
+  it("changes nothing while a live run holds the takeover sentinel", () => {
+    const judged = writeDeadLock();
+    const sentinel = `${lockFile()}.takeover-${judged.ino}-1`;
+    const stat = fs.readFileSync(`/proc/${process.pid}/stat`, "utf8");
+    const self = {
+      purpose: "lock takeover",
+      pid: process.pid,
+      bootId: fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
+      pidNamespace: fs.readlinkSync("/proc/self/ns/pid"),
+      processStart: stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19],
+    };
+    fs.writeFileSync(sentinel, JSON.stringify(self));
+    expect(ops.takeOverDeadDrillLock(lockFile(), judged, quiet)).toBe(false);
+    expect(fs.readFileSync(lockFile(), "utf8")).toBe(judged.text);
+    expect(sentinels()).toEqual([path.basename(sentinel)]);
+  });
+
+  it("passes over a sentinel whose maker was killed mid-takeover, then cleans up both", () => {
+    const judged = writeDeadLock();
+    fs.writeFileSync(`${lockFile()}.takeover-${judged.ino}-1`, JSON.stringify({ ...deadDrill, purpose: "lock takeover", bootId: "another-boot" }));
+    expect(ops.takeOverDeadDrillLock(lockFile(), judged, quiet)).toBe(true);
+    expect(fs.existsSync(lockFile())).toBe(false);
+    expect(sentinels()).toEqual([]);
+  });
+});

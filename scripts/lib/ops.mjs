@@ -2403,6 +2403,8 @@ const YIELD_REQUEST_FRESH_MS = 15_000;
 /** How long a backup or restore waits for a drill to give way. The drill checks every second and between files. */
 export const DRILL_YIELD_WAIT_MS = 5 * 60_000;
 const LOCK_POLL_MS = 250;
+/** How long a run waits while another takes over a dead drill's lock; that takes microseconds. */
+const TAKEOVER_WAIT_MS = 10_000;
 
 /** The lock is held by someone else; `holder` is what the lock file says, null if it could not be read. */
 export class LockHeldError extends Error {
@@ -2414,15 +2416,23 @@ export class LockHeldError extends Error {
   }
 }
 
+/** What a lock (or takeover sentinel) file says, with its inode and exact text; null if it is missing or not a holder record. */
 function readLockHolder(lockPath) {
+  let fd;
   try {
-    const text = fs.readFileSync(lockPath, "utf8");
+    fd = fs.openSync(lockPath, "r");
+    const ino = fs.fstatSync(fd).ino;
+    const text = fs.readFileSync(fd, "utf8");
     const holder = JSON.parse(text);
     return holder !== null && typeof holder === "object" && typeof holder.purpose === "string" && Number.isSafeInteger(holder.pid)
-      ? { ...holder, text }
+      ? { ...holder, text, ino }
       : null;
   } catch {
     return null;
+  } finally {
+    if (fd !== undefined) {
+      fs.closeSync(fd);
+    }
   }
 }
 
@@ -2473,8 +2483,16 @@ function processIdentity(pid) {
  * another boot, or no process with that pid and start time.
  */
 function holderStatus(holder) {
+  return judgeHolder(holder, processIdentity(holder.pid), () => processAlive(holder.pid));
+}
+
+/**
+ * holderStatus's rule, given what /proc says about the holder's pid now
+ * (`here`, processIdentity's shape) and whether a process with that pid runs.
+ * A zombie (Z) or dead (X) process with the recorded start time is gone.
+ */
+export function judgeHolder(holder, here, alive) {
   const { bootId, pidNamespace, processStart } = holder;
-  const here = processIdentity(holder.pid);
   if (typeof bootId !== "string" || typeof processStart !== "string" || here.bootId === null) {
     return null;
   }
@@ -2485,37 +2503,72 @@ function holderStatus(holder) {
     return null;
   }
   if (here.processStart === null) {
-    return processAlive(holder.pid) ? null : "gone";
+    return alive() ? null : "gone";
   }
   return here.processStart === processStart && here.state !== "Z" && here.state !== "X" ? "running" : "gone";
 }
 
-/**
- * Removes the lock file of a drill that no longer runs, unless another run
- * replaced it meanwhile: the file is renamed aside and put back when what was
- * moved is not the lock that was judged.
- */
-function takeOverDeadDrillLock(lockPath, holder, logger) {
-  const aside = `${lockPath}.stale-${process.pid}-${crypto.randomBytes(3).toString("hex")}`;
+/** This process's lock record: purpose, pid, time, and processIdentity's fields. */
+function lockRecord(purpose) {
+  const { bootId, pidNamespace, processStart } = processIdentity(process.pid);
+  return `${JSON.stringify({ purpose, pid: process.pid, startedAt: new Date().toISOString(), bootId, pidNamespace, processStart })}\n`;
+}
+
+/** Creates `file` holding `text`, whole, only if it does not exist (link(2) of a written temporary file). */
+function createWhole(file, text) {
+  const temporary = `${file}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
+  fs.writeFileSync(temporary, text, { mode: 0o600, flag: "wx" });
   try {
-    fs.renameSync(lockPath, aside);
+    fs.linkSync(temporary, file);
+    return true;
   } catch (error) {
-    if (error?.code === "ENOENT") {
-      return;
+    if (error?.code === "EEXIST") {
+      return false;
     }
     throw error;
+  } finally {
+    fs.rmSync(temporary, { force: true });
   }
-  if (readTrimmed(aside) !== holder.text.trim()) {
-    try {
-      fs.linkSync(aside, lockPath);
-    } catch {
-      // Another run created a lock meanwhile; it holds the lock.
+}
+
+/**
+ * Removes the lock file of a drill that is proven gone, so the caller can
+ * create its own. Returns false, having changed nothing, when another run is
+ * taking it over right now (the caller looks again shortly).
+ *
+ * Takers are serialised by a sentinel named for the dead lock's inode and
+ * created whole (createWhole), so it always says who made it. Only the run
+ * that creates it re-reads the lock and removes it, and only if it is still
+ * that very file: same inode, same text. Nothing else removes that file (its
+ * drill is gone, and every other taker of it waits for the sentinel), so it
+ * cannot change between that check and the unlink. A sentinel whose maker is
+ * proven gone (killed mid-takeover) is passed over for the next generation.
+ * Sentinels are removed only once the dead lock is gone, when every later
+ * re-check fails. The path is never left empty while the lock is live.
+ */
+export function takeOverDeadDrillLock(lockPath, holder, logger) {
+  const sentinel = (generation) => `${lockPath}.takeover-${holder.ino}-${generation}`;
+  const record = lockRecord("lock takeover");
+  let generation = 1;
+  while (!createWhole(sentinel(generation), record)) {
+    const maker = readLockHolder(sentinel(generation));
+    if (maker === null || holderStatus(maker) !== "gone") {
+      return false;
     }
-    fs.rmSync(aside, { force: true });
-    return;
+    generation += 1;
   }
-  fs.rmSync(aside, { force: true });
-  logger?.warn(`Took over the lock of a restore drill that is no longer running (pid ${holder.pid}, started ${String(holder.startedAt)}).`);
+  try {
+    const current = readLockHolder(lockPath);
+    if (current !== null && current.ino === holder.ino && current.text === holder.text) {
+      fs.unlinkSync(lockPath);
+      logger?.warn(`Took over the lock of a restore drill that is no longer running (pid ${holder.pid}, started ${String(holder.startedAt)}).`);
+    }
+  } finally {
+    for (let made = 1; made <= generation; made += 1) {
+      fs.rmSync(sentinel(made), { force: true });
+    }
+  }
+  return true;
 }
 
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -2566,7 +2619,12 @@ export function acquireLock({ backupDir, purpose, logger, drillWaitMs = DRILL_YI
     const status = holder === null ? null : holderStatus(holder);
     const drillHeld = holder !== null && holder.purpose.startsWith(DRILL_PURPOSE_PREFIX);
     if (drillHeld && status === "gone") {
-      takeOverDeadDrillLock(lockPath, holder, logger);
+      if (!takeOverDeadDrillLock(lockPath, holder, logger)) {
+        if (Date.now() - started > TAKEOVER_WAIT_MS) {
+          throw new LockHeldError(`Another run has been taking over the lock ${lockPath} of a restore drill that is no longer running for over ${TAKEOVER_WAIT_MS / 1000} seconds; remove ${lockPath}.takeover-* once no backup, restore or drill runs.`, { holder, holderAlive: false });
+        }
+        sleepSync(10);
+      }
       continue;
     }
     const holderAlive = holder !== null && (status === "running" || (status === null && processAlive(holder.pid)));
@@ -2599,9 +2657,7 @@ export function acquireLock({ backupDir, purpose, logger, drillWaitMs = DRILL_YI
   if (asked) {
     fs.rmSync(yieldPath, { force: true });
   }
-  const { bootId, pidNamespace, processStart } = processIdentity(process.pid);
-  const payload = JSON.stringify({ purpose, pid: process.pid, startedAt: new Date().toISOString(), bootId, pidNamespace, processStart });
-  fs.writeFileSync(fd, `${payload}\n`);
+  fs.writeFileSync(fd, lockRecord(purpose));
   fs.closeSync(fd);
   if (logger !== undefined) {
     logger.info(`Acquired operation lock ${lockPath}`);

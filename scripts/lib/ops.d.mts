@@ -118,6 +118,28 @@ export class LockHeldError extends Error {
 
 export function drillYieldRequested(backupDir: string, now?: number): boolean;
 
+/** What /proc says about a pid now: boot id, pid namespace, start time (clock ticks since boot), and state letter. */
+export interface ProcessIdentity {
+  bootId: string | null;
+  pidNamespace: string | null;
+  processStart: string | null;
+  state: string | null;
+}
+
+/** Whether a lock's holder runs ("running"), is proven gone ("gone"), or cannot be told (null). */
+export function judgeHolder(
+  holder: { bootId?: unknown; pidNamespace?: unknown; processStart?: unknown },
+  here: ProcessIdentity,
+  alive: () => boolean,
+): "running" | "gone" | null;
+
+/** Removes a proven-dead drill's lock if it is still that very file; false while another run is taking it over. */
+export function takeOverDeadDrillLock(
+  lockPath: string,
+  holder: { pid: number; startedAt?: string; text: string; ino: number },
+  logger?: { warn(message: string): void },
+): boolean;
+
 export function acquireLock(options: {
   backupDir: string;
   purpose: string;
