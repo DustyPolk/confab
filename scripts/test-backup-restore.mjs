@@ -1241,7 +1241,7 @@ async function runRetentionPhase() {
   );
   const stoppedManifest = readSnapshotManifest("nightly", "nightly-2026-11-14");
   assert(
-    stoppedManifest.quiescence.workerdWasRunning === false,
+    stoppedManifest.capture.mode === "quiesced" && stoppedManifest.capture.workerdWasRunning === false,
     "already-stopped backup manifest should record workerdWasRunning=false",
   );
   assertCleanBackupRoot("after already-stopped backup");
@@ -1324,7 +1324,7 @@ async function runRetentionPhase() {
       );
     }
     note(
-      `backup ${date}: nightly-${date}${weekly === null ? "" : ` + ${weekly}`} committed, workerd healthy (outage ${manifest.quiescence.maintenanceWindowMs}ms)`,
+      `backup ${date}: nightly-${date}${weekly === null ? "" : ` + ${weekly}`} committed, workerd healthy (outage ${manifest.capture.maintenanceWindowMs}ms)`,
     );
   }
 
