@@ -18,8 +18,9 @@ const entry = (id: string | null, time: string | null, tags: string[], hostname:
 const hex = (char: string) => char.repeat(64);
 
 describe("sanitizeText", () => {
-  it("replaces everything but printable ASCII and caps the length", () => {
-    expect(sanitizeText("ok \u001b[31mred\u0007 \u202e done\n")).toBe("ok ?[31mred? ? done?");
+  it("escapes everything but printable ASCII and caps the length", () => {
+    expect(sanitizeText("ok \u001b[31mred\u0007 \u202e done\n")).toBe("ok \\u001b[31mred\\u0007 \\u202e done\\u000a");
+    expect(sanitizeText("ops/\u{1f469}\u200d\u{1f4bb}")).toBe("ops/\\u{1f469}\\u200d\\u{1f4bb}");
     expect(sanitizeText("x".repeat(500), 10)).toBe(`${"x".repeat(10)}...`);
     expect(printableProblems(Array.from({ length: 12 }, (_, i) => `p${i}`))).toHaveLength(9);
     expect(printableProblems(Array.from({ length: 12 }, (_, i) => `p${i}`)).at(-1)).toBe("and 4 more");
@@ -28,7 +29,7 @@ describe("sanitizeText", () => {
 
 describe("sanitizeBlock and formatCatalog", () => {
   it("keeps line breaks, sanitises each line, and caps lines and their length", () => {
-    expect(sanitizeBlock("a \u001b[31m b\nsecond\u0007")).toBe("a ?[31m b\nsecond?");
+    expect(sanitizeBlock("a \u001b[31m b\nsecond\u0007")).toBe("a \\u001b[31m b\nsecond\\u0007");
     expect(sanitizeBlock(Array.from({ length: 50 }, (_, i) => `l${i}`).join("\n"), { maxLines: 3 })).toBe("l0\nl1\nl2\n(47 more lines not shown)");
     expect(sanitizeBlock("x".repeat(400), { maxLine: 5 })).toBe("xxxxx...");
   });
@@ -64,7 +65,7 @@ describe("describeCatalog", () => {
       entry(hex("d"), "2026-12-14T08:00:00Z", ["confab", "confab-id:../../etc"]),
     ]);
     expect(snapshots.map((row) => row.id)).toEqual(["nightly-2026-12-13", "nightly-2026-12-12"]);
-    expect(snapshots[0]!.host).toBe("evil?[2Jhost");
+    expect(snapshots[0]!.host).toBe("evil\\u001b[2Jhost");
     expect(snapshots[0]!.resticId).toBe("bbbbbbbb");
     expect(skipped).toBe(3);
   });

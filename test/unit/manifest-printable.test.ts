@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { printable, validateManifest } from "../../scripts/lib/backup.mjs";
 import { sampleManifest, type Json } from "./support/sample-manifest";
 
-const HIDDEN = ["\u001b]0;owned\u0007", "\u009b31m", "\u007f", "\u202e", "\u2066", "\u200b", "\ufeff", "\u2028", "\t", "\n", "\ud800"];
+const REFUSED = ["\u001b]0;owned\u0007", "\u009b31m", "\u007f", "\u2028", "\u2029", "\t", "\n", "\ud800", "\udc00"];
 
 /** Every string leaf of the fixture, as a path of keys and indexes. */
 function stringLeaves(value: unknown, at: (string | number)[] = []): (string | number)[][] {
@@ -41,19 +41,19 @@ function setLeaf(manifest: Json, keys: (string | number)[], value: string) {
 
 const LEAVES = stringLeaves(sampleManifest());
 
-describe("validateManifest refuses a hidden character anywhere", () => {
+describe("validateManifest refuses a control character anywhere", () => {
   it("covers every string field of the fixture", () => {
     expect(LEAVES.length).toBeGreaterThan(40);
   });
 
   it.each(LEAVES.map((keys) => [keys.join("."), keys]))("in %s", (_name, keys) => {
-    for (const hidden of HIDDEN) {
+    for (const refused of REFUSED) {
       const manifest = sampleManifest();
       const original = at(manifest, keys as (string | number)[]) as unknown as string;
-      setLeaf(manifest, keys as (string | number)[], `${original.slice(0, 3)}${hidden}${original.slice(3)}`);
+      setLeaf(manifest, keys as (string | number)[], `${original.slice(0, 3)}${refused}${original.slice(3)}`);
       const result = validateManifest(manifest);
-      expect(result.ok, JSON.stringify(hidden)).toBe(false);
-      expect(result.problems.join(" ")).toMatch(/control or invisible character/);
+      expect(result.ok, JSON.stringify(refused)).toBe(false);
+      expect(result.problems.join(" ")).toMatch(/control character/);
       for (const problem of result.problems) {
         expect(printable(problem)).toBe(problem);
       }
@@ -65,8 +65,22 @@ describe("validateManifest refuses a hidden character anywhere", () => {
     at(manifest, keys as (string | number)[])["x\u001b[2Jy"] = "value";
     const result = validateManifest(manifest);
     expect(result.ok).toBe(false);
-    expect(result.problems.join(" ")).toMatch(/key with a control or invisible character/);
+    expect(result.problems.join(" ")).toMatch(/key with a control character/);
     expect(result.problems.join(" ")).not.toContain("\u001b");
+  });
+
+  it("names a key that holds a bidi override with the override escaped", () => {
+    const manifest = sampleManifest();
+    manifest.image.app.labels["x\u202ey"] = "\u001b";
+    const result = validateManifest(manifest);
+    expect(result.problems).toEqual(["manifest.image.app.labels.x\\u202ey holds a control character."]);
+  });
+
+  it("escapes an invisible character a problem quotes", () => {
+    const manifest = sampleManifest();
+    manifest.id = "nightly-\u202e2026-12-13";
+    const result = validateManifest(manifest);
+    expect(result.problems).toContain('manifest.id "nightly-\\u202e2026-12-13" is not a valid snapshot id.');
   });
 
   it("refuses a string longer than 4096 characters", () => {
@@ -86,12 +100,12 @@ describe("validateManifest holds printed identifiers to the shape the backup wri
     ["deployment.excludedVolumes[0].name", (m) => (m.deployment.excludedVolumes[0].name = "caddy data")],
     ["deployment.composeEnv has a key", (m) => (m.deployment.composeEnv["NOT A NAME"] = "x")],
     ["image.app.ref", (m) => (m.image.app.ref = "confab:production $(id)")],
-    ["image.app.created", (m) => (m.image.app.created = "yesterday")],
+    ["image.app.created", (m) => (m.image.app.created = 1765612800)],
     ["image.app.labels has a key", (m) => (m.image.app.labels["bad key"] = "1")],
-    ["an image.app.labels value", (m) => (m.image.app.labels["org.confab.workerd-version"] = "1 2")],
-    ["image.pinned.workerd", (m) => (m.image.pinned.workerd = "1.2 (see https://example.test)")],
+    ["an image.app.labels value", (m) => (m.image.app.labels["org.confab.workerd-version"] = 1)],
+    ["image.pinned.workerd", (m) => (m.image.pinned.workerd = 1)],
     ["image.pinned.caddy", (m) => (m.image.pinned.caddy = "")],
-    ["image.pinned.workerdImage", (m) => (m.image.pinned.workerdImage = "cloudflare/workerd 1")],
+    ["image.pinned.workerdImage", (m) => (m.image.pinned.workerdImage = 7)],
     ["image.pinned.caddyImage", (m) => (m.image.pinned.caddyImage = "caddy:2.11.9 --privileged")],
     ["image.pinned.nodeBuildImage", (m) => (m.image.pinned.nodeBuildImage = 7)],
     ["image.workerdBase.ref", (m) => (m.image.workerdBase.ref = "")],
@@ -100,7 +114,7 @@ describe("validateManifest holds printed identifiers to the shape the backup wri
     ["image.caddy.repoDigests[0]", (m) => (m.image.caddy.repoDigests = ["caddy@sha256:abc def"])],
     ["image.git.commit", (m) => (m.image.git.commit = "main; see release notes")],
     ["image.git.dirty", (m) => (m.image.git.dirty = "no")],
-    ["image.packageVersion", (m) => (m.image.packageVersion = "0.1.0 final")],
+    ["image.packageVersion", (m) => (m.image.packageVersion = 1)],
   ];
 
   it.each(cases)("%s", (field, mutate) => {
@@ -133,7 +147,7 @@ describe("the operator log", () => {
     `;
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" });
     expect(result.status).toBe(0);
-    expect(result.stdout).toBe("[t] pinned ?]0;owned? caddy\nsecond ?line?\n");
-    expect(result.stderr).toBe("[t] error: bad ? byte\n");
+    expect(result.stdout).toBe("[t] pinned \\u001b]0;owned\\u0007 caddy\nsecond \\u202eline\\u009b\n");
+    expect(result.stderr).toBe("[t] error: bad \\u0000 byte\n");
   });
 });

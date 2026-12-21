@@ -171,9 +171,9 @@ export function validateConfigFileMode(
   modeString: unknown,
 ): ConfigFileModeValidationResult;
 export function clampConfigFileMode(name: string, rawMode: number): number;
-/** Whether `text` holds a control, format, bidi or other hidden character. */
-export function hasHiddenCharacters(text: string): boolean;
-/** `text` with every hidden character replaced by "?". */
+/** `character` as a JavaScript escape: `\u200d`, or `\u{1f469}` past the Basic Multilingual Plane. */
+export function escapeCharacter(character: string): string;
+/** `text` with every control, format, bidi or other hidden character written as its escape. */
 export function printable(text: unknown): string;
 
 export function validateManifest(

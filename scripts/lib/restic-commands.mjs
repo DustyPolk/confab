@@ -6,7 +6,7 @@
 // Output from restic and from a remote repository is untrusted. Readers keep
 // only the closed fields below; failure text is matched against fixed
 // patterns to choose a FailureCode and is never printed.
-import { COMPOSE_PROJECT_NAME_PATTERN, hasHiddenCharacters } from "./backup.mjs";
+import { COMPOSE_PROJECT_NAME_PATTERN, hasRefusedCharacters } from "./backup.mjs";
 import { CREDENTIAL_KEYS, isMountablePath } from "./destination-config.mjs";
 
 const SNAPSHOT_MOUNT = "/snapshot";
@@ -90,10 +90,10 @@ function exitCodeReader() {
 /** What restic says when it cannot give a restored file its recorded owner: root without CAP_CHOWN. */
 const OWNERSHIP_ERROR_PATTERN = /^lchown (\/restore\/.+): operation not permitted$/s;
 
-/** One of those errors, naming a path a manifest could hold: one line, no control or invisible character. */
+/** One of those errors, naming a path a manifest could hold: one line, no character a manifest string may not hold. */
 function isOwnershipError(text) {
   const match = OWNERSHIP_ERROR_PATTERN.exec(text);
-  return match !== null && !hasHiddenCharacters(match[1]);
+  return match !== null && !hasRefusedCharacters(match[1]);
 }
 
 /**

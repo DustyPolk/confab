@@ -4,6 +4,8 @@
 // tree has exactly the expected shape, and how untrusted text is shown. Pure:
 // scripts/lib/remote-fetch.mjs does the I/O.
 
+import { escapeCharacter } from "./backup.mjs";
+
 export const CONFAB_ID_TAG_PREFIX = "confab-id:";
 /** The disk must hold the manifest's bytes plus this much. */
 export const SPACE_MARGIN = 1.1;
@@ -15,11 +17,11 @@ const WEEKLY_ID_PATTERN = /^weekly-\d{4}-W\d{2}$/;
 
 /**
  * Text from a repository, safe to print: printable ASCII only (anything else,
- * control characters and terminal escapes included, becomes `?`) and at most
- * `max` characters.
+ * control characters and terminal escapes included, is written as its `\u`
+ * escape) and at most `max` characters.
  */
 export function sanitizeText(value, max = 120) {
-  const text = String(value).replace(/[^\x20-\x7e]/g, "?");
+  const text = String(value).replace(/[^\x20-\x7e]/gu, escapeCharacter);
   return text.length > max ? `${text.slice(0, max)}...` : text;
 }
 

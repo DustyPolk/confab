@@ -1040,43 +1040,54 @@ function validateConfigSection(config, problems) {
  * counts a snapshot as valid and before restore touches any live state.
  */
 /**
- * Characters a terminal acts on or that hide or reorder text: C0 controls
- * (tab and newline included), DEL, C1 controls, soft hyphen, the Unicode
- * format and bidirectional controls, line and paragraph separators, the byte
- * order mark, and unpaired surrogates.
+ * Characters no manifest string may hold: C0 controls (tab and newline
+ * included), DEL, C1 controls, line and paragraph separators, and unpaired
+ * surrogates. A backup writes paths, branch names and package.json values as
+ * it finds them, so everything else is kept, and printed through `printable`.
  */
-const HIDDEN_CHARACTERS =
-  /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2028\u2029\u2060-\u206f\ufeff\ufff9-\ufffb]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/gu;
+const REFUSED_CHARACTERS =
+  /[\u0000-\u001f\u007f-\u009f\u2028\u2029]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/u;
 
-export function hasHiddenCharacters(text) {
-  HIDDEN_CHARACTERS.lastIndex = 0;
-  const found = HIDDEN_CHARACTERS.test(text);
-  HIDDEN_CHARACTERS.lastIndex = 0;
-  return found;
+/** Whether `text` holds a character no manifest string may hold (REFUSED_CHARACTERS). */
+export function hasRefusedCharacters(text) {
+  return REFUSED_CHARACTERS.test(text);
 }
 
-/** `text` with every character in HIDDEN_CHARACTERS replaced by "?", so it prints as what it is. */
+/**
+ * The refused characters, and those that hide or reorder text: soft hyphen,
+ * the Unicode format and bidirectional controls, and the byte order mark.
+ */
+const UNPRINTABLE_CHARACTERS =
+  /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2028\u2029\u2060-\u206f\ufeff\ufff9-\ufffb]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/gu;
+
+/** `character` as a JavaScript escape: `\u200d`, or `\u{1f469}` past the Basic Multilingual Plane. */
+export function escapeCharacter(character) {
+  const hex = character.codePointAt(0).toString(16);
+  return hex.length > 4 ? `\\u{${hex}}` : `\\u${hex.padStart(4, "0")}`;
+}
+
+/** `text` with every character in UNPRINTABLE_CHARACTERS written as its escape, so it prints as what it holds. */
 export function printable(text) {
-  return String(text).replace(HIDDEN_CHARACTERS, "?");
+  return String(text).replace(UNPRINTABLE_CHARACTERS, escapeCharacter);
 }
 
 const MANIFEST_STRING_MAX = 4096;
-const MAX_HIDDEN_CHARACTER_PROBLEMS = 5;
+const MAX_REFUSED_CHARACTER_PROBLEMS = 5;
 
 /**
- * Every key and string in the manifest, at any depth: none may hold a hidden
+ * Every key and string in the manifest, at any depth: none may hold a refused
  * character or pass MANIFEST_STRING_MAX. A manifest from a repository is
  * hostile, and parts of it are printed.
  */
-function hiddenCharacterProblems(manifest) {
+function refusedCharacterProblems(manifest) {
   const problems = [];
   const visit = (value, at) => {
-    if (problems.length >= MAX_HIDDEN_CHARACTER_PROBLEMS) {
+    if (problems.length >= MAX_REFUSED_CHARACTER_PROBLEMS) {
       return;
     }
     if (typeof value === "string") {
-      if (hasHiddenCharacters(value)) {
-        problems.push(`${at} holds a control or invisible character.`);
+      if (REFUSED_CHARACTERS.test(value)) {
+        problems.push(`${at} holds a control character.`);
       } else if (value.length > MANIFEST_STRING_MAX) {
         problems.push(`${at} is longer than ${MANIFEST_STRING_MAX} characters.`);
       }
@@ -1088,8 +1099,8 @@ function hiddenCharacterProblems(manifest) {
     }
     if (isPlainObject(value)) {
       for (const [key, item] of Object.entries(value)) {
-        if (hasHiddenCharacters(key) || key.length > 128) {
-          problems.push(`${at} has a key with a control or invisible character, or longer than 128 characters.`);
+        if (REFUSED_CHARACTERS.test(key) || key.length > 128) {
+          problems.push(`${at} has a key with a control character, or longer than 128 characters.`);
           continue;
         }
         visit(item, `${at}.${key}`);
@@ -1108,14 +1119,16 @@ const MANIFEST_PATTERNS = {
   imageRef: /^[A-Za-z0-9][A-Za-z0-9_.\/:@+-]{0,511}$/,
   imageId: /^sha256:[0-9a-f]{64}$/,
   labelKey: /^[A-Za-z0-9][A-Za-z0-9_.\/-]{0,127}$/,
-  dockerTime: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/,
   gitCommit: /^[0-9a-f]{7,64}$/,
+  // Any string: the backup copies these from Docker, the Dockerfile or package.json as it finds them.
+  text: /^/,
 };
 
 /**
- * The manifest strings restore, the drill and --list print or pass to Docker,
- * each held to the shape the backup writes. Strings this does not name are
- * still covered by hiddenCharacterProblems.
+ * The manifest strings restore, the drill and --list print or pass to Docker.
+ * A string every released backup wrote in one shape is held to that shape;
+ * one it copied from the host (text) only has to be a string. Every string is
+ * still covered by refusedCharacterProblems.
  */
 function manifestShapeProblems(m) {
   const problems = [];
@@ -1155,7 +1168,7 @@ function manifestShapeProblems(m) {
   const image = isPlainObject(m.image) ? m.image : {};
   if (isPlainObject(image.app)) {
     check(image.app.ref, P.imageRef, "image.app.ref");
-    check(image.app.created, P.dockerTime, "image.app.created", { optional: true, nullable: true });
+    check(image.app.created, P.text, "image.app.created", { optional: true, nullable: true });
     if (image.app.labels !== undefined) {
       if (!isPlainObject(image.app.labels)) {
         problems.push("image.app.labels must be an object.");
@@ -1164,16 +1177,17 @@ function manifestShapeProblems(m) {
           if (!P.labelKey.test(key)) {
             problems.push("image.app.labels has a key that is not a label name.");
           }
-          check(value, P.version, "an image.app.labels value");
+          check(value, P.text, "an image.app.labels value");
         }
       }
     }
   }
   if (isPlainObject(image.pinned)) {
-    check(image.pinned.workerd, P.version, "image.pinned.workerd");
+    check(image.pinned.workerd, P.text, "image.pinned.workerd");
     check(image.pinned.caddy, P.version, "image.pinned.caddy");
-    for (const field of ["workerdImage", "caddyImage", "nodeBuildImage"]) {
-      check(image.pinned[field], P.imageRef, `image.pinned.${field}`, { optional: true, nullable: true });
+    check(image.pinned.caddyImage, P.imageRef, "image.pinned.caddyImage", { optional: true, nullable: true });
+    for (const field of ["workerdImage", "nodeBuildImage"]) {
+      check(image.pinned[field], P.text, `image.pinned.${field}`, { optional: true, nullable: true });
     }
   }
   for (const field of ["workerdBase", "caddy"]) {
@@ -1208,7 +1222,7 @@ function manifestShapeProblems(m) {
       }
     }
   }
-  check(image.packageVersion, P.version, "image.packageVersion", { optional: true, nullable: true });
+  check(image.packageVersion, P.text, "image.packageVersion", { optional: true, nullable: true });
   return problems;
 }
 
@@ -1218,10 +1232,10 @@ export function validateManifest(manifest, expected = {}) {
     return { ok: false, problems: ["manifest must be a JSON object."] };
   }
   const m = manifest;
-  const hidden = hiddenCharacterProblems(m);
-  if (hidden.length > 0) {
+  const refused = refusedCharacterProblems(m);
+  if (refused.length > 0) {
     // Nothing else is checked: later problems quote manifest values.
-    return { ok: false, problems: hidden };
+    return { ok: false, problems: refused.map(printable) };
   }
   problems.push(...manifestShapeProblems(m));
   if (m.schemaVersion !== SNAPSHOT_SCHEMA_VERSION) {
@@ -1422,7 +1436,7 @@ export function validateManifest(manifest, expected = {}) {
     }
   }
 
-  return { ok: problems.length === 0, problems };
+  return { ok: problems.length === 0, problems: problems.map(printable) };
 }
 
 /**
