@@ -44,6 +44,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261214.1",
+    "@fontsource-variable/instrument-sans": "5.3.1",
     "@playwright/test": "1.66.0",
     "@types/node": "26.6.12",
     "@types/react": "19.3.4",

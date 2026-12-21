@@ -143,6 +143,14 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Changed
 
+- The web app has a new look. The far-left icon rail is gone, because every link in it was already in
+  the sidebar; the Account menu and theme button now sit at the bottom of the sidebar, and the top bar
+  shows only on phones. Search, Mentions, the Channel directory, and the Admin pages are flat lists
+  instead of bordered cards. The indigo palette is replaced by petrol and neutral grays, with brick for
+  unread Mentions, and initials Avatars use quieter colors. The sidebar now follows the light or dark
+  theme. Shortcut hints name the keys on the reader's keyboard (`Ctrl+K` on Windows and Linux). Text is
+  set in Instrument Sans (SIL Open Font License), which is bundled and served from the deployment, so
+  there is still no request to a third party.
 - A file's bytes now leave `r2/` 6 hours after the last reference to them is removed (a deleted
   Message, an expired or abandoned upload, a replaced or removed Avatar), not at once. Downloads
   stop at once. Every deletion goes through one queue in the database: a file that is referenced

@@ -8,14 +8,14 @@
  */
 
 export const AVATAR_COLORS = [
-  "#4f46e5",
-  "#0f766e",
-  "#b45309",
-  "#be123c",
-  "#1d4ed8",
-  "#7c3aed",
-  "#0369a1",
-  "#15803d",
+  "#3c5a92",
+  "#1d6a63",
+  "#96591a",
+  "#9b3d50",
+  "#2f6b8f",
+  "#6b4f8c",
+  "#5a6470",
+  "#4d6b33",
 ] as const;
 
 export type AvatarColor = (typeof AVATAR_COLORS)[number];
