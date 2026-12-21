@@ -81,7 +81,12 @@ function postProblem({ exitCode, stdout, stderr, stoppedBy }) {
     return null;
   }
   if (report.status === 404) {
-    return "the Worker refused it (404): check that BACKUP_STATUS_TOKEN_SHA256 in the production env file is the SHA-256 of the token file's content and that workerd was restarted since it was set";
+    return (
+      "the Worker refused it (404), and does not say why. Check that BACKUP_STATUS_TOKEN_SHA256 in the production env file is the SHA-256 of the token file's content; " +
+      "that workerd was recreated since it was set (docker compose up -d --force-recreate workerd); " +
+      "that no more than BACKUP_STATUS_RATE_LIMIT_MAX posts (default 30 an hour) were made; " +
+      "and that these scripts and the running workerd image are the same Confab version, since it takes only the status.json version it knows"
+    );
   }
   if (Number.isSafeInteger(report.status)) {
     return `the Worker answered HTTP ${report.status}`;

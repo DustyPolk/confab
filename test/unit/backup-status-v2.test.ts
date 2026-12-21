@@ -57,6 +57,18 @@ describe("status.json version 2", () => {
     expect(Object.keys(read!.destinations).sort()).toEqual(many.slice(4));
   });
 
+  it("keeps a version 1 file's newest drills, and says what a cap left out", () => {
+    const many = ids(MAX_STATUS_DESTINATIONS + 2);
+    const drills = Object.fromEntries(many.map((id, index) => [id, { ...VERSION_1.drills.NAS, lastRunAt: `2026-12-12T03:00:${String(index).padStart(2, "0")}.000Z` }]));
+    const dropped: unknown[] = [];
+    const onDropped = (kind: string, left: string[]) => dropped.push([kind, [...left].sort()]);
+    const read = parseStatus(JSON.stringify({ ...VERSION_1, drills }), onDropped)!;
+    expect(Object.keys(read.drills!).sort()).toEqual(many.slice(2));
+    recordDrillRun({ previous: read, now, id: "NEW", outcome: "ok", onDropped });
+    buildStatus({ previous: null, now, local, attempts: [], configuredIds: many, onDropped });
+    expect(dropped).toEqual([["drills", many.slice(0, 2)], ["drills", [many[2]]], ["destinations", many.slice(-2)]]);
+  });
+
   it("records run problems once each, and refuses one that is not in the table", () => {
     const status = buildStatus({ previous: null, now, local, attempts: [], configuredIds: [], problems: ["ping_url_invalid", "settings_invalid", "ping_url_invalid"] });
     expect(status.run).toEqual({ problems: ["ping_url_invalid", "settings_invalid"] });
@@ -85,9 +97,8 @@ describe("status.json version 2", () => {
     const previousIds = ids(MAX_STATUS_DESTINATIONS, "P");
     const named = [...ids(30, "N"), previousIds[5]!];
     const planned = planDestinations({ ok: false, problems: ["too many"], namedIds: named }, { snapshotId: "nightly-2026-12-13", previousIds });
-    expect(planned.configuredIds).toHaveLength(MAX_STATUS_DESTINATIONS);
-    expect(planned.configuredIds[0]).toBe(previousIds[5]);
-    const status = buildStatus({ previous: null, now, local, attempts: planned.refused, configuredIds: named });
+    const status = buildStatus({ previous: null, now, local, attempts: planned.refused, configuredIds: planned.configuredIds });
+    expect(Object.keys(status.destinations)).toContain(previousIds[5]);
     expect(Object.keys(status.destinations)).toHaveLength(MAX_STATUS_DESTINATIONS);
     expect(parseStatus(JSON.stringify(status))).toEqual(status);
     const tooMany = Object.fromEntries(ids(MAX_STATUS_DESTINATIONS + 1).map((id) => [id, status.destinations[named[0]!]]));

@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { STATUS_FILE_NAME, formatStatus, parseStatus } from "./lib/backup-status.mjs";
+import { warnDropped } from "./lib/backup-run.mjs";
 import * as ops from "./lib/ops.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -44,7 +45,7 @@ function main() {
       { cause: error },
     );
   }
-  const status = parseStatus(text);
+  const status = parseStatus(text, warnDropped({ warn: (line) => process.stderr.write(`${line}\n`) }));
   if (status === null) {
     throw new Error(`${file} is not a status.json this version can read.`);
   }

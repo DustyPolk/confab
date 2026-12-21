@@ -278,6 +278,19 @@ describe("the status.json writer", () => {
   });
 });
 
+describe("warnDropped", () => {
+  it("logs the entries a full status.json leaves out", async () => {
+    const warnings: string[] = [];
+    const configuredIds = Array.from({ length: 17 }, (_, index) => `D${index}`);
+    const local = { outcome: "failed" as const, failureCode: "copy_failed" as const, durationMs: 1 };
+    const attempts = configuredIds.map((id) => ({ id, outcome: "failed" as const, failureCode: "config_invalid" as const, snapshotId: "nightly-2026-12-13", durationMs: 0, verifiedAt: null }));
+    await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock }) => {
+      recordStatus({ lock, backupDir: tmp, configuredIds, local, attempts, logger: { ...logger, warn: (line) => warnings.push(line) } });
+    });
+    expect(warnings).toEqual(["status.json holds at most 16 destinations, so it leaves out, with their history: D16."]);
+  });
+});
+
 describe("reportRun", () => {
   const ok = { outcome: "ok" as const, snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, mode: "online" as const, outageMs: 0 };
   const failed = { outcome: "failed" as const, failureCode: "commit_failed" as const, durationMs: 1 };

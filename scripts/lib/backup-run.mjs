@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { printable } from "./backup.mjs";
 import { MAX_STATUS_DESTINATIONS, STATUS_FILE_NAME, buildStatus, parseStatus, pingUrlFor, recordDrillRun } from "./backup-status.mjs";
 import { parseDestinations, parseSystemdTimespan } from "./destination-config.mjs";
 import { onlinePhaseLimitMs } from "./online-snapshot.mjs";
@@ -215,8 +216,8 @@ export function planDestinations(loaded, { snapshotId, previousIds }) {
     return {
       settings: { destinations: [], resticImage: ops.PINNED_IMAGES.restic, credentials: new Map() },
       refused: loaded.namedIds.map(refuse),
-      // status.json holds MAX_STATUS_DESTINATIONS: the named IDs with a history first, then the other named ones.
-      configuredIds: [...new Set([...loaded.namedIds.filter((id) => previousIds.includes(id)), ...loaded.namedIds, ...previousIds])].slice(0, MAX_STATUS_DESTINATIONS),
+      // status.json holds the first MAX_STATUS_DESTINATIONS: the named IDs with a history first, then the other named ones.
+      configuredIds: [...new Set([...loaded.namedIds.filter((id) => previousIds.includes(id)), ...loaded.namedIds, ...previousIds])],
       unusable: true,
       problems: [
         `The backup destination settings are invalid, so no destination uploads this run; the local snapshot is still taken:\n- ${loaded.problems.join("\n- ")}`,
@@ -308,9 +309,15 @@ function writeStatus({ backupDir, status, logger }) {
   }
 }
 
-function readStatus(backupDir) {
+/** Says which entries status.json had no room for. The IDs can come from an older file, so they are printed as data. */
+export function warnDropped(logger) {
+  return (kind, ids) =>
+    logger.warn(`${STATUS_FILE_NAME} holds at most ${MAX_STATUS_DESTINATIONS} ${kind}, so it leaves out, with their history: ${ids.slice(0, 32).map((id) => printable(id).slice(0, 32)).join(", ")}${ids.length > 32 ? `, and ${ids.length - 32} more` : ""}.`);
+}
+
+function readStatus(backupDir, onDropped) {
   try {
-    return parseStatus(fs.readFileSync(path.join(backupDir, STATUS_FILE_NAME), "utf8"));
+    return parseStatus(fs.readFileSync(path.join(backupDir, STATUS_FILE_NAME), "utf8"), onDropped);
   } catch {
     return null;
   }
@@ -328,8 +335,9 @@ export function recordDrill({ lock, backupDir, id, outcome, failureCode = null, 
   if (!lock.held) {
     throw new Error("Internal error: status.json is written only while the backup lock is held.");
   }
-  const previous = readStatus(backupDir);
-  const next = recordDrillRun({ previous, now: new Date().toISOString(), id, outcome, failureCode, snapshotId });
+  const onDropped = warnDropped(logger);
+  const previous = readStatus(backupDir, onDropped);
+  const next = recordDrillRun({ previous, now: new Date().toISOString(), id, outcome, failureCode, snapshotId, onDropped });
   const lastUploaded = previous?.destinations?.[id]?.snapshotId ?? null;
   const { written, status } = next === null ? { written: false, status: null } : writeStatus({ backupDir, status: next, logger });
   return { recorded: written, lastUploaded, status };
@@ -350,7 +358,8 @@ export function recordStatus({ lock, backupDir, configuredIds, local, attempts, 
   if (!lock.held) {
     throw new Error("Internal error: status.json is written only while the backup lock is held.");
   }
-  const status = buildStatus({ previous: readStatus(backupDir), now: new Date().toISOString(), local, attempts, configuredIds, problems });
+  const onDropped = warnDropped(logger);
+  const status = buildStatus({ previous: readStatus(backupDir, onDropped), now: new Date().toISOString(), local, attempts, configuredIds, problems, onDropped });
   return writeStatus({ backupDir, status, logger }).status;
 }
 

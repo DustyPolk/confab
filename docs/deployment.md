@@ -2321,8 +2321,10 @@ The route the host posts to, `POST /api/internal/backup-status`, is not reachabl
    as the route.
 
 Every refusal is the same 404 an unknown route gives, so a failed post says only "404". Check that
-the hash matches the token, that `workerd` was restarted after you set it, and that no more than 30
-posts with the token arrived in the last hour (`BACKUP_STATUS_RATE_LIMIT_MAX`). Requests without the
+the hash matches the token, that `workerd` was recreated after you set it, that no more than 30
+posts with the token arrived in the last hour (`BACKUP_STATUS_RATE_LIMIT_MAX`), and that the scripts
+and the running image are the same version of Confab: the Worker takes only the `status.json`
+version it knows, so after an upgrade rebuild the image as well as the checkout. Requests without the
 token are not counted against that limit.
 
 The Workspace keeps one report, the last one posted, in its database. While
@@ -2545,7 +2547,8 @@ problems that belong to the whole run and to no one entry, and `local.savedSnaps
 A run writes its own time to every entry it attempts, so **a destination entry whose
 `lastAttemptAt` is not the file's `updatedAt` was not attempted in the latest run**, whatever its
 `lastOutcome` says: the settings could not name it, or the local snapshot failed before the uploads.
-Its history is kept. The file holds at most 16 destinations and 16 drills. A version 1 file from an
+Its history is kept. The file holds at most 16 destinations and 16 drills; a run or drill that has to
+leave some out logs which, and an older file keeps the latest ones. A version 1 file from an
 earlier release is read and its history carried forward. An earlier release cannot read a version 2
 file, and starts a new history if you go back to it.
 

@@ -1,6 +1,6 @@
 // Type declarations for scripts/lib/backup-status.mjs (pure status.json logic).
 
-import type { BackupStatus, FailureCode, OnlineFailureCode, RunProblemCode } from "../../src/shared/backup-status.ts";
+import type { BackupStatus, FailureCode, OnDropped, OnlineFailureCode, RunProblemCode } from "../../src/shared/backup-status.ts";
 
 export * from "../../src/shared/backup-status.ts";
 
@@ -47,6 +47,7 @@ export function buildStatus(input: {
   attempts: readonly DestinationAttempt[];
   configuredIds: readonly string[];
   problems?: readonly RunProblemCode[];
+  onDropped?: OnDropped;
 }): BackupStatus;
 export function recordDrillRun(input: {
   previous: BackupStatus | null;
@@ -55,6 +56,7 @@ export function recordDrillRun(input: {
   outcome: "ok" | "failed";
   failureCode?: string | null;
   snapshotId?: string | null;
+  onDropped?: OnDropped;
 }): BackupStatus | null;
 export const RUN_PROBLEM_HINTS: Readonly<Record<RunProblemCode, string>>;
 export function formatStatus(status: BackupStatus, now: number): string;

@@ -213,39 +213,50 @@ export function parseStatusValue(value: unknown): BackupStatus | null {
   return STATUS(value) ? (value as BackupStatus) : null;
 }
 
+/** Told which entries MAX_STATUS_DESTINATIONS left out, so the caller can say so. */
+export type OnDropped = (kind: "destinations" | "drills", ids: string[]) => void;
+
+/** The MAX_STATUS_DESTINATIONS entries whose `field` time is latest; an entry without one comes last. */
+export function newestEntries<T>(kind: "destinations" | "drills", entries: Record<string, T>, field: string, onDropped?: OnDropped): Record<string, T> {
+  const time = (entry: unknown) => (isObject(entry) && typeof entry[field] === "string" ? entry[field] : "");
+  const sorted = Object.entries(entries).sort(([, a], [, b]) => time(b).localeCompare(time(a)));
+  const dropped = sorted.slice(MAX_STATUS_DESTINATIONS).map(([id]) => id);
+  if (dropped.length > 0) {
+    onDropped?.(kind, dropped);
+  }
+  return Object.fromEntries(sorted.slice(0, MAX_STATUS_DESTINATIONS));
+}
+
 /**
  * A version 1 file (no run problems, no `local.savedSnapshot`;
  * `local.onlineFallback` may be absent) as the current version. After a failed
  * local step version 1 could name that run's snapshot beside an earlier run's
  * success, and nothing in the file says whether it did, so that id is dropped.
  */
-function fromVersion1(value: unknown): unknown {
+function fromVersion1(value: unknown, onDropped?: OnDropped): unknown {
   if (!isObject(value) || value.schemaVersion !== 1 || Object.hasOwn(value, "run") || !isObject(value.local) || !isObject(value.destinations)) {
     return value;
   }
-  // Version 1 had no limit. The entries with the latest successes carry the history worth keeping.
-  const lastSuccess = (entry: unknown) => (isObject(entry) && typeof entry.lastSuccessAt === "string" ? entry.lastSuccessAt : "");
-  const kept = Object.entries(value.destinations)
-    .sort(([, a], [, b]) => lastSuccess(b).localeCompare(lastSuccess(a)))
-    .slice(0, MAX_STATUS_DESTINATIONS);
-  const drills = isObject(value.drills) ? Object.fromEntries(Object.entries(value.drills).slice(0, MAX_STATUS_DESTINATIONS)) : value.drills;
+  // Version 1 had no limit. The latest successes and the latest drills carry the history worth keeping.
+  const destinations = newestEntries("destinations", value.destinations, "lastSuccessAt", onDropped);
+  const drills = isObject(value.drills) ? newestEntries("drills", value.drills, "lastRunAt", onDropped) : value.drills;
   return {
     ...value,
     schemaVersion: STATUS_SCHEMA_VERSION,
     run: { problems: [] },
     local: { onlineFallback: null, savedSnapshot: null, ...value.local, ...(value.local.lastOutcome === "failed" ? { snapshotId: null, bytes: null } : {}) },
-    destinations: Object.fromEntries(kept),
+    destinations,
     ...(drills === undefined ? {} : { drills }),
   };
 }
 
 /** Reads a status.json text of either version; anything that is not exactly a BackupStatus yields null. */
-export function parseStatus(text: string): BackupStatus | null {
+export function parseStatus(text: string, onDropped?: OnDropped): BackupStatus | null {
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
     return null;
   }
-  return parseStatusValue(fromVersion1(value));
+  return parseStatusValue(fromVersion1(value, onDropped));
 }

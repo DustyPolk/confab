@@ -11,6 +11,7 @@ import {
   STATUS_SCHEMA_VERSION,
   attemptedInLatestRun,
   isAheadOfClock,
+  newestEntries,
   savedInLatestRun,
 } from "../../src/shared/backup-status.ts";
 
@@ -126,10 +127,14 @@ function savedSnapshot(previous, attempt, now) {
  * previous entry; one no longer configured is dropped. A failure keeps the
  * last success's time, snapshot id, and size, so a rollback or a stalled
  * destination stays visible. `local` and each attempt are the unions in
- * backup-status.d.mts.
+ * backup-status.d.mts. The file holds the first MAX_STATUS_DESTINATIONS of
+ * `configuredIds`; `onDropped` is told the rest.
  */
-export function buildStatus({ previous, now, local, attempts, configuredIds, problems = [] }) {
+export function buildStatus({ previous, now, local, attempts, configuredIds, problems = [], onDropped }) {
   const keptIds = configuredIds.slice(0, MAX_STATUS_DESTINATIONS);
+  if (configuredIds.length > keptIds.length) {
+    onDropped?.("destinations", configuredIds.slice(MAX_STATUS_DESTINATIONS));
+  }
   const destinations = {};
   for (const id of keptIds) {
     const prior = previous?.destinations?.[id];
@@ -172,7 +177,7 @@ export function buildStatus({ previous, now, local, attempts, configuredIds, pro
  * lastVerifiedAt stays the nightly read-back's. Null when there is no
  * status.json yet (no backup has run): there is nothing to record on.
  */
-export function recordDrillRun({ previous, now, id, outcome, failureCode = null, snapshotId = null }) {
+export function recordDrillRun({ previous, now, id, outcome, failureCode = null, snapshotId = null, onDropped }) {
   if (previous === null || previous === undefined) {
     return null;
   }
@@ -188,10 +193,7 @@ export function recordDrillRun({ previous, now, id, outcome, failureCode = null,
           lastPassedSnapshotId: prior?.lastPassedSnapshotId ?? null,
         };
   // The newest drills, should a long run of drills with no backup between them name more IDs than the file holds.
-  const drills = Object.entries({ ...previous.drills, [id]: drill })
-    .sort(([, a], [, b]) => b.lastRunAt.localeCompare(a.lastRunAt))
-    .slice(0, MAX_STATUS_DESTINATIONS);
-  return { ...previous, drills: Object.fromEntries(drills) };
+  return { ...previous, drills: newestEntries("drills", { ...previous.drills, [id]: drill }, "lastRunAt", onDropped) };
 }
 
 /** status.json as lines an operator can read; `now` is in milliseconds. */

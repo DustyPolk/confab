@@ -170,6 +170,13 @@ describe("postBackupStatus", () => {
     if ("exitCode" in run) expect(docker.removed.length).toBeGreaterThan(0);
   });
 
+  it("names every cause of a 404, because the Worker gives none", async () => {
+    await post(fakeDocker({ stdout: '{"status":404}\n' }));
+    for (const cause of [/BACKUP_STATUS_TOKEN_SHA256/, /recreated since/, /BACKUP_STATUS_RATE_LIMIT_MAX/, /same Confab version/]) {
+      expect(logs.join("\n")).toMatch(cause);
+    }
+  });
+
   it("removes a container that does not finish, and reports it", { timeout: STATUS_POST_RUN_TIMEOUT_MS + 10_000 }, async () => {
     const docker = fakeDocker({ hang: true });
     const started = Date.now();
