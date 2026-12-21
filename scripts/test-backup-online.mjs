@@ -698,7 +698,7 @@ async function runGuardPhase(guardDates) {
   const entry = probeArgs.indexOf("--entrypoint");
   const script = [
     "id -u", "touch /data/r2/probe 2>/dev/null; echo r2=$?", "touch /data/top 2>/dev/null; echo top=$?", "touch /data/confab-Workspace/probe 2>/dev/null; echo sqlite=$?",
-    "touch /root-probe 2>/dev/null; echo rootfs=$?", "grep CapEff /proc/self/status", "grep NoNewPrivs /proc/self/status",
+    "touch /root-probe 2>/dev/null; echo rootfs=$?", "grep CapBnd /proc/self/status", "grep NoNewPrivs /proc/self/status",
     `node -e "require('net').connect(443,'1.1.1.1').on('connect',()=>console.log('net=connected')).on('error',(e)=>console.log('net='+e.code))"`,
   ].join("; ");
   const probe = runDocker([...probeArgs.slice(0, entry), "--entrypoint", "sh", HELPER_IMAGE, "-c", script], { allowFailure: true });
@@ -707,7 +707,7 @@ async function runGuardPhase(guardDates) {
   assert(probe.stdout.split("\n")[0] === "65532", `the helper's account is ${probe.stdout.split("\n")[0]}, not 65532`);
   assert(facts.r2 !== "0" && facts.top !== "0" && facts.rootfs !== "0", `the helper could write outside the SQLite directory: ${JSON.stringify(facts)}`);
   assert(facts.sqlite === "0", `the helper could not write the SQLite directory (SQLite needs the wal-index): ${JSON.stringify(facts)}`);
-  assert(/^0+$/.test(facts.CapEff ?? ""), `the helper holds capabilities: ${facts.CapEff}`);
+  assert(/^0+$/.test(facts.CapBnd ?? ""), `the helper may gain capabilities (bounding set ${facts.CapBnd})`);
   assert(facts.NoNewPrivs === "1", `no-new-privileges is not set: ${JSON.stringify(facts)}`);
   assert(facts.net !== undefined && facts.net !== "connected", `the helper reached the network: ${facts.net}`);
   runDocker(["volume", "rm", "-f", probeVolume], { allowFailure: true });

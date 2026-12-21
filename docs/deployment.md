@@ -1802,7 +1802,8 @@ Host prerequisites for `scripts/backup.mjs` and `scripts/restore.mjs`:
 
 ### What a backup captures
 
-`scripts/backup.mjs` runs these steps:
+`scripts/backup.mjs` runs these steps. Steps 2 to 4 are the stop-and-copy method; an online run
+replaces them with the [helper's snapshot](#online-backups) and never stops `workerd`:
 
 1. **Preflight** (no service disruption): verifies the Compose/env/wrangler configuration, renders
    Compose, resolves the Compose project and `workerd` container, inspects the live `/data` mount,
@@ -1851,7 +1852,7 @@ In addition to `/data`, the snapshot records:
 | Rendered Compose | `config/compose.rendered.json` from `docker compose config --format json`, recording the resolved services, images, mounts, ports, project name, and excluded volumes. Metadata only; it is not restored as a source file. |
 | Pinned image metadata | The production image ref and exact image ID (`image.app`), pinned `workerd` version and base image ref/ID (`image.pinned.workerd`, `image.workerdBase`), Caddy version and image ref/ID (`image.pinned.caddy`, `image.caddy`), Node build image tag, the Git commit/branch/dirty state when available, and `package.json` version. |
 | Worker state layout | Worker name `confab`, Durable Object class `Workspace` with `sqlite` storage, SQLite directory `confab-Workspace/`, local R2 binding `FILES`, bucket `confab-attachments`, and R2 directory `r2/`. Restore checks that the snapshot's `wrangler.jsonc` records the same layout as the manifest. |
-| Quiescence and timing | Whether `workerd` was running, graceful stop exit code/duration, maintenance window duration, and WAL/SHM counts. |
+| Capture | How the snapshot was taken (`capture.mode`). For `quiesced`: whether `workerd` was running, graceful stop exit code/duration, maintenance window duration, and WAL/SHM counts. For `online`: the contract version, the R2 delete grace in the snapshot and read again after the copy, when the copy started and ended and how long it took, the budget, the databases that passed `integrity_check`, and the object counts. A version 1 manifest, written by an earlier release, has `quiescence` instead and is still read. |
 | Deployment metadata | Compose project name, original compose/env paths, services, `/data` mount type/volume or bind source, Compose-level environment variables that affect paths (`CONFAB_ENV_FILE`, `CONFAB_HTTP_BIND`, `CONFAB_HTTPS_BIND`), and the excluded Caddy volumes. |
 
 **Explicitly excluded and reissuable:** the Caddy certificate/ACME/autosave volumes (`caddy-data`,
@@ -1891,7 +1892,7 @@ existing destination is accessible to group or other users.
   backup date. The weekly directory sits under `weekly/`.
 - **Manifest:** `manifest.json` has `schemaVersion: 1`, `complete: true`, `kind`, `id`, `backupDate`,
   `weekday` (ISO Monday=1..Sunday=7), `week`, `createdAt`, `promotedFrom`/`promotedAt`, `tool`,
-  `deployment`, `worker`, `image`, `quiescence`, `data` (top-level entries, file count/total bytes,
+  `deployment`, `worker`, `image`, `capture`, `data` (top-level entries, file count/total bytes,
   per-file `path`/`size`/`sha256`), `config` (per-file `name`/`originalPath`/`scope`/`storage`/
   `size`/`sha256`/`mode`, rendered Compose, excluded volumes), and `retention`. Invalid or
   unrecognized directories under `nightly/` or `weekly/` are never counted for retention and are
@@ -2350,7 +2351,7 @@ within its time budget (`CONFAB_DEST_<ID>_BUDGET_MINUTES`, default 60, for all i
    messages.
 2. **Back up** the snapshot directory as one restic snapshot with a fixed host (`confab-<project>`)
    and path (`/snapshot`), the time of the local snapshot, and the tags `confab`,
-   `confab-id:<nightly id>`, `confab-schema:<n>`, and `confab-mode:quiesced`. restic deduplicates, so
+   `confab-id:<nightly id>`, `confab-schema:<n>`, and `confab-mode:quiesced` or `confab-mode:online`. restic deduplicates, so
    after the first upload a night adds only changed blocks. Weekly snapshots are not uploaded
    separately; they are the same content as that night's nightly.
 3. **Verify**: list the uploaded snapshot and compare it with the manifest by path and size, then
