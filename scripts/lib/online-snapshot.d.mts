@@ -1,4 +1,4 @@
-import type { DataMount } from "./ops.mjs";
+import type { DataManifest, DataMount } from "./ops.mjs";
 
 export type OnlineMode = "online" | "quiesced";
 export interface OnlineSettings {
@@ -57,6 +57,8 @@ export type HelperVerdict = { ok: true; report: any } | { ok: false; code: strin
 export function interpretHelperResult(input: { exitCode: number | null; stdout: string; stderr?: string; stoppedBy: string | null }): HelperVerdict;
 export function captureFromReport(report: any): any;
 export function stagingProblems(input: { report: any; dataManifest: any; workerLayout: { sqliteDir: string; r2Dir: string } }): string[];
+/** Judges the staging tree and capture inside the online attempt; returns the data manifest or throws online_check_failed. */
+export function checkOnlineStaging(input: { report: any; capture: any; dataDir: string; workerLayout: { name: string; durableObjectClass: string; sqliteDir: string; r2Dir: string; r2Binding: string } }): DataManifest;
 
 export function captureOnline(input: {
   chownImage: string;
@@ -70,6 +72,6 @@ export function captureOnline(input: {
   spawnProcess?: unknown;
   inspect?: (id: string) => unknown;
   now?: () => number;
-}): Promise<{ report: any; capture: any }>;
+}): Promise<{ capture: any; dataManifest: DataManifest }>;
 
 export function onlinePhaseLimitMs(settings: OnlineSettings): number;

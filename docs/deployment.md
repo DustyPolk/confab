@@ -2100,12 +2100,14 @@ stop-and-copy method.
    `PRAGMA integrity_check` and `PRAGMA foreign_key_check` on every copy.
 6. The host checks that `workerd` is the same container run it saw before (same id, start time,
    and restart count, still running). If it restarted, the snapshot is refused: a restart can
-   change the grace, and the Worker rewrites it at every start. Then the host compares the staging
-   tree with the helper's report, hashes every file, writes the manifest, and commits as for any
+   change the grace, and the Worker rewrites it at every start. Then the host hashes every file in
+   the staging tree and checks it as part of the online attempt: the tree must pass the
+   stop-and-copy checks (no `-wal` or `-shm`, a database, R2 files), match the file count, bytes,
+   and databases the helper reported, and give a `capture` that `validateManifest` accepts (a copy
+   no longer than its budget and shorter than its grace). A failure is `online_check_failed` and
+   falls back like any online failure. Then it writes the manifest and commits as for any
    snapshot. The manifest's `capture` records `mode: "online"`, the contract version, both graces,
    the times the copy started and ended, the budget, the databases checked, and the object counts.
-   `validateManifest` refuses an online manifest whose copy took longer than its budget or its
-   grace, or whose database list differs from the files it holds.
 
 Files in `r2/` that no row of the snapshot references (an upload that finished after the databases
 were read, or a deleted file waiting out its [grace](#deleted-files-stay-on-disk-for-6-hours)) are
@@ -2166,7 +2168,7 @@ and `workerd` was never touched.
 | A restore state other than `idle` or `leftover`; Docker older than 26; the helper image missing and not pullable; a data directory the helper does not know (a top-level entry other than the two directories and an empty `cache/`, a file in the SQLite directory that is not a database or its `-wal` or `-shm`, a symlink, a `cache/` holding files); a file system that cannot share locks; a database not in WAL mode; no `backup_contract`, or a version this script does not know; object metadata that does not name the key its file name was computed from (workerd's local R2 layout changed); `workerd` restarted or replaced during the copy; a signal is not a fallback, it is `interrupted` | `online_impossible` |
 | The copy took longer than the budget, than half the grace, or than either grace reading | `online_budget_exceeded` |
 | A required object missing or of the wrong size | `reference_missing` |
-| `integrity_check` or `foreign_key_check` failed on a copy, or the staging tree differs from the helper's report | `online_check_failed` |
+| `integrity_check` or `foreign_key_check` failed on a copy; the staging tree fails the snapshot checks or differs from the helper's report; the capture is one `validateManifest` would refuse | `online_check_failed` |
 
 A fallback that follows a failed online attempt removes the partial staging tree first. Nothing
 online leaves `workerd` stopped (the online path never stops it), a helper container, a staging
@@ -2418,7 +2420,7 @@ log has a failure code and a fixed hint.
 | `online_impossible` | Local only. The online snapshot cannot be taken safely here, or cannot be proven safe, and the message says which (see [What makes it fall back](#what-makes-it-fall-back)). With `CONFAB_BACKUP_ONLINE_FALLBACK=quiesced` the same run takes the stop-and-copy snapshot and the entry stays `ok` with `onlineFallback` set; with `fail` the run fails. |
 | `online_budget_exceeded` | Local only. The online copy took longer than `CONFAB_BACKUP_ONLINE_BUDGET_SECONDS`, half the R2 delete grace, or the grace. Raise the budget and the grace together, or use `CONFAB_BACKUP_MODE=quiesced`. |
 | `reference_missing` | Local only. A file the database says exists is not on disk. The message names the Attachment. This is damage to live data (restore the file, or find out why it went), not something a different snapshot method repairs. |
-| `online_check_failed` | Local only. `integrity_check` or `foreign_key_check` failed on the copy of a database, or the staging directory did not match the helper's report. Take a stop-and-copy snapshot and look at the live database. |
+| `online_check_failed` | Local only. `integrity_check` or `foreign_key_check` failed on the copy of a database, or the staging directory failed the snapshot checks or did not match the helper's report. Take a stop-and-copy snapshot and look at the live database. |
 | `stop_failed`, `copy_failed`, `commit_failed` | The local snapshot failed at that step (local only): the stop, the copy or its checks, or the commit; see the journal. |
 | `safety_copy_pending` | Local only. An interrupted restore left a safety copy that waits for your decision ([Interrupted or partial restore](#interrupted-or-partial-restore)). When `/data` is complete (phase `swapped`, an empty safety copy, or a copy an older version left), the nightly snapshot holds `/data` without the restore's directories, is committed and uploaded, and the local entry carries its id; the run still exits non-zero every night until you resolve it: `--discard-safety-copy` or `--roll-back-to-safety-copy`, or, for a copy an older version left, the steps in [A safety copy this version cannot read](#a-safety-copy-this-version-cannot-read). In phase `aside`, `partial` or `undoing` `/data` is incomplete and nothing is committed. |
 | `unknown` | Anything else, including a local step after the commit (weekly promotion or local pruning); see the journal. A local failure after the commit still lets the uploads run, because the nightly is complete. |

@@ -1,11 +1,15 @@
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 
 import { PINNED_IMAGES, validateManifest } from "../../scripts/lib/backup.mjs";
-import { ONLINE_FAILURE_CODES } from "../../scripts/lib/backup-status.mjs";
+import { BackupFailure, ONLINE_FAILURE_CODES } from "../../scripts/lib/backup-status.mjs";
 import {
   captureFromReport,
+  checkOnlineStaging,
   fallbackDecision,
   helperDockerArgs,
   interpretHelperResult,
@@ -272,6 +276,48 @@ describe("the manifest capture", () => {
     expect(stagingProblems({ report: REPORT, dataManifest: { ...dataManifest, fileCount: 5 }, workerLayout: layout })).toHaveLength(1);
     expect(stagingProblems({ report: REPORT, dataManifest: { ...dataManifest, topLevel: ["r2", "surprise"] }, workerLayout: layout })).toHaveLength(1);
     expect(stagingProblems({ report: REPORT, dataManifest: { ...dataManifest, files: [{ path: "confab-Workspace/b.sqlite", size: 1, sha256: "" }] }, workerLayout: layout })).toHaveLength(1);
+  });
+});
+
+describe("judging the helper's staging tree inside the online attempt", () => {
+  const layout = { name: "confab", durableObjectClass: "Workspace", sqliteDir: "confab-Workspace", r2Dir: "r2", r2Binding: "FILES" };
+
+  /** A staging tree that holds what REPORT says: four files, 100 bytes, one database. */
+  function stagingTree(extra: Record<string, string> = {}) {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "online-staging-"));
+    const files = { "confab-Workspace/a.sqlite": "d".repeat(40), "r2/lock": "", "r2/objects/o1": "m".repeat(30), "r2/blobs/b1": "b".repeat(30), ...extra };
+    for (const [file, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dataDir, file)), { recursive: true });
+      fs.writeFileSync(path.join(dataDir, file), text);
+    }
+    return dataDir;
+  }
+  function failureOf(run: () => unknown) {
+    try {
+      run();
+    } catch (error) {
+      expect(error).toBeInstanceOf(BackupFailure);
+      return error as BackupFailure;
+    }
+    throw new Error("expected the staging tree to be refused");
+  }
+
+  it("returns the data manifest of a tree that matches the report and a capture the manifest accepts", () => {
+    const dataDir = stagingTree();
+    const dataManifest = checkOnlineStaging({ report: REPORT, capture: captureFromReport(REPORT), dataDir, workerLayout: layout });
+    expect(dataManifest).toMatchObject({ fileCount: 4, totalBytes: 100, topLevel: ["confab-Workspace", "r2"] });
+    fs.rmSync(dataDir, { recursive: true });
+  });
+
+  it.each([
+    ["a file the report does not count", { "r2/blobs/b2": "" }, REPORT],
+    ["a write-ahead log", { "confab-Workspace/a.sqlite-wal": "" }, { ...REPORT, fileCount: 5 }],
+    ["a copy that outlasted the budget it reports", {}, { ...REPORT, budgetSeconds: 4, copyElapsedMs: 4500 }],
+  ])("refuses %s as online_check_failed, a code the run falls back from", (_case, extra, report) => {
+    const dataDir = stagingTree(extra);
+    const failure = failureOf(() => checkOnlineStaging({ report, capture: captureFromReport(report), dataDir, workerLayout: layout }));
+    expect(failure.failureCode).toBe("online_check_failed");
+    fs.rmSync(dataDir, { recursive: true });
   });
 });
 

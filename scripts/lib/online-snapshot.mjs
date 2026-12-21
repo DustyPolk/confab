@@ -10,7 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { BackupFailure, ONLINE_FAILURE_CODES } from "./backup-status.mjs";
-import { KNOWN_CONTRACT_VERSIONS, PINNED_IMAGES, RESTORE_RESERVED_NAMES, printable } from "./backup.mjs";
+import { KNOWN_CONTRACT_VERSIONS, PINNED_IMAGES, RESTORE_RESERVED_NAMES, captureProblems, printable } from "./backup.mjs";
 import * as ops from "./ops.mjs";
 import { IMAGE_CHECK_LIMIT_MS, ensureResticImage } from "./restic.mjs";
 
@@ -356,12 +356,34 @@ export function stagingProblems({ report, dataManifest, workerLayout }) {
   return problems;
 }
 
+/**
+ * Judges the staging tree and the capture the helper produced, as the commit
+ * would: the files must pass the snapshot checks, match the report, and the
+ * capture must be one the manifest accepts. Returns the data manifest, or
+ * throws online_check_failed, which falls back like any online failure.
+ */
+export function checkOnlineStaging({ report, capture, dataDir, workerLayout }) {
+  let dataManifest;
+  let problems;
+  try {
+    dataManifest = ops.collectDataManifest(dataDir);
+    ops.assertDataSnapshotValid({ dataManifest, workerLayout });
+    problems = [...stagingProblems({ report, dataManifest, workerLayout }), ...captureProblems(capture)];
+  } catch (error) {
+    problems = [ops.formatError(error)];
+  }
+  if (problems.length > 0) {
+    throw new BackupFailure("online_check_failed", `The online snapshot does not hold up against what the helper reported: ${problems.join(" ")}`);
+  }
+  return dataManifest;
+}
+
 // ---- The orchestration --------------------------------------------------------
 
 /**
  * Takes the online snapshot into `dataDir` (an empty staging directory) while
  * workerd runs. Leaves `dataDir` owned by this account, whatever happens.
- * Returns the capture, the helper's report, and the data manifest, or throws a
+ * Returns the capture and the data manifest of the checked staging tree, or throws a
  * BackupFailure whose code is one of ONLINE_FAILURE_CODES; the caller discards
  * `dataDir` and, unless the run is online-only, takes the snapshot the old way.
  */
@@ -445,6 +467,8 @@ export async function captureOnline({ chownImage, settings, workerLayout, worker
   if (report.objectFilesNotCopied > 0) {
     logger.info(`${report.objectFilesNotCopied} stored file(s) on disk are not referenced by the snapshot's database (uploaded after it, or waiting out the delete grace) and were not copied.`);
   }
+  const capture = captureFromReport(report);
+  const dataManifest = checkOnlineStaging({ report, capture, dataDir, workerLayout });
   logger.info(`Online snapshot done in ${now() - startedAt} ms (database copy to end of file copy ${report.copyElapsedMs} ms; grace ${report.r2DeleteGraceSeconds} s).`);
-  return { report, capture: captureFromReport(report) };
+  return { capture, dataManifest };
 }

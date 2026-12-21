@@ -181,6 +181,9 @@ export function escapeCharacter(character: string): string;
 /** `text` with every control, format, bidi or other hidden character written as its escape. */
 export function printable(text: unknown): string;
 
+/** What validateManifest would refuse in a version 2 `capture`. */
+export function captureProblems(capture: unknown): string[];
+
 export function validateManifest(
   manifest: unknown,
   expected?: ManifestExpectation,

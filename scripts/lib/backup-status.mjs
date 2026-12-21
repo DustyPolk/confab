@@ -66,7 +66,7 @@ export const FAILURE_HINTS = Object.freeze({
   online_impossible: "the online snapshot could not be proven safe (an app without the backup contract, a file system or data layout it does not know, a restart of workerd during the copy, or a helper that could not run): the journal names which; CONFAB_BACKUP_ONLINE_FALLBACK decides whether the stop-and-copy method ran instead",
   online_budget_exceeded: "the online copy took longer than its budget or than the R2 delete grace: raise CONFAB_BACKUP_ONLINE_BUDGET_SECONDS (and ATTACHMENT_R2_DELETE_GRACE_SECONDS) or use CONFAB_BACKUP_MODE=quiesced",
   reference_missing: "a file the database says exists is not on disk, so the online snapshot was refused: the journal names the Attachment or Avatar; see docs/deployment.md, \"Online backups\"",
-  online_check_failed: "the database copy failed PRAGMA integrity_check or foreign_key_check: the live database may be damaged; the journal says which check; see docs/deployment.md, \"Online backups\"",
+  online_check_failed: "the database copy failed PRAGMA integrity_check or foreign_key_check (the live database may be damaged), or the staging tree did not match the helper's report: the journal says which; see docs/deployment.md, \"Online backups\"",
   unknown: "see the journal",
 });
 

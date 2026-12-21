@@ -187,5 +187,18 @@ export function restoreStateOfCopy(dataDir: string): RestoreState;
 export function restoreStateMessage(state: RestoreState, dataMount: DataMount, options?: { emptyCopy?: boolean }): string;
 export function stoppedWorkerdFailure(state: RestoreState, dataMount: DataMount, exitCode: number): { code: "safety_copy_pending" | "stop_failed"; message: string };
 
+export interface DataManifest {
+  topLevel: string[];
+  files: { path: string; size: number; sha256: string }[];
+  fileCount: number;
+  totalBytes: number;
+  walFiles: number;
+  shmFiles: number;
+}
+/** Hashes and records every file in a copied data directory. */
+export function collectDataManifest(dataDir: string): DataManifest;
+/** Throws unless the copied data looks like a quiesced data directory of this Worker layout. */
+export function assertDataSnapshotValid(input: { dataManifest: DataManifest; workerLayout: { name: string; durableObjectClass: string; sqliteDir: string; r2Dir: string; r2Binding: string } }): { sqliteFiles: number; r2Files: number };
+
 /** Removes the restore's names from a copy of /data; says whether a snapshot of it may be committed and what waits for the operator. */
 export function readyCopiedDataForSnapshot(dataDir: string, dataMount: DataMount): { state: RestoreState; commit: boolean; pending: string | null };

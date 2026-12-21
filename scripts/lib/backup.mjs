@@ -952,6 +952,13 @@ function validateCapture(value, problems) {
   }
 }
 
+/** What validateManifest would refuse in a version 2 `capture`, so an online capture is judged before its manifest is written. */
+export function captureProblems(capture) {
+  const problems = [];
+  validateCapture(capture, problems);
+  return problems;
+}
+
 function validateDataSection(data, worker, problems) {
   const section = collectObjectProblems(data, "data", problems);
   if (section === null) {

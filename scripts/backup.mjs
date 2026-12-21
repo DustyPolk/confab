@@ -85,7 +85,7 @@ import {
   uploadAndRecord,
   withBackupLock,
 } from "./lib/backup-run.mjs";
-import { captureOnline, fallbackDecision, onlinePhaseLimitMs, parseOnlineSettings, planCapture, stagingProblems } from "./lib/online-snapshot.mjs";
+import { captureOnline, fallbackDecision, onlinePhaseLimitMs, parseOnlineSettings, planCapture } from "./lib/online-snapshot.mjs";
 import { parsePingUrl, startTimeoutWarnings, stopTimeoutWarnings } from "./lib/destination-config.mjs";
 import * as ops from "./lib/ops.mjs";
 import { IMAGE_CHECK_LIMIT_MS } from "./lib/restic.mjs";
@@ -431,14 +431,9 @@ async function runBackup({ config, plan, promotionWeekday, context, signal, onli
     if (!ready.commit) {
       throw new BackupFailure("safety_copy_pending", `${ready.pending} No snapshot was created: /data is not complete.`);
     }
-    const dataManifest = ops.collectDataManifest(dataDir);
+    // An online snapshot's tree and capture were judged inside the attempt, so a doubt about them fell back instead of failing here.
+    const dataManifest = onlineCapture?.dataManifest ?? ops.collectDataManifest(dataDir);
     const dataStats = ops.assertDataSnapshotValid({ dataManifest, workerLayout });
-    if (onlineCapture !== null) {
-      const problems = stagingProblems({ report: onlineCapture.report, dataManifest, workerLayout });
-      if (problems.length > 0) {
-        throw new BackupFailure("online_check_failed", `The online snapshot's staging directory does not match what the helper reported: ${problems.join(" ")}`);
-      }
-    }
     logger.info(
       `Copied ${dataManifest.fileCount} data files (${dataManifest.totalBytes} bytes; ${dataStats.sqliteFiles} SQLite, ${dataStats.r2Files} local R2 files) with no SQLite WAL/SHM remaining`,
     );
