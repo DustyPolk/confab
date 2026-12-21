@@ -358,7 +358,7 @@ record, replaced by each post).
 
 | Route | Who | Behaviour |
 | --- | --- | --- |
-| `GET /api/admin/backup-status` | Admin | `200 { "report": { "receivedAt", "status" } \| null, "now" }`. `status` is `status.json` version 2; `now` is the server's time, which the page measures ages from. `401` signed out, `403 forbidden` for a non-Admin. |
+| `GET /api/admin/backup-status` | Admin | `200 { "report": { "receivedAt", "status" } \| null, "now" }`. `status` is `status.json` version 2; `now` is the server's time, which the page measures ages from. `report` is `null` while `BACKUP_STATUS_TOKEN_SHA256` is unset, even when one is stored. `401` signed out, `403 forbidden` for a non-Admin. |
 | `POST /api/internal/backup-status` | The host, with the token | `204` and the record is stored. The body is `status.json` version 2, at most 16 KiB. It exists only with `BACKUP_STATUS_TOKEN_SHA256`, refuses a request with `X-Confab-Client-Ip`, and answers every refusal, any other method included, with the same 404 as an unknown route. Throttled (`backupStatus`, `30 / 3600s`, counting only requests with the token). Caddy answers 404 for `/api/internal/*`. |
 
 The section shows "No backup has reported yet" until a post arrives. It then sums the report up

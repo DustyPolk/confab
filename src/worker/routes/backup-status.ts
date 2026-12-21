@@ -62,12 +62,16 @@ export async function handleBackupStatusPost(request: Request, env: Env, ctx: Ex
   return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
 }
 
-/** GET /api/admin/backup-status — the last status the host posted, and the server's time to measure its age from. */
-export async function handleAdminBackupStatus({ auth, workspace }: ApiAuthContext): Promise<Response> {
+/**
+ * GET /api/admin/backup-status — the last status the host posted, and the
+ * server's time to measure its age from. With no token hash nothing can post,
+ * so a stored report could only mislead: it is not shown.
+ */
+export async function handleAdminBackupStatus({ auth, env, workspace }: ApiAuthContext): Promise<Response> {
   const result = await workspace.getBackupReport({ actingUserId: auth.identity.user.id });
   if (result.status === "forbidden") {
     return adminRequiredResponse();
   }
-  const body: BackupStatusResponse = { report: result.report, now: new Date().toISOString() };
+  const body: BackupStatusResponse = { report: resolveBackupStatusTokenHash(env) === null ? null : result.report, now: new Date().toISOString() };
   return jsonResponse(body);
 }

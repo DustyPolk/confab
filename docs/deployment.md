@@ -2325,6 +2325,11 @@ the hash matches the token, that `workerd` was restarted after you set it, and t
 posts with the token arrived in the last hour (`BACKUP_STATUS_RATE_LIMIT_MAX`). Requests without the
 token are not counted against that limit.
 
+The Workspace keeps one report, the last one posted, in its database. While
+`BACKUP_STATUS_TOKEN_SHA256` is unset the page does not show it. A restored database carries the
+report that was in it when the snapshot was taken, so after a restore the page shows that old report,
+with its old times, until the next backup or drill posts.
+
 A status on a page helps only someone who looks. To be told when backups stop, set
 `CONFAB_BACKUP_PING_URL` ([Notice a backup that did not run](#notice-a-backup-that-did-not-run)).
 

@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
 import net from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -191,6 +194,25 @@ describe("backup status route settings", () => {
       await withApp(env as Record<string, string>, async (app) => {
         await expectUnknownRoute(app, { headers: authorized(), body: JSON.stringify(STATUS) }, JSON.stringify(env));
       });
+    }
+  });
+
+  it("shows no stored report while the setting is unset, and shows it again when it is back", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-backup-status-"));
+    const on = { BACKUP_STATUS_TOKEN_SHA256: TOKEN_SHA256 };
+    let app = await startApp({ dataDir, env: on });
+    try {
+      const { port } = app;
+      const { client } = await completeFirstRunSetup(app);
+      expect(await post(app, JSON.stringify(STATUS))).toMatch(/^HTTP\/1\.1 204 /);
+      for (const [env, status] of [[{}, null], [on, STATUS]] as const) {
+        await app.stop();
+        app = await startApp({ dataDir, port, env });
+        expect((await readReport(client)).report?.status ?? null).toEqual(status);
+      }
+    } finally {
+      await app.stop();
+      await rm(dataDir, { recursive: true, force: true });
     }
   });
 
