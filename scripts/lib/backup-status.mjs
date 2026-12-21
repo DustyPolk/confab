@@ -80,6 +80,11 @@ export function localFailureCode(error, { committed }) {
   return committed ? "unknown" : "copy_failed";
 }
 
+/** A size or duration as status.json holds it: a count, or null when there is none. A clock set back can make a duration negative. */
+function count(value) {
+  return Number.isFinite(value) ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.round(value))) : null;
+}
+
 function mergeTarget(previous, attempt, now) {
   if (attempt.outcome === "ok") {
     return {
@@ -88,8 +93,8 @@ function mergeTarget(previous, attempt, now) {
       failureCode: null,
       lastSuccessAt: now,
       snapshotId: attempt.snapshotId,
-      bytes: attempt.bytes,
-      durationMs: attempt.durationMs,
+      bytes: count(attempt.bytes),
+      durationMs: count(attempt.durationMs),
     };
   }
   return {
@@ -99,7 +104,7 @@ function mergeTarget(previous, attempt, now) {
     lastSuccessAt: previous?.lastSuccessAt ?? null,
     snapshotId: previous?.snapshotId ?? null,
     bytes: previous?.bytes ?? null,
-    durationMs: attempt.durationMs,
+    durationMs: count(attempt.durationMs),
   };
 }
 
@@ -140,7 +145,7 @@ export function buildStatus({ previous, now, local, attempts, configuredIds, pro
       ...mergeTarget(previous?.local, local, now),
       ...(committed === null ? {} : { snapshotId: committed.snapshotId, bytes: committed.bytes }),
       mode: local.outcome === "ok" ? local.mode : previous?.local?.mode ?? null,
-      outageMs: local.outcome === "ok" ? local.outageMs : previous?.local?.outageMs ?? null,
+      outageMs: local.outcome === "ok" ? count(local.outageMs) : previous?.local?.outageMs ?? null,
       // Why this run did not take its snapshot online, or null: it did, or online was not asked for.
       onlineFallback: local.onlineFallback ?? null,
     },

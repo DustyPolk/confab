@@ -265,6 +265,25 @@ export async function uploadAll({ settings, backupDir, snapshot, projectName, we
   return attempts;
 }
 
+/**
+ * The one writer of status.json. A status its own parser refuses is not
+ * written: the next run could not read it and would drop all history. Returns
+ * whether it was written; a failure is logged and never fails the run.
+ */
+function writeStatus({ backupDir, status, logger }) {
+  if (parseStatus(JSON.stringify(status)) === null) {
+    logger.error(`This run's status is not one that ${STATUS_FILE_NAME} can hold, so the file keeps the last run's. This is a bug in the backup scripts.`);
+    return false;
+  }
+  try {
+    ops.writeJsonFile(path.join(backupDir, STATUS_FILE_NAME), status, 0o600);
+    return true;
+  } catch (error) {
+    logger.warn(`Could not write ${STATUS_FILE_NAME}: ${ops.formatError(error)}`);
+    return false;
+  }
+}
+
 function readStatus(backupDir) {
   try {
     return parseStatus(fs.readFileSync(path.join(backupDir, STATUS_FILE_NAME), "utf8"));
@@ -287,16 +306,7 @@ export function recordDrill({ lock, backupDir, id, outcome, failureCode = null, 
   const previous = readStatus(backupDir);
   const next = recordDrillRun({ previous, now: new Date().toISOString(), id, outcome, failureCode, snapshotId });
   const lastUploaded = previous?.destinations?.[id]?.snapshotId ?? null;
-  if (next === null) {
-    return { recorded: false, lastUploaded };
-  }
-  try {
-    ops.writeJsonFile(path.join(backupDir, STATUS_FILE_NAME), next, 0o600);
-    return { recorded: true, lastUploaded };
-  } catch (error) {
-    logger.warn(`Could not write ${STATUS_FILE_NAME}: ${ops.formatError(error)}`);
-    return { recorded: false, lastUploaded };
-  }
+  return { recorded: next !== null && writeStatus({ backupDir, status: next, logger }), lastUploaded };
 }
 
 /** The destination IDs the last status.json lists, for a run whose settings are unusable. */
@@ -313,12 +323,8 @@ export function recordStatus({ lock, backupDir, configuredIds, local, attempts, 
   if (!lock.held) {
     throw new Error("Internal error: status.json is written only while the backup lock is held.");
   }
-  try {
-    const status = buildStatus({ previous: readStatus(backupDir), now: new Date().toISOString(), local, attempts, configuredIds, problems });
-    ops.writeJsonFile(path.join(backupDir, STATUS_FILE_NAME), status, 0o600);
-  } catch (error) {
-    logger.warn(`Could not write ${STATUS_FILE_NAME}: ${ops.formatError(error)}`);
-  }
+  const status = buildStatus({ previous: readStatus(backupDir), now: new Date().toISOString(), local, attempts, configuredIds, problems });
+  writeStatus({ backupDir, status, logger });
 }
 
 /**

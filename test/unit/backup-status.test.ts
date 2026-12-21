@@ -104,6 +104,21 @@ describe("status.json", () => {
     expect(buildStatus({ previous: failed, now: later, local: { outcome: "ok", snapshotId: "nightly-2026-12-14", bytes: 1, durationMs: 1, mode: "quiesced", outageMs: 1 }, attempts: [], configuredIds: ["B"] }).drills).toBeUndefined();
   });
 
+  it("writes a duration a clock set back made negative as 0, so the parser takes the file and the history survives", () => {
+    const status = buildStatus({
+      previous: null,
+      now,
+      local: { outcome: "ok", snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: -3_599_000, mode: "quiesced", outageMs: -3_600_000 },
+      attempts: [
+        { id: "A", outcome: "ok", snapshotId: "nightly-2026-12-13", bytes: 2, durationMs: -5, resticSnapshot: "abcdef12", verifiedAt: now },
+        { id: "B", outcome: "failed", failureCode: "upload_failed", snapshotId: "nightly-2026-12-13", durationMs: -5.5, verifiedAt: null },
+      ],
+      configuredIds: ["A", "B"],
+    });
+    expect([status.local.durationMs, status.local.outageMs, status.destinations.A!.durationMs, status.destinations.B!.durationMs]).toEqual([0, 0, 0, 0]);
+    expect(parseStatus(JSON.stringify(status))).toEqual(status);
+  });
+
   it("refuses a drills record that is not exactly the shape", () => {
     const good = recordDrillRun({
       previous: buildStatus({ previous: null, now, local: { outcome: "ok", snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, mode: "quiesced", outageMs: 1 }, attempts: [], configuredIds: [] }),

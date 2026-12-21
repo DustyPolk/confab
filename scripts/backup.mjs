@@ -362,7 +362,7 @@ async function runBackup({ config, plan, promotionWeekday, context, signal, onli
 
     if (onlineCapture === null) {
       // ---- Quiesce, copy the whole data directory, and restart ---------------
-      const maintenanceStartedAt = Date.now();
+      const maintenanceStartedAt = performance.now();
       if (workerdWasRunning) {
         stopAttempted = true;
         try {
@@ -424,7 +424,7 @@ async function runBackup({ config, plan, promotionWeekday, context, signal, onli
           );
         }
       }
-      maintenanceWindowMs = Date.now() - maintenanceStartedAt;
+      maintenanceWindowMs = Math.round(performance.now() - maintenanceStartedAt);
       if (copyError !== null) {
         throw copyError;
       }
@@ -709,7 +709,7 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
   const { value: outcome, interruptedBy } = await withBackupLock(
     { backupDir: config.backupDir, purpose: `backup ${plan.nightlyId}`, logger },
     thenPostStatus(async ({ lock, signal }) => {
-      const startedAt = Date.now();
+      const startedAt = performance.now();
       const { settings, refused, configuredIds, problems: settingsProblems, unusable } = planDestinations(
         loadDestinationSettings({ config, dataMount: context.dataMount }),
         { snapshotId: plan.nightlyId, previousIds: previouslyConfiguredIds(config.backupDir) },
@@ -752,7 +752,7 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
           lock,
           backupDir: config.backupDir,
           configuredIds,
-          local: { outcome: "failed", failureCode: failure.failureCode, durationMs: Date.now() - startedAt, onlineFallback: failure.onlineFallback },
+          local: { outcome: "failed", failureCode: failure.failureCode, durationMs: Math.round(performance.now() - startedAt), onlineFallback: failure.onlineFallback },
           attempts: refused,
           problems: runProblems,
           logger,
@@ -763,7 +763,7 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
         }
         throw failure;
       }
-      const durationMs = Date.now() - startedAt;
+      const durationMs = Math.round(performance.now() - startedAt);
       const bytes = snapshot.manifest.data.totalBytes;
       const local = snapshot.afterCommitFailure === null
         ? { outcome: "ok", snapshotId: plan.nightlyId, bytes, durationMs, mode: snapshot.mode, outageMs: snapshot.maintenanceWindowMs, onlineFallback: snapshot.onlineFallback }

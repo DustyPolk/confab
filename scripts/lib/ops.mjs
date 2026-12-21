@@ -1198,7 +1198,8 @@ export function stopContainerGracefully({
   projectName,
   logger,
 }) {
-  const startedAt = Date.now();
+  // The manifest refuses a negative duration, so a clock set back during the stop must not make one.
+  const startedAt = performance.now();
   let via = "docker stop";
   let result;
   if (config !== undefined && projectName !== undefined) {
@@ -1213,7 +1214,7 @@ export function stopContainerGracefully({
       timeoutMs: (graceSeconds + 30) * 1000,
     });
   }
-  const durationMs = Date.now() - startedAt;
+  const durationMs = Math.round(performance.now() - startedAt);
   const info = inspectContainer(containerId);
   const state = info?.State ?? {};
   if (result.status !== 0) {

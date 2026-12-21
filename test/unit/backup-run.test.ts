@@ -17,6 +17,7 @@ import {
   withBackupLock,
   type LoadedSettings,
 } from "../../scripts/lib/backup-run.mjs";
+import { parseStatus } from "../../scripts/lib/backup-status.mjs";
 import { parseDestinations, type Destination } from "../../scripts/lib/destination-config.mjs";
 import { realOrResolved, run as runCommand } from "../../scripts/lib/ops.mjs";
 import { ensureResticImage, loadSecrets, runRestic, type ResticRunOptions } from "../../scripts/lib/restic.mjs";
@@ -253,6 +254,24 @@ describe("recordStatus", () => {
     });
     expect(JSON.parse(fs.readFileSync(path.join(tmp, "status.json"), "utf8")).local.failureCode).toBe("config_invalid");
     expect(() => recordStatus({ lock: released!, backupDir: tmp, configuredIds: [], local, attempts: [], logger })).toThrow(/only while the backup lock is held/);
+  });
+});
+
+describe("the status.json writer", () => {
+  it("never writes a status its own parser refuses, and keeps the history that is there", async () => {
+    const good = { outcome: "ok" as const, snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, mode: "quiesced" as const, outageMs: 1 };
+    const errors: string[] = [];
+    const file = path.join(tmp, "status.json");
+    await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock }) => {
+      recordStatus({ lock, backupDir: tmp, configuredIds: [], local: good, attempts: [], logger });
+      const before = fs.readFileSync(file, "utf8");
+      recordStatus({ lock, backupDir: tmp, configuredIds: [], local: { ...good, snapshotId: "not a snapshot id" }, attempts: [], logger: { ...logger, error: (line) => errors.push(line) } });
+      expect(fs.readFileSync(file, "utf8")).toBe(before);
+      expect(errors.join("\n")).toContain("the file keeps the last run's");
+      // The clock set back an hour during the run: the file is written and is still readable.
+      recordStatus({ lock, backupDir: tmp, configuredIds: [], local: { ...good, durationMs: -3_600_000, outageMs: -1 }, attempts: [], logger });
+    });
+    expect(parseStatus(fs.readFileSync(file, "utf8"))?.local).toMatchObject({ durationMs: 0, outageMs: 0 });
   });
 });
 
