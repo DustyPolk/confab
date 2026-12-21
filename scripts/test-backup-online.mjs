@@ -42,6 +42,7 @@ import { DatabaseSync } from "node:sqlite";
 import { MANIFEST_FILE_NAME, snapshotRelativePath } from "./lib/backup.mjs";
 import { createHarnessProject, scrubComposeEnvironment } from "./lib/harness-project.mjs";
 import * as ops from "./lib/ops.mjs";
+import { helperDockerArgs } from "./lib/online-snapshot.mjs";
 import { StackClient, makeAvatarPng, waitForSetupToken } from "./lib/stack-client.mjs";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -656,8 +657,10 @@ async function runGuardPhase(guardDates) {
     const keep = workerdContainer();
     const started = startScript("backup.mjs", [], { CONFAB_BACKUP_DATE: next(), PATH: pathWithShim });
     await waitForHelper(started, marker);
+    const signalledAt = performance.now();
     started.child.kill(signalName);
     const exit = await started.exited;
+    assert(exit.endedAt - signalledAt < 6_000, `${signalName} during the helper: the run took ${Math.round(exit.endedAt - signalledAt)} ms to stop; the helper (held 8 s) was not removed at once`);
     assert(exit.code === exitCode, `${signalName} during the helper: exit ${exit.code}, not ${exitCode}:\n${truncate(started.output())}`);
     assert(readStatus().local.failureCode === "interrupted", `${signalName}: status.json local ${JSON.stringify(readStatus().local)}`);
     await assertNothingLeftBehind(`${signalName} during the helper`, { sameWorkerd: keep });
@@ -685,6 +688,30 @@ async function runGuardPhase(guardDates) {
   assert(run.output.includes(`Attachment ${upload.attachment.id}`), `the failure does not name the Attachment:\n${truncate(run.output)}`);
   await assertNothingLeftBehind("a required file missing", { sameWorkerd: keep });
   note("a stored file missing from the volume: reference_missing, names the Attachment, no snapshot, workerd untouched");
+  // 6. What the helper can and cannot do, on a scratch volume shaped like /data: it writes the SQLite directory and nothing else.
+  const probeVolume = `${projectName}_probe`;
+  runDocker(["volume", "create", probeVolume]);
+  runDocker(["run", "--rm", "--user", "0:0", "-v", `${probeVolume}:/data`, "--entrypoint", "sh", HELPER_IMAGE, "-c", "mkdir -p /data/confab-Workspace /data/r2 && chown -R 65532:65532 /data"]);
+  const probeOut = path.join(tmpDir, "probe-out");
+  fs.mkdirSync(probeOut, { recursive: true });
+  const probeArgs = helperDockerArgs({ name: `confab-online-snapshot-probe-${suffix}`, dataMount: { type: "volume", name: probeVolume }, sqliteDir: "confab-Workspace", outDir: probeOut, helperImage: HELPER_IMAGE, config: {} });
+  const entry = probeArgs.indexOf("--entrypoint");
+  const script = [
+    "id -u", "touch /data/r2/probe 2>/dev/null; echo r2=$?", "touch /data/top 2>/dev/null; echo top=$?", "touch /data/confab-Workspace/probe 2>/dev/null; echo sqlite=$?",
+    "touch /root-probe 2>/dev/null; echo rootfs=$?", "grep CapEff /proc/self/status", "grep NoNewPrivs /proc/self/status",
+    `node -e "require('net').connect(443,'1.1.1.1').on('connect',()=>console.log('net=connected')).on('error',(e)=>console.log('net='+e.code))"`,
+  ].join("; ");
+  const probe = runDocker([...probeArgs.slice(0, entry), "--entrypoint", "sh", HELPER_IMAGE, "-c", script], { allowFailure: true });
+  const facts = Object.fromEntries(probe.stdout.split("\n").map((line) => line.trim().split(/[=:\s]+/)).filter((parts) => parts.length >= 2).map((parts) => [parts[0], parts.slice(1).join(" ")]));
+  assert(probe.status === 0, `the probe container failed:\n${probe.stderr}`);
+  assert(probe.stdout.split("\n")[0] === "65532", `the helper's account is ${probe.stdout.split("\n")[0]}, not 65532`);
+  assert(facts.r2 !== "0" && facts.top !== "0" && facts.rootfs !== "0", `the helper could write outside the SQLite directory: ${JSON.stringify(facts)}`);
+  assert(facts.sqlite === "0", `the helper could not write the SQLite directory (SQLite needs the wal-index): ${JSON.stringify(facts)}`);
+  assert(/^0+$/.test(facts.CapEff ?? ""), `the helper holds capabilities: ${facts.CapEff}`);
+  assert(facts.NoNewPrivs === "1", `no-new-privileges is not set: ${JSON.stringify(facts)}`);
+  assert(facts.net !== undefined && facts.net !== "connected", `the helper reached the network: ${facts.net}`);
+  runDocker(["volume", "rm", "-f", probeVolume], { allowFailure: true });
+  note(`the helper's own limits, on a scratch volume: account 65532, no capabilities, no-new-privileges, no network (${facts.net}), read-only root, /data/r2 and /data read-only, only the SQLite directory writable`);
   void baseline;
 }
 
@@ -716,6 +743,7 @@ function forceRemoveProjectResources() {
   if (containers.length > 0) {
     runDocker(["rm", "-f", ...containers], { allowFailure: true });
   }
+  runDocker(["volume", "rm", "-f", `${projectName}_probe`], { allowFailure: true });
   for (const [kind, remove] of [["volume", ["volume", "rm", "-f"]], ["network", ["network", "rm"]]]) {
     const ids = runDocker([kind, "ls", "-q", "--filter", `label=com.docker.compose.project=${projectName}`], { allowFailure: true }).stdout.split(/\s+/).filter(Boolean);
     if (ids.length > 0) {
@@ -788,7 +816,7 @@ async function run() {
     // The guard phase needs a stack that was never wiped.
   }
   await runGuardPhase(usedDates);
-  summaries.push("guards: missing helper image (fallback and online only), workerd restart (refused and fell back), SIGTERM and SIGINT during the helper, a missing required file");
+  summaries.push("guards: missing helper image (fallback and online only), workerd restart (refused and fell back), SIGTERM and SIGINT during the helper, a missing required file, the helper's own limits (account, capabilities, network, mounts)");
 }
 
 let exitCode = 0;
