@@ -9,8 +9,17 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+## [0.3.0-beta.1] - 2026-12-21
+
 ### Added
 
+- Published images and a shorter install. `compose.yaml` now names a ready-made image for each
+  release, `ghcr.io/dustypolk/confab:<version>` for amd64 and arm64, so a server no longer builds
+  Confab, and `scripts/setup.sh <domain> <email>` writes the configuration. The install is a clone,
+  that script, and `docker compose up -d`; `scripts/setup.sh localhost` sets up a trial on one
+  computer. Pushing a version tag builds and publishes the image and the GitHub release
+  (`.github/workflows/release.yml`), after `scripts/release.mjs` has checked that every stated
+  version matches and that the release has upgrade notes. See ADR 0010.
 - Projects in Channels. Every Channel has a Projects tab where its members create Projects made of
   Tasks, shown as a table or as a board with one column per status. A Task has a title, description,
   status, priority, assignee, and due date. Changes appear live for the other members. Access
@@ -216,6 +225,11 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Upgrade notes
 
+- The app image is now called `ghcr.io/dustypolk/confab:<version>` instead of `confab:production`, and
+  `docker compose up -d` downloads it instead of building it. Your data, volumes, and
+  `env/production.env` stay as they are. Keep the old `confab:production` image until you are sure you
+  will not roll back: a snapshot taken before the upgrade restores with that image. If you run your
+  own changes, keep using `docker compose up -d --build`.
 - Migration 23 adds two views, two small tables, columns, an index and triggers on the queues of
   files waiting to be deleted, and a `stored` column on Attachments. It rewrites no large table: it
   took 16 ms on a 750 MB database with 1,000,000 Messages and 100,000 queued deletions (measured
@@ -263,6 +277,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Fixed
 
+- The server starts on a host whose kernel has IPv6 turned off. The image listened on `*`, which needs
+  IPv6, so `workerd` restarted in a loop and every page answered `503`. It now listens on `0.0.0.0`.
 - Ctrl-C during a restore could leave chat down. The terminal's signal reached the Docker commands
   the restore runs, killing `docker compose up` or the data swap halfway, and a rollback could say
   the previous stack was back while a container sat in Created. Docker commands now run in a
