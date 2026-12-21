@@ -283,7 +283,7 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
     recordedCaddyImage,
     emailOverride,
     snapshotHandRun,
-  } = prepareSnapshotForRestore({ config, info, snapshotDir, logger });
+  } = await prepareSnapshotForRestore({ config, info, snapshotDir, logger, shouldStop: () => signal.aborted });
 
   // ---- Preflight: local Docker, pinned images, helper image -----------------
   ops.assertDockerAvailable();

@@ -2093,12 +2093,28 @@ export class StopRequested extends Error {
   }
 }
 
+/** How long the checksum pass runs before it lets signal handlers and timers run. */
+const INTEGRITY_PAUSE_EVERY_MS = 100;
+
 /**
  * Checks a snapshot directory against its manifest: the exact set of files,
  * their sizes and SHA-256. `shouldStop` is asked before each file is hashed;
- * when it says true this throws StopRequested.
+ * when it says true this throws StopRequested. Hashing is synchronous, so the
+ * pass returns to the event loop between files at least every
+ * INTEGRITY_PAUSE_EVERY_MS: a signal handler can then run and make
+ * `shouldStop` true.
  */
-export function verifySnapshotIntegrity({ snapshot, shouldStop = () => false }) {
+export async function verifySnapshotIntegrity({ snapshot, shouldStop = () => false }) {
+  let pausedAt = Date.now();
+  const stopRequested = async () => {
+    if (Date.now() - pausedAt >= INTEGRITY_PAUSE_EVERY_MS) {
+      // Two turns: one setImmediate can run before the poll phase that delivers signals.
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+      pausedAt = Date.now();
+    }
+    return shouldStop();
+  };
   const problems = [];
   const { dir, manifest } = snapshot;
   const validation = validateManifest(manifest, { kind: snapshot.kind, id: snapshot.id });
@@ -2141,7 +2157,7 @@ export function verifySnapshotIntegrity({ snapshot, shouldStop = () => false }) 
     if (stats.size !== file.size) {
       problems.push(`data file size mismatch: ${filePath} (recorded ${file.size}, actual ${stats.size})`);
     }
-    if (shouldStop()) {
+    if (await stopRequested()) {
       throw new StopRequested();
     }
     const digest = sha256File(absolute);
@@ -2178,7 +2194,7 @@ export function verifySnapshotIntegrity({ snapshot, shouldStop = () => false }) 
     if (stats.size !== file.size) {
       problems.push(`config file size mismatch: ${storage} (recorded ${file.size}, actual ${stats.size})`);
     }
-    if (shouldStop()) {
+    if (await stopRequested()) {
       throw new StopRequested();
     }
     const digest = sha256File(absolute);
@@ -2377,7 +2393,6 @@ export function pruneSnapshots({ backupDir, plan, logger }) {
   return removed;
 }
 
-/** Creates the exclusive operation lock inside the backup directory. */
 /** The lock holder's purpose for a restore drill starts with this; the drill gives way to every other holder. */
 export const DRILL_PURPOSE_PREFIX = "restore drill";
 /** A backup or restore that finds a drill holding the lock touches this file to ask it to give way. */
@@ -2400,8 +2415,11 @@ export class LockHeldError extends Error {
 
 function readLockHolder(lockPath) {
   try {
-    const holder = JSON.parse(fs.readFileSync(lockPath, "utf8"));
-    return holder !== null && typeof holder === "object" && typeof holder.purpose === "string" && Number.isSafeInteger(holder.pid) ? holder : null;
+    const text = fs.readFileSync(lockPath, "utf8");
+    const holder = JSON.parse(text);
+    return holder !== null && typeof holder === "object" && typeof holder.purpose === "string" && Number.isSafeInteger(holder.pid)
+      ? { ...holder, text }
+      : null;
   } catch {
     return null;
   }
@@ -2416,12 +2434,96 @@ function processAlive(pid) {
   }
 }
 
+function readTrimmed(file) {
+  try {
+    return fs.readFileSync(file, "utf8").trim();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What identifies a process across pid reuse and reboots: the boot id, the
+ * pid namespace, and the process's start time in clock ticks since boot
+ * (/proc/<pid>/stat field 22). Null where /proc does not say.
+ */
+function processIdentity(pid) {
+  const stat = readTrimmed(`/proc/${pid}/stat`);
+  // The command name, field 2, is in parentheses and may hold spaces and parentheses itself.
+  const fields = stat === null ? null : stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  let pidNamespace = null;
+  try {
+    pidNamespace = fs.readlinkSync("/proc/self/ns/pid");
+  } catch {
+    // Not Linux, or /proc is not mounted.
+  }
+  return {
+    bootId: readTrimmed("/proc/sys/kernel/random/boot_id"),
+    pidNamespace,
+    processStart: fields?.[19] ?? null,
+    state: fields?.[0] ?? null,
+  };
+}
+
+/**
+ * Whether the process a lock names still runs: "running", "gone", or null
+ * when the lock does not say enough to tell (written by an older version, in
+ * another pid namespace, or where /proc cannot be read). "gone" needs proof:
+ * another boot, or no process with that pid and start time.
+ */
+function holderStatus(holder) {
+  const { bootId, pidNamespace, processStart } = holder;
+  const here = processIdentity(holder.pid);
+  if (typeof bootId !== "string" || typeof processStart !== "string" || here.bootId === null) {
+    return null;
+  }
+  if (bootId !== here.bootId) {
+    return "gone";
+  }
+  if (pidNamespace !== here.pidNamespace || here.pidNamespace === null) {
+    return null;
+  }
+  if (here.processStart === null) {
+    return processAlive(holder.pid) ? null : "gone";
+  }
+  return here.processStart === processStart && here.state !== "Z" && here.state !== "X" ? "running" : "gone";
+}
+
+/**
+ * Removes the lock file of a drill that no longer runs, unless another run
+ * replaced it meanwhile: the file is renamed aside and put back when what was
+ * moved is not the lock that was judged.
+ */
+function takeOverDeadDrillLock(lockPath, holder, logger) {
+  const aside = `${lockPath}.stale-${process.pid}-${crypto.randomBytes(3).toString("hex")}`;
+  try {
+    fs.renameSync(lockPath, aside);
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      return;
+    }
+    throw error;
+  }
+  if (readTrimmed(aside) !== holder.text.trim()) {
+    try {
+      fs.linkSync(aside, lockPath);
+    } catch {
+      // Another run created a lock meanwhile; it holds the lock.
+    }
+    fs.rmSync(aside, { force: true });
+    return;
+  }
+  fs.rmSync(aside, { force: true });
+  logger?.warn(`Took over the lock of a restore drill that is no longer running (pid ${holder.pid}, started ${String(holder.startedAt)}).`);
+}
+
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /** Whether a backup or restore is asking the drill holding the lock to give way. */
 export function drillYieldRequested(backupDir, now = Date.now()) {
   try {
-    return now - fs.statSync(path.join(backupDir, DRILL_YIELD_FILE)).mtimeMs < YIELD_REQUEST_FRESH_MS;
+    const age = now - fs.statSync(path.join(backupDir, DRILL_YIELD_FILE)).mtimeMs;
+    return age >= -1000 && age < YIELD_REQUEST_FRESH_MS;
   } catch {
     return false;
   }
@@ -2431,7 +2533,10 @@ export function drillYieldRequested(backupDir, now = Date.now()) {
  * Takes the backup lock, or throws LockHeldError. A backup or restore that
  * finds a live restore drill holding it asks the drill to give way and waits
  * up to `drillWaitMs` (the backup always wins: the weekly drill can run again,
- * a missed nightly cannot). A drill never waits.
+ * a missed nightly cannot). A drill never waits. Anyone takes over the lock of
+ * a drill that is proven gone (holderStatus); a drill changes no live state,
+ * so nothing it left half done needs an operator. A killed backup's or
+ * restore's lock is never taken over: live state may be mid-change.
  */
 export function acquireLock({ backupDir, purpose, logger, drillWaitMs = DRILL_YIELD_WAIT_MS }) {
   ensureDirectory(backupDir, 0o700);
@@ -2457,8 +2562,14 @@ export function acquireLock({ backupDir, purpose, logger, drillWaitMs = DRILL_YI
       sleepSync(LOCK_POLL_MS);
       continue;
     }
-    const holderAlive = holder !== null && processAlive(holder.pid);
-    const drillHolds = holderAlive && holder.purpose.startsWith(DRILL_PURPOSE_PREFIX);
+    const status = holder === null ? null : holderStatus(holder);
+    const drillHeld = holder !== null && holder.purpose.startsWith(DRILL_PURPOSE_PREFIX);
+    if (drillHeld && status === "gone") {
+      takeOverDeadDrillLock(lockPath, holder, logger);
+      continue;
+    }
+    const holderAlive = holder !== null && (status === "running" || (status === null && processAlive(holder.pid)));
+    const drillHolds = holderAlive && drillHeld;
     if (!isDrill && drillHolds && Date.now() < deadline) {
       fs.writeFileSync(yieldPath, `${JSON.stringify({ purpose, pid: process.pid })}\n`, { mode: 0o600 });
       if (!asked && logger !== undefined) {
@@ -2471,13 +2582,15 @@ export function acquireLock({ backupDir, purpose, logger, drillWaitMs = DRILL_YI
     if (asked) {
       fs.rmSync(yieldPath, { force: true });
     }
-    const shown = holder === null ? "" : `: ${JSON.stringify(holder)}`;
+    const shown = holder === null ? "" : `: ${holder.text.trim()}`;
     throw new LockHeldError(
       (asked && drillHolds ? `The restore drill holding the lock did not give way within ${Math.round(drillWaitMs / 60_000)} minutes. ` : "") +
-        `Another backup or restore operation appears to be running (lock ${lockPath}${shown}). ` +
-        "Wait for it to finish. A run that was killed (SIGKILL, a crash, or a power loss) leaves this file behind and every later run stops here. " +
-        "Before you remove it, check that no backup or restore is running: `systemctl status confab-backup.service` is not active, " +
-        `and \`ps -o pid,lstart,args -p <pid>\` with the pid above shows no node process running scripts/backup.mjs or scripts/restore.mjs. ` +
+        `Another backup, restore, or restore drill appears to be running (lock ${lockPath}${shown}). ` +
+        "Wait for it to finish. A backup or restore that was killed (SIGKILL, a crash, or a power loss) leaves this file behind and every later run stops here " +
+        "(a killed drill's lock is taken over by the next run). " +
+        "Before you remove it, check that nothing is running: `systemctl status confab-backup.service confab-backup-verify.service` shows neither active, " +
+        "and `ps -o pid,lstart,args -p <pid>` with the pid above shows no node process running scripts/backup.mjs, scripts/restore.mjs, or scripts/backup-verify.mjs. " +
+        "If a restore was killed, read \"An interrupted restore\" in docs/deployment.md before running anything else. " +
         `Then run \`rm ${lockPath}\`.`,
       { holder, holderAlive },
     );
@@ -2485,7 +2598,8 @@ export function acquireLock({ backupDir, purpose, logger, drillWaitMs = DRILL_YI
   if (asked) {
     fs.rmSync(yieldPath, { force: true });
   }
-  const payload = JSON.stringify({ purpose, pid: process.pid, startedAt: new Date().toISOString() });
+  const { bootId, pidNamespace, processStart } = processIdentity(process.pid);
+  const payload = JSON.stringify({ purpose, pid: process.pid, startedAt: new Date().toISOString(), bootId, pidNamespace, processStart });
   fs.writeFileSync(fd, `${payload}\n`);
   fs.closeSync(fd);
   if (logger !== undefined) {

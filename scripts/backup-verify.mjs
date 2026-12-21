@@ -15,10 +15,13 @@
 // stop workerd, write configuration, read the live /data, or need the app image.
 //
 // The backup always wins: a backup or restore that needs the lock asks a
-// running drill to give way, and the drill stops at its next step, removes its
+// running drill to give way, and the drill stops at its next step (the image
+// pull, the download, or the next file of the checksum pass), removes its
 // staging directory, records nothing, and exits 75 (EX_TEMPFAIL). A drill that
 // finds the lock held by a running backup or restore exits 75 the same way.
-// The unit treats 75 as success, so giving way never pages.
+// The unit treats 75 as success, so giving way never pages. A drill killed
+// with SIGKILL leaves its lock, which the next backup, restore, or drill
+// takes over (ops.acquireLock).
 //
 // What it proves and what it does not: docs/deployment.md, "Restore drill".
 import path from "node:path";
@@ -75,36 +78,38 @@ function parseArgs(argv) {
 const GAVE_WAY = { ok: false, code: "gave_way", message: "a backup or restore asked for the lock" };
 
 /**
- * Fetches and checks the newest snapshot. Stops at its next step when a
- * backup or restore asks it to give way: during the download (polled every
- * second) and before each file the checksum pass hashes.
+ * Watches for a backup or restore asking the drill to give way: polled every
+ * second, and by `requested()` itself. `signal` aborts once a request is seen.
+ */
+function watchForYieldRequest(backupDir) {
+  const controller = new AbortController();
+  const requested = () => {
+    if (!controller.signal.aborted && ops.drillYieldRequested(backupDir)) {
+      controller.abort("yield");
+    }
+    return controller.signal.aborted;
+  };
+  const timer = setInterval(requested, YIELD_POLL_MS);
+  return { signal: controller.signal, requested, stop: () => clearInterval(timer) };
+}
+
+/**
+ * Fetches and checks the newest snapshot. `signal` aborts on a stop signal
+ * or a yield request; the checksum pass also stops before its next file for
+ * either.
  */
 async function drill({ config, destination, openSession, signal }) {
-  const yielded = new AbortController();
-  const yieldRequested = () => {
-    if (!yielded.signal.aborted && ops.drillYieldRequested(config.backupDir)) {
-      yielded.abort("yield");
-    }
-    return yielded.signal.aborted;
-  };
-  const timer = setInterval(yieldRequested, YIELD_POLL_MS);
   try {
-    const fetched = await withFetchedSnapshot(
-      { openSession, destination, requestedId: null, backupDir: config.backupDir, signal: AbortSignal.any([signal, yielded.signal]), logger },
+    return await withFetchedSnapshot(
+      { openSession, destination, requestedId: null, backupDir: config.backupDir, signal, logger },
       async ({ snapshotDir, info }) => {
-        prepareSnapshotForRestore({ config, info, snapshotDir, logger, shouldStop: yieldRequested });
+        await prepareSnapshotForRestore({ config, info, snapshotDir, logger, shouldStop: () => signal.aborted });
         return info.id;
       },
     );
-    return !fetched.ok && yieldRequested() ? GAVE_WAY : fetched;
   } catch (error) {
-    if (yieldRequested()) {
-      return GAVE_WAY;
-    }
     // The snapshot came from a repository someone else may control: nothing it says is printed raw.
     return { ok: false, code: signal.aborted ? "interrupted" : "snapshot_invalid", message: sanitizeBlock(ops.formatError(error)) };
-  } finally {
-    clearInterval(timer);
   }
 }
 
@@ -146,6 +151,9 @@ async function main() {
   const config = ops.resolveOpsConfig({ defaultRepoRoot: REPO_ROOT });
   ops.assertDockerAvailable();
 
+  const yieldWatch = watchForYieldRequest(config.backupDir);
+  // Whatever stopped a drill that a backup or restore asked to give way, it gave way.
+  const gaveWayOr = (value) => (!value.ok && yieldWatch.requested() ? GAVE_WAY : value);
   let outcome;
   try {
     outcome = await runForDestination(
@@ -155,7 +163,8 @@ async function main() {
         purpose: `${ops.DRILL_PURPOSE_PREFIX} ${id}`,
         logger,
         notice: "stopping the drill, recording it as interrupted, and releasing the lock",
-        settle: ({ lock, value }) => settle({ lock, value, config, id }),
+        stop: yieldWatch.signal,
+        settle: ({ lock, value }) => settle({ lock, value: gaveWayOr(value), config, id }),
       },
       ({ destination, openSession, signal }) => drill({ config, destination, openSession, signal }),
     );
@@ -169,8 +178,11 @@ async function main() {
       return;
     }
     throw error;
+  } finally {
+    yieldWatch.stop();
   }
-  const { value, interruptedBy } = outcome;
+  const { interruptedBy } = outcome;
+  const value = gaveWayOr(outcome.value);
   if (value.code === "gave_way") {
     logger.info(
       `Restore drill for ${id} gave way to a backup or restore that needed the lock: it stopped, removed its staging directory, and released the lock. ` +

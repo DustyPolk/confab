@@ -48,17 +48,19 @@ async function openDestination({ config, id, signal, logger, env, deps }) {
  * stages in the backup directory and a restore changes the live stack, so no
  * backup may run beside it) and an earlier run's leftover downloads are
  * removed first; without it (listing) nothing is written to disk. Each of
- * SIGINT, SIGTERM, SIGHUP and SIGQUIT stops the run at its next step.
+ * SIGINT, SIGTERM, SIGHUP and SIGQUIT stops the run at its next step, and so
+ * does `stop` when it aborts (the drill's yield request), the image pull included.
  * `settle({ lock, value })`, with `lock`, runs after the body (or a refusal)
  * while the lock is still held: the drill records its outcome there.
  *
  * @returns {Promise<{ value: object, interruptedBy: string | null }>} `value` is the body's result, or a refusal `{ ok: false, code, message }`
  */
-export async function runForDestination({ config, id, purpose, logger, lock = true, notice, settle, env = process.env, deps = {} }, body) {
+export async function runForDestination({ config, id, purpose, logger, lock = true, notice, settle, stop = null, env = process.env, deps = {} }, body) {
   if (!DESTINATION_ID_PATTERN.test(id)) {
     return { value: refuse("config_invalid", "A destination ID is 1 to 16 characters of A-Z and 0-9."), interruptedBy: null };
   }
-  const withDestination = async ({ signal, held = null }) => {
+  const withDestination = async ({ signal: stopSignal, held = null }) => {
+    const signal = stop === null ? stopSignal : AbortSignal.any([stopSignal, stop]);
     if (held !== null) {
       removeStaleRemoteStaging({ backupDir: config.backupDir, logger });
     }

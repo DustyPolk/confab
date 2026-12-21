@@ -130,4 +130,4 @@ export class StopRequested extends Error {}
 export function verifySnapshotIntegrity(options: {
   snapshot: { kind: string; id: string; dir: string; manifest: unknown; dataDir: string; configDir: string };
   shouldStop?: () => boolean;
-}): { ok: boolean; problems: string[] };
+}): Promise<{ ok: boolean; problems: string[] }>;

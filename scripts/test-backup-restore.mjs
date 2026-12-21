@@ -326,14 +326,14 @@ function snapshotIdsFromDiscovery(discovery) {
   };
 }
 
-function verifyAllSnapshots(label) {
+async function verifyAllSnapshots(label) {
   const discovery = ops.discoverSnapshots({ backupDir });
   assert(
     discovery.invalid.length === 0,
     `${label}: invalid snapshot directories: ${discovery.invalid.map((entry) => `${entry.dir} (${entry.problems.join("; ")})`).join(" | ")}`,
   );
   for (const snapshot of discovery.snapshots) {
-    const integrity = ops.verifySnapshotIntegrity({ snapshot });
+    const integrity = await ops.verifySnapshotIntegrity({ snapshot });
     assert(
       integrity.ok,
       `${label}: snapshot ${snapshot.id} failed integrity: ${integrity.problems.join("; ")}`,
@@ -1024,7 +1024,7 @@ async function runDestinationPhase() {
   assert(nas?.lastOutcome === "ok" && nas.snapshotId === nightlyId && /^[0-9a-f]{8,64}$/.test(nas.resticSnapshot) && nas.lastVerifiedAt !== null, `status.json destination entry: ${JSON.stringify(nas)}`);
   assert(!fs.readFileSync(statusPath, "utf8").includes(password), "status.json holds the password");
   assert(!`${good.stdout}${good.stderr}`.includes(password), "the backup printed the repository password");
-  const discovery = verifyAllSnapshots("after the destination upload");
+  const discovery = await verifyAllSnapshots("after the destination upload");
   assert(discovery.snapshots.some((snapshot) => snapshot.id === nightlyId), "the local snapshot is missing after the upload");
   assert(fs.existsSync(path.join(nasDir, "config")) && fs.existsSync(path.join(nasDir, "snapshots")), "the destination repository was not written");
 
@@ -1093,7 +1093,7 @@ async function runDestinationPhase() {
   const failedStatus = JSON.parse(fs.readFileSync(statusPath, "utf8"));
   assert(failedStatus.destinations.NAS.lastOutcome === "failed", "status.json does not record the failed destination");
   assert(failedStatus.destinations.NAS.lastSuccessAt === pingStatus.destinations.NAS.lastSuccessAt, "status.json lost the last success");
-  verifyAllSnapshots("after a failed destination");
+  await verifyAllSnapshots("after a failed destination");
   checkSummaries.push(
     "local-path destination: init, upload, listing and read-back verification, status.json (0600, no secret), and a failing destination exits non-zero with the local snapshot committed",
     "a wrong secret file rejects only its destination, an unknown setting rejects every destination, a destination list that names no usable ID fails the run without naming one, and a malformed ping URL warns: each run still takes the local snapshot and exits non-zero",
@@ -1166,7 +1166,7 @@ async function runLocalSignalPhase(date) {
     const status = JSON.parse(fs.readFileSync(path.join(backupDir, "status.json"), "utf8"));
     assert(status.local.lastOutcome === "failed" && status.local.failureCode === "interrupted", `${name}: status.json local: ${JSON.stringify(status.local)}`);
     assert(status.local.lastSuccessAt === statusBefore.local.lastSuccessAt, `${name}: status.json lost the last success`);
-    verifyAllSnapshots(`after ${name} during the copy`);
+    await verifyAllSnapshots(`after ${name} during the copy`);
     note(`${name} ${toGroup ? "to the process group" : "to the backup process"} during docker cp: exit ${exit.code}, workerd healthy, no lock, no staging, status.json interrupted`);
   }
   const next = runBackupForDate(date);
@@ -1253,7 +1253,7 @@ async function runRetentionPhase() {
       // Inject a real docker-cp failure via a PATH wrapper after two good
       // snapshots exist, proving failures are visible, workerd restarts, and
       // prior snapshots are neither pruned nor deleted.
-      const before = verifyAllSnapshots("before injected backup failure");
+      const before = await verifyAllSnapshots("before injected backup failure");
       const beforeIds = snapshotIdsFromDiscovery(before);
       const beforeManifests = new Map(
         before.snapshots.map((snapshot) => [snapshot.id, JSON.stringify(snapshot.manifest)]),
@@ -1280,7 +1280,7 @@ async function runRetentionPhase() {
         `failed backup unexpectedly left a snapshot for ${FAILED_BACKUP_DATE}`,
       );
       assertCleanBackupRoot("after injected backup failure");
-      const afterFailed = verifyAllSnapshots("after injected backup failure");
+      const afterFailed = await verifyAllSnapshots("after injected backup failure");
       assert(
         JSON.stringify(snapshotIdsFromDiscovery(afterFailed)) === JSON.stringify(beforeIds),
         `failed backup changed existing snapshots: before ${JSON.stringify(beforeIds)}, after ${JSON.stringify(snapshotIdsFromDiscovery(afterFailed))}`,
@@ -1325,7 +1325,7 @@ async function runRetentionPhase() {
   }
 
   assert(failureInjected, "backup failure injection did not run");
-  const discovery = verifyAllSnapshots("final retention");
+  const discovery = await verifyAllSnapshots("final retention");
   const ids = snapshotIdsFromDiscovery(discovery);
   assert(
     JSON.stringify(ids.nightly) === JSON.stringify(EXPECTED_KEPT_NIGHTLY),

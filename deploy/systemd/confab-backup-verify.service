@@ -20,7 +20,7 @@
 #
 # The backup always wins. The drill holds the backup lock while it runs; a
 # backup or restore that starts meanwhile asks it to give way, and the drill
-# stops within seconds (or after the file it is hashing), removes its staging
+# stops within seconds (or after the file it is hashing; the image pull too), removes its staging
 # directory, releases the lock, records nothing, and exits 75. A drill that
 # finds a backup or restore running exits 75 at once. SuccessExitStatus=75 keeps
 # that from failing the unit, so it never triggers OnFailure=; the next week's
@@ -46,10 +46,12 @@ SuccessExitStatus=75
 # download, the restic image check (11min), and the checksum pass over the
 # downloaded files, which has no limit of its own. 3h covers the defaults.
 TimeoutStartSec=3h
-# A stop stops the download within seconds and removes the staging directory;
-# it waits for a checksum pass that is already running. Longer than that and
-# systemd's SIGKILL leaves the lock and the staging directory, which the next
-# run removes.
+# A stop (SIGTERM) ends the image pull or the download within seconds, or the
+# checksum pass after the file it is hashing, removes the staging directory,
+# and releases the lock. If it takes longer than this, systemd's SIGKILL leaves
+# the lock and the staging directory: the next backup, restore, or drill sees
+# from the lock that the drill no longer runs, takes the lock over, and removes
+# the staging directory.
 TimeoutStopSec=10min
 Nice=10
 # User=confab

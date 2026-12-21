@@ -84,7 +84,7 @@ function assertSnapshotProjectMatches({ snapshotProject, projectName, source, co
  * was changed. `info` is the snapshot's `{ kind, id }` as the operator asked
  * for it, and the manifest must say the same.
  */
-export function prepareSnapshotForRestore({ config, info, snapshotDir, logger, shouldStop }) {
+export async function prepareSnapshotForRestore({ config, info, snapshotDir, logger, shouldStop }) {
   if (!fs.existsSync(snapshotDir)) {
     throw new Error(
       `Snapshot ${info.id} was not found at ${snapshotDir}. Run with --list to see available snapshots.`,
@@ -121,7 +121,7 @@ export function prepareSnapshotForRestore({ config, info, snapshotDir, logger, s
   );
 
   // ---- Preflight: verify the snapshot completely before touching live state --
-  const integrity = ops.verifySnapshotIntegrity({ snapshot, shouldStop });
+  const integrity = await ops.verifySnapshotIntegrity({ snapshot, shouldStop });
   if (!integrity.ok) {
     throw new Error(
       `Snapshot ${info.id} failed integrity verification; no live state was changed:\n- ${integrity.problems.join("\n- ")}`,
