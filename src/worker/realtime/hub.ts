@@ -43,6 +43,8 @@ import {
   buildThreadReadStateUpdatedEvent,
   buildUserUpdatedEvent,
   type PinUpdatedPayload,
+  type ProjectUpdatedEvent,
+  type TaskUpdatedEvent,
   type RealtimeRevocationReason,
 } from "../../shared/realtime";
 import { buildSessionCookie, readSessionToken } from "../auth/session";
@@ -1024,6 +1026,21 @@ export function publishPinUpdated(
     { kind: "conversation", conversationId: pinPayload.conversationId },
     (ctx) => (userId) =>
       ctx.hasConversationAccess(pinPayload.conversationId, userId) ? [payload] : [],
+  );
+}
+
+/**
+ * Publishes a Project or Task change to every authorized active socket of the
+ * Project's Channel (strictly enforcing ADR-0003).
+ */
+export function publishProjectEvent(
+  state: DurableObjectState,
+  event: ProjectUpdatedEvent | TaskUpdatedEvent,
+): void {
+  const { conversationId } = event.payload;
+  const payload = JSON.stringify(event);
+  deliverToAudience(state, { kind: "conversation", conversationId }, (ctx) => (userId) =>
+    ctx.hasConversationAccess(conversationId, userId) ? [payload] : [],
   );
 }
 

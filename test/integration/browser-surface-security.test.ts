@@ -116,6 +116,12 @@ const STATE_CHANGING_ROUTES: ReadonlyArray<{ method: string; path: string }> = [
   { method: "DELETE", path: "/api/messages/m_x" },
   { method: "POST", path: "/api/messages/m_x/reactions" },
   { method: "DELETE", path: "/api/messages/m_x/reactions/%F0%9F%91%8D" },
+  { method: "POST", path: "/api/channels/ch_x/projects" },
+  { method: "PATCH", path: "/api/projects/prj_x" },
+  { method: "DELETE", path: "/api/projects/prj_x" },
+  { method: "POST", path: "/api/projects/prj_x/tasks" },
+  { method: "PATCH", path: "/api/tasks/tsk_x" },
+  { method: "DELETE", path: "/api/tasks/tsk_x" },
   { method: "POST", path: "/api/attachments" },
 ];
 

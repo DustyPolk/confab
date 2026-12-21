@@ -12,6 +12,7 @@ import {
   resolveAvatarPendingTtlSeconds,
   resolveRateLimit,
   resolveSetupUrl,
+  type RateLimitConfig,
 } from "./config";
 import {
   createPendingAttachment as createPendingAttachmentInTransaction,
@@ -214,6 +215,30 @@ import {
   type UnpinMessageResult,
 } from "./domain/pins";
 import {
+  createProject as createProjectInTransaction,
+  createTask as createTaskInTransaction,
+  deleteProject as deleteProjectInTransaction,
+  deleteTask as deleteTaskInTransaction,
+  getProject as getProjectInTransaction,
+  listProjects as listProjectsInTransaction,
+  renameProject as renameProjectInTransaction,
+  updateTask as updateTaskInTransaction,
+  type CreateProjectInput,
+  type CreateProjectResult,
+  type CreateTaskDomainInput,
+  type DeleteProjectResult,
+  type DeleteTaskResult,
+  type GetProjectResult,
+  type ListProjectsInput,
+  type ListProjectsResult,
+  type ProjectRefInput,
+  type RenameProjectInput,
+  type RenameProjectResult,
+  type TaskRefInput,
+  type TaskWriteResult,
+  type UpdateTaskDomainInput,
+} from "./domain/projects";
+import {
   sendDirectMessage as sendDirectMessageInTransaction,
   type SendDirectMessageInput,
   type SendDirectMessageResult,
@@ -272,6 +297,7 @@ import {
   type AuditLogEffect,
   type RealtimePublishEffect,
   type SocketCloseEffect,
+  type WorkspacePostCommitEffects,
   type WorkspaceTransactionRunner,
 } from "./do-effects";
 import type { Env } from "./env";
@@ -314,6 +340,7 @@ import {
   publishMessageEdited,
   publishNotificationPreferenceUpdated,
   publishPinUpdated,
+  publishProjectEvent,
   publishReactionUpdated,
   publishReadStateUpdated,
   publishReplyCreated,
@@ -369,6 +396,48 @@ const SEARCH_INDEX_REBUILD = {
   maxRetryMs: 300_000,
   progressLogMs: 10_000,
 } as const;
+
+/** Post-commit effects of a created or renamed Project. */
+function projectSavedEffects(
+  result: CreateProjectResult | RenameProjectResult,
+): WorkspacePostCommitEffects {
+  return {
+    publishRealtime:
+      result.status === "ok"
+        ? [
+            {
+              kind: "project.updated",
+              payload: {
+                conversationId: result.project.conversationId,
+                projectId: result.project.id,
+                project: result.project,
+              },
+            },
+          ]
+        : undefined,
+    maintenance: "ensure_alarm",
+  };
+}
+
+/** Post-commit effects of a created or changed Task, with any renumbered neighbors first. */
+function taskSavedEffects(result: TaskWriteResult): WorkspacePostCommitEffects {
+  return {
+    publishRealtime:
+      result.status === "ok"
+        ? [...result.renumbered, result.task].map((task) => ({
+            kind: "task.updated" as const,
+            payload: {
+              conversationId: result.project.conversationId,
+              projectId: result.project.id,
+              taskId: task.id,
+              task,
+              project: result.project,
+            },
+          }))
+        : undefined,
+    maintenance: "ensure_alarm",
+  };
+}
 
 /**
  * The single Workspace Durable Object: the transaction boundary and single
@@ -469,6 +538,12 @@ export class Workspace extends DurableObject<Env> {
         return;
       case "pin.updated":
         publishPinUpdated(this.ctx, effect.payload);
+        return;
+      case "project.updated":
+        publishProjectEvent(this.ctx, { type: "project.updated", payload: effect.payload });
+        return;
+      case "task.updated":
+        publishProjectEvent(this.ctx, { type: "task.updated", payload: effect.payload });
         return;
       case "notification-preference.updated":
         publishNotificationPreferenceUpdated(
@@ -1480,6 +1555,94 @@ export class Workspace extends DurableObject<Env> {
               maintenance: "ensure_alarm",
             },
     );
+  }
+
+  /** Lists a Channel's Projects with their Task counts, oldest first. */
+  async listProjects(input: ListProjectsInput): Promise<ListProjectsResult> {
+    return this.runner.run((sql) => listProjectsInTransaction(sql, input));
+  }
+
+  /** Reads one Project with all of its Tasks. */
+  async getProject(input: ProjectRefInput): Promise<GetProjectResult> {
+    return this.runner.run((sql) => getProjectInTransaction(sql, input));
+  }
+
+  async createProject(input: CreateProjectInput): Promise<CreateProjectResult> {
+    return this.runner.run(
+      (sql, nowMs) => createProjectInTransaction(sql, input, this.projectWriteLimit(), nowMs),
+      projectSavedEffects,
+    );
+  }
+
+  async renameProject(input: RenameProjectInput): Promise<RenameProjectResult> {
+    return this.runner.run(
+      (sql, nowMs) => renameProjectInTransaction(sql, input, this.projectWriteLimit(), nowMs),
+      projectSavedEffects,
+    );
+  }
+
+  async deleteProject(input: ProjectRefInput): Promise<DeleteProjectResult> {
+    return this.runner.run(
+      (sql, nowMs) => deleteProjectInTransaction(sql, input, this.projectWriteLimit(), nowMs),
+      (result) => ({
+        publishRealtime:
+          result.status === "ok"
+            ? [
+                {
+                  kind: "project.updated",
+                  payload: {
+                    conversationId: result.conversationId,
+                    projectId: result.projectId,
+                    project: null,
+                  },
+                },
+              ]
+            : undefined,
+        maintenance: "ensure_alarm",
+      }),
+    );
+  }
+
+  async createTask(input: CreateTaskDomainInput): Promise<TaskWriteResult> {
+    return this.runner.run(
+      (sql, nowMs) => createTaskInTransaction(sql, input, this.projectWriteLimit(), nowMs),
+      taskSavedEffects,
+    );
+  }
+
+  async updateTask(input: UpdateTaskDomainInput): Promise<TaskWriteResult> {
+    return this.runner.run(
+      (sql, nowMs) => updateTaskInTransaction(sql, input, this.projectWriteLimit(), nowMs),
+      taskSavedEffects,
+    );
+  }
+
+  async deleteTask(input: TaskRefInput): Promise<DeleteTaskResult> {
+    return this.runner.run(
+      (sql, nowMs) => deleteTaskInTransaction(sql, input, this.projectWriteLimit(), nowMs),
+      (result) => ({
+        publishRealtime:
+          result.status === "ok"
+            ? [
+                {
+                  kind: "task.updated",
+                  payload: {
+                    conversationId: result.project.conversationId,
+                    projectId: result.project.id,
+                    taskId: result.taskId,
+                    task: null,
+                    project: result.project,
+                  },
+                },
+              ]
+            : undefined,
+        maintenance: "ensure_alarm",
+      }),
+    );
+  }
+
+  private projectWriteLimit(): RateLimitConfig {
+    return resolveRateLimit(this.env, "projectWrite");
   }
 
   /** Lists main-timeline root Messages newest-first for a Conversation member. */
