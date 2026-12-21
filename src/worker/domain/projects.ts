@@ -14,8 +14,6 @@
  *   leaves later stays on the Task until someone changes it.
  * - Mutations are throttled per Member through the `projectWrite` policy.
  */
-import { deriveAvatar } from "../../shared/avatar";
-import type { MessageAuthor } from "../../shared/api";
 import {
   MAX_PROJECTS_PER_CHANNEL,
   MAX_TASKS_PER_PROJECT,
@@ -29,20 +27,22 @@ import {
 } from "../../shared/projects";
 import type { RateLimitConfig } from "../config";
 import { isActiveMember } from "./auth";
-import { checkConversationAccess } from "./conversation-access";
-import { consumeRateLimit, projectWriteRateLimitBucket } from "./rate-limit";
+import {
+  admitWrite,
+  canDeleteFromChannel,
+  checkChannelAccess,
+  isChannelMember,
+  toPerson,
+  type AccessFailure,
+  type RateLimited,
+} from "./channel-content";
+import { projectWriteRateLimitBucket } from "./rate-limit";
 import type { DomainSqlStorage } from "./sql-storage";
 
 /** Distance between neighboring Tasks after an append or a renumbering. */
 const POSITION_STEP = 1024;
 /** Below this gap a midpoint could collide, so the column is renumbered first. */
 const POSITION_MIN_GAP = 1e-6;
-
-type AccessFailure =
-  | { status: "forbidden" }
-  | { status: "not_found" }
-  | { status: "member_required" };
-type RateLimited = { status: "rate_limited"; retryAfterSeconds: number };
 
 type ProjectRow = {
   id: string;
@@ -107,15 +107,6 @@ const TASK_SELECT = `SELECT
   FROM tasks t
   JOIN users c ON c.id = t.created_by
   LEFT JOIN users a ON a.id = t.assignee_id`;
-
-function toPerson(
-  id: string,
-  handle: string,
-  displayName: string,
-  avatarId: string | null,
-): MessageAuthor {
-  return { id, handle, displayName, avatar: deriveAvatar(handle, displayName, avatarId) };
-}
 
 function toProject(row: ProjectRow): Project {
   return {
@@ -195,60 +186,6 @@ function readTask(sql: DomainSqlStorage, taskId: string): Task {
   return task;
 }
 
-type ChannelAccess =
-  | { status: "allowed"; visibility: "public" | "private" }
-  | AccessFailure;
-
-function checkChannelAccess(
-  sql: DomainSqlStorage,
-  conversationId: string,
-  actingUserId: string,
-): ChannelAccess {
-  const access = checkConversationAccess(sql, conversationId, actingUserId);
-  if (access.status !== "allowed") {
-    return access;
-  }
-  return access.kind === "channel"
-    ? { status: "allowed", visibility: access.visibility }
-    : { status: "not_found" };
-}
-
-function isChannelMember(sql: DomainSqlStorage, conversationId: string, userId: string): boolean {
-  return checkConversationAccess(sql, conversationId, userId).status === "allowed";
-}
-
-function isAdmin(sql: DomainSqlStorage, userId: string): boolean {
-  return (
-    sql
-      .exec("SELECT 1 FROM memberships WHERE user_id = ? AND role = 'admin'", userId)
-      .toArray().length > 0
-  );
-}
-
-/** Active Membership, then the write throttle. Null when the write may go on. */
-function admitWrite(
-  sql: DomainSqlStorage,
-  actingUserId: string,
-  rateLimit: RateLimitConfig,
-  nowMs: number,
-): { status: "forbidden" } | RateLimited | null {
-  if (!isActiveMember(sql, actingUserId)) {
-    return { status: "forbidden" };
-  }
-  const rate = consumeRateLimit(
-    sql,
-    {
-      bucket: projectWriteRateLimitBucket(actingUserId),
-      maxAttempts: rateLimit.maxAttempts,
-      windowSeconds: rateLimit.windowSeconds,
-    },
-    nowMs,
-  );
-  return rate.allowed
-    ? null
-    : { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
-}
-
 function touchProject(sql: DomainSqlStorage, projectId: string): void {
   sql.exec("UPDATE projects SET version = version + 1 WHERE id = ?", projectId);
 }
@@ -296,7 +233,7 @@ export function createProject(
   rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): CreateProjectResult {
-  const refused = admitWrite(sql, input.actingUserId, rateLimit, nowMs);
+  const refused = admitWrite(sql, input.actingUserId, projectWriteRateLimitBucket, rateLimit, nowMs);
   if (refused !== null) {
     return refused;
   }
@@ -368,7 +305,7 @@ export function renameProject(
   rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): RenameProjectResult {
-  const refused = admitWrite(sql, input.actingUserId, rateLimit, nowMs);
+  const refused = admitWrite(sql, input.actingUserId, projectWriteRateLimitBucket, rateLimit, nowMs);
   if (refused !== null) {
     return refused;
   }
@@ -401,7 +338,7 @@ export function deleteProject(
   rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): DeleteProjectResult {
-  const refused = admitWrite(sql, input.actingUserId, rateLimit, nowMs);
+  const refused = admitWrite(sql, input.actingUserId, projectWriteRateLimitBucket, rateLimit, nowMs);
   if (refused !== null) {
     return refused;
   }
@@ -414,11 +351,7 @@ export function deleteProject(
   if (access.status !== "allowed") {
     return access;
   }
-  const allowed =
-    createdBy.id === input.actingUserId ||
-    (access.visibility === "public" && isAdmin(sql, input.actingUserId)) ||
-    !isChannelMember(sql, conversationId, createdBy.id);
-  if (!allowed) {
+  if (!canDeleteFromChannel(sql, access.visibility, conversationId, createdBy.id, input.actingUserId)) {
     return { status: "not_allowed" };
   }
   sql.exec("DELETE FROM tasks WHERE project_id = ?", input.projectId);
@@ -463,7 +396,7 @@ export function createTask(
   rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): TaskWriteResult {
-  const refused = admitWrite(sql, input.actingUserId, rateLimit, nowMs);
+  const refused = admitWrite(sql, input.actingUserId, projectWriteRateLimitBucket, rateLimit, nowMs);
   if (refused !== null) {
     return refused;
   }
@@ -582,7 +515,7 @@ export function updateTask(
   rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): TaskWriteResult {
-  const refused = admitWrite(sql, input.actingUserId, rateLimit, nowMs);
+  const refused = admitWrite(sql, input.actingUserId, projectWriteRateLimitBucket, rateLimit, nowMs);
   if (refused !== null) {
     return refused;
   }
@@ -656,7 +589,7 @@ export function deleteTask(
   rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): DeleteTaskResult {
-  const refused = admitWrite(sql, input.actingUserId, rateLimit, nowMs);
+  const refused = admitWrite(sql, input.actingUserId, projectWriteRateLimitBucket, rateLimit, nowMs);
   if (refused !== null) {
     return refused;
   }
