@@ -2013,8 +2013,9 @@ default bridge, so its traffic leaves through the host's NAT like any container'
 with no network. It never joins the Compose network. See
 [ADR 0009](adr/0009-restic-backup-destinations.md).
 
-This version uploads and verifies. Restoring from a destination is not automated yet; see
-[Restoring from a destination by hand](#restoring-from-a-destination-by-hand).
+A destination is also where a restore comes from when the host or the local snapshots are gone:
+see [Restore from a destination](#restore-from-a-destination), and [Restore drill](#restore-drill),
+a weekly check that the newest snapshot in a destination restores.
 
 #### Set up a destination
 
@@ -2174,6 +2175,7 @@ log has a failure code and a fixed hint.
 | `upload_failed` | restic did not finish the upload (a network drop, a full bucket, a quota, or a partial read of the snapshot). The next run retries. |
 | `verify_failed` | The upload does not match the manifest, or the read-back found a damaged pack. The data in that destination is suspect. Run `restic check --read-data` with your own restic and password; `restic repair packs` is the documented repair. The local snapshot is unaffected. |
 | `retention_failed` | The snapshot uploaded and verified, but `forget` or `prune` failed. Old snapshots stay until a later run succeeds. |
+| `download_failed` | Only `restore.mjs --from` and `backup-verify.mjs` print this (it is never in `status.json`): restic could not read the snapshot back, or its manifest was over the 1 MiB limit. The repository may be damaged (run `restic check --read-data` with your own restic) or the network dropped. Nothing live was changed. |
 | `budget_exceeded` | The destination used up its `CONFAB_DEST_<ID>_BUDGET_MINUTES` (default 60). The next run continues where restic stopped. For a first upload of a large Workspace, raise the budget and `TimeoutStartSec` together (see [Scheduling](#scheduling)). |
 | `image_unavailable` | The pinned restic image is not on the host and could not be pulled. Check the host's access to Docker Hub, or `docker pull` the image named in the journal. |
 | `interrupted` | A signal stopped the run (`systemctl stop`, the unit's start timeout, or Ctrl-C). The next run retries. |
@@ -2201,32 +2203,122 @@ without `https://`) cannot be pinged: the run logs a warning, still takes the sn
 and exits non-zero. A ping that gets a non-2xx answer is logged as a warning. The URL is never
 logged.
 
-#### Restoring from a destination by hand
+#### Restore from a destination
 
-Automated listing and restore from a destination come in a later release. Until then, with the
-repository location, a read-capable key, the password file, and a checkout at the recorded commit,
-restore a snapshot into a directory, then let the normal restore validate it:
+Use this when the host is lost or the local snapshots are gone. It needs only that destination's
+settings: the repository location, the repository password file, and the credentials file. Nothing
+else from the old host, and no other destination's settings (a typo in another destination's
+variables does not stop it).
 
 ```sh
-# 1. Download one snapshot (exit status 0 is required: on any error restic can leave damaged
-#    files behind, so discard the directory and do not use it).
-mkdir -p /var/backups/confab/nightly /var/backups/confab/.fetch
-docker run --rm --user "$(id -u):$(id -g)" --read-only --cap-drop ALL \
-  --tmpfs /tmp --entrypoint /usr/bin/restic \
-  --env-file /etc/confab/dest-offsite.credentials \
-  -v /etc/confab/dest-offsite.password:/pw:ro \
-  -v /var/backups/confab/.fetch:/out \
-  restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a \
-  --repo s3:https://... --password-file /pw --cache-dir /tmp/c \
-  restore latest --tag confab-id:nightly-2026-12-13 --target /out
-# 2. Move it into place; the layout is exactly manifest.json, data/, config/.
+# What the destination holds, newest first. Takes no lock and writes nothing but restic's cache.
+node scripts/restore.mjs --from OFFSITE --list
+
+# Download one snapshot, check it, and restore it.
+sudo node scripts/restore.mjs --from OFFSITE --snapshot nightly-2026-12-13
+```
+
+`--from <ID>` takes the destination ID from `CONFAB_DESTINATIONS`, set in the shell's environment
+or `/etc/confab/backup.env` exactly as for the backup. Only `nightly-...` ids are in a destination:
+weekly snapshots are never uploaded, so `--snapshot weekly-...` is refused with that explanation;
+restore the nightly snapshot from that week. When several snapshots carry the same id (a re-upload
+of the same date), the newest is used and the others are mentioned.
+
+What the script does, in order, under the backup lock (so a backup cannot start meanwhile):
+
+1. Reads that destination's settings and checks its secret files, and pulls the pinned restic image
+   if the host lacks it. Without a running stack it forbids a local repository inside Docker's
+   storage directory (where the data volume will be) as well as the checkout and the backup
+   directory.
+2. Probes the repository, then finds the snapshot by its `confab-id` tag.
+3. Reads **only the manifest** (at most 1 MiB) and validates it against the id you asked for. The
+   manifest must name that same id; a snapshot whose tag and manifest disagree is refused.
+4. Checks that `CONFAB_BACKUP_DIR` has room for the manifest's total bytes plus 10%.
+5. Lists the snapshot and compares it with the manifest: a file the manifest does not list, a
+   symbolic link, a device, a different size, or a missing file refuses it, before anything is
+   downloaded.
+6. Downloads into a staging directory under `CONFAB_BACKUP_DIR` (`.staging-remote-...`). A restic
+   exit status other than 0 is a failure even if files were written.
+7. Checks the staging directory's exact layout (`snapshot/` holding `manifest.json`, `data/`, and
+   `config/`, and nothing else), then runs the **same restore** as `--snapshot` on it: manifest,
+   every file's size and SHA-256, the Worker layout, the configuration targets and modes, the
+   Compose files, then the image checks and the restore itself, with its rollback.
+
+Whoever holds the repository password can write any snapshot into it, so nothing in a snapshot is
+trusted: every refusal comes before any live change, names no path or text from the repository, and
+removes the staging directory. A refusal says `no live state was changed`.
+
+Time and space: the download is bounded by the destination's `CONFAB_DEST_<ID>_BUDGET_MINUTES`
+(default 60), probe included. The staging copy and then the restored data volume both need room:
+the free space check covers the staging copy only, so also leave room for the data volume.
+
+Signals: SIGINT, SIGTERM, SIGHUP, and SIGQUIT stop the download at once, kill and remove the restic
+container, remove the staging directory, release the lock, and exit with 128 plus the signal number.
+A signal that arrives after the restore has started its live changes waits for them to finish or
+roll back first; then either the restore's own rollback ran or nothing live was touched.
+
+**On a new host**, with only the repository password and the credentials:
+
+1. Install Docker with Compose and Node.js 26 LTS, and check out the repository at the commit the
+   snapshot records (`image.git.commit` in its manifest; `--list` does not show it, so use the
+   release you were running).
+2. Make the pinned app image available: `docker build`/`docker compose build workerd` at that
+   commit, or `docker load` an image saved earlier, and `docker pull caddy:2.11.9`. The script does
+   not build images; it refuses with the exact missing image before it changes anything.
+3. Put the password file and the credentials file back (modes `0600`, owned by the account that
+   runs the restore), and set only that destination: `CONFAB_DESTINATIONS=OFFSITE` and its
+   `CONFAB_DEST_OFFSITE_REPOSITORY`, `_PASSWORD_FILE`, and `_CREDENTIALS_FILE`.
+4. Run `node scripts/restore.mjs --from OFFSITE --list`, then the restore. `CONFAB_BACKUP_DIR` need
+   not exist yet. The rest is as in [Restore on a new host](#restore-on-a-new-host), steps 4 and 5.
+
+If the repository password is lost, the snapshots are unreadable: there is no recovery.
+
+If the scripts cannot run at all, restic itself can fetch a snapshot, and the normal restore then
+checks it as any local one. Download with your own restic (exit status 0 is required: on any error
+restic can leave damaged files behind, so discard the directory):
+
+```sh
+restic -r s3:https://... --password-file /etc/confab/dest-offsite.password \
+  restore latest --tag confab-id:nightly-2026-12-13 --target /var/backups/confab/.fetch
 mv /var/backups/confab/.fetch/snapshot /var/backups/confab/nightly/nightly-2026-12-13
-# 3. Restore it as any local snapshot: checksums, file set, and Compose checks all apply.
 sudo node scripts/restore.mjs --snapshot nightly-2026-12-13
 ```
 
-Treat a downloaded snapshot as untrusted until `restore.mjs` has verified it. That is the point of
-that script's checks: whoever holds the repository password can make a snapshot with any contents.
+#### Restore drill
+
+A backup nobody has restored is a hope. `pnpm backup:verify -- --destination OFFSITE`
+(`node scripts/backup-verify.mjs --destination OFFSITE`) downloads the **newest** snapshot in that
+destination, runs it through everything `restore.mjs` checks before it changes anything (steps 1 to
+7 above, up to and including the integrity and configuration validation), removes it, and records
+the time as `lastVerifiedAt` in `status.json`. It stops no container, writes no configuration, and
+does not touch `/data`. If `status.json` has no entry for the destination (no backup has recorded
+one), it says so and records nothing. It holds the backup lock while it runs.
+
+`confab-backup-verify.timer` runs it on Sundays at 05:00 (after the 03:00 backup).
+Install the two units as the header of `deploy/systemd/confab-backup-verify.service` says and
+set `CONFAB_VERIFY_DESTINATION=OFFSITE` in `/etc/confab/backup.env`; to drill several destinations,
+copy the units under other names. If a backup is still running at 05:00, the drill stops at once
+with the lock message and the next week tries again. The drill uses the same time budget as the
+upload (`CONFAB_DEST_<ID>_BUDGET_MINUTES`), plus a checksum pass over the downloaded files that has
+no limit of its own.
+
+A failed drill exits non-zero, so the unit fails (`systemctl status`, `journalctl -u
+confab-backup-verify.service`, `OnFailure=`) and `status.json` is left as it was: it has no field
+for a failed drill yet, so a monitor that reads only `status.json` will see `lastVerifiedAt` age
+instead. A destination whose newest snapshot is older than the one the last backup recorded
+uploading there is reported as a possible rollback, but is not a failure. Note that the nightly
+upload's own read-back (`VERIFY_PERCENT`) also sets `lastVerifiedAt`; the drill sets it only after
+a full download and the checks above.
+
+What a passing drill proves: the password and credentials open the repository today, the newest
+snapshot downloads completely and exactly (every byte read, every file matching its recorded size
+and checksum, nothing extra), its manifest and configuration pass every check a restore makes, and
+the staging disk space exists. What it does **not** prove: that the pinned app image can be built or
+loaded on a new host; that the data volume has room; that Docker starts the restored stack; that
+the restore's data swap, restart, and rollback work (only `pnpm test:backup-restore` runs those);
+that the snapshot holds what you expect (a valid snapshot of an empty or wrong Workspace passes);
+that the *latest* data is in the destination, beyond the rollback warning; or anything about DNS,
+TLS, or the host.
 
 #### What the CI test proves, and what it does not
 
@@ -2256,8 +2348,9 @@ before relying on it.
 `scripts/restore.mjs` restores a selected snapshot's **whole** data directory, deployment
 configuration, and pinned image version, sets `/data` ownership to `65532:65532`, starts the stack
 with the same pinned version, and verifies health when a health URL is configured. It can also
-list snapshots and rolls back on failure. It is exercised end-to-end by
-`pnpm test:backup-restore`.
+list snapshots and rolls back on failure. With `--from <ID>` it takes the snapshot from a backup
+destination instead of the local backup directory ([Restore from a destination](#restore-from-a-destination)).
+It is exercised end-to-end by `pnpm test:backup-restore`.
 
 ### Prerequisites
 
@@ -2896,6 +2989,20 @@ reuse an existing `confab:production`), and runs the stack with Caddy on plain H
 8. **Preflight rejection:** a snapshot copy with a corrupted data byte is rejected on checksum
    verification, and a snapshot copy recording a different pinned image ID is rejected on image
    mismatch; both exit non-zero without changing live state, health, or history.
+
+9. **Restore from a destination:** snapshots are built from copies of the real snapshot, each
+   uploaded to its own local-path repository: a file the manifest does not list, a symlink in
+   `data/`, a wrong checksum in the manifest, a `confab-id` tag naming another id than the
+   manifest, a manifest claiming more bytes than the disk has free, and a corrupted pack. Each
+   makes `restore.mjs --from` and `backup-verify.mjs` exit non-zero before any live change, with no
+   staging directory, lock, or restic container left, nothing from the repository repeated, and
+   `status.json` unchanged by the drill. The drill on the NAS destination passes, records only
+   `lastVerifiedAt`, and leaves workerd and the configuration untouched. SIGINT, SIGTERM, SIGHUP,
+   and SIGQUIT during a download (a shim holds the restic restore) stop a restore and a drill with
+   exit 128 plus the signal and nothing left behind. Last, with the stack, local snapshots,
+   `status.json`, and backup directory wiped, `restore.mjs --from NAS` lists, refuses a weekly id
+   with the way forward, and restores `nightly-2026-12-13`; health, sign-in, history, Attachment
+   bytes, and `/data` ownership are checked as in step 6.
 
 The test tears down its containers, volumes, networks, and temporary directories before exiting
 and verifies no labeled Compose resources remain. Set `BACKUP_TEST_KEEP=1` to leave the stack,
