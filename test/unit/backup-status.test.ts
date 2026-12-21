@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { BackupFailure, buildStatus, localFailureCode, parseStatus, pingUrlFor } from "../../scripts/lib/backup-status.mjs";
+import { BackupFailure, buildStatus, localFailureCode, parseStatus, pingUrlFor, recordVerification } from "../../scripts/lib/backup-status.mjs";
 
 describe("status.json", () => {
   const now = "2026-12-13T03:00:10.000Z";
@@ -72,6 +72,23 @@ describe("status.json", () => {
       configuredIds: ["A"],
     });
     expect(status.destinations.A).toMatchObject({ lastOutcome: "failed", failureCode: "retention_failed", lastVerifiedAt: now, lastSuccessAt: null, resticSnapshot: null });
+  });
+
+  it("records a passed restore drill as the destination's lastVerifiedAt and changes nothing else", () => {
+    const base = buildStatus({
+      previous: null,
+      now: earlier,
+      local: { outcome: "ok", snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, mode: "quiesced", outageMs: 1 },
+      attempts: [{ id: "A", outcome: "ok", snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 4, resticSnapshot: "abc", verifiedAt: null }],
+      configuredIds: ["A", "B"],
+    });
+    const next = recordVerification({ previous: base, now, id: "A" });
+    expect(next).toEqual({ ...base, destinations: { ...base.destinations, A: { ...base.destinations.A, lastVerifiedAt: now } } });
+    expect(next!.updatedAt).toBe(earlier);
+    expect(parseStatus(JSON.stringify(next))).toEqual(next);
+    expect(base.destinations.A!.lastVerifiedAt).toBeNull();
+    expect(recordVerification({ previous: base, now, id: "NOPE" })).toBeNull();
+    expect(recordVerification({ previous: null, now, id: "A" })).toBeNull();
   });
 
   it("refuses a status.json that is not exactly the shape", () => {

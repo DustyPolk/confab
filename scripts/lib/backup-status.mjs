@@ -169,6 +169,21 @@ export function buildStatus({ previous, now, local, attempts, configuredIds }) {
   };
 }
 
+/**
+ * The status after a restore drill passed for destination `id`: its
+ * lastVerifiedAt is `now`, and nothing else changes (updatedAt stays the last
+ * backup's, so a monitor that watches it still watches the backup). Null when
+ * there is no status or it has no entry for `id`: the drill has nothing to
+ * record on, and says so.
+ */
+export function recordVerification({ previous, now, id }) {
+  const prior = previous?.destinations?.[id];
+  if (previous === null || previous === undefined || prior === undefined) {
+    return null;
+  }
+  return { ...previous, destinations: { ...previous.destinations, [id]: { ...prior, lastVerifiedAt: now } } };
+}
+
 /** The URL for a dead-man's-switch ping: the base on success, `<base>/fail` on failure. */
 export function pingUrlFor(base, outcome) {
   if (outcome === "ok") {

@@ -10,6 +10,7 @@ import {
   loadDestinationSettings,
   locateDataRoots,
   planDestinations,
+  recordDrillPassed,
   recordStatus,
   signalExitCode,
   uploadAll,
@@ -252,6 +253,43 @@ describe("recordStatus", () => {
     });
     expect(JSON.parse(fs.readFileSync(path.join(tmp, "status.json"), "utf8")).local.failureCode).toBe("config_invalid");
     expect(() => recordStatus({ lock: released!, backupDir: tmp, configuredIds: [], local, attempts: [], logger })).toThrow(/only while the backup lock is held/);
+  });
+});
+
+describe("recordDrillPassed", () => {
+  const upload = (id: string) => ({ id, outcome: "ok" as const, snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, resticSnapshot: "abc", verifiedAt: null });
+  const local = { outcome: "ok" as const, snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, mode: "quiesced" as const, outageMs: 1 };
+  const statusFile = () => path.join(tmp, "status.json");
+
+  it("sets lastVerifiedAt under the lock, and says which snapshot the last backup uploaded", async () => {
+    await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock }) => {
+      recordStatus({ lock, backupDir: tmp, configuredIds: ["NAS"], local, attempts: [upload("NAS")], logger });
+      const before = JSON.parse(fs.readFileSync(statusFile(), "utf8"));
+      expect(recordDrillPassed({ lock, backupDir: tmp, id: "NAS", logger })).toEqual({ recorded: true, lastUploaded: "nightly-2026-12-13" });
+      const after = JSON.parse(fs.readFileSync(statusFile(), "utf8"));
+      expect(after.destinations.NAS.lastVerifiedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+      expect({ ...after, destinations: { NAS: { ...after.destinations.NAS, lastVerifiedAt: null } } }).toEqual(before);
+      expect(fs.statSync(statusFile()).mode & 0o777).toBe(0o600);
+    });
+  });
+
+  it("writes nothing when status.json is absent or has no entry for the destination", async () => {
+    await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock }) => {
+      expect(recordDrillPassed({ lock, backupDir: tmp, id: "NAS", logger })).toEqual({ recorded: false, lastUploaded: null });
+      expect(fs.existsSync(statusFile())).toBe(false);
+      recordStatus({ lock, backupDir: tmp, configuredIds: ["NAS"], local, attempts: [upload("NAS")], logger });
+      const before = fs.readFileSync(statusFile(), "utf8");
+      expect(recordDrillPassed({ lock, backupDir: tmp, id: "OTHER", logger })).toEqual({ recorded: false, lastUploaded: null });
+      expect(fs.readFileSync(statusFile(), "utf8")).toBe(before);
+    });
+  });
+
+  it("writes only while the lock is held", async () => {
+    let released: Parameters<typeof recordDrillPassed>[0]["lock"] | null = null;
+    await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock }) => {
+      released = lock;
+    });
+    expect(() => recordDrillPassed({ lock: released!, backupDir: tmp, id: "NAS", logger })).toThrow(/only while the backup lock is held/);
   });
 });
 

@@ -10,7 +10,8 @@ export function withFetchedSnapshot<T>(
   options: {
     openSession: (restoreDir: string) => ResticSession;
     destination: Destination;
-    requestedId: string;
+    /** The snapshot id to fetch, or null for the newest the destination holds. */
+    requestedId: string | null;
     backupDir: string;
     signal?: AbortSignal | null;
     logger: { info(message: string): void; warn(message: string): void; error(message: string): void };

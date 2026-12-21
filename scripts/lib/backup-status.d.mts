@@ -64,6 +64,7 @@ export function buildStatus(input: {
   attempts: readonly DestinationAttempt[];
   configuredIds: readonly string[];
 }): BackupStatus;
+export function recordVerification(input: { previous: BackupStatus | null; now: string; id: string }): BackupStatus | null;
 export function pingUrlFor(base: string, outcome: "ok" | "failed"): string;
 
 export function localFailureCode(error: unknown, options: { committed: boolean }): FailureCode;

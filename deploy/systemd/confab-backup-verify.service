@@ -1,0 +1,49 @@
+# systemd service for the Confab weekly restore drill.
+#
+# Proves the newest snapshot in one backup destination restores: downloads it,
+# checks it exactly as a restore does before it changes anything, removes it,
+# and records lastVerifiedAt in status.json. It changes no live state: it does
+# not stop workerd, write configuration, or touch /data. What it proves and
+# what it does not: docs/deployment.md, "Restore drill".
+#
+# Install next to confab-backup.service (same paths, same /etc/confab/backup.env):
+#   sudo install -m 0644 deploy/systemd/confab-backup-verify.service /etc/systemd/system/
+#   sudo install -m 0644 deploy/systemd/confab-backup-verify.timer /etc/systemd/system/
+#   echo 'CONFAB_VERIFY_DESTINATION=OFFSITE' | sudo tee -a /etc/confab/backup.env   # the destination to drill
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now confab-backup-verify.timer
+#   sudo systemctl start confab-backup-verify.service   # first run
+#   journalctl -u confab-backup-verify.service -n 100
+#
+# To drill more than one destination, copy this file and its timer under another
+# name with another CONFAB_VERIFY_DESTINATION in Environment=.
+#
+# The drill holds the backup lock while it runs, so a nightly backup that starts
+# meanwhile refuses to run; the timer is set for 05:00 on Sundays, after the
+# 03:00 backup and its destination budgets. If a backup is still running, the
+# drill fails at once with the lock message and the next week's run tries again.
+[Unit]
+Description=Confab restore drill (newest snapshot in a backup destination)
+Documentation=file:///opt/confab/docs/deployment.md
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/confab
+EnvironmentFile=/etc/confab/backup.env
+# Edit /usr/bin/node and the checkout path if Node.js 26 LTS or the repository
+# live elsewhere. CONFAB_VERIFY_DESTINATION is set in /etc/confab/backup.env.
+ExecStart=/usr/bin/node /opt/confab/scripts/backup-verify.mjs --destination ${CONFAB_VERIFY_DESTINATION}
+# One destination budget (CONFAB_DEST_<ID>_BUDGET_MINUTES, default 60) for the
+# download, the restic image check (11min), and the checksum pass over the
+# downloaded files, which has no limit of its own. 3h covers the defaults.
+TimeoutStartSec=3h
+# A stop stops the download within seconds and removes the staging directory;
+# it waits for a checksum pass that is already running. Longer than that and
+# systemd's SIGKILL leaves the lock and the staging directory, which the next
+# run removes.
+TimeoutStopSec=10min
+Nice=10
+# User=confab
+# Group=confab

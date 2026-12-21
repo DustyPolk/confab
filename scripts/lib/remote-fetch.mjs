@@ -18,6 +18,7 @@ import {
   checkStagedLayout,
   describeCatalog,
   formatCatalog,
+  newestSnapshot,
   printableProblems,
   requiredBytes,
   sanitizeText,
@@ -86,8 +87,9 @@ function freeBytes(statfs, dir) {
 const refuse = (code, message) => ({ ok: false, code, message });
 
 /**
- * Fetches `requestedId` from the destination `openSession` talks to and runs
- * `body` on the staged copy. Refusals and failures come back as
+ * Fetches `requestedId` from the destination `openSession` talks to (or, with
+ * `requestedId` null, the newest snapshot it holds: what the restore drill
+ * checks) and runs `body` on the staged copy. Refusals and failures come back as
  * `{ ok: false, code, message }`, the message fixed text; an error `body`
  * throws propagates. Staging is gone when this returns or throws.
  *
@@ -99,11 +101,12 @@ export async function withFetchedSnapshot(
   { openSession, destination, requestedId, backupDir, signal = null, logger, statfs = fs.statfsSync, probeTimeoutMs = PROBE_TIMEOUT_MS, now = Date.now },
   body,
 ) {
-  const weekly = selectSnapshot([], requestedId);
+  const newest = requestedId === null;
+  const weekly = newest ? { ok: true } : selectSnapshot([], requestedId);
   if (!weekly.ok && weekly.code === "weekly_not_uploaded") {
     return weekly;
   }
-  const staging = ops.createStagingDir(backupDir, `remote-${requestedId}`);
+  const staging = ops.createStagingDir(backupDir, `remote-${newest ? "newest" : requestedId}`);
   try {
     const step = makeStepRunner({ session: openSession(staging), signal, budgetMs: destination.budgetMs, now });
     const failed = (result) => refuse(result.failureCode, `${FAILURE_HINTS[result.failureCode]} (${result.failureCode})`);
@@ -113,11 +116,22 @@ export async function withFetchedSnapshot(
 
     const catalog = await step(resticCommands.catalog(destination, { snapshotId: requestedId }));
     if (!catalog.ok) return failed(catalog);
-    const selected = selectSnapshot(catalog.value, requestedId);
-    if (!selected.ok) return selected;
+    let id = requestedId;
+    let selected;
+    if (newest) {
+      const latest = newestSnapshot(catalog.value);
+      if (latest === null) {
+        return refuse("snapshot_not_found", `Destination ${destination.id} holds no Confab snapshots.`);
+      }
+      id = latest.id;
+      selected = { ok: true, chosen: { resticSnapshot: latest.resticSnapshot }, others: [] };
+    } else {
+      selected = selectSnapshot(catalog.value, requestedId);
+      if (!selected.ok) return selected;
+    }
     const { resticSnapshot } = selected.chosen;
     if (selected.others.length > 0) {
-      logger.warn(`${selected.others.length} older snapshot(s) in ${destination.id} carry the tag ${requestedId}; using the newest.`);
+      logger.warn(`${selected.others.length} older snapshot(s) in ${destination.id} carry the tag ${id}; using the newest.`);
     }
 
     const dump = await step(resticCommands.dumpManifest(destination, { resticSnapshot }));
@@ -128,11 +142,11 @@ export async function withFetchedSnapshot(
     } catch {
       return refuse("manifest_invalid", `The manifest in ${destination.id} is not valid JSON. Nothing was downloaded.`);
     }
-    const validation = validateManifest(manifest, { kind: "nightly", id: requestedId });
+    const validation = validateManifest(manifest, { kind: "nightly", id });
     if (!validation.ok) {
       return refuse(
         "manifest_invalid",
-        `The manifest in ${destination.id} is not a valid ${requestedId} manifest; nothing was downloaded:\n- ${printableProblems(validation.problems).join("\n- ")}`,
+        `The manifest in ${destination.id} is not a valid ${id} manifest; nothing was downloaded:\n- ${printableProblems(validation.problems).join("\n- ")}`,
       );
     }
     const manifestBytes = Buffer.byteLength(dump.value);
@@ -179,8 +193,8 @@ export async function withFetchedSnapshot(
     if (signal?.aborted) {
       return refuse("interrupted", `Stopped by ${sanitizeText(signal.reason, 16)} before the snapshot was checked; nothing live was changed.`);
     }
-    logger.info(`Downloaded ${requestedId} from ${destination.id}; checking it as a local snapshot is checked.`);
-    const value = await body({ snapshotDir, info: { kind: "nightly", id: requestedId }, manifest, resticSnapshot });
+    logger.info(`Downloaded ${id} from ${destination.id}; checking it as a local snapshot is checked.`);
+    const value = await body({ snapshotDir, info: { kind: "nightly", id }, manifest, resticSnapshot });
     return { ok: true, value };
   } finally {
     removeTree(staging);

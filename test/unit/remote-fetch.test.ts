@@ -145,6 +145,23 @@ describe("withFetchedSnapshot", () => {
     expect(stagingLeft()).toEqual([]);
   });
 
+  it("with no id asked for, takes the newest snapshot in the destination and checks its own manifest id", async () => {
+    const older = { id: "b".repeat(64), time: "2026-12-12T07:00:00Z", tags: ["confab", "confab-id:nightly-2026-12-12"] };
+    const newer = { id: "c".repeat(64), time: "2026-12-13T09:00:00Z", tags: ["confab", `confab-id:${ID}`] };
+    const h = harness({ snapshots: { lines: [JSON.stringify([older, newer])] } });
+    let seen = "";
+    const result = await withFetchedSnapshot({ ...h.options(backupDir), requestedId: null }, async ({ info }) => ((seen = info.id), "ok"));
+    expect(result).toEqual({ ok: true, value: "ok" });
+    expect(seen).toBe(ID);
+    expect(h.calls.find((call) => call.verb === "snapshots")!.args.slice(-2)).toEqual(["--tag", "confab"]);
+    expect(h.calls.find((call) => call.verb === "dump")!.args).toContain("c".repeat(64));
+    const none = harness({ snapshots: { lines: ["[]"] } });
+    expect(await withFetchedSnapshot({ ...none.options(backupDir), requestedId: null }, async () => "ok")).toMatchObject({ ok: false, code: "snapshot_not_found" });
+    const wrongManifest = harness({ snapshots: { lines: [JSON.stringify([older])] } });
+    expect(await withFetchedSnapshot({ ...wrongManifest.options(backupDir), requestedId: null }, async () => "ok")).toMatchObject({ ok: false, code: "manifest_invalid" });
+    expect(stagingLeft()).toEqual([]);
+  });
+
   it("refuses a weekly id before it runs anything or makes a directory, and says weekly snapshots are not uploaded", async () => {
     const h = harness();
     const result = await withFetchedSnapshot({ ...h.options(backupDir), requestedId: "weekly-2026-W50" }, async () => "restored");

@@ -33,6 +33,7 @@
     "backup": "node scripts/backup.mjs",
     "restore": "node scripts/restore.mjs",
     "backup:init-destination": "node scripts/backup-init-destination.mjs",
+    "backup:verify": "node scripts/backup-verify.mjs",
     "test:backup-restore": "node scripts/test-backup-restore.mjs",
     "test:backup-remote": "node scripts/test-backup-remote.mjs"
   },
