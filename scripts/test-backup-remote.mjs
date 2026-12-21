@@ -14,8 +14,12 @@
 // corrupted pack found by the verify step; and the failure codes for a wrong
 // password, refused keys, an unreachable server, a missing local directory,
 // and a held repository lock; that SIGTERM during an upload to a hung
-// destination exits promptly with 143, removes the restic container and the
-// backup lock, and records status.json. It also asserts that no secret
+// destination whose restic container does not answer SIGTERM exits with 143,
+// removes that container by name, removes the backup lock, and records
+// status.json; that SIGHUP to the whole process group with stdout and stderr
+// closed (a dropped SSH session) does the same with 129; and that a workerd
+// stop cut short while the container is still shutting down ends with the
+// container running again. It also asserts that no secret
 // reaches a log line (its own or a child run's), the status.json those runs
 // wrote, or the docker argv of any restic run in this process, and that a
 // failed destination leaves the local snapshots untouched and the next
@@ -75,6 +79,9 @@ const secrets = {
 };
 const startedContainers = [];
 const imagesPresentBefore = new Map();
+/** Every image ID on the host before the run: an image whose ID was already here is never removed. */
+let imageIdsBefore = new Set();
+let resticContainersBefore = new Set();
 let failures = 0;
 
 function assert(condition, message) {
@@ -172,7 +179,7 @@ function destinationEnv(overrides) {
 
 function parsedDestinations(env) {
   const parsed = parseDestinations(env, { defaultResticImage: RESTIC_IMAGE, forbiddenRoots: [backupDir, PROJECT_ROOT] });
-  assert(parsed.ok, `test destinations are invalid: ${parsed.ok ? "" : parsed.problems.join("; ")}`);
+  assert(parsed.ok && parsed.rejected.length === 0, `test destinations are invalid: ${parsed.ok ? parsed.rejected.flatMap((entry) => entry.problems).join("; ") : parsed.problems.join("; ")}`);
   return new Map(parsed.settings.destinations.map((destination) => [destination.id, destination]));
 }
 
@@ -275,8 +282,10 @@ async function startGateway() {
  * Starts a second S3 test server and freezes it with `docker pause`: the
  * kernel still accepts TCP connections to it, and nothing ever answers.
  */
+let hungServers = 0;
 async function startHungServer() {
-  const name = `confab-remote-test-hang-${suffix}`;
+  hungServers += 1;
+  const name = `confab-remote-test-hang-${suffix}-${hungServers}`;
   const started = dockerQuiet(["run", "-d", "--name", name, "--tmpfs", "/gw:rw,mode=1777,size=16m", "-e", `ROOT_ACCESS_KEY_ID=${secrets.accessKey}`, "-e", `ROOT_SECRET_ACCESS_KEY=${secrets.secretKey}`, S3_IMAGE, "--quiet", "posix", "/gw"]);
   assert(started.status === 0, "could not start the server to hang");
   startedContainers.push(name);
@@ -297,11 +306,15 @@ function resticContainers() {
   return dockerQuiet(["ps", "-aq", "--filter", "name=confab-restic-"]).stdout.trim().split("\n").filter(Boolean);
 }
 
-/** Runs this file as the upload driver in a child process, as a backup run would after its local snapshot. */
-function startUploadDriver(snapshot, env) {
+/**
+ * Runs this file as the upload driver in a child process, as a backup run
+ * would after its local snapshot. `detached` gives it its own process group,
+ * so a signal can go to the group as a terminal hangup sends it.
+ */
+function startUploadDriver(snapshot, env, { detached = false } = {}) {
   const job = path.join(tmpDir, `driver-${crypto.randomBytes(4).toString("hex")}.json`);
   fs.writeFileSync(job, JSON.stringify({ backupDir, dataVolume: path.join(tmpDir, "data-volume"), snapshotDir: snapshot.dir, env }), { mode: 0o600 });
-  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "--upload-driver", job], { stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "--upload-driver", job], { stdio: ["ignore", "pipe", "pipe"], detached });
   let output = "";
   child.stdout.on("data", (chunk) => (output += chunk));
   child.stderr.on("data", (chunk) => (output += chunk));
@@ -327,6 +340,10 @@ async function initDriver(jobFile) {
     if (!loaded.ok) {
       throw new Error(loaded.problems.join("; "));
     }
+    const rejected = loaded.rejected.find((entry) => entry.id === job.id);
+    if (rejected !== undefined) {
+      throw new Error(rejected.problems.join("; "));
+    }
     const destination = loaded.settings.destinations.find((entry) => entry.id === job.id);
     await initDestination({ destination, image: loaded.settings.resticImage, backupDir: job.backupDir, projectName: job.projectName, allowOtherInstall: job.allowOtherInstall, logger: initLogger });
   } catch (error) {
@@ -341,8 +358,8 @@ async function uploadDriver(jobFile) {
   const manifest = JSON.parse(fs.readFileSync(path.join(job.snapshotDir, "manifest.json"), "utf8"));
   const { value: attempts, interruptedBy } = await withBackupLock({ backupDir: job.backupDir, purpose: "test upload", logger: driverLogger }, async ({ lock, signal }) => {
     const loaded = loadDestinationSettings({ config: { backupDir: job.backupDir, repoRoot: PROJECT_ROOT }, dataMount: { hostPath: job.dataVolume }, env: job.env });
-    if (!loaded.ok) {
-      throw new Error(loaded.problems.join("; "));
+    if (!loaded.ok || loaded.rejected.length > 0) {
+      throw new Error(loaded.ok ? loaded.rejected.flatMap((entry) => entry.problems).join("; ") : loaded.problems.join("; "));
     }
     return uploadAndRecord({
       lock,
@@ -361,9 +378,13 @@ async function uploadDriver(jobFile) {
 
 async function main() {
   ops.assertDockerAvailable();
+  const ids = dockerQuiet(["image", "ls", "--all", "--no-trunc", "--format", "{{.ID}}"]);
+  assert(ids.status === 0, "could not list the host's images");
+  imageIdsBefore = new Set(ids.stdout.split("\n").filter(Boolean));
   for (const image of [RESTIC_IMAGE, S3_IMAGE]) {
     imagesPresentBefore.set(image, dockerQuiet(["image", "inspect", image]).status === 0);
   }
+  resticContainersBefore = new Set(resticContainers());
   fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
   localRepo = path.join(tmpDir, "repo-local");
   fs.mkdirSync(localRepo, { mode: 0o700 });
@@ -548,7 +569,7 @@ async function main() {
     assert(remote.outcome === "failed" && remote.failureCode === "verify_failed", `s3: ${remote.failureCode}`);
   });
 
-  await step("SIGTERM during an upload to a hung destination: prompt non-zero exit, no container, no lock, status recorded, next run succeeds", async () => {
+  await step("SIGTERM during an upload whose restic container ignores it: exit 143, container removed by name, no lock, status recorded, next run succeeds", async () => {
     const hangIp = await startHungServer();
     const snapshot = fixture(5);
     const manifestHash = ops.sha256File(path.join(snapshot.dir, "manifest.json"));
@@ -565,15 +586,23 @@ async function main() {
 
     const driver = startUploadDriver(snapshot, hungEnv);
     await ops.poll(() => (/Destination LOCAL: .* uploaded and verified/.test(driver.output()) ? true : undefined), "the LOCAL upload to finish", 120_000, 200);
-    await ops.poll(() => (resticContainers().length > 0 ? true : undefined), "the HANG destination's restic container to start", 30_000, 200);
+    const [hangContainer] = await ops.poll(() => (resticContainers().length > 0 ? resticContainers() : undefined), "the HANG destination's restic container to start", 30_000, 200);
     await ops.sleep(1500);
+    // Stop restic itself (SIGSTOP from the host; it runs as this user). It cannot act on the SIGTERM
+    // the docker client forwards, so it never exits and --rm never fires: only the run's own
+    // `docker rm -f` by name can remove it. (`docker pause` does not do this: Docker unpauses a
+    // container to deliver a signal.)
+    const hostPid = Number(dockerQuiet(["inspect", "--format", "{{.State.Pid}}", hangContainer]).stdout.trim());
+    assert(Number.isSafeInteger(hostPid) && hostPid > 1, "could not find the restic container's process");
+    process.kill(hostPid, "SIGSTOP");
     const signalledAt = Date.now();
     driver.child.kill("SIGTERM");
     const exit = await driver.exited;
     const exitMs = Date.now() - signalledAt;
     assert(exit.code === signalExitCode("SIGTERM"), `the run exited ${exit.code} (signal ${exit.signal}), not ${signalExitCode("SIGTERM")}`);
-    assert(exitMs < 20_000, `the run took ${exitMs}ms to exit after SIGTERM`);
+    assert(exitMs < 30_000, `the run took ${exitMs}ms to exit after SIGTERM`);
     process.stdout.write(`     the run exited ${exit.code} ${exitMs}ms after SIGTERM\n`);
+    assert(dockerQuiet(["inspect", hangContainer]).status !== 0, `the stopped restic container ${hangContainer} is still there`);
     assert(resticContainers().length === 0, "a restic container is still there");
     assert(!fs.existsSync(path.join(backupDir, ".backup.lock")), "the backup lock is still there");
     const status = parseStatus(fs.readFileSync(path.join(backupDir, STATUS_FILE_NAME), "utf8"));
@@ -587,6 +616,71 @@ async function main() {
     assert(nextExit.code === 0, `the next run exited ${nextExit.code}`);
     const nextStatus = parseStatus(fs.readFileSync(path.join(backupDir, STATUS_FILE_NAME), "utf8"));
     assert(nextStatus?.destinations.HANG?.lastOutcome === "ok" && nextStatus.destinations.LOCAL?.lastOutcome === "ok", "the next run's status.json is not ok for both");
+  });
+
+  await step("SIGHUP to the process group with stdout and stderr closed: exit 129, no container, no lock, status recorded", async () => {
+    const hangIp = await startHungServer();
+    const snapshot = fixture(6);
+    const hupEnv = {
+      CONFAB_DESTINATIONS: "HANG",
+      CONFAB_DEST_HANG_REPOSITORY: `s3:http://${hangIp}:${S3_PORT}/confab-test/repo`,
+      CONFAB_DEST_HANG_PASSWORD_FILE: files.password,
+      CONFAB_DEST_HANG_CREDENTIALS_FILE: files.credentials,
+    };
+    const driver = startUploadDriver(snapshot, hupEnv, { detached: true });
+    await ops.poll(() => (resticContainers().length > 0 ? true : undefined), "the HANG destination's restic container to start", 60_000, 200);
+    await ops.sleep(1000);
+    // The terminal is gone: every later write fails with EPIPE.
+    driver.child.stdout.destroy();
+    driver.child.stderr.destroy();
+    await ops.sleep(300);
+    const signalledAt = Date.now();
+    process.kill(-driver.child.pid, "SIGHUP");
+    const exit = await driver.exited;
+    const exitMs = Date.now() - signalledAt;
+    assert(exit.code === signalExitCode("SIGHUP"), `the run exited ${exit.code} (signal ${exit.signal}), not ${signalExitCode("SIGHUP")}`);
+    assert(exitMs < 30_000, `the run took ${exitMs}ms to exit after SIGHUP`);
+    process.stdout.write(`     the run exited ${exit.code} ${exitMs}ms after SIGHUP to its process group\n`);
+    assert(resticContainers().length === 0, "a restic container is still there");
+    assert(!fs.existsSync(path.join(backupDir, ".backup.lock")), "the backup lock is still there");
+    const status = parseStatus(fs.readFileSync(path.join(backupDir, STATUS_FILE_NAME), "utf8"));
+    assert(status?.destinations.HANG?.failureCode === "interrupted", `status.json HANG: ${JSON.stringify(status?.destinations.HANG)}`);
+  });
+
+  await step("a workerd stop cut short while the container is still shutting down: the container is running again afterwards", async () => {
+    const name = `confab-remote-test-slow-${suffix}`;
+    // Exits 0 three seconds after SIGTERM, as a workerd that is still draining would.
+    const started = dockerQuiet(["run", "-d", "--name", name, "--pull", "never", "--entrypoint", "/bin/sh", RESTIC_IMAGE, "-c", "trap 'sleep 3; exit 0' TERM; while true; do sleep 0.2; done"]);
+    assert(started.status === 0, `could not start the slow-stopping container: ${started.stderr.trim().split("\n").pop()}`);
+    startedContainers.push(name);
+    const containerId = started.stdout.trim();
+    const running = () => ops.inspectContainer(containerId)?.State?.Running === true;
+    /** Starts `docker stop`, then kills the client half a second in, as systemd's SIGTERM to the unit's cgroup does. */
+    const cutShortStop = async () => {
+      const client = spawn("docker", ["stop", "-t", "15", containerId], { stdio: "ignore" });
+      await ops.sleep(500);
+      client.kill("SIGTERM");
+      await new Promise((resolve) => client.on("close", resolve));
+    };
+
+    // Before the fix: the restart came at once, saw Running, did nothing, and the container exited a moment later.
+    await cutShortStop();
+    assert(running(), "the container had already exited when the stop client died; the race this step needs did not happen");
+    ops.startWorkerdContainer({ containerId, logger });
+    await ops.sleep(5000);
+    assert(!running(), "the container kept running after the cut-short stop; the step cannot show the race");
+    process.stdout.write("     an immediate restart left the container exited (the old behaviour)\n");
+
+    ops.startWorkerdContainer({ containerId, logger });
+    await ops.waitForContainerRunning({ containerId, timeoutMs: 15_000 });
+    await cutShortStop();
+    assert(running(), "the container had already exited when the stop client died");
+    const settleStarted = Date.now();
+    await ops.settleAndStartWorkerd({ containerId, graceSeconds: 15, logger });
+    await ops.waitForContainerRunning({ containerId, timeoutMs: 15_000, settleMs: 5000 });
+    const finishedAt = ops.inspectContainer(containerId)?.State?.FinishedAt ?? "";
+    assert(Date.parse(finishedAt) >= settleStarted - 1000, `the container did not stop and start again (FinishedAt ${finishedAt})`);
+    process.stdout.write(`     settleAndStartWorkerd waited ${Date.now() - settleStarted - 5000}ms for the stop to finish, then started it; still running 5 s later\n`);
   });
 
   await step("a stopped S3 server is repository_unreachable", async () => {
@@ -614,13 +708,17 @@ async function main() {
 }
 
 function cleanup() {
-  for (const name of startedContainers) {
+  // Any restic container this run left (a failed step can leave one) goes too; one that was here before stays.
+  for (const name of [...startedContainers, ...resticContainers().filter((id) => !resticContainersBefore.has(id))]) {
     dockerQuiet(["unpause", name]);
     dockerQuiet(["rm", "-f", name]);
   }
+  // Remove only an image this run pulled: absent by reference before, and its ID not on the host before
+  // under any name. It is removed by digest alone, so no tag that was here before is touched.
   for (const [image, present] of imagesPresentBefore) {
-    if (!present) {
-      dockerQuiet(["rmi", image]);
+    const id = dockerQuiet(["image", "inspect", "--format", "{{.Id}}", image]).stdout.trim();
+    if (!present && id !== "" && !imageIdsBefore.has(id)) {
+      dockerQuiet(["rmi", image.replace(/:[^/@]+@/, "@")]);
     }
   }
   fs.rmSync(tmpDir, { recursive: true, force: true });

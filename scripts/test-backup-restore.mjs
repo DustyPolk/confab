@@ -47,7 +47,7 @@
 // Usage: pnpm test:backup-restore
 //        BACKUP_TEST_KEEP=1 pnpm test:backup-restore   # leave stack for debugging
 //        BACKUP_TEST_SKIP_BUILD=1 pnpm test:backup-restore  # reuse confab:production
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -1018,26 +1018,138 @@ async function runDestinationPhase() {
   assert(discovery.snapshots.some((snapshot) => snapshot.id === nightlyId), "the local snapshot is missing after the upload");
   assert(fs.existsSync(path.join(nasDir, "config")) && fs.existsSync(path.join(nasDir, "snapshots")), "the destination repository was not written");
 
-  // The destination becomes unusable: the run fails, the local snapshot stays committed, the status says why.
+  // One destination's password file becomes unusable (a rotated file left at 0640): the local snapshot
+  // is still taken, the other destination still uploads, and the run exits non-zero.
+  const nas2Dir = path.join(tmpDir, "nas2-repo");
+  fs.mkdirSync(nas2Dir, { mode: 0o700 });
+  const twoEnv = {
+    ...destinationEnv,
+    CONFAB_DESTINATIONS: "NAS,NAS2",
+    CONFAB_DEST_NAS2_REPOSITORY: nas2Dir,
+    CONFAB_DEST_NAS2_PASSWORD_FILE: path.join(tmpDir, "nas2.password"),
+  };
+  const init2 = runNodeScript("backup-init-destination.mjs", ["NAS2"], twoEnv);
+  assert(init2.status === 0, `backup:init-destination NAS2 failed:\n${truncate(`${init2.stdout}\n${init2.stderr}`)}`);
+  const snapshotDirMtime = () => fs.statSync(path.join(backupDir, "nightly", nightlyId, "manifest.json")).mtimeMs;
+  const beforeBad = snapshotDirMtime();
   fs.chmodSync(passwordFile, 0o640);
-  const bad = runBackupForDate(date, destinationEnv);
+  const bad = runBackupForDate(date, twoEnv);
   assert(bad.status !== 0, "a backup with an unusable password file exited 0");
   assert(/must be 0600 or 0400/.test(bad.stderr), `unexpected failure text:\n${truncate(bad.stderr)}`);
+  assert(/Destination NAS does not upload this run/.test(bad.stderr), `the run did not say NAS was skipped:\n${truncate(bad.stderr)}`);
   assert(!bad.stderr.includes(password), "the failure printed the repository password");
   const keptStatus = JSON.parse(fs.readFileSync(statusPath, "utf8"));
-  assert(keptStatus.destinations.NAS?.lastSuccessAt === nas.lastSuccessAt, "a settings error erased the destination's last success");
-  assert(keptStatus.local.lastOutcome === "failed" && keptStatus.local.failureCode === "config_invalid", "status.json does not record config_invalid");
+  assert(snapshotDirMtime() > beforeBad, "the local snapshot was not taken again");
+  assert(keptStatus.local.lastOutcome === "ok" && keptStatus.local.snapshotId === nightlyId, `status.json local: ${JSON.stringify(keptStatus.local)}`);
+  assert(keptStatus.destinations.NAS?.failureCode === "config_invalid" && keptStatus.destinations.NAS.lastSuccessAt === nas.lastSuccessAt, `status.json NAS: ${JSON.stringify(keptStatus.destinations.NAS)}`);
+  assert(keptStatus.destinations.NAS2?.lastOutcome === "ok", `status.json NAS2: ${JSON.stringify(keptStatus.destinations.NAS2)}`);
   fs.chmodSync(passwordFile, 0o600);
+
+  // A problem that belongs to no one destination (a typo in a setting's name): the local snapshot is
+  // still taken, every destination is config_invalid, and nothing uploads.
+  const beforeTypo = snapshotDirMtime();
+  const typo = runBackupForDate(date, { ...twoEnv, CONFAB_DEST_NAS_KEEP_DAYLY: "3" });
+  assert(typo.status !== 0, "a backup with an unknown destination setting exited 0");
+  assert(/no destination uploads this run; the local snapshot is still taken/.test(typo.stderr), `unexpected failure text:\n${truncate(typo.stderr)}`);
+  const typoStatus = JSON.parse(fs.readFileSync(statusPath, "utf8"));
+  assert(snapshotDirMtime() > beforeTypo && typoStatus.local.lastOutcome === "ok", "the local snapshot was not taken with a global settings problem");
+  assert(["NAS", "NAS2"].every((id) => typoStatus.destinations[id]?.failureCode === "config_invalid"), `status.json destinations: ${JSON.stringify(typoStatus.destinations)}`);
+  assert(typoStatus.destinations.NAS2.lastSuccessAt === keptStatus.destinations.NAS2.lastSuccessAt, "NAS2 uploaded despite a global settings problem");
+
+  // A ping URL typed without https://: a warning, the snapshot, and a non-zero exit.
+  const beforePing = snapshotDirMtime();
+  const badPing = runBackupForDate(date, { ...destinationEnv, CONFAB_BACKUP_PING_URL: "hc-ping.com/abc-not-a-url" });
+  assert(badPing.status !== 0, "a backup with a malformed ping URL exited 0");
+  assert(/CONFAB_BACKUP_PING_URL must be an http or https URL/.test(badPing.stderr), `unexpected failure text:\n${truncate(badPing.stderr)}`);
+  assert(!badPing.stderr.includes("abc-not-a-url"), "the run printed the ping URL");
+  const pingStatus = JSON.parse(fs.readFileSync(statusPath, "utf8"));
+  assert(snapshotDirMtime() > beforePing && pingStatus.local.lastOutcome === "ok" && pingStatus.destinations.NAS?.lastOutcome === "ok", "a malformed ping URL stopped the snapshot or the upload");
+  await assertWorkerdHealthyAfterBackup("after the settings-problem runs");
   const broken = path.join(tmpDir, "nas-gone");
   const failing = runBackupForDate(date, { ...destinationEnv, CONFAB_DEST_NAS_REPOSITORY: broken });
   assert(failing.status !== 0, "a backup to a missing local repository exited 0");
   const failedStatus = JSON.parse(fs.readFileSync(statusPath, "utf8"));
   assert(failedStatus.destinations.NAS.lastOutcome === "failed", "status.json does not record the failed destination");
-  assert(failedStatus.destinations.NAS.lastSuccessAt === nas.lastSuccessAt, "status.json lost the last success");
+  assert(failedStatus.destinations.NAS.lastSuccessAt === pingStatus.destinations.NAS.lastSuccessAt, "status.json lost the last success");
   verifyAllSnapshots("after a failed destination");
   checkSummaries.push(
     "local-path destination: init, upload, listing and read-back verification, status.json (0600, no secret), and a failing destination exits non-zero with the local snapshot committed",
+    "a wrong secret file rejects only its destination, an unknown setting rejects every destination, and a malformed ping URL warns: each run still takes the local snapshot and exits non-zero",
   );
+  await runLocalSignalPhase(date);
+}
+
+/**
+ * Starts a backup in its own process group and resolves when it exits. A shim
+ * docker on PATH holds `docker cp` for a few seconds, after touching a marker,
+ * so a signal can land while workerd is stopped and the copy is running.
+ */
+function startSlowCopyBackup(date, marker) {
+  const binDir = path.join(tmpDir, "slow-cp-bin");
+  fs.mkdirSync(binDir, { recursive: true });
+  const which = spawnSync("which", ["docker"], { encoding: "utf8" });
+  const realDocker = which.status === 0 ? which.stdout.trim() : "/usr/bin/docker";
+  const quoted = (value) => `'${value.replace(/'/g, `'\\''`)}'`;
+  fs.writeFileSync(
+    path.join(binDir, "docker"),
+    `#!/bin/sh\nif [ "$1" = "cp" ]; then\n  touch ${quoted(marker)}\n  sleep 6\nfi\nexec ${quoted(realDocker)} "$@"\n`,
+    { mode: 0o755 },
+  );
+  const child = spawn(process.execPath, [path.join(PROJECT_ROOT, "scripts", "backup.mjs")], {
+    cwd: PROJECT_ROOT,
+    env: { ...process.env, ...scriptEnv({ CONFAB_BACKUP_DATE: date, PATH: `${binDir}:${process.env.PATH ?? ""}` }) },
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: true,
+  });
+  let output = "";
+  child.stdout.on("data", (chunk) => (output += chunk));
+  child.stderr.on("data", (chunk) => (output += chunk));
+  const exited = new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal })));
+  return { child, exited, output: () => output };
+}
+
+// A signal while workerd is stopped for the copy: workerd is restarted, the
+// partial staging and the lock are removed, status.json records interrupted,
+// and the exit status is 128 plus the signal number. SIGHUP goes to the whole
+// process group with stdout and stderr closed, as a dropped SSH session
+// delivers it (the docker cp child dies with it); SIGTERM and SIGQUIT go to
+// the node process alone, so the copy runs to its end first.
+async function runLocalSignalPhase(date) {
+  const cases = [
+    { name: "SIGHUP", exitCode: 129, toGroup: true },
+    { name: "SIGTERM", exitCode: 143, toGroup: false },
+    { name: "SIGQUIT", exitCode: 131, toGroup: false },
+  ];
+  for (const { name, exitCode, toGroup } of cases) {
+    const marker = path.join(tmpDir, `copy-started-${name}`);
+    fs.rmSync(marker, { force: true });
+    const statusBefore = JSON.parse(fs.readFileSync(path.join(backupDir, "status.json"), "utf8"));
+    const run = startSlowCopyBackup(date, marker);
+    await ops.poll(() => (fs.existsSync(marker) ? true : undefined), `${name}: the copy to start`, 120_000, 100);
+    const container = workerdContainer();
+    assert(container !== null && !container.state.running, `${name}: workerd is not stopped during the copy`);
+    if (toGroup) {
+      run.child.stdout.destroy();
+      run.child.stderr.destroy();
+      process.kill(-run.child.pid, name);
+    } else {
+      run.child.kill(name);
+    }
+    const exit = await run.exited;
+    assert(exit.code === exitCode, `${name}: the run exited ${exit.code} (signal ${exit.signal}), not ${exitCode}:\n${truncate(run.output())}`);
+    await assertWorkerdHealthyAfterBackup(`after ${name} during the copy`);
+    assert(!fs.existsSync(path.join(backupDir, ".backup.lock")), `${name}: the backup lock is still there`);
+    const leftovers = fs.readdirSync(backupDir).filter((entry) => entry.startsWith(".staging") || entry.startsWith(".replaced"));
+    assert(leftovers.length === 0, `${name}: partial staging left behind: ${leftovers.join(", ")}`);
+    const status = JSON.parse(fs.readFileSync(path.join(backupDir, "status.json"), "utf8"));
+    assert(status.local.lastOutcome === "failed" && status.local.failureCode === "interrupted", `${name}: status.json local: ${JSON.stringify(status.local)}`);
+    assert(status.local.lastSuccessAt === statusBefore.local.lastSuccessAt, `${name}: status.json lost the last success`);
+    verifyAllSnapshots(`after ${name} during the copy`);
+    note(`${name} ${toGroup ? "to the process group" : "to the backup process"} during docker cp: exit ${exit.code}, workerd healthy, no lock, no staging, status.json interrupted`);
+  }
+  const next = runBackupForDate(date);
+  assert(next.status === 0, `the backup after the interrupted runs failed:\n${truncate(combinedOutput(next))}`);
+  checkSummaries.push("SIGHUP to the process group (output closed), and SIGTERM and SIGQUIT to the process, during the copy: workerd restarted and healthy, no lock or staging left, status.json interrupted, exit 128 + signal, next run ok");
 }
 
 async function runRetentionPhase() {
