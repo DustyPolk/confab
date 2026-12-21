@@ -5,7 +5,10 @@ export type FailureCode =
   | "auth_failed" | "wrong_password" | "repository_locked" | "upload_failed" | "verify_failed"
   | "retention_failed" | "download_failed" | "budget_exceeded" | "image_unavailable" | "interrupted"
   | "snapshot_not_found" | "manifest_invalid" | "not_enough_space" | "listing_mismatch" | "staging_invalid" | "snapshot_invalid"
+  | "online_impossible" | "online_budget_exceeded" | "reference_missing" | "online_check_failed"
   | "unknown";
+export type OnlineFailureCode = "online_impossible" | "online_budget_exceeded" | "reference_missing" | "online_check_failed";
+export const ONLINE_FAILURE_CODES: readonly OnlineFailureCode[];
 
 export const STATUS_FILE_NAME: string;
 export const FAILURE_HINTS: Readonly<Record<FailureCode, string>>;
@@ -28,7 +31,12 @@ export type TargetStatus = TargetStatusBase &
 export interface BackupStatus {
   schemaVersion: 1;
   updatedAt: string;
-  local: TargetStatus & { mode: "online" | "quiesced" | null; outageMs: number | null };
+  local: TargetStatus & {
+    mode: "online" | "quiesced" | null;
+    outageMs: number | null;
+    /** Why this run did not capture online, or null. Absent in a file an older version wrote. */
+    onlineFallback?: OnlineFailureCode | null;
+  };
   destinations: Record<string, TargetStatus & { resticSnapshot: string | null; lastVerifiedAt: string | null }>;
   /** The last restore drill per destination; absent until a drill has run. */
   drills?: Record<string, DrillStatus>;
@@ -46,8 +54,8 @@ export type DrillStatus = {
  * failed; status.json then names that snapshot.
  */
 export type LocalAttempt =
-  | { outcome: "ok"; snapshotId: string; bytes: number; durationMs: number; mode: "online" | "quiesced"; outageMs: number }
-  | { outcome: "failed"; failureCode: FailureCode; durationMs: number | null; committed?: { snapshotId: string; bytes: number } };
+  | { outcome: "ok"; snapshotId: string; bytes: number; durationMs: number; mode: "online" | "quiesced"; outageMs: number; onlineFallback?: OnlineFailureCode | null }
+  | { outcome: "failed"; failureCode: FailureCode; durationMs: number | null; committed?: { snapshotId: string; bytes: number }; onlineFallback?: OnlineFailureCode | null };
 
 /**
  * One destination's attempt this run. `verifiedAt` is when the data
