@@ -1996,7 +1996,7 @@ longest the run can take, which is the sum of these limits:
 | Copying `/data`, in the same cases | `CONFAB_COPY_TIMEOUT_SECONDS` | 60 min |
 | Restarting `workerd` | `CONFAB_HEALTH_TIMEOUT_SECONDS` (15 seconds without a health URL) | 1 min |
 | Preflight, hashing the copy, commit, pruning, ping | no limit of their own; allow a margin | 10 min |
-| Posting the [status to the Workspace](#backup-status-for-admins) (only with a token) | fixed | 20 s |
+| Posting the [status to the Workspace](#backup-status-for-admins) (only with a token) | 20 s, plus 11 minutes to check and pull the helper image in `quiesced` mode | 20 s |
 | Checking and pulling the restic image (only with destinations) | 1 minute plus 10 minutes | 11 min |
 | Uploads | the sum of every destination's budget | 60 min each |
 

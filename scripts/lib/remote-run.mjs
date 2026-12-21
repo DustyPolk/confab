@@ -70,7 +70,8 @@ export async function runForDestination({ config, id, purpose, logger, lock = tr
   return lock
     ? withBackupLock({ backupDir: config.backupDir, purpose, logger, notice }, async ({ lock: held, signal }) => {
         const value = await withDestination({ signal, held });
-        await settle?.({ lock: held, value, signal });
+        // `signal` is the body's: a stop or `stop`, so a drill's post gives up its image pull when asked to give way.
+        await settle?.({ lock: held, value, signal: stop === null ? signal : AbortSignal.any([signal, stop]) });
         return value;
       })
     : withStopSignals({ logger, notice }, ({ signal }) => withDestination({ signal }));

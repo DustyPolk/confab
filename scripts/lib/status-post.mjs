@@ -113,7 +113,8 @@ export async function postBackupStatus({ env, backupDir, project, image, signal,
     }
     const { rendered, projectName } = project();
     const network = rendered?.networks?.backend?.name ?? `${projectName}_backend`;
-    if (signal?.aborted !== true && !(await ensureImage({ image, signal, logger, spawnProcess }))) {
+    // A signal that lands during the check ends it without an answer: `--pull never` then decides.
+    if (signal?.aborted !== true && !(await ensureImage({ image, signal, logger, spawnProcess })) && signal?.aborted !== true) {
       return failed(`the image ${image} is not on this host and could not be pulled`);
     }
     const name = `confab-status-post-${crypto.randomBytes(6).toString("hex")}`;

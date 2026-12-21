@@ -169,6 +169,40 @@ describe("postBackupStatus", () => {
     expect(logs.join("\n")).toMatch(/did not finish in time/);
   });
 
+  it("ends at its limit although removing the container does not end the docker client", { timeout: STATUS_POST_RUN_TIMEOUT_MS + 10_000 }, async () => {
+    const killed: string[] = [];
+    const spawnProcess = () => {
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        kill: (signal: string) => {
+          killed.push(signal);
+          setImmediate(() => child.emit("close", null));
+        },
+      });
+      return child;
+    };
+    expect(await post(fakeDocker(), { spawnProcess, removeContainerNamed: () => {} })).toBe("failed");
+    expect(killed).toEqual(["SIGKILL"]);
+  });
+
+  it("still posts when a signal lands while the image is checked", async () => {
+    const docker = fakeDocker();
+    const controller = new AbortController();
+    const ensureImage = async () => {
+      controller.abort("SIGTERM");
+      return false;
+    };
+    expect(await post(docker, { signal: controller.signal, ensureImage })).toBe("posted");
+  });
+
+  it("says when the image is not there and cannot be pulled, and runs nothing", async () => {
+    const docker = fakeDocker();
+    expect(await post(docker, { ensureImage: async () => false })).toBe("failed");
+    expect(docker.calls).toEqual([]);
+    expect(logs.join("\n")).toContain("could not be pulled");
+  });
+
   it("still posts after the run was stopped, without pulling an image", async () => {
     const docker = fakeDocker();
     const controller = new AbortController();

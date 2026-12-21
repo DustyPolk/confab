@@ -207,6 +207,8 @@ export function runHelperContainer({ args, name, timeoutMs, signal = null, spawn
       if (stoppedBy === null) {
         stoppedBy = reason;
         removeContainerNamed(name);
+        // A client that outlives its container (a daemon that stopped answering) must not hold the run past its limit.
+        child.kill?.("SIGKILL");
       }
     };
     child.stdout.setEncoding("utf8");

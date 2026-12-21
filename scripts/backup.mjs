@@ -695,6 +695,8 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
   ops.tightenBackupDirPermissions(config.backupDir, logger);
 
   const postMs = statusPostTokenFile(process.env) === null ? 0 : STATUS_POST_LIMIT_MS;
+  // The post uses the snapshot helper image. An online run has checked and pulled it within its own limit; a quiesced one has not.
+  const postImageMs = postMs > 0 && online.settings.mode !== "online" ? IMAGE_CHECK_LIMIT_MS : 0;
   // Posted under the lock, after every path that writes status.json, a failed or interrupted run included.
   const thenPostStatus = (body) => async (held) => {
     try {
@@ -726,7 +728,7 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
         ...startTimeoutWarnings({
           unitTimeoutMs: unitTimeouts?.startMs ?? null,
           lockWaitMs: ops.DRILL_YIELD_WAIT_MS,
-          localMs: localPhaseLimitMs(config, graceSeconds, online) + postMs,
+          localMs: localPhaseLimitMs(config, graceSeconds, online) + postImageMs + postMs,
           imageMs: settings.destinations.length > 0 ? IMAGE_CHECK_LIMIT_MS : 0,
           budgetsMs: settings.destinations.map((destination) => destination.budgetMs),
         }),
