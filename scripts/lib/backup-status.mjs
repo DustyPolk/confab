@@ -10,6 +10,7 @@ import {
   STALE_AFTER_MS,
   STATUS_SCHEMA_VERSION,
   attemptedInLatestRun,
+  savedInLatestRun,
 } from "../../src/shared/backup-status.ts";
 
 export * from "../../src/shared/backup-status.ts";
@@ -108,6 +109,16 @@ function mergeTarget(previous, attempt, now) {
   };
 }
 
+/** A step that failed after the commit leaves this run's snapshot saved. It stays named until a run succeeds. */
+function savedSnapshot(previous, attempt, now) {
+  if (attempt.outcome === "ok") {
+    return null;
+  }
+  return attempt.committed === undefined
+    ? previous?.savedSnapshot ?? null
+    : { savedAt: now, snapshotId: attempt.committed.snapshotId, bytes: count(attempt.committed.bytes) ?? 0 };
+}
+
 /**
  * Builds the next status from the previous one and this run's attempts. A
  * destination not attempted this run (the local backup failed first) keeps its
@@ -134,8 +145,6 @@ export function buildStatus({ previous, now, local, attempts, configuredIds, pro
       lastVerifiedAt: attempt.verifiedAt ?? prior?.lastVerifiedAt ?? null,
     };
   }
-  // A local step that failed after the commit leaves this run's snapshot committed: name it, not the previous one.
-  const committed = local.outcome === "failed" ? local.committed ?? null : null;
   const drills = Object.fromEntries(keptIds.filter((id) => previous?.drills?.[id] !== undefined).map((id) => [id, previous.drills[id]]));
   return {
     schemaVersion: STATUS_SCHEMA_VERSION,
@@ -143,7 +152,7 @@ export function buildStatus({ previous, now, local, attempts, configuredIds, pro
     run: { problems: [...new Set(problems)] },
     local: {
       ...mergeTarget(previous?.local, local, now),
-      ...(committed === null ? {} : { snapshotId: committed.snapshotId, bytes: committed.bytes }),
+      savedSnapshot: savedSnapshot(previous?.local, local, now),
       mode: local.outcome === "ok" ? local.mode : previous?.local?.mode ?? null,
       outageMs: local.outcome === "ok" ? count(local.outageMs) : previous?.local?.outageMs ?? null,
       // Why this run did not take its snapshot online, or null: it did, or online was not asked for.
@@ -192,27 +201,33 @@ export function formatStatus(status, now) {
     return `${iso} (${value} ${unit} ago)`;
   };
   const why = (code) => `${code}: ${FAILURE_HINTS[code]}`;
-  const target = (name, entry, extra) => [
+  const target = (name, entry, extra, failed = "FAILED") => [
     "",
-    `${name}: ${attemptedInLatestRun(status, entry) ? "" : "NOT ATTEMPTED in the latest run; its last attempt: "}${entry.lastOutcome === "ok" ? "ok" : `FAILED, ${why(entry.failureCode)}`}`,
+    `${name}: ${attemptedInLatestRun(status, entry) ? "" : "NOT ATTEMPTED in the latest run; its last attempt: "}${entry.lastOutcome === "ok" ? "ok" : `${failed}, ${why(entry.failureCode)}`}`,
     `  last attempt:  ${age(entry.lastAttemptAt)}`,
     `  last success:  ${entry.lastSuccessAt === null ? "never" : `${age(entry.lastSuccessAt)}, ${entry.snapshotId ?? "no snapshot id"}${entry.bytes === null ? "" : `, ${entry.bytes} bytes`}`}`,
     ...extra,
   ];
   const { local } = status;
+  const saved = local.savedSnapshot;
+  const savedNow = savedInLatestRun(local);
   const stale = local.lastSuccessAt === null || now - Date.parse(local.lastSuccessAt) > STALE_AFTER_MS;
   const lines = [`Last backup run: ${age(status.updatedAt)}`];
   for (const problem of status.run.problems) {
     lines.push(`Problem with the run, ${problem}: ${RUN_PROBLEM_HINTS[problem]}`);
   }
   if (stale) {
-    lines.push(`WARNING: no local backup has succeeded in the last ${STALE_AFTER_MS / 3_600_000} hours.`);
+    lines.push(
+      `WARNING: no local backup has succeeded in the last ${STALE_AFTER_MS / 3_600_000} hours.` +
+        (saved === null ? "" : ` A run that then failed did save ${saved.snapshotId} at ${age(saved.savedAt)}.`),
+    );
   }
   lines.push(
     ...target("Local snapshot", local, [
+      ...(saved === null ? [] : [`  saved since:   ${age(saved.savedAt)}, ${saved.snapshotId}, ${saved.bytes} bytes, by a run that then failed`]),
       ...(local.mode === null ? [] : [`  method:        ${local.mode}${local.outageMs === null ? "" : `, chat stopped for ${local.outageMs} ms`}`]),
       ...(local.onlineFallback === null ? [] : [`  fallback:      not taken online, ${why(local.onlineFallback)}`]),
-    ]),
+    ], savedNow === null ? "FAILED" : `FAILED after saving ${savedNow.snapshotId}`),
   );
   const ids = [...new Set([...Object.keys(status.destinations), ...Object.keys(status.drills ?? {})])];
   for (const id of ids) {

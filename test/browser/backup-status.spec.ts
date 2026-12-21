@@ -27,7 +27,7 @@ function healthy(hoursAgo = 2): BackupStatus {
     schemaVersion: 2,
     updatedAt: at,
     run: { problems: [] },
-    local: { lastAttemptAt: at, lastOutcome: "ok", failureCode: null, lastSuccessAt: at, snapshotId: id, bytes: 734_003_200, durationMs: 41_000, mode: "online", outageMs: 0, onlineFallback: null },
+    local: { lastAttemptAt: at, lastOutcome: "ok", failureCode: null, lastSuccessAt: at, snapshotId: id, bytes: 734_003_200, durationMs: 41_000, mode: "online", outageMs: 0, onlineFallback: null, savedSnapshot: null },
     destinations: {
       OFFSITE: { lastAttemptAt: at, lastOutcome: "ok", failureCode: null, lastSuccessAt: at, snapshotId: id, bytes: 5_242_880, durationMs: 9_000, resticSnapshot: "0257e7cc07aa", lastVerifiedAt: at },
       NAS: { lastAttemptAt: at, lastOutcome: "ok", failureCode: null, lastSuccessAt: at, snapshotId: id, bytes: 5_300_000, durationMs: 4_000, resticSnapshot: "11aa22bb33cc", lastVerifiedAt: at },

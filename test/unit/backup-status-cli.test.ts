@@ -43,6 +43,21 @@ describe("backup:status", () => {
     expect(text).toContain("drill passed:  never");
   });
 
+  it("names a snapshot saved before a later step failed with its own time, never beside the last success", () => {
+    const status = buildStatus({
+      previous: sample(),
+      now,
+      local: { outcome: "failed", failureCode: "unknown", durationMs: 1, committed: { snapshotId: "nightly-2026-12-20", bytes: 5000 } },
+      attempts: [],
+      configuredIds: ["NAS"],
+    });
+    const text = formatStatus(status, Date.parse("2026-12-20T04:00:10.000Z"));
+    expect(text).toContain("Local snapshot: FAILED after saving nightly-2026-12-20, unknown:");
+    expect(text).toContain("last success:  2026-12-18T03:00:10.000Z (2 days ago), nightly-2026-12-18, 4096 bytes");
+    expect(text).toContain("saved since:   2026-12-20T03:00:10.000Z (1 h ago), nightly-2026-12-20, 5000 bytes, by a run that then failed");
+    expect(text).toContain("WARNING: no local backup has succeeded in the last 36 hours. A run that then failed did save nightly-2026-12-20 at 2026-12-20T03:00:10.000Z (1 h ago).");
+  });
+
   it("shows a fallback and a drill of a destination with no upload", () => {
     const status = recordDrillRun({
       previous: buildStatus({ previous: null, now, local: { outcome: "ok", snapshotId: "nightly-2026-12-20", bytes: 1, durationMs: 1, mode: "quiesced", outageMs: 900, onlineFallback: "online_impossible" }, attempts: [], configuredIds: [] }),

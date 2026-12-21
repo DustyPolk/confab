@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 
 import type { BackupStatusResponse } from "../shared/api";
-import { attemptedInLatestRun, type BackupStatus, type TargetStatus } from "../shared/backup-status";
+import { attemptedInLatestRun, savedInLatestRun, type BackupStatus, type TargetStatus } from "../shared/backup-status";
 import { ApiRequestError, fetchBackupStatus } from "./api";
-import { FAILURE_WORDS, backupNotices, destinationIds, formatAge, formatBackupSize } from "./backup-status-view";
+import { FAILURE_WORDS, backupNotices, destinationIds, formatAge, formatBackupSize, savedThenFailedWords } from "./backup-status-view";
 
 interface BackupStatusSectionProps {
   onSignedOut: () => void;
@@ -59,13 +59,21 @@ function TargetCard({
   const headingId = drillId === null ? "backup-local-heading" : `backup-destination-${drillId}-heading`;
   const destination = drillId === null ? undefined : status.destinations[drillId];
   const drill = drillId === null ? undefined : status.drills?.[drillId];
+  const saved = drillId === null ? status.local.savedSnapshot : null;
+  const savedNow = drillId === null ? savedInLatestRun(status.local) : null;
   return (
     <section className="backup-target" aria-labelledby={headingId}>
       <div className="backup-target-head">
         <h4 id={headingId}>{name}</h4>
         {target === undefined ? null : <OutcomeBadge status={status} target={target} />}
       </div>
-      {target?.lastOutcome === "failed" ? <p className="backup-problem">{FAILURE_WORDS[target.failureCode]}</p> : null}
+      {target?.lastOutcome === "failed" ? (
+        <p className="backup-problem">
+          {savedNow === null
+            ? FAILURE_WORDS[target.failureCode]
+            : `Snapshot ${savedNow.snapshotId} was saved, but a later step failed. ${savedThenFailedWords(target.failureCode)}`}
+        </p>
+      ) : null}
       {drill?.lastOutcome === "failed" ? <p className="backup-problem">Restore test: {FAILURE_WORDS[drill.failureCode]}</p> : null}
       <dl className="invite-facts">
         {target === undefined ? (
@@ -83,6 +91,14 @@ function TargetCard({
               )}
             </Fact>
             <Fact term={sizeTerm}>{target.bytes === null ? "Unknown" : formatBackupSize(target.bytes)}</Fact>
+            {saved === null ? null : (
+              <Fact term="Saved since, by a run that then failed">
+                <When iso={saved.savedAt} now={now} />
+                <span className="backup-snapshot">
+                  {saved.snapshotId}, {formatBackupSize(saved.bytes)}
+                </span>
+              </Fact>
+            )}
             <Fact term="Last attempt">
               <When iso={target.lastAttemptAt} now={now} />, {target.lastOutcome === "ok" ? "succeeded" : "failed"}
             </Fact>

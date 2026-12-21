@@ -6,6 +6,7 @@
 import {
   STALE_AFTER_MS,
   attemptedInLatestRun,
+  savedInLatestRun,
   type BackupStatus,
   type FailureCode,
   type RunProblemCode,
@@ -48,6 +49,11 @@ export const RUN_PROBLEM_WORDS: Readonly<Record<RunProblemCode, string>> = {
   ping_url_invalid: "The address the server alerts when backups stop (the ping URL) is not valid, so no alert would be sent.",
   settings_invalid: "A backup setting on the server is not valid. The backup log on the server names it.",
 };
+
+/** What failed in a run that had already saved its snapshot. Only a pending safety copy has a code of its own. */
+export function savedThenFailedWords(code: FailureCode): string {
+  return code === "unknown" ? `Making the weekly copy or removing old snapshots did not finish. ${ASK_LOG}` : FAILURE_WORDS[code];
+}
 
 /** The card for a failed target or restore test says why; the notice only sends the reader there. */
 const SEE_BELOW = "What happened is described below.";
@@ -104,7 +110,8 @@ export function backupNotices(status: BackupStatus, nowIso: string): BackupNotic
   const { local } = status;
 
   if (local.lastOutcome === "failed") {
-    errors.push({ tone: "error", title: "The last backup failed.", detail: SEE_BELOW });
+    const title = savedInLatestRun(local) === null ? "The last backup failed." : "The last backup saved a snapshot, but a later step failed.";
+    errors.push({ tone: "error", title, detail: SEE_BELOW });
   }
   const skipped: string[] = [];
   for (const id of destinationIds(status)) {
@@ -122,13 +129,15 @@ export function backupNotices(status: BackupStatus, nowIso: string): BackupNotic
     }
   }
 
+  const saved = local.savedSnapshot;
+  const savedDetail = saved === null ? null : `Snapshot ${saved.snapshotId} was saved ${formatAge(saved.savedAt, nowIso)}, by a run that then failed. Ask whoever runs the server to fix what failed.`;
   if (local.lastSuccessAt === null) {
-    warnings.push({ tone: "warning", title: "No backup has succeeded yet.", detail: "Until one does, there is nothing to restore from." });
+    warnings.push({ tone: "warning", title: "No backup has succeeded yet.", detail: savedDetail ?? "Until one does, there is nothing to restore from." });
   } else if (Date.parse(nowIso) - Date.parse(local.lastSuccessAt) > STALE_AFTER_MS) {
     warnings.push({
       tone: "warning",
       title: `The last successful backup was ${formatAge(local.lastSuccessAt, nowIso)}.`,
-      detail: "Backups should run daily. Ask whoever runs the server to check the backup schedule.",
+      detail: savedDetail ?? "Backups should run daily. Ask whoever runs the server to check the backup schedule.",
     });
   }
   for (const problem of status.run.problems) {

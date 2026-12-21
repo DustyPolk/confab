@@ -2520,13 +2520,13 @@ log has a failure code and a fixed hint.
 | `reference_missing` | Local only. A file the database says exists is not on disk. The message names the Attachment. This is damage to live data (restore the file, or find out why it went), not something a different snapshot method repairs. |
 | `online_check_failed` | Local only. `integrity_check` or `foreign_key_check` failed on the copy of a database, or the staging directory failed the snapshot checks or did not match the helper's report. Take a stop-and-copy snapshot and look at the live database. |
 | `stop_failed`, `copy_failed`, `commit_failed` | The local snapshot failed at that step (local only): the stop, the copy or its checks, or the commit; see the journal. |
-| `safety_copy_pending` | Local only. An interrupted restore left a safety copy that waits for your decision ([Interrupted or partial restore](#interrupted-or-partial-restore)). When `/data` is complete (phase `swapped`, an empty safety copy, or a copy an older version left), the nightly snapshot holds `/data` without the restore's directories, is committed and uploaded, and the local entry carries its id; the run still exits non-zero every night until you resolve it: `--discard-safety-copy` or `--roll-back-to-safety-copy`, or, for a copy an older version left, the steps in [A safety copy this version cannot read](#a-safety-copy-this-version-cannot-read). In phase `aside`, `partial` or `undoing` `/data` is incomplete and nothing is committed. |
+| `safety_copy_pending` | Local only. An interrupted restore left a safety copy that waits for your decision ([Interrupted or partial restore](#interrupted-or-partial-restore)). When `/data` is complete (phase `swapped`, an empty safety copy, or a copy an older version left), the nightly snapshot holds `/data` without the restore's directories, is committed and uploaded, and the local entry names it as `savedSnapshot`; the run still exits non-zero every night until you resolve it: `--discard-safety-copy` or `--roll-back-to-safety-copy`, or, for a copy an older version left, the steps in [A safety copy this version cannot read](#a-safety-copy-this-version-cannot-read). In phase `aside`, `partial` or `undoing` `/data` is incomplete and nothing is committed. |
 | `unknown` | Anything else, including a local step after the commit (weekly promotion or local pruning); see the journal. A local failure after the commit still lets the uploads run, because the nightly is complete. |
 
 `<CONFAB_BACKUP_DIR>/status.json` (mode `0600`) is what the last run left. `pnpm backup:status` (or
 `node scripts/backup-status.mjs` on a host without pnpm, as the account that runs the backup, with
 `CONFAB_BACKUP_DIR` set) prints it in words. Its `schemaVersion` is 2. Version 2 added `run`, the
-problems that belong to the whole run and to no one entry:
+problems that belong to the whole run and to no one entry, and `local.savedSnapshot`:
 
 | `run.problems` code | Meaning |
 | --- | --- |
@@ -2543,9 +2543,14 @@ file, and starts a new history if you go back to it.
 The file records, for the local snapshot and each
 destination, the last attempt, its outcome, the failure code, the last success, the snapshot id, the
 size added, and the duration. It never holds restic's messages or a path. A failure keeps the last
-success's time, so a destination that has stopped working is visible as a growing gap. The local entry also has `onlineFallback`: `null` when the run needed no fallback, and otherwise the code of the online failure that made it fall back to stop-and-copy, or that failed it. When the stop-and-copy that followed fails too, `failureCode` names that failure and `onlineFallback` still names the online one. A monitor can alert on it to notice a host that has quietly stopped taking online snapshots. When a local
-step after the commit fails (weekly promotion or local pruning), the local entry is `failed` but its
-snapshot id and size are this run's committed snapshot.
+success's time, so a destination that has stopped working is visible as a growing gap. The local entry also has `onlineFallback`: `null` when the run needed no fallback, and otherwise the code of the online failure that made it fall back to stop-and-copy, or that failed it. When the stop-and-copy that followed fails too, `failureCode` names that failure and `onlineFallback` still names the online one. A monitor can alert on it to notice a host that has quietly stopped taking online snapshots.
+
+An entry's `snapshotId` and `bytes` always belong to the success at its `lastSuccessAt`. When a local
+step after the commit fails (weekly promotion or local pruning, or a restore's safety copy that
+waits), the local entry is `failed` and its `savedSnapshot` holds the `savedAt`, `snapshotId` and
+`bytes` of the snapshot that run committed. It stays until a run succeeds, and is `null` otherwise.
+Version 1 put that id beside the earlier success's time, so when a version 1 file's local entry is
+`failed`, its id and size are not carried over.
 
 `lastVerifiedAt` in a destination entry is the last nightly read-back that passed (see Verify
 above). The [restore drill](#restore-drill) has its own record, `drills`, keyed by destination ID,

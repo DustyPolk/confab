@@ -17,7 +17,7 @@ export class BackupFailure extends Error {
 /**
  * This run's local snapshot. A failed attempt carries `committed` when the
  * nightly was committed before a later local step (promotion, pruning)
- * failed; status.json then names that snapshot.
+ * failed; status.json then names it as local.savedSnapshot.
  */
 export type LocalAttempt =
   | { outcome: "ok"; snapshotId: string; bytes: number; durationMs: number; mode: "online" | "quiesced"; outageMs: number; onlineFallback?: OnlineFailureCode | null }

@@ -71,6 +71,7 @@ export type Outcome =
   | { lastOutcome: "ok"; failureCode: null }
   | { lastOutcome: "failed"; failureCode: FailureCode };
 
+/** `snapshotId` and `bytes` always belong to the success at `lastSuccessAt`. */
 export type TargetStatus = Outcome & {
   lastAttemptAt: string;
   lastSuccessAt: string | null;
@@ -79,7 +80,16 @@ export type TargetStatus = Outcome & {
   durationMs: number | null;
 };
 
+/** A complete snapshot that a run saved before a later step of that run failed. */
+export interface SavedSnapshot {
+  savedAt: string;
+  snapshotId: string;
+  bytes: number;
+}
+
 export type LocalStatus = TargetStatus & {
+  /** The newest snapshot, when the run that saved it then failed; null when the last success is the newest. */
+  savedSnapshot: SavedSnapshot | null;
   mode: "online" | "quiesced" | null;
   outageMs: number | null;
   /** Why this run did not capture online, or null: it did, or online was not asked for. */
@@ -113,6 +123,11 @@ export interface BackupStatus {
  */
 export function attemptedInLatestRun(status: Pick<BackupStatus, "updatedAt">, target: Pick<TargetStatus, "lastAttemptAt">): boolean {
   return target.lastAttemptAt === status.updatedAt;
+}
+
+/** The snapshot the latest run saved before it failed, or null: it succeeded, or it failed before saving one. */
+export function savedInLatestRun(local: LocalStatus): SavedSnapshot | null {
+  return local.savedSnapshot !== null && local.savedSnapshot.savedAt === local.lastAttemptAt ? local.savedSnapshot : null;
 }
 
 type Check = (value: unknown) => boolean;
@@ -160,8 +175,9 @@ const TARGET = {
   durationMs: orNull(count),
 };
 
+const SAVED = shape({ savedAt: timestamp, snapshotId: matches(SNAPSHOT_ID_PATTERN), bytes: count });
 const LOCAL = both(
-  shape({ ...TARGET, mode: oneOf([null, "online", "quiesced"]), outageMs: orNull(count), onlineFallback: oneOf([null, ...ONLINE_FAILURE_CODES]) }),
+  shape({ ...TARGET, savedSnapshot: orNull(SAVED), mode: oneOf([null, "online", "quiesced"]), outageMs: orNull(count), onlineFallback: oneOf([null, ...ONLINE_FAILURE_CODES]) }),
   outcomeAgrees,
 );
 const DESTINATION = both(shape({ ...TARGET, resticSnapshot: orNull(matches(RESTIC_ID_PATTERN)), lastVerifiedAt: orNull(timestamp) }), outcomeAgrees);
@@ -189,7 +205,12 @@ export function parseStatusValue(value: unknown): BackupStatus | null {
   return STATUS(value) ? (value as BackupStatus) : null;
 }
 
-/** A version 1 file (no run problems; `local.onlineFallback` may be absent) as the current version. */
+/**
+ * A version 1 file (no run problems, no `local.savedSnapshot`;
+ * `local.onlineFallback` may be absent) as the current version. After a failed
+ * local step version 1 could name that run's snapshot beside an earlier run's
+ * success, and nothing in the file says whether it did, so that id is dropped.
+ */
 function fromVersion1(value: unknown): unknown {
   if (!isObject(value) || value.schemaVersion !== 1 || Object.hasOwn(value, "run") || !isObject(value.local) || !isObject(value.destinations)) {
     return value;
@@ -204,7 +225,7 @@ function fromVersion1(value: unknown): unknown {
     ...value,
     schemaVersion: STATUS_SCHEMA_VERSION,
     run: { problems: [] },
-    local: { onlineFallback: null, ...value.local },
+    local: { onlineFallback: null, savedSnapshot: null, ...value.local, ...(value.local.lastOutcome === "failed" ? { snapshotId: null, bytes: null } : {}) },
     destinations: Object.fromEntries(kept),
     ...(drills === undefined ? {} : { drills }),
   };

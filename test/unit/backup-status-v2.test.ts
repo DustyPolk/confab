@@ -44,6 +44,11 @@ describe("status.json version 2", () => {
     expect(parseStatusValue(VERSION_1)).toBeNull();
   });
 
+  it("does not carry a version 1 failure's snapshot id, which may not be the last success's", () => {
+    const failed = { ...VERSION_1, local: { ...VERSION_1.local, lastOutcome: "failed", failureCode: "unknown", snapshotId: "nightly-2026-12-13" } };
+    expect(parseStatus(JSON.stringify(failed))!.local).toMatchObject({ lastSuccessAt: earlier, snapshotId: null, bytes: null, savedSnapshot: null });
+  });
+
   it("keeps a version 1 file that named more destinations than version 2 holds, latest successes first", () => {
     const many = ids(MAX_STATUS_DESTINATIONS + 4);
     const entry = VERSION_1.destinations.NAS;
@@ -113,7 +118,7 @@ describe("status.json version 2", () => {
     status = buildStatus({
       previous: status,
       now,
-      local: { outcome: "failed", failureCode: "online_budget_exceeded", durationMs: huge, onlineFallback: "online_budget_exceeded" },
+      local: { outcome: "failed", failureCode: "online_budget_exceeded", durationMs: huge, onlineFallback: "online_budget_exceeded", committed: { snapshotId: "nightly-2026-12-13", bytes: huge } },
       attempts: all.map((id) => ({ id, outcome: "failed" as const, failureCode: "repository_unreachable" as const, snapshotId: "nightly-2026-12-13", durationMs: huge, verifiedAt: now })),
       configuredIds: all,
       problems: ["ping_url_invalid", "settings_invalid"],

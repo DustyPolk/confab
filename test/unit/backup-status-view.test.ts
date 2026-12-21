@@ -10,7 +10,7 @@ const OK: BackupStatus = {
   schemaVersion: 2,
   updatedAt: AT,
   run: { problems: [] },
-  local: { lastAttemptAt: AT, lastOutcome: "ok", failureCode: null, lastSuccessAt: AT, snapshotId: "nightly-2026-12-20", bytes: 1, durationMs: 1, mode: "online", outageMs: 0, onlineFallback: null },
+  local: { lastAttemptAt: AT, lastOutcome: "ok", failureCode: null, lastSuccessAt: AT, snapshotId: "nightly-2026-12-20", bytes: 1, durationMs: 1, mode: "online", outageMs: 0, onlineFallback: null, savedSnapshot: null },
   destinations: {
     NAS: { lastAttemptAt: AT, lastOutcome: "ok", failureCode: null, lastSuccessAt: AT, snapshotId: "nightly-2026-12-20", bytes: 1, durationMs: 1, resticSnapshot: "abcdef12", lastVerifiedAt: AT },
   },
@@ -45,6 +45,22 @@ describe("backup status view", () => {
       "warning: Not attempted in the latest run: NAS.",
       "warning: The backup also could not be taken while chat was running.",
     ]);
+  });
+
+  it("says a snapshot was saved when only a later step failed, and dates it apart from the last success", () => {
+    const savedSnapshot = { savedAt: after(48), snapshotId: "nightly-2026-12-22", bytes: 9 };
+    const status: BackupStatus = { ...OK, updatedAt: after(48), destinations: {}, local: { ...OK.local, lastAttemptAt: after(48), lastOutcome: "failed", failureCode: "unknown", savedSnapshot } };
+    const [error, stale] = backupNotices(status, after(49));
+    expect(error!.title).toBe("The last backup saved a snapshot, but a later step failed.");
+    expect(stale).toEqual({
+      tone: "warning",
+      title: "The last successful backup was 2 days ago.",
+      detail: "Snapshot nightly-2026-12-22 was saved 1 hour ago, by a run that then failed. Ask whoever runs the server to fix what failed.",
+    });
+    const never = backupNotices({ ...status, local: { ...status.local, lastSuccessAt: null, snapshotId: null, bytes: null } }, after(49));
+    expect(never.map((notice) => notice.detail).join(" ")).not.toContain("nothing to restore from");
+    // A later run that saves nothing failed whole.
+    expect(titles({ ...status, updatedAt: after(72), local: { ...status.local, lastAttemptAt: after(72), lastOutcome: "failed", failureCode: "copy_failed" } }, after(73))[0]).toBe("error: The last backup failed.");
   });
 
   it("says chat was stopped when a run fell back and succeeded", () => {

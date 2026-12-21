@@ -17,7 +17,7 @@ const STATUS: BackupStatus = {
   schemaVersion: 2,
   updatedAt: AT,
   run: { problems: [] },
-  local: { lastAttemptAt: AT, lastOutcome: "ok", failureCode: null, lastSuccessAt: AT, snapshotId: "nightly-2026-12-20", bytes: 4096, durationMs: 900, mode: "online", outageMs: 0, onlineFallback: null },
+  local: { lastAttemptAt: AT, lastOutcome: "ok", failureCode: null, lastSuccessAt: AT, snapshotId: "nightly-2026-12-20", bytes: 4096, durationMs: 900, mode: "online", outageMs: 0, onlineFallback: null, savedSnapshot: null },
   destinations: {
     NAS: { lastAttemptAt: AT, lastOutcome: "failed", failureCode: "repository_locked", lastSuccessAt: null, snapshotId: null, bytes: null, durationMs: 5, resticSnapshot: null, lastVerifiedAt: null },
   },

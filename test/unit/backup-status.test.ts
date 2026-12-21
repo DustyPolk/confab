@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { BackupFailure, FAILURE_HINTS, ONLINE_FAILURE_CODES, buildStatus, localFailureCode, parseStatus, pingUrlFor, recordDrillRun } from "../../scripts/lib/backup-status.mjs";
+import { BackupFailure, FAILURE_HINTS, ONLINE_FAILURE_CODES, buildStatus, localFailureCode, parseStatus, pingUrlFor, recordDrillRun, savedInLatestRun } from "../../scripts/lib/backup-status.mjs";
 
 describe("status.json", () => {
   const now = "2026-12-13T03:00:10.000Z";
@@ -59,8 +59,21 @@ describe("status.json", () => {
       attempts: [],
       configuredIds: [],
     });
-    expect(pruneFailed.local).toMatchObject({ lastOutcome: "failed", failureCode: "unknown", lastSuccessAt: earlier, snapshotId: "nightly-2026-12-13", bytes: 9 });
+    // The last success keeps its own time, id, and size; the newer snapshot is named with its own.
+    expect(pruneFailed.local).toMatchObject({
+      lastOutcome: "failed", failureCode: "unknown", lastSuccessAt: earlier, snapshotId: "nightly-2026-12-12", bytes: 5,
+      savedSnapshot: { savedAt: now, snapshotId: "nightly-2026-12-13", bytes: 9 },
+    });
+    expect(savedInLatestRun(pruneFailed.local)).toEqual(pruneFailed.local.savedSnapshot);
     expect(parseStatus(JSON.stringify(pruneFailed))).toEqual(pruneFailed);
+
+    // It stays named through a run that saves nothing, and a success replaces it.
+    const later = "2026-12-14T03:00:10.000Z";
+    const copyFailed = buildStatus({ previous: pruneFailed, now: later, local: { outcome: "failed", failureCode: "copy_failed", durationMs: 3 }, attempts: [], configuredIds: [] });
+    expect(copyFailed.local.savedSnapshot).toEqual(pruneFailed.local.savedSnapshot);
+    expect(savedInLatestRun(copyFailed.local)).toBeNull();
+    const ok = buildStatus({ previous: copyFailed, now: later, local: { outcome: "ok", snapshotId: "nightly-2026-12-14", bytes: 6, durationMs: 1, mode: "online", outageMs: 0 }, attempts: [], configuredIds: [] });
+    expect(ok.local).toMatchObject({ lastSuccessAt: later, snapshotId: "nightly-2026-12-14", savedSnapshot: null });
   });
 
   it("keeps the read-back time of an attempt that verified and then failed retention", () => {
@@ -161,7 +174,7 @@ describe("status.json", () => {
     const failedOnline = buildStatus({ previous: null, now, local: { outcome: "failed", failureCode: "online_impossible", durationMs: 1, onlineFallback: "online_impossible" }, attempts: [], configuredIds: [] });
     expect(parseStatus(JSON.stringify(failedOnline))).toEqual(failedOnline);
     // A version 1 file from before online snapshots has no such field.
-    const { onlineFallback: _dropped, ...older } = fellBack.local;
+    const { onlineFallback: _dropped, savedSnapshot: _saved, ...older } = fellBack.local;
     const { run: _run, ...rest } = fellBack;
     expect(parseStatus(JSON.stringify({ ...rest, schemaVersion: 1, local: older }))?.local.onlineFallback).toBeNull();
     expect(parseStatus(JSON.stringify({ ...fellBack, local: older }))).toBeNull();
