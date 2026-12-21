@@ -46,6 +46,24 @@ const run = (id: string, body: Parameters<typeof runForDestination>[1], extra: o
   runForDestination({ config, id, purpose: "test", logger, env, deps: deps(), ...extra } as never, body as never) as Promise<{ value: any; interruptedBy: string | null }>;
 
 describe("runForDestination", () => {
+  it("a stop signal it is given stops the restic image pull, and the body does not run", async () => {
+    const stop = new AbortController();
+    let pullSignal: AbortSignal | null = null;
+    const ensureImage = ({ signal }: { signal: AbortSignal }) =>
+      new Promise<boolean>((resolve) => {
+        pullSignal = signal;
+        signal.addEventListener("abort", () => resolve(false), { once: true });
+      });
+    let ran = false;
+    setTimeout(() => stop.abort("yield"), 50);
+    const { value, interruptedBy } = await run("NAS", async () => ((ran = true), "ran"), { stop: stop.signal, deps: deps({ ensureImage }) });
+    expect(pullSignal!.aborted).toBe(true);
+    expect(value).toMatchObject({ ok: false, code: "interrupted" });
+    expect(interruptedBy).toBe(null);
+    expect(ran).toBe(false);
+    expect(fs.existsSync(lockFile())).toBe(false);
+  });
+
   it("refuses a destination ID that is not an ID before taking the lock or reading settings", async () => {
     let located = false;
     const { value } = await run("nas", async () => "ran", { deps: deps({ locateRoots: () => ((located = true), { dataMount: null, extraRoots: [] }) }) });

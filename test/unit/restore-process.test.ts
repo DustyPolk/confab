@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
@@ -495,7 +495,45 @@ process.exit(1);
 }
 
 describe("the checksum pass a drill can be asked to leave", () => {
-  it("hashes every file when nothing asks it to stop, and stops before the next file when asked", () => {
+  it("lets a signal handler run between files, so SIGTERM stops a long pass", async () => {
+    const fixture = buildSnapshotFixture();
+    const manifest = JSON.parse(fs.readFileSync(path.join(fixture.snapshotDir, "manifest.json"), "utf8"));
+    const snapshot = {
+      kind: "nightly",
+      id: fixture.snapshotId,
+      dir: fixture.snapshotDir,
+      manifest,
+      dataDir: path.join(fixture.snapshotDir, "data"),
+      configDir: path.join(fixture.snapshotDir, "config"),
+    };
+    // Each file takes 300 ms, standing in for a large file being hashed.
+    const script = `
+      const ops = await import(${JSON.stringify(path.resolve(__dirname, "../../scripts/lib/ops.mjs"))});
+      let stop = false;
+      process.on("SIGTERM", () => { stop = true; });
+      const slow = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+      process.stdout.write("started\\n");
+      try {
+        await ops.verifySnapshotIntegrity({ snapshot: ${JSON.stringify(snapshot)}, shouldStop: () => { slow(); return stop; } });
+        process.stdout.write("finished\\n");
+      } catch (error) {
+        process.stdout.write(error instanceof ops.StopRequested ? "stopped\\n" : String(error));
+      }
+    `;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+    let output = "";
+    child.stdout!.on("data", (chunk) => (output += chunk));
+    const exited = new Promise((resolve) => child.on("exit", resolve));
+    await ops.poll(() => (output.includes("started") ? true : undefined), "the pass to start", 10_000, 20);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const signalled = Date.now();
+    child.kill("SIGTERM");
+    await exited;
+    expect(output).toContain("stopped");
+    expect(Date.now() - signalled).toBeLessThan(1_500);
+  });
+
+  it("hashes every file when nothing asks it to stop, and stops before the next file when asked", async () => {
     const fixture = buildSnapshotFixture();
     const manifest = JSON.parse(fs.readFileSync(path.join(fixture.snapshotDir, "manifest.json"), "utf8"));
     const snapshot = {
@@ -507,11 +545,11 @@ describe("the checksum pass a drill can be asked to leave", () => {
       configDir: path.join(fixture.snapshotDir, "config"),
     };
     let asked = 0;
-    expect(ops.verifySnapshotIntegrity({ snapshot, shouldStop: () => (asked += 1) < 0 })).toEqual({ ok: true, problems: [] });
+    expect(await ops.verifySnapshotIntegrity({ snapshot, shouldStop: () => (asked += 1) < 0 })).toEqual({ ok: true, problems: [] });
     const files = manifest.data.files.length + manifest.config.files.length + 1;
     expect(asked).toBe(files);
     let calls = 0;
-    expect(() => ops.verifySnapshotIntegrity({ snapshot, shouldStop: () => (calls += 1) === 2 })).toThrow(ops.StopRequested);
+    await expect(ops.verifySnapshotIntegrity({ snapshot, shouldStop: () => (calls += 1) === 2 })).rejects.toThrow(ops.StopRequested);
     expect(calls).toBe(2);
   });
 });
