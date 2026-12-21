@@ -114,13 +114,14 @@ holds no secret, and no secret is in its arguments (its settings are file names 
 ### Backup status
 
 With `BACKUP_STATUS_TOKEN_SHA256` set, the Worker has one more route,
-`POST /api/internal/backup-status`, which the host's backup script posts `status.json` to over the
+`POST /api/internal/backup-status`, which the host's backup scripts post their status to over the
 private Compose network (`docs/deployment.md`, "Backup status for Admins"). A request from outside
-meets three guards. Caddy answers 404 for `/api/internal/*`, and for any path with a `.` or `..`
-segment in any spelling, before it proxies. A path rule alone is not enough, because a proxy and the
-Worker can read one path in two ways: `/a%2fb/../api/internal/backup-status` is
-`/a/api/internal/backup-status` to Caddy and the route itself to the Worker. So the Worker also
-refuses a request that carries `X-Confab-Client-Ip`, which Caddy sets on all it forwards, and one
+meets three guards. Caddy answers 404 for `/api/internal/*`, and proxies nothing but a well-formed
+path: one with no empty, `.` or `..` segment and no encoded dot, slash or backslash. A rule that names
+the route alone is not enough, because a proxy and the Worker can read one target in two ways:
+`/a%2fb/../api/internal/backup-status` is `/a/api/internal/backup-status` to Caddy, and
+`x:http://localhost/api/internal/backup-status` has no path at all, and the Worker reads both as the
+route. So the Worker also refuses a request that carries `X-Confab-Client-Ip`, which Caddy sets on all it forwards, and one
 whose bearer token's SHA-256 does not match, compared in constant time. Every refusal is the unknown route's 404. The Worker stores only
 a record of a fixed shape: closed codes, timestamps, counts, destination IDs of 1 to 16 capital
 letters and digits, and snapshot ids of fixed forms. No path, repository URL, provider message or

@@ -2303,8 +2303,10 @@ exit status nor its snapshot.** The next run posts again.
 
 The route the host posts to, `POST /api/internal/backup-status`, is not reachable from outside:
 
-- The shipped `docker/Caddyfile` answers 404 for everything under `/api/internal/`, and for any path
-  with a `.` or `..` segment (`%2e` included), before it proxies. No browser sends such a segment.
+- The shipped `docker/Caddyfile` answers 404 for everything under `/api/internal/`, before it
+  proxies. It proxies only a well-formed path, and answers 404 for a target with an empty, `.` or `..`
+  segment, a segment that starts with `..`, an encoded dot, slash or backslash (`%2e`, `%2f`, `%5c`),
+  or no path at all (`x:http://localhost/...`). Confab has no such path and no browser sends one from it.
 - The Worker refuses any request with `X-Confab-Client-Ip`, which Caddy sets on all it forwards.
 - The Worker refuses any request without the token, and has no such route at all while
   `BACKUP_STATUS_TOKEN_SHA256` is unset.
@@ -2315,10 +2317,11 @@ The route the host posts to, `POST /api/internal/backup-status`, is not reachabl
    value the client sent. This is what tells the Worker that a request came from outside. Do not only
    remove the header: a request without it looks like one from the private network, and then the
    token is the only guard. Rate limits need the header too (`TRUST_PROXY_CLIENT_IP`).
-2. Refuse `/api/internal/` and paths with dot segments, as the shipped Caddyfile does. Do not rely on
-   a path rule alone. A proxy and the Worker can resolve one path differently: Caddy reads
-   `/a%2fb/../api/internal/backup-status` as `/a/api/internal/backup-status`, and the Worker reads it
-   as the route.
+2. Refuse `/api/internal/` and every target that is not a well-formed path, as the shipped Caddyfile
+   does (`@malformed`). Do not rely on a rule that names the path alone. A proxy and the Worker can
+   read one target differently: Caddy reads `/a%2fb/../api/internal/backup-status` as
+   `/a/api/internal/backup-status` and finds no path in
+   `x:http://localhost/api/internal/backup-status`, and the Worker reads both as the route.
 
 Every refusal is the same 404 an unknown route gives, so a failed post says only "404". Check that
 the hash matches the token, that `workerd` was recreated after you set it, that no more than 30
@@ -3544,7 +3547,8 @@ with `CONFAB_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and run
    (conversation, sequence, client idempotency key, Message body/author, no email), then confirms
    Caddy's access logs record the closed `/ws` upgrade as `101`.
 5. The internal backup status route is not reachable through Caddy: with a valid token and body,
-   every spelling of `/api/internal/backup-status` that a server might resolve to it gets Caddy's own
+   every spelling of `/api/internal/backup-status` that a server might resolve to it, sent literally
+   (dot segments, encoded separators, absolute-form and opaque targets), gets Caddy's own
    `404` (no `Via` header, which every proxied response has) and nothing is stored, while the same
    post from the `backend` network is stored.
 6. Attachments through Caddy: uploads a PNG and an HTML file as streamed `POST /api/attachments`

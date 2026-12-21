@@ -896,7 +896,7 @@ async function checkInternalRouteThroughCaddy(ca) {
     unknown.status === 404 && /caddy/i.test(unknown.headers.via ?? "") && unknown.text.includes("not_found"),
     `the Worker's own 404 does not carry Caddy's Via header, so this check cannot tell the two apart: ${unknown.status} ${JSON.stringify(unknown.headers)} ${unknown.text}`,
   );
-  // Every spelling that a server might resolve to the route.
+  // Every spelling that a server might resolve to the route, sent as it is written here.
   const resolving = [
     BACKUP_STATUS_PATH,
     `${BACKUP_STATUS_PATH}/`,
@@ -923,30 +923,35 @@ async function checkInternalRouteThroughCaddy(ca) {
     "/a%2fb%2fc/../api/internal/backup-status",
     "/api/internal/x%2fy/../backup-status",
     "/a%5Cb%2fc/../api/internal/backup-status",
+    `https://${LOCAL_HOST}${BACKUP_STATUS_PATH}`,
     `https://${LOCAL_HOST}/a%2fb/../api/internal/backup-status`,
-  ];
-  for (const requestPath of resolving) {
-    const response = await send(requestPath);
-    assert(answeredByCaddy(response), `POST ${requestPath} through Caddy was not Caddy's own 404: ${response.status} via ${response.headers.via} ${response.text}`);
-  }
-  assert(answeredByCaddy(await send(BACKUP_STATUS_PATH, "GET")), "GET on the internal route through Caddy reached the Worker");
-  // A backslash is a separator to a browser's URL parser but not to Caddy, which forwards it as %5C:
-  // the Worker must not read that as the route either (it serves such a path as a page or an unknown route).
-  for (const requestPath of [
+    // A target with an opaque part: Caddy sees no path in it and forwards what follows the scheme, an absolute URL.
+    `x:http://${LOCAL_HOST}${BACKUP_STATUS_PATH}`,
+    `x:http://workerd:8787${BACKUP_STATUS_PATH}`,
+    `x:http://workerd:8787${BACKUP_STATUS_PATH}?x=1`,
+    `http:http://${LOCAL_HOST}${BACKUP_STATUS_PATH}`,
+    `https:https://${LOCAL_HOST}${BACKUP_STATUS_PATH}`,
+    `x:${BACKUP_STATUS_PATH}`,
+    `x:${BACKUP_STATUS_PATH.slice(1)}`,
+    `x://${LOCAL_HOST}${BACKUP_STATUS_PATH}`,
+    `//${LOCAL_HOST}${BACKUP_STATUS_PATH}`,
+    // A backslash is a separator to a browser's URL parser; Caddy forwards it as %5C.
     "/api\\internal\\backup-status",
     "/api/internal\\backup-status",
     "/api%5Cinternal%5Cbackup-status",
     "/a%2fb\\..\\api/internal/backup-status",
     "/a%2fb/..\\api/internal/backup-status",
     "/a%2fb%5C..%5Capi/internal/backup-status",
-  ]) {
+  ];
+  for (const requestPath of resolving) {
     const response = await send(requestPath);
-    assert(response.status === 404 || response.status === 405, `POST ${requestPath} through Caddy returned ${response.status}: ${response.text}`);
+    assert(answeredByCaddy(response), `POST ${requestPath} through Caddy was not Caddy's own 404: ${response.status} via ${response.headers.via} ${response.text}`);
   }
+  assert(answeredByCaddy(await send(BACKUP_STATUS_PATH, "GET")), "GET on the internal route through Caddy reached the Worker");
   const report = await smokeAdminClient.get("/api/admin/backup-status");
   assert(report.status === 200 && report.json().report === null, `a status was stored through Caddy: ${report.text}`);
-  // Dots that are not a path segment of their own are ordinary, and so is anything in the query.
-  for (const requestPath of ["/api/health?q=/../x", "/api/health?next=%2F..%2Fx", "/a..b/c", "/x/...", "/.well-known/x", "/reset/a.b"]) {
+  // Ordinary targets still reach the Worker: absolute form, single dots inside a segment, other encoded characters, and anything in the query.
+  for (const requestPath of [`https://${LOCAL_HOST}/api/health`, `https://${LOCAL_HOST}`, "/api/health?q=/../x", "/api/health?next=%2F..%2Fx", "/a..b/c/", "/.well-known/x", "/reset/a.b", "/x%20y/%F0%9F%91%8D"]) {
     const response = await send(requestPath, "GET");
     assert(response.status === 200 && response.headers.via !== undefined, `GET ${requestPath} through Caddy did not reach the Worker: ${response.status}`);
   }

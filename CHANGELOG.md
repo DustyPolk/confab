@@ -12,8 +12,10 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 ### Upgrade notes
 
 - **Recreate Caddy** after you update the checkout: `docker compose up -d --build --force-recreate`.
-  `docker/Caddyfile` now answers 404 for `/api/internal/*` and for any path with a `.` or `..`
-  segment, and a running Caddy keeps the old file. If you use your own proxy or Caddyfile, make sure
+  `docker/Caddyfile` now answers 404 for `/api/internal/*` and for any request target that is
+  not a well-formed path (an empty, `.` or `..` segment, a segment that starts with `..`, an encoded
+  dot, slash or backslash, or an opaque target such as `x:http://localhost/...`); no path of the app
+  is one. A running Caddy keeps the old file. If you use your own proxy or Caddyfile, make sure
   it sets `X-Confab-Client-Ip` on every request it forwards, and add the same rules; a path rule
   alone can be got around (`docs/deployment.md`, "Backup status for Admins").
 - **Install the updated `deploy/systemd/confab-backup.service`** (or set `TimeoutStopSec=150s`): with

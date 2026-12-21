@@ -77,14 +77,18 @@
 		?Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self' wss://{$CONFAB_DOMAIN}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
 	}
 
-	# No client sends "." or ".." as a path segment: browsers resolve them
-	# first. Caddy forwards the path as it was sent, and Caddy and the Worker
-	# resolve such a segment differently beside an encoded slash
-	# (/a%2fb/../api/internal/... is /a/api/internal/... here and
-	# /api/internal/... there), so refuse one in any spelling. The query is not
-	# looked at.
-	@dots vars_regexp {http.request.uri} (?i)^[^?]*(?:/|%2f)(?:\.|%2e){1,2}(?:/|%2f|\?|$)
-	respond @dots 404
+	# Proxy only a request target that this proxy and the Worker cannot read
+	# differently: a path of "/" segments, then an optional query that is not
+	# looked at. A segment is not empty, is not "." or "..", does not start with
+	# two dots, and holds no encoded dot, slash or backslash. The app has no such
+	# path. Two spellings that got past a rule naming only the internal route:
+	#   /a%2fb/../api/internal/...           Caddy resolves it to /a/api/internal/...
+	#   x:http://localhost/api/internal/...  Caddy sees no path at all
+	# The Worker reads the internal route in both. Caddy forwards {http.request.uri}
+	# as it stands, so this judges what the Worker gets. For an ordinary
+	# absolute-form target (GET http://host/path) it is the path and query alone.
+	@malformed not vars_regexp {http.request.uri} (?i)^(?:/\.?(?:(?:[^/?%.]|%(?:[013-46-9a-f][0-9a-f]|2[0-9a-d]|5[0-9abd-f]))\.*)+)*/?(?:\?|$)
+	respond @malformed 404
 
 	# The Worker's internal routes (the host's backup status post) are for the
 	# private network only. Answer here, before the proxy. The path matcher
