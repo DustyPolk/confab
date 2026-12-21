@@ -1678,7 +1678,7 @@ process.exit(1);
     const docker = installStackDocker(fixture, { helperFails: false, editEnvOnInspect: false, helperStillRunning: true });
     const res = runRestore(fixture, { PATH: docker.PATH });
     expect(res.status).toBe(1);
-    expect(res.output).toMatch(/A data helper container \(hlp1\) from an earlier restore is still running against \/data/);
+    expect(res.output).toMatch(/A data helper container \(hlp1\) is still running against \/data: a restore's helper, or the online snapshot helper of a backup that was killed/);
     expect(docker.calls().some((args) => args.includes("stop") || args.includes("up") || (args[0] === "run" && args[args.length - 1]!.includes('echo "restore-state $(state)"')))).toBe(false);
     expect(fs.readFileSync(fixture.envTarget, "utf8")).toBe(before);
   });

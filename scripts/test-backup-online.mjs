@@ -378,6 +378,7 @@ async function runLoadPhase(writer) {
     const run = startScript("backup.mjs", [], { CONFAB_BACKUP_DATE: dateOf(round), CONFAB_BACKUP_MODE: "online", CONFAB_BACKUP_ONLINE_FALLBACK: "fail" });
     const exit = await run.exited;
     assert(exit.code === 0, `online backup round ${round + 1} failed (exit ${exit.code}):\n${truncate(run.output())}`);
+    assert(/Starting backup nightly-\S+ \([^)]*; method online\)/.test(run.output()), `round ${round + 1}: the run does not say it starts an online backup:\n${truncate(run.output())}`);
     windows.push({ idle: [idleStart, idleEnd], snapshot: [exit.startedAt, exit.endedAt] });
     if (round === 0 || process.env.ONLINE_TEST_VERBOSE === "1") {
       process.stdout.write(`${run.output().split("\n").map((line) => `    | ${line}`).join("\n")}\n`);
@@ -588,7 +589,6 @@ child.on("close", (code, signal) => process.exit(code ?? (signal ? 128 + 15 : 1)
   return shimDir;
 }
 
-/** Waits until the shim has started the helper container, or fails with what the backup said if it ended first. */
 /** A docker shim on PATH: runs the helper, then adds one file to the file count its successful report claims, as a helper that lies would. */
 function writeLyingReportShim() {
   const directory = path.join(tmpDir, "shim-lying");
@@ -636,6 +636,7 @@ function waitForWorkspaceDatabaseClosed() {
   assert(closed.status === 0, `workerd never closed the Workspace database (the Durable Object was not evicted in 180 s): ${closed.stdout} ${closed.stderr}`);
 }
 
+/** Waits until the shim has started the helper container, or fails with what the backup said if it ended first. */
 async function waitForHelper(started, marker) {
   let ended = null;
   started.exited.then((exit) => (ended = exit));

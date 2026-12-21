@@ -1894,13 +1894,14 @@ existing destination is accessible to group or other users.
   a deterministic date for tests or manual runs. Dates are validated as real calendar dates.
 - **Weekly id:** `weekly-YYYY-Www`, where `YYYY-Www` is the ISO-8601 week of the promoted nightly's
   backup date. The weekly directory sits under `weekly/`.
-- **Manifest:** `manifest.json` has `schemaVersion: 1`, `complete: true`, `kind`, `id`, `backupDate`,
+- **Manifest:** `manifest.json` has `schemaVersion: 2`, `complete: true`, `kind`, `id`, `backupDate`,
   `weekday` (ISO Monday=1..Sunday=7), `week`, `createdAt`, `promotedFrom`/`promotedAt`, `tool`,
   `deployment`, `worker`, `image`, `capture`, `data` (top-level entries, file count/total bytes,
   per-file `path`/`size`/`sha256`), `config` (per-file `name`/`originalPath`/`scope`/`storage`/
   `size`/`sha256`/`mode`, rendered Compose, excluded volumes), and `retention`. Invalid or
   unrecognized directories under `nightly/` or `weekly/` are never counted for retention and are
-  never pruned automatically; the script logs a warning so an operator can inspect them.
+  never pruned automatically; the script logs a warning so an operator can inspect them. A
+  version 1 manifest, written by an earlier release, is still read.
 
 ### Weekly promotion rules
 

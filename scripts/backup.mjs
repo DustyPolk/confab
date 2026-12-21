@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-// Host-side quiesced backup for the self-hosted Confab production stack.
+// Host-side backup for the self-hosted Confab production stack: an online
+// snapshot read beside the running workerd by a helper container
+// (scripts/lib/online-snapshot.mjs), or, when that is not wanted or not
+// possible, the stop-and-copy method in steps 1 to 3.
 //
 // What it does (see docs/deployment.md, "Backups, restore, and upgrades"):
 //   1. Stops the Compose `workerd` service gracefully (SIGTERM, Compose's 30s
@@ -100,7 +103,7 @@ const LOCAL_MARGIN_MS = 10 * 60_000;
 /** How long the restart may take to report a running container when no health URL is set. */
 const RUNNING_WAIT_MS = 15_000;
 
-const HELP = `Quiesced host-side backup for Confab.
+const HELP = `Host-side backup for Confab: an online snapshot while workerd serves, or stop-and-copy.
 
 Usage:
   node scripts/backup.mjs [--date YYYY-MM-DD] [--mode online|quiesced]
@@ -126,10 +129,13 @@ Environment:
   CONFAB_DEST_<ID>_*                Each destination's settings (see env/backup.env.example)
   CONFAB_BACKUP_PING_URL            Optional URL pinged on success, <URL>/fail on failure
 
-The backup stops the workerd service briefly, copies the whole /data directory
-(SQLite and local R2 together), deployment configuration, and pinned image
-metadata, restarts workerd in every path, and prunes to 7 nightly + 4 weekly
-snapshots. Snapshots live under:
+By default the backup reads an online snapshot of /data (SQLite and the stored
+files it references) from a helper container while workerd keeps serving. When
+that is not possible it falls back, unless CONFAB_BACKUP_ONLINE_FALLBACK=fail,
+to stopping workerd briefly, copying the whole /data directory, and restarting
+workerd in every path. Either way it captures the deployment configuration and
+pinned image metadata, and prunes to 7 nightly + 4 weekly snapshots. Snapshots
+live under:
   <backup-dir>/nightly/nightly-YYYY-MM-DD/
   <backup-dir>/weekly/weekly-YYYY-Www/
 `;
@@ -419,16 +425,16 @@ async function runBackup({ config, plan, promotionWeekday, context, signal, onli
       if (copyError !== null) {
         throw copyError;
       }
+      const dropped = ops.dropEmptyWalFiles(dataDir, workerLayout.sqliteDir);
+      if (dropped.length > 0) {
+        logger.info(`Left out ${dropped.join(", ")}: an empty write-ahead log and its index, which the online snapshot helper leaves beside a database workerd had closed. They hold no data.`);
+      }
       if (workerdWasRunning) {
         logger.info(`workerd maintenance window: ${maintenanceWindowMs}ms (stop, data copy, restart)`);
       }
     }
     await checkpoint("after the copy; workerd is running and nothing was committed");
 
-      const dropped = ops.dropEmptyWalFiles(dataDir, workerLayout.sqliteDir);
-      if (dropped.length > 0) {
-        logger.info(`Left out ${dropped.join(", ")}: an empty write-ahead log and its index, which the online snapshot helper leaves beside a database workerd had closed. They hold no data.`);
-      }
     // ---- Validate the copied data and build the manifest --------------------
     // The copy loses the restore's own names first, so the manifest describes exactly what the snapshot holds.
     // An online snapshot copies only the databases, the stored files, and an empty cache/, so it holds none of those names.
@@ -678,7 +684,7 @@ function localPhaseLimitMs(config, graceSeconds, online) {
  */
 async function backupRun({ config, plan, promotionWeekday, pingProblem, online }) {
   logger.info(
-    `Starting quiesced backup ${plan.nightlyId} (backup date ${plan.date}, ${weekdayName(plan.weekday)})` +
+    `Starting backup ${plan.nightlyId} (backup date ${plan.date}, ${weekdayName(plan.weekday)}; method ${online.settings.mode})` +
       `${plan.promoted ? `; weekly promotion ${plan.weeklyId}` : ""}`,
   );
   const context = preflight({ config });

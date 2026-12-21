@@ -3492,8 +3492,9 @@ export function restoreDataTransaction({ dataMount, helperImage, snapshotDir, lo
 /**
  * Removes data helper containers a killed docker client left behind (Created
  * or Exited, holding this install's data volume or directory), and throws if
- * one is still running: an earlier restore's helper is then still changing
- * /data. Called under the backup lock, before anything live changes.
+ * one is still running: a restore's helper may still be changing /data, or a
+ * killed backup's online snapshot helper still reading it. Called under the
+ * backup lock, before anything live changes.
  */
 export function clearLeftoverDataHelpers(dataMount) {
   const label = dataHelperLabel(dataMount);
@@ -3506,7 +3507,7 @@ export function clearLeftoverDataHelpers(dataMount) {
     }
     if (state === "running" || state === "restarting") {
       throw new Error(
-        `A data helper container (${id}) from an earlier restore is still running against /data. Wait for it to exit (docker ps --filter label=${label}); no live state was changed.`,
+        `A data helper container (${id}) is still running against /data: a restore's helper, or the online snapshot helper of a backup that was killed. Wait for it to exit (docker ps --filter label=${label}); no live state was changed.`,
       );
     }
     leftovers.push(id);
