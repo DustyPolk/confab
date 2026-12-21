@@ -39,6 +39,7 @@ import {
   RESTORE_SAFETY_DIR_NAME,
   getConfigFileDescriptor,
   parseSnapshotId,
+  printable,
   snapshotRelativePath,
   validateConfigFileMode,
 } from "./lib/backup.mjs";
@@ -164,34 +165,42 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
 }
 
+/** Writes each line of `text` made printable: --list shows directory names and manifest values. */
+function writeLines(stream, text) {
+  stream.write(`${text.split("\n").map((line) => printable(line)).join("\n")}\n`);
+}
+
 function listSnapshots(config) {
   if (!fs.existsSync(config.backupDir)) {
-    process.stdout.write(`No snapshots found: backup directory ${config.backupDir} does not exist.\n`);
+    writeLines(process.stdout, `No snapshots found: backup directory ${config.backupDir} does not exist.`);
     return;
   }
   const discovery = ops.discoverSnapshots({ backupDir: config.backupDir, logger });
   for (const invalid of discovery.invalid) {
-    process.stderr.write(
-      `warning: ignoring invalid or unrecognized snapshot directory ${invalid.dir}: ${invalid.problems.join("; ")}\n`,
+    writeLines(
+      process.stderr,
+      `warning: ignoring invalid or unrecognized snapshot directory ${invalid.dir}: ${invalid.problems.join("; ")}`,
     );
   }
   if (discovery.snapshots.length === 0) {
-    process.stdout.write(`No complete snapshots found under ${config.backupDir}.\n`);
+    writeLines(process.stdout, `No complete snapshots found under ${config.backupDir}.`);
     return;
   }
-  process.stdout.write(`Snapshots in ${config.backupDir} (newest first per kind):\n\n`);
-  process.stdout.write(
-    `  ${"KIND".padEnd(7)} ${"SNAPSHOT".padEnd(22)} ${"BACKUP DATE".padEnd(11)} ${"WEEK".padEnd(8)} ${"DATA".padEnd(23)} ${"WORKERD".padEnd(13)} CREATED\n`,
+  writeLines(process.stdout, `Snapshots in ${config.backupDir} (newest first per kind):\n`);
+  writeLines(
+    process.stdout,
+    `  ${"KIND".padEnd(7)} ${"SNAPSHOT".padEnd(22)} ${"BACKUP DATE".padEnd(11)} ${"WEEK".padEnd(8)} ${"DATA".padEnd(23)} ${"WORKERD".padEnd(13)} CREATED`,
   );
   for (const snapshot of discovery.snapshots) {
     const manifest = snapshot.manifest;
     const data = `${manifest.data.fileCount} files/${formatBytes(manifest.data.totalBytes)}`;
     const promoted = manifest.promotedFrom === null ? "" : `  (promoted from ${manifest.promotedFrom})`;
-    process.stdout.write(
-      `  ${snapshot.kind.padEnd(7)} ${snapshot.id.padEnd(22)} ${manifest.backupDate.padEnd(11)} ${manifest.week.padEnd(8)} ${data.padEnd(23)} ${String(manifest.image.pinned.workerd).padEnd(13)} ${manifest.createdAt}${promoted}\n`,
+    writeLines(
+      process.stdout,
+      `  ${snapshot.kind.padEnd(7)} ${snapshot.id.padEnd(22)} ${manifest.backupDate.padEnd(11)} ${manifest.week.padEnd(8)} ${data.padEnd(23)} ${String(manifest.image.pinned.workerd).padEnd(13)} ${manifest.createdAt}${promoted}`,
     );
   }
-  process.stdout.write(`\nRestore with: node scripts/restore.mjs --snapshot <id>\n`);
+  writeLines(process.stdout, `\nRestore with: node scripts/restore.mjs --snapshot <id>`);
 }
 
 /**

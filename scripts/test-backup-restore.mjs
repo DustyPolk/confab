@@ -1922,6 +1922,19 @@ const HOSTILE_CASES = [
     downloads: false,
   },
   {
+    name: "hidden-characters",
+    describe: "terminal escapes and bidi controls in the manifest's strings",
+    mutate: ({ manifest }) => {
+      manifest.image.pinned.caddy = "2.11.9\u001b]0;owned-title\u0007";
+      manifest.image.caddy = { ref: "caddy:2.11.9", id: "\u001b[2Jsha256:cleared", repoDigests: [] };
+      manifest.deployment.envFile = "/etc/confab/\u202eenv.production";
+      manifest.image.git = { commit: "73b0b26\u009b31m", dirty: false, branch: null };
+    },
+    expected: /not a valid nightly-2026-12-13 manifest/,
+    hostileText: "owned-title",
+    downloads: false,
+  },
+  {
     name: "corrupted-pack",
     describe: "a corrupted pack file",
     damageRepo: ({ repo }) => corruptLargestPack(repo),
@@ -1930,6 +1943,12 @@ const HOSTILE_CASES = [
   },
 ];
 
+/** Output from a script reading a hostile repository holds no control byte but newline, nor a bidi or invisible character. */
+function assertPrintable(output, label) {
+  const found = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/u.exec(output);
+  assert(found === null, `${label}: the output holds ${found === null ? "" : JSON.stringify(found[0])}:\n${truncate(JSON.stringify(output))}`);
+}
+
 async function runRemoteHostilePhase() {
   const before = liveFingerprint();
   for (const hostile of HOSTILE_CASES) {
@@ -1937,6 +1956,7 @@ async function runRemoteHostilePhase() {
     const asked = hostile.asks ?? RESTORE_SNAPSHOT_ID;
     const failure = runNodeScript("restore.mjs", ["--from", "HOSTILE", "--snapshot", asked], { ...built.env, CONFAB_HEALTH_TIMEOUT_SECONDS: "5" });
     const output = combinedOutput(failure);
+    assertPrintable(output, `restore from a repository with ${hostile.describe}`);
     assert(failure.status !== 0, `restore from a repository with ${hostile.describe} exited 0:\n${truncate(output)}`);
     assert(hostile.expected.test(output), `${hostile.describe}: the refusal did not match ${hostile.expected}:\n${truncate(output)}`);
     assert(!output.includes(built.password), `${hostile.describe}: the output holds the repository password`);
@@ -1956,7 +1976,10 @@ async function runRemoteHostilePhase() {
     // The drill refuses the same snapshot, records nothing, and changes nothing live.
     const statusPath = path.join(backupDir, "status.json");
     const statusBefore = fs.readFileSync(statusPath, "utf8");
+    const listed = runNodeScript("restore.mjs", ["--from", "HOSTILE", "--list"], built.env);
+    assertPrintable(combinedOutput(listed), `--list of a repository with ${hostile.describe}`);
     const drill = runNodeScript("backup-verify.mjs", ["--destination", "HOSTILE"], built.env);
+    assertPrintable(combinedOutput(drill), `the drill of a repository with ${hostile.describe}`);
     assert(drill.status !== 0, `the drill passed a repository with ${hostile.describe}:\n${truncate(combinedOutput(drill))}`);
     assert(fs.readFileSync(statusPath, "utf8") === statusBefore, `${hostile.describe}: a failed drill changed status.json`);
     if (hostile.hostileText !== undefined) {
@@ -1967,7 +1990,7 @@ async function runRemoteHostilePhase() {
     note(`${hostile.describe}: restore and drill refused, nothing left behind, live state unchanged`);
   }
   checkSummaries.push(
-    "restore from a hostile destination (a file the manifest does not list, a symlink in data/, a wrong checksum, a confab-id tag naming another id, a manifest claiming more bytes than free, a corrupted pack): each refused before any live change, the drill refuses the same, no staging, lock or restic container left, nothing from the repository repeated",
+    "restore from a hostile destination (a file the manifest does not list, a symlink in data/, a wrong checksum, a confab-id tag naming another id, a manifest claiming more bytes than free, terminal escapes and bidi controls in manifest strings, a corrupted pack): each refused before any live change, the drill refuses the same, no staging, lock or restic container left, nothing from the repository repeated, no control byte in any output of restore, --list or the drill",
   );
 }
 

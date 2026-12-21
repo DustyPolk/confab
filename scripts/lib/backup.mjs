@@ -1039,12 +1039,191 @@ function validateConfigSection(config, problems) {
  * problem found so operators see all issues at once. Used before retention
  * counts a snapshot as valid and before restore touches any live state.
  */
+/**
+ * Characters a terminal acts on or that hide or reorder text: C0 controls
+ * (tab and newline included), DEL, C1 controls, soft hyphen, the Unicode
+ * format and bidirectional controls, line and paragraph separators, the byte
+ * order mark, and unpaired surrogates.
+ */
+const HIDDEN_CHARACTERS =
+  /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2028\u2029\u2060-\u206f\ufeff\ufff9-\ufffb]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/gu;
+
+export function hasHiddenCharacters(text) {
+  HIDDEN_CHARACTERS.lastIndex = 0;
+  const found = HIDDEN_CHARACTERS.test(text);
+  HIDDEN_CHARACTERS.lastIndex = 0;
+  return found;
+}
+
+/** `text` with every character in HIDDEN_CHARACTERS replaced by "?", so it prints as what it is. */
+export function printable(text) {
+  return String(text).replace(HIDDEN_CHARACTERS, "?");
+}
+
+const MANIFEST_STRING_MAX = 4096;
+const MAX_HIDDEN_CHARACTER_PROBLEMS = 5;
+
+/**
+ * Every key and string in the manifest, at any depth: none may hold a hidden
+ * character or pass MANIFEST_STRING_MAX. A manifest from a repository is
+ * hostile, and parts of it are printed.
+ */
+function hiddenCharacterProblems(manifest) {
+  const problems = [];
+  const visit = (value, at) => {
+    if (problems.length >= MAX_HIDDEN_CHARACTER_PROBLEMS) {
+      return;
+    }
+    if (typeof value === "string") {
+      if (hasHiddenCharacters(value)) {
+        problems.push(`${at} holds a control or invisible character.`);
+      } else if (value.length > MANIFEST_STRING_MAX) {
+        problems.push(`${at} is longer than ${MANIFEST_STRING_MAX} characters.`);
+      }
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => visit(item, `${at}[${index}]`));
+      return;
+    }
+    if (isPlainObject(value)) {
+      for (const [key, item] of Object.entries(value)) {
+        if (hasHiddenCharacters(key) || key.length > 128) {
+          problems.push(`${at} has a key with a control or invisible character, or longer than 128 characters.`);
+          continue;
+        }
+        visit(item, `${at}.${key}`);
+      }
+    }
+  };
+  visit(manifest, "manifest");
+  return problems;
+}
+
+const MANIFEST_PATTERNS = {
+  toolName: /^[a-z][a-z0-9-]{0,63}$/,
+  version: /^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}$/,
+  composeName: /^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$/,
+  envName: /^[A-Za-z_][A-Za-z0-9_]{0,127}$/,
+  imageRef: /^[A-Za-z0-9][A-Za-z0-9_.\/:@+-]{0,511}$/,
+  imageId: /^sha256:[0-9a-f]{64}$/,
+  labelKey: /^[A-Za-z0-9][A-Za-z0-9_.\/-]{0,127}$/,
+  dockerTime: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/,
+  gitCommit: /^[0-9a-f]{7,64}$/,
+};
+
+/**
+ * The manifest strings restore, the drill and --list print or pass to Docker,
+ * each held to the shape the backup writes. Strings this does not name are
+ * still covered by hiddenCharacterProblems.
+ */
+function manifestShapeProblems(m) {
+  const problems = [];
+  const check = (value, pattern, at, { optional = false, nullable = false } = {}) => {
+    if ((optional && value === undefined) || (nullable && value === null)) {
+      return;
+    }
+    if (typeof value !== "string" || !pattern.test(value)) {
+      problems.push(`${at} does not have the expected form.`);
+    }
+  };
+  const P = MANIFEST_PATTERNS;
+  if (isPlainObject(m.tool)) {
+    check(m.tool.name, P.toolName, "manifest.tool.name");
+    check(m.tool.version, P.version, "manifest.tool.version", { optional: true });
+  }
+  const deployment = isPlainObject(m.deployment) ? m.deployment : {};
+  if (Array.isArray(deployment.services)) {
+    deployment.services.forEach((service, index) => check(service, P.composeName, `deployment.services[${index}]`));
+  }
+  if (isPlainObject(deployment.dataMount) && deployment.dataMount.type === "volume") {
+    check(deployment.dataMount.name, P.composeName, "deployment.dataMount.name");
+    check(deployment.dataMount.source, P.composeName, "deployment.dataMount.source");
+  }
+  if (Array.isArray(deployment.excludedVolumes)) {
+    deployment.excludedVolumes.forEach((volume, index) =>
+      check(isPlainObject(volume) ? volume.name : undefined, P.composeName, `deployment.excludedVolumes[${index}].name`),
+    );
+  }
+  if (isPlainObject(deployment.composeEnv)) {
+    for (const key of Object.keys(deployment.composeEnv)) {
+      if (!P.envName.test(key)) {
+        problems.push("deployment.composeEnv has a key that is not an environment variable name.");
+      }
+    }
+  }
+  const image = isPlainObject(m.image) ? m.image : {};
+  if (isPlainObject(image.app)) {
+    check(image.app.ref, P.imageRef, "image.app.ref");
+    check(image.app.created, P.dockerTime, "image.app.created", { optional: true, nullable: true });
+    if (image.app.labels !== undefined) {
+      if (!isPlainObject(image.app.labels)) {
+        problems.push("image.app.labels must be an object.");
+      } else {
+        for (const [key, value] of Object.entries(image.app.labels)) {
+          if (!P.labelKey.test(key)) {
+            problems.push("image.app.labels has a key that is not a label name.");
+          }
+          check(value, P.version, "an image.app.labels value");
+        }
+      }
+    }
+  }
+  if (isPlainObject(image.pinned)) {
+    check(image.pinned.workerd, P.version, "image.pinned.workerd");
+    check(image.pinned.caddy, P.version, "image.pinned.caddy");
+    for (const field of ["workerdImage", "caddyImage", "nodeBuildImage"]) {
+      check(image.pinned[field], P.imageRef, `image.pinned.${field}`, { optional: true, nullable: true });
+    }
+  }
+  for (const field of ["workerdBase", "caddy"]) {
+    const base = image[field];
+    if (base === undefined || base === null) {
+      continue;
+    }
+    if (!isPlainObject(base)) {
+      problems.push(`image.${field} must be an object or null.`);
+      continue;
+    }
+    check(base.ref, P.imageRef, `image.${field}.ref`);
+    check(base.id, P.imageId, `image.${field}.id`, { nullable: true });
+    if (base.repoDigests !== undefined) {
+      if (!Array.isArray(base.repoDigests)) {
+        problems.push(`image.${field}.repoDigests must be an array.`);
+      } else {
+        base.repoDigests.forEach((digest, index) => check(digest, P.imageRef, `image.${field}.repoDigests[${index}]`));
+      }
+    }
+  }
+  if (image.git !== undefined && image.git !== null) {
+    if (!isPlainObject(image.git)) {
+      problems.push("image.git must be an object or null.");
+    } else {
+      check(image.git.commit, P.gitCommit, "image.git.commit");
+      if (image.git.dirty !== null && typeof image.git.dirty !== "boolean") {
+        problems.push("image.git.dirty must be a boolean or null.");
+      }
+      if (image.git.branch !== null && typeof image.git.branch !== "string") {
+        problems.push("image.git.branch must be a string or null.");
+      }
+    }
+  }
+  check(image.packageVersion, P.version, "image.packageVersion", { optional: true, nullable: true });
+  return problems;
+}
+
 export function validateManifest(manifest, expected = {}) {
   const problems = [];
   if (!isPlainObject(manifest)) {
     return { ok: false, problems: ["manifest must be a JSON object."] };
   }
   const m = manifest;
+  const hidden = hiddenCharacterProblems(m);
+  if (hidden.length > 0) {
+    // Nothing else is checked: later problems quote manifest values.
+    return { ok: false, problems: hidden };
+  }
+  problems.push(...manifestShapeProblems(m));
   if (m.schemaVersion !== SNAPSHOT_SCHEMA_VERSION) {
     problems.push(
       `manifest.schemaVersion must be ${SNAPSHOT_SCHEMA_VERSION}; found ${JSON.stringify(m.schemaVersion)}.`,

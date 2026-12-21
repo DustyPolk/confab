@@ -41,6 +41,7 @@ import {
   parseJsonc,
   parseSnapshotId,
   validateManifest,
+  printable,
 } from "./backup.mjs";
 import { parseComposeYaml, validateEnvFileForCompose } from "./compose.mjs";
 
@@ -78,9 +79,11 @@ function guardOutputStreams() {
 export function createLogger(scope) {
   guardOutputStreams();
   const prefix = `[${scope}]`;
+  // Messages can quote a manifest, a repository or Compose: every line is made printable before it is written.
   const write = (stream, text) => {
+    const lines = String(text).split("\n").map((line) => printable(line));
     try {
-      stream.write(`${prefix} ${text}\n`);
+      stream.write(`${prefix} ${lines.join("\n")}\n`);
     } catch {
       // The terminal or pipe is gone; see guardOutputStreams.
     }
