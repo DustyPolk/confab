@@ -34,6 +34,7 @@ function destination(): Destination {
 function subcommand(args: readonly string[]): string {
   let index = args.indexOf("--json") + 1;
   while (args[index] === "-o") index += 2;
+  if (args[index] === "--no-lock") index += 1;
   return args[index] ?? "";
 }
 
@@ -51,7 +52,11 @@ type Reply = {
   takesMs?: number;
   /** Runs when the command does, with the restore directory: how a test makes the download write files. */
   effect?: (restoreDir: string) => void;
+  /** What restic writes to stderr, given to a reader that reads it. */
+  errorLines?: string[];
 };
+
+const RESTORE_SUMMARY = JSON.stringify({ message_type: "summary", total_files: 4, files_restored: 4, total_bytes: 3, bytes_restored: 3 });
 
 /** Stages what a faithful `restic restore` of the manifest would write. */
 function writeGoodTree(restoreDir: string, text = manifestText) {
@@ -69,7 +74,7 @@ function harness(replies: Record<string, Reply> = {}, { free = 10 ** 12, signal 
     snapshots: { lines: goodCatalog() },
     dump: { lines: manifestText.split("\n") },
     ls: { lines: goodListing() },
-    restore: { effect: (dir) => writeGoodTree(dir) },
+    restore: { effect: (dir) => writeGoodTree(dir), lines: [RESTORE_SUMMARY] },
   };
   const openSession = (dir: string): ResticSession => {
     restoreDir = dir;
@@ -92,6 +97,9 @@ function harness(replies: Record<string, Reply> = {}, { free = 10 ** 12, signal 
             stoppedBy = "output_limit";
             break;
           }
+        }
+        for (const line of reply.errorLines ?? []) {
+          (reader as { errorLine?: (text: string) => void }).errorLine?.(line);
         }
         const exitCode = stoppedBy === "output_limit" ? 130 : (reply.exitCode ?? 0);
         return { result: { exitCode, stoppedBy, failureHint: null }, value: reader.value() };
@@ -338,6 +346,45 @@ describe("withFetchedSnapshot", () => {
   it("removes the staging when what runs on the staged copy throws", async () => {
     await expect(fetchWith({}, {}, async () => { throw new Error("boom"); })).rejects.toThrow("boom");
     expect(stagingLeft()).toEqual([]);
+  });
+
+  describe("a restore run as root with every capability dropped", () => {
+    // What restic 0.20.0 printed restoring a uid-1000 snapshot as --user 0:0 --cap-drop ALL.
+    const ownership = (item: string) =>
+      JSON.stringify({ message_type: "error", error: { message: `lchown /restore${item}: operation not permitted` }, during: "restore", item });
+    const count = (n: number) => JSON.stringify({ message_type: "exit_error", code: 1, message: `Fatal: There were ${n} errors` });
+    const restoreReply = (errorLines: string[]) => ({ exitCode: 1, errorLines, effect: (dir: string) => writeGoodTree(dir), lines: [RESTORE_SUMMARY] });
+
+    it("is a download when every error restic reports is a file it could not chown", async () => {
+      const h = harness({ restore: restoreReply([ownership("/snapshot/manifest.json"), ownership("/snapshot/data"), ownership("/snapshot"), count(3)]) });
+      expect(await withFetchedSnapshot(h.options(backupDir), async () => "ok")).toEqual({ ok: true, value: "ok" });
+    });
+
+    it.each([
+      ["another error beside them", [ownership("/snapshot"), JSON.stringify({ message_type: "error", error: { message: "write /restore/snapshot/x: no space left on device" }, during: "restore", item: "/snapshot/x" }), count(2)]],
+      ["a count that is not theirs", [ownership("/snapshot"), count(2)]],
+      ["no final count", [ownership("/snapshot")]],
+      ["a line that is not restic's JSON", [ownership("/snapshot"), "panic: runtime error", count(1)]],
+      ["an ownership error outside the restore mount", [JSON.stringify({ message_type: "error", error: { message: "lchown /etc/passwd: operation not permitted" }, during: "restore", item: "/etc/passwd" }), count(1)]],
+      ["no ownership error at all", [count(0)]],
+    ])("is download_failed with %s", async (_name, lines) => {
+      const h = harness({ restore: restoreReply(lines as string[]) });
+      expect(await withFetchedSnapshot(h.options(backupDir), async () => "ok")).toMatchObject({ ok: false, code: "download_failed" });
+      expect(stagingLeft()).toEqual([]);
+    });
+
+    it("is download_failed when restic printed no summary", async () => {
+      const h = harness({ restore: { ...restoreReply([ownership("/snapshot"), count(1)]), lines: [] } });
+      expect(await withFetchedSnapshot(h.options(backupDir), async () => "ok")).toMatchObject({ ok: false, code: "download_failed" });
+    });
+  });
+
+  it("asks restic for no repository lock on every read, so a prune is never held up", async () => {
+    const h = harness();
+    await withFetchedSnapshot(h.options(backupDir), async () => "ok");
+    for (const call of h.calls) {
+      expect(call.args, call.verb).toContain("--no-lock");
+    }
   });
 
   it("removes a staging tree whose directories restic restored with no permissions", async () => {

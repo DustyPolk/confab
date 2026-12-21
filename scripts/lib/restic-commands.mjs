@@ -53,9 +53,20 @@ export function resticGlobalArgs(destination) {
   return args;
 }
 
+/**
+ * The global arguments for a command that only reads: `--no-lock` makes restic
+ * take no repository lock (restic 0.20 honours it for cat, snapshots, ls, dump
+ * and restore). A listing or a restore drill then never holds up a prune, and
+ * reads a repository whose locks directory it cannot write.
+ */
+function readOnlyArgs(destination) {
+  return [...resticGlobalArgs(destination), "--no-lock"];
+}
+
 // ---------------------------------------------------------------------------
 // Output readers. Each takes stdout one line at a time and returns its value,
-// or null when the output does not hold what the command must report.
+// or null when the output does not hold what the command must report. A
+// reader with `errorLine` is also given stderr, one line at a time.
 // ---------------------------------------------------------------------------
 
 function jsonLine(text) {
@@ -74,6 +85,51 @@ const RESTIC_ID_PATTERN = /^[0-9a-f]{8,64}$/;
 /** Reads nothing; the exit code alone says whether the command worked. */
 function exitCodeReader() {
   return { line() {}, value: () => true };
+}
+
+/** What restic says when it cannot give a restored file its recorded owner: root without CAP_CHOWN. */
+const OWNERSHIP_ERROR_PATTERN = /^lchown \/restore\/[^\n]*: operation not permitted$/;
+
+/**
+ * `restore --json`: the summary on stdout, and on stderr each error and the
+ * final count. Run as root with every capability dropped, restic cannot chown
+ * a restored file to its recorded owner. It reports each one as an error and
+ * exits 1 ("There were N errors"), where a non-root run ignores them. The
+ * staged copy's owner does not matter (the drill only reads it; a restore
+ * sets /data's owner itself), so a run whose only errors are those is a
+ * download. Any other error, or a line that is not restic's JSON, is not.
+ */
+function restoreReader() {
+  let summary = false;
+  let ownershipErrors = 0;
+  let otherErrors = 0;
+  let reported = null;
+  return {
+    line(text) {
+      if (jsonLine(text)?.message_type === "summary") {
+        summary = true;
+      }
+    },
+    errorLine(text) {
+      const message = jsonLine(text);
+      if (message === undefined) {
+        otherErrors += text.trim() === "" ? 0 : 1;
+      } else if (message?.message_type === "error" && message.during === "restore" && OWNERSHIP_ERROR_PATTERN.test(String(message.error?.message))) {
+        ownershipErrors += 1;
+      } else if (message?.message_type === "exit_error") {
+        const count = /^Fatal: There were (\d+) errors$/.exec(String(message.message));
+        reported = count === null ? -1 : Number(count[1]);
+      } else {
+        otherErrors += 1;
+      }
+    },
+    value: () => (summary ? { ownershipErrors, otherErrors, reported } : null),
+  };
+}
+
+/** Exit 1 from a restore whose only errors were the ownership errors it counted (see restoreReader). */
+function onlyOwnershipErrors(result, value) {
+  return result.exitCode === 1 && value !== null && value.otherErrors === 0 && value.ownershipErrors > 0 && value.reported === value.ownershipErrors;
 }
 
 /** `backup --json`: the summary's snapshot id and the bytes it added to the repository. */
@@ -194,7 +250,7 @@ const MODE_PATTERN = /^(?:quiesced|online)$/;
 export const resticCommands = Object.freeze({
   init: (destination) => ({ stage: "setup", args: [...resticGlobalArgs(destination), "init"], reader: exitCodeReader }),
   /** Cheap read of the repository config: proves reach, credentials, and password. */
-  probe: (destination) => ({ stage: "probe", args: [...resticGlobalArgs(destination), "cat", "config"], reader: exitCodeReader }),
+  probe: (destination) => ({ stage: "probe", args: [...readOnlyArgs(destination), "cat", "config"], reader: exitCodeReader }),
   backup(destination, { projectName, snapshotId, schemaVersion, mode, createdAt }) {
     if (!SNAPSHOT_TAG_PATTERN.test(snapshotId) || !MODE_PATTERN.test(mode) || !Number.isInteger(schemaVersion)) {
       throw new Error("Invalid snapshot identity for a restic backup.");
@@ -226,7 +282,7 @@ export const resticCommands = Object.freeze({
     if (!RESTIC_ID_PATTERN.test(resticSnapshot)) {
       throw new Error("Invalid restic snapshot id.");
     }
-    return { stage: "verify", args: [...resticGlobalArgs(destination), "ls", resticSnapshot], reader: listingReader({ maxEntries }) };
+    return { stage: "verify", args: [...readOnlyArgs(destination), "ls", resticSnapshot], reader: listingReader({ maxEntries }) };
   },
   /**
    * Every Confab snapshot, or only those tagged `confab-id:<snapshotId>`.
@@ -239,7 +295,7 @@ export const resticCommands = Object.freeze({
     }
     return {
       stage: "fetch",
-      args: [...resticGlobalArgs(destination), "snapshots", "--tag", snapshotId === null ? "confab" : `confab,confab-id:${snapshotId}`],
+      args: [...readOnlyArgs(destination), "snapshots", "--tag", snapshotId === null ? "confab" : `confab,confab-id:${snapshotId}`],
       reader: snapshotListReader,
       maxLineBytes: SNAPSHOT_LIST_LIMIT_BYTES,
     };
@@ -251,7 +307,7 @@ export const resticCommands = Object.freeze({
     }
     return {
       stage: "fetch",
-      args: [...resticGlobalArgs(destination), "dump", resticSnapshot, `${SNAPSHOT_MOUNT}/manifest.json`],
+      args: [...readOnlyArgs(destination), "dump", resticSnapshot, `${SNAPSHOT_MOUNT}/manifest.json`],
       reader: boundedTextReader(MANIFEST_DUMP_LIMIT_BYTES),
     };
   },
@@ -262,8 +318,9 @@ export const resticCommands = Object.freeze({
     }
     return {
       stage: "fetch",
-      args: [...resticGlobalArgs(destination), "restore", resticSnapshot, "--target", RESTORE_MOUNT],
-      reader: exitCodeReader,
+      args: [...readOnlyArgs(destination), "restore", resticSnapshot, "--target", RESTORE_MOUNT],
+      reader: restoreReader,
+      acceptsExit: onlyOwnershipErrors,
     };
   },
   check: (destination) => ({

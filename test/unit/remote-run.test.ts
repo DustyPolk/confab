@@ -149,6 +149,7 @@ describe("listDestination", () => {
   const fakeRun = (script: (verb: string, options: ResticRunOptions) => string[]) => async (options: ResticRunOptions) => {
     let index = options.resticArgs.indexOf("--json") + 1;
     while (options.resticArgs[index] === "-o") index += 2;
+    if (options.resticArgs[index] === "--no-lock") index += 1;
     for (const line of script(options.resticArgs[index] ?? "", options)) options.onLine(line);
     return { exitCode: 0, stoppedBy: null, failureHint: null };
   };

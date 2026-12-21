@@ -2180,6 +2180,90 @@ async function runDrillGivesWayPhase() {
 }
 
 /**
+ * A docker on PATH that runs `restic restore` as root (--user 0:0, every capability still dropped), as
+ * it runs when an operator restores with sudo. Under sudo, root owns the password file, the repository,
+ * the cache and the staging directory; here the test's own user does, so the shim adds DAC_OVERRIDE and
+ * FOWNER to stand in for that ownership. CHOWN stays dropped, so restic still cannot chown a restored file. It
+ * records restic's exit code and how many lchown errors it printed, then gives the staged tree back to
+ * the test's own user, which cannot remove root's files.
+ */
+function rootRestoreShim(marker) {
+  const binDir = path.join(tmpDir, "root-restore-bin");
+  fs.mkdirSync(binDir, { recursive: true });
+  const which = spawnSync("which", ["docker"], { encoding: "utf8" });
+  const realDocker = which.status === 0 ? which.stdout.trim() : "/usr/bin/docker";
+  fs.writeFileSync(
+    path.join(binDir, "docker"),
+    `#!${process.execPath}
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const real = ${JSON.stringify(realDocker)};
+const args = process.argv.slice(2);
+const target = args.indexOf("--target");
+if (args[0] !== "run" || !args.includes("restore") || args[target + 1] !== "/restore") {
+  process.exit(spawnSync(real, args, { stdio: "inherit" }).status ?? 1);
+}
+const user = args.indexOf("--user");
+const owner = args[user + 1];
+args[user + 1] = "0:0";
+args.splice(user, 0, "--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER");
+const run = spawnSync(real, args, { stdio: ["ignore", "inherit", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+process.stderr.write(run.stderr);
+const lchownErrors = run.stderr.toString().split("\\n").filter((line) => line.includes("lchown /restore/")).length;
+const source = /source=([^,]+),target=\\/restore/.exec(args.join(" "))[1];
+const chown = spawnSync(real, ["run", "--rm", "--network", "none", "--user", "0:0", "--entrypoint", "chown", "--mount", "type=bind,source=" + source + ",target=/r", ${JSON.stringify(RESTIC_IMAGE)}, "-R", owner, "/r"]);
+fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ user: args[args.indexOf("--user") + 1], capDropAll: args.join(" ").includes("--cap-drop ALL"), exit: run.status, lchownErrors, chownBack: chown.status, stderrHead: run.stderr.toString().slice(0, 600) }));
+process.exit(run.status ?? 1);
+`,
+    { mode: 0o755 },
+  );
+  return binDir;
+}
+
+/**
+ * restic runs as root under sudo, with every capability dropped: it cannot give a restored file its
+ * recorded owner and reports each one. The drill (the same download a restore makes) must still pass.
+ * And a repository whose locks directory restic cannot write must still list, download and pass:
+ * the read-only commands take no lock.
+ */
+async function runResticOwnershipAndLockPhase() {
+  const marker = path.join(tmpDir, "root-restore.json");
+  fs.rmSync(marker, { force: true });
+  const binDir = rootRestoreShim(marker);
+  const drill = runNodeScript("backup-verify.mjs", ["--destination", "NAS"], { ...nasEnv, PATH: `${binDir}:${process.env.PATH ?? ""}` });
+  assert(fs.existsSync(marker), `the root restore shim did not run:\n${truncate(combinedOutput(drill))}`);
+  const seen = JSON.parse(fs.readFileSync(marker, "utf8"));
+  assert(seen.user === "0:0" && seen.capDropAll === true && seen.chownBack === 0, `the shim did not run restic as root with every capability dropped: ${JSON.stringify(seen)}`);
+  assert(seen.exit === 1 && seen.lchownErrors > 0, `restic as root did not report ownership errors (exit ${seen.exit}, ${seen.lchownErrors} lchown errors); the case proves nothing:\n${seen.stderrHead}`);
+  assert(drill.status === 0, `the drill failed when restic ran as root:\n${truncate(combinedOutput(drill))}`);
+  assert(/Restore drill passed/.test(combinedOutput(drill)), `the drill did not pass:\n${truncate(combinedOutput(drill))}`);
+  assertNothingLeftBehind("after the drill with restic as root");
+  note(`restic as root (cap-drop ALL): exit 1 with ${seen.lchownErrors} lchown errors and nothing else; the drill passed`);
+
+  const roRepo = path.join(tmpDir, "nas-repo-readonly-locks");
+  fs.rmSync(roRepo, { recursive: true, force: true });
+  fs.cpSync(nasEnv.CONFAB_DEST_NAS_REPOSITORY, roRepo, { recursive: true });
+  fs.rmSync(path.join(roRepo, "locks"), { recursive: true, force: true });
+  fs.mkdirSync(path.join(roRepo, "locks"), { mode: 0o555 });
+  fs.chmodSync(path.join(roRepo, "locks"), 0o555);
+  const roEnv = { ...nasEnv, CONFAB_DEST_NAS_REPOSITORY: roRepo };
+  try {
+    const listed = runNodeScript("restore.mjs", ["--from", "NAS", "--list"], roEnv);
+    assert(listed.status === 0 && /nightly-2026-12-13/.test(combinedOutput(listed)), `--list failed on a repository whose locks directory is read-only:\n${truncate(combinedOutput(listed))}`);
+    const roDrill = runNodeScript("backup-verify.mjs", ["--destination", "NAS"], roEnv);
+    assert(roDrill.status === 0, `the drill failed on a repository whose locks directory is read-only:\n${truncate(combinedOutput(roDrill))}`);
+    assert(fs.readdirSync(path.join(roRepo, "locks")).length === 0, "a lock appeared in the read-only locks directory");
+  } finally {
+    fs.chmodSync(path.join(roRepo, "locks"), 0o755);
+    fs.rmSync(roRepo, { recursive: true, force: true });
+  }
+  assertNothingLeftBehind("after reading a repository with a read-only locks directory");
+  checkSummaries.push(
+    "restic restore as root with every capability dropped (a shim sets --user 0:0, as under sudo): restic exits 1 reporting only ownership errors, the drill accepts exactly that and passes; a repository whose locks directory is read-only lists and passes the drill, since every read takes no lock",
+  );
+}
+
+/**
  * A SIGTERM that lands while the restore's synchronous preflight runs (a docker call blocks node, so the
  * handler can only run afterwards) must stop the restore before it changes anything live.
  */
@@ -2634,6 +2718,7 @@ async function run() {
   await runRestoreDrillPhase();
   await runRemoteSignalPhase();
   await runDrillGivesWayPhase();
+  await runResticOwnershipAndLockPhase();
   await runRemotePreflightSignalPhase();
 
   step("Sending SIGINT and SIGTERM to the restore's process group inside its live transaction");

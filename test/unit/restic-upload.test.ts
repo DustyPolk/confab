@@ -48,6 +48,9 @@ function subcommand(args: readonly string[]): string {
   while (args[index] === "-o") {
     index += 2;
   }
+  if (args[index] === "--no-lock") {
+    index += 1;
+  }
   return args[index] ?? "";
 }
 

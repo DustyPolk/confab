@@ -164,6 +164,7 @@ export function runRestic({
   timeoutMs,
   signal = null,
   onLine,
+  onErrorLine = null,
   restoreDir = null,
   maxLineBytes = MAX_LINE_BYTES,
   spawnProcess = spawn,
@@ -204,7 +205,10 @@ export function runRestic({
         stop("output_limit");
       }
     }, maxLineBytes);
-    eachLine(child.stderr, classify);
+    eachLine(child.stderr, (line) => {
+      classify(line);
+      onErrorLine?.(line);
+    });
 
     let stoppedBy = null;
     let graceTimer = null;
@@ -306,6 +310,7 @@ export function openResticSession({ destination, image, backupDir, credentials, 
         timeoutMs,
         signal,
         onLine: reader.line,
+        ...(reader.errorLine === undefined ? {} : { onErrorLine: reader.errorLine }),
         ...(command.maxLineBytes === undefined ? {} : { maxLineBytes: command.maxLineBytes }),
       }).then((result) => ({ result, value: reader.value() }));
     },
@@ -320,7 +325,8 @@ export function openResticSession({ destination, image, backupDir, credentials, 
  */
 export async function runStep(session, command, options) {
   const { result, value } = await session.run(command, options);
-  if (result.exitCode === RESTIC_EXIT.ok && result.stoppedBy === null && value !== null) {
+  const exitAccepted = result.exitCode === RESTIC_EXIT.ok || command.acceptsExit?.(result, value) === true;
+  if (exitAccepted && result.stoppedBy === null && value !== null) {
     return { ok: true, value };
   }
   return { ok: false, failureCode: failureCodeForRestic(result, command.stage), exitCode: result.exitCode, stoppedBy: result.stoppedBy };
