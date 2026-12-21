@@ -29,9 +29,10 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - Backup status for Admins. The Workspace settings page has a **Backups** section: the last success,
   snapshot id, size and last attempt of the local snapshot and of each destination, the last
   verification and restore drill, failures in plain words, a warning when the last local success is
-  older than 36 hours, and a note when a run had to stop chat. With
+  older than 36 hours or dated in the future, a note when a run had to stop chat, and a note when
+  backups are kept on this server only. An open page refreshes itself. With
   `CONFAB_BACKUP_STATUS_TOKEN_FILE` in `env/backup.env` and `BACKUP_STATUS_TOKEN_SHA256` in
-  `production.env`, each backup run and restore drill posts `status.json` to `workerd` over the
+  `production.env`, each backup run and restore drill posts its status to `workerd` over the
   private network, from a throwaway container with a read-only filesystem and no capabilities. A
   failed post never fails the run. The internal route answers every refusal with the unknown route's
   404, Caddy refuses its path from outside, and the Worker refuses whatever came through Caddy.
@@ -39,6 +40,10 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - `status.json` records problems that belong to a whole run (`run.problems`: `ping_url_invalid`,
   `settings_invalid`), which before were only in the journal. A destination the latest run did not
   attempt is shown as such. The file holds at most 16 destinations.
+- `status.json` has `local.savedSnapshot`: the snapshot a run saved before a later step failed, with
+  its own time. `local.snapshotId` and `local.bytes` now always belong to `local.lastSuccessAt`;
+  version 1 could put tonight's id beside an earlier night's time. **A monitor that reads
+  `local.snapshotId` after a failed run must read `savedSnapshot`.**
 
 - Online backups. `scripts/backup.mjs` now takes the nightly snapshot while chat keeps running: a
   short-lived helper container with no network and no capabilities copies each Workspace database
