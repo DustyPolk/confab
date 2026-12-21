@@ -92,18 +92,26 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   could lose data refuses and changes nothing; both refuse a safety copy left by an older version,
   which recorded no phase (`docs/deployment.md` says what to do by hand). A roll-back goes on when
   `workerd` does not stop cleanly, and starts it again if it was running; if only that start
-  fails, the error says the data is back, and running the command again starts `workerd`. Neither
+  fails, the error says the data is back, and running the command again starts `workerd`. When
+  `/data` is incomplete (the restore stopped while moving the data aside, copying the snapshot in,
+  or rolling back) and `workerd` runs, or was started after the restore stopped, the roll-back
+  refuses and changes nothing, because chat may have written to that data; `docs/deployment.md`
+  says how to keep a copy first, then roll back with `--discard-writes-to-incomplete-data`. Neither
   command stops halfway on a signal. Until the operator chooses, a restore refuses before changing
   anything, and the nightly backup still commits and uploads a snapshot of `/data` without the
   restore's directories but exits non-zero with the new failure code `safety_copy_pending`; when
   `/data` is incomplete, it commits nothing, and it never advises starting a stopped `workerd` on
-  it. A restore skips those directories in an older snapshot.
+  data that is or may be incomplete, an older version's safety copy included. A restore skips those directories in an older snapshot.
 - A restore checks, before it changes anything, that the snapshot fits beside the current data
   (which stays until the restore is verified) in the file system that holds `/data`, and refuses
-  with both figures when it does not. A copy that still runs out of space is rolled back: the
-  rollback deletes the incomplete copy of the snapshot first, so it needs no free space, then puts
-  the previous data back and starts chat on it. A rollback that cannot finish never starts chat:
-  it says what `/data` holds and what to run.
+  with both figures when it does not; `--skip-free-space-check` skips the check when you are sure
+  the snapshot fits. A copy that still runs out of space is rolled back: the rollback deletes the
+  incomplete copy of the snapshot first, so it needs no free space, then puts the previous data
+  back and starts chat on it. A rollback that cannot finish never starts chat: it says what
+  `/data` holds, why it stopped (for a full disk, how much room is left) and what to run, and
+  records in the backup directory that it left chat stopped. Once space is freed,
+  `--roll-back-to-safety-copy` then puts the previous data back and brings the stack up again from
+  the previous configuration, waiting for health, as the rollback would have.
 - `pnpm test:backup-remote`, a Docker-backed test of the destinations against a pinned S3 test
   server and a local path, with a CI job. `pnpm test:backup-restore` also restores from a
   destination on a host with no stack, and refuses hostile and damaged snapshots. It now runs in CI
@@ -153,8 +161,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   much of the data each side holds. The nightly backup still commits and uploads `/data` without
   that directory, then exits non-zero with `safety_copy_pending` every night until it is resolved.
   Copy the volume aside, then follow "A safety copy this version cannot read" in
-  `docs/deployment.md`, which checks `/data` against the snapshot's manifest before anything is
-  deleted.
+  `docs/deployment.md`, which checks `/data` against the snapshot's manifest (every file there, and
+  none shorter) before anything is deleted.
 
 ### Fixed
 

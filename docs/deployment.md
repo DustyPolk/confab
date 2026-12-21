@@ -2599,11 +2599,11 @@ ownership, configuration, and pinned-image checks against the real stack.
 | Recorded pinned image absent or ID mismatch | Rejected before any live change. Retag the recorded image (`docker tag <recorded-id> confab:production`), load the saved image, or rebuild the recorded commit and use `--allow-image-mismatch` only when the `workerd` version label matches. |
 | Pinned Caddy image or helper image absent | Rejected before any live change; pull the pinned image (`docker pull caddy:2.11.9`) or set `CONFAB_HELPER_IMAGE`. |
 | Restored Compose mounts a different `/data` volume than the existing container | Rejected before stopping `workerd`; previous config is restored. Use the original Compose project/volume mapping or remove the old container. |
-| Not enough free space for the snapshot beside the current data | Rejected before configuration is written or `workerd` is stopped; the message gives the free and needed bytes. Free space on the file system that holds `/data` and rerun. |
+| Not enough free space for the snapshot beside the current data | Rejected before configuration is written or `workerd` is stopped; the message gives the free and needed bytes. Free space on the file system that holds `/data` and rerun. The figure counts every file of the snapshot and a margin, so it can refuse a restore that would fit. If you are sure it fits, for example in a disaster recovery, rerun with `--skip-free-space-check`: a copy that runs out of space is rolled back like any failed copy (the next row). |
 | `workerd` fails to stop gracefully | Aborts before data replacement, restores previous configuration, restarts the previous container, exits non-zero. Check `docker compose logs workerd`; a SIGKILL exit (`137`) means the data was not quiesced. |
 | Copy or `chown` failure inside the restore helper (a full disk included), or the helper timing out | Helper rolls the previous data back from `.confab-restore-old`; the script runs the data rollback again (a stopped helper may have left the swap half done), restores previous configuration and the previous stack; exits non-zero. Check disk space and volume permissions. |
 | Start or health check fails after data replacement | Full rollback: the restored stack is stopped, the restored data is moved aside, the previous data is moved back from `.confab-restore-old`, previous configuration is restored, and the previous stack is started again; exit non-zero. The snapshot remains intact for another attempt. |
-| The data rollback itself fails (for example, the disk filled up after the restore's space check, leaving no room even for the rollback's marker) | The previous configuration is restored, but chat is left stopped on purpose, because `/data` does not hold the previous data and chat would serve and change it. The error says what `/data` and `.confab-restore-old` hold. The restored data is never deleted to make room. Free space, then run `node scripts/restore.mjs --roll-back-to-safety-copy`: it continues where the rollback stopped and starts `workerd` again. |
+| The data rollback itself fails (for example, the disk filled up after the restore's space check, leaving no room even for the rollback's marker) | The previous configuration is restored, but chat is left stopped on purpose, because `/data` does not hold the previous data and chat would serve and change it. The error says what `/data` and `.confab-restore-old` hold, and why the rollback stopped. The restored data is never deleted to make room. The restore records that it left chat stopped in `.restore-left-chat-stopped` in the backup directory. Free space, then run `node scripts/restore.mjs --roll-back-to-safety-copy`: it continues where the rollback stopped, then brings the stack up again from the configuration in place (as `docker compose up -d --force-recreate` does, because the stopped `workerd` container was made from the snapshot's configuration) and waits for health. Do not run `docker compose start workerd` before that: it would start that container on the data you are rolling back. If the restore could not write the record (it says so), the command leaves `workerd` stopped; then run `docker compose up -d --force-recreate`. |
 | Failure on a new host with no previous container | The helper rolls `/data` back to its prior (empty) contents, newly created configuration files are deleted, the containers, networks and volumes the restore created are removed (nothing that existed before, such as a Caddy running on its own, which is started again), and the snapshot remains intact. Fix the cause and rerun restore. |
 | Interrupted restore (process killed, host crash) | `/data/.confab-restore-old` holds all or part of the data from before that restore, `/data/.confab-restore-phase` says which, and configuration may be the snapshot's version. Restores refuse while the safety copy exists; the nightly backup commits `/data` without it (unless `/data` is incomplete) and exits non-zero with `safety_copy_pending`. Run `--roll-back-to-safety-copy`, or `--discard-safety-copy` when the phase is `swapped` ([below](#interrupted-or-partial-restore)); the snapshot is intact. |
 | Restore stops with "Could not write the restored env file ... with group 65532" | The helper container could not run against the env file (for example, the Docker daemon cannot see that path). Nothing was stopped and the previous env file is in place. Run the restore as root, or fix what the helper's error names, and rerun. |
@@ -2655,9 +2655,12 @@ node scripts/restore.mjs --discard-safety-copy
 # Any phase: put the data from before the restore back. If workerd runs, it is
 # stopped (an unclean exit is accepted: its data is being replaced), the data is
 # moved back, and workerd is started again; with CONFAB_HEALTH_URL set, the
-# command waits for health. A stopped workerd stays stopped. If only starting
-# workerd again fails, the error says the data is back; run the command again
-# and it starts workerd.
+# command waits for health. A stopped workerd stays stopped, unless a restore's
+# own rollback stopped it and could not finish (see the table above): then the
+# stack is brought up again. If only starting workerd again fails, the error
+# says the data is back; run the command again and it starts workerd.
+# In phase aside, partial or undoing it refuses when workerd runs, or started
+# after the restore stopped (see "Chat was started on an incomplete volume").
 node scripts/restore.mjs --roll-back-to-safety-copy
 ```
 
@@ -2670,8 +2673,11 @@ fails or is killed, run it again and it continues where it stopped. If it fails 
 moved. A move never overwrites: if `/data` and the safety copy both hold an entry of the same name
 (for example because chat ran on part of the data), the roll-back stops and names the entry, so you
 can decide which to keep ([Chat was started on an incomplete volume](#chat-was-started-on-an-incomplete-volume)).
-A roll-back needs no free space beyond its small phase marker: in phase `partial` it deletes the
-incomplete copy before it writes anything. Neither command touches configuration: after
+In phase `partial` a roll-back deletes the incomplete copy before it writes anything, so it needs
+no free space beyond its phase marker. From phase `swapped` it writes two markers and makes
+`.confab-restore-done` before it moves anything, which needs about three blocks of the file system
+that holds `/data`; with less, it stops having moved nothing, and the error says how much is free.
+Neither command touches configuration: after
 `--roll-back-to-safety-copy`, configuration may still be the snapshot's; restore your previous
 files if they differ. Then run the restore again if you still want it. To look at the volume
 without changing it:
@@ -2687,33 +2693,53 @@ docker run --rm --user 0:0 --network none \
 
 The restore and both commands never start `workerd` on `/data` in phase `aside`, `partial` or
 `undoing`. If someone started it anyway (for example with `docker compose up -d`), it served
-incomplete data and may have written to it. In phase `aside` or `undoing` it also recreated
-directories that the safety copy or `.confab-restore-done` still holds, so the roll-back stops with
-"Both /data and /data/.confab-restore-old hold NAME; nothing was moved over it" (or
-`.confab-restore-done`). In phase `partial` the roll-back deletes what `/data` holds outside the
-restore's names, which now includes what chat wrote. Keep a copy of everything first:
+incomplete data and may have written to it. In phase `partial` the roll-back would delete what
+`/data` holds outside the restore's names, which now includes what chat wrote. In phase `aside` or
+`undoing` chat also recreated directories that the safety copy or `.confab-restore-done` still
+holds, so the roll-back would stop with "Both /data and /data/.confab-restore-old hold NAME;
+nothing was moved over it" (or `.confab-restore-done`). So in these phases
+`--roll-back-to-safety-copy` refuses, changing nothing, while `workerd` runs, and once it is stopped
+if it was started after the restore stopped (after the restore last wrote `.confab-restore-phase`).
+
+Keep a copy of everything first. Run each block from the checkout, and run the next block only if
+the one before printed its last line. `KEEP` is a directory you choose, outside the volume, that
+you can write and that has room for a copy of the whole volume.
 
 ```sh
+# 1. Stop workerd and copy the whole volume aside, as it is now.
 PROJECT=confab
-docker compose stop workerd
-# 1. Copy the whole volume aside, as it is now.
-docker run --rm --network none \
-  --mount "type=volume,source=${PROJECT}_data,target=/data,readonly,volume-nocopy" \
-  --entrypoint tar caddy:2.11.9 -C /data -cf - . > /root/confab-data-before-roll-back.tar
-# 2. Phase aside or undoing only: move each entry the roll-back named (here NAME) out of /data.
-#    It was created after the restore stopped; the copy of it you need is in the safety copy.
-mkdir -p /root/confab-written-on-incomplete-data
+KEEP=/srv/confab-kept
+(
+  set -eu
+  mkdir -p "$KEEP/written-on-incomplete-data"
+  docker compose stop workerd
+  docker run --rm --network none \
+    --mount "type=volume,source=${PROJECT}_data,target=/data,readonly,volume-nocopy" \
+    --entrypoint tar caddy:2.11.9 -C /data -cf - . > "$KEEP/confab-data-before-roll-back.tar"
+  echo "step 1 done: $KEEP/confab-data-before-roll-back.tar"
+)
+```
+
+```sh
+# 2. Phase aside or undoing only, for each entry the roll-back names (here NAME): move it out of
+#    /data. It was created after the restore stopped; the copy of it you need is in the safety copy.
 docker run --rm --network none --user 0:0 \
   --mount "type=volume,source=${PROJECT}_data,target=/data,volume-nocopy" \
-  -v /root/confab-written-on-incomplete-data:/out \
-  --entrypoint /bin/sh caddy:2.11.9 -c 'mv /data/NAME /out/'
-# 3. Run the roll-back. Repeat step 2 for each name it stops on.
-node scripts/restore.mjs --roll-back-to-safety-copy
+  -v "$KEEP/written-on-incomplete-data:/out" \
+  --entrypoint /bin/sh caddy:2.11.9 -c 'mv /data/NAME /out/' && echo "step 2 done: NAME"
+```
+
+```sh
+# 3. Run the roll-back, saying that what chat wrote on the incomplete data may go from /data.
+#    In phase aside or undoing, repeat step 2 for each name it stops on.
+node scripts/restore.mjs --roll-back-to-safety-copy --discard-writes-to-incomplete-data
 ```
 
 The roll-back then puts the data from before the restore back and starts nothing (`workerd` was
-stopped); start it with `docker compose start workerd`. What chat wrote on the incomplete data is
-in the tar file and in `/root/confab-written-on-incomplete-data`; nothing merges it back.
+stopped). Configuration may still be the snapshot's, and `docker compose up -d` may have made the
+`workerd` container from it: put your previous configuration files back if they differ, then start
+chat with `docker compose up -d --force-recreate`. What chat wrote on the incomplete data is in the
+tar file and in `$KEEP/written-on-incomplete-data`; nothing merges it back.
 
 ##### A safety copy this version cannot read
 
@@ -2733,30 +2759,38 @@ SNAPSHOT=/var/backups/confab/nightly/nightly-2026-12-13   # the snapshot that re
 docker run --rm --network none \
   --mount "type=volume,source=${PROJECT}_data,target=/data,readonly,volume-nocopy" \
   --entrypoint /bin/sh caddy:2.11.9 \
-  -c 'cd /data && find . -path "./.confab-restore-*" -prune -o -type f -exec sha256sum {} +' \
+  -c 'cd /data && find . -path "./.confab-restore-*" -prune -o -type f -print | while IFS= read -r f; do printf "%s %s\n" "$(stat -c %s "$f")" "$(sha256sum "$f")"; done' \
   > /tmp/confab-data.sha256
 node -e '
 const fs = require("fs");
 const files = JSON.parse(fs.readFileSync(process.argv[1] + "/manifest.json", "utf8")).data.files;
 const have = new Map(fs.readFileSync(process.argv[2], "utf8").split("\n").filter(Boolean)
-  .map((line) => [line.slice(66).replace(/^\.\//, ""), line.slice(0, 64)]));
-let missing = 0;
+  .map((line) => /^(\d+) ([0-9a-f]{64})  (.*)$/.exec(line))
+  .map((m) => [m[3].replace(/^\.\//, ""), { size: Number(m[1]), sha256: m[2] }]));
+let bad = 0;
 for (const file of files.filter((f) => !f.path.startsWith(".confab-restore"))) {
-  if (!have.has(file.path)) { missing += 1; console.log("missing:", file.path); }
-  else if (have.get(file.path) !== file.sha256) console.log("changed:", file.path);
+  const got = have.get(file.path);
+  if (got === undefined) { bad += 1; console.log("missing:", file.path); }
+  else if (got.size < file.size) { bad += 1; console.log("incomplete:", file.path, got.size, "of", file.size, "bytes"); }
+  else if (got.sha256 !== file.sha256) console.log("changed:", file.path);
 }
-console.log(missing === 0 ? "every file of the snapshot is in /data" : missing + " file(s) of the snapshot are not in /data");
+console.log(bad === 0 ? "every file of the snapshot is in /data, none of them shorter than in the snapshot"
+  : bad + " file(s) of the snapshot are missing from /data or shorter there: /data is not complete");
 ' "$SNAPSHOT" /tmp/confab-data.sha256
 ```
 
-A `changed:` line for a SQLite file (`.sqlite`) is expected once chat has run on it. Every other
-file, the Attachments under `r2/` included, never changes, so any other `changed:` line means the
-restore stopped while it copied that file.
+A `missing:` or `incomplete:` line means the restore stopped before it copied that file whole. A
+`changed:` line is acceptable only for a SQLite file (`.sqlite`), which the check has already found
+to be at least the snapshot's size, and only if chat ran on `/data` since that restore (the
+`workerd` container's `docker inspect -f '{{.State.StartedAt}}'` is later than the restore). Every
+other file, the Attachments under `r2/` included, never changes, so any other `changed:` line means
+the restore stopped while it copied that file.
 
-- If the check prints `every file of the snapshot is in /data` and no `changed:` line other than
-  SQLite files, `/data` holds the snapshot's whole data directory, and the copy is the previous
-  data or a partly deleted copy of it. To keep `/data`, delete the copy by hand: add
-  `rm -rf /data/.confab-restore-old` to the command that looks at the volume.
+- If the check prints `every file of the snapshot is in /data, none of them shorter than in the
+  snapshot`, and every `changed:` line is acceptable as above, `/data` holds the snapshot's whole
+  data directory, and the copy is the previous data or a partly deleted copy of it. To keep
+  `/data`, delete the copy by hand: add `rm -rf /data/.confab-restore-old` to the command that
+  looks at the volume.
 - If `/data` lacks entries that the copy holds, and no entry is in both, the restore stopped while
   moving data aside. Stop `workerd` (`docker compose stop workerd`), move the copy's entries back
   with `mv /data/.confab-restore-old/* /data/.confab-restore-old/.[!.]* /data/` (the second
