@@ -42,11 +42,24 @@ export function locateWorkerd(config: { composeFile: string; envFile: string }):
   projectName: string;
 };
 
+/** Where the live data volume is, on a host that may have no stack yet. */
+export function locateDataRoots(
+  config: { projectOverride: string | null; composeFile: string },
+  fakes?: {
+    findContainer?: (projectName: string, service: string) => { info: unknown } | null;
+    dockerRoot?: () => string | null;
+  },
+): { dataMount: { hostPath: string } | null; extraRoots: string[] };
+
 export function loadDestinationSettings(options: {
   config: { backupDir: string; repoRoot: string };
-  dataMount: { hostPath: string };
+  /** The live workerd container's /data mount; null on a host with no stack, with the data volume's storage in `extraRoots`. */
+  dataMount: { hostPath: string } | null;
+  extraRoots?: readonly string[];
   env?: Record<string, string | undefined>;
   withSecrets?: boolean;
+  /** Read only this destination's settings, as a restore or a drill does. */
+  only?: string | null;
 }):
   | { ok: true; settings: LoadedSettings; rejected: RejectedDestination[]; namedIds: string[] }
   | { ok: false; problems: string[]; namedIds: string[] };

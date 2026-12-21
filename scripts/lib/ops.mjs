@@ -888,6 +888,13 @@ export function assertDockerAvailable() {
   return result.stdout.trim();
 }
 
+/** Docker's storage root (`docker info`), or null when it cannot be read. */
+export function dockerRootDir() {
+  const result = docker(["info", "--format", "{{.DockerRootDir}}"], { allowFailure: true, timeoutMs: 30_000 });
+  const root = result.status === 0 ? result.stdout.trim() : "";
+  return path.isAbsolute(root) ? root : null;
+}
+
 /** Inspects a local Docker image by reference; returns null when absent. */
 export function inspectImage(ref) {
   const result = docker(["image", "inspect", ref], { allowFailure: true });

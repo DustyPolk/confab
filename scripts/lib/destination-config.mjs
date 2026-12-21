@@ -201,10 +201,16 @@ export function parsePingUrl(raw) {
  * `namedIds` are the listed IDs that can still be named, so each can be
  * recorded as config_invalid. Neither ever stops the local snapshot.
  *
+ * With `only`, the one destination a restore or a drill was asked about, only
+ * that destination's own settings (and CONFAB_RESTIC_IMAGE) are read. The
+ * list and every other destination's variables are not checked, so a typo
+ * elsewhere cannot stop a recovery from this one; the nightly backup still
+ * reports them. The result then names `only` alone.
+ *
  * @returns {{ ok: true, settings: { destinations: Destination[], resticImage: string }, rejected: { id: string, problems: string[] }[], namedIds: string[] }
  *   | { ok: false, problems: string[], namedIds: string[] }}
  */
-export function parseDestinations(env, { forbiddenRoots = [], realPath = path.resolve, defaultResticImage }) {
+export function parseDestinations(env, { forbiddenRoots = [], realPath = path.resolve, defaultResticImage, only = null }) {
   const globalProblems = [];
   const listRaw = (env.CONFAB_DESTINATIONS ?? "").trim();
   const ids = listRaw === "" ? [] : listRaw.split(/[\s,]+/).filter((entry) => entry !== "");
@@ -219,21 +225,25 @@ export function parseDestinations(env, { forbiddenRoots = [], realPath = path.re
     }
   }
 
-  if (ids.length > MAX_DESTINATIONS) {
+  if (ids.length > MAX_DESTINATIONS && only === null) {
     globalProblems.push(`CONFAB_DESTINATIONS lists more than ${MAX_DESTINATIONS} destinations`);
   }
-  const namedIds = [];
+  const listedIds = [];
   for (const id of ids) {
     if (!DESTINATION_ID_PATTERN.test(id)) {
-      globalProblems.push("CONFAB_DESTINATIONS has an ID that is not 1 to 16 characters of A-Z and 0-9");
-    } else if (namedIds.includes(id)) {
-      globalProblems.push(`CONFAB_DESTINATIONS lists ${id} twice`);
+      if (only === null) globalProblems.push("CONFAB_DESTINATIONS has an ID that is not 1 to 16 characters of A-Z and 0-9");
+    } else if (listedIds.includes(id)) {
+      if (only === null) globalProblems.push(`CONFAB_DESTINATIONS lists ${id} twice`);
     } else {
-      namedIds.push(id);
+      listedIds.push(id);
     }
   }
+  if (only !== null && !listedIds.includes(only)) {
+    globalProblems.push(`${only} is not in CONFAB_DESTINATIONS`);
+  }
+  const namedIds = only === null ? listedIds : listedIds.filter((id) => id === only);
   for (const key of Object.keys(env)) {
-    if (!key.startsWith("CONFAB_DEST_")) {
+    if (!key.startsWith("CONFAB_DEST_") || (only !== null && !key.startsWith(`CONFAB_DEST_${only}_`))) {
       continue;
     }
     const match = DESTINATION_KEY_PATTERN.exec(key);

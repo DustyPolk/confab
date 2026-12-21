@@ -79,6 +79,33 @@ export function locateWorkerd(config) {
 }
 
 /**
+ * Where the live data volume is, for the settings loader's containment check,
+ * on a host that may have no stack: a restore on a fresh host has no workerd
+ * container yet. With one, its /data mount's host path is a forbidden root,
+ * as for the backup. Without one, the volume the restore will create is a
+ * named Docker volume (the restore refuses a Compose file that says
+ * otherwise), so Docker's storage root is forbidden, and the loader already
+ * forbids /var/lib/docker for a root that moved. `findContainer` and
+ * `dockerRoot` are replaced in tests.
+ *
+ * @returns {{ dataMount: { hostPath: string } | null, extraRoots: string[] }}
+ */
+export function locateDataRoots(config, { findContainer = ops.findServiceContainer, dockerRoot = ops.dockerRootDir } = {}) {
+  let dataMount = null;
+  const projectName = config.projectOverride ?? ops.composeProjectNameInPlace(config);
+  if (projectName !== null) {
+    try {
+      const container = findContainer(projectName, "workerd");
+      dataMount = container === null ? null : ops.containerDataMount(container.info);
+    } catch {
+      dataMount = null;
+    }
+  }
+  const root = dockerRoot();
+  return { dataMount, extraRoots: root === null ? [] : [root] };
+}
+
+/**
  * Parses the destination settings and, with `withSecrets`, checks every
  * destination's secret files. A local repository is compared with the live
  * data volume, the checkout, the backup directory, and Docker's storage by
@@ -90,9 +117,10 @@ export function locateWorkerd(config) {
  * @returns {{ ok: true, settings: { destinations: object[], resticImage: string, credentials: Map<string, Record<string, string> | null> }, rejected: { id: string, problems: string[] }[], namedIds: string[] }
  *   | { ok: false, problems: string[], namedIds: string[] }}
  */
-export function loadDestinationSettings({ config, dataMount, env = process.env, withSecrets = true }) {
+export function loadDestinationSettings({ config, dataMount, extraRoots = [], env = process.env, withSecrets = true, only = null }) {
   const parsed = parseDestinations(env, {
-    forbiddenRoots: [config.backupDir, config.repoRoot, dataMount.hostPath],
+    only,
+    forbiddenRoots: [config.backupDir, config.repoRoot, ...(dataMount === null ? [] : [dataMount.hostPath]), ...extraRoots],
     realPath: ops.realOrResolved,
     defaultResticImage: ops.PINNED_IMAGES.restic,
   });

@@ -158,6 +158,51 @@ describe("parseDestinations", () => {
   });
 });
 
+describe("parseDestinations for one destination (a restore or a drill)", () => {
+  const two = (extra: Record<string, string> = {}) =>
+    env({ CONFAB_DESTINATIONS: "OFFSITE,NAS", CONFAB_DEST_NAS_REPOSITORY: "/mnt/nas/r", CONFAB_DEST_NAS_PASSWORD_FILE: "/etc/confab/nas.password", ...extra });
+  const parseOnly = (settings: Record<string, string>, id: string) => parseDestinations(settings, { defaultResticImage: IMAGE, only: id });
+
+  it("reads the one destination and names it alone", () => {
+    const parsed = parseOnly(two(), "NAS");
+    expect(parsed.ok && parsed.settings.destinations.map((entry) => entry.id)).toEqual(["NAS"]);
+    expect(parsed.namedIds).toEqual(["NAS"]);
+  });
+
+  it("is not stopped by a problem that belongs to another destination, the list, or an unparsed key", () => {
+    const cases: Record<string, string>[] = [
+      { CONFAB_DEST_OFFSITE_KEEP_DAILEY: "3" },
+      { CONFAB_DEST_OFFSITE_KEEP_DAILY: "many" },
+      { CONFAB_DEST_OTHER_REPOSITORY: "/x" },
+      { CONFAB_DEST_offsite_KEEP_DAILY: "3" },
+      { CONFAB_DESTINATIONS: "OFFSITE,NAS,off-site,NAS" },
+    ];
+    for (const extra of cases) {
+      const parsed = parseOnly(two(extra), "NAS");
+      expect(parsed.ok, JSON.stringify(extra)).toBe(true);
+      expect(parsed.ok && parsed.rejected, JSON.stringify(extra)).toEqual([]);
+      expect(parsed.ok && parsed.settings.destinations.map((entry) => entry.id), JSON.stringify(extra)).toEqual(["NAS"]);
+    }
+  });
+
+  it("still reports the destination's own problems, and a typo in its own setting names", () => {
+    const own = parseOnly(two({ CONFAB_DEST_NAS_KEEP_DAILY: "many" }), "NAS");
+    expect(own.ok && own.rejected.map((entry) => entry.id)).toEqual(["NAS"]);
+    const typo = parseOnly(two({ CONFAB_DEST_NAS_KEEP_DAILY2: "3" }), "NAS");
+    expect(typo.ok).toBe(false);
+    expect(!typo.ok && typo.problems.join(" ")).toContain("CONFAB_DEST_NAS_KEEP_DAILY2");
+    const unknown = parseOnly(two({ CONFAB_DEST_NAS_KEEP_DAILEY: "3" }), "NAS");
+    expect(unknown.ok).toBe(false);
+  });
+
+  it("refuses an ID that is not listed, and a bad restic image, which every destination shares", () => {
+    const missing = parseOnly(two(), "OTHER");
+    expect(!missing.ok && missing.problems).toEqual(["OTHER is not in CONFAB_DESTINATIONS"]);
+    const image = parseOnly(two({ CONFAB_RESTIC_IMAGE: "restic/restic:latest" }), "NAS");
+    expect(!image.ok && image.problems.join(" ")).toContain("CONFAB_RESTIC_IMAGE");
+  });
+});
+
 describe("parsePingUrl", () => {
   it("accepts nothing, or an http or https URL without user info", () => {
     expect(parsePingUrl(undefined)).toEqual({ ok: true, url: null });

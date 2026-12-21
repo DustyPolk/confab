@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   STOP_SIGNALS,
   loadDestinationSettings,
+  locateDataRoots,
   planDestinations,
   recordStatus,
   signalExitCode,
@@ -391,6 +392,40 @@ describe("loadDestinationSettings", () => {
     }
     const fine = rejectedIds(load(dirs, { CONFAB_DESTINATIONS: "NAS", CONFAB_DEST_NAS_REPOSITORY: path.join(dirs.nas, "restic-not-yet"), CONFAB_DEST_NAS_PASSWORD_FILE: dirs.password }));
     expect(fine).toEqual({ usable: ["NAS"], rejected: [], problems: [] });
+  });
+
+  it("with no stack, refuses a repository in Docker's storage root, and reads one destination without the others", () => {
+    const dirs = layout();
+    const storage = path.join(tmp, "docker-storage");
+    fs.mkdirSync(path.join(storage, "volumes"), { recursive: true });
+    const env = {
+      CONFAB_DESTINATIONS: "NAS,BROKEN",
+      CONFAB_DEST_NAS_REPOSITORY: path.join(dirs.nas, "nas-repo"),
+      CONFAB_DEST_NAS_PASSWORD_FILE: dirs.password,
+      CONFAB_DEST_BROKEN_REPOSITORY: "not a repository",
+      CONFAB_DEST_BROKEN_TYPO: "1",
+    };
+    const loadOnly = (extra: Record<string, string>) =>
+      loadDestinationSettings({ config: { backupDir: dirs.backupDir, repoRoot: dirs.repoRoot }, dataMount: null, extraRoots: [storage], env: { ...env, ...extra }, only: "NAS" });
+    const fine = loadOnly({});
+    expect(fine.ok && fine.settings.destinations.map((entry) => entry.id)).toEqual(["NAS"]);
+    for (const repository of [path.join(storage, "volumes", "confab_data", "_data"), storage]) {
+      const refused = rejectedIds(loadOnly({ CONFAB_DEST_NAS_REPOSITORY: repository }));
+      expect(refused.rejected, repository).toEqual(["NAS"]);
+      expect(refused.problems.join(" ")).toContain("inside or around the live data volume");
+    }
+  });
+
+  it("finds the data volume from the running stack, or Docker's storage when there is none", () => {
+    const config = { projectOverride: "confab", composeFile: path.join(tmp, "compose.yaml") };
+    const info = { Mounts: [{ Type: "volume", Name: "confab_data", Source: "/var/lib/docker/volumes/confab_data/_data", Destination: "/data" }] };
+    expect(locateDataRoots(config, { findContainer: () => ({ info }), dockerRoot: () => "/srv/docker" })).toEqual({
+      dataMount: expect.objectContaining({ hostPath: "/var/lib/docker/volumes/confab_data/_data" }),
+      extraRoots: ["/srv/docker"],
+    });
+    expect(locateDataRoots(config, { findContainer: () => null, dockerRoot: () => "/srv/docker" })).toEqual({ dataMount: null, extraRoots: ["/srv/docker"] });
+    expect(locateDataRoots(config, { findContainer: () => { throw new Error("two containers"); }, dockerRoot: () => null })).toEqual({ dataMount: null, extraRoots: [] });
+    expect(locateDataRoots({ ...config, projectOverride: null }, { findContainer: () => ({ info }), dockerRoot: () => null }).dataMount).toBeNull();
   });
 
   it("resolves the deepest existing ancestor of a path that does not exist yet", () => {
