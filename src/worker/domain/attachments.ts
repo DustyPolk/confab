@@ -5,15 +5,17 @@
  * Bytes live only in local R2 under an opaque random object key; SQLite stores
  * metadata only. Lifecycle:
  * - `createPendingAttachment` stores an uploader-owned pending row with a
- *   24-hour (configurable deployment TTL) expiry; pending rows are invisible to
- *   other Members and cannot be downloaded.
+ *   24-hour (configurable deployment TTL) expiry before the bytes are written;
+ *   pending rows are invisible to other Members and cannot be downloaded.
+ * - `markAttachmentStored` records that the Worker's put succeeded. Only then
+ *   does the upload answer 201, and only then may a Message claim the row.
  * - `checkPendingAttachmentsForClaim` / `claimPendingAttachments` validate all
- *   referenced IDs (count, ownership, pending state, expiry) before writing, then
+ *   referenced IDs (count, ownership, pending state, expiry, stored) before writing, then
  *   link them to the new Message with their 0-9 display positions inside the
  *   same DO transaction as the Message insert. Any failure rolls the claim back
  *   with the Message, so a claim is atomic.
  * - `discardPendingAttachment` removes an abandoned upload and queues its R2
- *   object for deletion.
+ *   object for the grace-delayed delete.
  * - `resolveAttachmentDownload` authorizes a download against current
  *   Conversation membership and live Message state; pending, expired, deleted,
  *   unknown, and inaccessible Attachments are indistinguishable (`not_found`).
@@ -21,7 +23,8 @@
  *   metadata and queues R2 object keys for deletion.
  * - `expirePendingAttachments` runs inside a maintenance transaction: it removes
  *   expired pending metadata and queues their R2 keys. The Workspace DO alarm
- *   then deletes queued objects and retries failures on the next sweep.
+ *   deletes a queued object once it has waited out the R2 delete grace and
+ *   retries a failed delete later.
  */
 import type { Attachment } from "../../shared/api";
 import {
@@ -52,6 +55,8 @@ export type AttachmentRow = {
   content_type: string;
   byte_size: number;
   status: "pending" | "attached";
+  /** 1 once the upload's bytes are in R2 (`markAttachmentStored`); always 1 on an attached row. */
+  stored: number;
   conversation_id: string | null;
   message_id: string | null;
   position: number | null;
@@ -73,6 +78,7 @@ export const ATTACHMENT_SELECT = `SELECT
     content_type,
     byte_size,
     status,
+    stored,
     conversation_id,
     message_id,
     position,
@@ -221,9 +227,9 @@ export function createPendingAttachment(
   const expiresAt = attachmentExpiresAt(nowMs, limits.pendingTtlSeconds);
   sql.exec(
     `INSERT INTO attachments (
-       id, uploader_id, object_key, filename, content_type, byte_size, status,
+       id, uploader_id, object_key, filename, content_type, byte_size, status, stored,
        conversation_id, message_id, position, created_at, expires_at, attached_at
-     ) VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, NULL, ?, ?, NULL)`,
+     ) VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, NULL, NULL, NULL, ?, ?, NULL)`,
     input.id,
     input.uploaderId,
     input.objectKey,
@@ -243,6 +249,37 @@ export function createPendingAttachment(
     },
     expiresAt,
   };
+}
+
+export interface MarkAttachmentStoredInput {
+  attachmentId: string;
+  actingUserId: string;
+}
+
+export type MarkAttachmentStoredResult = { status: "stored" } | { status: "not_found" };
+
+/**
+ * Records that a pending Attachment's bytes are in R2, after the Worker's put
+ * succeeded. A Message may claim it from then on, and `r2_object_references`
+ * marks its object required. `not_found` means the row is gone (it expired or
+ * was discarded while the bytes streamed); its object key was queued then.
+ */
+export function markAttachmentStored(
+  sql: DomainSqlStorage,
+  input: MarkAttachmentStoredInput,
+): MarkAttachmentStoredResult {
+  const row = sql
+    .exec<{ id: string }>(
+      "SELECT id FROM attachments WHERE id = ? AND uploader_id = ? AND status = 'pending'",
+      input.attachmentId,
+      input.actingUserId,
+    )
+    .toArray()[0];
+  if (row === undefined) {
+    return { status: "not_found" };
+  }
+  sql.exec("UPDATE attachments SET stored = 1 WHERE id = ?", input.attachmentId);
+  return { status: "stored" };
 }
 
 export interface DiscardPendingAttachmentInput {
@@ -265,8 +302,8 @@ export function discardPendingAttachment(
   nowMs: number,
 ): DiscardPendingAttachmentResult {
   const row = sql
-    .exec<{ object_key: string }>(
-      `SELECT object_key
+    .exec<{ object_key: string; byte_size: number }>(
+      `SELECT object_key, byte_size
          FROM attachments
         WHERE id = ? AND uploader_id = ? AND status = 'pending'`,
       input.attachmentId,
@@ -278,18 +315,19 @@ export function discardPendingAttachment(
   }
   const nowIso = new Date(nowMs).toISOString();
   sql.exec(
-    `INSERT OR IGNORE INTO attachment_cleanup (object_key, attachment_id, reason, queued_at)
-     VALUES (?, ?, 'abandoned', ?)`,
+    `INSERT OR IGNORE INTO attachment_cleanup (object_key, attachment_id, reason, queued_at, byte_size)
+     VALUES (?, ?, 'abandoned', ?, ?)`,
     row.object_key,
     input.attachmentId,
     nowIso,
+    row.byte_size,
   );
   sql.exec("DELETE FROM attachments WHERE id = ?", input.attachmentId);
   return { status: "discarded" };
 }
 
 /** Why a pending Attachment cannot be claimed by a Message send. */
-export type AttachmentClaimError = "too_many" | "unavailable" | "already_claimed" | "expired";
+export type AttachmentClaimError = "too_many" | "unavailable" | "already_claimed" | "expired" | "not_stored";
 
 export type PendingAttachmentClaimCheck =
   | { ok: true }
@@ -305,7 +343,8 @@ export interface PendingAttachmentClaimInput {
  * Validates every referenced pending Attachment without writing. Unknown IDs
  * and other uploaders' IDs are indistinguishable (`unavailable`); the uploader's
  * own already-attached rows are `already_claimed`; the uploader's own past-TTL
- * pending rows are `expired`. Returns the first failure; callers return before
+ * pending rows are `expired`; rows whose upload has not answered 201 yet are
+ * `not_stored`. Returns the first failure; callers return before
  * any Message or sequence write so failed claims are atomic.
  */
 export function checkPendingAttachmentsForClaim(
@@ -321,8 +360,8 @@ export function checkPendingAttachmentsForClaim(
   }
   for (const id of ids) {
     const row = sql
-      .exec<{ uploader_id: string; status: string; expires_at: string }>(
-        "SELECT uploader_id, status, expires_at FROM attachments WHERE id = ?",
+      .exec<{ uploader_id: string; status: string; expires_at: string; stored: number }>(
+        "SELECT uploader_id, status, expires_at, stored FROM attachments WHERE id = ?",
         id,
       )
       .toArray()[0];
@@ -334,6 +373,9 @@ export function checkPendingAttachmentsForClaim(
     }
     if (isAttachmentExpired(row.expires_at, input.nowMs)) {
       return { ok: false, reason: "expired" };
+    }
+    if (Number(row.stored) !== 1) {
+      return { ok: false, reason: "not_stored" };
     }
   }
   return { ok: true };
@@ -350,8 +392,9 @@ export interface ClaimPendingAttachmentsInput {
 /**
  * Links already-checked pending Attachments to a newly inserted Message. Must
  * run inside the same DO transaction as the Message insert; any thrown error
- * rolls back the claim and the Message together. The storage triggers enforce
- * live-Message targets, immutability, and the 10-per-Message cap as a backstop.
+ * rolls back the claim and the Message together. As a backstop, the storage
+ * triggers enforce live-Message targets, immutability, the 10-per-Message cap,
+ * and that only a row whose bytes are stored is attached.
  */
 export function claimPendingAttachments(
   sql: DomainSqlStorage,
@@ -473,27 +516,28 @@ export function resolveAttachmentDownload(
 
 /**
  * Deletes Attachment metadata for a Message being Tombstoned and queues its R2
- * objects for deletion in the same transaction. Runs from the Message relation
- * cleanup hook inside `deleteMessage`; the DO attempts R2 deletion immediately
- * after commit and retries failures through the maintenance alarm.
+ * objects, with their sizes, in the same transaction. Runs from the Message
+ * relation cleanup hook inside `deleteMessage`; the maintenance sweep deletes
+ * each object once it has waited out the R2 delete grace.
  */
 export function removeMessageAttachments(
   sql: DomainSqlStorage,
   context: { messageId: string; at: string },
 ): void {
   const rows = sql
-    .exec<{ id: string; object_key: string }>(
-      "SELECT id, object_key FROM attachments WHERE message_id = ?",
+    .exec<{ id: string; object_key: string; byte_size: number }>(
+      "SELECT id, object_key, byte_size FROM attachments WHERE message_id = ?",
       context.messageId,
     )
     .toArray();
   for (const row of rows) {
     sql.exec(
-      `INSERT OR IGNORE INTO attachment_cleanup (object_key, attachment_id, reason, queued_at)
-       VALUES (?, ?, 'message_deleted', ?)`,
+      `INSERT OR IGNORE INTO attachment_cleanup (object_key, attachment_id, reason, queued_at, byte_size)
+       VALUES (?, ?, 'message_deleted', ?, ?)`,
       row.object_key,
       row.id,
       context.at,
+      row.byte_size,
     );
   }
   sql.exec("DELETE FROM attachments WHERE message_id = ?", context.messageId);
@@ -507,8 +551,8 @@ export function removeMessageAttachments(
 export function expirePendingAttachments(sql: DomainSqlStorage, nowMs: number): number {
   const nowIso = new Date(nowMs).toISOString();
   const expired = sql
-    .exec<{ id: string; object_key: string }>(
-      `SELECT id, object_key
+    .exec<{ id: string; object_key: string; byte_size: number }>(
+      `SELECT id, object_key, byte_size
          FROM attachments
         WHERE status = 'pending' AND expires_at <= ?`,
       nowIso,
@@ -516,11 +560,12 @@ export function expirePendingAttachments(sql: DomainSqlStorage, nowMs: number): 
     .toArray();
   for (const row of expired) {
     sql.exec(
-      `INSERT OR IGNORE INTO attachment_cleanup (object_key, attachment_id, reason, queued_at)
-       VALUES (?, ?, 'expired', ?)`,
+      `INSERT OR IGNORE INTO attachment_cleanup (object_key, attachment_id, reason, queued_at, byte_size)
+       VALUES (?, ?, 'expired', ?, ?)`,
       row.object_key,
       row.id,
       nowIso,
+      row.byte_size,
     );
     sql.exec("DELETE FROM attachments WHERE id = ?", row.id);
   }

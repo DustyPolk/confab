@@ -44,6 +44,7 @@ import {
   putAvatarBytes,
 } from "../storage/attachments";
 import type { Workspace } from "../workspace";
+import { workspaceStorageFullMessage } from "./attachments";
 
 function invalidCredentialsResponse(): Response {
   return errorResponse(401, "invalid_credentials", "Email or password is incorrect.");
@@ -410,11 +411,7 @@ export async function handleAvatarUpload({
           "You already have too many Avatar uploads in progress. Please wait and try again.",
         );
       case "workspace_storage_quota_exceeded":
-        return errorResponse(
-          507,
-          "workspace_storage_quota_exceeded",
-          "The Workspace storage quota has been reached.",
-        );
+        return errorResponse(507, "workspace_storage_quota_exceeded", workspaceStorageFullMessage(env));
       default: {
         const _exhaustive: never = reservation;
         return _exhaustive;

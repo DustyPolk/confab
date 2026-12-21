@@ -30,18 +30,28 @@ export function openStorageWorkspace(): DatabaseSync {
   return db;
 }
 
-/** Inserts an Attachment row that references `objectKey`, attached to `msg_1` or still pending. */
-export function insertAttachment(db: DatabaseSync, id: string, objectKey: string, status: "attached" | "pending"): void {
+/**
+ * Inserts an Attachment row that references `objectKey`, attached to `msg_1`
+ * or still pending; a pending row's bytes have landed unless `stored` is false.
+ */
+export function insertAttachment(
+  db: DatabaseSync,
+  id: string,
+  objectKey: string,
+  status: "attached" | "pending",
+  options: { stored?: boolean } = {},
+): void {
   const attached = status === "attached";
   db.prepare(
     `INSERT INTO attachments (
-       id, uploader_id, object_key, filename, content_type, byte_size, status,
+       id, uploader_id, object_key, filename, content_type, byte_size, status, stored,
        conversation_id, message_id, position, created_at, expires_at, attached_at
-     ) VALUES (?, 'usr_alice', ?, 'f.bin', 'application/octet-stream', 100, ?, ?, ?, ?, ?, ?, ?)`,
+     ) VALUES (?, 'usr_alice', ?, 'f.bin', 'application/octet-stream', 100, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     objectKey,
     status,
+    options.stored === false ? 0 : 1,
     attached ? "cnv_general" : null,
     attached ? "msg_1" : null,
     attached ? 0 : null,

@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 
 import {
   productionSharesOneClientIpKey,
+  readR2DeleteGraceSetting,
   resolveAttachmentCleanupSweepSeconds,
   resolveR2DeleteGraceSeconds,
   resolveAttachmentPendingTtlSeconds,
@@ -17,16 +18,20 @@ import {
   discardPendingAttachment as discardPendingAttachmentInTransaction,
   expirePendingAttachments as expirePendingAttachmentsInTransaction,
   hasPendingAttachments as hasPendingAttachmentsInTransaction,
+  markAttachmentStored as markAttachmentStoredInTransaction,
   resolveAttachmentDownload as resolveAttachmentDownloadInTransaction,
   type CreatePendingAttachmentInput,
   type CreatePendingAttachmentResult,
   type DiscardPendingAttachmentInput,
   type DiscardPendingAttachmentResult,
+  type MarkAttachmentStoredInput,
+  type MarkAttachmentStoredResult,
   type ResolveAttachmentDownloadInput,
   type ResolveAttachmentDownloadResult,
 } from "./domain/attachments";
 import {
   drainCleanupQueueBatch,
+  measureWorkspaceStorage,
   nextCleanupDueAtMs,
   type CleanupQueueTable,
 } from "./domain/local-r2";
@@ -276,7 +281,9 @@ import {
   logSearchIndexRebuildProgress,
   logSetupCompleted,
   logSetupRequired,
+  logR2DeleteGraceInvalid,
   logSharedClientIpKeyWarning,
+  logStorageQuotaReached,
   logUnsearchableMessages,
   logWorkspaceError,
   type WorkspaceErrorMessage,
@@ -765,10 +772,14 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * Records the R2 delete grace in force, so the `backup_contract` view that a
-   * backup reads from a snapshot of this database reports it.
+   * backup reads from a snapshot of this database reports it. Warns, once per
+   * start, when the setting is invalid and the default is used.
    */
   private recordR2DeleteGrace(): void {
-    const seconds = resolveR2DeleteGraceSeconds(this.env);
+    const { seconds, invalid } = readR2DeleteGraceSetting(this.env);
+    if (invalid) {
+      logR2DeleteGraceInvalid(seconds);
+    }
     this.ctx.storage.sql.exec("UPDATE r2_delete_grace SET seconds = ? WHERE seconds != ?", seconds, seconds);
   }
 
@@ -949,7 +960,7 @@ export class Workspace extends DurableObject<Env> {
    * writing to local R2.
    */
   async beginAvatarUpload(input: BeginAvatarUploadInput): Promise<BeginAvatarUploadResult> {
-    return this.runner.run(
+    const result = await this.runner.run(
       (sql, nowMs) =>
         beginAvatarUploadInTransaction(
           sql,
@@ -965,6 +976,30 @@ export class Workspace extends DurableObject<Env> {
       (result) =>
         result.status !== "unauthenticated" ? { maintenance: "ensure_alarm" } : undefined,
     );
+    if (result.status === "workspace_storage_quota_exceeded") {
+      this.logStorageQuotaReached("avatar");
+    }
+    return result;
+  }
+
+  /**
+   * Logs an upload the storage quota refused, with what fills the quota, so an
+   * Admin can see how much of it is deleted files waiting out the R2 delete
+   * grace and when the next of them is deleted.
+   */
+  private logStorageQuotaReached(upload: "attachment" | "avatar"): void {
+    const sql = this.ctx.storage.sql;
+    const { storage, nextDeleteAt } = this.ctx.storage.transactionSync(() => ({
+      storage: measureWorkspaceStorage(sql),
+      nextDeleteAt: nextCleanupDueAtMs(sql, resolveR2DeleteGraceSeconds(this.env)),
+    }));
+    logStorageQuotaReached({
+      upload,
+      referencedBytes: storage.referencedBytes,
+      waitingToBeDeletedBytes: storage.queuedBytes,
+      quotaBytes: resolveAttachmentQuotas(this.env).maxWorkspaceBytes,
+      nextDeleteAt: nextDeleteAt === null ? null : new Date(nextDeleteAt).toISOString(),
+    });
   }
 
   /**
@@ -1929,7 +1964,7 @@ export class Workspace extends DurableObject<Env> {
   async createPendingAttachment(
     input: CreatePendingAttachmentInput,
   ): Promise<CreatePendingAttachmentResult> {
-    return this.runner.run(
+    const result = await this.runner.run(
       (sql, nowMs) =>
         createPendingAttachmentInTransaction(
           sql,
@@ -1943,6 +1978,15 @@ export class Workspace extends DurableObject<Env> {
         ),
       (result) => (result.status !== "forbidden" ? { maintenance: "ensure_alarm" } : undefined),
     );
+    if (result.status === "workspace_quota_exceeded") {
+      this.logStorageQuotaReached("attachment");
+    }
+    return result;
+  }
+
+  /** Records that a pending Attachment's bytes are in R2, so a Message may claim it. */
+  async markAttachmentStored(input: MarkAttachmentStoredInput): Promise<MarkAttachmentStoredResult> {
+    return this.runner.run((sql) => markAttachmentStoredInTransaction(sql, input));
   }
 
   /**

@@ -57,6 +57,16 @@ describe("the Workspace storage quota counts files waiting out the delete grace"
           const body = refused.json<ApiErrorBody>();
           expect(body.error.code).toBe("attachment_quota_exceeded");
           expect(body.error.message).toMatch(/deleted/i);
+          // The log tells an Admin what holds the quota and when space comes back.
+          const logged = await app.logs.stdout.waitFor(/upload refused: workspace storage quota reached/);
+          expect(JSON.parse(logged)).toMatchObject({
+            level: "warn",
+            upload: "attachment",
+            referencedBytes: 0,
+            waitingToBeDeletedBytes: 4_000,
+            quotaBytes: 5_000,
+            nextDeleteAt: expect.any(String),
+          });
 
           // Once the grace has passed and the sweep deleted the queued files, the same upload fits.
           await pollUntil(
@@ -173,6 +183,27 @@ describe("a Message cannot claim an Attachment whose bytes have not landed", () 
           ).toEqual({ n: 1 });
         },
         { dataDir },
+      );
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
+describe("the R2 delete grace setting", () => {
+  it("falls back to the default for a value past 7 days, says so in the log, and reports the default to backups", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-grace-invalid-"));
+    try {
+      await withApp(
+        async (app) => {
+          const warning = await app.logs.stdout.waitFor(/ATTACHMENT_R2_DELETE_GRACE_SECONDS is not a whole number/);
+          expect(JSON.parse(warning)).toMatchObject({ level: "warn", event: "config", graceSeconds: 21_600 });
+          await setupAdmin(app);
+          expect(
+            await readDb(dataDir, (db) => db.prepare("SELECT r2_delete_grace_seconds AS s FROM backup_contract").get()),
+          ).toEqual({ s: 21_600 });
+        },
+        { dataDir, env: { ATTACHMENT_R2_DELETE_GRACE_SECONDS: "10000000000000" } },
       );
     } finally {
       await rm(dataDir, { recursive: true, force: true });

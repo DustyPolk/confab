@@ -59,6 +59,7 @@ describe("r2_object_references", () => {
     const db = openStorageWorkspace();
     insertAttachment(db, "att_live", "obj_attached", "attached");
     insertAttachment(db, "att_wait", "obj_pending", "pending");
+    insertAttachment(db, "att_streaming", "obj_streaming", "pending", { stored: false });
     db.prepare(
       `UPDATE users SET avatar_id = 'avt_1', avatar_object_key = 'obj_avatar', avatar_content_type = 'image/png',
                         avatar_byte_size = 10, avatar_updated_at = ?, updated_at = ? WHERE id = 'usr_bob'`,
@@ -71,9 +72,28 @@ describe("r2_object_references", () => {
     expect(db.prepare("SELECT object_key, kind, required FROM r2_object_references ORDER BY object_key").all()).toEqual([
       { object_key: "obj_attached", kind: "attachment", required: 1 },
       { object_key: "obj_avatar", kind: "avatar", required: 1 },
-      { object_key: "obj_pending", kind: "attachment", required: 0 },
+      // A pending Attachment whose bytes landed exists, and the grace keeps it after its row goes.
+      { object_key: "obj_pending", kind: "attachment", required: 1 },
       { object_key: "obj_pending_avatar", kind: "pending_avatar", required: 0 },
+      // An upload still streaming may have written nothing.
+      { object_key: "obj_streaming", kind: "attachment", required: 0 },
     ]);
+  });
+
+  it("marks an Attachment required once its bytes are recorded as stored, and never attaches one that is not", () => {
+    const db = openStorageWorkspace();
+    insertAttachment(db, "att_streaming", "obj_streaming", "pending", { stored: false });
+    const required = () => db.prepare("SELECT required FROM r2_object_references").get();
+    expect(required()).toEqual({ required: 0 });
+    expect(() =>
+      db
+        .prepare(
+          "UPDATE attachments SET status = 'attached', conversation_id = 'cnv_general', message_id = 'msg_1', position = 0, attached_at = ? WHERE id = 'att_streaming'",
+        )
+        .run(NOW_ISO),
+    ).toThrow(/only once its bytes are stored/);
+    db.prepare("UPDATE attachments SET stored = 1 WHERE id = 'att_streaming'").run();
+    expect(required()).toEqual({ required: 1 });
   });
 
   it("lists nothing for a Member without an Avatar and drops a key once nothing references it", () => {

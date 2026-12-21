@@ -12,8 +12,8 @@
  * The cleanup queues are the only way an R2 object is deleted. A queued key is
  * deleted once it has waited the R2 delete grace (`backup_contract`), so a
  * database snapshot never references an object deleted shortly after it.
- * The storage quota counts referenced bytes only: bytes waiting out the grace
- * are on disk but no longer count.
+ * The storage quota counts every byte the Workspace still holds on disk:
+ * referenced objects and objects waiting out the grace in a queue.
  */
 import { queryInBatches } from "./sql-batch";
 import type { DomainSqlStorage } from "./sql-storage";
@@ -38,21 +38,39 @@ export type CleanupQueueRowMap = {
   };
 };
 
-/**
- * Sums all local-R2 bytes currently accounted for by the Workspace:
- * live + pending Attachments, active User Avatars (`users.avatar_byte_size`),
- * and in-flight `pending_avatars` reservations.
- */
-export function measureWorkspaceStorageBytes(sql: DomainSqlStorage): number {
+/** The local-R2 bytes a Workspace holds on disk. */
+export interface WorkspaceStorage {
+  /**
+   * Bytes of objects the database references: live and pending Attachments,
+   * active User Avatars (`users.avatar_byte_size`), and in-flight
+   * `pending_avatars` reservations.
+   */
+  readonly referencedBytes: number;
+  /**
+   * Bytes of objects waiting out the R2 delete grace in `attachment_cleanup`
+   * and `avatar_cleanup`, from the running totals in `r2_queued_bytes`.
+   */
+  readonly queuedBytes: number;
+}
+
+/** Measures the local-R2 bytes the Workspace holds, referenced and queued for deletion. */
+export function measureWorkspaceStorage(sql: DomainSqlStorage): WorkspaceStorage {
   const row = sql
-    .exec<{ total_bytes: number }>(
+    .exec<{ referenced_bytes: number; queued_bytes: number }>(
       `SELECT
          (SELECT COALESCE(SUM(byte_size), 0) FROM attachments)
          + (SELECT COALESCE(SUM(avatar_byte_size), 0) FROM users WHERE avatar_byte_size IS NOT NULL)
-         + (SELECT COALESCE(SUM(byte_size), 0) FROM pending_avatars) AS total_bytes`,
+         + (SELECT COALESCE(SUM(byte_size), 0) FROM pending_avatars) AS referenced_bytes,
+         (SELECT COALESCE(SUM(bytes), 0) FROM r2_queued_bytes) AS queued_bytes`,
     )
     .one();
-  return Number(row.total_bytes);
+  return { referencedBytes: Number(row.referenced_bytes), queuedBytes: Number(row.queued_bytes) };
+}
+
+/** Sums every local-R2 byte the Workspace holds on disk, referenced or waiting to be deleted. */
+export function measureWorkspaceStorageBytes(sql: DomainSqlStorage): number {
+  const storage = measureWorkspaceStorage(sql);
+  return storage.referencedBytes + storage.queuedBytes;
 }
 
 /**
