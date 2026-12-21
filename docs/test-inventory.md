@@ -390,7 +390,7 @@ Coverage in these tickets:
   rejoin, `#general` refusals, byte-identical private/unknown responses, Admin public join with no
   private override, Origin/auth/method bounds); Channel members (active-only email-free listing,
   public non-member 403 vs private non-member 404, add/remove including self and Admin boundaries,
-  deactivated target and deactivated member behavior, reactivation retaining membership, `#general`
+  deactivated target and deactivated member behavior, deactivation removing private Channel seats that reactivation does not restore, `#general`
   read-only membership, validation/JSON/Origin/auth/path/method bounds); and restart persistence
   with concurrent duplicate-create resolution.
 - `test/integration/messages.test.ts` — send/read canonical Message shape and email-free author

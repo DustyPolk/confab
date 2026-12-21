@@ -1,9 +1,10 @@
 /**
  * Member administration and picker directory against the Workspace DO database.
  *
- * Users are never deleted and handle/email are immutable: deactivation only
- * flips the Membership status, preserving the User, authored Messages, and
- * attribution while immediately revoking sessions and pending reset links.
+ * Users are never deleted and handle/email are immutable: deactivation flips
+ * the Membership status and removes the User from private Channels,
+ * preserving the User, authored Messages, and attribution while immediately
+ * revoking sessions and pending reset links.
  * The at-least-one-active-Admin invariant is enforced inside updateMember's
  * transaction. Callers must run these inside a DO transaction.
  */
@@ -17,6 +18,7 @@ import type {
 } from "../../shared/api";
 import { deriveOneTimeTokenStatus } from "../auth/one-time-token";
 import { isActiveAdmin, isActiveMember, revokeSessionsForUser } from "./auth";
+import { removeFromPrivateChannels } from "./channels";
 import { ensureConversationReadPosition } from "./read-state";
 import { adminMemberRateLimitBucket, consumeRateLimit } from "./rate-limit";
 import type { DomainSqlStorage } from "./sql-storage";
@@ -255,11 +257,13 @@ export type UpdateMemberResult =
  * - The last active Admin cannot be demoted or deactivated (`last_admin`); the
  *   count is checked inside this transaction, so concurrent updates serialize.
  * - Deactivation revokes every session for the User and every pending reset
- *   link in the same transaction, while preserving the User, Membership row,
- *   authored content, and `#general` membership.
+ *   link, and removes the User from every private Channel, in the same
+ *   transaction. It preserves the User, Membership row, authored content,
+ *   DMs, and public Channel memberships, `#general` included.
  * - Deactivation or demotion from Admin revokes every pending invite and reset
  *   link the target created, in the same transaction.
  * - Reactivation restores the active status and ensures `#general` membership.
+ *   It restores no private Channel: their members add the Member again.
  * - Role changes take effect immediately because every request re-reads the
  *   Membership and Admin transactions re-check `isActiveAdmin`.
  * - Every attempt consumes the Admin's member-mutation throttle window (never
@@ -339,6 +343,7 @@ export function updateMember(
           input.targetUserId,
         );
         revokeSessionsForUser(sql, input.targetUserId, { nowMs });
+        removeFromPrivateChannels(sql, input.targetUserId);
         // Pending reset links are revoked together with the deactivation so a
         // link cannot change the password while access is suspended.
         sql.exec(

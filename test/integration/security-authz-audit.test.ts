@@ -49,6 +49,8 @@ interface Actor {
   client: HttpClient;
   id: string;
   handle: string;
+  email: string;
+  password: string;
 }
 
 interface World {
@@ -88,7 +90,13 @@ async function withApp<T>(fn: (app: RunningApp) => Promise<T>): Promise<T> {
 
 async function member(app: RunningApp, admin: HttpClient, handle: string): Promise<Actor> {
   const joined = await joinViaInvite(app, admin, { handle });
-  return { client: joined.client, id: joined.response.json<AuthSessionResponse>().user.id, handle };
+  return {
+    client: joined.client,
+    id: joined.response.json<AuthSessionResponse>().user.id,
+    handle,
+    email: joined.email,
+    password: joined.password,
+  };
 }
 
 async function buildWorld(app: RunningApp): Promise<World> {
@@ -98,6 +106,8 @@ async function buildWorld(app: RunningApp): Promise<World> {
     client: setup.client,
     id: setup.response.json<AuthSessionResponse>().user.id,
     handle: ADMIN_INPUT.handle,
+    email: ADMIN_INPUT.email,
+    password: ADMIN_INPUT.password,
   };
   const alice = await member(app, admin.client, "alice-authz");
   const bob = await member(app, admin.client, "bob-authz");
@@ -447,14 +457,32 @@ describe("security audit: authorization and data isolation", () => {
     });
   }, 120_000);
 
-  it("PoC (informational): reactivation restores a deactivated User's private Channel and DM access", async () => {
+  it("deactivation removes private Channel seats; reactivation restores #general and public Channels, and DM history stays readable", async () => {
     await withApp(async (app) => {
       const w = await buildWorld(app);
+      expect((await w.bob.client.post(`/api/channels/${w.publicId}/join`)).status).toBe(200);
+      // A live Reply Mention pins bob's Thread participant row (Migration 21); deactivation must still go through.
+      const ping = await sendReply(w.alice.client, w.privateId, w.rootId, { body: "zebraquokka ping @bob-authz" });
       expect((await w.admin.client.patch(`/api/admin/members/${w.bob.id}`, { json: { status: "deactivated" } })).status).toBe(200);
       expect((await w.admin.client.patch(`/api/admin/members/${w.bob.id}`, { json: { status: "active" } })).status).toBe(200);
+
       const members = (await w.alice.client.get(`/api/channels/${w.privateId}/members`)).json<{ members: Array<{ id: string }> }>();
-      console.log(`[reactivation] private channel members after reactivation include bob: ${members.members.some((m) => m.id === w.bob.id)}`);
-      expect(members.members.map((m) => m.id)).toContain(w.bob.id);
+      expect(members.members.map((m) => m.id)).not.toContain(w.bob.id);
+
+      const login = await app.client().post("/api/auth/login", { json: { email: w.bob.email, password: w.bob.password } });
+      expect(login.status).toBe(200);
+      const bob = app.client();
+      bob.jar.store(login.setCookies);
+      const sidebar = (await bob.get("/api/conversations")).json<ConversationListResponse>().conversations.map((entry) => entry.id);
+      expect(sidebar).toEqual(expect.arrayContaining([w.publicId, w.dmId]));
+      expect(sidebar).not.toContain(w.privateId);
+      expect((await bob.get(`/api/conversations/${w.privateId}/messages`)).status).toBe(404);
+      expect((await bob.get("/api/mentions")).json<MentionListResponse>().mentions.map((m) => m.messageId)).not.toContain(ping.message.id);
+      expect((await bob.get(`/api/conversations/${w.dmId}/messages`)).bodyText).toContain("ocelotdm private note");
+
+      // A member of the private Channel can add bob back.
+      expect((await w.alice.client.post(`/api/channels/${w.privateId}/members`, { json: { userId: w.bob.id } })).status).toBe(200);
+      expect((await bob.get("/api/conversations")).json<ConversationListResponse>().conversations.map((entry) => entry.id)).toContain(w.privateId);
     });
   }, 120_000);
 });
