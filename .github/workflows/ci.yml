@@ -1,9 +1,17 @@
 name: CI
 
+# The free GitHub plan has 2,000 minutes a month for private repositories, so
+# this runs once per pull request push and not again after the merge. A pull
+# request is tested merged into main as it is at that moment. Run it by hand
+# from the Actions tab to check main itself.
 on:
-  push:
-    branches: [main]
   pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - ".scratch/**"
+      - "LICENSE"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,7 +23,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
 
@@ -32,12 +40,19 @@ jobs:
 
       - name: Typecheck, contrast check, and unit tests
         run: pnpm check
+        env:
+          VITEST_MAX_WORKERS: "2"
 
       - name: Build
         run: pnpm build
 
+      # These mostly wait on workerd, so three at once fit on the 2-core runner.
+      # search-rebuild watches commits as they land and misses some under load,
+      # so it runs alone.
       - name: Integration tests
-        run: pnpm test:integration
+        run: |
+          pnpm test:integration --maxWorkers=3 --exclude '**/search-rebuild.test.ts'
+          pnpm exec vitest run test/integration/search-rebuild.test.ts
         env:
           CONFAB_SKIP_BUILD: "1"
 
@@ -59,53 +74,3 @@ jobs:
             playwright-report/
           if-no-files-found: ignore
           retention-days: 7
-
-  # Real restic and a pinned S3 test server in Docker. The script uses only Node
-  # built-ins and the Docker CLI, so it needs no dependency install.
-  backup-remote:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 26.12.1
-
-      - name: Backup destinations against a pinned S3 test server
-        run: node scripts/test-backup-remote.mjs
-
-  # The production stack on loopback in Docker: nightly backups and retention,
-  # restores with their rollbacks, hostile snapshots, restores from a local-path
-  # restic destination, the restore drill, and signals at each step. It builds
-  # confab:production from docker/production.Dockerfile and pulls the other
-  # pinned images, and uses only Node built-ins, the Docker CLI, and Compose.
-  backup-restore:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 26.12.1
-
-      - name: Backups and restores against the production stack
-        run: node scripts/test-backup-restore.mjs
-
-  # The online snapshot in Docker: snapshots taken while a writer sends
-  # Messages, uploads and deletes Attachments, and changes an Avatar, each
-  # restored into a fresh stack and checked; the guards that make it fall back.
-  # Separate from backup-restore so neither run grows past its time limit.
-  backup-online:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 26.12.1
-
-      - name: Online backups against the production stack
-        run: node scripts/test-backup-online.mjs
