@@ -43,7 +43,30 @@ See [docs/v1-feature-reference.md](docs/v1-feature-reference.md) for the full AP
 reference, and the out-of-scope list in [docs/release-notes.md](docs/release-notes.md) for what is
 not planned.
 
-## Quick start
+## Install
+
+You need Docker with Compose. Nothing else has to be on the machine, and nothing is built there: the
+image is downloaded ready to run, for x86-64 and arm64.
+
+```sh
+git clone --branch v0.2.0-beta.2 https://github.com/DustyPolk/confab.git
+cd confab
+scripts/setup.sh chat.example.com you@example.com   # your domain, and an email for the TLS certificate
+docker compose up -d
+docker compose logs workerd | grep setupToken       # the one-time token for the first Admin
+```
+
+Then open `https://chat.example.com/setup` and paste the token. The domain must already point at the
+server, with ports 80 and 443 reachable, so that Caddy can get a certificate.
+
+To try Confab on your own computer first, run `scripts/setup.sh localhost` instead and open
+<http://localhost/setup>.
+
+**Next:** set up [backups](docs/deployment.md#backups) before people rely on it. To move to a newer
+release, follow [Upgrade procedure](docs/deployment.md#upgrade-procedure); each release in the
+[CHANGELOG](CHANGELOG.md) has upgrade notes.
+
+## Development quick start
 
 You need Docker with Compose and a few minutes. Open the project folder, then:
 
@@ -128,10 +151,8 @@ WebSockets to a hardened `cloudflare/workerd:1.20261214.1` container (UID/GID `6
 root filesystem, `cap_drop: ALL`, named `/data` volume, `0640` read-only env file).
 
 ```sh
-cp env/production.env.example env/production.env   # edit APP_URL, CONFAB_DOMAIN, CONFAB_ACME_EMAIL
-sudo chown "$(id -un)":65532 env/production.env && chmod 640 env/production.env   # workerd reads it as group 65532
-ln -s env/production.env .env                      # Compose gives Caddy just the domain and ACME email
-docker compose up -d --build
+scripts/setup.sh chat.example.com you@example.com   # writes env/production.env and links .env to it
+docker compose up -d                              # pulls the release's image; add --build to run your own changes
 docker compose logs workerd | grep "first-run setup required"
 pnpm smoke:production                              # optional local TLS + cross-feature smoke
 ```
@@ -178,10 +199,10 @@ scheduling, restore, and upgrade runbooks.
   one `transactionSync` at Workspace DO startup. Workspace SQLite (`<data-dir>/confab-Workspace/`)
   and local R2 bytes (`<data-dir>/r2/`) form one indivisible backup unit.
 - **ADRs and terminology:** See [GLOSSARY.md](GLOSSARY.md) for canonical domain terms and
-  [docs/adr/](docs/adr/) for architectural decisions (`0001`–`0009`: workerd runtime,
+  [docs/adr/](docs/adr/) for architectural decisions (`0001`–`0010`: workerd runtime,
   single-Workspace DO, private Conversation isolation, invite-only local auth, local R2 Attachment
-  storage, in-DO FTS5 Message search, ephemeral WebSocket Presence, optional outbound email, and
-  restic backup destinations).
+  storage, in-DO FTS5 Message search, ephemeral WebSocket Presence, optional outbound email,
+  restic backup destinations, and published release images).
 
 ### Project layout
 
@@ -390,7 +411,7 @@ Set `CONFAB_SKIP_BUILD=1` to reuse an existing `dist/` build when iterating on t
 ## Documentation
 
 - [GLOSSARY.md](GLOSSARY.md): canonical domain vocabulary
-- [docs/adr/](docs/adr/): Architecture Decision Records (`0001`–`0009`)
+- [docs/adr/](docs/adr/): Architecture Decision Records (`0001`–`0010`)
 - [docs/deployment.md](docs/deployment.md): production deployment, TLS, hardening, logging, backups, restore, and upgrade runbooks
 - [docs/v1-feature-reference.md](docs/v1-feature-reference.md): detailed HTTP API contracts, realtime events, feature specifications, and schema migrations (`1`–`16`) through `v0.2`
 - [docs/test-inventory.md](docs/test-inventory.md): black-box harness design and historical test-suite inventory

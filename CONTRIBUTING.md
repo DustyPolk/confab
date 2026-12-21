@@ -100,6 +100,27 @@ perf(realtime): read fanout state once per publish instead of once per User
 docs: correct smoke check counts and add v0.2 test inventory
 ```
 
+## Releases
+
+For maintainers. Pushing a version tag publishes an image that cannot be taken back once someone has
+pulled it, so the tag is the last step.
+
+1. On a branch, run `node scripts/release.mjs set <version>`. It writes the version everywhere it
+   appears and turns the CHANGELOG's Unreleased section into that release.
+2. In `CHANGELOG.md`, make sure the release has one `### Upgrade notes` section that says what an
+   operator must do, or that nothing is needed. Merge the pull request once its checks pass.
+3. Tag the merge commit on `main` and push the tag: `git tag -a v<version> -m "Confab <version>"`,
+   then `git push origin v<version>`.
+
+`.github/workflows/release.yml` then checks the tag against the tree and the commit's CI result,
+builds the image, installs it once the way the README says, pushes it to
+`ghcr.io/dustypolk/confab:<version>` for amd64 and arm64, and creates the GitHub release from the
+CHANGELOG section. It runs on version tags only. If it fails partway, re-run it: a version that was
+already pushed is never replaced.
+
+The first time only: GitHub creates the package as private. Open the package's settings and change
+its visibility to public. GitHub does not allow changing it back.
+
 ## License
 
 By contributing, you agree that your contributions are licensed under the [MIT License](LICENSE).
