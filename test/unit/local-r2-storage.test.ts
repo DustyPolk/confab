@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MAX_AVATAR_BYTES } from "../../src/shared/avatar";
 import {
-  deleteAttachmentObject,
   deleteQueuedObjectKeys,
   getAttachmentDownload,
   getAvatarDownload,
@@ -419,16 +418,12 @@ describe("local-R2 storage module (ADR-0005)", () => {
     });
   });
 
-  describe("deleteAttachmentObject and deleteQueuedObjectKeys", () => {
-    it("deletes one object directly and retries partial queued-cleanup failures deterministically", async () => {
+  describe("deleteQueuedObjectKeys", () => {
+    it("retries partial queued-cleanup failures deterministically", async () => {
       const bucket = createInMemoryR2Bucket({ failDeleteOnce: new Set(["avtobj_b"]) });
-      bucket.objects.set("obj_single", new Uint8Array([1]));
       bucket.objects.set("obj_a", new Uint8Array([2]));
       bucket.objects.set("avtobj_b", new Uint8Array([3]));
       bucket.objects.set("avtobj_c", new Uint8Array([4]));
-
-      await deleteAttachmentObject(bucket, "obj_single");
-      expect(bucket.objects.has("obj_single")).toBe(false);
 
       const first = await deleteQueuedObjectKeys(bucket, ["obj_a", "avtobj_b", "avtobj_c"]);
       expect(first).toEqual({

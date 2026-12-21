@@ -345,10 +345,11 @@ the logs name the setting, because sending nothing silently would be worse.
 | `PIN_TOGGLE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Conversation Pin add/remove attempts per Member (hard 25-Pin cap per Conversation). |
 | `ATTACHMENT_PENDING_TTL_SECONDS` | No | `86400` | Unclaimed pending Attachment lifetime before alarm expiry. |
 | `ATTACHMENT_CLEANUP_SWEEP_SECONDS` | No | `60` | Workspace DO maintenance alarm cadence (Attachments, Avatars, sessions, rate limits). |
+| `ATTACHMENT_R2_DELETE_GRACE_SECONDS` | No | `21600` | Time a deleted file's bytes stay in `r2/` after its last reference is removed (6 hours; at most 604800, 7 days). Those bytes count toward the storage quota until deleted. Keep the default. |
 | `SEARCH_INDEX_REBUILD_UNIT_MESSAGES` | No | `10000` | Most Messages one maintenance alarm indexes while Migration 18 rebuilds the Search index. Tests lower it; keep the default in production. |
 | `ATTACHMENT_PENDING_MAX_COUNT` | No | `20` | Per-Member cap on unclaimed pending Attachment count. |
 | `ATTACHMENT_PENDING_MAX_BYTES` | No | `262144000` | Per-Member cap on unclaimed pending Attachment bytes (250 MB). |
-| `ATTACHMENT_WORKSPACE_MAX_BYTES` | No | `5368709120` | Unified Workspace-wide local-R2 byte quota across Attachments and Avatars (5 GB). |
+| `ATTACHMENT_WORKSPACE_MAX_BYTES` | No | `5368709120` | Unified Workspace-wide local-R2 byte quota across Attachments and Avatars (5 GB), counting files deleted within the R2 delete grace until they are removed. |
 | `MAX_WEBSOCKETS_PER_USER` | No | `16` | Maximum concurrent `/ws` connections per User (`429 rate_limited` above cap). |
 | `SMTP_HOST` | No | none | Outbound email: public DNS name of the SMTP submission server. Email is on only when this and `MAIL_FROM` are both set; one without the other makes every request answer `503 configuration_error`. |
 | `SMTP_PORT` | No | `587` (`465` for `tls`) | Submission port. `465` with `starttls`, or `587` with `tls`, is a startup error. |

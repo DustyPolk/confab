@@ -1543,6 +1543,108 @@ export const MIGRATIONS: readonly Migration[] = [
           AND conversation_id IN (SELECT conversation_id FROM channels WHERE visibility = 'private')`,
     ],
   },
+  {
+    version: 23,
+    name: "backup_contract_and_r2_delete_grace",
+    statements: [
+      // The two views are the whole interface between this schema and the
+      // backup scripts, which read a snapshot of this database from outside
+      // the Worker. `backup_contract.version` changes only when the shape of a
+      // view does. `r2_object_references` lists every R2 object key the
+      // database references; `required` is 1 for an object that exists in the
+      // snapshot's moment and so, with the delete grace, for the grace after
+      // it: an Attachment whose bytes landed (`stored`), and a set Avatar
+      // (`users` is written only after the put). It is 0 for an object that
+      // may not be written yet: an Attachment upload still streaming, and an
+      // in-flight Avatar upload. A schema change that adds or moves an object
+      // key must change this view.
+      // Nothing here rewrites a table: a view and two small tables are
+      // metadata, the columns below are added with constant defaults, and the
+      // one UPDATE touches only pending Attachments, which expire within a day.
+      `CREATE TABLE r2_delete_grace (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        seconds INTEGER NOT NULL CHECK (seconds > 0)
+      )`,
+      // The Worker rewrites the value from its configuration at every start,
+      // so the view reports the grace in force.
+      `INSERT INTO r2_delete_grace (singleton, seconds) VALUES (1, 21600)`,
+      `CREATE VIEW backup_contract AS
+        SELECT 1 AS version, seconds AS r2_delete_grace_seconds
+          FROM r2_delete_grace`,
+      // An Attachment row is created before its bytes are written, so the
+      // Worker can track an interrupted upload; `stored` becomes 1 only once
+      // the put succeeded, and a Message may claim only a stored Attachment
+      // (the trigger below makes `attached` imply `stored`). Rows from before this
+      // migration: an attached row answered 201 under the old flow before a
+      // Message could claim it, unless a client claimed it with an id it did
+      // not get from that 201 (the id is sent nowhere else), so it reads as
+      // stored. A pending row may belong to an upload that workerd's restart
+      // for this upgrade cut off, so it is marked not stored: it can no longer
+      // be claimed (the client uploads the file again) and it expires. The
+      // rule is a trigger rather than a CHECK, because ADD COLUMN tests a
+      // CHECK against every existing row and `attachments` can be large; a
+      // claim is the only way a row becomes attached, and an attached row
+      // cannot change (attachments_attached_immutable).
+      `ALTER TABLE attachments ADD COLUMN stored INTEGER NOT NULL DEFAULT 1`,
+      `UPDATE attachments SET stored = 0 WHERE status = 'pending'`,
+      `CREATE TRIGGER attachments_claim_requires_stored
+      BEFORE UPDATE OF status ON attachments
+      WHEN NEW.status = 'attached' AND NEW.stored != 1
+      BEGIN
+        SELECT RAISE(ABORT, 'an Attachment can be attached only once its bytes are stored');
+      END`,
+      `CREATE VIEW r2_object_references AS
+        SELECT object_key, 'attachment' AS kind, stored AS required
+          FROM attachments
+        UNION ALL
+        SELECT avatar_object_key, 'avatar', 1
+          FROM users
+         WHERE avatar_object_key IS NOT NULL
+        UNION ALL
+        SELECT object_key, 'pending_avatar', 0
+          FROM pending_avatars`,
+      // An R2 object is deleted only once its queue row is older than the
+      // grace (see backup_contract). A delete that fails is retried with a
+      // growing delay, so a key that keeps failing cannot hold the oldest
+      // place in the queue and starve the rest.
+      `ALTER TABLE attachment_cleanup ADD COLUMN failures INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE attachment_cleanup ADD COLUMN retry_at TEXT`,
+      `CREATE INDEX attachment_cleanup_retry_idx ON attachment_cleanup(retry_at) WHERE retry_at IS NOT NULL`,
+      `ALTER TABLE avatar_cleanup ADD COLUMN failures INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE avatar_cleanup ADD COLUMN retry_at TEXT`,
+      `CREATE INDEX avatar_cleanup_retry_idx ON avatar_cleanup(retry_at) WHERE retry_at IS NOT NULL`,
+      // A queued object stays on disk for the grace, so the storage quota
+      // counts it. Each queue row records its object's size; triggers keep
+      // one running total per queue, so measuring the quota on every upload
+      // reads two rows instead of summing the queues. Rows queued before this
+      // migration record 0: their sizes are gone with the rows that held
+      // them, and the old code deleted their objects at once, so a queue held
+      // only keys whose delete failed.
+      `ALTER TABLE attachment_cleanup ADD COLUMN byte_size INTEGER NOT NULL DEFAULT 0 CHECK (byte_size >= 0)`,
+      `ALTER TABLE avatar_cleanup ADD COLUMN byte_size INTEGER NOT NULL DEFAULT 0 CHECK (byte_size >= 0)`,
+      `CREATE TABLE r2_queued_bytes (
+        queue TEXT PRIMARY KEY CHECK (queue IN ('attachment_cleanup', 'avatar_cleanup')),
+        bytes INTEGER NOT NULL
+      )`,
+      `INSERT INTO r2_queued_bytes (queue, bytes) VALUES ('attachment_cleanup', 0), ('avatar_cleanup', 0)`,
+      `CREATE TRIGGER attachment_cleanup_bytes_queued AFTER INSERT ON attachment_cleanup
+      BEGIN
+        UPDATE r2_queued_bytes SET bytes = bytes + NEW.byte_size WHERE queue = 'attachment_cleanup';
+      END`,
+      `CREATE TRIGGER attachment_cleanup_bytes_released AFTER DELETE ON attachment_cleanup
+      BEGIN
+        UPDATE r2_queued_bytes SET bytes = bytes - OLD.byte_size WHERE queue = 'attachment_cleanup';
+      END`,
+      `CREATE TRIGGER avatar_cleanup_bytes_queued AFTER INSERT ON avatar_cleanup
+      BEGIN
+        UPDATE r2_queued_bytes SET bytes = bytes + NEW.byte_size WHERE queue = 'avatar_cleanup';
+      END`,
+      `CREATE TRIGGER avatar_cleanup_bytes_released AFTER DELETE ON avatar_cleanup
+      BEGIN
+        UPDATE r2_queued_bytes SET bytes = bytes - OLD.byte_size WHERE queue = 'avatar_cleanup';
+      END`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

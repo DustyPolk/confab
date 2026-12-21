@@ -20,6 +20,8 @@ import {
   resolveAttachmentCleanupSweepSeconds,
   resolveAttachmentPendingTtlSeconds,
   resolveAttachmentQuotas,
+  readR2DeleteGraceSetting,
+  resolveR2DeleteGraceSeconds,
   resolveAvatarPendingMaxCount,
   resolveAvatarPendingTtlSeconds,
   resolveClientIpKey,
@@ -659,6 +661,25 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
           windowSeconds: entry.defaultWindowSeconds,
         });
       }
+    }
+  });
+});
+
+describe("R2 delete grace configuration", () => {
+  it("defaults to 6 hours, reads a positive integer override, and rejects anything else", () => {
+    expect(resolveR2DeleteGraceSeconds({})).toBe(6 * 60 * 60);
+    expect(resolveR2DeleteGraceSeconds({ ATTACHMENT_R2_DELETE_GRACE_SECONDS: "90" })).toBe(90);
+    for (const bad of ["0", "-5", "1.5", "six", ""]) {
+      expect(resolveR2DeleteGraceSeconds({ ATTACHMENT_R2_DELETE_GRACE_SECONDS: bad }), bad).toBe(6 * 60 * 60);
+    }
+  });
+
+  it("accepts at most 7 days and flags a value it falls back from, but not an unset one", () => {
+    expect(readR2DeleteGraceSetting({})).toEqual({ seconds: 21_600, invalid: false });
+    expect(readR2DeleteGraceSetting({ ATTACHMENT_R2_DELETE_GRACE_SECONDS: "604800" })).toEqual({ seconds: 604_800, invalid: false });
+    // 1e13 seconds puts the drain's cutoff past what a Date holds, so toISOString() would throw on every sweep.
+    for (const bad of ["604801", "10000000000000", "0", "1.5", "six"]) {
+      expect(readR2DeleteGraceSetting({ ATTACHMENT_R2_DELETE_GRACE_SECONDS: bad }), bad).toEqual({ seconds: 21_600, invalid: true });
     }
   });
 });

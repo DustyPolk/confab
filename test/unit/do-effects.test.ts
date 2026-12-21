@@ -15,7 +15,7 @@ import { authenticateSession, nextActiveSessionExpiryMs } from "../../src/worker
 import {
   beginAvatarUpload,
   discardPendingAvatar,
-  hasAvatarMaintenanceWork,
+  hasPendingAvatarReservations,
   listAvatarCleanupRows,
   removeAvatarCleanupRows,
   removeUserAvatar,
@@ -614,7 +614,7 @@ describe("Maintenance alarm computation and scheduling", () => {
           computeNextMaintenanceAlarmAt({
             nowMs: NOW,
             sweepSeconds: SWEEP_SECONDS,
-            hasCadenceWork: hasAvatarMaintenanceWork(sql),
+            hasCadenceWork: hasPendingAvatarReservations(sql),
             nextSessionExpiryMs: nextActiveSessionExpiryMs(sql),
           }),
         );

@@ -1,0 +1,10 @@
+# 15: Follow-ups from the second review of the backup contract
+
+Status: needs-triage
+
+**Found by:** second independent review of `feature/backup-contract` at `4f1df09`. Its verdict was merge. Neither item breaks an invariant in ordinary operation.
+
+1. **One Member can deny uploads to everyone for the grace period, and removing that Member does not free the space sooner.** There is no per-Member limit on bytes waiting to be deleted. Upload, send, delete at the default limits (60 uploads per 15 minutes, 25 MiB each) fills a 5 GiB Workspace quota in about 45 minutes, and about 205 uploads every 6 hours keep it full. A Member could already fill the quota with live files before this change. What is new: after an Admin removes the files or deactivates the Member, the space comes back only when the grace ends, and the queue rows and the quota log line name no user. Options: record the uploader on the queue rows and in the log line; cap each Member's recently deleted bytes; let an Admin shorten the wait for one Member's queued files.
+2. **An upload that outlasts its pending row and the grace leaves an object that is never deleted and never counted.** `src/worker/routes/attachments.ts` (the 409 `attachment_upload_expired` path, about lines 209-212) assumes the key was queued when the row expired, which holds only if the put finishes within the grace. With a 2 s pending TTL, a 2 s grace and an 8 s upload the object stayed with no queue row. At the defaults this needs one upload to stream for more than 30 hours. `discardPendingAvatar` in `src/worker/domain/avatars.ts` has the same gap for a request lasting more than 6 hours 15 minutes. Fix: in the `not_found` branch of `markAttachmentStored`, insert the key and size into the queue with `INSERT OR IGNORE`, as `setUserAvatar` does on its expired path.
+
+Done in the branch after this review: the claim refusal now tells the user to upload the file again; the leftover previous-configuration warning says a successful restore removes directories older than a day; a CHANGELOG line that described a new setting as changed behaviour is removed.

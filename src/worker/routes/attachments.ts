@@ -22,7 +22,8 @@ import {
   decodeAttachmentFilenameHeader,
   resolveUploadContentType,
 } from "../../shared/attachments";
-import type { AttachmentClaimError } from "../domain/attachments";
+import { resolveR2DeleteGraceSeconds } from "../config";
+import type { AttachmentClaimError, MarkAttachmentStoredResult } from "../domain/attachments";
 import type { Env } from "../env";
 import {
   activeMembershipRequiredResponse,
@@ -35,7 +36,6 @@ import {
 } from "../http";
 import { generateId } from "../security/tokens";
 import {
-  deleteAttachmentObject,
   getAttachmentDownload,
   putAttachmentStream,
 } from "../storage/attachments";
@@ -61,7 +61,21 @@ export function attachmentClaimErrorResponse(reason: AttachmentClaimError): Resp
       return validationErrorResponse({
         attachmentIds: "One or more Attachments are unavailable.",
       });
+    case "not_stored":
+      return validationErrorResponse({
+        attachmentIds: "One or more Attachments have not finished uploading. Remove them, upload them again, then send.",
+      });
   }
+}
+
+/**
+ * The message for an upload refused by the Workspace storage quota. Deleted
+ * files keep their space for the R2 delete grace, so it says when that space
+ * comes back.
+ */
+export function workspaceStorageFullMessage(env: Env): string {
+  const hours = Math.max(1, Math.ceil(resolveR2DeleteGraceSeconds(env) / 3600));
+  return `The Workspace storage quota has been reached. Files deleted in the last ${hours} ${hours === 1 ? "hour" : "hours"} still use space until they are removed, which frees it. Try again later, or ask an Admin.`;
 }
 
 /** One byte-identical not-found response for every unavailable Attachment. */
@@ -69,22 +83,21 @@ function attachmentNotFoundResponse(): Response {
   return errorResponse(404, "attachment_not_found", "Attachment not found.");
 }
 
+/**
+ * Discards a failed upload's pending row, which queues its object for the
+ * grace-delayed delete. If the Workspace cannot be reached, the pending row
+ * expires on its own and queues the object then; the Worker never deletes an
+ * R2 object itself.
+ */
 async function discardFailedUpload(
   workspace: DurableObjectStub<Workspace>,
-  env: Env,
   attachmentId: string,
   actingUserId: string,
-  objectKey: string,
 ): Promise<void> {
   try {
     await workspace.discardPendingAttachment({ attachmentId, actingUserId });
   } catch {
-    try {
-      await deleteAttachmentObject(env.FILES, objectKey);
-    } catch {
-      // Cleanup stays best-effort if both the DO and R2 are unavailable; the
-      // pending row (if still present) expires through the maintenance sweep.
-    }
+    // The pending row expires through the maintenance sweep.
   }
 }
 
@@ -161,11 +174,7 @@ export async function handleAttachmentUpload({
           "You have reached your pending Attachment limit. Send or remove pending Attachments before uploading more.",
         );
       case "workspace_quota_exceeded":
-        return errorResponse(
-          507,
-          "attachment_quota_exceeded",
-          "The Workspace Attachment storage quota has been reached.",
-        );
+        return errorResponse(507, "attachment_quota_exceeded", workspaceStorageFullMessage(env));
     }
   }
 
@@ -177,7 +186,7 @@ export async function handleAttachmentUpload({
   });
 
   if (putResult.status !== "stored") {
-    await discardFailedUpload(workspace, env, attachmentId, actingUserId, objectKey);
+    await discardFailedUpload(workspace, attachmentId, actingUserId);
     if (putResult.status === "exceeded_limit") {
       return errorResponse(413, "attachment_too_large", ATTACHMENT_SIZE_ERROR);
     }
@@ -186,6 +195,20 @@ export async function handleAttachmentUpload({
       "invalid_upload",
       "Attachment upload was incomplete or malformed.",
     );
+  }
+
+  // Only now may a Message claim the Attachment: its bytes are in R2.
+  let marked: MarkAttachmentStoredResult;
+  try {
+    marked = await workspace.markAttachmentStored({ attachmentId, actingUserId });
+  } catch (error) {
+    await discardFailedUpload(workspace, attachmentId, actingUserId);
+    throw error;
+  }
+  if (marked.status === "not_found") {
+    // The pending row expired or was discarded while the bytes streamed; its
+    // object key was queued then, so the object is deleted after the grace.
+    return errorResponse(409, "attachment_upload_expired", "Attachment upload expired before it completed. Upload the file again.");
   }
 
   const responseBody: UploadAttachmentResponse = {

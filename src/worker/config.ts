@@ -37,6 +37,22 @@ export const DEFAULT_AVATAR_PENDING_MAX_COUNT = 2;
  */
 export const DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS = 60;
 
+/**
+ * How long an R2 object stays on disk after its last reference was removed
+ * (6 hours). A database snapshot taken at time T therefore never references
+ * an object that is deleted shortly after T, which lets a backup copy the
+ * database and the objects it references at slightly different moments
+ * (ADR 0005). The `backup_contract` view reports the value in force.
+ */
+export const R2_DELETE_GRACE_SECONDS = 6 * 60 * 60;
+
+/**
+ * The longest R2 delete grace the Worker accepts (7 days). The grace holds
+ * disk space and is longer than any backup needs; a much larger value would
+ * also put the drain's cutoff time outside what a Date can hold.
+ */
+export const R2_DELETE_GRACE_MAX_SECONDS = 7 * 24 * 60 * 60;
+
 /** Default per-Member cap on unclaimed pending Attachments (20 files). */
 export const DEFAULT_ATTACHMENT_PENDING_MAX_COUNT = 20;
 
@@ -226,6 +242,13 @@ export interface ConfigEnv extends MailEnv {
    * Unclaimed uploads are rejected after this and swept by the DO alarm.
    */
   ATTACHMENT_PENDING_TTL_SECONDS?: string;
+  /**
+   * Seconds an R2 object stays on disk after its last reference was removed
+   * (whole number from 1 to 604800, seven days; default 21600, six hours; an
+   * invalid value logs a warning and uses the default). Backups taken while chat runs
+   * depend on it: keep the default. Integration tests set it to a few seconds.
+   */
+  ATTACHMENT_R2_DELETE_GRACE_SECONDS?: string;
   /**
    * Maintenance sweep cadence in seconds (positive integer; default 60).
    * Bounds how quickly expired uploads, failed R2 cleanup retries, and pruned
@@ -870,6 +893,27 @@ export function resolveAttachmentCleanupSweepSeconds(env: ConfigEnv): number {
     env.ATTACHMENT_CLEANUP_SWEEP_SECONDS,
     DEFAULT_ATTACHMENT_CLEANUP_SWEEP_SECONDS,
   );
+}
+
+/**
+ * Reads the R2 delete grace setting: a whole number of seconds from 1 to
+ * `R2_DELETE_GRACE_MAX_SECONDS`, or the default (6 hours) when unset. A value
+ * set but outside that is `invalid`, and the default is used.
+ */
+export function readR2DeleteGraceSetting(env: ConfigEnv): { seconds: number; invalid: boolean } {
+  const raw = env.ATTACHMENT_R2_DELETE_GRACE_SECONDS;
+  if (raw === undefined || raw.trim() === "") {
+    return { seconds: R2_DELETE_GRACE_SECONDS, invalid: false };
+  }
+  const seconds = positiveInteger(raw, 0);
+  return seconds >= 1 && seconds <= R2_DELETE_GRACE_MAX_SECONDS
+    ? { seconds, invalid: false }
+    : { seconds: R2_DELETE_GRACE_SECONDS, invalid: true };
+}
+
+/** Reads the R2 delete grace in seconds from deployment configuration (default 6 hours, at most 7 days). */
+export function resolveR2DeleteGraceSeconds(env: ConfigEnv): number {
+  return readR2DeleteGraceSetting(env).seconds;
 }
 
 /**

@@ -484,6 +484,18 @@ Ops only. Needs a running app with Phase 3.
      every blob it names, and check each blob's size. A required object that is missing or does not
      match is `reference_missing`; an optional one is counted.
   4. Record T1. T1 - T0 over the budget is `online_budget_exceeded`.
+  4a. The grace that protects the copy is the smaller of `r2_delete_grace_seconds` in the snapshot and
+     the value read again from the live database after the file copy (an operator may have lowered the
+     setting and restarted in between). T1 - T0 must stay under that minimum. If `workerd` restarted
+     during the copy (its container start time changed), fail the run: the restarted Worker may run with
+     a lower grace than either reading shows.
+  4b. `required = 1` means the object exists (an Attachment whose upload answered 201, which the
+     Worker records as `stored` before the 201, or a set Avatar). Migration 23 reads Attachments
+     attached before it as stored: they answered 201 under the old flow, unless a client claimed one
+     with an id it did not get from that 201, which nothing hands out. A missing required object in a
+     row with `attached_at` before Migration 23's `schema_migrations.applied_at` is therefore most
+     likely that old bug (the file never landed) and should be reported by Attachment id, not
+     retried; a missing one after it is data loss.
   5. Print one JSON line with the `capture` fields.
 - Ownership of `/out`: before the helper run, the existing root helper (`CAP_CHOWN` only) gives the empty
   staging `data/` directory to `65532:65532`; afterwards it gives the tree back to the operator. The

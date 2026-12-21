@@ -121,6 +121,32 @@ export type SearchIndexRebuildLogEvent =
     };
 
 /**
+ * An upload the Workspace storage quota refused. Deleted files keep their
+ * space until the R2 delete grace has passed, so the event says how much of
+ * the quota they hold and when the next of them is deleted.
+ */
+export interface StorageQuotaReachedLogEvent {
+  ts: string;
+  level: "warn";
+  event: "storage";
+  msg: "upload refused: workspace storage quota reached";
+  upload: "attachment" | "avatar";
+  referencedBytes: number;
+  waitingToBeDeletedBytes: number;
+  quotaBytes: number;
+  nextDeleteAt: string | null;
+}
+
+/** `ATTACHMENT_R2_DELETE_GRACE_SECONDS` is set to a value the Worker does not accept. */
+export interface R2DeleteGraceInvalidLogEvent {
+  ts: string;
+  level: "warn";
+  event: "config";
+  msg: "ATTACHMENT_R2_DELETE_GRACE_SECONDS is not a whole number of seconds from 1 to 604800 (7 days); using the default";
+  graceSeconds: number;
+}
+
+/**
  * An invalid email configuration. `problems` holds fixed sentences built from
  * setting names only, never from setting values.
  */
@@ -177,7 +203,9 @@ export type AppLogEvent =
   | SearchIndexRebuildLogEvent
   | MailConfigInvalidLogEvent
   | MailSendLogEvent
-  | PasswordResetRequestLogEvent;
+  | PasswordResetRequestLogEvent
+  | StorageQuotaReachedLogEvent
+  | R2DeleteGraceInvalidLogEvent;
 
 export type LogWriter = (event: AppLogEvent) => void;
 
@@ -518,6 +546,41 @@ export function logUnsearchableMessages(count: number, write: LogWriter = defaul
       event: "search",
       msg: "messages not searchable",
       count,
+    },
+    write,
+  );
+}
+
+/** Logs an upload refused by the Workspace storage quota, with what holds the quota. */
+export function logStorageQuotaReached(
+  input: Omit<StorageQuotaReachedLogEvent, "ts" | "level" | "event" | "msg">,
+  write: LogWriter = defaultLogWriter,
+): void {
+  writeSafely(
+    {
+      ts: new Date().toISOString(),
+      level: "warn",
+      event: "storage",
+      msg: "upload refused: workspace storage quota reached",
+      upload: input.upload,
+      referencedBytes: input.referencedBytes,
+      waitingToBeDeletedBytes: input.waitingToBeDeletedBytes,
+      quotaBytes: input.quotaBytes,
+      nextDeleteAt: input.nextDeleteAt,
+    },
+    write,
+  );
+}
+
+/** Warns that the R2 delete grace setting is invalid, naming the default used instead (never the raw value). */
+export function logR2DeleteGraceInvalid(graceSeconds: number, write: LogWriter = defaultLogWriter): void {
+  writeSafely(
+    {
+      ts: new Date().toISOString(),
+      level: "warn",
+      event: "config",
+      msg: "ATTACHMENT_R2_DELETE_GRACE_SECONDS is not a whole number of seconds from 1 to 604800 (7 days); using the default",
+      graceSeconds,
     },
     write,
   );

@@ -2,7 +2,9 @@ import { DurableObject } from "cloudflare:workers";
 
 import {
   productionSharesOneClientIpKey,
+  readR2DeleteGraceSetting,
   resolveAttachmentCleanupSweepSeconds,
+  resolveR2DeleteGraceSeconds,
   resolveAttachmentPendingTtlSeconds,
   resolveAttachmentQuotas,
   resolveSearchIndexRebuildUnitMessages,
@@ -15,17 +17,22 @@ import {
   createPendingAttachment as createPendingAttachmentInTransaction,
   discardPendingAttachment as discardPendingAttachmentInTransaction,
   expirePendingAttachments as expirePendingAttachmentsInTransaction,
-  hasAttachmentMaintenanceWork as hasAttachmentMaintenanceWorkInTransaction,
+  hasPendingAttachments as hasPendingAttachmentsInTransaction,
+  markAttachmentStored as markAttachmentStoredInTransaction,
   resolveAttachmentDownload as resolveAttachmentDownloadInTransaction,
   type CreatePendingAttachmentInput,
   type CreatePendingAttachmentResult,
   type DiscardPendingAttachmentInput,
   type DiscardPendingAttachmentResult,
+  type MarkAttachmentStoredInput,
+  type MarkAttachmentStoredResult,
   type ResolveAttachmentDownloadInput,
   type ResolveAttachmentDownloadResult,
 } from "./domain/attachments";
 import {
   drainCleanupQueueBatch,
+  measureWorkspaceStorage,
+  nextCleanupDueAtMs,
   type CleanupQueueTable,
 } from "./domain/local-r2";
 import {
@@ -36,7 +43,7 @@ import {
   beginAvatarUpload as beginAvatarUploadInTransaction,
   discardPendingAvatar as discardPendingAvatarInTransaction,
   expirePendingAvatars as expirePendingAvatarsInTransaction,
-  hasAvatarMaintenanceWork as hasAvatarMaintenanceWorkInTransaction,
+  hasPendingAvatarReservations as hasPendingAvatarReservationsInTransaction,
   removeUserAvatar as removeUserAvatarInTransaction,
   resolveAvatarDownload as resolveAvatarDownloadInTransaction,
   setUserAvatar as setUserAvatarInTransaction,
@@ -274,7 +281,9 @@ import {
   logSearchIndexRebuildProgress,
   logSetupCompleted,
   logSetupRequired,
+  logR2DeleteGraceInvalid,
   logSharedClientIpKeyWarning,
+  logStorageQuotaReached,
   logUnsearchableMessages,
   logWorkspaceError,
   type WorkspaceErrorMessage,
@@ -392,6 +401,7 @@ export class Workspace extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => {
       try {
         this.migrate();
+        this.recordR2DeleteGrace();
         // An unfinished search index rebuild continues in the maintenance
         // alarm, so startup time does not depend on how much is left.
         if (!isSearchIndexRebuilding(this.ctx.storage.sql)) {
@@ -610,10 +620,11 @@ export class Workspace extends DurableObject<Env> {
       nowMs,
       sweepSeconds: resolveAttachmentCleanupSweepSeconds(this.env),
       dueWorkAt: this.searchIndexRebuildDueAt(sql, nowMs),
+      cleanupDueAt: nextCleanupDueAtMs(sql, resolveR2DeleteGraceSeconds(this.env)),
       hasCadenceWork:
         options.forceCadenceWork === true ||
-        hasAttachmentMaintenanceWorkInTransaction(sql) ||
-        hasAvatarMaintenanceWorkInTransaction(sql) ||
+        hasPendingAttachmentsInTransaction(sql) ||
+        hasPendingAvatarReservationsInTransaction(sql) ||
         hasPrunableSessionsInTransaction(sql, nowMs) ||
         hasRateLimitBucketsInTransaction(sql),
       nextSessionExpiryMs: nextActiveSessionExpiryMsInTransaction(sql),
@@ -646,10 +657,12 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * Drains one SQLite R2 cleanup queue (`attachment_cleanup` or
-   * `avatar_cleanup`) in a bounded batch (oldest-first, LIMIT 100): deletes
-   * queued objects one key at a time, removes only succeeded rows via batched
-   * `IN (...)` queries, logs a safe retry notice if any delete failed, and
-   * reports whether the batch limit was reached.
+   * `avatar_cleanup`) in a bounded batch (oldest-first, LIMIT 100) of rows
+   * whose R2 delete grace has passed: deletes queued objects one key at a
+   * time, removes only succeeded rows via batched `IN (...)` queries, delays
+   * the retry of a failed key, logs a safe retry notice if any delete failed,
+   * and reports whether the batch limit was reached. This is the only place
+   * the Worker deletes an R2 object.
    */
   private async drainCleanupQueue(queue: {
     table: CleanupQueueTable;
@@ -660,6 +673,9 @@ export class Workspace extends DurableObject<Env> {
       table: queue.table,
       transactionSync: (work) => this.ctx.storage.transactionSync(() => work(this.ctx.storage.sql)),
       deleteObjectKeys: (objectKeys) => deleteQueuedObjectKeys(this.env.FILES, objectKeys),
+      nowMs: Date.now(),
+      graceSeconds: resolveR2DeleteGraceSeconds(this.env),
+      retryBaseMs: resolveAttachmentCleanupSweepSeconds(this.env) * 1000,
     });
     if (outcome.failedKeys.length > 0) {
       // No filenames, keys, or bytes in logs: only that a retry is pending.
@@ -752,6 +768,19 @@ export class Workspace extends DurableObject<Env> {
       }
       assertMigration18Schema(sql);
     });
+  }
+
+  /**
+   * Records the R2 delete grace in force, so the `backup_contract` view that a
+   * backup reads from a snapshot of this database reports it. Warns, once per
+   * start, when the setting is invalid and the default is used.
+   */
+  private recordR2DeleteGrace(): void {
+    const { seconds, invalid } = readR2DeleteGraceSetting(this.env);
+    if (invalid) {
+      logR2DeleteGraceInvalid(seconds);
+    }
+    this.ctx.storage.sql.exec("UPDATE r2_delete_grace SET seconds = ? WHERE seconds != ?", seconds, seconds);
   }
 
   /** Logs a warning while any live Message has no search index entry. */
@@ -931,7 +960,7 @@ export class Workspace extends DurableObject<Env> {
    * writing to local R2.
    */
   async beginAvatarUpload(input: BeginAvatarUploadInput): Promise<BeginAvatarUploadResult> {
-    return this.runner.run(
+    const result = await this.runner.run(
       (sql, nowMs) =>
         beginAvatarUploadInTransaction(
           sql,
@@ -947,6 +976,30 @@ export class Workspace extends DurableObject<Env> {
       (result) =>
         result.status !== "unauthenticated" ? { maintenance: "ensure_alarm" } : undefined,
     );
+    if (result.status === "workspace_storage_quota_exceeded") {
+      this.logStorageQuotaReached("avatar");
+    }
+    return result;
+  }
+
+  /**
+   * Logs an upload the storage quota refused, with what fills the quota, so an
+   * Admin can see how much of it is deleted files waiting out the R2 delete
+   * grace and when the next of them is deleted.
+   */
+  private logStorageQuotaReached(upload: "attachment" | "avatar"): void {
+    const sql = this.ctx.storage.sql;
+    const { storage, nextDeleteAt } = this.ctx.storage.transactionSync(() => ({
+      storage: measureWorkspaceStorage(sql),
+      nextDeleteAt: nextCleanupDueAtMs(sql, resolveR2DeleteGraceSeconds(this.env)),
+    }));
+    logStorageQuotaReached({
+      upload,
+      referencedBytes: storage.referencedBytes,
+      waitingToBeDeletedBytes: storage.queuedBytes,
+      quotaBytes: resolveAttachmentQuotas(this.env).maxWorkspaceBytes,
+      nextDeleteAt: nextDeleteAt === null ? null : new Date(nextDeleteAt).toISOString(),
+    });
   }
 
   /**
@@ -1911,7 +1964,7 @@ export class Workspace extends DurableObject<Env> {
   async createPendingAttachment(
     input: CreatePendingAttachmentInput,
   ): Promise<CreatePendingAttachmentResult> {
-    return this.runner.run(
+    const result = await this.runner.run(
       (sql, nowMs) =>
         createPendingAttachmentInTransaction(
           sql,
@@ -1925,6 +1978,15 @@ export class Workspace extends DurableObject<Env> {
         ),
       (result) => (result.status !== "forbidden" ? { maintenance: "ensure_alarm" } : undefined),
     );
+    if (result.status === "workspace_quota_exceeded") {
+      this.logStorageQuotaReached("attachment");
+    }
+    return result;
+  }
+
+  /** Records that a pending Attachment's bytes are in R2, so a Message may claim it. */
+  async markAttachmentStored(input: MarkAttachmentStoredInput): Promise<MarkAttachmentStoredResult> {
+    return this.runner.run((sql) => markAttachmentStoredInTransaction(sql, input));
   }
 
   /**

@@ -104,22 +104,24 @@ export type AvatarCleanupRow = CleanupQueueRowMap["avatar_cleanup"];
 type ExistingAvatarRow = {
   avatar_id: string | null;
   avatar_object_key: string | null;
+  avatar_byte_size: number | null;
 };
 
+/** Queues an Avatar object for the grace-delayed delete; `byteSize` keeps it counted in the storage quota until then. */
 function queueAvatarCleanup(
   sql: DomainSqlStorage,
-  objectKey: string,
-  avatarId: string,
+  object: { objectKey: string; avatarId: string; byteSize: number },
   reason: "replaced" | "removed" | "abandoned",
   queuedAtIso: string,
 ): void {
   sql.exec(
-    `INSERT OR IGNORE INTO avatar_cleanup (object_key, avatar_id, reason, queued_at)
-     VALUES (?, ?, ?, ?)`,
-    objectKey,
-    avatarId,
+    `INSERT OR IGNORE INTO avatar_cleanup (object_key, avatar_id, reason, queued_at, byte_size)
+     VALUES (?, ?, ?, ?, ?)`,
+    object.objectKey,
+    object.avatarId,
     reason,
     queuedAtIso,
+    object.byteSize,
   );
 }
 
@@ -201,8 +203,8 @@ export function discardPendingAvatar(
   nowMs: number = Date.now(),
 ): DiscardPendingAvatarResult {
   const row = sql
-    .exec<{ object_key: string }>(
-      `SELECT object_key
+    .exec<{ object_key: string; byte_size: number }>(
+      `SELECT object_key, byte_size
          FROM pending_avatars
         WHERE avatar_id = ? AND user_id = ?`,
       input.avatarId,
@@ -215,7 +217,13 @@ export function discardPendingAvatar(
   const queuedCleanup = input.objectWritten !== false;
   if (queuedCleanup) {
     const nowIso = new Date(nowMs).toISOString();
-    queueAvatarCleanup(sql, row.object_key, input.avatarId, "abandoned", nowIso);
+    // The reservation's size: at least what the failed put can have written.
+    queueAvatarCleanup(
+      sql,
+      { objectKey: row.object_key, avatarId: input.avatarId, byteSize: Number(row.byte_size) },
+      "abandoned",
+      nowIso,
+    );
   }
   sql.exec("DELETE FROM pending_avatars WHERE avatar_id = ?", input.avatarId);
   return { status: "discarded", queuedCleanup };
@@ -256,24 +264,24 @@ export function setUserAvatar(
     if (pending !== undefined) {
       sql.exec("DELETE FROM pending_avatars WHERE avatar_id = ?", input.avatarId);
     }
-    queueAvatarCleanup(sql, input.objectKey, input.avatarId, "abandoned", now);
+    queueAvatarCleanup(sql, input, "abandoned", now);
     return { status: "unauthenticated", queuedCleanup: true };
   }
 
   if (pending === undefined) {
-    queueAvatarCleanup(sql, input.objectKey, input.avatarId, "abandoned", now);
+    queueAvatarCleanup(sql, input, "abandoned", now);
     return { status: "expired", queuedCleanup: true };
   }
 
   const existing = sql
     .exec<ExistingAvatarRow>(
-      "SELECT avatar_id, avatar_object_key FROM users WHERE id = ?",
+      "SELECT avatar_id, avatar_object_key, avatar_byte_size FROM users WHERE id = ?",
       input.userId,
     )
     .toArray()[0];
   if (existing === undefined) {
     sql.exec("DELETE FROM pending_avatars WHERE avatar_id = ?", input.avatarId);
-    queueAvatarCleanup(sql, input.objectKey, input.avatarId, "abandoned", now);
+    queueAvatarCleanup(sql, input, "abandoned", now);
     return { status: "unauthenticated", queuedCleanup: true };
   }
 
@@ -302,7 +310,16 @@ export function setUserAvatar(
     existing.avatar_id !== null &&
     existing.avatar_object_key !== input.objectKey
   ) {
-    queueAvatarCleanup(sql, existing.avatar_object_key, existing.avatar_id, "replaced", now);
+    queueAvatarCleanup(
+      sql,
+      {
+        objectKey: existing.avatar_object_key,
+        avatarId: existing.avatar_id,
+        byteSize: Number(existing.avatar_byte_size ?? 0),
+      },
+      "replaced",
+      now,
+    );
     queuedCleanup = true;
   }
 
@@ -328,7 +345,7 @@ export function removeUserAvatar(
 
   const existing = sql
     .exec<ExistingAvatarRow>(
-      "SELECT avatar_id, avatar_object_key FROM users WHERE id = ?",
+      "SELECT avatar_id, avatar_object_key, avatar_byte_size FROM users WHERE id = ?",
       input.userId,
     )
     .toArray()[0];
@@ -351,7 +368,16 @@ export function removeUserAvatar(
       now,
       input.userId,
     );
-    queueAvatarCleanup(sql, existing.avatar_object_key, existing.avatar_id, "removed", now);
+    queueAvatarCleanup(
+      sql,
+      {
+        objectKey: existing.avatar_object_key,
+        avatarId: existing.avatar_id,
+        byteSize: Number(existing.avatar_byte_size ?? 0),
+      },
+      "removed",
+      now,
+    );
     queuedCleanup = true;
   }
 
@@ -405,32 +431,28 @@ export function resolveAvatarDownload(
 export function expirePendingAvatars(sql: DomainSqlStorage, nowMs: number): number {
   const nowIso = new Date(nowMs).toISOString();
   const expired = sql
-    .exec<{ avatar_id: string; object_key: string }>(
-      `SELECT avatar_id, object_key
+    .exec<{ avatar_id: string; object_key: string; byte_size: number }>(
+      `SELECT avatar_id, object_key, byte_size
          FROM pending_avatars
         WHERE expires_at <= ?`,
       nowIso,
     )
     .toArray();
   for (const row of expired) {
-    queueAvatarCleanup(sql, row.object_key, row.avatar_id, "abandoned", nowIso);
+    queueAvatarCleanup(
+      sql,
+      { objectKey: row.object_key, avatarId: row.avatar_id, byteSize: Number(row.byte_size) },
+      "abandoned",
+      nowIso,
+    );
     sql.exec("DELETE FROM pending_avatars WHERE avatar_id = ?", row.avatar_id);
   }
   return expired.length;
 }
 
-/** Whether any pending Avatar reservation or queued Avatar cleanup awaits maintenance. */
-export function hasAvatarMaintenanceWork(sql: DomainSqlStorage): boolean {
-  const pending = sql
-    .exec<{ present: number }>("SELECT 1 AS present FROM pending_avatars LIMIT 1")
-    .toArray();
-  if (pending.length > 0) {
-    return true;
-  }
-  const cleanup = sql
-    .exec<{ present: number }>("SELECT 1 AS present FROM avatar_cleanup LIMIT 1")
-    .toArray();
-  return cleanup.length > 0;
+/** Whether any pending Avatar reservation still waits for its expiry sweep. */
+export function hasPendingAvatarReservations(sql: DomainSqlStorage): boolean {
+  return sql.exec<{ present: number }>("SELECT 1 AS present FROM pending_avatars LIMIT 1").toArray().length > 0;
 }
 
 /** Lists up to `limit` queued Avatar object keys oldest-first for R2 deletion. */

@@ -187,7 +187,8 @@ print the text to the terminal, so fix the value rather than ignore the warning.
 | `ADMIN_WORKSPACE_RATE_LIMIT_MAX` | no | `10` | Optional per-Admin Workspace rename throttling: attempts allowed per window (positive integer). Every accepted rename counts; the window is not cleared on success. |
 | `ADMIN_WORKSPACE_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional Admin Workspace rename throttling window length in seconds (positive integer). |
 | `ATTACHMENT_PENDING_TTL_SECONDS` | no | `86400` | Optional pending Attachment lifetime in seconds. Unclaimed uploads expire after this period (24 hours by default); expired uploads are rejected on claim/download and removed with their local R2 objects by the Workspace DO maintenance alarm. Keep the default in production. |
-| `ATTACHMENT_CLEANUP_SWEEP_SECONDS` | no | `60` | Optional Attachment maintenance sweep cadence in seconds. The DO alarm sweeps expired pending uploads and retries failed R2 object deletions on this cadence (so cleanup retries happen within a minute, not after the pending TTL). Keep the default in production. |
+| `ATTACHMENT_CLEANUP_SWEEP_SECONDS` | no | `60` | Optional Attachment maintenance sweep cadence in seconds. The DO alarm sweeps expired pending uploads on this cadence, and it is also the first delay before a failed R2 object deletion is retried (the delay doubles after each failure, up to an hour). Keep the default in production. |
+| `ATTACHMENT_R2_DELETE_GRACE_SECONDS` | no | `21600` | Optional time in seconds that an R2 object stays on disk after its last reference is removed (6 hours by default), so that a backup that is still copying files finds them. A whole number from 1 to 604800 (7 days); any other value logs a `warn` line at startup and the default is used. Files waiting out the grace count toward the storage quota. Keep the default in production; the tests shorten it. The value in force is recorded in the `backup_contract` view. |
 | `SMTP_HOST` | no | workerd app | Optional outbound email: DNS name of a public SMTP submission server with a publicly trusted certificate. Email is on only when `SMTP_HOST` and `MAIL_FROM` are both set; one without the other, or any other `SMTP_*` value without both, makes every request, the health check included, answer `503` with code `configuration_error` and no details. The logs name the setting once. With email on, invites are emailed, an Admin can resend one, and the Workspace page can send a test email to the Admin's own address. |
 | `SMTP_PORT` | no | workerd app | Submission port. Defaults to `587` for `starttls` and `465` for `tls`. Port `465` with `starttls`, or `587` with `tls`, is a startup error. |
 | `SMTP_SECURITY` | no | workerd app | `starttls` (default) or `tls` (implicit TLS). There is no plaintext mode. |
@@ -540,7 +541,7 @@ triggers, so it adds no migration, env binding, or persistence; ticket 12 adds m
 10 (`conversation_read_positions` and `thread_participants`) for read state and Thread
 participation, ticket 16 adds migration 11 (`message_mentions`) for structured Mentions, and
 ticket 17 adds migration 12 (`message_mentions_user_created_idx` and the mention-created
-Thread-participant backfill), so the next migration number is 13. Replies claim 0–10 pending Attachments atomically with the Reply and
+Thread-participant backfill), so the next migration number was 13 then (Migrations 13 to 23 are listed under [Schema migrations](#schema-migrations)). Replies claim 0–10 pending Attachments atomically with the Reply and
 may be Attachment-only, with the same ownership, limit, idempotency, and Tombstone rules as root
 Messages, and each Reply resolves and carries its own structured `mentions` with the same
 active-Member/Conversation-access rules as roots (see
@@ -933,8 +934,8 @@ Ticket 11 adds no migration, ticket 12 adds migration 7 (`messages.thread_versio
 adds migration 8 for Attachments, ticket 14 adds migration 9 (`messages.reactions_version`
 and `message_reactions`), ticket 15 adds migration 10 for read positions and Thread participation,
 and ticket 16 adds migration 11 (`message_mentions`), and ticket 17 adds migration 12
-(`message_mentions_user_created_idx` and mention-participant backfill), so the next migration
-number is 13.
+(`message_mentions_user_created_idx` and mention-participant backfill); the next migration
+number was 13 then (see [Schema migrations](#schema-migrations) for 13 to 23).
 
 - **Creation and sending:** `POST /api/dm/:recipientUserId/messages` requires an active session, a
   same-origin `Origin`, and an active recipient. The body is `{ "body", "clientMessageId",
@@ -995,8 +996,8 @@ Bytes live under `<data-dir>/r2/` in the `/data` volume; Attachment metadata liv
 DO's SQLite database. Migration 8 adds the `attachments` and `attachment_cleanup` tables,
 migration 9 adds Reaction storage, migration 10 adds read-state/Thread-participant tables, and
 migration 11 adds Mention storage, and migration 12 adds the Mention ordering index and
-mention-participant backfill; all run automatically on upgrade and the next migration number is
-13.
+mention-participant backfill; all run automatically on upgrade (later migrations are listed
+under [Schema migrations](#schema-migrations)).
 
 - **Uploads:** `POST /api/attachments` accepts one raw file stream for an active Member with a
   same-origin `Origin`, a required `Content-Length`, a UTF-8 percent-encoded
@@ -1023,21 +1024,27 @@ mention-participant backfill; all run automatically on upgrade and the next migr
   cap; no extra proxy tuning is required for 25 MB uploads.
 - **Claims, edits, deletes:** root, Reply, and DM sends accept an ordered list of 0–10 pending
   Attachment IDs owned by the sender; validation and claim happen atomically with Message
-  creation (and failed claims create no Message or empty DM). Attachment-only Messages store
+  creation (and failed claims create no Message or empty DM). Only an Attachment whose bytes are
+  stored can be claimed: the upload records that after the R2 write succeeds and before its
+  `201`, and a send naming one whose upload has not finished gets `422` with "have not finished
+  uploading" (a trigger on `attachments` refuses the claim too, as a second guard). Attachment-only Messages store
   `body: ""`. Message DTOs everywhere (including realtime events) carry `attachments`; Tombstones
   expose `[]`. Edits cannot change Attachments; an empty/whitespace edit is allowed only when the
   Message already has at least one Attachment. Deleting a Message removes its Attachment metadata
-  in the same transaction, queues R2 object keys, attempts object deletion immediately, and retries
-  failures via the maintenance alarm. Deleting a Message therefore denies downloads immediately
-  even if R2 cleanup has to retry.
+  in the same transaction and queues the R2 object keys; the maintenance alarm deletes the bytes
+  after the delete grace (6 hours, see
+  [Deleted files stay on disk for 6 hours](#deleted-files-stay-on-disk-for-6-hours)). Deleting a
+  Message therefore denies downloads immediately, while the bytes wait out the grace.
 - **Pending expiry and cleanup alarms:** pending Attachments expire after 24 hours
   (`ATTACHMENT_PENDING_TTL_SECONDS`, default `86400`) and are rejected on claim/download at expiry
   even before metadata removal. The Workspace DO schedules a Durable Object alarm on the
   `ATTACHMENT_CLEANUP_SWEEP_SECONDS` cadence (default `60`) whenever pending or cleanup work
   exists, removes expired metadata and queues object keys in one SQL transaction, deletes queued
-  R2 objects, removes queue rows only for successful deletes, and reschedules while work remains.
-  Failed R2 deletes are retried on the next sweep (within a minute, never after the 24-hour TTL);
-  the same path covers failed-upload cleanup and Message-deletion cleanup. Attached files never
+  R2 objects once their grace has passed, removes queue rows only for successful deletes, and
+  reschedules while work remains. Each alarm deletes at most 100 queued objects. A failed R2 delete
+  is retried after one sweep interval, then after twice that, and so on up to an hour, and it
+  never holds up the objects behind it; the same path covers failed-upload cleanup, Avatar cleanup,
+  and Message-deletion cleanup. Attached files never
   expire and are untouched by sweeps. A sweep failure logs a safe error event and schedules a
   retry; no filenames, keys, or bytes are logged. The DO also ensures an alarm exists on startup
   for persisted work.
@@ -1061,6 +1068,66 @@ mention-participant backfill; all run automatically on upgrade and the next migr
   upgrades and restores. The production smoke uploads/downloads Attachments through Caddy,
   verifies R2 files in `/data`, and re-downloads an Attachment after a workerd restart.
 
+### Deleted files stay on disk for 6 hours
+
+When the last thing that referenced a file goes away (a deleted Message, an expired or abandoned
+upload, a replaced or removed Avatar), the app stops serving the file at once but keeps its bytes in
+`r2/` for 6 hours before it deletes them. The wait lets a backup that is still copying files, taken
+from a database copy made earlier, find every file that copy refers to. What this means for you:
+
+- Nobody can fetch a deleted file during the wait, not its owner and not an Admin: every download
+  of it answers `404`. A backup taken during the wait copies its bytes into the snapshot.
+- The Workspace storage quota (`ATTACHMENT_WORKSPACE_MAX_BYTES`) counts every byte the Workspace
+  holds on disk: referenced files and files waiting to be deleted. So deleting files does not free
+  quota at once. On a Workspace near its quota, an upload can be refused (`507`) for up to 6 hours
+  after deletions; the error says that deleted files still use space until they are removed, and the
+  space comes back as each file's wait ends. Each refusal also writes a `warn` line to the
+  `workerd` log, `upload refused: workspace storage quota reached`, with `referencedBytes`,
+  `waitingToBeDeletedBytes`, `quotaBytes`, and `nextDeleteAt` (when the next waiting file is
+  deleted). The totals waiting to be deleted are in the `r2_queued_bytes` table, one row per queue.
+- A file is referenced again during its wait only after a restore or a hand edit of the database
+  puts back a row that names it. Then the app keeps the file and drops its queue row.
+- The wait survives a restart: the queue is in SQLite, and the Workspace sets the alarm again at
+  startup.
+- `ATTACHMENT_R2_DELETE_GRACE_SECONDS` sets the wait (1 to 604800 seconds, 7 days). A value outside
+  that is not used: the Workspace logs a `warn` line at startup and keeps 6 hours.
+- Deleting data for a legal or privacy reason is therefore not instant on disk, and snapshots keep a
+  file for as long as their retention keeps the snapshot. Do not take a backup first: that copies
+  the file into a snapshot. To remove a file sooner, delete its Message (or the Avatar) in the app,
+  then remove its bytes by hand with `workerd` stopped. Find its object key: the queue row in
+  `attachment_cleanup` (or `avatar_cleanup`) whose `attachment_id` (or `avatar_id`) is the id in the
+  file's download link (`/api/attachments/att_...`, `/api/avatars/avt_...`); if you do not have the
+  link, `queued_at` and `reason` narrow it down. Read the row from a copy of the database file
+  (`confab-Workspace/<hash>.sqlite` in `/data`, for example with `sqlite3`), and delete the copy
+  afterwards. Each object is the file `r2/objects/<md5>`, where `<md5>` is the MD5 of
+  `confab-attachments/<object key>`, and the blob files under `r2/blobs/` that it lists. This removes
+  both, and nothing else:
+
+  ```sh
+  PROJECT=confab
+  KEY=obj_...   # the object key from the queue row
+  docker compose stop workerd
+  docker run --rm --network none --user 0:0 \
+    --mount "type=volume,source=${PROJECT}_data,target=/data,volume-nocopy" \
+    --entrypoint /bin/sh caddy:2.11.9 -c '
+      set -eu
+      obj="/data/r2/objects/$(printf "confab-attachments/%s" "$1" | md5sum | cut -d " " -f 1)"
+      grep -q "\"key\":\"confab-attachments/$1\"" "$obj"
+      for blob in $(grep -o "\[\"[0-9a-f]*\",[0-9]*\]" "$obj" | cut -d "\"" -f 2); do rm -v "/data/r2/blobs/$blob"; done
+      rm -v "$obj"' sh "$KEY"
+  docker compose start workerd
+  ```
+
+  The queue row stays; when its wait ends the sweep finds the object already gone, which counts as
+  deleted, and drops the row.
+- The `backup_contract` and `r2_object_references` views are what a backup reads from a copy of the
+  database (`VACUUM INTO`). `backup_contract` has one row with `version` (1) and
+  `r2_delete_grace_seconds`; `r2_object_references` has one row per referenced object key, with its
+  `kind` (`attachment`, `avatar`, or `pending_avatar`) and `required`. `required` is 1 when the
+  file exists, so a snapshot must hold it: an Attachment whose upload finished (answered `201`) and
+  a set Avatar. It is 0 for an upload that may not have written anything yet: an Attachment upload
+  still streaming, and an Avatar upload in flight. ADR 0005 has the details.
+
 ### Realtime WebSocket delivery in production
 
 Connected browser tabs receive live Message and Conversation updates over one authenticated
@@ -1083,7 +1150,7 @@ keeps no replay log. Quick reference:
   (`attachments` and `attachment_cleanup`), 9 (`messages.reactions_version` and
   `message_reactions`), 10 (`conversation_read_positions` and `thread_participants`), and 11
   (`message_mentions`), and 12 (`message_mentions_user_created_idx` and mention-participant
-  backfill; the next migration number is **13**). Ticket 13 carries `attachments` on
+  backfill; the next migration number was 13 then). Ticket 13 carries `attachments` on
   every Message event without adding an event type; ticket 14 adds `reaction.updated`; ticket 15
   adds viewer-specific `threadParticipant`/`unreadReplyCount` on Message events and
   `read-state.updated`; ticket 16 carries `mentions` on every Message event without adding an event
@@ -1651,8 +1718,8 @@ you need to distinguish container stdout from stderr.
   (`conversation_read_positions` and `thread_participants`, with backfill for existing Channel
   memberships, DM participants, and Thread authors) and migration 11 (`message_mentions`) run
   automatically on upgrade of an existing data directory and are idempotent, as does migration 12
-  (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill); the next
-  migration number is 13.
+  (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations
+  13 to 23 are listed under [Schema migrations](#schema-migrations).
   Ticket 10's realtime sockets use
   the hibernatable WebSocket API owned by the existing Workspace DO and add no persistence,
   migration, or env binding. Ticket 11's Threads and Replies reuse migration 5's
@@ -2603,7 +2670,7 @@ ownership, configuration, and pinned-image checks against the real stack.
 | `workerd` fails to stop gracefully | Aborts before data replacement, restores previous configuration, restarts the previous container, exits non-zero. Check `docker compose logs workerd`; a SIGKILL exit (`137`) means the data was not quiesced. |
 | Copy or `chown` failure inside the restore helper (a full disk included), or the helper timing out | Helper rolls the previous data back from `.confab-restore-old`; the script runs the data rollback again (a stopped helper may have left the swap half done), restores previous configuration and the previous stack; exits non-zero. Check disk space and volume permissions. |
 | Start or health check fails after data replacement | Full rollback: the restored stack is stopped, the restored data is moved aside, the previous data is moved back from `.confab-restore-old`, previous configuration is restored, and the previous stack is started again; exit non-zero. The snapshot remains intact for another attempt. |
-| The data rollback itself fails (for example, the disk filled up after the restore's space check, leaving no room even for the rollback's marker) | The previous configuration is restored, but chat is left stopped on purpose, because `/data` does not hold the previous data and chat would serve and change it. The error says what `/data` and `.confab-restore-old` hold, and why the rollback stopped. The restored data is never deleted to make room. The restore records that it left chat stopped in `.restore-left-chat-stopped` in the backup directory. Free space, then run `node scripts/restore.mjs --roll-back-to-safety-copy`: it continues where the rollback stopped, then brings the stack up again from the configuration in place (as `docker compose up -d --force-recreate` does, because the stopped `workerd` container was made from the snapshot's configuration) and waits for health. Do not run `docker compose start workerd` before that: it would start that container on the data you are rolling back. If the restore could not write the record (it says so), the command leaves `workerd` stopped; then run `docker compose up -d --force-recreate`. |
+| The data rollback itself fails (for example, the disk filled up after the restore's space check, leaving no room even for the rollback's marker) | The previous configuration is restored, but chat is left stopped on purpose, because `/data` does not hold the previous data and chat would serve and change it. The error says what `/data` and `.confab-restore-old` hold, and why the rollback stopped. The restored data is never deleted to make room. The restore records that it left chat stopped in `.restore-left-chat-stopped` in the backup directory. Free space, then run `node scripts/restore.mjs --roll-back-to-safety-copy`: it continues where the rollback stopped, then brings the stack up again from the configuration in place (as `docker compose up -d --force-recreate` does, because the stopped `workerd` container was made from the snapshot's configuration) and waits for health. Do not run `docker compose start workerd` before that: it would start that container on the data you are rolling back. If the restore could not write the record (it says so), the command leaves `workerd` stopped; then run `docker compose up -d --force-recreate`. Before the restore changes any configuration file it saves the previous ones in `.restore-previous-config-<time>-<pid>` in the backup directory (mode `0700`; `index.json` lists where each file belongs) and removes that directory once they are back or the restore succeeded. If a roll-back could not put them back, the message names the directory: put them back from it, then run the command. A directory a crashed restore or a failed roll-back left is named in a warning at the start of each restore and each nightly backup; remove it once the configuration in place is confirmed. A restore that succeeds removes the ones older than a day. |
 | Failure on a new host with no previous container | The helper rolls `/data` back to its prior (empty) contents, newly created configuration files are deleted, the containers, networks and volumes the restore created are removed (nothing that existed before, such as a Caddy running on its own, which is started again), and the snapshot remains intact. Fix the cause and rerun restore. |
 | Interrupted restore (process killed, host crash) | `/data/.confab-restore-old` holds all or part of the data from before that restore, `/data/.confab-restore-phase` says which, and configuration may be the snapshot's version. Restores refuse while the safety copy exists; the nightly backup commits `/data` without it (unless `/data` is incomplete) and exits non-zero with `safety_copy_pending`. Run `--roll-back-to-safety-copy`, or `--discard-safety-copy` when the phase is `swapped` ([below](#interrupted-or-partial-restore)); the snapshot is intact. |
 | Restore stops with "Could not write the restored env file ... with group 65532" | The helper container could not run against the env file (for example, the Docker daemon cannot see that path). Nothing was stopped and the previous env file is in place. Run the restore as root, or fix what the helper's error names, and rerun. |
@@ -2735,8 +2802,14 @@ docker run --rm --network none --user 0:0 \
 node scripts/restore.mjs --roll-back-to-safety-copy --discard-writes-to-incomplete-data
 ```
 
-The roll-back then puts the data from before the restore back and starts nothing (`workerd` was
-stopped). Configuration may still be the snapshot's, and `docker compose up -d` may have made the
+The roll-back then puts the data from before the restore back. It starts nothing unless a restore's
+own roll-back left the record `.restore-left-chat-stopped` in the backup directory. That happens
+when the restore's roll-back could not put the data back and left chat stopped; the record is still
+there if you then started `workerd` by hand. With the record, the roll-back also brings the stack up
+again from the configuration in place, as `docker compose up -d --force-recreate --remove-orphans`
+does, and waits for health. That configuration is the previous one, unless the restore said it could
+not put it back: then put it back before you run the roll-back. Without the record, `workerd` stays
+stopped. Its configuration may still be the snapshot's, and `docker compose up -d` may have made the
 `workerd` container from it: put your previous configuration files back if they differ, then start
 chat with `docker compose up -d --force-recreate`. What chat wrote on the incomplete data is in the
 tar file and in `$KEEP/written-on-incomplete-data`; nothing merges it back.
@@ -2816,7 +2889,7 @@ returns `503` and WebSockets reconnect), and the application owns all schema mig
 | Build stage Node | `node:26.12.1-trixie-slim` | `docker/production.Dockerfile`, snapshot `image.pinned.nodeBuildImage` |
 | Application image | `confab:production` with an exact image ID per build | snapshot `image.app.id` and `image.app.ref` |
 | Worker name / state layout | Worker `confab`; Durable Object `Workspace` (`storage: sqlite`) in `confab-Workspace/`; local R2 binding `FILES` in `r2/` | `wrangler.jsonc`, snapshot `worker` |
-| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. V1 ships migrations 1–12: tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 15 adds migration 10 (`conversation_read_positions`/`thread_participants`, with backfill); ticket 16 adds migration 11 (`message_mentions`); ticket 17 adds migration 12 (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). The next free migration number is **13**; later changes append migrations 13+, listed in the README and `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, README |
+| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. V1 ships migrations 1–12: tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 15 adds migration 10 (`conversation_read_positions`/`thread_participants`, with backfill); ticket 16 adds migration 11 (`message_mentions`); ticket 17 adds migration 12 (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations 13 to 23 followed and are listed under [Schema migrations](#schema-migrations). The next free migration number is **24**; later changes append migrations 24+, listed in `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, this document |
 
 Keep the Worker name, `Workspace` Durable Object class, SQLite storage layout, local R2 binding
 (`FILES`), and `/data` path stable across upgrades and restores. workerd does not migrate stored
@@ -2976,8 +3049,43 @@ it writes anything and points here.
   backfill for existing Channel memberships, DM participants, and Thread authors, and ticket 16
   adds migration 11 (`message_mentions`) for structured Message Mentions, and ticket 17 adds
   migration 12 (`message_mentions_user_created_idx` and the mention-created Thread-participant
-  backfill). V1 ships migrations 1–12 and the next free migration number is **13**; later changes
-  append migrations 13+. Confirm the new commit's migration numbers and tests before deploying.
+  backfill). V1 shipped migrations 1–12. Migrations 13 to 23 are in the table below, and the next
+  free migration number is **24**; later changes append migrations 24+. Confirm the new commit's
+  migration numbers and tests before deploying.
+
+  | Migration | Name | What it does |
+  | --- | --- | --- |
+  | 13 | `user_avatars` | Adds the User Avatar columns to `users` (Avatar bytes live in local R2). |
+  | 14 | `pending_avatars` | Adds the `pending_avatars` reservation table for in-flight Avatar uploads. |
+  | 15 | `abuse_control_and_reaction_cap` | Adds an indexed expiry to rate-limit buckets and caps distinct Reaction emoji per Message. |
+  | 16 | `v02_search_topics_pins_notifications` | Adds the first in-database full-text Search index, Channel topics, Pins, and per-Conversation notification preferences. |
+  | 17 | `unread_count_indexes` | Replaces the Message timeline index with covering indexes for unread counts. |
+  | 18 | `search_index_order_keys` | Replaces the Search index; the maintenance alarm rebuilds it after the upgrade (below). |
+  | 19 | `thread_read_cap_indexed` | Rewrites the Thread read-position cap triggers to use indexes. |
+  | 20 | `live_root_index` | Adds an index of live root Messages for unread counts. |
+  | 21 | `mention_positions` | Stores each Mention's Thread root and sequence, so unread Mention counts walk only new Mentions. |
+  | 22 | `deactivated_members_leave_private_channels` | Removes already-deactivated Members from private Channels. |
+  | 23 | `backup_contract_and_r2_delete_grace` | Adds the `backup_contract` and `r2_object_references` views and the R2 delete grace (below). |
+
+- Migration 23 (`backup_contract_and_r2_delete_grace`) prepares online backups. It adds two views
+  that a backup reads from a copy of the database, `backup_contract` (the contract version, `1`,
+  and the R2 delete grace in seconds) and `r2_object_references` (the key of every R2 object that
+  an Attachment, a User Avatar, or a pending Avatar upload references, and whether a snapshot must
+  hold it), a one-row table that records the grace in force, and, on the two small queue tables of
+  objects waiting to be deleted, columns with constant defaults (`failures`, `retry_at`, and each
+  object's `byte_size`), an index, and triggers that keep the per-queue byte totals in a new
+  `r2_queued_bytes` table, which the storage quota now adds. On `attachments` it adds `stored` (1 once
+  an upload's bytes are written) with a constant default and a trigger that lets only a stored
+  Attachment be attached. Attachments attached before the upgrade read as stored; pending ones are
+  marked not stored, because the upgrade's restart may have cut their upload off, so a Message cannot
+  claim them and they must be uploaded again. That update reads only pending rows, through their
+  index. Rows queued before the upgrade record 0 bytes: their sizes were removed with the rows that
+  held them. It rewrites no table and reads no row of the large ones but those pending rows. Timed on a 750 MB database (the load-test seed's
+  Workspace of 1,000 Members, grown to 1,000,000 Messages, with 100,000 queued deletions), it
+  took 16 ms (measured before `stored`, `byte_size` and `r2_queued_bytes` were added; those add no
+  table rewrite or scan). It also changes when deleted files leave the disk and makes the storage
+  quota count them: see
+  [Deleted files stay on disk for 6 hours](#deleted-files-stay-on-disk-for-6-hours).
 - Migration 18 (`search_index_order_keys`) replaces the Search index, so that a Search reads
   only Messages the caller can see and stops after one page. It adds `messages.search_key`,
   replaces the `message_search_fts` table with the `message_search_index` FTS5 table, and keeps
@@ -3495,8 +3603,8 @@ a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/hea
   deletes, new Replies, Attachment claims, Reactions, and Mentions, and
   `src/worker/domain/message-relations.ts` is the single hook where Attachments, Reactions, and
   Mentions (plus mention-based Thread participation) are cleaned up inside the Tombstone
-  transaction. DMs have no group, self, hide, leave, or close behavior. V1 ships migrations 1–12;
-  the next migration number is **13**.
+  transaction. DMs have no group, self, hide, leave, or close behavior. V1 shipped migrations 1–12;
+  later ones are listed under [Schema migrations](#schema-migrations).
 - Ticket 19's release verification is complete: the cross-feature Chromium journey
   (`test/browser/release-smoke.spec.ts`), the production smoke (`pnpm smoke:production`; ten checks at the V1 release, twelve since v0.2),
   and the operational backup/restore drill (`pnpm test:backup-restore`, including migration 9–12
