@@ -36,7 +36,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   `CONFAB_BACKUP_STATUS_TOKEN_FILE` in `env/backup.env` and `BACKUP_STATUS_TOKEN_SHA256` in
   `production.env`, each backup run and restore drill posts its status to `workerd` over the
   private network, from a throwaway container with a read-only filesystem and no capabilities. A
-  failed post never fails the run. The internal route answers every refusal with the unknown route's
+  failed post never fails the run, and a restore drill's post never hides what a later run reported.
+  The internal route answers every refusal with the unknown route's
   404, Caddy refuses its path from outside, and the Worker refuses whatever came through Caddy.
   `pnpm backup:status` prints `status.json`.
 - `status.json` records problems that belong to a whole run (`run.problems`: `ping_url_invalid`,

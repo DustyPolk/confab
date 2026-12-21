@@ -25,10 +25,11 @@
 //      stop-and-copy fallback after the helper read a database workerd had
 //      closed. Each ends with workerd running, no helper container, no
 //      staging, no lock.
-//   6. Before the load: a backup with a status token posts status.json, and the
+//   6. Before the load: a backup with a status token posts its status, and the
 //      Admin route shows its snapshot id; a wrong token leaves the run
 //      successful; a failed run that cannot write status.json shows the Admin
-//      its failure; and a signal while the posting container waits on a paused
+//      its failure, and a restore drill that passes after it does not hide
+//      that; and a signal while the posting container waits on a paused
 //      workerd leaves no container behind.
 //   7. Prints the latency numbers and removes everything it created.
 //
@@ -385,7 +386,15 @@ async function runStatusPhase(client) {
   const withToken = (date) => ({ CONFAB_BACKUP_DATE: date, CONFAB_BACKUP_STATUS_TOKEN_FILE: statusTokenFile });
   assert((await adminReport(client)) === null, "a status is stored before any backup posted one");
 
-  let run = await runScript("backup.mjs", [], withToken("2026-11-02"));
+  // A destination for the drill below: only the first run uploads to it.
+  const repository = path.join(tmpDir, "nas-repository");
+  const passwordFile = path.join(tmpDir, "nas.password");
+  fs.mkdirSync(repository, { mode: 0o700 });
+  const nas = { CONFAB_DESTINATIONS: "NAS", CONFAB_DEST_NAS_REPOSITORY: repository, CONFAB_DEST_NAS_PASSWORD_FILE: passwordFile };
+  let run = await runScript("backup-init-destination.mjs", ["NAS"], nas);
+  assert(run.code === 0, `backup-init-destination failed:\n${truncate(run.output)}`);
+
+  run = await runScript("backup.mjs", [], { ...withToken("2026-11-02"), ...nas });
   assert(run.code === 0, `backup with a status token failed:\n${truncate(run.output)}`);
   assert(run.output.includes("The backup status was posted to the Workspace."), `the run does not say it posted:\n${truncate(run.output)}`);
   const report = await adminReport(client);
@@ -412,9 +421,18 @@ async function runStatusPhase(client) {
   fs.rmdirSync(statusPath);
   fs.renameSync(`${statusPath}.kept`, statusPath);
   assert(run.code !== 0 && run.output.includes("Could not write status.json"), `the run did not fail with an unwritable status.json (exit ${run.code}):\n${truncate(run.output)}`);
-  const failure = (await adminReport(client)).status.local;
-  assert(failure.lastOutcome === "failed" && failure.failureCode === "online_check_failed", `the Admin route does not show the failure: ${JSON.stringify(failure)}\n${truncate(run.output)}`);
+  const failed = (await adminReport(client)).status;
+  assert(failed.local.lastOutcome === "failed" && failed.local.failureCode === "online_check_failed", `the Admin route does not show the failure: ${JSON.stringify(failed.local)}\n${truncate(run.output)}`);
   note("a failed run that could not write status.json: the Admin route shows its failure");
+
+  // The drill folds into status.json, which still holds the successful run of nightly-2026-11-03.
+  run = await runScript("backup-verify.mjs", ["--destination", "NAS"], { ...nas, CONFAB_BACKUP_STATUS_TOKEN_FILE: statusTokenFile });
+  assert(run.code === 0 && run.output.includes("The backup status was posted to the Workspace."), `the drill did not pass and post (exit ${run.code}):\n${truncate(run.output)}`);
+  assert(readStatus().local.lastOutcome === "ok", "status.json does not hold the earlier success, so this check proves nothing");
+  const { drills, ...drilled } = (await adminReport(client)).status;
+  assert(drills?.NAS?.lastOutcome === "ok", `the Admin route does not show the drill: ${JSON.stringify(drills)}`);
+  assert(JSON.stringify(drilled) === JSON.stringify(failed), `the drill replaced the failed run on the Admin route: ${JSON.stringify(drilled.local)}`);
+  note("a restore drill after it: the Admin route shows the drill, and still the failure");
 
   // workerd is paused once the snapshot is committed, so the post waits, and the run is signalled while it does.
   const workerdId = workerdContainer().id;
@@ -965,7 +983,7 @@ async function run() {
   const { client, clients, conversationIds } = await setupWorkspace();
   step("Backup status: a run posts it, a refused post fails nothing, and a signal leaves no container");
   await runStatusPhase(client);
-  summaries.push("status: a run with a token posted and the Admin route showed its snapshot id; a wrong token left the run successful; a failed run that could not write status.json showed as failed; SIGTERM during a post left no container");
+  summaries.push("status: a run with a token posted and the Admin route showed its snapshot id; a wrong token left the run successful; a failed run that could not write status.json showed as failed, after a passing restore drill too; SIGTERM during a post left no container");
   const writer = new Writer({ clients, conversationIds });
   let usedDates = 0;
   if (!ONLY_GUARDS) {

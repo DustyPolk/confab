@@ -117,8 +117,14 @@ describe("postBackupStatus", () => {
     }
     expect(args.join("\n")).not.toContain(TOKEN);
     expect(logs.join("\n")).not.toContain(TOKEN);
-    expect(JSON.parse(docker.calls[0]!.input)).toEqual(STATUS);
+    expect(JSON.parse(docker.calls[0]!.input)).toEqual({ drill: null, status: STATUS });
     expect(docker.removed).toEqual([]);
+  });
+
+  it("says which destination a drill's post is about", async () => {
+    const docker = fakeDocker();
+    expect(await post(docker, { drill: "NAS" })).toBe("posted");
+    expect(JSON.parse(docker.calls[0]!.input)).toEqual({ drill: "NAS", status: STATUS });
   });
 
   it.each([

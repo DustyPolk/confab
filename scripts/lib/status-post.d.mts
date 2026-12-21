@@ -18,6 +18,8 @@ export function statusPostDockerArgs(options: {
 export function postBackupStatus(options: {
   env: Record<string, string | undefined>;
   status: BackupStatus;
+  /** The destination a restore drill ran for; null or absent for a backup run. */
+  drill?: string | null;
   project: () => { rendered: unknown; projectName: string };
   image: string;
   signal: AbortSignal | null;

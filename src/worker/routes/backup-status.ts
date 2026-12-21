@@ -3,7 +3,7 @@
  * and the Admin's read of the last post.
  */
 import type { BackupStatusResponse } from "../../shared/api";
-import { STATUS_MAX_BYTES, parseStatusValue, type BackupStatus } from "../../shared/backup-status";
+import { STATUS_MAX_BYTES, parseStatusPost, type BackupStatusPost } from "../../shared/backup-status";
 import { TRUSTED_CLIENT_IP_HEADER, resolveBackupStatusTokenHash, resolveRateLimit } from "../config";
 import type { Env } from "../env";
 import {
@@ -21,13 +21,13 @@ export const BACKUP_STATUS_POST_PATH = "/api/internal/backup-status";
 
 const BEARER_PATTERN = /^Bearer ([\x21-\x7e]{1,512})$/;
 
-async function readStatusBody(request: Request): Promise<BackupStatus | null> {
+async function readPostBody(request: Request): Promise<BackupStatusPost | null> {
   const read = await readBoundedBytes(request, STATUS_MAX_BYTES);
   if (read.status !== "ok") {
     return null;
   }
   try {
-    return parseStatusValue(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(read.bytes)));
+    return parseStatusPost(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(read.bytes)));
   } catch {
     return null;
   }
@@ -54,11 +54,11 @@ export async function handleBackupStatusPost(request: Request, env: Env, ctx: Ex
   if (!(await workspace.throttleBackupStatusPost(resolveRateLimit(env, "backupStatus")))) {
     return notFoundResponse();
   }
-  const status = await readStatusBody(request);
-  if (status === null) {
+  const post = await readPostBody(request);
+  if (post === null) {
     return notFoundResponse();
   }
-  await workspace.storeBackupStatus(status);
+  await workspace.storeBackupStatus(post);
   return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
 }
 

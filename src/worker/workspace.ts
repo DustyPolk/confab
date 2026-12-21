@@ -245,7 +245,7 @@ import {
   type GetBackupReportResult,
   type ThrottleBackupStatusInput,
 } from "./domain/backup-status";
-import type { BackupStatus } from "../shared/backup-status";
+import type { BackupStatusPost } from "../shared/backup-status";
 import {
   beginPasswordResetAccept as beginPasswordResetAcceptInTransaction,
   checkPasswordResetRequest as checkPasswordResetRequestInTransaction,
@@ -1269,8 +1269,8 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /** Replaces the host's last backup status. */
-  async storeBackupStatus(status: BackupStatus): Promise<void> {
-    this.runner.run((sql, nowMs) => storeBackupStatusInTransaction(sql, status, nowMs));
+  async storeBackupStatus(post: BackupStatusPost): Promise<void> {
+    this.runner.run((sql, nowMs) => storeBackupStatusInTransaction(sql, post, nowMs));
   }
 
   /** The last backup status, for an active Admin. */

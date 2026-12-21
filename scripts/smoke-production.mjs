@@ -872,11 +872,14 @@ async function checkRealtimeThroughCaddy(ca) {
 async function checkInternalRouteThroughCaddy(ca) {
   const at = new Date().toISOString();
   const status = JSON.stringify({
-    schemaVersion: 2,
-    updatedAt: at,
-    run: { problems: [] },
-    local: { lastAttemptAt: at, lastOutcome: "ok", failureCode: null, lastSuccessAt: at, snapshotId: "nightly-2026-01-01", bytes: 1, durationMs: 1, mode: "online", outageMs: 0, onlineFallback: null, savedSnapshot: null },
-    destinations: {},
+    drill: null,
+    status: {
+      schemaVersion: 2,
+      updatedAt: at,
+      run: { problems: [] },
+      local: { lastAttemptAt: at, lastOutcome: "ok", failureCode: null, lastSuccessAt: at, snapshotId: "nightly-2026-01-01", bytes: 1, durationMs: 1, mode: "online", outageMs: 0, onlineFallback: null, savedSnapshot: null },
+      destinations: {},
+    },
   });
   const send = (requestPath, method = "POST") =>
     ops.requestHttp({

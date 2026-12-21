@@ -2213,7 +2213,8 @@ the workers uploaded. It then restores each snapshot into a fresh stack with the
 `restore.mjs` and reads it through the public API: sign-in, the Messages, every stored Attachment's
 bytes, the Avatar's bytes. Before the load it checks the [status post](#backup-status-for-admins): a
 backup with a token shows its snapshot id on the Admin route, a wrong token leaves the run
-successful, a failed run that cannot write `status.json` shows as failed, and SIGTERM while the post waits on a paused `workerd` leaves no container. It also runs the guards against the real stack: no helper image (a
+successful, a failed run that cannot write `status.json` shows as failed and still does after a
+restore drill that passes, and SIGTERM while the post waits on a paused `workerd` leaves no container. It also runs the guards against the real stack: no helper image (a
 fallback, and a failure with `fail`), `workerd` restarted during the copy, SIGTERM and SIGINT while
 the helper runs, a helper report that does not match the staging tree (a fallback, and a failure
 with `fail`), a stop-and-copy fallback that fails too on a non-empty `-wal` (`status.json` keeps the
@@ -2261,9 +2262,11 @@ not see the section.
 `workerd` cannot read host files, so the host pushes: a backup run or a restore drill posts the
 status it records in `status.json` to `workerd` over the private `backend` network. It posts what
 this run recorded, not the file, so when `status.json` cannot be written (a full disk, for example)
-Admins still see this run's outcome and never an earlier one as if it were new. A run that fails
-before it takes the backup lock (no Docker, no `workerd` container, another run holding the lock)
-records and posts nothing, and the page shows the last report growing old. To set it up:
+Admins still see this run's outcome and never an earlier one as if it were new. A drill knows the
+last run only from that file, so its post says that it is a drill, and the Worker adds the drill's
+outcome to the report it holds unless the file's run is the later one. A run that fails before it
+takes the backup lock (no Docker, no `workerd` container, another run holding the lock) records and
+posts nothing, and the page shows the last report growing old. To set it up:
 
 1. Make a token on the host, readable only by the account that runs the backup:
 

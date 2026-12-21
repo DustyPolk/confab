@@ -25,6 +25,7 @@ import { parseOnlineSettings } from "../../scripts/lib/online-snapshot.mjs";
 import { DRILL_YIELD_WAIT_MS, realOrResolved, run as runCommand } from "../../scripts/lib/ops.mjs";
 import { IMAGE_CHECK_LIMIT_MS, ensureResticImage, loadSecrets, runRestic, type ResticRunOptions } from "../../scripts/lib/restic.mjs";
 import type { ResticRunResult } from "../../scripts/lib/restic-commands.mjs";
+import { settleDrill } from "../../scripts/lib/restore-drill.mjs";
 
 const IMAGE = `restic/restic:0.20.0@sha256:${"a".repeat(64)}`;
 const logger = { info: () => {}, warn: () => {}, error: () => {} };
@@ -291,6 +292,18 @@ describe("warnDropped", () => {
   });
 });
 
+/** Lets status.json be read and nothing write it, as on a full disk. */
+function failWrites(): void {
+  const write = fs.writeFileSync;
+  vi.spyOn(fs, "writeFileSync").mockImplementation((...args: Parameters<typeof fs.writeFileSync>) => {
+    if (String(args[0]).includes("status.json")) {
+      throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+    }
+    return write(...args);
+  });
+}
+afterEach(() => vi.restoreAllMocks());
+
 describe("reportRun", () => {
   const ok = { outcome: "ok" as const, snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, mode: "online" as const, outageMs: 0 };
   const failed = { outcome: "failed" as const, failureCode: "commit_failed" as const, durationMs: 1 };
@@ -310,18 +323,6 @@ describe("reportRun", () => {
     });
     return { posted, error };
   }
-
-  /** Lets status.json be read and nothing write it, as on a full disk. */
-  function failWrites(): void {
-    const write = fs.writeFileSync;
-    vi.spyOn(fs, "writeFileSync").mockImplementation((...args: Parameters<typeof fs.writeFileSync>) => {
-      if (String(args[0]).includes("status.json")) {
-        throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
-      }
-      return write(...args);
-    });
-  }
-  afterEach(() => vi.restoreAllMocks());
 
   it("posts the failure of a run that could not write status.json, not the success the file still holds", async () => {
     const good = await run(async ({ record }) => record(facts(ok)));
@@ -407,6 +408,40 @@ describe("recordDrill", () => {
       released = lock;
     });
     expect(() => recordDrill({ lock: released!, backupDir: tmp, id: "NAS", outcome: "ok", logger })).toThrow(/only while the backup lock is held/);
+  });
+});
+
+describe("settleDrill", () => {
+  const local = { outcome: "ok" as const, snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, mode: "online" as const, outageMs: 0 };
+  type Value = Parameters<typeof settleDrill>[0]["value"];
+
+  async function settle(value: Value): Promise<{ posted: unknown[]; warnings: string[]; error: unknown }> {
+    const posted: unknown[] = [];
+    const warnings: string[] = [];
+    let error: unknown = null;
+    await withBackupLock({ backupDir: tmp, purpose: "test", logger }, ({ lock }) =>
+      settleDrill({ lock, value, backupDir: tmp, id: "NAS", logger: { ...logger, warn: (line) => warnings.push(line) }, post: async (facts) => posted.push(facts) }).catch((thrown) => (error = thrown)),
+    );
+    return { posted, warnings, error };
+  }
+  const record = () =>
+    withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock }) => recordStatus({ lock, backupDir: tmp, configuredIds: ["NAS"], local, attempts: [], logger }));
+
+  it("posts a drill that status.json could not hold, as that destination's drill, and leaves the file as it was", async () => {
+    const { value: run } = await record();
+    const before = fs.readFileSync(path.join(tmp, "status.json"), "utf8");
+    failWrites();
+    const { posted, warnings, error } = await settle({ ok: false, code: "download_failed", message: "" });
+    expect(error).toBeNull();
+    expect(posted).toEqual([{ drill: "NAS", status: { ...run, drills: { NAS: expect.objectContaining({ lastOutcome: "failed", failureCode: "download_failed" }) } } }]);
+    expect(warnings.join("\n")).toMatch(/Could not write status\.json[^]*outcome was not recorded in status\.json/);
+    expect(fs.readFileSync(path.join(tmp, "status.json"), "utf8")).toBe(before);
+  });
+
+  it("posts nothing for a drill that gave way or that has no status.json to record on", async () => {
+    expect(await settle({ ok: true, value: "nightly-2026-12-13" })).toMatchObject({ posted: [], error: null });
+    await record();
+    expect((await settle({ ok: false, code: "gave_way", message: "" })).posted).toEqual([]);
   });
 });
 

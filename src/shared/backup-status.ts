@@ -58,7 +58,7 @@ export const DESTINATION_ID_PATTERN = /^[A-Z0-9]{1,16}$/;
 export const MAX_STATUS_DESTINATIONS = 16;
 
 /**
- * The largest status.json the Worker accepts. The largest one the scripts can
+ * The largest post the Worker accepts. The largest status the scripts can
  * write (MAX_STATUS_DESTINATIONS destinations and drills, every field at its
  * longest, indented as the file is) is about 12 KiB.
  */
@@ -211,6 +211,31 @@ const STATUS = shape(
 /** The value as a BackupStatus, or null unless it is exactly the current version's shape. */
 export function parseStatusValue(value: unknown): BackupStatus | null {
   return STATUS(value) ? (value as BackupStatus) : null;
+}
+
+/**
+ * What the host posts to the Worker. `drill` is the destination a restore
+ * drill just ran for, and null for a backup run. A drill folds into the
+ * status.json it finds, which can be older than what the Worker holds (a run
+ * that could not write the file posts all the same), so its post may not speak
+ * for the last run.
+ */
+export interface BackupStatusPost {
+  drill: string | null;
+  status: BackupStatus;
+}
+
+const POST = both(
+  shape({ drill: orNull(matches(DESTINATION_ID_PATTERN)), status: STATUS }),
+  (value) => {
+    const { drill, status } = value as BackupStatusPost;
+    return drill === null || (status.drills !== undefined && Object.hasOwn(status.drills, drill));
+  },
+);
+
+/** The value as a BackupStatusPost, or null unless it is exactly that shape and a drill's post holds that drill. */
+export function parseStatusPost(value: unknown): BackupStatusPost | null {
+  return POST(value) ? (value as BackupStatusPost) : null;
 }
 
 /** Told which entries MAX_STATUS_DESTINATIONS left out, so the caller can say so. */

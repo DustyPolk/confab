@@ -91,11 +91,11 @@ function fellBack(): BackupStatus {
   return backupAt(1, healthy(25), { local: { mode: "quiesced", outageMs: 4_200, onlineFallback: "online_budget_exceeded" } });
 }
 
-async function post(app: RunningApp, status: BackupStatus): Promise<void> {
+async function post(app: RunningApp, status: BackupStatus, drill: string | null = null): Promise<void> {
   const response = await fetch(app.url("/api/internal/backup-status"), {
     method: "POST",
     headers: { authorization: `Bearer ${TOKEN}` },
-    body: JSON.stringify(status),
+    body: JSON.stringify({ drill, status }),
   });
   expect(response.status).toBe(204);
 }

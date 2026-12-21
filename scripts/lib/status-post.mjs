@@ -95,7 +95,8 @@ function postProblem({ exitCode, stdout, stderr, stoppedBy }) {
 }
 
 /**
- * Posts `status`, the BackupStatus this run produced. `project()` returns the rendered Compose
+ * Posts `status`, the BackupStatus this run produced; `drill` is the destination ID when it was a
+ * restore drill, so the Worker does not take its copy of the last run for news. `project()` returns the rendered Compose
  * project (`{ rendered, projectName }`). Once `signal` has aborted, a missing
  * image is not pulled, so a stopped run adds at most STATUS_POST_LIMIT_MS; the
  * post is still made, so the Workspace learns of the interruption. Never
@@ -103,7 +104,7 @@ function postProblem({ exitCode, stdout, stderr, stoppedBy }) {
  *
  * @returns {Promise<"off" | "posted" | "failed">}
  */
-export async function postBackupStatus({ env, status, project, image, signal, logger, spawnProcess = spawn, ensureImage = ensureResticImage, removeContainerNamed }) {
+export async function postBackupStatus({ env, status, drill = null, project, image, signal, logger, spawnProcess = spawn, ensureImage = ensureResticImage, removeContainerNamed }) {
   const tokenFile = statusPostTokenFile(env);
   if (tokenFile === null) {
     return "off";
@@ -130,7 +131,7 @@ export async function postBackupStatus({ env, status, project, image, signal, lo
     const name = `confab-status-post-${crypto.randomBytes(6).toString("hex")}`;
     const args = statusPostDockerArgs({ name, network, image, tokenFile, user: `${process.getuid()}:${process.getgid()}` });
     // Not aborted by the run's signal: the post has its own short limit, and an interrupted run is worth reporting.
-    const result = await runHelperContainer({ args, name, timeoutMs: STATUS_POST_RUN_TIMEOUT_MS, input: JSON.stringify(status), spawnProcess, removeContainerNamed: remove });
+    const result = await runHelperContainer({ args, name, timeoutMs: STATUS_POST_RUN_TIMEOUT_MS, input: JSON.stringify({ drill, status }), spawnProcess, removeContainerNamed: remove });
     // A docker run that failed can leave the container behind; one that was stopped is removed already.
     if (result.exitCode !== 0 && result.exitCode !== null && result.stoppedBy === null) {
       remove(name);

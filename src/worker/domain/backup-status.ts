@@ -1,10 +1,9 @@
 /**
- * The host's latest backup status: one row, replaced by each post. The record
- * is a BackupStatus the Worker parsed before it got here
+ * The host's latest backup status: one row, replaced by each backup run's post
+ * and added to by a drill's. A post is parsed before it gets here
  * (src/shared/backup-status.ts).
  */
-import type { BackupStatus } from "../../shared/backup-status";
-import { parseStatusValue } from "../../shared/backup-status";
+import { newestEntries, parseStatusValue, type BackupStatus, type BackupStatusPost } from "../../shared/backup-status";
 import type { BackupReport } from "../../shared/api";
 import { isActiveAdmin } from "./auth";
 import { backupStatusRateLimitBucket, consumeRateLimit } from "./rate-limit";
@@ -20,12 +19,36 @@ export function throttleBackupStatusPost(sql: DomainSqlStorage, input: ThrottleB
   return consumeRateLimit(sql, { bucket: backupStatusRateLimitBucket(), ...input }, nowMs).allowed;
 }
 
-export function storeBackupStatus(sql: DomainSqlStorage, status: BackupStatus, nowMs: number): void {
+function storedReport(sql: DomainSqlStorage): BackupReport | null {
+  const row = sql.exec<{ received_at: string; record: string }>("SELECT received_at, record FROM backup_status WHERE singleton = 1").toArray()[0];
+  const status = row === undefined ? null : parseStatusValue(JSON.parse(row.record));
+  return row === undefined || status === null ? null : { receivedAt: row.received_at, status };
+}
+
+/**
+ * The record after a post. A backup run's replaces it, whatever its times say:
+ * the host's clock may have been set back. A drill speaks for a run only when
+ * that run is later than the stored one, whose own post was then lost, and not
+ * later than now, which only a clock since set back explains. Otherwise the
+ * stored run stays and the post adds its own drill.
+ */
+function nextStatus(stored: BackupStatus | null, { drill, status }: BackupStatusPost, nowMs: number): BackupStatus {
+  if (drill === null || stored === null) {
+    return status;
+  }
+  const runAt = Date.parse(status.updatedAt);
+  if (runAt > Date.parse(stored.updatedAt) && runAt <= nowMs) {
+    return status;
+  }
+  return { ...stored, drills: newestEntries("drills", { ...stored.drills, [drill]: status.drills![drill]! }, "lastRunAt") };
+}
+
+export function storeBackupStatus(sql: DomainSqlStorage, post: BackupStatusPost, nowMs: number): void {
   sql.exec(
     `INSERT INTO backup_status (singleton, received_at, record) VALUES (1, ?, ?)
        ON CONFLICT (singleton) DO UPDATE SET received_at = excluded.received_at, record = excluded.record`,
     new Date(nowMs).toISOString(),
-    JSON.stringify(status),
+    JSON.stringify(nextStatus(storedReport(sql)?.status ?? null, post, nowMs)),
   );
 }
 
@@ -39,7 +62,5 @@ export function getBackupReport(sql: DomainSqlStorage, input: { actingUserId: st
   if (!isActiveAdmin(sql, input.actingUserId)) {
     return { status: "forbidden" };
   }
-  const row = sql.exec<{ received_at: string; record: string }>("SELECT received_at, record FROM backup_status WHERE singleton = 1").toArray()[0];
-  const status = row === undefined ? null : parseStatusValue(JSON.parse(row.record));
-  return { status: "ok", report: row === undefined || status === null ? null : { receivedAt: row.received_at, status } };
+  return { status: "ok", report: storedReport(sql) };
 }
