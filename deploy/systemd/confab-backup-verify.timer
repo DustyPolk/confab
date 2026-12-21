@@ -1,0 +1,21 @@
+# systemd timer for the Confab weekly restore drill.
+#
+# Runs Sundays at 05:00 host local time, after the 03:00 nightly backup and the
+# time its uploads may take. Persistent=true runs a missed drill after host
+# downtime. Adjust OnCalendar to suit.
+#
+# Enable with:
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now confab-backup-verify.timer
+#   systemctl list-timers confab-backup-verify.timer
+[Unit]
+Description=Weekly Confab restore drill
+
+[Timer]
+OnCalendar=Sun *-*-* 05:00:00
+Persistent=true
+AccuracySec=1min
+Unit=confab-backup-verify.service
+
+[Install]
+WantedBy=timers.target

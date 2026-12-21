@@ -1864,7 +1864,7 @@ Retention is conservative on failure:
   automatically; their presence is reported as a warning.
 - Stale `.staging-*` and `.replaced-*` directories from an interrupted run are removed after the
   operation lock is acquired. An exclusive `.backup.lock` in the backup directory prevents
-  concurrent backup/restore runs; a stale lock after a crash must be removed by an operator after
+  concurrent backup/restore runs; a stale backup or restore lock after a crash must be removed by an operator after
   confirming no backup/restore is running.
 
 ### Destination and permissions
@@ -1910,6 +1910,7 @@ longest the run can take, which is the sum of these limits:
 
 | Part | Limit | Default |
 | --- | --- | --- |
+| Waiting for a [restore drill](#restore-drill) that holds the lock to give way | fixed | 5 min |
 | Stopping `workerd` | the Compose `stop_grace_period` plus 30 seconds | 1 min |
 | Copying `/data` | `CONFAB_COPY_TIMEOUT_SECONDS` | 60 min |
 | Restarting `workerd` | `CONFAB_HEALTH_TIMEOUT_SECONDS` (15 seconds without a health URL) | 1 min |
@@ -1917,15 +1918,23 @@ longest the run can take, which is the sum of these limits:
 | Checking and pulling the restic image (only with destinations) | 1 minute plus 10 minutes | 11 min |
 | Uploads | the sum of every destination's budget | 60 min each |
 
-With the defaults that is 83 minutes plus 60 minutes per destination: 203 minutes for two
+With the defaults that is 88 minutes plus 60 minutes per destination: 208 minutes for two
 destinations. The shipped `TimeoutStartSec=4h` (240 minutes) fits two destinations at the default
 budget and not three. Raise it when you add a destination or raise a budget, for example for the
 first upload of a large Workspace over a slow link. At the start of each run under systemd, the
 script reads the unit's `TimeoutStartSec` and logs a warning that names these numbers when it is too
 short. When `TimeoutStartSec` runs out, systemd sends SIGTERM: the run stops the running upload,
 records that destination and every later one as `interrupted` in `status.json`, releases its lock,
-and exits within seconds, well inside the unit's `TimeoutStopSec=2min`. A destination that never gets
-its turn therefore shows `interrupted`, not its last success.
+and exits. During the uploads that takes seconds. If the signal lands while `workerd` is being
+stopped, the run first waits for that stop to finish, then restarts `workerd` and waits for it to
+answer, and only then ends. The bound is the Compose `stop_grace_period` plus 10 seconds, 5 seconds
+to start `workerd`, `CONFAB_HEALTH_TIMEOUT_SECONDS` (15 seconds without a health URL), and 10
+seconds for the ping: 115 seconds with the defaults, inside the unit's `TimeoutStopSec=2min`. A
+longer grace period or health timeout can push it past `TimeoutStopSec`, and then systemd's SIGKILL
+can leave `workerd` stopped and the lock behind. The script reads the unit's `TimeoutStopSec` at the
+start of each run under systemd and logs a warning that names these numbers when it is too short;
+raise `TimeoutStopSec` or lower the grace period or the health timeout. A destination that never
+gets its turn therefore shows `interrupted`, not its last success.
 
 The timer starts one run a day. If a run is still going when the timer fires again (possible only
 when `TimeoutStartSec` and the budgets add up to more than a day), systemd does not start another
@@ -2005,8 +2014,9 @@ default bridge, so its traffic leaves through the host's NAT like any container'
 with no network. It never joins the Compose network. See
 [ADR 0009](adr/0009-restic-backup-destinations.md).
 
-This version uploads and verifies. Restoring from a destination is not automated yet; see
-[Restoring from a destination by hand](#restoring-from-a-destination-by-hand).
+A destination is also where a restore comes from when the host or the local snapshots are gone:
+see [Restore from a destination](#restore-from-a-destination), and [Restore drill](#restore-drill),
+a weekly check that the newest snapshot in a destination restores.
 
 #### Set up a destination
 
@@ -2166,10 +2176,18 @@ log has a failure code and a fixed hint.
 | `upload_failed` | restic did not finish the upload (a network drop, a full bucket, a quota, or a partial read of the snapshot). The next run retries. |
 | `verify_failed` | The upload does not match the manifest, or the read-back found a damaged pack. The data in that destination is suspect. Run `restic check --read-data` with your own restic and password; `restic repair packs` is the documented repair. The local snapshot is unaffected. |
 | `retention_failed` | The snapshot uploaded and verified, but `forget` or `prune` failed. Old snapshots stay until a later run succeeds. |
+| `download_failed` | Only `restore.mjs --from` and `backup-verify.mjs` report this (a backup never records it; a drill records it under `drills`): restic could not read the snapshot back, or its manifest was over the 1 MiB limit. The repository may be damaged (run `restic check --read-data` with your own restic) or the network dropped. Nothing live was changed. |
+| `snapshot_not_found` | Restore and drill only: the destination holds no Confab snapshot, or not the one asked for. Check that backups upload there. |
+| `manifest_invalid` | Restore and drill only: the snapshot's manifest in the destination is not valid JSON or does not pass the checks a local manifest passes (for example a string with a control character). Nothing was downloaded. Treat the repository as tampered with until you know why. |
+| `not_enough_space` | Restore and drill only: the backup directory has less free space than the snapshot needs plus 10%. Nothing was downloaded. |
+| `listing_mismatch` | Restore and drill only: the files restic lists for the snapshot differ from its manifest. Nothing was downloaded. Treat the repository as tampered with. |
+| `staging_invalid` | Restore and drill only: the download does not have the layout restic should have written, or its manifest is not the one the listing step read. |
+| `snapshot_invalid` | Restore and drill only: the download failed a check a restore makes (a checksum, the Worker layout, the configuration, the Compose files). The journal names it. |
 | `budget_exceeded` | The destination used up its `CONFAB_DEST_<ID>_BUDGET_MINUTES` (default 60). The next run continues where restic stopped. For a first upload of a large Workspace, raise the budget and `TimeoutStartSec` together (see [Scheduling](#scheduling)). |
 | `image_unavailable` | The pinned restic image is not on the host and could not be pulled. Check the host's access to Docker Hub, or `docker pull` the image named in the journal. |
 | `interrupted` | A signal stopped the run (`systemctl stop`, the unit's start timeout, or Ctrl-C). The next run retries. |
-| `stop_failed`, `copy_failed`, `commit_failed` | The local snapshot failed at that step (local only); see the journal. |
+| `stop_failed`, `copy_failed`, `commit_failed` | The local snapshot failed at that step (local only): the stop, the copy or its checks, or the commit; see the journal. |
+| `safety_copy_pending` | Local only. An interrupted restore left a safety copy that waits for your decision ([Interrupted or partial restore](#interrupted-or-partial-restore)). When `/data` is complete (phase `swapped`, an empty safety copy, or a copy an older version left), the nightly snapshot holds `/data` without the restore's directories, is committed and uploaded, and the local entry carries its id; the run still exits non-zero every night until you resolve it: `--discard-safety-copy` or `--roll-back-to-safety-copy`, or, for a copy an older version left, the steps in [A safety copy this version cannot read](#a-safety-copy-this-version-cannot-read). In phase `aside`, `partial` or `undoing` `/data` is incomplete and nothing is committed. |
 | `unknown` | Anything else, including a local step after the commit (weekly promotion or local pruning); see the journal. A local failure after the commit still lets the uploads run, because the nightly is complete. |
 
 `<CONFAB_BACKUP_DIR>/status.json` (mode `0600`) records, for the local snapshot and each
@@ -2179,44 +2197,187 @@ success's time, so a destination that has stopped working is visible as a growin
 step after the commit fails (weekly promotion or local pruning), the local entry is `failed` but its
 snapshot id and size are this run's committed snapshot.
 
+`lastVerifiedAt` in a destination entry is the last nightly read-back that passed (see Verify
+above). The [restore drill](#restore-drill) has its own record, `drills`, keyed by destination ID,
+absent until a drill has run there:
+
+```json
+"drills": {
+  "OFFSITE": {
+    "lastRunAt": "2026-12-20T05:00:41.512Z",
+    "lastOutcome": "failed",
+    "failureCode": "download_failed",
+    "lastPassedAt": "2026-12-13T05:00:38.009Z",
+    "lastPassedSnapshotId": "nightly-2026-12-13"
+  }
+}
+```
+
+`lastOutcome` is `ok` or `failed`; `failureCode` is `null` or one of the codes above. A failure keeps
+the last pass's time and snapshot, so a monitor can alert on `lastOutcome` or on `lastPassedAt`
+growing old (a drill that keeps giving way to backups records nothing, which shows only as an old
+`lastPassedAt`). The drill writes this record under the backup lock and changes nothing else: not
+`updatedAt` (which stays the last backup's) and not `lastVerifiedAt`. A backup keeps the record of
+every destination it still lists.
+
 #### Notice a backup that did not run
 
 Set `CONFAB_BACKUP_PING_URL` to a dead-man's-switch URL (for example from healthchecks.io). The run
 sends a `GET` to it when the local backup and every destination succeeded, and to `<URL>/fail` after
 any other run that got as far as reading its settings: a preflight failure, invalid destination
-settings, a local or destination failure, or a signal. A run that fails before it can read
-`CONFAB_BACKUP_PING_URL` sends nothing; the service that holds the URL notices the silence, as it
-does when no run happens at all. A URL that is not an `http` or `https` URL (for example one typed
+settings, a local or destination failure, or a signal that arrives once the run holds its lock. A
+signal during the preflight, before the lock and the signal handlers exist, ends the run with no
+ping and no `status.json` (nothing was stopped or held). A run that fails before it can read
+`CONFAB_BACKUP_PING_URL` sends nothing too; the service that holds the URL notices the silence, as
+it does when no run happens at all. A URL that is not an `http` or `https` URL (for example one typed
 without `https://`) cannot be pinged: the run logs a warning, still takes the snapshot and uploads,
 and exits non-zero. A ping that gets a non-2xx answer is logged as a warning. The URL is never
 logged.
 
-#### Restoring from a destination by hand
+#### Restore from a destination
 
-Automated listing and restore from a destination come in a later release. Until then, with the
-repository location, a read-capable key, the password file, and a checkout at the recorded commit,
-restore a snapshot into a directory, then let the normal restore validate it:
+Use this when the host is lost or the local snapshots are gone. It needs only that destination's
+settings: the repository location, the repository password file, and the credentials file. Nothing
+else from the old host, and no other destination's settings (a typo in another destination's
+variables does not stop it).
 
 ```sh
-# 1. Download one snapshot (exit status 0 is required: on any error restic can leave damaged
-#    files behind, so discard the directory and do not use it).
-mkdir -p /var/backups/confab/nightly /var/backups/confab/.fetch
-docker run --rm --user "$(id -u):$(id -g)" --read-only --cap-drop ALL \
-  --tmpfs /tmp --entrypoint /usr/bin/restic \
-  --env-file /etc/confab/dest-offsite.credentials \
-  -v /etc/confab/dest-offsite.password:/pw:ro \
-  -v /var/backups/confab/.fetch:/out \
-  restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a \
-  --repo s3:https://... --password-file /pw --cache-dir /tmp/c \
-  restore latest --tag confab-id:nightly-2026-12-13 --target /out
-# 2. Move it into place; the layout is exactly manifest.json, data/, config/.
+# What the destination holds, newest first. Takes no lock and writes nothing but restic's cache.
+node scripts/restore.mjs --from OFFSITE --list
+
+# Download one snapshot, check it, and restore it.
+sudo node scripts/restore.mjs --from OFFSITE --snapshot nightly-2026-12-13
+```
+
+`--from <ID>` takes the destination ID from `CONFAB_DESTINATIONS`, set in the shell's environment
+or `/etc/confab/backup.env` exactly as for the backup. Only `nightly-...` ids are in a destination:
+weekly snapshots are never uploaded, so `--snapshot weekly-...` is refused with that explanation;
+restore the nightly snapshot from that week. When several snapshots carry the same id (a re-upload
+of the same date), the newest is used and the others are mentioned.
+
+What the script does, in order, under the backup lock (so a backup cannot start meanwhile):
+
+1. Reads that destination's settings and checks its secret files, and pulls the pinned restic image
+   if the host lacks it. Without a running stack it forbids a local repository inside Docker's
+   storage directory (where the data volume will be) as well as the checkout and the backup
+   directory.
+2. Probes the repository, then finds the snapshot by its `confab-id` tag.
+3. Reads **only the manifest** (at most 1 MiB) and validates it against the id you asked for. The
+   manifest must name that same id; a snapshot whose tag and manifest disagree is refused.
+4. Checks that `CONFAB_BACKUP_DIR` has room for the manifest's total bytes plus 10%.
+5. Lists the snapshot and compares it with the manifest: a file the manifest does not list, a
+   symbolic link, a device, a different size, or a missing file refuses it, before anything is
+   downloaded.
+6. Downloads into a staging directory under `CONFAB_BACKUP_DIR` (`.staging-remote-...`). A restic
+   exit status other than 0 is a failure even if files were written, with one exception. As root
+   (under sudo) with every capability dropped, restic cannot give restored files their recorded
+   owner and exits 1. A run whose only errors are those is accepted; the staged copy's owner does not
+   matter, because the restore sets `/data`'s owner itself. Every read passes `--no-lock`, so a
+   listing or a download takes no repository lock. The steps above trust the manifest's sizes and
+   the repository's own listing, so the download is also measured every 2 seconds while it runs. If
+   its disk use passes the checked total plus two allocation units a file and 16,384 more, it is
+   stopped and refused (`staging_invalid`). The allocation unit is the larger of the filesystem's
+   block size and the disk space a new one-byte file takes in the staging directory, which the
+   restore measures before the download. With 4 KiB blocks that is 8 KiB a file and 64 MiB. On ext4
+   with 64 KiB bigalloc clusters it is 128 KiB a file and 1 GiB, so a Workspace of many small
+   Attachments still fits.
+7. Checks the staging directory's exact layout (`snapshot/` holding `manifest.json`, `data/`, and
+   `config/`, and nothing else), then runs the **same restore** as `--snapshot` on it: manifest,
+   every file's size and SHA-256, the Worker layout, the configuration targets and modes, the
+   Compose files, then the image checks and the restore itself, with its rollback.
+
+Whoever holds the repository password can write any snapshot into it, so nothing in a snapshot is
+trusted: every refusal comes before any live change, names no path or text from the repository, and
+removes the staging directory. A refusal says `no live state was changed`.
+
+Time and space: the download is bounded by the destination's `CONFAB_DEST_<ID>_BUDGET_MINUTES`
+(default 60), probe included. The staging copy and then the restored data volume both need room:
+the free space check covers the staging copy only, so also leave room for the data volume.
+
+Signals: SIGINT, SIGTERM, SIGHUP, and SIGQUIT stop the download at once, kill and remove the restic
+container, remove the staging directory, release the lock, and exit with 128 plus the signal number.
+A signal that arrives after the restore has started its live changes waits for them to finish or
+roll back first; then either the restore's own rollback ran or nothing live was touched.
+
+**On a new host**, with only the repository password and the credentials:
+
+1. Install Docker with Compose and Node.js 26 LTS, and check out the repository at the commit the
+   snapshot records (`image.git.commit` in its manifest; `--list` does not show it, so use the
+   release you were running).
+2. Make the pinned app image available: `docker build`/`docker compose build workerd` at that
+   commit, or `docker load` an image saved earlier, and `docker pull caddy:2.11.9`. The script does
+   not build images; it refuses with the exact missing image before it changes anything.
+3. Put the password file and the credentials file back (modes `0600`, owned by the account that
+   runs the restore), and set only that destination: `CONFAB_DESTINATIONS=OFFSITE` and its
+   `CONFAB_DEST_OFFSITE_REPOSITORY`, `_PASSWORD_FILE`, and `_CREDENTIALS_FILE`.
+4. Run `node scripts/restore.mjs --from OFFSITE --list`, then the restore. `CONFAB_BACKUP_DIR` need
+   not exist yet. The rest is as in [Restore on a new host](#restore-on-a-new-host), steps 4 and 5.
+
+If the repository password is lost, the snapshots are unreadable: there is no recovery.
+
+If the scripts cannot run at all, restic itself can fetch a snapshot, and the normal restore then
+checks it as any local one. Download with your own restic (exit status 0 is required: on any error
+restic can leave damaged files behind, so discard the directory):
+
+```sh
+restic -r s3:https://... --password-file /etc/confab/dest-offsite.password \
+  restore latest --tag confab-id:nightly-2026-12-13 --target /var/backups/confab/.fetch
 mv /var/backups/confab/.fetch/snapshot /var/backups/confab/nightly/nightly-2026-12-13
-# 3. Restore it as any local snapshot: checksums, file set, and Compose checks all apply.
 sudo node scripts/restore.mjs --snapshot nightly-2026-12-13
 ```
 
-Treat a downloaded snapshot as untrusted until `restore.mjs` has verified it. That is the point of
-that script's checks: whoever holds the repository password can make a snapshot with any contents.
+#### Restore drill
+
+A backup nobody has restored is a hope. `pnpm backup:verify -- --destination OFFSITE`
+(`node scripts/backup-verify.mjs --destination OFFSITE`) downloads the **newest** snapshot in that
+destination, runs it through everything `restore.mjs` checks before it changes anything (steps 1 to
+7 above, up to and including the integrity and configuration validation), removes it, and records
+the outcome under `drills` in `status.json` (see [Failure codes](#failure-codes)). It stops no
+container, writes no configuration, and does not touch `/data`. If there is no `status.json` yet (no
+backup has run), it says so and records nothing. It holds the backup lock while it runs.
+
+The backup always wins. A backup or restore that finds a running drill holding the lock asks it to
+give way (by touching `.drill-yield-request` in the backup directory) and waits up to 5 minutes. The
+drill checks for the request every second during the download and before each file of the checksum
+pass, so it stops within seconds, or once the file it is hashing is done (a few seconds per GB). It
+removes its staging directory, releases the lock, records nothing, says it gave way, and exits 75.
+A drill that starts while a backup or restore runs exits 75 at once. The unit has
+`SuccessExitStatus=75`, so giving way does not fail it or trigger `OnFailure=`. This design keeps
+the drill on the backup lock, rather than giving it a lock of its own, because a backup and a drill
+share the staging area (a backup's cleanup removes every `.staging-*`), the restic cache, the disk
+space the space check counts, and `status.json`. A missed drill can run next week; a missed nightly
+cannot be made up.
+
+`confab-backup-verify.timer` runs it on Sundays at 05:00 (after the 03:00 backup).
+Install the two units as the header of `deploy/systemd/confab-backup-verify.service` says and
+set `CONFAB_VERIFY_DESTINATION=OFFSITE` in `/etc/confab/backup.env`; to drill several destinations,
+copy the units under other names. Both timers are `Persistent=`, so after downtime both fire at
+boot. The drill unit's `After=confab-backup.service` makes the backup run first. The drill uses the same time budget as the
+upload (`CONFAB_DEST_<ID>_BUDGET_MINUTES`), plus a checksum pass over the downloaded files that has
+no limit of its own.
+
+A failed drill exits non-zero, so the unit fails (`systemctl status`, `journalctl -u
+confab-backup-verify.service`, `OnFailure=`), and records `lastOutcome: "failed"` with its failure
+code under `drills`. A drill stopped by a signal (`systemctl stop`, the unit's start timeout)
+records `interrupted`. A destination whose newest snapshot is older than the one the last backup
+recorded uploading there is reported as a possible rollback, but is not a failure.
+
+| Exit status | Meaning |
+| --- | --- |
+| 0 | The drill passed and was recorded. |
+| 75 | The drill gave way to a backup or restore; nothing was recorded. Not a failure. |
+| 128 + signal | A signal stopped it (130 SIGINT, 143 SIGTERM); recorded as `interrupted`. |
+| 1 | The drill failed; the failure code is in the journal and under `drills`. |
+
+What a passing drill proves: the password and credentials open the repository today, the newest
+snapshot downloads completely and exactly (every byte read, every file matching its recorded size
+and checksum, nothing extra), its manifest and configuration pass every check a restore makes, and
+the staging disk space exists. What it does **not** prove: that the pinned app image can be built or
+loaded on a new host; that the data volume has room; that Docker starts the restored stack; that
+the restore's data swap, restart, and rollback work (only `pnpm test:backup-restore` runs those);
+that the snapshot holds what you expect (a valid snapshot of an empty or wrong Workspace passes);
+that the *latest* data is in the destination, beyond the rollback warning; or anything about DNS,
+TLS, or the host.
 
 #### What the CI test proves, and what it does not
 
@@ -2246,8 +2407,9 @@ before relying on it.
 `scripts/restore.mjs` restores a selected snapshot's **whole** data directory, deployment
 configuration, and pinned image version, sets `/data` ownership to `65532:65532`, starts the stack
 with the same pinned version, and verifies health when a health URL is configured. It can also
-list snapshots and rolls back on failure. It is exercised end-to-end by
-`pnpm test:backup-restore`.
+list snapshots and rolls back on failure. With `--from <ID>` it takes the snapshot from a backup
+destination instead of the local backup directory ([Restore from a destination](#restore-from-a-destination)).
+It is exercised end-to-end by `pnpm test:backup-restore`.
 
 ### Prerequisites
 
@@ -2328,8 +2490,11 @@ available.
    set and SHA-256 of every data file, configuration file, and rendered Compose file, checks the
    snapshot's `wrangler.jsonc` against the manifest Worker state layout, and confirms the snapshot
    data contains `confab-Workspace/` and `r2/`. It checks that the recorded pinned app image ID
-   and Caddy image are present locally and that the helper image exists. Any failure exits non-zero
-   without stopping `workerd` or touching `/data`.
+   and Caddy image are present locally and that the helper image exists. With an existing
+   `workerd` container, it checks that the file system that holds `/data` has room for the
+   snapshot beside the current data, which stays until the restore is verified: the snapshot's
+   bytes, two blocks a file, and 16,384 blocks (64 MiB with 4 KiB blocks) to spare. The refusal
+   gives both figures. Any failure exits non-zero without stopping `workerd` or touching `/data`.
 2. **Configuration restore:** validates allowlisted configuration names, non-special bounded file
    modes (`0640` max for `env`, `0644` max for config files, `0755` max for `buildScript`),
    strict repository containment (no symlink escape), and the full two-service `compose.yaml`
@@ -2357,9 +2522,17 @@ available.
    (`--network none`, mounting the data volume and the snapshot read-only) moves the current
    `/data` entries to the hidden `.confab-restore-old` safety directory inside the volume, copies
    the entire snapshot `data/` directory in, and runs `chown -R 65532:65532 /data` plus
-   `chmod -R u+rwX /data`. If the copy or chown fails, the helper rolls the previous data back
-   before returning non-zero. A pre-existing safety directory aborts the restore instead of being
-   overwritten (see [Interrupted or partial restore](#interrupted-or-partial-restore)).
+   `chmod -R u+rwX /data`, recording each phase in `/data/.confab-restore-phase` first. A
+   `.confab-restore-old` or `.confab-restore-done` directory inside the snapshot (an older backup
+   copied one) is not restored. If the copy or chown fails, the helper
+   rolls the previous data back before returning non-zero, and the script runs the rollback again
+   in case the helper was stopped halfway (each helper has a real timeout: 1 hour for the swap).
+   A copy that runs out of space is rolled back too: the rollback first deletes the incomplete
+   copy of the snapshot, which frees the space its own marker needs, then moves the previous data
+   back.
+   A pre-existing safety directory stops the restore before anything live changes; with an
+   existing `workerd` container this is checked before configuration is written or `workerd` is
+   stopped (see [Interrupted or partial restore](#interrupted-or-partial-restore)).
 6. **Start the same pinned version:** `docker compose up -d --force-recreate --remove-orphans`
    recreates the stack from the restored configuration and image, with `compose.email.yaml` as
    well when the restored env file names it in `COMPOSE_FILE` (Caddy certificate volumes are
@@ -2426,11 +2599,13 @@ ownership, configuration, and pinned-image checks against the real stack.
 | Recorded pinned image absent or ID mismatch | Rejected before any live change. Retag the recorded image (`docker tag <recorded-id> confab:production`), load the saved image, or rebuild the recorded commit and use `--allow-image-mismatch` only when the `workerd` version label matches. |
 | Pinned Caddy image or helper image absent | Rejected before any live change; pull the pinned image (`docker pull caddy:2.11.9`) or set `CONFAB_HELPER_IMAGE`. |
 | Restored Compose mounts a different `/data` volume than the existing container | Rejected before stopping `workerd`; previous config is restored. Use the original Compose project/volume mapping or remove the old container. |
+| Not enough free space for the snapshot beside the current data | Rejected before configuration is written or `workerd` is stopped; the message gives the free and needed bytes. Free space on the file system that holds `/data` and rerun. The figure counts every file of the snapshot and a margin, so it can refuse a restore that would fit. If you are sure it fits, for example in a disaster recovery, rerun with `--skip-free-space-check`: a copy that runs out of space is rolled back like any failed copy (the next row). |
 | `workerd` fails to stop gracefully | Aborts before data replacement, restores previous configuration, restarts the previous container, exits non-zero. Check `docker compose logs workerd`; a SIGKILL exit (`137`) means the data was not quiesced. |
-| Copy or `chown` failure inside the restore helper | Helper rolls the previous data back from `.confab-restore-old`; the script restores previous configuration and the previous stack; exits non-zero. Check disk space and volume permissions. |
-| Start or health check fails after data replacement | Full rollback: the restored stack is stopped, the previous data is moved back from `.confab-restore-old`, previous configuration is restored, and the previous stack is started again; exit non-zero. The snapshot remains intact for another attempt. |
-| Failure on a new host with no previous container | The helper rolls `/data` back to its prior (empty) contents, newly created configuration files are deleted, the restored containers are removed, and the snapshot remains intact. Fix the cause and rerun restore. |
-| Interrupted restore (process killed, host crash) | The previous data may still be in `/data/.confab-restore-old`; configuration may be the snapshot's version. A re-run refuses while the safety directory exists. Recover manually (below) or remove the safety directory and rerun restore; the snapshot is intact. |
+| Copy or `chown` failure inside the restore helper (a full disk included), or the helper timing out | Helper rolls the previous data back from `.confab-restore-old`; the script runs the data rollback again (a stopped helper may have left the swap half done), restores previous configuration and the previous stack; exits non-zero. Check disk space and volume permissions. |
+| Start or health check fails after data replacement | Full rollback: the restored stack is stopped, the restored data is moved aside, the previous data is moved back from `.confab-restore-old`, previous configuration is restored, and the previous stack is started again; exit non-zero. The snapshot remains intact for another attempt. |
+| The data rollback itself fails (for example, the disk filled up after the restore's space check, leaving no room even for the rollback's marker) | The previous configuration is restored, but chat is left stopped on purpose, because `/data` does not hold the previous data and chat would serve and change it. The error says what `/data` and `.confab-restore-old` hold, and why the rollback stopped. The restored data is never deleted to make room. The restore records that it left chat stopped in `.restore-left-chat-stopped` in the backup directory. Free space, then run `node scripts/restore.mjs --roll-back-to-safety-copy`: it continues where the rollback stopped, then brings the stack up again from the configuration in place (as `docker compose up -d --force-recreate` does, because the stopped `workerd` container was made from the snapshot's configuration) and waits for health. Do not run `docker compose start workerd` before that: it would start that container on the data you are rolling back. If the restore could not write the record (it says so), the command leaves `workerd` stopped; then run `docker compose up -d --force-recreate`. |
+| Failure on a new host with no previous container | The helper rolls `/data` back to its prior (empty) contents, newly created configuration files are deleted, the containers, networks and volumes the restore created are removed (nothing that existed before, such as a Caddy running on its own, which is started again), and the snapshot remains intact. Fix the cause and rerun restore. |
+| Interrupted restore (process killed, host crash) | `/data/.confab-restore-old` holds all or part of the data from before that restore, `/data/.confab-restore-phase` says which, and configuration may be the snapshot's version. Restores refuse while the safety copy exists; the nightly backup commits `/data` without it (unless `/data` is incomplete) and exits non-zero with `safety_copy_pending`. Run `--roll-back-to-safety-copy`, or `--discard-safety-copy` when the phase is `swapped` ([below](#interrupted-or-partial-restore)); the snapshot is intact. |
 | Restore stops with "Could not write the restored env file ... with group 65532" | The helper container could not run against the env file (for example, the Docker daemon cannot see that path). Nothing was stopped and the previous env file is in place. Run the restore as root, or fix what the helper's error names, and rerun. |
 | Restore refuses a snapshot env file mode before writing anything | The snapshot's env file mode gives group `65532` no read access, so `workerd` could not read the restored file. Restore a snapshot taken with the env file at mode `0640`. |
 | Caddy certificates missing after restore | Expected: `caddy-data`/`caddy-config` are excluded. Caddy reissues certificates; internal-CA roots change and clients must re-trust. ACME rate limits still apply. |
@@ -2438,27 +2613,193 @@ ownership, configuration, and pinned-image checks against the real stack.
 
 #### Interrupted or partial restore
 
-The restore helper moves the previous `/data` contents into `/data/.confab-restore-old` before
-copying, and removes that directory only after health verification succeeds. If the process or host
-is interrupted mid-restore:
+The restore helper moves the previous `/data` contents, one entry at a time, into
+`/data/.confab-restore-old`, copies the snapshot in, and records each phase in
+`/data/.confab-restore-phase` before it starts it. After health verification it renames the safety
+copy to `.confab-restore-done` (that rename commits the restore) and removes both. A restore killed
+in between (SIGKILL, the OOM killer, a host crash) leaves the safety copy, and usually
+`.backup.lock` too (see the lock row in [Troubleshooting](#troubleshooting)). The phase says what
+each side holds:
+
+| Phase in `.confab-restore-phase` | `/data` holds | `.confab-restore-old` holds | `--roll-back-to-safety-copy` | `--discard-safety-copy` |
+| --- | --- | --- | --- | --- |
+| `aside` | part of the data from before the restore | the rest of it | moves the rest back; deletes nothing | refuses |
+| `partial` | an incomplete copy of the snapshot | all of the data from before the restore | deletes the incomplete copy, then puts that data back | refuses |
+| `swapped` | the snapshot's data, never verified, and anything chat wrote since | all of the data from before the restore | moves the current data aside into `.confab-restore-done`, puts that data back, then deletes the current data | deletes the safety copy |
+| `undoing` (a roll-back from `swapped` stopped) | the current data, or part of it (the rest is in `.confab-restore-done`) | all of the data from before the restore | finishes moving the current data aside, puts that data back, then deletes the current data | refuses |
+| none (an older version left the copy) | unknown | all or part of the previous data | refuses | refuses |
+
+Nothing decides automatically what happens next: chat may have run on the unverified data since,
+for example after someone ran `docker compose up -d`, and putting the previous data back would
+discard what was written there. So, while the safety copy exists:
+
+- `scripts/restore.mjs --snapshot <id>` and `--from` refuse before changing anything;
+- `scripts/backup.mjs` commits a snapshot of `/data` as it is, without `.confab-restore-old`,
+  `.confab-restore-done` or the phase marker, and uploads it, then exits non-zero with
+  `safety_copy_pending`, so the nightly unit's failure and the `/fail` ping show the decision is
+  waiting. In phase `aside`, `partial` or `undoing`, `/data` is incomplete, so it commits nothing
+  (except in phase `aside` with an empty safety copy: that restore stopped before it moved
+  anything, so `/data` is complete). If `workerd` is stopped with a non-zero exit code, the backup
+  says to resolve the safety copy first and never to start `workerd` on incomplete data.
+
+The refusal names the data volume, says what each side holds, and names the command or commands
+that apply. In phase `swapped`, decide which data to keep (sign in and look at recent Messages if
+chat ran). Then run the command from the checkout, with the same environment as a restore
+(`/etc/confab/backup.env`):
 
 ```sh
-# Inspect the data volume without starting workerd (adjust project name).
+# Phase swapped only: keep the current /data and delete the safety copy.
+# workerd is not touched.
+node scripts/restore.mjs --discard-safety-copy
+
+# Any phase: put the data from before the restore back. If workerd runs, it is
+# stopped (an unclean exit is accepted: its data is being replaced), the data is
+# moved back, and workerd is started again; with CONFAB_HEALTH_URL set, the
+# command waits for health. A stopped workerd stays stopped, unless a restore's
+# own rollback stopped it and could not finish (see the table above): then the
+# stack is brought up again. If only starting workerd again fails, the error
+# says the data is back; run the command again and it starts workerd.
+# In phase aside, partial or undoing it refuses when workerd runs, or started
+# after the restore stopped (see "Chat was started on an incomplete volume").
+node scripts/restore.mjs --roll-back-to-safety-copy
+```
+
+Both take the backup lock and need the `workerd` container to exist (`docker compose create
+workerd` on a host where it does not). Neither can stop halfway: a signal is noted, the command
+runs to its end, and it exits with 128 plus the signal number. Each command checks the phase first
+and refuses, changing nothing, when it would lose data. Every step can run again: if a roll-back
+fails or is killed, run it again and it continues where it stopped. If it fails after it stopped
+`workerd`, `workerd` stays stopped until the roll-back succeeds, because `/data` may be partly
+moved. A move never overwrites: if `/data` and the safety copy both hold an entry of the same name
+(for example because chat ran on part of the data), the roll-back stops and names the entry, so you
+can decide which to keep ([Chat was started on an incomplete volume](#chat-was-started-on-an-incomplete-volume)).
+In phase `partial` a roll-back deletes the incomplete copy before it writes anything, so it needs
+no free space beyond its phase marker. From phase `swapped` it writes two markers and makes
+`.confab-restore-done` before it moves anything, which needs about three blocks of the file system
+that holds `/data`; with less, it stops having moved nothing, and the error says how much is free.
+Neither command touches configuration: after
+`--roll-back-to-safety-copy`, configuration may still be the snapshot's; restore your previous
+files if they differ. Then run the restore again if you still want it. To look at the volume
+without changing it:
+
+```sh
 PROJECT=confab
 docker run --rm --user 0:0 --network none \
   --mount "type=volume,source=${PROJECT}_data,target=/data,volume-nocopy" \
-  --entrypoint /bin/sh caddy:2.11.9 -c 'ls -la /data; ls -la /data/.confab-restore-old 2>/dev/null || true'
+  --entrypoint /bin/sh caddy:2.11.9 -c 'cat /data/.confab-restore-phase; ls -la /data /data/.confab-restore-old'
 ```
 
-Then either:
+##### Chat was started on an incomplete volume
 
-- **Retry the restore:** stop `workerd`, remove `/data/.confab-restore-old` (the safety copy of
-  the previous state), and rerun `scripts/restore.mjs --snapshot <id>`. The snapshot is intact.
-- **Roll back manually:** stop `workerd`, move the safety entries back into `/data`, chown to
-  `65532:65532`, restore the previous configuration files (which may mean rerunning a restore of
-  an older snapshot or restoring your own copies), and start the stack. The helper commands used
-  internally are `cp -a`, `mv`, `chown -R 65532:65532 /data`, and `chmod -R u+rwX /data` on the
-  mounted volume.
+The restore and both commands never start `workerd` on `/data` in phase `aside`, `partial` or
+`undoing`. If someone started it anyway (for example with `docker compose up -d`), it served
+incomplete data and may have written to it. In phase `partial` the roll-back would delete what
+`/data` holds outside the restore's names, which now includes what chat wrote. In phase `aside` or
+`undoing` chat also recreated directories that the safety copy or `.confab-restore-done` still
+holds, so the roll-back would stop with "Both /data and /data/.confab-restore-old hold NAME;
+nothing was moved over it" (or `.confab-restore-done`). So in these phases
+`--roll-back-to-safety-copy` refuses, changing nothing, while `workerd` runs, and once it is stopped
+if it was started after the restore stopped (after the restore last wrote `.confab-restore-phase`).
+
+Keep a copy of everything first. Run each block from the checkout, and run the next block only if
+the one before printed its last line. `KEEP` is a directory you choose, outside the volume, that
+you can write and that has room for a copy of the whole volume.
+
+```sh
+# 1. Stop workerd and copy the whole volume aside, as it is now.
+PROJECT=confab
+KEEP=/srv/confab-kept
+(
+  set -eu
+  mkdir -p "$KEEP/written-on-incomplete-data"
+  docker compose stop workerd
+  docker run --rm --network none \
+    --mount "type=volume,source=${PROJECT}_data,target=/data,readonly,volume-nocopy" \
+    --entrypoint tar caddy:2.11.9 -C /data -cf - . > "$KEEP/confab-data-before-roll-back.tar"
+  echo "step 1 done: $KEEP/confab-data-before-roll-back.tar"
+)
+```
+
+```sh
+# 2. Phase aside or undoing only, for each entry the roll-back names (here NAME): move it out of
+#    /data. It was created after the restore stopped; the copy of it you need is in the safety copy.
+docker run --rm --network none --user 0:0 \
+  --mount "type=volume,source=${PROJECT}_data,target=/data,volume-nocopy" \
+  -v "$KEEP/written-on-incomplete-data:/out" \
+  --entrypoint /bin/sh caddy:2.11.9 -c 'mv /data/NAME /out/' && echo "step 2 done: NAME"
+```
+
+```sh
+# 3. Run the roll-back, saying that what chat wrote on the incomplete data may go from /data.
+#    In phase aside or undoing, repeat step 2 for each name it stops on.
+node scripts/restore.mjs --roll-back-to-safety-copy --discard-writes-to-incomplete-data
+```
+
+The roll-back then puts the data from before the restore back and starts nothing (`workerd` was
+stopped). Configuration may still be the snapshot's, and `docker compose up -d` may have made the
+`workerd` container from it: put your previous configuration files back if they differ, then start
+chat with `docker compose up -d --force-recreate`. What chat wrote on the incomplete data is in the
+tar file and in `$KEEP/written-on-incomplete-data`; nothing merges it back.
+
+##### A safety copy this version cannot read
+
+A restore by an older version (0.2.0-beta.2 or earlier) left `.confab-restore-old` without a phase
+marker. That version moved entries one at a time and deleted the copy without a rename, so the copy
+may hold all of the previous data, part of it (the rest still in `/data`), or what an interrupted
+clean-up had not yet deleted. A restore killed while it copied the snapshot in also left `/data`
+with part of the snapshot only: chat may start on it and fail only when someone opens an
+Attachment whose file was not copied. Neither command acts on such a copy. Before you change
+anything, copy the volume aside (step 1 above). Then look at the volume with the command in
+[Interrupted or partial restore](#interrupted-or-partial-restore), and check `/data` against the
+manifest of the snapshot that restore restored (its output named it):
+
+```sh
+PROJECT=confab
+SNAPSHOT=/var/backups/confab/nightly/nightly-2026-12-13   # the snapshot that restore restored
+docker run --rm --network none \
+  --mount "type=volume,source=${PROJECT}_data,target=/data,readonly,volume-nocopy" \
+  --entrypoint /bin/sh caddy:2.11.9 \
+  -c 'cd /data && find . -path "./.confab-restore-*" -prune -o -type f -print | while IFS= read -r f; do printf "%s %s\n" "$(stat -c %s "$f")" "$(sha256sum "$f")"; done' \
+  > /tmp/confab-data.sha256
+node -e '
+const fs = require("fs");
+const files = JSON.parse(fs.readFileSync(process.argv[1] + "/manifest.json", "utf8")).data.files;
+const have = new Map(fs.readFileSync(process.argv[2], "utf8").split("\n").filter(Boolean)
+  .map((line) => /^(\d+) ([0-9a-f]{64})  (.*)$/.exec(line))
+  .map((m) => [m[3].replace(/^\.\//, ""), { size: Number(m[1]), sha256: m[2] }]));
+let bad = 0;
+for (const file of files.filter((f) => !f.path.startsWith(".confab-restore"))) {
+  const got = have.get(file.path);
+  if (got === undefined) { bad += 1; console.log("missing:", file.path); }
+  else if (got.size < file.size) { bad += 1; console.log("incomplete:", file.path, got.size, "of", file.size, "bytes"); }
+  else if (got.sha256 === file.sha256) continue;
+  else if (file.path.endsWith(".sqlite")) console.log("changed:", file.path);
+  else { bad += 1; console.log("wrong content:", file.path); }
+}
+console.log(bad === 0 ? "every file of the snapshot is in /data, none of them shorter than in the snapshot"
+  : bad + " file(s) of the snapshot are missing from /data, shorter there, or hold other content: /data is not complete");
+' "$SNAPSHOT" /tmp/confab-data.sha256
+```
+
+A `missing:`, `incomplete:` or `wrong content:` line means the restore stopped before it copied
+that file whole: every file but a SQLite database, the Attachments under `r2/` included, never
+changes after it is written. A `changed:` line is printed only for a SQLite file (`.sqlite`) that
+is at least the snapshot's size. It is acceptable only if chat ran on `/data` since that restore
+(the `workerd` container's `docker inspect -f '{{.State.StartedAt}}'` is later than the restore).
+If chat did not run, a `changed:` line means the restore stopped while it copied that database.
+If chat did run, the check cannot prove that the database was copied whole before chat wrote to
+it: keep the copy of the volume you made until you have used chat and trust it.
+
+- If the check prints `every file of the snapshot is in /data, none of them shorter than in the
+  snapshot`, and every `changed:` line is acceptable as above, `/data` holds the snapshot's whole
+  data directory, and the copy is the previous data or a partly deleted copy of it. To keep
+  `/data`, delete the copy by hand: add `rm -rf /data/.confab-restore-old` to the command that
+  looks at the volume.
+- If `/data` lacks entries that the copy holds, and no entry is in both, the restore stopped while
+  moving data aside. Stop `workerd` (`docker compose stop workerd`), move the copy's entries back
+  with `mv /data/.confab-restore-old/* /data/.confab-restore-old/.[!.]* /data/` (the second
+  pattern can match nothing; that is fine), remove the empty directory, and start `workerd`.
+- In any other case, keep both, and keep the copy of the volume you made.
 
 ## Upgrade procedure
 
@@ -2887,6 +3228,23 @@ reuse an existing `confab:production`), and runs the stack with Caddy on plain H
    verification, and a snapshot copy recording a different pinned image ID is rejected on image
    mismatch; both exit non-zero without changing live state, health, or history.
 
+9. **Restore from a destination:** snapshots are built from copies of the real snapshot, each
+   uploaded to its own local-path repository: a file the manifest does not list, a symlink in
+   `data/`, a wrong checksum in the manifest, a `confab-id` tag naming another id than the
+   manifest, a manifest claiming more bytes than the disk has free, terminal escapes and bidi controls in
+   manifest strings, and a corrupted pack. Each
+   makes `restore.mjs --from` and `backup-verify.mjs` exit non-zero before any live change, with no
+   staging directory, lock, or restic container left, nothing from the repository repeated, and
+   the drill's failure recorded under `drills` with its code and nothing else in `status.json`
+   changed. The drill on the NAS destination passes, records only its `drills` entry, and leaves
+   workerd and the configuration untouched. A backup started while a drill downloads waits for the
+   drill to give way and succeeds; the drill exits 75, records nothing, and leaves nothing behind. SIGINT, SIGTERM, SIGHUP,
+   and SIGQUIT during a download (a shim holds the restic restore) stop a restore and a drill with
+   exit 128 plus the signal and nothing left behind. Last, with the stack, local snapshots,
+   `status.json`, and backup directory wiped, `restore.mjs --from NAS` lists, refuses a weekly id
+   with the way forward, and restores `nightly-2026-12-13`; health, sign-in, history, Attachment
+   bytes, and `/data` ownership are checked as in step 6.
+
 The test tears down its containers, volumes, networks, and temporary directories before exiting
 and verifies no labeled Compose resources remain. Set `BACKUP_TEST_KEEP=1` to leave the stack,
 env file, and backup directory for debugging, and print the teardown command. With a cached image
@@ -3040,7 +3398,7 @@ a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/hea
 | Ports 80/443 already in use | Stop the conflicting service, or use `CONFAB_HTTP_BIND`/`CONFAB_HTTPS_BIND` for a loopback/local run. `pnpm smoke:production` and `pnpm test:backup-restore` require free loopback 80/443. |
 | Caddy/browser warns about the certificate locally | Caddy's internal CA root is not trusted on the client. Extract `root.crt` from `caddy-data` or use the `--cacert`/`SSL_CERT_FILE` mechanism. |
 | State looks reset | Ensure the `data` volume is still mounted at `/data` and the Worker name/config is unchanged; `docker compose down -v` deletes the volume. |
-| Backup exits with “Another backup or restore operation appears to be running” | The exclusive `.backup.lock` in `CONFAB_BACKUP_DIR` is held by a running backup/restore or was left by a crash or a SIGKILL (SIGINT, SIGTERM, SIGHUP, and SIGQUIT release it). The message names the lock's process id. Check `systemctl status confab-backup.service` and `ps -o pid,lstart,args -p <pid>`. If neither shows a backup or restore running, remove the lock file and rerun. The lock is never removed automatically: a process id can be reused, and a wrong guess would let two runs write the same snapshots. |
+| Backup exits with “Another backup, restore, or restore drill appears to be running” | The exclusive `.backup.lock` in `CONFAB_BACKUP_DIR` is held by a running backup, restore or drill, or was left by a crash or a SIGKILL (SIGINT, SIGTERM, SIGHUP, and SIGQUIT release it). The message names the lock's process id. Check `systemctl status confab-backup.service confab-backup-verify.service` and `ps -o pid,lstart,args -p <pid>`. If neither shows `scripts/backup.mjs`, `scripts/restore.mjs` or `scripts/backup-verify.mjs` running, remove the lock file and rerun; if it was a restore, read [Interrupted or partial restore](#interrupted-or-partial-restore) first. A killed backup's or restore's lock is never removed automatically: live state may be mid-change. A killed drill's lock is taken over by the next backup, restore or drill: the lock records the holder's boot id and process start time, so a reused process id or a reboot is recognised, and a drill changes no live state. Runs taking it over at once go one at a time (through `.backup.lock.takeover-*`, removed afterwards), and a lock that a live run holds is never moved or removed. |
 | Backup host crashed or was killed while `workerd` was stopped | Start the stack (`docker compose up -d`), confirm `/api/health`, remove the stale `.backup.lock` after confirming no backup is running, and rerun. Stale `.staging-*` artifacts are cleaned on the next run; prior snapshots remain intact. |
 | Backup says workerd is not running and its previous exit code was non-zero | The service is already stopped from an unclean shutdown (for example SIGKILL), so the data directory cannot be assumed quiescent. Start the stack, confirm health, and rerun the backup so it can stop workerd gracefully; prior snapshots are untouched. |
 | Backup fails with “Backup destination … is inside the live data volume” | `CONFAB_BACKUP_DIR` is inside (or contains) the `/data` volume mount. Point it at a separate host path such as `/var/backups/confab`; the backup refuses before stopping workerd. |
@@ -3053,7 +3411,7 @@ a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/hea
 | Restore fails with “Snapshot … failed integrity verification” | The snapshot is corrupt or partial (missing/extra file, size or SHA-256 mismatch, or manifest inconsistency). Nothing live was changed. Pick another nightly/weekly snapshot; do not edit snapshots to bypass checksums. |
 | Restore fails with “does not match the snapshot's recorded pinned image” | `confab:production` no longer points at the image ID recorded in the snapshot (for example an upgrade rebuilt it). Retag the recorded image (`docker tag <recorded-id> confab:production`) or load the saved image; rebuild from the recorded commit and use `--allow-image-mismatch` only when the pinned `workerd` version label matches. |
 | Restore fails with “Could not render the Compose configuration” or a mount mismatch | The restored Compose/env files are inconsistent with the existing stack, or `CONFAB_ENV_FILE`/`CONFAB_COMPOSE_FILE` point at the wrong place. Restore previous configuration was attempted; check those paths and the Compose project name (`CONFAB_PROJECT`), then retry. |
-| Restore fails with “A previous restore safety directory exists” | A previous restore was interrupted; `/data/.confab-restore-old` contains the prior data. Follow [Interrupted or partial restore](#interrupted-or-partial-restore): recover or remove the safety directory, then rerun restore. |
+| Restore or backup fails with “An interrupted restore left .confab-restore-old in the data volume …” (backup: `safety_copy_pending`) | A previous restore was interrupted; the message says what `/data` and `/data/.confab-restore-old` each hold and which command applies. Follow [Interrupted or partial restore](#interrupted-or-partial-restore), then rerun what failed. A backup that reports this still committed tonight's snapshot unless the message says `/data` is not complete. |
 | Restore health check times out and rolls back | The restored service did not become healthy in `CONFAB_HEALTH_TIMEOUT_SECONDS` (for example APP_URL/Origin misconfiguration, migration error, or unreadable env file). The script restores the previous data/config/stack when there was one. Check `docker compose logs workerd` and the restore output, fix the cause, and retry; the snapshot is intact. |
 | Restore reports `/data` entries not owned by `65532:65532` | A manual copy or helper image problem left wrong ownership; workerd can fail to read/write state. Rerun restore (it chowns recursively) or run the same helper `chown -R 65532:65532 /data` against the volume. |
 | Caddy issues new certificates or serves an untrusted certificate after restore | Expected: `caddy-data`/`caddy-config` are excluded from backups and reissuable. Public ACME certificates are reissued (mind ACME rate limits); local internal-CA roots change, so re-extract/trust `caddy-data`'s `root.crt`. |

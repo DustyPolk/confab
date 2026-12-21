@@ -30,25 +30,29 @@
 //   CONFAB_ENV_FILE, CONFAB_HEALTH_URL, CONFAB_HEALTH_CA,
 //   CONFAB_HEALTH_TIMEOUT_SECONDS, CONFAB_HELPER_IMAGE,
 //   CONFAB_ALLOW_IMAGE_MISMATCH=1.
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  MANIFEST_FILE_NAME,
   PINNED_IMAGES,
+  RESTORE_DONE_DIR_NAME,
+  RESTORE_RESERVED_NAMES,
   RESTORE_SAFETY_DIR_NAME,
-  extractWorkerStateLayout,
   getConfigFileDescriptor,
-  isValidComposeProjectName,
-  parseJsonc,
   parseSnapshotId,
+  printable,
   snapshotRelativePath,
   validateConfigFileMode,
-  validateManifest,
 } from "./lib/backup.mjs";
-import { parseComposeYaml, validateComposeConfig, validateComposeYaml, validateEnvFileForCompose } from "./lib/compose.mjs";
+import { validateComposeConfig } from "./lib/compose.mjs";
 import * as ops from "./lib/ops.mjs";
+import { deliverPendingSignals, locateWorkerd, signalExitCode, withBackupLock } from "./lib/backup-run.mjs";
+import { listDestination, withFetchedSnapshot } from "./lib/remote-fetch.mjs";
+import { sanitizeBlock, sanitizeText } from "./lib/remote-restore.mjs";
+import { runForDestination } from "./lib/remote-run.mjs";
+import { prepareSnapshotForRestore, restoredEnvOwner } from "./lib/restore-preflight.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "..");
@@ -60,13 +64,36 @@ Usage:
   node scripts/restore.mjs --list
   node scripts/restore.mjs --snapshot <nightly-YYYY-MM-DD | weekly-YYYY-Www>
   CONFAB_RESTORE_SNAPSHOT=<id> node scripts/restore.mjs
+  node scripts/restore.mjs --from <DESTINATION> --list
+  node scripts/restore.mjs --from <DESTINATION> --snapshot <nightly-YYYY-MM-DD>
+  node scripts/restore.mjs --discard-safety-copy
+  node scripts/restore.mjs --roll-back-to-safety-copy
 
 Options:
-  --list                  List snapshots in the backup directory
+  --list                  List snapshots in the backup directory (or, with --from, in the destination)
   --snapshot <id>         Snapshot id to restore
+  --from <ID>             Restore from backup destination <ID> (set in CONFAB_DESTINATIONS) instead of
+                          the local backup directory. The snapshot is downloaded, checked exactly as a
+                          local one is, and restored only if it passes. Only nightly ids are in a
+                          destination.
   --allow-image-mismatch  Accept a local app image whose ID differs from the
                           snapshot's recorded image if its pinned workerd
                           version matches (for rebuilt images)
+  --skip-free-space-check Restore even if the snapshot does not seem to fit beside
+                          the current data. A copy that runs out of space is
+                          rolled back.
+  --discard-safety-copy   After an interrupted restore that copied the snapshot in:
+                          keep the current /data and delete the safety copy
+                          (.confab-restore-old). workerd is not touched.
+  --roll-back-to-safety-copy
+                          After an interrupted restore, wherever it stopped: put
+                          the data from before it back. workerd is stopped if it
+                          runs and started again afterwards.
+  --discard-writes-to-incomplete-data
+                          With --roll-back-to-safety-copy, after workerd was
+                          started on incomplete data: roll back anyway. See
+                          "Chat was started on an incomplete volume" in
+                          docs/deployment.md first.
   -h, --help              Show this help
 
 Environment:
@@ -95,7 +122,11 @@ function parseArgs(argv) {
     help: false,
     list: false,
     snapshot: undefined,
+    from: undefined,
     allowImageMismatch: false,
+    skipFreeSpaceCheck: false,
+    discardWrites: false,
+    safetyCopy: null,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -103,8 +134,26 @@ function parseArgs(argv) {
       options.help = true;
     } else if (arg === "--list") {
       options.list = true;
+    } else if (arg === "--from" || arg.startsWith("--from=")) {
+      const value = arg === "--from" ? argv[(index += 1)] : arg.slice("--from=".length);
+      if (value === undefined || value === "") {
+        throw new Error("--from requires a destination ID.");
+      }
+      if (options.from !== undefined) {
+        throw new Error("Pass --from only once.");
+      }
+      options.from = value;
     } else if (arg === "--allow-image-mismatch") {
       options.allowImageMismatch = true;
+    } else if (arg === "--skip-free-space-check") {
+      options.skipFreeSpaceCheck = true;
+    } else if (arg === "--discard-writes-to-incomplete-data") {
+      options.discardWrites = true;
+    } else if (arg === "--discard-safety-copy" || arg === "--roll-back-to-safety-copy") {
+      if (options.safetyCopy !== null) {
+        throw new Error("Pass only one of --discard-safety-copy and --roll-back-to-safety-copy.");
+      }
+      options.safetyCopy = arg === "--discard-safety-copy" ? "discard" : "roll-back";
     } else if (arg === "--snapshot") {
       const value = argv[index + 1];
       if (value === undefined) {
@@ -132,63 +181,6 @@ function parseArgs(argv) {
   return options;
 }
 
-// workerd runs as UID/GID 65532 and reads the env file through group 65532.
-// The file keeps its owner, so whoever edits it still can; a new one belongs
-// to the account running the restore.
-function restoredEnvOwner(existingUid) {
-  return { uid: existingUid ?? process.getuid(), gid: 65532 };
-}
-
-function workerdCanRead(mode, owner) {
-  return (mode & 0o040) !== 0 || (owner.uid === 65532 && (mode & 0o400) !== 0);
-}
-
-function existingFileUid(filePath) {
-  try {
-    return fs.lstatSync(filePath).uid;
-  } catch (error) {
-    if (error && error.code === "ENOENT") {
-      return null;
-    }
-    throw error;
-  }
-}
-
-function snapshotComposeProjectName(composeText) {
-  try {
-    const name = parseComposeYaml(composeText).name;
-    return typeof name === "string" && isValidComposeProjectName(name) ? name : null;
-  } catch {
-    return null;
-  }
-}
-
-// Restoring a compose.yaml that names another project would leave a later
-// plain `docker compose` acting on that project, a second stack with an empty
-// data volume. Name both projects; an unreadable name is left to the full
-// validation that follows. The snapshot's name is attacker-controlled and may
-// be another stack on this host, so no ready-made command acts on it.
-function assertSnapshotProjectMatches({ snapshotProject, projectName, source, composeFile }) {
-  if (snapshotProject === null || snapshotProject === projectName) {
-    return;
-  }
-  const lines = [
-    `The snapshot's compose.yaml names Compose project ${JSON.stringify(snapshotProject)}, but this restore acts on project ${JSON.stringify(projectName)} (${source}). No live state was changed.`,
-    `Restored as it is, the compose.yaml would make a later plain docker compose act on ${JSON.stringify(snapshotProject)}, a second stack with an empty data volume.`,
-  ];
-  if (snapshotProject === "team-chat") {
-    lines.push(
-      'This snapshot comes from 0.2.0-beta.1 or earlier, before the project, Worker, and bucket were renamed. Restore it with that release\'s scripts, or move its data with "Upgrading from a Team Chat install (0.2.0-beta.1)" in docs/deployment.md.',
-    );
-  } else {
-    lines.push(
-      `The name ${JSON.stringify(snapshotProject)} comes from the snapshot, not from this host, and may be another stack here. Restore into it only if docker compose ls -a lists it with CONFIG FILES ${composeFile}, this checkout's compose.yaml; ` +
-        `"Prerequisites" under "Restore" in docs/deployment.md has the steps. Otherwise use a snapshot whose compose.yaml names ${JSON.stringify(projectName)}.`,
-    );
-  }
-  throw new Error(lines.join("\n"));
-}
-
 function formatBytes(bytes) {
   if (!Number.isFinite(bytes)) {
     return "0 B";
@@ -205,276 +197,201 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
 }
 
+/** Writes each line of `text` made printable: --list shows directory names and manifest values. */
+function writeLines(stream, text) {
+  stream.write(`${text.split("\n").map((line) => printable(line)).join("\n")}\n`);
+}
+
 function listSnapshots(config) {
   if (!fs.existsSync(config.backupDir)) {
-    process.stdout.write(`No snapshots found: backup directory ${config.backupDir} does not exist.\n`);
+    writeLines(process.stdout, `No snapshots found: backup directory ${config.backupDir} does not exist.`);
     return;
   }
   const discovery = ops.discoverSnapshots({ backupDir: config.backupDir, logger });
   for (const invalid of discovery.invalid) {
-    process.stderr.write(
-      `warning: ignoring invalid or unrecognized snapshot directory ${invalid.dir}: ${invalid.problems.join("; ")}\n`,
+    writeLines(
+      process.stderr,
+      `warning: ignoring invalid or unrecognized snapshot directory ${invalid.dir}: ${invalid.problems.join("; ")}`,
     );
   }
   if (discovery.snapshots.length === 0) {
-    process.stdout.write(`No complete snapshots found under ${config.backupDir}.\n`);
+    writeLines(process.stdout, `No complete snapshots found under ${config.backupDir}.`);
     return;
   }
-  process.stdout.write(`Snapshots in ${config.backupDir} (newest first per kind):\n\n`);
-  process.stdout.write(
-    `  ${"KIND".padEnd(7)} ${"SNAPSHOT".padEnd(22)} ${"BACKUP DATE".padEnd(11)} ${"WEEK".padEnd(8)} ${"DATA".padEnd(23)} ${"WORKERD".padEnd(13)} CREATED\n`,
+  writeLines(process.stdout, `Snapshots in ${config.backupDir} (newest first per kind):\n`);
+  writeLines(
+    process.stdout,
+    `  ${"KIND".padEnd(7)} ${"SNAPSHOT".padEnd(22)} ${"BACKUP DATE".padEnd(11)} ${"WEEK".padEnd(8)} ${"DATA".padEnd(23)} ${"WORKERD".padEnd(13)} CREATED`,
   );
   for (const snapshot of discovery.snapshots) {
     const manifest = snapshot.manifest;
     const data = `${manifest.data.fileCount} files/${formatBytes(manifest.data.totalBytes)}`;
     const promoted = manifest.promotedFrom === null ? "" : `  (promoted from ${manifest.promotedFrom})`;
-    process.stdout.write(
-      `  ${snapshot.kind.padEnd(7)} ${snapshot.id.padEnd(22)} ${manifest.backupDate.padEnd(11)} ${manifest.week.padEnd(8)} ${data.padEnd(23)} ${String(manifest.image.pinned.workerd).padEnd(13)} ${manifest.createdAt}${promoted}\n`,
+    writeLines(
+      process.stdout,
+      `  ${snapshot.kind.padEnd(7)} ${snapshot.id.padEnd(22)} ${manifest.backupDate.padEnd(11)} ${manifest.week.padEnd(8)} ${data.padEnd(23)} ${String(manifest.image.pinned.workerd).padEnd(13)} ${manifest.createdAt}${promoted}`,
     );
   }
-  process.stdout.write(`\nRestore with: node scripts/restore.mjs --snapshot <id>\n`);
+  writeLines(process.stdout, `\nRestore with: node scripts/restore.mjs --snapshot <id>`);
 }
 
-async function restoreSnapshot({ config, info }) {
-  const snapshotDir = path.join(config.backupDir, snapshotRelativePath(info.kind, info.id));
-  if (!fs.existsSync(snapshotDir)) {
-    throw new Error(
-      `Snapshot ${info.id} was not found at ${snapshotDir}. Run with --list to see available snapshots.`,
-    );
-  }
-  const manifestPath = path.join(snapshotDir, MANIFEST_FILE_NAME);
-  ops.requireFile(manifestPath, "Snapshot manifest");
-  let manifest;
-  try {
-    manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  } catch (error) {
-    throw new Error(
-      `Snapshot manifest ${manifestPath} is not valid JSON: ${ops.formatError(error)}`,
-    );
-  }
-  const validation = validateManifest(manifest, { kind: info.kind, id: info.id });
-  if (!validation.ok) {
-    throw new Error(
-      `Snapshot manifest ${manifestPath} is invalid; nothing was changed:\n- ${validation.problems.join("\n- ")}`,
-    );
-  }
-  const snapshot = {
-    kind: info.kind,
-    id: info.id,
-    dir: snapshotDir,
-    manifest,
-    manifestPath,
-    dataDir: path.join(snapshotDir, "data"),
-    configDir: path.join(snapshotDir, "config"),
-  };
-  logger.info(
-    `Selected ${info.id}: backup date ${manifest.backupDate}, created ${manifest.createdAt}, ` +
-      `image ${manifest.image.app.id}, workerd ${manifest.image.pinned.workerd}, Caddy ${manifest.image.pinned.caddy}`,
-  );
-
-  // ---- Preflight: verify the snapshot completely before touching live state --
-  const integrity = ops.verifySnapshotIntegrity({ snapshot });
-  if (!integrity.ok) {
-    throw new Error(
-      `Snapshot ${info.id} failed integrity verification; no live state was changed:\n- ${integrity.problems.join("\n- ")}`,
-    );
-  }
-  logger.info(
-    `Snapshot integrity verified: ${manifest.data.fileCount} data files and ${manifest.config.files.length + 1} configuration files match the manifest checksums`,
-  );
-
-  const requireConfigEntry = (name) => {
-    const entry = manifest.config.files.find((candidate) => candidate.name === name);
-    if (entry === undefined) {
-      throw new Error(`Snapshot ${info.id} is missing the ${name} configuration file.`);
+/**
+ * Prints one line the moment a terminal signal (Ctrl-C, a dropped SSH
+ * session) reaches the process group, while node itself is blocked in a
+ * synchronous docker step and cannot run its handler until the step ends.
+ * Exits when its stdin closes, so it never outlives the restore.
+ */
+const SIGNAL_ECHO_SCRIPT = `
+let said = false;
+for (const name of ${JSON.stringify(["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"])}) {
+  process.on(name, () => {
+    if (!said) {
+      said = true;
+      process.stderr.write("[restore] warning: " + name + " received; stop requested: finishing the current step, then the restore runs to its end or rolls back, and exits.\\n");
     }
-    return entry;
-  };
-  const wranglerEntry = requireConfigEntry("wrangler");
-  // Build inputs are never written: the next `docker compose up -d --build`
-  // would build whatever they say. Only the other files are restored.
-  const restoredEntries = manifest.config.files.filter((entry) => !getConfigFileDescriptor(entry.name).buildInput);
-  const readSnapshotFile = (entry) => fs.readFileSync(path.join(snapshotDir, ...entry.storage.split("/")));
-
-  // Snapshot Worker layout must agree with the snapshot's wrangler config.
-  let snapshotWranglerLayout;
-  try {
-    snapshotWranglerLayout = extractWorkerStateLayout(
-      parseJsonc(readSnapshotFile(wranglerEntry).toString("utf8")),
-    );
-  } catch (error) {
-    throw new Error(
-      `Snapshot wrangler configuration is invalid; nothing was changed: ${ops.formatError(error)}`,
-    );
-  }
-  const layoutProblems = [];
-  for (const field of [
-    "name",
-    "durableObjectClass",
-    "storage",
-    "sqliteDir",
-    "r2Binding",
-    "r2Bucket",
-    "r2Dir",
-  ]) {
-    if (snapshotWranglerLayout[field] !== manifest.worker[field]) {
-      layoutProblems.push(
-        `${field}: snapshot wrangler has ${JSON.stringify(snapshotWranglerLayout[field])}, manifest records ${JSON.stringify(manifest.worker[field])}`,
-      );
-    }
-  }
-  if (layoutProblems.length > 0) {
-    throw new Error(
-      `Snapshot ${info.id} Worker state layout is inconsistent; refusing to restore:\n- ${layoutProblems.join("\n- ")}`,
-    );
-  }
-  for (const required of [manifest.worker.sqliteDir, manifest.worker.r2Dir]) {
-    if (!manifest.data.topLevel.includes(required)) {
-      throw new Error(
-        `Snapshot data is missing ${required}/ required by Worker ${manifest.worker.name} (DO ${manifest.worker.durableObjectClass}).`,
-      );
-    }
-  }
-
-  // Validate every config restore target (containment & no symlink escape) and
-  // mode completely in memory before touching Docker or writing any host file.
-  const resolvedTargets = new Map();
-  for (const entry of restoredEntries) {
-    const modeCheck = validateConfigFileMode(entry.name, entry.mode);
-    if (!modeCheck.ok) {
-      throw new Error(
-        `Snapshot configuration ${entry.name} has an unsafe mode; no live state was changed:\n- ${modeCheck.problems.join("\n- ")}`,
-      );
-    }
-    const target = ops.resolveConfigRestoreTarget(entry, config);
-    if (resolvedTargets.has(target)) {
-      throw new Error(
-        `Two snapshot configuration files map to the same restore target ${target}; no live state was changed.`,
-      );
-    }
-    resolvedTargets.set(target, entry.name);
-  }
-  const envEntry = requireConfigEntry("env");
-  const envMode = validateConfigFileMode("env", envEntry.mode).mode;
-  const envOwner = restoredEnvOwner(existingFileUid(ops.resolveConfigRestoreTarget(envEntry, config)));
-  if (!workerdCanRead(envMode, envOwner)) {
-    throw new Error(
-      `Snapshot env file mode ${envEntry.mode} would leave the restored file (owner ${envOwner.uid}:${envOwner.gid}) unreadable to workerd (UID/GID 65532), ` +
-        `which reads it through group 65532; no live state was changed. Restore a snapshot taken with the env file at mode 0640.`,
-    );
-  }
-
-  // Validate both raw compose.yaml and rendered Compose metadata completely in
-  // memory BEFORE writing any configuration file to disk.
-  const recordedCaddyImage =
-    typeof manifest.image.pinned.caddyImage === "string" && manifest.image.pinned.caddyImage !== "not-configured"
-      ? manifest.image.pinned.caddyImage
-      : null;
-
-  // The project comes from the operator's side: CONFAB_PROJECT, else the
-  // compose.yaml in place. The snapshot never chooses it: a snapshot that names
-  // another project on this host would have the restore fill that project's
-  // data volume and remove its containers as orphans. The restored
-  // compose.yaml must name the same project, so a later plain `docker compose`
-  // acts on the stack the restore filled.
-  const liveProjectName = ops.composeProjectNameInPlace(config);
-  if (config.projectOverride === null && liveProjectName === null) {
-    throw new Error(
-      `Cannot tell which Compose project to restore into: no name: could be read from ${config.composeFile}. ` +
-        `Run the restore from a checkout that has compose.yaml, or set CONFAB_PROJECT to the project name ` +
-        `(the snapshot records ${JSON.stringify(String(manifest.deployment.projectName))}).`,
-    );
-  }
-  const projectName = ops.assertValidComposeProjectName(config.projectOverride ?? liveProjectName);
-
-  const composeEntry = requireConfigEntry("compose");
-  const snapshotComposeText = readSnapshotFile(composeEntry).toString("utf8");
-  assertSnapshotProjectMatches({
-    snapshotProject: snapshotComposeProjectName(snapshotComposeText),
-    projectName,
-    source: config.projectOverride !== null ? "from CONFAB_PROJECT" : `from the name: in ${config.composeFile}`,
-    composeFile: path.join(ops.composeProjectDir(config), "compose.yaml"),
   });
-  const composeYamlValidation = validateComposeYaml(snapshotComposeText, {
-    expectedWorkerdImage: manifest.image.app.ref,
-    expectedCaddyImage: recordedCaddyImage,
-    expectedProjectName: projectName,
-  });
-  if (!composeYamlValidation.ok) {
-    throw new Error(
-      `Snapshot Compose configuration (${composeEntry.storage}) failed in-memory security validation; no live state was changed:\n- ${composeYamlValidation.problems.join("\n- ")}`,
-    );
+}
+process.stdin.on("end", () => process.exit(0));
+process.stdin.on("error", () => process.exit(0));
+process.stdin.resume();
+`;
+
+/**
+ * Where a restore is, for what a signal does and what is said about it:
+ * `before` its first live change (a signal stops it), `live` from the first
+ * live change until its rollback or its verification and cleanup finish (a
+ * signal is noted and the restore runs to its end, since stopping halfway is
+ * what leaves chat down), and `done` after. `signalStage` is the stage the
+ * first signal arrived in. While live, a child in the process group echoes a
+ * terminal signal at once (SIGNAL_ECHO_SCRIPT).
+ */
+function createTransaction() {
+  let echo = null;
+  const transaction = {
+    stage: "before",
+    signalStage: null,
+    watch(signal) {
+      signal.addEventListener("abort", () => {
+        transaction.signalStage = transaction.stage;
+      }, { once: true });
+    },
+    goLive() {
+      transaction.stage = "live";
+      echo = spawn(process.execPath, ["-e", SIGNAL_ECHO_SCRIPT], { stdio: ["pipe", "ignore", "inherit"] });
+      echo.on("error", () => {});
+      echo.unref();
+    },
+    finish() {
+      transaction.stage = "done";
+      echo?.stdin.end();
+      echo?.kill("SIGKILL");
+      echo = null;
+    },
+    notice: () =>
+      transaction.stage === "live"
+        ? "the restore is changing live state and cannot stop halfway: it finishes (or rolls back) first, then exits"
+        : "stopping before anything live is changed, and releasing the lock",
+  };
+  return transaction;
+}
+
+/**
+ * Says how a restore ended and sets the exit status: 0, 1 for a failure, or
+ * 128 plus the signal number when a signal arrived (stopping the restore
+ * before any live change, or noted while it finished).
+ */
+function reportRestore({ value, interruptedBy, transaction }) {
+  if (!value.ok) {
+    logger.error(value.message);
   }
-  if (composeYamlValidation.parsed.services.caddy.env_file !== undefined) {
+  if (interruptedBy === null) {
+    if (!value.ok) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+  if (transaction.signalStage === "live") {
     logger.warn(
-      `The snapshot's compose.yaml predates the change that gave Caddy only CONFAB_DOMAIN and CONFAB_ACME_EMAIL: it gives Caddy the whole env file, SMTP_PASSWORD included. ` +
-        `After the restore, replace ${config.composeFile} with the current compose.yaml from the repository and run docker compose up -d.`,
+      value.ok
+        ? `Received ${interruptedBy} while the restore was changing live state. It cannot stop halfway, so it ran to its end: the restore is complete and verified.`
+        : `Received ${interruptedBy} while the restore was changing live state; it finished its rollback first (see above).`,
     );
+  } else if (transaction.signalStage === "done") {
+    logger.warn(`Received ${interruptedBy} after the restore had finished; the restore is complete.`);
   }
+  process.exitCode = signalExitCode(interruptedBy);
+}
 
-  // The env file can tell Compose which files to load (COMPOSE_FILE and the
-  // other COMPOSE_* settings) and which file to mount into workerd
-  // (CONFAB_ENV_FILE). Refuse anything but the two known file lists before any
-  // file is written; the render below then checks what Compose actually loads.
-  const envFileCheck = validateEnvFileForCompose(readSnapshotFile(requireConfigEntry("env")).toString("utf8"), {
-    envFile: path.resolve(config.envFile),
-  });
-  if (!envFileCheck.ok) {
-    throw new Error(
-      `Snapshot env file has Compose settings the restore refuses; no live state was changed:\n- ${envFileCheck.problems.join("\n- ")}`,
-    );
-  }
-  const emailOverride = envFileCheck.emailOverride;
-  // A failure while the snapshot's files are in place is followed by a
-  // rollback, so Compose's notice must render the snapshot's copies.
-  const snapshotHandRun = {
-    command: ops.snapshotComposeCommandLine(config, {
-      composeFile: path.join(snapshotDir, ...composeEntry.storage.split("/")),
-      envFile: path.join(snapshotDir, ...requireConfigEntry("env").storage.split("/")),
-      emailOverride,
-    }),
-    subject: "the snapshot's configuration (the restore puts the previous files back, so this reads the snapshot's copies)",
-  };
-  ops.assertComposeProjectLayout(config);
-  // A rollback restarts the stack with the env file in place now. Refuse it
-  // here, while nothing is stopped, rather than leave production down later.
-  ops.assertEnvFileAcceptable(config, ", so a rollback could not restart the stack in place. Fix it first; no live state was changed");
-
-  let snapshotRendered;
+/** Runs `run` and returns `{ ok: true, value }` or `{ ok: false, message }`; `sanitize` cleans the message. */
+async function attempt(run, sanitize = (text) => text) {
   try {
-    snapshotRendered = JSON.parse(readSnapshotFile(manifest.config.renderedCompose).toString("utf8"));
+    return { ok: true, value: await run() };
   } catch (error) {
-    throw new Error(
-      `Snapshot rendered Compose metadata is invalid; nothing was changed: ${ops.formatError(error)}`,
-    );
+    return { ok: false, message: sanitize(ops.formatError(error)) };
   }
-  const snapshotWorkerdImage = snapshotRendered?.services?.workerd?.image;
-  if (snapshotWorkerdImage !== manifest.image.app.ref) {
-    throw new Error(
-      `Snapshot rendered Compose image ${JSON.stringify(snapshotWorkerdImage)} does not match manifest image ${JSON.stringify(manifest.image.app.ref)}; refusing to restore.`,
-    );
+}
+
+/**
+ * The record, in the backup directory, that a restore's roll-back could not
+ * put the data back and left the stack stopped (/data may be full, so it is
+ * not kept there). It lists the services to wait for; --roll-back-to-safety-copy
+ * brings the stack up after it puts the data back, as that roll-back would have.
+ */
+const CHAT_STOPPED_FILE = ".restore-left-chat-stopped";
+
+/** Writes the record whole and durably: a new file, synced, renamed into place, and the directory synced. */
+function recordChatStopped(config, services) {
+  const file = path.join(config.backupDir, CHAT_STOPPED_FILE);
+  const fd = fs.openSync(`${file}.new`, "w", 0o600);
+  try {
+    fs.writeSync(fd, `${JSON.stringify({ services })}\n`);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
   }
-  const snapshotCaddyImage =
-    typeof snapshotRendered?.services?.caddy?.image === "string"
-      ? snapshotRendered.services.caddy.image
-      : recordedCaddyImage;
-  if (recordedCaddyImage !== null && snapshotCaddyImage !== recordedCaddyImage) {
-    throw new Error(
-      `Snapshot rendered Compose Caddy image ${JSON.stringify(snapshotCaddyImage)} does not match the recorded pinned Caddy image ${JSON.stringify(recordedCaddyImage)}; refusing to restore.`,
-    );
+  fs.renameSync(`${file}.new`, file);
+  const dir = fs.openSync(config.backupDir, "r");
+  try {
+    fs.fsyncSync(dir);
+  } finally {
+    fs.closeSync(dir);
   }
-  const snapshotRenderedValidation = validateComposeConfig(snapshotRendered, {
-    mode: "rendered",
-    expectedWorkerdImage: manifest.image.app.ref,
-    expectedCaddyImage: snapshotCaddyImage,
-    expectedEnvFile: manifest.deployment.envFile,
+}
+
+/** The services the record lists, or null with no record. */
+function readChatStopped(config) {
+  try {
+    const { services } = JSON.parse(fs.readFileSync(path.join(config.backupDir, CHAT_STOPPED_FILE), "utf8"));
+    return Array.isArray(services) && services.every((service) => typeof service === "string") ? services : ["workerd"];
+  } catch (error) {
+    return error?.code === "ENOENT" ? null : ["workerd"];
+  }
+}
+
+function clearChatStopped(config) {
+  fs.rmSync(path.join(config.backupDir, CHAT_STOPPED_FILE), { force: true });
+}
+
+/**
+ * Restores one snapshot. `snapshotDir` is where it is (default: the backup
+ * directory's own copy); a snapshot fetched from a destination is passed
+ * here, so it goes through exactly this code. The caller holds the backup
+ * lock; `signal` stops the restore before it changes anything live, and
+ * `transaction` (createTransaction) records where it is.
+ */
+async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride = null, signal, transaction }) {
+  const snapshotDir = snapshotDirOverride ?? path.join(config.backupDir, snapshotRelativePath(info.kind, info.id));
+  const {
+    manifest,
+    restoredEntries,
+    readSnapshotFile,
+    projectName,
+    snapshotRendered,
+    snapshotCaddyImage,
+    recordedCaddyImage,
     emailOverride,
-  });
-  if (!snapshotRenderedValidation.ok) {
-    throw new Error(
-      `Snapshot rendered Compose metadata failed in-memory security validation; no live state was changed:\n- ${snapshotRenderedValidation.problems.join("\n- ")}`,
-    );
-  }
+    snapshotHandRun,
+  } = await prepareSnapshotForRestore({ config, info, snapshotDir, logger, shouldStop: () => signal.aborted });
 
   // ---- Preflight: local Docker, pinned images, helper image -----------------
   ops.assertDockerAvailable();
@@ -518,14 +435,7 @@ async function restoreSnapshot({ config, info }) {
     `Pinned image preflight passed: ${manifest.image.app.ref} (${imageCheck.image.id}, workerd ${manifest.image.pinned.workerd}); helper image ${helperImage}`,
   );
 
-  // ---- Serialize against backups/restores ----------------------------------
-  ops.ensureDirectory(config.backupDir, 0o700);
   ops.warnIfBackupDirPermissive(config.backupDir, logger);
-  const lock = ops.acquireLock({
-    backupDir: config.backupDir,
-    purpose: `restore ${info.id}`,
-    logger,
-  });
 
   if (projectName !== manifest.deployment.projectName) {
     logger.info(
@@ -536,10 +446,15 @@ async function restoreSnapshot({ config, info }) {
   // Transaction state
   const previousConfig = new Map();
   let configTouched = false;
-  let helperDone = false;
+  let swapStarted = false;
   let stoppedByScript = false;
   let priorWorkerd = null;
   let priorWasRunning = false;
+  let priorRunning = [];
+  let volumesBefore = [];
+  let containersBefore = [];
+  let networksBefore = [];
+  let resourcesCreated = false;
   let dataMount = null;
   let healthVerified = false;
   let failure = null;
@@ -664,27 +579,13 @@ async function restoreSnapshot({ config, info }) {
       ops.rollbackDataRestore({ dataMount, helperImage, logger });
       dataRolledBack = true;
     } catch (error) {
-      logger.error(
-        `CRITICAL: could not roll back /data: ${ops.formatError(error)}. The previous data may still be in ${RESTORE_SAFETY_DIR_NAME} inside the data volume.`,
-      );
+      logger.error(`CRITICAL: could not roll back /data: ${ops.formatError(error)}`);
     }
-    // 3. With no previous stack, remove the restored containers now: Compose
-    // needs the restored env file, which step 4 deletes on a new host.
-    let restoredRemoved = false;
+    // 3. With no previous workerd, remove what the restore created now:
+    // Compose needs the restored env file, which step 4 deletes on a new host.
+    let removed = null;
     if (priorWorkerd === null) {
-      try {
-        const down = ops.runCompose(config, projectName, ["down", "--remove-orphans"], {
-          allowFailure: true,
-          timeoutMs: 120_000,
-          skipEnvFileCheck: true,
-        });
-        if (down.status !== 0) {
-          throw new Error(down.stderr.trim() || `docker compose down exited ${String(down.status)}`);
-        }
-        restoredRemoved = true;
-      } catch (error) {
-        logger.error(`Could not remove the restored containers during rollback: ${ops.formatError(error)}`);
-      }
+      removed = removeCreatedResources();
     }
     // 4. Restore previous configuration files.
     let configRestored = false;
@@ -694,40 +595,206 @@ async function restoreSnapshot({ config, info }) {
     } catch (error) {
       logger.error(`Could not restore previous configuration files: ${ops.formatError(error)}`);
     }
-    // 5. Bring the previous stack back when one existed.
-    if (priorWorkerd !== null) {
+    // 5. Bring the previous stack back when one existed and the data is back,
+    // and say it is back only once every service that ran before runs again
+    // and health passes. Without the data, chat stays stopped: it would serve,
+    // and write to, data that is not the data from before.
+    if (priorWorkerd !== null && !dataRolledBack) {
+      let recorded = null;
+      try {
+        recordChatStopped(config, [...new Set([...priorRunning, "workerd"])].sort());
+      } catch (error) {
+        recorded = ops.formatError(error);
+      }
+      logger.error(
+        `${notRolledBack()}Chat was left stopped on purpose. Fix what the message above names ` +
+          "(if the file system that holds /data is full, free space there), then run: node scripts/restore.mjs --roll-back-to-safety-copy " +
+          (recorded === null
+            ? `(it continues where this roll-back stopped, then brings the stack up again with the configuration in place, as docker compose up -d --force-recreate does, and waits for health). `
+            : `(it continues where this roll-back stopped; it could not be told that this restore stopped chat (${recorded}), so it leaves workerd stopped: then run docker compose up -d --force-recreate). `) +
+          `${configRestored ? "The previous configuration is back. " : "The previous configuration could not be put back (see above): put it back before you run that command. "}The snapshot ${info.id} is intact.`,
+      );
+    } else if (priorWorkerd !== null) {
+      let problems;
       try {
         const up = ops.runCompose(config, projectName, ["up", "-d", "--force-recreate", "--remove-orphans"], {
           allowFailure: true,
           timeoutMs: 180_000,
           skipEnvFileCheck: true,
         });
-        if (up.status !== 0) {
-          throw new Error(up.stderr.trim() || `docker compose up exited ${String(up.status)}`);
-        }
-        const previous = ops.findServiceContainer(projectName, "workerd");
-        if (previous === null) {
-          throw new Error("workerd container is missing after rollback start.");
-        }
-        await ops.waitForContainerRunning({ containerId: previous.id, timeoutMs: 20_000, settleMs: 500 });
-        logger.warn(
-          `Rolled back${dataRolledBack ? " the /data directory" : " configuration"}${configRestored ? " and previous configuration" : ""}; the previous stack is running again.`,
-        );
+        problems = up.status === 0 ? [] : [up.stderr.trim() || `docker compose up exited ${String(up.status)}`];
       } catch (error) {
+        problems = [ops.formatError(error)];
+      }
+      const expected = [...new Set([...priorRunning, "workerd"])].sort();
+      if (problems.length === 0) {
+        problems = await confirmRunning(expected);
+      }
+      if (problems.length === 0) {
+        logger.warn(
+          `Rolled back the /data directory${configRestored ? " and the previous configuration" : ""}; ` +
+            `the previous stack is running again (${expected.join(", ")}${config.healthUrl !== null ? `; ${config.healthUrl} returned HTTP 200` : ""}).`,
+        );
+      } else {
         logger.error(
-          `Rollback could not restart the previous stack: ${ops.formatError(error)}. Check docker compose logs; the snapshot ${info.id} is intact for another attempt.`,
+          `Rollback could not bring the previous stack back: ${problems.map((problem) => problem.replace(/\.$/, "")).join("; ")}. ` +
+            `/data holds the pre-restore data. Check docker compose ps and docker compose logs; the snapshot ${info.id} is intact for another attempt.`,
         );
       }
     } else {
+      const restarted = await restartPriorServices();
       logger.warn(
-        `No previous workerd container existed; rolled back /data contents${configRestored ? " and configuration" : ""}` +
-          `${restoredRemoved ? " and removed the restored containers" : ""}. The snapshot ${info.id} is intact for another attempt.`,
+        `No previous workerd container existed; ${dataRolledBack ? "rolled back /data contents" : "could not roll back /data (see above)"}${configRestored ? " and configuration" : ""}` +
+          `${removed?.ok ? `, ${removed.text}` : ""}${restarted}. The snapshot ${info.id} is intact for another attempt.`,
       );
     }
   };
 
+  /** What /data holds after a data roll-back that did not finish: the first sentence of the rollback's error. */
+  const notRolledBack = () => {
+    let state = null;
+    try {
+      state = ops.readRestoreState({ dataMount, helperImage });
+    } catch (error) {
+      logger.warn(`Could not read what /data holds: ${ops.formatError(error)}`);
+    }
+    if (state === null || !ops.RESTORE_STATES[state].pending) {
+      return "/data may not hold the data from before the restore. ";
+    }
+    const { data, copy } = ops.RESTORE_STATES[state];
+    return `${state === "swapped" ? "/data is not the data from before the restore" : "/data is not complete"}: it holds ${data}, and ${RESTORE_SAFETY_DIR_NAME} holds ${copy}. `;
+  };
+
+  /**
+   * With no previous workerd, starts again the services that ran before the
+   * restore (a Caddy on its own) with the previous configuration, and says
+   * how that went, as a clause of the rollback's summary.
+   */
+  const restartPriorServices = async () => {
+    if (priorRunning.length === 0) {
+      return "";
+    }
+    let problems;
+    try {
+      const up = ops.runCompose(config, projectName, ["up", "-d", "--no-deps", ...priorRunning], {
+        allowFailure: true,
+        timeoutMs: 180_000,
+        skipEnvFileCheck: true,
+      });
+      problems = up.status === 0 ? await confirmRunning(priorRunning) : [up.stderr.trim() || `docker compose up exited ${String(up.status)}`];
+    } catch (error) {
+      problems = [ops.formatError(error)];
+    }
+    if (problems.length > 0) {
+      logger.error(`Could not start again what ran before the restore (${priorRunning.join(", ")}): ${problems.join("; ")}`);
+      return `; ${priorRunning.join(", ")}, which ran before, could not be started again (see above)`;
+    }
+    return `; ${priorRunning.join(", ")}, which ran before, is running again`;
+  };
+
+  /**
+   * Waits for each service's container to run and, with CONFAB_HEALTH_URL
+   * and workerd among them, for health. Returns what is wrong, or nothing.
+   */
+  const confirmRunning = async (services) => {
+    const problems = [];
+    for (const service of services) {
+      try {
+        const container = ops.findServiceContainer(projectName, service);
+        if (container === null) {
+          problems.push(`${service} has no container`);
+          continue;
+        }
+        await ops.waitForContainerRunning({ containerId: container.id, timeoutMs: 20_000, settleMs: 500, label: service });
+      } catch (error) {
+        problems.push(ops.formatError(error));
+      }
+    }
+    if (problems.length === 0 && config.healthUrl !== null && services.includes("workerd")) {
+      try {
+        await ops.waitForHealth({ url: config.healthUrl, caPath: config.healthCaPath, timeoutMs: config.healthTimeoutMs, logger });
+      } catch (error) {
+        problems.push(ops.formatError(error));
+      }
+    }
+    return problems;
+  };
+
+  /**
+   * On a host with no previous workerd: removes the containers, networks and
+   * volumes of the project that did not exist before the restore, and
+   * nothing else. Returns `{ ok, text }`, `text` saying what was removed.
+   */
+  const removeCreatedResources = () => {
+    const problems = [];
+    const removed = [];
+    const removeNew = (kind, now, before, rmArgs) => {
+      const created = now.filter((id) => !before.includes(id));
+      if (created.length === 0) {
+        return;
+      }
+      const result = ops.docker([...rmArgs, ...created], { allowFailure: true, timeoutMs: 60_000 });
+      if (result.status === 0) {
+        removed.push(`${created.length} ${kind}${created.length === 1 ? "" : "s"}`);
+      } else {
+        problems.push(`could not remove ${kind}(s) ${created.join(", ")}: ${result.stderr.trim()}`);
+      }
+    };
+    try {
+      removeNew("container", ops.listComposeContainers(projectName), containersBefore, ["rm", "-f"]);
+      removeNew("network", ops.listProjectNetworks(projectName), networksBefore, ["network", "rm"]);
+      removeNew("volume", ops.listProjectVolumes(projectName), volumesBefore, ["volume", "rm"]);
+    } catch (error) {
+      problems.push(ops.formatError(error));
+    }
+    if (problems.length > 0) {
+      logger.error(`Could not remove what the restore created on this host: ${problems.join("; ")}`);
+    }
+    const text = removed.length === 0 ? "nothing the restore created was left to remove" : `removed the ${removed.join(", ")} the restore created`;
+    return { ok: problems.length === 0, text };
+  };
+
+  const rollbackBeforeDataSwap = async () => {
+    if (resourcesCreated) {
+      const removed = removeCreatedResources();
+      if (removed.ok) {
+        logger.warn(`${removed.text.charAt(0).toUpperCase()}${removed.text.slice(1)}; no data was changed.`);
+      }
+    }
+    try {
+      restorePreviousConfig();
+    } catch (rollbackError) {
+      logger.error(`Could not restore previous configuration: ${ops.formatError(rollbackError)}`);
+    }
+    if (priorWorkerd === null || !(priorWasRunning || stoppedByScript)) {
+      return;
+    }
+    let problems = [];
+    try {
+      ops.startWorkerdContainer({ projectName, containerId: priorWorkerd.id, config, logger });
+    } catch (restartError) {
+      problems.push(ops.formatError(restartError));
+    }
+    if (problems.length === 0) {
+      problems = await confirmRunning([...new Set([...priorRunning, "workerd"])].sort());
+    }
+    if (problems.length === 0) {
+      logger.warn(
+        `The previous stack is running again with the previous configuration${config.healthUrl !== null ? ` (${config.healthUrl} returned HTTP 200)` : ""}; no data was changed.`,
+      );
+    } else {
+      logger.error(`Could not bring the previous stack back: ${problems.map((problem) => problem.replace(/\.$/, "")).join("; ")}. No data was changed; check docker compose ps.`);
+    }
+  };
+
   try {
+    // The checks above are synchronous: a signal that arrived during them must reach its handler first.
+    await deliverPendingSignals();
+    if (signal.aborted) {
+      throw new Error(`Stopped by ${signal.reason} before anything live was changed.`);
+    }
     priorWorkerd = ops.findServiceContainer(projectName, "workerd");
+    priorRunning = ops.runningServices(projectName);
     if (priorWorkerd !== null) {
       priorWasRunning = priorWorkerd.state.running;
       logger.info(
@@ -735,8 +802,40 @@ async function restoreSnapshot({ config, info }) {
       );
     }
 
+    // An interrupted restore's safety copy is the operator's to resolve, and
+    // the snapshot must fit beside the current data, which stays until the
+    // restore is verified.
+    if (priorWorkerd !== null) {
+      const priorMount = ops.containerDataMount(priorWorkerd.info);
+      ops.clearLeftoverDataHelpers(priorMount);
+      const { state, free, unit } = ops.inspectRestoreState({ dataMount: priorMount, helperImage });
+      if (ops.RESTORE_STATES[state].pending) {
+        throw new ops.SafetyCopyPresentError(priorMount, state);
+      }
+      const { totalBytes, fileCount } = manifest.data;
+      const needed = ops.restoreSpaceNeeded({ totalBytes, fileCount, unit });
+      if (needed > free && !config.skipFreeSpaceCheck) {
+        throw new Error(
+          `Not enough free space for the restore: the file system that holds /data has ${formatBytes(free)} (${free} bytes) free, ` +
+            `and the snapshot needs ${formatBytes(needed)} (${needed} bytes: its ${totalBytes} bytes in ${fileCount} files, two ${unit}-byte blocks a file, ` +
+            `and ${formatBytes(ops.RESTORE_SPACE_MARGIN_UNITS * unit)} to spare) beside the current data, which stays until the restore is verified. ` +
+            "Free space there, then run the restore again; no live state was changed. If you are sure it fits, run the restore with --skip-free-space-check: " +
+            "a copy that runs out of space is rolled back.",
+        );
+      }
+      logger[needed > free ? "warn" : "info"](
+        `Free space for the restore: ${formatBytes(free)} in the file system that holds /data; the snapshot needs ${formatBytes(needed)}` +
+          (config.skipFreeSpaceCheck ? " (--skip-free-space-check: not enforced)" : ""),
+      );
+    }
+
     // ---- Restore configuration and validate the restored deployment ---------
     savePreviousConfig();
+    // From here until the rollback or the cleanup finishes, a signal is noted
+    // and the restore runs to its end (createTransaction).
+    // This restore manages the stack now: what an earlier one recorded no longer applies.
+    clearChatStopped(config);
+    transaction.goLive();
     writeRestoredConfig();
     for (const entry of restoredEntries) {
       const target = targetFor(entry);
@@ -821,6 +920,10 @@ async function restoreSnapshot({ config, info }) {
     } else {
       // Provision the Compose network, data volume, and a stopped workerd
       // container using the restored configuration so /data exists.
+      volumesBefore = ops.listProjectVolumes(projectName);
+      containersBefore = ops.listComposeContainers(projectName);
+      networksBefore = ops.listProjectNetworks(projectName);
+      resourcesCreated = true;
       const create = ops.runCompose(config, projectName, ["create", "workerd"], {
         allowFailure: true,
         timeoutMs: 120_000,
@@ -849,6 +952,11 @@ async function restoreSnapshot({ config, info }) {
       logger.info(`Provisioned Compose project ${projectName} resources with the restored configuration`);
     }
 
+    const removedHelpers = ops.clearLeftoverDataHelpers(dataMount);
+    if (removedHelpers > 0) {
+      logger.warn(`Removed ${removedHelpers} data helper container(s) an interrupted run left holding the data volume.`);
+    }
+
     // ---- Stop workerd gracefully before touching /data ----------------------
     if (priorWorkerd !== null && priorWorkerd.state.running) {
       const graceSeconds = ops.graceSecondsFromRendered(restoredRendered);
@@ -867,13 +975,21 @@ async function restoreSnapshot({ config, info }) {
     }
 
     // ---- Replace /data with the snapshot data (65532:65532 ownership) -------
-    ops.restoreDataTransaction({
-      dataMount,
-      helperImage,
-      snapshotDir,
-      logger,
-    });
-    helperDone = true;
+    const leftoverFiles = manifest.data.files.filter((file) => RESTORE_RESERVED_NAMES.includes(file.path.split("/")[0])).length;
+    if (leftoverFiles > 0) {
+      logger.warn(
+        `The snapshot holds ${leftoverFiles} file(s) under ${RESTORE_SAFETY_DIR_NAME} or ${RESTORE_DONE_DIR_NAME}, which an interrupted restore had left in /data when it was taken. They are not restored.`,
+      );
+    }
+    swapStarted = true;
+    try {
+      ops.restoreDataTransaction({ dataMount, helperImage, snapshotDir, logger });
+    } catch (error) {
+      if (error instanceof ops.SafetyCopyPresentError) {
+        swapStarted = false;
+      }
+      throw error;
+    }
 
     // ---- Start the restored stack with the restored pinned image ------------
     const up = ops.runCompose(config, projectName, ["up", "-d", "--force-recreate", "--remove-orphans"], {
@@ -936,7 +1052,7 @@ async function restoreSnapshot({ config, info }) {
       );
     }
     if (ownership.safetyDirPresent) {
-      ownershipProblems.push(`temporary ${RESTORE_SAFETY_DIR_NAME} directory is still present`);
+      ownershipProblems.push(`the temporary ${RESTORE_SAFETY_DIR_NAME} directory, ${RESTORE_DONE_DIR_NAME} or the restore's phase marker is still present`);
     }
     for (const required of [manifest.worker.sqliteDir, manifest.worker.r2Dir]) {
       if (!ownership.topLevel.includes(required)) {
@@ -994,44 +1110,250 @@ async function restoreSnapshot({ config, info }) {
       logger.error(
         "Restore started the service and verified it healthy, but a post-start verification or cleanup step failed; no rollback was attempted so the healthy restored data stays in place.",
       );
-    } else if (!configTouched && !helperDone && !stoppedByScript) {
+    } else if (transaction.stage !== "live") {
       logger.error("Restore failed during preflight; no live state was changed.");
-    } else if (!helperDone) {
+    } else if (!swapStarted) {
       logger.warn("Restore failed before replacing /data; restoring previous configuration and service state.");
-      try {
-        restorePreviousConfig();
-      } catch (rollbackError) {
-        logger.error(`Could not restore previous configuration: ${ops.formatError(rollbackError)}`);
-      }
-      if (priorWorkerd !== null && (priorWasRunning || stoppedByScript)) {
-        try {
-          const state = ops.inspectContainer(priorWorkerd.id)?.State ?? {};
-          if (state.Running !== true) {
-            ops.startWorkerdContainer({
-              projectName,
-              containerId: priorWorkerd.id,
-              config,
-              logger,
-            });
-          }
-          await ops.waitForContainerRunning({ containerId: priorWorkerd.id, timeoutMs: 20_000, settleMs: 300 });
-          logger.warn("Previous workerd container is running again with the previous configuration; no data was changed.");
-        } catch (restartError) {
-          logger.error(`Could not restart the previous workerd container: ${ops.formatError(restartError)}`);
-        }
-      }
+      await rollbackBeforeDataSwap();
     } else {
-      logger.warn("Restore failed after replacing /data; rolling back to the pre-restore data directory and configuration.");
+      logger.warn("Restore failed after it began replacing /data; rolling back to the pre-restore data directory and configuration.");
       await rollbackRestore();
     }
   } finally {
-    lock.release();
+    // A signal that arrived during the last synchronous step arrived during the transaction.
+    await deliverPendingSignals();
+    transaction.finish();
   }
 
   if (failure !== null) {
     throw failure;
   }
   return summary;
+}
+
+/** What --roll-back-to-safety-copy did, by the state it started from (ops.RESTORE_STATES). */
+const ROLLED_BACK = {
+  split: `Moved the rest of the data from before the interrupted restore back from ${RESTORE_SAFETY_DIR_NAME}: /data holds that data, complete. Nothing was deleted.`,
+  partial: `Put the data from before the interrupted restore back from ${RESTORE_SAFETY_DIR_NAME} and deleted the incomplete copy of the snapshot (the snapshot itself is untouched).`,
+  swapped: `Put the data from before the interrupted restore back from ${RESTORE_SAFETY_DIR_NAME}, replacing the restore's data and anything written since.`,
+  undoing: `Put the data from before the interrupted restore back from ${RESTORE_SAFETY_DIR_NAME}, replacing the restore's data and anything written since.`,
+};
+
+/**
+ * Stops workerd for --roll-back-to-safety-copy. The data it ran on is being
+ * replaced, so how it exits does not matter, only that it no longer runs;
+ * if it still runs, this throws and nothing was changed.
+ */
+function stopWorkerdForRollBack({ container, rendered, config, projectName }) {
+  try {
+    ops.stopContainerGracefully({ containerId: container.id, graceSeconds: ops.graceSecondsFromRendered(rendered), config, projectName, logger });
+  } catch (error) {
+    if (ops.inspectContainer(container.id)?.State?.Running !== false) {
+      throw new Error(`Could not stop workerd for the roll-back: ${ops.formatError(error)}. Nothing was changed.`);
+    }
+    logger.warn(`workerd did not stop cleanly (${ops.formatError(error)}); the data it ran on is being replaced, so the roll-back goes on.`);
+  }
+}
+
+/**
+ * Starts workerd after a data roll-back and waits for it (and for health); the error says the data is back and how to retry.
+ * With `services` (a restore's roll-back stopped the stack: CHAT_STOPPED_FILE), brings the stack up as that roll-back
+ * would have: recreated from the configuration in place, since the stopped container has the snapshot's.
+ */
+async function startWorkerdAfterRollBack({ container, config, projectName, flag, services = null }) {
+  try {
+    if (services === null) {
+      ops.startWorkerdContainer({ projectName, containerId: container.id, config, logger });
+      await ops.waitForContainerRunning({ containerId: container.id, timeoutMs: 20_000, settleMs: 500 });
+    } else {
+      const up = ops.runCompose(config, projectName, ["up", "-d", "--force-recreate", "--remove-orphans"], { allowFailure: true, timeoutMs: 180_000 });
+      if (up.status !== 0) {
+        throw new Error(`docker compose up failed: ${up.stderr.trim() || `exit ${String(up.status)}`}`);
+      }
+      for (const service of services) {
+        const started = ops.findServiceContainer(projectName, service);
+        if (started === null) {
+          throw new Error(`${service} has no container after docker compose up`);
+        }
+        await ops.waitForContainerRunning({ containerId: started.id, timeoutMs: 20_000, settleMs: 500, label: service });
+      }
+    }
+    if (config.healthUrl !== null) {
+      await ops.waitForHealth({ url: config.healthUrl, caPath: config.healthCaPath, timeoutMs: config.healthTimeoutMs, logger });
+    }
+  } catch (error) {
+    throw new Error(
+      `${ops.formatError(error)}\n/data holds the data from before the interrupted restore, complete. Fix what the message names, then run ${flag} again: it ${services === null ? "starts workerd" : "brings the stack up"}.`,
+    );
+  }
+}
+
+/**
+ * `--discard-safety-copy` and `--roll-back-to-safety-copy`: the operator's
+ * ways forward from an interrupted restore, under the backup lock. Each reads
+ * the restore's state first and acts on it as ops.RESTORE_STATES says, or
+ * refuses having changed nothing. Discarding never touches workerd. Rolling
+ * back stops workerd if it runs and starts it again afterwards (waiting for
+ * health with CONFAB_HEALTH_URL); one that was stopped stays stopped, unless
+ * a restore's own roll-back stopped the stack and could not finish
+ * (CHAT_STOPPED_FILE): then the stack is brought up as that roll-back would
+ * have. On split, partial and undoing, which a restore never leaves with
+ * workerd running, it refuses having changed nothing when workerd runs or
+ * started after the phase marker was written (chat wrote to incomplete
+ * data), unless `discardWrites`. If
+ * the roll-back fails after workerd was stopped, workerd stays stopped:
+ * /data may be partly moved, and running the command again continues it.
+ * If only starting workerd again fails, /data stays leftover, and running
+ * the command again starts it.
+ * Neither can stop halfway: a signal is noted, and the exit status is 128
+ * plus the signal number once it has run to its end.
+ */
+async function resolveSafetyCopy({ config, action, discardWrites = false }) {
+  const flag = action === "discard" ? "--discard-safety-copy" : "--roll-back-to-safety-copy";
+  const { projectName, rendered, container, dataMount } = locateWorkerd(config);
+  const helperImage = config.helperImageOverride ?? PINNED_IMAGES.caddy;
+  if (ops.imageInfo(helperImage) === null) {
+    throw new Error(`Helper image ${helperImage} is not present locally. Pull it or set CONFAB_HELPER_IMAGE.`);
+  }
+  const { value, interruptedBy } = await withBackupLock(
+    {
+      backupDir: config.backupDir,
+      purpose: `restore: ${action} the safety copy`,
+      logger,
+      notice: `${flag} cannot stop halfway: it runs to its end, then exits`,
+    },
+    () =>
+      attempt(async () => {
+        ops.clearLeftoverDataHelpers(dataMount);
+        const { state, phase, phaseMtimeMs } = ops.inspectRestoreState({ dataMount, helperImage });
+        // A restore's roll-back that could not put the data back left the stack stopped, to be brought up once it is back.
+        const services = action === "roll-back" ? readChatStopped(config) : null;
+        const healthy = config.healthUrl !== null ? `; ${config.healthUrl} returned HTTP 200` : "";
+        if (action === "roll-back" && state === "leftover" && phase === "aside" && !container.state.running) {
+          // An earlier roll-back put the data back, and starting workerd failed.
+          await startWorkerdAfterRollBack({ container, config, projectName, flag, services });
+          ops.finishDataRestore({ dataMount, helperImage });
+          clearChatStopped(config);
+          logger.info(`/data already holds the data from before the interrupted restore, complete; ${services === null ? "started workerd" : "brought the stack up again"}${healthy}.`);
+          return;
+        }
+        if (!ops.RESTORE_STATES[state].pending) {
+          ops.finishDataRestore({ dataMount, helperImage });
+          if (action === "roll-back") {
+            clearChatStopped(config);
+          }
+          logger.info(
+            action === "roll-back" && state === "leftover" && phase === "swapped"
+              ? `The interrupted restore had been verified and committed before it stopped, so there is nothing to roll back: /data holds the restored data. Deleted ${RESTORE_DONE_DIR_NAME}, the data from before that restore, which its clean-up had not yet removed. workerd was not touched.`
+              : `There is no ${RESTORE_SAFETY_DIR_NAME} in /data; nothing to do.`,
+          );
+          return;
+        }
+        if (action === "discard") {
+          if (state !== "swapped") {
+            throw new Error(ops.restoreStateMessage(state, dataMount));
+          }
+          ops.finishDataRestore({ dataMount, helperImage });
+          logger.info(`Deleted ${RESTORE_SAFETY_DIR_NAME}, which held the data from before the interrupted restore. /data, the restore's data and anything written since, is unchanged; workerd was not touched.`);
+          return;
+        }
+        if (!Object.hasOwn(ROLLED_BACK, state)) {
+          throw new Error(ops.restoreStateMessage(state, dataMount));
+        }
+        // A restore never leaves workerd running on these states: if it runs, or started after the marker was written, chat wrote to incomplete data.
+        const startedAtMs = Date.parse(container.info?.State?.StartedAt ?? "");
+        const startedSince = startedAtMs >= phaseMtimeMs + 1000;
+        if (state !== "swapped" && (container.state.running || (startedSince && !discardWrites))) {
+          throw new Error(
+            `${ops.restoreStateMessage(state, dataMount).split(" Nothing was changed.")[0]} But workerd ${container.state.running ? "is running" : `was started at ${new Date(startedAtMs).toISOString()}, after the restore stopped (its phase marker was written at ${new Date(phaseMtimeMs).toISOString()})`}, ` +
+              `so chat may have written to that incomplete data, and the roll-back would ${state === "partial" ? "delete" : "stop on, or move aside,"} what it wrote. Nothing was changed. ` +
+              `Follow "Chat was started on an incomplete volume" in docs/deployment.md: ${container.state.running ? "stop workerd, " : ""}copy the volume aside, then run ${flag} --discard-writes-to-incomplete-data.`,
+          );
+        }
+        const restart = container.state.running || services !== null;
+        if (container.state.running) {
+          stopWorkerdForRollBack({ container, rendered, config, projectName });
+        }
+        try {
+          // With workerd to start again, the clean-up waits until it runs: until then /data reads leftover, and a re-run starts it.
+          ops.rollbackDataRestore({ dataMount, helperImage, keepLeftover: restart });
+        } catch (error) {
+          throw new Error(
+            `${ops.formatError(error)}\n${container.state.running ? "workerd was stopped for the roll-back and is left stopped, because /data may be partly moved. " : ""}` +
+              `Fix what the message names, then run ${flag} again: it continues where it stopped.`,
+          );
+        }
+        if (!restart) {
+          logger.info(`${ROLLED_BACK[state]} workerd was not running and was left stopped.`);
+          return;
+        }
+        try {
+          await startWorkerdAfterRollBack({ container, config, projectName, flag, services });
+        } catch (error) {
+          throw new Error(`${ROLLED_BACK[state]} Only ${services === null ? "starting workerd again" : "bringing the stack up again"} failed: ${ops.formatError(error)}`);
+        }
+        ops.finishDataRestore({ dataMount, helperImage });
+        clearChatStopped(config);
+        logger.info(
+          `${ROLLED_BACK[state]} ${services === null ? "workerd is running again" : `The restore had left the stack stopped; it is up again with the configuration in place (${services.join(", ")})`}${healthy}.`,
+        );
+      }),
+  );
+  if (!value.ok) {
+    logger.error(value.message);
+  }
+  if (interruptedBy !== null) {
+    logger.warn(`Received ${interruptedBy} during ${flag}. It cannot stop halfway, so it ran to its end: ${value.ok ? "it succeeded" : "it failed"} (see above).`);
+    process.exitCode = signalExitCode(interruptedBy);
+  } else if (!value.ok) {
+    process.exitCode = 1;
+  }
+}
+
+/**
+ * `--from <ID>`: lists a destination, or downloads one snapshot from it and
+ * restores it through restoreSnapshot, under one backup lock. The snapshot
+ * is staged, checked as a local one is, and removed afterwards; a signal at
+ * any point leaves no lock, no restic container, and no staging, and either
+ * the restore's own rollback ran or nothing live was touched.
+ */
+async function restoreFromDestination({ config, options }) {
+  const id = options.from;
+  const transaction = createTransaction();
+  if (options.list) {
+    reportRestore({
+      ...(await runForDestination({ config, id, purpose: `list ${id}`, logger, lock: false }, ({ destination, openSession, signal }) =>
+        listDestination({ openSession, destination, signal, write: (text) => process.stdout.write(text) }),
+      )),
+      transaction,
+    });
+    return;
+  }
+  const selector = options.snapshot ?? config.restoreSnapshotOverride;
+  if (selector === undefined || selector === null || selector === "") {
+    throw new Error(`Choose a snapshot with --snapshot <id> (for example nightly-2026-12-13). Use --from ${id} --list to list what the destination holds.`);
+  }
+  const info = parseSnapshotId(selector);
+  if (info === null) {
+    throw new Error(`Invalid snapshot id ${JSON.stringify(sanitizeText(selector, 40))}: expected nightly-YYYY-MM-DD. Use --from ${id} --list to list what the destination holds.`);
+  }
+  const outcome = await runForDestination(
+    { config, id, purpose: `restore ${info.id} from ${id}`, logger, notice: transaction.notice },
+    async ({ destination, openSession, signal }) => {
+      transaction.watch(signal);
+      // The snapshot came from a repository someone else may control: nothing it says is printed raw.
+      const fetched = await attempt(
+        () =>
+          withFetchedSnapshot(
+            { openSession, destination, requestedId: info.id, backupDir: config.backupDir, signal, logger },
+            ({ snapshotDir, info: snapshotInfo }) => restoreSnapshot({ config, info: snapshotInfo, snapshotDir, signal, transaction }),
+          ),
+        sanitizeBlock,
+      );
+      return fetched.ok ? fetched.value : fetched;
+    },
+  );
+  reportRestore({ ...outcome, transaction });
 }
 
 async function main() {
@@ -1043,6 +1365,22 @@ async function main() {
   const config = ops.resolveOpsConfig({ defaultRepoRoot: REPO_ROOT });
   if (options.allowImageMismatch) {
     config.allowImageMismatch = true;
+  }
+  config.skipFreeSpaceCheck = options.skipFreeSpaceCheck;
+  if (options.discardWrites && options.safetyCopy !== "roll-back") {
+    throw new Error("--discard-writes-to-incomplete-data goes only with --roll-back-to-safety-copy.");
+  }
+  ops.runChildrenInOwnSession();
+  if (options.safetyCopy !== null) {
+    if (options.from !== undefined || options.list || options.snapshot !== undefined || options.skipFreeSpaceCheck) {
+      throw new Error(`--${options.safetyCopy === "discard" ? "discard-safety-copy" : "roll-back-to-safety-copy"} takes no other option${options.safetyCopy === "roll-back" ? " but --discard-writes-to-incomplete-data" : ""}.`);
+    }
+    await resolveSafetyCopy({ config, action: options.safetyCopy, discardWrites: options.discardWrites });
+    return;
+  }
+  if (options.from !== undefined) {
+    await restoreFromDestination({ config, options });
+    return;
   }
   if (options.list) {
     listSnapshots(config);
@@ -1060,7 +1398,15 @@ async function main() {
       `Invalid snapshot id ${JSON.stringify(selector)}: expected nightly-YYYY-MM-DD or weekly-YYYY-Www. Use --list to list available snapshots.`,
     );
   }
-  await restoreSnapshot({ config, info });
+  const transaction = createTransaction();
+  const outcome = await withBackupLock(
+    { backupDir: config.backupDir, purpose: `restore ${info.id}`, logger, notice: transaction.notice },
+    ({ signal }) => {
+      transaction.watch(signal);
+      return attempt(() => restoreSnapshot({ config, info, signal, transaction }));
+    },
+  );
+  reportRestore({ ...outcome, transaction });
 }
 
 main().then(
@@ -1068,7 +1414,7 @@ main().then(
   (error) => {
     logger.error(ops.formatError(error));
     if (process.env.CONFAB_DEBUG === "1" && error instanceof Error && error.stack) {
-      process.stderr.write(`${error.stack}\n`);
+      writeLines(process.stderr, error.stack);
     }
     process.exitCode = 1;
   },

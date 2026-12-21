@@ -25,6 +25,11 @@ export const STOP_SIGNALS: readonly ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"];
 
 export function signalExitCode(signal: string): number;
 
+export function withStopSignals<T>(
+  options: { logger: Logger; notice?: string },
+  body: (held: { signal: AbortSignal }) => Promise<T>,
+): Promise<{ value: T; interruptedBy: string | null }>;
+
 export function withBackupLock<T>(
   options: { backupDir: string; purpose: string; logger: Logger },
   body: (held: { lock: BackupLock; signal: AbortSignal }) => Promise<T>,
@@ -42,11 +47,24 @@ export function locateWorkerd(config: { composeFile: string; envFile: string }):
   projectName: string;
 };
 
+/** Where the live data volume is, on a host that may have no stack yet. */
+export function locateDataRoots(
+  config: { projectOverride: string | null; composeFile: string },
+  fakes?: {
+    findContainer?: (projectName: string, service: string) => { info: unknown } | null;
+    dockerRoot?: () => string | null;
+  },
+): { dataMount: { hostPath: string } | null; extraRoots: string[] };
+
 export function loadDestinationSettings(options: {
   config: { backupDir: string; repoRoot: string };
-  dataMount: { hostPath: string };
+  /** The live workerd container's /data mount; null on a host with no stack, with the data volume's storage in `extraRoots`. */
+  dataMount: { hostPath: string } | null;
+  extraRoots?: readonly string[];
   env?: Record<string, string | undefined>;
   withSecrets?: boolean;
+  /** Read only this destination's settings, as a restore or a drill does. */
+  only?: string | null;
 }):
   | { ok: true; settings: LoadedSettings; rejected: RejectedDestination[]; namedIds: string[] }
   | { ok: false; problems: string[]; namedIds: string[] };
@@ -56,7 +74,9 @@ export function planDestinations(
   options: { snapshotId: string; previousIds: readonly string[] },
 ): { settings: LoadedSettings; refused: DestinationAttempt[]; configuredIds: string[]; problems: string[] };
 
-export function systemdStartTimeoutMs(options?: { env?: Record<string, string | undefined> }): number | null;
+export const PING_TIMEOUT_MS: number;
+
+export function systemdTimeouts(options?: { env?: Record<string, string | undefined> }): { startMs: number | null; stopMs: number | null } | null;
 
 export function uploadAll(options: {
   settings: LoadedSettings;
@@ -71,6 +91,16 @@ export function uploadAll(options: {
 }): Promise<DestinationAttempt[]>;
 
 export function previouslyConfiguredIds(backupDir: string): string[];
+
+export function recordDrill(options: {
+  lock: BackupLock;
+  backupDir: string;
+  id: string;
+  outcome: "ok" | "failed";
+  failureCode?: string | null;
+  snapshotId?: string | null;
+  logger: Logger;
+}): { recorded: boolean; lastUploaded: string | null };
 
 export function recordStatus(options: {
   lock: BackupLock;

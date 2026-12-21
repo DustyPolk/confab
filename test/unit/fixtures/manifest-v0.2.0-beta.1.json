@@ -1,0 +1,207 @@
+{
+  "schemaVersion": 1,
+  "complete": true,
+  "kind": "nightly",
+  "id": "nightly-2026-12-12",
+  "backupDate": "2026-12-12",
+  "weekday": 6,
+  "week": "2026-W50",
+  "createdAt": "2026-12-12T09:00:05.123Z",
+  "promotedFrom": null,
+  "promotedAt": null,
+  "tool": {
+    "name": "team-chat-backup",
+    "version": "1"
+  },
+  "deployment": {
+    "projectName": "confab",
+    "composeFile": "compose.yaml",
+    "envFile": "/srv/پیکربندی‌ها/pro­duction.env",
+    "services": [
+      "caddy",
+      "workerd"
+    ],
+    "dataMount": {
+      "type": "volume",
+      "name": "confab_data",
+      "source": "confab_data",
+      "target": "/data"
+    },
+    "excludedVolumes": [
+      {
+        "name": "confab_caddy_data",
+        "target": "/data",
+        "reason": "Caddy certificate, ACME account, and autosave state are reissuable and excluded from application backups."
+      },
+      {
+        "name": "confab_caddy_config",
+        "target": "/config",
+        "reason": "Caddy certificate, ACME account, and autosave state are reissuable and excluded from application backups."
+      }
+    ],
+    "composeEnv": {
+      "TEAM_CHAT_ENV_FILE": "/srv/پیکربندی‌ها/pro­duction.env"
+    }
+  },
+  "worker": {
+    "name": "team-chat",
+    "durableObjectClass": "Workspace",
+    "storage": "sqlite",
+    "sqliteDir": "team-chat-Workspace",
+    "r2Binding": "FILES",
+    "r2Bucket": "team-chat-attachments",
+    "r2Dir": "r2",
+    "assetsDir": "./dist/web"
+  },
+  "image": {
+    "app": {
+      "ref": "confab:production",
+      "id": "sha256:4f6c0a9d2b1e8f7a6c5d4e3b2a1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
+      "created": "",
+      "labels": {
+        "org.team-chat.workerd-version": "^1.20261214.1"
+      }
+    },
+    "pinned": {
+      "workerd": "^1.20261214.1",
+      "workerdImage": "cloudflare/workerd:1.20261214.1",
+      "caddy": "2.11.9",
+      "caddyImage": "caddy:2.11.9",
+      "nodeBuildImage": "node:26.12.1-trixie-slim"
+    },
+    "workerdBase": null,
+    "caddy": {
+      "ref": "caddy:2.11.9",
+      "id": "sha256:9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e81",
+      "repoDigests": [
+        "caddy@sha256:0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c"
+      ]
+    },
+    "git": {
+      "commit": "122eb0cc8c0a1d06f722001b11f145630ae1bf18",
+      "dirty": false,
+      "branch": "ops/👩‍💻-deploy"
+    },
+    "packageVersion": "0.1.0"
+  },
+  "quiescence": {
+    "workerdWasRunning": true,
+    "workerdStopped": true,
+    "stopExitCode": 0,
+    "stopDurationMs": 1840,
+    "maintenanceWindowMs": 2391,
+    "sqliteWalFiles": 0,
+    "sqliteShmFiles": 0
+  },
+  "data": {
+    "path": "data",
+    "topLevel": [
+      "r2",
+      "team-chat-Workspace"
+    ],
+    "fileCount": 2,
+    "totalBytes": 26,
+    "files": [
+      {
+        "path": "r2/confab-attachments/blobs/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "size": 10,
+        "sha256": "602a5e69c3021bdbd3d25156a02d2cbb467605b8203248eea6af3fb42168d663"
+      },
+      {
+        "path": "team-chat-Workspace/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1.sqlite",
+        "size": 16,
+        "sha256": "3f8434aff012ffcb594ad7527d6042841ce94f499887f86ab828f84a9a275f91"
+      }
+    ]
+  },
+  "config": {
+    "files": [
+      {
+        "name": "compose",
+        "originalPath": "compose.yaml",
+        "scope": "repo",
+        "storage": "config/files/compose.yaml",
+        "size": 2846,
+        "sha256": "52a2e551691d9312e98daf85f8c0223e252d2bae68288e653ca75e4499c05308",
+        "mode": "0644"
+      },
+      {
+        "name": "env",
+        "originalPath": "/srv/پیکربندی‌ها/pro­duction.env",
+        "scope": "external",
+        "storage": "config/files/env",
+        "size": 67,
+        "sha256": "5db09db692819d1de91688a624e2688a9a869e19b63ba5914ec29d65758c61c6",
+        "mode": "0640"
+      },
+      {
+        "name": "caddyfile",
+        "originalPath": "docker/Caddyfile",
+        "scope": "repo",
+        "storage": "config/files/docker/Caddyfile",
+        "size": 3479,
+        "sha256": "d472f1088610ae3b08702643e42be3650b207ea2de0d06807d9800edcfa4573e",
+        "mode": "0644"
+      },
+      {
+        "name": "dockerfile",
+        "originalPath": "docker/production.Dockerfile",
+        "scope": "repo",
+        "storage": "config/files/docker/production.Dockerfile",
+        "size": 2077,
+        "sha256": "2ad2d9fdc88ff24ffc0e78d263225e8d3cd9a14c3ecfe074bf841b6277bcd8bb",
+        "mode": "0644"
+      },
+      {
+        "name": "wrangler",
+        "originalPath": "wrangler.jsonc",
+        "scope": "repo",
+        "storage": "config/files/wrangler.jsonc",
+        "size": 1082,
+        "sha256": "8c0cea87893cbdecccdf8fae48fb39a49bad067ede67435455afeabc03f3c4fa",
+        "mode": "0644"
+      },
+      {
+        "name": "package",
+        "originalPath": "package.json",
+        "scope": "repo",
+        "storage": "config/files/package.json",
+        "size": 1560,
+        "sha256": "6851c6a46e1015208042a4522526ce4d770ee6aa1088b2822ab17b683904e256",
+        "mode": "0644"
+      },
+      {
+        "name": "lockfile",
+        "originalPath": "pnpm-lock.yaml",
+        "scope": "repo",
+        "storage": "config/files/pnpm-lock.yaml",
+        "size": 49088,
+        "sha256": "eeff8fa2e695f0b195ee28c1d113b8f3c7ad8bda2f1a80a10da89d8134246e98",
+        "mode": "0644"
+      },
+      {
+        "name": "buildScript",
+        "originalPath": "scripts/build.mjs",
+        "scope": "repo",
+        "storage": "config/files/scripts/build.mjs",
+        "size": 1012,
+        "sha256": "0a21fcfedb4c1eb1685b7c3a315c88bd4f44552cb0ec53948d638a62be5178c4",
+        "mode": "0644"
+      }
+    ],
+    "renderedCompose": {
+      "storage": "config/compose.rendered.json",
+      "size": 1406,
+      "sha256": "39b7940acbb387020a3c4465f74b6f2e382968d0124f0146f7855ec11752b189"
+    },
+    "excludedVolumes": [
+      "confab_caddy_data",
+      "confab_caddy_config"
+    ]
+  },
+  "retention": {
+    "keepNightly": 7,
+    "keepWeekly": 4,
+    "weeklyPromotionWeekday": 7
+  }
+}

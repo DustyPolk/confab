@@ -6,7 +6,7 @@
 // Output from restic and from a remote repository is untrusted. Readers keep
 // only the closed fields below; failure text is matched against fixed
 // patterns to choose a FailureCode and is never printed.
-import { COMPOSE_PROJECT_NAME_PATTERN } from "./backup.mjs";
+import { COMPOSE_PROJECT_NAME_PATTERN, hasRefusedCharacters } from "./backup.mjs";
 import { CREDENTIAL_KEYS, isMountablePath } from "./destination-config.mjs";
 
 const SNAPSHOT_MOUNT = "/snapshot";
@@ -14,6 +14,14 @@ const REPOSITORY_MOUNT = "/repo";
 const PASSWORD_MOUNT = "/run/secrets/restic-password";
 const CACHE_MOUNT = "/cache";
 const GOOGLE_CREDENTIALS_MOUNT = "/run/secrets/google-credentials.json";
+const RESTORE_MOUNT = "/restore";
+
+/** The most a restore reads of a snapshot's manifest.json: a real one is tens of kilobytes. */
+export const MANIFEST_DUMP_LIMIT_BYTES = 1024 * 1024;
+/** `restic snapshots --json` is one line; a repository with this many bytes of snapshots is refused. */
+const SNAPSHOT_LIST_LIMIT_BYTES = 16 * 1024 * 1024;
+/** The most entries a listing keeps when a command does not say. */
+const DEFAULT_LISTING_ENTRIES = 5_000_000;
 
 /** restic's documented exit codes that the code branches on (restic 0.17.1 and later). */
 export const RESTIC_EXIT = Object.freeze({ ok: 0, repositoryMissing: 10, locked: 11, wrongPassword: 12 });
@@ -45,9 +53,20 @@ export function resticGlobalArgs(destination) {
   return args;
 }
 
+/**
+ * The global arguments for a command that only reads: `--no-lock` makes restic
+ * take no repository lock (restic 0.20 honours it for cat, snapshots, ls, dump
+ * and restore). A listing or a restore drill then never holds up a prune, and
+ * reads a repository whose locks directory it cannot write.
+ */
+function readOnlyArgs(destination) {
+  return [...resticGlobalArgs(destination), "--no-lock"];
+}
+
 // ---------------------------------------------------------------------------
 // Output readers. Each takes stdout one line at a time and returns its value,
-// or null when the output does not hold what the command must report.
+// or null when the output does not hold what the command must report. A
+// reader with `errorLine` is also given stderr, one line at a time.
 // ---------------------------------------------------------------------------
 
 function jsonLine(text) {
@@ -68,6 +87,57 @@ function exitCodeReader() {
   return { line() {}, value: () => true };
 }
 
+/** What restic says when it cannot give a restored file its recorded owner: root without CAP_CHOWN. */
+const OWNERSHIP_ERROR_PATTERN = /^lchown (\/restore\/.+): operation not permitted$/s;
+
+/** One of those errors, naming a path a manifest could hold: one line, no character a manifest string may not hold. */
+function isOwnershipError(text) {
+  const match = OWNERSHIP_ERROR_PATTERN.exec(text);
+  return match !== null && !hasRefusedCharacters(match[1]);
+}
+
+/**
+ * `restore --json`: the summary on stdout, and on stderr each error and the
+ * final count. Run as root with every capability dropped, restic cannot chown
+ * a restored file to its recorded owner. It reports each one as an error and
+ * exits 1 ("There were N errors"), where a non-root run ignores them. The
+ * staged copy's owner does not matter (the drill only reads it; a restore
+ * sets /data's owner itself), so a run whose only errors are those is a
+ * download. Any other error, or a line that is not restic's JSON, is not.
+ */
+function restoreReader() {
+  let summary = false;
+  let ownershipErrors = 0;
+  let otherErrors = 0;
+  let reported = null;
+  return {
+    line(text) {
+      if (jsonLine(text)?.message_type === "summary") {
+        summary = true;
+      }
+    },
+    errorLine(text) {
+      const message = jsonLine(text);
+      if (message === undefined) {
+        otherErrors += text.trim() === "" ? 0 : 1;
+      } else if (message?.message_type === "error" && message.during === "restore" && isOwnershipError(String(message.error?.message))) {
+        ownershipErrors += 1;
+      } else if (message?.message_type === "exit_error") {
+        const count = /^Fatal: There were (\d+) errors$/.exec(String(message.message));
+        reported = count === null ? -1 : Number(count[1]);
+      } else {
+        otherErrors += 1;
+      }
+    },
+    value: () => (summary ? { ownershipErrors, otherErrors, reported } : null),
+  };
+}
+
+/** Exit 1 from a restore whose only errors were the ownership errors it counted (see restoreReader). */
+function onlyOwnershipErrors(result, value) {
+  return result.exitCode === 1 && value !== null && value.otherErrors === 0 && value.ownershipErrors > 0 && value.reported === value.ownershipErrors;
+}
+
 /** `backup --json`: the summary's snapshot id and the bytes it added to the repository. */
 function backupSummaryReader() {
   let summary = null;
@@ -85,23 +155,47 @@ function backupSummaryReader() {
   };
 }
 
-/** `ls --json`: the regular files in the snapshot with their sizes. */
-function listingReader() {
-  const files = [];
-  let sawListing = false;
-  return {
-    line(text) {
-      const message = jsonLine(text);
-      if (message?.struct_type === "node" && message.type === "file" && typeof message.path === "string" && Number.isSafeInteger(message.size)) {
-        sawListing = true;
-        files.push({ path: message.path, size: message.size });
-      }
-    },
-    value: () => (sawListing ? files : null),
+/**
+ * `ls --json`: the regular files in the snapshot with their sizes, a count of
+ * entries that are neither files nor directories (links, devices, sockets),
+ * and whether the listing held more files than `maxEntries`.
+ */
+function listingReader({ maxEntries }) {
+  return () => {
+    const files = [];
+    let special = 0;
+    let truncated = false;
+    let sawListing = false;
+    return {
+      line(text) {
+        const message = jsonLine(text);
+        if (message?.struct_type !== "node" || typeof message.type !== "string") {
+          return;
+        }
+        if (message.type === "file" && typeof message.path === "string" && Number.isSafeInteger(message.size)) {
+          sawListing = true;
+          if (files.length < maxEntries) {
+            files.push({ path: message.path, size: message.size });
+          } else {
+            truncated = true;
+          }
+        } else if (message.type !== "dir" && message.type !== "file") {
+          sawListing = true;
+          special += 1;
+        }
+      },
+      value: () => (sawListing ? { files, special, truncated } : null),
+    };
   };
 }
 
-/** `snapshots --json`: each snapshot's tags and host. */
+const ISO_TIME_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+
+/**
+ * `snapshots --json`: each snapshot's restic id (null unless it is hex), time
+ * (null unless an ISO UTC timestamp), tags, and host. Everything else in the
+ * entry is dropped.
+ */
 function snapshotListReader() {
   let snapshots = null;
   return {
@@ -109,6 +203,8 @@ function snapshotListReader() {
       const message = jsonLine(text);
       if (Array.isArray(message)) {
         snapshots = message.map((entry) => ({
+          id: typeof entry?.id === "string" && RESTIC_ID_PATTERN.test(entry.id) ? entry.id : null,
+          time: typeof entry?.time === "string" && ISO_TIME_PATTERN.test(entry.time) && !Number.isNaN(Date.parse(entry.time)) ? entry.time : null,
           tags: Array.isArray(entry?.tags) ? entry.tags.filter((tag) => typeof tag === "string") : [],
           hostname: typeof entry?.hostname === "string" ? entry.hostname : null,
         }));
@@ -118,18 +214,49 @@ function snapshotListReader() {
   };
 }
 
+/**
+ * `dump`: the file's text, up to `limit` bytes. Once the text is over the
+ * limit the reader asks the runner to stop (a `false` return), keeps nothing
+ * more, and reports no value.
+ */
+function boundedTextReader(limit) {
+  return () => {
+    const lines = [];
+    let size = 0;
+    let overflow = false;
+    return {
+      line(text) {
+        if (overflow) {
+          return false;
+        }
+        size += Buffer.byteLength(text) + 1;
+        if (size > limit) {
+          overflow = true;
+          lines.length = 0;
+          return false;
+        }
+        lines.push(text);
+        return true;
+      },
+      value: () => (overflow || lines.length === 0 ? null : lines.join("\n")),
+    };
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Commands. `stage` chooses the failure code when nothing more specific is
 // known; `reader` makes a fresh output reader for one run.
 // ---------------------------------------------------------------------------
 
 const SNAPSHOT_TAG_PATTERN = /^(?:nightly-\d{4}-\d{2}-\d{2})$/;
+/** An id a restore may ask for: the grammar only; parseSnapshotId says whether the date is real. */
+const REQUESTED_ID_PATTERN = /^(?:nightly-\d{4}-\d{2}-\d{2}|weekly-\d{4}-W\d{2})$/;
 const MODE_PATTERN = /^(?:quiesced|online)$/;
 
 export const resticCommands = Object.freeze({
   init: (destination) => ({ stage: "setup", args: [...resticGlobalArgs(destination), "init"], reader: exitCodeReader }),
   /** Cheap read of the repository config: proves reach, credentials, and password. */
-  probe: (destination) => ({ stage: "probe", args: [...resticGlobalArgs(destination), "cat", "config"], reader: exitCodeReader }),
+  probe: (destination) => ({ stage: "probe", args: [...readOnlyArgs(destination), "cat", "config"], reader: exitCodeReader }),
   backup(destination, { projectName, snapshotId, schemaVersion, mode, createdAt }) {
     if (!SNAPSHOT_TAG_PATTERN.test(snapshotId) || !MODE_PATTERN.test(mode) || !Number.isInteger(schemaVersion)) {
       throw new Error("Invalid snapshot identity for a restic backup.");
@@ -157,11 +284,50 @@ export const resticCommands = Object.freeze({
     };
   },
   snapshots: (destination) => ({ stage: "setup", args: [...resticGlobalArgs(destination), "snapshots"], reader: snapshotListReader }),
-  list(destination, { resticSnapshot }) {
+  list(destination, { resticSnapshot, maxEntries = DEFAULT_LISTING_ENTRIES }) {
     if (!RESTIC_ID_PATTERN.test(resticSnapshot)) {
       throw new Error("Invalid restic snapshot id.");
     }
-    return { stage: "verify", args: [...resticGlobalArgs(destination), "ls", resticSnapshot], reader: listingReader };
+    return { stage: "verify", args: [...readOnlyArgs(destination), "ls", resticSnapshot], reader: listingReader({ maxEntries }) };
+  },
+  /**
+   * Every Confab snapshot, or only those tagged `confab-id:<snapshotId>`.
+   * One `--tag` with a comma means both tags are required; two `--tag`
+   * options would mean either (restic's snapshot filter semantics).
+   */
+  catalog(destination, { snapshotId = null } = {}) {
+    if (snapshotId !== null && !REQUESTED_ID_PATTERN.test(snapshotId)) {
+      throw new Error("Invalid snapshot id for a restic snapshot filter.");
+    }
+    return {
+      stage: "fetch",
+      args: [...readOnlyArgs(destination), "snapshots", "--tag", snapshotId === null ? "confab" : `confab,confab-id:${snapshotId}`],
+      reader: snapshotListReader,
+      maxLineBytes: SNAPSHOT_LIST_LIMIT_BYTES,
+    };
+  },
+  /** The snapshot's manifest.json text, at most MANIFEST_DUMP_LIMIT_BYTES, before anything else is read. */
+  dumpManifest(destination, { resticSnapshot }) {
+    if (!RESTIC_ID_PATTERN.test(resticSnapshot)) {
+      throw new Error("Invalid restic snapshot id.");
+    }
+    return {
+      stage: "fetch",
+      args: [...readOnlyArgs(destination), "dump", resticSnapshot, `${SNAPSHOT_MOUNT}/manifest.json`],
+      reader: boundedTextReader(MANIFEST_DUMP_LIMIT_BYTES),
+    };
+  },
+  /** Downloads the whole snapshot into the directory mounted at /restore, as /restore/snapshot/... */
+  restore(destination, { resticSnapshot }) {
+    if (!RESTIC_ID_PATTERN.test(resticSnapshot)) {
+      throw new Error("Invalid restic snapshot id.");
+    }
+    return {
+      stage: "fetch",
+      args: [...readOnlyArgs(destination), "restore", resticSnapshot, "--target", RESTORE_MOUNT],
+      reader: restoreReader,
+      acceptsExit: onlyOwnershipErrors,
+    };
   },
   check: (destination) => ({
     stage: "verify",
@@ -207,6 +373,7 @@ export function buildDockerRunArgs(destination, {
   resticArgs,
   cacheDir,
   snapshotDir = null,
+  restoreDir = null,
   credentialKeys = [],
 }) {
   const mount = (source, target, readonly) => {
@@ -247,6 +414,9 @@ export function buildDockerRunArgs(destination, {
   }
   if (snapshotDir !== null) {
     args.push(...mount(snapshotDir, SNAPSHOT_MOUNT, true));
+  }
+  if (restoreDir !== null) {
+    args.push(...mount(restoreDir, RESTORE_MOUNT, false));
   }
   if (destination.googleCredentialsFile !== null) {
     // A path inside the container, not a secret: the key itself is the read-only mount.
@@ -321,24 +491,28 @@ export function failureCodeForRestic(result, stage) {
       return "verify_failed";
     case "retention":
       return "retention_failed";
+    case "fetch":
+      return "download_failed";
     default:
       return "unknown";
   }
 }
 
 /**
- * Compares restic's listing of an uploaded snapshot with the files the local
- * snapshot holds. Returns problem counts only; listed names are untrusted and
- * are not repeated.
+ * Compares restic's listing of a snapshot with the files the local snapshot
+ * holds. Returns problem counts only; listed names are untrusted and are not
+ * repeated.
  *
  * @param expected files as `{ path: "manifest.json" | "data/..." | "config/...", size }`
- * @param listed   `{ path: "/snapshot/...", size }` from restic ls
+ * @param listing  `{ files, special, truncated }` from the `ls` reader: files as
+ *   `{ path: "/snapshot/...", size }`, the number of links and devices, and
+ *   whether more files were listed than the reader kept
  */
-export function compareSnapshotListing(expected, listed) {
+export function compareSnapshotListing(expected, listing) {
   const want = new Map(expected.map((file) => [`${SNAPSHOT_MOUNT}/${file.path}`, file.size]));
   const got = new Map();
   let duplicate = 0;
-  for (const file of listed) {
+  for (const file of listing.files) {
     if (got.has(file.path)) {
       duplicate += 1;
     }
@@ -359,6 +533,8 @@ export function compareSnapshotListing(expected, listed) {
   if (extra > 0) problems.push(`${extra} unexpected file(s)`);
   if (sizeMismatch > 0) problems.push(`${sizeMismatch} file(s) with a different size`);
   if (duplicate > 0) problems.push(`${duplicate} duplicate path(s)`);
+  if (listing.special > 0) problems.push(`${listing.special} entr(ies) that are links or devices`);
+  if (listing.truncated) problems.push("more files than the manifest lists");
   return { ok: problems.length === 0, problems };
 }
 

@@ -54,6 +54,7 @@ const OPTION_VALIDATORS = Object.freeze({
   "s3.storage-class": (value) => /^[A-Z_]{1,32}$/.test(value),
   "s3.connections": (value) => /^(?:[1-9]|[12][0-9]|3[0-2])$/.test(value),
 });
+const DESTINATION_KEY_PATTERN = /^CONFAB_DEST_([A-Z0-9]+)_([A-Z_]+)$/;
 const DESTINATION_SUFFIXES = Object.freeze([
   "REPOSITORY",
   "PASSWORD_FILE",
@@ -200,10 +201,16 @@ export function parsePingUrl(raw) {
  * `namedIds` are the listed IDs that can still be named, so each can be
  * recorded as config_invalid. Neither ever stops the local snapshot.
  *
+ * With `only`, the one destination a restore or a drill was asked about, only
+ * that destination's own settings (and CONFAB_RESTIC_IMAGE) are read. The
+ * list and every other destination's variables are not checked, so a typo
+ * elsewhere cannot stop a recovery from this one; the nightly backup still
+ * reports them. The result then names `only` alone.
+ *
  * @returns {{ ok: true, settings: { destinations: Destination[], resticImage: string }, rejected: { id: string, problems: string[] }[], namedIds: string[] }
  *   | { ok: false, problems: string[], namedIds: string[] }}
  */
-export function parseDestinations(env, { forbiddenRoots = [], realPath = path.resolve, defaultResticImage }) {
+export function parseDestinations(env, { forbiddenRoots = [], realPath = path.resolve, defaultResticImage, only = null }) {
   const globalProblems = [];
   const listRaw = (env.CONFAB_DESTINATIONS ?? "").trim();
   const ids = listRaw === "" ? [] : listRaw.split(/[\s,]+/).filter((entry) => entry !== "");
@@ -218,22 +225,33 @@ export function parseDestinations(env, { forbiddenRoots = [], realPath = path.re
     }
   }
 
-  if (ids.length > MAX_DESTINATIONS) {
+  if (ids.length > MAX_DESTINATIONS && only === null) {
     globalProblems.push(`CONFAB_DESTINATIONS lists more than ${MAX_DESTINATIONS} destinations`);
   }
-  const namedIds = [];
+  const listedIds = [];
   for (const id of ids) {
     if (!DESTINATION_ID_PATTERN.test(id)) {
-      globalProblems.push("CONFAB_DESTINATIONS has an ID that is not 1 to 16 characters of A-Z and 0-9");
-    } else if (namedIds.includes(id)) {
-      globalProblems.push(`CONFAB_DESTINATIONS lists ${id} twice`);
+      if (only === null) globalProblems.push("CONFAB_DESTINATIONS has an ID that is not 1 to 16 characters of A-Z and 0-9");
+    } else if (listedIds.includes(id)) {
+      if (only === null) globalProblems.push(`CONFAB_DESTINATIONS lists ${id} twice`);
     } else {
-      namedIds.push(id);
+      listedIds.push(id);
     }
   }
+  if (only !== null && !listedIds.includes(only)) {
+    globalProblems.push(`${only} is not in CONFAB_DESTINATIONS`);
+  }
+  const namedIds = only === null ? listedIds : listedIds.filter((id) => id === only);
   for (const key of Object.keys(env)) {
-    const match = /^CONFAB_DEST_([A-Z0-9]+)_([A-Z_]+)$/.exec(key);
+    if (!key.startsWith("CONFAB_DEST_") || (only !== null && !key.startsWith(`CONFAB_DEST_${only}_`))) {
+      continue;
+    }
+    const match = DESTINATION_KEY_PATTERN.exec(key);
     if (match === null) {
+      // A lowercase ID or a digit in the setting name is a typo, and a typo must not turn a setting off silently.
+      globalProblems.push(
+        `${key} is not a destination setting: the form is CONFAB_DEST_<ID>_<SETTING>, an ID of 1 to 16 characters of A-Z and 0-9, and a setting of capital letters and underscores`,
+      );
       continue;
     }
     if (!namedIds.includes(match[1])) {
@@ -440,15 +458,17 @@ const TIMER_INTERVAL_MS = 86_400_000;
 
 /**
  * Compares the unit's TimeoutStartSec (null when the run is not a systemd
- * service) with the longest one run may take: the local snapshot, the restic
- * image check and pull, and every destination's budget. Returns warnings that
- * name the numbers, in minutes.
+ * service) with the longest one run may take: waiting for a restore drill
+ * to give way the lock, the local snapshot, the restic image check and pull,
+ * and every destination's budget. Returns warnings that name the numbers, in
+ * minutes.
  */
-export function startTimeoutWarnings({ unitTimeoutMs, localMs, imageMs, budgetsMs }) {
+export function startTimeoutWarnings({ unitTimeoutMs, lockWaitMs = 0, localMs, imageMs, budgetsMs }) {
   const minutes = (ms) => Math.ceil(ms / 60_000);
   const budgetsTotal = budgetsMs.reduce((sum, value) => sum + value, 0);
-  const needMs = localMs + imageMs + budgetsTotal;
+  const needMs = lockWaitMs + localMs + imageMs + budgetsTotal;
   const parts =
+    (lockWaitMs > 0 ? `${minutes(lockWaitMs)} min waiting for a restore drill to give way, ` : "") +
     `${minutes(localMs)} min for the local snapshot, ${minutes(imageMs)} min to check and pull the restic image, ` +
     `and ${minutes(budgetsTotal)} min of destination budgets (${budgetsMs.length} destination(s))`;
   const warnings = [];
@@ -466,4 +486,37 @@ export function startTimeoutWarnings({ unitTimeoutMs, localMs, imageMs, budgetsM
     );
   }
   return warnings;
+}
+
+/** ops.settleAndStartWorkerd waits this long past the grace period for a cut-short stop to finish. */
+const STOP_SETTLE_MARGIN_MS = 10_000;
+/** The restart call itself, once the container has stopped. */
+const RESTART_CALL_MS = 5_000;
+
+/**
+ * The longest a run needs to exit when a signal lands during the workerd stop:
+ * wait for the stop to finish (the grace period and 10 s), start workerd,
+ * wait for it to answer, then send the /fail ping.
+ */
+export function stopBoundMs({ graceSeconds, healthWaitMs, pingMs }) {
+  return graceSeconds * 1000 + STOP_SETTLE_MARGIN_MS + RESTART_CALL_MS + healthWaitMs + pingMs;
+}
+
+/**
+ * Compares the unit's TimeoutStopSec (null when the run is not a systemd
+ * service) with stopBoundMs. When systemd's SIGKILL comes first, the lock stays
+ * behind, and workerd stays stopped if the kill lands before the restart.
+ */
+export function stopTimeoutWarnings({ unitTimeoutMs, graceSeconds, healthWaitMs, pingMs }) {
+  const boundMs = stopBoundMs({ graceSeconds, healthWaitMs, pingMs });
+  if (unitTimeoutMs === null || unitTimeoutMs >= boundMs) {
+    return [];
+  }
+  const seconds = (ms) => Math.ceil(ms / 1000);
+  return [
+    `TimeoutStopSec is ${seconds(unitTimeoutMs)} s, less than the ${seconds(boundMs)} s a run needs to exit when a stop lands while workerd is stopping: ` +
+      `${graceSeconds + seconds(STOP_SETTLE_MARGIN_MS)} s for the stop to finish, ${seconds(RESTART_CALL_MS)} s to start workerd, ${seconds(healthWaitMs)} s for it to answer, and ${seconds(pingMs)} s for the ping. ` +
+      "If systemd's SIGKILL comes first, workerd can stay stopped and the lock stays behind. " +
+      "Raise TimeoutStopSec in confab-backup.service, or lower CONFAB_HEALTH_TIMEOUT_SECONDS or workerd's stop_grace_period.",
+  ];
 }

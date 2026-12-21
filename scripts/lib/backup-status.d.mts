@@ -1,9 +1,11 @@
 // Type declarations for scripts/lib/backup-status.mjs (pure status.json logic).
 
 export type FailureCode =
-  | "config_invalid" | "stop_failed" | "copy_failed" | "commit_failed" | "repository_unreachable"
+  | "config_invalid" | "stop_failed" | "copy_failed" | "commit_failed" | "safety_copy_pending" | "repository_unreachable"
   | "auth_failed" | "wrong_password" | "repository_locked" | "upload_failed" | "verify_failed"
-  | "retention_failed" | "budget_exceeded" | "image_unavailable" | "interrupted" | "unknown";
+  | "retention_failed" | "download_failed" | "budget_exceeded" | "image_unavailable" | "interrupted"
+  | "snapshot_not_found" | "manifest_invalid" | "not_enough_space" | "listing_mismatch" | "staging_invalid" | "snapshot_invalid"
+  | "unknown";
 
 export const STATUS_FILE_NAME: string;
 export const FAILURE_HINTS: Readonly<Record<FailureCode, string>>;
@@ -28,7 +30,15 @@ export interface BackupStatus {
   updatedAt: string;
   local: TargetStatus & { mode: "online" | "quiesced" | null; outageMs: number | null };
   destinations: Record<string, TargetStatus & { resticSnapshot: string | null; lastVerifiedAt: string | null }>;
+  /** The last restore drill per destination; absent until a drill has run. */
+  drills?: Record<string, DrillStatus>;
 }
+
+export type DrillStatus = {
+  lastRunAt: string;
+  lastPassedAt: string | null;
+  lastPassedSnapshotId: string | null;
+} & ({ lastOutcome: "ok"; failureCode: null } | { lastOutcome: "failed"; failureCode: FailureCode });
 
 /**
  * This run's local snapshot. A failed attempt carries `committed` when the
@@ -64,6 +74,14 @@ export function buildStatus(input: {
   attempts: readonly DestinationAttempt[];
   configuredIds: readonly string[];
 }): BackupStatus;
+export function recordDrillRun(input: {
+  previous: BackupStatus | null;
+  now: string;
+  id: string;
+  outcome: "ok" | "failed";
+  failureCode?: string | null;
+  snapshotId?: string | null;
+}): BackupStatus | null;
 export function pingUrlFor(base: string, outcome: "ok" | "failed"): string;
 
 export function localFailureCode(error: unknown, options: { committed: boolean }): FailureCode;

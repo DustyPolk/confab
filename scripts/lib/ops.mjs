@@ -27,6 +27,10 @@ import {
   MANIFEST_FILE_NAME,
   PINNED_IMAGES,
   RENDERED_COMPOSE_STORAGE,
+  DATA_HELPER_LABEL,
+  RESTORE_DONE_DIR_NAME,
+  RESTORE_PHASE_FILE_NAME,
+  RESTORE_RESERVED_NAMES,
   RESTORE_SAFETY_DIR_NAME,
   SNAPSHOT_KINDS,
   STAGING_PREFIX,
@@ -39,6 +43,7 @@ import {
   parseJsonc,
   parseSnapshotId,
   validateManifest,
+  printable,
 } from "./backup.mjs";
 import { parseComposeYaml, validateEnvFileForCompose } from "./compose.mjs";
 
@@ -76,9 +81,11 @@ function guardOutputStreams() {
 export function createLogger(scope) {
   guardOutputStreams();
   const prefix = `[${scope}]`;
+  // Messages can quote a manifest, a repository or Compose: every line is made printable before it is written.
   const write = (stream, text) => {
+    const lines = String(text).split("\n").map((line) => printable(line));
     try {
-      stream.write(`${prefix} ${text}\n`);
+      stream.write(`${prefix} ${lines.join("\n")}\n`);
     } catch {
       // The terminal or pipe is gone; see guardOutputStreams.
     }
@@ -130,6 +137,21 @@ function commandFailure(command, args, result) {
 // Process helpers
 // ---------------------------------------------------------------------------
 
+let childrenInOwnSession = false;
+
+/**
+ * From now on, every command `run` starts gets a session of its own, so a
+ * Ctrl-C in the terminal (or any signal sent to this process group) reaches
+ * this process and not the docker client it is waiting on. A restore calls
+ * this: a docker compose up or data helper cut short leaves containers
+ * Created and the stack down, and only the restore can finish or roll back
+ * what it started. A signal still reaches the restore's handler once the
+ * command returns.
+ */
+export function runChildrenInOwnSession() {
+  childrenInOwnSession = true;
+}
+
 /**
  * Runs a command synchronously, throwing on failure unless allowFailure is set.
  * A command ended by a signal fails with 128 plus the signal number: it did
@@ -137,12 +159,14 @@ function commandFailure(command, args, result) {
  */
 export function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
+    detached: childrenInOwnSession,
     cwd: options.cwd,
     env: { ...process.env, ...(options.env ?? {}) },
     encoding: "utf8",
     input: options.input,
     maxBuffer: 256 * 1024 * 1024,
     timeout: options.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS,
+    killSignal: options.killSignal ?? "SIGTERM",
   });
   if (result.error && options.allowFailure !== true) {
     throw commandFailure(command, args, result);
@@ -888,6 +912,13 @@ export function assertDockerAvailable() {
   return result.stdout.trim();
 }
 
+/** Docker's storage root (`docker info`), or null when it cannot be read. */
+export function dockerRootDir() {
+  const result = docker(["info", "--format", "{{.DockerRootDir}}"], { allowFailure: true, timeoutMs: 30_000 });
+  const root = result.status === 0 ? result.stdout.trim() : "";
+  return path.isAbsolute(root) ? root : null;
+}
+
 /** Inspects a local Docker image by reference; returns null when absent. */
 export function inspectImage(ref) {
   const result = docker(["image", "inspect", ref], { allowFailure: true });
@@ -1382,7 +1413,7 @@ export async function waitForHealth({ url, caPath = null, timeoutMs = 60_000, lo
 }
 
 /** Waits for a container to be running and stay running briefly. */
-export async function waitForContainerRunning({ containerId, timeoutMs = 10_000, logger, settleMs = 500 }) {
+export async function waitForContainerRunning({ containerId, timeoutMs = 10_000, logger, settleMs = 500, label = "workerd" }) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const info = inspectContainer(containerId);
@@ -1395,19 +1426,19 @@ export async function waitForContainerRunning({ containerId, timeoutMs = 10_000,
           return;
         }
         throw new Error(
-          `workerd container ${containerId} exited shortly after starting (status ${String(rechecked.Status)}, exit code ${String(rechecked.ExitCode)}).`,
+          `${label} container ${containerId} exited shortly after starting (status ${String(rechecked.Status)}, exit code ${String(rechecked.ExitCode)}).`,
         );
       }
       return;
     }
     if (state.Status === "exited" || state.Status === "dead") {
       throw new Error(
-        `workerd container ${containerId} is not running (status ${String(state.Status)}, exit code ${String(state.ExitCode)}).`,
+        `${label} container ${containerId} is not running (status ${String(state.Status)}, exit code ${String(state.ExitCode)}).`,
       );
     }
     if (Date.now() >= deadline) {
       throw new Error(
-        `Timed out waiting for workerd container ${containerId} to be running (status ${String(state.Status)}).`,
+        `Timed out waiting for ${label} container ${containerId} to be running (status ${String(state.Status)}).`,
       );
     }
     await sleep(100);
@@ -2057,7 +2088,36 @@ export function discoverSnapshots({ backupDir, logger }) {
  * sets under data/ and config/, and every recorded size and SHA-256 hash.
  * Returns every problem found rather than throwing so operators see all issues.
  */
-export function verifySnapshotIntegrity({ snapshot }) {
+/** Thrown by a check that was asked to stop (`shouldStop` returned true) before it finished. */
+export class StopRequested extends Error {
+  constructor() {
+    super("Stopped before the check finished.");
+    this.name = "StopRequested";
+  }
+}
+
+/** How long the checksum pass runs before it lets signal handlers and timers run. */
+const INTEGRITY_PAUSE_EVERY_MS = 100;
+
+/**
+ * Checks a snapshot directory against its manifest: the exact set of files,
+ * their sizes and SHA-256. `shouldStop` is asked before each file is hashed;
+ * when it says true this throws StopRequested. Hashing is synchronous, so the
+ * pass returns to the event loop between files at least every
+ * INTEGRITY_PAUSE_EVERY_MS: a signal handler can then run and make
+ * `shouldStop` true.
+ */
+export async function verifySnapshotIntegrity({ snapshot, shouldStop = () => false }) {
+  let pausedAt = Date.now();
+  const stopRequested = async () => {
+    if (Date.now() - pausedAt >= INTEGRITY_PAUSE_EVERY_MS) {
+      // Two turns: one setImmediate can run before the poll phase that delivers signals.
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+      pausedAt = Date.now();
+    }
+    return shouldStop();
+  };
   const problems = [];
   const { dir, manifest } = snapshot;
   const validation = validateManifest(manifest, { kind: snapshot.kind, id: snapshot.id });
@@ -2100,6 +2160,9 @@ export function verifySnapshotIntegrity({ snapshot }) {
     if (stats.size !== file.size) {
       problems.push(`data file size mismatch: ${filePath} (recorded ${file.size}, actual ${stats.size})`);
     }
+    if (await stopRequested()) {
+      throw new StopRequested();
+    }
     const digest = sha256File(absolute);
     if (digest !== file.sha256) {
       problems.push(`data file checksum mismatch: ${filePath}`);
@@ -2133,6 +2196,9 @@ export function verifySnapshotIntegrity({ snapshot }) {
     const stats = fs.statSync(absolute);
     if (stats.size !== file.size) {
       problems.push(`config file size mismatch: ${storage} (recorded ${file.size}, actual ${stats.size})`);
+    }
+    if (await stopRequested()) {
+      throw new StopRequested();
     }
     const digest = sha256File(absolute);
     if (digest !== file.sha256) {
@@ -2330,33 +2396,270 @@ export function pruneSnapshots({ backupDir, plan, logger }) {
   return removed;
 }
 
-/** Creates the exclusive operation lock inside the backup directory. */
-export function acquireLock({ backupDir, purpose, logger }) {
-  ensureDirectory(backupDir, 0o700);
-  const lockPath = path.join(backupDir, BACKUP_LOCK_FILE);
+/** The lock holder's purpose for a restore drill starts with this; the drill gives way to every other holder. */
+export const DRILL_PURPOSE_PREFIX = "restore drill";
+/** A backup or restore that finds a drill holding the lock touches this file to ask it to give way. */
+export const DRILL_YIELD_FILE = ".drill-yield-request";
+/** A yield request counts while it is this fresh: the waiter touches it every poll, so one a killed waiter left goes stale. */
+const YIELD_REQUEST_FRESH_MS = 15_000;
+/** How long a backup or restore waits for a drill to give way. The drill checks every second and between files. */
+export const DRILL_YIELD_WAIT_MS = 5 * 60_000;
+const LOCK_POLL_MS = 250;
+/** How long a run waits while another takes over a dead drill's lock; that takes microseconds. */
+const TAKEOVER_WAIT_MS = 10_000;
+
+/** The lock is held by someone else; `holder` is what the lock file says, null if it could not be read. */
+export class LockHeldError extends Error {
+  constructor(message, { holder, holderAlive }) {
+    super(message);
+    this.name = "LockHeldError";
+    this.holder = holder;
+    this.holderAlive = holderAlive;
+  }
+}
+
+/** What a lock (or takeover sentinel) file says, with its inode and exact text; null if it is missing or not a holder record. */
+function readLockHolder(lockPath) {
   let fd;
   try {
-    fd = fs.openSync(lockPath, "wx", 0o600);
+    fd = fs.openSync(lockPath, "r");
+    const ino = fs.fstatSync(fd).ino;
+    const text = fs.readFileSync(fd, "utf8");
+    const holder = JSON.parse(text);
+    return holder !== null && typeof holder === "object" && typeof holder.purpose === "string" && Number.isSafeInteger(holder.pid)
+      ? { ...holder, text, ino }
+      : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      fs.closeSync(fd);
+    }
+  }
+}
+
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
   } catch (error) {
-    if (error && error.code === "EEXIST") {
-      let existing = "";
-      try {
-        existing = fs.readFileSync(lockPath, "utf8").trim();
-      } catch {
-        // Lock content is advisory.
-      }
-      throw new Error(
-        `Another backup or restore operation appears to be running (lock ${lockPath}${existing ? `: ${existing}` : ""}). ` +
-          "Wait for it to finish. A run that was killed (SIGKILL, a crash, or a power loss) leaves this file behind and every later run stops here. " +
-          "Before you remove it, check that no backup or restore is running: `systemctl status confab-backup.service` is not active, " +
-          `and \`ps -o pid,lstart,args -p <pid>\` with the pid above shows no node process running scripts/backup.mjs or scripts/restore.mjs. ` +
-          `Then run \`rm ${lockPath}\`.`,
-      );
+    return error?.code === "EPERM";
+  }
+}
+
+function readTrimmed(file) {
+  try {
+    return fs.readFileSync(file, "utf8").trim();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What identifies a process across pid reuse and reboots: the boot id, the
+ * pid namespace, and the process's start time in clock ticks since boot
+ * (/proc/<pid>/stat field 22). Null where /proc does not say.
+ */
+function processIdentity(pid) {
+  const stat = readTrimmed(`/proc/${pid}/stat`);
+  // The command name, field 2, is in parentheses and may hold spaces and parentheses itself.
+  const fields = stat === null ? null : stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  let pidNamespace = null;
+  try {
+    pidNamespace = fs.readlinkSync("/proc/self/ns/pid");
+  } catch {
+    // Not Linux, or /proc is not mounted.
+  }
+  return {
+    bootId: readTrimmed("/proc/sys/kernel/random/boot_id"),
+    pidNamespace,
+    processStart: fields?.[19] ?? null,
+    state: fields?.[0] ?? null,
+  };
+}
+
+/**
+ * Whether the process a lock names still runs: "running", "gone", or null
+ * when the lock does not say enough to tell (written by an older version, in
+ * another pid namespace, or where /proc cannot be read). "gone" needs proof:
+ * another boot, or no process with that pid and start time.
+ */
+function holderStatus(holder) {
+  return judgeHolder(holder, processIdentity(holder.pid), () => processAlive(holder.pid));
+}
+
+/**
+ * holderStatus's rule, given what /proc says about the holder's pid now
+ * (`here`, processIdentity's shape) and whether a process with that pid runs.
+ * A zombie (Z) or dead (X) process with the recorded start time is gone.
+ */
+export function judgeHolder(holder, here, alive) {
+  const { bootId, pidNamespace, processStart } = holder;
+  if (typeof bootId !== "string" || typeof processStart !== "string" || here.bootId === null) {
+    return null;
+  }
+  if (bootId !== here.bootId) {
+    return "gone";
+  }
+  if (pidNamespace !== here.pidNamespace || here.pidNamespace === null) {
+    return null;
+  }
+  if (here.processStart === null) {
+    return alive() ? null : "gone";
+  }
+  return here.processStart === processStart && here.state !== "Z" && here.state !== "X" ? "running" : "gone";
+}
+
+/** This process's lock record: purpose, pid, time, and processIdentity's fields. */
+function lockRecord(purpose) {
+  const { bootId, pidNamespace, processStart } = processIdentity(process.pid);
+  return `${JSON.stringify({ purpose, pid: process.pid, startedAt: new Date().toISOString(), bootId, pidNamespace, processStart })}\n`;
+}
+
+/** Creates `file` holding `text`, whole, only if it does not exist (link(2) of a written temporary file). */
+function createWhole(file, text) {
+  const temporary = `${file}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
+  fs.writeFileSync(temporary, text, { mode: 0o600, flag: "wx" });
+  try {
+    fs.linkSync(temporary, file);
+    return true;
+  } catch (error) {
+    if (error?.code === "EEXIST") {
+      return false;
     }
     throw error;
+  } finally {
+    fs.rmSync(temporary, { force: true });
   }
-  const payload = JSON.stringify({ purpose, pid: process.pid, startedAt: new Date().toISOString() });
-  fs.writeFileSync(fd, `${payload}\n`);
+}
+
+/**
+ * Removes the lock file of a drill that is proven gone, so the caller can
+ * create its own. Returns false, having changed nothing, when another run is
+ * taking it over right now (the caller looks again shortly).
+ *
+ * Takers are serialised by a sentinel named for the dead lock's inode and
+ * created whole (createWhole), so it always says who made it. Only the run
+ * that creates it re-reads the lock and removes it, and only if it is still
+ * that very file: same inode, same text. Nothing else removes that file (its
+ * drill is gone, and every other taker of it waits for the sentinel), so it
+ * cannot change between that check and the unlink. A sentinel whose maker is
+ * proven gone (killed mid-takeover) is passed over for the next generation.
+ * Sentinels are removed only once the dead lock is gone, when every later
+ * re-check fails. The path is never left empty while the lock is live.
+ */
+export function takeOverDeadDrillLock(lockPath, holder, logger) {
+  const sentinel = (generation) => `${lockPath}.takeover-${holder.ino}-${generation}`;
+  const record = lockRecord("lock takeover");
+  let generation = 1;
+  while (!createWhole(sentinel(generation), record)) {
+    const maker = readLockHolder(sentinel(generation));
+    if (maker === null || holderStatus(maker) !== "gone") {
+      return false;
+    }
+    generation += 1;
+  }
+  try {
+    const current = readLockHolder(lockPath);
+    if (current !== null && current.ino === holder.ino && current.text === holder.text) {
+      fs.unlinkSync(lockPath);
+      logger?.warn(`Took over the lock of a restore drill that is no longer running (pid ${holder.pid}, started ${String(holder.startedAt)}).`);
+    }
+  } finally {
+    for (let made = 1; made <= generation; made += 1) {
+      fs.rmSync(sentinel(made), { force: true });
+    }
+  }
+  return true;
+}
+
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** Whether a backup or restore is asking the drill holding the lock to give way. */
+export function drillYieldRequested(backupDir, now = Date.now()) {
+  try {
+    const age = now - fs.statSync(path.join(backupDir, DRILL_YIELD_FILE)).mtimeMs;
+    return age >= -1000 && age < YIELD_REQUEST_FRESH_MS;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Takes the backup lock, or throws LockHeldError. A backup or restore that
+ * finds a live restore drill holding it asks the drill to give way and waits
+ * up to `drillWaitMs` (the backup always wins: the weekly drill can run again,
+ * a missed nightly cannot). A drill never waits. Anyone takes over the lock of
+ * a drill that is proven gone (holderStatus); a drill changes no live state,
+ * so nothing it left half done needs an operator. A killed backup's or
+ * restore's lock is never taken over: live state may be mid-change.
+ */
+export function acquireLock({ backupDir, purpose, logger, drillWaitMs = DRILL_YIELD_WAIT_MS }) {
+  ensureDirectory(backupDir, 0o700);
+  const lockPath = path.join(backupDir, BACKUP_LOCK_FILE);
+  const yieldPath = path.join(backupDir, DRILL_YIELD_FILE);
+  const isDrill = purpose.startsWith(DRILL_PURPOSE_PREFIX);
+  const started = Date.now();
+  const deadline = started + drillWaitMs;
+  let asked = false;
+  let fd;
+  for (;;) {
+    try {
+      fd = fs.openSync(lockPath, "wx", 0o600);
+      break;
+    } catch (error) {
+      if (!error || error.code !== "EEXIST") {
+        throw error;
+      }
+    }
+    const holder = readLockHolder(lockPath);
+    if (holder === null && Date.now() - started < 1000) {
+      // The holder creates the file, then writes it: give it a moment.
+      sleepSync(LOCK_POLL_MS);
+      continue;
+    }
+    const status = holder === null ? null : holderStatus(holder);
+    const drillHeld = holder !== null && holder.purpose.startsWith(DRILL_PURPOSE_PREFIX);
+    if (drillHeld && status === "gone") {
+      if (!takeOverDeadDrillLock(lockPath, holder, logger)) {
+        if (Date.now() - started > TAKEOVER_WAIT_MS) {
+          throw new LockHeldError(`Another run has been taking over the lock ${lockPath} of a restore drill that is no longer running for over ${TAKEOVER_WAIT_MS / 1000} seconds; remove ${lockPath}.takeover-* once no backup, restore or drill runs.`, { holder, holderAlive: false });
+        }
+        sleepSync(10);
+      }
+      continue;
+    }
+    const holderAlive = holder !== null && (status === "running" || (status === null && processAlive(holder.pid)));
+    const drillHolds = holderAlive && drillHeld;
+    if (!isDrill && drillHolds && Date.now() < deadline) {
+      fs.writeFileSync(yieldPath, `${JSON.stringify({ purpose, pid: process.pid })}\n`, { mode: 0o600 });
+      if (!asked && logger !== undefined) {
+        logger.info(`A restore drill (pid ${holder.pid}) holds the lock; it has been asked to give way. Waiting up to ${Math.round(drillWaitMs / 60_000)} minutes.`);
+      }
+      asked = true;
+      sleepSync(LOCK_POLL_MS);
+      continue;
+    }
+    if (asked) {
+      fs.rmSync(yieldPath, { force: true });
+    }
+    const shown = holder === null ? "" : `: ${holder.text.trim()}`;
+    throw new LockHeldError(
+      (asked && drillHolds ? `The restore drill holding the lock did not give way within ${Math.round(drillWaitMs / 60_000)} minutes. ` : "") +
+        `Another backup, restore, or restore drill appears to be running (lock ${lockPath}${shown}). ` +
+        "Wait for it to finish. A backup or restore that was killed (SIGKILL, a crash, or a power loss) leaves this file behind and every later run stops here " +
+        "(a killed drill's lock is taken over by the next run). " +
+        "Before you remove it, check that nothing is running: `systemctl status confab-backup.service confab-backup-verify.service` shows neither active, " +
+        "and `ps -o pid,lstart,args -p <pid>` with the pid above shows no node process running scripts/backup.mjs, scripts/restore.mjs, or scripts/backup-verify.mjs. " +
+        "If a restore was killed, read \"Interrupted or partial restore\" in docs/deployment.md before running anything else. " +
+        `Then run \`rm ${lockPath}\`.`,
+      { holder, holderAlive },
+    );
+  }
+  if (asked) {
+    fs.rmSync(yieldPath, { force: true });
+  }
+  fs.writeFileSync(fd, lockRecord(purpose));
   fs.closeSync(fd);
   if (logger !== undefined) {
     logger.info(`Acquired operation lock ${lockPath}`);
@@ -2456,6 +2759,24 @@ export function copyDataFromContainer({ containerId, destination, timeoutMs }) {
   return { destination };
 }
 
+/**
+ * Readies a copy of /data for a snapshot: removes every name that belongs to
+ * a restore (RESTORE_RESERVED_NAMES), so the manifest, made afterwards,
+ * describes exactly the data. Returns the restore state the copy showed,
+ * whether a snapshot of it may be committed (RESTORE_STATES[state].backup),
+ * and, when an interrupted restore waits for the operator, what to say.
+ */
+export function readyCopiedDataForSnapshot(dataDir, dataMount) {
+  const state = restoreStateOfCopy(dataDir);
+  // Stopped before its first move: the copy is empty and /data holds all of the data.
+  const emptyCopy = state === "split" && fs.readdirSync(path.join(dataDir, RESTORE_SAFETY_DIR_NAME)).length === 0;
+  for (const name of RESTORE_RESERVED_NAMES) {
+    fs.rmSync(path.join(dataDir, name), { recursive: true, force: true });
+  }
+  const { pending, backup } = RESTORE_STATES[state];
+  return { state, commit: backup === "commit" || emptyCopy, pending: pending ? restoreStateMessage(state, dataMount, { emptyCopy }) : null };
+}
+
 /** Hashes and records every file in a copied data directory. */
 export function collectDataManifest(dataDir) {
   requireDirectory(dataDir, "Copied data directory");
@@ -2529,82 +2850,349 @@ export function assertDataSnapshotValid({ dataManifest, workerLayout }) {
 // Restore data helper (short-lived root container on the pinned Caddy image)
 // ---------------------------------------------------------------------------
 
-const RESTORE_DATA_SCRIPT = `
+// ---- The restore's states in the data volume ------------------------------
+//
+// One table for the swap, its rollback, the finish, both operator commands
+// (--discard-safety-copy, --roll-back-to-safety-copy) and the nightly backup.
+// The state follows from the phase marker /data/.confab-restore-phase and
+// from whether the safety copy /data/.confab-restore-old exists:
+//
+// | state    | marker  | copy    | /data holds                         | the copy holds          | roll back             | discard   | backup         |
+// | idle     | none    | absent  | the live data                       | -                       | nothing               | nothing   | commits        |
+// | leftover | aside,  | absent  | complete data: from before the      | -                       | clean up              | clean up  | commits        |
+// |          | swapped |         | restore (aside), or the restore's,  |                         |                       |           |                |
+// |          |         |         | verified (swapped)                  |                         |                       |           |                |
+// | split    | aside   | present | part of the data from before        | the rest of it          | move the copy back    | refuses   | refuses (*)    |
+// | partial  | partial | present | an incomplete copy of the snapshot  | all of the data from    | delete /data, then    | refuses   | refuses        |
+// |          |         |         |                                     | before the restore      | as for split          |           |                |
+// | swapped  | swapped | present | the snapshot, never verified, and   | all of the data from    | marker undoing, then  | finishes  | commits, fails |
+// |          |         |         | whatever chat wrote since           | before the restore      | as for undoing        |           |                |
+// | undoing  | undoing | present | the restored data, or part of it    | all of the data from    | move /data into       | refuses   | refuses        |
+// |          |         |         | (the rest is in .confab-restore-    | before the restore      | .confab-restore-done, |           |                |
+// |          |         |         | done)                               |                         | then as for split     |           |                |
+// | legacy   | none    | present | unknown: an older version recorded no phase, so the copy may   | refuses               | refuses   | commits, fails |
+// |          |         |         | hold all of the previous data, part of it, or part deleted     |                       |           |                |
+// | unknown  | anything else                                                                    | refuses               | refuses   | refuses        |
+//
+// "Refuses" changes nothing and says what each side holds. A restore starts
+// only from idle or leftover. "Commits, fails": the nightly snapshot holds
+// /data without the restore's names and the run exits non-zero
+// (safety_copy_pending); in split, partial, undoing and unknown /data is
+// incomplete, so no snapshot is committed. (*) A split whose copy is still
+// empty (stopped before the first move) has all of the data in /data: commits,
+// fails.
+//
+// The swap: idle -> marker aside -> each entry of /data renamed into the copy
+// (split) -> marker partial -> the snapshot copied in and chowned (partial)
+// -> marker swapped (swapped). Finishing, once health passed: the copy is
+// renamed to .confab-restore-done, which is the commit (leftover), then the
+// marker and that directory are removed (idle).
+// The roll-back from swapped: marker undoing, .confab-restore-done made and
+// the next marker (aside) written to its temporary file, all before the first
+// move (undoing) -> each entry of /data renamed into .confab-restore-done ->
+// that marker renamed into place (split). From partial: each entry of /data,
+// an incomplete copy of a snapshot that is still whole, deleted -> marker
+// aside (split). From split: each entry of the copy renamed back -> the empty
+// copy removed (leftover) -> the marker and .confab-restore-done removed
+// (idle).
+//
+// Why a crash anywhere is recoverable without loss: an entry moves by
+// rename(2) within one file system, so it is in exactly one place, and a move
+// never overwrites (an entry already at the target stops the move). Before a
+// marker changes, `sync -f` makes every earlier move or deletion durable, and
+// the new marker is written to a new file, synced and renamed into place, so
+// after a crash the marker never claims more than the moves made. Within a
+// phase any subset of its moves may have happened, and that phase's recovery
+// handles every subset: in partial, a crash after some or all of the
+// incomplete copy was deleted reads as partial again, and deleting the rest
+// and writing the marker can run again. Only the incomplete copy is deleted
+// before what replaces it is complete: the restored data only after the
+// previous data is back, the previous data only by the finish's rename after
+// health passed. Every step can run again.
+//
+// A full disk: moves, deletions and renames need no free space. The roll-back
+// from partial deletes the incomplete copy before it writes anything, so its
+// only write (the marker) comes after space was freed. The roll-back from
+// swapped writes its marker, its directory and its next marker before anything
+// moves: if there is no room even for those, it stops with /data unchanged
+// (the restored data, complete) and the restore leaves chat stopped and says
+// so; the restored data is never deleted to make room. The restore's
+// free-space check keeps a margin for these.
+// Entries with the reserved names inside a snapshot are never restored.
+const RESTORE_STATE_PRELUDE = `
 set -eu
 SAFETY=/data/${RESTORE_SAFETY_DIR_NAME}
-if [ -e "$SAFETY" ]; then
-  echo "A previous restore safety directory exists at $SAFETY inside the data volume. Recover or remove it before restoring again." >&2
-  exit 3
-fi
-rollback() {
-  for entry in /data/* /data/.[!.]* /data/..?*; do
-    [ -e "$entry" ] || continue
-    [ "$entry" = "$SAFETY" ] && continue
-    rm -rf "$entry"
-  done
-  for entry in "$SAFETY"/* "$SAFETY"/.[!.]* "$SAFETY"/..?*; do
-    [ -e "$entry" ] || continue
-    mv "$entry" /data/
-  done
-  rmdir "$SAFETY" 2>/dev/null || true
+DONE=/data/${RESTORE_DONE_DIR_NAME}
+PHASE=/data/${RESTORE_PHASE_FILE_NAME}
+reserved() {
+  case "$1" in
+    ${RESTORE_RESERVED_NAMES.join("|")}) return 0 ;;
+  esac
+  return 1
 }
-mkdir -p "$SAFETY"
-move_failed=0
-for entry in /data/* /data/.[!.]* /data/..?*; do
-  [ -e "$entry" ] || continue
-  [ "$entry" = "$SAFETY" ] && continue
-  mv "$entry" "$SAFETY"/ || { move_failed=1; break; }
+move_entries() {
+  for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    name=\${entry##*/}
+    reserved "$name" && continue
+    if [ -e "$2/$name" ] || [ -L "$2/$name" ]; then
+      echo "Both $1 and $2 hold $name; nothing was moved over it." >&2
+      return 1
+    fi
+    mv "$entry" "$2/$name" || return 1
+  done
+}
+remove_entries() {
+  for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    reserved "\${entry##*/}" && continue
+    rm -rf "$entry" || return 1
+  done
+}
+phase() {
+  if [ -e "$PHASE" ]; then cat "$PHASE"; else echo none; fi
+}
+commit_phase() {
+  sync -f /data && mv "$PHASE.new" "$PHASE" && sync -f /data
+}
+# busybox printf says nothing when a write fails (ENOSPC included), so this says what failed and how much room is left.
+write_marker() {
+  printf '%s\\n' "$1" > "$PHASE.new" && return
+  echo "Could not write the restore's phase marker ($1) to $PHASE.new; the file system that holds /data has $(stat -f -c '%a blocks of %S bytes' /data) free." >&2
+  return 1
+}
+set_phase() {
+  write_marker "$1" && commit_phase
+}
+clear_phase() {
+  sync -f /data && rm -f "$PHASE" "$PHASE.new" && sync -f /data
+}
+state() {
+  current=$(phase)
+  if [ -d "$SAFETY" ] && [ ! -L "$SAFETY" ]; then
+    case "$current" in
+      none) echo legacy ;; aside) echo split ;; partial) echo partial ;; swapped) echo swapped ;; undoing) echo undoing ;; *) echo unknown ;;
+    esac
+  elif [ -e "$SAFETY" ] || [ -L "$SAFETY" ]; then
+    echo unknown
+  else
+    case "$current" in
+      none) echo idle ;; aside|swapped) echo leftover ;; *) echo unknown ;;
+    esac
+  fi
+}
+clean_up() {
+  clear_phase && rm -rf "$DONE"
+}
+roll_back() {
+  case "$(state)" in
+    idle|leftover) return ;;
+    swapped) set_phase undoing || return 1 ;;
+    undoing|split|partial) ;;
+    *) echo "restore-state-refused $(state)"; return 3 ;;
+  esac
+  case "$(phase)" in
+    undoing) mkdir -p "$DONE" && write_marker aside && move_entries /data "$DONE" && commit_phase || return 1 ;;
+    partial) remove_entries /data && set_phase aside || return 1 ;;
+  esac
+  move_entries "$SAFETY" /data && sync -f /data && rmdir "$SAFETY"
+}
+finish() {
+  case "$(state)" in
+    idle|leftover) clean_up; return ;;
+    swapped) rm -rf "$DONE" && mv "$SAFETY" "$DONE" && clean_up ;;
+    *) echo "restore-state-refused $(state)"; return 3 ;;
+  esac
+}
+`;
+
+/** The data volume's restore states (see the table above): what a refusal says each side holds, and what each command does. */
+export const RESTORE_STATES = Object.freeze({
+  idle: { pending: false, backup: "commit", data: "the live data", copy: null },
+  leftover: { pending: false, backup: "commit", data: "complete data", copy: null },
+  split: {
+    pending: true,
+    backup: "refuse",
+    stopped: "while moving the data from before it aside",
+    data: "part of the data from before that restore",
+    copy: "the rest of it; no snapshot data had been copied yet",
+  },
+  partial: {
+    pending: true,
+    backup: "refuse",
+    stopped: "while copying the snapshot in (or a roll-back stopped while deleting that copy)",
+    data: "an incomplete copy of the snapshot",
+    copy: "all of the data from before that restore",
+  },
+  swapped: {
+    pending: true,
+    backup: "commit",
+    stopped: "after the snapshot was copied in, before it was verified",
+    data: "the snapshot's data, which that restore never verified, and anything chat wrote after it came back",
+    copy: "all of the data from before that restore",
+  },
+  undoing: {
+    pending: true,
+    backup: "refuse",
+    stopped: "while its roll-back was moving the restored data aside",
+    data: `the restored data or part of it (the rest is in ${RESTORE_DONE_DIR_NAME})`,
+    copy: "all of the data from before that restore",
+  },
+  legacy: {
+    pending: true,
+    backup: "commit",
+    stopped: "under an older version, which recorded no phase",
+    data: "what that restore left: this version cannot tell whether that is complete",
+    copy: "all of the data from before that restore, or part of it (the rest still in /data), or what an interrupted clean-up had not yet deleted",
+  },
+  unknown: {
+    pending: true,
+    backup: "refuse",
+    stopped: "and left a phase marker this version does not recognise with it",
+    data: "data in a state this version cannot tell",
+    copy: "an unknown part of the data",
+  },
+});
+
+/** The restore state a copy of /data shows (the same rule as the helper's state()), read from the copy itself. */
+export function restoreStateOfCopy(dataDir) {
+  let marker = "none";
+  try {
+    // $(cat) drops trailing newlines and nothing else.
+    marker = fs.readFileSync(path.join(dataDir, RESTORE_PHASE_FILE_NAME), "utf8").replace(/\n+$/, "");
+  } catch (error) {
+    if (error?.code !== "ENOENT") {
+      marker = "unreadable";
+    }
+  }
+  let copy = "absent";
+  try {
+    copy = fs.lstatSync(path.join(dataDir, RESTORE_SAFETY_DIR_NAME)).isDirectory() ? "dir" : "other";
+  } catch {
+    // absent
+  }
+  const byMarker =
+    copy === "dir"
+      ? { none: "legacy", aside: "split", partial: "partial", swapped: "swapped", undoing: "undoing" }
+      : copy === "absent"
+        ? { none: "idle", aside: "leftover", swapped: "leftover" }
+        : {};
+  return Object.hasOwn(byMarker, marker) ? byMarker[marker] : "unknown";
+}
+
+/** What an interrupted restore left, what each side holds, and the way forward, for a state whose `pending` is true. */
+export function restoreStateMessage(state, dataMount, { emptyCopy = false } = {}) {
+  const where = dataMount.type === "volume" ? `the data volume ${dataMount.name}` : `the data directory ${dataMount.hostPath}`;
+  if (emptyCopy) {
+    return (
+      `An interrupted restore left an empty ${RESTORE_SAFETY_DIR_NAME} in ${where}, so /data holds all of the data. Nothing was changed. Run:\n` +
+      `  node scripts/restore.mjs --roll-back-to-safety-copy  remove the empty safety copy, the phase marker, and ${RESTORE_DONE_DIR_NAME} if an earlier roll-back left it (it holds only restored data that roll-back moved aside); the data in /data is not moved or deleted\n` +
+      'See "Interrupted or partial restore" in docs/deployment.md.'
+    );
+  }
+  const info = RESTORE_STATES[state];
+  const facts =
+    `An interrupted restore left ${RESTORE_SAFETY_DIR_NAME} in ${where}. It stopped ${info.stopped}: ` +
+    `/data holds ${info.data}, and ${RESTORE_SAFETY_DIR_NAME} holds ${info.copy}. Nothing was changed. `;
+  if (state === "swapped") {
+    return (
+      `${facts}Decide which data to keep, then run one of:\n` +
+      "  node scripts/restore.mjs --discard-safety-copy       keep the current data and delete the safety copy\n" +
+      "  node scripts/restore.mjs --roll-back-to-safety-copy  put the safety copy back, replacing the current data\n" +
+      'See "Interrupted or partial restore" in docs/deployment.md.'
+    );
+  }
+  if (state === "split" || state === "partial" || state === "undoing") {
+    const rollBack = {
+      split: "move the rest of the data back; nothing is deleted",
+      partial: "delete the incomplete copy, then put the data from before that restore back",
+      undoing: "finish moving the restored data aside, put the data from before that restore back, then delete the restored data",
+    }[state];
+    return (
+      `${facts}/data is not complete, so it cannot be kept. Run:\n` +
+      `  node scripts/restore.mjs --roll-back-to-safety-copy  ${rollBack}\n` +
+      'See "Interrupted or partial restore" in docs/deployment.md.'
+    );
+  }
+  return (
+    `${facts}Neither --discard-safety-copy nor --roll-back-to-safety-copy acts on it, because either could lose data. ` +
+    'Follow "A safety copy this version cannot read" in docs/deployment.md.'
+  );
+}
+
+/**
+ * Why a backup fails when workerd is already stopped with a non-zero exit
+ * code, so it cannot be stopped gracefully. On a volume that may be
+ * incomplete (a state whose backup refuses, or legacy) that is the
+ * interrupted restore, and starting workerd is never the advice.
+ */
+export function stoppedWorkerdFailure(state, dataMount, exitCode) {
+  if (RESTORE_STATES[state].backup === "refuse" || state === "legacy") {
+    return {
+      code: "safety_copy_pending",
+      message: `${restoreStateMessage(state, dataMount)} No snapshot was created: /data ${state === "legacy" ? "may not be" : "is not"} complete. Do not start workerd before you resolve it.`,
+    };
+  }
+  return {
+    code: "stop_failed",
+    message:
+      `workerd is not running and its previous exit code was ${exitCode}, which suggests it did not stop gracefully. ` +
+      "Start the service, confirm health, and rerun the backup so it can be stopped gracefully; no snapshot was created and prior snapshots are untouched.",
+  };
+}
+
+const RESTORE_DATA_SCRIPT = `${RESTORE_STATE_PRELUDE}
+case "$(state)" in
+  idle|leftover) clean_up ;;
+  *) echo "restore-data-refused-safety-copy $(state)"; exit 3 ;;
+esac
+fail() {
+  echo "$1; rolling back the previous data directory." >&2
+  { roll_back && clean_up; } || echo "The rollback did not finish." >&2
+  exit 1
+}
+set_phase aside
+mkdir "$SAFETY"
+move_entries /data "$SAFETY" || fail "Moving the previous data directory aside failed"
+set_phase partial || fail "Recording the restore's phase failed"
+for entry in /restore/${DATA_DIR_NAME}/* /restore/${DATA_DIR_NAME}/.[!.]* /restore/${DATA_DIR_NAME}/..?*; do
+  [ -e "$entry" ] || [ -L "$entry" ] || continue
+  reserved "\${entry##*/}" && continue
+  cp -a "$entry" /data/ || fail "Copying snapshot data failed"
 done
-if [ "$move_failed" -ne 0 ]; then
-  echo "Moving the previous data directory aside failed; rolling back." >&2
-  rollback
-  exit 1
-fi
-if ! cp -a /restore/${DATA_DIR_NAME}/. /data/; then
-  echo "Copying snapshot data failed; rolling back the previous data directory." >&2
-  rollback
-  exit 1
-fi
-if ! chown -R 65532:65532 /data || ! chmod -R u+rwX /data; then
-  echo "Setting restored ownership (65532:65532) failed; rolling back the previous data directory." >&2
-  rollback
-  exit 1
-fi
+{ chown -R 65532:65532 /data && chmod -R u+rwX /data; } || fail "Setting restored ownership (65532:65532) failed"
+set_phase swapped || fail "Recording the restore's phase failed"
 echo "restore-data-ok"
 `;
 
-const ROLLBACK_DATA_SCRIPT = `
-set -eu
-SAFETY=/data/${RESTORE_SAFETY_DIR_NAME}
-if [ ! -d "$SAFETY" ]; then
-  echo "rollback-data-ok"
-  exit 0
-fi
-for entry in /data/* /data/.[!.]* /data/..?*; do
-  [ -e "$entry" ] || continue
-  [ "$entry" = "$SAFETY" ] && continue
-  rm -rf "$entry"
-done
-for entry in "$SAFETY"/* "$SAFETY"/.[!.]* "$SAFETY"/..?*; do
-  [ -e "$entry" ] || continue
-  mv "$entry" /data/
-done
-rmdir "$SAFETY"
-chown -R 65532:65532 /data
-chmod -R u+rwX /data
-echo "rollback-data-ok"
+const ROLLBACK_DATA_SCRIPT = `${RESTORE_STATE_PRELUDE}
+roll_back && clean_up && echo "rollback-data-ok"
 `;
 
-const FINALIZE_DATA_SCRIPT = `
-set -eu
-SAFETY=/data/${RESTORE_SAFETY_DIR_NAME}
-rm -rf "$SAFETY"
-if [ -e "$SAFETY" ]; then
-  echo "Could not remove $SAFETY." >&2
-  exit 1
-fi
-echo "finalize-data-ok"
+// The roll-back without the clean-up: /data is left leftover (complete, no safety copy).
+const ROLLBACK_KEEP_MARKER_SCRIPT = `${RESTORE_STATE_PRELUDE}
+roll_back && echo "rollback-data-ok"
 `;
+
+// Commits a verified restore, or --discard-safety-copy: the rename is the commit.
+const FINISH_DATA_SCRIPT = `${RESTORE_STATE_PRELUDE}
+finish && echo "finish-data-ok"
+`;
+
+const RESTORE_STATE_SCRIPT = `${RESTORE_STATE_PRELUDE}
+echo "restore-state $(state)"
+echo "data-space $(stat -f -c '%a %S' /data)"
+echo "restore-phase $(phase | tr -c 'a-z\\n' '?' | head -n 1) $(stat -c %Y "$PHASE" 2> /dev/null || echo 0)"
+`;
+
+/** The helper scripts, for the Docker test that stops each at every step: each starts with `prelude`. */
+export const RESTORE_DATA_SCRIPTS = Object.freeze({
+  prelude: RESTORE_STATE_PRELUDE,
+  swap: RESTORE_DATA_SCRIPT,
+  rollBack: ROLLBACK_DATA_SCRIPT,
+  finish: FINISH_DATA_SCRIPT,
+  state: RESTORE_STATE_SCRIPT,
+});
 
 const INSPECT_DATA_SCRIPT = `
 set -eu
@@ -2631,11 +3219,28 @@ function dataMountArgs(dataMount, extraMounts = []) {
   return args;
 }
 
-/** Runs a short-lived root shell helper container (no network) against /data. */
+/** The data helper label's value: which data volume or directory a helper works on, so one install never touches another's helpers. */
+function dataHelperLabel(dataMount) {
+  const target = dataMount.type === "volume" ? `volume:${dataMount.name}` : `bind:${sha256Text(path.resolve(dataMount.hostPath)).slice(0, 32)}`;
+  return `${DATA_HELPER_LABEL}=${target}`;
+}
+
+/**
+ * Runs a short-lived root shell helper container (no network) against /data.
+ * The timeout is real: the CLI is killed with SIGKILL and the named container
+ * removed. A gentler signal is forwarded to the shell, which as PID 1 may
+ * ignore it, and the CLI would then wait for the container to exit. `timedOut` says the helper was stopped, so whatever it
+ * was doing may be half done. Throws if the container cannot be removed.
+ */
 export function runDataHelper({ dataMount, helperImage, extraMounts = [], script, timeoutMs = 300_000 }) {
+  const name = `confab-data-helper-${crypto.randomBytes(6).toString("hex")}`;
   const args = [
     "run",
     "--rm",
+    "--name",
+    name,
+    "--label",
+    dataHelperLabel(dataMount),
     "--network",
     "none",
     "--user",
@@ -2647,40 +3252,187 @@ export function runDataHelper({ dataMount, helperImage, extraMounts = [], script
     "-c",
     script,
   ];
-  const result = docker(args, { allowFailure: true, timeoutMs });
-  return result;
+  const result = docker(args, { allowFailure: true, timeoutMs, killSignal: "SIGKILL" });
+  const timedOut = result.error?.code === "ETIMEDOUT";
+  if (timedOut) {
+    docker(["rm", "-f", name], { allowFailure: true, timeoutMs: 60_000 });
+    if (docker(["ps", "-aq", "--filter", `name=^${name}$`], { allowFailure: true }).stdout.trim() !== "") {
+      throw new Error(`The data helper ${name} timed out after ${timeoutMs}ms and could not be removed; it may still be changing /data. Remove it (docker rm -f ${name}) before anything else.`);
+    }
+  }
+  return { ...result, timedOut };
+}
+
+/** A restore refused to start: an interrupted restore left its safety copy. Nothing was changed. */
+export class SafetyCopyPresentError extends Error {
+  constructor(dataMount, state) {
+    super(restoreStateMessage(state, dataMount));
+    this.name = "SafetyCopyPresentError";
+    this.state = state;
+  }
+}
+
+/** The restore state of /data (RESTORE_STATES). */
+export function readRestoreState({ dataMount, helperImage }) {
+  return inspectRestoreState({ dataMount, helperImage }).state;
+}
+
+/**
+ * The restore state of /data, the free bytes and block size of the file
+ * system that holds it, and the phase marker's text (null when it is not
+ * plain lowercase letters) and modification time in ms (0 with no marker).
+ */
+export function inspectRestoreState({ dataMount, helperImage }) {
+  const result = runDataHelper({ dataMount, helperImage, script: RESTORE_STATE_SCRIPT, timeoutMs: 120_000 });
+  const state = /^restore-state (\w+)$/m.exec(result.stdout)?.[1];
+  const space = /^data-space (\d+) (\d+)$/m.exec(result.stdout);
+  const phase = /^restore-phase (\S*) (\d+)$/m.exec(result.stdout);
+  if (result.status === 0 && state !== undefined && Object.hasOwn(RESTORE_STATES, state) && space !== null) {
+    const unit = Number(space[2]);
+    return { state, free: Number(space[1]) * unit, unit, phase: /^[a-z]+$/.test(phase?.[1] ?? "") ? phase[1] : null, phaseMtimeMs: Number(phase?.[2] ?? 0) * 1000 };
+  }
+  throw new Error(`Could not read the restore state of /data: ${trimOutput(result.stderr) || `helper exited ${String(result.status)}`}`);
+}
+
+/** Units of margin a restore keeps free beyond the snapshot: directories, the restore's markers, and what chat writes meanwhile. */
+export const RESTORE_SPACE_MARGIN_UNITS = 16384;
+
+/**
+ * The room a snapshot's data needs in the file system that holds /data, beside
+ * the current data, which stays until the restore is verified: its bytes, two
+ * allocation units a file (a part-used last block, a directory), and the margin.
+ */
+export function restoreSpaceNeeded({ totalBytes, fileCount, unit }) {
+  return totalBytes + (2 * fileCount + RESTORE_SPACE_MARGIN_UNITS) * unit;
+}
+
+/**
+ * Finishes a swapped restore: renames the safety copy to .confab-restore-done
+ * (the commit) and deletes it; in idle or leftover only removes leftovers.
+ * Refuses every other state, having changed nothing. /data is never touched.
+ */
+export function finishDataRestore({ dataMount, helperImage }) {
+  const result = runDataHelper({ dataMount, helperImage, script: FINISH_DATA_SCRIPT, timeoutMs: 3_600_000 });
+  if (result.status !== 0 || !result.stdout.includes("finish-data-ok")) {
+    const refused = /^restore-state-refused (\w+)$/m.exec(result.stdout)?.[1];
+    throw new Error(
+      refused !== undefined && Object.hasOwn(RESTORE_STATES, refused)
+        ? restoreStateMessage(refused, dataMount)
+        : `Could not remove the safety copy.\n${trimOutput(result.stderr) || trimOutput(result.stdout) || `helper exited ${String(result.status)}`}`,
+    );
+  }
 }
 
 /**
  * Replaces /data contents with the snapshot data inside a transactional helper:
  * the previous contents move to a hidden safety directory, the snapshot is
- * copied in, and ownership becomes 65532:65532. Any failure rolls back to the
- * previous data before returning non-zero.
+ * copied in, and ownership becomes 65532:65532. A failure inside the helper
+ * rolls back before it exits; any failure here (a timeout included) may leave
+ * the swap half done, so the caller rolls back with rollbackDataRestore.
+ * Throws SafetyCopyPresentError, having changed nothing, unless /data is idle
+ * or holds only a finished restore's leftovers (RESTORE_STATES).
  */
-export function restoreDataTransaction({ dataMount, helperImage, snapshotDir, logger }) {
+export function restoreDataTransaction({ dataMount, helperImage, snapshotDir, logger, timeoutMs = 3_600_000 }) {
   requireDirectory(snapshotDir, "Snapshot directory");
   const result = runDataHelper({
     dataMount,
     helperImage,
     extraMounts: ["-v", `${snapshotDir}:/restore:ro`],
     script: RESTORE_DATA_SCRIPT,
+    timeoutMs,
   });
+  const refused = /^restore-data-refused-safety-copy (\w+)$/m.exec(result.stdout)?.[1];
+  if (result.status === 3 && refused !== undefined && Object.hasOwn(RESTORE_STATES, refused)) {
+    throw new SafetyCopyPresentError(dataMount, refused);
+  }
+  if (result.timedOut) {
+    throw new Error(`Restoring data into /data did not finish within ${Math.round(timeoutMs / 1000)}s; the helper was stopped.`);
+  }
   if (result.status !== 0 || !result.stdout.includes("restore-data-ok")) {
     throw new Error(
-      `Restoring data into /data failed; the previous data directory was left in place.\n${trimOutput(result.stderr) || trimOutput(result.stdout) || `helper exited ${String(result.status)}`}`,
+      `Restoring data into /data failed.\n${trimOutput(result.stderr) || trimOutput(result.stdout) || `helper exited ${String(result.status)}`}`,
     );
   }
-  if (logger !== undefined) {
-    logger.info("Restored snapshot data into /data with ownership 65532:65532 (previous data staged for rollback)");
-  }
+  logger?.info("Restored snapshot data into /data with ownership 65532:65532 (previous data staged for rollback)");
 }
 
-/** Rolls /data back to the content preserved in the restore safety directory. */
-export function rollbackDataRestore({ dataMount, helperImage, logger }) {
-  const result = runDataHelper({ dataMount, helperImage, script: ROLLBACK_DATA_SCRIPT });
+/**
+ * Removes data helper containers a killed docker client left behind (Created
+ * or Exited, holding this install's data volume or directory), and throws if
+ * one is still running: an earlier restore's helper is then still changing
+ * /data. Called under the backup lock, before anything live changes.
+ */
+export function clearLeftoverDataHelpers(dataMount) {
+  const label = dataHelperLabel(dataMount);
+  const listed = docker(["ps", "-a", "--filter", `label=${label}`, "--format", "{{.ID}}\t{{.State}}"]).stdout;
+  const leftovers = [];
+  for (const line of listed.split(/\r?\n/)) {
+    const [id, state] = line.trim().split("\t");
+    if (id === undefined || id === "") {
+      continue;
+    }
+    if (state === "running" || state === "restarting") {
+      throw new Error(
+        `A data helper container (${id}) from an earlier restore is still running against /data. Wait for it to exit (docker ps --filter label=${label}); no live state was changed.`,
+      );
+    }
+    leftovers.push(id);
+  }
+  if (leftovers.length > 0) {
+    docker(["rm", "-f", ...leftovers]);
+  }
+  return leftovers.length;
+}
+
+/** The named volumes Docker holds for a Compose project. */
+export function listProjectVolumes(projectName) {
+  assertValidComposeProjectName(projectName);
+  return docker(["volume", "ls", "-q", "--filter", `label=com.docker.compose.project=${projectName}`])
+    .stdout.split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+/** The networks Docker holds for a Compose project. */
+export function listProjectNetworks(projectName) {
+  assertValidComposeProjectName(projectName);
+  return docker(["network", "ls", "-q", "--filter", `label=com.docker.compose.project=${projectName}`])
+    .stdout.split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+/** The Compose services of a project whose container is running now. */
+export function runningServices(projectName) {
+  assertValidComposeProjectName(projectName);
+  const result = docker([
+    "ps",
+    "--filter",
+    `label=com.docker.compose.project=${projectName}`,
+    "--filter",
+    "status=running",
+    "--format",
+    '{{.Label "com.docker.compose.service"}}',
+  ]);
+  return [...new Set(result.stdout.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0))].sort();
+}
+
+/**
+ * Rolls /data back to the data from before the restore, from any state a
+ * restore can be in (RESTORE_STATES); repeatable. Refuses legacy and unknown,
+ * having changed nothing. With `keepLeftover`, /data is left leftover (the
+ * data complete, the marker and .confab-restore-done still there) for
+ * finishDataRestore to clean up.
+ */
+export function rollbackDataRestore({ dataMount, helperImage, logger, keepLeftover = false }) {
+  clearLeftoverDataHelpers(dataMount);
+  const result = runDataHelper({ dataMount, helperImage, script: keepLeftover ? ROLLBACK_KEEP_MARKER_SCRIPT : ROLLBACK_DATA_SCRIPT, timeoutMs: 3_600_000 });
   if (result.status !== 0 || !result.stdout.includes("rollback-data-ok")) {
+    const refused = /^restore-state-refused (\w+)$/m.exec(result.stdout)?.[1];
     throw new Error(
-      `Could not roll back /data from the restore safety directory.\n${trimOutput(result.stderr) || trimOutput(result.stdout)}`,
+      refused !== undefined && Object.hasOwn(RESTORE_STATES, refused)
+        ? restoreStateMessage(refused, dataMount)
+        : `Could not roll back /data from the restore safety directory.\n${trimOutput(result.stderr) || trimOutput(result.stdout)}`,
     );
   }
   if (logger !== undefined) {
@@ -2688,13 +3440,12 @@ export function rollbackDataRestore({ dataMount, helperImage, logger }) {
   }
 }
 
-/** Removes the restore safety directory after a healthy restore. */
+/** Commits a restore verified healthy: removes the safety copy and the phase marker. */
 export function finalizeDataRestore({ dataMount, helperImage, logger }) {
-  const result = runDataHelper({ dataMount, helperImage, script: FINALIZE_DATA_SCRIPT });
-  if (result.status !== 0 || !result.stdout.includes("finalize-data-ok")) {
-    throw new Error(
-      `Restored data is healthy, but the temporary pre-restore data directory could not be removed.\n${trimOutput(result.stderr) || trimOutput(result.stdout)}`,
-    );
+  try {
+    finishDataRestore({ dataMount, helperImage });
+  } catch (error) {
+    throw new Error(`Restored data is healthy, but the temporary pre-restore data directory could not be removed.\n${formatError(error)}`);
   }
   if (logger !== undefined) {
     logger.info("Removed the temporary pre-restore data safety directory");
@@ -2707,7 +3458,7 @@ export function finalizeDataRestore({ dataMount, helperImage, logger }) {
  * restore safety directory remains.
  */
 export function inspectDataOwnership({ dataMount, helperImage }) {
-  const result = runDataHelper({ dataMount, helperImage, script: INSPECT_DATA_SCRIPT });
+  const result = runDataHelper({ dataMount, helperImage, script: INSPECT_DATA_SCRIPT, timeoutMs: 3_600_000 });
   if (result.status !== 0) {
     throw new Error(
       `Could not inspect /data ownership: ${trimOutput(result.stderr) || trimOutput(result.stdout)}`,
@@ -2745,8 +3496,8 @@ export function inspectDataOwnership({ dataMount, helperImage }) {
     checked,
     offenders,
     rootOwner,
-    safetyDirPresent: topLevel.includes(RESTORE_SAFETY_DIR_NAME),
-    ok: offenders.length === 0 && !topLevel.includes(RESTORE_SAFETY_DIR_NAME),
+    safetyDirPresent: topLevel.some((entry) => RESTORE_RESERVED_NAMES.includes(entry)),
+    ok: offenders.length === 0 && !topLevel.some((entry) => RESTORE_RESERVED_NAMES.includes(entry)),
   };
 }
 

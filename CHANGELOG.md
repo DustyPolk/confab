@@ -29,8 +29,7 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   snapshot. The password and keys
   are never in a log, an argument, or `status.json`. The backup also writes
   `<CONFAB_BACKUP_DIR>/status.json` and can ping `CONFAB_BACKUP_PING_URL`. A deployment with no
-  destinations behaves as before. Restoring from a destination is not automated yet. See ADR 0009
-  and `docs/deployment.md`, "Backup destinations".
+  destinations behaves as before. See ADR 0009 and `docs/deployment.md`, "Backup destinations".
   - Each destination has one time budget for all its steps, `CONFAB_DEST_<ID>_BUDGET_MINUTES`
     (default 60). A destination that runs out fails with `budget_exceeded`.
   - SIGINT, SIGTERM, SIGHUP, or SIGQUIT (`systemctl stop`, the unit's start timeout, Ctrl-C, or a
@@ -45,8 +44,78 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   - A `rest:http://` repository with credentials must be on a loopback or private address.
   - Init refuses a repository that holds another install's snapshots unless given
     `--allow-other-install`. It keeps a new password file once `restic init` has started.
+- Restore from a destination. `node scripts/restore.mjs --from <ID> --list` shows what a
+  destination holds, and `--from <ID> --snapshot nightly-YYYY-MM-DD` downloads that snapshot and
+  restores it: the manifest is read first and checked, the disk space and the file listing are
+  checked before the download, and the staged copy goes through the same checks as a local
+  snapshot before anything live changes. It works on a host with no stack and no local snapshots,
+  needs only that destination's settings (another destination's typo does not stop it), and stops
+  cleanly on SIGINT, SIGTERM, SIGHUP, and SIGQUIT. Weekly ids are never in a destination, and say
+  so. See `docs/deployment.md`, "Restore from a destination".
+  - A manifest string holding a control character (C0, DEL, C1, a line or paragraph separator, or
+    an unpaired surrogate) is refused, and the identifiers a restore prints or passes to Docker
+    must have the form the backup writes. Paths, branch names, and package.json values are kept as
+    the backup found them, so a ZWNJ in an env file path or an emoji in a branch name still
+    restores. Every line the restore, the drill, and `--list` print writes control, bidi, and
+    invisible characters as `\u` escapes.
+  - Under sudo, restic cannot give restored files their recorded owner and reports each one. A
+    download whose only errors are those is accepted, so a root restore or drill no longer fails with
+    `download_failed`. Listing and downloading take no repository lock.
+  - A download that writes more than the manifest declares (plus two allocation units a file and
+    16,384 more, the unit measured in the staging directory so ext4 bigalloc clusters count) is
+    stopped and refused.
+  - Every data helper has a real timeout (a named container, killed and removed on timeout); a swap
+    that fails or times out is followed by the data rollback, never reported as success. A
+    Ctrl-C during the live part is answered with one line at once.
+  - A failed restore on a host with no `workerd` removes only the containers, networks and volumes
+    it created, and starts again a Caddy that ran before. Leftover data helpers are removed only
+    when they hold this install's data.
+- `pnpm backup:verify -- --destination <ID>`, the restore drill: downloads the newest snapshot in a
+  destination, runs it through the restore's checks without changing anything live, and records
+  its outcome under `drills` in `status.json`: when it ran, whether it passed, the failure code,
+  and when it last passed. `lastVerifiedAt` stays the nightly read-back's. `confab-backup-verify.timer`
+  runs it weekly on Sundays at 05:00. The backup always wins: a backup or restore that needs the lock
+  asks a running drill to give way and waits up to 5 minutes; the drill stops, records nothing, and
+  exits 75, which the unit does not count as a failure. It gives way during the restic image pull
+  too, and a stop signal ends its checksum pass after the current file. A drill killed with
+  SIGKILL (or a power loss) no longer stops the nightly: the lock records the holder's boot id and
+  process start time, and the next backup, restore or drill takes over a drill's lock once the
+  drill is proven gone. Runs that take it over at the same moment go one at a time, and a lock a
+  live run holds is never moved or removed. See `docs/deployment.md`, "Restore drill", for what it does and does not
+  prove.
+- After an interrupted restore, `node scripts/restore.mjs --roll-back-to-safety-copy` puts the data
+  from before it back, wherever the restore stopped, and `--discard-safety-copy` keeps the restore's
+  data once it had been copied in completely. The restore records each phase in
+  `/data/.confab-restore-phase` before it starts it, so both commands know whether `/data` and the
+  safety copy each hold all or part of the data. A crash at any step of the restore, the roll-back or
+  the clean-up can be recovered without losing data, and every step can run again. A command that
+  could lose data refuses and changes nothing; both refuse a safety copy left by an older version,
+  which recorded no phase (`docs/deployment.md` says what to do by hand). A roll-back goes on when
+  `workerd` does not stop cleanly, and starts it again if it was running; if only that start
+  fails, the error says the data is back, and running the command again starts `workerd`. When
+  `/data` is incomplete (the restore stopped while moving the data aside, copying the snapshot in,
+  or rolling back) and `workerd` runs, or was started after the restore stopped, the roll-back
+  refuses and changes nothing, because chat may have written to that data; `docs/deployment.md`
+  says how to keep a copy first, then roll back with `--discard-writes-to-incomplete-data`. Neither
+  command stops halfway on a signal. Until the operator chooses, a restore refuses before changing
+  anything, and the nightly backup still commits and uploads a snapshot of `/data` without the
+  restore's directories but exits non-zero with the new failure code `safety_copy_pending`; when
+  `/data` is incomplete, it commits nothing, and it never advises starting a stopped `workerd` on
+  data that is or may be incomplete, an older version's safety copy included. A restore skips those directories in an older snapshot.
+- A restore checks, before it changes anything, that the snapshot fits beside the current data
+  (which stays until the restore is verified) in the file system that holds `/data`, and refuses
+  with both figures when it does not; `--skip-free-space-check` skips the check when you are sure
+  the snapshot fits. A copy that still runs out of space is rolled back: the rollback deletes the
+  incomplete copy of the snapshot first, so it needs no free space, then puts the previous data
+  back and starts chat on it. A rollback that cannot finish never starts chat: it says what
+  `/data` holds, why it stopped (for a full disk, how much room is left) and what to run, and
+  records in the backup directory that it left chat stopped. Once space is freed,
+  `--roll-back-to-safety-copy` then puts the previous data back and brings the stack up again from
+  the previous configuration, waiting for health, as the rollback would have.
 - `pnpm test:backup-remote`, a Docker-backed test of the destinations against a pinned S3 test
-  server and a local path, with a CI job.
+  server and a local path, with a CI job. `pnpm test:backup-restore` also restores from a
+  destination on a host with no stack, and refuses hostile and damaged snapshots. It now runs in CI
+  too.
 
 ### Changed
 
@@ -62,9 +131,14 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   including whoever created the Channel, that removals are not announced, and that a removed Member
   comes back only if a member adds them again.
 - `confab-backup.service` now allows 4 hours (`TimeoutStartSec=4h`, was 2h) and sets
-  `TimeoutStopSec=2min`. `TimeoutStartSec` must cover 83 minutes (at the default copy timeout,
-  grace period, and health wait) plus every destination's budget; `docs/deployment.md`,
+  `TimeoutStopSec=2min`. `TimeoutStartSec` must cover 88 minutes (at the default copy timeout,
+  grace period, health wait, and the wait for a restore drill to give way) plus every destination's budget; `docs/deployment.md`,
   "Scheduling", has the formula. A run under systemd warns, naming the numbers, when it does not.
+- The backup warns, naming the numbers, when `TimeoutStopSec` is shorter than the longest exit path
+  (a stop that lands while `workerd` is stopping: its grace period, the restart, the health wait,
+  and the ping), and flags every `CONFAB_DEST_` variable that is not a destination setting, a
+  lowercase ID or a mistyped setting name included. The ping paragraph no longer claims a ping
+  for a signal that arrives before the lock.
 - A backup whose `workerd` stop is cut short (for example by `systemctl stop`) now waits for
   `workerd` to finish stopping before it starts it again, and checks health afterwards. Before,
   `workerd` could be left stopped.
@@ -79,6 +153,28 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - An installed `confab-backup.service` keeps its old timeouts until you install the new unit file
   again (`sudo install -m 0644 deploy/systemd/confab-backup.service /etc/systemd/system/`, then
   `sudo systemctl daemon-reload`). Do this before you add backup destinations.
+- A restore by 0.2.0-beta.2 or earlier that was interrupted left `/data/.confab-restore-old` with
+  no `/data/.confab-restore-phase` next to it. To check, look at the data volume:
+  `docker run --rm --network none --mount type=volume,source=confab_data,target=/data,readonly,volume-nocopy --entrypoint ls caddy:2.11.9 -la /data`.
+  After the upgrade, a restore refuses while that directory exists, and so do
+  `--discard-safety-copy` and `--roll-back-to-safety-copy`, because this version cannot tell how
+  much of the data each side holds. The nightly backup still commits and uploads `/data` without
+  that directory, then exits non-zero with `safety_copy_pending` every night until it is resolved.
+  Copy the volume aside, then follow "A safety copy this version cannot read" in
+  `docs/deployment.md`, which checks `/data` against the snapshot's manifest (every file there, and
+  none shorter) before anything is deleted.
+
+### Fixed
+
+- Ctrl-C during a restore could leave chat down. The terminal's signal reached the Docker commands
+  the restore runs, killing `docker compose up` or the data swap halfway, and a rollback could say
+  the previous stack was back while a container sat in Created. Docker commands now run in a
+  session of their own. A signal while the restore changes live state lets it finish (or roll
+  back), then it exits 128 plus the signal number and says which happened. A rollback says the
+  stack is back only once every service that ran before is running and the health check passes.
+  A restore interrupted by SIGKILL leaves its safety copy for the operator: the next restore
+  refuses before changing anything and names the command that resolves it. A failed restore on a
+  new host removes the containers, network, and volumes it created.
 
 ## [0.2.0-beta.2] - 2026-12-20
 

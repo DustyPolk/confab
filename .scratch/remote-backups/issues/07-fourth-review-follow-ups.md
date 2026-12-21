@@ -1,6 +1,16 @@
 # 07: Follow-ups from the fourth review of backup destinations
 
-Status: needs-triage
+Status: partly done on `feature/backup-remote-restore` (Phase 2). Done: 1, 2, 4, 6, 7. Open: 3 and 5.
+
+**Done in Phase 2:**
+
+- Item 1: `stopBoundMs` and `stopTimeoutWarnings` in `scripts/lib/destination-config.mjs` give the bound (grace + 10 s settle + 5 s restart + health wait + 10 s ping, 115 s at the defaults); the run reads `TimeoutStopSec` with `TimeoutStartSec` in one `systemctl show` and warns when it is too short. The service comment and `docs/deployment.md` state the bound. Tested in `destination-config.test.ts`.
+- Item 2: every `CONFAB_DEST_` key the pattern does not parse is a run-wide problem. Tested.
+- Item 4: `scripts/test-backup-restore.mjs` runs a backup with `CONFAB_DESTINATIONS=loc` and checks the `settingsInvalid` exit branch (non-zero, "see above", local snapshot taken, no destination named as failed).
+- Item 6: the cut-short-stop step in `scripts/test-backup-remote.mjs` waits for a marker the container's trap touches, and for the container to finish stopping, instead of a fixed 5 s.
+- Item 7: the ping paragraph in `docs/deployment.md`, ADR 0009, and `env/backup.env.example` now say a signal during the preflight sends no ping.
+
+**Still open:** item 3 (a stale `status.json` entry when no destination can be named; the item 4 test shows the entries are kept, not that they should be) and item 5 (`systemdStartTimeoutMs` was replaced by `systemdTimeouts`, which still has no test of its InvocationID check and still misses user units).
 
 **Found by:** fourth independent review of `feature/backup-destinations` at `2076bb6`. Its verdict was merge. None of these breaks an invariant.
 

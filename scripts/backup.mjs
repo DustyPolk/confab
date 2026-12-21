@@ -64,6 +64,7 @@ import {
   parsePromotionWeekday,
   planBackup,
   planRetention,
+  printable,
   promoteManifestToWeekly,
   snapshotRelativePath,
   validateManifest,
@@ -79,11 +80,12 @@ import {
   recordStatus,
   sendPing,
   signalExitCode,
-  systemdStartTimeoutMs,
+  PING_TIMEOUT_MS,
+  systemdTimeouts,
   uploadAndRecord,
   withBackupLock,
 } from "./lib/backup-run.mjs";
-import { parsePingUrl, startTimeoutWarnings } from "./lib/destination-config.mjs";
+import { parsePingUrl, startTimeoutWarnings, stopTimeoutWarnings } from "./lib/destination-config.mjs";
 import * as ops from "./lib/ops.mjs";
 import { IMAGE_CHECK_LIMIT_MS } from "./lib/restic.mjs";
 
@@ -286,11 +288,10 @@ async function runBackup({ config, plan, promotionWeekday, context, signal }) {
     } else {
       const priorExitCode = workerdContainer.state.exitCode;
       if (typeof priorExitCode === "number" && priorExitCode !== 0) {
-        throw new BackupFailure(
-          "stop_failed",
-          `workerd is not running and its previous exit code was ${priorExitCode}, which suggests it did not stop gracefully. ` +
-            "Start the service, confirm health, and rerun the backup so it can be stopped gracefully; no snapshot was created and prior snapshots are untouched.",
-        );
+        // A restore that stopped part way leaves workerd stopped on incomplete data: starting it is not the advice then.
+        const state = ops.readRestoreState({ dataMount: context.dataMount, helperImage: config.helperImageOverride ?? ops.PINNED_IMAGES.caddy });
+        const { code, message } = ops.stoppedWorkerdFailure(state, context.dataMount, priorExitCode);
+        throw new BackupFailure(code, message);
       }
       logger.info(
         "workerd was already stopped; copying the quiescent data directory and leaving the service stopped.",
@@ -341,6 +342,11 @@ async function runBackup({ config, plan, promotionWeekday, context, signal }) {
     await checkpoint("after the copy; workerd is running again and nothing was committed");
 
     // ---- Validate the copied data and build the manifest --------------------
+    // The copy loses the restore's own names first, so the manifest describes exactly what the snapshot holds.
+    const ready = ops.readyCopiedDataForSnapshot(dataDir, context.dataMount);
+    if (!ready.commit) {
+      throw new BackupFailure("safety_copy_pending", `${ready.pending} No snapshot was created: /data is not complete.`);
+    }
     const dataManifest = ops.collectDataManifest(dataDir);
     const dataStats = ops.assertDataSnapshotValid({ dataManifest, workerLayout });
     logger.info(
@@ -460,6 +466,11 @@ async function runBackup({ config, plan, promotionWeekday, context, signal }) {
       committed.afterCommitFailure = new BackupFailure(localFailureCode(error, { committed: true }), ops.formatError(error), { cause: error });
       logger.error(`${plan.nightlyId} is committed, but a later local step failed: ${ops.formatError(error)}. Prior snapshots were not pruned.`);
     }
+    // The snapshot is good, and the uploads still run, but the run fails so the unit and the /fail ping show the decision waiting.
+    if (ready.pending !== null) {
+      logger.warn(`${plan.nightlyId} is committed and holds /data as it is, without the interrupted restore's safety copy; the run will fail (safety_copy_pending).`);
+      committed.afterCommitFailure ??= new BackupFailure("safety_copy_pending", ready.pending);
+    }
   } catch (error) {
     failure = error;
   } finally {
@@ -547,11 +558,15 @@ function pruneLocal({ config, plan, snapshot }) {
   );
 }
 
+/** How long a restarted workerd gets to report healthy, or running when there is no health URL. */
+function restartWaitMs(config) {
+  return config.healthUrl !== null ? config.healthTimeoutMs : RUNNING_WAIT_MS;
+}
+
 /** The longest the local phase may take: the stop, the copy, the restart and its health wait, and a margin. */
 function localPhaseLimitMs(config, graceSeconds) {
   const stopMs = (graceSeconds + 30) * 1000;
-  const restartMs = config.healthUrl !== null ? config.healthTimeoutMs : RUNNING_WAIT_MS;
-  return stopMs + config.copyTimeoutMs + restartMs + LOCAL_MARGIN_MS;
+  return stopMs + config.copyTimeoutMs + restartWaitMs(config) + LOCAL_MARGIN_MS;
 }
 
 /**
@@ -580,12 +595,23 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem }) {
       for (const problem of settingsProblems) {
         logger.error(problem);
       }
-      for (const warning of startTimeoutWarnings({
-        unitTimeoutMs: systemdStartTimeoutMs(),
-        localMs: localPhaseLimitMs(config, ops.graceSecondsFromRendered(context.rendered)),
-        imageMs: settings.destinations.length > 0 ? IMAGE_CHECK_LIMIT_MS : 0,
-        budgetsMs: settings.destinations.map((destination) => destination.budgetMs),
-      })) {
+      const graceSeconds = ops.graceSecondsFromRendered(context.rendered);
+      const unitTimeouts = systemdTimeouts();
+      for (const warning of [
+        ...startTimeoutWarnings({
+          unitTimeoutMs: unitTimeouts?.startMs ?? null,
+          lockWaitMs: ops.DRILL_YIELD_WAIT_MS,
+          localMs: localPhaseLimitMs(config, graceSeconds),
+          imageMs: settings.destinations.length > 0 ? IMAGE_CHECK_LIMIT_MS : 0,
+          budgetsMs: settings.destinations.map((destination) => destination.budgetMs),
+        }),
+        ...stopTimeoutWarnings({
+          unitTimeoutMs: unitTimeouts?.stopMs ?? null,
+          graceSeconds,
+          healthWaitMs: restartWaitMs(config),
+          pingMs: PING_TIMEOUT_MS,
+        }),
+      ]) {
         logger.warn(warning);
       }
 
@@ -640,7 +666,9 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem }) {
   }
   const { attempts, afterCommitFailure } = outcome;
   const problems = [];
-  if (afterCommitFailure !== null) {
+  if (afterCommitFailure?.failureCode === "safety_copy_pending") {
+    problems.push(`an interrupted restore's safety copy waits for your decision (safety_copy_pending): ${afterCommitFailure.message}`);
+  } else if (afterCommitFailure !== null) {
     problems.push(`a local step after the commit failed (${afterCommitFailure.failureCode}): ${afterCommitFailure.message}`);
   }
   const failedDestinations = attempts.filter((attempt) => attempt.outcome === "failed");
@@ -702,7 +730,7 @@ main().then(
   (error) => {
     logger.error(ops.formatError(error));
     if (process.env.CONFAB_DEBUG === "1" && error instanceof Error && error.stack) {
-      process.stderr.write(`${error.stack}\n`);
+      process.stderr.write(`${error.stack.split("\n").map(printable).join("\n")}\n`);
     }
     process.exitCode = 1;
   },

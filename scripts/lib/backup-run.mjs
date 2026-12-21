@@ -6,12 +6,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { STATUS_FILE_NAME, buildStatus, parseStatus, pingUrlFor } from "./backup-status.mjs";
+import { STATUS_FILE_NAME, buildStatus, parseStatus, pingUrlFor, recordDrillRun } from "./backup-status.mjs";
 import { parseDestinations, parseSystemdTimespan } from "./destination-config.mjs";
 import * as ops from "./ops.mjs";
 import { ensureResticImage, loadSecrets, openResticSession, uploadToDestination } from "./restic.mjs";
 
-const PING_TIMEOUT_MS = 10_000;
+/** The longest the dead-man's-switch ping may take. */
+export const PING_TIMEOUT_MS = 10_000;
 
 /**
  * The signals that stop a run cleanly. SIGHUP is a dropped SSH session or a
@@ -27,34 +28,66 @@ export function signalExitCode(signal) {
 }
 
 /**
- * Holds the backup lock for `body`. Each of STOP_SIGNALS aborts the signal
- * passed to `body`, which stops at its next step; the lock is released in
- * every path but SIGKILL. The handlers come off only after the release,
- * because with no handler a signal ends the process at once, lock and all.
+ * Lets a signal that arrived while synchronous code ran (a spawnSync docker
+ * call blocks the event loop) reach its handler. Node runs signal handlers in
+ * the loop's poll phase; one setImmediate can run before that phase when this
+ * is reached from a poll-phase callback, the second cannot.
+ */
+export async function deliverPendingSignals() {
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
+/**
+ * Runs `body` with each of STOP_SIGNALS aborting the signal it is given, so
+ * it stops at its next step instead of the process ending with its resources
+ * held. The handlers come off only after `body` returns, because with no
+ * handler a signal ends the process at once. `notice` says what happens now;
+ * a function is asked at each signal, and every signal is logged, so a second
+ * Ctrl-C is answered too. `interruptedBy` is the first signal.
  *
  * @returns {Promise<{ value: unknown, interruptedBy: string | null }>}
  */
-export async function withBackupLock({ backupDir, purpose, logger }, body) {
-  const lock = ops.acquireLock({ backupDir, purpose, logger });
+export async function withStopSignals({ logger, notice = "stopping the run" }, body) {
   const controller = new AbortController();
   const onSignal = (signal) => {
+    logger.warn(`Received ${signal}; ${typeof notice === "function" ? notice() : notice}.`);
     if (!controller.signal.aborted) {
-      logger.warn(`Received ${signal}; stopping the run, recording status.json, and releasing the lock.`);
       controller.abort(signal);
     }
   };
   for (const name of STOP_SIGNALS) {
     process.on(name, onSignal);
   }
+  let value;
   try {
-    const value = await body({ lock, signal: controller.signal });
-    return { value, interruptedBy: controller.signal.aborted ? controller.signal.reason : null };
+    value = await body({ signal: controller.signal });
   } finally {
-    lock.release();
+    await deliverPendingSignals();
     for (const name of STOP_SIGNALS) {
       process.off(name, onSignal);
     }
   }
+  return { value, interruptedBy: controller.signal.aborted ? controller.signal.reason : null };
+}
+
+/**
+ * Holds the backup lock for `body`, which stops at its next step on any of
+ * STOP_SIGNALS. The lock is released in every path but SIGKILL, and before
+ * the handlers come off. A lock that cannot be taken throws before any
+ * handler is installed.
+ *
+ * @returns {Promise<{ value: unknown, interruptedBy: string | null }>}
+ */
+export async function withBackupLock({ backupDir, purpose, logger, notice = "stopping the run, recording status.json, and releasing the lock" }, body) {
+  const lock = ops.acquireLock({ backupDir, purpose, logger });
+  return withStopSignals({ logger, notice }, async ({ signal }) => {
+    try {
+      return await body({ lock, signal });
+    } finally {
+      lock.release();
+    }
+  });
 }
 
 /**
@@ -78,6 +111,33 @@ export function locateWorkerd(config) {
 }
 
 /**
+ * Where the live data volume is, for the settings loader's containment check,
+ * on a host that may have no stack: a restore on a fresh host has no workerd
+ * container yet. With one, its /data mount's host path is a forbidden root,
+ * as for the backup. Without one, the volume the restore will create is a
+ * named Docker volume (the restore refuses a Compose file that says
+ * otherwise), so Docker's storage root is forbidden, and the loader already
+ * forbids /var/lib/docker for a root that moved. `findContainer` and
+ * `dockerRoot` are replaced in tests.
+ *
+ * @returns {{ dataMount: { hostPath: string } | null, extraRoots: string[] }}
+ */
+export function locateDataRoots(config, { findContainer = ops.findServiceContainer, dockerRoot = ops.dockerRootDir } = {}) {
+  let dataMount = null;
+  const projectName = config.projectOverride ?? ops.composeProjectNameInPlace(config);
+  if (projectName !== null) {
+    try {
+      const container = findContainer(projectName, "workerd");
+      dataMount = container === null ? null : ops.containerDataMount(container.info);
+    } catch {
+      dataMount = null;
+    }
+  }
+  const root = dockerRoot();
+  return { dataMount, extraRoots: root === null ? [] : [root] };
+}
+
+/**
  * Parses the destination settings and, with `withSecrets`, checks every
  * destination's secret files. A local repository is compared with the live
  * data volume, the checkout, the backup directory, and Docker's storage by
@@ -89,9 +149,10 @@ export function locateWorkerd(config) {
  * @returns {{ ok: true, settings: { destinations: object[], resticImage: string, credentials: Map<string, Record<string, string> | null> }, rejected: { id: string, problems: string[] }[], namedIds: string[] }
  *   | { ok: false, problems: string[], namedIds: string[] }}
  */
-export function loadDestinationSettings({ config, dataMount, env = process.env, withSecrets = true }) {
+export function loadDestinationSettings({ config, dataMount, extraRoots = [], env = process.env, withSecrets = true, only = null }) {
   const parsed = parseDestinations(env, {
-    forbiddenRoots: [config.backupDir, config.repoRoot, dataMount.hostPath],
+    only,
+    forbiddenRoots: [config.backupDir, config.repoRoot, ...(dataMount === null ? [] : [dataMount.hostPath]), ...extraRoots],
     realPath: ops.realOrResolved,
     defaultResticImage: ops.PINNED_IMAGES.restic,
   });
@@ -209,6 +270,32 @@ function readStatus(backupDir) {
   }
 }
 
+/**
+ * Records a restore drill's outcome for destination `id` in status.json's
+ * `drills`, under the held backup lock. Returns the snapshot id status.json
+ * last recorded uploading to the destination (null if none) and whether
+ * anything was written: with no status.json (no backup has run) there is
+ * nothing to record on.
+ */
+export function recordDrill({ lock, backupDir, id, outcome, failureCode = null, snapshotId = null, logger }) {
+  if (!lock.held) {
+    throw new Error("Internal error: status.json is written only while the backup lock is held.");
+  }
+  const previous = readStatus(backupDir);
+  const next = recordDrillRun({ previous, now: new Date().toISOString(), id, outcome, failureCode, snapshotId });
+  const lastUploaded = previous?.destinations?.[id]?.snapshotId ?? null;
+  if (next === null) {
+    return { recorded: false, lastUploaded };
+  }
+  try {
+    ops.writeJsonFile(path.join(backupDir, STATUS_FILE_NAME), next, 0o600);
+    return { recorded: true, lastUploaded };
+  } catch (error) {
+    logger.warn(`Could not write ${STATUS_FILE_NAME}: ${ops.formatError(error)}`);
+    return { recorded: false, lastUploaded };
+  }
+}
+
 /** The destination IDs the last status.json lists, for a run whose settings are unusable. */
 export function previouslyConfiguredIds(backupDir) {
   return Object.keys(readStatus(backupDir)?.destinations ?? {});
@@ -245,13 +332,15 @@ export async function uploadAndRecord({ lock, signal, settings, refused = [], co
 }
 
 /**
- * The unit's TimeoutStartSec in milliseconds when this process is a systemd
- * system service's main invocation, or null (a manual run, or anything that
- * cannot be read). The unit comes from /proc/self/cgroup, and its
- * InvocationID must match ours, so a terminal that inherited INVOCATION_ID
- * from a user service is not mistaken for the backup unit.
+ * The unit's TimeoutStartSec and TimeoutStopSec in milliseconds when this
+ * process is a systemd system service's main invocation, or null (a manual
+ * run, or anything that cannot be read). The unit comes from /proc/self/cgroup,
+ * and its InvocationID must match ours, so a terminal that inherited
+ * INVOCATION_ID from a user service is not mistaken for the backup unit.
+ *
+ * @returns {{ startMs: number | null, stopMs: number | null } | null}
  */
-export function systemdStartTimeoutMs({ env = process.env } = {}) {
+export function systemdTimeouts({ env = process.env } = {}) {
   if (env.INVOCATION_ID === undefined) {
     return null;
   }
@@ -264,12 +353,12 @@ export function systemdStartTimeoutMs({ env = process.env } = {}) {
   if (unit === undefined) {
     return null;
   }
-  const shown = ops.run("systemctl", ["show", "-p", "InvocationID", "-p", "TimeoutStartUSec", "--", unit], { allowFailure: true, timeoutMs: 10_000 });
+  const shown = ops.run("systemctl", ["show", "-p", "InvocationID", "-p", "TimeoutStartUSec", "-p", "TimeoutStopUSec", "--", unit], { allowFailure: true, timeoutMs: 10_000 });
   const values = Object.fromEntries(shown.stdout.split("\n").map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
   if (shown.status !== 0 || values.InvocationID !== env.INVOCATION_ID) {
     return null;
   }
-  return parseSystemdTimespan(values.TimeoutStartUSec ?? "");
+  return { startMs: parseSystemdTimespan(values.TimeoutStartUSec ?? ""), stopMs: parseSystemdTimespan(values.TimeoutStopUSec ?? "") };
 }
 
 /**

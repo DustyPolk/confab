@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { BackupFailure, buildStatus, localFailureCode, parseStatus, pingUrlFor } from "../../scripts/lib/backup-status.mjs";
+import { BackupFailure, buildStatus, localFailureCode, parseStatus, pingUrlFor, recordDrillRun } from "../../scripts/lib/backup-status.mjs";
 
 describe("status.json", () => {
   const now = "2026-12-13T03:00:10.000Z";
@@ -72,6 +72,55 @@ describe("status.json", () => {
       configuredIds: ["A"],
     });
     expect(status.destinations.A).toMatchObject({ lastOutcome: "failed", failureCode: "retention_failed", lastVerifiedAt: now, lastSuccessAt: null, resticSnapshot: null });
+  });
+
+  it("records a restore drill under drills, keeps the last pass through a failure, and changes nothing else", () => {
+    const base = buildStatus({
+      previous: null,
+      now: earlier,
+      local: { outcome: "ok", snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, mode: "quiesced", outageMs: 1 },
+      attempts: [{ id: "A", outcome: "ok", snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 4, resticSnapshot: "abc", verifiedAt: null }],
+      configuredIds: ["A", "B"],
+    });
+    const passed = recordDrillRun({ previous: base, now, id: "A", outcome: "ok", snapshotId: "nightly-2026-12-13" });
+    expect(passed).toEqual({
+      ...base,
+      drills: { A: { lastRunAt: now, lastOutcome: "ok", failureCode: null, lastPassedAt: now, lastPassedSnapshotId: "nightly-2026-12-13" } },
+    });
+    expect(passed!.updatedAt).toBe(earlier);
+    expect(passed!.destinations.A!.lastVerifiedAt).toBeNull();
+    expect(parseStatus(JSON.stringify(passed))).toEqual(passed);
+
+    const later = "2026-12-21T05:00:00.000Z";
+    const failed = recordDrillRun({ previous: passed, now: later, id: "A", outcome: "failed", failureCode: "download_failed" });
+    expect(failed!.drills!.A).toEqual({ lastRunAt: later, lastOutcome: "failed", failureCode: "download_failed", lastPassedAt: now, lastPassedSnapshotId: "nightly-2026-12-13" });
+    expect(parseStatus(JSON.stringify(failed))).toEqual(failed);
+    expect(recordDrillRun({ previous: base, now, id: "B", outcome: "failed", failureCode: "not a code" })!.drills!.B!.failureCode).toBe("unknown");
+    expect(recordDrillRun({ previous: null, now, id: "A", outcome: "ok" })).toBeNull();
+
+    // The next backup keeps the drill record of every destination it still lists, and drops the rest.
+    const next = buildStatus({ previous: failed, now: later, local: { outcome: "ok", snapshotId: "nightly-2026-12-14", bytes: 1, durationMs: 1, mode: "quiesced", outageMs: 1 }, attempts: [], configuredIds: ["A"] });
+    expect(next.drills).toEqual(failed!.drills);
+    expect(buildStatus({ previous: failed, now: later, local: { outcome: "ok", snapshotId: "nightly-2026-12-14", bytes: 1, durationMs: 1, mode: "quiesced", outageMs: 1 }, attempts: [], configuredIds: ["B"] }).drills).toBeUndefined();
+  });
+
+  it("refuses a drills record that is not exactly the shape", () => {
+    const good = recordDrillRun({
+      previous: buildStatus({ previous: null, now, local: { outcome: "ok", snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, mode: "quiesced", outageMs: 1 }, attempts: [], configuredIds: [] }),
+      now,
+      id: "A",
+      outcome: "failed",
+      failureCode: "manifest_invalid",
+    })!;
+    expect(parseStatus(JSON.stringify(good))).toEqual(good);
+    const bad = (drill: unknown) => parseStatus(JSON.stringify({ ...good, drills: { A: drill } }));
+    expect(bad({ ...good.drills!.A, failureCode: "made_up" })).toBeNull();
+    expect(bad({ ...good.drills!.A, lastOutcome: "ok" })).toBeNull();
+    expect(bad({ ...good.drills!.A, lastRunAt: "yesterday" })).toBeNull();
+    expect(bad({ ...good.drills!.A, lastPassedAt: 5 })).toBeNull();
+    expect(bad({ ...good.drills!.A, lastPassedSnapshotId: "x".repeat(200) })).toBeNull();
+    expect(parseStatus(JSON.stringify({ ...good, drills: { "lower case": good.drills!.A } }))).toBeNull();
+    expect(parseStatus(JSON.stringify({ ...good, drills: [] }))).toBeNull();
   });
 
   it("refuses a status.json that is not exactly the shape", () => {

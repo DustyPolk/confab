@@ -45,6 +45,26 @@ export const STAGING_PREFIX = ".staging-";
 /** Hidden directory inside the live data volume used to stage restore rollback. */
 export const RESTORE_SAFETY_DIR_NAME = ".confab-restore-old";
 
+/**
+ * What the safety directory is renamed to once a restore is verified healthy:
+ * the rename is the commit, so a leftover under this name is only garbage.
+ */
+export const RESTORE_DONE_DIR_NAME = ".confab-restore-done";
+
+/** The restore's phase marker in the live data volume (ops.mjs, RESTORE_STATES). */
+export const RESTORE_PHASE_FILE_NAME = ".confab-restore-phase";
+
+/** Names in /data that belong to a restore, never to the data: a backup never keeps them, a restore never copies them. */
+export const RESTORE_RESERVED_NAMES = Object.freeze([
+  RESTORE_SAFETY_DIR_NAME,
+  RESTORE_DONE_DIR_NAME,
+  RESTORE_PHASE_FILE_NAME,
+  `${RESTORE_PHASE_FILE_NAME}.new`,
+]);
+
+/** Label on every short-lived data helper container, so one left by a killed docker client can be found. */
+export const DATA_HELPER_LABEL = "org.confab.data-helper";
+
 /** Docker image label carrying the pinned workerd version baked into the app image. */
 export const WORKERD_VERSION_LABEL = "org.confab.workerd-version";
 
@@ -1030,12 +1050,205 @@ function validateConfigSection(config, problems) {
  * problem found so operators see all issues at once. Used before retention
  * counts a snapshot as valid and before restore touches any live state.
  */
+/**
+ * Characters no manifest string may hold: C0 controls (tab and newline
+ * included), DEL, C1 controls, line and paragraph separators, and unpaired
+ * surrogates. A backup writes paths, branch names and package.json values as
+ * it finds them, so everything else is kept, and printed through `printable`.
+ */
+const REFUSED_CHARACTERS =
+  /[\u0000-\u001f\u007f-\u009f\u2028\u2029]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/u;
+
+/** Whether `text` holds a character no manifest string may hold (REFUSED_CHARACTERS). */
+export function hasRefusedCharacters(text) {
+  return REFUSED_CHARACTERS.test(text);
+}
+
+/**
+ * The refused characters, and those that hide or reorder text: soft hyphen,
+ * the Unicode format and bidirectional controls, and the byte order mark.
+ */
+const UNPRINTABLE_CHARACTERS =
+  /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2028\u2029\u2060-\u206f\ufeff\ufff9-\ufffb]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/gu;
+
+/** `character` as a JavaScript escape: `\u200d`, or `\u{1f469}` past the Basic Multilingual Plane. */
+export function escapeCharacter(character) {
+  const hex = character.codePointAt(0).toString(16);
+  return hex.length > 4 ? `\\u{${hex}}` : `\\u${hex.padStart(4, "0")}`;
+}
+
+/** `text` with every character in UNPRINTABLE_CHARACTERS written as its escape, so it prints as what it holds. */
+export function printable(text) {
+  return String(text).replace(UNPRINTABLE_CHARACTERS, escapeCharacter);
+}
+
+const MANIFEST_STRING_MAX = 4096;
+const MAX_REFUSED_CHARACTER_PROBLEMS = 5;
+
+/**
+ * Every key and string in the manifest, at any depth: none may hold a refused
+ * character or pass MANIFEST_STRING_MAX. A manifest from a repository is
+ * hostile, and parts of it are printed.
+ */
+function refusedCharacterProblems(manifest) {
+  const problems = [];
+  const visit = (value, at) => {
+    if (problems.length >= MAX_REFUSED_CHARACTER_PROBLEMS) {
+      return;
+    }
+    if (typeof value === "string") {
+      if (REFUSED_CHARACTERS.test(value)) {
+        problems.push(`${at} holds a control character.`);
+      } else if (value.length > MANIFEST_STRING_MAX) {
+        problems.push(`${at} is longer than ${MANIFEST_STRING_MAX} characters.`);
+      }
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => visit(item, `${at}[${index}]`));
+      return;
+    }
+    if (isPlainObject(value)) {
+      for (const [key, item] of Object.entries(value)) {
+        if (REFUSED_CHARACTERS.test(key) || key.length > 128) {
+          problems.push(`${at} has a key with a control character, or longer than 128 characters.`);
+          continue;
+        }
+        visit(item, `${at}.${key}`);
+      }
+    }
+  };
+  visit(manifest, "manifest");
+  return problems;
+}
+
+const MANIFEST_PATTERNS = {
+  toolName: /^[a-z][a-z0-9-]{0,63}$/,
+  version: /^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}$/,
+  composeName: /^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$/,
+  envName: /^[A-Za-z_][A-Za-z0-9_]{0,127}$/,
+  imageRef: /^[A-Za-z0-9][A-Za-z0-9_.\/:@+-]{0,511}$/,
+  imageId: /^sha256:[0-9a-f]{64}$/,
+  labelKey: /^[A-Za-z0-9][A-Za-z0-9_.\/-]{0,127}$/,
+  gitCommit: /^[0-9a-f]{7,64}$/,
+  // Any string: the backup copies these from Docker, the Dockerfile or package.json as it finds them.
+  text: /^/,
+};
+
+/**
+ * The manifest strings restore, the drill and --list print or pass to Docker.
+ * A string every released backup wrote in one shape is held to that shape;
+ * one it copied from the host (text) only has to be a string. Every string is
+ * still covered by refusedCharacterProblems.
+ */
+function manifestShapeProblems(m) {
+  const problems = [];
+  const check = (value, pattern, at, { optional = false, nullable = false } = {}) => {
+    if ((optional && value === undefined) || (nullable && value === null)) {
+      return;
+    }
+    if (typeof value !== "string" || !pattern.test(value)) {
+      problems.push(`${at} does not have the expected form.`);
+    }
+  };
+  const P = MANIFEST_PATTERNS;
+  if (isPlainObject(m.tool)) {
+    check(m.tool.name, P.toolName, "manifest.tool.name");
+    check(m.tool.version, P.version, "manifest.tool.version", { optional: true });
+  }
+  const deployment = isPlainObject(m.deployment) ? m.deployment : {};
+  if (Array.isArray(deployment.services)) {
+    deployment.services.forEach((service, index) => check(service, P.composeName, `deployment.services[${index}]`));
+  }
+  if (isPlainObject(deployment.dataMount) && deployment.dataMount.type === "volume") {
+    check(deployment.dataMount.name, P.composeName, "deployment.dataMount.name");
+    check(deployment.dataMount.source, P.composeName, "deployment.dataMount.source");
+  }
+  if (Array.isArray(deployment.excludedVolumes)) {
+    deployment.excludedVolumes.forEach((volume, index) =>
+      check(isPlainObject(volume) ? volume.name : undefined, P.composeName, `deployment.excludedVolumes[${index}].name`),
+    );
+  }
+  if (isPlainObject(deployment.composeEnv)) {
+    for (const key of Object.keys(deployment.composeEnv)) {
+      if (!P.envName.test(key)) {
+        problems.push("deployment.composeEnv has a key that is not an environment variable name.");
+      }
+    }
+  }
+  const image = isPlainObject(m.image) ? m.image : {};
+  if (isPlainObject(image.app)) {
+    check(image.app.ref, P.imageRef, "image.app.ref");
+    check(image.app.created, P.text, "image.app.created", { optional: true, nullable: true });
+    if (image.app.labels !== undefined) {
+      if (!isPlainObject(image.app.labels)) {
+        problems.push("image.app.labels must be an object.");
+      } else {
+        for (const [key, value] of Object.entries(image.app.labels)) {
+          if (!P.labelKey.test(key)) {
+            problems.push("image.app.labels has a key that is not a label name.");
+          }
+          check(value, P.text, "an image.app.labels value");
+        }
+      }
+    }
+  }
+  if (isPlainObject(image.pinned)) {
+    check(image.pinned.workerd, P.text, "image.pinned.workerd");
+    check(image.pinned.caddy, P.version, "image.pinned.caddy");
+    check(image.pinned.caddyImage, P.imageRef, "image.pinned.caddyImage", { optional: true, nullable: true });
+    for (const field of ["workerdImage", "nodeBuildImage"]) {
+      check(image.pinned[field], P.text, `image.pinned.${field}`, { optional: true, nullable: true });
+    }
+  }
+  for (const field of ["workerdBase", "caddy"]) {
+    const base = image[field];
+    if (base === undefined || base === null) {
+      continue;
+    }
+    if (!isPlainObject(base)) {
+      problems.push(`image.${field} must be an object or null.`);
+      continue;
+    }
+    check(base.ref, P.imageRef, `image.${field}.ref`);
+    check(base.id, P.imageId, `image.${field}.id`, { nullable: true });
+    if (base.repoDigests !== undefined) {
+      if (!Array.isArray(base.repoDigests)) {
+        problems.push(`image.${field}.repoDigests must be an array.`);
+      } else {
+        base.repoDigests.forEach((digest, index) => check(digest, P.imageRef, `image.${field}.repoDigests[${index}]`));
+      }
+    }
+  }
+  if (image.git !== undefined && image.git !== null) {
+    if (!isPlainObject(image.git)) {
+      problems.push("image.git must be an object or null.");
+    } else {
+      check(image.git.commit, P.gitCommit, "image.git.commit");
+      if (image.git.dirty !== null && typeof image.git.dirty !== "boolean") {
+        problems.push("image.git.dirty must be a boolean or null.");
+      }
+      if (image.git.branch !== null && typeof image.git.branch !== "string") {
+        problems.push("image.git.branch must be a string or null.");
+      }
+    }
+  }
+  check(image.packageVersion, P.text, "image.packageVersion", { optional: true, nullable: true });
+  return problems;
+}
+
 export function validateManifest(manifest, expected = {}) {
   const problems = [];
   if (!isPlainObject(manifest)) {
     return { ok: false, problems: ["manifest must be a JSON object."] };
   }
   const m = manifest;
+  const refused = refusedCharacterProblems(m);
+  if (refused.length > 0) {
+    // Nothing else is checked: later problems quote manifest values.
+    return { ok: false, problems: refused.map(printable) };
+  }
+  problems.push(...manifestShapeProblems(m));
   if (m.schemaVersion !== SNAPSHOT_SCHEMA_VERSION) {
     problems.push(
       `manifest.schemaVersion must be ${SNAPSHOT_SCHEMA_VERSION}; found ${JSON.stringify(m.schemaVersion)}.`,
@@ -1234,7 +1447,7 @@ export function validateManifest(manifest, expected = {}) {
     }
   }
 
-  return { ok: problems.length === 0, problems };
+  return { ok: problems.length === 0, problems: problems.map(printable) };
 }
 
 /**

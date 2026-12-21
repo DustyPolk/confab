@@ -53,16 +53,32 @@ export type ParsedDestinations =
 
 export function parseDestinations(
   env: Record<string, string | undefined>,
-  options: { forbiddenRoots?: readonly string[]; realPath?: (target: string) => string; defaultResticImage: string },
+  options: {
+    forbiddenRoots?: readonly string[];
+    realPath?: (target: string) => string;
+    defaultResticImage: string;
+    /** Read only this destination's settings (a restore or a drill), not the list or any other destination. */
+    only?: string | null;
+  },
 ): ParsedDestinations;
 
 export function parseSystemdTimespan(text: string): number | null;
 
 export function startTimeoutWarnings(input: {
+  lockWaitMs?: number;
   unitTimeoutMs: number | null;
   localMs: number;
   imageMs: number;
   budgetsMs: readonly number[];
+}): string[];
+
+export function stopBoundMs(input: { graceSeconds: number; healthWaitMs: number; pingMs: number }): number;
+
+export function stopTimeoutWarnings(input: {
+  unitTimeoutMs: number | null;
+  graceSeconds: number;
+  healthWaitMs: number;
+  pingMs: number;
 }): string[];
 
 export function checkSecretFileStats(

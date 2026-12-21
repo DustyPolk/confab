@@ -9,6 +9,8 @@ import {
   parseRepository,
   parseSystemdTimespan,
   startTimeoutWarnings,
+  stopBoundMs,
+  stopTimeoutWarnings,
   type Destination,
 } from "../../scripts/lib/destination-config.mjs";
 
@@ -118,6 +120,9 @@ describe("parseDestinations", () => {
     ["a duplicate ID", { CONFAB_DESTINATIONS: "OFFSITE,OFFSITE" }, "twice", ["OFFSITE"]],
     ["a typo in a setting", { CONFAB_DEST_OFFSITE_KEEP_DAILEY: "3" }, "CONFAB_DEST_OFFSITE_KEEP_DAILEY", ["OFFSITE"]],
     ["a setting for an unlisted ID", { CONFAB_DEST_OTHER_REPOSITORY: "/x" }, "OTHER is not in CONFAB_DESTINATIONS", ["OFFSITE"]],
+    ["a lowercase ID in a setting name", { CONFAB_DEST_offsite_KEEP_DAILY: "3" }, "CONFAB_DEST_offsite_KEEP_DAILY is not a destination setting", ["OFFSITE"]],
+    ["a digit at the end of a setting name", { CONFAB_DEST_OFFSITE_KEEP_DAILY2: "3" }, "CONFAB_DEST_OFFSITE_KEEP_DAILY2 is not a destination setting", ["OFFSITE"]],
+    ["a setting name with no ID", { CONFAB_DEST_REPOSITORY: "/x" }, "CONFAB_DEST_REPOSITORY is not a destination setting", ["OFFSITE"]],
     ["a bad restic image", { CONFAB_RESTIC_IMAGE: "restic/restic:latest" }, "CONFAB_RESTIC_IMAGE", ["OFFSITE"]],
   ])("makes the whole set unusable for %s, and names the IDs it can", (_label, extra, needle, namedIds) => {
     const parsed = parse(env(extra));
@@ -150,6 +155,51 @@ describe("parseDestinations", () => {
     expect(problems).toContain("CONFAB_DEST_OFFSITE_REPOSITORY");
     expect(problems).not.toContain("topsecret");
     expect(problems).not.toContain("AKIAEXAMPLE");
+  });
+});
+
+describe("parseDestinations for one destination (a restore or a drill)", () => {
+  const two = (extra: Record<string, string> = {}) =>
+    env({ CONFAB_DESTINATIONS: "OFFSITE,NAS", CONFAB_DEST_NAS_REPOSITORY: "/mnt/nas/r", CONFAB_DEST_NAS_PASSWORD_FILE: "/etc/confab/nas.password", ...extra });
+  const parseOnly = (settings: Record<string, string>, id: string) => parseDestinations(settings, { defaultResticImage: IMAGE, only: id });
+
+  it("reads the one destination and names it alone", () => {
+    const parsed = parseOnly(two(), "NAS");
+    expect(parsed.ok && parsed.settings.destinations.map((entry) => entry.id)).toEqual(["NAS"]);
+    expect(parsed.namedIds).toEqual(["NAS"]);
+  });
+
+  it("is not stopped by a problem that belongs to another destination, the list, or an unparsed key", () => {
+    const cases: Record<string, string>[] = [
+      { CONFAB_DEST_OFFSITE_KEEP_DAILEY: "3" },
+      { CONFAB_DEST_OFFSITE_KEEP_DAILY: "many" },
+      { CONFAB_DEST_OTHER_REPOSITORY: "/x" },
+      { CONFAB_DEST_offsite_KEEP_DAILY: "3" },
+      { CONFAB_DESTINATIONS: "OFFSITE,NAS,off-site,NAS" },
+    ];
+    for (const extra of cases) {
+      const parsed = parseOnly(two(extra), "NAS");
+      expect(parsed.ok, JSON.stringify(extra)).toBe(true);
+      expect(parsed.ok && parsed.rejected, JSON.stringify(extra)).toEqual([]);
+      expect(parsed.ok && parsed.settings.destinations.map((entry) => entry.id), JSON.stringify(extra)).toEqual(["NAS"]);
+    }
+  });
+
+  it("still reports the destination's own problems, and a typo in its own setting names", () => {
+    const own = parseOnly(two({ CONFAB_DEST_NAS_KEEP_DAILY: "many" }), "NAS");
+    expect(own.ok && own.rejected.map((entry) => entry.id)).toEqual(["NAS"]);
+    const typo = parseOnly(two({ CONFAB_DEST_NAS_KEEP_DAILY2: "3" }), "NAS");
+    expect(typo.ok).toBe(false);
+    expect(!typo.ok && typo.problems.join(" ")).toContain("CONFAB_DEST_NAS_KEEP_DAILY2");
+    const unknown = parseOnly(two({ CONFAB_DEST_NAS_KEEP_DAILEY: "3" }), "NAS");
+    expect(unknown.ok).toBe(false);
+  });
+
+  it("refuses an ID that is not listed, and a bad restic image, which every destination shares", () => {
+    const missing = parseOnly(two(), "OTHER");
+    expect(!missing.ok && missing.problems).toEqual(["OTHER is not in CONFAB_DESTINATIONS"]);
+    const image = parseOnly(two({ CONFAB_RESTIC_IMAGE: "restic/restic:latest" }), "NAS");
+    expect(!image.ok && image.problems.join(" ")).toContain("CONFAB_RESTIC_IMAGE");
   });
 });
 
@@ -374,11 +424,42 @@ describe("TimeoutStartSec against the run's limits", () => {
     expect(warning).toContain("recorded as interrupted");
   });
 
+  it("counts the wait for a restore drill to give way the lock", () => {
+    const fiveMinutes = 5 * 60_000;
+    expect(startTimeoutWarnings({ ...defaults, lockWaitMs: fiveMinutes, unitTimeoutMs: 4 * hour, budgetsMs: [hour, hour] })).toEqual([]);
+    const [warning] = startTimeoutWarnings({ ...defaults, lockWaitMs: fiveMinutes, unitTimeoutMs: 203 * 60_000, budgetsMs: [hour, hour] });
+    expect(warning).toContain("less than the 208 min this run may need: 5 min waiting for a restore drill to give way, 72 min for the local snapshot");
+  });
+
   it("warns when one run may outlast the daily timer", () => {
     const warnings = startTimeoutWarnings({ ...defaults, unitTimeoutMs: Infinity, budgetsMs: [24 * hour] });
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("more than a day");
     // A unit timeout under a day ends the run first, so only the timeout warning applies.
     expect(startTimeoutWarnings({ ...defaults, unitTimeoutMs: 4 * hour, budgetsMs: [24 * hour] }).map((text) => text.slice(0, 16))).toEqual(["TimeoutStartSec "]);
+  });
+});
+
+describe("TimeoutStopSec against the exit path", () => {
+  const defaults = { graceSeconds: 30, healthWaitMs: 60_000, pingMs: 10_000 };
+
+  it("adds the settle wait, the restart, the health wait, and the ping", () => {
+    // 30 s grace + 10 s settle + 5 s restart + 60 s health wait + 10 s ping.
+    expect(stopBoundMs(defaults)).toBe(115_000);
+  });
+
+  it("is quiet when the unit's timeout covers the bound, or is not a systemd unit", () => {
+    expect(stopTimeoutWarnings({ ...defaults, unitTimeoutMs: 120_000 })).toEqual([]);
+    expect(stopTimeoutWarnings({ ...defaults, unitTimeoutMs: 115_000 })).toEqual([]);
+    expect(stopTimeoutWarnings({ ...defaults, unitTimeoutMs: Infinity })).toEqual([]);
+    expect(stopTimeoutWarnings({ ...defaults, unitTimeoutMs: null })).toEqual([]);
+  });
+
+  it("names the numbers when a longer health wait or grace period no longer fits", () => {
+    const [longHealth] = stopTimeoutWarnings({ ...defaults, healthWaitMs: 70_000, unitTimeoutMs: 120_000 });
+    expect(longHealth).toContain("TimeoutStopSec is 120 s, less than the 125 s");
+    expect(longHealth).toContain("40 s for the stop to finish, 5 s to start workerd, 70 s for it to answer, and 10 s for the ping");
+    const [longGrace] = stopTimeoutWarnings({ ...defaults, graceSeconds: 100, unitTimeoutMs: 120_000 });
+    expect(longGrace).toContain("less than the 185 s");
   });
 });

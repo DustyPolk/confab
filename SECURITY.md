@@ -118,7 +118,9 @@ backup. Under the shipped systemd unit that is root (uid 0), with every capabili
 | --- | --- | --- |
 | A stolen bucket key, no password | See sizes, counts, and timing; delete or overwrite every object, destroying the backups; upload junk and raise the bill | Read any content, or plant a snapshot restic accepts (restic authenticates every file with password-derived keys) |
 | A hostile bucket or provider | The above, plus serve an older but genuine state (hiding recent snapshots) and send malformed responses to restic | Forge or alter content without the password. restic's container has no capabilities, a read-only root filesystem, and only its own mounts (under the shipped root unit it runs as uid 0, so a restic exploit would act as root on those mounts) |
-| The repository password and write access to the bucket | Build a snapshot restic accepts with any database contents (their own Admin account, changed passwords) | Make the restore write outside `data/` and the allowlisted configuration, since a snapshot restored from a destination goes through the same checks as a local one (restoring from a destination is by hand today) |
+| The repository password and write access to the bucket | Build a snapshot restic accepts with any database contents (their own Admin account, changed passwords) | Make the restore write outside `data/` and the allowlisted configuration, since a snapshot restored from a destination goes through the same checks as a local one, in the same code |
+| A hostile bucket answering a restore or the restore drill (`restore.mjs --from`, `backup-verify.mjs`) | Offer many snapshots, an oversized or malformed manifest, a manifest that claims more bytes than the disk has, extra files, symlinks, or devices, a corrupted or truncated pack, a tag that names a different snapshot than its manifest, hostile names and control characters, or a very slow or endless download | Cause a write outside the staging directory, or any live change before every check passes. The manifest is read first (at most 1 MiB) and refused if invalid or if the disk lacks room for its bytes plus 10%; the listing is compared with it before anything is downloaded; the download goes to a staging directory the script owns; a restic exit status other than 0 is a failure; the staged layout, every size, and every SHA-256 are checked; nothing from the repository is printed raw or used as a path; and the download is bounded by the destination's time budget. Staging is removed on every path, including a signal |
+| A tampered snapshot (genuine repository, altered content, by anyone holding the password) | Pass restic's checks and change anything the manifest also describes, including the recorded checksums if the manifest was rewritten to match | Pass the local restore checks if the manifest and the files disagree, if the file set is not exact, or if the configuration targets, modes, Compose files, or env settings are outside the allowlist; but the content of a consistent forged snapshot (its own Admin account, its own database) restores, as it would from a local copy. Treat the repository password as the key to your data |
 | The host (root or the Docker group) | Read the live data, the password files, and every snapshot | Anything beyond what that access gives today |
 
 A snapshot in a destination contains `env/production.env` (session secrets and any `SMTP_PASSWORD`),
@@ -133,8 +135,12 @@ Storage are documented by restic but were not run against those providers in thi
 
 - This is beta software and has not had an independent security audit.
 - It is designed for a single host. There is no clustering, SSO, or verification of email
-  addresses. Offsite backup is optional (see Backup destinations below); restoring straight from a
-  destination is not automated yet.
+  addresses. Offsite backup is optional (see Backup destinations below). A restore from a destination
+  trusts nothing in the snapshot (see the table), but cannot tell a genuine snapshot from one the
+  password holder forged consistently.
+- The weekly restore drill checks that the newest snapshot in a destination downloads and passes the
+  restore's checks; it does not prove the restore's live steps, the app image, or that the snapshot
+  is the data you expect (`docs/deployment.md`, "Restore drill").
 - Known, accepted limitation: Channel slugs are unique across public and private Channels, so a
   Member who tries to create a Channel with a guessed slug learns whether a private Channel with
   that slug exists.

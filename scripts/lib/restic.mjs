@@ -105,8 +105,8 @@ export function ensureCacheDir(backupDir, destination) {
   return dir;
 }
 
-/** Calls `onLine` for each complete line of a stream; a line over MAX_LINE_BYTES is passed on cut short. */
-function eachLine(stream, onLine) {
+/** Calls `onLine` for each complete line of a stream; a line over `maxLineBytes` is passed on cut short. */
+function eachLine(stream, onLine, maxLineBytes = MAX_LINE_BYTES) {
   let pending = "";
   stream.setEncoding("utf8");
   stream.on("data", (chunk) => {
@@ -117,7 +117,7 @@ function eachLine(stream, onLine) {
       pending = pending.slice(newline + 1);
       newline = pending.indexOf("\n");
     }
-    if (pending.length > MAX_LINE_BYTES) {
+    if (pending.length > maxLineBytes) {
       onLine(pending);
       pending = "";
     }
@@ -149,7 +149,10 @@ const STOP_GRACE_MS = 10_000;
  * after `stopGraceMs`, or after any run the client did not finish, is
  * removed by name (`docker rm -f`).
  *
- * @returns {Promise<{ exitCode: number | null, stoppedBy: "timeout" | "signal" | null, failureHint: "auth" | "network" | null }>}
+ * A reader's `line` may return `false` to stop the run (a command whose output
+ * is over its size limit); the result's `stoppedBy` is then "output_limit".
+ *
+ * @returns {Promise<{ exitCode: number | null, stoppedBy: "timeout" | "signal" | "output_limit" | null, failureHint: "auth" | "network" | null }>}
  */
 export function runRestic({
   destination,
@@ -161,6 +164,9 @@ export function runRestic({
   timeoutMs,
   signal = null,
   onLine,
+  onErrorLine = null,
+  restoreDir = null,
+  maxLineBytes = MAX_LINE_BYTES,
   spawnProcess = spawn,
   removeContainerNamed = removeContainer,
   stopGraceMs = STOP_GRACE_MS,
@@ -174,6 +180,7 @@ export function runRestic({
     resticArgs,
     cacheDir,
     snapshotDir,
+    restoreDir,
     credentialKeys: credentials === null ? [] : Object.keys(credentials),
   });
   return new Promise((resolve) => {
@@ -193,9 +200,15 @@ export function runRestic({
         classify(line.slice(0, STDOUT_CLASSIFY_BYTES - stdoutRead));
         stdoutRead += line.length + 1;
       }
-      onLine(line);
+      // A reader that has what it needs, or has seen too much, answers false: the run is stopped.
+      if (onLine(line) === false) {
+        stop("output_limit");
+      }
+    }, maxLineBytes);
+    eachLine(child.stderr, (line) => {
+      classify(line);
+      onErrorLine?.(line);
     });
-    eachLine(child.stderr, classify);
 
     let stoppedBy = null;
     let graceTimer = null;
@@ -280,11 +293,11 @@ export async function ensureResticImage({ image, signal = null, logger, timeoutM
  * Binds the things every restic run for one destination shares. `run` is
  * runRestic unless a test passes its own with the same contract.
  */
-export function openResticSession({ destination, image, backupDir, credentials, snapshotDir = null, run = runRestic }) {
+export function openResticSession({ destination, image, backupDir, credentials, snapshotDir = null, restoreDir = null, run = runRestic }) {
   const cacheDir = ensureCacheDir(backupDir, destination);
   return {
     destination,
-    run: (command, { mount = false, timeoutMs, signal = null }) => {
+    run: (command, { mount = false, mountRestore = false, timeoutMs, signal = null }) => {
       const reader = command.reader();
       return run({
         destination,
@@ -292,10 +305,13 @@ export function openResticSession({ destination, image, backupDir, credentials, 
         image,
         cacheDir,
         snapshotDir: mount ? snapshotDir : null,
+        restoreDir: mountRestore ? restoreDir : null,
         credentials,
         timeoutMs,
         signal,
         onLine: reader.line,
+        ...(reader.errorLine === undefined ? {} : { onErrorLine: reader.errorLine }),
+        ...(command.maxLineBytes === undefined ? {} : { maxLineBytes: command.maxLineBytes }),
       }).then((result) => ({ result, value: reader.value() }));
     },
   };
@@ -309,10 +325,31 @@ export function openResticSession({ destination, image, backupDir, credentials, 
  */
 export async function runStep(session, command, options) {
   const { result, value } = await session.run(command, options);
-  if (result.exitCode === RESTIC_EXIT.ok && result.stoppedBy === null && value !== null) {
+  const exitAccepted = result.exitCode === RESTIC_EXIT.ok || command.acceptsExit?.(result, value) === true;
+  if (exitAccepted && result.stoppedBy === null && value !== null) {
     return { ok: true, value };
   }
-  return { ok: false, failureCode: failureCodeForRestic(result, command.stage), exitCode: result.exitCode };
+  return { ok: false, failureCode: failureCodeForRestic(result, command.stage), exitCode: result.exitCode, stoppedBy: result.stoppedBy };
+}
+
+/**
+ * Makes the function that runs one step of a destination's work inside what
+ * is left of its wall-clock budget. A step that starts after the signal
+ * aborted or the budget ran out fails without running: `interrupted` or
+ * `budget_exceeded`. `limitMs` caps one step (the probe).
+ */
+export function makeStepRunner({ session, signal = null, budgetMs, now = Date.now }) {
+  const deadline = now() + budgetMs;
+  return (command, { mount = false, mountRestore = false, limitMs = Infinity } = {}) => {
+    if (signal?.aborted) {
+      return { ok: false, failureCode: "interrupted", exitCode: null, stoppedBy: "signal" };
+    }
+    const remaining = deadline - now();
+    if (remaining <= 0) {
+      return { ok: false, failureCode: "budget_exceeded", exitCode: null, stoppedBy: "timeout" };
+    }
+    return runStep(session, command, { mount, mountRestore, timeoutMs: Math.min(remaining, limitMs), signal });
+  };
 }
 
 /**
@@ -339,7 +376,6 @@ export async function uploadToDestination({
 }) {
   const { destination } = session;
   const started = now();
-  const deadline = started + destination.budgetMs;
   let verifiedAt = null;
   const finish = (failureCode, uploaded = null) => {
     const durationMs = now() - started;
@@ -353,17 +389,7 @@ export async function uploadToDestination({
     );
     return { id: destination.id, outcome: "failed", failureCode, snapshotId: manifest.id, durationMs, verifiedAt };
   };
-  /** Runs one step inside what is left of the budget; a step that cannot start fails without running. */
-  const step = (command, { mount = false, limitMs = Infinity } = {}) => {
-    if (signal?.aborted) {
-      return { ok: false, failureCode: "interrupted" };
-    }
-    const remaining = deadline - now();
-    if (remaining <= 0) {
-      return { ok: false, failureCode: "budget_exceeded" };
-    }
-    return runStep(session, command, { mount, timeoutMs: Math.min(remaining, limitMs), signal });
-  };
+  const step = makeStepRunner({ session, signal, budgetMs: destination.budgetMs, now });
 
   const probe = await step(resticCommands.probe(destination), { limitMs: probeTimeoutMs });
   if (!probe.ok) {

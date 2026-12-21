@@ -74,3 +74,21 @@ jobs:
 
       - name: Backup destinations against a pinned S3 test server
         run: node scripts/test-backup-remote.mjs
+
+  # The production stack on loopback in Docker: nightly backups and retention,
+  # restores with their rollbacks, hostile snapshots, restores from a local-path
+  # restic destination, the restore drill, and signals at each step. It builds
+  # confab:production from docker/production.Dockerfile and pulls the other
+  # pinned images, and uses only Node built-ins, the Docker CLI, and Compose.
+  backup-restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.12.1
+
+      - name: Backups and restores against the production stack
+        run: node scripts/test-backup-restore.mjs

@@ -25,6 +25,9 @@ export const RENDERED_COMPOSE_STORAGE: string;
 export const BACKUP_LOCK_FILE: string;
 export const STAGING_PREFIX: string;
 export const RESTORE_SAFETY_DIR_NAME: string;
+export const RESTORE_DONE_DIR_NAME: string;
+export const RESTORE_PHASE_FILE_NAME: string;
+export const RESTORE_RESERVED_NAMES: readonly string[];
 export const WORKERD_VERSION_LABEL: string;
 export const PINNED_IMAGES: Readonly<{
   app: string;
@@ -171,6 +174,11 @@ export function validateConfigFileMode(
   modeString: unknown,
 ): ConfigFileModeValidationResult;
 export function clampConfigFileMode(name: string, rawMode: number): number;
+/** `character` as a JavaScript escape: `\u200d`, or `\u{1f469}` past the Basic Multilingual Plane. */
+export function escapeCharacter(character: string): string;
+/** `text` with every control, format, bidi or other hidden character written as its escape. */
+export function printable(text: unknown): string;
+
 export function validateManifest(
   manifest: unknown,
   expected?: ManifestExpectation,

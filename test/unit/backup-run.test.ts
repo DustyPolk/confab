@@ -8,7 +8,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   STOP_SIGNALS,
   loadDestinationSettings,
+  locateDataRoots,
   planDestinations,
+  recordDrill,
   recordStatus,
   signalExitCode,
   uploadAll,
@@ -107,6 +109,38 @@ describe("runRestic process handling", () => {
     const { result, removed } = await run(`process.on("SIGTERM", () => process.exit(130)); setInterval(() => {}, 1000);`, { signal: controller.signal });
     expect(result).toMatchObject({ exitCode: 130, stoppedBy: "signal" });
     expect(removed).toHaveLength(1);
+  });
+
+  it("stops a run whose reader answers false, and reports it as stopped by the output limit", async () => {
+    const seen: string[] = [];
+    const { result, removed, elapsedMs } = await run(
+      `process.on("SIGTERM", () => process.exit(130)); setInterval(() => process.stdout.write("line\\n"), 10);`,
+      { onLine: (line) => (seen.push(line), seen.length < 3) },
+    );
+    expect(result).toMatchObject({ exitCode: 130, stoppedBy: "output_limit" });
+    expect(seen.length).toBeGreaterThanOrEqual(3);
+    expect(removed).toHaveLength(1);
+    expect(elapsedMs).toBeLessThan(5_000);
+  });
+
+  it("passes a partial line over the per-command limit on instead of holding it", async () => {
+    const script = `process.stdout.write("x".repeat(600)); setTimeout(() => process.stdout.write("x".repeat(600)), 30); setTimeout(() => process.stdout.write("\\n"), 90);`;
+    const cut = await run(script, { maxLineBytes: 1000 });
+    expect(cut.lines).toEqual(["x".repeat(1200), ""]);
+    const whole = await run(script);
+    expect(whole.lines).toEqual(["x".repeat(1200)]);
+  });
+
+  it("mounts the restore directory only when the run asks for it", async () => {
+    const argv: string[][] = [];
+    const record = ((_command: string, args: readonly string[], options: object) => {
+      argv.push([...args]);
+      return spawn(process.execPath, ["-e", "0"], options);
+    }) as unknown as typeof spawn;
+    await run("0", { spawnProcess: record, restoreDir: "/var/backups/confab/.staging-remote-x" });
+    await run("0", { spawnProcess: record });
+    expect(argv[0]).toContain("type=bind,source=/var/backups/confab/.staging-remote-x,target=/restore");
+    expect(argv[1]!.join(" ")).not.toContain("target=/restore");
   });
 
   it("removes the container and kills the client when SIGTERM is not enough", async () => {
@@ -219,6 +253,46 @@ describe("recordStatus", () => {
     });
     expect(JSON.parse(fs.readFileSync(path.join(tmp, "status.json"), "utf8")).local.failureCode).toBe("config_invalid");
     expect(() => recordStatus({ lock: released!, backupDir: tmp, configuredIds: [], local, attempts: [], logger })).toThrow(/only while the backup lock is held/);
+  });
+});
+
+describe("recordDrill", () => {
+  const upload = (id: string) => ({ id, outcome: "ok" as const, snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, resticSnapshot: "abc", verifiedAt: null });
+  const local = { outcome: "ok" as const, snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, mode: "quiesced" as const, outageMs: 1 };
+  const statusFile = () => path.join(tmp, "status.json");
+
+  it("records a pass and a failure under drills, leaves lastVerifiedAt to the nightly, and says what the last backup uploaded", async () => {
+    await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock }) => {
+      recordStatus({ lock, backupDir: tmp, configuredIds: ["NAS"], local, attempts: [upload("NAS")], logger });
+      const before = JSON.parse(fs.readFileSync(statusFile(), "utf8"));
+      expect(recordDrill({ lock, backupDir: tmp, id: "NAS", outcome: "ok", snapshotId: "nightly-2026-12-13", logger })).toEqual({ recorded: true, lastUploaded: "nightly-2026-12-13" });
+      const passed = JSON.parse(fs.readFileSync(statusFile(), "utf8"));
+      expect(passed.drills.NAS).toMatchObject({ lastOutcome: "ok", failureCode: null, lastPassedSnapshotId: "nightly-2026-12-13" });
+      const { drills, ...rest } = passed;
+      expect(rest).toEqual(before);
+      expect(recordDrill({ lock, backupDir: tmp, id: "NAS", outcome: "failed", failureCode: "download_failed", logger }).recorded).toBe(true);
+      const failed = JSON.parse(fs.readFileSync(statusFile(), "utf8"));
+      expect(failed.drills.NAS).toMatchObject({ lastOutcome: "failed", failureCode: "download_failed", lastPassedAt: passed.drills.NAS.lastPassedAt });
+      expect(fs.statSync(statusFile()).mode & 0o777).toBe(0o600);
+    });
+  });
+
+  it("records a destination the last backup has no entry for, and writes nothing without status.json", async () => {
+    await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock }) => {
+      expect(recordDrill({ lock, backupDir: tmp, id: "NAS", outcome: "ok", logger })).toEqual({ recorded: false, lastUploaded: null });
+      expect(fs.existsSync(statusFile())).toBe(false);
+      recordStatus({ lock, backupDir: tmp, configuredIds: ["NAS"], local, attempts: [upload("NAS")], logger });
+      expect(recordDrill({ lock, backupDir: tmp, id: "OTHER", outcome: "failed", failureCode: "config_invalid", logger })).toEqual({ recorded: true, lastUploaded: null });
+      expect(JSON.parse(fs.readFileSync(statusFile(), "utf8")).drills.OTHER.failureCode).toBe("config_invalid");
+    });
+  });
+
+  it("writes only while the lock is held", async () => {
+    let released: Parameters<typeof recordDrill>[0]["lock"] | null = null;
+    await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock }) => {
+      released = lock;
+    });
+    expect(() => recordDrill({ lock: released!, backupDir: tmp, id: "NAS", outcome: "ok", logger })).toThrow(/only while the backup lock is held/);
   });
 });
 
@@ -359,6 +433,40 @@ describe("loadDestinationSettings", () => {
     }
     const fine = rejectedIds(load(dirs, { CONFAB_DESTINATIONS: "NAS", CONFAB_DEST_NAS_REPOSITORY: path.join(dirs.nas, "restic-not-yet"), CONFAB_DEST_NAS_PASSWORD_FILE: dirs.password }));
     expect(fine).toEqual({ usable: ["NAS"], rejected: [], problems: [] });
+  });
+
+  it("with no stack, refuses a repository in Docker's storage root, and reads one destination without the others", () => {
+    const dirs = layout();
+    const storage = path.join(tmp, "docker-storage");
+    fs.mkdirSync(path.join(storage, "volumes"), { recursive: true });
+    const env = {
+      CONFAB_DESTINATIONS: "NAS,BROKEN",
+      CONFAB_DEST_NAS_REPOSITORY: path.join(dirs.nas, "nas-repo"),
+      CONFAB_DEST_NAS_PASSWORD_FILE: dirs.password,
+      CONFAB_DEST_BROKEN_REPOSITORY: "not a repository",
+      CONFAB_DEST_BROKEN_TYPO: "1",
+    };
+    const loadOnly = (extra: Record<string, string>) =>
+      loadDestinationSettings({ config: { backupDir: dirs.backupDir, repoRoot: dirs.repoRoot }, dataMount: null, extraRoots: [storage], env: { ...env, ...extra }, only: "NAS" });
+    const fine = loadOnly({});
+    expect(fine.ok && fine.settings.destinations.map((entry) => entry.id)).toEqual(["NAS"]);
+    for (const repository of [path.join(storage, "volumes", "confab_data", "_data"), storage]) {
+      const refused = rejectedIds(loadOnly({ CONFAB_DEST_NAS_REPOSITORY: repository }));
+      expect(refused.rejected, repository).toEqual(["NAS"]);
+      expect(refused.problems.join(" ")).toContain("inside or around the live data volume");
+    }
+  });
+
+  it("finds the data volume from the running stack, or Docker's storage when there is none", () => {
+    const config = { projectOverride: "confab", composeFile: path.join(tmp, "compose.yaml") };
+    const info = { Mounts: [{ Type: "volume", Name: "confab_data", Source: "/var/lib/docker/volumes/confab_data/_data", Destination: "/data" }] };
+    expect(locateDataRoots(config, { findContainer: () => ({ info }), dockerRoot: () => "/srv/docker" })).toEqual({
+      dataMount: expect.objectContaining({ hostPath: "/var/lib/docker/volumes/confab_data/_data" }),
+      extraRoots: ["/srv/docker"],
+    });
+    expect(locateDataRoots(config, { findContainer: () => null, dockerRoot: () => "/srv/docker" })).toEqual({ dataMount: null, extraRoots: ["/srv/docker"] });
+    expect(locateDataRoots(config, { findContainer: () => { throw new Error("two containers"); }, dockerRoot: () => null })).toEqual({ dataMount: null, extraRoots: [] });
+    expect(locateDataRoots({ ...config, projectOverride: null }, { findContainer: () => ({ info }), dockerRoot: () => null }).dataMount).toBeNull();
   });
 
   it("resolves the deepest existing ancestor of a path that does not exist yet", () => {

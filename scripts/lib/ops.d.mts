@@ -97,3 +97,84 @@ export interface RunOptions {
 
 /** Runs a command synchronously; a command a signal ended fails with 128 plus the signal number. */
 export function run(command: string, args: string[], options?: RunOptions): { status: number; stdout: string; stderr: string; error?: Error };
+
+export function poll<T>(check: () => T | undefined, description: string, timeoutMs?: number, intervalMs?: number): Promise<T>;
+
+export interface OperationLock {
+  readonly path: string;
+  readonly held: boolean;
+  release(): void;
+}
+
+/** The lock holder's purpose for a restore drill starts with this. */
+export const DRILL_PURPOSE_PREFIX: string;
+export const DRILL_YIELD_FILE: string;
+export const DRILL_YIELD_WAIT_MS: number;
+
+export class LockHeldError extends Error {
+  readonly holder: { purpose: string; pid: number; startedAt?: string } | null;
+  readonly holderAlive: boolean;
+}
+
+export function drillYieldRequested(backupDir: string, now?: number): boolean;
+
+/** What /proc says about a pid now: boot id, pid namespace, start time (clock ticks since boot), and state letter. */
+export interface ProcessIdentity {
+  bootId: string | null;
+  pidNamespace: string | null;
+  processStart: string | null;
+  state: string | null;
+}
+
+/** Whether a lock's holder runs ("running"), is proven gone ("gone"), or cannot be told (null). */
+export function judgeHolder(
+  holder: { bootId?: unknown; pidNamespace?: unknown; processStart?: unknown },
+  here: ProcessIdentity,
+  alive: () => boolean,
+): "running" | "gone" | null;
+
+/** Removes a proven-dead drill's lock if it is still that very file; false while another run is taking it over. */
+export function takeOverDeadDrillLock(
+  lockPath: string,
+  holder: { pid: number; startedAt?: string; text: string; ino: number },
+  logger?: { warn(message: string): void },
+): boolean;
+
+export function acquireLock(options: {
+  backupDir: string;
+  purpose: string;
+  logger?: { info(message: string): void; warn(message: string): void; error(message: string): void };
+  drillWaitMs?: number;
+}): OperationLock;
+
+export class StopRequested extends Error {}
+
+export function verifySnapshotIntegrity(options: {
+  snapshot: { kind: string; id: string; dir: string; manifest: unknown; dataDir: string; configDir: string };
+  shouldStop?: () => boolean;
+}): Promise<{ ok: boolean; problems: string[] }>;
+
+export type DataMount = { type: "volume"; name: string } | { type: "bind"; hostPath: string };
+
+export type RestoreState = "idle" | "leftover" | "split" | "partial" | "swapped" | "undoing" | "legacy" | "unknown";
+
+/** The data volume's restore states: whether one waits for the operator, whether a backup commits, what each side holds. */
+export const RESTORE_STATES: Readonly<Record<RestoreState, { pending: boolean; backup: "commit" | "refuse"; data: string; copy: string | null; stopped?: string }>>;
+
+/** The restore state of /data, and the free bytes and block size of the file system that holds it. */
+export function inspectRestoreState(options: { dataMount: DataMount; helperImage: string }): { state: RestoreState; free: number; unit: number; phase: string | null; phaseMtimeMs: number };
+
+/** The room a snapshot's data needs beside the current data in the file system that holds /data. */
+export function restoreSpaceNeeded(options: { totalBytes: number; fileCount: number; unit: number }): number;
+
+export const RESTORE_SPACE_MARGIN_UNITS: number;
+
+/** The restore state a copy of /data shows, read from the copy. */
+export function restoreStateOfCopy(dataDir: string): RestoreState;
+
+/** What an interrupted restore left, what each side holds, and the way forward. */
+export function restoreStateMessage(state: RestoreState, dataMount: DataMount, options?: { emptyCopy?: boolean }): string;
+export function stoppedWorkerdFailure(state: RestoreState, dataMount: DataMount, exitCode: number): { code: "safety_copy_pending" | "stop_failed"; message: string };
+
+/** Removes the restore's names from a copy of /data; says whether a snapshot of it may be committed and what waits for the operator. */
+export function readyCopiedDataForSnapshot(dataDir: string, dataMount: DataMount): { state: RestoreState; commit: boolean; pending: string | null };
