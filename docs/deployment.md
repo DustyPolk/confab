@@ -2772,19 +2772,23 @@ for (const file of files.filter((f) => !f.path.startsWith(".confab-restore"))) {
   const got = have.get(file.path);
   if (got === undefined) { bad += 1; console.log("missing:", file.path); }
   else if (got.size < file.size) { bad += 1; console.log("incomplete:", file.path, got.size, "of", file.size, "bytes"); }
-  else if (got.sha256 !== file.sha256) console.log("changed:", file.path);
+  else if (got.sha256 === file.sha256) continue;
+  else if (file.path.endsWith(".sqlite")) console.log("changed:", file.path);
+  else { bad += 1; console.log("wrong content:", file.path); }
 }
 console.log(bad === 0 ? "every file of the snapshot is in /data, none of them shorter than in the snapshot"
-  : bad + " file(s) of the snapshot are missing from /data or shorter there: /data is not complete");
+  : bad + " file(s) of the snapshot are missing from /data, shorter there, or hold other content: /data is not complete");
 ' "$SNAPSHOT" /tmp/confab-data.sha256
 ```
 
-A `missing:` or `incomplete:` line means the restore stopped before it copied that file whole. A
-`changed:` line is acceptable only for a SQLite file (`.sqlite`), which the check has already found
-to be at least the snapshot's size, and only if chat ran on `/data` since that restore (the
-`workerd` container's `docker inspect -f '{{.State.StartedAt}}'` is later than the restore). Every
-other file, the Attachments under `r2/` included, never changes, so any other `changed:` line means
-the restore stopped while it copied that file.
+A `missing:`, `incomplete:` or `wrong content:` line means the restore stopped before it copied
+that file whole: every file but a SQLite database, the Attachments under `r2/` included, never
+changes after it is written. A `changed:` line is printed only for a SQLite file (`.sqlite`) that
+is at least the snapshot's size. It is acceptable only if chat ran on `/data` since that restore
+(the `workerd` container's `docker inspect -f '{{.State.StartedAt}}'` is later than the restore).
+If chat did not run, a `changed:` line means the restore stopped while it copied that database.
+If chat did run, the check cannot prove that the database was copied whole before chat wrote to
+it: keep the copy of the volume you made until you have used chat and trust it.
 
 - If the check prints `every file of the snapshot is in /data, none of them shorter than in the
   snapshot`, and every `changed:` line is acceptable as above, `/data` holds the snapshot's whole
