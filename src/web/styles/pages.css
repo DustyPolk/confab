@@ -1221,7 +1221,7 @@
   background: none;
 }
 
-.new-dm-picker ~ * .conversation-empty {
+.new-dm-picker ~ .conversation-empty {
   padding-inline: 28px;
 }
 
