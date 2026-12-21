@@ -468,6 +468,8 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
   };
 
   try {
+    // The checks above are synchronous, so a signal that arrived during them is only delivered once the loop turns.
+    await new Promise((resolve) => setImmediate(resolve));
     if (signal?.aborted) {
       throw new Error(`Stopped by ${signal.reason} before anything live was changed.`);
     }

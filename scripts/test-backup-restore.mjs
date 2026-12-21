@@ -2064,6 +2064,44 @@ async function runRemoteSignalPhase() {
   checkSummaries.push("SIGINT, SIGTERM, SIGHUP (to the process group, output closed) and SIGQUIT during a restore's download and a drill's download: exit 128 + signal, no lock, staging or restic container left, workerd and configuration untouched");
 }
 
+/**
+ * A SIGTERM that lands while the restore's synchronous preflight runs (a docker call blocks node, so the
+ * handler can only run afterwards) must stop the restore before it changes anything live.
+ */
+async function runRemotePreflightSignalPhase() {
+  const liveBefore = liveFingerprint();
+  const marker = path.join(tmpDir, "preflight-started");
+  fs.rmSync(marker, { force: true });
+  const binDir = path.join(tmpDir, "slow-version-bin");
+  fs.mkdirSync(binDir, { recursive: true });
+  const which = spawnSync("which", ["docker"], { encoding: "utf8" });
+  const realDocker = which.status === 0 ? which.stdout.trim() : "/usr/bin/docker";
+  const quoted = (value) => `'${value.replace(/'/g, `'\\''`)}'`;
+  fs.writeFileSync(
+    path.join(binDir, "docker"),
+    `#!/bin/sh\nif [ "$1" = "version" ]; then\n  touch ${quoted(marker)}\n  sleep 8\nfi\nexec ${quoted(realDocker)} "$@"\n`,
+    { mode: 0o755 },
+  );
+  const child = spawn(process.execPath, [path.join(PROJECT_ROOT, "scripts", "restore.mjs"), "--from", "NAS", "--snapshot", RESTORE_SNAPSHOT_ID], {
+    cwd: PROJECT_ROOT,
+    env: { ...process.env, ...scriptEnv({ ...nasEnv, PATH: `${binDir}:${process.env.PATH ?? ""}` }) },
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: true,
+  });
+  let output = "";
+  child.stdout.on("data", (chunk) => (output += chunk));
+  child.stderr.on("data", (chunk) => (output += chunk));
+  const exited = new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal })));
+  await ops.poll(() => (fs.existsSync(marker) ? true : undefined), "the restore's preflight to reach docker", 180_000, 100);
+  child.kill("SIGTERM");
+  const exit = await exited;
+  assert(exit.code === 143, `the restore exited ${exit.code} (signal ${exit.signal}), not 143:\n${truncate(output)}`);
+  assert(/Stopped by SIGTERM before anything live was changed/.test(output), `the restore did not say it stopped before any live change:\n${truncate(output)}`);
+  assertNothingLeftBehind("a restore stopped in its preflight");
+  assert(liveFingerprint() === liveBefore, "a restore stopped in its preflight changed live state");
+  checkSummaries.push("SIGTERM while the restore's synchronous preflight runs: stopped before any live change, exit 143, nothing left behind");
+}
+
 async function runRemoteRestorePhase() {
   // The failed fresh-host restore left the volumes it created; a new host has none.
   compose(["down", "-v", "--remove-orphans", "--timeout", "30"], { timeoutMs: 120_000 });
@@ -2281,6 +2319,7 @@ async function run() {
   step("Running the restore drill, and stopping a restore and a drill with each signal");
   await runRestoreDrillPhase();
   await runRemoteSignalPhase();
+  await runRemotePreflightSignalPhase();
 
   step("Verifying a failed restore on a fresh host deletes the env file it created");
   await runFreshHostRollbackPhase();
