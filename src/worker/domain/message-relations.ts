@@ -10,9 +10,9 @@
  * - `removeMessageRelations` is called after the Message row is tombstoned
  *   (body cleared, `deleted_at` set). It removes Attachment metadata and queues
  *   the corresponding R2 object keys for deletion in the same transaction;
- *   ticket 13's R2 byte cleanup runs immediately after commit and retries failed
- *   deletes via the Workspace DO alarm because object storage cannot participate
- *   in the SQL transaction. Reaction rows (ticket 14) and structured Mention
+ *   the Workspace DO alarm deletes the bytes once the R2 delete grace has passed
+ *   (so a backup still copying files finds them) and retries failed deletes,
+ *   because object storage cannot participate in the SQL transaction. Reaction rows (ticket 14) and structured Mention
  *   rows (ticket 16) are deleted here too, so a Tombstone exposes neither.
  *   Ticket 17 also releases mention-created Thread participation for the
  *   removed Mentions (root/Reply authors and Members with another Mention in
@@ -62,8 +62,8 @@ function threadRootMessageId(context: Pick<MessageRelationContext, "messageId" |
  * Removes all relation rows owned by a Message that is being Tombstoned.
  *
  * Attachments are removed here together with the Message write; their R2 object
- * keys are queued for deletion in the same transaction so the DO can delete the
- * bytes after commit and retry failures through the alarm. Reactions are
+ * keys are queued for deletion in the same transaction; the DO alarm deletes the
+ * bytes once the R2 delete grace has passed and retries failures. Reactions are
  * cleared here in the same transaction that sets `deleted_at` (before/alongside
  * the Tombstone), so a deleted Message never exposes stale Reactions and
  * `reaction.updated` never targets a Tombstone; the Reaction route also rejects

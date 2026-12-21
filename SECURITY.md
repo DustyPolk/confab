@@ -150,6 +150,14 @@ Storage are documented by restic but were not run against those providers in thi
   the Member back.
 - A private Channel whose last member leaves, is removed, or is deactivated keeps its Messages,
   but nobody can open it again. Its Attachments still count toward the Workspace storage quota.
+- A deleted file (an Attachment of a deleted Message, an expired or abandoned upload, a replaced or
+  removed Avatar) stays on disk in `r2/` for the R2 delete grace, 6 hours by default
+  (`ATTACHMENT_R2_DELETE_GRACE_SECONDS`), so a backup still copying files finds every file its
+  database copy refers to. During that wait no Member, not even an Admin, can fetch it: every
+  download answers `404`. A backup taken during the wait holds its bytes, and keeps them as long as
+  retention keeps that snapshot. The bytes also count toward the storage quota until they are
+  deleted. To remove a file sooner, follow "Deleted files stay on disk for 6 hours" in
+  `docs/deployment.md`.
 - Setting up outbound email is the operator's job: SPF and DKIM at the mail provider, click
   tracking (link rewriting) turned off so invite and reset tokens in URL fragments are not dropped
   or sent to the provider, and the security of Members' mailboxes. Open tracking tells the provider

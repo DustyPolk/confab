@@ -153,11 +153,11 @@ A complete, checksummed copy of the Workspace's data and the deployment's config
 _Avoid_: Backup file, dump
 
 **R2 delete grace**:
-The time (6 hours by default) that a file's bytes stay on disk after the last thing that referenced them is removed. Downloads stop at once; only the deletion waits, so a backup that is still copying files finds every file its database copy refers to.
+The time (6 hours by default) that a file's bytes stay on disk after the last thing that referenced them is removed. Downloads stop at once; only the deletion waits, so a backup that is still copying files finds every file its database copy refers to. The waiting bytes still count toward the Workspace storage quota.
 _Avoid_: Trash, soft delete, retention
 
 **Backup contract**:
-What the app promises a backup that reads a copy of its database: the `backup_contract` view (version and R2 delete grace) and the `r2_object_references` view (every file the Snapshot must hold).
+What the app promises a backup that reads a copy of its database: the `backup_contract` view (version and R2 delete grace) and the `r2_object_references` view (every file it refers to, with `required` set for each file that exists and that the Snapshot must hold).
 _Avoid_: Backup schema, export format
 
 **Backup destination**:
