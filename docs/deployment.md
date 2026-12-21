@@ -38,7 +38,7 @@ Prerequisites:
   `caddy:2.11.9` (Docker Hub). Images are published for `linux/amd64` and `linux/arm64`.
 
 ```sh
-git clone --branch v0.2.0-beta.2 https://github.com/DustyPolk/confab.git
+git clone --branch v0.3.0-beta.1 https://github.com/DustyPolk/confab.git
 cd confab
 scripts/setup.sh chat.example.com you@example.com
 docker compose up -d

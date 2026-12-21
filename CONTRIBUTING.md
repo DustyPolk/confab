@@ -108,7 +108,8 @@ pulled it, so the tag is the last step.
 1. On a branch, run `node scripts/release.mjs set <version>`. It writes the version everywhere it
    appears and turns the CHANGELOG's Unreleased section into that release.
 2. In `CHANGELOG.md`, make sure the release has one `### Upgrade notes` section that says what an
-   operator must do, or that nothing is needed. Merge the pull request once its checks pass.
+   operator must do, or that nothing is needed. When the minor version changes, update the supported
+   versions in `SECURITY.md`. Merge the pull request once its checks pass.
 3. Tag the merge commit on `main` and push the tag: `git tag -a v<version> -m "Confab <version>"`,
    then `git push origin v<version>`.
 
