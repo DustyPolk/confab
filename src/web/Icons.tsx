@@ -28,6 +28,14 @@ export function HashIcon({ size = 16, ...props }: IconProps): React.JSX.Element 
   );
 }
 
+export function MoreIcon({ size = 16, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)} strokeWidth={2.75}>
+      <path d="M4.5 10h.01M10 10h.01M15.5 10h.01" />
+    </svg>
+  );
+}
+
 export function LockIcon({ size = 16, ...props }: IconProps): React.JSX.Element {
   return (
     <svg {...iconAttrs(size, props)}>

@@ -1,0 +1,524 @@
+/* Phones, foldables, and tablets. Three independent conditions:
+ *   width   how much room there is. 760px and below has the drawer in place of the sidebar.
+ *   height  a phone on its side is wide but only about 340 to 410px tall.
+ *   touch   `pointer: coarse` sizes targets for a finger; `hover: none` replaces what hover reveals.
+ * An iPad with a trackpad reports hover, and keeps the desktop controls.
+ * Page widths on iPhone Duo: 382 closed, 594 closed on its side, 669 open, 951 open on its side. */
+
+/* Narrow canvas: the header keeps its name and icons; the rest moves to the Members pane */
+
+@media (max-width: 1060px) {
+  .conversation-header:not(.conversation-header--stacked) {
+    flex-wrap: nowrap;
+  }
+
+  .conversation-header-copy {
+    flex-wrap: nowrap;
+  }
+
+  .conversation-header-copy h2 {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .conversation-header-copy .conversation-subtitle {
+    flex: 1 100 0;
+  }
+
+  .conversation-header-copy .visibility-badge:not(.visibility-badge--private),
+  .conversation-header-copy .channel-topic-edit-btn,
+  .conversation-header-actions .channel-leave-btn {
+    display: none;
+  }
+
+  .channel-details {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding: var(--space-4);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .channel-details-topic {
+    color: var(--text);
+    font-size: var(--text-base);
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 760px) {
+  /* One bar, not two: a conversation's own header sits between the menu button and the edge */
+  .shell {
+    --topbar-height: 52px;
+    --header-height: 52px;
+  }
+
+  .shell:has(.shell-main .conversation-header:not(.conversation-header--stacked)) {
+    .slack-topbar {
+      position: absolute;
+      z-index: var(--z-sticky);
+      width: 48px;
+      border: 0;
+      background: none;
+    }
+
+    .slack-topbar > :not([data-testid="mobile-nav-toggle"]) {
+      display: none;
+    }
+
+    .conversation-header:not(.conversation-header--stacked) {
+      padding: 0 var(--space-1) 0 48px;
+      gap: var(--space-1);
+    }
+  }
+
+  .slack-topbar {
+    --chrome-text: var(--text-strong);
+  }
+
+  .conversation-header-icon {
+    display: none;
+  }
+
+  .conversation-header-actions {
+    flex-wrap: nowrap;
+    gap: 0;
+  }
+
+  .conversation-header-actions .conversation-pins-trigger > span:not(.pins-count-badge),
+  .notification-picker-label,
+  .notification-picker-trigger > svg:last-child {
+    display: none;
+  }
+
+  .conversation-header-actions .channel-members-trigger,
+  .notification-picker-trigger {
+    justify-content: center;
+    min-width: 44px;
+  }
+
+  .conversation-header-actions .avatar-stack .avatar:nth-child(n + 3) {
+    display: none;
+  }
+
+  .notification-picker {
+    position: static;
+  }
+
+  .notification-picker-menu {
+    position: fixed;
+    top: calc(var(--header-height) + 4px);
+    right: var(--space-2);
+    width: min(320px, calc(100vw - 16px));
+    max-height: calc(100dvh - var(--header-height) - 16px);
+    overflow-y: auto;
+  }
+
+  .channel-tabs {
+    padding: 0 var(--space-4);
+  }
+
+  /* Panes and a Task take the whole screen, with their own way back */
+  .right-pane,
+  .thread-panel,
+  .task-page {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: var(--visible-height, 100dvh);
+  }
+
+  .slack-account-popover {
+    max-height: calc(100dvh - 76px);
+    overflow-y: auto;
+  }
+
+  .modal-backdrop {
+    padding: var(--space-2);
+  }
+
+  .profile-dialog {
+    max-height: calc(100dvh - 16px);
+  }
+
+  .quick-switcher-backdrop {
+    padding: var(--space-2);
+  }
+
+  .quick-switcher {
+    max-height: calc(100dvh - 16px);
+  }
+
+  .search-input-row {
+    gap: var(--space-1);
+  }
+}
+
+/* The composer is one row until it is used, then shows its formatting buttons */
+
+@media (max-width: 760px), (max-height: 500px) {
+  .slack-composer-box {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: end;
+  }
+
+  .composer-toolbar,
+  .slack-composer-box > .field-error,
+  .attachment-composer-drafts {
+    grid-column: 1 / -1;
+  }
+
+  .slack-composer-box:not(:focus-within) .composer-toolbar {
+    display: none;
+  }
+
+  .composer-toolbar {
+    grid-row: 1;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 2px var(--space-1) 0;
+    scrollbar-width: none;
+  }
+
+  .composer-textarea {
+    grid-row: 2;
+    grid-column: 2;
+    align-self: center;
+    min-height: 44px;
+    max-height: 30dvh;
+    padding: 10px var(--space-1);
+  }
+
+  .composer-textarea::placeholder {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .composer-footer {
+    display: contents;
+  }
+
+  .composer-footer-left {
+    grid-row: 2;
+    grid-column: 1;
+    gap: 0;
+    padding: 2px 0 2px 2px;
+  }
+
+  .composer-send-btn {
+    grid-row: 2;
+    grid-column: 3;
+    width: 40px;
+    margin: 2px;
+    padding: 0;
+  }
+
+  .composer-send-btn > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .attachment-composer-drafts {
+    grid-row: 3;
+  }
+
+  .composer-hint-line {
+    display: none;
+  }
+
+  .composer-dock,
+  .thread-panel .composer-dock {
+    padding: 0 var(--space-2) var(--space-2);
+  }
+}
+
+/* A phone on its side: spend the height on content */
+
+@media (max-height: 500px) {
+  .shell {
+    --topbar-height: 44px;
+    --header-height: 44px;
+  }
+
+  .conversation-header--stacked {
+    padding-top: var(--space-2);
+  }
+
+  .conversation-header--stacked .conversation-subtitle {
+    display: none;
+  }
+
+  .auth-layout {
+    justify-content: flex-start;
+    gap: var(--space-3);
+    padding-block: var(--space-4);
+  }
+
+  .image-lightbox-backdrop {
+    padding: 0;
+  }
+
+  .image-lightbox-dialog {
+    max-height: 100dvh;
+  }
+
+  .image-lightbox-stage {
+    min-height: 0;
+  }
+
+  .image-lightbox-image {
+    max-height: calc(100dvh - 96px);
+  }
+
+  .projects--open {
+    overflow-y: auto;
+  }
+
+  .projects--open .task-table-scroll,
+  .projects--open .task-board {
+    flex: 1 0 auto;
+    min-height: 220px;
+    overflow-y: visible;
+  }
+}
+
+/* The emoji picker opens from a row inside a scrolling list, which would cut it off */
+
+@media (max-width: 760px), (max-height: 500px), (pointer: coarse) {
+  .reaction-picker,
+  .reaction-picker--right {
+    position: fixed;
+    inset: auto var(--space-2) var(--space-2);
+    z-index: var(--z-overlay);
+    width: min(400px, calc(100vw - 16px));
+    max-height: calc(100dvh - 16px);
+    margin-inline: auto;
+    overflow-y: auto;
+  }
+
+  /* iOS Safari zooms the page into a field with text under 16px */
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], .projects-title),
+  select,
+  textarea:not(.task-page-title) {
+    font-size: var(--text-lead) !important;
+  }
+}
+
+/* Finger-sized targets */
+
+@media (pointer: coarse) {
+  :root {
+    --control-sm: 36px;
+    --control-md: 40px;
+    --control-lg: 44px;
+  }
+
+  button,
+  a,
+  label,
+  [role="button"],
+  [role="option"] {
+    /* No double-tap zoom, so a tap acts at once */
+    touch-action: manipulation;
+  }
+
+  .slack-mobile-menu-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .slack-compose-btn,
+  .profile-close-btn,
+  .image-lightbox-close,
+  .composer-tool-btn,
+  .composer-attach-label {
+    width: var(--control-md);
+    height: var(--control-md);
+  }
+
+  .composer-send-btn {
+    height: var(--control-md);
+  }
+
+  .channel-link,
+  .sidebar-sublink {
+    height: 44px;
+  }
+
+  .sidebar-section-toggle,
+  .slack-theme-option {
+    min-height: 40px;
+  }
+
+  .sidebar-tools {
+    margin-bottom: -4px;
+  }
+
+  .slack-account-menu-btn,
+  .quick-switcher-item,
+  .mention-option,
+  .member-picker-option,
+  .notification-picker-option,
+  .profile-tab {
+    min-height: 44px;
+  }
+
+  .channel-tab {
+    padding: 11px var(--space-1);
+  }
+
+  .reaction-chip,
+  .reaction-add-chip {
+    min-width: 44px;
+    height: 36px;
+  }
+
+  .thread-count,
+  .thread-unread-indicator,
+  .thread-action {
+    min-height: 36px;
+  }
+
+  .search-clear-btn {
+    width: 36px;
+  }
+
+  .mention-actions .button--ghost,
+  .channel-topic-edit-btn {
+    min-height: 40px;
+  }
+
+  .member-picker input,
+  .invite-link-input,
+  .reaction-picker-input,
+  .reaction-picker-submit {
+    min-height: 40px;
+  }
+
+  .property,
+  .task-name,
+  .option {
+    min-height: 44px;
+  }
+
+  .project-view-option,
+  .project-new,
+  .project-back,
+  .task-add input,
+  .option-search,
+  .calendar-input,
+  .calendar .calendar-day,
+  .calendar .calendar-clear {
+    min-height: 40px;
+  }
+
+  .calendar-head button {
+    width: 40px;
+    height: 40px;
+  }
+
+  .property-popup {
+    width: 296px;
+  }
+
+  .task-page-bar {
+    height: 52px;
+  }
+}
+
+/* What hover reveals on a desktop */
+
+@media (hover: none) {
+  .message-hover-bar,
+  .task-name-open,
+  .slack-jump-kbd,
+  .quick-switcher-footer,
+  .composer-hint-line,
+  .message-edit-form .field-hint {
+    display: none !important;
+  }
+
+  .message-more-btn {
+    appearance: none;
+    position: absolute;
+    top: 0;
+    right: 2px;
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 36px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: none;
+    color: var(--text-subtle);
+  }
+
+  .message-item--compact .message-more-btn {
+    height: 28px;
+  }
+
+  .message-item:has(> .message-more-btn) {
+    padding-right: 40px;
+  }
+
+  /* A press and hold opens our menu or picks up a card, not iOS text selection or its link preview */
+  .message-item,
+  .channel-item,
+  .dm-item,
+  .task-card {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .message-item textarea {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+}
+
+/* Scrolling stops at the edge of the list under the finger, not at the page behind it */
+
+.timeline-scroll,
+.right-pane-scroll,
+.thread-panel-scroll,
+.page-scroll,
+.slack-sidebar-scroll,
+.task-page-body,
+.profile-dialog-body,
+.quick-switcher-list,
+.context-menu {
+  overscroll-behavior: contain;
+}
+
+/* Board on a touch screen */
+
+@media (pointer: coarse) {
+  .task-board {
+    scroll-padding-inline: var(--space-4);
+    scroll-snap-type: x proximity;
+  }
+
+  .task-column {
+    scroll-snap-align: start;
+  }
+
+  .task-board[data-touch-dragging] {
+    scroll-snap-type: none;
+  }
+}
+
+.task-card--held {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: var(--z-overlay);
+  box-shadow: var(--shadow-lg);
+  pointer-events: none;
+}

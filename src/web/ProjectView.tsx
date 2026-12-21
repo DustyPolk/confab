@@ -1,4 +1,4 @@
-import { useRef, useState, type DragEvent, type ReactNode, type RefObject } from "react";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
 
 import type { AuthSessionResponse, ChannelSummary, MemberDirectoryEntry } from "../shared/api";
 import {
@@ -42,6 +42,7 @@ import {
 } from "./TaskFieldControls";
 import { TaskPage } from "./TaskPage";
 import { useOpenProject, type ProjectScreenHandlers } from "./use-projects";
+import { useTouchDrag } from "./use-touch-drag";
 
 export interface ProjectViewProps extends ProjectScreenHandlers {
   channel: ChannelSummary;
@@ -509,8 +510,8 @@ interface DropPlace {
 }
 
 /**
- * The board. Cards move by drag and drop; the status of an open Task is the
- * way to move one by keyboard or touch.
+ * The board. Cards move by drag and drop, or by touch after a short press; the
+ * status of an open Task is the way to move one by keyboard.
  */
 function TaskBoard({
   state,
@@ -523,12 +524,13 @@ function TaskBoard({
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [place, setPlace] = useState<DropPlace | null>(null);
 
-  /** The place under the pointer: before the first card whose middle is below it. */
-  function placeAt(event: DragEvent<HTMLElement>, status: TaskStatus): DropPlace {
-    const cards = event.currentTarget.querySelectorAll<HTMLElement>("[data-task-id]");
-    for (const card of cards) {
+  const board = useRef<HTMLDivElement>(null);
+
+  /** The place at a height in a column: before the first card whose middle is below it. */
+  function placeAt(column: HTMLElement, y: number, status: TaskStatus): DropPlace {
+    for (const card of column.querySelectorAll<HTMLElement>("[data-task-id]")) {
       const box = card.getBoundingClientRect();
-      if (event.clientY < box.top + box.height / 2) {
+      if (y < box.top + box.height / 2) {
         return { status, beforeTaskId: card.dataset.taskId ?? null };
       }
     }
@@ -540,8 +542,39 @@ function TaskBoard({
     setPlace(null);
   }
 
+  function drop(taskId: string, { status, beforeTaskId }: DropPlace): void {
+    if (!isSamePlace(state.tasks, taskId, status, beforeTaskId)) {
+      onEdit(taskId, { status, beforeTaskId });
+    }
+  }
+
+  /** The place under a finger, or null outside every column. */
+  function placeUnder({ x, y }: { x: number; y: number }): DropPlace | null {
+    const column = document.elementFromPoint(x, y)?.closest<HTMLElement>(".task-column");
+    const status = TASK_STATUSES.find((entry) => entry === column?.dataset.status);
+    return column == null || status === undefined ? null : placeAt(column, y, status);
+  }
+
+  useTouchDrag(board, {
+    onPickUp: setDraggedId,
+    onMove: (point) => {
+      const next = placeUnder(point);
+      if (place?.status !== next?.status || place?.beforeTaskId !== next?.beforeTaskId) {
+        setPlace(next);
+      }
+    },
+    onDrop: (point) => {
+      const target = placeUnder(point);
+      if (draggedId !== null && target !== null) {
+        drop(draggedId, target);
+      }
+      endDrag();
+    },
+    onCancel: endDrag,
+  });
+
   return (
-    <div className="task-board">
+    <div className="task-board" ref={board}>
       {TASK_STATUSES.map((status) => {
         const tasks = state.tasks.filter((task) => task.status === status);
         const target = place?.status === status ? place : null;
@@ -557,7 +590,7 @@ function TaskBoard({
                 return;
               }
               event.preventDefault();
-              const next = placeAt(event, status);
+              const next = placeAt(event.currentTarget, event.clientY, status);
               if (target?.beforeTaskId !== next.beforeTaskId) {
                 setPlace(next);
               }
@@ -572,10 +605,7 @@ function TaskBoard({
                 return;
               }
               event.preventDefault();
-              const { beforeTaskId } = placeAt(event, status);
-              if (!isSamePlace(state.tasks, draggedId, status, beforeTaskId)) {
-                onEdit(draggedId, { status, beforeTaskId });
-              }
+              drop(draggedId, placeAt(event.currentTarget, event.clientY, status));
               endDrag();
             }}
           >

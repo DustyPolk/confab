@@ -11,6 +11,14 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Added
 
+- Phone, foldable, and tablet support. The web app is laid out for every page size from 360 px wide,
+  including iPhone Duo closed, open, and on its side, and iPad. Phones get one header bar instead of
+  two and a one-row composer that stays above the keyboard; Threads, Pins, Members, and Tasks fill
+  the screen. Touch screens get larger targets, a Message actions button in place of the hover bar
+  (press and hold still works), and board cards that move after a short press. With an on-screen
+  keyboard, Enter starts a new line and Send sends. Up to 1060 px wide, "Set topic" and "Leave
+  Channel" move from the Channel header to the Members pane.
+
 - Projects in Channels. Every Channel has a Projects tab where its members create Projects made of
   Tasks, shown as a table or as a board with one column per status. A Task has a title, description,
   status, priority, assignee, and due date. Changes appear live for the other members. Access

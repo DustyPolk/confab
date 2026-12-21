@@ -328,6 +328,27 @@ export function ChannelPage({
     const pinsOpen = rightPaneMode === "pins";
     const baseChannelPath = joinedChannel.isGeneral ? HOME_PATH : channelPath(joinedChannel.slug);
 
+    const leaveButton = (inPane: boolean) => joinedChannel.isGeneral ? null : (
+      <button
+        className="button button--ghost channel-leave-btn"
+        type="button"
+        disabled={leaving || confirmingLeave}
+        onClick={() => {
+          if (joinedChannel.visibility === "private") {
+            if (inPane) {
+              // The question shows under the header, which the pane covers.
+              setRightPaneMode("none");
+            }
+            setConfirmingLeave(true);
+            return;
+          }
+          void handleLeave();
+        }}
+      >
+        {leaving ? "Leaving…" : "Leave Channel"}
+      </button>
+    );
+
     return (
       <div className="channel-view">
         <header className="conversation-header">
@@ -427,22 +448,7 @@ export function ChannelPage({
               </>
             ) : null}
 
-            {!joinedChannel.isGeneral ? (
-              <button
-                className="button button--ghost"
-                type="button"
-                disabled={leaving || confirmingLeave}
-                onClick={() => {
-                  if (joinedChannel.visibility === "private") {
-                    setConfirmingLeave(true);
-                    return;
-                  }
-                  void handleLeave();
-                }}
-              >
-                {leaving ? "Leaving…" : "Leave Channel"}
-              </button>
-            ) : null}
+            {leaveButton(false)}
           </div>
         </header>
 
@@ -513,6 +519,23 @@ export function ChannelPage({
                   onAccessLost={handleAccessLost}
                   onClose={() => setRightPaneMode("none")}
                   onMembersChange={setMemberPreview}
+                  channelDetails={
+                    <>
+                      <p className="channel-details-topic">{subtitle}</p>
+                      <div className="form-actions">
+                        {canEditTopic ? (
+                          <button
+                            type="button"
+                            className="button button--ghost"
+                            onClick={() => setTopicDialogOpen(true)}
+                          >
+                            {hasTopic ? "Edit topic" : "Set topic"}
+                          </button>
+                        ) : null}
+                        {leaveButton(true)}
+                      </div>
+                    </>
+                  }
                 />
               ) : pinsOpen ? (
                 <ConversationPinsPanel
