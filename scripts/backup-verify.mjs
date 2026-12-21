@@ -29,17 +29,14 @@ import { fileURLToPath } from "node:url";
 
 import { recordDrill, signalExitCode } from "./lib/backup-run.mjs";
 import * as ops from "./lib/ops.mjs";
-import { withFetchedSnapshot } from "./lib/remote-fetch.mjs";
-import { sanitizeBlock } from "./lib/remote-restore.mjs";
 import { runForDestination } from "./lib/remote-run.mjs";
-import { prepareSnapshotForRestore } from "./lib/restore-preflight.mjs";
+import { GAVE_WAY, drill, watchForYieldRequest } from "./lib/restore-drill.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const logger = ops.createLogger("backup-verify");
 
 /** The drill gave way to a backup or restore (EX_TEMPFAIL); the unit counts it as success. */
 const GAVE_WAY_EXIT_CODE = 75;
-const YIELD_POLL_MS = 1000;
 
 const HELP = `Restore drill: prove the newest snapshot in a backup destination restores.
 
@@ -73,44 +70,6 @@ function parseArgs(argv) {
     }
   }
   return options;
-}
-
-const GAVE_WAY = { ok: false, code: "gave_way", message: "a backup or restore asked for the lock" };
-
-/**
- * Watches for a backup or restore asking the drill to give way: polled every
- * second, and by `requested()` itself. `signal` aborts once a request is seen.
- */
-function watchForYieldRequest(backupDir) {
-  const controller = new AbortController();
-  const requested = () => {
-    if (!controller.signal.aborted && ops.drillYieldRequested(backupDir)) {
-      controller.abort("yield");
-    }
-    return controller.signal.aborted;
-  };
-  const timer = setInterval(requested, YIELD_POLL_MS);
-  return { signal: controller.signal, requested, stop: () => clearInterval(timer) };
-}
-
-/**
- * Fetches and checks the newest snapshot. `signal` aborts on a stop signal
- * or a yield request; the checksum pass also stops before its next file for
- * either.
- */
-async function drill({ config, destination, openSession, signal }) {
-  try {
-    return await withFetchedSnapshot(
-      { openSession, destination, requestedId: null, backupDir: config.backupDir, signal, logger },
-      async ({ snapshotDir, info }) => {
-        await prepareSnapshotForRestore({ config, info, snapshotDir, logger, shouldStop: () => signal.aborted });
-        return info.id;
-      },
-    );
-  } catch (error) {
-    // The snapshot came from a repository someone else may control: nothing it says is printed raw.
-    return { ok: false, code: signal.aborted ? "interrupted" : "snapshot_invalid", message: sanitizeBlock(ops.formatError(error)) };
-  }
 }
 
 /** Records the outcome under the lock (not when the drill gave way), and says if the destination looks rolled back. */
@@ -166,7 +125,7 @@ async function main() {
         stop: yieldWatch.signal,
         settle: ({ lock, value }) => settle({ lock, value: gaveWayOr(value), config, id }),
       },
-      ({ destination, openSession, signal }) => drill({ config, destination, openSession, signal }),
+      ({ destination, openSession, signal }) => drill({ config, destination, openSession, signal, logger }),
     );
   } catch (error) {
     if (error instanceof ops.LockHeldError && error.holderAlive) {

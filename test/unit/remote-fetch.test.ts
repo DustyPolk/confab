@@ -9,6 +9,7 @@ import { diskUsage, probeAllocationUnit, removeStaleRemoteStaging, removeTree, w
 import type { ResticCommand, ResticRunResult } from "../../scripts/lib/restic-commands.mjs";
 import { expectedSnapshotFiles } from "../../scripts/lib/restic-commands.mjs";
 import type { ResticSession } from "../../scripts/lib/restic.mjs";
+import { drill } from "../../scripts/lib/restore-drill.mjs";
 import { SHA_B, sampleManifest, type Json } from "./support/sample-manifest";
 
 const IMAGE = `restic/restic:0.20.0@sha256:${"a".repeat(64)}`;
@@ -493,5 +494,34 @@ describe("removeStaleRemoteStaging", () => {
     fs.mkdirSync(keep);
     removeStaleRemoteStaging({ backupDir, logger });
     expect(fs.readdirSync(backupDir).sort()).toEqual([".staging-nightly-2026-12-14-1-x-y", "nightly"]);
+  });
+});
+
+describe("the restore drill's checks", () => {
+  it("stop before the next file of the checksum pass once the drill's signal aborts", async () => {
+    const stop = new AbortController();
+    const writeFiles = (dir: string) => {
+      writeGoodTree(dir);
+      for (const file of filesOf(manifest)) {
+        const target = path.join(dir, "snapshot", file.path);
+        if (!fs.existsSync(target)) {
+          fs.mkdirSync(path.dirname(target), { recursive: true });
+          fs.writeFileSync(target, Buffer.alloc(file.size));
+        }
+      }
+    };
+    const h = harness({ restore: { effect: writeFiles, lines: [RESTORE_SUMMARY] } });
+    // A stop signal that arrives once the snapshot is selected, as SIGTERM from systemd would.
+    const stopping = { ...logger, info: (m: string) => (logLines.push(m), m.startsWith("Selected ") && stop.abort("SIGTERM")) };
+    const result = await drill({
+      config: { backupDir, repoRoot: backupDir },
+      destination: destination(),
+      openSession: h.options(backupDir).openSession,
+      signal: stop.signal,
+      logger: stopping,
+    });
+    expect(result).toMatchObject({ ok: false, code: "interrupted" });
+    expect((result as { message: string }).message).toContain("Stopped before the check finished");
+    expect(stagingLeft()).toEqual([]);
   });
 });
