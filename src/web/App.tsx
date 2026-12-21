@@ -44,6 +44,7 @@ function canVisitAuthenticatedRoute(
     case "search":
     case "channel_directory":
     case "channel":
+    case "channel_projects":
     case "dm_new":
     case "dm":
       return true;

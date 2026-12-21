@@ -2187,6 +2187,33 @@ Governed by [ADR-0007](adr/0007-ephemeral-websocket-presence.md):
     `ThreadPanel` and `ChannelMembersPanel`), Pin/Unpin hover action on live Messages, and
     click-to-jump navigation to root Messages or Thread Replies.
 
+## Channel Projects and Tasks
+
+A Project is a named list of Tasks in one Channel. Channel membership is the only access boundary,
+for reads and writes (ADR-0003): a Project or Task that is unknown and one in a private Channel the
+caller cannot see both answer the same `404`, with no Admin override. DMs have no Projects.
+
+| Method and path | Behavior |
+| --- | --- |
+| `GET /api/channels/:channelId/projects` | Returns `{ projects }`, oldest first, each with `taskCount` and `doneTaskCount`. |
+| `POST /api/channels/:channelId/projects` | Body `{ name }` (1 to 100 characters). Returns `201 { project }`. At most 50 Projects per Channel (`422 project_limit_reached`). |
+| `GET /api/projects/:projectId` | Returns `{ project, tasks }`. |
+| `PATCH /api/projects/:projectId` | Renames the Project. |
+| `DELETE /api/projects/:projectId` | Deletes the Project and its Tasks. Allowed for its creator, for an Admin in a public Channel, and for any Channel member once the creator has left the Channel (`403 project_delete_forbidden` otherwise). |
+| `POST /api/projects/:projectId/tasks` | Body `title` (1 to 200 characters) and optionally `description` (up to 2,000), `status`, `priority`, `assigneeId`, and `dueDate` (`YYYY-MM-DD`). Returns `201 { task, project }`. At most 500 Tasks per Project (`422 task_limit_reached`). |
+| `PATCH /api/tasks/:taskId` | Changes any of those fields, or moves the Task on the board. `409 task_place_changed` if the Task it should land next to has moved away. |
+| `DELETE /api/tasks/:taskId` | Deletes the Task. Any Channel member can. |
+
+- `status` is `todo`, `in_progress`, `blocked`, or `done`; `priority` is `none`, `low`, `medium`, or
+  `high`. Only a current Channel member can be assigned; an assignee who leaves the Channel stays on
+  the Task until someone changes it.
+- Changes are throttled per Member by `PROJECT_WRITE_RATE_LIMIT_*` (default `120 / 60s`).
+- Realtime: `project.updated` and `task.updated` go to the Channel's members only.
+- Web: `/channels/:slug/projects` and `/channels/:slug/projects/:projectId`, with
+  `?view=board` for the board. A Task opens as a page beside its Project and saves as it is edited.
+  Dragging needs a mouse; on touch and keyboard, change the status in the table or on the Task page
+  instead.
+
 ## Composer media QoL and image Lightbox (v0.2)
 
 - **Clipboard image paste & drag-and-drop uploads:** `src/web/composer-media.ts`,

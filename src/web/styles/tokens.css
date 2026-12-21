@@ -138,6 +138,28 @@
   --z-dialog: 80;
   --z-overlay: 90;
 
+  /* Project tags: pill, its text and dot, and the board column behind its cards */
+  --tag-gray-bg: #e3e2e0;
+  --tag-gray-text: #32302c;
+  --tag-gray-dot: #91918e;
+  --tag-gray-lane: #f9f8f7;
+  --tag-blue-bg: #d3e5ef;
+  --tag-blue-text: #183347;
+  --tag-blue-dot: #4b8bb5;
+  --tag-blue-lane: #f3f8fc;
+  --tag-red-bg: #ffe2dd;
+  --tag-red-text: #5d1715;
+  --tag-red-dot: #d8625a;
+  --tag-red-lane: #fdf5f3;
+  --tag-green-bg: #dbeddb;
+  --tag-green-text: #1c3829;
+  --tag-green-dot: #5a9372;
+  --tag-green-lane: #f5faf5;
+  --tag-yellow-bg: #fdecc8;
+  --tag-yellow-text: #402c1b;
+  --tag-yellow-dot: #c58a22;
+  --tag-yellow-lane: #fdf9ef;
+
   /* Motion */
   --motion-fast: 100ms ease-out;
   --motion-base: 160ms ease-out;
@@ -154,6 +176,27 @@
 }
 
 :root[data-theme="dark"] {
+  --tag-gray-bg: #3a3a39;
+  --tag-gray-text: #e3e2e0;
+  --tag-gray-dot: #9b9a97;
+  --tag-gray-lane: #1f2020;
+  --tag-blue-bg: #28456c;
+  --tag-blue-text: #dbe8f6;
+  --tag-blue-dot: #6aa3dd;
+  --tag-blue-lane: #1b222b;
+  --tag-red-bg: #6e3630;
+  --tag-red-text: #fbe1dd;
+  --tag-red-dot: #e27a70;
+  --tag-red-lane: #271d1c;
+  --tag-green-bg: #2b593f;
+  --tag-green-text: #dbeee2;
+  --tag-green-dot: #63b088;
+  --tag-green-lane: #1a2420;
+  --tag-yellow-bg: #6a5122;
+  --tag-yellow-text: #f9ebcb;
+  --tag-yellow-dot: #d6a344;
+  --tag-yellow-lane: #25211a;
+
   color-scheme: dark;
 
   --chrome-bg: #101413;
