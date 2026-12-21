@@ -1478,7 +1478,7 @@ describe("Channel Members", () => {
           .members,
       ).toEqual([aliceEntry]);
 
-      // Deactivated Members disappear from the member list; reactivation restores retained membership.
+      // Deactivation removes a Member from private Channels; reactivation does not restore the seat.
       expect(
         (
           await alice.client.post(`/api/channels/${privateChannel.id}/members`, {
@@ -1511,6 +1511,15 @@ describe("Channel Members", () => {
       expect(bobLogin.status).toBe(200);
       const bobNewClient = app.client();
       bobNewClient.jar.store(bobLogin.setCookies);
+      expect(await conversationIds(bobNewClient)).toEqual([bobSession.generalChannel.id]);
+      expect((await bobNewClient.get(`/api/channels/${privateChannel.id}/members`)).status).toBe(404);
+      expect(
+        (
+          await alice.client.post(`/api/channels/${privateChannel.id}/members`, {
+            json: { userId: bobSession.user.id },
+          })
+        ).status,
+      ).toBe(200);
       expect(await conversationIds(bobNewClient)).toEqual([
         bobSession.generalChannel.id,
         privateChannel.id,

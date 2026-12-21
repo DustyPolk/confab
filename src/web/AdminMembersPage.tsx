@@ -23,6 +23,7 @@ import { copyToClipboard } from "./context-menu/menu-clipboard";
 import { buildMemberMenu } from "./context-menu/menus/member";
 import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
 import { isLastActiveAdmin, memberAdminCapabilities } from "./member-capabilities";
+import { DeactivateMemberDialog } from "./DeactivateMemberDialog";
 import { UserAvatar } from "./UserAvatar";
 import { MemberPicker } from "./MemberPicker";
 import { useRealtime } from "./realtime";
@@ -139,6 +140,7 @@ export function AdminMembersPage({
   // Context-menu items capture this function when the menu opens, so the `busyAction` state they
   // close over can be stale by the time one runs; the ref always reads the update in flight now.
   const updateInFlightRef = useRef(false);
+  const [pendingDeactivation, setPendingDeactivation] = useState<MemberSummary | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const refreshSession = useCallback(async (): Promise<void> => {
@@ -436,7 +438,7 @@ export function AdminMembersPage({
         actions: {
           promote: () => void handleMemberAction(member, { role: "admin" }),
           demote: () => void handleMemberAction(member, { role: "member" }),
-          deactivate: () => void handleMemberAction(member, { status: "deactivated" }),
+          deactivate: () => setPendingDeactivation(member),
           reactivate: () => void handleMemberAction(member, { status: "active" }),
         },
       },
@@ -552,6 +554,10 @@ export function AdminMembersPage({
 
       <section className="admin-section" aria-labelledby="member-list-heading">
         <h3 id="member-list-heading">All Members</h3>
+        <p className="muted">
+          Deactivating a Member removes them from every private Channel. Public Channels and DMs
+          are kept.
+        </p>
         {actionError !== null ? (
           <div className="alert alert--error" role="alert" data-testid="member-action-error">
             {actionError}
@@ -654,9 +660,11 @@ export function AdminMembersPage({
                       aria-label={statusActionLabel}
                       disabled={busyAction !== null}
                       onClick={() => {
-                        void handleMemberAction(member, {
-                          status: member.status === "active" ? "deactivated" : "active",
-                        });
+                        if (member.status === "active") {
+                          setPendingDeactivation(member);
+                        } else {
+                          void handleMemberAction(member, { status: "active" });
+                        }
                       }}
                     >
                       {statusButtonLabel(member, busy)}
@@ -720,6 +728,17 @@ export function AdminMembersPage({
       </section>
         </div>
       </div>
+      {pendingDeactivation !== null ? (
+        <DeactivateMemberDialog
+          displayName={resolveUser(pendingDeactivation).displayName}
+          onCancel={() => setPendingDeactivation(null)}
+          onConfirm={() => {
+            const member = pendingDeactivation;
+            setPendingDeactivation(null);
+            void handleMemberAction(member, { status: "deactivated" });
+          }}
+        />
+      ) : null}
     </div>
   );
 }

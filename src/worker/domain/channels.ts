@@ -121,6 +121,41 @@ function isChannelMember(sql: DomainSqlStorage, channelId: string, userId: strin
   return rows.length > 0;
 }
 
+/**
+ * Deletes one Channel membership row: the one write that leaving, removal,
+ * and deactivation share. Read positions, Thread participation, Mentions, and
+ * notification preferences stay, as they always have after a leave.
+ */
+function deleteChannelMembership(sql: DomainSqlStorage, channelId: string, userId: string): void {
+  sql.exec(
+    "DELETE FROM channel_members WHERE conversation_id = ? AND user_id = ?",
+    channelId,
+    userId,
+  );
+}
+
+/**
+ * Removes a User from every private Channel they belong to, the same way a
+ * removal does. Deactivation calls this, so reactivation never gives a Member
+ * back a private Channel; its members must add them again. A Channel whose
+ * last member is removed this way keeps its Messages but has no members, as
+ * when the last member leaves.
+ */
+export function removeFromPrivateChannels(sql: DomainSqlStorage, userId: string): void {
+  const rows = sql
+    .exec<{ id: string }>(
+      `SELECT cm.conversation_id AS id
+         FROM channel_members cm
+         JOIN channels c ON c.conversation_id = cm.conversation_id
+        WHERE cm.user_id = ? AND c.visibility = 'private'`,
+      userId,
+    )
+    .toArray();
+  for (const row of rows) {
+    deleteChannelMembership(sql, row.id, userId);
+  }
+}
+
 type MemberRow = {
   id: string;
   handle: string;
@@ -368,11 +403,7 @@ export function leaveChannel(sql: DomainSqlStorage, input: LeaveChannelInput): L
     return { status: "not_found" };
   }
   if (alreadyMember) {
-    sql.exec(
-      "DELETE FROM channel_members WHERE conversation_id = ? AND user_id = ?",
-      input.channelId,
-      input.actingUserId,
-    );
+    deleteChannelMembership(sql, input.channelId, input.actingUserId);
   }
   return { status: "left", channel: channelSummaryFromRow(row, false), changed: alreadyMember };
 }
@@ -531,11 +562,7 @@ export function removeChannelMember(
   }
   const wasMember = isChannelMember(sql, input.channelId, input.targetUserId);
   if (wasMember) {
-    sql.exec(
-      "DELETE FROM channel_members WHERE conversation_id = ? AND user_id = ?",
-      input.channelId,
-      input.targetUserId,
-    );
+    deleteChannelMembership(sql, input.channelId, input.targetUserId);
   }
   return { status: "removed", removed: wasMember };
 }

@@ -436,6 +436,13 @@ test("gives an Admin member actions on the Members page and withholds them for t
     await rightClick(aliceCard);
     await expect(menuItem(page, "Demote to Member")).toBeVisible();
     await menuItem(page, "Deactivate").click();
+    const deactivateDialog = page.getByRole("alertdialog", { name: /^Deactivate .*\?$/ });
+    await expect(deactivateDialog).toContainText("removed from every private Channel");
+    await deactivateDialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(aliceCard).not.toContainText("Deactivated");
+    await rightClick(aliceCard);
+    await menuItem(page, "Deactivate").click();
+    await deactivateDialog.getByRole("button", { name: "Deactivate", exact: true }).click();
     await expect(aliceCard).toContainText("Deactivated");
     await rightClick(aliceCard);
     await expect(menuItem(page, "Reactivate")).toBeVisible();
@@ -907,6 +914,7 @@ test("sends no second member update from a menu opened before the first one star
     });
     await expect.poll(() => patches.length).toBe(1);
     await menuItem(page, "Deactivate").click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Deactivate", exact: true }).click();
     await page.waitForTimeout(300);
     expect(patches).toHaveLength(1);
     release();

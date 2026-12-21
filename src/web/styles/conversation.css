@@ -2071,6 +2071,23 @@
   padding: var(--space-4) 20px 20px;
 }
 
+.deactivate-member-form {
+  padding-inline: var(--space-6);
+}
+
+.deactivate-member-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  color: var(--text);
+  font-size: var(--text-base);
+  line-height: 1.45;
+}
+
+.deactivate-member-body p {
+  margin: 0;
+}
+
 .channel-topic-textarea {
   width: 100%;
   resize: vertical;

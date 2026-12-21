@@ -50,7 +50,11 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   `Content-Security-Policy: default-src 'none'; sandbox`.
 - **Access control:** private Channels and direct messages are hidden from non-members, including
   Admins. Inaccessible messages return the same `404` as nonexistent ones, and search filters by
-  current membership.
+  current membership. Deactivating a Member removes them from every private Channel, and
+  reactivation does not restore those seats: the Channel's members must add them again. DMs cannot
+  be left, so a reactivated Member can read their DM history again. While one participant is
+  deactivated, nothing new can be posted to the DM, but the active participant can still edit their
+  own Messages and react, and the reactivated Member sees those changes.
 - **Content handling:** Markdown is a safe subset. Raw HTML and embeds are never rendered, and
   links are limited to `http:`, `https:`, and `mailto:`. Avatar uploads are validated by file
   signature, not by request headers.
@@ -133,6 +137,12 @@ Storage are documented by restic but were not run against those providers in thi
 - Known, accepted limitation: Channel slugs are unique across public and private Channels, so a
   Member who tries to create a Channel with a guessed slug learns whether a private Channel with
   that slug exists.
+- Private Channels have no owner or moderator. Any member can add or remove any other member,
+  including whoever created the Channel, and removals are not announced. Because Admins cannot
+  reach private Channels, an Admin cannot undo a hostile removal; only a remaining member can add
+  the Member back.
+- A private Channel whose last member leaves, is removed, or is deactivated keeps its Messages,
+  but nobody can open it again. Its Attachments still count toward the Workspace storage quota.
 - Setting up outbound email is the operator's job: SPF and DKIM at the mail provider, click
   tracking (link rewriting) turned off so invite and reset tokens in URL fragments are not dropped
   or sent to the provider, and the security of Members' mailboxes. Open tracking tells the provider

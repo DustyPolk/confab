@@ -11,6 +11,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Added
 
+- Deactivating a Member, from the Members page or its context menu, asks for confirmation first and
+  says that the Member loses every private Channel seat and that reactivating does not restore it.
+  Reactivating stays one click.
 - Backup destinations. List destinations in `env/backup.env` (`CONFAB_DESTINATIONS` and
   `CONFAB_DEST_<ID>_*`) and the nightly backup uploads each committed snapshot, encrypted by
   restic, to an S3-compatible bucket, Backblaze B2, Azure, Google Cloud Storage, a restic REST
@@ -31,9 +34,6 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
     and the exit status is 128 plus the signal number. The lock-held message says what to check
     before removing a lock that a SIGKILL left behind.
   - The local snapshots are pruned before the uploads start.
-  - `confab-backup.service` now allows 4 hours (`TimeoutStartSec=4h`, was 2h) and sets
-    `TimeoutStopSec=2min`. Raise `TimeoutStartSec` to cover the local hour, plus every
-    destination's budget, plus 10 minutes.
   - Google Cloud Storage takes a service-account key in
     `CONFAB_DEST_<ID>_GOOGLE_CREDENTIALS_FILE`.
   - A `rest:http://` repository with credentials must be on a loopback or private address.
@@ -41,6 +41,36 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
     `--allow-other-install`. It keeps a new password file once `restic init` has started.
 - `pnpm test:backup-remote`, a Docker-backed test of the destinations against a pinned S3 test
   server and a local path, with a CI job.
+
+### Changed
+
+- Deactivating a Member now also removes them from every private Channel, in the same step.
+  Reactivating them restores `#general` only, as before: members of a private Channel must add
+  them again, so a reactivated Member no longer reads private Messages posted while they were
+  away. Public Channel memberships and DMs stay. DMs cannot be left, so a reactivated Member can
+  read their DM history again; new Messages cannot be posted to a DM while one participant is
+  deactivated. If the deactivated Member was the last member of a private Channel, that Channel
+  is left with no members, as when its last member leaves, and nobody can open it again. The
+  Admin Members page says this above the member list.
+- The Members panel of a private Channel now says that any member can remove any other member,
+  including whoever created the Channel, that removals are not announced, and that a removed Member
+  comes back only if a member adds them again.
+- `confab-backup.service` now allows 4 hours (`TimeoutStartSec=4h`, was 2h) and sets
+  `TimeoutStopSec=2min`. Raise `TimeoutStartSec` to cover the local hour, plus every
+  destination's budget, plus 10 minutes.
+
+### Upgrade notes
+
+- Migration 22 removes Members who are already deactivated from their private Channels, as if they
+  had been deactivated under the new rule. It deletes only those membership rows. Members of those private Channels must add a reactivated Member again.
+- An installed `confab-backup.service` keeps its old timeouts until you install the new unit file
+  again (`sudo install -m 0644 deploy/systemd/confab-backup.service /etc/systemd/system/`, then
+  `sudo systemctl daemon-reload`). Do this before you add backup destinations.
+
+## [0.2.0-beta.2] - 2026-12-20
+
+### Added
+
 - Optional outbound email settings: `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY` (`starttls` or
   `tls`), `SMTP_USERNAME`, `SMTP_PASSWORD`, and `MAIL_FROM`. Email is on only when `SMTP_HOST` and
   `MAIL_FROM` are both set. A partial or invalid combination makes every request, the health check
@@ -305,4 +335,5 @@ See the "Known limitations and interpretations" and "Approved deferred / out-of-
 sections of [docs/release-notes.md](docs/release-notes.md). Notable gaps: no email, SSO, bots,
 webhooks, mobile push, group DMs, message retention, or clustering.
 
+[0.2.0-beta.2]: docs/release-notes.md
 [0.2.0-beta.1]: docs/release-notes.md

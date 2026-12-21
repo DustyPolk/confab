@@ -245,6 +245,9 @@ test("manages a private Channel with the MemberPicker, updates sidebars, and den
 
       // Add Carol through the reusable MemberPicker.
       await openChannelMembers(bobPage);
+      await expect(bobPage.getByTestId("channel-members-panel")).toContainText(
+        "Any member can remove any other member, including whoever created the Channel.",
+      );
       const picker = bobPage.getByRole("combobox", { name: "Add a Member" });
       await expect(picker).toBeVisible();
       await picker.fill("Carol");
