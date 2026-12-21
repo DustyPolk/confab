@@ -56,8 +56,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  DATA_HELPER_LABEL,
   DEFAULT_RETENTION,
   MANIFEST_FILE_NAME,
+  RESTORE_DONE_DIR_NAME,
   RESTORE_SAFETY_DIR_NAME,
   snapshotRelativePath,
 } from "./lib/backup.mjs";
@@ -2102,6 +2104,201 @@ async function runRemotePreflightSignalPhase() {
   checkSummaries.push("SIGTERM while the restore's synchronous preflight runs: stopped before any live change, exit 143, nothing left behind");
 }
 
+
+// ---------------------------------------------------------------------------
+// Signals inside a restore's live transaction
+// ---------------------------------------------------------------------------
+
+const PRE_RESTORE_MARKER = "zz-pre-restore-marker";
+
+/**
+ * Where a signal lands inside the live transaction: each names the docker call
+ * the shim below holds for a second after touching its marker (`after`: the
+ * marker comes once that call has returned, so the signal lands in the health
+ * wait that follows it).
+ */
+const LIVE_POINTS = {
+  create: { match: `*" create workerd"*` },
+  stop: { match: `*" stop -t "*` },
+  helper: { match: "*restore-data-ok*" },
+  up: { match: `*" up -d --force-recreate "*` },
+  health: { match: `*" up -d --force-recreate "*`, after: true },
+  finalize: { match: "*finalize-data-ok*" },
+};
+
+/** A docker on PATH that, on the first call matching `point`, touches `marker` and holds that call for a second. */
+function liveStepShim(point, marker) {
+  const binDir = path.join(tmpDir, `live-${point}-bin`);
+  fs.mkdirSync(binDir, { recursive: true });
+  const which = spawnSync("which", ["docker"], { encoding: "utf8" });
+  const realDocker = which.status === 0 ? which.stdout.trim() : "/usr/bin/docker";
+  const quoted = (value) => `'${value.replace(/'/g, `'\\''`)}'`;
+  const { match, after = false } = LIVE_POINTS[point];
+  const hold = after
+    ? `${quoted(realDocker)} "$@"; status=$?; touch ${quoted(marker)}; exit $status`
+    : `touch ${quoted(marker)}; sleep 1; exec ${quoted(realDocker)} "$@"`;
+  fs.writeFileSync(
+    path.join(binDir, "docker"),
+    `#!/bin/sh\nif [ ! -e ${quoted(marker)} ]; then\n  case " $* " in ${match}) ${hold};; esac\nfi\nexec ${quoted(realDocker)} "$@"\n`,
+    { mode: 0o755 },
+  );
+  return binDir;
+}
+
+/** Runs a script in a process group of its own, sends `signal` to the whole group once `marker` appears, and waits for it. */
+async function runAndSignalGroup({ script, args, env, marker, signal, label }) {
+  const child = spawn(process.execPath, [path.join(PROJECT_ROOT, "scripts", script), ...args], {
+    cwd: PROJECT_ROOT,
+    env: { ...process.env, ...scriptEnv(env) },
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: true,
+  });
+  let output = "";
+  child.stdout.on("data", (chunk) => (output += chunk));
+  child.stderr.on("data", (chunk) => (output += chunk));
+  const exited = new Promise((resolve) => child.on("close", (code, exitSignal) => resolve({ code, signal: exitSignal })));
+  try {
+    await ops.poll(() => (fs.existsSync(marker) ? true : undefined), `${label}: the docker call to start`, 240_000, 50);
+  } catch (error) {
+    process.kill(-child.pid, "SIGKILL");
+    await exited;
+    throw new Error(`${ops.formatError(error)}\n${truncate(output)}`);
+  }
+  process.kill(-child.pid, signal);
+  const exit = await exited;
+  return { exit, output };
+}
+
+function dataHelper(script) {
+  const container = workerdContainer();
+  assert(container !== null, "there is no workerd container to find /data from");
+  const result = ops.runDataHelper({ dataMount: ops.containerDataMount(container.info), helperImage: CADDY_IMAGE, script });
+  assert(result.status === 0, `the /data helper failed: ${result.stderr}`);
+  return result.stdout;
+}
+
+function dataHelperContainers() {
+  return runDocker(["ps", "-a", "-q", "--filter", `label=${DATA_HELPER_LABEL}`]).stdout.trim();
+}
+
+/**
+ * After a restore that a signal reached inside its live transaction: chat answers, every service has
+ * exactly one container and it runs, /data is wholly the snapshot's (the marker planted before is gone,
+ * no safety directory), and no lock, staging, restic or helper container is left.
+ */
+async function assertRestoredAndClean(label) {
+  await waitForPublicHealth(10_000);
+  const containers = runDocker(["ps", "-a", "--filter", `label=com.docker.compose.project=${projectName}`, "--format", '{{.Label "com.docker.compose.service"}}={{.State}}'])
+    .stdout.trim()
+    .split("\n")
+    .sort();
+  assert(JSON.stringify(containers) === JSON.stringify(["caddy=running", "workerd=running"]), `${label}: the project's containers are ${JSON.stringify(containers)}`);
+  const entries = dataHelper("ls -A /data").trim().split(/\s+/);
+  assert(!entries.includes(PRE_RESTORE_MARKER), `${label}: /data still holds the pre-restore data (${entries.join(" ")})`);
+  assert(!entries.includes(RESTORE_SAFETY_DIR_NAME) && !entries.includes(RESTORE_DONE_DIR_NAME), `${label}: a restore safety directory is left in /data (${entries.join(" ")})`);
+  assert(dataHelperContainers() === "", `${label}: a data helper container is left: ${dataHelperContainers()}`);
+  assertNothingLeftBehind(label);
+}
+
+/**
+ * SIGINT and SIGTERM sent to the restore's whole process group, as a terminal's Ctrl-C is, at each step
+ * of its live transaction. The docker calls run in a session of their own, so none is cut short; the
+ * restore runs to its end, exits 128 + the signal, and says so. Before the fix, 4 of 9 such runs left
+ * chat down.
+ */
+async function runLiveSignalPhase() {
+  const cases = [
+    { point: "stop", signal: "SIGINT" },
+    { point: "helper", signal: "SIGINT" },
+    { point: "helper", signal: "SIGTERM" },
+    { point: "up", signal: "SIGINT" },
+    { point: "up", signal: "SIGTERM" },
+    { point: "health", signal: "SIGINT" },
+    { point: "finalize", signal: "SIGINT" },
+    { point: "finalize", signal: "SIGTERM" },
+    { point: "helper", signal: "SIGINT", local: true },
+  ];
+  for (const { point, signal, local = false } of cases) {
+    const label = `${local ? "local restore" : "restore --from"} ${signal} to the group during ${point}`;
+    await waitForPublicHealth(30_000);
+    dataHelper(`set -eu; echo old > /data/${PRE_RESTORE_MARKER}; chown 65532:65532 /data/${PRE_RESTORE_MARKER}`);
+    const marker = path.join(tmpDir, `live-${point}-${signal}-${local ? "local" : "remote"}`);
+    const { exit, output } = await runAndSignalGroup({
+      script: "restore.mjs",
+      args: local ? ["--snapshot", RESTORE_SNAPSHOT_ID] : ["--from", "NAS", "--snapshot", RESTORE_SNAPSHOT_ID],
+      env: { ...(local ? {} : nasEnv), PATH: `${liveStepShim(point, marker)}:${process.env.PATH ?? ""}` },
+      marker,
+      signal,
+      label,
+    });
+    const expectedCode = signal === "SIGINT" ? 130 : 143;
+    assert(exit.code === expectedCode, `${label}: exited ${exit.code} (signal ${exit.signal}), not ${expectedCode}:\n${truncate(output)}`);
+    assert(
+      new RegExp(`Received ${signal} while the restore was changing live state\\. It cannot stop halfway, so it ran to its end: the restore is complete and verified`).test(output),
+      `${label}: the restore did not say it finished despite the signal:\n${truncate(output)}`,
+    );
+    assert(output.includes("Restore complete"), `${label}: the restore did not complete:\n${truncate(output)}`);
+    await assertRestoredAndClean(label);
+    note(`${label}: exit ${exit.code}, restore completed, chat healthy, /data wholly the snapshot's, nothing left`);
+  }
+  await verifySeededStateThroughPublicBoundary("after the restores a signal reached in their live transaction");
+  checkSummaries.push(
+    "SIGINT and SIGTERM to the restore's whole process group during the workerd stop, the data swap, compose up, the health wait and the final cleanup (from a destination and from a local snapshot): each restore ran to its end, exited 128 + signal and said so; chat healthy, one running container per service, /data wholly the snapshot's, no safety directory, helper, lock or staging left",
+  );
+}
+
+/**
+ * On a fresh host: a restore that fails before the data swap removes the container, network and volume
+ * its compose create made, and the env file it wrote; a SIGINT to the group during compose create does
+ * not stop the restore halfway.
+ */
+async function runFreshHostBeforeSwapPhase() {
+  compose(["down", "-v", "--remove-orphans", "--timeout", "30"], { timeoutMs: 120_000 });
+  await assertNoProjectResources("before the fresh-host restore that fails before the data swap");
+  fs.rmSync(envFile);
+  const binDir = path.join(tmpDir, "fail-helper-bin");
+  fs.mkdirSync(binDir, { recursive: true });
+  const which = spawnSync("which", ["docker"], { encoding: "utf8" });
+  const realDocker = which.status === 0 ? which.stdout.trim() : "/usr/bin/docker";
+  fs.writeFileSync(
+    path.join(binDir, "docker"),
+    `#!/bin/sh\ncase " $* " in *restore-data-ok*) echo "injected data helper failure" >&2; exit 1;; esac\nexec '${realDocker}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  const failure = runNodeScript("restore.mjs", ["--snapshot", RESTORE_SNAPSHOT_ID], { PATH: `${binDir}:${process.env.PATH ?? ""}` });
+  const output = combinedOutput(failure);
+  assert(failure.status === 1, `a fresh-host restore whose data swap fails exited ${failure.status}:\n${truncate(output)}`);
+  assert(output.includes("Restore failed before replacing /data"), `the restore did not fail before the swap:\n${truncate(output)}`);
+  assert(output.includes("Removed the containers, network and volumes the restore created"), `the restore did not say it removed what it created:\n${truncate(output)}`);
+  await assertNoProjectResources("after a fresh-host restore that failed before the data swap");
+  assert(!fs.existsSync(envFile), "the fresh-host restore that failed before the data swap left the env file it wrote");
+  assert(dataHelperContainers() === "", `a data helper container is left: ${dataHelperContainers()}`);
+  assertNothingLeftBehind("a fresh-host restore that failed before the data swap");
+  note("fresh host, data swap fails: no container, network, volume, env file or helper left");
+
+  const marker = path.join(tmpDir, "live-create-SIGINT-fresh");
+  const { exit, output: signalled } = await runAndSignalGroup({
+    script: "restore.mjs",
+    args: ["--snapshot", RESTORE_SNAPSHOT_ID],
+    env: { PATH: `${liveStepShim("create", marker)}:${process.env.PATH ?? ""}` },
+    marker,
+    signal: "SIGINT",
+    label: "fresh-host restore, SIGINT to the group during compose create",
+  });
+  assert(exit.code === 130, `the fresh-host restore exited ${exit.code} (signal ${exit.signal}), not 130:\n${truncate(signalled)}`);
+  assert(signalled.includes("Restore complete"), `the fresh-host restore did not complete:\n${truncate(signalled)}`);
+  await waitForPublicHealth(10_000);
+  assert(dataHelperContainers() === "", `a data helper container is left: ${dataHelperContainers()}`);
+  assertNothingLeftBehind("a fresh-host restore a SIGINT reached during compose create");
+  // Put the operator's env file back, as the next phase and cleanup expect.
+  fs.writeFileSync(envFile, originalEnvContent, { mode: 0o640 });
+  ops.setFileOwner(envFile, OPERATOR_ENV_OWNER, { helperImage: CADDY_IMAGE });
+  note("fresh host, SIGINT to the group during compose create: the restore completed, exit 130, chat healthy");
+  checkSummaries.push(
+    "fresh host: a restore whose data swap fails removes the container, network, volume and env file it created; a SIGINT to the group during compose create does not stop it halfway (completed, exit 130)",
+  );
+}
+
 async function runRemoteRestorePhase() {
   // The failed fresh-host restore left the volumes it created; a new host has none.
   compose(["down", "-v", "--remove-orphans", "--timeout", "30"], { timeoutMs: 120_000 });
@@ -2167,6 +2364,10 @@ function captureFailureLogs() {
 }
 
 function forceRemoveProjectResources() {
+  const helpers = runDocker(["ps", "-a", "-q", "--filter", `label=${DATA_HELPER_LABEL}`, "--filter", `volume=${projectName}_data`], { allowFailure: true }).stdout.trim();
+  if (helpers !== "") {
+    runDocker(["rm", "-f", ...helpers.split(/\s+/)], { allowFailure: true });
+  }
   const containers = ops.listComposeContainers(projectName);
   if (containers.length > 0) {
     runDocker(["rm", "-f", ...containers], { allowFailure: true });
@@ -2321,8 +2522,12 @@ async function run() {
   await runRemoteSignalPhase();
   await runRemotePreflightSignalPhase();
 
+  step("Sending SIGINT and SIGTERM to the restore's process group inside its live transaction");
+  await runLiveSignalPhase();
+
   step("Verifying a failed restore on a fresh host deletes the env file it created");
   await runFreshHostRollbackPhase();
+  await runFreshHostBeforeSwapPhase();
 
   step("Restoring from a local-path destination on a host with no stack and no local snapshots");
   await runRemoteRestorePhase();

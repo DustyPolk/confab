@@ -45,6 +45,15 @@ export const STAGING_PREFIX = ".staging-";
 /** Hidden directory inside the live data volume used to stage restore rollback. */
 export const RESTORE_SAFETY_DIR_NAME = ".confab-restore-old";
 
+/**
+ * What the safety directory is renamed to once a restore is verified healthy:
+ * the rename is the commit, so a leftover under this name is only garbage.
+ */
+export const RESTORE_DONE_DIR_NAME = ".confab-restore-done";
+
+/** Label on every short-lived data helper container, so one left by a killed docker client can be found. */
+export const DATA_HELPER_LABEL = "org.confab.data-helper";
+
 /** Docker image label carrying the pinned workerd version baked into the app image. */
 export const WORKERD_VERSION_LABEL = "org.confab.workerd-version";
 
