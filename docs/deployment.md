@@ -2190,7 +2190,11 @@ the workers uploaded. It then restores each snapshot into a fresh stack with the
 `restore.mjs` and reads it through the public API: sign-in, the Messages, every stored Attachment's
 bytes, the Avatar's bytes. It also runs the guards against the real stack: no helper image (a
 fallback, and a failure with `fail`), `workerd` restarted during the copy, SIGTERM and SIGINT while
-the helper runs, and a required file missing from the volume. After each, `workerd` is running, no
+the helper runs, a helper report that does not match the staging tree (a fallback, and a failure
+with `fail`), a stop-and-copy fallback that fails too on a non-empty `-wal` (`status.json` keeps the
+online code), a required file missing from the volume, and, with Caddy stopped so that `workerd`
+evicts the idle Durable Object, a helper read of the closed database followed by a stop-and-copy
+fallback that leaves the helper's empty `-wal` and `-shm` out and commits. After each, `workerd` is running, no
 helper container exists, and no staging directory or lock is left. What it does not prove: a file
 system other than the host's, a Docker older than 26, and a copy that outlasts the grace (the helper's
 unit tests drive that with a clock).

@@ -19,9 +19,12 @@
 //      then through the public API: health, sign-in, the Messages, every
 //      stored Attachment's bytes, and the Avatar's bytes.
 //   5. Guards, each against the real stack: no helper image, online-only mode,
-//      workerd restarted during the copy, a signal during the helper, a
-//      required object missing from the volume. Each ends with workerd
-//      running, no helper container, no staging, no lock.
+//      workerd restarted during the copy, a signal during the helper, a helper
+//      report that does not match the staging tree, a stop-and-copy fallback
+//      that fails too, a required object missing from the volume, and a
+//      stop-and-copy fallback after the helper read a database workerd had
+//      closed. Each ends with workerd running, no helper container, no
+//      staging, no lock.
 //   6. Prints the latency numbers and removes everything it created.
 //
 // Needs loopback ports 80 and 443 (like pnpm smoke:production).
@@ -586,6 +589,53 @@ child.on("close", (code, signal) => process.exit(code ?? (signal ? 128 + 15 : 1)
 }
 
 /** Waits until the shim has started the helper container, or fails with what the backup said if it ended first. */
+/** A docker shim on PATH: runs the helper, then adds one file to the file count its successful report claims, as a helper that lies would. */
+function writeLyingReportShim() {
+  const directory = path.join(tmpDir, "shim-lying");
+  fs.mkdirSync(directory, { recursive: true });
+  const realDocker = spawnSync("which", ["docker"], { encoding: "utf8" }).stdout.trim() || "/usr/bin/docker";
+  fs.writeFileSync(
+    path.join(directory, "docker"),
+    `#!${process.execPath}
+import { spawn } from "node:child_process";
+const args = process.argv.slice(2);
+const helper = args[0] === "run" && args.some((arg) => arg.startsWith("confab-online-snapshot-"));
+const child = spawn(${JSON.stringify(realDocker)}, args, { stdio: ["inherit", helper ? "pipe" : "inherit", "inherit"] });
+let out = "";
+child.stdout?.on("data", (chunk) => (out += chunk));
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"]) process.on(signal, () => child.kill(signal));
+child.on("close", (code, signal) => {
+  if (helper) {
+    const lines = out.trim().split("\\n");
+    const report = JSON.parse(lines.pop());
+    if (report.ok === true) report.fileCount += 1;
+    process.stdout.write([...lines, JSON.stringify(report)].join("\\n") + "\\n");
+  }
+  process.exit(code ?? (signal ? 128 + 15 : 1));
+});
+`,
+    { mode: 0o755 },
+  );
+  return directory;
+}
+
+/** Runs `script` in a shell on the live data volume, read-only unless `writable`, as workerd's account. */
+function onDataVolume(script, { writable = false, timeoutMs = 60_000 } = {}) {
+  return runDocker(
+    ["run", "--rm", "--network", "none", "--user", "65532:65532", "-v", `${projectName}_data:/data${writable ? "" : ":ro"}`, "--entrypoint", "sh", HELPER_IMAGE, "-c", script],
+    { allowFailure: true, timeoutMs },
+  );
+}
+
+/** Waits until workerd has closed the Workspace database: an idle Durable Object is evicted, and SQLite deletes its -wal on the last close. */
+function waitForWorkspaceDatabaseClosed() {
+  const closed = onDataVolume(
+    `n=0; while ls /data/confab-Workspace | grep -v '^metadata\\.' | grep -q '\\.sqlite-wal$'; do n=$((n+1)); [ $n -ge 900 ] && exit 3; sleep 0.2; done; ls /data/confab-Workspace`,
+    { timeoutMs: 240_000 },
+  );
+  assert(closed.status === 0, `workerd never closed the Workspace database (the Durable Object was not evicted in 180 s): ${closed.stdout} ${closed.stderr}`);
+}
+
 async function waitForHelper(started, marker) {
   let ended = null;
   started.exited.then((exit) => (ended = exit));
@@ -667,7 +717,37 @@ async function runGuardPhase(guardDates) {
     note(`${signalName} during the helper: exit ${exitCode}, helper container removed, workerd untouched, no lock, no staging`);
   }
 
-  // 5. A stored object missing from the volume: the online snapshot refuses it.
+  // 5. A helper whose report does not match the staging tree: online_check_failed, which falls back like every online failure.
+  const lyingPath = `${writeLyingReportShim()}:${process.env.PATH ?? ""}`;
+  run = await runScript("backup.mjs", [], { CONFAB_BACKUP_DATE: next(), PATH: lyingPath });
+  assert(run.code === 0, `a staging tree that differs from the report did not fall back:\n${truncate(run.output)}`);
+  assert(readManifest(`nightly-${dateOf(dateIndex - 1)}`).capture.mode === "quiesced", "the fallback after a lying report is not a stop-and-copy snapshot");
+  assert(readStatus().local.onlineFallback === "online_check_failed", `lying report status.json: ${JSON.stringify(readStatus().local)}`);
+  assert(run.output.includes("Taking the stop-and-copy snapshot instead"), `the run did not say it fell back:\n${truncate(run.output)}`);
+  await assertNothingLeftBehind("a lying report, falling back");
+  const keepForLie = workerdContainer();
+  run = await runScript("backup.mjs", [], { CONFAB_BACKUP_DATE: next(), PATH: lyingPath, CONFAB_BACKUP_ONLINE_FALLBACK: "fail" });
+  assert(run.code !== 0, "online-only with a lying report exited 0");
+  assert(readStatus().local.failureCode === "online_check_failed" && readStatus().local.onlineFallback === "online_check_failed", `lying report, online only: ${JSON.stringify(readStatus().local)}`);
+  assert(!fs.existsSync(snapshotDir(`nightly-${dateOf(dateIndex - 1)}`)), "online-only with a lying report committed a snapshot");
+  await assertNothingLeftBehind("a lying report, online only", { sameWorkerd: keepForLie });
+  note("a report that does not match the staging tree: online_check_failed, fell back to stop-and-copy, and failed online-only with workerd untouched");
+
+  // 6. The online attempt fails and the stop-and-copy that follows fails too: status.json keeps the online code.
+  //    A non-empty write-ahead log beside a database is still refused by the stop-and-copy checks.
+  const planted = onDataVolume("printf 'SQLite format 3\\000' > /data/confab-Workspace/planted.sqlite && head -c 64 /dev/urandom > /data/confab-Workspace/planted.sqlite-wal && echo planted", { writable: true });
+  assert(planted.status === 0 && planted.stdout.includes("planted"), `could not plant a write-ahead log:\n${planted.stderr}`);
+  run = await runScript("backup.mjs", [], { CONFAB_BACKUP_DATE: next(), CONFAB_SNAPSHOT_HELPER_IMAGE: missingImage });
+  const unplanted = onDataVolume("rm /data/confab-Workspace/planted.sqlite /data/confab-Workspace/planted.sqlite-wal && echo removed", { writable: true });
+  assert(unplanted.status === 0 && unplanted.stdout.includes("removed"), `could not remove the planted files:\n${unplanted.stderr}`);
+  assert(run.code !== 0, `a snapshot with a non-empty write-ahead log was committed:\n${truncate(run.output)}`);
+  assert(/1 SQLite WAL/.test(run.output), `the failure does not name the write-ahead log:\n${truncate(run.output)}`);
+  assert(readStatus().local.failureCode === "copy_failed" && readStatus().local.onlineFallback === "online_impossible", `both methods failed, status.json: ${JSON.stringify(readStatus().local)}`);
+  assert(!fs.existsSync(snapshotDir(`nightly-${dateOf(dateIndex - 1)}`)), "a failed stop-and-copy committed a snapshot");
+  await assertNothingLeftBehind("online and stop-and-copy both failed");
+  note("online failed, then stop-and-copy failed on a non-empty write-ahead log: copy_failed, with onlineFallback online_impossible kept");
+
+  // 7. A stored object missing from the volume: the online snapshot refuses it.
   const client = new StackClient({ baseUrl: `http://${LOCAL_HOST}` });
   await client.signIn({ email: ADMIN.email, password: ADMIN.password });
   const general = await client.getGeneralChannel();
@@ -688,7 +768,28 @@ async function runGuardPhase(guardDates) {
   assert(run.output.includes(`Attachment ${upload.attachment.id}`), `the failure does not name the Attachment:\n${truncate(run.output)}`);
   await assertNothingLeftBehind("a required file missing", { sameWorkerd: keep });
   note("a stored file missing from the volume: reference_missing, names the Attachment, no snapshot, workerd untouched");
-  // 6. What the helper can and cannot do, on a scratch volume shaped like /data: it writes the SQLite directory and nothing else.
+
+  // 8. The Workspace database closed: with nothing reaching it (Caddy's health probe stopped), workerd evicts the idle
+  //    Durable Object and SQLite deletes its -wal. The helper's read-only reader then recreates an empty -wal and a -shm
+  //    it cannot delete, and workerd's stop does not remove them. The stop-and-copy fallback in the same run (the missing
+  //    file above fails the online attempt after the read) must leave that empty pair out and commit.
+  compose(["stop", "caddy"], { timeoutMs: 120_000 });
+  let leftOut = false;
+  for (let attempt = 1; attempt <= 3 && !leftOut; attempt += 1) {
+    waitForWorkspaceDatabaseClosed();
+    run = await runScript("backup.mjs", [], { CONFAB_BACKUP_DATE: next(), CONFAB_HEALTH_URL: "" });
+    assert(run.code === 0, `the stop-and-copy fallback after reading a closed database failed:\n${truncate(run.output)}`);
+    assert(readManifest(`nightly-${dateOf(dateIndex - 1)}`).capture.mode === "quiesced" && readStatus().local.onlineFallback === "reference_missing", `closed database fallback: ${JSON.stringify(readStatus().local)}`);
+    // workerd reopening the database before the stop (an alarm) removes the pair itself; then the case is tried again.
+    leftOut = /Left out confab-Workspace\/[^ ]+\.sqlite-wal/.test(run.output);
+    note(`closed database, attempt ${attempt}: ${leftOut ? "the empty -wal and its -shm were left out of the copy" : "workerd reopened the database first"}`);
+  }
+  assert(leftOut, "in three attempts the helper never left an empty -wal beside a closed database");
+  compose(["start", "caddy"], { timeoutMs: 120_000 });
+  await assertNothingLeftBehind("a closed database, falling back");
+  note("a database workerd had closed: the helper's empty -wal and -shm were left out, and the stop-and-copy snapshot committed");
+
+  // 9. What the helper can and cannot do, on a scratch volume shaped like /data: it writes the SQLite directory and nothing else.
   const probeVolume = `${projectName}_probe`;
   runDocker(["volume", "create", probeVolume]);
   runDocker(["run", "--rm", "--user", "0:0", "-v", `${probeVolume}:/data`, "--entrypoint", "sh", HELPER_IMAGE, "-c", "mkdir -p /data/confab-Workspace /data/r2 && chown -R 65532:65532 /data"]);
@@ -811,12 +912,12 @@ async function run() {
     summaries.push(`${usedDates} snapshots restored with the unchanged restore and verified through the API`);
   }
 
-  step("Guards: no helper image, online only, workerd restarted, signals, a missing object");
+  step("Guards: no helper image, online only, workerd restarted, signals, a lying report, both methods failing, a missing object, a closed database");
   if (ONLY_GUARDS) {
     // The guard phase needs a stack that was never wiped.
   }
   await runGuardPhase(usedDates);
-  summaries.push("guards: missing helper image (fallback and online only), workerd restart (refused and fell back), SIGTERM and SIGINT during the helper, a missing required file, the helper's own limits (account, capabilities, network, mounts)");
+  summaries.push("guards: missing helper image (fallback and online only), workerd restart (refused and fell back), SIGTERM and SIGINT during the helper, a report that does not match the staging tree (fell back and online only), online and stop-and-copy both failing (onlineFallback kept), a missing required file, a database workerd had closed (empty -wal and -shm left out of the fallback copy), the helper's own limits (account, capabilities, network, mounts)");
 }
 
 let exitCode = 0;
