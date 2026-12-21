@@ -1254,6 +1254,8 @@ async function resolveSafetyCopy({ config, action, discardWrites = false }) {
             throw new Error(ops.restoreStateMessage(state, dataMount));
           }
           ops.finishDataRestore({ dataMount, helperImage });
+          // The data is kept as it is: a record that chat was left stopped no longer applies.
+          clearChatStopped(config);
           logger.info(`Deleted ${RESTORE_SAFETY_DIR_NAME}, which held the data from before the interrupted restore. /data, the restore's data and anything written since, is unchanged; workerd was not touched.`);
           return;
         }

@@ -1816,6 +1816,37 @@ process.exit(1);
     expect(docker.calls().some((args) => args[0] === "run" && args[args.length - 1]!.includes("finish-data-ok"))).toBe(true);
   });
 
+  it("a restore clears an older record that chat was left stopped, so a later roll-back leaves a stopped workerd stopped", () => {
+    const fixture = stackFixture();
+    const record = path.join(fixture.backupDir, ".restore-left-chat-stopped");
+    // An earlier restore left this record and --discard-safety-copy kept the data it had stopped for.
+    fs.writeFileSync(record, `${JSON.stringify({ services: ["caddy", "workerd"] })}\n`, { mode: 0o600 });
+    const failing = installStackDocker(fixture, { helperFails: true, editEnvOnInspect: false });
+    const restore = runRestore(fixture, { PATH: failing.PATH });
+    expect(restore.status).not.toBe(0);
+    expect(restore.output).toMatch(/the previous stack is running again/);
+    expect(fs.existsSync(record)).toBe(false);
+    // Another restore was then interrupted; the operator rolls it back with workerd stopped on purpose.
+    const stopped = installStackDocker(fixture, { helperFails: false, editEnvOnInspect: false, restoreState: "swapped", running: false });
+    const callsBefore = stopped.calls().length;
+    const rolled = runRestore(fixture, { PATH: stopped.PATH }, ["--roll-back-to-safety-copy"]);
+    expect(rolled.status).toBe(0);
+    expect(rolled.output).toMatch(/workerd was not running and was left stopped\./);
+    expect(stopped.calls().slice(callsBefore).some((args) => args.includes("up") || args.includes("start"))).toBe(false);
+    expect(stopped.containerRunning()).toBe(false);
+  });
+
+  it("--discard-safety-copy deletes an older record that chat was left stopped", () => {
+    const fixture = stackFixture();
+    const record = path.join(fixture.backupDir, ".restore-left-chat-stopped");
+    fs.writeFileSync(record, `${JSON.stringify({ services: ["caddy", "workerd"] })}\n`, { mode: 0o600 });
+    const docker = installStackDocker(fixture, { helperFails: false, editEnvOnInspect: false, restoreState: "swapped", running: true });
+    const discarded = runRestore(fixture, { PATH: docker.PATH }, ["--discard-safety-copy"]);
+    expect(discarded.status).toBe(0);
+    expect(discarded.output).toMatch(/Deleted \.confab-restore-old/);
+    expect(fs.existsSync(record)).toBe(false);
+  });
+
   it("--roll-back-to-safety-copy leaves a stopped workerd stopped when no restore recorded that it stopped chat", () => {
     const fixture = stackFixture();
     const docker = installStackDocker(fixture, { helperFails: false, editEnvOnInspect: false, restoreState: "swapped", running: false });
