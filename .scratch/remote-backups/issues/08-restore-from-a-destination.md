@@ -407,8 +407,8 @@ against it; each failed, and passes on the real code.
 | 6, no trimming | `.trim()` | `copied-data-safety` (5) |
 | 6, own-property lookup | `byMarker[marker] ?? "unknown"` | `copied-data-safety` (6) |
 | 7, an empty split commits | without `\|\| emptyCopy` | `copied-data-safety`: the empty-split case |
-| 5, the backup's advice in a refused state | see below | Docker suite only |
+| 5, the backup's advice in a refused state | `if (false)` | Docker suite, partial case of `runSafetyCopyCommandsPhase`: the nightly said "Start the service, confirm health, and rerun the backup" (exit 1 after 447 s) |
 
-The backup's `stop_failed` check runs only in the Docker suite (the partial case of
-`runSafetyCopyCommandsPhase`); its mutation run is recorded at the end of this round.
+`BACKUP_TEST_SKIP_BUILD=1 pnpm test:backup-restore` took 517 s at `a52cc93` (baseline 524 s): the
+new size-limited phase and the extra cases cost less than the 570 s budget allows.
 
