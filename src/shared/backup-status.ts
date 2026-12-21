@@ -67,6 +67,14 @@ export const STATUS_MAX_BYTES = 16 * 1024;
 /** A last local success older than this is stale: a daily backup has missed a night. */
 export const STALE_AFTER_MS = 36 * 60 * 60 * 1000;
 
+/** A time further ahead of the reader's clock than this is a wrong clock, not a small difference between two. */
+const CLOCK_TOLERANCE_MS = 5 * 60 * 1000;
+
+/** Whether `iso` is too far ahead of `nowMs` to say how old it is. */
+export function isAheadOfClock(iso: string, nowMs: number): boolean {
+  return Date.parse(iso) - nowMs > CLOCK_TOLERANCE_MS;
+}
+
 export type Outcome =
   | { lastOutcome: "ok"; failureCode: null }
   | { lastOutcome: "failed"; failureCode: FailureCode };

@@ -58,6 +58,14 @@ describe("backup:status", () => {
     expect(text).toContain("WARNING: no local backup has succeeded in the last 36 hours. A run that then failed did save nightly-2026-12-20 at 2026-12-20T03:00:10.000Z (1 h ago).");
   });
 
+  it("warns that a last success ahead of the clock has no known age", () => {
+    const status = buildStatus({ previous: null, now, local: { outcome: "ok", snapshotId: "nightly-2026-12-20", bytes: 1, durationMs: 1, mode: "online", outageMs: 0 }, attempts: [], configuredIds: [] });
+    const text = formatStatus(status, Date.parse(now) - 3 * 3_600_000);
+    expect(text).toContain("WARNING: the last local success is dated in the future");
+    expect(text).toContain(`last success:  ${now} (3 h ahead of this clock)`);
+    expect(formatStatus(status, Date.parse(now) - 60_000)).not.toContain("WARNING");
+  });
+
   it("shows a fallback and a drill of a destination with no upload", () => {
     const status = recordDrillRun({
       previous: buildStatus({ previous: null, now, local: { outcome: "ok", snapshotId: "nightly-2026-12-20", bytes: 1, durationMs: 1, mode: "quiesced", outageMs: 900, onlineFallback: "online_impossible" }, attempts: [], configuredIds: [] }),

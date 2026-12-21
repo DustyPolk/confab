@@ -6,6 +6,7 @@
 import {
   STALE_AFTER_MS,
   attemptedInLatestRun,
+  isAheadOfClock,
   savedInLatestRun,
   type BackupStatus,
   type FailureCode,
@@ -67,8 +68,10 @@ export interface BackupNotice {
 }
 
 export function formatAge(iso: string, nowIso: string): string {
-  const elapsed = Date.parse(nowIso) - Date.parse(iso);
-  const minutes = Math.floor(elapsed / 60_000);
+  if (isAheadOfClock(iso, Date.parse(nowIso))) {
+    return "in the future";
+  }
+  const minutes = Math.floor((Date.parse(nowIso) - Date.parse(iso)) / 60_000);
   if (minutes < 1) {
     return "just now";
   }
@@ -133,6 +136,12 @@ export function backupNotices(status: BackupStatus, nowIso: string): BackupNotic
   const savedDetail = saved === null ? null : `Snapshot ${saved.snapshotId} was saved ${formatAge(saved.savedAt, nowIso)}, by a run that then failed. Ask whoever runs the server to fix what failed.`;
   if (local.lastSuccessAt === null) {
     warnings.push({ tone: "warning", title: "No backup has succeeded yet.", detail: savedDetail ?? "Until one does, there is nothing to restore from." });
+  } else if (isAheadOfClock(local.lastSuccessAt, Date.parse(nowIso))) {
+    warnings.push({
+      tone: "warning",
+      title: "The last successful backup is dated in the future.",
+      detail: "The server's clock is wrong, or it was when that backup ran, so this page cannot tell how old the backup is. Ask whoever runs the server to check the clock.",
+    });
   } else if (Date.parse(nowIso) - Date.parse(local.lastSuccessAt) > STALE_AFTER_MS) {
     warnings.push({
       tone: "warning",

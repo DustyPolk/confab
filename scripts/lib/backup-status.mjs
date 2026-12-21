@@ -10,6 +10,7 @@ import {
   STALE_AFTER_MS,
   STATUS_SCHEMA_VERSION,
   attemptedInLatestRun,
+  isAheadOfClock,
   savedInLatestRun,
 } from "../../src/shared/backup-status.ts";
 
@@ -196,9 +197,10 @@ export function recordDrillRun({ previous, now, id, outcome, failureCode = null,
 /** status.json as lines an operator can read; `now` is in milliseconds. */
 export function formatStatus(status, now) {
   const age = (iso) => {
-    const minutes = Math.max(0, Math.floor((now - Date.parse(iso)) / 60_000));
+    const ahead = isAheadOfClock(iso, now);
+    const minutes = ahead ? Math.ceil((Date.parse(iso) - now) / 60_000) : Math.max(0, Math.floor((now - Date.parse(iso)) / 60_000));
     const [value, unit] = minutes < 60 ? [minutes, "min"] : minutes < 48 * 60 ? [Math.floor(minutes / 60), "h"] : [Math.floor(minutes / 1440), "days"];
-    return `${iso} (${value} ${unit} ago)`;
+    return `${iso} (${value} ${unit} ${ahead ? "ahead of this clock" : "ago"})`;
   };
   const why = (code) => `${code}: ${FAILURE_HINTS[code]}`;
   const target = (name, entry, extra, failed = "FAILED") => [
@@ -215,6 +217,9 @@ export function formatStatus(status, now) {
   const lines = [`Last backup run: ${age(status.updatedAt)}`];
   for (const problem of status.run.problems) {
     lines.push(`Problem with the run, ${problem}: ${RUN_PROBLEM_HINTS[problem]}`);
+  }
+  if (local.lastSuccessAt !== null && isAheadOfClock(local.lastSuccessAt, now)) {
+    lines.push("WARNING: the last local success is dated in the future, so its age is not known: this clock is wrong, or it was when that backup ran.");
   }
   if (stale) {
     lines.push(

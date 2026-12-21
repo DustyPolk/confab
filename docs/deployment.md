@@ -2254,7 +2254,7 @@ rerun; stale staging is cleaned automatically. Prior snapshots are still intact.
 Admins can see the last backup on the Workspace settings page, under **Backups**: the last success,
 snapshot id, size and last attempt of the local snapshot and of each destination, when a destination
 was last verified, the last restore drill, failures and run problems in words, a warning when the
-last local success is more than 36 hours old, and a note when a run had to stop chat to take its
+last local success is more than 36 hours old (or more than 5 minutes ahead of the server's clock), and a note when a run had to stop chat to take its
 snapshot. Members do not see it.
 
 `workerd` cannot read host files, so the host pushes: a backup run or a restore drill posts the

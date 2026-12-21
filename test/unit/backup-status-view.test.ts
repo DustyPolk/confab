@@ -29,6 +29,14 @@ describe("backup status view", () => {
     expect(titles(OK, after(36.01))).toEqual(["warning: The last successful backup was 36 hours ago."]);
   });
 
+  it("warns about a last success well ahead of the server's clock, and takes a few minutes for a clock difference", () => {
+    const seconds = (value: number) => new Date(Date.parse(AT) - value * 1000).toISOString();
+    expect(titles(OK, seconds(300))).toEqual(["success: Backups are up to date."]);
+    expect(titles(OK, seconds(301))).toEqual(["warning: The last successful backup is dated in the future."]);
+    expect(formatAge(AT, seconds(300))).toBe("just now");
+    expect(formatAge(AT, seconds(301))).toBe("in the future");
+  });
+
   it("puts failures first, then staleness, run problems, skipped destinations, and the fallback", () => {
     const status: BackupStatus = {
       ...OK,
@@ -74,7 +82,6 @@ describe("backup status view", () => {
   });
 
   it("formats ages, sizes, and durations", () => {
-    expect(formatAge(AT, after(-1))).toBe("just now");
     expect(formatAge(AT, after(0.5))).toBe("30 minutes ago");
     expect(formatAge(AT, after(47))).toBe("47 hours ago");
     expect(formatAge(AT, after(72))).toBe("3 days ago");
