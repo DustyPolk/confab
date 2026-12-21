@@ -33,7 +33,7 @@ import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
-import { tmpdir } from "node:os";
+import { loadavg, tmpdir } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
@@ -365,6 +365,7 @@ const idOf = (index) => `nightly-${dateOf(index)}`;
 
 async function runLoadPhase(writer) {
   const windows = [];
+  const workerd = workerdContainer();
   const snapshots = [];
   for (let round = 0; round < ROUNDS; round += 1) {
     const idleStart = performance.now();
@@ -384,7 +385,7 @@ async function runLoadPhase(writer) {
     assert(!run.output().includes("workerd maintenance window"), `round ${round + 1}: the run stopped workerd`);
     snapshots.push({ id: idOf(round), wallMs: exit.endedAt - exit.startedAt, copyElapsedMs: manifest.capture.copyElapsedMs, files: manifest.data.fileCount, bytes: manifest.data.totalBytes, objects: manifest.capture.objects });
     note(`round ${round + 1}: ${idOf(round)} online in ${((exit.endedAt - exit.startedAt) / 1000).toFixed(1)} s (copy ${manifest.capture.copyElapsedMs} ms, ${manifest.data.fileCount} files, ${manifest.data.totalBytes} bytes, ${manifest.capture.objects.required} required objects)`);
-    await assertNothingLeftBehind(`round ${round + 1}`);
+    await assertNothingLeftBehind(`round ${round + 1}`, { sameWorkerd: workerd });
   }
   return { windows, snapshots };
 }
@@ -398,13 +399,16 @@ function reportLatency(writer, windows) {
     idle: median(writer.samplesBetween(...window.idle).map((sample) => sample.ms)),
     during: median(writer.samplesBetween(...window.snapshot).map((sample) => sample.ms)),
   }));
+  const idleMedians = perWindow.map((entry) => entry.idle).filter((value) => value !== null);
+  const duringMedians = perWindow.map((entry) => entry.during).filter((value) => value !== null);
   const idleMs = idle.map((sample) => sample.ms);
   const duringMs = during.map((sample) => sample.ms);
   const lines = [
     `requests: ${idle.length} idle, ${during.length} during snapshots; failed: ${failedIdle} idle, ${failedDuring} during`,
     `latency idle:   median ${fixed(median(idleMs))} ms, p95 ${fixed(percentile(idleMs, 95))} ms, max ${fixed(Math.max(...idleMs, 0))} ms`,
     `latency during: median ${fixed(median(duringMs))} ms, p95 ${fixed(percentile(duringMs, 95))} ms, max ${fixed(Math.max(...duringMs, 0))} ms`,
-    `median of per-window medians: idle ${fixed(median(perWindow.map((entry) => entry.idle).filter((value) => value !== null)))} ms, during ${fixed(median(perWindow.map((entry) => entry.during).filter((value) => value !== null)))} ms`,
+    `median of per-window medians (range): idle ${fixed(median(idleMedians))} ms (${fixed(Math.min(...idleMedians))} to ${fixed(Math.max(...idleMedians))}), during ${fixed(median(duringMedians))} ms (${fixed(Math.min(...duringMedians))} to ${fixed(Math.max(...duringMedians))}); ${windows.length} interleaved idle/snapshot window pairs`,
+    `one-minute load average ${loadavg()[0].toFixed(1)}; the writer, workerd, Caddy and the backup share this machine`,
     `per round (idle -> during, median ms): ${perWindow.map((entry) => `${fixed(entry.idle)}->${fixed(entry.during)}`).join(", ")}`,
   ];
   for (const line of lines) {
