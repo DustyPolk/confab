@@ -2950,31 +2950,56 @@ async function runSafetyCopyCommandsPhase() {
   refusals("an older version's safety copy", ["--discard-safety-copy", "--roll-back-to-safety-copy"]);
   dataHelper(`rm -rf /data/${RESTORE_SAFETY_DIR_NAME}`);
 
-  // Split, with chat running on half the data; workerd then does not stop cleanly, and does not start again (review
-  // 7, follow-up 5): the error says the data is back and only the start failed, and running the command again starts it.
+  // Split, with chat running on half the data (review 8, item 2): a restore never leaves workerd running there, so the
+  // roll-back refuses and names the docs section. Once workerd is stopped (it last started before the restore wrote its
+  // marker), the roll-back moves the rest back and leaves it stopped.
   leaveRestoreState(`echo aside > /data/${RESTORE_PHASE_FILE_NAME}; mkdir /data/${RESTORE_SAFETY_DIR_NAME}; mv /data/${r2Dir} /data/${RESTORE_SAFETY_DIR_NAME}/`);
   refusals("split", ["--discard-safety-copy"]);
-  const rolledSplit = runNodeScript("restore.mjs", ["--roll-back-to-safety-copy"], { PATH: `${uncleanStopShim({ failStart: true })}:${process.env.PATH ?? ""}` });
-  const splitOutput = combinedOutput(rolledSplit);
-  assert(rolledSplit.status === 1, `split: --roll-back-to-safety-copy with no start exited ${rolledSplit.status}:\n${truncate(splitOutput)}`);
+  const chatOnSplit = runNodeScript("restore.mjs", ["--roll-back-to-safety-copy"]);
+  const chatOnSplitOutput = combinedOutput(chatOnSplit);
   assert(
-    /did not stop cleanly/.test(splitOutput) && /Moved the rest of the data from before the interrupted restore back[^\n]* Only starting workerd again failed: /.test(splitOutput) &&
-      /\/data holds the data from before the interrupted restore, complete\. Fix what the message names, then run --roll-back-to-safety-copy again: it starts workerd\./.test(splitOutput),
-    `split: the roll-back did not say that only the start failed:\n${truncate(splitOutput)}`,
+    chatOnSplit.status === 1 && /But workerd is running, so chat may have written to that incomplete data[\s\S]*Nothing was changed\. Follow "Chat was started on an incomplete volume"/.test(chatOnSplitOutput),
+    `split with chat running: the roll-back did not refuse:\n${truncate(chatOnSplitOutput)}`,
+  );
+  assert(workerdContainer().state.running, "split with chat running: the refused roll-back stopped workerd");
+  compose(["stop", "workerd"]);
+  const rolledSplit = runNodeScript("restore.mjs", ["--roll-back-to-safety-copy"]);
+  const splitOutput = combinedOutput(rolledSplit);
+  assert(
+    rolledSplit.status === 0 && /Moved the rest of the data from before the interrupted restore back[^\n]* workerd was not running and was left stopped\./.test(splitOutput),
+    `split: --roll-back-to-safety-copy with workerd stopped exited ${rolledSplit.status}:\n${truncate(splitOutput)}`,
+  );
+  assert(listing() === old, "split: /data is not the data from before, complete");
+  compose(["start", "workerd"]);
+  await waitForPublicHealth(30_000);
+
+  // Swapped, with chat running; workerd then does not stop cleanly, and does not start again (review 7, follow-up 5): the
+  // error says the data is back and only the start failed, and running the command again starts it.
+  leaveRestoreState(
+    `mkdir /data/.s; for e in /data/*; do cp -a "$e" /data/.s/; done; mv /data/.s /data/${RESTORE_SAFETY_DIR_NAME}; ` +
+      `echo swapped > /data/${RESTORE_PHASE_FILE_NAME}; echo new > /data/zz-only-in-current`,
+  );
+  const rolledSwapped = runNodeScript("restore.mjs", ["--roll-back-to-safety-copy"], { PATH: `${uncleanStopShim({ failStart: true })}:${process.env.PATH ?? ""}` });
+  const swappedOutput = combinedOutput(rolledSwapped);
+  assert(rolledSwapped.status === 1, `swapped: --roll-back-to-safety-copy with no start exited ${rolledSwapped.status}:\n${truncate(swappedOutput)}`);
+  assert(
+    /did not stop cleanly/.test(swappedOutput) && /Put the data from before the interrupted restore back[^\n]* Only starting workerd again failed: /.test(swappedOutput) &&
+      /\/data holds the data from before the interrupted restore, complete\. Fix what the message names, then run --roll-back-to-safety-copy again: it starts workerd\./.test(swappedOutput),
+    `swapped: the roll-back did not say that only the start failed:\n${truncate(swappedOutput)}`,
   );
   const dataOnly = (text) => text.split("\n").filter((line) => !line.startsWith("./.confab-restore")).join("\n");
-  assert(dataOnly(listing()) === old, "split: /data is not the data from before, complete");
-  assert(!workerdContainer().state.running, "split: workerd runs though its start failed");
+  assert(dataOnly(listing()) === old, "swapped: /data is not the data from before, complete");
+  assert(!workerdContainer().state.running, "swapped: workerd runs though its start failed");
   const restarted = runNodeScript("restore.mjs", ["--roll-back-to-safety-copy"]);
   const restartedOutput = combinedOutput(restarted);
   assert(
     restarted.status === 0 && /already holds the data from before the interrupted restore, complete; started workerd/.test(restartedOutput) && restartedOutput.includes("returned HTTP 200") && !/nothing to do/.test(restartedOutput),
-    `split: running --roll-back-to-safety-copy again did not start workerd (exit ${restarted.status}):\n${truncate(restartedOutput)}`,
+    `swapped: running --roll-back-to-safety-copy again did not start workerd (exit ${restarted.status}):\n${truncate(restartedOutput)}`,
   );
-  assert(listing() === old, "split: once workerd ran, /data is not the data from before, or the restore's names are still there");
-  assert(workerdContainer().state.running, "split: workerd is not running after the roll-back");
+  assert(listing() === old, "swapped: once workerd ran, /data is not the data from before, or the restore's names are still there");
+  assert(workerdContainer().state.running, "swapped: workerd is not running after the roll-back");
   await waitForPublicHealth(10_000);
-  assertNothingLeftBehind("split: --roll-back-to-safety-copy");
+  assertNothingLeftBehind("swapped: --roll-back-to-safety-copy");
 
   // Partial, with workerd stopped: it stays stopped. It was killed (exit 137), so the nightly cannot copy it, and on
   // incomplete data it must not advise starting it (review 7, follow-up 5).
@@ -2990,7 +3015,20 @@ async function runSafetyCopyCommandsPhase() {
   assert(nightlyStatus.failureCode === "safety_copy_pending", `partial: the nightly with workerd killed recorded ${JSON.stringify(nightlyStatus)}`);
   assert(!workerdContainer().state.running, "partial: the nightly started workerd on incomplete data");
   refusals("partial", ["--discard-safety-copy"]);
-  const rolledPartial = runNodeScript("restore.mjs", ["--roll-back-to-safety-copy"]);
+  // Chat started by hand on the incomplete volume (review 8, item 2): refused while it runs, and once it is stopped,
+  // until the operator says what it wrote may go (after copying the volume aside, as the docs say).
+  compose(["start", "workerd"]);
+  const chatOnPartial = runNodeScript("restore.mjs", ["--roll-back-to-safety-copy"]);
+  assert(chatOnPartial.status === 1 && /But workerd is running[\s\S]*the roll-back would delete what it wrote\. Nothing was changed\./.test(combinedOutput(chatOnPartial)), `partial with chat running: the roll-back did not refuse:\n${truncate(combinedOutput(chatOnPartial))}`);
+  compose(["stop", "workerd"]);
+  const beforeRefusal = listing();
+  const chatRanOnPartial = runNodeScript("restore.mjs", ["--roll-back-to-safety-copy"]);
+  assert(
+    chatRanOnPartial.status === 1 && /But workerd was started at \S+, after the restore stopped \(its phase marker was written at \S+\)[\s\S]*--roll-back-to-safety-copy --discard-writes-to-incomplete-data\./.test(combinedOutput(chatRanOnPartial)),
+    `partial after chat ran: the roll-back did not refuse:\n${truncate(combinedOutput(chatRanOnPartial))}`,
+  );
+  assert(listing() === beforeRefusal, "partial after chat ran: the refused roll-back changed /data");
+  const rolledPartial = runNodeScript("restore.mjs", ["--roll-back-to-safety-copy", "--discard-writes-to-incomplete-data"]);
   const partialOutput = combinedOutput(rolledPartial);
   assert(rolledPartial.status === 0 && /deleted the incomplete copy of the snapshot/.test(partialOutput) && /was left stopped/.test(partialOutput), `partial: --roll-back-to-safety-copy exited ${rolledPartial.status}:\n${truncate(partialOutput)}`);
   assert(listing() === old, "partial: /data is not the data from before, complete");
@@ -3021,9 +3059,9 @@ async function runSafetyCopyCommandsPhase() {
   assertNothingLeftBehind("swapped: --roll-back-to-safety-copy");
   dataHelper(`rm -f /data/${PRE_RESTORE_MARKER}`);
   checkSummaries.push(
-    "the safety-copy commands from each state: an older version's copy refused by both without a change; split refused by discard, rolled back with workerd killed instead of stopped (exit 137) and a start that failed (the error said the data was back; running it again started workerd); partial with workerd killed: the nightly said to resolve the safety copy, never to start workerd; refused by discard, rolled back with the stopped workerd left stopped; swapped rolled back through a SIGTERM to the group, exit 143 with a line saying it ran to its end",
+    "the safety-copy commands from each state: an older version's copy refused by both without a change; split refused by discard, and by the roll-back while chat ran on it, then rolled back with workerd stopped and left stopped; swapped rolled back with workerd killed instead of stopped (exit 137) and a start that failed (the error said the data was back; running it again started workerd); partial with workerd killed: the nightly said to resolve the safety copy, never to start workerd; refused by discard, by the roll-back while chat ran on it and after it was stopped, then rolled back with --discard-writes-to-incomplete-data, leaving workerd stopped; swapped rolled back through a SIGTERM to the group, exit 143 with a line saying it ran to its end",
   );
-  note("safety-copy commands: legacy refused, split and partial rolled back, swapped rolled back through SIGTERM");
+  note("safety-copy commands: legacy refused, chat on split and partial refused, split, swapped and partial rolled back, swapped rolled back through SIGTERM");
 }
 
 /**
@@ -3248,16 +3286,73 @@ exec '${real}' "$@"
   await waitForPublicHealth(30_000);
   assertNothingLeftBehind("the restore that ran out of space");
 
-  // Space freed: the nightly backs up the data that was put back.
+  // Review 8, item 1: the health check fails after the swap, and the disk is full by then (the shim fills it once the
+  // roll-back has stopped the restored workerd), so the roll-back cannot write its marker and leaves chat stopped. The env file in place
+  // differs from the snapshot's by one line. Once space is freed, --roll-back-to-safety-copy puts the data back
+  // (hashed when it brings the stack up, against the hash taken when the restore stopped workerd) and brings the stack
+  // up from the previous configuration.
   dataHelper("rm /data/zz-filler");
+  const envBefore = fs.readFileSync(envFile);
+  fs.appendFileSync(envFile, "CONFAB_TEST_PREVIOUS_CONFIG=1\n");
+  const full = path.join(tmpDir, "small-volume-full");
+  fs.mkdirSync(full, { recursive: true });
+  const fullBin = path.join(tmpDir, "small-volume-full-bin");
+  fs.mkdirSync(fullBin, { recursive: true });
+  const fullHelper = helper.replace(`'${evidence}':/out`, `'${full}':/out`);
+  fs.writeFileSync(
+    path.join(fullBin, "docker"),
+    `#!/bin/sh
+case " $* " in
+  *" stop -t "*)
+    if [ ! -e '${full}/before' ]; then '${real}' "$@"; status=$?; ${fullHelper} '${hash("before")}'; exit $status; fi
+    if [ ! -e '${full}/filled' ]; then '${real}' "$@"; status=$?; ${fullHelper} 'cat /dev/zero > /data/zz-filler 2> /dev/null; touch /out/filled'; exit $status; fi;;
+  *" up -d --force-recreate "*) if [ -e '${full}/filled' ] && [ ! -e '${full}/after' ]; then ${fullHelper} '${hash("after")}'; fi;;
+esac
+exec '${real}' "$@"
+`,
+    { mode: 0o755 },
+  );
+  const fullPath = `${fullBin}:${process.env.PATH ?? ""}`;
+  const blocked = runNodeScript("restore.mjs", ["--snapshot", RESTORE_SNAPSHOT_ID], { PATH: fullPath, CONFAB_HEALTH_URL: `http://${LOCAL_HOST}:9/api/health`, CONFAB_HEALTH_TIMEOUT_SECONDS: "3" });
+  const blockedOutput = combinedOutput(blocked);
+  assert(
+    blocked.status === 1 && /CRITICAL: could not roll back \/data: [\s\S]*Could not write the restore's phase marker \(undoing\)[^\n]*has 0 blocks of \d+ bytes free/.test(blockedOutput) &&
+      /\/data is not the data from before the restore: [^\n]*Chat was left stopped on purpose\.[^\n]*then brings the stack up again with the configuration in place/.test(blockedOutput) && !/running again/.test(blockedOutput),
+    `the roll-back on a full disk did not leave chat stopped and say why (exit ${blocked.status}):\n${truncate(blockedOutput)}`,
+  );
+  assert(!workerdContainer().state.running && fs.existsSync(path.join(backupDir, ".restore-left-chat-stopped")), "the blocked roll-back did not leave workerd stopped, recorded");
+  assert(fs.readFileSync(envFile, "utf8").includes("CONFAB_TEST_PREVIOUS_CONFIG=1"), "the blocked roll-back did not put the previous env file back");
+  const leftStopped = workerdContainer().id;
+  dataHelper("rm /data/zz-filler");
+  const resumed = runNodeScript("restore.mjs", ["--roll-back-to-safety-copy"], { PATH: fullPath });
+  const resumedOutput = combinedOutput(resumed);
+  assert(
+    resumed.status === 0 && /The restore had left the stack stopped; it is up again with the configuration in place \(caddy, workerd\); \S+ returned HTTP 200\./.test(resumedOutput),
+    `--roll-back-to-safety-copy after the blocked roll-back did not bring the stack up (exit ${resumed.status}):\n${truncate(resumedOutput)}`,
+  );
+  const fullHashed = (file) => fs.readFileSync(path.join(full, file), "utf8");
+  assert(fullHashed("before").split("\n").length > 3 && fullHashed("after") === fullHashed("before"), `after the resumed roll-back /data is not byte for byte what it was:\n${fullHashed("before")}\n---\n${fullHashed("after")}`);
+  // The container the restore made from the snapshot's configuration is replaced by one made from the files in place.
+  const resumedHash = runDocker(["inspect", "-f", '{{index .Config.Labels "com.docker.compose.config-hash"}}', workerdContainer().id]).stdout.trim();
+  const currentHash = compose(["config", "--hash", "workerd"]).stdout.trim().split(/\s+/)[1];
+  assert(
+    workerdContainer().state.running && workerdContainer().id !== leftStopped && resumedHash === currentHash,
+    `workerd was not recreated from the configuration in place after the resumed roll-back (${leftStopped} -> ${workerdContainer().id}, hash ${resumedHash} vs ${currentHash})`,
+  );
+  assert(!fs.existsSync(path.join(backupDir, ".restore-left-chat-stopped")), "the record that the restore stopped chat is still there");
+  fs.writeFileSync(envFile, envBefore);
+  await waitForPublicHealth(30_000);
+  assertNothingLeftBehind("the roll-back blocked by a full disk, resumed");
+
+  // Space freed: the nightly backs up the data that was put back.
   const nightly = runBackupForDate("2026-12-22");
   assert(nightly.status === 0, `the nightly after the rollback failed:\n${truncate(combinedOutput(nightly))}`);
   await assertWorkerdHealthyAfterBackup("the nightly after the rollback on a full disk");
   runDocker(["rm", "-f", SMALL_VOLUME_HOLDER], { allowFailure: true });
   checkSummaries.push(
-    "on a size-limited /data (tmpfs): a restore that does not fit beside the data was refused before any live change, with the figures; a restore whose copy ran out of space rolled back by itself, /data byte for byte as before, chat running on it, and the nightly then succeeded",
+    "on a size-limited /data (tmpfs): a restore that does not fit beside the data was refused before any live change, with the figures; a restore whose copy ran out of space rolled back by itself, /data byte for byte as before, chat running on it; a restore whose health check failed on a full disk left chat stopped, said why (the marker write found 0 blocks free) and recorded it, and once space was freed --roll-back-to-safety-copy put the data back byte for byte and brought the stack up from the previous configuration; the nightly then succeeded",
   );
-  note("size-limited /data: refused for space before any change; ENOSPC in the copy rolled back byte for byte; nightly OK");
+  note("size-limited /data: refused for space before any change; ENOSPC in the copy rolled back byte for byte; a roll-back blocked by a full disk resumed and brought the stack up; nightly OK");
 }
 
 async function runRemoteRestorePhase() {

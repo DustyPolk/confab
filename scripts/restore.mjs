@@ -79,6 +79,9 @@ Options:
   --allow-image-mismatch  Accept a local app image whose ID differs from the
                           snapshot's recorded image if its pinned workerd
                           version matches (for rebuilt images)
+  --skip-free-space-check Restore even if the snapshot does not seem to fit beside
+                          the current data. A copy that runs out of space is
+                          rolled back.
   --discard-safety-copy   After an interrupted restore that copied the snapshot in:
                           keep the current /data and delete the safety copy
                           (.confab-restore-old). workerd is not touched.
@@ -86,6 +89,11 @@ Options:
                           After an interrupted restore, wherever it stopped: put
                           the data from before it back. workerd is stopped if it
                           runs and started again afterwards.
+  --discard-writes-to-incomplete-data
+                          With --roll-back-to-safety-copy, after workerd was
+                          started on incomplete data: roll back anyway. See
+                          "Chat was started on an incomplete volume" in
+                          docs/deployment.md first.
   -h, --help              Show this help
 
 Environment:
@@ -116,6 +124,8 @@ function parseArgs(argv) {
     snapshot: undefined,
     from: undefined,
     allowImageMismatch: false,
+    skipFreeSpaceCheck: false,
+    discardWrites: false,
     safetyCopy: null,
   };
   for (let index = 0; index < argv.length; index += 1) {
@@ -135,6 +145,10 @@ function parseArgs(argv) {
       options.from = value;
     } else if (arg === "--allow-image-mismatch") {
       options.allowImageMismatch = true;
+    } else if (arg === "--skip-free-space-check") {
+      options.skipFreeSpaceCheck = true;
+    } else if (arg === "--discard-writes-to-incomplete-data") {
+      options.discardWrites = true;
     } else if (arg === "--discard-safety-copy" || arg === "--roll-back-to-safety-copy") {
       if (options.safetyCopy !== null) {
         throw new Error("Pass only one of --discard-safety-copy and --roll-back-to-safety-copy.");
@@ -315,6 +329,47 @@ async function attempt(run, sanitize = (text) => text) {
   } catch (error) {
     return { ok: false, message: sanitize(ops.formatError(error)) };
   }
+}
+
+/**
+ * The record, in the backup directory, that a restore's roll-back could not
+ * put the data back and left the stack stopped (/data may be full, so it is
+ * not kept there). It lists the services to wait for; --roll-back-to-safety-copy
+ * brings the stack up after it puts the data back, as that roll-back would have.
+ */
+const CHAT_STOPPED_FILE = ".restore-left-chat-stopped";
+
+/** Writes the record whole and durably: a new file, synced, renamed into place, and the directory synced. */
+function recordChatStopped(config, services) {
+  const file = path.join(config.backupDir, CHAT_STOPPED_FILE);
+  const fd = fs.openSync(`${file}.new`, "w", 0o600);
+  try {
+    fs.writeSync(fd, `${JSON.stringify({ services })}\n`);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(`${file}.new`, file);
+  const dir = fs.openSync(config.backupDir, "r");
+  try {
+    fs.fsyncSync(dir);
+  } finally {
+    fs.closeSync(dir);
+  }
+}
+
+/** The services the record lists, or null with no record. */
+function readChatStopped(config) {
+  try {
+    const { services } = JSON.parse(fs.readFileSync(path.join(config.backupDir, CHAT_STOPPED_FILE), "utf8"));
+    return Array.isArray(services) && services.every((service) => typeof service === "string") ? services : ["workerd"];
+  } catch (error) {
+    return error?.code === "ENOENT" ? null : ["workerd"];
+  }
+}
+
+function clearChatStopped(config) {
+  fs.rmSync(path.join(config.backupDir, CHAT_STOPPED_FILE), { force: true });
 }
 
 /**
@@ -545,10 +600,19 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
     // and health passes. Without the data, chat stays stopped: it would serve,
     // and write to, data that is not the data from before.
     if (priorWorkerd !== null && !dataRolledBack) {
+      let recorded = null;
+      try {
+        recordChatStopped(config, [...new Set([...priorRunning, "workerd"])].sort());
+      } catch (error) {
+        recorded = ops.formatError(error);
+      }
       logger.error(
         `${notRolledBack()}Chat was left stopped on purpose. Fix what the message above names ` +
           "(if the file system that holds /data is full, free space there), then run: node scripts/restore.mjs --roll-back-to-safety-copy " +
-          `(it continues where this roll-back stopped and starts workerd again). ${configRestored ? "The previous configuration is back. " : ""}The snapshot ${info.id} is intact.`,
+          (recorded === null
+            ? `(it continues where this roll-back stopped, then brings the stack up again with the configuration in place, as docker compose up -d --force-recreate does, and waits for health). `
+            : `(it continues where this roll-back stopped; it could not be told that this restore stopped chat (${recorded}), so it leaves workerd stopped: then run docker compose up -d --force-recreate). `) +
+          `${configRestored ? "The previous configuration is back. " : "The previous configuration could not be put back (see above): put it back before you run that command. "}The snapshot ${info.id} is intact.`,
       );
     } else if (priorWorkerd !== null) {
       let problems;
@@ -750,21 +814,27 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
       }
       const { totalBytes, fileCount } = manifest.data;
       const needed = ops.restoreSpaceNeeded({ totalBytes, fileCount, unit });
-      if (needed > free) {
+      if (needed > free && !config.skipFreeSpaceCheck) {
         throw new Error(
           `Not enough free space for the restore: the file system that holds /data has ${formatBytes(free)} (${free} bytes) free, ` +
             `and the snapshot needs ${formatBytes(needed)} (${needed} bytes: its ${totalBytes} bytes in ${fileCount} files, two ${unit}-byte blocks a file, ` +
             `and ${formatBytes(ops.RESTORE_SPACE_MARGIN_UNITS * unit)} to spare) beside the current data, which stays until the restore is verified. ` +
-            "Free space there, then run the restore again; no live state was changed.",
+            "Free space there, then run the restore again; no live state was changed. If you are sure it fits, run the restore with --skip-free-space-check: " +
+            "a copy that runs out of space is rolled back.",
         );
       }
-      logger.info(`Free space for the restore: ${formatBytes(free)} in the file system that holds /data; the snapshot needs ${formatBytes(needed)}`);
+      logger[needed > free ? "warn" : "info"](
+        `Free space for the restore: ${formatBytes(free)} in the file system that holds /data; the snapshot needs ${formatBytes(needed)}` +
+          (config.skipFreeSpaceCheck ? " (--skip-free-space-check: not enforced)" : ""),
+      );
     }
 
     // ---- Restore configuration and validate the restored deployment ---------
     savePreviousConfig();
     // From here until the rollback or the cleanup finishes, a signal is noted
     // and the restore runs to its end (createTransaction).
+    // This restore manages the stack now: what an earlier one recorded no longer applies.
+    clearChatStopped(config);
     transaction.goLive();
     writeRestoredConfig();
     for (const entry of restoredEntries) {
@@ -1085,17 +1155,35 @@ function stopWorkerdForRollBack({ container, rendered, config, projectName }) {
   }
 }
 
-/** Starts workerd after a data roll-back and waits for it (and for health); the error says the data is back and how to retry. */
-async function startWorkerdAfterRollBack({ container, config, projectName, flag }) {
+/**
+ * Starts workerd after a data roll-back and waits for it (and for health); the error says the data is back and how to retry.
+ * With `services` (a restore's roll-back stopped the stack: CHAT_STOPPED_FILE), brings the stack up as that roll-back
+ * would have: recreated from the configuration in place, since the stopped container has the snapshot's.
+ */
+async function startWorkerdAfterRollBack({ container, config, projectName, flag, services = null }) {
   try {
-    ops.startWorkerdContainer({ projectName, containerId: container.id, config, logger });
-    await ops.waitForContainerRunning({ containerId: container.id, timeoutMs: 20_000, settleMs: 500 });
+    if (services === null) {
+      ops.startWorkerdContainer({ projectName, containerId: container.id, config, logger });
+      await ops.waitForContainerRunning({ containerId: container.id, timeoutMs: 20_000, settleMs: 500 });
+    } else {
+      const up = ops.runCompose(config, projectName, ["up", "-d", "--force-recreate", "--remove-orphans"], { allowFailure: true, timeoutMs: 180_000 });
+      if (up.status !== 0) {
+        throw new Error(`docker compose up failed: ${up.stderr.trim() || `exit ${String(up.status)}`}`);
+      }
+      for (const service of services) {
+        const started = ops.findServiceContainer(projectName, service);
+        if (started === null) {
+          throw new Error(`${service} has no container after docker compose up`);
+        }
+        await ops.waitForContainerRunning({ containerId: started.id, timeoutMs: 20_000, settleMs: 500, label: service });
+      }
+    }
     if (config.healthUrl !== null) {
       await ops.waitForHealth({ url: config.healthUrl, caPath: config.healthCaPath, timeoutMs: config.healthTimeoutMs, logger });
     }
   } catch (error) {
     throw new Error(
-      `${ops.formatError(error)}\n/data holds the data from before the interrupted restore, complete. Fix what the message names, then run ${flag} again: it starts workerd.`,
+      `${ops.formatError(error)}\n/data holds the data from before the interrupted restore, complete. Fix what the message names, then run ${flag} again: it ${services === null ? "starts workerd" : "brings the stack up"}.`,
     );
   }
 }
@@ -1106,7 +1194,13 @@ async function startWorkerdAfterRollBack({ container, config, projectName, flag 
  * the restore's state first and acts on it as ops.RESTORE_STATES says, or
  * refuses having changed nothing. Discarding never touches workerd. Rolling
  * back stops workerd if it runs and starts it again afterwards (waiting for
- * health with CONFAB_HEALTH_URL); one that was stopped stays stopped. If
+ * health with CONFAB_HEALTH_URL); one that was stopped stays stopped, unless
+ * a restore's own roll-back stopped the stack and could not finish
+ * (CHAT_STOPPED_FILE): then the stack is brought up as that roll-back would
+ * have. On split, partial and undoing, which a restore never leaves with
+ * workerd running, it refuses having changed nothing when workerd runs or
+ * started after the phase marker was written (chat wrote to incomplete
+ * data), unless `discardWrites`. If
  * the roll-back fails after workerd was stopped, workerd stays stopped:
  * /data may be partly moved, and running the command again continues it.
  * If only starting workerd again fails, /data stays leftover, and running
@@ -1114,7 +1208,7 @@ async function startWorkerdAfterRollBack({ container, config, projectName, flag 
  * Neither can stop halfway: a signal is noted, and the exit status is 128
  * plus the signal number once it has run to its end.
  */
-async function resolveSafetyCopy({ config, action }) {
+async function resolveSafetyCopy({ config, action, discardWrites = false }) {
   const flag = action === "discard" ? "--discard-safety-copy" : "--roll-back-to-safety-copy";
   const { projectName, rendered, container, dataMount } = locateWorkerd(config);
   const helperImage = config.helperImageOverride ?? PINNED_IMAGES.caddy;
@@ -1131,17 +1225,28 @@ async function resolveSafetyCopy({ config, action }) {
     () =>
       attempt(async () => {
         ops.clearLeftoverDataHelpers(dataMount);
-        const state = ops.readRestoreState({ dataMount, helperImage });
-        if (action === "roll-back" && state === "leftover" && !container.state.running) {
+        const { state, phase, phaseMtimeMs } = ops.inspectRestoreState({ dataMount, helperImage });
+        // A restore's roll-back that could not put the data back left the stack stopped, to be brought up once it is back.
+        const services = action === "roll-back" ? readChatStopped(config) : null;
+        const healthy = config.healthUrl !== null ? `; ${config.healthUrl} returned HTTP 200` : "";
+        if (action === "roll-back" && state === "leftover" && phase === "aside" && !container.state.running) {
           // An earlier roll-back put the data back, and starting workerd failed.
-          await startWorkerdAfterRollBack({ container, config, projectName, flag });
+          await startWorkerdAfterRollBack({ container, config, projectName, flag, services });
           ops.finishDataRestore({ dataMount, helperImage });
-          logger.info(`/data already holds the data from before the interrupted restore, complete; started workerd${config.healthUrl !== null ? `; ${config.healthUrl} returned HTTP 200` : ""}.`);
+          clearChatStopped(config);
+          logger.info(`/data already holds the data from before the interrupted restore, complete; ${services === null ? "started workerd" : "brought the stack up again"}${healthy}.`);
           return;
         }
         if (!ops.RESTORE_STATES[state].pending) {
           ops.finishDataRestore({ dataMount, helperImage });
-          logger.info(`There is no ${RESTORE_SAFETY_DIR_NAME} in /data; nothing to do.`);
+          if (action === "roll-back") {
+            clearChatStopped(config);
+          }
+          logger.info(
+            action === "roll-back" && state === "leftover" && phase === "swapped"
+              ? `The interrupted restore had been verified and committed before it stopped, so there is nothing to roll back: /data holds the restored data. Deleted ${RESTORE_DONE_DIR_NAME}, the data from before that restore, which its clean-up had not yet removed. workerd was not touched.`
+              : `There is no ${RESTORE_SAFETY_DIR_NAME} in /data; nothing to do.`,
+          );
           return;
         }
         if (action === "discard") {
@@ -1155,30 +1260,43 @@ async function resolveSafetyCopy({ config, action }) {
         if (!Object.hasOwn(ROLLED_BACK, state)) {
           throw new Error(ops.restoreStateMessage(state, dataMount));
         }
-        const wasRunning = container.state.running;
-        if (wasRunning) {
+        // A restore never leaves workerd running on these states: if it runs, or started after the marker was written, chat wrote to incomplete data.
+        const startedAtMs = Date.parse(container.info?.State?.StartedAt ?? "");
+        const startedSince = startedAtMs >= phaseMtimeMs + 1000;
+        if (state !== "swapped" && (container.state.running || (startedSince && !discardWrites))) {
+          throw new Error(
+            `${ops.restoreStateMessage(state, dataMount).split(" Nothing was changed.")[0]} But workerd ${container.state.running ? "is running" : `was started at ${new Date(startedAtMs).toISOString()}, after the restore stopped (its phase marker was written at ${new Date(phaseMtimeMs).toISOString()})`}, ` +
+              `so chat may have written to that incomplete data, and the roll-back would ${state === "partial" ? "delete" : "stop on, or move aside,"} what it wrote. Nothing was changed. ` +
+              `Follow "Chat was started on an incomplete volume" in docs/deployment.md: ${container.state.running ? "stop workerd, " : ""}copy the volume aside, then run ${flag} --discard-writes-to-incomplete-data.`,
+          );
+        }
+        const restart = container.state.running || services !== null;
+        if (container.state.running) {
           stopWorkerdForRollBack({ container, rendered, config, projectName });
         }
         try {
           // With workerd to start again, the clean-up waits until it runs: until then /data reads leftover, and a re-run starts it.
-          ops.rollbackDataRestore({ dataMount, helperImage, keepLeftover: wasRunning });
+          ops.rollbackDataRestore({ dataMount, helperImage, keepLeftover: restart });
         } catch (error) {
           throw new Error(
-            `${ops.formatError(error)}\n${wasRunning ? "workerd was stopped for the roll-back and is left stopped, because /data may be partly moved. " : ""}` +
+            `${ops.formatError(error)}\n${container.state.running ? "workerd was stopped for the roll-back and is left stopped, because /data may be partly moved. " : ""}` +
               `Fix what the message names, then run ${flag} again: it continues where it stopped.`,
           );
         }
-        if (!wasRunning) {
+        if (!restart) {
           logger.info(`${ROLLED_BACK[state]} workerd was not running and was left stopped.`);
           return;
         }
         try {
-          await startWorkerdAfterRollBack({ container, config, projectName, flag });
+          await startWorkerdAfterRollBack({ container, config, projectName, flag, services });
         } catch (error) {
-          throw new Error(`${ROLLED_BACK[state]} Only starting workerd again failed: ${ops.formatError(error)}`);
+          throw new Error(`${ROLLED_BACK[state]} Only ${services === null ? "starting workerd again" : "bringing the stack up again"} failed: ${ops.formatError(error)}`);
         }
         ops.finishDataRestore({ dataMount, helperImage });
-        logger.info(`${ROLLED_BACK[state]} workerd is running again${config.healthUrl !== null ? `; ${config.healthUrl} returned HTTP 200` : ""}.`);
+        clearChatStopped(config);
+        logger.info(
+          `${ROLLED_BACK[state]} ${services === null ? "workerd is running again" : `The restore had left the stack stopped; it is up again with the configuration in place (${services.join(", ")})`}${healthy}.`,
+        );
       }),
   );
   if (!value.ok) {
@@ -1248,12 +1366,16 @@ async function main() {
   if (options.allowImageMismatch) {
     config.allowImageMismatch = true;
   }
+  config.skipFreeSpaceCheck = options.skipFreeSpaceCheck;
+  if (options.discardWrites && options.safetyCopy !== "roll-back") {
+    throw new Error("--discard-writes-to-incomplete-data goes only with --roll-back-to-safety-copy.");
+  }
   ops.runChildrenInOwnSession();
   if (options.safetyCopy !== null) {
-    if (options.from !== undefined || options.list || options.snapshot !== undefined) {
-      throw new Error(`--${options.safetyCopy === "discard" ? "discard-safety-copy" : "roll-back-to-safety-copy"} takes no other option.`);
+    if (options.from !== undefined || options.list || options.snapshot !== undefined || options.skipFreeSpaceCheck) {
+      throw new Error(`--${options.safetyCopy === "discard" ? "discard-safety-copy" : "roll-back-to-safety-copy"} takes no other option${options.safetyCopy === "roll-back" ? " but --discard-writes-to-incomplete-data" : ""}.`);
     }
-    await resolveSafetyCopy({ config, action: options.safetyCopy });
+    await resolveSafetyCopy({ config, action: options.safetyCopy, discardWrites: options.discardWrites });
     return;
   }
   if (options.from !== undefined) {

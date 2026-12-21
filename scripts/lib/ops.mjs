@@ -2651,7 +2651,7 @@ export function acquireLock({ backupDir, purpose, logger, drillWaitMs = DRILL_YI
         "(a killed drill's lock is taken over by the next run). " +
         "Before you remove it, check that nothing is running: `systemctl status confab-backup.service confab-backup-verify.service` shows neither active, " +
         "and `ps -o pid,lstart,args -p <pid>` with the pid above shows no node process running scripts/backup.mjs, scripts/restore.mjs, or scripts/backup-verify.mjs. " +
-        "If a restore was killed, read \"An interrupted restore\" in docs/deployment.md before running anything else. " +
+        "If a restore was killed, read \"Interrupted or partial restore\" in docs/deployment.md before running anything else. " +
         `Then run \`rm ${lockPath}\`.`,
       { holder, holderAlive },
     );
@@ -2955,8 +2955,14 @@ phase() {
 commit_phase() {
   sync -f /data && mv "$PHASE.new" "$PHASE" && sync -f /data
 }
+# busybox printf says nothing when a write fails (ENOSPC included), so this says what failed and how much room is left.
+write_marker() {
+  printf '%s\\n' "$1" > "$PHASE.new" && return
+  echo "Could not write the restore's phase marker ($1) to $PHASE.new; the file system that holds /data has $(stat -f -c '%a blocks of %S bytes' /data) free." >&2
+  return 1
+}
 set_phase() {
-  printf '%s\\n' "$1" > "$PHASE.new" && commit_phase
+  write_marker "$1" && commit_phase
 }
 clear_phase() {
   sync -f /data && rm -f "$PHASE" "$PHASE.new" && sync -f /data
@@ -2986,7 +2992,7 @@ roll_back() {
     *) echo "restore-state-refused $(state)"; return 3 ;;
   esac
   case "$(phase)" in
-    undoing) mkdir -p "$DONE" && printf 'aside\\n' > "$PHASE.new" && move_entries /data "$DONE" && commit_phase || return 1 ;;
+    undoing) mkdir -p "$DONE" && write_marker aside && move_entries /data "$DONE" && commit_phase || return 1 ;;
     partial) remove_entries /data && set_phase aside || return 1 ;;
   esac
   move_entries "$SAFETY" /data && sync -f /data && rmdir "$SAFETY"
@@ -3014,7 +3020,7 @@ export const RESTORE_STATES = Object.freeze({
   partial: {
     pending: true,
     backup: "refuse",
-    stopped: "while copying the snapshot in (or a roll-back stopped while moving it out)",
+    stopped: "while copying the snapshot in (or a roll-back stopped while deleting that copy)",
     data: "an incomplete copy of the snapshot",
     copy: "all of the data from before that restore",
   },
@@ -3079,8 +3085,8 @@ export function restoreStateMessage(state, dataMount, { emptyCopy = false } = {}
   const where = dataMount.type === "volume" ? `the data volume ${dataMount.name}` : `the data directory ${dataMount.hostPath}`;
   if (emptyCopy) {
     return (
-      `An interrupted restore left an empty ${RESTORE_SAFETY_DIR_NAME} in ${where}. It stopped before it moved anything: /data holds all of the data. Nothing was changed. Run:\n` +
-      "  node scripts/restore.mjs --roll-back-to-safety-copy  remove the empty safety copy; nothing is moved or deleted\n" +
+      `An interrupted restore left an empty ${RESTORE_SAFETY_DIR_NAME} in ${where}, so /data holds all of the data. Nothing was changed. Run:\n` +
+      `  node scripts/restore.mjs --roll-back-to-safety-copy  remove the empty safety copy, the phase marker, and ${RESTORE_DONE_DIR_NAME} if an earlier roll-back left it (it holds only restored data that roll-back moved aside); the data in /data is not moved or deleted\n` +
       'See "Interrupted or partial restore" in docs/deployment.md.'
     );
   }
@@ -3112,6 +3118,27 @@ export function restoreStateMessage(state, dataMount, { emptyCopy = false } = {}
     `${facts}Neither --discard-safety-copy nor --roll-back-to-safety-copy acts on it, because either could lose data. ` +
     'Follow "A safety copy this version cannot read" in docs/deployment.md.'
   );
+}
+
+/**
+ * Why a backup fails when workerd is already stopped with a non-zero exit
+ * code, so it cannot be stopped gracefully. On a volume that may be
+ * incomplete (a state whose backup refuses, or legacy) that is the
+ * interrupted restore, and starting workerd is never the advice.
+ */
+export function stoppedWorkerdFailure(state, dataMount, exitCode) {
+  if (RESTORE_STATES[state].backup === "refuse" || state === "legacy") {
+    return {
+      code: "safety_copy_pending",
+      message: `${restoreStateMessage(state, dataMount)} No snapshot was created: /data ${state === "legacy" ? "may not be" : "is not"} complete. Do not start workerd before you resolve it.`,
+    };
+  }
+  return {
+    code: "stop_failed",
+    message:
+      `workerd is not running and its previous exit code was ${exitCode}, which suggests it did not stop gracefully. ` +
+      "Start the service, confirm health, and rerun the backup so it can be stopped gracefully; no snapshot was created and prior snapshots are untouched.",
+  };
 }
 
 const RESTORE_DATA_SCRIPT = `${RESTORE_STATE_PRELUDE}
@@ -3155,6 +3182,7 @@ finish && echo "finish-data-ok"
 const RESTORE_STATE_SCRIPT = `${RESTORE_STATE_PRELUDE}
 echo "restore-state $(state)"
 echo "data-space $(stat -f -c '%a %S' /data)"
+echo "restore-phase $(phase | tr -c 'a-z\\n' '?' | head -n 1) $(stat -c %Y "$PHASE" 2> /dev/null || echo 0)"
 `;
 
 /** The helper scripts, for the Docker test that stops each at every step: each starts with `prelude`. */
@@ -3249,14 +3277,19 @@ export function readRestoreState({ dataMount, helperImage }) {
   return inspectRestoreState({ dataMount, helperImage }).state;
 }
 
-/** The restore state of /data, and the free bytes and block size of the file system that holds it. */
+/**
+ * The restore state of /data, the free bytes and block size of the file
+ * system that holds it, and the phase marker's text (null when it is not
+ * plain lowercase letters) and modification time in ms (0 with no marker).
+ */
 export function inspectRestoreState({ dataMount, helperImage }) {
   const result = runDataHelper({ dataMount, helperImage, script: RESTORE_STATE_SCRIPT, timeoutMs: 120_000 });
   const state = /^restore-state (\w+)$/m.exec(result.stdout)?.[1];
   const space = /^data-space (\d+) (\d+)$/m.exec(result.stdout);
+  const phase = /^restore-phase (\S*) (\d+)$/m.exec(result.stdout);
   if (result.status === 0 && state !== undefined && Object.hasOwn(RESTORE_STATES, state) && space !== null) {
     const unit = Number(space[2]);
-    return { state, free: Number(space[1]) * unit, unit };
+    return { state, free: Number(space[1]) * unit, unit, phase: /^[a-z]+$/.test(phase?.[1] ?? "") ? phase[1] : null, phaseMtimeMs: Number(phase?.[2] ?? 0) * 1000 };
   }
   throw new Error(`Could not read the restore state of /data: ${trimOutput(result.stderr) || `helper exited ${String(result.status)}`}`);
 }

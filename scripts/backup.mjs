@@ -290,17 +290,8 @@ async function runBackup({ config, plan, promotionWeekday, context, signal }) {
       if (typeof priorExitCode === "number" && priorExitCode !== 0) {
         // A restore that stopped part way leaves workerd stopped on incomplete data: starting it is not the advice then.
         const state = ops.readRestoreState({ dataMount: context.dataMount, helperImage: config.helperImageOverride ?? ops.PINNED_IMAGES.caddy });
-        if (ops.RESTORE_STATES[state].backup === "refuse") {
-          throw new BackupFailure(
-            "safety_copy_pending",
-            `${ops.restoreStateMessage(state, context.dataMount)} No snapshot was created: /data is not complete. Do not start workerd before you resolve it.`,
-          );
-        }
-        throw new BackupFailure(
-          "stop_failed",
-          `workerd is not running and its previous exit code was ${priorExitCode}, which suggests it did not stop gracefully. ` +
-            "Start the service, confirm health, and rerun the backup so it can be stopped gracefully; no snapshot was created and prior snapshots are untouched.",
-        );
+        const { code, message } = ops.stoppedWorkerdFailure(state, context.dataMount, priorExitCode);
+        throw new BackupFailure(code, message);
       }
       logger.info(
         "workerd was already stopped; copying the quiescent data directory and leaving the service stopped.",

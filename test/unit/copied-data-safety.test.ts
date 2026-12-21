@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { RESTORE_STATES, readyCopiedDataForSnapshot, restoreStateOfCopy } from "../../scripts/lib/ops.mjs";
+import { RESTORE_STATES, readyCopiedDataForSnapshot, restoreStateOfCopy, stoppedWorkerdFailure } from "../../scripts/lib/ops.mjs";
 
 let dataDir = "";
 beforeEach(() => {
@@ -134,5 +134,20 @@ describe("a copy of /data made for a snapshot", () => {
 
   it("waits for the operator in every state a restore cannot start from", () => {
     expect(Object.entries(RESTORE_STATES).filter(([, info]) => !info.pending).map(([state]) => state)).toEqual(["idle", "leftover"]);
+  });
+});
+
+describe("a nightly that finds workerd stopped with a non-zero exit code", () => {
+  it.each(["split", "partial", "undoing", "unknown", "legacy"] as const)("never says to start it on a volume that may be incomplete (%s)", (state) => {
+    const failure = stoppedWorkerdFailure(state, volume, 137);
+    expect(failure.code).toBe("safety_copy_pending");
+    expect(failure.message).toMatch(/No snapshot was created: \/data (is not|may not be) complete\. Do not start workerd before you resolve it\./);
+    expect(failure.message).not.toMatch(/Start the service/);
+  });
+
+  it.each(["idle", "leftover", "swapped"] as const)("says to start it and back up again when /data is complete (%s)", (state) => {
+    const failure = stoppedWorkerdFailure(state, volume, 137);
+    expect(failure.code).toBe("stop_failed");
+    expect(failure.message).toMatch(/previous exit code was 137[\s\S]*Start the service, confirm health, and rerun the backup/);
   });
 });

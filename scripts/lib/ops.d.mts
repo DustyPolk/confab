@@ -162,7 +162,7 @@ export type RestoreState = "idle" | "leftover" | "split" | "partial" | "swapped"
 export const RESTORE_STATES: Readonly<Record<RestoreState, { pending: boolean; backup: "commit" | "refuse"; data: string; copy: string | null; stopped?: string }>>;
 
 /** The restore state of /data, and the free bytes and block size of the file system that holds it. */
-export function inspectRestoreState(options: { dataMount: DataMount; helperImage: string }): { state: RestoreState; free: number; unit: number };
+export function inspectRestoreState(options: { dataMount: DataMount; helperImage: string }): { state: RestoreState; free: number; unit: number; phase: string | null; phaseMtimeMs: number };
 
 /** The room a snapshot's data needs beside the current data in the file system that holds /data. */
 export function restoreSpaceNeeded(options: { totalBytes: number; fileCount: number; unit: number }): number;
@@ -174,6 +174,7 @@ export function restoreStateOfCopy(dataDir: string): RestoreState;
 
 /** What an interrupted restore left, what each side holds, and the way forward. */
 export function restoreStateMessage(state: RestoreState, dataMount: DataMount, options?: { emptyCopy?: boolean }): string;
+export function stoppedWorkerdFailure(state: RestoreState, dataMount: DataMount, exitCode: number): { code: "safety_copy_pending" | "stop_failed"; message: string };
 
 /** Removes the restore's names from a copy of /data; says whether a snapshot of it may be committed and what waits for the operator. */
 export function readyCopiedDataForSnapshot(dataDir: string, dataMount: DataMount): { state: RestoreState; commit: boolean; pending: string | null };
