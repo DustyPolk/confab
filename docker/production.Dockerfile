@@ -9,7 +9,11 @@
 # manager, or build tool in the runtime image; wrangler.jsonc sets
 # `no_bundle: true`. State lives in the /data volume and configuration is read
 # from a read-only env file mounted at /etc/confab/production.env.
-FROM node:26.12.1-trixie-slim AS build
+#
+# The build stage runs on the builder's own CPU (BUILDPLATFORM). Its output is
+# plain JavaScript and the runtime stage has no RUN, so building for a second
+# architecture needs no emulation.
+FROM --platform=$BUILDPLATFORM node:26.12.1-trixie-slim AS build
 
 ENV PNPM_HOME=/pnpm \
     PATH=/pnpm:$PATH \
@@ -32,8 +36,11 @@ RUN pnpm build
 FROM cloudflare/workerd:1.20261214.1 AS runtime
 
 LABEL org.opencontainers.image.title="confab" \
+      org.opencontainers.image.source="https://github.com/DustyPolk/confab" \
+      org.opencontainers.image.url="https://github.com/DustyPolk/confab" \
+      org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.description="Self-hosted Confab production image" \
-      org.opencontainers.image.version="0.2.0-beta.1" \
+      org.opencontainers.image.version="0.3.0-beta.1" \
       org.confab.workerd-version="1.20261214.1"
 
 WORKDIR /app
@@ -51,5 +58,6 @@ EXPOSE 8787
 # Serve the prebundled Worker and built SPA, keep state in /data, and read
 # bindings from the read-only env file mounted by Compose. SIGTERM drains
 # requests and closes SQLite; Compose allows a 30-second stop grace period.
+# 0.0.0.0, not *, because * needs IPv6, which some servers turn off in the kernel.
 ENTRYPOINT ["/usr/local/bin/workerd"]
-CMD ["serve", "/app/wrangler.jsonc", "--experimental", "--data-dir=/data", "--env-file=/etc/confab/production.env", "--socket-addr=http=*:8787"]
+CMD ["serve", "/app/wrangler.jsonc", "--experimental", "--data-dir=/data", "--env-file=/etc/confab/production.env", "--socket-addr=http=0.0.0.0:8787"]

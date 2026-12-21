@@ -1,0 +1,109 @@
+name: Release
+
+# Runs only when a version tag is pushed, never on a branch or a pull request.
+# Pushing the tag publishes: a container image and a GitHub release. The steps
+# before a release are in CONTRIBUTING.md, "Releases".
+on:
+  push:
+    tags: ["v[0-9]*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'DustyPolk/confab'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the GitHub release
+      packages: write # push the image
+      actions: read # read the CI result
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      IMAGE: ghcr.io/dustypolk/confab
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The tag, the versions in the tree, and the upgrade notes agree
+        run: |
+          node scripts/release.mjs check "$TAG"
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+
+      # The tests already ran for this commit, so read their result instead of
+      # spending the minutes again.
+      - name: The commit is on main and its CI did not fail
+        run: |
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)
+          case $status in
+            identical | behind) ;;
+            *) echo "::error::$TAG is not on main."; exit 1 ;;
+          esac
+          result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=1" \
+            --jq '.workflow_runs[0] | if . == null then "none" else (.conclusion // .status) end')
+          case $result in
+            success) ;;
+            none) echo "::warning::CI never ran for this commit. Check the pull request it came from." ;;
+            *) echo "::error::CI for this commit is $result."; exit 1 ;;
+          esac
+
+      - name: Log in to the container registry
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      # A published version is never replaced. A re-run after the image was
+      # pushed goes on to the GitHub release.
+      - name: Look for an image already published under this version
+        id: published
+        run: |
+          if ! docker buildx imagetools inspect "$IMAGE:$VERSION" > /dev/null 2> inspect.err; then
+            # Before the first release there is no package, which the registry can
+            # answer with "denied". If access is really missing, the push fails.
+            if grep -qiE 'not found|manifest unknown|name unknown|denied|403 forbidden' inspect.err; then
+              echo "exists=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            cat inspect.err; exit 1
+          fi
+          docker pull --quiet "$IMAGE:$VERSION"
+          revision=$(docker image inspect "$IMAGE:$VERSION" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')
+          if [ "$revision" != "$GITHUB_SHA" ]; then
+            echo "::error::$IMAGE:$VERSION was already published from commit $revision. Release a new version."
+            exit 1
+          fi
+          echo "exists=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build the image
+        if: steps.published.outputs.exists == 'false'
+        run: |
+          docker buildx create --use
+          docker buildx build --load -f docker/production.Dockerfile \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$IMAGE:$VERSION" .
+
+      - name: Install it the way the README says, and wait for it to answer
+        if: steps.published.outputs.exists == 'false'
+        run: |
+          scripts/setup.sh localhost
+          docker compose up -d --no-build
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors http://localhost/api/health
+          docker compose logs workerd | grep -q setupToken
+          docker compose down -v
+
+      # The app is built once, on the runner's own CPU: the arm64 image only
+      # copies the same files onto the arm64 workerd base, so nothing is emulated.
+      - name: Publish for amd64 and arm64
+        if: steps.published.outputs.exists == 'false'
+        run: |
+          docker buildx build --push --platform linux/amd64,linux/arm64 -f docker/production.Dockerfile \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$IMAGE:$VERSION" .
+
+      - name: Create the GitHub release
+        run: |
+          node scripts/release.mjs notes "$TAG" > "$RUNNER_TEMP/notes.md"
+          prerelease=()
+          case $VERSION in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$TAG" --verify-tag --title "Confab $VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${prerelease[@]}"

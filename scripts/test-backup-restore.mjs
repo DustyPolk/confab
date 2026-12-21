@@ -41,12 +41,12 @@
 //   8. Removes all containers, volumes, networks, and temporary files.
 //
 // Requirements: Docker + Compose, the pinned images already buildable locally
-// (the test builds confab:production from docker/production.Dockerfile), and
+// (the test builds the app image from docker/production.Dockerfile), and
 // free loopback TCP ports 80 and 443 (same prerequisite as pnpm smoke:production).
 //
 // Usage: pnpm test:backup-restore
 //        BACKUP_TEST_KEEP=1 pnpm test:backup-restore   # leave stack for debugging
-//        BACKUP_TEST_SKIP_BUILD=1 pnpm test:backup-restore  # reuse confab:production
+//        BACKUP_TEST_SKIP_BUILD=1 pnpm test:backup-restore  # reuse the image already built
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
