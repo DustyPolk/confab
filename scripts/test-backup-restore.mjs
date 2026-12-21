@@ -61,8 +61,12 @@ import {
   RESTORE_SAFETY_DIR_NAME,
   snapshotRelativePath,
 } from "./lib/backup.mjs";
+import { parseDestinations } from "./lib/destination-config.mjs";
 import { createHarnessProject, scrubComposeEnvironment } from "./lib/harness-project.mjs";
+import { initDestination } from "./lib/init-destination.mjs";
 import * as ops from "./lib/ops.mjs";
+import { resticCommands } from "./lib/restic-commands.mjs";
+import { loadSecrets, openResticSession, runStep } from "./lib/restic.mjs";
 import {
   StackClient,
   assertAvatarDownloadResponse,
@@ -166,6 +170,9 @@ let originalEnvContent = null;
 let repoHashesBefore = null;
 const checkSummaries = [];
 const OPERATOR_ENV_OWNER = { uid: process.getuid(), gid: 65532 };
+/** The NAS destination's settings once the destination phase has made it: what a restore from it needs. */
+let nasEnv = null;
+const RESTIC_IMAGE = ops.PINNED_IMAGES.restic;
 
 // ---------------------------------------------------------------------------
 // Small utilities
@@ -997,6 +1004,7 @@ async function runDestinationPhase() {
   };
   const date = BACKUP_DATES[BACKUP_DATES.length - 1];
   const nightlyId = `nightly-${date}`;
+  nasEnv = destinationEnv;
 
   const init = runNodeScript("backup-init-destination.mjs", ["NAS"], destinationEnv);
   assert(init.status === 0, `backup:init-destination failed:\n${truncate(`${init.stdout}\n${init.stderr}`)}`);
@@ -1056,6 +1064,18 @@ async function runDestinationPhase() {
   assert(["NAS", "NAS2"].every((id) => typoStatus.destinations[id]?.failureCode === "config_invalid"), `status.json destinations: ${JSON.stringify(typoStatus.destinations)}`);
   assert(typoStatus.destinations.NAS2.lastSuccessAt === keptStatus.destinations.NAS2.lastSuccessAt, "NAS2 uploaded despite a global settings problem");
 
+  // A run-wide problem that names no destination (an ID that is not an ID): no destination can be
+  // recorded as failed, yet the run still exits non-zero, takes the local snapshot, and keeps status.json's entries.
+  const beforeUnnamed = snapshotDirMtime();
+  const unnamed = runBackupForDate(date, { ...twoEnv, CONFAB_DESTINATIONS: "loc" });
+  assert(unnamed.status !== 0, "a backup whose destination list names no usable ID exited 0");
+  assert(/the backup destination settings are invalid \(see above\)/.test(unnamed.stderr), `the run did not end on the settings-invalid branch:\n${truncate(unnamed.stderr)}`);
+  assert(/no destination uploads this run; the local snapshot is still taken/.test(unnamed.stderr), `unexpected failure text:\n${truncate(unnamed.stderr)}`);
+  assert(!/destination\(s\) failed/.test(unnamed.stderr), "the run named failed destinations though none could be named");
+  const unnamedStatus = JSON.parse(fs.readFileSync(statusPath, "utf8"));
+  assert(snapshotDirMtime() > beforeUnnamed && unnamedStatus.local.lastOutcome === "ok", "the local snapshot was not taken with a destination list that names no ID");
+  assert(["NAS", "NAS2"].every((id) => unnamedStatus.destinations[id]?.lastSuccessAt === typoStatus.destinations[id]?.lastSuccessAt), `status.json lost a destination's entry: ${JSON.stringify(unnamedStatus.destinations)}`);
+
   // A ping URL typed without https://: a warning, the snapshot, and a non-zero exit.
   const beforePing = snapshotDirMtime();
   const badPing = runBackupForDate(date, { ...destinationEnv, CONFAB_BACKUP_PING_URL: "hc-ping.com/abc-not-a-url" });
@@ -1074,7 +1094,7 @@ async function runDestinationPhase() {
   verifyAllSnapshots("after a failed destination");
   checkSummaries.push(
     "local-path destination: init, upload, listing and read-back verification, status.json (0600, no secret), and a failing destination exits non-zero with the local snapshot committed",
-    "a wrong secret file rejects only its destination, an unknown setting rejects every destination, and a malformed ping URL warns: each run still takes the local snapshot and exits non-zero",
+    "a wrong secret file rejects only its destination, an unknown setting rejects every destination, a destination list that names no usable ID fails the run without naming one, and a malformed ping URL warns: each run still takes the local snapshot and exits non-zero",
   );
   await runLocalSignalPhase(date);
 }
@@ -1768,6 +1788,323 @@ async function runFreshHostRollbackPhase() {
 }
 
 // ---------------------------------------------------------------------------
+// Restoring from a backup destination, and the restore drill
+// ---------------------------------------------------------------------------
+
+const quietLogger = { info: () => {}, warn: () => {}, error: () => {} };
+const hostileRoot = path.join(tmpDir, "hostile");
+
+/** Everything about the live stack a refused restore or a drill must leave alone. */
+function liveFingerprint() {
+  const container = workerdContainer();
+  assert(container !== null && container.state.running, "workerd is not running");
+  return JSON.stringify({
+    container: container.id,
+    startedAt: container.info.State.StartedAt,
+    envFile: ops.sha256File(envFile),
+    repoConfig: repoConfigHashes(),
+  });
+}
+
+function resticContainers() {
+  return runDocker(["ps", "-a", "-q", "--filter", "name=confab-restic-"]).stdout.trim();
+}
+
+/** After any run that touched a destination: no lock, no download, no restic container. */
+function assertNothingLeftBehind(label) {
+  const entries = fs.existsSync(backupDir) ? fs.readdirSync(backupDir) : [];
+  assert(!entries.includes(".backup.lock"), `${label}: the backup lock is still there`);
+  const staged = entries.filter((entry) => entry.startsWith(".staging") || entry.startsWith(".replaced"));
+  assert(staged.length === 0, `${label}: staging left behind: ${staged.join(", ")}`);
+  assert(resticContainers() === "", `${label}: a restic container is still there: ${resticContainers()}`);
+}
+
+/**
+ * Makes a restic repository whose one snapshot is a copy of the valid local snapshot with `mutate`
+ * applied to the copy and its manifest, tagged `tagId`: what a hostile or damaged bucket may hold.
+ * Built with the same lib code the backup uses, in a scratch backup directory of its own.
+ */
+async function buildRepoFromSnapshot(name, { tagId = RESTORE_SNAPSHOT_ID, mutate = () => {}, damageRepo = () => {} } = {}) {
+  const root = path.join(hostileRoot, name);
+  const copy = path.join(root, "snapshot");
+  const repo = path.join(root, "repo");
+  const scratch = path.join(root, "scratch-backups");
+  for (const dir of [repo, scratch]) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  fs.cpSync(snapshotDir("nightly", RESTORE_SNAPSHOT_ID), copy, { recursive: true });
+  const manifestPath = path.join(copy, MANIFEST_FILE_NAME);
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  mutate({ dir: copy, manifest });
+  fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+
+  const passwordFile = path.join(root, "password");
+  const env = { CONFAB_DESTINATIONS: "HOSTILE", CONFAB_DEST_HOSTILE_REPOSITORY: repo, CONFAB_DEST_HOSTILE_PASSWORD_FILE: passwordFile };
+  const parsed = parseDestinations(env, { defaultResticImage: RESTIC_IMAGE, forbiddenRoots: [backupDir, projectDir] });
+  assert(parsed.ok && parsed.rejected.length === 0, `hostile destination settings are invalid: ${JSON.stringify(parsed)}`);
+  const destination = parsed.settings.destinations[0];
+  await initDestination({ destination, image: RESTIC_IMAGE, backupDir: scratch, projectName, allowOtherInstall: false, logger: quietLogger });
+  const loaded = loadSecrets(destination);
+  assert(loaded.problems.length === 0, `hostile destination secrets: ${loaded.problems.join("; ")}`);
+  const session = openResticSession({ destination, image: RESTIC_IMAGE, backupDir: scratch, credentials: loaded.credentials, snapshotDir: copy });
+  const uploaded = await runStep(
+    session,
+    resticCommands.backup(destination, { projectName, snapshotId: tagId, schemaVersion: manifest.schemaVersion, mode: "quiesced", createdAt: manifest.createdAt }),
+    { mount: true, timeoutMs: 300_000 },
+  );
+  assert(uploaded.ok, `could not upload the ${name} snapshot to its repository: ${JSON.stringify(uploaded)}`);
+  damageRepo({ repo });
+  return { env, password: fs.readFileSync(passwordFile, "utf8").trim(), repo };
+}
+
+function corruptLargestPack(repo) {
+  const packs = [];
+  const visit = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) visit(full);
+      else packs.push({ path: full, size: fs.statSync(full).size });
+    }
+  };
+  visit(path.join(repo, "data"));
+  packs.sort((a, b) => b.size - a.size);
+  const bytes = fs.readFileSync(packs[0].path);
+  bytes[Math.floor(bytes.length / 2)] ^= 0xff;
+  fs.chmodSync(packs[0].path, 0o600); // restic writes packs read-only
+  fs.writeFileSync(packs[0].path, bytes);
+}
+
+const HOSTILE_CASES = [
+  {
+    name: "extra-file",
+    describe: "a file the manifest does not list",
+    mutate: ({ dir }) => fs.writeFileSync(path.join(dir, "data", "planted-by-the-bucket.bin"), "planted"),
+    expected: /unexpected file/,
+    hostileText: "planted-by-the-bucket",
+    downloads: false,
+  },
+  {
+    name: "symlink",
+    describe: "a symlink in data/",
+    mutate: ({ dir }) => fs.symlinkSync("/etc/passwd", path.join(dir, "data", "link-to-passwd")),
+    expected: /links or devices/,
+    hostileText: "link-to-passwd",
+    downloads: false,
+  },
+  {
+    name: "wrong-checksum",
+    describe: "a wrong SHA-256 in the manifest",
+    mutate: ({ manifest }) => {
+      manifest.data.files[0].sha256 = "0".repeat(64);
+    },
+    expected: /checksum mismatch/,
+    downloads: true,
+  },
+  {
+    name: "tag-names-another-id",
+    describe: "a confab-id tag naming a different id than the manifest",
+    tagId: "nightly-2026-12-12",
+    asks: "nightly-2026-12-12",
+    expected: /not a valid nightly-2026-12-12 manifest/,
+    downloads: false,
+  },
+  {
+    name: "claims-more-bytes-than-free",
+    describe: "a manifest claiming more bytes than the disk has free",
+    mutate: ({ manifest }) => {
+      const claimed = 4 * 10 ** 15;
+      manifest.data.totalBytes += claimed - manifest.data.files[0].size;
+      manifest.data.files[0].size = claimed;
+    },
+    expected: /bytes .* free/,
+    downloads: false,
+  },
+  {
+    name: "corrupted-pack",
+    describe: "a corrupted pack file",
+    damageRepo: ({ repo }) => corruptLargestPack(repo),
+    expected: /download_failed/,
+    downloads: null,
+  },
+];
+
+async function runRemoteHostilePhase() {
+  const before = liveFingerprint();
+  for (const hostile of HOSTILE_CASES) {
+    const built = await buildRepoFromSnapshot(hostile.name, hostile);
+    const asked = hostile.asks ?? RESTORE_SNAPSHOT_ID;
+    const failure = runNodeScript("restore.mjs", ["--from", "HOSTILE", "--snapshot", asked], { ...built.env, CONFAB_HEALTH_TIMEOUT_SECONDS: "5" });
+    const output = combinedOutput(failure);
+    assert(failure.status !== 0, `restore from a repository with ${hostile.describe} exited 0:\n${truncate(output)}`);
+    assert(hostile.expected.test(output), `${hostile.describe}: the refusal did not match ${hostile.expected}:\n${truncate(output)}`);
+    assert(!output.includes(built.password), `${hostile.describe}: the output holds the repository password`);
+    if (hostile.hostileText !== undefined) {
+      assert(!output.includes(hostile.hostileText), `${hostile.describe}: the output repeats a name from the repository`);
+    }
+    if (hostile.downloads === false) {
+      assert(!output.includes("Downloaded "), `${hostile.describe}: something was downloaded before the refusal`);
+    } else if (hostile.downloads === true) {
+      assert(output.includes("Downloaded "), `${hostile.describe}: the snapshot was not downloaded, so the local checks were not reached`);
+      assert(/no live state was changed/i.test(output), `${hostile.describe}: the refusal does not say live state was untouched`);
+    }
+    assertNothingLeftBehind(hostile.describe);
+    assert(liveFingerprint() === before, `${hostile.describe}: live state changed`);
+    await waitForPublicHealth(10_000);
+
+    // The drill refuses the same snapshot, records nothing, and changes nothing live.
+    const statusPath = path.join(backupDir, "status.json");
+    const statusBefore = fs.readFileSync(statusPath, "utf8");
+    const drill = runNodeScript("backup-verify.mjs", ["--destination", "HOSTILE"], built.env);
+    assert(drill.status !== 0, `the drill passed a repository with ${hostile.describe}:\n${truncate(combinedOutput(drill))}`);
+    assert(fs.readFileSync(statusPath, "utf8") === statusBefore, `${hostile.describe}: a failed drill changed status.json`);
+    if (hostile.hostileText !== undefined) {
+      assert(!combinedOutput(drill).includes(hostile.hostileText), `${hostile.describe}: the drill repeats a name from the repository`);
+    }
+    assertNothingLeftBehind(`${hostile.describe} (drill)`);
+    assert(liveFingerprint() === before, `${hostile.describe}: the drill changed live state`);
+    note(`${hostile.describe}: restore and drill refused, nothing left behind, live state unchanged`);
+  }
+  checkSummaries.push(
+    "restore from a hostile destination (a file the manifest does not list, a symlink in data/, a wrong checksum, a confab-id tag naming another id, a manifest claiming more bytes than free, a corrupted pack): each refused before any live change, the drill refuses the same, no staging, lock or restic container left, nothing from the repository repeated",
+  );
+}
+
+async function runRestoreDrillPhase() {
+  const statusPath = path.join(backupDir, "status.json");
+  // The last backup ran with no destination, so status.json has no NAS entry: the drill passes, says it
+  // has nothing to record on, and leaves the file as it was.
+  const bare = fs.readFileSync(statusPath, "utf8");
+  assert(JSON.parse(bare).destinations.NAS === undefined, "status.json still has a NAS entry; the no-entry drill case cannot run");
+  const noEntry = runNodeScript("backup-verify.mjs", ["--destination", "NAS"], nasEnv);
+  assert(noEntry.status === 0, `the drill failed with no status.json entry:\n${truncate(combinedOutput(noEntry))}`);
+  assert(/no entry for destination NAS/.test(combinedOutput(noEntry)), `the drill did not say it had no entry to record on:\n${truncate(combinedOutput(noEntry))}`);
+  assert(fs.readFileSync(statusPath, "utf8") === bare, "the drill changed status.json though it had no entry for the destination");
+
+  const refreshed = runBackupForDate(BACKUP_DATES[BACKUP_DATES.length - 1], nasEnv);
+  assert(refreshed.status === 0, `the backup that records the NAS entry failed:\n${truncate(combinedOutput(refreshed))}`);
+  await assertWorkerdHealthyAfterBackup("before the restore drill");
+  const before = JSON.parse(fs.readFileSync(statusPath, "utf8"));
+  const liveBefore = liveFingerprint();
+  const drill = runNodeScript("backup-verify.mjs", ["--destination", "NAS"], nasEnv);
+  assert(drill.status === 0, `the restore drill failed:\n${truncate(combinedOutput(drill))}`);
+  assert(/Restore drill passed: nightly-2026-12-13/.test(combinedOutput(drill)), `the drill did not say it passed:\n${truncate(combinedOutput(drill))}`);
+  const after = JSON.parse(fs.readFileSync(statusPath, "utf8"));
+  assert(after.updatedAt === before.updatedAt, "the drill changed status.json's updatedAt");
+  assert(Date.parse(after.destinations.NAS.lastVerifiedAt) > Date.parse(before.destinations.NAS.lastVerifiedAt), "the drill did not record lastVerifiedAt");
+  assert(
+    JSON.stringify({ ...after, destinations: { ...after.destinations, NAS: { ...after.destinations.NAS, lastVerifiedAt: null } } }) ===
+      JSON.stringify({ ...before, destinations: { ...before.destinations, NAS: { ...before.destinations.NAS, lastVerifiedAt: null } } }),
+    "the drill changed more of status.json than lastVerifiedAt",
+  );
+  assertNothingLeftBehind("after the drill");
+  assert(liveFingerprint() === liveBefore, "the drill changed live state");
+  await waitForPublicHealth(10_000);
+  checkSummaries.push("restore drill: the newest snapshot in the NAS destination downloaded and passed every restore check, lastVerifiedAt recorded and nothing else in status.json, workerd untouched, no staging or lock left");
+}
+
+/** A docker on PATH that holds `restic restore` for a while, after touching a marker, so a signal lands mid-download. */
+function slowRestoreShim(marker) {
+  const binDir = path.join(tmpDir, "slow-restore-bin");
+  fs.mkdirSync(binDir, { recursive: true });
+  const which = spawnSync("which", ["docker"], { encoding: "utf8" });
+  const realDocker = which.status === 0 ? which.stdout.trim() : "/usr/bin/docker";
+  const quoted = (value) => `'${value.replace(/'/g, `'\\''`)}'`;
+  fs.writeFileSync(
+    path.join(binDir, "docker"),
+    `#!/bin/sh\nif [ "$1" = "run" ]; then\n  case " $* " in *" restore "*"--target /restore"*) touch ${quoted(marker)}; exec sleep 60;; esac\nfi\nexec ${quoted(realDocker)} "$@"\n`,
+    { mode: 0o755 },
+  );
+  return binDir;
+}
+
+async function runRemoteSignalPhase() {
+  const liveBefore = liveFingerprint();
+  const cases = [
+    { name: "SIGINT", exitCode: 130, toGroup: false },
+    { name: "SIGTERM", exitCode: 143, toGroup: false },
+    { name: "SIGHUP", exitCode: 129, toGroup: true },
+    { name: "SIGQUIT", exitCode: 131, toGroup: false },
+  ];
+  for (const command of [
+    { script: "restore.mjs", args: ["--from", "NAS", "--snapshot", RESTORE_SNAPSHOT_ID], label: "restore" },
+    { script: "backup-verify.mjs", args: ["--destination", "NAS"], label: "drill" },
+  ]) {
+    for (const { name, exitCode, toGroup } of cases) {
+      const marker = path.join(tmpDir, `restore-started-${command.label}-${name}`);
+      fs.rmSync(marker, { force: true });
+      const binDir = slowRestoreShim(marker);
+      const child = spawn(process.execPath, [path.join(PROJECT_ROOT, "scripts", command.script), ...command.args], {
+        cwd: PROJECT_ROOT,
+        env: { ...process.env, ...scriptEnv({ ...nasEnv, PATH: `${binDir}:${process.env.PATH ?? ""}` }) },
+        stdio: ["ignore", "pipe", "pipe"],
+        detached: true,
+      });
+      let output = "";
+      child.stdout.on("data", (chunk) => (output += chunk));
+      child.stderr.on("data", (chunk) => (output += chunk));
+      const exited = new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal })));
+      await ops.poll(() => (fs.existsSync(marker) ? true : undefined), `${command.label} ${name}: the download to start`, 120_000, 100);
+      assert(fs.existsSync(path.join(backupDir, ".backup.lock")), `${command.label} ${name}: the lock is not held during the download`);
+      assert(fs.readdirSync(backupDir).some((entry) => entry.startsWith(".staging-remote-")), `${command.label} ${name}: there is no staging directory during the download`);
+      if (toGroup) {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        process.kill(-child.pid, name);
+      } else {
+        child.kill(name);
+      }
+      const exit = await exited;
+      assert(exit.code === exitCode, `${command.label} ${name}: exited ${exit.code} (signal ${exit.signal}), not ${exitCode}:\n${truncate(output)}`);
+      assertNothingLeftBehind(`${command.label} ${name} during the download`);
+      assert(liveFingerprint() === liveBefore, `${command.label} ${name}: live state changed`);
+      note(`${command.label} ${name} during the download: exit ${exit.code}, no lock, no staging, no restic container, live state unchanged`);
+    }
+  }
+  await waitForPublicHealth(10_000);
+  checkSummaries.push("SIGINT, SIGTERM, SIGHUP (to the process group, output closed) and SIGQUIT during a restore's download and a drill's download: exit 128 + signal, no lock, staging or restic container left, workerd and configuration untouched");
+}
+
+async function runRemoteRestorePhase() {
+  // The failed fresh-host restore left the volumes it created; a new host has none.
+  compose(["down", "-v", "--remove-orphans", "--timeout", "30"], { timeoutMs: 120_000 });
+  await assertNoProjectResources("before the restore from a destination");
+  // The env file the newest upload holds is the local snapshot's copy of it from the same backup.
+  const snapshotEnv = fs.readFileSync(path.join(snapshotDir("nightly", RESTORE_SNAPSHOT_ID), "config", "files", "env"));
+  // A new host: no stack, no local snapshots, no status.json, no backup directory at all.
+  fs.rmSync(backupDir, { recursive: true, force: true });
+  assert(!fs.existsSync(backupDir), "the backup directory is still there");
+
+  const list = runNodeScript("restore.mjs", ["--from", "NAS", "--list"], nasEnv);
+  assert(list.status === 0, `restore --from NAS --list failed:\n${truncate(combinedOutput(list))}`);
+  assert(list.stdout.includes(RESTORE_SNAPSHOT_ID), `the listing does not show ${RESTORE_SNAPSHOT_ID}:\n${truncate(list.stdout)}`);
+  assert(!/weekly-/.test(list.stdout), "the listing shows a weekly snapshot, which a destination never holds");
+  assert(!fs.existsSync(path.join(backupDir, ".backup.lock")), "the listing left a lock");
+  const password = fs.readFileSync(path.join(tmpDir, "nas.password"), "utf8").trim();
+  assert(!combinedOutput(list).includes(password), "the listing printed the repository password");
+
+  const weekly = runNodeScript("restore.mjs", ["--from", "NAS", "--snapshot", "weekly-2026-W50"], nasEnv);
+  assert(weekly.status !== 0 && /never uploaded/.test(combinedOutput(weekly)), `a weekly id was not refused with the way forward:\n${truncate(combinedOutput(weekly))}`);
+
+  const result = runNodeScript("restore.mjs", ["--from", "NAS", "--snapshot", RESTORE_SNAPSHOT_ID], { ...nasEnv, CONFAB_HEALTH_TIMEOUT_SECONDS: "30" });
+  const output = combinedOutput(result);
+  assert(result.status === 0, `restore from the NAS destination failed (exit ${result.status}):\n${truncate(output)}`);
+  assert(output.includes("Restore complete") && output.includes("owned by 65532:65532"), `restore output is missing its summary:\n${truncate(output)}`);
+  assert(!output.includes(password), "the restore printed the repository password");
+  assertNothingLeftBehind("after the restore from a destination");
+  const left = fs.readdirSync(backupDir).filter((entry) => entry !== ".restic-cache");
+  assert(left.length === 0, `the restore left ${left.join(", ")} in the backup directory`);
+
+  assert(fs.readFileSync(envFile).equals(snapshotEnv), "the restore did not put the snapshot's env file back");
+  assertEnvFileOwnership("after the restore from a destination");
+  const imageId = ops.imageInfo(IMAGE).id;
+  const ownership = await verifyRestoredDataVolume("post-remote-restore", imageId);
+  await verifySeededStateThroughPublicBoundary("post-remote-restore");
+  checkSummaries.push(
+    `restore on a host with no stack, no local snapshots and no status.json, from the NAS destination: listing shows the nightly ids only, a weekly id is refused with the way forward, config restored, /data ${ownership.checked} entries owned 65532:65532, health/sign-in/history/Attachment/ownership and the migrations 9–16 data verified`,
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Failure capture and cleanup
 // ---------------------------------------------------------------------------
 
@@ -1938,8 +2275,18 @@ async function run() {
   step("Verifying tampered snapshots are rejected before disk write");
   await runTamperedSnapshotPreflightPhase(restored);
 
+  step("Verifying a restore from a hostile or damaged destination is refused before any live change");
+  await runRemoteHostilePhase();
+
+  step("Running the restore drill, and stopping a restore and a drill with each signal");
+  await runRestoreDrillPhase();
+  await runRemoteSignalPhase();
+
   step("Verifying a failed restore on a fresh host deletes the env file it created");
   await runFreshHostRollbackPhase();
+
+  step("Restoring from a local-path destination on a host with no stack and no local snapshots");
+  await runRemoteRestorePhase();
 
   step("Operational backup/restore test passed");
   note(`retained snapshot data total: ${retention.totalBytes} bytes across ${EXPECTED_KEPT_NIGHTLY.length + EXPECTED_KEPT_WEEKLY.length} snapshots`);
