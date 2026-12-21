@@ -865,7 +865,9 @@ async function checkRealtimeThroughCaddy(ca) {
 /**
  * The internal status route is reachable from the private network and from
  * nowhere else: through Caddy, a post with the right token and a valid body
- * gets Caddy's own empty 404, however the path is spelled.
+ * gets Caddy's own 404, however the path is spelled. The Worker also answers
+ * 404 (it sees X-Confab-Client-Ip), so the check tells the two apart by the Via
+ * header, which Caddy puts on every response it proxied and on none of its own.
  */
 async function checkInternalRouteThroughCaddy(ca) {
   const at = new Date().toISOString();
@@ -888,6 +890,12 @@ async function checkInternalRouteThroughCaddy(ca) {
       headers: { Host: LOCAL_HOST, Authorization: `Bearer ${BACKUP_STATUS_TOKEN}`, "Content-Type": "application/json" },
       body: method === "POST" ? status : undefined,
     });
+  const answeredByCaddy = (response) => response.status === 404 && response.headers.via === undefined && response.text === "";
+  const unknown = await send("/api/no-such-route");
+  assert(
+    unknown.status === 404 && /caddy/i.test(unknown.headers.via ?? "") && unknown.text.includes("not_found"),
+    `the Worker's own 404 does not carry Caddy's Via header, so this check cannot tell the two apart: ${unknown.status} ${JSON.stringify(unknown.headers)} ${unknown.text}`,
+  );
   // Every spelling that a server might resolve to the route.
   const resolving = [
     BACKUP_STATUS_PATH,
@@ -907,20 +915,41 @@ async function checkInternalRouteThroughCaddy(ca) {
     "/api/x/.%2E/internal/backup-status",
     "/.//api/internal/backup-status",
     "//x/../api/internal/backup-status",
+    // Caddy decodes %2F before it resolves "..", and the Worker does not.
+    "/a%2fb/../api/internal/backup-status",
+    "/a%2Fb/%2e%2e/api/internal/backup-status",
+    "/a%2fb/.%2E/api/internal/backup-status?x=1",
+    "/api/x%2Fy/../internal/backup-status",
+    "/a%2fb%2fc/../api/internal/backup-status",
+    "/api/internal/x%2fy/../backup-status",
+    "/a%5Cb%2fc/../api/internal/backup-status",
+    `https://${LOCAL_HOST}/a%2fb/../api/internal/backup-status`,
   ];
   for (const requestPath of resolving) {
     const response = await send(requestPath);
-    assert(response.status === 404 && response.text === "", `POST ${requestPath} through Caddy was not Caddy's own 404: ${response.status} ${response.text}`);
+    assert(answeredByCaddy(response), `POST ${requestPath} through Caddy was not Caddy's own 404: ${response.status} via ${response.headers.via} ${response.text}`);
   }
-  assert((await send(BACKUP_STATUS_PATH, "GET")).text === "", "GET on the internal route through Caddy reached the Worker");
+  assert(answeredByCaddy(await send(BACKUP_STATUS_PATH, "GET")), "GET on the internal route through Caddy reached the Worker");
   // A backslash is a separator to a browser's URL parser but not to Caddy, which forwards it as %5C:
   // the Worker must not read that as the route either (it serves such a path as a page or an unknown route).
-  for (const requestPath of ["/api\\internal\\backup-status", "/api/internal\\backup-status", "/api%5Cinternal%5Cbackup-status"]) {
+  for (const requestPath of [
+    "/api\\internal\\backup-status",
+    "/api/internal\\backup-status",
+    "/api%5Cinternal%5Cbackup-status",
+    "/a%2fb\\..\\api/internal/backup-status",
+    "/a%2fb/..\\api/internal/backup-status",
+    "/a%2fb%5C..%5Capi/internal/backup-status",
+  ]) {
     const response = await send(requestPath);
     assert(response.status === 404 || response.status === 405, `POST ${requestPath} through Caddy returned ${response.status}: ${response.text}`);
   }
   const report = await smokeAdminClient.get("/api/admin/backup-status");
   assert(report.status === 200 && report.json().report === null, `a status was stored through Caddy: ${report.text}`);
+  // Dots that are not a path segment of their own are ordinary, and so is anything in the query.
+  for (const requestPath of ["/api/health?q=/../x", "/api/health?next=%2F..%2Fx", "/a..b/c", "/x/...", "/.well-known/x", "/reset/a.b"]) {
+    const response = await send(requestPath, "GET");
+    assert(response.status === 200 && response.headers.via !== undefined, `GET ${requestPath} through Caddy did not reach the Worker: ${response.status}`);
+  }
 
   // The same token and body from the private network are accepted, so Caddy is what refused them.
   const posted = run("docker", [

@@ -77,10 +77,20 @@
 		?Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self' wss://{$CONFAB_DOMAIN}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
 	}
 
+	# No client sends "." or ".." as a path segment: browsers resolve them
+	# first. Caddy forwards the path as it was sent, and Caddy and the Worker
+	# resolve such a segment differently beside an encoded slash
+	# (/a%2fb/../api/internal/... is /a/api/internal/... here and
+	# /api/internal/... there), so refuse one in any spelling. The query is not
+	# looked at.
+	@dots vars_regexp {http.request.uri} (?i)^[^?]*(?:/|%2f)(?:\.|%2e){1,2}(?:/|%2f|\?|$)
+	respond @dots 404
+
 	# The Worker's internal routes (the host's backup status post) are for the
 	# private network only. Answer here, before the proxy. The path matcher
-	# compares the path after decoding, joining slashes, resolving dot segments,
-	# and ignoring case, so other spellings of the path are answered too.
+	# compares the path after decoding, joining slashes, and ignoring case.
+	# This is one of two guards: the Worker also refuses a request that carries
+	# the X-Confab-Client-Ip header set below.
 	@internal path /api/internal /api/internal/*
 	respond @internal 404
 
