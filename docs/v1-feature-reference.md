@@ -365,7 +365,10 @@ The section shows "No backup has reported yet" until a post arrives. It then sum
 (failures first, then a last local success older than 36 hours, run problems, destinations the
 latest run did not attempt, and a stop-and-copy fallback) and lists the local snapshot and each
 destination with its last success and snapshot id, size, last attempt, last verification, and last
-restore drill. Failure codes are shown in plain words.
+restore drill. Failure codes are shown in plain words. A snapshot saved by a run that then failed is
+shown apart from the last success. An open page loads the report again every 5 minutes while it is
+visible and when the tab is shown or focused again, and measures ages on the server's time; when it
+cannot, it says so and keeps the last report.
 
 ## Channels and Channel membership
 

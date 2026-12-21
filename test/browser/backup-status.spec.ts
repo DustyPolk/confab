@@ -3,7 +3,15 @@ import path from "node:path";
 
 import { expect, test, type Page } from "@playwright/test";
 
-import type { BackupStatus } from "../../src/shared/backup-status";
+import {
+  buildStatus,
+  recordDrillRun,
+  type BackupStatus,
+  type DestinationAttempt,
+  type FailureCode,
+  type LocalAttempt,
+  type RunProblemCode,
+} from "../../scripts/lib/backup-status.mjs";
 import { completeFirstRunSetup, joinViaInvite, startApp, uniquePassword, type RunningApp } from "../harness";
 import { horizontalOverflow, monitorPage, signInThroughUi } from "./support";
 
@@ -19,48 +27,68 @@ const TOKEN = randomBytes(32).toString("hex");
 const SHOTS = path.join("test-results", "backup-status");
 const HOUR = 3_600_000;
 
-/** A status as the host writes it, for a run `hoursAgo` hours before now. */
-function healthy(hoursAgo = 2): BackupStatus {
-  const at = new Date(Date.now() - hoursAgo * HOUR).toISOString();
-  const id = `nightly-${at.slice(0, 10)}`;
-  return {
-    schemaVersion: 2,
-    updatedAt: at,
-    run: { problems: [] },
-    local: { lastAttemptAt: at, lastOutcome: "ok", failureCode: null, lastSuccessAt: at, snapshotId: id, bytes: 734_003_200, durationMs: 41_000, mode: "online", outageMs: 0, onlineFallback: null, savedSnapshot: null },
-    destinations: {
-      OFFSITE: { lastAttemptAt: at, lastOutcome: "ok", failureCode: null, lastSuccessAt: at, snapshotId: id, bytes: 5_242_880, durationMs: 9_000, resticSnapshot: "0257e7cc07aa", lastVerifiedAt: at },
-      NAS: { lastAttemptAt: at, lastOutcome: "ok", failureCode: null, lastSuccessAt: at, snapshotId: id, bytes: 5_300_000, durationMs: 4_000, resticSnapshot: "11aa22bb33cc", lastVerifiedAt: at },
-    },
-    drills: { OFFSITE: { lastRunAt: at, lastOutcome: "ok", failureCode: null, lastPassedAt: at, lastPassedSnapshotId: id } },
-  };
+const ago = (hours: number) => new Date(Date.now() - hours * HOUR).toISOString();
+const nightlyId = (at: string) => `nightly-${at.slice(0, 10)}`;
+
+// Every status below is folded from runs by the scripts' own writer, so the page is shown only what a host can send.
+
+function uploaded(id: string, at: string): DestinationAttempt {
+  return { id, outcome: "ok", snapshotId: nightlyId(at), bytes: 5_242_880, durationMs: 9_000, resticSnapshot: "0257e7cc07aa", verifiedAt: at };
 }
 
+function refused(id: string, at: string, failureCode: FailureCode): DestinationAttempt {
+  return { id, outcome: "failed", failureCode, snapshotId: nightlyId(at), durationMs: 900, verifiedAt: null };
+}
+
+const BOTH = ["OFFSITE", "NAS"];
+
+function backupAt(
+  hoursAgo: number,
+  previous: BackupStatus | null,
+  { local = {}, attempts = (at) => BOTH.map((id) => uploaded(id, at)), configuredIds = BOTH, problems = [] }: {
+    local?: Partial<Extract<LocalAttempt, { outcome: "ok" }>> | Extract<LocalAttempt, { outcome: "failed" }>;
+    attempts?: (at: string) => DestinationAttempt[];
+    configuredIds?: string[];
+    problems?: RunProblemCode[];
+  } = {},
+): BackupStatus {
+  const now = ago(hoursAgo);
+  const attempt: LocalAttempt =
+    local.outcome === "failed"
+      ? local
+      : { outcome: "ok", snapshotId: nightlyId(now), bytes: 734_003_200, durationMs: 41_000, mode: "online", outageMs: 0, ...local };
+  return buildStatus({ previous, now, local: attempt, attempts: attempts(now), configuredIds, problems });
+}
+
+function drillAt(hoursAgo: number, previous: BackupStatus, outcome: "ok" | "failed", failureCode: FailureCode | null = null): BackupStatus {
+  return recordDrillRun({ previous, now: ago(hoursAgo), id: "OFFSITE", outcome, failureCode, snapshotId: outcome === "ok" ? previous.local.snapshotId : null })!;
+}
+
+function healthy(hoursAgo = 2): BackupStatus {
+  const drilled = drillAt(hoursAgo + 70, backupAt(hoursAgo + 72, null), "ok");
+  return backupAt(hoursAgo, drilled);
+}
+
+/** The local snapshot could not be taken, so nothing was uploaded. */
 function failed(): BackupStatus {
-  const status = healthy(1);
-  const before = new Date(Date.now() - 25 * HOUR).toISOString();
-  status.local = { ...status.local, lastOutcome: "failed", failureCode: "not_enough_space", lastSuccessAt: before };
-  status.destinations.OFFSITE = { ...status.destinations.OFFSITE!, lastOutcome: "failed", failureCode: "auth_failed", lastSuccessAt: before };
-  status.destinations.NAS = { ...status.destinations.NAS!, lastOutcome: "failed", failureCode: "repository_unreachable", lastSuccessAt: null, snapshotId: null, bytes: null, resticSnapshot: null, lastVerifiedAt: null };
-  const drill = status.drills!.OFFSITE!;
-  status.drills = { OFFSITE: { ...drill, lastOutcome: "failed", failureCode: "download_failed" } };
-  return status;
+  return backupAt(1, healthy(25), { local: { outcome: "failed", failureCode: "copy_failed", durationMs: 3_000 }, attempts: () => [] });
+}
+
+/** The snapshot was saved, a later local step failed, both uploads failed, and so did the last drill. */
+function savedThenFailed(): BackupStatus {
+  const before = backupAt(25, null, { attempts: (at) => [uploaded("OFFSITE", at), refused("NAS", at, "repository_unreachable")] });
+  return backupAt(1, drillAt(20, before, "failed", "download_failed"), {
+    local: { outcome: "failed", failureCode: "unknown", durationMs: 44_000, committed: { snapshotId: nightlyId(ago(1)), bytes: 736_100_352 } },
+    attempts: (at) => [refused("OFFSITE", at, "auth_failed"), refused("NAS", at, "repository_unreachable")],
+  });
 }
 
 function runProblem(): BackupStatus {
-  const status = healthy(1);
-  const before = new Date(Date.now() - 25 * HOUR).toISOString();
-  status.run = { problems: ["settings_invalid", "ping_url_invalid"] };
-  for (const id of ["OFFSITE", "NAS"]) {
-    status.destinations[id] = { ...status.destinations[id]!, lastAttemptAt: before, lastSuccessAt: before };
-  }
-  return status;
+  return backupAt(1, healthy(25), { attempts: () => [], problems: ["settings_invalid", "ping_url_invalid"] });
 }
 
 function fellBack(): BackupStatus {
-  const status = healthy(1);
-  status.local = { ...status.local, mode: "quiesced", outageMs: 4_200, onlineFallback: "online_budget_exceeded" };
-  return status;
+  return backupAt(1, healthy(25), { local: { mode: "quiesced", outageMs: 4_200, onlineFallback: "online_budget_exceeded" } });
 }
 
 async function post(app: RunningApp, status: BackupStatus): Promise<void> {
@@ -126,9 +154,8 @@ test("Admin sees what the server's backup last reported, in every state", async 
     await post(app, failed());
     await shoot(page, "4-failed");
     await expect(notices.first()).toContainText("The last backup failed.");
-    await expect(backups.getByRole("region", { name: "On this server" })).toContainText("The server does not have enough free disk space");
-    await expect(backups.getByRole("region", { name: "Destination OFFSITE" }).getByText("Failed", { exact: true })).toBeVisible();
-    await expect(backups.getByRole("region", { name: "Destination NAS" }).getByText("Never").first()).toBeVisible();
+    await expect(backups.getByRole("region", { name: "On this server" })).toContainText("The data could not be copied");
+    await expect(offsite.getByText("Not attempted in latest run")).toBeVisible();
 
     await post(app, runProblem());
     await shoot(page, "5-run-problem");
@@ -143,7 +170,72 @@ test("Admin sees what the server's backup last reported, in every state", async 
     await shoot(page, "6-fallback");
     await expect(notices).toHaveText([/^The backup succeeded, but chat was stopped for 4 seconds to take it\. Copying while chat was running took longer/]);
 
+    await post(app, savedThenFailed());
+    await shoot(page, "7-saved-then-failed");
+    await expect(notices.first()).toHaveText("The last backup saved a snapshot, but a later step failed. What happened is described below.");
+    const local = backups.getByRole("region", { name: "On this server" });
+    await expect(local).toContainText(`Snapshot ${nightlyId(ago(1))} was saved, but a later step failed.`);
+    // Each time stands with its own snapshot.
+    const fact = (term: string) => local.locator("dl > div").filter({ hasText: term });
+    await expect(fact("Last success")).toContainText("25 hours ago");
+    await expect(fact("Last success")).toContainText(nightlyId(ago(25)));
+    await expect(fact("Saved since")).toContainText("1 hour ago");
+    await expect(fact("Saved since")).toContainText(nightlyId(ago(1)));
+    await expect(offsite.getByText("Failed", { exact: true })).toBeVisible();
+    await expect(nas.getByText("Never").first()).toBeVisible();
+
     expect(monitor).toEqual({ externalRequests: [], failedRequests: [], consoleErrors: [] });
+  });
+});
+
+async function setVisibility(page: Page, state: "hidden" | "visible"): Promise<void> {
+  await page.evaluate((value) => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => value });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, state);
+}
+
+test("an open page picks up a new report, and a report it cannot refresh keeps growing old", async ({ page }) => {
+  await withApp(async (app) => {
+    expect((await completeFirstRunSetup(app, ADMIN)).response.status).toBe(201);
+    await post(app, healthy());
+    await page.clock.install();
+    await signInThroughUi(page, app, ADMIN.email, ADMIN.password);
+    let requests = 0;
+    let offline = false;
+    await page.route("**/api/admin/backup-status", (route) => {
+      requests += 1;
+      return offline ? route.abort() : route.continue();
+    });
+    await page.goto(`${app.baseUrl}/admin/workspace`);
+    const notices = section(page).getByRole("listitem");
+    await expect(notices).toHaveText(["Backups are up to date. The latest run succeeded."]);
+
+    // On the interval, while the tab stays open and visible.
+    await post(app, failed());
+    await page.clock.fastForward("05:01");
+    await expect(notices.first()).toContainText("The last backup failed.");
+
+    // Not while it is hidden; at once when it is visible again.
+    await post(app, healthy());
+    await setVisibility(page, "hidden");
+    const before = requests;
+    await page.clock.fastForward("30:00");
+    expect(requests).toBe(before);
+    await expect(notices.first()).toContainText("The last backup failed.");
+    await setVisibility(page, "visible");
+    await expect(notices).toHaveText(["Backups are up to date. The latest run succeeded."]);
+
+    // With the server out of reach the report stays, says so, and ages on the server's time: 2 hours and 35 more.
+    offline = true;
+    await page.clock.fastForward("35:00:00");
+    await expect(section(page).getByText(/could not be refreshed/)).toBeVisible();
+    await expect(notices.first()).toContainText("The last successful backup was 37 hours ago.");
+
+    offline = false;
+    await page.clock.fastForward("05:01");
+    await expect(section(page).getByText(/could not be refreshed/)).toHaveCount(0);
+    await expect(notices).toHaveText(["Backups are up to date. The latest run succeeded."]);
   });
 });
 

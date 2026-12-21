@@ -4,13 +4,22 @@ import type { BackupStatusResponse } from "../shared/api";
 import { attemptedInLatestRun, savedInLatestRun, type BackupStatus, type TargetStatus } from "../shared/backup-status";
 import { ApiRequestError, fetchBackupStatus } from "./api";
 import { FAILURE_WORDS, backupNotices, destinationIds, formatAge, formatBackupSize, savedThenFailedWords } from "./backup-status-view";
+import { usePageActivity } from "./use-read-marker";
 
 interface BackupStatusSectionProps {
   onSignedOut: () => void;
   onForbidden: () => void;
 }
 
-type Load = { phase: "loading" } | { phase: "failed"; message: string } | { phase: "loaded"; data: BackupStatusResponse };
+type Load =
+  | { phase: "loading" }
+  | { phase: "failed"; message: string }
+  /** `loadedAt` is performance.now(), which a change of this device's clock does not move. `refreshFailure` is why the last refetch gave nothing newer. */
+  | { phase: "loaded"; data: BackupStatusResponse; loadedAt: number; refreshFailure: string | null };
+
+/** A backup runs once a day; this is how long an open page can go without seeing a new report. */
+const REFRESH_INTERVAL_MS = 5 * 60_000;
+const AGE_TICK_MS = 30_000;
 
 function When({ iso, now }: { iso: string; now: string }): React.JSX.Element {
   return (
@@ -122,6 +131,7 @@ function TargetCard({
 export function BackupStatusSection({ onSignedOut, onForbidden }: BackupStatusSectionProps): React.JSX.Element {
   const [load, setLoad] = useState<Load>({ phase: "loading" });
   const [attempt, setAttempt] = useState(0);
+  const { visible, activityTick } = usePageActivity();
 
   const fail = useCallback(
     (error: unknown) => {
@@ -129,19 +139,22 @@ export function BackupStatusSection({ onSignedOut, onForbidden }: BackupStatusSe
         onSignedOut();
         return;
       }
-      if (error instanceof ApiRequestError && error.status === 403) {
+      const forbidden = error instanceof ApiRequestError && error.status === 403;
+      if (forbidden) {
         onForbidden();
       }
-      setLoad({ phase: "failed", message: error instanceof ApiRequestError ? error.message : "Could not load the backup status." });
+      const message = error instanceof ApiRequestError ? error.message : "Could not load the backup status.";
+      setLoad((current) => (current.phase === "loaded" && !forbidden ? { ...current, refreshFailure: message } : { phase: "failed", message }));
     },
     [onSignedOut, onForbidden],
   );
 
   useEffect(() => {
     const controller = new AbortController();
-    setLoad({ phase: "loading" });
+    // A refetch leaves the report on the page until the next one is here.
+    setLoad((current) => (current.phase === "loaded" ? current : { phase: "loading" }));
     fetchBackupStatus(controller.signal).then(
-      (data) => setLoad({ phase: "loaded", data }),
+      (data) => setLoad({ phase: "loaded", data, loadedAt: performance.now(), refreshFailure: null }),
       (error: unknown) => {
         if (!controller.signal.aborted) {
           fail(error);
@@ -149,8 +162,16 @@ export function BackupStatusSection({ onSignedOut, onForbidden }: BackupStatusSe
       },
     );
     return () => controller.abort();
-    // Loaded once per visit and on Retry; a parent's new callbacks must not load it again.
-  }, [attempt]);
+    // Loaded per visit, on Retry, on the interval, and on a return to the page; a parent's new callbacks must not load it again.
+  }, [attempt, activityTick]);
+
+  useEffect(() => {
+    if (!visible) {
+      return;
+    }
+    const timer = setInterval(() => setAttempt((value) => value + 1), REFRESH_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [visible]);
 
   return (
     <section className="admin-section" aria-labelledby="backups-heading">
@@ -172,13 +193,24 @@ export function BackupStatusSection({ onSignedOut, onForbidden }: BackupStatusSe
           </div>
         </>
       ) : null}
-      {load.phase === "loaded" ? <Report data={load.data} /> : null}
+      {load.phase === "loaded" ? <Report data={load.data} loadedAt={load.loadedAt} refreshFailure={load.refreshFailure} /> : null}
     </section>
   );
 }
 
-function Report({ data }: { data: BackupStatusResponse }): React.JSX.Element {
-  const { report, now } = data;
+/** The server's time now: what it said when the report was loaded, plus the time since. */
+function useServerNow(serverTime: string, loadedAt: number): string {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setTick((value) => value + 1), AGE_TICK_MS);
+    return () => clearInterval(timer);
+  }, []);
+  return new Date(Date.parse(serverTime) + (performance.now() - loadedAt)).toISOString();
+}
+
+function Report({ data, loadedAt, refreshFailure }: { data: BackupStatusResponse; loadedAt: number; refreshFailure: string | null }): React.JSX.Element {
+  const { report } = data;
+  const now = useServerNow(data.now, loadedAt);
   if (report === null) {
     return (
       <>
@@ -205,6 +237,11 @@ function Report({ data }: { data: BackupStatusResponse }): React.JSX.Element {
       <p className="muted">
         Reported by the server <When iso={report.receivedAt} now={now} />.
       </p>
+      {refreshFailure === null ? null : (
+        <p className="muted" role="status">
+          This report could not be refreshed, so a newer one may exist. {refreshFailure}
+        </p>
+      )}
       <TargetCard name="On this server" status={status} target={status.local} now={now} sizeTerm="Size" drillId={null} />
       {destinationIds(status).map((id) => (
         <TargetCard
