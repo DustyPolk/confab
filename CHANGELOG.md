@@ -11,6 +11,14 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Added
 
+- Push notifications. Confab can be added to a phone's home screen and notifies the phone, or a
+  computer, while it is closed. Each Member turns it on per device under Your profile,
+  Notifications. The rules are those of the existing alerts: the Conversation's notification
+  preference decides, and a Message already read elsewhere sends nothing. Off by default: set
+  `PUSH_NOTIFICATIONS=true` and turn on the `compose.email.yaml` override, which gives workerd a
+  route out. `PUSH_EXTRA_HOSTS` accepts a self-hosted push service. Migration 25 adds the
+  `push_server_key` and `push_subscriptions` tables. See ADR 0011.
+
 - Projects in Channels. Every Channel has a Projects tab where its members create Projects made of
   Tasks, shown as a table or as a board with one column per status. A Task has a title, description,
   status, priority, assignee, and due date. Changes appear live for the other members. Access

@@ -164,6 +164,10 @@ _Avoid_: New message
 A Member's per-Conversation setting controlling whether new Messages trigger alerts (`all`, `mentions`, or `muted`).
 _Avoid_: Alert level, mute state, subscription mode
 
+**Push notification**:
+An alert for a new Message sent to a device through its browser's push service, so it arrives while Confab is closed. Turned on per device.
+_Avoid_: Mobile alert, native notification
+
 ### Backups
 
 **Snapshot**:

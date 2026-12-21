@@ -70,6 +70,12 @@ import {
   handleTaskDelete,
   handleTaskUpdate,
 } from "./routes/projects";
+import {
+  handlePushConfigGet,
+  handlePushSubscriptionDelete,
+  handlePushSubscriptionPut,
+  handlePushTest,
+} from "./routes/push";
 import { handleHealth, handleRealtime } from "./routes/system";
 import {
   handleAdminEmailTest,
@@ -179,6 +185,12 @@ const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) => [
   r.member("POST", "/api/projects/:projectId/tasks", handleTaskCreate),
   r.member("PATCH", "/api/tasks/:taskId", handleTaskUpdate),
   r.member("DELETE", "/api/tasks/:taskId", handleTaskDelete),
+
+  // Push notifications
+  r.member("GET", "/api/push", handlePushConfigGet),
+  r.member("PUT", "/api/push/subscription", handlePushSubscriptionPut),
+  r.member("DELETE", "/api/push/subscription", handlePushSubscriptionDelete),
+  r.member("POST", "/api/push/test", handlePushTest),
 
   // Attachments
   r.member("POST", "/api/attachments", handleAttachmentUpload),

@@ -24,6 +24,8 @@ import type {
   BrowserNotificationPermission,
 } from "./browser-alerts";
 import { CloseIcon } from "./Icons";
+import { PushNotificationSetting } from "./PushNotificationSetting";
+import type { PushStore } from "./push-store";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
 
@@ -51,6 +53,7 @@ function permissionStatusLabel(permission: BrowserNotificationPermission): strin
 interface ProfileDialogProps {
   session: AuthSessionResponse;
   alertController: BrowserAlertController;
+  pushStore: PushStore;
   onSessionChange: (session: AuthSessionResponse) => void;
   onSignedOut: () => void;
   onClose: () => void;
@@ -66,6 +69,7 @@ interface ProfileDialogProps {
 export function ProfileDialog({
   session,
   alertController,
+  pushStore,
   onSessionChange,
   onSignedOut,
   onClose,
@@ -775,6 +779,8 @@ export function ProfileDialog({
                 preferences sync automatically across all your devices.
               </p>
 
+              <PushNotificationSetting store={pushStore} />
+
               <div className="profile-notification-card">
                 <div className="profile-notification-row">
                   <label className="profile-notification-toggle" htmlFor="notifications-desktop-enabled">
@@ -795,8 +801,8 @@ export function ProfileDialog({
                     <span className="profile-notification-copy">
                       <span className="profile-notification-title">Desktop notifications</span>
                       <span className="profile-notification-desc">
-                        Show a system notification when this tab is hidden or you are viewing
-                        another Conversation.
+                        Show a system notification while a Confab tab is open but hidden, or you are
+                        viewing another Conversation. Push notifications replace these when on.
                       </span>
                     </span>
                   </label>
