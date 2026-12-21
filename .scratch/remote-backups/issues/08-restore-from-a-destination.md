@@ -287,3 +287,128 @@ Each guard has a test that fails without it; the commit messages list the mutati
   the zombie and dead states, the pid namespace check and its null half; `takeOverDeadDrillLock`
   has unit tests for the re-check (another file, a reused inode, the same text in another file), a
   live sentinel and a dead one.
+
+## Review 7 (at `f51f546`, "fix first"): findings and what was done
+
+Each guard has a test that fails without it; "Mutation checks" below says how each was confirmed.
+
+- **M1. A full disk during the swap left `/data` empty or partly copied, and chat was started on
+  it.** `roll_back` from `partial` made `.confab-restore-done` and wrote its marker before anything
+  freed space, so after the copy's ENOSPC it failed again and again, and `rollbackRestore` still ran
+  `compose up`. Reproduced with the reviewer's `enospc2.sh` at `f51f546` (state stays `partial`,
+  `/data` empty, the copy whole, every re-run fails the same way). Now:
+  - From `partial`, the roll-back deletes `/data`'s entries outside the restore's names (an
+    incomplete copy of a snapshot that is still whole) first, then writes marker `aside` (after
+    space was freed; `commit_phase` syncs the deletions before the rename), then moves the copy
+    back. A crash between the deletion and the marker reads as `partial` again: deleting the rest
+    and writing the marker run again. No `.confab-restore-done` on this path.
+  - From `swapped`, a new marker `undoing` replaces the reuse of `partial`, so the roll-back's
+    deletion can never reach the restored data: `undoing` writes its marker, makes
+    `.confab-restore-done` and writes the next marker (`aside`) to its temporary file, all before
+    the first move; the moves need no space; the final step is a rename. Decision for the
+    automatic rollback after a failed health check when even those small writes find no room: it
+    moves nothing, the restored data stays complete in `/data` (state `swapped`, or `undoing` with
+    nothing moved), chat stays stopped, and the error says what each side holds and to free space
+    and run `--roll-back-to-safety-copy`. The restored data is never deleted to make room. The
+    preflight margin keeps room for these writes unless something else fills the disk.
+  - `rollbackRestore` starts nothing when the data was not rolled back. It reads the state and
+    says "/data is not complete: it holds ..., and .confab-restore-old holds .... Chat was left
+    stopped on purpose." with what to run (or "/data is not the data from before the restore" in
+    `swapped`). The "previous stack is running again" line is reachable only after a data
+    roll-back that succeeded; the fresh-host summary no longer says it rolled back `/data` when it
+    did not.
+  - Preflight (c): with an existing `workerd`, the restore-state helper also reports the free
+    blocks and block size of `/data`'s file system (`stat -f`, no extra container), and the restore
+    refuses before configuration is written or `workerd` stopped when `bytes + (2 × files + 16384)
+    × block size` (the download watcher's formula) exceeds the free space; the message gives both
+    figures. Not checked on a host with no `workerd` (the volume is new and empty there; a copy that
+    runs out of space is rolled back by the fix above).
+  - Tests: crash matrix extended with ENOSPC injected from each write of the swap and of the
+    roll-back from every crash point of the swap (`mkdir`, `cp`, the marker's `printf` fail;
+    a `cp` that fails has written what it copied; the disk stays full until the script deletes
+    something): the swap's own roll-back always ends with the old data on that disk, the roll-back
+    from `partial` always ends on a full disk, from `swapped` it keeps the snapshot complete in
+    `/data` until it can go on, and a re-run once space is free completes, then a new restore
+    succeeds. A real 4 MB tmpfs case (`runRestoreOnFullDisk`): the copy's ENOSPC is rolled back
+    byte for byte; the roll-back from `swapped` on a full disk changes nothing and completes once
+    space is free. Full stack (`runSmallDataVolumePhase`): the data volume is a tmpfs volume
+    (Compose labels, kept mounted by a holder container) made before the fresh-host restore; a
+    restore that does not fit is refused with the figures, `workerd` untouched; a restore whose
+    copy runs out of space (a shim fills the disk after the check, once `workerd` stopped) is rolled
+    back by itself, `/data` hashed byte-identical before and after, chat healthy, and the nightly
+    then succeeds. Unit: M1b and the preflight in `restore-process.test.ts`.
+- **CHANGELOG.** The `[Unreleased]` line saying a SIGKILLed restore is rolled back by the next
+  one is replaced (the next restore refuses and names the command); the restore entry gains the
+  start retry and the backup's advice; a new entry covers the space check and the full-disk
+  rollback. Released sections are byte-identical to `v0.2.0-beta.2`.
+- **1. Legacy safety copy.** Upgrade note in CHANGELOG and `docs/release-notes.md` (new "Upgrade
+  notes for the next release"): what it is, how to see it, what the nightly does, what to do. The
+  `safety_copy_pending` hint now says the journal names the command, and names the manual steps
+  for a copy with no phase marker.
+- **2. Legacy manual step 1.** Replaced "holds the whole data directory" with a check against the
+  snapshot's manifest (a helper hashes `/data`, a `node -e` compares with `manifest.json`: missing
+  files, and changed files other than SQLite), and the operator copies the volume aside with `tar`
+  before anything is deleted.
+- **3. Name clash after chat was started on an incomplete volume.** New docs section "Chat was
+  started on an incomplete volume": stop `workerd`, `tar` the volume aside, move each entry the
+  roll-back names out of `/data`, re-run; for `partial`, say that the roll-back deletes what chat
+  wrote and that the `tar` keeps it.
+- **5. `--roll-back-to-safety-copy` when only the start fails.** With `workerd` to start again, the
+  data roll-back now leaves `/data` `leftover` (the clean-up runs after `workerd` runs). If the start
+  fails, the error is the roll-back's own sentence plus "Only starting workerd again failed: ...
+  /data holds the data from before the interrupted restore, complete. ... run
+  --roll-back-to-safety-copy again: it starts workerd." A re-run in `leftover` with `workerd`
+  stopped starts it, then cleans up. The nightly no longer says "Start the service" when `workerd`
+  exited non-zero on a volume whose state refuses a backup (`split`, `partial`, `undoing`,
+  `unknown`): it fails with `safety_copy_pending` and "Do not start workerd before you resolve it".
+- **6. `restoreStateOfCopy`.** Reads the marker as `$(cat)` does (trailing newlines dropped, nothing
+  else) and looks it up with `Object.hasOwn`, so `" swapped"`, `"swapped\r"`, `"\nswapped"` read
+  as unknown and `constructor`, `toString`, `__proto__` no longer return a non-string. The crash
+  matrix runs 14 such markers, with and without a copy, through the helper and compares.
+- **7. Empty safety copy, and the suite's helper filter.** A `split` whose copy is empty (stopped
+  just after `mkdir`) commits the nightly (the data is complete) and still fails with
+  `safety_copy_pending`, with its own message. `dataHelperContainers()` keeps only helpers whose
+  label names one of this run's volumes; `waitForRestoreChildren` uses it.
+
+State table (also above `RESTORE_STATE_PRELUDE` in `scripts/lib/ops.mjs`):
+
+| State | Marker | Copy | `/data` holds | Copy holds | Roll back | Discard | Backup |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| idle | none | absent | the live data | - | nothing | nothing | commits |
+| leftover | aside or swapped | absent | complete data | - | cleans up (the command: starts a stopped `workerd` first) | cleans up | commits |
+| split | aside | present | part of the old data | the rest | moves the copy back | refuses | refuses (an empty copy: commits, fails) |
+| partial | partial | present | an incomplete snapshot copy | all of the old data | deletes `/data`'s entries, marker aside, then as split | refuses | refuses |
+| swapped | swapped | present | the snapshot, unverified, plus chat's writes | all of the old data | marker undoing, then as undoing | finishes (renames the copy, then deletes it) | commits, fails |
+| undoing | undoing | present | the restored data or part of it; the rest in `.confab-restore-done` | all of the old data | `.confab-restore-done` and the next marker written first, then `/data` moved into it, marker aside, then as split | refuses | refuses |
+| legacy | none | present | unknown | all or part of the old data, or part deleted | refuses | refuses | commits, fails |
+| unknown | anything else | | | | refuses | refuses | refuses |
+
+The roll-back from swapped goes swapped, undoing (moving `/data` aside), split (moving the copy
+back), leftover, idle; from partial: partial (deleting the incomplete copy), split, leftover, idle.
+
+### Mutation checks
+
+Each guard was removed or reversed in a scratch copy of the tree, and the test named was run
+against it; each failed, and passes on the real code.
+
+| Guard | Mutation | Failing test |
+| --- | --- | --- |
+| M1a, the roll-back from partial at `f51f546` | old `ops.mjs` with the new crash matrix | 8 failures: `swap.10-13 (partial)` on a full disk, `swap-full.3-6` |
+| M1a, swapped goes through `undoing` | `set_phase partial` again | crash matrix: "a roll-back from swapped reached partial, whose roll-back deletes /data" (9) |
+| M1a, partial frees space first | `mkdir .confab-restore-done` and the marker before `remove_entries` | crash matrix: the roll-back on a full disk from partial (21) |
+| M1a, partial deletes the incomplete copy | no `remove_entries` | crash matrix (188) |
+| M1a, `undoing` writes before it moves | the next marker after the moves | crash matrix: `swap.14.rollback-full.2 (undoing)` |
+| `undoing` in the shell reader | removed | crash matrix: state unknown (12) |
+| M1b, no start without the data | `if (false)` | `restore-process`: "leaves chat stopped, and says why and what to run" |
+| c, the preflight | `if (false)` | `restore-process`: "is refused before anything is stopped or written" |
+| 5, the marker stays until workerd runs | `keepLeftover: false` | `restore-process`: "--roll-back-to-safety-copy says the data is back" |
+| 5, the re-run in leftover starts workerd | `if (false)` | same |
+| 5, the message says only the start failed | `throw error` | same |
+| 6, no trimming | `.trim()` | `copied-data-safety` (5) |
+| 6, own-property lookup | `byMarker[marker] ?? "unknown"` | `copied-data-safety` (6) |
+| 7, an empty split commits | without `\|\| emptyCopy` | `copied-data-safety`: the empty-split case |
+| 5, the backup's advice in a refused state | see below | Docker suite only |
+
+The backup's `stop_failed` check runs only in the Docker suite (the partial case of
+`runSafetyCopyCommandsPhase`); its mutation run is recorded at the end of this round.
+
