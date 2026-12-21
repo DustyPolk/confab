@@ -282,11 +282,13 @@ function buildSnapshotFixture(options: FixtureOptions = {}) {
       git: { commit: "73b0b26", dirty: false, branch: "main" },
       packageVersion: "0.1.0",
     },
-    quiescence: {
+    capture: {
+      mode: "quiesced",
       workerdWasRunning: true,
       workerdStopped: true,
       stopExitCode: 0,
       stopDurationMs: 100,
+      maintenanceWindowMs: 200,
       sqliteWalFiles: 0,
       sqliteShmFiles: 0,
     },

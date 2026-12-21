@@ -13,7 +13,9 @@ export type AllowedConfigFileName =
   | "lockfile"
   | "buildScript";
 
-export const SNAPSHOT_SCHEMA_VERSION: 1;
+export const SNAPSHOT_SCHEMA_VERSION: 2;
+export const SUPPORTED_SCHEMA_VERSIONS: readonly number[];
+export const KNOWN_CONTRACT_VERSIONS: readonly number[];
 export const DEFAULT_RETENTION: Readonly<{ nightly: number; weekly: number }>;
 export const DEFAULT_WEEKLY_PROMOTION_WEEKDAY: number;
 export const DEFAULT_BACKUP_DIR: string;

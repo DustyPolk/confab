@@ -369,7 +369,8 @@ async function runBackup({ config, plan, promotionWeekday, context, signal }) {
       deployment,
       worker: workerLayout,
       image: imageMetadata,
-      quiescence: {
+      capture: {
+        mode: "quiesced",
         workerdWasRunning,
         workerdStopped: true,
         stopExitCode: stopInfo.exitCode,
